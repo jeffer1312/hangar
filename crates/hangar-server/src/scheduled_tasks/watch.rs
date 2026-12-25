@@ -1360,20 +1360,14 @@ mod tests {
         st
     }
 
-    #[tokio::test]
-    async fn reveal_records_the_trigger_only_for_a_tracked_run() {
-        let home = tempfile::tempdir().unwrap();
-        let (diag, reports) = crate::diag::test_support::diag_sink().await;
-        let st = isolated_state(home.path(), diag);
-        assert_eq!(list_home(&st), home.path());
-        let key = "b".repeat(32);
-        let run = TrackedRun {
-            run_id: "r1".into(),
+    fn run(id: &str, session: &str, key: char) -> TrackedRun {
+        TrackedRun {
+            run_id: id.into(),
             task_id: "t1".into(),
             task_name: "Backup".into(),
             task_prompt: "Verifique o backup".into(),
-            session_name: "backup".into(),
-            session_key: key.clone(),
+            session_name: session.into(),
+            session_key: key.to_string().repeat(32),
             visibility: Visibility::HiddenNotify,
             auto_close_on_silent: true,
             started_at: 100.0,
@@ -1381,8 +1375,17 @@ mod tests {
             saw_working: false,
             reveal_pending: false,
             reveal_push: None,
-        };
-        st.scheduled_tasks.tracker.register(home.path(), run).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn reveal_records_the_trigger_only_for_a_tracked_run() {
+        let home = tempfile::tempdir().unwrap();
+        let (diag, reports) = crate::diag::test_support::diag_sink().await;
+        let st = isolated_state(home.path(), diag);
+        assert_eq!(list_home(&st), home.path());
+        let key = "b".repeat(32);
+        st.scheduled_tasks.tracker.register(home.path(), run("r1", "backup", 'b')).await;
         // Sessão comum, sem acompanhamento nem marca: não é desfecho de tarefa oculta.
         assert_eq!(reveal_session(&st, "comum", Some("c".repeat(32)), None, false, "notify_owner").await, Ok(false));
         assert_eq!(reveal_session(&st, "backup", Some(key), None, false, "jev_notify").await, Ok(false));
@@ -1400,24 +1403,9 @@ mod tests {
     async fn an_owed_reveal_keeps_its_push_intent_when_the_run_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let tracker = Tracker::default();
-        let run = |id: &str, started_at: f64| TrackedRun {
-            run_id: id.into(),
-            task_id: "t1".into(),
-            task_name: "Backup".into(),
-            task_prompt: "Verifique o backup".into(),
-            session_name: "backup".into(),
-            session_key: "a".repeat(32),
-            visibility: Visibility::HiddenNotify,
-            auto_close_on_silent: false,
-            started_at,
-            baseline_reply_at: None,
-            saw_working: false,
-            reveal_pending: false,
-            reveal_push: None,
-        };
-        tracker.register(dir.path(), run("r1", 100.0)).await;
+        tracker.register(dir.path(), TrackedRun { auto_close_on_silent: false, ..run("r1", "backup", 'a') }).await;
         tracker.note_reveal_failed("backup", Some(&"a".repeat(32)), false);
-        tracker.register(dir.path(), run("r2", 200.0)).await;
+        tracker.register(dir.path(), TrackedRun { auto_close_on_silent: false, started_at: 200.0, ..run("r2", "backup", 'a') }).await;
         let next = tracker.snapshot();
         assert_eq!(next.len(), 1);
         assert!(next[0].reveal_pending);
@@ -1428,21 +1416,7 @@ mod tests {
     async fn tracker_persists_replaces_same_session_and_removes() {
         let dir = tempfile::tempdir().unwrap();
         let tracker = Tracker::default();
-        let first = TrackedRun {
-            run_id: "r1".into(),
-            task_id: "t1".into(),
-            task_name: "Backup".into(),
-            task_prompt: "Verifique o backup".into(),
-            session_name: "backup".into(),
-            session_key: "a".repeat(32),
-            visibility: Visibility::HiddenNotify,
-            auto_close_on_silent: true,
-            started_at: 100.0,
-            baseline_reply_at: None,
-            saw_working: false,
-            reveal_pending: false,
-            reveal_push: None,
-        };
+        let first = run("r1", "backup", 'a');
         tracker.register(dir.path(), first.clone()).await;
         assert!(tracker.is_silencing_finished("backup"));
 
@@ -1458,21 +1432,6 @@ mod tests {
     async fn a_reveal_that_did_not_save_is_left_pending_only_for_that_run() {
         let dir = tempfile::tempdir().unwrap();
         let tracker = Tracker::default();
-        let run = |id: &str, name: &str, key: char| TrackedRun {
-            run_id: id.into(),
-            task_id: "t1".into(),
-            task_name: "Backup".into(),
-            task_prompt: "Verifique o backup".into(),
-            session_name: name.into(),
-            session_key: key.to_string().repeat(32),
-            visibility: Visibility::HiddenNotify,
-            auto_close_on_silent: true,
-            started_at: 100.0,
-            baseline_reply_at: None,
-            saw_working: false,
-            reveal_pending: false,
-            reveal_push: None,
-        };
         tracker.register(dir.path(), run("r1", "backup", 'a')).await;
         tracker.register(dir.path(), run("r2", "logs", 'b')).await;
         tracker.note_reveal_failed("backup", Some(&"a".repeat(32)), false);
@@ -1484,21 +1443,7 @@ mod tests {
 
     #[test]
     fn has_new_reply_ignores_baseline_and_detects_new_turn() {
-        let mut run = TrackedRun {
-            run_id: "r1".into(),
-            task_id: "t1".into(),
-            task_name: "Backup".into(),
-            task_prompt: "Verifique".into(),
-            session_name: "backup".into(),
-            session_key: "a".repeat(32),
-            visibility: Visibility::HiddenNotify,
-            auto_close_on_silent: false,
-            started_at: 100.0,
-            baseline_reply_at: Some(90.0),
-            saw_working: false,
-            reveal_pending: false,
-            reveal_push: None,
-        };
+        let mut run = TrackedRun { auto_close_on_silent: false, baseline_reply_at: Some(90.0), ..run("r1", "backup", 'a') };
         let mut row: SessionRow = serde_json::from_value(json!({
             "name": "backup", "state": "idle", "last_reply_at": 90.0, "last_reply": "antiga"
         }))

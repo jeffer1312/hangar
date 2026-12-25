@@ -3990,38 +3990,7 @@ async fn confirm_poll_drains_confirm_again_when_codex_turns_idle_mid_poll() {
 
 #[tokio::test]
 async fn claude_long_turn_compacting_confirmed_input_survives_turn_result_without_queue_io() {
-    let dir = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let (read, mut write) = stream.into_split();
-        let mut reader = BufReader::new(read);
-        let mut header = String::new();
-        reader.read_line(&mut header).await.unwrap();
-        let snapshot = json!({"type":"cano_snapshot","versao":2,"pid":42,"init":null,"aberto":false,
-            "pendentes":[],"ultimo_result":null,"rate_limit":null,"stderr_tail":[],"saiu":null,"inflight":{}});
-        write.write_all(format!("{snapshot}\n").as_bytes()).await.unwrap();
-        loop {
-            let mut raw = String::new();
-            tokio::select! {
-                ok = next_line(&mut reader, &mut raw) => {
-                    if !ok { break; }
-                    let envelope: Value = serde_json::from_str(&raw).unwrap();
-                    let ack = json!({"type":"cano_input_ack","operation_id":envelope["operation_id"],"outcome":"written"});
-                    if write.write_all(format!("{ack}\n").as_bytes()).await.is_err() { break; }
-                }
-                Some(extra) = push_rx.recv() => {
-                    let out = json!({"type":"cano_output","frame":extra.to_string()});
-                    if write.write_all(format!("{out}\n").as_bytes()).await.is_err() { break; }
-                }
-            }
-        }
-    });
-
-    std::fs::write(dir.path().join("chat.jsonl"), "").unwrap();
-    let handle = claude_actor_with(dir.path(), address, json!({"name":"session","headless":true,"session_id":"sid-1","initialized":true})).await;
+    let (handle, _events, push_tx, _seen, server, dir) = spawn_claude_steer_fixture().await;
     let first = handle.command(RuntimeCommand {
         operation_id: "msg-long".into(),
         kind: OperationKind::Input,

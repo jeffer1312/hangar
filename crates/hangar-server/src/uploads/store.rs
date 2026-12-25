@@ -1204,6 +1204,10 @@ mod removal_tests {
             fs::read(fixture.path().join("moved.bin")).unwrap(),
             b"original"
         );
+        assert_eq!(
+            fs::metadata(&area.directory.path).unwrap().mode() & 0o777,
+            0o700
+        );
         drop(area);
         assert_eq!(names(fixture.path()), ["moved.bin", "target.bin"]);
     }
@@ -1431,72 +1435,6 @@ mod removal_tests {
         assert_eq!(
             fs::read(directory.path.join("previous.bin")).unwrap(),
             b"anterior"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn native_claim_restores_divergent_identity_without_overwrite() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let fixture = tempfile::tempdir().unwrap();
-        let directory = Directory::open_root(fixture.path()).unwrap();
-        let area = RemovalArea::new(&directory).unwrap();
-        let mut original = directory.open_file("target.bin", true).unwrap();
-        original.write_all(b"original").unwrap();
-        let identity = original.metadata().unwrap();
-        fs::rename(
-            directory.path.join("target.bin"),
-            directory.path.join("moved.bin"),
-        )
-        .unwrap();
-        fs::write(directory.path.join("target.bin"), b"substituto").unwrap();
-        let foreign = fs::metadata(directory.path.join("target.bin")).unwrap();
-        assert_ne!(foreign.ino(), identity.ino());
-        assert!(
-            !directory
-                .remove_captured("target.bin", &original, &identity, &area, None)
-                .unwrap()
-        );
-        assert_eq!(
-            fs::metadata(directory.path.join("target.bin"))
-                .unwrap()
-                .ino(),
-            foreign.ino()
-        );
-        assert_eq!(
-            fs::read(directory.path.join("target.bin")).unwrap(),
-            b"substituto"
-        );
-        assert_eq!(
-            fs::read(directory.path.join("moved.bin")).unwrap(),
-            b"original"
-        );
-        fs::write(
-            area.directory.path.join("captured-test"),
-            b"substituto capturado",
-        )
-        .unwrap();
-        assert_eq!(
-            rename_exclusive(&area.directory, "captured-test", &directory, "target.bin")
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(
-            fs::read(area.directory.path.join("captured-test")).unwrap(),
-            b"substituto capturado"
-        );
-        assert_eq!(
-            fs::read(directory.path.join("target.bin")).unwrap(),
-            b"substituto"
-        );
-        assert_eq!(
-            fs::metadata(&area.directory.path)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
         );
     }
 

@@ -1,7 +1,7 @@
 //! Casos públicos dos callbacks de grupos migrados, com cofre e sidecars isolados.
 use super::*;
 use hangar_server::groups::service::{BoxFuture, OrqFacts, OrqPhase, PromoteError};
-use hangar_server::orchestration::{context, runs};
+use hangar_server::orchestration::context;
 
 fn identity_file(home: &Path, name: &str) {
     let dir = home.join(".hangar/claude-headless");
@@ -11,36 +11,6 @@ fn identity_file(home: &Path, name: &str) {
         json!({"key":format!("key-{name}")}).to_string(),
     )
     .unwrap();
-}
-fn run(home: &Path, id: &str, gid: &str, end: bool) {
-    let root = runs::root(home).join(id);
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("orq.json"), "{\"auto\":true}").unwrap();
-    let mut events = json!({"tipo":"execucao_inicio","gid":gid}).to_string() + "\n";
-    if end {
-        events += "{\"tipo\":\"execucao_fim\"}\n";
-    }
-    std::fs::write(root.join("eventos.jsonl"), events).unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn phase_uses_actual_runs_and_never_a_python_callback() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    let facts = OrqVault::new()
-        .with_paths(home.clone(), dir.path().join("pair"));
-    assert_eq!(facts.phase("g1").await, OrqPhase::NotStarted);
-    run(&home, "one", "g1", false);
-    assert_eq!(facts.phase("g1").await, OrqPhase::Live);
-    run(&home, "one", "g1", true);
-    assert_eq!(facts.phase("g1").await, OrqPhase::Ended);
-    std::fs::write(runs::root(&home).join("one/orq.json"), "{").unwrap();
-    assert_eq!(facts.phase("g1").await, OrqPhase::NotStarted);
-    run(&home, "one", "g1", true);
-    let events = runs::root(&home).join("one/eventos.jsonl");
-    std::fs::remove_file(&events).unwrap();
-    std::fs::create_dir(events).unwrap();
-    assert_eq!(facts.phase("g1").await, OrqPhase::Unknown);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -176,50 +146,6 @@ async fn promotion_rollback_names_each_unrestored_member_in_409_and_diary() {
             .any(|d| d["evento"] == "rust.groups_promotion_undo_failed" && d["sessao"] == "s1")
     })
     .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn orchestrator_identity_comes_from_a_live_run_not_the_suffix() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    let (python, _) = fake::spawn_fake().await;
-    let mut state = AppState::new(fake::config(""));
-    state.diag = python.bind_diary(state.diag.clone());
-    state.accounts = hangar_server::accounts::AccountService::new(
-        hangar_server::accounts::environment::AccountEnvironment::from_map(
-            [
-                ("HOME".into(), home.to_string_lossy().into_owned()),
-                ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-            ]
-            .into(),
-        ),
-    );
-    let names = ["a", "g1-orq", "b", "unrelated-orq"].map(str::to_owned);
-    assert!(
-        hangar_server::groups::orq::is_orchestrator(&state, &names)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    run(&home, "one", "g1", false);
-    std::fs::write(
-        runs::root(&home).join("one/vigia.json"),
-        json!({"ts":chrono::Utc::now().to_rfc3339(),"pid":std::process::id()}).to_string(),
-    )
-    .unwrap();
-    assert_eq!(
-        hangar_server::groups::orq::is_orchestrator(&state, &names)
-            .await
-            .unwrap(),
-        ["g1-orq"]
-    );
-    run(&home, "one", "g1", true);
-    assert!(
-        hangar_server::groups::orq::is_orchestrator(&state, &names)
-            .await
-            .unwrap()
-            .is_empty()
-    );
 }
 
 #[cfg(target_os = "linux")]

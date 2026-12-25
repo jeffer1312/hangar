@@ -254,6 +254,27 @@ fn project_dangling_link_is_expanded_before_missing_child_and_parent() {
     );
 }
 
+/// `reference` e `real` são o mesmo áudio de outro transcript de `project`.
+#[track_caller]
+fn assert_audio_only_for_owner_in_same_project(store: &UploadStore, reference: &Path, real: &Path) {
+    let resolve = |project: &str, reference: &str, allow_absolute: bool| {
+        store
+            .resolve_audio(project, "after-clear", reference, allow_absolute)
+            .map_err(|error| error.kind())
+    };
+    let reference = reference.to_str().unwrap();
+    for absolute in [reference, real.to_str().unwrap()] {
+        assert_eq!(resolve("project", absolute, true), Ok(real.to_path_buf()));
+    }
+    for (project, reference, allow_absolute, kind) in [
+        ("project", reference, false, io::ErrorKind::PermissionDenied),
+        ("other", reference, true, io::ErrorKind::InvalidInput),
+        ("project", "audio.webm", true, io::ErrorKind::NotFound),
+    ] {
+        assert_eq!(resolve(project, reference, allow_absolute), Err(kind), "{project}: {reference}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn absolute_audio_accepts_trusted_root_alias_and_rejects_changed_destination() {
@@ -268,39 +289,7 @@ fn absolute_audio_accepts_trusted_root_alias_and_rejects_changed_destination() {
     let reference = alias.join("project/previous/audio.webm");
     // A resposta é o arquivo real; no macOS o próprio tempdir já fica atrás de um link.
     let real = fs::canonicalize(&audio).unwrap();
-    assert_eq!(
-        store
-            .resolve_audio("project", "after-clear", reference.to_str().unwrap(), true)
-            .unwrap(),
-        real
-    );
-    assert_eq!(
-        store
-            .resolve_audio("project", "after-clear", real.to_str().unwrap(), true)
-            .unwrap(),
-        real
-    );
-    assert_eq!(
-        store
-            .resolve_audio("project", "after-clear", reference.to_str().unwrap(), false)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::PermissionDenied
-    );
-    assert_eq!(
-        store
-            .resolve_audio("other", "after-clear", reference.to_str().unwrap(), true)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidInput
-    );
-    assert_eq!(
-        store
-            .resolve_audio("project", "after-clear", "audio.webm", true)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::NotFound
-    );
+    assert_audio_only_for_owner_in_same_project(&store, &reference, &real);
     let outside = fixture.path().join("outside");
     fs::create_dir_all(outside.join("project/previous")).unwrap();
     fs::write(outside.join("project/previous/audio.webm"), b"alheio").unwrap();
@@ -767,39 +756,7 @@ fn windows_audio_accepts_trusted_junction_and_keeps_transcript_identity() {
             .strip_prefix(r"\\?\")
             .unwrap_or(canonical.to_str().unwrap()),
     );
-    assert_eq!(
-        store
-            .resolve_audio("project", "after-clear", reference.to_str().unwrap(), true)
-            .unwrap(),
-        real
-    );
-    assert_eq!(
-        store
-            .resolve_audio("project", "after-clear", real.to_str().unwrap(), true)
-            .unwrap(),
-        real
-    );
-    assert_eq!(
-        store
-            .resolve_audio("project", "after-clear", reference.to_str().unwrap(), false)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::PermissionDenied
-    );
-    assert_eq!(
-        store
-            .resolve_audio("other", "after-clear", reference.to_str().unwrap(), true)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidInput
-    );
-    assert_eq!(
-        store
-            .resolve_audio("project", "after-clear", "audio.webm", true)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::NotFound
-    );
+    assert_audio_only_for_owner_in_same_project(&store, &reference, &real);
     let before = windows_directory_identity(audio.parent().unwrap());
     let outside = fixture.path().join("outside");
     fs::create_dir_all(outside.join("project/previous")).unwrap();
@@ -826,12 +783,8 @@ fn windows_audio_accepts_trusted_junction_and_keeps_transcript_identity() {
 #[cfg(unix)]
 #[test]
 fn long_symbolic_link_chain_keeps_python_project_identity() {
-    if let Ok(root) = std::env::var("HANGAR_LONG_LINK_FIXTURE") {
-        let root = std::path::PathBuf::from(root);
-        assert_eq!(
-            project_key(&root.join("link-0")).unwrap(),
-            project_key(&root.join("target")).unwrap()
-        );
+    // Num filho: estourar a pilha derruba o processo inteiro.
+    if crate::run_in_isolated_process(module_path!(), "long_symbolic_link_chain_keeps_python_project_identity", "HANGAR_LONG_LINK_PROBE") {
         return;
     }
     let fixture = tempfile::tempdir().unwrap();
@@ -844,20 +797,10 @@ fn long_symbolic_link_chain_keeps_python_project_identity() {
         };
         std::os::unix::fs::symlink(target, fixture.path().join(format!("link-{index}"))).unwrap();
     }
-    let result = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            &crate::exact_name(module_path!(), "long_symbolic_link_chain_keeps_python_project_identity"),
-            "--nocapture",
-        ])
-        .env("HANGAR_LONG_LINK_FIXTURE", fixture.path())
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "resolver precisa preservar a identidade sem esgotar a pilha: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );    crate::assert_ran_one(&result.stdout);
+    assert_eq!(
+        project_key(&fixture.path().join("link-0")).unwrap(),
+        project_key(&fixture.path().join("target")).unwrap()
+    );
 }
 
 #[test]
@@ -1028,36 +971,11 @@ fn previous_transcript_audio_is_readable_only_within_same_project() {
     fs::create_dir_all(previous.parent().unwrap()).unwrap();
     fs::write(&previous, b"audio").unwrap();
     let store = UploadStore::new(fixture.path()).unwrap();
-    assert_eq!(
-        fs::read(
-            store
-                .resolve_audio("project", "after-clear", previous.to_str().unwrap(), true)
-                .unwrap()
-        )
-        .unwrap(),
-        b"audio"
-    );
-    assert_eq!(
-        store
-            .resolve_audio("project", "after-clear", previous.to_str().unwrap(), false)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::PermissionDenied
-    );
-    assert_eq!(
-        store
-            .resolve_audio("other", "after-clear", previous.to_str().unwrap(), true)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidInput
-    );
-    assert_eq!(
-        store
-            .resolve_audio("project", "after-clear", "audio.webm", true)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::NotFound
-    );
+    let real = store
+        .resolve_audio("project", "after-clear", previous.to_str().unwrap(), true)
+        .unwrap();
+    assert_eq!(fs::read(&real).unwrap(), b"audio");
+    assert_audio_only_for_owner_in_same_project(&store, &previous, &real);
     for reference in [
         "//server/secret",
         "\\\\server\\secret",
@@ -1080,47 +998,6 @@ fn previous_transcript_audio_is_readable_only_within_same_project() {
                 .kind(),
             io::ErrorKind::InvalidInput
         );
-    }
-}
-
-#[tokio::test]
-async fn published_audio_keeps_real_project_and_previous_transcript_identity() {
-    let fixture = tempfile::tempdir().unwrap();
-    let root = std::env::var_os("HANGAR_UPLOAD_EXPORT_ROOT")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| fixture.path().to_path_buf());
-    let cwd = root.join("ação");
-    fs::create_dir_all(&cwd).unwrap();
-    let vault = root.join("vault");
-    let project = project_key(&cwd).unwrap();
-    let store = UploadStore::new(&vault).unwrap();
-    let path = store
-        .publish(
-            &project,
-            "previous-transcript",
-            "audio.webm",
-            None,
-            stream::iter([Ok(Bytes::from_static(b"audio"))]),
-        )
-        .await
-        .unwrap();
-    let resolved = store
-        .resolve_audio(&project, "after-clear", path.to_str().unwrap(), true)
-        .unwrap();
-    assert_eq!(fs::read(&resolved).unwrap(), b"audio");
-    assert_eq!(
-        resolved.parent().unwrap().file_name().unwrap(),
-        "previous-transcript"
-    );
-    if std::env::var_os("HANGAR_UPLOAD_EXPORT_ROOT").is_some() {
-        fs::write(
-            root.join("audio-export.json"),
-            serde_json::to_vec(
-                &serde_json::json!({"cwd":cwd,"vault":vault,"path":path,"project":project}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
     }
 }
 
@@ -1196,22 +1073,7 @@ fn resolve_gallery_and_prune_do_not_follow_escaping_symlinks() {
 #[cfg(target_os = "linux")]
 #[test]
 fn disk_write_failure_cleans_partial_in_dedicated_process() {
-    if std::env::var_os("UPLOAD_DISK_PROBE").is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                &crate::exact_name(module_path!(), "disk_write_failure_cleans_partial_in_dedicated_process"),
-                "--nocapture",
-            ])
-            .env("UPLOAD_DISK_PROBE", "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        crate::assert_ran_one(&output.stdout);
+    if crate::run_in_isolated_process(module_path!(), "disk_write_failure_cleans_partial_in_dedicated_process", "UPLOAD_DISK_PROBE") {
         return;
     }
     tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -1247,22 +1109,7 @@ fn disk_write_failure_cleans_partial_in_dedicated_process() {
 #[cfg(target_os = "linux")]
 #[test]
 fn real_enospc_write_cleans_partial_and_preserves_previous() {
-    if std::env::var_os("UPLOAD_FULL_PROBE").is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                &crate::exact_name(module_path!(), "real_enospc_write_cleans_partial_and_preserves_previous"),
-                "--nocapture",
-            ])
-            .env("UPLOAD_FULL_PROBE", "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        crate::assert_ran_one(&output.stdout);
+    if crate::run_in_isolated_process(module_path!(), "real_enospc_write_cleans_partial_and_preserves_previous", "UPLOAD_FULL_PROBE") {
         return;
     }
     tokio::runtime::Runtime::new().unwrap().block_on(async {

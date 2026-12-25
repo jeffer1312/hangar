@@ -21,6 +21,15 @@ Correção pelo revisor: até 0 linhas\n\n\
 |---|---|---|---|---|---|---|\n\
 | 1 | t | §1 | `a.txt` | `true` | 1 | — |\n";
 
+/// Pasta de execução nova; o `TempDir` fica com quem chama.
+fn fresh_run() -> (tempfile::TempDir, PathBuf, EnvMap, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let orq = root.path().join("orq");
+    std::fs::create_dir_all(&orq).unwrap();
+    let (env, log) = base_env(root.path(), &orq);
+    (root, orq, env, log)
+}
+
 fn ensure_plan(root: &Path, env: &EnvMap) -> String {
     let p = root.join("orq-plano.md");
     if !p.exists() {
@@ -95,10 +104,7 @@ fn fases_init(env: &EnvMap, repo: &Path, root: &Path) {
 #[test]
 fn contract_limits_unreadable_missing_and_verdict_routing() {
     // 1. Common part > 8000 refused; long Task section allowed.
-    let t1 = tempfile::tempdir().unwrap();
-    let d1 = t1.path().join("orq");
-    std::fs::create_dir_all(&d1).unwrap();
-    let (e1, _) = base_env(t1.path(), &d1);
+    let (t1, d1, e1, _) = fresh_run();
     let p1 = ensure_plan(t1.path(), &e1);
     let c1 = t1.path().join("regras.md");
     let rs = t1.path().display().to_string();
@@ -120,10 +126,7 @@ fn contract_limits_unreadable_missing_and_verdict_routing() {
 
     // Unreadable contract (directory or non-UTF8) exits 2 cleanly.
     for is_dir in [true, false] {
-        let t = tempfile::tempdir().unwrap();
-        let d = t.path().join("orq");
-        std::fs::create_dir_all(&d).unwrap();
-        let (e, _) = base_env(t.path(), &d);
+        let (t, d, e, _) = fresh_run();
         let p = ensure_plan(t.path(), &e);
         let c = t.path().join("regras.md");
         if is_dir {
@@ -137,10 +140,7 @@ fn contract_limits_unreadable_missing_and_verdict_routing() {
     }
 
     // 2. reprova silent; reprova --reincide & devolvido wake current arbiter (following swap).
-    let t2 = tempfile::tempdir().unwrap();
-    let d2 = t2.path().join("orq");
-    std::fs::create_dir_all(&d2).unwrap();
-    let (e2, l2) = base_env(t2.path(), &d2);
+    let (t2, _, e2, l2) = fresh_run();
     init_run(&e2, t2.path(), "", &[]);
     run_orq_ok(&e2, &["event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex", "--par", "rev"]);
     run_orq_ok(&e2, &["event", "veredito", "--task", "1", "--rodada", "1", "--resultado", "reprova", "--sessao", "rev"]);
@@ -157,10 +157,7 @@ fn contract_limits_unreadable_missing_and_verdict_routing() {
 #[test]
 fn commit_verification_happy_reopen_non_stash_content_untouchables_fix_and_worktree() {
     // 1. APROVA notifies executor (not arbiter); commit closes task, wakes arbiter once, ball clears, reopen restores ball.
-    let t1 = tempfile::tempdir().unwrap();
-    let d1 = t1.path().join("orq");
-    std::fs::create_dir_all(&d1).unwrap();
-    let (e1, l1) = base_env(t1.path(), &d1);
+    let (t1, d1, e1, l1) = fresh_run();
     let r1 = make_repo(t1.path());
     let p1 = ensure_plan(t1.path(), &e1);
     run_orq_ok(&e1, &["init", "--arbiter", "arb", "--repo", &r1.display().to_string(), "--contract", &t1.path().join("c.md").display().to_string(), "--plan", &p1]);
@@ -187,10 +184,7 @@ fn commit_verification_happy_reopen_non_stash_content_untouchables_fix_and_workt
     assert_eq!(run_orq_ok(&e1, &["ball"]).trim(), "");
 
     // 2. Non-stash round object refused cleanly.
-    let t2 = tempfile::tempdir().unwrap();
-    let d2 = t2.path().join("orq");
-    std::fs::create_dir_all(&d2).unwrap();
-    let (e2, l2) = base_env(t2.path(), &d2);
+    let (t2, d2, e2, l2) = fresh_run();
     let r2 = make_repo(t2.path());
     let p2 = ensure_plan(t2.path(), &e2);
     run_orq_ok(&e2, &["init", "--arbiter", "arb", "--repo", &r2.display().to_string(), "--contract", &t2.path().join("c.md").display().to_string(), "--plan", &p2]);
@@ -209,10 +203,7 @@ fn commit_verification_happy_reopen_non_stash_content_untouchables_fix_and_workt
     assert!(!d2.join("closed.jsonl").exists() && !sent_lines(&l2).iter().any(|m| m.starts_with("arb ")));
 
     // 3. Unstaged edit seen by reviewer missing from commit refused.
-    let t3 = tempfile::tempdir().unwrap();
-    let d3 = t3.path().join("orq");
-    std::fs::create_dir_all(&d3).unwrap();
-    let (e3, _) = base_env(t3.path(), &d3);
+    let (t3, d3, e3, _) = fresh_run();
     let r3 = make_repo(t3.path());
     let p3 = ensure_plan(t3.path(), &e3);
     run_orq_ok(&e3, &["init", "--arbiter", "arb", "--repo", &r3.display().to_string(), "--contract", &t3.path().join("c.md").display().to_string(), "--plan", &p3]);
@@ -227,10 +218,7 @@ fn commit_verification_happy_reopen_non_stash_content_untouchables_fix_and_workt
 
     // 4. Untouchable file (ASCII, accented, and committed-then-reverted) refused.
     for (extra, reverted) in [("secret/k.txt", false), ("secret/decisão.txt", false), ("secret/k.txt", true)] {
-        let t = tempfile::tempdir().unwrap();
-        let d = t.path().join("orq");
-        std::fs::create_dir_all(&d).unwrap();
-        let (e, l) = base_env(t.path(), &d);
+        let (t, d, e, l) = fresh_run();
         let r = make_repo(t.path());
         let p = ensure_plan(t.path(), &e);
         run_orq_ok(&e, &["init", "--arbiter", "arb", "--repo", &r.display().to_string(), "--contract", &t.path().join("c.md").display().to_string(), "--plan", &p, "--untouchable", "secret/*"]);
@@ -252,10 +240,7 @@ fn commit_verification_happy_reopen_non_stash_content_untouchables_fix_and_workt
     }
 
     // 5. Commit not at tip refused.
-    let t5 = tempfile::tempdir().unwrap();
-    let d5 = t5.path().join("orq");
-    std::fs::create_dir_all(&d5).unwrap();
-    let (e5, _) = base_env(t5.path(), &d5);
+    let (t5, _, e5, _) = fresh_run();
     let r5 = make_repo(t5.path());
     let p5 = ensure_plan(t5.path(), &e5);
     run_orq_ok(&e5, &["init", "--arbiter", "arb", "--repo", &r5.display().to_string(), "--contract", &t5.path().join("c.md").display().to_string(), "--plan", &p5]);
@@ -267,10 +252,7 @@ fn commit_verification_happy_reopen_non_stash_content_untouchables_fix_and_workt
     assert!(res5.stdout.contains("is not the tip"));
 
     // 6. Follow-up fix commit counts from round base; wrong content fixed by follow-up closes.
-    let t6 = tempfile::tempdir().unwrap();
-    let d6 = t6.path().join("orq");
-    std::fs::create_dir_all(&d6).unwrap();
-    let (e6, l6) = base_env(t6.path(), &d6);
+    let (t6, _, e6, l6) = fresh_run();
     let r6 = make_repo(t6.path());
     let p6 = ensure_plan(t6.path(), &e6);
     run_orq_ok(&e6, &["init", "--arbiter", "arb", "--repo", &r6.display().to_string(), "--contract", &t6.path().join("c.md").display().to_string(), "--plan", &p6]);
@@ -290,10 +272,7 @@ fn commit_verification_happy_reopen_non_stash_content_untouchables_fix_and_workt
         vec![format!("arb [decisao] Task 1 closed and checked: {}, 2 file(s), tip = hash, matches the approved round. Release the next ready Task(s).", &tip6[..12])]
     );
 
-    let t7 = tempfile::tempdir().unwrap();
-    let d7 = t7.path().join("orq");
-    std::fs::create_dir_all(&d7).unwrap();
-    let (e7, _) = base_env(t7.path(), &d7);
+    let (t7, d7, e7, _) = fresh_run();
     let r7 = make_repo(t7.path());
     let p7 = ensure_plan(t7.path(), &e7);
     run_orq_ok(&e7, &["init", "--arbiter", "arb", "--repo", &r7.display().to_string(), "--contract", &t7.path().join("c.md").display().to_string(), "--plan", &p7]);
@@ -311,10 +290,7 @@ fn commit_verification_happy_reopen_non_stash_content_untouchables_fix_and_workt
     assert_eq!(read_jsonl(&d7.join("closed.jsonl"))[0]["task"], 1);
 
     // 7. --repo checks against worktree.
-    let t8 = tempfile::tempdir().unwrap();
-    let d8 = t8.path().join("orq");
-    std::fs::create_dir_all(&d8).unwrap();
-    let (e8, _) = base_env(t8.path(), &d8);
+    let (t8, d8, e8, _) = fresh_run();
     let r8 = make_repo(t8.path());
     let p8 = ensure_plan(t8.path(), &e8);
     run_orq_ok(&e8, &["init", "--arbiter", "arb", "--repo", &r8.display().to_string(), "--contract", &t8.path().join("c.md").display().to_string(), "--plan", &p8]);
@@ -331,10 +307,7 @@ fn commit_verification_happy_reopen_non_stash_content_untouchables_fix_and_workt
 #[test]
 fn code_and_proof_phases_enforce_stash_match_latest_approval_and_verdict_phase() {
     // 1. CODE OK tells executor to prove (not commit); proof requires matching approved stash and stores full hash.
-    let t1 = tempfile::tempdir().unwrap();
-    let d1 = t1.path().join("orq");
-    std::fs::create_dir_all(&d1).unwrap();
-    let (e1, l1) = base_env(t1.path(), &d1);
+    let (t1, d1, e1, l1) = fresh_run();
     let r1 = make_repo(t1.path());
     fases_init(&e1, &r1, t1.path());
 
@@ -382,10 +355,7 @@ fn code_and_proof_phases_enforce_stash_match_latest_approval_and_verdict_phase()
     assert!(run_orq_ok(&e1, &["commit", "--task", "1", "--hash", &head]).contains("ok"));
 
     // 3. Verdict missing delivery phase refused.
-    let t2 = tempfile::tempdir().unwrap();
-    let d2 = t2.path().join("orq");
-    std::fs::create_dir_all(&d2).unwrap();
-    let (e2, l2) = base_env(t2.path(), &d2);
+    let (t2, d2, e2, l2) = fresh_run();
     let r2 = make_repo(t2.path());
     fases_init(&e2, &r2, t2.path());
     let h = freeze_stash(&r2, "a.txt", "2\n");
@@ -407,10 +377,7 @@ fn notify_jev_triage_settings_key_errors_registro_and_resend_hints() {
     let jev = FakeJev::start();
 
     // 1. aviso -> registro only; decisao/unmarked -> arbiter; --alarm -> --tmux; registro prefixes; failed notify logged.
-    let t1 = tempfile::tempdir().unwrap();
-    let d1 = t1.path().join("orq");
-    std::fs::create_dir_all(&d1).unwrap();
-    let (e1, l1) = base_env(t1.path(), &d1);
+    let (t1, d1, e1, l1) = fresh_run();
     init_run(&e1, t1.path(), "", &[]);
     run_orq_ok(&e1, &["notify", "[aviso] binário congelado"]);
     assert!(sent_lines(&l1).is_empty());
@@ -435,10 +402,7 @@ fn notify_jev_triage_settings_key_errors_registro_and_resend_hints() {
     assert_eq!(corpo2[corpo2.len() - 1], "notify FAILED: hangar-send arb failed (rc=3): sem rota");
 
     // 2. Shadow logs veto and wakes anyway; alarm skips Jev; settings.json key works; non-object settings falls back.
-    let t2 = tempfile::tempdir().unwrap();
-    let d2 = t2.path().join("orq");
-    std::fs::create_dir_all(&d2).unwrap();
-    let (e2, l2) = base_env(t2.path(), &d2);
+    let (t2, d2, e2, l2) = fresh_run();
     init_run(&e2, t2.path(), "", &[]);
     jev.set_resp(jev_answers("nothing", 0.99, 0.0, &[]));
     jev.state.lock().unwrap().body = None;
@@ -467,10 +431,7 @@ fn notify_jev_triage_settings_key_errors_registro_and_resend_hints() {
     assert_eq!(read_jsonl(&d2.join("jev-shadow.jsonl")).pop().unwrap()["error"], "no key");
 
     // 3. Jev errors (HTTP 529, bad JSON, missing key, truncated body) all wake arbiter.
-    let t3 = tempfile::tempdir().unwrap();
-    let d3 = t3.path().join("orq");
-    std::fs::create_dir_all(&d3).unwrap();
-    let (e3, l3) = base_env(t3.path(), &d3);
+    let (t3, d3, e3, l3) = fresh_run();
     init_run(&e3, t3.path(), "", &[]);
     jev.set_status(529);
     run_orq_ok(&jev.env(&e3, "on"), &["notify", "um"]);
@@ -487,10 +448,7 @@ fn notify_jev_triage_settings_key_errors_registro_and_resend_hints() {
     assert!(errs[0].starts_with("HTTPError") && !errs[1].is_empty() && errs[2] == "no key" && errs[3].starts_with("IncompleteRead"), "{errs:?}");
 
     // 4. Unwritable jev-shadow.jsonl still wakes arbiter and warns on stderr.
-    let t4 = tempfile::tempdir().unwrap();
-    let d4 = t4.path().join("orq");
-    std::fs::create_dir_all(&d4).unwrap();
-    let (e4, l4) = base_env(t4.path(), &d4);
+    let (t4, d4, e4, l4) = fresh_run();
     init_run(&e4, t4.path(), "", &[]);
     std::fs::create_dir(d4.join("jev-shadow.jsonl")).unwrap();
     jev.set_resp(jev_answers("nothing", 0.9, 0.1, &[]));
@@ -500,10 +458,7 @@ fn notify_jev_triage_settings_key_errors_registro_and_resend_hints() {
     assert!(r4.stderr.contains("jev-shadow.jsonl not written"));
 
     // 5. Recorded event with failed send prints resend hint.
-    let t5 = tempfile::tempdir().unwrap();
-    let d5 = t5.path().join("orq");
-    std::fs::create_dir_all(&d5).unwrap();
-    let (e5, _) = base_env(t5.path(), &d5);
+    let (t5, d5, e5, _) = fresh_run();
     init_run(&e5, t5.path(), "", &[]);
     run_orq_ok(&e5, &["event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex", "--par", "rev"]);
     let f5 = write_failing_send(t5.path(), None);
@@ -524,10 +479,7 @@ fn auto_mode_init_timeline_sender_regex_jev_and_failures() {
     let jev = FakeJev::start();
 
     // 1. init --auto sets modes; --regex without --auto refused; plain run creates no timeline.
-    let t1 = tempfile::tempdir().unwrap();
-    let d1 = t1.path().join("orq");
-    std::fs::create_dir_all(&d1).unwrap();
-    let (e1, l1) = base_env(t1.path(), &d1);
+    let (t1, d1, e1, l1) = fresh_run();
     init_run(&e1, t1.path(), "", &[]);
     let bad = run_orq(&e1, &["init", "--arbiter", "arb", "--repo", &t1.path().display().to_string(), "--contract", &t1.path().join("regras.md").display().to_string(), "--plan", &ensure_plan(t1.path(), &e1), "--regex", "on"]);
     assert_eq!(bad.code, 2);
@@ -547,10 +499,7 @@ fn auto_mode_init_timeline_sender_regex_jev_and_failures() {
     assert!(std::fs::read_to_string(d1.join("registro.md")).unwrap().contains("auto jev=on regex=on"));
 
     // 2. Shadow regex marks would_drop; sender recorded from whoami; entrega writes timeline.
-    let t2 = tempfile::tempdir().unwrap();
-    let d2 = t2.path().join("orq");
-    std::fs::create_dir_all(&d2).unwrap();
-    let (e2, l2) = base_env(t2.path(), &d2);
+    let (t2, d2, e2, l2) = fresh_run();
     init_run(&e2, t2.path(), "", &["--auto"]);
     run_orq_ok(&e2, &["notify", "janela de prova fechada"]);
     assert_eq!(sent_lines(&l2), vec!["arb janela de prova fechada"]);
@@ -576,10 +525,7 @@ fn auto_mode_init_timeline_sender_regex_jev_and_failures() {
     assert_eq!((deliv["kind"].as_str(), deliv["task"].as_u64(), deliv["text"].as_str()), (Some("advance"), Some(4), Some("T4 entregou a rodada 2 · 3b799e6")));
 
     // 3. regex=on drops & logs; tagged [decisao]/--alarm bypass triage.
-    let t3 = tempfile::tempdir().unwrap();
-    let d3 = t3.path().join("orq");
-    std::fs::create_dir_all(&d3).unwrap();
-    let (e3, l3) = base_env(t3.path(), &d3);
+    let (t3, d3, e3, l3) = fresh_run();
     init_run(&e3, t3.path(), "", &["--auto", "--regex", "on"]);
     run_orq_ok(&e3, &["notify", "T4 rodada 2 entregue ao revisor"]);
     run_orq_ok(&e3, &["notify", "Peço a tela"]);
@@ -600,10 +546,7 @@ fn auto_mode_init_timeline_sender_regex_jev_and_failures() {
     assert_eq!((tl3[2]["kind"].as_str(), tl3[3]["kind"].as_str()), (Some("woke"), Some("woke")));
 
     // 4. Auto uses orq.json jev mode (env only turns off); Jev error falls back to regex; send fail -> failed timeline.
-    let t4 = tempfile::tempdir().unwrap();
-    let d4 = t4.path().join("orq");
-    std::fs::create_dir_all(&d4).unwrap();
-    let (e4, l4) = base_env(t4.path(), &d4);
+    let (t4, d4, e4, l4) = fresh_run();
     init_run(&e4, t4.path(), "", &["--auto", "--jev", "on"]);
     jev.set_resp(jev_answers("nothing", 0.9, 0.1, &[]));
     run_orq_ok(&jev.env(&e4, "shadow"), &["notify", "Peço a tela"]);
@@ -616,10 +559,7 @@ fn auto_mode_init_timeline_sender_regex_jev_and_failures() {
     assert_eq!(sent_lines(&l4), vec!["arb ok"]);
     assert_eq!(timeline_lines(&d4).last().unwrap()["text"], "teria descartado (jev); acordou o árbitro: ok");
 
-    let t5 = tempfile::tempdir().unwrap();
-    let d5 = t5.path().join("orq");
-    std::fs::create_dir_all(&d5).unwrap();
-    let (e5, l5) = base_env(t5.path(), &d5);
+    let (t5, d5, e5, l5) = fresh_run();
     init_run(&e5, t5.path(), "", &["--auto", "--jev", "on", "--regex", "on"]);
     jev.set_status(529);
     run_orq_ok(&jev.env(&e5, "on"), &["notify", "janela de prova fechada"]);
@@ -628,10 +568,7 @@ fn auto_mode_init_timeline_sender_regex_jev_and_failures() {
     assert!(timeline_lines(&d5).last().unwrap()["text"].as_str().unwrap().starts_with("recado registrado sem acordar o árbitro (regex: janela)"));
     assert!(read_jsonl(&d5.join("jev-shadow.jsonl"))[0]["error"].as_str().unwrap().starts_with("HTTPError"));
 
-    let t6 = tempfile::tempdir().unwrap();
-    let d6 = t6.path().join("orq");
-    std::fs::create_dir_all(&d6).unwrap();
-    let (e6, _) = base_env(t6.path(), &d6);
+    let (t6, d6, e6, _) = fresh_run();
     init_run(&e6, t6.path(), "", &["--auto"]);
     let f6 = write_failing_send(t6.path(), None);
     let r6 = run_orq(&with_env(&e6, &[("ORQ_SEND", &f6)]), &["notify", "Peço a tela"]);

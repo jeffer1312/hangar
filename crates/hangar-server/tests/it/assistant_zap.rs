@@ -43,6 +43,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio::task::JoinHandle;
 
+use crate::assistant_mcp::RoundClient;
+
 /// Teto de qualquer espera do teste: só estoura se o código travar.
 const CEILING: Duration = Duration::from_secs(10);
 const OWNER: &str = "5511999990002@s.whatsapp.net";
@@ -1019,60 +1021,6 @@ async fn served_state() -> (tempfile::TempDir, Arc<AppState>, SocketAddr, JoinHa
     (dir, state, addr, server)
 }
 
-/// Um cliente MCP da rodada, com o token dela no `Authorization`.
-struct RoundMcp {
-    addr: SocketAddr,
-    token: String,
-    session: Option<String>,
-    next: u64,
-}
-
-impl RoundMcp {
-    fn post(&self, body: &Value) -> reqwest::RequestBuilder {
-        let mut req = crate::fake::client().post(format!("http://{}/mcp/assistant/", self.addr)).bearer_auth(&self.token)
-            .header("accept", "application/json, text/event-stream").header("content-type", "application/json")
-            .header("mcp-protocol-version", "2025-06-18");
-        if let Some(session) = &self.session {
-            req = req.header("mcp-session-id", session);
-        }
-        req.body(body.to_string())
-    }
-
-    async fn open(addr: SocketAddr, token: &str) -> Self {
-        let mut round = Self { addr, token: token.to_owned(), session: None, next: 0 };
-        let initialize = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
-            "capabilities": {}, "clientInfo": {"name": "assistant-round", "version": "0"}}});
-        let init = round.post(&initialize).send().await.unwrap();
-        assert_eq!(init.status(), 200, "a rodada aberta conecta");
-        round.session = init.headers().get("mcp-session-id").map(|v| v.to_str().unwrap().to_owned());
-        let ready = round.post(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).send().await.unwrap();
-        assert_eq!(ready.status(), 202);
-        round
-    }
-
-    async fn request(&mut self, method: &str, params: Value) -> Value {
-        self.next += 1;
-        let id = self.next;
-        let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        let text = self.post(&body).send().await.unwrap().text().await.unwrap();
-        let answer = text.lines().filter_map(|l| l.strip_prefix("data:"))
-            .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
-            .chain(serde_json::from_str::<Value>(&text).ok())
-            .find(|m| m["id"] == id)
-            .unwrap_or_else(|| panic!("sem resposta de {method}: {text}"));
-        answer["result"].clone()
-    }
-
-    async fn call(&mut self, tool: &str, arguments: Value) -> Value {
-        self.request("tools/call", json!({"name": tool, "arguments": arguments})).await
-    }
-
-    async fn tools(&mut self) -> Vec<String> {
-        let listed = self.request("tools/list", json!({})).await;
-        listed["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
-    }
-}
-
 /// D6: a resposta a quem não é o dono sai direto enquanto a rodada não leu dado do dono; depois de ler o diário dele, vira
 /// cartão, nada sai para a pessoa e o dono recebe pelo número de agente o pedido de decisão com o código do cartão.
 #[tokio::test(flavor = "multi_thread")]
@@ -1090,7 +1038,7 @@ async fn zap_reply_to_someone_else_after_reading_owner_data_becomes_a_card_that_
     state.assistant.set_zap(&s.bridge);
     let token = state.assistant.begin_round("rz", RoundTrigger::Manual);
     state.assistant.attach_whatsapp("rz", vec![other_message(18, "H1"), other_message(19, "H19")]);
-    let mut round = RoundMcp::open(addr, &token).await;
+    let mut round = RoundClient::open(addr, &token).await;
     assert!(round.tools().await.iter().any(|t| t == "zap_reply"), "com o zap ligado a rodada responde por ele");
 
     let sent = round.call("zap_reply", json!({"seq": 18, "text": "Oi, já vejo."})).await;
@@ -1132,7 +1080,7 @@ async fn zap_third_party_round_cannot_ring_the_owner_nor_mark_a_pending_urgent()
     for (round_id, message, refused) in [("rt", other_message(18, "H1"), true), ("rd", owner, false)] {
         let token = state.assistant.begin_round(round_id, RoundTrigger::Manual);
         state.assistant.attach_whatsapp(round_id, vec![message]);
-        let mut round = RoundMcp::open(addr, &token).await;
+        let mut round = RoundClient::open(addr, &token).await;
         let tracked = round.call("assistant_pending_track", urgent.clone()).await;
         let call = round.call("zap_call_owner", json!({"pending_id": "nao-existe", "reason": "o servidor caiu"})).await;
         if refused {
@@ -1323,7 +1271,7 @@ impl Executor for Replier {
     fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
         Box::pin(async move {
             assert_eq!(attempt.engine.provider, self.provider);
-            let mut round = RoundMcp::open(self.addr, attempt.mcp.token).await;
+            let mut round = RoundClient::open(self.addr, attempt.mcp.token).await;
             let answer = round.call("zap_reply", json!({"seq": 18, "text": "Sua reunião é às 15h."})).await;
             *self.answer.lock().unwrap() = Some(answer);
             Ok(Output { code: 0, stdout: String::new(), stderr: String::new() })
@@ -1522,7 +1470,7 @@ struct GroupRound {
     _dir: tempfile::TempDir,
     state: Arc<AppState>,
     server: JoinHandle<()>,
-    round: RoundMcp,
+    round: RoundClient,
 }
 
 async fn group_round(requests: &[(i64, &str)]) -> GroupRound {
@@ -1538,7 +1486,7 @@ async fn group_round(requests: &[(i64, &str)]) -> GroupRound {
     state.assistant.set_zap(&s.bridge);
     let token = state.assistant.begin_round("rg", RoundTrigger::Manual);
     state.assistant.attach_whatsapp("rg", requests.iter().map(|(seq, id)| group_message(*seq, id)).collect());
-    let mut round = RoundMcp::open(addr, &token).await;
+    let mut round = RoundClient::open(addr, &token).await;
     round.call("assistant_journal_search", json!({})).await;
     GroupRound { fake, s, _dir: dir, state, server, round }
 }
