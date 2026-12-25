@@ -2453,6 +2453,21 @@ mod tests {
         assert!(super::validate_google_endpoints(&wrong_endpoint).is_err());
     }
 
+    fn server_metadata(
+        issuer: Option<&str>,
+        authorization_endpoint: &str,
+        token_endpoint: &str,
+    ) -> super::AuthorizationServerMetadata {
+        super::AuthorizationServerMetadata {
+            issuer: issuer.map(str::to_owned),
+            authorization_endpoint: authorization_endpoint.to_owned(),
+            token_endpoint: token_endpoint.to_owned(),
+            registration_endpoint: None,
+            client_id_metadata_document_supported: None,
+            code_challenge_methods_supported: None,
+        }
+    }
+
     #[test]
     fn https_mcp_discovery_rejects_plaintext_http_oauth_endpoints() {
         let mcp_is_https = parse_http_url("https://mcp.example.com/mcp", false)
@@ -2460,38 +2475,22 @@ mod tests {
             .scheme
             == "https";
         let expected_issuer = "https://auth.example.com";
-        let meta = super::AuthorizationServerMetadata {
-            issuer: Some(expected_issuer.to_owned()),
-            authorization_endpoint: "http://auth.example.com/authorize".to_owned(),
-            token_endpoint: "https://auth.example.com/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let authorize = "https://auth.example.com/authorize";
+        let token = "https://auth.example.com/token";
+        let meta = server_metadata(Some(expected_issuer), "http://auth.example.com/authorize", token);
         let err = validate_discovered_as_metadata(&meta, expected_issuer, mcp_is_https)
             .expect_err("MCP https:// deve rejeitar authorization_endpoint http://");
         assert!(matches!(err, OAuthError::DiscoveryFailed(_)), "{err:?}");
 
-        let meta_http_token = super::AuthorizationServerMetadata {
-            issuer: Some(expected_issuer.to_owned()),
-            authorization_endpoint: "https://auth.example.com/authorize".to_owned(),
-            token_endpoint: "http://auth.example.com/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let meta_http_token = server_metadata(Some(expected_issuer), authorize, "http://auth.example.com/token");
         assert!(matches!(
             validate_discovered_as_metadata(&meta_http_token, expected_issuer, mcp_is_https),
             Err(OAuthError::DiscoveryFailed(_))
         ));
 
         let meta_http_reg = super::AuthorizationServerMetadata {
-            issuer: Some(expected_issuer.to_owned()),
-            authorization_endpoint: "https://auth.example.com/authorize".to_owned(),
-            token_endpoint: "https://auth.example.com/token".to_owned(),
             registration_endpoint: Some("http://auth.example.com/register".to_owned()),
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
+            ..server_metadata(Some(expected_issuer), authorize, token)
         };
         assert!(matches!(
             validate_discovered_as_metadata(&meta_http_reg, expected_issuer, mcp_is_https),
@@ -2499,14 +2498,7 @@ mod tests {
         ));
 
         // Emissor divergente ou ausente também deve ser recusado (RFC 8414).
-        let meta_wrong_issuer = super::AuthorizationServerMetadata {
-            issuer: Some("https://auth.example.com/tenant-a".to_owned()),
-            authorization_endpoint: "https://auth.example.com/authorize".to_owned(),
-            token_endpoint: "https://auth.example.com/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let meta_wrong_issuer = server_metadata(Some("https://auth.example.com/tenant-a"), authorize, token);
         assert!(matches!(
             validate_discovered_as_metadata(
                 &meta_wrong_issuer,
@@ -2516,14 +2508,7 @@ mod tests {
             Err(OAuthError::DiscoveryFailed(_))
         ));
 
-        let meta_missing_issuer = super::AuthorizationServerMetadata {
-            issuer: None,
-            authorization_endpoint: "https://auth.example.com/authorize".to_owned(),
-            token_endpoint: "https://auth.example.com/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let meta_missing_issuer = server_metadata(None, authorize, token);
         assert!(matches!(
             validate_discovered_as_metadata(&meta_missing_issuer, expected_issuer, mcp_is_https),
             Err(OAuthError::DiscoveryFailed(_))
@@ -2541,14 +2526,11 @@ mod tests {
             ),
             Err(OAuthError::DiscoveryFailed(_))
         ));
-        let meta_remote_http_token = super::AuthorizationServerMetadata {
-            issuer: Some("http://127.0.0.1:9000".to_owned()),
-            authorization_endpoint: "http://127.0.0.1:9000/authorize".to_owned(),
-            token_endpoint: "http://auth.example.com/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let meta_remote_http_token = server_metadata(
+            Some("http://127.0.0.1:9000"),
+            "http://127.0.0.1:9000/authorize",
+            "http://auth.example.com/token",
+        );
         assert!(
             matches!(
                 validate_discovered_as_metadata(
@@ -2560,27 +2542,17 @@ mod tests {
             ),
             "MCP local não pode aceitar token_endpoint remoto por HTTP em texto claro"
         );
-        let meta_local_loopback = super::AuthorizationServerMetadata {
-            issuer: Some("http://127.0.0.1:9000".to_owned()),
-            authorization_endpoint: "http://127.0.0.1:9000/authorize".to_owned(),
-            token_endpoint: "http://127.0.0.1:9000/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let meta_local_loopback = server_metadata(
+            Some("http://127.0.0.1:9000"),
+            "http://127.0.0.1:9000/authorize",
+            "http://127.0.0.1:9000/token",
+        );
         assert!(
             validate_discovered_as_metadata(&meta_local_loopback, "http://127.0.0.1:9000", false)
                 .is_ok(),
             "MCP http:// local deve aceitar token_endpoint em loopback"
         );
-        let meta_issuer_slash = super::AuthorizationServerMetadata {
-            issuer: Some("https://auth.example.com/tenant".to_owned()),
-            authorization_endpoint: "https://auth.example.com/authorize".to_owned(),
-            token_endpoint: "https://auth.example.com/token".to_owned(),
-            registration_endpoint: None,
-            client_id_metadata_document_supported: None,
-            code_challenge_methods_supported: None,
-        };
+        let meta_issuer_slash = server_metadata(Some("https://auth.example.com/tenant"), authorize, token);
         assert!(
             matches!(
                 validate_discovered_as_metadata(

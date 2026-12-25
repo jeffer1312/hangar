@@ -21,18 +21,39 @@ fn layers_at(root: &std::path::Path) -> Layers<'_> {
     }
 }
 
-struct Review;
-impl Model for Review {
-    fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
-        Box::pin(async {
-            Ok(Reply {
-                cost_usd: 0.1,
-                text: r#"[{"kind":"decision","ids":["origin"],"detail":"Conservar o prazo."}]"#
-                    .into(),
-            })
-        })
+fn config() -> Config {
+    Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() }
+}
+
+fn ctx<'a>(app: &'a Arc<MemoryState>, config: &'a Config, paths: &'a Paths, run_id: &'a str, generation: u64) -> Ctx<'a> {
+    Ctx {
+        st: app,
+        config,
+        me: "local",
+        run_id,
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths,
+        generation,
     }
 }
+
+/// Memória privada ligada, com a geração, o projeto `aaa…` e o acervo dele.
+fn private_app() -> (tempfile::TempDir, Arc<MemoryState>, Paths, u64, String, Store) {
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    (temp, app, paths, generation, project, store)
+}
+
+const REVIEW: &str = r#"[{"kind":"decision","ids":["origin"],"detail":"Conservar o prazo."}]"#;
 
 #[tokio::test]
 async fn dream_private_status_requires_project_consent_and_refuses_legacy_peer_writes() {
@@ -87,13 +108,7 @@ async fn dream_private_status_requires_project_consent_and_refuses_legacy_peer_w
 async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
     let _guard = TESTS.lock().await;
     for edited in [false, true] {
-        let temp = tempfile::tempdir().unwrap();
-        let app = state(temp.path());
-        let paths = Paths::of(&app);
-        let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-        let key = "a".repeat(64);
-        let project = format!("memory:{key}");
-        let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+        let (temp, app, paths, generation, project, store) = private_app();
         store
             .save(Draft {
                 id: Some("origin".into()),
@@ -108,30 +123,14 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
         saved.projects.insert(project.clone(), ProjectState { criteria_version: CRITERIA_VERSION, ..Default::default() });
         // Marca de faxina de uma nota que já saiu do acervo.
         saved.swept.insert(cursor(&project, "sumida"), 4);
-        let config = Config {
-            api_key: "teste".into(),
-            machine: "local".into(),
-            ..Config::default()
-        };
-        let ctx = Ctx {
-            st: &app,
-            config: &config,
-            me: "local",
-            run_id: "private-check",
-            now: chrono::DateTime::UNIX_EPOCH,
-            accounts: &[],
-            fallback: &[],
-            account_dirs: &[],
-            scrub: &str::to_string,
-            paths: &paths,
-            generation,
-        };
-        let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &Review)
+        let config = config();
+        let ctx = ctx(&app, &config, &paths, "private-check", generation);
+        let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &Says(REVIEW))
             .await
             .unwrap();
         assert_eq!(counts.unwrap().new, 1);
         assert!(
-            review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &Review)
+            review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &Says(REVIEW))
                 .await
                 .unwrap()
                 .is_none()
@@ -182,13 +181,7 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
 #[tokio::test]
 async fn dream_private_a_broken_note_or_layer_never_stops_the_review_of_the_project() {
     let _guard = TESTS.lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let app = state(temp.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let (_temp, app, paths, generation, project, store) = private_app();
     store
         .save(Draft { id: Some("origin".into()), title: "Prazo".into(), body: "Dois dias.".into(), ..Draft::default() })
         .unwrap();
@@ -202,21 +195,9 @@ async fn dream_private_a_broken_note_or_layer_never_stops_the_review_of_the_proj
     let mut saved = State::default();
     saved.projects.insert(project.clone(), ProjectState { criteria_version: CRITERIA_VERSION, ..Default::default() });
     saved.swept.insert(cursor(&project, "quebrada"), 4);
-    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "private-broken",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
-    let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &Review).await.unwrap();
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "private-broken", generation);
+    let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &Says(REVIEW)).await.unwrap();
     assert_eq!(counts.unwrap().new, 1);
     assert_eq!(saved.cursors.get(&cursor(&project, "origin")), Some(&1));
     // Consertada, a nota volta com a marca da faxina que já tinha.
@@ -258,13 +239,7 @@ async fn dream_private_reply_over_the_cap_leaves_the_notes_it_dropped_pending() 
         }
     }
     let _guard = TESTS.lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let app = state(temp.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let (_temp, app, paths, generation, project, store) = private_app();
     for n in 0..33 {
         store
             .save(Draft {
@@ -277,24 +252,8 @@ async fn dream_private_reply_over_the_cap_leaves_the_notes_it_dropped_pending() 
     }
     let mut saved = State::default();
     saved.projects.insert(project.clone(), Default::default());
-    let config = Config {
-        api_key: "teste".into(),
-        machine: "local".into(),
-        ..Config::default()
-    };
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "private-cap",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "private-cap", generation);
     let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &Long)
         .await
         .unwrap();
@@ -353,13 +312,7 @@ async fn dream_private_rejects_a_changed_source_without_advancing_the_cursor() {
         }
     }
     let _guard = TESTS.lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let app = state(temp.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let (_temp, app, paths, generation, project, store) = private_app();
     store
         .save(Draft {
             id: Some("origin".into()),
@@ -370,24 +323,8 @@ async fn dream_private_rejects_a_changed_source_without_advancing_the_cursor() {
         .unwrap();
     let mut saved = State::default();
     saved.projects.insert(project.clone(), Default::default());
-    let config = Config {
-        api_key: "teste".into(),
-        machine: "local".into(),
-        ..Config::default()
-    };
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "private-race",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "private-race", generation);
     let model = EditingModel(store);
     assert_eq!(
         review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model)
@@ -430,13 +367,7 @@ async fn dream_private_applies_the_rest_when_one_source_changed_and_one_item_was
         }
     }
     let _guard = TESTS.lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let app = state(temp.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let store = Store::new(&app.hangar_dir.join("memory/private").join(&key));
+    let (_temp, app, paths, generation, project, store) = private_app();
     for id in ["pronta", "mudou", "vizinha", "sumiu", "livre"] {
         store
             .save(Draft {
@@ -449,24 +380,8 @@ async fn dream_private_applies_the_rest_when_one_source_changed_and_one_item_was
     }
     let mut saved = State::default();
     saved.projects.insert(project.clone(), Default::default());
-    let config = Config {
-        api_key: "teste".into(),
-        machine: "local".into(),
-        ..Config::default()
-    };
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "partial-1",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "partial-1", generation);
     let model = EditsAndErrs(Store::new(store.path()));
     let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model).await.unwrap().unwrap();
     // A síntese e a nota aposentada; a mudada fica como a pessoa deixou.
@@ -499,10 +414,10 @@ async fn dream_private_applies_the_rest_when_one_source_changed_and_one_item_was
 }
 
 /// Responde sempre o mesmo texto.
-struct Says(&'static str);
-impl Model for Says {
+struct Says<T>(T);
+impl<T: AsRef<str> + Send + Sync> Model for Says<T> {
     fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
-        Box::pin(async { Ok(Reply { cost_usd: 0.1, text: self.0.into() }) })
+        Box::pin(async move { Ok(Reply { cost_usd: 0.1, text: self.0.as_ref().to_owned() }) })
     }
 }
 
@@ -512,13 +427,7 @@ const ALWAYS_WRONG: &str = r#"{"actions":[{"op":"apagar","id":"notes/errada"}],"
 #[tokio::test]
 async fn dream_private_a_note_the_model_always_gets_wrong_stops_being_paid_after_three_rounds() {
     let _guard = TESTS.lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let app = state(temp.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let (_temp, app, paths, generation, project, store) = private_app();
     let save = |revision: u64, body: &str| {
         store
             .save(Draft {
@@ -533,20 +442,8 @@ async fn dream_private_a_note_the_model_always_gets_wrong_stops_being_paid_after
     save(0, "Corpo.");
     let mut saved = State::default();
     saved.projects.insert(project.clone(), Default::default());
-    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "always-wrong",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "always-wrong", generation);
     let note = cursor(&project, "notes/errada");
     let model = Says(ALWAYS_WRONG);
     let error = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model).await.unwrap_err();
@@ -607,13 +504,7 @@ fn dream_private_a_refused_reply_that_names_no_read_note_counts_for_the_whole_ba
 #[tokio::test]
 async fn dream_private_undo_gives_the_dropped_count_back_with_the_cursors() {
     let _guard = TESTS.lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let app = state(temp.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let (_temp, app, paths, generation, project, store) = private_app();
     for id in ["errada", "pronta"] {
         store
             .save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: format!("Corpo de {id}."), ..Draft::default() })
@@ -624,20 +515,8 @@ async fn dream_private_undo_gives_the_dropped_count_back_with_the_cursors() {
     let mut saved = State::default();
     saved.projects.insert(project.clone(), ProjectState { criteria_version: CRITERIA_VERSION, ..Default::default() });
     saved.dropped.insert(note.clone(), before);
-    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "gave-up",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "gave-up", generation);
     let model = Says(
         r#"{"actions":[{"op":"apagar","id":"notes/errada"},{"op":"retire","id":"notes/pronta","reason":"Encerrada"}],"findings":[]}"#,
     );
@@ -657,13 +536,7 @@ const NOTHING: &str = r#"{"actions":[],"findings":[]}"#;
 #[tokio::test]
 async fn dream_private_new_criteria_reread_the_marked_notes_night_by_night_and_then_stop() {
     let _guard = TESTS.lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let app = state(temp.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let (_temp, app, paths, generation, project, store) = private_app();
     let mut marks: BTreeMap<String, usize> = BTreeMap::new();
     for n in 0..40 {
         let id = format!("notes/antiga-{n:02}");
@@ -683,20 +556,8 @@ async fn dream_private_new_criteria_reread_the_marked_notes_night_by_night_and_t
         "dropped": {(cursor(&project, "notes/antiga-00")): {"revision": 1, "rounds": 2}},
     }))
     .unwrap();
-    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "new-criteria",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "new-criteria", generation);
     let model = Says(NOTHING);
     let (mut nights, mut read) = (0, 0);
     while review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model).await.unwrap().is_some() {
@@ -717,35 +578,17 @@ async fn dream_private_new_criteria_reread_the_marked_notes_night_by_night_and_t
 #[tokio::test]
 async fn dream_private_a_run_from_before_the_new_criteria_is_still_undoable() {
     let _guard = TESTS.lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let app = state(temp.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let (_temp, app, paths, generation, project, store) = private_app();
     store
         .save(Draft { id: Some("origin".into()), title: "Prazo".into(), body: "Dois dias.".into(), ..Draft::default() })
         .unwrap();
     let mut saved = State::default();
     saved.projects.insert(project.clone(), ProjectState { criteria_version: CRITERIA_VERSION, ..Default::default() });
     saved.dropped.insert(cursor(&project, "origin"), Drops { revision: 1, rounds: 2 });
-    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
-    let old = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "old-criteria",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
+    let config = config();
+    let old = ctx(&app, &config, &paths, "old-criteria", generation);
     let new = Ctx { run_id: "new-criteria", ..old };
-    review(&old, &mut saved, &project, &Listed::new(), generation, 0, &Review).await.unwrap().unwrap();
+    review(&old, &mut saved, &project, &Listed::new(), generation, 0, &Says(REVIEW)).await.unwrap().unwrap();
     // A rodada acima passa a ser a de um critério anterior.
     saved.projects.get_mut(&project).unwrap().criteria_version = 0;
     let mut record = super::super::load_records(&paths, "old-criteria", None).unwrap().0.remove(0);
@@ -771,13 +614,7 @@ async fn dream_private_a_run_from_before_the_new_criteria_is_still_undoable() {
 #[tokio::test]
 async fn dream_private_trims_one_note_records_the_retired_one_and_undoes_both() {
     let _guard = TESTS.lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let app = state(temp.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let (_temp, app, paths, generation, project, store) = private_app();
     for (id, body) in [("mista", "Regra útil. Falta o build."), ("encerrada", "Entregue.")] {
         store
             .save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: body.into(), ..Draft::default() })
@@ -785,20 +622,8 @@ async fn dream_private_trims_one_note_records_the_retired_one_and_undoes_both() 
     }
     let mut saved = State::default();
     saved.projects.insert(project.clone(), Default::default());
-    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "trim-check",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "trim-check", generation);
     let model = Says(
         r#"{"actions":[
             {"op":"merge","keep_id":"notes/mista","absorb_ids":[],"title":"mista","body":"Regra útil."},
@@ -829,13 +654,7 @@ async fn dream_private_trims_one_note_records_the_retired_one_and_undoes_both() 
 #[tokio::test]
 async fn dream_private_a_layer_that_does_not_open_loses_only_what_would_go_to_it() {
     let _guard = TESTS.lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let app = state(temp.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let (_temp, app, paths, generation, project, store) = private_app();
     for id in ["regra", "vizinha"] {
         store
             .save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: format!("Corpo de {id}."), ..Draft::default() })
@@ -846,20 +665,8 @@ async fn dream_private_a_layer_that_does_not_open_loses_only_what_would_go_to_it
     std::fs::write(broken.path().join(".hangar"), "no lugar da pasta").unwrap();
     let mut saved = State::default();
     saved.projects.insert(project.clone(), Default::default());
-    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "closed-layer",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "closed-layer", generation);
     let model = Says(
         r#"{"actions":[
             {"op":"elevate","id":"notes/regra","layer":"pessoal"},
@@ -887,34 +694,12 @@ fn dream_private_an_unreadable_note_only_takes_its_own_id() {
 #[tokio::test]
 async fn memory_replication_preserves_the_review_without_feeding_it_back_into_dream() {
     let _guard = TESTS.lock().await;
-    let root = tempfile::tempdir().unwrap();
-    let app = state(root.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let origin = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let (root, app, paths, generation, project, origin) = private_app();
     let destination = Store::new(&root.path().join("notebook"));
     let mut saved = State::default();
     saved.projects.insert(project.clone(), Default::default());
-    let config = Config {
-        api_key: "teste".into(),
-        machine: "local".into(),
-        ..Config::default()
-    };
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "private-sync",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "private-sync", generation);
     let draft = Draft {
         id: Some("origin".into()),
         title: "Prazo".into(),
@@ -930,7 +715,7 @@ async fn memory_replication_preserves_the_review_without_feeding_it_back_into_dr
             ..draft.clone()
         })
         .unwrap();
-    let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &Review)
+    let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &Says(REVIEW))
         .await
         .unwrap()
         .unwrap();
@@ -1046,55 +831,42 @@ fn dream_private_uses_only_bounded_review_metadata_and_drops_it_on_manual_edit()
 
 #[tokio::test]
 async fn dream_private_consolidates_inbox_merges_links_shows_real_name_and_undoes() {
-    struct ConsolidateModel;
-    impl Model for ConsolidateModel {
-        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
-            Box::pin(async {
-                Ok(Reply {
-                    cost_usd: 0.12,
-                    text: json!({
-                        "actions": [
-                            {
-                                "op": "promote",
-                                "source_id": "inbox/ideia-cache",
-                                "target_kind": "decision",
-                                "topic": "cache-local",
-                                "title": "Usar cache local",
-                                "body": "Manter cache local com invalidação por mtime."
-                            },
-                            {
-                                "op": "merge",
-                                "keep_id": "solutions/probe-k8s",
-                                "absorb_ids": ["notes/probe-duplicada"],
-                                "title": "StartupProbe de 90s no Kubernetes",
-                                "body": "Configurar startupProbe com 90s para o worker PDF."
-                            },
-                            {
-                                "op": "link",
-                                "from_id": "solutions/probe-k8s",
-                                "to_id": "decisions/fixada",
-                                "reason": "Regra operacional relacionada"
-                            }
-                        ],
-                        "findings": []
-                    })
-                    .to_string(),
-                })
-            })
-        }
-    }
+    let model = Says(
+        json!({
+            "actions": [
+                {
+                    "op": "promote",
+                    "source_id": "inbox/ideia-cache",
+                    "target_kind": "decision",
+                    "topic": "cache-local",
+                    "title": "Usar cache local",
+                    "body": "Manter cache local com invalidação por mtime."
+                },
+                {
+                    "op": "merge",
+                    "keep_id": "solutions/probe-k8s",
+                    "absorb_ids": ["notes/probe-duplicada"],
+                    "title": "StartupProbe de 90s no Kubernetes",
+                    "body": "Configurar startupProbe com 90s para o worker PDF."
+                },
+                {
+                    "op": "link",
+                    "from_id": "solutions/probe-k8s",
+                    "to_id": "decisions/fixada",
+                    "reason": "Regra operacional relacionada"
+                }
+            ],
+            "findings": []
+        })
+        .to_string(),
+    );
 
     let _guard = TESTS.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let app = state(temp.path());
     let paths = Paths::of(&app);
-    Config {
-        api_key: "teste".into(),
-        machine: "local".into(),
-        ..Config::default()
-    }
-    .save(&paths.config())
-    .unwrap();
+    let config = config();
+    config.save(&paths.config()).unwrap();
     let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
 
     let repo = temp.path().join("hangar-dev");
@@ -1147,25 +919,8 @@ async fn dream_private_consolidates_inbox_merges_links_shows_real_name_and_undoe
 
     let mut saved = State::default();
     saved.projects.insert(project.clone(), Default::default());
-    let config = Config {
-        api_key: "teste".into(),
-        machine: "local".into(),
-        ..Config::default()
-    };
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "consolidate-1",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
-    let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &ConsolidateModel)
+    let ctx = ctx(&app, &config, &paths, "consolidate-1", generation);
+    let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model)
         .await
         .unwrap()
         .unwrap();
@@ -1201,37 +956,23 @@ async fn dream_private_consolidates_inbox_merges_links_shows_real_name_and_undoe
 
 #[tokio::test]
 async fn dream_private_promotion_never_overwrites_and_detail_hides_forgotten_notes() {
-    struct PromoteModel;
-    impl Model for PromoteModel {
-        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
-            Box::pin(async {
-                Ok(Reply {
-                    cost_usd: 0.1,
-                    text: json!({
-                        "actions": [{
-                            "op": "promote",
-                            "source_id": "inbox/ideia-cache",
-                            "target_kind": "decision",
-                            "topic": "cache-local",
-                            "title": "Usar cache local",
-                            "body": "Manter cache local com invalidação por mtime."
-                        }],
-                        "findings": []
-                    })
-                    .to_string(),
-                })
-            })
-        }
-    }
+    let model = Says(
+        json!({
+            "actions": [{
+                "op": "promote",
+                "source_id": "inbox/ideia-cache",
+                "target_kind": "decision",
+                "topic": "cache-local",
+                "title": "Usar cache local",
+                "body": "Manter cache local com invalidação por mtime."
+            }],
+            "findings": []
+        })
+        .to_string(),
+    );
 
     let _guard = TESTS.lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let app = state(temp.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let (_temp, app, paths, generation, project, store) = private_app();
     store
         .save(Draft {
             id: Some("decisions/cache-local".into()),
@@ -1249,25 +990,9 @@ async fn dream_private_promotion_never_overwrites_and_detail_hides_forgotten_not
     .unwrap();
     let mut saved = State::default();
     saved.projects.insert(project.clone(), Default::default());
-    let config = Config {
-        api_key: "teste".into(),
-        machine: "local".into(),
-        ..Config::default()
-    };
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "promote-1",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
-    let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &PromoteModel)
+    let config = config();
+    let ctx = ctx(&app, &config, &paths, "promote-1", generation);
+    let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model)
         .await
         .unwrap()
         .unwrap();
@@ -1293,18 +1018,6 @@ async fn dream_private_promotion_never_overwrites_and_detail_hides_forgotten_not
 
 #[test]
 fn dream_private_promotion_reuses_only_a_dream_revision_the_model_read() {
-    let source = |note: &Note| Source {
-        revision: note.revision,
-        pinned: note.pinned,
-        kind: kind_label(note.kind).to_owned(),
-        title: note.title.clone(),
-        body: note.body.clone(),
-        evidence: note.evidence.clone(),
-        updated_at: note.updated_at.to_rfc3339(),
-        links: note.links.clone(),
-        backlinks: note.backlinks.clone(),
-        truncated: false,
-    };
     let promote = [ConsolidationAction::Promote {
         source_id: "inbox/ideia".into(),
         target_kind: "decision".into(),
@@ -1350,9 +1063,9 @@ fn dream_private_promotion_reuses_only_a_dream_revision_the_model_read() {
         if broken {
             std::fs::write(dir.path().join(".git/refs/hangar/notes/decisions/cache-local/rev/1"), "1".repeat(40)).unwrap();
         }
-        let mut sources = BTreeMap::from([(inbox.id.clone(), source(&inbox))]);
+        let mut sources = BTreeMap::from([(inbox.id.clone(), source_of(&inbox))]);
         if read {
-            sources.insert(target.id.clone(), source(&target));
+            sources.insert(target.id.clone(), source_of(&target));
         }
         let mut live: BTreeMap<String, Note> = [inbox, target.clone()]
             .into_iter()
@@ -1401,18 +1114,7 @@ fn dream_private_refuses_an_action_whose_note_would_outgrow_the_store() {
             ..Draft::default()
         })
         .unwrap();
-    let sources = BTreeMap::from([(
-        inbox.id.clone(),
-        Source {
-            revision: inbox.revision,
-            pinned: false,
-            kind: "inbox".into(),
-            title: inbox.title.clone(),
-            body: inbox.body.clone(),
-            evidence: None,
-            ..Source::default()
-        },
-    )]);
+    let sources = BTreeMap::from([(inbox.id.clone(), source_of(&inbox))]);
     let mut live = BTreeMap::from([(inbox.id.clone(), inbox.clone())]);
     let mut change = super::super::place("local", "p", None, BTreeMap::new());
     let mut counts = NoteCounts::default();
@@ -1488,25 +1190,8 @@ fn dream_private_keeps_the_undo_reference_when_a_failed_write_cannot_be_reread()
 
 #[tokio::test]
 async fn dream_private_empty_review_keeps_the_previous_run_undoable() {
-    struct Empty;
-    impl Model for Empty {
-        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
-            Box::pin(async {
-                Ok(Reply {
-                    cost_usd: 0.1,
-                    text: r#"{"actions":[],"findings":[]}"#.into(),
-                })
-            })
-        }
-    }
     let _guard = TESTS.lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let app = state(temp.path());
-    let paths = Paths::of(&app);
-    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
-    let key = "a".repeat(64);
-    let project = format!("memory:{key}");
-    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let (_temp, app, paths, generation, project, store) = private_app();
     store
         .save(Draft {
             id: Some("origin".into()),
@@ -1518,30 +1203,14 @@ async fn dream_private_empty_review_keeps_the_previous_run_undoable() {
         .unwrap();
     let mut saved = State::default();
     saved.projects.insert(project.clone(), Default::default());
-    let config = Config {
-        api_key: "teste".into(),
-        machine: "local".into(),
-        ..Config::default()
-    };
-    let first = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "changed-1",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
+    let config = config();
+    let first = ctx(&app, &config, &paths, "changed-1", generation);
     let second = Ctx {
         run_id: "empty-2",
         ..first
     };
     assert_eq!(
-        review(&first, &mut saved, &project, &Listed::new(), generation, 0, &Review)
+        review(&first, &mut saved, &project, &Listed::new(), generation, 0, &Says(REVIEW))
             .await
             .unwrap()
             .unwrap()
@@ -1558,7 +1227,7 @@ async fn dream_private_empty_review_keeps_the_previous_run_undoable() {
         .unwrap();
     // A segunda rodada lê a nota nova e não muda nada: o Desfazer continua na primeira.
     assert_eq!(
-        review(&second, &mut saved, &project, &Listed::new(), generation, 0, &Empty)
+        review(&second, &mut saved, &project, &Listed::new(), generation, 0, &Says(NOTHING))
             .await
             .unwrap()
             .unwrap(),
@@ -1713,40 +1382,28 @@ fn dream_private_merge_keeps_links_added_earlier_in_the_batch() {
 #[tokio::test]
 async fn dream_private_elevates_to_the_layers_links_the_catalog_and_undoes_every_store() {
     use hangar_memory::layer::{self, Layer};
-    struct ElevateModel;
-    impl Model for ElevateModel {
-        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
-            Box::pin(async {
-                let elevate = |id: &str, layer: &str, topic: Option<&str>| {
-                    json!({"op":"elevate","id":id,"layer":layer,"topic":topic})
-                };
-                Ok(Reply {
-                    cost_usd: 0.1,
-                    text: json!({
-                        "actions": [
-                            elevate("decisions/emojis", "pessoal", None),
-                            elevate("notes/xwin", "conhecimento", Some("rust")),
-                            elevate("notes/sem-tema", "conhecimento", None),
-                            elevate("notes/repetida", "pessoal", None),
-                            {"op":"link","from_id":"solutions/k","to_id":"pessoal:decisions/regra-existente","reason":"Mesma regra"}
-                        ],
-                        "findings": []
-                    })
-                    .to_string(),
-                })
-            })
-        }
-    }
+    let elevate = |id: &str, layer: &str, topic: Option<&str>| {
+        json!({"op":"elevate","id":id,"layer":layer,"topic":topic})
+    };
+    let model = Says(
+        json!({
+            "actions": [
+                elevate("decisions/emojis", "pessoal", None),
+                elevate("notes/xwin", "conhecimento", Some("rust")),
+                elevate("notes/sem-tema", "conhecimento", None),
+                elevate("notes/repetida", "pessoal", None),
+                {"op":"link","from_id":"solutions/k","to_id":"pessoal:decisions/regra-existente","reason":"Mesma regra"}
+            ],
+            "findings": []
+        })
+        .to_string(),
+    );
 
     let _guard = TESTS.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let app = state(temp.path());
     let paths = Paths::of(&app);
-    let config = Config {
-        api_key: "teste".into(),
-        machine: "local".into(),
-        ..Config::default()
-    };
+    let config = config();
     config.save(&paths.config()).unwrap();
     let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
     let repo = temp.path().join("hangar-dev");
@@ -1777,20 +1434,8 @@ async fn dream_private_elevates_to_the_layers_links_the_catalog_and_undoes_every
 
     let mut saved = State::default();
     saved.projects.insert(project.clone(), Default::default());
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "elevate-1",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
-    let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &ElevateModel).await.unwrap().unwrap();
+    let ctx = ctx(&app, &config, &paths, "elevate-1", generation);
+    let counts = review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model).await.unwrap().unwrap();
     // As duas elevadas saem do projeto; a repetida e a ligada só ganham o link.
     assert_eq!(counts, NoteCounts { new: 3, changed: 2, removed: 2 });
     saved.save(&paths.state()).unwrap();
@@ -2046,7 +1691,7 @@ async fn dream_private_refuses_a_layer_target_changed_while_the_model_worked() {
     let temp = tempfile::tempdir().unwrap();
     let app = state(temp.path());
     let paths = Paths::of(&app);
-    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
+    let config = config();
     config.save(&paths.config()).unwrap();
     let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
     let repo = temp.path().join("app");
@@ -2067,19 +1712,7 @@ async fn dream_private_refuses_a_layer_target_changed_while_the_model_worked() {
 
     let mut saved = State::default();
     saved.projects.insert(project.clone(), Default::default());
-    let ctx = Ctx {
-        st: &app,
-        config: &config,
-        me: "local",
-        run_id: "edited-1",
-        now: chrono::DateTime::UNIX_EPOCH,
-        accounts: &[],
-        fallback: &[],
-        account_dirs: &[],
-        scrub: &str::to_string,
-        paths: &paths,
-        generation,
-    };
+    let ctx = ctx(&app, &config, &paths, "edited-1", generation);
     let model = EditsTheRule(memory_root.clone());
     assert!(review(&ctx, &mut saved, &project, &Listed::new(), generation, 0, &model).await.is_err());
     assert_eq!(store.get("notes/regra").unwrap().validity, Validity::Current);
@@ -2098,19 +1731,7 @@ fn dream_private_promotion_in_the_knowledge_layer_stays_in_the_source_topic() {
             ..Draft::default()
         })
         .unwrap();
-    let source = Source {
-        revision: entry.revision,
-        pinned: false,
-        kind: kind_label(entry.kind).to_owned(),
-        title: entry.title.clone(),
-        body: entry.body.clone(),
-        evidence: None,
-        updated_at: entry.updated_at.to_rfc3339(),
-        links: Vec::new(),
-        backlinks: Vec::new(),
-        truncated: false,
-    };
-    let sources = BTreeMap::from([(entry.id.clone(), source)]);
+    let sources = BTreeMap::from([(entry.id.clone(), source_of(&entry))]);
     let mut live = BTreeMap::from([(entry.id.clone(), entry)]);
     let mut change = super::super::place("local", "p", None, BTreeMap::new());
     let mut layers = layers_at(dir.path());

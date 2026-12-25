@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use axum::{
-    body::{Body, to_bytes},
+    body::Body,
     extract::ConnectInfo,
     http::{Request as Http, StatusCode},
 };
@@ -14,7 +14,7 @@ use tower::ServiceExt;
 use super::*;
 use crate::memory::{
     self,
-    tests::{headless, state},
+    tests::{answer, headless, state},
 };
 
 struct Machine {
@@ -86,12 +86,7 @@ impl Machine {
             ))
             .body(Body::from(body.to_string()))
             .unwrap();
-        let res = memory::router(self.st.clone()).oneshot(req).await.unwrap();
-        let status = res.status();
-        let data: Value =
-            serde_json::from_slice(&to_bytes(res.into_body(), 1024 * 1024).await.unwrap()).unwrap();
-        assert_eq!(status, expected, "{}", data["code"]);
-        data
+        answer(&memory::router(self.st.clone()), req, expected).await
     }
 
     async fn ok(&self, command: Value) -> Value {
@@ -106,12 +101,7 @@ impl Machine {
             ))
             .body(Body::from(body.to_string()))
             .unwrap();
-        let res = memory::router(self.st.clone()).oneshot(req).await.unwrap();
-        let status = res.status();
-        let data: Value =
-            serde_json::from_slice(&to_bytes(res.into_body(), 1024 * 1024).await.unwrap()).unwrap();
-        assert_eq!(status, expected, "{}", data["code"]);
-        data
+        answer(&memory::router(self.st.clone()), req, expected).await
     }
 
     async fn owner(&self, project: &str, command: Value) -> Value {

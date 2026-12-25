@@ -49,6 +49,16 @@ pub(super) fn state_with(home: &Path, host: TestHost) -> MemoryState {
     st
 }
 
+/// Envia o pedido, confere o status e devolve o corpo.
+pub(super) async fn answer(app: &Router, request: Request<Body>, expected: StatusCode) -> Value {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, expected, "{body}");
+    body
+}
+
 pub(super) async fn post(
     app: &Router,
     mut payload: Value,
@@ -65,16 +75,7 @@ pub(super) async fn post(
         payload["session"] = json!(NAME);
         payload["lifecycle_id"] = json!(format!("k:{KEY}"));
     }
-    let response = app
-        .clone()
-        .oneshot(request.body(Body::from(payload.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(status, expected, "{}", body["code"]);
-    body
+    answer(app, request.body(Body::from(payload.to_string())).unwrap(), expected).await
 }
 
 #[tokio::test]
@@ -634,12 +635,7 @@ pub(in crate::memory) async fn config_request(
             .body(Body::empty())
             .unwrap(),
     };
-    let response = app.clone().oneshot(req).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    let parsed: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(status, expected, "{}", parsed["code"]);
-    parsed
+    answer(app, req, expected).await
 }
 
 #[tokio::test]
@@ -954,35 +950,17 @@ async fn memory_http_claude_global_sources_and_import_routes_by_project() {
     .unwrap();
 
     // GET /api/memory/claude/sources lista os dois projetos descobertos nas duas contas.
-    let res = app
-        .clone()
-        .oneshot(
-            Request::get("/api/memory/claude/sources")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body: Value =
-        serde_json::from_slice(&to_bytes(res.into_body(), 128 * 1024).await.unwrap()).unwrap();
+    let sources = Request::get("/api/memory/claude/sources").body(Body::empty()).unwrap();
+    let body = answer(&app, sources, StatusCode::OK).await;
     let groups = body["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 2);
 
     // POST /api/memory/claude/import importa todos para as respectivas pastas legíveis.
-    let res = app
-        .clone()
-        .oneshot(
-            Request::post("/api/memory/claude/import")
-                .header("content-type", "application/json")
-                .body(Body::from(json!({"all": true}).to_string()))
-                .unwrap(),
-        )
-        .await
+    let import = Request::post("/api/memory/claude/import")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"all": true}).to_string()))
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let report: Value =
-        serde_json::from_slice(&to_bytes(res.into_body(), 128 * 1024).await.unwrap()).unwrap();
+    let report = answer(&app, import, StatusCode::OK).await;
     assert_eq!(report["imported_notes"], 2);
     assert_eq!(report["projects"].as_array().unwrap().len(), 2);
 
@@ -1021,16 +999,7 @@ async fn layer_post(app: &Router, payload: Value, agent: bool, expected: StatusC
     if agent {
         request = request.header("x-hangar-key", KEY).header("x-hangar-session", NAME);
     }
-    let response = app
-        .clone()
-        .oneshot(request.body(Body::from(payload.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(status, expected, "{body}");
-    body
+    answer(app, request.body(Body::from(payload.to_string())).unwrap(), expected).await
 }
 
 #[tokio::test]
@@ -1075,12 +1044,7 @@ async fn places(app: &Router, agent: bool, expected: StatusCode) -> Value {
     if agent {
         request = request.header("x-hangar-key", KEY).header("x-hangar-session", NAME);
     }
-    let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(status, expected, "{body}");
-    body
+    answer(app, request.body(Body::empty()).unwrap(), expected).await
 }
 
 fn place_note(title: &str) -> hangar_memory::store::Draft {
@@ -1218,16 +1182,7 @@ async fn place_post(app: &Router, payload: Value, from: Option<&str>, agent: boo
     if let Some(from) = from {
         request = request.extension(axum::extract::ConnectInfo(from.parse::<std::net::SocketAddr>().unwrap()));
     }
-    let response = app
-        .clone()
-        .oneshot(request.body(Body::from(payload.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(status, expected, "{body}");
-    body
+    answer(app, request.body(Body::from(payload.to_string())).unwrap(), expected).await
 }
 
 /// Projeto `alpha` com as notas dadas, gravadas sem sessão; devolve o estado e o id do projeto.
@@ -1484,9 +1439,7 @@ async fn memory_place_share_creates_the_team_draft_and_asks_before_replacing() {
         .extension(axum::extract::ConnectInfo("127.0.0.1:2200".parse::<std::net::SocketAddr>().unwrap()))
         .body(Body::from(json!({"command":"drafts"}).to_string()))
         .unwrap();
-    let response = api.clone().oneshot(drafts).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let drafts: Value = serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    let drafts = answer(&api, drafts, StatusCode::OK).await;
     let mine = drafts["drafts"].as_array().unwrap().iter().find(|d| d["project"] == project).unwrap();
     assert_eq!(mine["draft"]["title"], "Fila");
     assert_eq!(mine["draft"]["body"], "Corpo de Fila.");
@@ -1622,9 +1575,7 @@ async fn memory_place_share_keeps_the_agent_that_wrote_the_summary() {
         .extension(axum::extract::ConnectInfo("127.0.0.1:2200".parse::<std::net::SocketAddr>().unwrap()))
         .body(Body::from(json!({"command":"drafts"}).to_string()))
         .unwrap();
-    let response = api.clone().oneshot(drafts).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let drafts: Value = serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    let drafts = answer(&api, drafts, StatusCode::OK).await;
     let mine = drafts["drafts"].as_array().unwrap().iter().find(|d| d["project"] == project).unwrap();
     assert_eq!(mine["source"], "codex", "{mine}");
 }

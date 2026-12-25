@@ -328,7 +328,6 @@ pub(crate) async fn forward_to_local(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{CreateWebhook, WebhookScope};
     use axum::routing::post;
     use tempfile::tempdir;
     use tower::ServiceExt;
@@ -360,17 +359,10 @@ mod tests {
         store.set_hook_host(Some("casa--hook.acme.hangar.dev.br".to_owned()));
 
         let created = store
-            .create(CreateWebhook {
-                name: "Stripe local".to_owned(),
-                port,
-                target_path: "/api/webhooks/stripe".to_owned(),
-                scope: WebhookScope::Machine,
-                session_name: None,
-                allowed_methods: vec!["POST".to_owned()],
-                rate_limit_per_min: Some(10),
-                max_body_bytes: None,
-                allowed_ips: vec!["54.187.205.0/24".to_owned()],
-            })
+            .create(serde_json::from_value(serde_json::json!({
+                "name": "Stripe local", "port": port, "target_path": "/api/webhooks/stripe",
+                "allowed_methods": ["POST"], "rate_limit_per_min": 10, "allowed_ips": ["54.187.205.0/24"],
+            })).unwrap())
             .unwrap();
         assert_eq!(created.url.as_deref(), Some(format!("https://casa--hook.acme.hangar.dev.br/{}", created.token).as_str()));
 
@@ -463,17 +455,7 @@ mod tests {
 
         let store = Arc::new(Webhooks::in_memory());
         let created = store
-            .create(CreateWebhook {
-                name: "Offline".to_owned(),
-                port: dead_port,
-                target_path: String::new(),
-                scope: WebhookScope::Session,
-                session_name: Some("sess-1".to_owned()),
-                allowed_methods: Vec::new(),
-                rate_limit_per_min: None,
-                max_body_bytes: None,
-                allowed_ips: Vec::new(),
-            })
+            .create(serde_json::from_value(serde_json::json!({"name": "Offline", "port": dead_port, "scope": "session", "session_name": "sess-1"})).unwrap())
             .unwrap();
 
         let app = router(store.clone());
@@ -500,17 +482,7 @@ mod tests {
         let store = Webhooks::in_memory();
         for port in [0, 8765, 8766, 8768, 8769, 8770, 8317, 18080, 18443] {
             let err = store
-                .create(CreateWebhook {
-                    name: "Bad".to_owned(),
-                    port,
-                    target_path: String::new(),
-                    scope: WebhookScope::Machine,
-                    session_name: None,
-                    allowed_methods: Vec::new(),
-                    rate_limit_per_min: None,
-                    max_body_bytes: None,
-                    allowed_ips: Vec::new(),
-                })
+                .create(serde_json::from_value(serde_json::json!({"name": "Bad", "port": port})).unwrap())
                 .unwrap_err();
             assert_eq!(err.code, "erro_webhook_porta_reservada", "port={port}");
         }

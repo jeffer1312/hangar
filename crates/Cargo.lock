@@ -2396,7 +2396,6 @@ dependencies = [
  "libc",
  "proptest",
  "regex",
- "reqwest",
  "ring",
  "serde",
  "serde-saphyr",

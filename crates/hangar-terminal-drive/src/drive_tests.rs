@@ -937,7 +937,7 @@ proptest::proptest! {
     }
 }
 
-fn bind_observed(target: &OtherTarget, pending: PendingInteraction) -> (InteractionStore, String) {
+pub(super) fn bind_observed(target: &OtherTarget, pending: PendingInteraction) -> (InteractionStore, String) {
     let store = InteractionStore::default();
     let bound = InteractionBinding {
         key: target.key.clone(),

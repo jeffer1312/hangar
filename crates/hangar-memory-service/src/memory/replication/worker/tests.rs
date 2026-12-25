@@ -173,6 +173,15 @@ impl Machine {
     }
 }
 
+/// Duas máquinas com a rota de cada uma para a outra.
+async fn fleet() -> (Machine, Machine) {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    (a, b)
+}
+
 async fn pair(a: &Machine, b: &Machine, relay: Option<&str>) {
     // O vínculo nasce pela frota; depois cada teste volta às rotas que tinha.
     let routes = [
@@ -201,10 +210,7 @@ async fn pair(a: &Machine, b: &Machine, relay: Option<&str>) {
 
 #[tokio::test]
 async fn only_fleet_machines_link_and_exchange() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     a.send(
         json!({"op":"status"}),
         "192.0.2.5:8811",
@@ -245,10 +251,7 @@ async fn only_fleet_machines_link_and_exchange() {
 
 #[tokio::test]
 async fn only_a_batch_with_changes_wakes_the_semantic_index() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     pair(&a, &b, None).await;
     let id = a.save();
     b.st.embeddings.take_wake();
@@ -578,10 +581,7 @@ async fn missing_ticket_rebuilds_the_batch_without_forgotten_content() {
 
 #[tokio::test]
 async fn fleet_machines_link_every_scope_without_approval() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     let id = a.save();
     let personal = hangar_memory::layer::open(&a.root(), hangar_memory::layer::Layer::Personal)
         .unwrap()
@@ -634,10 +634,7 @@ async fn fleet_machines_link_every_scope_without_approval() {
 
 #[tokio::test]
 async fn an_unreadable_approval_of_another_link_does_not_undo_a_delivered_batch() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, _b) = fleet().await;
     a.save();
     hangar_memory::layer::open(&a.root(), hangar_memory::layer::Layer::Personal)
         .unwrap()
@@ -668,10 +665,7 @@ async fn an_unreadable_approval_of_another_link_does_not_undo_a_delivered_batch(
 
 #[tokio::test]
 async fn an_unreadable_approval_stops_only_its_link_and_is_neither_dropped_nor_rewritten() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     a.save();
     link_fleet(&a.st, a.generation()).await.unwrap();
     let stopped = a.link();
@@ -698,10 +692,7 @@ async fn an_unreadable_approval_stops_only_its_link_and_is_neither_dropped_nor_r
 
 #[tokio::test]
 async fn a_scope_that_cannot_be_linked_does_not_hold_back_the_others() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, _b) = fleet().await;
     agent_project(&a, "um");
     agent_project(&a, "outro");
     let projects = project::list_projects(&a.root()).unwrap();
@@ -927,10 +918,7 @@ async fn places_names_the_note_refused_only_while_its_link_exists() {
 
 #[tokio::test]
 async fn a_scope_paused_on_the_other_machine_does_not_hold_back_the_rest() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     a.save();
     for name in ["outro", "mais-um"] {
         let id = hangar_core::ids::sha256_hex(name.as_bytes());
@@ -963,10 +951,7 @@ async fn a_scope_paused_on_the_other_machine_does_not_hold_back_the_rest() {
 
 #[tokio::test]
 async fn machines_offering_the_same_scope_at_once_end_on_one_channel() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     a.save();
     b.store()
         .save(Draft {
@@ -990,10 +975,7 @@ async fn machines_offering_the_same_scope_at_once_end_on_one_channel() {
 
 #[tokio::test]
 async fn the_relay_chosen_for_a_machine_reaches_every_scope_linked_to_it() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, _b) = fleet().await;
     a.save();
     let lote = |name: &str| {
         let id = hangar_core::ids::sha256_hex(name.as_bytes());
@@ -1041,10 +1023,7 @@ async fn the_relay_chosen_for_a_machine_reaches_every_scope_linked_to_it() {
 
 #[tokio::test]
 async fn after_the_update_a_machine_with_the_memory_on_sends_its_choices() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     configure(&a, json!({"enabled":true,"summary":"manual"})).await;
     configure(&b, json!({"enabled":true,"summary":"session"})).await;
     // Como na primeira volta depois da atualização: ninguém tem carimbo ainda.
@@ -1060,10 +1039,7 @@ async fn after_the_update_a_machine_with_the_memory_on_sends_its_choices() {
 
 #[tokio::test]
 async fn a_choice_made_before_the_update_loses_to_one_made_after_it() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     configure(&a, json!({"enabled":true,"summary":"manual"})).await;
     configure(&b, json!({"enabled":true,"summary":"session"})).await;
     // A outra máquina volta da atualização sem carimbo, depois da escolha feita aqui.
@@ -1113,10 +1089,7 @@ async fn a_choice_received_from_one_machine_goes_on_unchanged_to_the_next() {
 
 #[tokio::test]
 async fn a_choice_made_where_the_reserve_did_not_apply_keeps_it_on_the_other_machine() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     configure(
         &a,
         json!({"enabled":true,"summary":"manual",
@@ -1173,10 +1146,7 @@ async fn configure(machine: &Machine, change: Value) {
 
 #[tokio::test]
 async fn memory_choices_made_on_one_machine_reach_the_other() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     configure(
         &a,
         json!({"enabled":true,"summary":"manual","summary_model":"haiku",
@@ -1210,10 +1180,7 @@ async fn memory_choices_made_on_one_machine_reach_the_other() {
 
 #[tokio::test]
 async fn the_effort_travels_and_a_machine_that_does_not_know_it_does_not_erase_it() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     let effort = |m: &Machine| settings::read(&m.st.hangar_dir).unwrap().summary_effort;
     configure(&a, json!({"enabled":true,"summary":"manual","summary_effort":"high"})).await;
     crate::memory::shared::push(&a.st).await.unwrap();
@@ -1278,10 +1245,7 @@ async fn a_machine_updated_later_still_receives_the_effort() {
 
 #[tokio::test]
 async fn a_change_cut_before_its_stamp_leaves_the_effort_of_the_current_one() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     let stamp = a.st.hangar_dir.join("memory/settings-sync.json");
     configure(&a, json!({"enabled":true,"summary":"manual","summary_effort":"high"})).await;
     let before = fs::read(&stamp).unwrap();
@@ -1294,10 +1258,7 @@ async fn a_change_cut_before_its_stamp_leaves_the_effort_of_the_current_one() {
 
 #[tokio::test]
 async fn choices_made_in_the_same_millisecond_end_equal_on_both_machines() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     configure(&a, json!({"enabled":true,"summary":"manual"})).await;
     configure(&b, json!({"enabled":true,"summary":"session"})).await;
     for machine in [&a, &b] {
@@ -1318,10 +1279,7 @@ async fn choices_made_in_the_same_millisecond_end_equal_on_both_machines() {
 
 #[tokio::test]
 async fn meaning_search_chosen_on_one_machine_waits_for_the_key_on_the_other() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     configure(&a, json!({"enabled":true})).await;
     // A outra máquina não tem a chave do OpenRouter: a escolha fica guardada para quando tiver.
     settings::set_semantic_all(&a.st.hangar_dir, true, true).unwrap();
@@ -1389,10 +1347,7 @@ async fn a_forgotten_scope_is_not_recreated_by_a_batch_from_the_other_machine() 
 
 #[tokio::test]
 async fn an_offer_for_a_forgotten_scope_is_refused_and_registers_nothing() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     a.save();
     hangar_memory::forget::add(&b.root(), &[a.scope.clone()]).unwrap();
     link_fleet(&a.st, a.generation()).await.unwrap();
@@ -1405,10 +1360,7 @@ async fn an_offer_for_a_forgotten_scope_is_refused_and_registers_nothing() {
 
 #[tokio::test]
 async fn the_fleet_loop_does_not_offer_a_forgotten_scope() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    a.connect(&b);
-    b.connect(&a);
+    let (a, b) = fleet().await;
     a.save();
     hangar_memory::forget::add(&a.root(), &[a.scope.clone()]).unwrap();
     link_fleet(&a.st, a.generation()).await.unwrap();
