@@ -2030,7 +2030,7 @@ zero, uma depois da outra, na mesma máquina do GitHub (run 51742401202, uma rod
 Só vale comparar builds na mesma máquina: com o LTO completo, o `hangar-server` levou de 15 a 33 min no Linux da `main` no
 mesmo dia (runs 51739258900 e 51707852762).
 
-O servidor não ficou mais lento (run 51764591719). Os dois binários e uma cópia do completo, que mostra o ruído, subiram
+A velocidade do servidor ficou praticamente igual: subir no Linux piorou 2%, abrir conversa melhorou (run 51764591719). Os dois binários e uma cópia do completo, que mostra o ruído, subiram
 alternados na mesma máquina, 40 vezes cada, com 311 conversas geradas. Diferença mediana do `thin` contra o completo:
 
 | | Linux | Windows |
