@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, type ReactElement } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { LegendList } from '@legendapp/list/react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { knownFilter, OFFER_ALL, OFFER_FREE, offerEntries, offerFilters, offerPay, offerRoutes, type ModelOffer, type OfferedRow, type OfferEntry } from '@hangar/core';
+import { knownFilter, OFFER_ALL, OFFER_FREE, offerEntries, offerFilters, offerPay, offerRouteName, offerRoutes, type ModelOffer, type OfferedRow, type OfferEntry } from '@hangar/core';
 import { intlLocale } from '@hangar/core/src/i18n';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Empty } from '../../chat/SessionSettingsParts';
@@ -57,7 +57,7 @@ export function OpenCodeOffers<R extends Row, X extends { key: string }>({ rows,
   const recents = opened.current;
   const filter = filtered ? knownFilter(rows, saved) : OFFER_ALL;
   const filters = useMemo(() => offerFilters(rows), [rows]);
-  const entries = useMemo(() => offerEntries(rows, { filter, query, favorites, recents, family, older, elsewhere: filter === OFFER_ALL ? 0 : tail?.length }), [rows, filter, query, favorites, recents, family, older, tail]);
+  const entries = useMemo(() => offerEntries(rows, { filter, query, favorites, recents, family, older, elsewhere: filter === OFFER_ALL ? 0 : tail?.length, mixed: !filtered }), [rows, filter, query, favorites, recents, family, older, tail, filtered]);
   const data = useMemo((): (OfferEntry<R> | { kind: 'extra'; key: string; entry: X })[] => {
     const extra = (list: X[] | undefined) => (list ?? []).map((entry) => ({ kind: 'extra' as const, key: `extra:${entry.key}`, entry }));
     return [...extra(head), ...entries, ...(filter === OFFER_ALL ? extra(tail) : [])];
@@ -138,7 +138,9 @@ export function OpenCodeOffers<R extends Row, X extends { key: string }>({ rows,
 }
 
 /** Por onde usar o modelo escolhido; some quando só um provedor o oferece. */
-export function OfferRoutes<R extends Row>({ rows, id, locked = false, onPick }: { rows: R[]; id: string; locked?: boolean; onPick: (row: R) => void }) {
+export function OfferRoutes<R extends Row>({ rows, id, locked = false, confirms = false, onPick }: { rows: R[]; id: string; locked?: boolean;
+  /** Tocar no provedor já marcado também escolhe: confirma e fecha a lista. */
+  confirms?: boolean; onPick: (row: R) => void }) {
   const routes = offerRoutes(rows, id);
   if (routes.length < 2) return null;
   return <View style={styles.routes} accessibilityRole="radiogroup" accessibilityLabel={m.model_picker_via()}>
@@ -146,10 +148,11 @@ export function OfferRoutes<R extends Row>({ rows, id, locked = false, onPick }:
     <ScrollView horizontal contentContainerStyle={styles.routesContent} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
       {routes.map((row) => {
         const on = row.id === id;
-        return <Pressable key={row.id} disabled={locked || row.disabled} onPress={() => { if (!on) { haptic.selection(); onPick(row as R); } }} accessibilityRole="radio"
-          accessibilityLabel={[row.offer.provider_name, payText(row.offer)].filter(Boolean).join(', ')} accessibilityState={{ selected: on, checked: on, disabled: locked || !!row.disabled }}
+        const name = offerRouteName(row, routes);
+        return <Pressable key={row.id} disabled={locked || row.disabled} onPress={() => { if (!on || confirms) { haptic.selection(); onPick(row as R); } }} accessibilityRole="radio"
+          accessibilityLabel={[name, payText(row.offer)].filter(Boolean).join(', ')} accessibilityState={{ selected: on, checked: on, disabled: locked || !!row.disabled }}
           style={({ pressed }) => [styles.route, on && styles.routeOn, (pressed || locked) && rowStyles.pressed]}>
-          <Text style={[styles.filterText, on && rowStyles.labelOn]} numberOfLines={1}>{row.offer.provider_name}</Text>
+          <Text style={[styles.filterText, on && rowStyles.labelOn]} numberOfLines={1}>{name}</Text>
           <Pay offer={row.offer} strong={on} />
         </Pressable>;
       })}

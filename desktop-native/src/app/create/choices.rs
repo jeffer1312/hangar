@@ -1132,9 +1132,10 @@ impl NewSession {
         };
         let routes: Vec<&offers::Offered> = found.iter().flat_map(|found| offers::routes(found, &self.model).into_iter().map(|n| &found[n])).collect();
         let priced = routes.iter().any(|route| offers::priced(&route.offer));
-        let routes = routes.into_iter().map(|route| {
+        let names = offers::route_names(&routes.iter().map(|route| (route.id.as_str(), &route.offer)).collect::<Vec<_>>());
+        let routes = routes.into_iter().zip(names).map(|(route, name)| {
             let id = route.id.clone();
-            offers::route_row("new-chat", &route.id, &route.offer, route.id == self.model).disabled(self.creating)
+            offers::route_row("new-chat", &route.id, name, &route.offer, route.id == self.model).disabled(self.creating)
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_model(&id, window, cx))).into_any_element()
         }).collect();
         let reasoning = picker::side_view(model_label, routes, priced, efforts);

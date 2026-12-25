@@ -40,11 +40,18 @@ it('mostra o provedor como título e escolhe pelo id do modelo', async () => {
 
 it('com dois provedores, o toque no modelo ainda deixa escolher por qual usar', async () => {
   const offer = (provider: string, price: [number, number]) => ({ provider, provider_name: provider, same: 'luna', price });
-  const { container, onPick } = await mount(vi.fn(), [items[0], { id: 'a/luna', label: 'Luna', selected: true, offer: offer('a', [1, 2]) }, { id: 'b/luna', label: 'Luna', offer: offer('b', [3, 4]) }]);
+  const { container, onPick } = await mount(vi.fn(), [items[0], { id: 'a/luna', label: 'Luna', offer: offer('a', [1, 2]) }, { id: 'b/luna', label: 'Luna', offer: offer('b', [3, 4]) }]);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Luna, a, US$ 1 / 2"]')!.click());
   expect(onPick).toHaveBeenLastCalledWith('a/luna', false);
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="b, US$ 3 / 4"]')!.click());
-  expect(onPick).toHaveBeenLastCalledWith('b/luna', true);
+});
+
+it('o provedor marcado ou outro, tocado em "Usar por", conclui a escolha', async () => {
+  const offer = (provider: string, price: [number, number]) => ({ provider, provider_name: provider, same: 'luna', price });
+  const { container, onPick } = await mount(vi.fn(), [{ id: 'a/luna', label: 'Luna', selected: true, offer: offer('a', [1, 2]) }, { id: 'b/luna', label: 'Luna', offer: offer('b', [3, 4]) }]);
+  for (const [label, id] of [['a, US$ 1 / 2', 'a/luna'], ['b, US$ 3 / 4', 'b/luna']]) {
+    await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+    expect(onPick).toHaveBeenLastCalledWith(id, true);
+  }
 });
 
 it('a estrela põe e tira o modelo dos favoritos, sem escolher', async () => {

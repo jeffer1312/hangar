@@ -48,8 +48,8 @@ export function OpenCodeModelList({ items, onPick, style }: {
         autoCorrect={false} autoCapitalize="none" returnKeyType="search" style={styles.searchInput} />
     </View>
     {offered ? <>
-      <OpenCodeOffers rows={offered} query={query} filtered isOn={(row) => !!row.selected} onPick={(row) => onPick(row.id, offerRoutes(offered, row.id).length < 2)} head={entries} renderExtra={(entry) => renderEntry({ item: entry })} />
-      {chosen ? <OfferRoutes rows={offered} id={chosen.id} onPick={(row) => onPick(row.id, true)} /> : null}
+      <OpenCodeOffers rows={offered} query={query} filtered isOn={(row) => !!row.selected} onPick={(row) => onPick(row.id, !!row.selected || offerRoutes(offered, row.id).length < 2)} head={entries} renderExtra={(entry) => renderEntry({ item: entry })} />
+      {chosen ? <OfferRoutes rows={offered} id={chosen.id} confirms onPick={(row) => onPick(row.id, true)} /> : null}
     </> : entries.length ? <LegendList style={styles.list} data={entries} keyExtractor={(entry) => entry.key} renderItem={renderEntry}
       getItemType={(entry) => entry.kind} estimatedItemSize={48} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" />
       : <Text style={styles.empty}>{query.trim() ? m.native_ctl_no_results() : m.comum_nenhum_modelo()}</Text>}

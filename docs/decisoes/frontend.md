@@ -2793,7 +2793,9 @@ Decisão:
   porque tem o próprio. O filtro fica guardado por aparelho; o de um provedor que saiu volta a "Todos". A busca obedece a ele e, sem
   resultado, oferece procurar em todos, contando também os outros agentes. Na busca que junta agentes, o da conversa vem antes, para
   o Enter não levá-la embora, e a linha diz o provedor.
-- **Preço zerado fora do provedor `opencode` não é grátis:** num login por assinatura ele vem zerado, então a linha fica sem rótulo.
+- **O provedor da pessoa vence o preferido.** Buscar pelo nome dele, a estrela e o recente usam o provedor pedido, marcado ou usado.
+- **Preço zerado fora do provedor `opencode` não é grátis:** num login por assinatura ele vem zerado, então a linha fica sem rótulo,
+  mas vem antes do que é cobrado por uso.
 - **Onde moram as regras.** `packages/core/src/openCodeOffers.ts` e `desktop-native/src/app/controls/offers.rs`, com os mesmos casos de
   teste. Valem na conversa aberta e na nova, nos dois apps, e no celular também no formulário de Nova sessão.
 - **Servidor antigo** não manda o `offer`, e a lista por provedor continua.

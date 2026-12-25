@@ -264,6 +264,7 @@ export function ConversationTransfer({
     : '';
 
   const pickModel = (id: string) => {
+    if (id === model) return;
     if (!chosen || busy) return;
     setModel(id);
     setEffort(models.find(row => modelKey(chosen.harness, row) === id)?.default_effort ?? '');

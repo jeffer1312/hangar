@@ -120,6 +120,7 @@ pub(in crate::app) fn remember(id: &str, runtime: &tokio::runtime::Handle) {
     });
 }
 
+/// Preço zerado de outro provedor costuma ser login por assinatura: vem antes do que é cobrado por uso.
 fn rank(offer: &ModelOffer) -> f64 {
     if offer.free { return 0.; }
     if offer.provider == GO { return 1.; }
@@ -201,33 +202,35 @@ pub(in crate::app) fn narrowed(rows: &[Offered], state: &State) -> bool { known_
 pub(in crate::app) fn lines(rows: &[Offered], state: &State, filtered: bool, query: &str, favorites: &[String], elsewhere: usize) -> Vec<Line> {
     let words = search_words(query);
     let filter = if filtered { known_filter(rows, &state.filter) } else { ALL };
-    let hits: Vec<Merged> = merge(rows).into_iter().filter(|model| words.is_empty() || {
-        let mut text = format!("{} {}", model.label, model.family);
-        for &n in &model.all { text.push_str(&format!(" {} {} {}", rows[n].label, rows[n].offer.provider_name, rows[n].id)); }
-        let text = fold_text(&text);
-        words.iter().all(|word| text.contains(word.as_str()))
-    }).collect();
+    // Na lista que mistura agentes a busca também acha pelo nome deste.
+    let finds = |text: &str| words.iter().all(|word| text.contains(word.as_str()) || (!filtered && word.len() > 3 && "opencode".starts_with(word.as_str())));
+    let route_text = |model: &Merged, n: usize| fold_text(&format!("{} {} {} {} {}", model.label, model.family, rows[n].label, rows[n].offer.provider_name, rows[n].id));
+    let hits: Vec<Merged> = merge(rows).into_iter()
+        .filter(|model| words.is_empty() || finds(&model.all.iter().map(|&n| route_text(model, n)).collect::<Vec<_>>().join(" "))).collect();
     let found = hits.len() + elsewhere;
     let pool: Vec<Merged> = hits.into_iter().filter_map(|mut model| {
         model.routes = model.all.iter().copied().filter(|&n| within(&rows[n].offer, filter)).collect();
+        // Quem busca pelo provedor quer o modelo por ele, e não pelo preferido.
+        if !words.is_empty() { model.routes = narrow(&model.routes, |n| finds(&route_text(&model, n))); }
         (!model.routes.is_empty()).then_some(model)
     }).collect();
     let line = |model: &Merged, nested: bool| Line { title: None, row: Row::Model { label: model.label.clone(), routes: model.routes.clone(), all: model.all.clone(), nested } };
     if pool.is_empty() { return if found > 0 { vec![Line { title: None, row: Row::SearchAll(found) }] } else { Vec::new() }; }
     if !words.is_empty() || pool.len() <= FLAT_MAX { return pool.iter().map(|model| line(model, false)).collect(); }
-    let holding = |ids: &[String], skip: &[usize]| {
-        let mut out: Vec<usize> = Vec::new();
-        for id in ids {
-            if let Some(at) = pool.iter().position(|model| model.all.iter().any(|&n| rows[n].id == *id)) && !skip.contains(&at) && !out.contains(&at) { out.push(at); }
-        }
-        out
-    };
-    let starred = holding(favorites, &[]);
-    let mut recent = holding(&state.recents, &starred);
-    recent.truncate(RECENTS);
+    let mut taken: HashSet<usize> = HashSet::new();
     let mut out = Vec::new();
-    for (block, list) in [(Block::Favorites, starred), (Block::Recents, recent)] {
-        out.extend(list.into_iter().enumerate().map(|(n, at)| Line { title: (n == 0).then_some(block), ..line(&pool[at], false) }));
+    for (block, ids, most) in [(Block::Favorites, favorites, usize::MAX), (Block::Recents, state.recents.as_slice(), RECENTS)] {
+        let mut title = Some(block);
+        let mut left = most;
+        for id in ids {
+            let Some(at) = pool.iter().position(|model| model.all.iter().any(|&n| rows[n].id == *id)).filter(|_| left > 0) else { continue };
+            if !taken.insert(at) { continue; }
+            left -= 1;
+            // O provedor marcado ou usado vem antes do preferido; os outros ficam, para a linha achar o que está em uso.
+            let mut routes = pool[at].routes.clone();
+            routes.sort_by_key(|&n| if block == Block::Favorites { !favorites.contains(&rows[n].id) } else { rows[n].id != *id });
+            out.push(Line { title: title.take(), row: Row::Model { label: pool[at].label.clone(), routes, all: pool[at].all.clone(), nested: false } });
+        }
     }
     let mut title = Some(Block::Families);
     for list in pool.chunk_by(|a, b| a.family == b.family) {
@@ -241,6 +244,20 @@ pub(in crate::app) fn lines(rows: &[Offered], state: &State, filtered: bool, que
         if shown < list.len() { out.push(Line { title: None, row: Row::Older(list.len() - shown) }); }
     }
     out
+}
+
+/// Só os provedores que `keep` quer; sem nenhum, ficam todos.
+fn narrow(routes: &[usize], keep: impl Fn(usize) -> bool) -> Vec<usize> {
+    let kept: Vec<usize> = routes.iter().copied().filter(|&n| keep(n)).collect();
+    if kept.is_empty() { routes.to_vec() } else { kept }
+}
+
+/// Os nomes em "Usar por", com o id do modelo quando um provedor oferece dois com o mesmo nome.
+pub(in crate::app) fn route_names(routes: &[(&str, &ModelOffer)]) -> Vec<String> {
+    routes.iter().map(|(id, offer)| {
+        let twin = routes.iter().any(|(other, o)| other != id && o.provider == offer.provider && o.free == offer.free);
+        if twin { format!("{} · {}", offer.provider_name, id.split_once('/').map_or(*id, |(_, model)| model)) } else { offer.provider_name.clone() }
+    }).collect()
 }
 
 /// O nome sem a família da frente: "Opus 5.6" na de Claude.
@@ -349,11 +366,11 @@ pub(in crate::app) fn filter_button(slot: &str, filter: &Filter, cx: &App) -> Bu
 pub(in crate::app) fn filters_view(buttons: Vec<Button>) -> Div { div().flex_none().flex().flex_wrap().gap(px(4.)).px(px(4.)).pb(px(6.)).children(buttons) }
 
 /// Um provedor do modelo em foco, na coluna ao lado.
-pub(in crate::app) fn route_row(slot: &str, id: &str, offer: &ModelOffer, on: bool) -> Button {
+pub(in crate::app) fn route_row(slot: &str, id: &str, name: String, offer: &ModelOffer, on: bool) -> Button {
     popup::row(SharedString::from(format!("{slot}-route-{id}")), false).py(px(7.)).aria_selected(on)
         .child(div().w_full().flex().items_center().gap(px(8.))
             .child(div().flex_none().size(px(14.)).rounded_full().map(|el| if on { el.border(px(4.5)).border_color(theme::accent()) } else { el.border(px(1.5)).border_color(theme::faint()) }))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::NORMAL).child(offer.provider_name.clone()))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::NORMAL).child(name))
             .children(pay_tag(offer)))
 }
 
@@ -417,6 +434,26 @@ mod tests {
         let all = || ["opencode:venice/a", "opencode:opencode/a"].map(str::to_owned).into_iter();
         assert_eq!(star_keys(all(), "opencode:opencode/a".into(), &["opencode:venice/a".into()]), (true, vec!["opencode:venice/a".to_owned()]));
         assert_eq!(star_keys(all(), "opencode:opencode/a".into(), &[]), (false, vec!["opencode:opencode/a".to_owned()]));
+    }
+
+    #[test]
+    fn search_stars_and_recents_keep_the_provider_the_person_asked_for() {
+        let rows = catalog();
+        let lead = |lines: Vec<Line>| lines.into_iter().filter_map(|line| if let Row::Model { routes, .. } = line.row { Some(rows[routes[0]].id.clone()) } else { None }).collect::<Vec<_>>();
+        let state = State::default();
+        assert_eq!(lead(lines(&rows, &state, true, "venice glm", &[], 0)), ["venice/GLM 5.4"]);
+        assert_eq!(lead(lines(&rows, &state, true, "", &["venice/GLM 5.4".into()], 0)), ["venice/GLM 5.4"]);
+        let used = State { recents: vec!["opencode/GLM-5.4".into()], ..Default::default() };
+        assert_eq!(lead(lines(&rows, &used, true, "", &[], 0)), ["opencode/GLM-5.4"]);
+        assert_eq!(lead(lines(&rows, &state, false, "opencode arlen", &[], 0)), ["venice/Arlen"], "misturada, acha pelo nome do agente");
+        assert!(lines(&rows, &state, true, "opencode arlen", &[], 0).is_empty());
+    }
+
+    #[test]
+    fn twin_models_of_one_provider_show_their_ids() {
+        let one = row("venice", "Venice AI", "GLM", "GLM", 1, (4., 20.)).offer;
+        assert_eq!(route_names(&[("venice/a", &one), ("venice/b", &one)]), ["Venice AI · a", "Venice AI · b"]);
+        assert_eq!(route_names(&[("venice/a", &one)]), ["Venice AI"]);
     }
 
     #[test]

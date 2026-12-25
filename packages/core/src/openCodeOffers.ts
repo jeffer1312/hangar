@@ -58,6 +58,7 @@ export function offerPay(offer: ModelOffer): OfferPay {
   return offer.price && offer.price[0] + offer.price[1] > 0 ? 'usd' : null;
 }
 
+// Preço zerado de outro provedor costuma ser login por assinatura: vem antes do que é cobrado por uso.
 function rank(offer: ModelOffer): number {
   if (offer.free) return 0;
   if (offer.provider === GO) return 1;
@@ -117,6 +118,11 @@ export function offerRoutes<R extends OfferedRow>(rows: readonly Offered<R>[], i
   return same === undefined ? [] : rows.filter((row) => row.offer.same === same).sort(byRank);
 }
 
+/** O nome do provedor em "Usar por", com o id do modelo quando ele oferece dois com o mesmo nome. */
+export const offerRouteName = <R extends OfferedRow>({ id, offer }: Offered<R>, routes: readonly Offered<R>[]) =>
+  (routes.some((other) => other.id !== id && other.offer.provider === offer.provider && !!other.offer.free === !!offer.free)
+    ? `${offer.provider_name} · ${id.slice(id.indexOf('/') + 1)}` : offer.provider_name);
+
 const familySample = (label: string, family: string) => (label.toLowerCase().startsWith(family.toLowerCase()) ? label.slice(family.length).replace(/^[\s-]+/, '') || label : label);
 
 export function offerEntries<R extends OfferedRow>(rows: readonly Offered<R>[], look: {
@@ -125,15 +131,22 @@ export function offerEntries<R extends OfferedRow>(rows: readonly Offered<R>[], 
   family: string | null; older: boolean;
   /** Resultados de outros agentes que o filtro esconde: contam em "Buscar em todos". */
   elsewhere?: number;
+  /** A lista mistura agentes: a busca também acha pelo nome deste. */
+  mixed?: boolean;
 }): OfferEntry<R>[] {
   const words = fold(look.query).split(/[\s-]+/).filter(Boolean);
+  const finds = (text: string) => words.every((word) => text.includes(word) || (!!look.mixed && word.length > 3 && 'opencode'.startsWith(word)));
+  const routeText = (model: Merged<R>, row: Offered<R>) => fold(`${model.label} ${model.family} ${row.label} ${row.offer.provider_name} ${row.id}`);
   const models = merge(rows);
-  const hits = !words.length ? models : models.filter((model) => {
-    const text = model.text ??= fold([model.label, model.family, ...model.all.map((row) => `${row.label} ${row.offer.provider_name} ${row.id}`)].join(' '));
-    return words.every((word) => text.includes(word));
-  });
-  const pool = hits.map((model) => ({ ...model, routes: model.all.filter((row) => within(row.offer, look.filter)) })).filter((model) => model.routes.length);
-  type Shown = (typeof pool)[number];
+  const hits = !words.length ? models : models.filter((model) => finds(model.text ??= model.all.map((row) => routeText(model, row)).join(' ')));
+  type Shown = Merged<R> & { routes: Offered<R>[] };
+  const narrow = (model: Shown, keep: (row: Offered<R>) => boolean): Shown => {
+    const routes = model.routes.filter(keep);
+    return routes.length ? { ...model, routes } : model;
+  };
+  // Quem busca pelo provedor quer o modelo por ele, e não pelo preferido.
+  const pool = hits.map((model): Shown => ({ ...model, routes: model.all.filter((row) => within(row.offer, look.filter)) })).filter((model) => model.routes.length)
+    .map((model) => (words.length ? narrow(model, (row) => finds(routeText(model, row))) : model));
   const out: OfferLine<R>[] = [];
   const add = (block: string, list: readonly Shown[], nested = false) => {
     for (const { same, label, routes, all } of list) out.push({ kind: 'model', key: `${block}:${same}`, label, routes, all, nested });
@@ -143,16 +156,16 @@ export function offerEntries<R extends OfferedRow>(rows: readonly Offered<R>[], 
     if (count) out.push({ kind: 'search-all', key: 'search-all', count });
   } else if (words.length || pool.length <= FLAT_MAX) add('model', pool);
   else {
-    const holding = (ids: Iterable<string>, skip: readonly Shown[]) => {
-      const found = new Set<Shown>();
-      for (const id of ids) {
-        const model = pool.find((it) => it.all.some((row) => row.id === id));
-        if (model && !skip.includes(model)) found.add(model);
-      }
-      return [...found];
-    };
-    const starred = holding(look.favorites, []);
-    const recent = holding(look.recents, starred).slice(0, RECENTS);
+    const taken = new Set<string>();
+    // O provedor marcado ou usado vem antes do preferido; os outros ficam, para a linha achar o que está em uso.
+    const holding = (ids: Iterable<string>, keep: (id: string, saved: string) => boolean) => [...ids].flatMap((saved) => {
+      const model = pool.find((it) => it.all.some((row) => row.id === saved));
+      if (!model || taken.has(model.same)) return [];
+      taken.add(model.same);
+      return [{ ...model, routes: [...model.routes].sort((a, b) => Number(keep(b.id, saved)) - Number(keep(a.id, saved))) }];
+    });
+    const starred = holding(look.favorites, (id) => look.favorites.has(id));
+    const recent = holding(look.recents, (id, saved) => id === saved).slice(0, RECENTS);
     if (starred.length) { out.push({ kind: 'title', key: 'favorites', title: 'favorites' }); add('favorite', starred); }
     if (recent.length) { out.push({ kind: 'title', key: 'recents', title: 'recents' }); add('recent', recent); }
     out.push({ kind: 'title', key: 'families', title: 'families' });

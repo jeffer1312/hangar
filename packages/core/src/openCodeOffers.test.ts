@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { knownFilter, OFFER_ALL, OFFER_FREE, offeredRows, offerEntries, offerFilters, offerPay, offerRoutes, type ModelOffer, type OfferEntry } from './openCodeOffers';
+import { knownFilter, OFFER_ALL, OFFER_FREE, offeredRows, offerEntries, offerFilters, offerPay, offerRouteName, offerRoutes, type ModelOffer, type OfferEntry } from './openCodeOffers';
 
 const NAMES: Record<string, string> = { opencode: 'OpenCode', 'opencode-go': 'OpenCode Go', venice: 'Venice AI' };
 const row = (provider: string, label: string, same: string, family: string | null, released: number, more: Partial<ModelOffer> = {}) =>
@@ -57,6 +57,25 @@ describe('ofertas do OpenCode', () => {
   it('preço zerado de outro provedor não vira grátis', () => {
     expect(offerPay(rows.at(-2)!.offer)).toBe('free');
     expect(offerPay({ ...rows[0].offer, provider: 'openai', price: [0, 0] })).toBeNull();
+  });
+
+  it('buscar pelo provedor, favoritar e usar de novo mantêm o provedor da pessoa', () => {
+    const lead = (entries: OfferEntry<(typeof rows)[number]>[]) => entries.flatMap((entry) => (entry.kind === 'model' ? [entry.routes[0].id] : []));
+    expect(lead(offerEntries(rows, { ...look, query: 'venice glm' }))).toEqual(['venice/GLM 5.4']);
+    expect(lead(offerEntries(rows, { ...look, favorites: new Set(['venice/GLM 5.4']) }))).toEqual(['venice/GLM 5.4']);
+    const used = offerEntries(rows, { ...look, recents: ['opencode/GLM-5.4'] });
+    expect(lead(used)).toEqual(['opencode/GLM-5.4']);
+    expect(used.flatMap((entry) => (entry.kind === 'model' ? entry.routes : []))).toHaveLength(3);
+  });
+
+  it('o nome do agente só acha os modelos na lista que mistura agentes', () => {
+    expect(text(offerEntries(rows, { ...look, query: 'opencode arlen', mixed: true }))).toEqual(['Arlen']);
+    expect(offerEntries(rows, { ...look, query: 'opencode arlen' })).toEqual([]);
+  });
+
+  it('dois modelos de mesmo nome num provedor se distinguem pelo id', () => {
+    const twins = [row('venice', 'GLM', 'glm', 'GLM', 1), { ...row('venice', 'GLM', 'glm', 'GLM', 1), id: 'venice/glm-2026' }, row('opencode', 'GLM', 'glm', 'GLM', 1)];
+    expect(twins.map((it) => offerRouteName(it, twins))).toEqual(['Venice AI · GLM', 'Venice AI · glm-2026', 'OpenCode']);
   });
 
   it('sem a oferta do servidor não há lista por família, e a linha do padrão não conta', () => {

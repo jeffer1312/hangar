@@ -607,6 +607,15 @@ impl Hangar {
         cx.notify();
     }
 
+    /// A estrela do modelo põe ou tira uma linha no topo: o destaque segue no modelo clicado, e não na posição.
+    fn star_model(&mut self, keys: &[String], shown: &str, nested: bool, cx: &mut Context<Self>) {
+        for key in keys { self.toggle_favorite(key.clone(), cx); }
+        let Some((_, rows, _)) = self.open_choices(cx) else { return };
+        let same = |c: &Choice| c.key == shown || c.line.as_ref().is_some_and(|line| line.routes.iter().any(|r| r.key == shown));
+        self.controls.highlight = rows.iter().position(|c| same(c) && c.line.as_ref().is_some_and(|line| line.row.nested() == nested))
+            .or_else(|| rows.iter().position(same));
+    }
+
     /// Pede a troca de agente: o servidor responde na hora e a linha da lista acompanha a espera.
     pub(super) fn request_handoff(&mut self, credential: String, model: String, effort: Option<String>, cx: &mut Context<Self>) {
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return };
@@ -715,8 +724,9 @@ impl Hangar {
         let row = offers::step_row("picker", &line.row, lit).unwrap_or_else(|| {
             let (favorite, keys) = offers::star_keys(line.routes.iter().map(|r| r.key.clone()), c.key.clone(), self.favorite_list());
             let slot = if nested { "nested-" } else { "" };
+            let shown = c.key.clone();
             let star = div().opacity(if favorite || lit { 1. } else { 0. }).child(star_button(&format!("{slot}{}", c.key), favorite)
-                .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); for key in &keys { this.toggle_favorite(key.clone(), cx); } })));
+                .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.star_model(&keys, &shown, nested, cx); })));
             let end = c.offer.as_ref().map(|offer| offers::model_end(offer, named, star.into_any_element()));
             let name = div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::NORMAL).child(c.label).into_any_element();
             row_view(SharedString::from(format!("ctl-choice-{slot}{}", c.key)), &c.provider, name, c.current, lit, end, None).disabled(busy)
@@ -910,10 +920,12 @@ impl Hangar {
         }).collect::<Vec<_>>();
         let line = focus.and_then(|f| f.line.as_ref().map(|line| (f, line)));
         let priced = line.is_some_and(|(_, line)| line.routes.iter().filter_map(|r| r.offer.as_ref()).any(offers::priced));
-        let routes = line.into_iter().flat_map(|(focus, line)| line.routes.iter().map(move |r| (r, r.key == focus.key))).filter_map(|(route, on)| {
+        let shown: Vec<(&Choice, &hangar_api::agent_models::ModelOffer)> = line.into_iter().flat_map(|(_, line)| &line.routes).filter_map(|r| Some((r, r.offer.as_ref()?))).collect();
+        let names = offers::route_names(&shown.iter().map(|(r, offer)| (r.key.strip_prefix("opencode:").unwrap_or(&r.key), *offer)).collect::<Vec<_>>());
+        let routes = shown.into_iter().zip(names).map(|((route, offer), name)| {
             let choice = route.clone();
-            Some(offers::route_row("picker", &route.key, route.offer.as_ref()?, on).disabled(busy || !self.chat_online)
-                .on_click(cx.listener(move |this, _, window, cx| this.pick_route(choice.clone(), window, cx))).into_any_element())
+            offers::route_row("picker", &route.key, name, offer, line.is_some_and(|(focus, _)| focus.key == route.key)).disabled(busy || !self.chat_online)
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_route(choice.clone(), window, cx))).into_any_element()
         }).collect();
         side_view(header, routes, priced, list)
     }
