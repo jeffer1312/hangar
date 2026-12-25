@@ -288,6 +288,7 @@ impl OpenHost for ServerHost {
     fn mux(&self) -> &dyn Mux { &self.mux }
     fn bridge(&self) -> Option<PluginBridge> { Some(PluginBridge { port: self.st.cfg.listen.port(), secret: self.st.cfg.auth_token.clone() }) }
     fn server_projects(&self) -> PathBuf { self.env.claude_base.join("projects") }
+    fn agent_prep(&self) -> std::sync::Arc<dyn super::prep::AgentPrep> { crate::runtime_host::agent_prep() }
     /// A `backend/` da cópia onde o servidor roda (a raiz da versão; lançamento antigo, a própria).
     fn backend_dir(&self) -> Option<PathBuf> { super::cli::server_backend() }
 

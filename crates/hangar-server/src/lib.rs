@@ -73,6 +73,7 @@ pub mod queue_panel;
 mod plugin_listener;
 pub mod routes;
 pub mod runtime;
+pub mod runtime_host;
 pub use hangar_search as search;
 pub mod search_host;
 pub mod session_open;
@@ -332,7 +333,7 @@ pub async fn serve_until_with_guest(
         let port = private.local_addr()?.port();
         let registry = std::sync::Arc::new(runtime::gateway::RuntimeRegistry::new(instance.clone()).with_diagnostics(state.diag.clone()).with_startup(state.startup.clone()).with_mods(state.mods.clone()).with_accounts(state.accounts.clone())
             .with_interactions(state.interactions.clone()).with_plugin(state.plugin.clone())
-            .with_terminal_states(state.list.published.clone()).with_terms(state.term.clone())
+            .with_terminal_states(state.list.published.clone()).with_terms(state.term.clone()).with_agent_prep(runtime_host::agent_prep())
             .with_permissions(state.state.permissions.clone())
             .with_terminal_pool(state.state.pool.clone())
             .with_plugin_bridge(session_open::claude::PluginBridge { port: cfg.listen.port(), secret: cfg.auth_token.clone() }));

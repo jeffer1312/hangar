@@ -22,6 +22,7 @@ pub mod open;
 pub mod opencode;
 pub mod opencode_terminal;
 pub mod orphans;
+pub mod prep;
 pub mod resolve;
 pub mod restore;
 pub mod restore_snapshot;

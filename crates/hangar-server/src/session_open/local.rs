@@ -3,7 +3,7 @@
 //! o servidor a adota quando voltar, pela varredura de sempre.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::OpenError;
 use super::claude::PluginBridge;
 use super::open::{Born, OpenHost};
+use super::prep::AgentPrep;
 use super::terminal::{Mux, MuxOutput, ProcessMux, TerminalEnv};
 
 /// `CHAVE=valor` por linha do `backend/.env`; a última vale, como o `install-native` lê.
@@ -28,15 +29,15 @@ pub fn dotenv(text: &str) -> BTreeMap<String, String> {
 }
 
 pub struct LocalHost { home: PathBuf, env: BTreeMap<String, String>, terminal: TerminalEnv, mux: ProcessMux, bridge: Option<PluginBridge>,
-    reconcile_limit: Duration, diary_writes: Mutex<Vec<JoinHandle<()>>> }
+    prep: Arc<dyn AgentPrep>, reconcile_limit: Duration, diary_writes: Mutex<Vec<JoinHandle<()>>> }
 
 impl LocalHost {
     /// `env`: o ambiente que o servidor teria; `bridge`: a porta e o token do `.env` dele, para a
     /// ponte do plugin valer quando ele voltar (o token é derivado, não sorteado).
-    pub fn new(env: BTreeMap<String, String>, bridge: Option<PluginBridge>) -> Self {
+    pub fn new(env: BTreeMap<String, String>, bridge: Option<PluginBridge>, prep: Arc<dyn AgentPrep>) -> Self {
         let accounts = crate::accounts::environment::AccountEnvironment::from_map(env.clone());
         let terminal = TerminalEnv::local(&accounts.home, &env);
-        Self { home: accounts.home, env, terminal, mux: ProcessMux::default(), bridge, reconcile_limit: super::open::RECONCILE_LIMIT,
+        Self { home: accounts.home, env, terminal, mux: ProcessMux::default(), bridge, prep, reconcile_limit: super::open::RECONCILE_LIMIT,
             diary_writes: Mutex::default() }
     }
 
@@ -65,6 +66,7 @@ impl OpenHost for LocalHost {
     fn server_projects(&self) -> PathBuf {
         crate::accounts::environment::AccountEnvironment::from_map(self.env.clone()).claude_base.join("projects")
     }
+    fn agent_prep(&self) -> Arc<dyn AgentPrep> { self.prep.clone() }
     /// A `backend/` da cópia do Hangar (`install_root::backend_dir`).
     fn backend_dir(&self) -> Option<PathBuf> { hangar_core::install_root::backend_dir() }
     fn run(&self, argv: Vec<String>, timeout: Duration) -> BoxFuture<'_, MuxOutput> {

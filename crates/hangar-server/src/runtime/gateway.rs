@@ -91,7 +91,8 @@ pub struct RuntimeRegistry {
     interactions:Option<Arc<crate::interactions::InteractionStore>>,
     entries:Arc<Mutex<BTreeMap<String,Entry>>>,
     terminal_states:Option<Arc<crate::state::published::Published>>,
-    terms:Option<Arc<crate::term::Terms>>,
+    terms:Option<Arc<dyn crate::runtime::terminal::OpenPanels>>,
+    agent_prep:Option<Arc<dyn crate::session_open::prep::AgentPrep>>,
     terminal_pool:Option<crate::terminal_control::TerminalPool>,
     events:broadcast::Sender<RuntimeEvent>,
     policy:PolicyClient,
@@ -646,7 +647,7 @@ pub(super) async fn reconnect_codex_pool(
 impl RuntimeRegistry {
     pub fn new(instance:String) -> Self {
         let preparation = Some(crate::accounts::bridge::AccountsBridge::new(instance.clone()));
-        Self { startup: Default::default(), other:std::sync::OnceLock::new(), diag:crate::diag::DiagClient::new(),reopening:Default::default(),terminal_problems:Default::default(),terminal_status:Default::default(),heal_attempts:Default::default(),opencode:std::sync::OnceLock::new(),interactions:None,entries:Arc::new(Mutex::new(BTreeMap::new())),terminal_states:None,terms:None,terminal_pool:None,events:broadcast::channel(1024).0,
+        Self { startup: Default::default(), other:std::sync::OnceLock::new(), diag:crate::diag::DiagClient::new(),reopening:Default::default(),terminal_problems:Default::default(),terminal_status:Default::default(),heal_attempts:Default::default(),opencode:std::sync::OnceLock::new(),interactions:None,entries:Arc::new(Mutex::new(BTreeMap::new())),terminal_states:None,terms:None,agent_prep:None,terminal_pool:None,events:broadcast::channel(1024).0,
             policy:PolicyClient::new().with_preparation(preparation),instance,lifecycle:Mutex::new(BTreeMap::new()),revisions:Mutex::new(BTreeMap::new()),mods:None,plugin:None,ingress:Default::default(),
             respawn_base:Duration::from_secs(5),reconnect_waits:Default::default(),permissions:None,processes:Arc::new(crate::list::procs::SystemProcs::default()),live:Default::default(),codex_owned:Default::default(),hubs:std::sync::OnceLock::new(),self_ref:std::sync::OnceLock::new(),
             watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),stops:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default(),start_screens:Default::default(),codex_pool:Arc::new(super::codex_pool::CodexSharedPool::new()) }
@@ -1365,7 +1366,7 @@ impl RuntimeRegistry {
         watcher.kill_by_name(self,name).await
     }
     /// Troca terminal ↔ sem terminal do Codex do Rust, pela vigia. `None` = não é do Rust (o Python troca).
-    pub async fn relaunch_codex(&self,name:&str,terminal:bool,panels:Option<Arc<crate::term::Terms>>) -> Option<Result<Value,RuntimeError>> {
+    pub async fn relaunch_codex(&self,name:&str,terminal:bool,panels:Option<Arc<dyn crate::runtime::terminal::OpenPanels>>) -> Option<Result<Value,RuntimeError>> {
         let watcher = self.watcher.get()?.clone();
         watcher.switch_mode(self,name,terminal,super::codex_relaunch::PermissionRead::Pane(panels)).await
     }
@@ -2004,7 +2005,10 @@ impl RuntimeRegistry {
     pub fn with_plugin_bridge(mut self,bridge:crate::session_open::claude::PluginBridge) -> Self { self.policy = self.policy.with_plugin_bridge(bridge); self }
     pub fn with_plugin(mut self, plugin:Arc<crate::plugin::Store>) -> Self { self.plugin = Some(plugin); self }
     pub fn with_terminal_states(mut self, states:Arc<crate::state::published::Published>) -> Self { self.terminal_states=Some(states);self }
-    pub fn with_terms(mut self, terms:Arc<crate::term::Terms>) -> Self {self.terms=Some(terms);self}
+    pub fn with_terms(mut self, terms:Arc<dyn crate::runtime::terminal::OpenPanels>) -> Self {self.terms=Some(terms);self}
+    /// A troca de agente para o Antigravity prepara a conta como a abertura; sem ele, o preparo é pulado com aviso.
+    pub fn with_agent_prep(mut self, prep:Arc<dyn crate::session_open::prep::AgentPrep>) -> Self {self.agent_prep=Some(prep);self}
+    pub(super) fn agent_prep(&self) -> Option<Arc<dyn crate::session_open::prep::AgentPrep>> {self.agent_prep.clone()}
     fn terminal_mode_reader(&self) -> crate::terminal_facts::ModeReader {
         let (entries,published,permissions)=(Arc::downgrade(&self.entries),self.terminal_states.clone(),self.permissions.clone());
         Arc::new(move |name| {

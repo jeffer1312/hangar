@@ -2328,7 +2328,7 @@ fn the_terminal_command_refuses_a_name_with_leftovers() {
     use open::OpenHost;
     let runtime = test_runtime();
     let home = tempfile::tempdir().unwrap();
-    let host = local::LocalHost::new([("HOME".to_owned(), home.path().to_string_lossy().into_owned())].into(), None);
+    let host = local::LocalHost::new([("HOME".to_owned(), home.path().to_string_lossy().into_owned())].into(), None, crate::runtime_host::agent_prep());
     runtime.block_on(host.leave_old_group("par externo")).expect("nada ficou: abre");
     for left in [".hangar-pair/par-externo.json", ".hangar-chain/par-externo.json", ".hangar-queue/par-externo.jsonl"] {
         let path = home.path().join(".claude").join(left);
@@ -3119,7 +3119,7 @@ fn the_terminal_command_stops_a_stuck_reconciliation_at_the_limit() {
     let (scenario, _dir, root, env) = contract_setup("create_claude_terminal_hangar_account", |_| {});
     let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (release, holder) = hold_accounts_lock(&root, released.clone());
-    let host = local::LocalHost::new(env.clone(), None).with_reconcile_limit(std::time::Duration::from_millis(300));
+    let host = local::LocalHost::new(env.clone(), None, crate::runtime_host::agent_prep()).with_reconcile_limit(std::time::Duration::from_millis(300));
     let step: Value = serde_json::from_str(&contract::place(&scenario["steps"][0]["json"].to_string(), &root)).unwrap();
     let request = SessionOpenRequest::parse(step.to_string().as_bytes()).unwrap();
     let opened = {

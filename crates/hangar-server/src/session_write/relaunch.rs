@@ -99,7 +99,7 @@ pub async fn mode(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
             return response;
         }
     }
-    let panels = Some(st.term.clone());
+    let panels: Option<Arc<dyn crate::runtime::terminal::OpenPanels>> = Some(st.term.clone());
     let asks_approval = guest.as_ref().is_some_and(|guest| guest.asks_approval);
     let (st2, owned) = (st.clone(), name.clone());
     let outcome = detached_relaunch(async move {

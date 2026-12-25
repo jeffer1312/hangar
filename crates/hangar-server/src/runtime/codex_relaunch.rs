@@ -47,7 +47,7 @@ const MSG_QUEUE:&str = "Há mensagens na fila esperando entrega.";
 /// Como a troca para sem terminal lê o modo de permissão atual.
 pub enum PermissionRead {
     /// O seletor `/permissions` da TUI, com o painel de terminal real (aberto recusa).
-    Pane(Option<Arc<crate::term::Terms>>),
+    Pane(Option<Arc<dyn crate::runtime::terminal::OpenPanels>>),
     /// O modo já sabido, sem a TUI: o do adormecer (rollout e arquivo da sessão) e o dos testes.
     Known(String),
 }

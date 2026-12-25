@@ -145,7 +145,10 @@ impl RuntimeRegistry {
             record.phase = TransferPhase::Imported;
             store.save(&record)?;
 
-            crate::session_open::agents::agy_pretrust(&env.home, &env.base, &next.account, &next.cwd);
+            match self.agent_prep() {
+                Some(prep) => crate::session_open::agents::agy_pretrust(&*prep, &env.home, &env.base, &next.account, &next.cwd),
+                None => tracing::warn!(session = %name, "troca para o Antigravity sem o preparo da conta; a pasta pode pedir confiança"),
+            }
             record.phase = TransferPhase::Publishing;
             store.save(&record)?;
             crate::session_open::record::write(&env.home, &next)

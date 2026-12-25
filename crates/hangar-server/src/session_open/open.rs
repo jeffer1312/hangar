@@ -48,6 +48,8 @@ pub trait OpenHost: Send + Sync {
     fn bridge(&self) -> Option<PluginBridge>;
     /// `projects` da conta do servidor.
     fn server_projects(&self) -> PathBuf;
+    /// Os hooks, as regras globais e as skills dos agentes, que só o servidor sabe gravar.
+    fn agent_prep(&self) -> std::sync::Arc<dyn super::prep::AgentPrep>;
     /// A pasta `backend/` do Hangar (a venv).
     fn backend_dir(&self) -> Option<PathBuf>;
     fn run(&self, argv: Vec<String>, timeout: Duration) -> BoxFuture<'_, MuxOutput>;
@@ -894,8 +896,9 @@ async fn sync_skills(host: &dyn OpenHost) {
     };
     let mut env = crate::accounts::environment::AccountEnvironment::from_map(host.env().clone());
     env.home = host.home().to_path_buf();
-    match tokio::task::spawn_blocking(move || crate::harness_setup::skills::rebuild_report(&env, &repo, false)).await {
-        Ok(report) => for (source,error) in report.errors { tracing::warn!(%source,%error,"skills não conferidas antes da abertura"); },
+    let prep = host.agent_prep();
+    match tokio::task::spawn_blocking(move || prep.mirror_skills(&env, &repo)).await {
+        Ok(errors) => for (source,error) in errors { tracing::warn!(%source,%error,"skills não conferidas antes da abertura"); },
         Err(error) => tracing::warn!(%error, "skills não conferidas antes da abertura"),
     }
 }
@@ -1135,7 +1138,7 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
     let mut warnings = host.leave_old_group(&spec.name).await?;
     spec.conversation = resume.map(str::to_owned);
     diary.step("confiar_pasta");
-    agents::agy_pretrust_async(host.home(), host.env(), &spec.account, &spec.cwd).await;
+    agents::agy_pretrust_async(host.agent_prep(), host.home(), host.env(), &spec.account, &spec.cwd).await;
     diary.step("gravar_sidecar");
     host.release_name(&spec.name).await?;
     enqueue_first_prompt(host, spec, initial_prompt, diary).await?;
@@ -1290,9 +1293,9 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
             let kimi = agents::kimi_home(host.home(), host.env());
             agents::kimi_pretrust(&kimi, &spec.cwd, now);
-            crate::harness_setup::persona::sync_kimi(host.home(), &kimi);
+            host.agent_prep().kimi_rules(host.home(), &kimi);
         }
-        AgentProvider::Antigravity => agents::agy_pretrust_async(host.home(), host.env(), &spec.account, &spec.cwd).await,
+        AgentProvider::Antigravity => agents::agy_pretrust_async(host.agent_prep(), host.home(), host.env(), &spec.account, &spec.cwd).await,
         AgentProvider::Codex => {
             super::codex::pretrust(Path::new(codex_home.unwrap_or_default()), &spec.cwd);
         }

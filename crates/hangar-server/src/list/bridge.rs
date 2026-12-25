@@ -61,6 +61,19 @@ impl HeadlessSource for crate::runtime::gateway::RuntimeRegistry {
     fn snapshots(&self) -> BoxFuture<'_, BTreeMap<String, Value>> { Box::pin(self.list_snapshots_readonly()) }
 }
 
+/// Os convites vistos pela lista do dono: a loja deles e os pareamentos ficam no servidor.
+pub trait ListShares: Send + Sync {
+    /// Marca as linhas compartilhadas e o acesso de cada par externo; `aside` são as linhas fora da lista principal.
+    fn mark(&self, rows: &mut [SessionRow], aside: &mut [SessionRow]);
+    /// A vida da sessão, da última sonda ainda fresca; `None` = não se soube.
+    fn life<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<String>>;
+}
+
+/// A marca de tarefa agendada de cada linha, pela lista que o motor publicou.
+pub trait ScheduledRows: Send + Sync {
+    fn fill<'a>(&'a self, home: &'a Path, mux: &'a Mux, rows: &'a mut [SessionRow]) -> BoxFuture<'a, ()>;
+}
+
 /// Entradas do sistema: multiplexador, processos e diretórios efetivos resolvidos no Rust.
 /// Sem pastas, a ponte recusa em vez de adivinhar onde cada provedor grava.
 pub struct ListEnv {
@@ -254,9 +267,9 @@ pub struct ListBridge {
     /// Retrato do runtime das sessões sem terminal; sem ele, a linha diz `list_runtime_absent`.
     runtime: std::sync::OnceLock<Arc<dyn HeadlessSource>>,
     /// Convites: a marca "compartilhada" sai da loja do Rust; sem ela, nenhuma linha é marcada.
-    shares: std::sync::OnceLock<Arc<crate::share::ShareState>>,
+    shares: std::sync::OnceLock<Arc<dyn ListShares>>,
     /// Tarefas agendadas: a marca da linha sai da lista que o motor publicou; sem ele, nenhuma linha é marcada.
-    scheduled: std::sync::OnceLock<Arc<crate::scheduled_tasks::Service>>,
+    scheduled: std::sync::OnceLock<Arc<dyn ScheduledRows>>,
     /// Listas do dono abertas no hub: o retrato pedido de fora manda a mesma contagem, senão a
     /// pergunta ao Python alternaria de chave e a presença do app mudaria a cada pedido.
     owner_clients: AtomicU32,
@@ -353,11 +366,11 @@ impl ListBridge {
     }
 
     /// Uma vez, na montagem do estado com `HANGAR_SHARES_FILE`.
-    pub fn set_scheduled(&self, service: Arc<crate::scheduled_tasks::Service>) {
+    pub fn set_scheduled(&self, service: Arc<dyn ScheduledRows>) {
         let _ = self.scheduled.set(service);
     }
 
-    pub fn set_shares(&self, share: Arc<crate::share::ShareState>) {
+    pub fn set_shares(&self, share: Arc<dyn ListShares>) {
         let _ = self.shares.set(share);
     }
 
@@ -723,7 +736,7 @@ impl ListBridge {
         crate::session_description::index::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
         crate::dictation::rename_suggestion::index::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed).await;
         crate::auto_continue::switch::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
-        if let Some(service) = self.scheduled.get() { crate::scheduled_tasks::fill_rows(service, &self.dirs()?.home, &self.env.mux, &mut changed).await; }
+        if let Some(service) = self.scheduled.get() { service.fill(&self.dirs()?.home, &self.env.mux, &mut changed).await; }
         let plugins = self.plugin_facts(&changed).await;
         self.project_plugins(&mut changed, &plugins);
         super::subagents_count::fill_partial(&mut changed, &snap.rows, &self.plugin_lives(&plugins));
@@ -830,12 +843,7 @@ impl ListBridge {
         let states = fetched.states;
         let facts = Arc::new(self.local_facts(&rows, &dirs, states, shortcuts).await?);
         let (mut rows, mut aside) = list_facts::apply(Arc::unwrap_or_clone(rows), &facts, facts_ok);
-        if let Some(share) = self.shares.get() {
-            let active = share.store.active_sessions();
-            list_facts::mark_shared(&mut rows, &active);
-            list_facts::mark_shared(&mut aside, &active);
-            super::pair_levels::mark_pair_levels(rows.iter_mut().chain(aside.iter_mut()), share);
-        }
+        if let Some(share) = self.shares.get() { share.mark(&mut rows, &mut aside); }
         let mut targets = pane_targets(&panes, &agent_pids, &children);
         if let Some(registry) = self.plugin_runtime.get() {
             let handoffs = registry.handoff_views();
@@ -913,7 +921,7 @@ impl ListBridge {
         crate::session_description::index::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         crate::dictation::rename_suggestion::index::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows).await;
         crate::auto_continue::switch::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
-        if let Some(service) = self.scheduled.get() { crate::scheduled_tasks::fill_rows(service, &self.dirs()?.home, &self.env.mux, &mut rows).await; }
+        if let Some(service) = self.scheduled.get() { service.fill(&self.dirs()?.home, &self.env.mux, &mut rows).await; }
         self.project_plugins(&mut rows, &plugins);
         super::subagents_count::fill(&mut rows, inputs.headless.as_ref(), &self.plugin_lives(&plugins));
         super::current_tool::only_working(&mut rows);
@@ -977,7 +985,7 @@ impl ListBridge {
             let all: HashSet<&str> = rows.iter().chain(&overrides).chain(&orq).map(|r| r.name.as_str()).collect();
             for name in all {
                 let life = match (guests.claimed(name), self.shares.get()) {
-                    (true, Some(share)) => share.lives.life(name, false).await,
+                    (true, Some(share)) => share.life(name).await,
                     _ => None,
                 };
                 names.push((name.to_owned(), life));

@@ -3,11 +3,12 @@
 //! `spawn_command`/`resume_command` dos adapters e `kimi_sessions.pretrust_cwd`.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 use serde_json::{Value, json};
 
+use super::prep::AgentPrep;
 use super::terminal::PaneSpec;
 use super::{Account, AgentProvider, OpenError, PermissionMode, SessionSpec};
 
@@ -179,7 +180,7 @@ pub fn agy_mode_args(mode: Option<PermissionMode>) -> Vec<String> {
 /// Sem a pasta em `trustedWorkspaces` o `agy` nasce preso no "Do you trust the contents of this project?", e sem
 /// o hook de estado no `hooks.json` da conta a lista não acha a conversa do pane. As liberações do recado e
 /// as regras globais (`AGENTS.md`) vão junto. Falha só vai ao log.
-pub fn agy_pretrust(home: &Path, env: &BTreeMap<String, String>, account: &Account, cwd: &str) {
+pub fn agy_pretrust(prep: &dyn AgentPrep, home: &Path, env: &BTreeMap<String, String>, account: &Account, cwd: &str) {
     let account = agy_account(account);
     let path = account.settings_path(home);
     if let Err(error) = hangar_antigravity::settings::trust_workspace(&path, Path::new(cwd)) {
@@ -189,24 +190,23 @@ pub fn agy_pretrust(home: &Path, env: &BTreeMap<String, String>, account: &Accou
         tracing::warn!(file = %path.display(), %error, "liberação do recado no Antigravity não gravada; o agy pede aprovação");
     }
     let hooks = account.hooks_path(home);
-    if let Err(error) = crate::harness_setup::agy_hooks::install(home, &hooks) {
+    if let Err(error) = prep.agy_hooks(home, &hooks) {
         tracing::warn!(file = %hooks.display(), %error, "hook do Antigravity não gravado; a sessão abre sem ligar a conversa");
     }
     if account.is_default() {
         let mut accounts_env = crate::accounts::environment::AccountEnvironment::from_map(env.clone());
         accounts_env.home = home.to_owned();
-        let version = crate::harness_setup::agy_hooks::installed_version(&accounts_env);
-        if let Err(error) = crate::harness_setup::agy_hooks::status_line(home, &account, version) {
+        if let Err(error) = prep.agy_status_line(&accounts_env, &account) {
             tracing::warn!(file = %path.display(), %error, "statusline do Antigravity não gravada; a cota da conta não atualiza");
         }
     }
-    crate::harness_setup::persona::sync_agy(home);
+    prep.agy_rules(home);
 }
 
 /// Versão não bloqueante para caminhos assíncronos (evita prender o executor no `agy --version`).
-pub async fn agy_pretrust_async(home: &Path, env: &BTreeMap<String, String>, account: &Account, cwd: &str) {
+pub async fn agy_pretrust_async(prep: Arc<dyn AgentPrep>, home: &Path, env: &BTreeMap<String, String>, account: &Account, cwd: &str) {
     let (home, env, account, cwd) = (home.to_owned(), env.clone(), account.clone(), cwd.to_owned());
-    if let Err(error) = tokio::task::spawn_blocking(move || agy_pretrust(&home, &env, &account, &cwd)).await {
+    if let Err(error) = tokio::task::spawn_blocking(move || agy_pretrust(&*prep, &home, &env, &account, &cwd)).await {
         tracing::warn!(%error, "pré-confiar a pasta no Antigravity foi interrompido");
     }
 }

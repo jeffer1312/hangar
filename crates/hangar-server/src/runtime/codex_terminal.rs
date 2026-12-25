@@ -794,7 +794,7 @@ impl Watcher {
 
 /// Fatos das rotas só de pane do Codex com terminal: o escritor do pane confere a identidade dele
 /// (sessão, pane e nascimento); prontidão e pergunta são do app-server, não da tela.
-struct PaneOnly { panels:Option<Arc<crate::term::Terms>> }
+struct PaneOnly { panels:Option<Arc<dyn crate::runtime::terminal::OpenPanels>> }
 
 impl crate::terminal_input::TerminalServices for PaneOnly {
     /// Só o seletor de permissões pergunta: com o painel real aberto a janela tem o tamanho dele.
@@ -814,7 +814,7 @@ impl crate::terminal_input::TerminalServices for PaneOnly {
 
 /// Escritor do pane para `/keys`, `/term-input` e `/codex-permissions` do Codex com terminal: as mesmas
 /// teclas permitidas e o mesmo texto literal do Claude com terminal, na trava da vida (`AdoptionCell::pane_serial`).
-pub fn pane_driver(binding:&crate::terminal_input::TerminalBinding,serial:Arc<tokio::sync::Mutex<()>>,panels:Option<Arc<crate::term::Terms>>) -> crate::terminal_input::TerminalDriver {
+pub fn pane_driver(binding:&crate::terminal_input::TerminalBinding,serial:Arc<tokio::sync::Mutex<()>>,panels:Option<Arc<dyn crate::runtime::terminal::OpenPanels>>) -> crate::terminal_input::TerminalDriver {
     crate::terminal_input::TerminalDriver::new(binding.clone(),Arc::new(PaneOnly { panels }),Arc::new(crate::terminal_input::ProcessIo::default()),Default::default())
         .with_serial(serial)
 }
