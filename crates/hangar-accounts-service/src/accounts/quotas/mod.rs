@@ -969,7 +969,7 @@ mod tests {
             let counter = counter.clone();
             async move {
                 counter.fetch_add(1, Ordering::SeqCst);
-                Json(json!({"limits":[{"window":{"duration":300},"detail":{"limit":"100","remaining":"75"}}]}))
+                json!({"limits":[{"window":{"duration":300},"detail":{"limit":"100","remaining":"75"}}]}).to_string()
             }
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1061,7 +1061,7 @@ mod tests {
     /// Catálogo de contas ilegível derruba só aquela origem: as chaves de API seguem com cota.
     #[tokio::test]
     async fn unreadable_account_catalog_keeps_the_other_sources() {
-        let handler = || async { Json(json!({"usage":{"limit":"10","remaining":"5"}})) };
+        let handler = || async { json!({"usage":{"limit":"10","remaining":"5"}}).to_string() };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let app = axum::Router::new().route("/v1/usages", axum::routing::get(handler));
@@ -1119,7 +1119,7 @@ mod tests {
             async move {
                 entered.send(()).unwrap();
                 gate.notified().await;
-                Json(json!({"usage":{"limit":"10","remaining":"5"}}))
+                json!({"usage":{"limit":"10","remaining":"5"}}).to_string()
             }
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1151,7 +1151,7 @@ mod tests {
             let gate = gate.clone();
             async move {
                 gate.notified().await;
-                Json(json!({"usage":{"limit":"10","remaining":"5"}}))
+                json!({"usage":{"limit":"10","remaining":"5"}}).to_string()
             }
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
