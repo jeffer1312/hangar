@@ -91,9 +91,48 @@ fn results(events: &[ChatEvent]) -> HashMap<&str, &ChatEvent> {
         .filter_map(|event| Some((event.tool_use_id.as_deref()?, event))).collect()
 }
 
+/// Os `limit` eventos logo antes do de id `before`. `None` quando ele não está no histórico.
+pub fn page_before(mut events: Vec<ChatEvent>, before: &str, limit: Option<usize>) -> Option<Vec<ChatEvent>> {
+    let end = events.iter().position(|event| event.id == before)?;
+    events.truncate(end);
+    if let Some(limit) = limit { events.drain(..events.len().saturating_sub(limit)); }
+    Some(events)
+}
+
+/// `page_before` lida só da cauda da conversa. `None` quando falta conversa para trás.
+pub fn page_before_in_tail(tail: Vec<ChatEvent>, before: &str, limit: Option<usize>) -> Option<Vec<ChatEvent>> {
+    let calls = calls(&tail);
+    let end = tail.iter().position(|event| event.id == before)?;
+    let start = end.checked_sub(limit?).filter(|start| *start > 0)?;
+    // Do resultado de script entregue mais de uma vez vale a primeira, que pode estar antes da cauda.
+    let settled = tail[start..end].iter().all(|event| !event.id.starts_with("repl-eval:") || answers(event, &calls));
+    settled.then(|| tail[start..end].to_vec())
+}
+
+fn calls(events: &[ChatEvent]) -> HashSet<&str> {
+    events.iter().filter(|event| event.kind == ChatKind::ToolUse).filter_map(|event| event.tool_use_id.as_deref()).collect()
+}
+
+fn answers(result: &ChatEvent, calls: &HashSet<&str>) -> bool {
+    result.tool_use_id.as_deref().is_none_or(|id| calls.contains(id))
+}
+
 /// Os últimos `limit` itens antes do evento `before`, com cada trecho de ferramentas resumido num evento só. `None` quando
 /// `before` não está no histórico.
 pub fn summarized_page(events: &[ChatEvent], before: &str, limit: Option<usize>) -> Option<Vec<ChatEvent>> {
+    summarize(events, before, limit).map(|(page, _)| page)
+}
+
+/// `summarized_page` lida só da cauda da conversa. `None` quando falta conversa para trás.
+pub fn summarized_page_in_tail(tail: &[ChatEvent], before: &str, limit: Option<usize>) -> Option<Vec<ChatEvent>> {
+    let (page, after_a_message) = summarize(tail, before, limit)?;
+    // Resultado sem a chamada na cauda: só ela diz se ele já está num resumo ou aparece sozinho.
+    let calls = calls(tail);
+    (after_a_message && page.iter().all(|event| event.kind != ChatKind::ToolResult || answers(event, &calls))).then_some(page)
+}
+
+/// A página e se ela começa depois do primeiro item, numa fala ou num trecho que `events` traz desde o começo.
+fn summarize(events: &[ChatEvent], before: &str, limit: Option<usize>) -> Option<(Vec<ChatEvent>, bool)> {
     let end = events.iter().position(|event| event.id == before)?;
     // Lidos da conversa inteira: o resultado pode estar depois do cursor.
     let results = results(events);
@@ -104,6 +143,7 @@ pub fn summarized_page(events: &[ChatEvent], before: &str, limit: Option<usize>)
     // Onde está o resumo do trecho em curso. Ele entra no começo do trecho, antes dos resultados que caem no meio: depois
     // deles, a página seguinte, que corta no começo do trecho, os perderia.
     let mut open: Option<usize> = None;
+    let mut first_whole: Option<usize> = None;
     for (event, work) in older {
         if work {
             if is_loader(event) { continue; }
@@ -120,13 +160,15 @@ pub fn summarized_page(events: &[ChatEvent], before: &str, limit: Option<usize>)
             if !event.tool_use_id.as_deref().is_some_and(|id| folded.contains(id)) { page.push(Cow::Borrowed(event)); }
         } else {
             open = None;
+            first_whole.get_or_insert(page.len());
             page.push(Cow::Borrowed(event));
         }
     }
     let mut start = limit.map_or(0, |limit| page.len().saturating_sub(limit));
     // Resultado no começo da página viraria o cursor no meio de um trecho, que seria contado de novo.
     while start > 0 && page[start].kind == ChatKind::ToolResult { start -= 1; }
-    Some(page.drain(start..).map(Cow::into_owned).collect())
+    let after_a_message = start > 0 && first_whole.is_some_and(|whole| start >= whole);
+    Some((page.drain(start..).map(Cow::into_owned).collect(), after_a_message))
 }
 
 /// Os primeiros `limit` raciocínios e chamadas de um trecho resumido, a partir do item `from`, com os resultados das chamadas
@@ -217,6 +259,18 @@ mod tests {
         }
         assert_eq!(seen, ["u1", "p1", "m1", "e", "m2"]);
         assert_eq!(summarized_page(&events, "sumiu", Some(2)), None);
+    }
+
+    #[test]
+    fn a_tail_that_cannot_prove_the_page_asks_for_more() {
+        let events = conversation();
+        let tail = |from: usize, limit| summarized_page_in_tail(&events[from..], "u2", Some(limit));
+        assert_eq!(tail(3, 3), summarized_page(&events, "u2", Some(3)));
+        assert_eq!(tail(3, 4), None, "a cauda começa no meio do trecho, que sairia com a contagem errada");
+        assert_eq!(tail(7, 2), None, "o resultado de c não pode ser julgado sem a chamada dele");
+        assert_eq!(summarized_page_in_tail(&events[13..], "m2", Some(1)), None, "o cursor está antes da cauda");
+        assert_eq!(page_before_in_tail(events[3..].to_vec(), "u2", Some(5)), page_before(events.clone(), "u2", Some(5)));
+        assert_eq!(page_before_in_tail(events[3..].to_vec(), "u2", Some(11)), None);
     }
 
     #[test]

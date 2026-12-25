@@ -106,6 +106,19 @@ pub fn merged_history_with_notices(req: &HistoryRequest) -> io::Result<Vec<ChatE
     merged_history_impl(req, u64::MAX, true, true)
 }
 
+/// Uma página do meio da conversa, lida do fim para trás até bastar. `page` recebe os últimos eventos e se eles são a
+/// conversa inteira; `None` pede uma janela maior ou, com a conversa inteira, diz que a página não existe.
+pub fn read_page<T>(req: &HistoryRequest, limit: Option<usize>, mut page: impl FnMut(Vec<ChatEvent>, bool) -> Option<T>) -> io::Result<Option<T>> {
+    let mut want = limit.map_or(usize::MAX, |limit| limit.saturating_mul(4));
+    loop {
+        let events = merged_history_with_notices(&HistoryRequest { limit: (want < usize::MAX).then_some(want), ..req.clone() })?;
+        let whole = events.len() < want;
+        let found = page(events, whole);
+        if found.is_some() || whole { return Ok(found); }
+        want = want.saturating_mul(4);
+    }
+}
+
 /// Como `merged_history`, mas a janela com `limit` para em `max_window` bytes mesmo sem `limit`
 /// eventos: quem só quer o fim (a última resposta da lista) não relê o transcript inteiro quando
 /// a cauda é só anexo e tool_result.
@@ -931,7 +944,9 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
             Some(Some(att)) => (py::iso_timestamp(&att.replace('Z', "+00:00")).unwrap_or(0.0), Vec::new()),
             Some(None) => (0.0, Vec::new()),
             None => {
-                let Some(value) = pyjson::loads_lossless(&line) else {
+                // Só o chat pede as notas: os outros leitores precisam do texto inteiro da ferramenta.
+                let small = if notices_fold.is_some() { super::wire::shrink_line(&line) } else { line.as_ref().into() };
+                let Some(value) = pyjson::loads_lossless(&small) else {
                     if !strip(&line).is_empty() {
                         SKIPPED_LINES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -1519,6 +1534,68 @@ mod tests {
 
         assert_eq!(got, expected, "leitura incremental em blocos deve devolver exatamente os mesmos eventos");
         assert!(parsed_small <= total_lines, "não deve reparsear linhas já lidas: {parsed_small} > {total_lines}");
+    }
+
+    /// Conversa com trechos de ferramenta de tamanhos variados, resultados fora de ordem e falas entre eles.
+    fn long_conversation(path: &std::path::Path) -> usize {
+        let mut lines: Vec<String> = Vec::new();
+        let mut push = |value: serde_json::Value| {
+            let mut value = value;
+            value["timestamp"] = serde_json::json!(format!("2026-01-01T{:02}:{:02}:{:02}Z", lines.len() / 3600, lines.len() / 60 % 60, lines.len() % 60));
+            lines.push(value.to_string());
+        };
+        for turn in 0..1000 {
+            push(serde_json::json!({"type":"user","uuid":format!("u{turn}"),"message":{"role":"user","content":format!("pedido {turn}")}}));
+            for call in 0..turn % 13 {
+                let name = ["Read", "Bash", "Agent", "Edit", "ToolSearch"][(turn + call) % 5];
+                push(serde_json::json!({"type":"assistant","uuid":format!("c{turn}-{call}"),"message":{"id":format!("m{turn}-{call}"),"role":"assistant",
+                    "content":[{"type":"tool_use","id":format!("t{turn}-{call}"),"name":name,"input":{"file_path":"/a","content":"x".repeat(200)}}]}}));
+                if call % 2 == 1 {
+                    // O resultado da anterior chega depois da chamada seguinte.
+                    for done in [call, call - 1] {
+                        push(serde_json::json!({"type":"user","uuid":format!("r{turn}-{done}"),"message":{"role":"user","content":[
+                            {"type":"tool_result","tool_use_id":format!("t{turn}-{done}"),"content":"ok","is_error":done % 3 == 0}]}}));
+                    }
+                }
+            }
+            push(serde_json::json!({"type":"assistant","uuid":format!("a{turn}"),"message":{"id":format!("m{turn}"),"role":"assistant",
+                "content":[{"type":"text","text":format!("resposta {turn}")}]}}));
+        }
+        std::fs::write(path, lines.join("\n") + "\n").unwrap();
+        lines.len()
+    }
+
+    #[test]
+    fn pages_read_from_the_tail_match_the_whole_history_without_rereading_it() {
+        use crate::work_summary::{page_before, page_before_in_tail, summarized_page, summarized_page_in_tail};
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("long.jsonl");
+        let lines = long_conversation(&jsonl);
+        let req = HistoryRequest { provider: Provider::Claude, jsonl, queue: None, limit: None, tail_window: 2048 };
+        let all = super::merged_history_with_notices(&req).unwrap();
+        // Do fim da conversa, e perto do começo até acabar.
+        for (summary, start) in [(false, all.len() - 30), (true, all.len() - 30), (false, 45), (true, 45)] {
+            let mut before = all[start].id.clone();
+            for page_number in 0..12 {
+                super::TEST_PARSED_LINES.with(|c| c.set(0));
+                let page = super::read_page(&req, Some(30), |events, whole| match (summary, whole) {
+                    (false, true) => page_before(events, &before, Some(30)),
+                    (false, false) => page_before_in_tail(events, &before, Some(30)),
+                    (true, true) => summarized_page(&events, &before, Some(30)),
+                    (true, false) => summarized_page_in_tail(&events, &before, Some(30)),
+                }).unwrap().expect("o cursor está na conversa");
+                if start > 45 && page_number == 0 {
+                    let read = super::TEST_PARSED_LINES.with(|c| c.get());
+                    assert!(read < lines / 2, "a primeira página leu {read} de {lines} linhas");
+                }
+                let expected = if summary { summarized_page(&all, &before, Some(30)) } else { page_before(all.clone(), &before, Some(30)) };
+                assert_eq!(Some(&page), expected.as_ref(), "antes de {before}");
+                let Some(first) = page.first() else { break };
+                before.clone_from(&first.id);
+            }
+            assert_eq!(before == all[0].id, start == 45, "parou em {before}");
+        }
+        assert!(super::read_page(&req, Some(30), |events, whole| if whole { page_before(events, "sumiu", None) } else { None }).unwrap().is_none());
     }
 
     #[test]

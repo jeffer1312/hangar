@@ -2098,6 +2098,16 @@ pub(crate) async fn history(
         // Já vem com o corte `evs[-limit:]` da rota (Task 9).
         let mut composed_info = info.clone(); composed_info.jsonl = Some(hreq.jsonl.clone());
         let composed = handoff_home.as_ref().map(|home|crate::speech::history::transfer_history::published_history(home,&log_name,&composed_info,hreq.limit.unwrap_or(usize::MAX))).transpose()?.flatten();
+        if composed.is_none() && cut != HistoryCut::Tail {
+            let page = crate::transcript::history::read_page(&hreq, limit, |mut events, whole| {
+                if let Some(home) = &handoff_home {
+                    crate::speech::history::transfer_history::insert_handoff_divider(home, &log_name, &hreq.jsonl, &mut events);
+                }
+                if whole { cut.apply(events, limit) } else { cut.apply_to_tail(events, limit) }
+            })?;
+            tail::log_skipped(&log_name, skipped);
+            return page.map(|page| Ok((None, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(page))?)))).transpose();
+        }
         let was_composed = composed.is_some();
         let mut evs = match composed { Some(events)=>events, None=>merged_history_with_notices(&hreq)? };
         let mut etag = etag;
@@ -2315,12 +2325,23 @@ impl HistoryCut {
     }
 
     fn apply(&self, events: Vec<hangar_api::chat::ChatEvent>, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
-        use crate::transcript::work_summary::{summarized_page, work_detail};
+        use crate::transcript::work_summary::{page_before, summarized_page, work_detail};
         match self {
             Self::Tail => Some(events),
             Self::Before { id, summary: false } => page_before(events, id, limit),
             Self::Before { id, summary: true } => summarized_page(&events, id, limit),
             Self::Work { from, to } => work_detail(&events, from, to, limit),
+        }
+    }
+
+    /// `apply` com só a cauda da conversa: `None` quando ela não basta para a página sair igual.
+    fn apply_to_tail(&self, tail: Vec<hangar_api::chat::ChatEvent>, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
+        use crate::transcript::work_summary::{page_before_in_tail, summarized_page_in_tail, work_detail};
+        match self {
+            Self::Tail => None,
+            Self::Before { id, summary: false } => page_before_in_tail(tail, id, limit),
+            Self::Before { id, summary: true } => summarized_page_in_tail(&tail, id, limit),
+            Self::Work { from, to } => work_detail(&tail, from, to, limit),
         }
     }
 
@@ -2332,16 +2353,6 @@ impl HistoryCut {
             Self::Work { .. } => Some("work"),
         }
     }
-}
-
-/// Os `limit` eventos logo antes do de id `before`. `None` quando o evento não está no histórico.
-fn page_before(mut events: Vec<hangar_api::chat::ChatEvent>, before: &str, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
-    let end = events.iter().position(|event| event.id == before)?;
-    events.truncate(end);
-    if let Some(limit) = limit {
-        events.drain(..events.len().saturating_sub(limit));
-    }
-    Some(events)
 }
 
 /// Depois do `cors`: o navegador de outra origem só lê o cabeçalho exposto.
