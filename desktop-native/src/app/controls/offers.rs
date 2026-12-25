@@ -75,7 +75,7 @@ impl State {
             Step::Filter(filter) => {
                 self.family = None;
                 self.filter.clone_from(&filter);
-                update(runtime, move |saved| saved.filter = filter);
+                update(runtime.handle(), move |saved| saved.filter = filter);
             }
         }
     }
@@ -93,7 +93,7 @@ fn read() -> OpenCodePicker {
     appearance::opencode_picker_path().and_then(|path| appearance::read_json(&path).unwrap_or_else(|error| { crate::log_line(&error); None })).unwrap_or_default()
 }
 
-fn update(runtime: &tokio::runtime::Runtime, change: impl FnOnce(&mut OpenCodePicker)) {
+fn update(runtime: &tokio::runtime::Handle, change: impl FnOnce(&mut OpenCodePicker)) {
     static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static WRITTEN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
     let (value, generation) = {
@@ -110,7 +110,7 @@ fn update(runtime: &tokio::runtime::Runtime, change: impl FnOnce(&mut OpenCodePi
 }
 
 /// Uma sessão abriu ou trocou para este modelo.
-pub(in crate::app) fn remember(id: &str, runtime: &tokio::runtime::Runtime) {
+pub(in crate::app) fn remember(id: &str, runtime: &tokio::runtime::Handle) {
     if id.is_empty() { return; }
     let id = id.to_owned();
     update(runtime, move |saved| {

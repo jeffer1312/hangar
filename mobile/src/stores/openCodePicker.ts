@@ -10,7 +10,10 @@ function read(): { filter: string; recents: string[] } {
     const saved = JSON.parse(prefs.getString(KEY) ?? '{}') as { filter?: unknown; recents?: unknown } | null;
     return { filter: typeof saved?.filter === 'string' ? saved.filter : OFFER_ALL,
       recents: Array.isArray(saved?.recents) ? saved.recents.filter((id): id is string => typeof id === 'string') : [] };
-  } catch { return { filter: OFFER_ALL, recents: [] }; }
+  } catch (error) {
+    console.warn('opencode_picker_read_failed', error);
+    return { filter: OFFER_ALL, recents: [] };
+  }
 }
 
 interface OpenCodePicker { filter: string; recents: string[]; setFilter: (filter: string) => void; record: (id: string) => void }
@@ -24,7 +27,7 @@ export function recordOpenCodeModel(provider: string | null | undefined, model: 
 export const useOpenCodePicker = create<OpenCodePicker>((set, get) => {
   const save = (next: { filter: string; recents: string[] }) => {
     set(next);
-    try { prefs.set(KEY, JSON.stringify(next)); } catch { /* sem armazenamento: vale até fechar o app */ }
+    try { prefs.set(KEY, JSON.stringify(next)); } catch (error) { console.warn('opencode_picker_save_failed', error); }
   };
   return {
     ...read(),

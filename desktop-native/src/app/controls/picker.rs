@@ -616,7 +616,7 @@ impl Hangar {
             cx.notify();
             return;
         };
-        if credential == HandoffAccount::opencode().credential { offers::remember(&model, &self.runtime); }
+        let used = (credential == HandoffAccount::opencode().credential).then(|| model.clone());
         let body = json!({"credential_id": credential, "source_life": life, "source_jsonl": jsonl, "model": model, "effort": effort, "when_idle": true});
         self.close_controls();
         self.controls.busy.insert(key.clone(), Ctl::Model);
@@ -624,6 +624,7 @@ impl Hangar {
         let (connection, tx) = (self.connection, self.tx.clone());
         self.runtime.spawn(async move {
             let result = api.act(&key.name, &["conta"], Some(body), false, 30).await;
+            if result.is_ok() && let Some(model) = used { offers::remember(&model, &tokio::runtime::Handle::current()); }
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::Handoff, result) }).await;
         });
         cx.notify();

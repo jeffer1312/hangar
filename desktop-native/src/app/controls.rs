@@ -856,7 +856,7 @@ impl Hangar {
             self.controls.model_reads.remove(&key);
             self.controls.model_actions.insert(key.clone(), Some(ModelIdentity::of(&session)));
         }
-        if path.first() == Some(&"opencode") && let Some(model) = body["model"].as_str() { offers::remember(model, &self.runtime); }
+        let used = body["model"].as_str().filter(|_| path.first() == Some(&"opencode")).map(str::to_owned);
         self.controls.busy.insert(key.clone(), ctl);
         self.action_feedback.remove(&key);
         let before = self.ctl_live(ctl);
@@ -864,6 +864,7 @@ impl Hangar {
         // Acima dos 40 s que o backend espera o Claude sem terminal trocar de modelo.
         self.runtime.spawn(async move {
             let result = api.act(&key.name, &path, Some(body), false, 60).await;
+            if result.is_ok() && let Some(model) = used { offers::remember(&model, &tokio::runtime::Handle::current()); }
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::Applied(ctl, label, before), result) }).await;
         });
         cx.notify();

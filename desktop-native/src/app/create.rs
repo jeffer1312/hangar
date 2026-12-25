@@ -1761,7 +1761,6 @@ impl NewSession {
         let branch_is_name = self.compact && self.new_branch && typed_empty && self.baton.is_none();
         let text = |s: &str| if s.is_empty() { Value::Null } else { json!(s) };
         let mut body = self.open_body(&name, &cwd, &wanted, cx);
-        if provider == "opencode" { super::controls::offers::remember(&self.model, &self.link.runtime); }
         if let Some(task) = &self.assistant {
             body["initial_prompt"] = json!(task.prompt);
             if provider == "antigravity" && let Some(effort) = &task.agy_effort { body["effort"] = json!(effort); }
@@ -2143,9 +2142,11 @@ impl NewSession {
             }
             CreateReply::Created(seq, result) | CreateReply::CreatedWithInput(seq, _, _, _, _, result) => {
                 if seq != self.create_seq || !self.creating { return None; }
+                let resumed = self.resuming;
                 (self.creating, self.resuming, self.started, self.clock) = (false, false, None, None);
                 match result {
                     Ok(opened) => {
+                        if self.provider == "opencode" && !resumed { super::controls::offers::remember(&self.model, self.link.runtime.handle()); }
                         // A branch nova já existe: a próxima criação não pode repetir o nome.
                         (self.new_branch, self.base, self.existing) = (false, String::new(), None);
                         self.branch.clear();
