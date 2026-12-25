@@ -49,8 +49,7 @@ CI_ALL = (".github/workflows/ci.yml", "scripts/gate-areas.py", "scripts/test_ci_
 CI_OMP = ("plugins/hangar/", "scripts/omp/", "scripts/pi/", "scripts/tests/", "scripts/test-omp-extensions.mjs") + NODE
 CI_FRONTEND = ("frontend/", "packages/", "assets/", "VERSION", "tsconfig.json",
                "crates/hangar-api/tests/fixtures/status.json",
-               "plugins/hangar/hooks/contextRefs.ts", "plugins/hangar/hooks/contextRefs.fixtures.ts",
-               "scripts/test-i18n-compile.mjs") + NODE + INLANG
+               "plugins/hangar/hooks/contextRefs.ts", "scripts/test-i18n-compile.mjs") + NODE + INLANG
 CI_STATUSLINE = (".node-version", "scripts/configure-statusline.cjs", "scripts/test-configure-statusline.cjs")
 
 

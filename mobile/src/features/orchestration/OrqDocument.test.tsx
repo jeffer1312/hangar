@@ -25,7 +25,6 @@ let root: Root;
 let fetcher: ReturnType<typeof vi.fn>;
 const onClose = vi.fn();
 const path = '/outside/review.md';
-function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 const reply = (text: string) => new Response(JSON.stringify({ path, text, size: text.length, truncated: false, digest: 'digest' }));
 const render = (requestedPath = path, serverId = server.id) => act(async () => root.render(createElement(OrqDocument, { serverId, name: 'orq-fixture', path: requestedPath, onClose })));
 const click = (label: string) => act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === label)!.click());
@@ -39,7 +38,7 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); _limparEsfriamentoParaTestes(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it('documento citado lê fora do repo no servidor explícito, mostra Markdown e fecha', async () => {
-  const pending = deferred<Response>(); fetcher.mockReturnValue(pending.promise);
+  const pending = Promise.withResolvers<Response>(); fetcher.mockReturnValue(pending.promise);
   await render();
   expect(container.textContent).toContain(m.comum_carregando());
   expect(fetcher.mock.calls[0][0]).toBe('http://b:8765/api/sessions/orq-fixture/file/text?path=%2Foutside%2Freview.md');
@@ -71,7 +70,7 @@ it('links do documento abrem só esquemas seguros e mostram falha', async () => 
 });
 
 it('documento citado descarta resposta antiga, oferece retry e avisa servidor removido', async () => {
-  const old = deferred<Response>(); fetcher.mockReturnValueOnce(old.promise).mockRejectedValueOnce(new Error('read-failed'));
+  const old = Promise.withResolvers<Response>(); fetcher.mockReturnValueOnce(old.promise).mockRejectedValueOnce(new Error('read-failed'));
   await render(); await render('/outside/new.md');
   await act(async () => old.resolve(reply('old-content')));
   expect(container.textContent).not.toContain('old-content');

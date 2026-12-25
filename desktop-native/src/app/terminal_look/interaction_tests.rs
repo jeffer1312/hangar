@@ -78,15 +78,20 @@ impl Render for ControlSurface {
     }
 }
 
-#[gpui::test]
-fn terminal_body_controls_activate_without_collapsing(cx: &mut TestAppContext) {
+fn control_surface<'a>(markdown: &'static str, look: crate::appearance::ToolLook, cx: &'a mut TestAppContext) -> (Entity<ControlSurface>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|_, cx| ControlSurface {
-        collapsed: Vec::new(), activated: Vec::new(), look: crate::appearance::ToolLook::Terminal,
-        text: cx.new(|cx| TextViewState::markdown("[referência](https://example.org/prova)", cx)),
+        collapsed: Vec::new(), activated: Vec::new(), look,
+        text: cx.new(|cx| TextViewState::markdown(markdown, cx)),
     });
     cx.run_until_parked();
     cx.update(|window, cx| { let _ = window.draw(cx); });
+    (view, cx)
+}
+
+#[gpui::test]
+fn terminal_body_controls_activate_without_collapsing(cx: &mut TestAppContext) {
+    let (view, cx) = control_surface("[referência](https://example.org/prova)", crate::appearance::ToolLook::Terminal, cx);
     for selector in ["copy-control", "open-control", "save-control", "image-control", "diff-control"] {
         let position = cx.debug_bounds(selector).unwrap().center();
         cx.simulate_click(position, Modifiers::default());
@@ -99,13 +104,7 @@ fn terminal_body_controls_activate_without_collapsing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn review_regression_plain_click_without_control_really_schedules_collapse(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (view, cx) = cx.add_window_view(|_, cx| ControlSurface {
-        collapsed: Vec::new(), activated: Vec::new(), look: crate::appearance::ToolLook::Terminal,
-        text: cx.new(|cx| TextViewState::markdown("Texto selecionável", cx)),
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| { let _ = window.draw(cx); });
+    let (view, cx) = control_surface("Texto selecionável", crate::appearance::ToolLook::Terminal, cx);
     cx.simulate_click(point(px(12.), px(12.)), Modifiers::default());
     settle_click(cx);
     assert_eq!(view.read_with(cx, |view, _| view.collapsed.clone()), ["call-1"]);
@@ -113,13 +112,7 @@ fn review_regression_plain_click_without_control_really_schedules_collapse(cx: &
 
 #[gpui::test]
 fn review_regression_control_cancels_a_pending_body_collapse(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (view, cx) = cx.add_window_view(|_, cx| ControlSurface {
-        collapsed: Vec::new(), activated: Vec::new(), look: crate::appearance::ToolLook::Terminal,
-        text: cx.new(|cx| TextViewState::markdown("Texto selecionável", cx)),
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| { let _ = window.draw(cx); });
+    let (view, cx) = control_surface("Texto selecionável", crate::appearance::ToolLook::Terminal, cx);
     cx.simulate_click(point(px(12.), px(12.)), Modifiers::default());
     cx.run_until_parked();
     cx.executor().advance_clock(std::time::Duration::from_millis(100));
@@ -134,13 +127,7 @@ fn review_regression_control_cancels_a_pending_body_collapse(cx: &mut TestAppCon
 
 #[gpui::test]
 fn terminal_body_markdown_link_opens_without_collapsing(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (view, cx) = cx.add_window_view(|_, cx| ControlSurface {
-        collapsed: Vec::new(), activated: Vec::new(), look: crate::appearance::ToolLook::Terminal,
-        text: cx.new(|cx| TextViewState::markdown("[referência](https://example.org/prova)", cx)),
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| { let _ = window.draw(cx); });
+    let (view, cx) = control_surface("[referência](https://example.org/prova)", crate::appearance::ToolLook::Terminal, cx);
     cx.simulate_click(point(px(12.), px(12.)), Modifiers { control: true, ..Default::default() });
     assert!(view.read_with(cx, |view, _| view.collapsed.is_empty()));
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.org/prova"));
@@ -277,11 +264,7 @@ fn terminal_body_keyboard_copy_keeps_the_control_action(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn non_terminal_controls_keep_the_existing_event_propagation(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (view, cx) = cx.add_window_view(|_, cx| ControlSurface {
-        collapsed: Vec::new(), activated: Vec::new(), look: crate::appearance::ToolLook::Classic,
-        text: cx.new(|cx| TextViewState::markdown("Texto de prova", cx)),
-    });
+    let (view, cx) = control_surface("Texto de prova", crate::appearance::ToolLook::Classic, cx);
     for look in [crate::appearance::ToolLook::Classic, crate::appearance::ToolLook::Chips, crate::appearance::ToolLook::Tree] {
         view.update(cx, |view, cx| { view.look = look; view.collapsed.clear(); view.activated.clear(); cx.notify(); });
         cx.run_until_parked();
@@ -296,13 +279,7 @@ fn non_terminal_controls_keep_the_existing_event_propagation(cx: &mut TestAppCon
 
 #[gpui::test]
 fn terminal_body_dragging_a_link_keeps_selection_and_does_not_open_it(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (view, cx) = cx.add_window_view(|_, cx| ControlSurface {
-        collapsed: Vec::new(), activated: Vec::new(), look: crate::appearance::ToolLook::Terminal,
-        text: cx.new(|cx| TextViewState::markdown("[referência](https://example.org/prova)", cx)),
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| { let _ = window.draw(cx); });
+    let (view, cx) = control_surface("[referência](https://example.org/prova)", crate::appearance::ToolLook::Terminal, cx);
     let (start, end) = (point(px(1.), px(12.)), point(px(80.), px(12.)));
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
@@ -330,15 +307,7 @@ fn terminal_body_a_real_double_click_keeps_the_first_release_from_collapsing(cx:
 
 #[gpui::test]
 fn terminal_body_background_collapses_only_the_call(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (view, cx) = cx.add_window_view(|_, cx| ToolSurface {
-        text: cx.new(|cx| TextViewState::markdown("Resultado selecionável", cx)),
-        collapsed: Vec::new(),
-        expanded: ["call-1".into(), "row#fold-call-1".into()].into_iter().collect(),
-    });
-    let cx: &mut VisualTestContext = cx;
-    cx.run_until_parked();
-    cx.update(|window, cx| { let _ = window.draw(cx); });
+    let (view, cx) = surface(cx);
     let bounds = cx.debug_bounds("tool-body").unwrap();
     cx.simulate_click(bounds.origin + point(px(4.), px(4.)), Modifiers::default());
     settle_click(cx);

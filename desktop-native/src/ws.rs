@@ -289,6 +289,13 @@ async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), opcode: u8, bytes: 
 #[cfg(test)]
 async fn read_frame(reader: &mut (impl AsyncRead + Unpin)) -> Result<Frame, Error> { read_frame_as(reader, false, MAX_MESSAGE).await }
 
+/// O que o servidor mandou, lido pelo cliente dos testes; quadro sem JSON (o de fechar) vira `Null`.
+#[cfg(test)]
+pub(crate) async fn server_text(reader: &mut (impl AsyncRead + Unpin)) -> (u8, serde_json::Value) {
+    let frame = read_frame(reader).await.unwrap();
+    (frame.opcode, serde_json::from_slice(&frame.data).unwrap_or_default())
+}
+
 /// Leitura do lado servidor: o cliente é obrigado a mascarar.
 pub(crate) async fn read_client_frame(reader: &mut (impl AsyncRead + Unpin)) -> Result<Frame, Error> { read_frame_as(reader, true, MAX_MESSAGE).await }
 

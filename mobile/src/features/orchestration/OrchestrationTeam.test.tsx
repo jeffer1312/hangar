@@ -47,7 +47,6 @@ const policy = (): OrqPolitica => ({ arquivo: '/policy.md', mtime: 3, politica: 
 ] });
 const live = (name: string, patch: Partial<AggSession> = {}): AggSession => ({ name, state: 'idle', provider: 'claude', jsonl: `/logs/${name}.jsonl`, serverId: 'b', serverLabel: 'machine-b', ...patch } as AggSession);
 const reply = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
-function deferred<T>() { let resolve!: (value: T) => void; let reject!: (reason: unknown) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 let container: HTMLDivElement;
 let root: Root;
 let fetcher: ReturnType<typeof vi.fn>;
@@ -95,7 +94,7 @@ it('gesto fecha detalhe editado sem descartar nem pedir confirmação de saída'
 
 it('gesto e botão de fechar ficam bloqueados durante gravação em voo', async () => {
   await render(); await click('executor'); await input(m.orqcfg_sessao(), 'pending-detail');
-  const pending = deferred<Response>();
+  const pending = Promise.withResolvers<Response>();
   fetcher.mockImplementation(async (url: string, options?: RequestInit) => options?.method === 'POST' ? pending.promise : reply(readData(url)));
   await click(m.orqcfg_salvar());
   const dismiss = container.querySelector<HTMLButtonElement>('section [data-sheet-dismiss]')!;
@@ -272,7 +271,7 @@ it('rascunhos OMP sem inventário não vira Pi e conta faltante recusa lote inte
 
 it('gravação bloqueia duplo toque e distingue ACK salvo de releitura falha sem repetir o lote', async () => {
   await render(); await click('executor'); await input(m.orqcfg_sessao(), 'edited'); await click(m.native_close());
-  const pending = deferred<Response>();
+  const pending = Promise.withResolvers<Response>();
   fetcher.mockImplementation(async (url: string, options?: RequestInit) => { if (options?.method === 'POST') return pending.promise; if (url.endsWith('/orq')) throw new Error('reload-failed'); return reply(readData(url)); });
   await act(async () => { button(m.orqcfg_salvar())!.click(); button(m.orqcfg_salvar())?.click(); });
   expect(writes()).toHaveLength(1);
@@ -339,7 +338,7 @@ it('remoção confirma linha exata sem renumerar e relê preservando rascunho de
 });
 
 it('começar não exige plano e trata entrega na fila como sucesso sem duplicar envio', async () => {
-  await render(); const pending = deferred<Response>();
+  await render(); const pending = Promise.withResolvers<Response>();
   fetcher.mockImplementation(async (url: string, options?: RequestInit) => options?.method === 'POST' ? pending.promise : reply(readData(url)));
   await act(async () => { button(m.orqcfg_comecar())?.click(); button(m.orqcfg_comecar())?.click(); });
   expect(writes()).toHaveLength(1); expect(String(writes()[0][0])).toBe('http://b:8765/api/sessions/origin/orq/comecar');
@@ -457,7 +456,7 @@ it('ciclo refresh que perderia papel editado pede confirmação e preserva os de
 });
 
 it('leitura pura abandonada por foco não segura leitura nova nem libera escrita posterior', async () => {
-  const stale = deferred<Response>();
+  const stale = Promise.withResolvers<Response>();
   fetcher.mockImplementation(async (url: string) => url.endsWith('/orq') ? stale.promise : reply(readData(url)));
   await render(); await act(async () => appState('background'));
   currentGroup = group([role('fresh-role')], { mtime: 14 });
@@ -465,7 +464,7 @@ it('leitura pura abandonada por foco não segura leitura nova nem libera escrita
   await act(async () => appState('active'));
   expect(groupReads()).toHaveLength(2); expect(button('fresh-role')).toBeTruthy();
   await click('fresh-role'); await input(m.orqcfg_sessao(), 'changed'); await click(m.native_close());
-  const writing = deferred<Response>();
+  const writing = Promise.withResolvers<Response>();
   fetcher.mockImplementation(async (url: string, options?: RequestInit) => options?.method === 'POST' ? writing.promise : reply(readData(url)));
   await click(m.orqcfg_salvar()); expect(writes()).toHaveLength(1);
   await act(async () => stale.resolve(reply(group([role('stale-role')]))));
@@ -476,14 +475,14 @@ it('leitura pura abandonada por foco não segura leitura nova nem libera escrita
 });
 
 it('prazo leitura 20s libera retry e ignora resposta antiga sem erro falso ao perder foco', async () => {
-  vi.useFakeTimers(); const stale = deferred<Response>();
+  vi.useFakeTimers(); const stale = Promise.withResolvers<Response>();
   fetcher.mockImplementation(async (url: string) => url.endsWith('/orq') ? stale.promise : reply(readData(url)));
   await render(); await act(async () => vi.advanceTimersByTimeAsync(20_000));
   expect(container.textContent).toContain(m.orqcfg_read_timeout()); expect(button(m.orqcfg_recarregar())?.disabled).toBe(false);
   currentGroup = group([role('fresh-role')], { mtime: 14 }); fetcher.mockImplementation(async (url: string) => reply(readData(url)));
   await click(m.orqcfg_recarregar()); expect(button('fresh-role')).toBeTruthy();
   await act(async () => stale.resolve(reply(group([role('stale-role')])))); expect(button('stale-role')).toBeUndefined();
-  const abandoned = deferred<Response>(); fetcher.mockImplementation(async (url: string) => url.endsWith('/orq') ? abandoned.promise : reply(readData(url)));
+  const abandoned = Promise.withResolvers<Response>(); fetcher.mockImplementation(async (url: string) => url.endsWith('/orq') ? abandoned.promise : reply(readData(url)));
   await click(m.orqcfg_recarregar()); await act(async () => appState('background')); await act(async () => vi.advanceTimersByTimeAsync(20_000));
   expect(container.textContent).not.toContain(m.orqcfg_read_timeout());
   await act(async () => abandoned.resolve(reply(currentGroup)));
@@ -491,7 +490,7 @@ it('prazo leitura 20s libera retry e ignora resposta antiga sem erro falso ao pe
 
 it('prazo escrita 30s libera saída mas exige settle e GET posterior para voltar a editar', async () => {
   vi.useFakeTimers(); await render(); await click('executor'); await click(m.native_ctl_model_title()); await click('Sonnet'); await click(m.native_close());
-  const pending = deferred<Response>();
+  const pending = Promise.withResolvers<Response>();
   fetcher.mockImplementation(async (url: string, options?: RequestInit) => options?.method === 'POST' ? pending.promise : reply(readData(url)));
   await click(m.orqcfg_salvar()); await act(async () => appState('background')); await act(async () => appState('active'));
   await act(async () => vi.advanceTimersByTimeAsync(29_999)); expect(button(m.orqcfg_salvando())?.disabled).toBe(true); expect(writes()).toHaveLength(1);
@@ -501,7 +500,7 @@ it('prazo escrita 30s libera saída mas exige settle e GET posterior para voltar
   await click(m.orqcfg_recarregar()); expect(button(m.orqcfg_novo_papel())?.disabled).toBe(true);
   await click('executor'); expect(container.querySelector<HTMLInputElement>(`input[aria-label="${m.orqcfg_sessao()}"]`)?.readOnly).toBe(true); await click(m.native_close());
   await click(m.orqcfg_salvar()); await click(m.orqcfg_comecar()); expect(writes()).toHaveLength(1);
-  const racingRead = deferred<Response>(); const oldBase = currentGroup;
+  const racingRead = Promise.withResolvers<Response>(); const oldBase = currentGroup;
   fetcher.mockImplementation(async (url: string) => url.endsWith('/orq') ? racingRead.promise : reply(readData(url)));
   await click(m.orqcfg_recarregar()); const beforeSettle = groupReads().length;
   currentGroup = group([role('executor', { modelo: 'sonnet' })], { mtime: 11 });
@@ -524,7 +523,7 @@ it('prazo escrita 30s libera saída mas exige settle e GET posterior para voltar
 
 it('prazo remontagem conserva escrita em voo e só GET posterior ao término libera novas mudanças', async () => {
   vi.useFakeTimers(); await render(); await click('executor'); await input(m.orqcfg_sessao(), 'first-write'); await click(m.native_close());
-  const pending = deferred<Response>();
+  const pending = Promise.withResolvers<Response>();
   fetcher.mockImplementation(async (url: string, options?: RequestInit) => options?.method === 'POST' ? pending.promise : reply(readData(url)));
   await click(m.orqcfg_salvar()); await act(async () => vi.advanceTimersByTimeAsync(30_000));
   const action = { type: 'GO_BACK', source: 'expired-write' };
@@ -545,7 +544,7 @@ it('prazo remontagem conserva escrita em voo e só GET posterior ao término lib
   await click('executor'); expect(container.querySelector<HTMLInputElement>(`input[aria-label="${m.orqcfg_sessao()}"]`)?.readOnly).toBe(true);
   await input(m.orqcfg_sessao(), 'forbidden'); await click(m.native_close()); await click(m.orqcfg_salvar()); await click(m.orqcfg_comecar());
   expect(writes()).toHaveLength(1); expect(navigation.prevented).toBe(false);
-  const racingRead = deferred<Response>(); const oldBase = currentGroup;
+  const racingRead = Promise.withResolvers<Response>(); const oldBase = currentGroup;
   fetcher.mockImplementation(async (url: string) => url.endsWith('/orq') ? racingRead.promise : reply(readData(url)));
   await click(m.orqcfg_recarregar()); const readsBeforeSettle = groupReads().length;
   currentGroup = group([role('executor', { sessao: 'first-write' })], { mtime: 11 });
@@ -566,7 +565,7 @@ it('prazo remontagem conserva escrita em voo e só GET posterior ao término lib
 });
 
 it.each(['start', 'remove'] as const)('prazo escrita %s não repete pedido nem aplica resposta tardia', async operation => {
-  vi.useFakeTimers(); await render(); const pending = deferred<Response>();
+  vi.useFakeTimers(); await render(); const pending = Promise.withResolvers<Response>();
   fetcher.mockImplementation(async (url: string, options?: RequestInit) => options?.method && options.method !== 'GET' ? pending.promise : reply(readData(url)));
   if (operation === 'start') await click(m.orqcfg_comecar());
   else { await click('executor'); await click(m.comum_apagar()); await chooseAlert(m.comum_apagar()); }
@@ -579,7 +578,7 @@ it.each(['start', 'remove'] as const)('prazo escrita %s não repete pedido nem a
 });
 
 it.each(['read', 'write'] as const)('prazo %s limpa timer ao desmontar e ignora término posterior', async operation => {
-  vi.useFakeTimers(); const pending = deferred<Response>();
+  vi.useFakeTimers(); const pending = Promise.withResolvers<Response>();
   if (operation === 'write') { await render(); await click('executor'); await input(m.orqcfg_sessao(), 'changed'); await click(m.native_close()); }
   fetcher.mockImplementation(async (url: string, options?: RequestInit) => (operation === 'write' ? options?.method === 'POST' : url.endsWith('/orq')) ? pending.promise : reply(readData(url)));
   if (operation === 'write') await click(m.orqcfg_salvar()); else await render();
@@ -632,7 +631,7 @@ it('layout estados iniciais recuam abaixo do cabeçalho transparente', async () 
 });
 
 it('identidade usa servidor explícito, quatro estados e retry sem trocar para o ativo', async () => {
-  const pending = deferred<Response>(); fetcher.mockImplementationOnce(() => pending.promise);
+  const pending = Promise.withResolvers<Response>(); fetcher.mockImplementationOnce(() => pending.promise);
   await render(); expect(container.textContent).toContain(m.orqcfg_carregando());
   await act(async () => pending.resolve(reply(currentGroup)));
   expect(container.textContent).toContain('executor');
@@ -678,7 +677,7 @@ it('identidade bloqueia convite e removido, espera ready e não chama sintético
 });
 
 it('identidade pausa foco e AppState e descarta leitura anterior durante sucessão', async () => {
-  const stale = deferred<Response>();
+  const stale = Promise.withResolvers<Response>();
   useSessions.setState({ byServerRecord: { b: [live('origin', { provider: 'orq', orq_arbiter: 'old' }), live('old')] } });
   fetcher.mockImplementation(async (url: string) => url.endsWith('/old/orq') ? stale.promise : reply(url.endsWith('/orq') ? group([role('new-role')]) : readData(url)));
   await render(); expect(retain).toHaveBeenCalledOnce();

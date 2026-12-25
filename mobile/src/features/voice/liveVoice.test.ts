@@ -85,12 +85,6 @@ class Socket {
   open() { this.readyState = Socket.OPEN; this.onopen?.(); }
   receive(message: object) { this.onmessage?.({ data: JSON.stringify(message) }); }
 }
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
 const server: Server = { id: 'a', label: 'A', baseUrl: 'https://a.test', token: 'token-a' };
 const calls: LiveVoiceCall[] = [];
 const cleanupFailures = new Set<LiveVoiceCall>();
@@ -216,7 +210,7 @@ describe('permissões fora do orçamento de abertura', () => {
     { os: 'ios', stages: ['microphone'] },
   ])('$os: espera mais de 60s por $stages e só depois captura e fica live', async ({ os, stages }) => {
     rtc.platform.OS = os; rtc.platform.Version = os === 'android' ? 33 : 18;
-    const waiting = new Map(stages.map(stage => [stage, { entered: deferred<void>(), grant: deferred<void>() }]));
+    const waiting = new Map(stages.map(stage => [stage, { entered: Promise.withResolvers<void>(), grant: Promise.withResolvers<void>() }]));
     rtc.requestPermission.mockImplementation(async permission => {
       const stage = permission === 'android.permission.POST_NOTIFICATIONS' ? 'notification' : 'bluetooth';
       const gate = waiting.get(stage);
@@ -264,7 +258,7 @@ describe('permissões fora do orçamento de abertura', () => {
   });
 
   it('permissão demorada concede 60s novos para a captura pendente, não tempo ilimitado', async () => {
-    const permission = deferred<boolean>(), entered = deferred<void>(), capturing = deferred<void>();
+    const permission = Promise.withResolvers<boolean>(), entered = Promise.withResolvers<void>(), capturing = Promise.withResolvers<void>();
     rtc.microphonePermission.mockImplementationOnce(() => { entered.resolve(); return permission.promise; });
     rtc.getUserMedia.mockImplementationOnce(() => { capturing.resolve(); return new Promise<InstanceType<typeof rtc.Stream>>(() => {}); });
     const { call, handlers } = makeCall();
@@ -289,7 +283,7 @@ describe('permissões fora do orçamento de abertura', () => {
     rtc.platform.OS = os; rtc.platform.Version = version;
     const { call, handlers } = makeCall();
     for (const replace of [false, true]) {
-      const entered = deferred<void>(), android = deferred<string>(), microphone = deferred<boolean>();
+      const entered = Promise.withResolvers<void>(), android = Promise.withResolvers<string>(), microphone = Promise.withResolvers<boolean>();
       let granted: Promise<unknown>, grant: () => void;
       if (stage === 'microphone') {
         rtc.microphonePermission.mockImplementationOnce(() => { entered.resolve(); return microphone.promise; });
@@ -513,7 +507,7 @@ describe('LiveVoiceCall público', () => {
   });
 
   it('captura que nunca resolve expira em 60s e start conclui sem esperar a captura', async () => {
-    const entered = deferred<void>(), pending = deferred<InstanceType<typeof rtc.Stream>>();
+    const entered = Promise.withResolvers<void>(), pending = Promise.withResolvers<InstanceType<typeof rtc.Stream>>();
     rtc.getUserMedia.mockImplementationOnce(() => { entered.resolve(); return pending.promise; });
     const { call, handlers } = makeCall();
     const starting = call.start(server, null);
@@ -523,7 +517,7 @@ describe('LiveVoiceCall público', () => {
     expect(handlers.failed).toHaveBeenCalledExactlyOnceWith('opening_timeout', undefined);
     expect(Socket.all).toHaveLength(0);
     expect(rtc.nativeStart).not.toHaveBeenCalled();
-    const media = new rtc.Stream(), released = deferred<void>();
+    const media = new rtc.Stream(), released = Promise.withResolvers<void>();
     media.release.mockImplementationOnce(() => { released.resolve(); });
     pending.resolve(media); await released.promise;
     expect(media.track.stop).toHaveBeenCalledOnce();
@@ -532,7 +526,7 @@ describe('LiveVoiceCall público', () => {
   });
 
   it('oferta pendente conta no prazo absoluto e é liberada sem abrir socket tardio', async () => {
-    const entered = deferred<void>(), offer = deferred<{ type: string; sdp: string }>();
+    const entered = Promise.withResolvers<void>(), offer = Promise.withResolvers<{ type: string; sdp: string }>();
     rtc.offer.mockImplementationOnce(() => { entered.resolve(); return offer.promise; });
     const { call, handlers } = makeCall();
     const starting = call.start(server, null); await entered.promise;
@@ -548,7 +542,7 @@ describe('LiveVoiceCall público', () => {
 
   it('prazo inclui limpeza anterior pendente e não fica esperando Native.stop', async () => {
     const { call, handlers } = await openCall();
-    const entered = deferred<void>(), cleanup = deferred<void>();
+    const entered = Promise.withResolvers<void>(), cleanup = Promise.withResolvers<void>();
     rtc.nativeStop.mockImplementationOnce(() => { entered.resolve(); return cleanup.promise; });
     const starting = call.start(server, null); await entered.promise;
     await vi.advanceTimersByTimeAsync(60000); await starting;
@@ -559,7 +553,7 @@ describe('LiveVoiceCall público', () => {
   });
 
   it('Native.start tardio é restaurado depois do timeout sem iniciar RTC', async () => {
-    const entered = deferred<void>(), native = deferred<void>(), stopped = deferred<void>();
+    const entered = Promise.withResolvers<void>(), native = Promise.withResolvers<void>(), stopped = Promise.withResolvers<void>();
     rtc.nativeStart.mockImplementationOnce(() => { entered.resolve(); return native.promise; });
     rtc.nativeStop.mockImplementationOnce(async () => { stopped.resolve(); });
     const { call, handlers } = makeCall();
@@ -575,12 +569,12 @@ describe('LiveVoiceCall público', () => {
   });
 
   it('retorno tardio confere deadline mesmo quando timer JS não teve oportunidade de rodar', async () => {
-    const entered = deferred<void>(), media = deferred<InstanceType<typeof rtc.Stream>>();
+    const entered = Promise.withResolvers<void>(), media = Promise.withResolvers<InstanceType<typeof rtc.Stream>>();
     rtc.getUserMedia.mockImplementationOnce(() => { entered.resolve(); return media.promise; });
     const { call, handlers } = makeCall();
     const starting = call.start(server, null); await entered.promise;
     vi.setSystemTime(60000);
-    const stream = new rtc.Stream(), released = deferred<void>();
+    const stream = new rtc.Stream(), released = Promise.withResolvers<void>();
     stream.release.mockImplementationOnce(() => { released.resolve(); });
     media.resolve(stream); await released.promise; await starting;
     expect(handlers.failed).toHaveBeenCalledExactlyOnceWith('opening_timeout', undefined);
@@ -652,7 +646,7 @@ describe('LiveVoiceCall público', () => {
 
   it.each(['granted', 'denied', 'never_ask_again'])('Bluetooth %s não impede a chamada e resolve antes da captura', async (permission) => {
     rtc.platform.OS = 'android'; rtc.platform.Version = 31;
-    const pending = deferred<string>(), entered = deferred<void>();
+    const pending = Promise.withResolvers<string>(), entered = Promise.withResolvers<void>();
     rtc.requestPermission.mockImplementationOnce(() => { entered.resolve(); return pending.promise; });
     const { call, handlers } = makeCall();
     const starting = call.start(server, null);
@@ -670,7 +664,7 @@ describe('LiveVoiceCall público', () => {
 
   it('cancelar enquanto pede Bluetooth impede captura e serviço após a resposta tardia', async () => {
     rtc.platform.OS = 'android'; rtc.platform.Version = 31;
-    const pending = deferred<string>(), entered = deferred<void>();
+    const pending = Promise.withResolvers<string>(), entered = Promise.withResolvers<void>();
     rtc.requestPermission.mockImplementationOnce(() => { entered.resolve(); return pending.promise; });
     const { call, handlers } = makeCall();
     const starting = call.start(server, null);
@@ -699,14 +693,14 @@ describe('LiveVoiceCall público', () => {
   });
 
   it('desligar com captura pendente libera a mídia tardia sem conectar', async () => {
-    const pending = deferred<InstanceType<typeof rtc.Stream>>(), entered = deferred<void>();
+    const pending = Promise.withResolvers<InstanceType<typeof rtc.Stream>>(), entered = Promise.withResolvers<void>();
     rtc.getUserMedia.mockImplementationOnce(() => { entered.resolve(); return pending.promise; });
     const { call, handlers } = makeCall();
     const starting = call.start(server, null);
     await entered.promise;
     await call.stop();
     await starting;
-    const stream = new rtc.Stream(), released = deferred<void>();
+    const stream = new rtc.Stream(), released = Promise.withResolvers<void>();
     stream.release.mockImplementationOnce(() => { released.resolve(); });
     pending.resolve(stream);
     await released.promise;
@@ -718,7 +712,7 @@ describe('LiveVoiceCall público', () => {
 
   it('answer tardia da tentativa antiga não derruba nem muda a chamada nova', async () => {
     const { call, socket, pc, handlers } = await openCall();
-    const answer = deferred<void>();
+    const answer = Promise.withResolvers<void>();
     pc.setRemoteDescription.mockReturnValueOnce(answer.promise);
     const oldMessage = socket.onmessage!;
     socket.receive({ type: 'answer', sdp: 'old-answer' });
@@ -746,7 +740,7 @@ describe('LiveVoiceCall público', () => {
 
   it('mudo envia zero conhecido mesmo com getStats anterior ainda pendente', async () => {
     const { call, socket, pc, handlers } = await openCall();
-    const pending = deferred<Map<string, unknown>>();
+    const pending = Promise.withResolvers<Map<string, unknown>>();
     pc.getStats.mockReturnValue(pending.promise);
     pc.connect();
     await vi.advanceTimersByTimeAsync(100);
@@ -886,7 +880,7 @@ describe('LiveVoiceCall público', () => {
   });
 
   it('native start tardio é seguido de stop antes do start da chamada seguinte', async () => {
-    const entered = deferred<void>(), pending = deferred<void>();
+    const entered = Promise.withResolvers<void>(), pending = Promise.withResolvers<void>();
     rtc.nativeStart.mockImplementationOnce(() => { entered.resolve(); return pending.promise; });
     const { call } = makeCall();
     const starting = call.start(server, null);
@@ -907,7 +901,7 @@ describe('LiveVoiceCall público', () => {
     const { call, pc } = await openCall(); pc.connect();
     const stream = await rtc.getUserMedia.mock.results[0].value;
     call.setMuted(true);
-    const restored = deferred<void>(), entered = deferred<void>();
+    const restored = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
     rtc.nativeStart.mockImplementationOnce(() => { entered.resolve(); return restored.promise; });
     call.setMuted(false);
     await entered.promise;
@@ -921,7 +915,7 @@ describe('LiveVoiceCall público', () => {
 
   it('restauração atrasada ou rejeitada não muda nem derruba a chamada posterior', async () => {
     const { call, pc, handlers } = await openCall(); pc.connect(); call.setMuted(true);
-    const restore = deferred<void>(), entered = deferred<void>();
+    const restore = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
     rtc.nativeStart.mockImplementationOnce(() => { entered.resolve(); return restore.promise; });
     call.setMuted(false); await entered.promise;
     const next = call.start(server, null);

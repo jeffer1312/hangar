@@ -1,13 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { raceWarmProbe, type WarmProbeAttempt } from './warmResumeProbe';
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-}
-
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -32,8 +25,8 @@ describe('raceWarmProbe', () => {
 
   test('socket meio aberto na primeira dispara segunda com Connection: close após stagger e aborta a primeira', async () => {
     vi.useFakeTimers();
-    const first = deferred<string>();
-    const second = deferred<string>();
+    const first = Promise.withResolvers<string>();
+    const second = Promise.withResolvers<string>();
     const calls: WarmProbeAttempt[] = [];
     const run = vi.fn((attempt: WarmProbeAttempt) => {
       calls.push(attempt);
@@ -58,8 +51,8 @@ describe('raceWarmProbe', () => {
 
   test('link celular lento e saudável na primeira vence se responder antes da segunda e aborta a segunda', async () => {
     vi.useFakeTimers();
-    const first = deferred<string>();
-    const second = deferred<string>();
+    const first = Promise.withResolvers<string>();
+    const second = Promise.withResolvers<string>();
     const calls: WarmProbeAttempt[] = [];
     const run = vi.fn((attempt: WarmProbeAttempt) => {
       calls.push(attempt);
@@ -78,8 +71,8 @@ describe('raceWarmProbe', () => {
 
   test('queda imediata da primeira dispara a segunda na hora, sem esperar stagger', async () => {
     vi.useFakeTimers();
-    const first = deferred<string>();
-    const second = deferred<string>();
+    const first = Promise.withResolvers<string>();
+    const second = Promise.withResolvers<string>();
     const calls: WarmProbeAttempt[] = [];
     const run = vi.fn((attempt: WarmProbeAttempt) => {
       calls.push(attempt);
@@ -100,8 +93,8 @@ describe('raceWarmProbe', () => {
 
   test('rejeita quando ambas as tentativas falham', async () => {
     vi.useFakeTimers();
-    const first = deferred<string>();
-    const second = deferred<string>();
+    const first = Promise.withResolvers<string>();
+    const second = Promise.withResolvers<string>();
     const run = vi.fn()
       .mockImplementationOnce(() => first.promise)
       .mockImplementationOnce(() => second.promise);
@@ -123,7 +116,7 @@ describe('raceWarmProbe', () => {
     vi.useFakeTimers();
     const outer = new AbortController();
     const timeoutReason = new DOMException('timed out', 'TimeoutError');
-    const hung = deferred<string>();
+    const hung = Promise.withResolvers<string>();
     const calls: WarmProbeAttempt[] = [];
     const run = vi.fn((attempt: WarmProbeAttempt) => {
       calls.push(attempt);

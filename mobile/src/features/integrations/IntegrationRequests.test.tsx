@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactNode } from 'react';
+import '../../tests/integrationsScreen.nativeSetup';
+import { act, createElement, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { IntegrationApprovalEvent, IntegrationPreset, IntegrationToolSummary, IntegrationView, ServerBucket } from '@hangar/core';
@@ -16,6 +17,7 @@ import { openIntegrationApproval, useIntegrationApprovalTarget } from './target'
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 
 const mocks = vi.hoisted(() => ({
   answerIntegrationApproval: vi.fn(),
@@ -60,9 +62,6 @@ vi.mock('react-native', async (original) => {
     }),
   };
 });
-vi.mock('expo-router', () => ({ Stack: { Screen: () => null } }));
-vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
-vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('expo-linking', () => ({ openURL: mocks.openURL }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
@@ -81,15 +80,6 @@ vi.mock('@hangar/core', async (original) => ({
   listIntegrationTools: mocks.listIntegrationTools,
   registrarDiag: mocks.registrarDiag,
 }));
-vi.mock('../machines/parts', () => ({
-  MachineSheet: ({ title, children }: { title: string; children: ReactNode }) =>
-    createElement('section', { 'aria-label': title }, children),
-  Notice: ({ text }: { text: string }) => (text ? createElement('div', { role: 'alert' }, text) : null),
-}));
-vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {}, deleteItemAsync: async () => {} }));
-vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
-vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {}, remove: () => {} }) }));
-vi.mock('../../ui/Icon', () => ({ Icon: ({ name }: { name: string }) => createElement('i', { 'data-icon': name }), isIconName: () => true }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: mocks.toastOk, erro: mocks.toastErro } }));
 vi.mock('../pair/identities', () => ({ useIdentities: () => mocks.useIdentities() }));
 
@@ -122,6 +112,17 @@ const render = (byServer: ServerBucket[]) => act(async () => {
   useSessions.setState({ byServer });
   root.render(<><IntegrationRequests byServer={byServer} /><IntegrationRequestSheet /></>);
 });
+
+const press = (label: string) => act(async () => { container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click(); });
+const renderDetail = (keep: string, integration: IntegrationView,
+  { key, ...props }: Partial<ComponentProps<typeof IntegrationDetailSheet>> & { key?: string } = {}) => act(async () => root.render(
+  <IntegrationDetailSheet key={key} keep={keep} server={bucket('a').server} integration={integration}
+    onClose={vi.fn()} onChanged={vi.fn()} onEdit={vi.fn()} {...props} />,
+));
+const renderEditor = (keep: string,
+  { key, ...props }: Partial<ComponentProps<typeof IntegrationEditorSheet>> & { key?: string } = {}) => act(async () => root.render(
+  <IntegrationEditorSheet key={key} keep={keep} server={bucket('a').server} existingIds={[]} onClose={vi.fn()} onSaved={vi.fn()} {...props} />,
+));
 
 const title = (label: string, count = 1) => m.integrations_approval_requests_title({ label, count });
 
@@ -280,17 +281,7 @@ it('fluxo OAuth mobile abre authorize_url com Linking.openURL quando mode === op
   });
   mocks.openURL.mockResolvedValueOnce(undefined);
 
-  await act(async () => {
-    root.render(
-      <IntegrationDetailSheet keep="detail-test-1"
-        server={srv}
-        integration={oauthView()}
-        onClose={vi.fn()}
-        onChanged={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-  });
+  await renderDetail('detail-test-1', oauthView(), { server: srv });
 
   const authBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_login_again()}"]`);
   expect(authBtn).not.toBeNull();
@@ -313,9 +304,7 @@ it('Adicionar token só aparece para bearer de tipo conhecido', async () => {
     [{ ...bearer, id: 'futura', transport: { kind: 'websocket' } } as unknown as IntegrationView, false],
   ] as const) {
     mocks.listIntegrationTools.mockResolvedValueOnce([]);
-    await act(async () => {
-      root.render(<IntegrationDetailSheet keep="detail-test-2" server={srv} integration={view} onClose={vi.fn()} onChanged={vi.fn()} onEdit={vi.fn()} />);
-    });
+    await renderDetail('detail-test-2', view, { server: srv });
     expect(addToken() !== null).toBe(offered);
   }
 });
@@ -332,21 +321,9 @@ it('fluxo handoff_desktop mostra aviso e botão que chama openIntegrationOAuthOn
   });
   mocks.openIntegrationOAuthOnDesktop.mockResolvedValueOnce({ ok: true });
 
-  await act(async () => {
-    root.render(
-      <IntegrationDetailSheet keep="detail-test-3"
-        server={srv}
-        integration={oauthView({ id: 'gmail-pessoal', name: 'Gmail Pessoal', preset: 'google-gmail' })}
-        onClose={vi.fn()}
-        onChanged={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-  });
+  await renderDetail('detail-test-3', oauthView({ id: 'gmail-pessoal', name: 'Gmail Pessoal', preset: 'google-gmail' }), { server: srv });
 
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_login_again()}"]`)!.click();
-  });
+  await press(m.integrations_login_again());
 
   expect(mocks.openURL).not.toHaveBeenCalled();
   expect(container.textContent).toContain('este provedor exige redirecionamento em localhost (127.0.0.1)');
@@ -370,21 +347,9 @@ it('testIntegration trata 424 auth_expired na folha e libera ferramentas ao apro
   mocks.listIntegrationTools.mockResolvedValueOnce([{ ...tools[0], effective_access: 'allowed_always' }]);
 
   const onChanged = vi.fn();
-  await act(async () => {
-    root.render(
-      <IntegrationDetailSheet keep="detail-test-4"
-        server={srv}
-        integration={oauthView({ status: 'ready' })}
-        onClose={vi.fn()}
-        onChanged={onChanged}
-        onEdit={vi.fn()}
-      />,
-    );
-  });
+  await renderDetail('detail-test-4', oauthView({ status: 'ready' }), { server: srv, onChanged });
 
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_test_connection()}"]`)!.click();
-  });
+  await press(m.integrations_test_connection());
   expect(container.textContent).toContain(m.integrations_err_auth_expired());
   expect(onChanged).toHaveBeenCalled();
 
@@ -395,37 +360,27 @@ it('testIntegration trata 424 auth_expired na folha e libera ferramentas ao apro
   expect(mocks.updateIntegration).toHaveBeenCalledWith(srv, 'notion', { add_allowed_tools: ['create_issue'] });
 });
 
-it('editor de preset Google exibe guia curto, endereço de retorno com Copiar e link do console', async () => {
-  const googlePreset: IntegrationPreset = {
-    id: 'google-gmail',
-    name: 'Google Gmail',
-    category: 'productivity',
-    description: 'E-mails no Gmail',
-    url: 'https://gmailmcp.googleapis.com/mcp/v1',
-    url_editable: false,
-    auth_kind: 'oauth_manual_client',
-    default_scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
-    requires_loopback_redirect: true,
-    setup_guide: {
-      title: 'Configurar Client ID do Google Cloud para Gmail MCP',
-      steps: ['Passo 1 do console', 'Passo 2 do consentimento'],
-      docs_hint: 'Google Cloud Console -> Credenciais',
-      docs_url: 'https://console.cloud.google.com/auth/clients',
-      redirect_uri: 'http://127.0.0.1:8765/api/integrations/oauth/callback',
-    },
-  };
+const googlePreset: IntegrationPreset = {
+  id: 'google-gmail',
+  name: 'Google Gmail',
+  category: 'productivity',
+  description: 'E-mails no Gmail',
+  url: 'https://gmailmcp.googleapis.com/mcp/v1',
+  url_editable: false,
+  auth_kind: 'oauth_manual_client',
+  default_scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+  requires_loopback_redirect: true,
+  setup_guide: {
+    title: 'Configurar Client ID do Google Cloud para Gmail MCP',
+    steps: ['Passo 1 do console', 'Passo 2 do consentimento'],
+    docs_hint: 'Google Cloud Console -> Credenciais',
+    docs_url: 'https://console.cloud.google.com/auth/clients',
+    redirect_uri: 'http://127.0.0.1:8765/api/integrations/oauth/callback',
+  },
+};
 
-  await act(async () => {
-    root.render(
-      <IntegrationEditorSheet keep="editor-test-5"
-        server={bucket('a').server}
-        preset={googlePreset}
-        existingIds={['google-gmail']}
-        onClose={vi.fn()}
-        onSaved={vi.fn()}
-      />,
-    );
-  });
+it('editor de preset Google exibe guia curto, endereço de retorno com Copiar e link do console', async () => {
+  await renderEditor('editor-test-5', { preset: googlePreset, existingIds: ['google-gmail'] });
 
   expect(container.textContent).toContain('Configurar Client ID do Google Cloud para Gmail MCP');
   expect(container.textContent).toContain('Passo 1 do console');
@@ -451,11 +406,9 @@ it('Drive reaproveita só a origem escolhida sem impedir o preenchimento manual'
   const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   const clientId = () => container.querySelector(`textarea[aria-label="${m.integrations_field_client_id()}"]`);
 
-  const renderEditor = (items: typeof sources) => act(async () => {
-    root.render(<IntegrationEditorSheet keep="editor-test-6" server={srv} preset={drive} existingIds={sources.map((source) => source.id)}
-      existingIntegrations={items} onClose={vi.fn()} onSaved={onSaved} />);
-  });
-  await renderEditor(sources);
+  const renderDrive = (items: typeof sources) => renderEditor('editor-test-6',
+    { server: srv, preset: drive, existingIds: sources.map((source) => source.id), existingIntegrations: items, onSaved });
+  await renderDrive(sources);
   expect(clientId()).not.toBeNull();
   expect(button('Gmail sem indicador (gmail-antigo)')).toBeNull();
 
@@ -466,7 +419,7 @@ it('Drive reaproveita só a origem escolhida sem impedir o preenchimento manual'
   expect(container.textContent).toContain(m.integrations_google_credentials_unavailable());
   expect(onSaved).not.toHaveBeenCalled();
 
-  await renderEditor([]);
+  await renderDrive([]);
   expect(button(m.integrations_connect())!.disabled).toBe(true);
   await act(async () => { button(m.integrations_google_credential_manual())!.click(); });
   expect(clientId()).not.toBeNull();
@@ -476,7 +429,7 @@ it('Drive reaproveita só a origem escolhida sem impedir o preenchimento manual'
   expect(mocks.createIntegration.mock.lastCall?.[1]).not.toHaveProperty('reuse_google_credentials_from');
   expect(mocks.createIntegration.mock.lastCall?.[1].auth.client_id).toBe('manual-client');
 
-  await renderEditor(sources);
+  await renderDrive(sources);
   await act(async () => { button('Agenda da equipe (agenda-equipe)')!.click(); });
   const created = oauthView({
     id: drive.id, name: drive.name, preset: drive.id,
@@ -529,49 +482,22 @@ it('com 2 servidores próprios e identidade pendente não vaza pedido de sessão
 
 it('editar integração com preset preserva url_editable=false, modos de auth permitidos e guia Google', async () => {
   const srv = bucket('a').server;
-  const googlePreset: IntegrationPreset = {
-    id: 'google-gmail',
-    name: 'Google Gmail',
-    category: 'productivity',
-    description: 'E-mails no Gmail',
-    url: 'https://gmailmcp.googleapis.com/mcp/v1',
-    url_editable: false,
-    auth_kind: 'oauth_manual_client',
-    default_scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
-    requires_loopback_redirect: true,
-    setup_guide: {
-      title: 'Configurar Client ID do Google Cloud para Gmail MCP',
-      steps: ['Passo 1 do console'],
-      docs_hint: 'Google Cloud Console',
-    },
-  };
-  const integration: IntegrationView = {
-    id: 'gmail-pessoal',
-    name: 'Gmail Pessoal',
-    preset: 'google-gmail',
-    enabled: true,
+  const minimalPreset: IntegrationPreset = { ...googlePreset, setup_guide: {
+    title: 'Configurar Client ID do Google Cloud para Gmail MCP', steps: ['Passo 1 do console'], docs_hint: 'Google Cloud Console',
+  } };
+  const integration = oauthView({
+    id: 'gmail-pessoal', name: 'Gmail Pessoal', preset: 'google-gmail',
     transport: { kind: 'remote_http', url: 'https://gmailmcp.googleapis.com/mcp/v1', header_names: [] },
     auth: { kind: 'oauth_manual_client', client_id: 'cid-1', scopes: ['https://www.googleapis.com/auth/gmail.readonly'] },
-    policy: 'read_free_ask_write',
-    pinned: false,
-    projects: [],
-    allowed_tools: [],
-    created_at: 1000,
-    updated_at: 1000,
-    status: 'auth_required',
-  };
+  });
   mocks.listIntegrations.mockResolvedValueOnce([integration]);
-  mocks.listCatalog.mockResolvedValueOnce([googlePreset]);
+  mocks.listCatalog.mockResolvedValueOnce([minimalPreset]);
   mocks.listIntegrationTools.mockResolvedValueOnce([]);
   useServers.setState({ servers: [srv], activeId: srv.id, ready: true, vaultReadable: true });
 
   await act(async () => { root.render(<IntegrationsScreen />); });
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>('button[aria-label^="Gmail Pessoal, "]')!.click();
-  });
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_edit()}"]`)!.click();
-  });
+  await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label^="Gmail Pessoal, "]')!.click(); });
+  await press(m.integrations_edit());
 
   const urlField = container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.integrations_field_url()}"]`);
   expect(urlField).not.toBeNull();
@@ -585,23 +511,11 @@ it('editar integração com preset preserva url_editable=false, modos de auth pe
 async function setField(label: string, value: string) {
   const el = container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`);
   expect(el, label).not.toBeNull();
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value);
-    el!.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  await act(async () => setFieldValue(el!, value));
 }
 
 it('editor rejeita cabeçalhos e variáveis de ambiente malformados ou cabeçalhos reservados MCP', async () => {
-  await act(async () => {
-    root.render(
-      <IntegrationEditorSheet keep="editor-test-7"
-        server={bucket('a').server}
-        existingIds={[]}
-        onClose={vi.fn()}
-        onSaved={vi.fn()}
-      />,
-    );
-  });
+  await renderEditor('editor-test-7');
 
   await setField(m.integrations_field_id(), 'custom-mcp');
   await setField(m.integrations_field_name(), 'Custom MCP');
@@ -619,23 +533,17 @@ it('editor rejeita cabeçalhos e variáveis de ambiente malformados ou cabeçalh
     ['Last-Event-Id: 9', m.integrations_validation_header_name({ name: 'last-event-id' })],
   ] as const) {
     await setField(m.integrations_field_headers(), badHeader);
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_connect()}"]`)!.click();
-    });
+    await press(m.integrations_connect());
     expect(mocks.createIntegration).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(expectedError);
   }
 
   // Troca para stdio e testa env malformada.
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_transport_local()}"]`)!.click();
-  });
+  await press(m.integrations_transport_local());
   await setField(m.integrations_field_command(), 'npx -y @org/mcp-server');
   for (const badEnv of ['SEM_IGUAL', '=valor-sem-chave']) {
     await setField(m.integrations_field_env(), badEnv);
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_save()}"]`)!.click();
-    });
+    await press(m.integrations_save());
     expect(mocks.createIntegration).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(m.integrations_field_env());
   }
@@ -643,37 +551,16 @@ it('editor rejeita cabeçalhos e variáveis de ambiente malformados ou cabeçalh
 
 it('edição mostra cabeçalhos e variáveis salvos e envia null em secrets ao remover chave', async () => {
   const srv = bucket('a').server;
-  const remoteItem: IntegrationView = {
-    id: 'custom-http',
-    name: 'Custom HTTP',
-    preset: null,
-    enabled: true,
+  const remoteItem = oauthView({
+    id: 'custom-http', name: 'Custom HTTP', preset: null, auth: { kind: 'none' }, status: 'ready',
     transport: { kind: 'remote_http', url: 'https://mcp.example.com/mcp', header_names: ['x-tenant', 'x-region'] },
-    auth: { kind: 'none' },
-    policy: 'read_free_ask_write',
-    pinned: false,
-    projects: [],
-    allowed_tools: [],
-    created_at: 1000,
-    updated_at: 1000,
-    status: 'ready',
-  };
+  });
   mocks.updateIntegration.mockResolvedValueOnce({
     ...remoteItem,
     transport: { kind: 'remote_http', url: 'https://mcp.example.com/mcp', header_names: ['x-region'] },
   });
 
-  await act(async () => {
-    root.render(
-      <IntegrationEditorSheet keep="editor-test-8"
-        server={srv}
-        editing={remoteItem}
-        existingIds={['custom-http']}
-        onClose={vi.fn()}
-        onSaved={vi.fn()}
-      />,
-    );
-  });
+  await renderEditor('editor-test-8', { server: srv, editing: remoteItem, existingIds: ['custom-http'] });
 
   expect(container.textContent).toContain('x-tenant');
   expect(container.textContent).toContain('x-region');
@@ -686,13 +573,9 @@ it('edição mostra cabeçalhos e variáveis salvos e envia null em secrets ao r
   const undoTenantBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="${m.native_server_undo()} x-tenant"]`);
   expect(undoTenantBtn).not.toBeNull();
   await act(async () => { undoTenantBtn!.click(); });
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_remove()} x-tenant"]`)!.click();
-  });
+  await press(`${m.integrations_remove()} x-tenant`);
 
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_save()}"]`)!.click();
-  });
+  await press(m.integrations_save());
 
   expect(mocks.updateIntegration).toHaveBeenCalledWith(srv, 'custom-http', expect.objectContaining({
     transport: { kind: 'remote_http', url: 'https://mcp.example.com/mcp', header_names: ['x-region'] },
@@ -711,26 +594,11 @@ it('edição mostra cabeçalhos e variáveis salvos e envia null em secrets ao r
     transport: { kind: 'local_stdio', command: ['npx', 'fs-mcp'], cwd: null, env_keys: ['MODE', 'NEW_VAR'] },
   });
 
-  await act(async () => {
-    root.render(
-      <IntegrationEditorSheet keep="editor-test-9"
-        key="stdio"
-        server={srv}
-        editing={stdioItem}
-        existingIds={['local-fs']}
-        onClose={vi.fn()}
-        onSaved={vi.fn()}
-      />,
-    );
-  });
+  await renderEditor('editor-test-9', { key: 'stdio', server: srv, editing: stdioItem, existingIds: ['local-fs'] });
 
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_remove()} API_KEY"]`)!.click();
-  });
+  await press(`${m.integrations_remove()} API_KEY`);
   await setField(m.integrations_field_env(), 'NEW_VAR=ok');
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_save()}"]`)!.click();
-  });
+  await press(m.integrations_save());
 
   expect(mocks.updateIntegration).toHaveBeenLastCalledWith(srv, 'local-fs', expect.objectContaining({
     transport: { kind: 'local_stdio', command: ['npx', 'fs-mcp'], cwd: null, env_keys: ['MODE', 'NEW_VAR'] },
@@ -764,9 +632,7 @@ it('folha de aprovação não sequestra modal trocado de máquina ou fechado dur
   openIntegrationApproval({ serverId: 'a', requestId: 'req-a' });
   await act(async () => { root.render(<IntegrationRequestSheet />); });
 
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_approval_allow_once()}"]`)!.click();
-  });
+  await press(m.integrations_approval_allow_once());
 
   // Usuário troca a folha para a máquina B enquanto a resposta da máquina A ainda está em voo.
   await act(async () => { openIntegrationApproval({ serverId: 'b', requestId: 'req-b' }); });
@@ -779,9 +645,7 @@ it('folha de aprovação não sequestra modal trocado de máquina ou fechado dur
   // Mesmo cenário ao fechar a folha antes de erro terminal da máquina B: não reabre a folha.
   let rejectB!: (err: unknown) => void;
   mocks.answerIntegrationApproval.mockImplementationOnce(() => new Promise((_, reject) => { rejectB = reject; }));
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_approval_allow_once()}"]`)!.click();
-  });
+  await press(m.integrations_approval_allow_once());
   await act(async () => { openIntegrationApproval(null); });
   await act(async () => { rejectB(Object.assign(new Error('409'), { status: 409, code: 'approval_answered' })); });
   expect(useIntegrationApprovalTarget.getState().target).toBeNull();
@@ -789,66 +653,35 @@ it('folha de aprovação não sequestra modal trocado de máquina ou fechado dur
 
 it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com espaços e omite transport inalterado no PATCH', async () => {
   const srv = bucket('a').server;
-  await act(async () => {
-    root.render(
-      <IntegrationEditorSheet keep="editor-test-10"
-        server={srv}
-        existingIds={[]}
-        onClose={vi.fn()}
-        onSaved={vi.fn()}
-      />,
-    );
-  });
+  await renderEditor('editor-test-10', { server: srv });
 
   await setField(m.integrations_field_id(), 'http-insecure');
   await setField(m.integrations_field_name(), 'HTTP Inseguro');
   await setField(m.integrations_field_url(), 'http://mcp.example.com/mcp');
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_connect()}"]`)!.click();
-  });
+  await press(m.integrations_connect());
   expect(mocks.createIntegration).not.toHaveBeenCalled();
   expect(container.textContent).toContain(m.integrations_validation_url_insecure());
 
   // Sem autenticação e sem cabeçalhos, HTTP é permitido; com cabeçalho extra, HTTP não-loopback é bloqueado.
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_auth_none()}"]`)!.click();
-  });
+  await press(m.integrations_auth_none());
   await setField(m.integrations_field_headers(), 'X-Custom: segredo');
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_save()}"]`)!.click();
-  });
+  await press(m.integrations_save());
   expect(mocks.createIntegration).not.toHaveBeenCalled();
   expect(container.textContent).toContain(m.integrations_validation_url_insecure());
 
   // Loopback HTTP com auth continua aceito.
   await setField(m.integrations_field_url(), 'http://127.0.0.1:8080/mcp');
   mocks.createIntegration.mockResolvedValueOnce(oauthView({ id: 'http-insecure', auth: { kind: 'none' } }));
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_save()}"]`)!.click();
-  });
+  await press(m.integrations_save());
   expect(mocks.createIntegration).toHaveBeenCalledTimes(1);
 
   // Local stdio: aspas sem fechamento bloqueiam envio.
-  await act(async () => {
-    root.render(
-      <IntegrationEditorSheet keep="editor-test-11"
-        key="unclosed-cmd"
-        server={srv}
-        existingIds={[]}
-        onClose={vi.fn()}
-        onSaved={vi.fn()}
-      />,
-    );
-  });
+  await renderEditor('editor-test-11', { key: 'unclosed-cmd', server: srv });
   await setField(m.integrations_field_id(), 'local-cmd');
   await setField(m.integrations_field_name(), 'Local CMD');
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_transport_local()}"]`)!.click();
-  });
+  await press(m.integrations_transport_local());
   await setField(m.integrations_field_command(), 'npx "unclosed');
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_save()}"]`)!.click();
-  });
+  await press(m.integrations_save());
   expect(mocks.createIntegration).toHaveBeenCalledTimes(1);
   expect(container.textContent).toContain(m.integrations_validation_command_quotes());
 
@@ -863,44 +696,18 @@ it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com 
     },
   };
   mocks.updateIntegration.mockResolvedValue({ ...stdioSpaces, name: 'Renomeada' });
-  await act(async () => {
-    root.render(
-      <IntegrationEditorSheet keep="editor-test-12"
-        key="edit-spaces-name"
-        server={srv}
-        editing={stdioSpaces}
-        existingIds={['local-spaces']}
-        onClose={vi.fn()}
-        onSaved={vi.fn()}
-      />,
-    );
-  });
+  await renderEditor('editor-test-12', { key: 'edit-spaces-name', server: srv, editing: stdioSpaces, existingIds: ['local-spaces'] });
   await setField(m.integrations_field_name(), 'Renomeada');
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_save()}"]`)!.click();
-  });
+  await press(m.integrations_save());
   const firstPatch = mocks.updateIntegration.mock.calls.at(-1)![2];
   expect(firstPatch.name).toBe('Renomeada');
   expect('transport' in firstPatch).toBe(false);
 
   // Muda só cwd e env com espaço final: reutiliza command original e preserva espaço final.
-  await act(async () => {
-    root.render(
-      <IntegrationEditorSheet keep="editor-test-13"
-        key="edit-spaces-cwd"
-        server={srv}
-        editing={stdioSpaces}
-        existingIds={['local-spaces']}
-        onClose={vi.fn()}
-        onSaved={vi.fn()}
-      />,
-    );
-  });
+  await renderEditor('editor-test-13', { key: 'edit-spaces-cwd', server: srv, editing: stdioSpaces, existingIds: ['local-spaces'] });
   await setField(m.integrations_field_cwd(), '/tmp/new');
   await setField(m.integrations_field_env(), 'LABEL=production ');
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_save()}"]`)!.click();
-  });
+  await press(m.integrations_save());
   expect(mocks.updateIntegration).toHaveBeenLastCalledWith(srv, 'local-spaces', expect.objectContaining({
     transport: {
       kind: 'local_stdio',
@@ -919,22 +726,9 @@ it('editor valida aspas abertas, URL HTTP com credenciais, preserva comando com 
     auth: { kind: 'none' },
   });
   mocks.updateIntegration.mockResolvedValueOnce(remoteItem);
-  await act(async () => {
-    root.render(
-      <IntegrationEditorSheet keep="editor-test-14"
-        key="edit-remote-secret"
-        server={srv}
-        editing={remoteItem}
-        existingIds={['remote-keep']}
-        onClose={vi.fn()}
-        onSaved={vi.fn()}
-      />,
-    );
-  });
+  await renderEditor('editor-test-14', { key: 'edit-remote-secret', server: srv, editing: remoteItem, existingIds: ['remote-keep'] });
   await setField(m.integrations_field_headers(), 'X-Tenant: novo-segredo');
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_save()}"]`)!.click();
-  });
+  await press(m.integrations_save());
   const remotePatch = mocks.updateIntegration.mock.calls.at(-1)![2];
   expect('transport' in remotePatch).toBe(false);
   expect(remotePatch.secrets).toEqual({ headers: { 'x-tenant': 'novo-segredo' } });
@@ -949,21 +743,9 @@ it('listagem de ferramentas antiga não sobrescreve ferramentas retornadas por t
     tools: [{ name: 'fresh_tool', description: 'Nova', input_schema: {}, read_only_hint: true, effective_access: 'read' }],
   });
 
-  await act(async () => {
-    root.render(
-      <IntegrationDetailSheet keep="detail-test-15"
-        server={srv}
-        integration={oauthView({ status: 'ready' })}
-        onClose={vi.fn()}
-        onChanged={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-  });
+  await renderDetail('detail-test-15', oauthView({ status: 'ready' }), { server: srv });
 
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_test_connection()}"]`)!.click();
-  });
+  await press(m.integrations_test_connection());
   expect(container.textContent).toContain('fresh_tool');
 
   await act(async () => {
@@ -999,18 +781,12 @@ it('tela de integrações faz refresh silencioso no AppState active e descarta o
   // Abre editor na máquina A, dispara criação lenta, troca para máquina B e resolve depois: não vaza item na máquina B.
   let resolveCreate!: (v: IntegrationView) => void;
   mocks.createIntegration.mockImplementationOnce(() => new Promise((resolve) => { resolveCreate = resolve; }));
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_add_custom()}"]`)!.click();
-  });
+  await press(m.integrations_add_custom());
   await setField(m.integrations_field_id(), 'vazamento-a');
   await setField(m.integrations_field_name(), 'Vazamento A');
   await setField(m.integrations_field_url(), 'https://a.example.com/mcp');
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_auth_none()}"]`)!.click();
-  });
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_save()}"]`)!.click();
-  });
+  await press(m.integrations_auth_none());
+  await press(m.integrations_save());
 
   mocks.listIntegrations.mockResolvedValueOnce([]);
   mocks.listCatalog.mockResolvedValueOnce([]);
@@ -1039,34 +815,18 @@ it('editor omite policy/projects inalterados, preserva escopos com vírgula, lim
   });
   mocks.updateIntegration.mockResolvedValueOnce({ ...existing, name: 'Novo Nome' });
 
-  await act(async () => {
-    root.render(
-      <IntegrationEditorSheet keep="editor-test-16"
-        server={srv}
-        editing={existing}
-        existingIds={['oauth-comma']}
-        onClose={vi.fn()}
-        onSaved={vi.fn()}
-      />,
-    );
-  });
+  await renderEditor('editor-test-16', { server: srv, editing: existing, existingIds: ['oauth-comma'] });
 
   // Erro de validação limpa ao editar URL; erro real de API permanece ao editar campo.
   await setField(m.integrations_field_url(), 'ftp://invalido');
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_save()}"]`)!.click();
-  });
+  await press(m.integrations_save());
   expect(container.querySelector('[role="alert"]')?.textContent).toBe(m.integrations_validation_url());
   await setField(m.integrations_field_url(), 'https://mcp.example.com/mcp');
   expect(container.querySelector('[role="alert"]')).toBeNull();
 
   await setField(m.integrations_field_name(), 'Novo Nome');
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_remove()} __proto__"]`)!.click();
-  });
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_save()}"]`)!.click();
-  });
+  await press(`${m.integrations_remove()} __proto__`);
+  await press(m.integrations_save());
 
   const patch = mocks.updateIntegration.mock.calls[0][2];
   expect('policy' in patch).toBe(false);
@@ -1088,17 +848,7 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
   mocks.updateIntegration.mockResolvedValueOnce(oauthView({ status: 'ready', enabled: false }));
   mocks.updateIntegration.mockResolvedValueOnce(oauthView({ status: 'ready', enabled: true }));
 
-  await act(async () => {
-    root.render(
-      <IntegrationDetailSheet keep="detail-test-17"
-        server={srv}
-        integration={oauthView({ status: 'ready', enabled: true })}
-        onClose={vi.fn()}
-        onChanged={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-  });
+  await renderDetail('detail-test-17', oauthView({ status: 'ready', enabled: true }), { server: srv });
 
   // Desativar e tocar novamente na chave antes de o pai recarregar deve enviar false e depois true.
   const toggle = () => container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_enabled()}"]`)!;
@@ -1110,9 +860,7 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
   // Mudar política quando listIntegrationTools falha deve remover ações antigas de ask_write e mostrar estado de erro com retry.
   mocks.updateIntegration.mockResolvedValueOnce(oauthView({ status: 'ready', policy: 'read_only' }));
   mocks.listIntegrationTools.mockRejectedValueOnce(new Error('falha de rede'));
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_policy_read_only()}"]`)!.click();
-  });
+  await press(m.integrations_policy_read_only());
   expect(container.querySelector(`button[aria-label="${m.integrations_tool_allow_always()} create_issue"]`)).toBeNull();
   expect(container.querySelector('[role="alert"]')?.textContent).toContain('falha de rede');
   expect(mocks.registrarDiag).toHaveBeenCalledWith(
@@ -1121,26 +869,16 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
   );
 
   // Sob allow_all, ferramenta allowed_always não deve oferecer "Remover" (pois a política libera tudo).
-  const allowedTool: IntegrationToolSummary = {
-    name: 'create_issue',
-    description: 'Cria issue',
-    input_schema: {},
-    read_only_hint: false,
-    effective_access: 'allowed_always',
-  };
+  const allowedTool: IntegrationToolSummary = { ...askTool, effective_access: 'allowed_always' };
   mocks.updateIntegration.mockResolvedValueOnce(oauthView({ status: 'ready', policy: 'allow_all' }));
   mocks.listIntegrationTools.mockResolvedValueOnce([allowedTool]);
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_policy_allow_all()}"]`)!.click();
-  });
+  await press(m.integrations_policy_allow_all());
   expect(container.querySelector(`button[aria-label="${m.integrations_remove()} create_issue"]`)).toBeNull();
 
   // Em read_free_ask_write, concessão individual exibe "Remover", envia remove_allowed_tools e invalida tools se a recarga falhar.
   mocks.updateIntegration.mockResolvedValueOnce(oauthView({ status: 'ready', policy: 'read_free_ask_write', allowed_tools: ['create_issue'] }));
   mocks.listIntegrationTools.mockResolvedValueOnce([allowedTool]);
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_policy_ask_write_title()}"]`)!.click();
-  });
+  await press(m.integrations_policy_ask_write_title());
   const revokeBtn = container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_remove()} create_issue"]`);
   expect(revokeBtn).not.toBeNull();
   mocks.updateIntegration.mockResolvedValueOnce(oauthView({ status: 'ready', policy: 'read_free_ask_write', allowed_tools: [] }));
@@ -1150,9 +888,7 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
   expect(container.querySelector(`button[aria-label="${m.integrations_remove()} create_issue"]`)).toBeNull();
   expect(container.querySelector('[role="alert"]')?.textContent).toContain('falha pós-remoção');
   mocks.listIntegrationTools.mockResolvedValueOnce([{ ...allowedTool, effective_access: 'ask_write' }]);
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_retry()}"]`)!.click();
-  });
+  await press(m.integrations_retry());
   expect(container.querySelector(`button[aria-label="${m.integrations_tool_allow_always()} create_issue"]`)).not.toBeNull();
 
   // Abrir OAuth em auth_required mostra faixa e registra no diário; quando status vira ready, limpa faixa e handoff.
@@ -1163,34 +899,10 @@ it('folha de detalhe aplica estado do PATCH antes de liberar controles, invalida
     redirect_uri: 'http://127.0.0.1:8765/api/integrations/oauth/callback',
     reason: 'exige loopback',
   });
-  await act(async () => {
-    root.render(
-      <IntegrationDetailSheet keep="detail-test-18"
-        key="oauth-ready-clear"
-        server={srv}
-        integration={oauthView({ status: 'auth_required' })}
-        onClose={vi.fn()}
-        onChanged={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-  });
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_login_again()}"]`)!.click();
-  });
+  await renderDetail('detail-test-18', oauthView({ status: 'auth_required' }), { key: 'oauth-ready-clear', server: srv });
+  await press(m.integrations_login_again());
   expect(container.textContent).toContain('exige loopback');
-  await act(async () => {
-    root.render(
-      <IntegrationDetailSheet keep="detail-test-18"
-        key="oauth-ready-clear"
-        server={srv}
-        integration={oauthView({ status: 'ready' })}
-        onClose={vi.fn()}
-        onChanged={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-  });
+  await renderDetail('detail-test-18', oauthView({ status: 'ready' }), { key: 'oauth-ready-clear', server: srv });
   expect(container.textContent).not.toContain('exige loopback');
   expect(container.textContent).not.toContain(m.integrations_oauth_started());
 });
@@ -1205,9 +917,7 @@ it('tela encerra loading quando silencioso substitui manual, fecha detalhe remov
   useServers.setState({ servers: [srvA, srvB], activeId: 'a', ready: true, vaultReadable: true });
 
   await act(async () => { root.render(<IntegrationsScreen />); });
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>('button[aria-label^="Só em A, "]')!.click();
-  });
+  await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label^="Só em A, "]')!.click(); });
   expect(container.querySelector('section[aria-label="Só em A"]')).not.toBeNull();
 
   // Refresh manual seguido de refresh silencioso: o silencioso encerra o loading e fecha detalhe se o item sumiu.
@@ -1218,9 +928,7 @@ it('tela encerra loading quando silencioso substitui manual, fecha detalhe remov
     .mockImplementationOnce(() => new Promise((r) => { resolveSilent = r; }));
   mocks.listCatalog.mockResolvedValue([]);
 
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_refresh()}"]`)!.click();
-  });
+  await press(m.integrations_refresh());
   const refreshBtn = () => container.querySelector<HTMLButtonElement>(`button[aria-label="${m.integrations_refresh()}"]`)!;
   expect(refreshBtn().disabled).toBe(true);
 
@@ -1234,9 +942,7 @@ it('tela encerra loading quando silencioso substitui manual, fecha detalhe remov
   mocks.listIntegrations.mockResolvedValueOnce([itemA]);
   mocks.listCatalog.mockResolvedValueOnce([]);
   await act(async () => { refreshBtn().click(); });
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>('button[aria-label^="Só em A, "]')!.click();
-  });
+  await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label^="Só em A, "]')!.click(); });
   mocks.listIntegrationTools.mockClear();
   mocks.listIntegrations.mockResolvedValueOnce([]);
   mocks.listCatalog.mockResolvedValueOnce([]);

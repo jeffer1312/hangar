@@ -67,7 +67,6 @@ async function fill(label: string, value: string) {
 }
 const accept = () => boundary.alert.mock.calls.at(-1)![2].find((b: { style?: string }) => b.style !== 'cancel').onPress as () => void;
 const render = () => act(async () => root.render(<GitRoute />));
-function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; }
 function respond(url: string, init?: RequestInit) {
   const path = new URL(url).pathname;
   if (init?.method === 'POST') return json({ ok: true, output: 'fixture-operation', current: 'next' });
@@ -141,7 +140,7 @@ describe('iOS Git', () => {
   });
 
   it('vibra ao escolher arquivo e commit sem vibrar quando o diff termina de carregar', async () => {
-    const item = committed(1); const diff = deferred<Response>();
+    const item = committed(1); const diff = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => {
       if (String(url).endsWith('/git/diff') || String(url).endsWith('/diff-full')) return diff.promise.then((response) => response.clone());
       if (String(url).includes('/git/log') && new URL(String(url)).searchParams.get('n') !== '1') return json({ commits: [item], ahead: null, behind: null });
@@ -191,7 +190,7 @@ describe('iOS Git', () => {
   });
 
   it('não notifica resultado atrasado depois de sair da rota', async () => {
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/commit') ? pending.promise : respond(url, init));
     await render(); await fill(m.native_git_message(), 'fixture-late-commit'); await click(m.native_git_commit());
     await act(async () => root.unmount()); mounted = false;
@@ -289,7 +288,7 @@ describe('Git pela rota explícita', () => {
     expect(el.textContent).not.toContain(m.native_git_no_branch());
     expect(el.textContent).not.toContain(m.native_git_clean());
     expect(boundary.fetch.mock.calls.some(([url]) => String(url).includes('/git/log'))).toBe(false);
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/files') ? pending.promise : respond(url, init));
     await click(m.native_git_reload());
     expect(el.querySelector('[role="alert"]')).toBeNull();
@@ -426,7 +425,7 @@ describe('Git pela rota explícita', () => {
   it('preserva desmarcados e seleção recente durante releitura e remove arquivos sumidos', async () => {
     await render();
     expect(button(m.native_git_include({ path: 'a.ts' }))?.getAttribute('aria-checked')).toBe('true');
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/files') ? pending.promise : respond(url, init));
     // A leitura antiga não pode capturar a seleção antes deste toque.
     await click(m.native_git_reload());
@@ -444,7 +443,7 @@ describe('Git pela rota explícita', () => {
     expect(button(m.native_git_commit())?.disabled).toBe(true);
     await click(m.native_git_include({ path: 'b.ts' }));
     await fill(m.native_git_message(), 'fixture-commit');
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/commit') ? pending.promise : respond(url, init));
     await act(async () => { button(m.native_git_commit())!.click(); button(m.native_git_commit())!.click(); });
     expect(writes()).toHaveLength(1);
@@ -497,7 +496,7 @@ describe('Git pela rota explícita', () => {
 
   it.each(['refusal', 'timeout'] as const)('separa resumo do commit feito da causa de push %s', async (kind) => {
     if (kind === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     const detail = kind === 'refusal' ? 'fatal: Authentication failed' : m.mobile_git_write_timeout();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/push')
       ? kind === 'refusal' ? json({ ok: false, output: detail }) : pending.promise : respond(url, init));
@@ -628,7 +627,7 @@ describe('Git pela rota explícita', () => {
   });
 
   it('mostra diff por arquivo com carregamento e corte, ignorando resposta antiga', async () => {
-    const old = deferred<Response>();
+    const old = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => {
       if (String(url).endsWith('/git/diff')) return JSON.parse(init!.body as string).path === 'a.ts' ? old.promise : json({ path: 'b.ts', diff: '+fixture-new-diff', truncated: true });
       return respond(url, init);
@@ -688,7 +687,7 @@ describe('Git pela rota explícita', () => {
   });
 
   it('monta histórico só na aba visível, pagina e não busca quando oculto', async () => {
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => {
       const parsed = new URL(String(url));
       if (parsed.pathname.endsWith('/git/log') && parsed.searchParams.get('n') !== '1') {
@@ -754,7 +753,7 @@ describe('Git pela rota explícita', () => {
   });
 
   it('abre diff do commit com corte no destino explícito e ignora diff fechado atrasado', async () => {
-    const first = committed(1); const second = committed(2); const old = deferred<Response>();
+    const first = committed(1); const second = committed(2); const old = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => {
       if (String(url).endsWith(`/git/commit/${first.hash}/diff-full`)) return old.promise;
       if (String(url).endsWith(`/git/commit/${second.hash}/diff-full`)) return json({ sha: second.hash, diff: '+fixture-commit-diff', truncated: true });
@@ -791,7 +790,7 @@ describe('Git pela rota explícita', () => {
   });
 
   it('recusa snapshot do repositório se git_cwd muda durante sua leitura', async () => {
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/files') ? pending.promise : respond(url, init));
     await render(); session!.git_cwd = '/fixture/repo-b';
     await act(async () => pending.resolve(json({ files, sequencer: null })));
@@ -832,7 +831,7 @@ describe('Git pela rota explícita', () => {
 
   it('encerra leitura pendurada em 20 s, ignora resposta atrasada e permite reler', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/files') ? pending.promise : respond(url, init));
     await render();
     await act(async () => vi.advanceTimersByTimeAsync(20000));
@@ -848,7 +847,7 @@ describe('Git pela rota explícita', () => {
 
   it('vence prazo da revalidação remota sem escrever nem repetir confirmação', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    await render(); const pending = deferred<Response>(); let stalled = true;
+    await render(); const pending = Promise.withResolvers<Response>(); let stalled = true;
     boundary.fetch.mockImplementation((url, init) => {
       if (String(url).endsWith('/api/sessions') && stalled) { stalled = false; return pending.promise; }
       return respond(url, init);
@@ -864,7 +863,7 @@ describe('Git pela rota explícita', () => {
 
   it('marca escrita incerta em 60 s, relê e não envia push após commit atrasado', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/commit') ? pending.promise : respond(url, init));
     await render(); await fill(m.native_git_message(), 'fixture-slow-commit');
     await click(m.native_git_commit_push()); await act(async () => accept()());
@@ -886,7 +885,7 @@ describe('Git pela rota explícita', () => {
 
   it.each(['file', 'history', 'commit'] as const)('limita leitura de %s a 20 s e ignora resultado atrasado', async (kind) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const pending = deferred<Response>(); const item = committed(1);
+    const pending = Promise.withResolvers<Response>(); const item = committed(1);
     boundary.fetch.mockImplementation((url, init) => {
       if (String(url).endsWith('/git/diff') || String(url).endsWith('/diff-full')) return pending.promise;
       if (String(url).includes('/git/log') && new URL(String(url)).searchParams.get('n') !== '1') return kind === 'history' ? pending.promise : json({ commits: [item], ahead: null, behind: null });
@@ -906,7 +905,7 @@ describe('Git pela rota explícita', () => {
 
   it.each(['repo', 'diff', 'history', 'write'] as const)('limpa timers ao desmontar com %s pendurado', async (kind) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => {
       if (kind === 'repo' && String(url).endsWith('/git/files')) return pending.promise;
       if (kind === 'diff' && String(url).endsWith('/git/diff')) return pending.promise;

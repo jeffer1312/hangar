@@ -2,7 +2,7 @@
 // O formato é o contrato do `packages/core` (seção 1 de
 // docs/superpowers/specs/2026-10-15-t3-citacao-mermaid-elemento-contratos.md); o plugin não importa
 // `packages/`, então repete aqui só a leitura. Os casos de teste são os mesmos
-// (`contextRefs.fixtures.ts`, cópia de `packages/core/src/contextRefs.fixtures.json`).
+// (`packages/core/src/contextRefs.fixtures.json`), rodados pelo teste do core.
 
 export type QuoteRef = {
   kind: "quote";

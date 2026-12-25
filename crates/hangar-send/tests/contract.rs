@@ -3,8 +3,10 @@
 //! Dados (`contract/send_cases.json`): os 241 casos `send/*.json` capturados do script da base
 //! 2ad8e335e (argv, ambiente, arquivos antes, saída, código e pedidos HTTP), com as rotas dos
 //! servidores falsos, o livro de peers falso (`hangar-server peers|conta`) e o stub do tmux tirados de
-//! `capture_r34.py` da mesma captura (fase python-fora-do-pacote). Placeholders: `$T` (pasta do
-//! caso), `$HTTP_LOCAL`, `$HTTP_PEER_<ID>`, `$DEAD_PORT`.
+//! `capture_r34.py` da mesma captura (fase python-fora-do-pacote). Mais cinco escritos à mão:
+//! `new__remote-conta-path`, `-prefix-only`, `-first-row` e `-repeated-label`, e
+//! `new__headless-codex-permission`.
+//! Placeholders: `$T` (pasta do caso), `$HTTP_LOCAL`, `$HTTP_PEER_<ID>`, `$DEAD_PORT`.
 //!
 //! Comparados em todo caso não pulado: código, stdout, stderr e, por servidor, a lista de pedidos
 //! (método, caminho cru, `Authorization`, presença do `Content-Type` e corpo como JSON). O que mudou
@@ -448,5 +450,12 @@ fn every_captured_case_matches_or_has_a_decision() {
         }
     });
     assert!(failures.is_empty(), "{} divergências em {compared} casos ({skipped} pulados):\n{}", failures.len(), failures.join("\n"));
-    assert_eq!(compared + skipped, 241);
+    assert_eq!(compared + skipped, 246);
+}
+
+#[test]
+fn the_help_names_headless_panel_and_contract() {
+    for name in ["--headless", "HANGAR_SEND_PAINEL", "--contrato"] {
+        assert!(hangar_send::HELP.contains(name), "{name}");
+    }
 }

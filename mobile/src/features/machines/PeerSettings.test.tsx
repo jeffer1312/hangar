@@ -17,6 +17,7 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.React
 import { PeerSettings } from './PeerSettings';
 import { useServers } from '../../stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 const server = { id: 'peer-owner', label: 'fixture-owner', baseUrl: 'https://owner.test', token: 'owner-secret' };
 const remote = { baseUrl: 'https://remote.test', token: 'remote-secret', label: 'fixture-remote' };
 const peer = { id: 'remote', base_url: remote.baseUrl, token: '••••mask', enabled: true };
@@ -36,7 +37,7 @@ async function type(label: string, value: string) {
   if (!el.querySelector(`input[aria-label="${label}"]`)) await click(m.mobile_machines_add_peer());
   const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect(input, label).toBeTruthy();
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => setFieldValue(input, value));
 }
 beforeEach(async () => {
   mocks.fetch.mockReset(); mocks.alert.mockReset(); mocks.vault.clear();
