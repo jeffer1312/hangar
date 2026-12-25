@@ -5,15 +5,24 @@ use serde_json::Value;
 
 /// Teto de cada texto da chamada e do resultado, em bytes. Folgado: arquivo de código comum chega inteiro.
 // ponytail: o teto é por texto, não pela página; um teto do lote inteiro se muitos eventos chegarem perto dele.
-pub const WIRE_TEXT_MAX: usize = 128 * 1024;
+const WIRE_TEXT_MAX: usize = 128 * 1024;
+/// Teto da soma das linhas do `patch`, que leva os dois lados da edição.
+const WIRE_PATCH_MAX: usize = 4 * WIRE_TEXT_MAX;
 
 /// `text` fica inteiro: os clientes casam a mensagem enviada com a gravada pelo texto dela.
 pub fn clip_for_wire(mut event: ChatEvent) -> ChatEvent {
     if let Some(input) = &mut event.tool_input { input.values_mut().for_each(clip_value); }
     if let Some(result) = &mut event.result { clip_text(result); }
-    // Sem os trechos, o cliente monta a diferença pela chamada, que traz o aviso do corte.
-    if event.patch.as_ref().is_some_and(|hunks| hunks.iter().flat_map(|h| &h.lines).map(String::len).sum::<usize>() > WIRE_TEXT_MAX) {
-        event.patch = None;
+    if let Some(hunks) = &mut event.patch {
+        let (count, size) = hunks.iter().flat_map(|h| &h.lines).fold((0, 0), |(count, size), line| (count + 1, size + line.len()));
+        if size > WIRE_PATCH_MAX {
+            // Corta a linha, não tira nenhuma: a contagem e a numeração da diferença continuam certas.
+            let room = WIRE_PATCH_MAX / count;
+            for line in hunks.iter_mut().flat_map(|h| &mut h.lines).filter(|line| line.len() > room) {
+                line.truncate(line.floor_char_boundary(room));
+                line.push_str("… [cortado pelo Hangar]");
+            }
+        }
     }
     event
 }
@@ -72,10 +81,13 @@ mod tests {
     }
 
     #[test]
-    fn a_giant_patch_leaves_the_diff_to_the_clipped_call() {
-        let patch = |line: String| Some(vec![hangar_api::chat::PatchHunk { old_start: 1, new_start: 1, lines: vec![line] }]);
-        let small = ChatEvent { patch: patch("+x".into()), ..Default::default() };
-        assert_eq!(clip_for_wire(small.clone()), small);
-        assert_eq!(clip_for_wire(ChatEvent { patch: patch("+".repeat(WIRE_TEXT_MAX + 1)), ..Default::default() }).patch, None);
+    fn a_giant_patch_loses_the_end_of_its_long_lines_but_no_line() {
+        let patch = |lines: Vec<String>| ChatEvent { patch: Some(vec![hangar_api::chat::PatchHunk { old_start: 7, new_start: 7, lines }]), ..Default::default() };
+        let whole = patch(vec!["-a".into(), format!("+{}", "b".repeat(WIRE_PATCH_MAX - 3))]);
+        assert_eq!(clip_for_wire(whole.clone()), whole);
+
+        let sent = clip_for_wire(patch(vec!["-a".into(), format!("+{}", "é".repeat(WIRE_PATCH_MAX))])).patch.unwrap();
+        assert_eq!((sent[0].old_start, sent[0].lines.len(), sent[0].lines[0].as_str()), (7, 2, "-a"));
+        assert!(sent[0].lines[1].starts_with("+é") && sent[0].lines[1].ends_with("[cortado pelo Hangar]") && sent[0].lines[1].len() < WIRE_PATCH_MAX);
     }
 }

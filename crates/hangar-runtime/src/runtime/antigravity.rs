@@ -68,18 +68,10 @@ fn request_kind(request:&Value) -> InteractionKind {
 enum Answer { Option(String), Cancel }
 
 const SCHEDULE_TITLES:[&str;2] = ["Run schedule","Running schedule"];
-const LIVE_TOOL_TEXT_LIMIT:usize = 8_000;
 
-/// A ferramenta do `agy` na faixa ao vivo, com e sem terminal. Arquivo inteiro escrito pela ferramenta não vai ao vivo
-/// para todos os clientes: fica o rabo, e o definitivo vem do transcript.
-pub(crate) fn live_tool(name:&str,mut input:serde_json::Map<String,Value>) -> String {
-    for value in input.values_mut() {
-        if let Some(text) = value.as_str().filter(|t|t.chars().count() > LIVE_TOOL_TEXT_LIMIT) {
-            let tail:String = text.chars().rev().take(LIVE_TOOL_TEXT_LIMIT).collect::<Vec<_>>().into_iter().rev().collect();
-            *value = Value::String(format!("[…] {tail}"));
-        }
-    }
-    super::live_tool_text(name,&Value::Object(input))
+/// A ferramenta do `agy` na faixa ao vivo, com e sem terminal.
+pub(crate) fn live_tool(name:&str,input:serde_json::Map<String,Value>) -> String {
+    super::live_tool_text(name,Value::Object(input))
 }
 const KNOWN_KINDS:[&str;4] = ["allow_once","allow_always","reject_once","reject_always"];
 

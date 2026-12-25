@@ -326,7 +326,7 @@ fn read(path: &Path, identity: &Identity, tail: usize, events: usize) -> Option<
                 }
                 if parsed.acc.calls.len() > DETAIL_TAIL { parsed.acc.calls.remove(0); }
                 if parsed.events.len() == parsed.capacity { parsed.events.pop_front(); }
-                parsed.events.push_back(event);
+                parsed.events.push_back(crate::transcript::wire::clip_for_wire(event));
             }
         }
         parsed.stamp = seen;
@@ -342,7 +342,7 @@ fn read(path: &Path, identity: &Identity, tail: usize, events: usize) -> Option<
     out.insert("state".into(), json!(parsed.state));
     out.insert("endedAt".into(), json!(parsed.ended));
     if events > 0 {
-        out.insert("events".into(), json!(parsed.events.iter().skip(parsed.events.len().saturating_sub(events)).cloned().map(crate::transcript::wire::clip_for_wire).collect::<Vec<_>>()));
+        out.insert("events".into(), json!(parsed.events.iter().skip(parsed.events.len().saturating_sub(events)).collect::<Vec<_>>()));
     }
     Some(out)
 }

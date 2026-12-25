@@ -803,12 +803,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   é por evento de arquivo; palavra inteira vem antes de pedaço (`whole`); o id do trecho é o do
   histórico. Evidência em
   [plataforma.md](#busca-perguntar-e-arquivo-no-rust-01112026).
-- **Texto gigante de ferramenta sai cortado para os aparelhos; o evento de dentro fica inteiro.** O `/history`, o
-  `/events`, o histórico do Arquivo e o detalhe do subagente passam por `hangar_transcript::wire`: cada texto de
-  `tool_input` e de `result` acima de `WIRE_TEXT_MAX` vai só com o começo e o aviso do corte, e o `patch` maior
-  que isso sai. `text` nunca é cortado: os clientes casam a mensagem enviada pelo texto. O corte fica na saída,
-  nunca no parser: transferência, busca e memória leem a conversa inteira. Rota nova que mande `ChatEvent` a
-  aparelho passa por ali. [Medição](#conteúdo-gigante-cortado-na-saída-25122026).
+- **Texto gigante de ferramenta sai cortado para os aparelhos; o evento de dentro fica inteiro.** O `/history`, as
+  mensagens do `/events`, o histórico do Arquivo e o detalhe do subagente passam por `hangar_transcript::wire`: cada
+  texto de `tool_input` e de `result` acima de `WIRE_TEXT_MAX` vai só com o começo e o aviso do corte, e o `patch`
+  acima de `WIRE_PATCH_MAX` perde o fim das linhas longas, nunca uma linha. A ferramenta ao vivo (`ferramenta`) sai só
+  com o rabo de cada texto, em `live_tool_text`, para todos os agentes. `text` nunca é cortado: os clientes casam a
+  mensagem enviada pelo texto. O corte fica na saída, nunca no parser: transferência, busca e memória leem a conversa
+  inteira. Rota nova que mande `ChatEvent` a aparelho passa por ali. [Medição](#conteúdo-gigante-cortado-na-saída-25122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
