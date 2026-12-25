@@ -2170,4 +2170,51 @@ mod broadcast_tests {
         assert!(!is_antigravity_headless_clear("claude", false, "/clear"));
         assert!(!is_antigravity_headless_clear("antigravity", false, "/compact"));
     }
+
+    /// O motor do Codex marca a queda no turno em voo, e a rota lê a marca como entrega incerta, sem 400.
+    #[test]
+    fn transport_lost_marks_unknown_replies_with_transport_lost_for_input_classify() {
+        use crate::runtime::codex::Engine;
+        use crate::runtime::protocol::{ClockSample, Effect};
+        use std::collections::BTreeSet;
+        let clock = ClockSample { monotonic_s: 10.0, epoch_s: 1.0 };
+        let mut engine = Engine::new(
+            json!({"name":"s","thread_id":"t","headless":true,"initialized":true,"ready":true,"cwd":"/w"}),
+            1,
+            clock,
+        );
+        engine.command(RuntimeCommand {
+            operation_id: "op-codex-lost".into(),
+            kind: OperationKind::Input,
+            payload: json!({"text":"oi"}),
+        }, clock).unwrap();
+        let handed = BTreeSet::from(["op-codex-lost".to_owned()]);
+        let effects = engine.transport_lost("queda de rede", &handed);
+        let reply = effects.iter().find_map(|effect| match effect {
+            Effect::Reply { operation_id, disposition, payload } if operation_id == "op-codex-lost" => {
+                Some(RuntimeReply {
+                    operation_id: operation_id.clone(),
+                    disposition: *disposition,
+                    payload: payload.clone(),
+                })
+            }
+            _ => None,
+        }).expect("transport_lost deve responder op-codex-lost");
+        assert_eq!(reply.disposition, Disposition::Unknown);
+        assert_eq!(reply.payload["transport_lost"], true, "codex::transport_lost deve marcar transport_lost=true: {}", reply.payload);
+
+        let params = Params {
+            text: "oi",
+            steer: false,
+            terminal: false,
+            codex: true,
+            kimi: false,
+            operation_id: "op-codex-lost",
+        };
+        let (sent, diary) = classify(&params, &Ok(reply));
+        let (status, body) = input_answer(&sent, false);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!({"ok": true, "delivered": false, "steered": false, "native": false}));
+        assert_eq!(diary, Some(("runtime.send_uncertain", "transport_lost".into())));
+    }
 }

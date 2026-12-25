@@ -193,7 +193,7 @@ async fn list(State(st): State<Arc<AppState>>, Query(asked): Query<ListQuery>) -
     let (start, path) = (asked.start.as_deref() != Some("0"), saved_path(&st));
     let listed = |found: &Value| found["data"].as_array().is_some_and(|list| !list.is_empty());
     let found = match client(&st, start).await? {
-        Some(client) => Some(crate::provider_models::opencode_settled(&client, &scoped(&st, "/api/integration"), |found| !start || listed(found)).await
+        Some(client) => Some(crate::provider_models::opencode_list::settled(&client, &scoped(&st, "/api/integration"), |found| !start || listed(found)).await
             .map_err(|error| failed(error, &[]))?).filter(listed),
         None => None,
     };

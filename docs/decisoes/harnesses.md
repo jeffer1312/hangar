@@ -6305,7 +6305,7 @@ Descartados: ferramentas de leitura restritas à pasta e desligar a pesquisa com
   `crates/hangar-server/src/voice/jev.rs` `destination` (voz no servidor),
   `desktop-native/src/app/server_config.rs` `jev::destination` (tela do nativo),
   `destinoDoJev` do `shell/jev_objetivo.cjs` (CLI fora de sessão) e
-  `crates/hangar-server/src/runtime/codex_launch.rs` `jev_destination` (ambiente do Codex que o Rust lança).
+  `crates/hangar-runtime/src/runtime/codex_launch.rs` `jev_destination` (ambiente do Codex que o Rust lança).
 - Vai ao OpenRouter quando o endereço é dele ou, sem endereço, quando a chave é dele (`sk-or-`).
   - Modelo vazio vira `typesafe/jev-1.13-20260917`, porque o OpenRouter recusa o nome da TypeSafe.
   - `typesafe/jev-latest` ganha o `~`: só `~typesafe/jev-latest` existe lá, e sem o til ele responde

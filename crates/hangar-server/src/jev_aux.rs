@@ -1,8 +1,11 @@
 //! Modelo auxiliar do Jev: lista os modelos do provedor e detecta o CLIProxyAPI local.
 //! O `runtime-config.json` só é lido aqui; quem grava é o `/api/config` do Python.
 
+pub use hangar_runtime::jev_aux::session;
+use session::AUX_FIELDS;
+
 use crate::routes::{AppState, cors, gate, pass};
-pub(crate) use crate::config_sync::jev::session_helps;
+pub(crate) use hangar_core::llm_url::session_helps;
 use crate::session_write::{detail_body, json_response};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{Method, StatusCode};
@@ -41,8 +44,6 @@ pub(crate) fn cliproxy_keys(home: &Path) -> Vec<String> {
     }
 }
 
-const AUX_FIELDS: [&str; 4] = ["jev_aux_base_url", "jev_aux_api_key", "jev_aux_modelo", "jev_aux_esforco"];
-
 /// O `runtime-config.json`; ausente vale vazio, ilegível é erro (vai ao log).
 pub(crate) fn read_runtime_checked(claude_dir: &Path) -> Result<Value, ()> {
     match std::fs::read(claude_dir.join("runtime-config.json")) {
@@ -64,24 +65,6 @@ pub(crate) fn saved_in(runtime: &Value) -> (String, String) {
 }
 
 fn saved(claude_dir: &Path) -> (String, String) { saved_in(&read_runtime(claude_dir)) }
-
-/// O auxiliar no ambiente de uma sessão: endereço e senha do proxy, com o modelo e o esforço gravados.
-/// Ajuda pela sessão, ou sem como chegar ao proxy, leva só o marcador de que a dúvida volta à sessão.
-pub(crate) fn session_env(runtime: &Value, proxy: Option<&hangar_jev_aux_usage::ProxyAccess>) -> Vec<(String, String)> {
-    let Some(proxy) = proxy.filter(|_| !session_helps(|key| runtime[key].clone())) else {
-        return vec![("JEV_AUX_MODE".into(), "session".into())];
-    };
-    let text = |field: &str| runtime[field].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
-    let (model, effort) = if AUX_FIELDS.iter().any(|f| runtime.get(*f).is_some()) {
-        (text("jev_aux_modelo"), text("jev_aux_esforco"))
-    } else {
-        (text("jev_texto_modelo"), None)
-    };
-    let mut out = vec![("JEV_AUX_BASE_URL".into(), proxy.base_url.clone()), ("JEV_AUX_API_KEY".into(), proxy.token.clone())];
-    out.extend(model.map(|model| ("JEV_AUX_MODELO".into(), model)));
-    out.extend(effort.map(|effort| ("JEV_AUX_ESFORCO".into(), effort)));
-    out
-}
 
 /// Base do endpoint sem barra final e sem `/chat/completions`, com a query preservada.
 pub(crate) fn normalized(url: &str) -> Option<reqwest::Url> {

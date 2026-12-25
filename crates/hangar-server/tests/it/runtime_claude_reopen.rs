@@ -80,7 +80,8 @@ case "$1" in
     case "$5" in
       '#{{pane_pid}}') echo "$PID";;
       $'#{{session_name}}\t#{{pane_id}}\t#{{session_created}}') printf '%s\t%%7\t%s\n' "$NAME" "$BORN";;
-      '#{{session_name}}'*) printf '%s\t%%7\t%s\t%s\t0\t0\t0\n' "$NAME" "$BORN" "$PID";;
+      # `$S.copy`: alguém rolando o histórico do pane.
+      '#{{session_name}}'*) printf '%s\t%%7\t%s\t%s\t0\t%s\t0\n' "$NAME" "$BORN" "$PID" "$(if [ -f "$S.copy" ]; then echo 1; else echo 0; fi)";;
       '#{{pane_pid}}'*) printf '%s\t%s\t%%7\t%s\n' "$PID" "$NAME" "$BORN";;
       # Com `remain-on-exit`, o pane do processo que saiu fica morto, com a tela.
       '#{{pane_dead}}'*) if [ -n "$(tr -d '\0' < /proc/$PID/cmdline 2>/dev/null)" ]; then printf '0\t\n'; else printf '1\t1\n'; fi;;
@@ -1257,6 +1258,40 @@ async fn a_terminal_session_goes_headless_on_the_same_conversation_and_mode() {
     registry.close_with_kill(&key,generation(&fx,&key)).await.unwrap();
 }
 
+/// O passo do meio da troca falha, com o terminal antigo já fechado.
+struct MoveFails;
+impl hangar_server::runtime::claude_reopen::Between for MoveFails {
+    fn check<'a>(&'a self,_:&'a hangar_server::session_open::SessionSpec,_:&'a hangar_server::session_open::SessionSpec,_:&'a str)
+        -> futures_util::future::BoxFuture<'a,Result<(),hangar_server::runtime::protocol::RuntimeError>> { Box::pin(async { Ok(()) }) }
+    fn apply<'a>(&'a self,_:&'a hangar_server::session_open::SessionSpec,_:&'a hangar_server::session_open::SessionSpec,_:&'a str)
+        -> futures_util::future::BoxFuture<'a,Result<(),hangar_server::runtime::protocol::RuntimeError>> {
+        Box::pin(async { Err(hangar_server::runtime::protocol::RuntimeError::new("move_failed","a conversa não mudou de conta")) })
+    }
+    fn undo<'a>(&'a self,_:&'a hangar_server::session_open::SessionSpec,_:&'a hangar_server::session_open::SessionSpec,_:&'a str)
+        -> futures_util::future::BoxFuture<'a,Result<(),hangar_server::runtime::protocol::RuntimeError>> { Box::pin(async { Ok(()) }) }
+}
+
+/// A ida para sem terminal que falha com o pane já fechado reabre o terminal: a sessão volta à fotografia.
+#[tokio::test]
+async fn a_failed_switch_that_returns_to_the_terminal_stays_in_the_restore_snapshot() {
+    let fx = fixture();
+    fx.transcript();
+    let key = "36".repeat(16);
+    terminal_with_spec(&fx,&key);
+    let sessions = json!({key:{"name":"s1","provider":"claude","conversation":SID}});
+    std::fs::write(fx.home.join(".hangar").join(hangar_server::session_open::restore::FILE),json!({"mux_started":1,"sessions":sessions}).to_string()).unwrap();
+    let before = hangar_server::session_open::restore::read(&fx.home);
+    let old_agent = fx.agent().unwrap();
+    let registry = headless_registry(&fx).await;
+    let failure = registry.reopen_claude_session("s1",mode_switch(false),Some(&MoveFails)).await.expect("é sessão Claude daqui").err();
+    let after = hangar_server::session_open::restore::read(&fx.home);
+    fx.finish();
+    let failure = failure.map(|f|(f.error.code,f.stopped,f.landed));
+    assert_eq!(failure,Some(("move_failed".into(),true,Some(hangar_server::session_open::Surface::Terminal))));
+    assert!(gone(old_agent),"o pane antigo fechou");
+    assert_eq!(after,before);
+}
+
 /// R1.3 (D16): o Claude sem terminal aberto aqui cujo agente sobrevive ao cano não fecha pelo nome: o
 /// `DELETE` é 500 `session_kill_unconfirmed`, e sidecar e fila ficam para a próxima tentativa.
 #[tokio::test]
@@ -1722,6 +1757,24 @@ async fn sleep_terminal_gives_up_when_busy() {
     let awake = awake_terminal(&"b6".repeat(16),false).await;
     std::fs::write(awake.fx.state.with_extension("attached"),"").unwrap();
     awake.refused(Duration::ZERO,"cliente do multiplexador olhando").await;
+}
+
+/// O sono tira a sessão da fotografia antes de pará-la: recusada a parada, ela volta para lá na hora.
+#[tokio::test]
+async fn sleep_refused_at_the_stop_keeps_the_session_in_the_restore_snapshot() {
+    let key = "b7".repeat(16);
+    let awake = awake_terminal(&key,false).await;
+    let home = awake.fx.home.clone();
+    let sessions = json!({key:{"name":"s1","provider":"claude","conversation":SID}});
+    std::fs::create_dir_all(home.join(".hangar")).unwrap();
+    std::fs::write(home.join(".hangar/session-restore.json"),json!({"mux_started":1,"sessions":sessions}).to_string()).unwrap();
+    let before = hangar_server::session_open::restore::read(&home);
+    std::fs::write(awake.fx.state.with_extension("copy"),"").unwrap();
+    let outcome = awake.registry.sleep_claude_terminal("s1",Duration::ZERO).await.map_err(|e|(e.code,e.message));
+    let after = hangar_server::session_open::restore::read(&home);
+    awake.fx.finish();
+    assert_eq!(outcome,Ok(false),"alguém está olhando");
+    assert_eq!(after,before);
 }
 
 /// Duas mensagens na adormecida, a segunda no meio do acordar: as duas guardadas, um acordar só e um terminal

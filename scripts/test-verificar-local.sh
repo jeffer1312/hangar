@@ -50,7 +50,7 @@ grep -qx "linux: rust_rapido" <<< "$saida" || { echo "FALHOU roteiro copiado soz
 rm -rf "$alone"
 
 # Rust no rápido: confere o workspace; testes dos crates mudados e de quem depende deles, menos o
-# hangar-server. A conta de quem depende é a do scripts/gate-areas.py, sobre o workspace real.
+# hangar-server e o hangar-runtime. A conta de quem depende é a do scripts/gate-areas.py, sobre o workspace real.
 quick_rust() {   # $1 = arquivos mudados, $2 = chamadas esperadas do cargo
     (
         d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
@@ -65,16 +65,23 @@ quick_rust() {   # $1 = arquivos mudados, $2 = chamadas esperadas do cargo
         [[ "$(cat "$d/cargo.log" 2>/dev/null)" == "$2" ]] || { echo "FALHOU rust rápido de \"$1\": $(tr '\n' '|' < "$d/cargo.log")"; exit 1; }
     ) || falhou=1
 }
+# Os `-p` do arquivo mudado: o crate dele e quem depende dele, sem os dois que ficam no CI.
+packages_of() {   # $1 = arquivo mudado
+    python3 -I "$(dirname "$V")/gate-areas.py" --rust-packages <<< "$1" | grep -vx -e hangar-server -e hangar-runtime | sed 's/^/-p /' | paste -sd' '
+}
 # As bibliotecas em modo de teste antes do resto: as duas conferências do hangar-server em fila.
 check_calls=$'check --locked --workspace --lib --profile test\ncheck --locked --workspace --all-targets'
 quick_rust "crates/hangar-server/src/main.rs" "$check_calls"
-# hangar-port-stop: os testes dele, e o hangar-server, que depende dele, fica de fora.
-quick_rust "crates/hangar-port-stop/src/lib.rs" "$check_calls"$'\ntest --locked --no-fail-fast -p hangar-port-stop'
+# hangar-port-stop: os testes dele; o hangar-server, que depende dele, fica de fora.
+dependents="$(packages_of crates/hangar-port-stop/src/lib.rs)"
+[[ " $dependents " == *" -p hangar-port-stop "* ]] || { echo "FALHOU: o próprio crate mudado ficou fora: $dependents"; falhou=1; }
+quick_rust "crates/hangar-port-stop/src/lib.rs" "$check_calls"$'\n'"test --locked --no-fail-fast $dependents"
 quick_rust $'crates/hangar-server/src/main.rs\ncrates/hangar-port-preview/src/lib.rs' \
     "$check_calls"$'\ntest --locked --no-fail-fast -p hangar-port-preview'
-# Fora de qualquer crate: todos, menos o hangar-server.
-todos="$(python3 -I "$(dirname "$V")/gate-areas.py" --rust-packages <<< crates/Cargo.lock | grep -vx hangar-server | sed 's/^/-p /' | tr '\n' ' ')"
-quick_rust "crates/Cargo.lock" "$check_calls"$'\n'"test --locked --no-fail-fast ${todos% }"
+quick_rust "crates/hangar-runtime/src/lib.rs" "$check_calls"
+# Fora de qualquer crate: todos, menos o hangar-server e o hangar-runtime.
+todos="$(packages_of crates/Cargo.lock)"
+quick_rust "crates/Cargo.lock" "$check_calls"$'\n'"test --locked --no-fail-fast $todos"
 quick_rust "frontend/src/b.ts" ""
 caso() {   # $1 = arquivos (um por linha), $2 = linux esperado, $3 = windows esperado
     local saida lin win

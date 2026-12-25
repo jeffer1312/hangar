@@ -262,7 +262,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   --platform all --message "…"`. Mudança nativa (pacote com código nativo, permissão, plugin,
   versão do Expo) não vai por OTA: sobe `runtimeVersion` (`native-N`) no `mobile/app.json` e gera
   binário novo (iOS: `ios-dev.yml` Release + SideStore; Android: `eas build --profile preview`).
-  Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`.
+  Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`. O workflow guarda o cache do Metro
+  entre publicações, com os `EXPO_PUBLIC_*` do EAS na chave, porque o valor fica gravado nos módulos transformados. Por
+  isso ele empacota num passo próprio e publica com `--skip-bundler`: o `eas update --environment` sozinho apaga o cache.
+  [Medição](#cache-do-metro-na-ota-25122026).
+- **O app Expo tem o TypeScript 7 instalado; o front e o core ficam no 6.** O `svelte-check` precisa da API JS que o 7 tirou. A
+  checagem de tipos dos três é do `tsrs`, não do `tsc`. No lock da
+  raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
+  [Motivo](#typescript-7-no-app-expo-25122026).
 
 ### Navegador embutido
 
@@ -854,6 +861,14 @@ não foi executada em um aparelho Android físico.
     pasta do core. Com duas cópias o `tsc` do app lia as duas e passava do heap padrão do Node
     (medido em 06/12/2026 com `tsc --extendedDiagnostics`: 4,27 GB e 140 s com as duas, 3,29 GB e
     30 s com uma).
+  - **Tipos do core, do app Expo e da configuração do Vite são conferidos pelo `tsrs`** (port do TypeScript 7 em
+    Rust, do projeto Oxc), com versão fixa nos três `package.json`. Medido em 25/12/2026, na mesma máquina: app de
+    46–48 s e 4,8 GB (`tsc` 6) para 4–6 s e 1,2 GB; core de 8–9 s e 1,65 GB para 1,7 s e 0,43 GB. Com erros plantados nos
+    três, as mensagens saíram iguais às do `tsc`. O `typescript` continua instalado: o `svelte-check` usa a API dele, e
+    os `.svelte` seguem por ele. Ao subir a versão do `tsrs`, repita a comparação com erros plantados.
+    **Não volte a checagem para o `tsc`, nem para o do TypeScript 7 (Go) que o app tem instalado:** medido no mesmo dia, três
+    rodadas intercaladas, o 7 levou 5,6–7,1 s e 2,6 GB no app (`tsrs`: 3,8–4,6 s e 1,2 GB) e 2,5–3,2 s e 0,84 GB no core
+    (`tsrs`: 1,7–1,8 s e 0,5 GB). Trocar pede uma medição nova que mostre o contrário.
   Dentro do front web, a divisão continua sendo esta:
 
 ## Two views: mobile & desktop (820px breakpoint).
@@ -2730,6 +2745,27 @@ Decisão:
 - **Pendente:** o formulário de Nova sessão segue com a lista anterior (`OpenCodeModelList`).
 - **Sem prova ainda.** Em aparelho: a altura da folha com o teclado aberto, o TalkBack e o arraste da barra dentro do pé que rola.
 
+## Cache do Metro na OTA (25/12/2026)
+
+Cada OTA transformava de novo os cerca de 5.400 módulos de cada sistema: no run 51697170209 e no 51699404707, quase
+todo o tempo do job (864 s de 913 s no segundo) era o empacotamento. O Metro já guarda cada módulo pronto em
+`/tmp/metro-cache`, com o conteúdo do arquivo na chave, e o runner começava sempre vazio.
+
+Guardar a pasta não bastava: com `--environment`, o `eas update` empacota sempre com `--clear`, e o Metro começa apagando o
+cache ("Bundler cache is empty" no log da OTA). Ele faz isso porque o valor das `EXPO_PUBLIC_*` fica gravado nos módulos. O
+workflow empacota num passo próprio, com o mesmo ambiente e os mesmos argumentos (`eas env:exec` e `expo export`), põe essas
+variáveis na chave do cache e publica com `--skip-bundler`.
+
+Medido no run 51739436440, com os passos do workflow menos a publicação: 968 s sem cache, 170 s com ele e 171 s com um
+arquivo do core mudado. O cache tem 280 MB, 83 MB compactado. O pacote sem cache saiu com o mesmo sha256 do `expo export`
+direto (run 51718679618). Com cache, um sistema por vez, o resultado é byte a byte o mesmo. Com os dois juntos o sha256 pode
+variar, com ou sem cache: eles dividem a numeração dos módulos, e ela segue a ordem em que terminam; o conteúdo e as
+dependências dos 5.312 módulos do iOS e dos 5.401 do Android saíram iguais.
+
+A chave do Actions leva o que o Metro não vê: lock, `app.json`, configuração do Babel e do Metro e as `EXPO_PUBLIC_*`. O
+`restore-keys` exige o mesmo hash: cache de outra versão dos plugins daria módulo velho. A semana no fim da chave regrava o
+cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam refeitos em toda OTA.
+
 ## Ferramentas em resumo e marcas das próprias mensagens no celular (24/12/2026)
 
 - **Caso.** Na sessão da migração para o Bun, subir a conversa no celular só trazia chamadas de ferramenta. O transcript tinha
@@ -2750,3 +2786,16 @@ Decisão:
 - **Pendente:** o desktop nativo passa a pedir a página resumida, com a mesma aparência de hoje.
 - **Sem prova ainda.** Em aparelho: quantas páginas a conversa do Bun pede agora, a posição ao esconder e ao mostrar, o deslizar
   nas marcas dentro da lista e o TalkBack.
+
+## TypeScript 7 no app Expo (25/12/2026)
+
+- **Por quê.** O typecheck do app levava 43 s em média no TypeScript 6.0.3 (62 rodadas desde 07/12/2026). O 7 é o compilador nativo.
+  No mesmo dia a checagem passou para o `tsrs` (regra na divisão entre front, core e app); o 7 segue como o pacote `typescript` do
+  app, que o Expo e o editor usam.
+- **Quem usa a API JS do pacote no app.** Só dois. O `@expo/require-utils` 57.0.7, que lê o `app.config.ts`, já trata a API nova
+  (`typescript/sync`, do 7.1 em diante). O Paraglide só a usa com `emitTsDeclarations`, que fica desligado.
+- **EAS, OTA e IPA.** Instalam pelo lock da raiz, onde o `@expo/require-utils` fica ao lado do TypeScript 6: a leitura do
+  `app.config.ts` não muda ali. Com o lock de `mobile/`, ela passa pelo 7.
+- **Saíram** o `ignoreDeprecations` (nenhuma opção antiga em uso) e o `--max-old-space-size` do script, que não vale para o binário nativo.
+- **`expo.install.exclude`.** A lista de versões do SDK 57 pede `~6.0.3`.
+- **Provado com o lock de `mobile/`.** O `expo config` lê o `app.config.ts` com o 7.1.2, e a suíte do app passa. Sem prova: um build do EAS.

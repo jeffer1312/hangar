@@ -153,7 +153,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (marca `chromium-ok` com menos de 24 h e sem "falhou" pula).
 - **Build do CI: testes ao lado do build, e o push novo cancela o run substituído.** No `server-jobs.yml`
   os testes de cada sistema são um job próprio, em paralelo ao build de release, e o `publish` daquele
-  sistema só sobe com os dois artefatos dele (`server-<sistema>` e `testes-ok-<sistema>`). Na main e no
+  sistema só sobe com os dois artefatos dele (`server-<sistema>` e `testes-ok-<sistema>`). No Linux e no Windows os
+  testes rodam em três partes paralelas (`lib`, `it` e `resto`), e o `testes-ok` só sai com as três aprovadas; o
+  `resto` é tudo o que as outras não citam, então crate novo entra sozinho. Evidência em
+  [Testes do servidor em três partes](#testes-do-servidor-em-três-partes-25122026). Na main e no
   canal, o push novo cancela os jobs de teste e de build do run anterior; o `publish` (Server e Native)
   tem grupo próprio sem cancelamento e nunca é cortado no meio do upload. Cache só a main grava, e quem
   grava apaga as cópias antigas do mesmo prefixo. O `dist` do servidor usa LTO completo; o do app nativo, LTO leve (`thin`, 4 unidades de
@@ -277,10 +280,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   mais baixo que tem o que ele confere, não no `hangar-server`, e escreve o caminho inteiro num texto só**
   (`"../../messages/pt.json"`): caminho montado em pedaços o Portão não acha. Evidência em
   [Mudança só nos clientes não compila o servidor](#mudança-só-nos-clientes-não-compila-o-servidor-24122026).
-  O job `server` roda os testes de unidade do `hangar-server`. Ao lado dele, `server-prepare` compila
-  a integração uma vez e envia os executáveis para cinco fatias (`scripts/rust-pr-tests.py`).
-  As fatias dividem o executável `it` pelo CRC32 do nome de cada teste e distribuem os outros
-  executáveis inteiros. As suítes inteiras do servidor (Linux e
+  O job `server` roda os testes de unidade do `hangar-server`. Ao lado dele, três jobs `server-tests`
+  dividem os executáveis de integração (`scripts/rust-pr-tests.py integration`), e cada um compila e roda os
+  seus; `[[test]]` novo entra sozinho na divisão. Evidência em
+  [Integração do servidor compilada em cada parte](#integração-do-servidor-compilada-em-cada-parte-25122026).
+  As suítes inteiras do servidor (Linux e
   Windows) e do Expo rodam no push da main e do canal. Mudança no próprio Portão também exercita
   na `beta` os jobs usados pelo PR. Evidência em
   [Portão do PR compila e testa o que mudou](#portão-do-pr-compila-e-testa-o-que-mudou-24112026). Linha nova em `backend/app` com autorização do dono leva
@@ -600,6 +604,16 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `"mode": "package"`, também rodando de um checkout. No Linux e no macOS o servidor abre o Codex
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
+
+## Espera do CI sem laço de `sleep` (25/12/2026)
+
+- **Medido.** Nas sessões de agente de 23/11 a 25/12/2026, 89 esperas de CI escritas à mão somam 15,1 h. Em 17 delas
+  um check falhou no meio e o agente só soube 98 s depois (mediana; máximo de 746 s), porque a espera ia até o último
+  check.
+- **A regra.** O `--fail-fast` do `gh pr checks --watch` sai na primeira falha, e em segundo plano a sessão não fica
+  presa ao comando. O `gh run watch` não tem essa opção: só volta com o run inteiro concluído, e por isso fica para o
+  run avulso. A skill `pr-review-auto` continua sendo o caminho do PR acompanhado, porque também traz as conversas do
+  CodeRabbit.
 
 ## Build e teste na máquina do dono (21/12/2026)
 
@@ -1391,6 +1405,17 @@ O que dependia do layout antigo e o que cada um fazia com a 1.100 antes do conse
 - `scripts/podar-target` achava o perfil pela pasta `deps/`: não podava nada, nem no cache do CI nem na
   máquina. A poda por teto do `verificar-local` não achava executável e apagava o target inteiro.
 
+## A poda do cache não tirava nada no Windows (25/12/2026)
+
+O `jq` do Windows fecha as linhas com CRLF, e nenhum nome de crate casava: "target de 12315 MB para 12315 MB" no run
+51707852804, contra 16.099 para 3.436 MB no Linux. Os três caches do servidor no Windows somavam 5,8 GB dos 10 GB do
+repositório, e o GitHub despejava caches em uso: no mesmo run o de testes do Windows não foi achado. Com o CR fora, em
+`ci/medir-poda` (run 51720150355), 12.314 MB viram 1.261 MB, e o cache compactado cai de 2.916 para 294 MB.
+
+A poda também tirava crate de terceiros com o nome de um teste nosso: `http`, `notify` e `windows`. No Linux, com o cache
+achado, cada push recompilava essas três e quem depende delas (`hyper`, `axum`, `reqwest`), 15 crates no run
+51716286561. Agora `build/` e `.fingerprint/` saem só pelo nome do pacote.
+
 ## Cache Rust entre worktrees (28/11/2026)
 
 O Cargo calcula a identidade de um membro do workspace com o caminho absoluto do
@@ -1451,6 +1476,11 @@ Com o cache aquecido e o diretório final separado, o script publicou o par na w
   executável antes de ele rodar. Nesse caso os testes ficam dentro da trava, como antes.
 - **Publicação.** O par `hangar-server`/`hangar-auth` sai depois de compilar, antes dos testes: teste
   falho não segura mais a cópia, que é a do código atual.
+- **Biblioteca que é só dependência (25/12/2026).** O Cargo só leva ao target a `cdylib` pedida na linha de
+  comando; com o cache das worktrees, o `hangar-auth` compilado como dependência fica no build-dir. A publicação saía com
+  `cargo_artifact_outside_target` e, como passou a vir antes dos testes, eles não rodavam: 109 comandos `test` de 15 a
+  17/12 terminaram assim, 74 deles sem `--no-run`. Agora essa biblioteca é ignorada; servidor sem a biblioteca do próprio
+  target continua falhando com `auth_library_missing_from_build`.
 - **Limites.** A execução lê os executáveis do target da worktree sem cópia (testes do workspace se
   acham pelo `current_exe()`): outro build na MESMA worktree durante os testes os reescreve (no Windows, esse build falha com o executável em uso). O
   `verificar-local` tem trava própria em volta do `cargo` e ainda roda testes dentro dela.
@@ -1627,8 +1657,8 @@ local custava mais que o CI que ela poupava.
   chamou, com um sinal que não passa por trap. Cada passo é sessão própria (`setsid`), então o build
   podia seguir vivo com a trava de build; por isso o vigia que encerra o grupo.
 - **Compilar em fila usa o comando do CI.** `cargo test --locked --workspace --lib --no-run` antes do
-  resto é o que o `server-jobs.yml` já faz pelo mesmo motivo; `--workspace` nos dois mantém o grafo
-  de features.
+  resto é o que o `server-jobs.yml` faz quando a suíte roda num job só (macOS), pelo mesmo motivo; `--workspace`
+  nos dois mantém o grafo de features.
 - **`ionice` não age nesta máquina.** O disco usa `kyber`, e classe de E/S só vale no `bfq`. O
   `nice` age entre as sessões: dentro de `app.slice` o controlador de CPU não está ligado.
 - **O passo do Windows estava quebrado desde 10/11.** O roteiro vai sozinho para a VM e o
@@ -2003,6 +2033,20 @@ intermediário não executar ou perder variáveis, o script avisa e usa o sccach
 `main` depois do merge recompila tudo uma vez, e só depois dela o PR passa a acertar. A taxa no CI ainda não foi
 medida.
 
+## Integração do servidor compilada em cada parte (25/12/2026)
+
+No Portão, o `server-prepare` compilava os três executáveis de integração e mandava o arquivo para quatro fatias, que
+só começavam depois dele. No run 51711603175 foram 536 s de preparo e até 215 s de fatia, 12 min 38 s do começo do
+preparo ao fim da última, de um Portão de 13 min 57 s. Nos sete PRs anteriores o preparo levou de 430 a 617 s.
+
+O arquivo servia para compilar uma vez só, quando o PR errava quase todo o sccache. Com a chave igual à da `main`, um PR
+que só muda o `hangar-server` acerta 97% (runs 51692660819 e 51689853292), e cada parte pode compilar o que é dela. Medido
+com o código da `main` (run 51718197288), compilação e execução: `it` 63 + 220 s, `it_domain` 64 + 152 s e `it_surface`
+71 + 111 s, com o job inteiro em 339, 265 e 232 s. Num PR soma-se a compilação da biblioteca do servidor, que o
+sccache não tem. PR que mexe em crate de base continua recompilando quase tudo, agora em cada parte.
+
+A biblioteca compila três vezes por PR, então o tempo de máquina sobe, mas ninguém mais espera o preparo.
+
 ## LTO leve no app nativo (22/12/2026)
 
 O build publicado do app levava quase todo o tempo no LTO completo com uma unidade de código: na `main`, com 99% de
@@ -2020,6 +2064,32 @@ acerto no sccache, o cargo ainda gastava 24 min 52 s no Linux e 36 min 33 s no W
 O dono aceitou o binário maior em troca do tempo, revendo para o app a escolha de 19/10. Não medido: a fluidez do app e
 o macOS, que não teve runner. O servidor fica com o LTO completo: no Windows o `thin` levou 45 min 51 s, dentro da faixa
 do completo.
+
+## Testes do servidor em três partes (25/12/2026)
+
+O job de testes da `main` compilava as bibliotecas de teste, depois o resto, e rodava os 406 executáveis em fila. Nos
+runs 51707852762 (Linux) e 51707852804 (Windows) foram 27 min 36 s e 54 min 25 s. Em três partes, runs 51722373272 e
+51722376731:
+
+| Parte | Linux | Windows |
+|---|---|---|
+| `lib` | 6 min 51 s | 12 min 40 s |
+| `it` | 11 min 15 s | 12 min 26 s |
+| `resto` | 9 min 32 s | 20 min 21 s |
+
+Os 406 executáveis de antes apareceram todos nos logs das partes do Linux, cada um uma vez (14.598 testes aprovados; antes,
+14.597). A publicação só sai mais cedo quando os testes demoram mais que o build de release, que hoje quase sempre é o
+último: nos quatro últimos runs verdes de cada sistema, 4 de 4 no Linux e 3 de 4 no Windows.
+
+- **`lib` e `it` citam os mesmos três crates.** Com `-p hangar-server` sozinho, o cargo muda as features: no Windows a
+  `lib` recompilou 29 dependências, e o `--doc` separado levou 8 min 48 s para zero testes.
+- **Temporários no disco de trabalho do Windows.** Os testes que gravam SQLite caíram de 297 para 242 s
+  (`hangar-memory-service`) e de 168 para 77 s (`hangar-memory`). O disco D vem sem nomes curtos 8.3, que dois testes do
+  `hangar-workspace` exigem, então o passo liga a geração.
+- **`rust-lld` no Windows não entrou:** a segunda compilação do `resto` caiu só de 211 para 160 s.
+- **Só a `it` grava o cache dos testes.** Ele traz as dependências do `hangar-server`; as que só o `resto` usa vêm do
+  sccache. Três cópias por sistema não caberiam nos 10 GB do repositório.
+- **macOS segue num job só:** a conta roda poucos Macs ao mesmo tempo, e as partes ficariam na fila.
 
 ## Servidor Linux e Windows em runs separados (25/11/2026)
 
