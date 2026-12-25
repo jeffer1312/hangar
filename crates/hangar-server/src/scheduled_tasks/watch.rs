@@ -19,7 +19,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use super::jev::{self, Triage};
-use crate::owner_ask::store::{clean_replies, one_line};
+use crate::owner_ask::store::{REPLY_MAX_CHARS, clean_replies, one_line};
 use crate::routes::{AppState, cors, gate};
 use crate::session_write::{detail_body, json_response, session_name};
 use crate::state::monitor::wall_now;
@@ -1271,7 +1271,6 @@ async fn step_run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::owner_ask::store::REPLY_MAX_CHARS;
 
     #[test]
     fn opencode_background_is_its_running_subagents() {
