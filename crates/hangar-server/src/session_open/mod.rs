@@ -20,6 +20,7 @@ pub mod legacy_restore;
 pub mod local;
 pub mod open;
 pub mod opencode;
+pub mod opencode_terminal;
 pub mod orphans;
 pub mod resolve;
 pub mod restore;
@@ -31,6 +32,7 @@ mod kimi_permission_tests;
 mod tests;
 
 pub use resolve::{OpenCaller, OpenFacts, Resolved, resolve_open};
+pub(crate) use open::remove_record;
 pub use server::create;
 
 pub use hangar_session_open_policy::{
@@ -38,14 +40,6 @@ pub use hangar_session_open_policy::{
     PermissionMode, SPEC_VERSION, ServiceTier, SessionChange, SessionOpenRequest, SessionSpec,
     Surface, WorktreeSpec,
 };
-
-/// Apaga o registro e, com ele fora, a descrição e a sugestão de nome guardadas em memória.
-pub(crate) fn remove_record(home: &std::path::Path, key: &str) -> std::io::Result<()> {
-    record::remove(home, key)?;
-    crate::session_description::index::forget(home, key);
-    crate::dictation::rename_suggestion::index::forget(home, key);
-    Ok(())
-}
 
 /// O vínculo, decidido antes de abrir; `Err` recusa a abertura. Só o `link: true` acusa a ligação que não cabe.
 pub(crate) fn link_plan(request: &SessionOpenRequest, caller: &OpenCaller) -> Result<LinkPlan, OpenError> {

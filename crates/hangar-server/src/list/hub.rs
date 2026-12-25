@@ -1408,6 +1408,11 @@ async fn login_loop(mut sub:Subscription,service:Arc<crate::login_guests::Servic
     }
 }
 
+/// Os grupos `orq` da última lista; sem lista ainda, nenhum.
+pub(crate) fn current_orq_groups(st: &AppState) -> Vec<String> {
+    st.list.last_rows().map(|rows| super::reply::orq_groups(rows.iter())).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

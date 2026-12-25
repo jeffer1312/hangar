@@ -25,6 +25,19 @@ use hangar_telemetry::events::OpenStep;
 pub struct Born { pub name: String, pub provider: AgentProvider, pub jsonl: Option<String>, pub conversation: Option<String>, pub remember_provider: bool, pub codex_terminal: Option<String>,
     pub restored: bool, pub first_message: bool }
 
+pub fn sidecar_exists(home: &Path, name: &str) -> bool {
+    let file = format!("{}.json", crate::list::discover_other::sanitize_session_name(name));
+    ["claude-headless", "codex-sessions", "antigravity-sessions", "opencode-sessions"].iter().any(|dir| home.join(".hangar").join(dir).join(&file).exists())
+}
+
+/// Apaga o registro e, com ele fora, a descrição e a sugestão de nome guardadas em memória.
+pub fn remove_record(home: &Path, key: &str) -> std::io::Result<()> {
+    super::record::remove(home, key)?;
+    crate::session_description::index::forget(home, key);
+    crate::dictation::rename_suggestion::index::forget(home, key);
+    Ok(())
+}
+
 pub trait OpenHost: Send + Sync {
     /// A pasta pessoal do dono (registros, `~/.claude.json`, `~/.hangar`).
     fn home(&self) -> &Path;
@@ -987,7 +1000,7 @@ async fn headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, previous_non
     // A resolução conferiu o nome antes de conta e worktree: outra sessão pode ter nascido desde então.
     // Sem pane, o multiplexador que não responde (ou não existe) não impede, como no `_create_headless`.
     let pane = terminal::presence(host.mux(), host.terminal(), &spec.name).await.0 == terminal::Presence::Present;
-    if pane || crate::mcp::identity::sidecar_exists(host.home(), &spec.name) {
+    if pane || sidecar_exists(host.home(), &spec.name) {
         diary.refused("aviso", "nome_ja_em_uso", None, None);
         return Err(name_in_use());
     }
@@ -1062,7 +1075,7 @@ fn write_record(host: &dyn OpenHost, spec: &SessionSpec, diary: &mut Diary, stag
 }
 
 fn forget_record(host: &dyn OpenHost, key: &str) {
-    if let Err(error) = super::remove_record(host.home(), key) {
+    if let Err(error) = remove_record(host.home(), key) {
         tracing::warn!(kind = ?error.kind(), "registro da abertura que não nasceu ficou para trás");
     }
 }
@@ -1114,7 +1127,7 @@ async fn name_still_free(host: &dyn OpenHost, spec: &SessionSpec, diary: &mut Di
 async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, initial_prompt: Option<&str>, diary: &mut Diary,
                                    remember_provider: bool, resume: Option<&str>) -> Result<(Option<String>, Vec<String>), OpenError> {
     diary.step("validar");
-    if crate::mcp::identity::sidecar_exists(host.home(), &spec.name) {
+    if sidecar_exists(host.home(), &spec.name) {
         diary.refused("aviso", "nome_ja_em_uso", None, None);
         return Err(name_in_use());
     }
@@ -1149,7 +1162,7 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
 async fn opencode_life(host: &dyn OpenHost, spec: &mut SessionSpec, initial_prompt: Option<&str>, diary: &mut Diary,
                        remember_provider: bool, resume: Option<&str>, restore: bool) -> Result<(String, Vec<String>), OpenError> {
     diary.step("validar");
-    if crate::mcp::identity::sidecar_exists(host.home(), &spec.name) {
+    if sidecar_exists(host.home(), &spec.name) {
         diary.refused("aviso", "nome_ja_em_uso", None, None);
         return Err(name_in_use());
     }
@@ -1335,7 +1348,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
         }
         let undone = match &previous {
             Some(previous) => super::record::write(host.home(), previous),
-            None => super::remove_record(host.home(), &spec.key),
+            None => remove_record(host.home(), &spec.key),
         };
         if let Err(error) = undone {
             tracing::warn!(kind = ?error.kind(), "registro da abertura que não nasceu não voltou ao de antes");

@@ -448,7 +448,7 @@ impl OpenHost for ServerHost {
     fn opencode_terminal<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let Some(runtime) = self.st.state.runtime.get() else { return Err("o servidor ainda está subindo".into()) };
-            super::opencode::open_terminal(&self.st, runtime, name).await.map_err(|error| error.message)
+            super::opencode_terminal::open_terminal(&self.st, runtime, name).await.map_err(|error| error.message)
         })
     }
 

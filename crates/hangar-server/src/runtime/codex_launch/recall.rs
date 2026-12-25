@@ -28,7 +28,11 @@ struct Event {
     parent_thread_id: Option<serde::de::IgnoredAny>,
 }
 
-pub fn run(fingerprint: Option<&str>) -> std::process::ExitCode {
+/// `server`: o endereço e a senha do servidor desta máquina, que quem chama sabe achar.
+pub fn run(
+    fingerprint: Option<&str>,
+    server: impl Fn() -> Result<(String, String), String>,
+) -> std::process::ExitCode {
     let mut input = Vec::new();
     if let Some(fingerprint) =
         fingerprint.filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -44,7 +48,7 @@ pub fn run(fingerprint: Option<&str>) -> std::process::ExitCode {
                 &key,
                 sid,
                 None,
-                crate::connectors_cli::local_server,
+                &server,
                 body,
             )
         })

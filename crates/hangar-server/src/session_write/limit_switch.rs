@@ -18,15 +18,9 @@ use serde_json::Value;
 use crate::accounts::claude_refresh::relogin_at;
 use crate::accounts::quotas::other::kimi_alias_for;
 use crate::routes::AppState;
-use crate::runtime::gateway::{AuthHit,LimitHit,RuntimeRegistry};
+use crate::runtime::gateway::{AuthHit,LimitHit,RuntimeRegistry,login_refusal};
 use crate::runtime::protocol::UsageLimit;
 use crate::session_open::{Account,AccountSource,AgentProvider,ChangeReason,SessionChange,SessionSpec};
-
-/// Recusas do login da conta (refazer o login a resolve), não da conta suspensa ou fora da organização.
-pub(crate) const LOGIN_REFUSALS:[&str;4] = ["authentication_failed","api_401",
-    crate::runtime::gateway::WAKE_LOGIN_NEEDED,crate::runtime::claude_reopen::RELAUNCH_LOGIN_REFUSED];
-
-pub(crate) fn login_refusal(code:&str) -> bool { LOGIN_REFUSALS.contains(&code) }
 
 /// O que fazer com a sessão que bateu o limite.
 #[derive(Debug,PartialEq)]
@@ -1273,6 +1267,7 @@ impl Host for Native {
 mod tests {
     use super::*;
     use serde_json::json;
+    use crate::runtime::gateway::LOGIN_REFUSALS;
     use crate::session_open::{AccountSource,SPEC_VERSION,Surface};
 
     /// Sem o reset conhecido cada aviso tem chave própria: o "uma vez por aviso" não barra o limite que volta dias

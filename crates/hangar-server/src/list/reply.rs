@@ -167,11 +167,6 @@ pub fn orq_groups<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> Vec<Str
     rows.into_iter().filter(|r| r.provider == "orq").filter_map(|r| r.pair_gid.clone()).collect()
 }
 
-/// Os grupos `orq` da última lista; sem lista ainda, nenhum.
-pub(crate) fn current_orq_groups(st: &crate::routes::AppState) -> Vec<String> {
-    st.list.last_rows().map(|rows| orq_groups(rows.iter())).unwrap_or_default()
-}
-
 /// A marca é de opções em letras, e não do pedido aberto pelo `notify_owner`, que também a acende.
 pub(crate) fn awaits_letters(row: &SessionRow) -> bool { row.awaiting_reply && row.owner_ask.is_none() }
 

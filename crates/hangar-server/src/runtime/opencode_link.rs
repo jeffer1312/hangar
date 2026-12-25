@@ -6,7 +6,7 @@ mod limits;
 use children::Note;
 use super::cano::{IoEvent,IoTasks,UI_CAPACITY,WireFrame};
 use super::protocol::*;
-use crate::provider_models::opencode_settled;
+use crate::provider_models::opencode_list::settled as opencode_settled;
 use hangar_opencode::client::{CallError,Client,segment,valid_id};
 use hangar_opencode::events::{Hub,SPENT,Signal,child_wrote};
 use hangar_opencode::mirror::{Mirror,model_id};

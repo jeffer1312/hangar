@@ -208,6 +208,10 @@ pub struct LimitHit {
 pub struct AuthHit { pub name:String, pub account:Option<String>, pub code:String }
 /// O acordar achou o login da conta da sessão acabado no disco e não abriu nada.
 pub const WAKE_LOGIN_NEEDED:&str = "wake_login_needed";
+/// Recusas do login da conta (refazer o login a resolve), não da conta suspensa ou fora da organização.
+pub const LOGIN_REFUSALS:[&str;4] = ["authentication_failed","api_401",
+    WAKE_LOGIN_NEEDED,super::claude_reopen::RELAUNCH_LOGIN_REFUSED];
+pub fn login_refusal(code:&str) -> bool { LOGIN_REFUSALS.contains(&code) }
 
 /// O código que vai ao vigia da troca de conta; `None` não é recusa de login. A política ilegível também é a rede
 /// fora: só vale como recusa com o login acabado no disco, como na reabertura com terminal.
@@ -1084,7 +1088,7 @@ impl RuntimeRegistry {
                     tracing::warn!(session=%name,code=%error.code,"a sessão adormecida não acordou");
                     // A pessoa mandou e o texto não foi entregue: a sessão mostra o erro, e a próxima mensagem tenta de novo.
                     super::actor::mark_live_error(&registry.live_sender(&name),&error.code,&error.message);
-                    if provider=="claude" && crate::session_write::limit_switch::login_refusal(&error.code) {
+                    if provider=="claude" && login_refusal(&error.code) {
                         // Login acabado não volta com outra mensagem: o vigia troca para a conta logada de mais folga ou avisa.
                         let dir=match registry.claude_spec(&name).await { Some(Ok(spec))=>spec.account.config_dir().map(std::path::PathBuf::from), _=>None };
                         registry.auth_failed(&name,dir,&error.code);
