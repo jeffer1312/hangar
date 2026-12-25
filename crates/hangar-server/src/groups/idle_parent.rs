@@ -1,4 +1,4 @@
-//! Mãe que se declarou à espera (`[coord-interno]`) enquanto nada mais roda, nem nela nem nas filhas: ninguém a acordaria.
+//! Mãe que ficou à espera das filhas enquanto nada mais roda, nem nela nem nelas: ninguém a acordaria.
 //! Ela recebe um aviso, um por parada. Quem diz que nada roda é o processo ou o motor, nunca o texto da sessão.
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -11,8 +11,9 @@ use regex::Regex;
 use serde_json::json;
 use tokio::task::JoinHandle;
 
-use super::link_return::user_request;
+use super::link_return::{rested_before, user_request};
 use super::link_state::blocking;
+use super::notice_hold::needs_answer;
 use crate::list::procs::{ProcessView, SystemProcs};
 use crate::list::hub::current_orq_groups;
 use crate::list::reply::{may_await, tail_events};
@@ -25,6 +26,9 @@ use crate::transcript::Provider;
 const ROUND: Duration = Duration::from_secs(30);
 /// Todas paradas há tanto tempo, em segundos.
 const STILL: f64 = 300.0;
+/// A espera que pode ser legítima (algo de fora, ou sem a marca) só é cobrada depois disto, em segundos: antes, quase sempre
+/// o que ela espera chega sozinho. Fica dentro da 1 h do cache do modelo, para o aviso não reler a conversa inteira.
+const LONG: f64 = 1800.0;
 const TAIL: usize = 200;
 /// Quanto da última resposta de cada filha vai no aviso, em `char`.
 const REPLY_CHARS: usize = 200;
@@ -68,14 +72,19 @@ async fn round(st: &Arc<AppState>, boot: f64, told: &mut HashMap<String, Option<
         && !waits_owner(row) && !dismissed(&st.accounts.env.home, row);
     for parent in rows.iter().filter(|row| may_await(row, &orq) && free(row)) {
         if told.contains_key(&parent.name) || later.contains_key(&parent.name) { continue; }
-        let children: Vec<&SessionRow> = rows.iter().filter(|row| row.linked_by.as_deref() == Some(&parent.name)).collect();
+        let children = descendants(&rows, &parent.name);
         if children.is_empty() || !children.iter().all(|child| free(child)) { continue; }
+        let idle = std::iter::once(&parent).chain(&children).map(|row| idle_for(row, now)).fold(f64::MAX, f64::min);
         later.insert(parent.name.clone(), now + LOOK_AGAIN);
         // Filha de outra máquina, ou fora da lista: daqui não se sabe se ela trabalha.
-        let linked = super::coord_parent::linked_children(st, &parent.name).await;
-        if linked.iter().any(|name| !children.iter().any(|child| &child.name == name)) { continue; }
+        let mut seen = true;
+        for row in std::iter::once(&parent).chain(&children) {
+            let linked = super::coord_parent::linked_children(st, &row.name).await;
+            seen &= linked.iter().all(|name| children.iter().any(|child| &child.name == name));
+        }
+        if !seen { continue; }
         let Some(mut own) = last_stop(parent).await else { continue };
-        if own.told || !is_coord_only_reply(&own.reply) { continue; }
+        if already_told(&own, idle) || !waits(&own.reply, idle) { continue; }
         let mut replies = Vec::new();
         for child in &children {
             let Some(stop) = last_stop(child).await else { break };
@@ -90,13 +99,13 @@ async fn round(st: &Arc<AppState>, boot: f64, told: &mut HashMap<String, Option<
         // Por último, porque sai da máquina: a revisão da branch de cada sessão, no GitLab ou no GitHub.
         own.review = review_of(parent).await;
         for (child, (_, stop)) in children.iter().zip(&mut replies) { stop.review = review_of(child).await; }
-        if !stuck(&own, &replies) { continue; }
+        if !stuck(&own, &replies, idle) { continue; }
         // A leitura demora: alguém pode ter voltado a trabalhar nesse meio.
         let same = st.hub.observe().rows().is_some_and(|rows| std::iter::once(&parent).chain(&children).all(|old|
             rows.iter().any(|row| row.name == old.name && row.state == "idle" && row.last_reply_at == old.last_reply_at && !waits_owner(row))));
         if !same { continue; }
         told.insert(parent.name.clone(), parent.last_reply_at);
-        let text = notice(&own, &replies);
+        let text = notice(&own, &replies, idle);
         let (status, _) = MessageContext::automation(st, true).scope(input::deliver_conversation(st, &parent.name, &text, false)).await;
         if status.is_success() {
             st.diag.record_line(json!({"evento": "rust.idle_parent_told", "nivel": "ok", "sessao": parent.name, "codigo": "idle_parent_told"}));
@@ -107,11 +116,26 @@ async fn round(st: &Arc<AppState>, boot: f64, told: &mut HashMap<String, Option<
     }
 }
 
+/// Filhas, netas e as de baixo: a mãe espera por todas.
+fn descendants<'a>(rows: &'a [SessionRow], parent: &str) -> Vec<&'a SessionRow> {
+    let mut found: Vec<&'a SessionRow> = Vec::new();
+    let (mut of, mut next) = (parent, 0);
+    loop {
+        for row in rows.iter().filter(|row| row.linked_by.as_deref() == Some(of)) {
+            if row.name != parent && !found.iter().any(|seen| seen.name == row.name) { found.push(row); }
+        }
+        let Some(&row) = found.get(next) else { return found };
+        (of, next) = (&row.name, next + 1);
+    }
+}
+
 fn still(row: &SessionRow, now: f64) -> bool {
     row.state == "idle" && row.problema.is_none() && !row.limited && row.pending_questions == 0 && row.queue_waiting == 0 && row.subagents_running == 0
         && !row.loop_status.as_deref().is_some_and(|s| crate::loops::store::ACTIVE.contains(&s))
-        && row.last_reply_at.is_some_and(|at| now - at.max(row.last_activity.unwrap_or(at)) >= STILL)
+        && row.last_reply_at.is_some() && idle_for(row, now) >= STILL
 }
+
+fn idle_for(row: &SessionRow, now: f64) -> f64 { now - row.last_reply_at.into_iter().chain(row.last_activity).fold(f64::MIN, f64::max) }
 
 /// Como a conversa parou.
 #[derive(Debug, Default, PartialEq)]
@@ -120,6 +144,8 @@ struct Stop {
     at: f64,
     /// A parada responde a este mesmo aviso.
     told: bool,
+    /// Depois do aviso, uma tarefa que ela deixou acabou e a acordou: ela pode estar à espera de outra coisa.
+    woken: bool,
     review: Review,
 }
 
@@ -164,8 +190,13 @@ fn stop_of(events: &[(f64, ChatEvent)]) -> Option<Stop> {
     let text = |ev: &ChatEvent| ev.text.as_deref().unwrap_or_default().trim_start().to_owned();
     let (at, reply) = events.iter().rev().find(|(_, ev)| ev.kind == ChatKind::AssistantMsg && !text(ev).is_empty())?;
     // A resposta do modo noite não é pedido, mas depois dela a parada é outra.
-    let asked = events.iter().rev().filter(|(_, ev)| user_request(ev) || ev.kind == ChatKind::UserMsg && hangar_night::is_answer(&text(ev))).map(|(_, ev)| text(ev)).next();
-    Some(Stop { reply: text(reply), at: *at, told: asked.is_some_and(|t| t.starts_with(PREFIX)), review: Review::Unknown })
+    let asked = events.iter().rposition(|(_, ev)| user_request(ev) || ev.kind == ChatKind::UserMsg && hangar_night::is_answer(&text(ev)));
+    let told = asked.is_some_and(|i| text(&events[i].1).starts_with(PREFIX));
+    let woken = told && {
+        let after: Vec<ChatEvent> = events[asked.unwrap_or_default()..].iter().map(|(_, ev)| ev.clone()).collect();
+        (0..after.len()).any(|i| rested_before(&after, i).is_some())
+    };
+    Some(Stop { reply: text(reply), at: *at, told, woken, review: Review::Unknown })
 }
 
 async fn last_stop(row: &SessionRow) -> Option<Stop> {
@@ -201,11 +232,29 @@ fn waits_outside(stop: &Stop, outdated: bool) -> bool {
     }
 }
 
-/// A mãe se diz à espera, ainda não foi avisada desta parada e nada de fora explica o silêncio.
-fn stuck(own: &Stop, children: &[(&str, Stop)]) -> bool {
+/// Um aviso por parada. Acordada depois dele por uma tarefa que deixou, ela pode ter voltado a esperar: aí cabe outro, só na
+/// parada longa, para um vigia curto não virar laço de avisos.
+fn already_told(own: &Stop, idle: f64) -> bool { own.told && !(own.woken && idle >= LONG) }
+
+/// Ela se diz à espera pela marca. Sem a marca, só a parada longa conta: filha aberta e nada rodando já é espera, salvo se ela
+/// depende do dono.
+fn waits(reply: &str, idle: f64) -> bool { is_coord_only_reply(reply) || idle >= LONG && !needs_answer(reply) && !waits_for_owner(reply) }
+
+/// "Aguardo a sua aprovação", "depende de você": pedido ao dono sem pergunta nem `notify_owner`. "Não preciso de nada seu" não é.
+fn waits_for_owner(reply: &str) -> bool {
+    static OWNER: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
+        r"(?i)^(?P<before>.*?)\b(?:aguard|esper|depend|falt|precis|wait|need)\w*\s+(?:(?:só|apenas|a|o|as|os|de|da|do|por|pela|pelo|for)\s+){0,3}",
+        r"(?:seus?|suas?|você|ok|escolha|decis\w*|autoriza\w*|your?)\b")).unwrap());
+    static NO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:não|nada|sem|nenhum\w*|no|not|nothing)\b").unwrap());
+    reply.split(['.', ';', '\n']).any(|part| OWNER.captures(part).is_some_and(|found| !NO.is_match(&found["before"])))
+}
+
+/// A mãe espera, ainda não foi avisada desta parada e nada de fora explica o silêncio. Passado o `LONG`, nem o que é de fora
+/// explica: sem nada rodando, a notícia pode já ter saído e ninguém a traria.
+fn stuck(own: &Stop, children: &[(&str, Stop)], idle: f64) -> bool {
     let outdated = children.iter().any(|(_, child)| child.at > own.at);
-    is_coord_only_reply(&own.reply) && !own.told && !waits_outside(own, outdated)
-        && !children.iter().any(|(_, child)| waits_outside(child, false))
+    waits(&own.reply, idle) && !already_told(own, idle)
+        && (idle >= LONG || !waits_outside(own, outdated) && !children.iter().any(|(_, child)| waits_outside(child, false)))
 }
 
 /// Provado agora que nada roda na sessão; na dúvida, `false`.
@@ -230,7 +279,8 @@ pub(super) async fn running(st: &AppState, row: &SessionRow) -> Option<bool> {
     }).await.ok().flatten()
 }
 
-fn notice(own: &Stop, children: &[(&str, Stop)]) -> String {
+fn notice(own: &Stop, children: &[(&str, Stop)], idle: f64) -> String {
+    let minutes = (if idle >= LONG { LONG } else { STILL }) / 60.0;
     let lines: Vec<String> = children.iter().map(|(name, child)| {
         let reply = child.reply.split_whitespace().collect::<Vec<_>>().join(" ");
         let cut: String = reply.chars().take(REPLY_CHARS).collect();
@@ -240,10 +290,11 @@ fn notice(own: &Stop, children: &[(&str, Stop)]) -> String {
     }).collect();
     let own_review = match &own.review { Review::Blocked(why) => format!("A sua revisão {why}.\n"), _ => String::new() };
     format!("{PREFIX} Aviso automático do Hangar, não é mensagem do dono. Você ficou à espera, mas você e as suas filhas estão paradas há \
-mais de 5 min, e o Hangar conferiu agora: nenhum subagente, comando ou processo em segundo plano roda em nenhuma delas.\n{own_review}\
+mais de {minutes} min, e o Hangar conferiu agora: nenhum subagente, comando ou processo em segundo plano roda em nenhuma delas.\n{own_review}\
 Última resposta de cada filha:\n{}\n\
-Confira o estado real em vez de responder de memória, e siga o trabalho. Só se depender do dono, chame `notify_owner` com \
-`kind: \"needs_you\"`. Se a espera for legítima, responda só `[coord-interno]` e o que você espera: este aviso não se repete nesta parada.", lines.join("\n"))
+Confira o estado real em vez de responder de memória, siga o trabalho e feche a filha que não tem mais uso. Se ainda espera algo de \
+fora (build, revisão, merge), deixe um comando em segundo plano que acabe junto com isso, para ele te acordar. Só se depender do dono, chame `notify_owner` com \
+`kind: \"needs_you\"`. Se não restar nada a fazer ou a espera for legítima, responda só `[coord-interno]` e o motivo: este aviso não se repete nesta parada.", lines.join("\n"))
 }
 
 #[cfg(test)]
@@ -253,39 +304,67 @@ mod tests {
     fn stop(at: f64, reply: &str) -> Stop { Stop { reply: reply.into(), at, ..Default::default() } }
 
     #[test]
-    fn only_a_parent_that_says_it_waits_is_told() {
+    fn a_marked_wait_is_told_soon() {
         let done = || [("f", stop(20.0, "A área 1 está concluída, quatro PMs mescladas. Nada ficou pendente."))];
-        assert!(stuck(&stop(10.0, "[coord-interno] A última está quase. Aguardo o merge e as builds."), &done()), "a filha já respondeu depois");
-        assert!(!stuck(&stop(10.0, "Terminei. Quer que eu siga?"), &done()), "falou com o dono");
-        assert!(!stuck(&Stop { told: true, ..stop(10.0, "[coord-interno] sigo esperando") }, &done()), "já avisada");
+        assert!(stuck(&stop(10.0, "[coord-interno] A última está quase. Aguardo o merge e as builds."), &done(), STILL), "a filha já respondeu depois");
+        assert!(!stuck(&stop(10.0, "Terminei. Quer que eu siga?"), &done(), LONG), "falou com o dono");
+        assert!(!stuck(&Stop { told: true, ..stop(10.0, "[coord-interno] sigo esperando") }, &done(), LONG), "já avisada");
     }
 
     #[test]
-    fn a_wait_for_a_review_is_left_alone() {
+    fn a_long_wait_is_told_even_without_the_mark() {
+        let child = [("f", stop(20.0, "[coord-interno] O PR entrou. Aguardo o pacote."))];
+        let own = |reply: &str| stop(10.0, reply);
+        for reply in ["Só falta o PR da filha. Quando passar, eu fecho a sessão.", "A build da develop passou. Faltam as da v4024 e da master.",
+            "Não preciso de nada seu; aviso quando o web ficar verde.", "Aguardo a filha terminar sua parte."] {
+            assert!(stuck(&own(reply), &child, LONG), "{reply}");
+            assert!(!stuck(&own(reply), &child, STILL), "{reply}");
+        }
+        assert!(stuck(&Stop { review: Review::Open, ..own("Aguardo a revisão.") }, &child, LONG), "a notícia de fora pode ter se perdido");
+        for asks in ["As duas passaram.\n- **A) Mesclar**\n- **B) Esperar**", "Aguardo a sua aprovação para mesclar.", "O merge depende de você."] {
+            assert!(!stuck(&own(asks), &child, LONG), "{asks}");
+        }
+        assert!(notice(&own("Falta a build."), &child, LONG).contains("30 min"));
+    }
+
+    #[test]
+    fn a_grandchild_counts_as_a_child() {
+        let row = |name: &str, by: Option<&str>| serde_json::from_value::<SessionRow>(json!({"name": name, "provider": "claude", "state": "idle", "linked_by": by})).unwrap();
+        let rows = [row("a", None), row("neta", Some("f")), row("f", Some("a")), row("outra", Some("b")), row("b", None)];
+        let names = |parent| descendants(&rows, parent).iter().map(|row| row.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names("a"), ["f", "neta"]);
+        assert_eq!(names("neta"), [""; 0]);
+        let looped = [row("x", Some("y")), row("y", Some("x"))];
+        assert_eq!(descendants(&looped, "x").len(), 1, "vínculo em círculo não prende a busca");
+    }
+
+    #[test]
+    fn a_wait_for_a_review_is_left_alone_for_a_while() {
         let own = || stop(30.0, "[coord-interno] Aguardo a filha.");
         for reply in ["[coord-interno] Aguardo a revisão do MR !12", "Faltam as builds da master.", "Waiting for the PR review"] {
-            assert!(!stuck(&own(), &[("f", stop(20.0, reply))]), "{reply}");
+            assert!(!stuck(&own(), &[("f", stop(20.0, reply))], STILL), "{reply}");
+            assert!(stuck(&own(), &[("f", stop(20.0, reply))], LONG), "{reply}");
         }
-        assert!(!stuck(&stop(30.0, "[coord-interno] Espero o merge do PR"), &[("f", stop(20.0, "pronto"))]));
-        assert!(stuck(&own(), &[("f", stop(20.0, "O processo em segundo plano ainda não terminou."))]), "o texto não prova processo");
+        assert!(!stuck(&stop(30.0, "[coord-interno] Espero o merge do PR"), &[("f", stop(20.0, "pronto"))], STILL));
+        assert!(stuck(&own(), &[("f", stop(20.0, "O processo em segundo plano ainda não terminou."))], STILL), "o texto não prova processo");
     }
 
     #[test]
     fn the_provider_decides_before_the_text() {
         let own = stop(30.0, "[coord-interno] Aguardo a filha.");
         let child = |review, reply: &str| [("f", Stop { review, ..stop(20.0, reply) })];
-        assert!(!stuck(&own, &child(review_from("open", Some("running"), Some(false), "u"), "pronto")), "a revisão está aberta");
-        assert!(!stuck(&own, &child(Review::Unread, "pronto")), "sem leitura não há prova");
-        assert!(stuck(&own, &child(review_from("merged", None, None, "u"), "Aguardo a revisão do MR")), "já mesclou");
+        assert!(!stuck(&own, &child(review_from("open", Some("running"), Some(false), "u"), "pronto"), STILL), "a revisão está aberta");
+        assert!(!stuck(&own, &child(Review::Unread, "pronto"), STILL), "sem leitura não há prova");
+        assert!(stuck(&own, &child(review_from("merged", None, None, "u"), "Aguardo a revisão do MR"), STILL), "já mesclou");
         let merged = || Review::Merged("https://git.example/-/merge_requests/12".into());
-        assert!(stuck(&own, &child(merged(), "Aguardo o merge do MR !12")), "é o que já entrou");
+        assert!(stuck(&own, &child(merged(), "Aguardo o merge do MR !12"), STILL), "é o que já entrou");
         for other in ["Aguardo as builds", "Aguardo o merge do MR !13", "Aguardo o MR da v4024"] {
-            assert!(!stuck(&own, &child(merged(), other)), "{other}");
+            assert!(!stuck(&own, &child(merged(), other), STILL), "{other}");
         }
         for (pipeline, conflicts) in [(Some("failed"), None), (None, Some(true))] {
             let blocked = child(review_from("open", pipeline, conflicts, "https://git.example/1"), "Aguardo a revisão do MR");
-            assert!(stuck(&own, &blocked));
-            assert!(notice(&own, &blocked).contains("https://git.example/1"));
+            assert!(stuck(&own, &blocked, STILL));
+            assert!(notice(&own, &blocked, STILL).contains("https://git.example/1"));
         }
     }
 
@@ -296,6 +375,13 @@ mod tests {
         assert!(stop_of(&events).unwrap().told);
         events.extend([ev(ChatKind::UserMsg, "The acme plugin sent a message: ok"), ev(ChatKind::AssistantMsg, "[coord-interno] certo")]);
         assert!(stop_of(&events).unwrap().told);
+        let task = || (1.0, ChatEvent { kind: ChatKind::ToolResult, result: Some("task-notification".into()), ..Default::default() });
+        let same_turn = [ev(ChatKind::UserMsg, "[painel: espera] Aviso"), ev(ChatKind::ToolUse, ""), ev(ChatKind::ToolResult, ""), task(), ev(ChatKind::AssistantMsg, "[coord-interno] parei a vigia")];
+        assert!(already_told(&stop_of(&same_turn).unwrap(), LONG), "a tarefa acabou dentro do turno do aviso");
+        let mut woken = events.clone();
+        woken.extend([task(), ev(ChatKind::AssistantMsg, "[coord-interno] espero a próxima build")]);
+        let after = stop_of(&woken).unwrap();
+        assert!(after.told && after.woken && !already_told(&after, LONG) && already_told(&after, STILL), "a tarefa que ela deixou acabou: a espera é outra");
         events.extend([ev(ChatKind::UserMsg, "[de: f] [filha] feito"), ev(ChatKind::AssistantMsg, "[coord-interno] confiro")]);
         assert!(!stop_of(&events).unwrap().told);
         let night = hangar_night::answer("A");

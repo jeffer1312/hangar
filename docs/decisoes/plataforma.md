@@ -460,6 +460,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   hora: `[de: …]` sem a marca, resposta final da filha, retorno ou marco de grupo que termina em pergunta, conta falha ou diz que
   travou, `[painel: …]`, `[de fora: …]` e tudo em grupo `orq`. Sem conseguir guardar ou mostrar, entrega na hora. Evidência em
   [plataforma.md](#aviso-que-não-pede-ação-não-acorda-a-sessão-25122026).
+- **Mãe que ficou à espera com tudo parado recebe um `[painel: espera]`** (`groups/idle_parent.rs`, só com a "Nova coordenação"), uma
+  vez por parada: em 5 min quando disse `[coord-interno]`, ou em 30 min quando espera algo de fora (revisão, build) ou não pôs a marca.
+  Pergunta ou opção ao dono não é espera. Quem diz que nada roda é o processo ou o motor. **Resposta final da filha encoberta por um
+  turno interno volta do mesmo jeito** (`link_return::covered`). Evidência em
+  [plataforma.md](#espera-que-ninguém-acordava-25122026).
 - **Subagente em outra sessão é uma filha ligada com a marca `subagent`, e não entra em lista de sessões do nativo nem do
   Expo.** `subagent` no `POST /api/sessions` (`new_session`, `--como-subagente`) exige a ligação (`link: true`; com `false`,
   400 `erro_subagente_sem_link`) e fica na máquina da criadora. A marca mora em `~/.hangar/link-subagents.json`, vai na
@@ -10783,7 +10788,7 @@ Antes, a sessão coordenadora recebia retornos das filhas ligadas como mensagens
 
 Decisão aprovada pelo dono (revisada em 2 rodadas adversariais):
 - **Flag de Beta em arquivo próprio (`~/.hangar/coordination-beta.json`, `GET`/`PUT /api/coordination/beta`):** fora do `session-options.json` (que usa `deny_unknown_fields`), mantendo compatibilidade de rollback com versões anteriores do servidor; desligado por padrão.
-- **Protocolo e enriquecimento na máquina do pai (`hangar-delegation::coord_marker`, `groups::coord_parent`, atualizado em 21/12/2026):** retornos automáticos da filha levam canal `[filha]` (`[de: <filha>] [filha]`) e recados diretos via `send`/`hangar-send` de filha ligada (local via `rows` ou local/remota via `linked_children` do sidecar do pai em `st.groups`) são promovidos ao canal `[filha-recado]` na máquina do pai (regido pelo Beta do pai, cobrindo MCP e CLI sem depender do Beta da filha); ambos recebem a injeção única das regras (fora de grupos `orq`, ensinando `[coord-interno]` e `[coord-update]`) e o rodapé honesto das filhas ainda ativas localmente (`ativas aqui`). `hangar-send::same_message` normaliza `[filha]`/`[filha-recado]` e o rodapé final para preservar `check_arrival`. Coordenadora aninhada devolve `Refusal::InternalTurn` sem gravar `returned_key` quando o turno termina em `[coord-interno]` ou `[coord-update]`.
+- **Protocolo e enriquecimento na máquina do pai (`hangar-delegation::coord_marker`, `groups::coord_parent`, atualizado em 21/12/2026):** retornos automáticos da filha levam canal `[filha]` (`[de: <filha>] [filha]`) e recados diretos via `send`/`hangar-send` de filha ligada (local via `rows` ou local/remota via `linked_children` do sidecar do pai em `st.groups`) são promovidos ao canal `[filha-recado]` na máquina do pai (regido pelo Beta do pai, cobrindo MCP e CLI sem depender do Beta da filha); ambos recebem a injeção única das regras (fora de grupos `orq`, ensinando `[coord-interno]` e `[coord-update]`) e o rodapé honesto das filhas ainda ativas localmente (`ativas aqui`). `hangar-send::same_message` normaliza `[filha]`/`[filha-recado]` e o rodapé final para preservar `check_arrival`. Coordenadora aninhada devolve `Refusal::InternalTurn` sem gravar `returned_key` quando o turno termina em `[coord-interno]` ou `[coord-update]` e não encobre resposta que falte voltar ([desde 25/12/2026](#espera-que-ninguém-acordava-25122026)).
 - **Supressão de push sem matar o "Terminou" final (`push/watch.rs` e `push/watch/finished.rs`):** suprime apenas quando a última resposta começa com `[coord-interno]` ou `[coord-update]` (nunca só porque há filhas ativas, preservando respostas diretas ao dono), **antes** de consumir a série, e grava `coord_suppressed` em `push-watch.json` para liberar o piso de 45 s na entrega final seguinte mesmo após `SERIES_GAP` ou reinício.
 - **Gate mecânico no hook `Stop` (`hangar-delegation::verification`):** cobre Claude Code (`state-hook`), Codex (`coord-stop-hook` em `codex_hooks.rs`) e Antigravity (`agy-state-hook`). Só bloqueia uma vez por turno (com trava anti-loop + `stop_hook_active`) quando há afirmação técnica no retorno `[filha]` ou recado `[filha-recado]` e a coordenadora encerra sem `[coord-interno]`, sem corrigir a filha, sem perguntar ao dono e sem nenhuma verificação local real (excluindo `session_read`, `child_status`, `sessions` e `Bash` rodando `hangar-send`).
 - **Só a coordenadora avisa o dono (22/12/2026):** com o Beta ligado, a filha ligada cuja resposta volta sozinha (`link_return::returnable`)
@@ -10842,6 +10847,7 @@ por pedido de outra pessoa. A resposta ficou na filha, sem aviso nem linha no di
 - **Resposta que não volta vai ao diário** (`rust.link_return_kept`, com o motivo).
 - **Vigia da mãe parada** (`groups/idle_parent.rs`, só com a "Nova coordenação"): um `[painel: espera]` quando a última resposta dela é
   `[coord-interno]` ou `[coord-update]` e ela e todas as filhas estão paradas há 5 min. Uma vez por parada, até chegar outra mensagem.
+  Desde 25/12/2026 vale também sem a marca, em 30 min ([motivo](#espera-que-ninguém-acordava-25122026)).
 - **Quem diz que nada roda é o processo ou o motor, nunca o texto da sessão.** Com terminal, os comandos vivos do agente
   (`shells_of`); sem terminal, `park_idle_s`. Em 109 avisos de um vigia que olhava só o estado, a maioria dos conferidos era filha esperando
   subagente ou comando em segundo plano. Sem prova, não avisa: ficam de fora filha de outra máquina, Codex, Windows e
@@ -10849,9 +10855,38 @@ por pedido de outra pessoa. A resposta ficou na filha, sem aviso nem linha no di
 - **MR ou PR vem do provedor** (`hangar_reviews::latest`, pela branch da pasta de cada sessão): aberto, a espera é legítima; com conflito
   ou pipeline vermelha, avisa e diz qual; mesclado, "aguardo a revisão" só vale se a frase citar outro
   número ou outra branch. Sem revisão na branch, sem login ou build de serviço
-  que o Hangar não lê, vale o que a sessão escreveu. É a última conferência, e com espera legítima só se repete em 5 min.
+  que o Hangar não lê, vale o que a sessão escreveu. É a última conferência, e com espera legítima só se repete em 5 min. Isso vale até
+  os 30 min; depois, a vigia avisa mesmo assim.
 - **Não avisa** com pergunta ou pedido ao dono aberto, nem com pedido que ele dispensou no X, limite de uso ou loop em curso.
 - **Não notifica o dono.** Se a mãe concluir que depende dele, chama `notify_owner`, que só marca a lista.
+
+## Espera que ninguém acordava (25/12/2026)
+
+Uma coordenadora ficou parada das 06:10 às 08:58, uma hora depois de a filha entregar, até o dono cobrar. Houve dois furos.
+
+- **A entrega se perdeu atrás de um turno interno.** A filha deu a resposta final às 07:55:16. Às 07:55:24, antes dos 20 s do `SETTLE`,
+  a vigia de build dela abriu outro turno, que acabou em `[coord-interno]`. O retorno só olhava a última fala e registrou
+  `link_return_internal_turn`. Agora, com a última fala interna, `link_return::covered` volta até o aviso de tarefa ou de plugin que
+  acordou a filha e devolve a resposta final de antes, se for do mesmo pedido e ainda não tiver voltado. De 22 a 25/12, 3 de 1.041
+  respostas finais longas foram encobertas assim nesta máquina.
+  - **Só conta o aviso que achou a filha parada.** O histórico também traz o aviso na hora em que ele entra na fila (`queued-…`), que cai
+    entre a fala e a ferramenta da mesma mensagem: contado, 9 de 16 textos devolvidos numa simulação eram narração.
+    Com a regra, a mesma simulação devolveu 5 respostas finais e nenhuma narração.
+  - **Não volta** a fala que abre ou fecha contando andamento, nem a de antes quando um turno interno conta falha ou pergunta: a mãe
+    receberia algo que a filha já sabe que mudou.
+- **A vigia só olhava quem escreve `[coord-interno]`.** Nesses dias o dono cobrou 16 vezes uma sessão parada há 15 min ou mais, e
+  várias eram mães que tinham terminado com uma mensagem comum a ele ("quando passar, eu fecho", "faltam as da v4024 e da master").
+  O texto não pega todas; por isso, na mãe com filha aberta basta estar tudo parado, sem pergunta ao dono.
+- **Por que 30 min sem a marca.** Nas conversas do Claude de 22 a 25/12, sem nada rodando, houve 69 paradas de 5 min ou mais de mãe sem
+  a marca, e em 56 o que ela esperava chegou sozinho. De 30 min ou mais foram 13, e 7 só acabaram porque o dono mexeu na sessão. O
+  limite também fica dentro da 1 h do cache do modelo.
+- **Passados os 30 min, a revisão aberta e a build de fora deixam de calar a vigia**: sem nada rodando, a notícia pode já ter saído. Com a
+  marca foram 27 paradas assim, 9 delas acabadas só pelo dono.
+- **O aviso ensina a espera certa:** deixar um comando em segundo plano que acabe junto com o que se espera. Quando esse comando acaba,
+  a parada seguinte é outra, e a vigia pode avisar de novo, só depois de 30 min.
+- **A mãe espera pelas netas também**: com qualquer descendente trabalhando, ou fora da lista, ela não é avisada.
+- **Sessão sem filha ficou de fora**, medida: nesses dias, fora as filhas ligadas, só 3 paradas de 30 min falavam de build ou revisão, e
+  em 1 o aviso serviria. Vigiá-las exigiria manter a lista ligada com o app fechado.
 
 ## A sessão chama o dono, e o Hangar sabe qual conversa está à vista (22/12/2026)
 
