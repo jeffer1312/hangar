@@ -7054,8 +7054,8 @@ Python fica com Pi, omp, Kimi e o modo `python`.
   Claude Code real: um trecho com `</hangar-text>` e `<hangar-ref>` dentro chegou ao modelo inteiro,
   que contou as linhas e repetiu o comentário.
 - Três leitores, porque o nativo não importa `packages/core` e o plugin não alcança `packages/`. Os
-  casos de `contextRefs.fixtures.json` são a especificação dos três; o plugin guarda uma cópia
-  (`contextRefs.fixtures.ts`, o kit de teste dele não lê JSON) conferida por um teste do core.
+  casos de `contextRefs.fixtures.json` são a especificação dos três; o teste do core roda neles também o
+  leitor do plugin, porque o kit de teste do plugin não lê JSON.
 - No terminal do Claude, o plugin reescreve só o desenho da linha da mensagem (`ui.render` de
   `UserMessage`): `> trecho` e o comentário. Com Ctrl+O a linha volta ao bloco inteiro.
 - O nativo cita a fonte Markdown (`selected_source_range()`); a web e o app, o texto selecionado. A

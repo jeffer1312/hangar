@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import type { AccessibilityActionEvent } from 'react-native';
 import { createRoot } from 'react-dom/client';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const calls = vi.hoisted(() => ({
   list: vi.fn(),
@@ -124,8 +124,18 @@ import Contas from '../../../app/config/contas';
 import { AccountOrderMenu, type AccountOrderPress } from '../accounts/AccountOrder';
 import { keptGet, keptKey, keptSet, serverScope } from './keptState';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { mountElement, unmountAll } from '../../tests/dom';
+
+// A lista do agy só assenta na segunda volta.
+async function mount() {
+  const container = await mountElement(createElement(Contas));
+  await act(async () => Promise.resolve());
+  await act(async () => Promise.resolve());
+  return container;
+}
 
 describe('contas Codex', () => {
+  afterEach(unmountAll);
   beforeEach(() => {
     calls.list.mockReset();
     calls.credentials.mockReset();
@@ -153,10 +163,7 @@ describe('contas Codex', () => {
   });
 
   it('lê e autentica no servidor ativo, mantendo a conta escolhida', async () => {
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
+    const container = await mount();
 
     expect(calls.list).toHaveBeenCalledWith(server, expect.any(AbortSignal));
     expect(calls.credentials).toHaveBeenCalledWith(server, false, expect.any(AbortSignal));
@@ -179,7 +186,6 @@ describe('contas Codex', () => {
     const novo = [...container.querySelectorAll('button')].find((button) => button.textContent === '+ Nova conta');
     await act(async () => novo!.click());
     expect(calls.login).toEqual({ server, accountId: undefined });
-    root.unmount();
   });
 
   it.each([
@@ -187,10 +193,7 @@ describe('contas Codex', () => {
     ['as credenciais', () => calls.credentials.mockRejectedValue(new Error('credenciais-fora')), ['Trabalho'], ['API key'], m.mobile_accounts_credentials_error, 'credenciais-fora'],
   ] as const)('falha só ao ler %s: as outras contas aparecem e o aviso diz qual leitura falhou', async (_name, fail, shown, hidden, notice, cause) => {
     fail();
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
+    const container = await mount();
 
     for (const text of shown) expect(container.textContent).toContain(text);
     for (const text of hidden) expect(container.textContent).not.toContain(text);
@@ -199,50 +202,34 @@ describe('contas Codex', () => {
     expect(alerts[0]).toContain(notice());
     expect(alerts[0]).toContain(cause);
     expect(container.textContent).not.toContain('Carregando…');
-    root.unmount();
   });
 
   it('sair e voltar: o login do Codex aberto volta aberto na mesma conta', async () => {
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
+    const container = await mount();
     const work = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Entrar');
     await act(async () => work!.click());
     expect(container.querySelector('[data-testid="codex-login"]')?.textContent).toBe('work');
-    await act(async () => root.unmount());
+    await unmountAll();
 
     calls.login = null;
-    const back = document.createElement('div');
-    const again = createRoot(back);
-    await act(async () => again.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
+    const back = await mount();
     expect(back.querySelector('[data-testid="codex-login"]')?.textContent).toBe('work');
     expect(calls.login).toEqual({ server, accountId: 'work' });
-    await act(async () => again.unmount());
   });
 
   it('motor com uma conta do proxy de fora diz qual e por quê', async () => {
     calls.credentials.mockResolvedValue([{ id: 'chave:gpt', tipo: 'chave', auth_method: 'api_key', nome: 'GPT', nome_natural: 'GPT', ativa: false, usos: ['claude_code'] }]);
     calls.engines.mockResolvedValue({ arquivo_corrompido: false, arquivo_caminho: '',
       motores: { gpt: { label: 'GPT', base_url: 'http://127.0.0.1:8317', model: 'gpt-6.1-sol', cliproxy_accounts: [], cliproxy_warning: 'ruim.json: JSON inválido' } } });
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
+    const container = await mount();
     expect(container.textContent).toContain('ruim.json: JSON inválido');
-    await act(async () => root.unmount());
   });
 
   it('o editor guardado de um motor apagado em outro lugar fecha ao reler a lista, sem recriá-lo em branco', async () => {
     const editing = keptKey('engines', serverScope(server), 'editing');
     keptSet(editing, 'apagado');
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
+    const container = await mount();
     expect(keptGet(editing, 'aberto')).toBeNull();
-    await act(async () => root.unmount());
   });
 
   it('diz por que o login não foi conferido no lugar do indisponível genérico', async () => {
@@ -256,10 +243,7 @@ describe('contas Codex', () => {
       { id: 'work', credential_id: 'codex:/work', name: 'Trabalho', home: '/work', is_default: true, auth: { method: 'oauth', status: 'unavailable', email: null, plan: null }, sync: { status: 'ready', trust_pending: false, issues: [] } },
     ]);
     calls.credentials.mockResolvedValue([claude, codexConta, codexSolta]);
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
+    const container = await mount();
 
     // Título, email e descrição ficam no mesmo bloco de textos; a descrição é o último.
     const description = (title: string) => [...container.querySelectorAll('span')]
@@ -268,7 +252,6 @@ describe('contas Codex', () => {
     expect(description('Claude')).toContain(motivoLoginIndisponivel(claude));
     expect(description('Trabalho')).toBe(motivoLoginIndisponivel(codexConta));
     expect(description('Solta')).toBe(motivoLoginIndisponivel(codexSolta));
-    root.unmount();
   });
 
   it('o menu da conta grava a ordem do agente dela e o número aparece; a falha fica na tela', async () => {
@@ -277,10 +260,7 @@ describe('contas Codex', () => {
     calls.credentials.mockResolvedValue([claude('claude:/a', 'Bravo'), claude('claude:/b', 'Alfa')]);
     calls.list.mockResolvedValue([]);
     calls.saveOrder.mockResolvedValueOnce(['claude:/b']).mockRejectedValueOnce(new Error('sem resposta'));
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
+    const container = await mount();
     const first = () => [...container.querySelectorAll('button')].filter((b) => b.getAttribute('aria-label') === m.native_usage_card_order_first());
     expect(first()).toHaveLength(2);
     await act(async () => first()[1].click());
@@ -295,7 +275,6 @@ describe('contas Codex', () => {
     await act(async () => first()[0].click());
     expect(calls.saveOrder).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain(m.native_usage_card_order_failed({ reason: m.mobile_account_order_saving() }));
-    root.unmount();
   });
   it('a leitura pedida antes de gravar a ordem não desfaz o número da conta', async () => {
     const claude = (id: string, nome: string) => ({ id, tipo: 'claude', auth_method: 'oauth', nome, nome_natural: nome, ativa: false, usos: [],
@@ -305,17 +284,13 @@ describe('contas Codex', () => {
     calls.credentials.mockResolvedValueOnce(before).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
     calls.list.mockResolvedValue([]);
     calls.saveOrder.mockResolvedValueOnce(['claude:/b']);
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
+    const container = await mount();
     const buttons = () => [...container.querySelectorAll('button')];
     await act(async () => buttons().find((b) => b.textContent === 'Atualizar')!.click());
     await act(async () => buttons().filter((b) => b.getAttribute('aria-label') === m.native_usage_card_order_first())[1].click());
     await act(async () => answer(before));
     expect(calls.credentials).toHaveBeenCalledTimes(2);
     expect(container.querySelector(`[aria-label="${m.mobile_account_order_place({ n: 1 })}"]`)?.textContent).toBe('1');
-    root.unmount();
   });
   it('o leitor de tela recebe só as opções que mudam a ordem, e a escolhida grava', async () => {
     const save = vi.fn();
@@ -339,10 +314,7 @@ describe('contas Codex', () => {
         cota: { estado: 'lida', janelas: [{ rotulo: '5h', pct: 90 }] } },
     ]);
     calls.list.mockResolvedValue([]);
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
+    const container = await mount();
     const names = () => [...container.querySelectorAll('span')].map((s) => s.textContent).filter((t) => t === 'Alfa' || t === 'Bravo');
     const press = async (label: string) => {
       const target = [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label);
@@ -366,15 +338,11 @@ describe('contas Codex', () => {
     await press(nameAsc);
     expect(names()).toEqual(['Bravo', 'Alfa']);
     expect(JSON.parse(stored.get('accounts_sort')!)).toEqual({ key: 'name', dir: -1 });
-    root.unmount();
+    await unmountAll();
 
     // A ordem volta ao abrir a tela de novo.
-    const again = document.createElement('div');
-    const root2 = createRoot(again);
-    await act(async () => root2.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
+    const again = await mount();
     expect([...again.querySelectorAll('span')].map((s) => s.textContent).filter((t) => t === 'Alfa' || t === 'Bravo')).toEqual(['Bravo', 'Alfa']);
-    root2.unmount();
   });
   it('lista as contas Google pelo estado do agy, entra na padrão e apaga a adicional; Termos só na padrão', async () => {
     calls.list.mockResolvedValue([]);
@@ -389,11 +357,7 @@ describe('contas Codex', () => {
       { id: 'trabalho', padrao: false, pasta: '/h/.antigravity-trabalho', credencial: 'antigravity:/h/.antigravity-trabalho',
         logado: true, email: 'trabalho@example.com', termos_aceitos: true, em_uso: false },
     ] });
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
-    await act(async () => Promise.resolve());
+    const container = await mount();
 
     expect(calls.agy).toHaveBeenCalledWith(server);
     expect(container.textContent).toContain(m.mobile_antigravity_default_account());
@@ -420,7 +384,6 @@ describe('contas Codex', () => {
     await act(async () => buttons().find((b) => b.textContent === m.mobile_accounts_antigravity_add())!.click());
     expect(calls.agyLogin).toEqual({ server, accountId: undefined });
     expect(calls.abandonAgy).toHaveBeenCalledExactlyOnceWith(server, 'default');
-    root.unmount();
   });
 
   it('Aceitar os Termos abre o painel; Entrar leva ao login, e o login concluído com Termos pendentes volta ao painel', async () => {
@@ -431,11 +394,7 @@ describe('contas Codex', () => {
         ativa: false, usos: [], login: { estado: 'ok', loggedIn: true } },
     ]);
     calls.agy.mockResolvedValue({ instalado: true, contas: [pending] });
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
-    await act(async () => Promise.resolve());
+    const container = await mount();
     const terms = () => container.querySelector('[data-testid="agy-terms"]');
     const login = () => container.querySelector('[data-testid="agy-login"]');
 
@@ -455,18 +414,13 @@ describe('contas Codex', () => {
     expect(terms()).toBeTruthy();
     // A página fechou a folha sozinha: o "Concluído" guardado nela não volta no próximo Entrar.
     expect(calls.abandonAgy).toHaveBeenCalledExactlyOnceWith(server, 'default');
-    root.unmount();
   });
 
   it('login concluído com os Termos já aceitos não abre o painel', async () => {
     calls.list.mockResolvedValue([]);
     calls.credentials.mockResolvedValue([]);
     calls.agy.mockResolvedValue({ instalado: true, contas: [] });
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
-    await act(async () => Promise.resolve());
+    const container = await mount();
     await act(async () => [...container.querySelectorAll('button')].find((b) => b.textContent === m.mobile_accounts_antigravity_add())!.click());
     calls.agy.mockResolvedValue({ instalado: true, contas: [
       { id: 'default', padrao: true, pasta: '/h/.gemini', credencial: 'antigravity:/h/.gemini', logado: true, termos_aceitos: true, em_uso: false },
@@ -475,7 +429,6 @@ describe('contas Codex', () => {
     await act(async () => Promise.resolve());
     await act(async () => Promise.resolve());
     expect(container.querySelector('[data-testid="agy-terms"]')).toBeNull();
-    root.unmount();
   });
 
   it('Abrir no terminal, depois de o painel falhar, abre a sessão agy-termos na casa da máquina', async () => {
@@ -485,31 +438,21 @@ describe('contas Codex', () => {
       { id: 'default', padrao: true, pasta: '/h/.gemini', credencial: 'antigravity:/h/.gemini', logado: true, termos_aceitos: false, em_uso: false },
     ] });
     calls.createSession.mockResolvedValue({ name: 'agy-termos' });
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
-    await act(async () => Promise.resolve());
+    const container = await mount();
     await act(async () => [...container.querySelectorAll('button')].find((b) => b.textContent === m.mobile_antigravity_accept_terms())!.click());
     await act(async () => calls.terms!.onOpenTerminal());
     expect(calls.createSession).toHaveBeenCalledWith(server, { name: 'agy-termos', cwd: '/h', provider: 'antigravity', headless: false });
     expect(container.querySelector('[data-testid="agy-terms"]')).toBeNull();
-    root.unmount();
   });
 
   it('com o agy instalado e a padrão ainda sem pasta, o atalho abre o login da padrão', async () => {
     calls.list.mockResolvedValue([]);
     calls.credentials.mockResolvedValue([]);
     calls.agy.mockResolvedValue({ instalado: true, contas: [] });
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
-    await act(async () => Promise.resolve());
+    const container = await mount();
 
     await act(async () => [...container.querySelectorAll('button')].find((b) => b.textContent === m.mobile_accounts_antigravity_add())!.click());
     expect(calls.agyLogin).toEqual({ server, accountId: undefined });
-    root.unmount();
   });
 
   it('sem o agy instalado não oferece entrar nem conta nova', async () => {
@@ -518,15 +461,10 @@ describe('contas Codex', () => {
     calls.agy.mockResolvedValue({ instalado: false, contas: [
       { id: 'default', padrao: true, pasta: '/h/.gemini', credencial: 'antigravity:/h/.gemini', logado: null, termos_aceitos: true, em_uso: false },
     ] });
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    await act(async () => root.render(createElement(Contas)));
-    await act(async () => Promise.resolve());
-    await act(async () => Promise.resolve());
+    const container = await mount();
 
     expect(container.textContent).toContain(m.erro_agy_ausente());
     expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Entrar')).toBe(false);
     expect([...container.querySelectorAll('button')].some((b) => b.textContent === m.mobile_accounts_antigravity_add())).toBe(false);
-    root.unmount();
   });
 });

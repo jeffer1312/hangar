@@ -14,7 +14,6 @@ const server = (id: string, patch: Partial<Server> = {}): Server => ({ id, label
 const a = server('a');
 const b = server('b');
 const cost = (period = '30d', value = 4): Partial<CostReport> => ({ applied: { period }, totals: { key: 'totals', sessions: 1, input: 100, output: 1, cache_write: 0, cache_read: 0, cost: value, cost_input: value, cost_output: 0, cost_cache_write: 0, cost_cache_read: 0 } });
-const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; };
 let root: Root;
 let node: HTMLDivElement;
 let latest: ReturnType<typeof useReports>;
@@ -41,7 +40,7 @@ beforeEach(() => { vi.useFakeTimers(); net.costs.mockReset(); net.usage.mockRese
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
 
 it('carrega máquinas próprias em paralelo, mostra parcial cedo e atualizar pede relatório completo fresco', async () => {
-  const wait = deferred<Partial<CostReport>>();
+  const wait = Promise.withResolvers<Partial<CostReport>>();
   net.costs.mockImplementation((s: Server) => s.id === 'a' ? Promise.resolve(cost()) : wait.promise);
   await render({ servers: [a, b, server('guest', { invite: true }), server('off', { disabled: true })] });
   expect(node.textContent).toBe('4');
@@ -55,7 +54,7 @@ it('carrega máquinas próprias em paralelo, mostra parcial cedo e atualizar ped
 });
 
 it('aquecimento espera 3s e cancela resposta antiga por período, conexão, foco e segundo plano', async () => {
-  const old = deferred<Partial<CostReport>>();
+  const old = Promise.withResolvers<Partial<CostReport>>();
   net.costs.mockRejectedValueOnce(new Aquecendo(1, 20)).mockImplementation(() => old.promise);
   await render({ servers: [a] });
   expect(latest.parts[0]?.warming).toEqual({ read: 1, total: 20 });
@@ -67,7 +66,7 @@ it('aquecimento espera 3s e cancela resposta antiga por período, conexão, foco
   await render({ servers: [a], period: '7d' });
   await act(async () => old.resolve(cost('30d', 90)));
   expect(node.textContent).toBe('7');
-  const replaced = deferred<Partial<CostReport>>();
+  const replaced = Promise.withResolvers<Partial<CostReport>>();
   net.costs.mockImplementationOnce(() => replaced.promise);
   await render({ servers: [{ ...a, token: 'new' }], period: '7d' });
   await render({ servers: [{ ...a, token: 'new' }], period: '7d', active: false });
@@ -143,7 +142,7 @@ it('uso aceita eco como conjunto e ausência de conta quando nenhum filtro foi p
 });
 
 it('uso envia filtros repetíveis e foco separadamente, ignora filtros anteriores e limita aquecimento', async () => {
-  const old = deferred<Partial<UsoReport>>();
+  const old = Promise.withResolvers<Partial<UsoReport>>();
   const filters = { conta: ['c1', 'c2'], projeto: ['/one'], modelo: ['m'], plugin: ['p'] };
   const usage = (value = 4, echo: UsoFiltros = filters): Partial<UsoReport> => ({ ...echo, applied: { period: '30d' }, totals: { ...zeroUso('totals'), cost: value } });
   net.usage.mockImplementationOnce(() => old.promise).mockImplementation((_server: Server, _period: string, echo: UsoFiltros) => Promise.resolve(usage(4, echo)));

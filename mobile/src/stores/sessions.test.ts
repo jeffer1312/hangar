@@ -55,13 +55,6 @@ function response(data: unknown, status = 200): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => data } as Response;
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
-
 function fakeCreateEventSource(url: string, opts: { withCredentials: boolean; headers?: Record<string, string> }): FakeES & { addEventListener: any; removeEventListener: any; close: any; onerror: any; onopen: any; readyState: number } {
   const fake: FakeES = {
     url,
@@ -808,7 +801,7 @@ test('pausa cancela retry; erro tardio do stream fechado não agenda outro', asy
 });
 
 test('GET antigo não é abortado na pausa e não publica lista nem stream após a volta', async () => {
-  const old = deferred<Response>();
+  const old = Promise.withResolvers<Response>();
   fetchMock.mockReturnValueOnce(old.promise);
   const rel = useSessions.getState().retain();
   await settle();
@@ -828,7 +821,7 @@ test('GET antigo não é abortado na pausa e não publica lista nem stream após
 });
 
 test.each([false, true])('rota antiga é descartada mesmo com retorno antes de resolver: %s', async (resumeEarly) => {
-  const route = deferred<Response>();
+  const route = Promise.withResolvers<Response>();
   const target = { id: 'srv1', label: 'srv1', baseUrl: 'http://10.0.0.1:8765', token: 'tok' };
   useServers.setState({ servers: [target], activeId: target.id });
   fetchMock.mockReturnValueOnce(route.promise);
@@ -871,7 +864,7 @@ test.each([
   configureDiag({ registrar, novoReq: () => 'route-test' });
   const target = { id: 'srv1', label: 'srv1', baseUrl: 'http://10.0.0.1:8765', token: 'tok', lan };
   useServers.setState({ servers: [target], activeId: target.id });
-  const hung = deferred<Response>();
+  const hung = Promise.withResolvers<Response>();
   let hungSignal: AbortSignal | undefined;
   const unexpected: string[] = [];
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
@@ -1043,8 +1036,8 @@ test('prova LAN tardia do token antigo não autoriza rota do token novo', async 
     lan: { url: 'http://192.168.1.2:8765', id: 'home' },
   };
   useServers.setState({ servers: [target], activeId: target.id });
-  const proof = deferred<Response>();
-  const currentList = deferred<Response>();
+  const proof = Promise.withResolvers<Response>();
+  const currentList = Promise.withResolvers<Response>();
   let challenge = '';
   let proofSignal: AbortSignal | undefined;
   const unexpected: string[] = [];
@@ -1109,7 +1102,7 @@ test('prova LAN tardia do token antigo não autoriza rota do token novo', async 
 });
 
 test('troca de token durante GET descarta resposta antiga e usa destino capturado', async () => {
-  const old = deferred<Response>();
+  const old = Promise.withResolvers<Response>();
   fetchMock.mockReturnValueOnce(old.promise);
   const rel = useSessions.getState().retain();
   await settle();
@@ -1131,8 +1124,8 @@ test('troca de endereço inativo cancela GET antigo sem registrar queda falsa e 
   const second = { ...first, id: 'srv2', baseUrl: 'http://localhost:8766', token: 'tok2' };
   const nextBase = 'http://localhost:8767';
   useServers.setState({ servers: [first, second] });
-  const old = deferred<Response>();
-  const current = deferred<Response>();
+  const old = Promise.withResolvers<Response>();
+  const current = Promise.withResolvers<Response>();
   let oldSignal: AbortSignal | undefined;
   const unexpected: string[] = [];
   const diagnostics: unknown[] = [];
@@ -1388,7 +1381,7 @@ describe('recusas e recuperação da lista', () => {
   });
 
   test('401 antigo não remove token substituído enquanto o GET estava em voo', async () => {
-    const old = deferred<Response>();
+    const old = Promise.withResolvers<Response>();
     fetchMock.mockReturnValueOnce(old.promise);
     const rel = useSessions.getState().retain();
     await settle();
@@ -2109,7 +2102,7 @@ describe('recusas e recuperação da lista', () => {
     useServers.setState({ servers: [first, second, third] });
     prefs.set(outageKey, JSON.stringify(Object.fromEntries([first, second, third].map((s) => [s.id, { failures: 4, retryAt: Date.now() + 60_000 }]))));
     prefs.set(repliesKey, JSON.stringify({ srv2: Date.now() - 1000, srv3: Date.now() - 25 * 60 * 60_000 }));
-    const late = deferred<Response>();
+    const late = Promise.withResolvers<Response>();
     fetchMock.mockReturnValueOnce(late.promise);
     const rel = useSessions.getState().retain();
     await settle();
@@ -2136,7 +2129,7 @@ describe('recusas e recuperação da lista', () => {
 
   test.each([false, true])('GET inativo cancelado não grava queda, inclusive se rejeitar após voltar: %s', async (resumeEarly) => {
     useServers.setState({ activeId: null });
-    const late = deferred<Response>();
+    const late = Promise.withResolvers<Response>();
     fetchMock.mockReturnValueOnce(late.promise);
     const rel = useSessions.getState().retain();
     await settle();
@@ -2161,7 +2154,7 @@ describe('recusas e recuperação da lista', () => {
 
   test.each([false, true])('503 de GET cancelado não cria recuo HTTP na volta: %s', async (resumeEarly) => {
     useServers.setState({ activeId: null });
-    const late = deferred<Response>();
+    const late = Promise.withResolvers<Response>();
     fetchMock.mockReturnValueOnce(late.promise).mockResolvedValue(response({}, 503));
     const rel = useSessions.getState().retain();
     await settle();
@@ -2610,8 +2603,8 @@ describe('warm resume especulativo e snapshot de boot', () => {
 
     useSessions.getState().setForeground(false);
 
-    const hung = deferred<Response>();
-    const fresh = deferred<Response>();
+    const hung = Promise.withResolvers<Response>();
+    const fresh = Promise.withResolvers<Response>();
     fetchMock.mockReturnValueOnce(hung.promise).mockReturnValueOnce(fresh.promise);
 
     useSessions.getState().setForeground(true);
@@ -2652,7 +2645,7 @@ describe('warm resume especulativo e snapshot de boot', () => {
     expect(useSessions.getState().byServer[0].loaded).toBe(false);
     expect(useSessions.getState().loading).toBe(false);
 
-    const live = deferred<Response>();
+    const live = Promise.withResolvers<Response>();
     fetchMock.mockReturnValueOnce(live.promise);
     const rel = useSessions.getState().retain();
     await settle();
@@ -2741,7 +2734,7 @@ describe('warm resume especulativo e snapshot de boot', () => {
     useServers.setState({ servers: [s1, s2], activeId: s1.id, ready: true });
     _resetSessionsForTests({ reloadSnapshot: true });
 
-    const slow = deferred<Response>();
+    const slow = Promise.withResolvers<Response>();
     fetchMock.mockImplementation((url: string) => {
       if (url.includes(':8765/api/sessions')) return Promise.resolve(response([{ name: 'lan-live', state: 'working' }]));
       return slow.promise;
@@ -2779,8 +2772,8 @@ describe('warm resume especulativo e snapshot de boot', () => {
     await settle();
 
     useSessions.getState().setForeground(false);
-    const d1 = deferred<Response>();
-    const d2 = deferred<Response>();
+    const d1 = Promise.withResolvers<Response>();
+    const d2 = Promise.withResolvers<Response>();
     fetchMock.mockImplementation((url: string) => {
       if (url.includes(':8765/api/sessions')) return d1.promise;
       if (url.includes(':8766/api/sessions')) return d2.promise;
@@ -2821,8 +2814,8 @@ describe('warm resume especulativo e snapshot de boot', () => {
     await settle();
 
     useSessions.getState().setForeground(false);
-    const d1 = deferred<Response>();
-    const d2 = deferred<Response>();
+    const d1 = Promise.withResolvers<Response>();
+    const d2 = Promise.withResolvers<Response>();
     fetchMock.mockImplementation((url: string) => {
       if (url.includes(':8765/api/sessions')) return d1.promise;
       if (url.includes(':8766/api/sessions')) return d2.promise;

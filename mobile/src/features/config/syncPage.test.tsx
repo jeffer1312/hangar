@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Server, SyncSetup } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -29,21 +28,11 @@ vi.mock('./PageHeader', () => ({
 
 import SyncPage from '../../../app/config/sync';
 import { resetKept } from './keptState';
+import { mountElement, unmountAll } from '../../tests/dom';
 
 const off = { enabled: false, registered: true, user: 'ana' } as SyncSetup;
 const on = { enabled: true, registered: true, user: 'ana' } as SyncSetup;
-const roots = new Set<Root>();
-async function mount() {
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  roots.add(root);
-  await act(async () => root.render(createElement(SyncPage)));
-  return container;
-}
-async function unmountAll() {
-  for (const root of roots) await act(async () => root.unmount());
-  roots.clear();
-}
+const mount = () => mountElement(createElement(SyncPage));
 const button = (c: HTMLElement, label: string) => [...c.querySelectorAll('button')].find((b) => b.textContent === label);
 
 beforeEach(() => {

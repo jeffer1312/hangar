@@ -19,6 +19,7 @@ vi.mock('sonner-native', () => ({ toast: vi.fn(), Toaster: () => null }));
 import { AddMachineSheet } from './AddMachineSheet';
 import { useServers } from '../../stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 const owner = { id: 'add-owner', label: 'fixture-owner', baseUrl: 'https://owner.test', token: 'owner-secret' };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
 let root: Root;
@@ -30,7 +31,7 @@ async function click(label: string) {
 async function type(label: string, value: string) {
   const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect(input, label).toBeTruthy();
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => setFieldValue(input, value));
 }
 beforeEach(async () => {
   mocks.fetch.mockReset(); mocks.vault.clear();

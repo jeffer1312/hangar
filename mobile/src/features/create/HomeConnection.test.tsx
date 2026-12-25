@@ -102,12 +102,6 @@ const initialGetLocale = getLocale;
 const healthy = { id: 'home-healthy', label: 'fixture-healthy', baseUrl: 'http://localhost:8765', token: 'healthy' };
 const pending = { id: 'home-pending', label: 'fixture-pending', baseUrl: 'http://localhost:8766', token: 'pending' };
 const session = (name: string): SessionInfo => ({ name, state: 'working', jsonl: `/tmp/${name}.jsonl` } as SessionInfo);
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
 type Stream = {
   url: string; closed: boolean; close: Mock<() => void>;
   emit: (sessions: SessionInfo[]) => void;
@@ -190,7 +184,7 @@ afterEach(async () => {
 });
 
 it('Home real abre sessão com outro servidor pendente sem carregar criação oculta', async () => {
-  const waiting = deferred<Response>();
+  const waiting = Promise.withResolvers<Response>();
   const respond = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation((url: string, init?: RequestInit) =>
     url === `${pending.baseUrl}/api/sessions` ? waiting.promise : respond(url, init));
@@ -212,7 +206,7 @@ it('Home real abre sessão com outro servidor pendente sem carregar criação oc
 });
 
 it('Home real carrega criação na primeira abertura e conserva escolhas ao alternar Sessões', async () => {
-  const catalog = deferred<void>();
+  const catalog = Promise.withResolvers<void>();
   const respond = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     const path = new URL(url).pathname;
@@ -307,8 +301,8 @@ it('Home real conserva caminho manual não confirmado ao alternar Sessões sem r
 });
 
 it.each(['GET', 'json'] as const)('Home real recupera os dois servidores ao remontar sem aguardar %s antigo', async (phase) => {
-  const old = deferred<Response>();
-  const oldJson = deferred<SessionInfo[]>();
+  const old = Promise.withResolvers<Response>();
+  const oldJson = Promise.withResolvers<SessionInfo[]>();
   let oldSignal: AbortSignal | undefined;
   const respond = fetchMock.getMockImplementation()!;
   let first = true;
@@ -350,8 +344,8 @@ it.each(['GET', 'json'] as const)('Home real recupera os dois servidores ao remo
 });
 
 it('Home real remonta sem abortar GET antigo nem gerar queda falsa', async () => {
-  const old = deferred<Response>();
-  const next = deferred<Response>();
+  const old = Promise.withResolvers<Response>();
+  const next = Promise.withResolvers<Response>();
   const signals: AbortSignal[] = [];
   const respond = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {

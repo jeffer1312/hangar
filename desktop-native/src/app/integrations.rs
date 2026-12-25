@@ -4104,6 +4104,18 @@ mod tests {
         }
     }
 
+    /// Integração sem login e sem preset; cada teste troca só o que lhe interessa.
+    fn sample_item() -> IntegrationItem {
+        serde_json::from_value(json!({
+            "id": "exemplo",
+            "name": "Exemplo",
+            "transport": { "kind": "remote_http", "url": "https://example.com/mcp" },
+            "auth": { "kind": "none" },
+            "status": "ready",
+        }))
+        .expect("item de teste")
+    }
+
     #[test]
     fn google_reuse_sends_the_source_without_the_manually_entered_pair() {
         let mut draft = sample_draft();
@@ -4302,28 +4314,12 @@ mod tests {
         let item = IntegrationItem {
             id: "local-mcp".into(),
             name: "Local MCP".into(),
-            preset: None,
-            enabled: true,
             transport: Transport::LocalStdio {
                 command: orig_cmd.clone(),
                 cwd: Some("/work/a".into()),
                 env_keys: vec!["API_KEY".into()],
             },
-            auth: AuthConfig::None,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: false,
-            projects: vec![],
-            allowed_tools: BTreeSet::new(),
-            created_at: 1.0,
-            updated_at: 1.0,
-            status: IntegrationStatus::Ready,
-            last_error: None,
-            brand: None,
-            can_reuse_google_credentials: false,
-            account_label: None,
-            share: Share::default(),
-            copies: Vec::new(),
-            login_members: Vec::new(),
+            ..sample_item()
         };
         let initial = InitialFormValues::from_mode(FormMode::Edit(item, None), &[]);
         let base_draft = FormDraft {
@@ -4413,7 +4409,6 @@ mod tests {
             id: id.into(),
             name: id.into(),
             preset: Some("google-gmail".into()),
-            enabled: true,
             transport: Transport::RemoteHttp {
                 url: "https://gmailmcp.googleapis.com/mcp/v1".into(),
                 header_names: vec![],
@@ -4422,20 +4417,7 @@ mod tests {
                 client_id: "c".into(),
                 scopes: vec![],
             },
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: false,
-            projects: vec![],
-            allowed_tools: BTreeSet::new(),
-            created_at: 0.0,
-            updated_at: 0.0,
-            status: IntegrationStatus::Ready,
-            last_error: None,
-            brand: None,
-            can_reuse_google_credentials: false,
-            account_label: None,
-            share: Share::default(),
-            copies: Vec::new(),
-            login_members: Vec::new(),
+            ..sample_item()
         };
         assert_eq!(suggest_preset_id("google-gmail", &[]), "google-gmail");
         assert_eq!(suggest_preset_id("google-gmail", &[item("google-gmail")]), "google-gmail-2");
@@ -4488,20 +4470,8 @@ mod tests {
             enabled,
             transport,
             auth,
-            policy: PermissionPolicy::ReadFreeAskWrite,
-            pinned: false,
-            projects: vec![],
-            allowed_tools: BTreeSet::new(),
-            created_at: 0.0,
-            updated_at: 0.0,
             status: IntegrationStatus::AuthRequired,
-            last_error: None,
-            brand: None,
-            can_reuse_google_credentials: false,
-            account_label: None,
-            share: Share::default(),
-            copies: Vec::new(),
-            login_members: Vec::new(),
+            ..sample_item()
         };
         let remote = Transport::RemoteHttp {
             url: "https://mcp.figma.com/mcp".into(),

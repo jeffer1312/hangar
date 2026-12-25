@@ -178,6 +178,10 @@ class CargoPinnedTests(unittest.TestCase):
         }
         return root, server, library, environment
 
+    def _run(self, root, environment, *args):
+        return subprocess.run(["bash", str(root / "scripts/cargo-pinned"), *args], cwd=root, env=environment,
+                              capture_output=True, text=True, timeout=120)
+
     def _fake_test(self, tmp_path, environment):
         test = tmp_path / "tools" / "it-abc"
         test.write_text(FAKE_TEST)
@@ -193,10 +197,7 @@ class CargoPinnedTests(unittest.TestCase):
             root, _, _, environment = self._checkout(Path(tmp))
             log = self._fake_test(Path(tmp), environment)
             environment["FAKE_TARGET"] = str(Path(tmp) / "shared-target")
-            result = subprocess.run(
-                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
-                cwd=root, env=environment, capture_output=True, text=True, timeout=120,
-            )
+            result = self._run(root, environment, "test", "-p", "hangar-server")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(log.read_text().splitlines()[-1], "presa")
             # O processo que o teste deixa vivo não pode segurar a trava depois do script.
@@ -207,11 +208,7 @@ class CargoPinnedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root, server, _, environment = self._checkout(Path(tmp))
             log = self._fake_test(Path(tmp), environment)
-            result = subprocess.run(
-                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server", "--test", "it",
-                 "--", "--exact", "filtro"],
-                cwd=root, env=environment, capture_output=True, text=True, timeout=120,
-            )
+            result = self._run(root, environment, "test", "-p", "hangar-server", "--test", "it", "--", "--exact", "filtro")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(log.read_text().splitlines(),
                              [str(root / "crates/hangar-server"), "--exact", "filtro", "livre"])
@@ -227,10 +224,7 @@ class CargoPinnedTests(unittest.TestCase):
                 stat = Path(tmp) / "tools" / "stat"
                 stat.write_text(f"#!/bin/sh\necho {filesystem}\n")
                 stat.chmod(0o755)
-                result = subprocess.run(
-                    ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
-                    cwd=root, env={**environment, **own}, capture_output=True, text=True, timeout=120,
-                )
+                result = self._run(root, {**environment, **own}, "test", "-p", "hangar-server")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(Path(f"{log}.tmpdir").read_text(), expected)
 
@@ -238,10 +232,7 @@ class CargoPinnedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root, server, _, environment = self._checkout(Path(tmp))
             log = self._fake_test(Path(tmp), environment)
-            result = subprocess.run(
-                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server", "--lib"],
-                cwd=root, env={**environment, "FAKE_DEPENDENCY_LIBRARY": "1"}, capture_output=True, text=True, timeout=120,
-            )
+            result = self._run(root, {**environment, "FAKE_DEPENDENCY_LIBRARY": "1"}, "test", "-p", "hangar-server", "--lib")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(log.exists(), "o executável de teste não rodou")
             self.assertEqual(_pair(server)[0].read_bytes(), b"new-library-from-cargo")
@@ -250,21 +241,14 @@ class CargoPinnedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root, _, _, environment = self._checkout(Path(tmp))
             self._fake_test(Path(tmp), environment)
-            result = subprocess.run(
-                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
-                cwd=root, env={**environment, "FAKE_TEST_EXIT": "101"}, capture_output=True, text=True, timeout=120,
-            )
+            result = self._run(root, {**environment, "FAKE_TEST_EXIT": "101"}, "test", "-p", "hangar-server")
             self.assertEqual(result.returncode, 101, result.stdout + result.stderr)
 
     def test_test_executable_past_the_deadline_is_killed_and_named(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, _, _, environment = self._checkout(Path(tmp))
             self._fake_test(Path(tmp), environment)
-            result = subprocess.run(
-                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
-                cwd=root, env={**environment, "FAKE_TEST_HANG": "1", "HANGAR_TEST_TIMEOUT": "1s"},
-                capture_output=True, text=True, timeout=120,
-            )
+            result = self._run(root, {**environment, "FAKE_TEST_HANG": "1", "HANGAR_TEST_TIMEOUT": "1s"}, "test", "-p", "hangar-server")
             self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
             self.assertIn("it-abc", result.stderr)
             self.assertIn("HANGAR_TEST_TIMEOUT", result.stderr)
@@ -278,9 +262,7 @@ class CargoPinnedTests(unittest.TestCase):
             cwd=root, env=environment, check=True, capture_output=True, text=True).stdout.strip()
         git("init", "-q", "-b", "tarefa")
         git("commit", "-q", "--allow-empty", "-m", "base")
-        run = lambda *args, **extra: subprocess.run(
-            ["bash", str(root / "scripts/cargo-pinned"), *args],
-            cwd=root, env={**environment, **extra}, capture_output=True, text=True, timeout=120)
+        run = lambda *args, **extra: self._run(root, {**environment, **extra}, *args)
         return git, run
 
     def test_agent_checks_the_server_once_until_the_push(self):
@@ -326,9 +308,7 @@ class CargoPinnedTests(unittest.TestCase):
             ):
                 with self.subTest(args=args, memory=memory):
                     meminfo.write_text(memory)
-                    result = subprocess.run(
-                        ["bash", str(root / "scripts/cargo-pinned"), *args], cwd=root,
-                        env={**environment, "HANGAR_MEMINFO": str(meminfo)}, capture_output=True, text=True, timeout=120)
+                    result = self._run(root, {**environment, "HANGAR_MEMINFO": str(meminfo)}, *args)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn(f"cargo-pinned: -j {jobs},", result.stderr)
 
@@ -358,13 +338,7 @@ class CargoPinnedTests(unittest.TestCase):
                     environment["FAKE_TARGET"] = str(root / "crates/target")
                 elif target == "explicit-local":
                     args.extend(["--target-dir", str(root / "crates/target")])
-                result = subprocess.run(
-                    ["bash", str(root / "scripts/cargo-pinned"), *args],
-                    cwd=root,
-                    env={**environment, "FAKE_EXIT": "37"},
-                    capture_output=True,
-                    text=True,
-                )
+                result = self._run(root, {**environment, "FAKE_EXIT": "37"}, *args)
                 self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
                 self.assertIn("saída do teste de ensaio", result.stdout)
                 self.assertEqual(_published(server), before)
@@ -374,13 +348,7 @@ class CargoPinnedTests(unittest.TestCase):
     def test_successful_cargo_pairs_the_attested_cdylib_from_deps(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, server, _, environment = self._checkout(Path(tmp))
-            result = subprocess.run(
-                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
-                cwd=root,
-                env=environment,
-                capture_output=True,
-                text=True,
-            )
+            result = self._run(root, environment, "test", "-p", "hangar-server")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             metadata = json.loads(server.with_suffix(".auth.json").read_bytes())
             digest = metadata["library_sha256"]
@@ -396,13 +364,7 @@ class CargoPinnedTests(unittest.TestCase):
             with self.subTest(wrong=wrong), tempfile.TemporaryDirectory() as tmp:
                 root, server, _, environment = self._checkout(Path(tmp))
                 before = _published(server)
-                result = subprocess.run(
-                    ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
-                    cwd=root,
-                    env={**environment, "FAKE_WRONG": wrong, "FAKE_DEPENDENCY_LIBRARY": "1"},
-                    capture_output=True,
-                    text=True,
-                )
+                result = self._run(root, {**environment, "FAKE_WRONG": wrong, "FAKE_DEPENDENCY_LIBRARY": "1"}, "test", "-p", "hangar-server")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(_published(server), before)
 
@@ -414,13 +376,7 @@ class CargoPinnedTests(unittest.TestCase):
             immutable.parent.mkdir(parents=True)
             immutable.write_bytes(b"corrupt-immutable-library")
             before = _published(server)
-            result = subprocess.run(
-                ["bash", str(root / "scripts/cargo-pinned"), "build", "-p", "hangar-server"],
-                cwd=root,
-                env=environment,
-                capture_output=True,
-                text=True,
-            )
+            result = self._run(root, environment, "build", "-p", "hangar-server")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("auth_library_hash_mismatch", result.stderr)
             self.assertEqual(_published(server), before)

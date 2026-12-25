@@ -37,6 +37,7 @@ import { useServers } from '../../stores/servers';
 import { CONNECT_SERVICE_URL, useConnect } from './connectStore';
 import { ConnectLogin } from './ConnectLogin';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 
 const notebook: Server = { id: 'g1', label: 'notebook', baseUrl: 'https://notebook.acme.hangar.dev.br', token: 'guest-token' };
 const desktop: Server = { id: 'g2', label: 'desktop', baseUrl: 'https://desktop.acme.hangar.dev.br', token: 'guest-token-2' };
@@ -55,7 +56,7 @@ const disabled = (label: string) => {
 async function type(label: string, value: string) {
   const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect(input, label).toBeTruthy();
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => setFieldValue(input, value));
 }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const bodies = (path: string) => vi.mocked(fetch).mock.calls.filter(([input]) => new URL(String(input)).pathname === path)

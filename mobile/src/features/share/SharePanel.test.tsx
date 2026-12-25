@@ -25,13 +25,6 @@ const pending: ShareInfo = { id: 'new', device: null, created_at: 1_790_000_000,
 const guest: ShareInfo = { id: 'old', device: 'iPhone da Ana', created_at: 1_780_000_000, redeemed_at: 1_790_000_000, expires_at: 1_810_000_000, pending: false };
 const roots = new Set<Root>();
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (cause: unknown) => void;
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
-
 async function mount() {
   const el = document.createElement('div');
   const root = createRoot(el);
@@ -68,7 +61,7 @@ afterEach(async () => {
 
 describe('SharePanel do dono', () => {
   it('avisa sobre acesso completo antes de gerar e mostra carregamento, sem seletor de nível', async () => {
-    const request = deferred<{ shares: ShareInfo[] }>();
+    const request = Promise.withResolvers<{ shares: ShareInfo[] }>();
     api.listShares.mockReturnValueOnce(request.promise);
     const { el } = await mount();
     expect(el.textContent).toContain('acesso completo à sessão');
@@ -114,7 +107,7 @@ describe('SharePanel do dono', () => {
   });
 
   it('gera uma vez por toque repetido, aguarda Funnel e depois copia e compartilha o link', async () => {
-    const request = deferred<ShareCreated>();
+    const request = Promise.withResolvers<ShareCreated>();
     api.createShare.mockReturnValueOnce(request.promise);
     const { el } = await mount();
     const generate = button(el, m.compartilhar_gerar());
@@ -145,7 +138,7 @@ describe('SharePanel do dono', () => {
   });
 
   it('aborta criação ao desmontar e não publica resposta velha na nova abertura', async () => {
-    const request = deferred<ShareCreated>();
+    const request = Promise.withResolvers<ShareCreated>();
     api.createShare.mockReturnValueOnce(request.promise);
     const first = await mount();
     await click(first.el, m.compartilhar_gerar());
@@ -230,7 +223,7 @@ describe('SharePanel do dono', () => {
     api.listShares.mockResolvedValue({ shares: [pending] });
     const { el } = await mount();
     await click(el, m.compartilhar_gerar());
-    const request = deferred<{ ok: boolean; revoked: number }>();
+    const request = Promise.withResolvers<{ ok: boolean; revoked: number }>();
     api.revokeAllShares.mockReturnValueOnce(request.promise);
     const revoke = button(el, m.compartilhar_encerrar_todos());
     await act(async () => { revoke.click(); revoke.click(); });
@@ -255,7 +248,7 @@ describe('SharePanel do dono', () => {
   });
 
   it('lista antiga não sobrescreve a releitura depois da criação', async () => {
-    const old = deferred<{ shares: ShareInfo[] }>();
+    const old = Promise.withResolvers<{ shares: ShareInfo[] }>();
     api.listShares.mockReturnValueOnce(old.promise).mockResolvedValueOnce({ shares: [pending] });
     const { el } = await mount();
     await click(el, m.compartilhar_gerar());

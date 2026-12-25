@@ -24,7 +24,6 @@ const a: Server = { id: 'home-a', label: 'Machine A', baseUrl: 'https://a.test',
 const b: Server = { ...a, id: 'home-b', label: 'Machine B' };
 const bucket = { sessions: 1, input: 100, output: 0, cache_write: 0, cache_read: 0, cost: 2, cost_input: 2, cost_output: 0, cost_cache_write: 0, cost_cache_read: 0 };
 const report = (period = 'all', cost = 2): Partial<CostReport> => ({ applied: { period }, totals: { ...bucket, key: 'totals', cost }, by_model: [{ ...bucket, key: 'shared-model', cost }], by_day: [{ ...bucket, key: '2026-10-01', cost }] });
-const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; };
 let root: Root;
 let node: HTMLDivElement;
 let clockEpoch = 0;
@@ -114,7 +113,7 @@ it('Home identifica parcial e falha total sem transformá-las em zero', async ()
 });
 
 it('Home descarta resposta atrasada por período e não soma período incompatível', async () => {
-  const old = deferred<Partial<CostReport>>();
+  const old = Promise.withResolvers<Partial<CostReport>>();
   await act(async () => useServers.setState({ servers: [{ ...a, token: 'late' }, b] }));
   net.costs.mockImplementation((s: Server, period: string) => period === 'all' ? old.promise : Promise.resolve(report(s.id === b.id ? 'all' : period, 7)));
   await render();
