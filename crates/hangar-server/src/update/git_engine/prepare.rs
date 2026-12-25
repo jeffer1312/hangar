@@ -55,6 +55,8 @@ impl Service {
         Ok(None)
     }
     pub fn update_dist(&self, source: &dyn Source) -> Result<Option<String>, String> {
+        // Desligada (o padrão) ou com a escolha ilegível, a tela não é baixada nem compilada.
+        if !crate::ui::enabled(&self.home).unwrap_or(false) { return Ok(None); }
         let mut args = vec!["status", "--porcelain", "--"];
         args.extend(SOURCES);
         let status = self.git(&args, 30)?;

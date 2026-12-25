@@ -591,9 +591,12 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
 - **Git e ripgrep são opcionais no 1/8 do `install.ps1`: não usam `Instale`**, cuja pendência para a
   instalação no portão, e o `-Update` não os instala. Falha do winget fica como aviso e item pendente.
   Origem: relatório de instalação de 17/12/2026.
-- **A tela web é opcional, ligada por padrão, e servida pelo Rust** de `~/.hangar/ui/<dist_key>/`
-  (checkout: `frontend/dist`). `GET`/`PUT /api/web-ui` (só o dono) grava `~/.hangar/web-ui.json`;
-  desligada, a raiz responde 404 `web_ui_disabled` e o atualizador não baixa a tela. O interruptor
+- **A tela web vem desligada, e o Rust a serve só quando ligada**, de `~/.hangar/ui/<dist_key>/`
+  (checkout: `frontend/dist`). `GET`/`PUT /api/web-ui` (só o dono) grava `~/.hangar/web-ui.json`; sem o
+  arquivo ou com ele ilegível, desligada: a raiz responde 404 `web_ui_disabled` e o atualizador e os
+  instaladores não baixam nem compilam a tela. Ligar baixa antes a tela que falta e recusa
+  (`web_ui_download_failed`) se não conseguir. Instalador, guia e site apontam para o app do computador
+  e o do celular, nunca para o navegador. [Motivo](#tela-web-desligada-por-padrão-25122026). O interruptor
   fica no nativo e no Expo: desligar pelo PWA desligaria o próprio PWA.
   Os arquivos e suas recusas são só do Rust, sem repasse pelas portas do Python (convidado com
   login próprio, 8768) e sem reserva no modo `python`: lá a tela responde 404. HTML revalida também no 304;
@@ -602,13 +605,27 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   No Windows, nome inválido ou longo demais retorna 404. A ausência normal de `web-ui.json`
   não usa a espera por substituição da fila: ela acrescentava cerca de 50 ms a cada arquivo.
   O caminho HTTP relê a opção sob a mesma trava do escritor, sem cache e sem confundir uma
-  gravação concorrente com a configuração padrão ligada.
+  gravação concorrente com a configuração padrão.
 - **Máquina no pacote: o que os instaladores gravam fora do Hangar aponta para o `current`.**
   `install-claude-wrapper.sh` e `install-hangar-send.sh` trocam a própria raiz pelo
   `~/.hangar/current` quando ele é a pasta de onde rodam ou quando `~/.hangar/migration.json` diz
   `"mode": "package"`, também rodando de um checkout. No Linux e no macOS o servidor abre o Codex
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
+
+## Tela web desligada por padrão (25/12/2026)
+
+Jefferson decidiu que o uso é só pelo app do computador e pelo do celular, e que a tela web (`frontend/`) sai em
+duas etapas: primeiro desligada por padrão e fora dos textos, depois removida, quando o app do Android estiver
+aprovado na loja.
+
+Telemetria de 27/11 a 25/12/2026, 50 máquinas: 4 tiveram uso claro da web, nenhuma depois de 15/12; o app do computador
+apareceu em 42 e o do Android em 18. Só entra quem manda telemetria, e 6 máquinas tiveram cliente não identificado.
+
+Quem nunca escolheu tem a tela desligada ao atualizar; quem gravou `web_ui: true` continua com ela. Com a tela desligada
+a atualização não baixa os arquivos: por isso ligar os baixa antes de gravar a escolha, senão a raiz
+responderia 404 com o interruptor ligado. No checkout não há o que baixar, e a recusa pede
+o build. O serviço antigo do front na 5173 (`hangar-frontend`) sai na atualização pelo instalador com a tela desligada.
 
 ## Temporários grandes fora da RAM (25/12/2026)
 

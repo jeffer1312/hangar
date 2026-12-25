@@ -511,8 +511,8 @@ pub async fn download_published(release: &Release, layout: &Layout, home: &Path,
     let entry = entry(&client, release, &platform()).await?;
     let dir = prepare(&client, release, &entry, layout, settings.download_deadline).await?;
     let key = read_manifest(&dir).and_then(|m| m.dist_key);
-    // Escolha ilegível: a tela fica ligada, como na atualização.
-    if let Some(key) = key && crate::ui::enabled(home).unwrap_or(true)
+    // Escolha ilegível: a tela fica desligada, como na atualização.
+    if let Some(key) = key && crate::ui::enabled(home).unwrap_or(false)
         && let Err(e) = ReleaseUi.fetch(&key, &layout.hangar.join("ui")).await {
         return Ok(Some(format!("a tela web não foi baixada: {e}")));
     }
@@ -1060,12 +1060,12 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
     };
     // A tela é opcional: falha deixa a da chave anterior servida, e a atualização segue.
     if let (Some(ui), Some(key)) = (job.ui, manifest.dist_key.as_deref()) {
-        // Escolha ilegível: a tela fica ligada (o padrão), e a leitura que falhou vai ao diário.
+        // Escolha ilegível: a tela fica desligada (o padrão), e a leitura que falhou vai ao diário.
         let web_ui = crate::ui::enabled(job.home).unwrap_or_else(|e| {
-            tracing::warn!(code = "update_web_ui_unreadable", "update: escolha da tela web ilegível, segue ligada: {e}");
+            tracing::warn!(code = "update_web_ui_unreadable", "update: escolha da tela web ilegível, fica desligada: {e}");
             crate::diag::record_blocking(job.diary_dir.as_deref(), &[json!({"evento": "rust.update_web_ui_unreadable", "nivel": "aviso",
-                "detalhe": format!("~/.hangar/web-ui.json: {e}; a tela segue ligada")})], "update");
-            true
+                "detalhe": format!("~/.hangar/web-ui.json: {e}; a tela fica desligada")})], "update");
+            false
         });
         if web_ui && let Err(e) = ui.fetch(key, &job.layout.hangar.join("ui")).await {
             state.warn(&format!("a tela web não foi atualizada e segue a anterior: {e}"));

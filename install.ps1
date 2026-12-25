@@ -1246,7 +1246,7 @@ if ($listaAgentes.Count) {
     Instale-ClaudeCode 'nenhum agente de codigo encontrado; o Claude Code e o padrao' | Out-Null
 }
 # No pacote a tela vem pronta; o Node segue servindo a statusline do Claude e ao hangar-preview.
-$praQueNode = if ($pacote) { 'statusline do Claude e hangar-preview' } else { 'o frontend e Svelte' }
+$praQueNode = 'statusline do Claude e hangar-preview'
 Instale 'Node LTS (minimo 20)'  'node'   'OpenJS.NodeJS.LTS'    $praQueNode                 | Out-Null
 
 # O backend chama o multiplexador por `tmux`. O psmux publica esse alias; se um dia parar,
@@ -1522,11 +1522,24 @@ $marcaArq = "$raiz\frontend\dist\.cp-build-stamp"
 
 # MESMA regra do services-setup.sh do Linux: instalacao NOVA nao registra servico de frontend — o
 # servidor Rust já serve o `frontend\dist` na raiz, então a tarefa era um SEGUNDO
-# servidor pro mesmo arquivo. Quem JA tem a tarefa registrada continua com ela: trocar a porta muda
+# servidor pro mesmo arquivo. Quem ligou a tela web e JA tem a tarefa registrada continua com ela: trocar a porta muda
 # a ORIGEM, e origem nova = localStorage vazio (cp_servers com os tokens, tema, layout do canvas).
 # Ninguem perde configuracao por causa de um `git pull`. Decidido AQUI, e nao no passo 7, porque o
 # firewall (passo 6) e o `npm ci` do passo 4 dependem da resposta.
 $temTarefaFront = [bool](Get-ScheduledTask -TaskName 'hangar-frontend' -ErrorAction SilentlyContinue)
+function Tela-Web-Ligada {
+    $arquivo = Join-Path $HOME '.hangar\web-ui.json'
+    return ((Test-Path -LiteralPath $arquivo) -and ((Ler-Texto $arquivo) -match '"web_ui"\s*:\s*true'))
+}
+# Tela web desligada (o padrao): a tarefa antiga sai, senao seguiria no ar com um build que nada atualiza.
+if ($temTarefaFront -and -not $SoChecar -and -not (Tela-Web-Ligada)) {
+    try {
+        Stop-HangarFrontend $raiz
+        Unregister-ScheduledTask -TaskName 'hangar-frontend' -Confirm:$false -ErrorAction Stop
+        $temTarefaFront = $false
+        Ok 'tarefa antiga da tela web removida'
+    } catch { Nota "nao consegui remover a tarefa antiga da tela web: $($_.Exception.Message)" }
+}
 
 $marca = $null
 # Test-Path .git ANTES de chamar o git: sem repositorio, o `rev-parse` escreve "fatal: not a git
@@ -1566,15 +1579,16 @@ if ($pacote) {
     # Regex e nao ConvertFrom-Json: no 5.1 ele recusa JSON acima de 2 MB, e o manifesto vai a 4 MiB.
     $distKey = ''
     if ((Ler-Texto "$raiz\manifest.json") -match '"dist_key"\s*:\s*"([0-9a-f]{64})"') { $distKey = $Matches[1] }
-    $webUi = Join-Path $HOME '.hangar\web-ui.json'
-    if ((Test-Path -LiteralPath $webUi) -and ((Ler-Texto $webUi) -match '"web_ui"\s*:\s*false')) {
-        Ok 'tela web desligada nesta maquina (~\.hangar\web-ui.json)'
+    if (-not (Tela-Web-Ligada)) {
+        Ok 'tela web desligada (o padrao): use o app do computador e o do celular'
     } elseif ($distKey -and (Test-Path -LiteralPath (Join-Path $HOME ".hangar\ui\$distKey\index.html"))) {
         Ok 'a tela vem pronta com o pacote (nada a compilar)'
     } else {
         if (-not $distKey) { $distKey = '<sem dist_key no manifest.json>' }
         Falha 'tela web' "nao esta em ~\.hangar\ui\$distKey - use o app nativo, ou o Atualizar do app para baixa-la"
     }
+} elseif (-not (Tela-Web-Ligada)) {
+    $precisa = $false
 }
 
 # Definida no nivel do MODULO, nunca dentro de um `if`: o PowerShell nao tem hoisting, entao uma
@@ -1970,13 +1984,15 @@ if ($precisa -and $Update) {
         if ($marca) { Escrever-Texto $marcaArq $marca }
         Ok 'buildado em frontend\dist\'
     }
+} elseif (-not $pacote -and -not (Tela-Web-Ligada)) {
+    Ok 'tela web desligada (o padrao): use o app do computador e o do celular'
 } elseif (-not $pacote) {
     Ok 'frontend ja buildado e atualizado (nada mudou no git desde o ultimo build)'
 }
-Mark-ItemSince 'frontend' $antesFront 'tela do Hangar'
+if (Tela-Web-Ligada) { Mark-ItemSince 'frontend' $antesFront 'tela web do Hangar' }
 
 # -- App nativo (desktop-native, release native-latest) ----------------------
-# E a unica janela de desktop instalada. Falhar aqui nao derruba a instalacao: o Hangar segue no navegador.
+# E a unica janela de desktop instalada. Falhar aqui nao derruba a instalacao: o servidor segue, e o app do celular entra nele.
 $nativoExe = Join-Path $env:LOCALAPPDATA 'Programs\Hangar\Hangar.exe'
 if ($SemNativo -and -not $SoChecar) {
     # O proprio app (assistente) se copia para o lugar de sempre; o install-native.ps1 baixaria a
@@ -2001,12 +2017,12 @@ if ($SemNativo -and -not $SoChecar) {
         Mark-Item 'nativo' 'ok' 'app do Hangar (versao anterior)'
         Write-Host '##HANGAR-AVISO## a release ainda nao tem o app nativo deste sistema; o instalado continua na versao de antes'
     } elseif ($LASTEXITCODE -eq 0) {
-        Nota 'sem app nativo para esta maquina; use o Hangar pelo navegador'
+        Nota 'sem app nativo para esta maquina; use o app do celular ou o de outro computador'
     } else {
-        Falta 'o app nativo nao instalou - use o Hangar pelo navegador (rode scripts\install-native.ps1)'
+        Falta 'o app nativo nao instalou - tente de novo: scripts\install-native.ps1'
         Mark-Item 'nativo' 'pendente' 'app do Hangar'
         Add-AppPending 'app nativo' 'outro'
-        Write-Host '##HANGAR-AVISO## o app nativo nao instalou; use o Hangar pelo navegador'
+        Write-Host '##HANGAR-AVISO## o app nativo nao instalou; tente de novo pelo Atualizar'
     }
 }
 
@@ -2546,7 +2562,7 @@ if ($temTarefaFront) {
 
 # Reaplica caminhos e configuracao; o reinicio preserva sessoes e o atualizador.
 $jaAgendado = Get-ScheduledTask -TaskName $tarefas[0].Nome -ErrorAction SilentlyContinue
-$registrou = $jaAgendado -or (Pergunte '  Registrar backend e frontend pra subir no seu logon?')
+$registrou = $jaAgendado -or (Pergunte '  Registrar o Hangar pra subir no seu logon?')
 # As duas nascem FORA do try de proposito. `$subiu` e lido la embaixo (install.ps1:1842) pra
 # decidir a pendencia 'backend no ar'; enquanto ele morava dentro do try, uma excecao no registro
 # deixava a variavel INDEFINIDA -> $false -> pendencia inventada com a porta 8765 aberta e o
@@ -3318,41 +3334,19 @@ if ($jaAgendado -or $registrou) {
 }
 
 # O QR saiu daqui: hoje ele e desenhado UMA vez, na tela final, junto do "o que fazer agora".
-# Nunca no -Update: ele roda do hook post-merge, e um `git pull` que abre janela de navegador e
-# hostil. try/catch porque $ErrorActionPreference='Stop' (install.ps1:24) transformaria "sem
-# navegador padrao" em aborto do ultimo passo.
+# Nunca no -Update: ele roda do hook post-merge, e um 'git pull' que abre janela e hostil.
 # No -App o proprio app ja esta aberto e conecta sozinho.
 if ($vivo -and -not $Update -and -not $App) {
-    # Com o TOKEN na URL, o mesmo mecanismo do QR: o app le o `?token=`, grava a credencial (e o
-    # cookie cp_token que o SSE usa) e APAGA o parametro do historico da aba. Sem isto o instalador
-    # abria a tela de login e mandava digitar na mao um token de 48 caracteres no proprio PC onde
-    # ele acabou de ser gerado.
-    #
-    # O token continua OBRIGATORIO em todo acesso, inclusive no loopback: nao ha isencao por IP e
-    # nao e isso que este bloco faz. O motivo de nao ter isencao esta em auth.py — este backend cria
-    # sessao que roda comando na maquina, e QUALQUER pagina aberta no navegador consegue falar com
-    # 127.0.0.1. O que muda aqui e so a conveniencia de nao digitar no PC; o celular segue digitando
-    # (ou lendo o QR).
-    $tokenAgora = Token-Do-Env
-    $base = if ($script:cpPublicUrl) { $script:cpPublicUrl } else { "http://127.0.0.1:$portaBack" }
-    $abrir = if ($tokenAgora) { "$base/?token=$([uri]::EscapeDataString($tokenAgora))" } else { $base }
-    Pausa-Log   # a URL de fallback carrega o token
-    # O app nativo; o navegador so como reserva. O nativo ja nasce conectado (o install-native.ps1
-    # grava a conexao com o token), e a tela de login do navegador guarda o `?token=` igual ao QR.
-    $abriuApp = $false
+    # O nativo ja nasce conectado: o install-native.ps1 grava a conexao com o token.
     $nativoExe = Join-Path $env:LOCALAPPDATA 'Programs\Hangar\Hangar.exe'
     if (Test-Path $nativoExe) {
         try {
             $procApp = Start-Process -FilePath $nativoExe -PassThru
             # Lancar nao prova que abriu: um crash na largada sai depois.
             Start-Sleep 2
-            if ($procApp -and -not $procApp.HasExited) { $abriuApp = $true; Retoma-Log; Ok 'abri o app Hangar' }
-            else { Nota 'o app nativo fechou logo ao abrir; abrindo no navegador' }
+            if ($procApp -and -not $procApp.HasExited) { Ok 'abri o app Hangar' }
+            else { Nota 'o app nativo fechou logo ao abrir; abra de novo pelo atalho "Hangar" ou use o app do celular' }
         } catch { Nota "nao consegui abrir o app nativo: $($_.Exception.Message)" }
-    }
-    if (-not $abriuApp) {
-        try { Start-Process $abrir | Out-Null; Retoma-Log; Ok "abri $base no navegador (ja autenticado)" }
-        catch { Nota "abra na mao: $abrir"; Retoma-Log }
     }
 }
 
@@ -3423,9 +3417,9 @@ if ($script:Interativo -and -not $Update) {
 # $cpPublicUrl vazio = "so nesta maquina" ou LAN sem IP: nos dois o unico endereco que existe e o
 # loopback, e mandar o celular num IP que nao ha e o QR morto que este passo evita.
 $urlCel = if ($script:cpPublicUrl) { $script:cpPublicUrl } else { "http://127.0.0.1:$portaBack" }
-if ($qrMostrado) { $linha2 = "No celular: leia o QR acima (ou abra $urlCel e digite o token)." }
-elseif ($script:cpPublicUrl) { $linha2 = "No celular: abra $urlCel e digite o token." }
-else { $linha2 = "Neste PC: abra $urlCel. Pro celular entrar, veja 'acesso pelo celular' no guia." }
+if ($qrMostrado) { $linha2 = "No celular: abra o app Hangar e leia o QR acima (ou digite $urlCel e o token)." }
+elseif ($script:cpPublicUrl) { $linha2 = "No celular: abra o app Hangar e digite $urlCel e o token." }
+else { $linha2 = "Neste PC: abra o app Hangar. Pro celular entrar, veja 'Conectar o celular' no guia." }
 $primeiroAgente = @($todosAgentes | ForEach-Object { Programa-Agente $_ } | Where-Object { Tem $_ }) | Select-Object -First 1
 if (-not $primeiroAgente) { $primeiroAgente = 'claude' }
 Write-Host @"
@@ -3433,6 +3427,7 @@ Write-Host @"
   O QUE FAZER AGORA
    1. No PC: abra um terminal, digite  $primeiroAgente  e faca o login (so na primeira vez).
    2. $linha2
+      O app: iPhone na App Store; Android em Configuracoes > Instalar no celular, no app do computador.
 "@
 if ($script:querTailscale -and -not $Update) { Write-Host '   3. No celular: instale o app Tailscale e entre com a MESMA conta do PC.' }
 elseif ($script:accessChoice -eq 'connect' -and -not $Update -and -not $App) {

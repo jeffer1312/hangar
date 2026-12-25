@@ -98,6 +98,7 @@ Passos marcados:
 | `2026-12-06-native-font-licenses` | licença de cada fonte embutida ao lado do app nativo instalado |
 | `2026-12-06-native-third-party-licenses` | avisos das bibliotecas Rust, do código do Zeron e dos ícones ao lado do app nativo instalado |
 | `2026-12-14-hangar-bench-posix` / `-windows` | lançador `hangar-bench` no `~/.local/bin` (`.cmd` e o atalho do Git Bash no Windows), fora da pasta da versão |
+| `2026-12-25-tela-web-desligada` | remove a unit ou a tarefa `hangar-frontend` (5173) e a `CP_FRONT_PORT` do `.env`, com a tela web desligada |
 
 Ficam sem o campo, mesmo com comando: os que rodam `install-hangar-send.sh`,
 `install-claude-wrapper.sh`/`setup-windows-wrappers.ps1` ou `hangar-server mcp-register` (conteúdo e
@@ -111,7 +112,7 @@ um `.claude.json` que nenhuma instalação por pacote regravaria.
 ## O que o botão faz sozinho, e o que só um passo faz
 
 O botão Atualizar **não roda mais o instalador inteiro**. Sozinho ele faz: `git fetch` +
-fast-forward, troca o `frontend/dist` pelo build do CI, `npm ci` quando o
+fast-forward, troca o `frontend/dist` pelo build do CI quando a tela web está ligada, `npm ci` quando o
 `package-lock.json` mudou (e só onde já existe `node_modules`), no Linux o `install-chromium.sh`
 quando há um chrome-headless-shell baixado (ele não se atualiza como o Chrome da distro), reinício
 do serviço/tarefa e prova de vida por pid. Todo o resto só acontece quando um commit declara o passo aqui — e o pre-commit e

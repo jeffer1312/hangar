@@ -21,6 +21,7 @@ impl Fixture {
         let home = tempfile::tempdir().unwrap();
         // Sem a raiz temporária, a descoberta cairia no checkout real e no dist dele.
         std::fs::create_dir_all(home.path().join(".hangar/current")).unwrap();
+        std::fs::write(home.path().join(".hangar/web-ui.json"), r#"{"web_ui": true}"#).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let mut state = AppState::new(Config {
@@ -120,8 +121,6 @@ async fn turned_off_the_ui_answers_with_a_code_and_the_api_keeps_working() {
     write(&fixture.root().join("frontend/dist/index.html"), "<p>checkout</p>");
     write(&fixture.root().join("frontend/dist/assets/app-1.js"), "x");
 
-    let initial: Value = fixture.setting(None).await.json().await.unwrap();
-    assert_eq!(initial["web_ui"], true);
     assert_eq!(fixture.setting(Some(json!({"web_ui": false}))).await.status(), 200);
 
     let index = fixture.get("/").await;
@@ -133,6 +132,42 @@ async fn turned_off_the_ui_answers_with_a_code_and_the_api_keeps_working() {
 
     assert_eq!(fixture.setting(Some(json!({"web_ui": true}))).await.status(), 200);
     assert_eq!(fixture.get("/").await.status(), 200);
+}
+
+#[tokio::test]
+async fn never_chosen_the_ui_is_off() {
+    let fixture = Fixture::start().await;
+    std::fs::remove_file(fixture.home.path().join(".hangar/web-ui.json")).unwrap();
+    write(&fixture.root().join("frontend/dist/index.html"), "<p>checkout</p>");
+    let read: Value = fixture.setting(None).await.json().await.unwrap();
+    assert_eq!(read["web_ui"], false);
+    assert_eq!(code(fixture.get("/").await).await, "web_ui_disabled");
+}
+
+#[tokio::test]
+async fn turning_on_without_the_files_is_refused_and_stays_off() {
+    let fixture = Fixture::start().await;
+    assert_eq!(fixture.setting(Some(json!({"web_ui": false}))).await.status(), 200);
+    let refused = fixture.setting(Some(json!({"web_ui": true}))).await;
+    assert_eq!(refused.status(), 503);
+    assert_eq!(code(refused).await, "web_ui_download_failed");
+    let read: Value = fixture.setting(None).await.json().await.unwrap();
+    assert_eq!(read["web_ui"], false);
+}
+
+#[tokio::test]
+async fn install_missing_downloads_the_package_key_once() {
+    let archive = tarball(&[("index.html", "<p>nova</p>")]);
+    let (base, task) = fake_release(release_for(KEY, &archive, &sha256_hex(&archive))).await;
+    let home = tempfile::tempdir().unwrap();
+    write(&home.path().join(".hangar/current/manifest.json"), &json!({"version": "0.1.0.1", "commit": "c", "channel": "main", "dist_key": KEY}).to_string());
+    let client = reqwest::Client::new();
+    hangar_server::ui::install_missing(&client, &base, home.path()).await.unwrap();
+    let index = home.path().join(".hangar/ui").join(KEY).join("index.html");
+    assert_eq!(std::fs::read_to_string(index).unwrap(), "<p>nova</p>");
+    // Já instalada, liga sem rede.
+    task.abort();
+    hangar_server::ui::install_missing(&client, "http://127.0.0.1:0", home.path()).await.unwrap();
 }
 
 #[tokio::test]
