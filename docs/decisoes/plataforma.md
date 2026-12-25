@@ -8507,8 +8507,9 @@ parte dos crates de baixo, então a diferença de tempo não é só da divisão.
 
 **Colunas do tmux pedem idioma UTF-8 (24/12/2026).** Sem `UTF-8` em `LC_ALL`, `LC_CTYPE` ou `LANG`, o tmux (visto no 3.4 e no
 3.8a) escreve `_` no lugar da tabulação, e quem separa as colunas por ela não acha nada. `hangar-terminal-pty` chama o tmux com
-`-u`, como o controle do terminal já fazia. Comando novo que lê colunas usa `-u` no Unix; os leitores antigos, como o de
-`hangar-pane-list`, ainda dependem do idioma do serviço.
+`-u`, como o controle do terminal já fazia. Para os outros leitores (lista de sessões, envio, religação), o servidor garante o
+idioma ao subir: `hangar_boot::locale` põe `LC_CTYPE` (ou `LC_ALL`, se for ela que vence) quando nenhuma das três traz UTF-8.
+Teste que fala com o tmux de verdade usa `-u`, porque não passa pela partida.
 
 **A base da sessão (24/12/2026).** `hangar-session-base` (30.007 linhas, com testes) leva o que a lista, as contas e o
 `runtime` usam em comum: processos e panes, a descoberta e os fatos da lista, os sidecars, o registro da abertura, o cano, a
