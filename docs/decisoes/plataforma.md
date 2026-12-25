@@ -809,7 +809,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   acima de `WIRE_PATCH_MAX` perde o fim das linhas longas, nunca uma linha. A ferramenta ao vivo (`ferramenta`) sai só
   com o rabo de cada texto, em `live_tool_text`, para todos os agentes. `text` nunca é cortado: os clientes casam a
   mensagem enviada pelo texto. O corte fica na saída, nunca no parser: transferência, busca e memória leem a conversa
-  inteira. Rota nova que mande `ChatEvent` a aparelho passa por ali. [Medição](#conteúdo-gigante-cortado-na-saída-25122026).
+  inteira. Rota nova que mande `ChatEvent` a aparelho passa por ali. A leitura do chat (a que pede as notas) já corta na
+  linha crua o texto acima de `GIANT_TEXT` (`shrink_line`), com o mesmo resultado do corte na saída.
+  [Medição](#conteúdo-gigante-cortado-na-saída-25122026).
+- **Página antiga do `/history` é lida do fim para trás, em janelas que crescem (`read_page`).** Ela só sai da leitura
+  parcial quando é, comprovadamente, a mesma do histórico inteiro: todos os itens mais novos que a maior hora das linhas não
+  lidas (`newest_before`), nenhum trecho de ferramentas começado antes, nenhum resultado sem a chamada, nem nota ou boletim
+  que dependa do começo de um turno não lido. Sem a prova a janela cresce, até a conversa inteira. Pi, omp, Kimi,
+  Antigravity e conversa vinda de outro agente continuam lidas inteiras. [Medição](#página-antiga-lida-do-fim-para-trás-25122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
@@ -1838,6 +1845,22 @@ novo, o motor ignora o `init` antigo do retrato. A conferência de chave, vida e
 
 Num dos casos o hook levou 3 s: é o prazo dele, compatível com a espera pela [trava da
 memória](#trava-da-memória-e-troca-de-conta-24122026).
+
+## Página antiga lida do fim para trás (25/12/2026)
+
+Cada página antiga relia o transcript do começo. No notebook, uma leitura de cada: 8,3 s na conversa de 897 MB, e 3,5 s,
+3,2 s, 2,2 s e 1,6 s em outras quatro que abriam em 0,14 a 0,4 s. Das 21 conversas com pelo menos 400 eventos, 6 passavam
+de 1 s. Na de 897 MB, abrir com as gravações gigantes dentro da janela levava de 12,7 a 16,5 s: são oito linhas de 70 MB
+(o Claude grava cada `Write` na chamada e de novo no `toolUseResult`), montadas inteiras para mandar 128 KB de cada.
+
+A janela começa em quatro vezes o `limit` e quadruplica, relendo o fim a cada volta: no pior caso, com a página no começo
+da conversa, a leitura passa um pouco da de antes. Guardar a posição de cada evento no servidor evitaria isso, mas criaria
+um índice para manter em dia. O ganho depois da mudança ainda não foi medido.
+
+A primeira versão aceitava a janela só por ela conter o cursor e um item a mais. A revisão achou páginas diferentes da do
+histórico inteiro: linha regravada pelo `--resume` tomada por mensagem antiga, pedido barrado duas vezes que fazia a página
+seguinte pular o que havia entre as duas, resposta ao dono lida como boletim. Por isso a prova é pela hora de tudo o que
+ficou sem ler, que custa uma varredura do resto do arquivo sem montar o JSON.
 
 ## Conteúdo gigante cortado na saída (25/12/2026)
 
