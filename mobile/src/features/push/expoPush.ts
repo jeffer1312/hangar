@@ -25,8 +25,8 @@ export function registerExpoPush(servers: Server[]): Promise<PushResult> {
 /** Volta dos ajustes do sistema: quem negou e depois liberou precisa mandar o token agora. */
 export async function retryExpoPushIfDenied(servers: Server[]): Promise<PushResult | null> {
   if (lastResult !== 'denied' && lastResult !== 'failed') return null;
-  // Só lê: perguntar a cada volta ao app insistiria com quem já negou.
-  return run(servers, false);
+  // Quem negou não é perguntado a cada volta; na falha, a pergunta pode nem ter aparecido ainda.
+  return run(servers, lastResult === 'failed');
 }
 
 // Uma rodada por vez: duas juntas perguntariam duas vezes e buscariam dois tokens. Quem chega no
@@ -77,11 +77,14 @@ async function iosDeviceToken(): Promise<Notifications.DevicePushToken | null> {
   }
 }
 
-/** 'ask' = o sistema ainda não perguntou; 'unsupported' = iPhone com binário assinado sem push (SideStore). */
-export type DevicePushState = 'on' | 'off' | 'ask' | 'unsupported';
+/** 'ask' = o sistema ainda não perguntou; 'failed' = permitido, mas alguma máquina não registrou; 'unsupported' = iPhone com binário assinado sem push (SideStore). */
+export type DevicePushState = 'on' | 'off' | 'ask' | 'failed' | 'unsupported';
 export async function devicePushState(): Promise<DevicePushState> {
   const { status } = await Notifications.getPermissionsAsync();
-  if (status === 'granted') return 'on';
+  if (status === 'granted') {
+    await inflight?.catch(() => {});
+    return lastResult === 'failed' ? 'failed' : 'on';
+  }
   if (status === 'denied') return 'off';
   // Sem resposta da Apple não se sabe se falta suporte: a linha oferece ativar, e a falha aparece ali.
   const refused = Platform.OS === 'ios' && await iosDeviceToken().then((token) => token === null, () => false);

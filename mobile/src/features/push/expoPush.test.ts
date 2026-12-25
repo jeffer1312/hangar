@@ -62,14 +62,18 @@ describe('registerExpoPush', () => {
 
   it('iOS com falha passageira da Apple reporta o erro e tenta de novo na volta', async () => {
     h.os = 'ios';
+    h.permission = 'undetermined';
     h.deviceToken.mockRejectedValueOnce(new Error('sem conexão com o serviço de push'));
     await expect(registerExpoPush([casa])).rejects.toThrow('sem conexão');
     expect(h.request).not.toHaveBeenCalled();
+    h.request.mockImplementationOnce(async () => ({ status: 'granted' }));
     expect(await retryExpoPushIfDenied([casa])).toBe('registered');
+    expect(h.request).toHaveBeenCalledTimes(1);
   });
 
   it('iOS sem alcançar a Apple desiste no prazo e tenta de novo na volta', async () => {
     h.os = 'ios';
+    h.permission = 'undetermined';
     vi.useFakeTimers();
     try {
       h.deviceToken.mockImplementationOnce(() => new Promise(() => {}));
@@ -80,12 +84,18 @@ describe('registerExpoPush', () => {
       vi.useRealTimers();
     }
     expect(h.request).not.toHaveBeenCalled();
+    h.request.mockImplementationOnce(async () => ({ status: 'granted' }));
     expect(await retryExpoPushIfDenied([casa])).toBe('registered');
+    expect(h.request).toHaveBeenCalledTimes(1);
   });
 
-  it('estado do aparelho separa ligado, negado e ainda não perguntado', async () => {
+  it('estado do aparelho separa ligado, falha no registro, negado e ainda não perguntado', async () => {
     h.os = 'ios';
+    await registerExpoPush([casa]);
     expect(await devicePushState()).toBe('on');
+    h.subscribe.mockRejectedValueOnce(new Error('500'));
+    await registerExpoPush([casa]);
+    expect(await devicePushState()).toBe('failed');
     h.permission = 'denied';
     expect(await devicePushState()).toBe('off');
     h.permission = 'undetermined';

@@ -38,12 +38,12 @@ function DevicePush() {
       .catch((e: unknown) => { reportPushError(e); return 'failed' as const; })
       .then((result) => { if (result === 'failed') toast.erro(m.push_erro_ativar()); read(); });
   };
-  const chip = { on: m.push_device_on, off: m.push_device_off, ask: m.push_device_ask, unsupported: m.push_device_unsupported }[state]();
+  const chip = { on: m.push_device_on, off: m.push_device_off, ask: m.push_device_ask, failed: m.push_device_failed, unsupported: m.push_device_unsupported }[state]();
   return (
     <Box>
       <RowShell icon="Bell" title={m.push_device_row()} chips={<Chip text={chip} tone={state === 'on' ? 'success' : 'muted'} />}
         help={state === 'unsupported' ? m.push_device_unsupported_help() : undefined}>
-        {state === 'off' || state === 'ask' ? (
+        {state !== 'on' && state !== 'unsupported' ? (
           <View style={styles.line}>
             {state === 'off'
               ? <Pill icon="Settings" label={m.push_device_open_settings()} onPress={() => { void openNotificationSettings(); }} />
