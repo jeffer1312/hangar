@@ -193,7 +193,7 @@ async fn listed_transcript(st: &AppState, name: &str) -> Option<std::path::PathB
 fn forget_session_indexes(st: &AppState, name: &str) {
     st.side.hubs.forget_pages(name);
     crate::visual::forget(st, name);
-    crate::dictation::rename_suggestion::forget_pane_key(name);
+    crate::dictation::rename_suggestion::index::forget_pane_key(name);
 }
 
 /// As descendentes ligadas que o fechamento para: só no fechamento do dono, porque o convidado alcança a

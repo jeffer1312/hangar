@@ -637,7 +637,7 @@ pub async fn unlock_route(
         let Some(body) = parsed.filter(|b| !b.password.is_empty()) else {
             break 'r detail(StatusCode::UNPROCESSABLE_ENTITY, "keyring_bad_request", "falta a senha", serde_json::Value::Null);
         };
-        let keyring = st.list.keyring.clone();
+        let keyring = st.hub.keyring.clone();
         let Ok(joined) = tokio::time::timeout(REPLY_LIMIT, tokio::task::spawn_blocking(move || keyring.unlock(body.password.as_bytes()))).await else {
             st.diag.report("rust.keyring_unlock_failed", "", "keyring_unlock_late", "desbloqueio do chaveiro passou do prazo");
             break 'r detail(StatusCode::CONFLICT, UnlockError::Failed.code(), "o desbloqueio passou do prazo; o aviso some se o chaveiro abrir", serde_json::Value::Null);

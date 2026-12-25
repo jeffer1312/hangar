@@ -288,6 +288,7 @@ impl OpenHost for ServerHost {
     fn mux(&self) -> &dyn Mux { &self.mux }
     fn bridge(&self) -> Option<PluginBridge> { Some(PluginBridge { port: self.st.cfg.listen.port(), secret: self.st.cfg.auth_token.clone() }) }
     fn server_projects(&self) -> PathBuf { self.env.claude_base.join("projects") }
+    fn agent_prep(&self) -> std::sync::Arc<dyn super::prep::AgentPrep> { crate::runtime_host::agent_prep() }
     /// A `backend/` da cópia onde o servidor roda (a raiz da versão; lançamento antigo, a própria).
     fn backend_dir(&self) -> Option<PathBuf> { super::cli::server_backend() }
 
@@ -448,7 +449,7 @@ impl OpenHost for ServerHost {
     fn opencode_terminal<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let Some(runtime) = self.st.state.runtime.get() else { return Err("o servidor ainda está subindo".into()) };
-            super::opencode::open_terminal(&self.st, runtime, name).await.map_err(|error| error.message)
+            super::opencode_terminal::open_terminal(&self.st, runtime, name).await.map_err(|error| error.message)
         })
     }
 

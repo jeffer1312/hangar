@@ -12,7 +12,7 @@ pub mod idle_parent;
 pub mod legacy;
 pub mod link_orphans;
 pub mod link_return;
-pub mod link_state;
+pub use hangar_runtime::groups::link_state;
 pub mod local;
 pub mod model;
 pub mod orq;

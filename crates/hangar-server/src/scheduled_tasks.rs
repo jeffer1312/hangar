@@ -406,7 +406,7 @@ impl Host for SessionHost {
                         let (home_mark, key_mark, now) = (list_home.clone(), current_key.clone(), started_at);
                         // `None`: a sessão não tem registro e não pode ser ocultada.
                         let marked = tokio::task::spawn_blocking(move || -> std::io::Result<Option<bool>> {
-                            if !crate::session_visibility::registered(&home_mark, &key_mark)? {
+                            if !crate::session_visibility::store::registered(&home_mark, &key_mark)? {
                                 return Ok(None);
                             }
                             let was_hidden = crate::session_visibility::store::read(&home_mark)?
@@ -933,7 +933,7 @@ pub(crate) async fn fill_rows(service: &Service, home: &std::path::Path, mux: &M
         Arc::default()
     };
     for row in rows.iter_mut() {
-        let key = if opened.is_empty() { None } else { crate::session_description::row_key(mux, row).await };
+        let key = if opened.is_empty() { None } else { crate::session_description::index::row_key(mux, row).await };
         row.scheduled = mark(&tasks, &row.name, key.as_deref(), &opened);
     }
 }

@@ -136,7 +136,7 @@ roda_com 40 FAKE_ESCOPO=so-sonda && [[ "$(wc -l < "$tmp/runs")" == 1 ]] && grep 
 FAKE_FALHA=1 roda_com 40 && { echo "FALHOU erro do cargo no escopo saiu 0"; falhou=1; }
 grep -q "não abriu" "$tmp/err" && { echo "FALHOU erro do cargo no escopo foi tratado como escopo que não abriu"; falhou=1; }
 
-# Com o wrapper das worktrees, que põe o rustc do hangar_server em fila, o build usa todos os núcleos.
+# Com o wrapper das worktrees, que põe em fila o rustc do hangar_server e o do hangar_runtime, o build usa todos os núcleos.
 cp "$(dirname "$P")/cargo-worktree-rustc" "$(dirname "$P")/cargo-worktree-cache.py" "$repo/scripts/"
 touch "$repo/crates/Cargo.toml"
 mkdir -p "$tmp/cargo-home"
@@ -148,14 +148,18 @@ roda_com 3 CARGO_HOME="$tmp/cargo-home"; [[ "$(jobs_de)" == 1 ]] || \
 roda_com 3 CARGO_HOME="$tmp/cargo-home" CARGO_BUILD_JOBS=5; [[ "$(jobs_de)" == 5 ]] || \
     { echo "FALHOU CARGO_BUILD_JOBS explícito não venceu com o wrapper"; falhou=1; }
 
-# O wrapper segura a trava do hangar_server enquanto o rustc dele roda; os outros crates não esperam.
+# O wrapper segura a trava dos dois maiores enquanto o rustc deles roda; os outros crates não esperam.
 printf '#!/usr/bin/env bash\nflock -n "$HANGAR_BUILD_LOCK.server" true && echo livre || echo presa\n' > "$tmp/bin/rustc-fake"
 chmod +x "$tmp/bin/rustc-fake"
 w="$(dirname "$P")/cargo-worktree-rustc"
-[[ "$("$w" "$tmp/bin/rustc-fake" --crate-name hangar_server --edition 2024)" == presa ]] || \
-    { echo "FALHOU o rustc do hangar_server rodou sem a trava"; falhou=1; }
-[[ "$("$w" "$tmp/bin/rustc-fake" --crate-name hangar_core --edition 2024)" == livre ]] || \
-    { echo "FALHOU outro crate esperou a trava do hangar_server"; falhou=1; }
+for crate in hangar_server hangar_runtime; do
+    [[ "$("$w" "$tmp/bin/rustc-fake" --crate-name "$crate" --edition 2024)" == presa ]] || \
+        { echo "FALHOU o rustc do $crate rodou sem a trava"; falhou=1; }
+done
+for crate in hangar_core hangar_runtime_queue; do
+    [[ "$("$w" "$tmp/bin/rustc-fake" --crate-name "$crate" --edition 2024)" == livre ]] || \
+        { echo "FALHOU o $crate esperou a trava dos maiores"; falhou=1; }
+done
 HANGAR_BUILD_LOCK="$tmp/sem-pasta/lock" "$w" "$tmp/bin/rustc-fake" --crate-name hangar_server >/dev/null 2>"$tmp/err" &&
     { echo "FALHOU o rustc do hangar_server rodou sem conseguir a trava"; falhou=1; }
 grep -q "sem a trava" "$tmp/err" || { echo "FALHOU a falha da trava do hangar_server não foi dita"; falhou=1; }

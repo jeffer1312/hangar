@@ -1,86 +1,53 @@
-"""Exercita as fatias do Portão com o formato que o libtest entrega."""
+"""Exercita a divisão dos testes de integração do Portão pelo comando que o workflow chama."""
 
-import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-import zlib
 from pathlib import Path
 
 
-@unittest.skipUnless(os.name == "posix", "as fatias do Portão executam no Linux")
-class ArchivedRustTests(unittest.TestCase):
-    def test_each_slice_shards_all_integration_binaries_without_cargo(self):
+@unittest.skipUnless(os.name == "posix", "os testes do servidor no Portão executam no Linux")
+class IntegrationParts(unittest.TestCase):
+    def run_parts(self, names: list[str], total: int, cargo_exit: int = 0) -> list[subprocess.CompletedProcess]:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             runner = root / "scripts" / "rust-pr-tests.py"
             runner.parent.mkdir()
             shutil.copyfile(Path(__file__).with_name(runner.name), runner)
-            crates = root / "crates"
-            (crates / "hangar-server").mkdir(parents=True)
-            target = crates / "target"
-            target.mkdir()
-
-            catalog = {
-                "test:it": ("target/it", ["zeta", "alpha", "gamma", "delta"]),
-                "test:it_domain": ("target/it_domain", ["one", "two", "three", "four"]),
-            }
-            tests = {k: v[0] for k, v in catalog.items()}
-            tests["bin:helper"] = "target/helper"
-
-            for key, (relative, names) in catalog.items():
-                binary = crates / relative
-                listing = "\\n".join(f"{name}: test" for name in names)
-                binary.write_text(
-                    f"#!{sys.executable}\n"
-                    "import pathlib, sys\n"
-                    "assert pathlib.Path.cwd().name == 'hangar-server'\n"
-                    "if '--list' in sys.argv:\n"
-                    f"    print('{listing}')\n"
-                    "else:\n"
-                    "    print('fixture:', pathlib.Path(sys.argv[0]).name, *sys.argv[1:])\n",
-                    encoding="utf-8",
-                )
-                binary.chmod(0o700)
-
-            helper = crates / tests["bin:helper"]
-            helper.write_text(
-                f"#!{sys.executable}\n"
-                "import pathlib, sys\n"
-                "assert pathlib.Path.cwd().name == 'hangar-server'\n"
-                "print('fixture:', pathlib.Path(sys.argv[0]).name, *sys.argv[1:])\n",
-                encoding="utf-8",
+            server = root / "crates" / "hangar-server"
+            server.mkdir(parents=True)
+            (server / "Cargo.toml").write_text(
+                "".join(f'[[test]]\nname = "{name}"\n' for name in names), encoding="utf-8",
             )
-            helper.chmod(0o700)
+            cargo = root / "bin" / "cargo"
+            cargo.parent.mkdir()
+            cargo.write_text(f"#!{sys.executable}\nimport sys\nprint('cargo:', *sys.argv[1:])\nsys.exit({cargo_exit})\n",
+                             encoding="utf-8")
+            cargo.chmod(0o700)
+            return [
+                subprocess.run([sys.executable, "-I", runner, "integration", str(part), str(total)],
+                               cwd=root, env={"PATH": str(cargo.parent)}, capture_output=True, text=True)
+                for part in range(total)
+            ]
 
-            (target / "pr-test-binaries.json").write_text(
-                json.dumps({"workspace": str(crates), "tests": tests}), encoding="utf-8",
-            )
+    def test_every_integration_target_runs_in_exactly_one_part(self):
+        names = ["it_surface", "it", "novo", "it_domain"]
+        ran = []
+        for result in self.run_parts(names, 3):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = [line.split() for line in result.stdout.splitlines() if line.startswith("cargo:")]
+            executed = [call for call in calls if "--no-run" not in call]
+            self.assertEqual(len(executed), 1)
+            targets = [value for flag, value in zip(executed[0], executed[0][1:]) if flag == "--test"]
+            ran += targets
+        self.assertEqual(sorted(ran), sorted(names))
 
-            seen_tests: set[tuple[str, str]] = set()
-            for shard in range(3):
-                with self.subTest(shard=shard):
-                    result = subprocess.run(
-                        [sys.executable, "-I", runner, "server", str(shard), "3"],
-                        cwd=root, env={"PATH": ""}, capture_output=True, text=True,
-                    )
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    selected = {line for line in result.stdout.splitlines() if line.startswith("fixture:")}
-                    expected = set()
-                    for key, (relative, names) in catalog.items():
-                        mine = [n for n in names if zlib.crc32(f"{key}:{n}".encode()) % 3 == shard]
-                        if mine:
-                            expected.add(f"fixture: {Path(relative).name} --exact {' '.join(mine)}")
-                            seen_tests.update((key, n) for n in mine)
-                    if shard == 0:
-                        expected.add("fixture: helper")
-                    self.assertEqual(selected, expected)
-
-            all_tests = {(key, n) for key, (_, names) in catalog.items() for n in names}
-            self.assertEqual(seen_tests, all_tests)
+    def test_a_failed_cargo_or_an_empty_part_fails_the_job(self):
+        self.assertTrue(all(result.returncode for result in self.run_parts(["it"], 1, cargo_exit=101)))
+        self.assertNotEqual(self.run_parts(["it"], 2)[1].returncode, 0)
 
 
 if __name__ == "__main__":

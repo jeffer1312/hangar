@@ -58,6 +58,14 @@ print(json.dumps({"reason": "compiler-artifact", "manifest_path": str(root / "cr
     "target": {"name": "hangar-server", "crate_types": ["bin"]}, "profile": profile,
     "filenames": [str(server)], "executable": str(server)}), flush=True)
 print("saída do teste de ensaio", flush=True)
+if os.environ.get("FAKE_DEPENDENCY_LIBRARY"):
+    # Com build-dir separado, a biblioteca que é só dependência não vai para o target.
+    dependency = initial.parent / "build-dir/debug/build/hangar-auth/abc/out/libhangar_auth-abc.so"
+    dependency.parent.mkdir(parents=True, exist_ok=True)
+    dependency.write_bytes(b"dependency-library")
+    print(json.dumps({"reason": "compiler-artifact", "manifest_path": str(root / "crates/hangar-auth/Cargo.toml"),
+        "target": {"name": "hangar_auth", "crate_types": ["rlib", "cdylib"]},
+        "profile": profile, "filenames": [str(dependency)], "executable": None}), flush=True)
 if sys.argv[1] == "test" and "--no-run" not in sys.argv and os.environ.get("FAKE_TEST"):
     # Como o Cargo: o executável de teste roda pelo runner configurado, na pasta do pacote.
     runner = []
@@ -226,6 +234,18 @@ class CargoPinnedTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(Path(f"{log}.tmpdir").read_text(), expected)
 
+    def test_auth_library_built_only_as_a_dependency_does_not_stop_the_tests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, server, _, environment = self._checkout(Path(tmp))
+            log = self._fake_test(Path(tmp), environment)
+            result = subprocess.run(
+                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server", "--lib"],
+                cwd=root, env={**environment, "FAKE_DEPENDENCY_LIBRARY": "1"}, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(log.exists(), "o executável de teste não rodou")
+            self.assertEqual(_pair(server)[0].read_bytes(), b"new-library-from-cargo")
+
     def test_failing_test_executable_fails_the_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, _, _, environment = self._checkout(Path(tmp))
@@ -338,7 +358,7 @@ class CargoPinnedTests(unittest.TestCase):
                 result = subprocess.run(
                     ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
                     cwd=root,
-                    env={**environment, "FAKE_WRONG": wrong},
+                    env={**environment, "FAKE_WRONG": wrong, "FAKE_DEPENDENCY_LIBRARY": "1"},
                     capture_output=True,
                     text=True,
                 )

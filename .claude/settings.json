@@ -11,6 +11,12 @@
         "hooks": [
           {
             "type": "command",
+            "if": "Edit(//**/packages/core/**)",
+            "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hook-core-tocado.mjs\""
+          },
+          {
+            "type": "command",
+            "if": "Write(//**/packages/core/**)",
             "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hook-core-tocado.mjs\""
           }
         ]
@@ -22,6 +28,7 @@
         "hooks": [
           {
             "type": "command",
+            "if": "Bash(gh *)",
             "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hook-pr-novidade.mjs\""
           }
         ]

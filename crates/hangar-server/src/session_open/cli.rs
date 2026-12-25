@@ -98,7 +98,7 @@ pub fn run(args: &[String]) -> ExitCode {
         // valer quando ele voltar.
         let bridge = server.get("CP_AUTH_TOKEN").filter(|t| !t.is_empty())
             .map(|token| PluginBridge { port: server.get("CP_PORT").and_then(|p| p.parse().ok()).unwrap_or(8765), secret: token.clone() });
-        let host = LocalHost::new(server_env(std::env::vars(), &server), bridge);
+        let host = LocalHost::new(server_env(std::env::vars(), &server), bridge, crate::runtime_host::agent_prep());
         return match runtime.block_on(open_session(&host, resolved, &OpenCaller::Owner)) {
             Ok(opened) => {
                 println!("{}", opened.body);

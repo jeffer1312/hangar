@@ -20,8 +20,7 @@ use subtle::ConstantTimeEq;
 use super::http::{fits, invalid, reply};
 use super::model::PLUGIN_MAX;
 use super::state::{SurfaceExtra, TerminalPane, TerminalView};
-use crate::config_sync::plugin_publish::hmac_hex;
-pub use crate::config_sync::plugin_publish::machine_key;
+pub use hangar_session_base::plugin_token::{machine_key, mint, mint_keyed};
 use crate::routes::AppState;
 
 const BODY_LIMIT: usize = 16 * 1024;
@@ -49,20 +48,6 @@ struct PressBody { #[serde(rename = "requestId")] request_id: String, element: S
 
 #[derive(Deserialize)]
 struct Opened { attempt: String, url: String }
-
-/// O token da ponte só do nome, igual ao `plugin_bridge.mint(nome)` do Python: HMAC-SHA256 do token do
-/// dono (ou "hangar", sem token) sobre `plugin:<nome>`, em 32 dígitos hexadecimais. É o dos processos
-/// lançados antes da chave.
-pub fn mint(secret: &str, name: &str) -> String {
-    hmac_hex(secret, &format!("plugin:{name}"))
-}
-
-/// O token da ponte de um processo, igual ao `plugin_bridge.mint(nome, chave)` do Python:
-/// `<chave>.<HMAC de plugin:<nome>:<chave>>`. A chave é a da sessão no Rust (`target.key`, ou a do
-/// ambiente do processo com terminal): a ponte acha a sessão por ela, e o nome entra só na conferência.
-pub fn mint_keyed(secret: &str, name: &str, key: &str) -> String {
-    format!("{key}.{}", hmac_hex(secret, &format!("plugin:{name}:{key}")))
-}
 
 /// Corpo lido uma vez. Devolve o corpo e o nome atual da sessão, que pode não ser o `sessao` do plugin
 /// (sessão renomeada sem relançar o processo: o plugin manda o nome com que nasceu); `None` é a sessão sem

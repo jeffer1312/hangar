@@ -1,8 +1,11 @@
 //! O padrão da abertura pertence ao servidor, para desktop e celular escolherem igual.
+pub use hangar_runtime::session_defaults::store;
+use store::{options_path, path, read, read_json};
+pub(crate) use store::{options, saved, scope_key};
 use axum::{body::to_bytes, extract::{ConnectInfo, Query, Request, State}, http::{Method, StatusCode}, response::Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io, net::SocketAddr, path::Path, sync::Arc};
+use std::{io, net::SocketAddr, path::Path, sync::Arc};
 pub use hangar_session_open_policy::{Defaults, SessionOptions};
 
 use hangar_session_open_policy::{AgentProvider, check_effort, valid_model_of};
@@ -18,10 +21,7 @@ pub struct Scope {
 
 impl Scope {
     fn key(&self) -> Option<String> {
-        if !["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"].contains(&self.provider.as_str())
-            || (self.provider != "claude" && (!self.engine.is_empty() || !self.engine_account.is_empty()))
-            || (self.engine.is_empty() && !self.engine_account.is_empty()) { return None; }
-        Some(serde_json::to_string(&(&self.provider, &self.engine, &self.engine_account)).expect("strings"))
+        scope_key(&self.provider, &self.engine, &self.engine_account)
     }
 
     fn accepts(&self, value: &Defaults) -> bool {
@@ -52,30 +52,6 @@ struct Save {
 #[derive(Serialize)]
 struct Selection { configured: bool, defaults: Option<Defaults> }
 
-fn path(home: &Path) -> std::path::PathBuf { home.join(".hangar").join("session-defaults.json") }
-
-/// A chave gravada para provedor, motor e conta do motor; `None` = combinação que não existe.
-pub(crate) fn scope_key(provider: &str, engine: &str, engine_account: &str) -> Option<String> {
-    Scope { provider: provider.into(), engine: engine.into(), engine_account: engine_account.into() }.key()
-}
-
-/// O padrão marcado para o escopo, que o lançador aplica ao que o pedido não disse.
-pub(crate) fn saved(home: &Path, provider: &str, engine: &str, engine_account: &str) -> io::Result<Option<Defaults>> {
-    let Some(key) = scope_key(provider, engine, engine_account) else { return Ok(None) };
-    Ok(read(&path(home))?.remove(&key).flatten())
-}
-
-/// O arquivo lido; `None` = nunca gravado.
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    match crate::runtime::queue::read_replaced(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn read(path: &Path) -> io::Result<BTreeMap<String, Option<Defaults>>> { Ok(read_json(path)?.unwrap_or_default()) }
-
 /// A trava de quem grava, para ler e reescrever o arquivo sem outra gravação no meio.
 fn write_lock(path: &Path, saving: bool) -> io::Result<Option<std::fs::File>> {
     if !saving { return Ok(None); }
@@ -92,11 +68,6 @@ fn selection(path: &Path, key: &str, save: Option<Save>) -> io::Result<Selection
     }
     Ok(Selection { configured: entries.contains_key(key), defaults: entries.remove(key).flatten() })
 }
-
-fn options_path(home: &Path) -> std::path::PathBuf { home.join(".hangar").join("session-options.json") }
-
-/// As opções gravadas; `None` = nunca gravadas.
-pub(crate) fn options(home: &Path) -> io::Result<Option<SessionOptions>> { read_json(&options_path(home)) }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
