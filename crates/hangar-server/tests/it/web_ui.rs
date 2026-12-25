@@ -123,9 +123,10 @@ async fn turned_off_the_ui_answers_with_a_code_and_the_api_keeps_working() {
 
     assert_eq!(fixture.setting(Some(json!({"web_ui": false}))).await.status(), 200);
 
-    let index = fixture.get("/").await;
-    assert_eq!(index.status(), 404);
-    assert_eq!(code(index).await, "web_ui_disabled");
+    let root = fixture.get("/").await;
+    assert_eq!(root.status(), 200, "o Atualizar do checkout prova o servidor novo por `/`");
+    assert!(root.headers()["content-type"].to_str().unwrap().starts_with("text/plain"));
+    assert_eq!(code(fixture.get("/index.html").await).await, "web_ui_disabled");
     assert_eq!(code(fixture.get("/assets/app-1.js").await).await, "web_ui_disabled");
     let read: Value = fixture.setting(None).await.json().await.unwrap();
     assert_eq!(read["web_ui"], false);
@@ -141,7 +142,7 @@ async fn never_chosen_the_ui_is_off() {
     write(&fixture.root().join("frontend/dist/index.html"), "<p>checkout</p>");
     let read: Value = fixture.setting(None).await.json().await.unwrap();
     assert_eq!(read["web_ui"], false);
-    assert_eq!(code(fixture.get("/").await).await, "web_ui_disabled");
+    assert_eq!(code(fixture.get("/index.html").await).await, "web_ui_disabled");
 }
 
 #[tokio::test]
@@ -450,7 +451,7 @@ async fn static_disabled_setting_stays_disabled_during_atomic_replacement() {
     };
     let reader = async {
         for _ in 0..48 {
-            assert_eq!(code(fixture.get("/").await).await, "web_ui_disabled");
+            assert_eq!(code(fixture.get("/index.html").await).await, "web_ui_disabled");
         }
     };
     tokio::join!(writer, reader);

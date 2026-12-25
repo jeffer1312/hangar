@@ -594,8 +594,9 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   Origem: relatório de instalação de 17/12/2026.
 - **A tela web vem desligada, e o Rust a serve só quando ligada**, de `~/.hangar/ui/<dist_key>/`
   (checkout: `frontend/dist`). `GET`/`PUT /api/web-ui` (só o dono) grava `~/.hangar/web-ui.json`; sem o
-  arquivo ou com ele ilegível, desligada: a raiz responde 404 `web_ui_disabled` e o atualizador e os
-  instaladores não baixam nem compilam a tela. Ligar baixa antes a tela que falta e recusa
+  arquivo ou com ele ilegível, desligada: os arquivos respondem 404 `web_ui_disabled` e o atualizador e os
+  instaladores não baixam nem compilam a tela. O `/` continua 200, com um texto curto: o Atualizar do
+  checkout, inclusive o de versões antigas, só aceita o servidor novo com 2xx ali (`system.rs`, `up`). Ligar baixa antes a tela que falta e recusa
   (`web_ui_download_failed`) se não conseguir. Instalador, guia e site apontam para o app do computador
   e o do celular, nunca para o navegador. [Motivo](#tela-web-desligada-por-padrão-25122026). O interruptor
   fica no nativo e no Expo: desligar pelo PWA desligaria o próprio PWA.
