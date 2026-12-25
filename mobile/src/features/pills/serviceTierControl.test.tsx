@@ -352,6 +352,14 @@ it('o comando de raciocínio abre a folha antes de a lista dizer os níveis do H
   expect(reasoning(container)).not.toBeNull();
 });
 
+it('conversa sem resposta ainda acha os níveis pelo apelido com que abriu', async () => {
+  state.rows[0] = { ...state.rows[0], provider: 'claude', model: 'haiku' };
+  api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [{ id: 'haiku', name: 'Haiku 5.5', efforts: ['low', 'max'] }] });
+  const { container } = await mount('claude', 'a', { which: 'model', n: 1 });
+  await setReasoning(container, 'reasoning_level_max');
+  expect(api.modelWrite).toHaveBeenLastCalledWith('sess', { effort: 'max', scope: 'session' }, state.servers[0]);
+});
+
 it('modelo trocado pelo terminal leva os níveis dele, mesmo com o nome repetido na lista', async () => {
   const sonnet = { name: 'Sonnet 5.6', efforts: ['low', 'max'] };
   state.statusLine = '🤖 Haiku4.5';
