@@ -2015,27 +2015,43 @@ está no CI) não exercitam a atualização nem a criação de sessão.
 
 ## LTO leve no servidor (25/12/2026)
 
-No build publicado, quase todo o tempo é do próprio `hangar-server`, que nenhum cache cobre. O tempo dele, da linha
-`Compiling hangar-server` ao fim do cargo, nos runners comuns do GitHub:
+No build publicado, quase todo o tempo é do próprio `hangar-server`, que nenhum cache cobre. As duas versões compiladas do
+zero, uma depois da outra, na mesma máquina do GitHub (run 51742401202, uma rodada por sistema):
 
-| | LTO completo, 1 unidade | `thin`, 1 unidade | `thin`, 4 unidades |
-|---|---|---|---|
-| Linux | 33 min 02 s e 31 min 54 s | 21 min 39 s | 18 min 10 s, só com 12 GB de swap a mais |
-| Windows | 60 min 01 s e 58 min 03 s | cortado sem terminar, com 42 min | 33 min |
-| Binário no Linux | 161 MB | 173 MB | 205 MB |
-| Binário no Windows | 213 MB | não medido | 251 MB |
+| | LTO completo, 1 unidade | `thin` (Linux 1 unidade, Windows 4) |
+|---|---|---|
+| Só o `hangar-server` no Linux | 26 min 27 s | 20 min 18 s |
+| Só o `hangar-server` no Windows | 34 min 49 s | 19 min 52 s |
+| Build inteiro no Linux | 32 min 00 s | 26 min 27 s |
+| Build inteiro no Windows | 42 min 46 s | 26 min 58 s |
+| Binário no Linux | 161 MB | 173 MB |
+| Binário no Windows | 214 MB | 251 MB |
 
-O completo vem dos runs 51707852762, 51716286561 (Linux), 51707852804 e 51716286730 (Windows), da `main`; o `thin`, da
-branch `ci/medir-servidor` (runs 51718197288, 51727012295 e 51730895412), uma rodada cada (três no Linux com 4
-unidades) e sem cache. Com 4 unidades o Linux passa dos 16 GB do runner: duas rodadas caíram no mesmo ponto, e a que teve
-swap extra usou 15,1 GB e mais 4,7 GB dele. Com 1 unidade o pico foi 10,3 GB. Por isso o perfil tem 1 e só o build do Windows passa
-`--config profile.dist.codegen-units=4`. A opção vai no comando e não em variável `CARGO_*` porque variável entra na
+Só vale comparar builds na mesma máquina: com o LTO completo, o `hangar-server` levou de 15 a 33 min no Linux da `main` no
+mesmo dia (runs 51739258900 e 51707852762).
+
+O servidor não ficou mais lento (run 51764591719). Os dois binários e uma cópia do completo, que mostra o ruído, subiram
+alternados na mesma máquina, 40 vezes cada, com 311 conversas geradas. Diferença mediana do `thin` contra o completo:
+
+| | Linux | Windows |
+|---|---|---|
+| Subir | +2,2% | +0,9% |
+| Ler os custos do zero | -0,1% | +0,6% |
+| Listar pastas do Arquivo | -1,1% | +0,8% |
+| Abrir conversa de 30 MB | -4,4% | -6,1% |
+| Abrir o fim da conversa | -6,2% | -3,3% |
+| Buscar | -0,4% | +1,5% |
+| CPU total | -2,7% | -1,7% |
+| Memória no pico | +6,1% (a cópia deu +4,4%) | +4,3% |
+
+Com 4 unidades o Linux passa dos 16 GB do runner: duas rodadas caíram no mesmo ponto, e a que teve swap extra usou 15,1 GB
+e mais 4,7 GB dele (run 51727012295). Com 1 unidade o pico foi 10,3 GB. Por isso o perfil tem 1 e só o build do Windows
+passa `--config profile.dist.codegen-units=4`. A opção vai no comando e não em variável `CARGO_*` porque variável entra na
 chave do sccache também do perfil `release`.
 
 O cache do `dist` e o do `release` mudaram de `server-v3` para `server-v4`: a chave leva o nome do perfil e não o
-conteúdo dele, e com ela igual o build restauraria as dependências do LTO completo, sem gravar as novas. O total sem cache
-no Windows repetiu o de 22/12 (45 min 15 s contra 45 min 51 s); o que mudou foi o completo, que hoje leva de 62 a 67 min
-com cache. Não medido: a velocidade do servidor com o `thin` e o macOS.
+conteúdo dele, e com ela igual o build restauraria as dependências do LTO completo, sem gravar as novas. Não medido: o
+macOS, e sessão viva com terminal.
 
 ## Chave do sccache igual no PR e na main (24/12/2026)
 
