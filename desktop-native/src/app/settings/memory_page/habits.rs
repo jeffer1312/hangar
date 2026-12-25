@@ -430,7 +430,7 @@ mod tests {
             "enabled": true, "engine": {"kind": "openrouter", "model": "m/flash"}, "default_model": "m/flash", "month_cap_usd": 5.0, "month_usd": 1.1,
             "capped": false, "openrouter_available": true, "claude_available": true, "writer_available": false, "last_at": null, "problem": null,
             "shown_max": 6, "groups": [], "habits": [{"place": "global", "project": null, "id": "a", "trigger": "ao testar", "text": "rodar pnpm",
-                "state": "active", "confidence": 0.85, "count": 12, "sessions": 5, "quote": "usa pnpm", "last_seen": 0, "delivered": 3, "other_projects": 0}]
+                "state": "active", "confidence": 0.85, "sessions": 5, "quote": "usa pnpm", "last_seen": 1_798_000_000, "delivered": 34, "other_projects": 0}]
         });
         for (key, value) in change.as_object().unwrap() { base[key] = value.clone(); }
         serde_json::from_value(base).unwrap()
@@ -450,6 +450,6 @@ mod tests {
     fn the_evidence_shows_what_the_person_said_and_the_use() {
         crate::i18n::english_in_this_thread(false);
         let lines = evidence(&page(json!({})).habits[0], noon()).join("\n");
-        assert!(lines.contains("12") && lines.contains("usa pnpm") && lines.contains('3'), "{lines}");
+        assert!(lines.contains(" 5 ") && lines.contains("usa pnpm") && lines.contains("34"), "{lines}");
     }
 }

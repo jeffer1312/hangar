@@ -22,11 +22,15 @@ pub const INTERVAL_S: i64 = 5 * 60;
 /// Confiança a partir da qual o hábito entra na abertura das conversas, e quantos cabem nela.
 pub const ACTIVE_FROM: f64 = 0.7;
 pub const SHOWN_MAX: usize = 12;
+/// Letras da lista: ela sai do mesmo teto das notas Pessoais.
+const SHOWN_CHARS: usize = 2_000;
 pub const ACTION_CHARS: usize = 200;
 pub const TRIGGER_CHARS: usize = 100;
 const QUOTE_CHARS: usize = 120;
 const WEEK_S: i64 = 7 * 86_400;
 const SESSIONS_KEPT: usize = 50;
+/// Pedido que não se repetiu neste tempo era de uma tarefa só.
+const WATCHING_TTL_S: i64 = 60 * 86_400;
 const HABITS_MAX: usize = 200;
 /// Pequeno de propósito: a regra que vale em todo projeto não pode perder a vaga só por não ser deste.
 const PROJECT_BOOST: f64 = 0.1;
@@ -44,9 +48,12 @@ pub struct Habit {
     pub id: String,
     pub trigger: String,
     pub action: String,
+    /// Só para a versão anterior conseguir ler o arquivo se a atualização voltar: ela o exige.
+    #[serde(default)]
+    pub count: u32,
     #[serde(default)]
     pub against: u32,
-    /// O que o dono disse, quando o padrão veio de uma mensagem dele.
+    /// A última mensagem do dono que o pediu.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
     /// Conversas distintas em que o dono disse.
@@ -55,6 +62,9 @@ pub struct Habit {
     /// Dito como regra para daqui em diante ("sempre", "nunca", "não quero"): vale desde a primeira vez.
     #[serde(default)]
     pub rule: bool,
+    /// Projeto em que nasceu o que vale em todos: esquecê-lo leva junto o que veio dele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     pub last_seen: i64,
     /// Quantas aberturas de conversa o receberam.
     #[serde(default)]
@@ -71,11 +81,12 @@ pub struct Habit {
 }
 
 impl Habit {
-    /// Regra vale na primeira vez; pedido comum, na segunda conversa. Cai quando o dono contraria e, devagar, sem ser dito.
+    /// Regra vale na primeira vez; pedido comum, na segunda conversa. Cai quando o dono contraria; o
+    /// pedido comum cai também com o tempo. A regra não: agente que a segue não dá motivo para o dono repetir.
     pub fn confidence(&self, now: i64) -> f64 {
-        let Some(again) = self.said.len().checked_sub(1) else { return if self.approved { ACTIVE_FROM } else { 0. } };
-        let first = if self.rule { 0.8 } else if again == 0 { 0.5 } else { 0.7 };
-        let weeks = (now.saturating_sub(self.last_seen).max(0) / WEEK_S) as f64;
+        let first = match (self.said.len(), self.rule) { (0, _) => 0., (_, true) => 0.8, (1, _) => 0.5, _ => 0.7 };
+        let again = self.said.len().saturating_sub(1);
+        let weeks = (now.saturating_sub(self.last_seen).max(0) / WEEK_S) as f64 * if self.rule { 0. } else { 1. };
         let value = ((first + 0.05 * again as f64).min(0.95) - 0.3 * f64::from(self.against) - 0.01 * weeks).max(0.);
         // Arredondado para 0,7 não virar 0,6999 na comparação.
         let value = (value * 100.).round() / 100.;
@@ -86,8 +97,8 @@ impl Habit {
         if self.confidence(now) >= ACTIVE_FROM { State::Active } else { State::Watching }
     }
 
-    /// O que só o agente repetiu, guardado até 25/12/2026, não é do dono.
-    fn from_owner(&self) -> bool { self.approved || !self.said.is_empty() }
+    /// O que só o agente repetiu, guardado pela regra antiga, não é do dono.
+    pub(crate) fn from_owner(&self) -> bool { self.approved || !self.said.is_empty() }
 }
 
 /// Os hábitos de um projeto, ou os que valem em todos.
@@ -106,13 +117,13 @@ impl Book {
     }
 
     pub fn live(&self) -> impl Iterator<Item = &Habit> {
-        self.habits.iter().filter(|h| !h.dismissed && h.from_owner())
+        self.habits.iter().filter(|h| !h.dismissed)
     }
 
-    /// Tira o que não veio do dono e segura o tamanho do arquivo.
-    fn trim(&mut self) {
-        self.habits.retain(|h| h.dismissed || h.from_owner());
-        self.habits.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then_with(|| a.id.cmp(&b.id)));
+    /// Tira o pedido que não se repetiu e segura o tamanho do arquivo; o que já vale é o último a sair.
+    fn trim(&mut self, now: i64) {
+        self.habits.retain(|h| h.dismissed || h.state(now) == State::Active || now - h.last_seen < WATCHING_TTL_S);
+        self.habits.sort_by(|a, b| (b.state(now) == State::Active).cmp(&(a.state(now) == State::Active)).then(b.last_seen.cmp(&a.last_seen)).then_with(|| a.id.cmp(&b.id)));
         // O que o dono apagou ou mandou valer fica: cortado, o apagado seria aprendido de novo.
         let mut kept = 0;
         self.habits.retain(|h| {
@@ -137,8 +148,8 @@ pub fn opening(project: &Book, global: &Book, topics: &BTreeSet<String>, now: i6
     let mut ranked: Vec<(f64, bool, &Habit)> = Vec::new();
     for (everywhere, book) in [(false, project), (true, global)] {
         for habit in book.live().filter(|h| h.state(now) == State::Active) {
-            // O do projeto vence o global de mesmo nome.
-            if everywhere && project.live().any(|h| h.id == habit.id && h.state(now) == State::Active) {
+            // O do projeto vence o global de mesmo nome, e o que o dono apagou no projeto não volta por ele.
+            if everywhere && project.get(&habit.id).is_some_and(|h| h.dismissed || h.state(now) == State::Active) {
                 continue;
             }
             let about = words(&format!("{} {}", habit.trigger, habit.action));
@@ -156,7 +167,9 @@ pub fn opening(project: &Book, global: &Book, topics: &BTreeSet<String>, now: i6
     let mut text = HEADER.to_owned();
     let mut shown = Vec::new();
     for (_, everywhere, habit) in ranked {
-        text.push_str(&format!("\n- {}: {}", habit.trigger, habit.action));
+        let line = format!("\n- {}: {}", habit.trigger, habit.action);
+        if text.chars().count() + line.chars().count() > SHOWN_CHARS { break; }
+        text.push_str(&line);
         shown.push((everywhere, habit.id.clone()));
     }
     (text, shown)

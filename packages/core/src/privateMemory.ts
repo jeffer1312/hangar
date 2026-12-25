@@ -522,7 +522,7 @@ function activityParts(item: MemoryActivityItem): { lead: string; rest: string }
   }
 }
 
-/** Hábitos aprendidos com o que se repete: `GET` e `POST /api/memory/habits`, só do dono. */
+/** Hábitos aprendidos com o que o dono pede: `GET` e `POST /api/memory/habits`, só do dono. */
 export type MemoryHabitsEngine = { kind: 'openrouter'; model: string } | { kind: 'claude' } | { kind: 'writer' };
 export interface MemoryHabit {
   /** Id do projeto, ou `global`. */
@@ -535,7 +535,7 @@ export interface MemoryHabit {
   state: 'watching' | 'active';
   /** De 0 a 1. */
   confidence: number;
-  count: number;
+  /** Conversas em que o dono disse. */
   sessions: number;
   quote: string | null;
   /** Segundos Unix. */

@@ -1093,7 +1093,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Hábito vem do que o dono pede, nunca do que o agente repete, e vale sem ele aprovar nada.** `hangar-memory/src/habits*` e
   `hangar-memory-service/src/memory/habits.rs`: o modelo cita as linhas, e o código só aceita as que são mensagem do dono. Regra
   permanente vale na primeira vez, desde que o modelo copie as palavras que a tornam permanente ("sempre", "para de") e elas
-  estejam mesmo na mensagem; pedido comum vale na segunda conversa. O que serve a qualquer projeto já nasce em todos. Nascem
+  estejam mesmo na mensagem, curta e sem contar texto colado; pedido comum vale na segunda conversa. O que serve a qualquer projeto já nasce em todos, e sai quando o projeto de origem é esquecido. Conversa compartilhada não ensina: ela não diz quem escreveu. Nascem
   desligados, por máquina, em `memory/habits/` (fora da réplica, do Sonho e do export). Só sai o corte: mensagem do dono, começo do
   comando e do erro, mascarados; resultado que deu certo, conteúdo gravado (patch, heredoc, `python -c`), recado de outra sessão e texto de
   tarefa agendada nunca saem. Até doze entram na abertura com o gatilho, no mesmo teto dela. As filhas contam com a conversa que
@@ -11090,6 +11090,9 @@ Medido com as mensagens dele de três dias, no DeepSeek Flash, por um roteiro qu
 | resposta sim ou não do modelo | 78, com pedido de momento no meio ("não aumente o CPU") |
 | palavras copiadas da mensagem, conferidas | 41, muitas repetidas |
 | até oito palavras, e comparar com os conhecidos antes de criar | 18 |
+| o mesmo, sem texto colado e sem aceitar a mensagem inteira como prova (a que ficou) | 23; uma fraca, tirada de um desabafo |
+
+As rodadas variam entre si, porque o modelo não responde igual duas vezes: a diferença entre 18 e 23 não mede a última regra.
 
 O peso do projeto na escolha caiu de 0,25 para 0,1, para a regra que vale em todo lugar não perder a vaga. O que se perde: o erro
 que o agente resolve sempre do mesmo jeito não vira hábito se o dono não falar dele.

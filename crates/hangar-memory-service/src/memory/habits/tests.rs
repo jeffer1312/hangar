@@ -55,8 +55,8 @@ fn children_of_one_task_are_the_same_conversation() {
     let row = |name: &str, parent: Option<&str>| serde_json::from_value::<hangar_api::session::SessionRow>(
         serde_json::json!({"name": name, "jsonl": format!("/{name}.jsonl"), "linked_by": parent})).unwrap();
     let rows = [row("mae", None), row("f1", Some("mae")), row("f2", Some("mae")), row("neta", Some("f1")), row("outra", None), row("longe", Some("pc::x"))];
-    assert_eq!([0, 1, 2, 3].map(|i| thread(&rows[i], &rows)), ["/mae.jsonl"; 4]);
-    assert_eq!([4, 5].map(|i| thread(&rows[i], &rows)), ["/outra.jsonl", "pc::x"]);
+    assert_eq!([0, 1, 2, 3].map(|i| thread(&rows[i], &rows)), ["mae.jsonl"; 4]);
+    assert_eq!([4, 5].map(|i| thread(&rows[i], &rows)), ["outra.jsonl", "pc::x"]);
     let looped = [row("a", Some("b")), row("b", Some("a"))];
     assert!(!thread(&looped[0], &looped).is_empty());
 }

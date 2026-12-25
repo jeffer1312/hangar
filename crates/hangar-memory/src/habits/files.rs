@@ -64,6 +64,9 @@ pub struct Cursor {
     /// Na sessão filha, a conversa que a abriu: fica a mesma quando o pai fecha ou limpa a dele.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    /// Já foi compartilhada: a conversa não diz quem escreveu cada mensagem, então não se aprende mais com ela.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -117,7 +120,11 @@ pub fn ledger(memory_root: &Path) -> Result<Ledger, Error> { load(&home(memory_r
 
 pub fn set_ledger(memory_root: &Path, value: &Ledger) -> Result<(), Error> { store(&home(memory_root).join("ledger.json"), value) }
 
-pub fn book(memory_root: &Path, place: &str) -> Result<Book, Error> { load(&place_file(memory_root, "books", place, "json")?) }
+pub fn book(memory_root: &Path, place: &str) -> Result<Book, Error> {
+    let mut book: Book = load(&place_file(memory_root, "books", place, "json")?)?;
+    book.habits.retain(|h| h.dismissed || h.from_owner());
+    Ok(book)
+}
 
 pub fn set_book(memory_root: &Path, place: &str, value: &Book) -> Result<(), Error> {
     store(&place_file(memory_root, "books", place, "json")?, value)
@@ -238,6 +245,10 @@ pub fn forget(memory_root: &Path, project: &str) -> Result<(), Error> {
     locked(memory_root, || {
         crate::settings::remove_if_present(&place_file(memory_root, "books", project, "json")?)?;
         set_queue(memory_root, project, &[])?;
+        let mut global = book(memory_root, GLOBAL)?;
+        let before = global.habits.len();
+        global.habits.retain(|h| h.origin.as_deref() != Some(project));
+        if global.habits.len() != before { set_book(memory_root, GLOBAL, &global)?; }
         // Ilegível, não guarda nada do projeto que dê para tirar.
         if let Ok(mut state) = ledger(memory_root) && state.analyzed.remove(project).is_some() { set_ledger(memory_root, &state)?; }
         Ok(())

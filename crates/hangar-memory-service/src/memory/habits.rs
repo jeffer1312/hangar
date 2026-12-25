@@ -12,7 +12,7 @@ use axum::response::Response;
 use hangar_api::chat::{ChatEvent, ChatKind};
 use hangar_api::session::SessionRow;
 use hangar_core::http::json_response;
-use hangar_memory::habits::digest::Digest;
+use hangar_memory::habits::digest::{Digest, What};
 use hangar_memory::habits::files::{self, Choice, Cursor, Engine, GLOBAL};
 use hangar_memory::habits::{self, ACTION_CHARS, BATCH_CHARS, Book, Habit, INTERVAL_S, MAX_LINES, MIN_LINES, TRIGGER_CHARS, one_line, reply, skill};
 use hangar_memory::{Error, forget, project, settings};
@@ -126,7 +126,8 @@ fn thread(row: &SessionRow, rows: &[SessionRow]) -> String {
         let Some(found) = rows.iter().find(|r| r.name == parent) else { return parent.to_owned() };
         top = found;
     }
-    top.jsonl.clone().unwrap_or_else(|| top.name.clone())
+    // Só o nome do arquivo: trocar a sessão de conta muda a pasta, e a conversa é a mesma.
+    top.jsonl.as_deref().and_then(|path| std::path::Path::new(path).file_name()).map_or_else(|| top.name.clone(), |file| file.to_string_lossy().into_owned())
 }
 
 impl Seen {
@@ -237,6 +238,7 @@ impl Reader {
             let request = transcript_info(&row).history_request(None).ok_or(Error::NotFound)?;
             let mut reading = Reading::new(&known, from, request.jsonl.to_string_lossy().into_owned(), &thread, prompts, prefixes);
             reading.cursor.thread = child.then_some(thread);
+            reading.cursor.shared |= row.shared;
             // Arquivo trocado ou regravado menor: relê do começo, e a hora do que já foi lido separa o novo.
             let size = std::fs::metadata(&request.jsonl)?.len();
             let start = if known.path == reading.cursor.path && known.offset <= size { known.offset } else { 0 };
@@ -247,7 +249,7 @@ impl Reader {
             settings::with_enabled(&dir, generation, |root| files::locked(root, || {
                 let current = files::choice(root)?;
                 if !current.enabled || current.since != enabled_at || forget::forgotten(root, &project)? { return Err(Error::Disabled); }
-                files::append(root, &project, &reading.digest.lines)?;
+                if !reading.cursor.shared { files::append(root, &project, &reading.digest.lines)?; }
                 files::set_cursor(root, &key, &reading.cursor)
             }))
         }).await
@@ -326,6 +328,11 @@ async fn analyze_due(st: &Arc<MemoryState>, memory: &settings::Settings, choice:
             let mut chars = 0;
             let fits = lines.iter().take(MAX_LINES).take_while(|l| { chars += l.text.len(); chars <= BATCH_CHARS }).count();
             lines.truncate(fits);
+            // Só comando do agente: não há pedido do dono para achar, e a chamada seria paga.
+            if !lines.iter().any(|l| l.what == What::User) {
+                files::locked(&root, || files::consume(&root, &project, &lines))?;
+                continue;
+            }
             due.push((project, lines));
         }
         Ok(due)
@@ -381,7 +388,7 @@ async fn analyze(st: &Arc<MemoryState>, memory: &settings::Settings, choice: &Ch
             Ok(found) => {
                 let (mut own, mut global) = (files::book(root, &id)?, files::book(root, GLOBAL)?);
                 let before = global.clone();
-                reply::apply(&mut own, &mut global, found, &lines, now());
+                reply::apply(&id, &mut own, &mut global, found, &lines, now());
                 files::set_book(root, &id, &own)?;
                 if global != before { files::set_book(root, GLOBAL, &global)?; }
                 files::consume(root, &id, &lines)?;
@@ -508,6 +515,7 @@ fn change(root: &Path, skills: &Path, action: Action) -> Result<Option<Value>, E
             let at = own.habits.iter().position(|h| h.id == id && !h.dismissed).ok_or(Error::NotFound)?;
             let mut habit = own.habits.remove(at);
             habit.approved = true;
+            habit.origin = Some(place.clone());
             if let Some(old) = global.habits.iter().position(|h| h.id == id) {
                 let old = global.habits.remove(old);
                 habit.delivered += old.delivered;
@@ -561,6 +569,7 @@ async fn view(st: &Arc<MemoryState>) -> Result<Value, Error> {
             let label = if place == GLOBAL { Value::Null } else { json!(project::label(&root, place)) };
             for habit in book.live() {
                 let others = spread.get(habit.id.as_str()).copied().unwrap_or(0) - usize::from(place != GLOBAL);
+                // `count` repete `sessions`: o app já instalado não abre a página sem ele.
                 listed.push(json!({
                     "place": place, "project": label, "id": habit.id, "trigger": habit.trigger, "text": habit.action,
                     "state": habit.state(now), "confidence": habit.confidence(now), "count": habit.said.len(), "sessions": habit.said.len(),

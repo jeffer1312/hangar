@@ -93,7 +93,10 @@ fn said<'a>(numbers: &[usize], lines: &'a [Line]) -> Vec<&'a Line> {
         .filter_map(|n| lines.get(n.checked_sub(1)?)).filter(|l| l.what == What::User).collect()
 }
 
+/// O pedido ao modelo diz seis; a folga é para a palavra que ele copia a mais.
 const RULE_WORDS: usize = 8;
+/// Mensagem maior costuma trazer texto de outra pessoa colado: não vira regra de primeira.
+const RULE_MESSAGE_CHARS: usize = 600;
 
 /// As palavras que tornam o pedido permanente estão mesmo na mensagem: o modelo não decide isso sozinho.
 fn standing(rule: &str, said: &[&Line]) -> bool {
@@ -101,7 +104,9 @@ fn standing(rule: &str, said: &[&Line]) -> bool {
     let rule = plain(rule);
     // A frase inteira copiada não aponta o que a torna permanente.
     if rule.split(' ').count() > RULE_WORDS { return false; }
-    rule.chars().filter(|c| c.is_alphanumeric()).count() >= 4 && said.iter().any(|l| plain(&l.text).contains(&rule))
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count();
+    letters(&rule) >= 4 && said.iter().map(|l| plain(&l.text))
+        .any(|text| text.chars().count() <= RULE_MESSAGE_CHARS && text.contains(&rule) && letters(&text) > letters(&rule))
 }
 
 fn hear(habit: &mut Habit, said: &[&Line], rule: &str, now: i64) {
@@ -113,6 +118,7 @@ fn hear(habit: &mut Habit, said: &[&Line], rule: &str, now: i64) {
         habit.quote = Some(one_line(&line.text, QUOTE_CHARS));
         if habit.said.len() < SESSIONS_KEPT { habit.said.insert(line.session.clone()); }
     }
+    habit.count = habit.said.len() as u32;
 }
 
 /// O do projeto vence o de todos.
@@ -120,8 +126,8 @@ fn known<'a>(project: &'a mut Book, global: &'a mut Book, id: &str) -> Option<&'
     match project.get_mut(id) { Some(habit) => Some(habit), None => global.get_mut(id) }
 }
 
-/// Soma a resposta aos hábitos do projeto e aos de todos.
-pub fn apply(project: &mut Book, global: &mut Book, reply: Reply, lines: &[Line], now: i64) {
+/// Soma a resposta aos hábitos do projeto `place` e aos de todos.
+pub fn apply(place: &str, project: &mut Book, global: &mut Book, reply: Reply, lines: &[Line], now: i64) {
     // Contrariado e pedido no mesmo lote vale como contrariado.
     let mut done = BTreeSet::new();
     for item in reply.against {
@@ -149,8 +155,8 @@ pub fn apply(project: &mut Book, global: &mut Book, reply: Reply, lines: &[Line]
         if trigger.is_empty() || action.is_empty() { continue; }
         let mut habit = Habit { id, trigger, action, ..Default::default() };
         hear(&mut habit, &said, &item.rule, now);
-        if item.everywhere { global.habits.push(habit); } else { project.habits.push(habit); }
+        if item.everywhere { global.habits.push(Habit { origin: Some(place.to_owned()), ..habit }); } else { project.habits.push(habit); }
     }
-    project.trim();
-    global.trim();
+    project.trim(now);
+    global.trim(now);
 }
