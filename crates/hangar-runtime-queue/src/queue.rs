@@ -1662,7 +1662,7 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
                 Ok(index)=>{
                     // A tela mostra a linha sem o envelope da troca: a edição dela não pode apagá-lo.
                     let before=state.rows[index]["text"].as_str().unwrap_or_default();
-                    let text=hangar_core::handoff::quote_notices(&text).into_owned()+&hangar_core::handoff::notices_of(before);
+                    let text=hangar_core::handoff::keep_notices(before,&text);
                     let kept=hangar_core::handoff::leading_envelopes(before);
                     let text=if !kept.is_empty() && hangar_core::handoff::leading_envelopes(&text).is_empty() { format!("{kept}{text}") } else { text };
                     state.rows[index]["text"]=json!(text);

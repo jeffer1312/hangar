@@ -1236,18 +1236,23 @@ fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool, 
     true
 }
 
-/// A conversa sem os turnos que os avisos guardados abriram no fim e em que a filha só respondeu a eles. Com ferramenta no turno
-/// ela retomou o trabalho, e com pergunta ou falha a fala interessa ao pai: esses ficam.
-fn before_notices(events: &[ChatEvent]) -> &[ChatEvent] {
+/// A conversa até a resposta que vale para quem pediu. Saem do fim os turnos que os avisos guardados abriram e em que a filha só
+/// respondeu a eles, porque a resposta do pedido é a de antes. Eles ficam se ela usou ferramenta (retomou o trabalho), se a fala
+/// pergunta ou conta falha, ou se a de antes só dizia que ela ainda trabalhava: aí a de agora é o resultado.
+pub(crate) fn answered<'a>(link: Option<&LinkReturn>, events: &'a [ChatEvent]) -> &'a [ChatEvent] {
     let mut events = events;
     while let Some(at) = events.iter().rposition(|e| e.kind == ChatKind::UserMsg)
         && events[at].text.as_deref().is_some_and(notice_hold::opens_turn)
         && !events[at..].iter().any(|e| matches!(e.kind, ChatKind::ToolUse | ChatKind::ToolResult)
             || e.text.as_deref().is_some_and(|text| e.kind == ChatKind::AssistantMsg && (notice_hold::needs_answer(text) || notice_hold::tells_failure(text))))
-        && final_answer(&events[..at]).is_some_and(|(before, _)|
-            !api_error(before) && !hangar_delegation::coord_marker::is_coord_only_reply(before.text.as_deref().unwrap_or_default()))
+        && let Some((before, asked)) = final_answer(&events[..at])
     {
+        let text = before.text.as_deref().unwrap_or_default();
+        if api_error(before) || hangar_delegation::coord_marker::is_coord_only_reply(text) { break; }
+        let returned = link.filter(|link| link.returned_key.as_deref() == Some(answer_key(before, asked).as_str()));
+        if returned.map_or_else(|| says_it_continues(text), |link| link.returned_partial) { break; }
         events = &events[..at];
+        if returned.is_some() { break; }
     }
     events
 }
@@ -1277,9 +1282,7 @@ fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
         return Err(Refusal::NotAsked);
     }
     let returned = |key: &str| c.link.as_ref().and_then(|l| l.returned_key.as_deref()) == Some(key);
-    // A resposta de antes dos avisos é a do pedido, e volta se ainda não voltou. Se dela só voltou que a filha ainda trabalhava, a
-    // de agora é a final.
-    let events = if c.link.as_ref().is_some_and(|l| l.returned_partial) { &turn.events[..] } else { before_notices(&turn.events) };
+    let events = answered(c.link.as_ref(), &turn.events);
     let Some((answer, asked)) = final_answer(events) else {
         let key = unanswered_key(events);
         return Err(if returned(&key) { Refusal::AlreadyReturned } else { Refusal::NoAnswer(key) });
@@ -1296,7 +1299,9 @@ fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
     let at = answer.ts.filter(|&t| t != 0.0).or(c.last_reply_at).unwrap_or(0.0);
     if c.now - at >= MAX_AGE { return Err(Refusal::TooOld); }
     // `before_link` olhou a hora da última fala, que aqui é a dos avisos.
-    if events.len() < turn.events.len() && c.link.as_ref().is_some_and(|link| at <= link.linked_at) { return Err(Refusal::NotAsked); }
+    if events.len() < turn.events.len() && c.link.as_ref().is_some_and(|link| at <= link.linked_at) && (strict || !first_turn(turn)) {
+        return Err(Refusal::NotAsked);
+    }
     Ok((answer.text.as_deref().unwrap_or_default(), key))
 }
 
@@ -1622,8 +1627,8 @@ async fn give_back(st: &Arc<AppState>, row: &SessionRow, check: &Check<'_>, repl
     if let Some((code, reason)) = dropped { report(st, child, code, reason, ""); }
     if dropped == Some(RATE_LIMITED) && !rate.notice_once(child, Instant::now()) { return Outcome::Done; }
     // Com trabalho ainda rodando na filha e ela dizendo que espera, esta não é a resposta final: a próxima é.
-    let notice = dropped.is_none() && says_it_continues(&reply.text) && !notice_hold::needs_answer(&reply.text) && !notice_hold::tells_failure(&reply.text)
-        && super::idle_parent::running(st, row).await == Some(true);
+    let working = dropped.is_none() && says_it_continues(&reply.text) && super::idle_parent::running(st, row).await == Some(true);
+    let notice = working && !notice_hold::needs_answer(&reply.text) && !notice_hold::tells_failure(&reply.text);
     match deliver(st, check.parent, &reply, notice).await {
         Sent::Yes => count(child, check, delivered_result(dropped), false),
         Sent::Maybe => {
@@ -1648,7 +1653,7 @@ async fn give_back(st: &Arc<AppState>, row: &SessionRow, check: &Check<'_>, repl
             entry.returned_at = Some(reply_at);
             entry.returned_key = Some(key);
             entry.returned_notice = instead;
-            entry.returned_partial = notice;
+            entry.returned_partial = working;
         }
     })).await;
     if let Err(e) = written {
@@ -1933,7 +1938,14 @@ mod tests {
         let mut building = asked("[de: pai] faz isso");
         *building.last_mut().unwrap() = ev(ChatKind::AssistantMsg, "Compilando; aguardo terminar.");
         building.extend([flush(), ev(ChatKind::AssistantMsg, "Build pronta")]);
-        assert_eq!(decide(&returned(true), &turn(building, false)).map(|(a, _)| a), Ok("Build pronta"), "o que o pai teve até ali não era o final");
+        let key = reply_key(&building[..building.len() - 2]);
+        let partial = Check { link: Some(LinkReturn { returned_key: Some(key), returned_partial: true, ..check().link.unwrap() }), ..check() };
+        for check in [&partial, &check()] {
+            assert_eq!(decide(check, &turn(building.clone(), false)).map(|(a, _)| a), Ok("Build pronta"), "o que o pai teve até ali não era o final");
+        }
+        let done = LinkReturn { returned_key: Some(reply_key(&building)), ..check().link.unwrap() };
+        building.extend([flush(), ev(ChatKind::AssistantMsg, "Nada a fazer.")]);
+        assert_eq!(final_answer(super::answered(Some(&done), &building)).unwrap().0.text.as_deref(), Some("Build pronta"), "o que veio depois dela só responde aos avisos");
         let mut resumed = asked("[de: pai] faz isso");
         resumed.extend([flush(), ev(ChatKind::ToolUse, ""), ev(ChatKind::ToolResult, ""), ev(ChatKind::AssistantMsg, "o marco liberou, terminei")]);
         assert!(decide(&check(), &turn(resumed, false)).is_ok(), "retomou o trabalho");

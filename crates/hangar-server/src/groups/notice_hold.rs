@@ -103,8 +103,10 @@ pub(super) fn needs_answer(text: &str) -> bool {
 pub(super) fn tells_failure(text: &str) -> bool {
     static FAILED: LazyLock<regex::Regex> = LazyLock::new(|| regex(
         r"(?i)\b(?:falhou|falharam|quebrou|quebrad[oa]s?|vermelh[oa]s?|urgente|failed|broken)\b"));
-    static NONE_FAILED: LazyLock<regex::Regex> = LazyLock::new(|| regex(
-        r"(?i)\b(?:0|zero|nada|nenhum\w*|não|sem|no|none|never|nunca)(?:\s+[\w`*#]+){0,3}?\s+(?:falhou|falharam|quebrou|quebrad[oa]s?|failed|broken)\b"));
+    // Só o que vem colado ao verbo: "no CI falhou" e "não sei por que falhou" contam a falha.
+    static NONE_FAILED: LazyLock<regex::Regex> = LazyLock::new(|| regex(concat!(
+        r"(?i)(?:^|[^\w.,])(?:(?:0|zero)(?: (?:de|of|em) \d+)?(?: testes?| tests?)?|nenhum\w*(?: \w+)?|nada|não|no tests?|none|nothing)",
+        r" (?:falhou|falharam|quebrou|quebrad[oa]s?|failed|broken)\b")));
     FAILED.is_match(text) && FAILED.is_match(&NONE_FAILED.replace_all(text, ""))
 }
 
@@ -120,6 +122,7 @@ fn is_notice(name: &str, text: &str, automatic: bool, declared: bool) -> bool {
 /// Guarda o aviso e o mostra na conversa; `None` = não é aviso, ou não deu para guardar e mostrar: segue o caminho comum.
 pub(crate) async fn hold(st: &AppState, name: &str, text: &str, automatic: bool, counted: bool, declared: bool) -> Option<((StatusCode, Value), String)> {
     if text.trim_start().starts_with('/') || !is_notice(name, text, automatic, declared) { return None; }
+    let text = &*hangar_core::handoff::quote_notices(text);
     let Ok(Ok(Some(row))) = tokio::time::timeout(crate::locate::LOCATE_TIMEOUT, st.list.find_row(name)).await else { return None };
     // Na orquestração cada papel anda pelo recado que recebe.
     if crate::list::reply::orq_role(&row, &crate::list::hub::current_orq_groups(st)) { return None; }
@@ -169,10 +172,13 @@ impl Carried {
     }
 }
 
+/// Os textos que o servidor montou e está entregando: o começo deles, qualquer um digita.
+static FLUSHING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// Junta à mensagem os avisos guardados da sessão. Comando de barra e de shell (`!`) não levam nada.
 pub(crate) async fn attach(st: &AppState, name: &str, text: &str) -> (String, Carried) {
     // O turno só dos avisos já vem com eles.
-    if is_flush(text) { return (text.to_owned(), Carried::default()); }
+    if is_flush(text) && FLUSHING.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|own| own == text) { return (text.to_owned(), Carried::default()); }
     let text = hangar_core::handoff::quote_notices(text).into_owned();
     if text.trim().is_empty() || text.trim_start().starts_with(['/', '!']) { return (text, Carried::default()); }
     let (dir, to) = (st.hangar_dir.clone(), name.to_owned());
@@ -237,7 +243,9 @@ pub(super) async fn flush(st: &AppState, name: &str, why: Flush) -> bool {
     };
     let (text, carried) = with_notices(st, name, text).await;
     if carried.is_empty() { return true; }
+    FLUSHING.lock().unwrap_or_else(PoisonError::into_inner).push(text.clone());
     let entered = child_hold::enter(st, name, &text, false, false, &crate::mods::state::random_hex(16)).await == Outcome::Done;
+    FLUSHING.lock().unwrap_or_else(PoisonError::into_inner).retain(|own| *own != text);
     if entered { carried.delivered(st, name).await; }
     entered
 }
@@ -284,7 +292,8 @@ mod tests {
     fn a_count_of_zero_failures_is_not_a_failure() {
         for (text, fails) in [("90 testes passaram, 0 falharam", false), ("90 passed; 0 failed", false), ("0 de 90 falharam", false), ("Nenhum teste falhou", false),
             ("nada quebrou", false), ("A build falhou; sigo aguardando a suíte.", true), ("Nenhum teste passou e 3 falharam", true),
-            ("Não rodou porque a build falhou", true)] {
+            ("Não rodou porque a build falhou", true), ("a build no CI falhou", true), ("não sei por que falhou", true), ("0 ignorados e 3 falharam", true),
+            ("a versão 4.0 falhou", true), ("nenhuma build falhou", false), ("no tests failed", false)] {
             assert_eq!(tells_failure(text), fails, "{text}");
         }
     }

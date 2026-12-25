@@ -3947,22 +3947,24 @@ where
         }
         None => (fallback_events(row.is_some()).await?, true),
     };
+    let dir = st.hangar_dir.clone();
+    let links = link_state::blocking(move || link_state::read(&dir))
+        .await
+        .map_err(|e| format!("child_status_returns_unreadable: link-returns.json ilegível ({:?})", e.kind()))?;
+    // A mesma escolha do retorno: a resposta que ele devolveu é a que se lê aqui.
+    let answered = link_return::answered(links.get(alvo), &events);
     let busy = row.is_some_and(|r| matches!(r.state.as_str(), "working" | "awaiting_input"));
     let answer = if busy {
         None
     } else {
-        link_return::final_answer(&events).map(|(e, _)| e.text.clone().unwrap_or_default())
+        link_return::final_answer(answered).map(|(e, _)| e.text.clone().unwrap_or_default())
     };
-    let key = link_return::reply_key(&events);
+    let key = link_return::reply_key(answered);
     if let Some(asked) = answer_key.filter(|k| !k.is_empty())
         && (answer.is_none() || asked != key)
     {
         return Err(format!("child_status_cursor_expired: a resposta de '{alvo}' mudou desde a página lida; recomece sem offset"));
     }
-    let dir = st.hangar_dir.clone();
-    let links = link_state::blocking(move || link_state::read(&dir))
-        .await
-        .map_err(|e| format!("child_status_returns_unreadable: link-returns.json ilegível ({:?})", e.kind()))?;
     let returned = returned_text(links.get(alvo), &key);
     let unchecked = (!checked).then(|| link_return::unchecked_key(&events));
     let notified = notified_instead(links.get(alvo), &key, unchecked.as_deref());
