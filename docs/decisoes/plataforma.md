@@ -1687,7 +1687,9 @@ O Arquivo procura, para cada conversa, o índice que diz se ela veio de uma tran
 arquivo ausente como troca em andamento e espera 50 ms no Windows: uma vez por conversa do Claude e duas por
 conversa do Codex. Medido no mesmo runner `windows-latest` (run 51814202081), 200 consultas a índice ausente levavam
 10,2 s e passaram a 3,3 ms; no Linux, 0,5 ms antes e depois. A medição é da consulta, não da rota inteira. A trava vale
-dentro do processo, o que basta porque só o servidor grava esses índices.
+dentro do processo. Com dois servidores na mesma pasta de usuário, no Windows, a consulta feita no instante em que o outro
+troca o índice da mesma conversa pode não o achar: a conversa aparece como não transferida ou, se estiver sendo transferida
+de novo ali, sai sem o histórico anterior. Aceito, porque exige os dois mexendo na mesma conversa no mesmo instante.
 
 ## Duelo de layout é rodada às cegas e sem nota (23/12/2026)
 
