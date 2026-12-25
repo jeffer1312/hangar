@@ -1090,15 +1090,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   com quem quiser e ela segue igual ([motivo](#compartilhar-conversa-que-recebeu-memória-15122026)). A revisão do Sonho na beta usa somente o acervo
   local de projetos habilitados, em vez do destino Claude descrito a seguir.
   [Contrato e provas](#memória-privada-do-hangar-13122026).
-- **Os hábitos contam repetição, e quem conta é o Hangar, não o modelo.** `hangar-memory/src/habits*` e `hangar-memory-service/src/memory/habits.rs`:
-  o modelo só cita os números das linhas do lote, e a contagem, a confiança e a gravação são daqui. Nascem desligados,
-  por máquina, em `memory/habits/` (fora da réplica, do Sonho e do export). Só sai o corte: mensagem do dono, começo do
+- **Hábito vem do que o dono pede, nunca do que o agente repete, e vale sem ele aprovar nada.** `hangar-memory/src/habits*` e
+  `hangar-memory-service/src/memory/habits.rs`: o modelo cita as linhas, e o código só aceita as que são mensagem do dono. Regra
+  permanente vale na primeira vez, desde que o modelo copie as palavras que a tornam permanente ("sempre", "para de") e elas
+  estejam mesmo na mensagem; pedido comum vale na segunda conversa. O que serve a qualquer projeto já nasce em todos. Nascem
+  desligados, por máquina, em `memory/habits/` (fora da réplica, do Sonho e do export). Só sai o corte: mensagem do dono, começo do
   comando e do erro, mascarados; resultado que deu certo, conteúdo gravado (patch, heredoc, `python -c`), recado de outra sessão e texto de
-  tarefa agendada nunca saem. Hábito com 0,7 ou
-  mais entra na abertura com o gatilho, até seis, no mesmo teto dela. Só chega a 0,7 com três conversas distintas (duas, se a
-  pessoa disse nas duas; nenhuma, se ela mandou valer); as filhas contam com a conversa
-  que as abriu, guardada na posição de leitura; padrão com ticket ou caminho temporário de verdade não é gravado. Skill só é gravada depois de o dono ver o rascunho,
-  e nunca troca uma existente. [Motivo](#hábitos-aprendidos-com-o-que-se-repete-24122026).
+  tarefa agendada nunca saem. Até doze entram na abertura com o gatilho, no mesmo teto dela. As filhas contam com a conversa que
+  as abriu, guardada na posição de leitura. "Valer já" e a skill continuam opcionais; skill só é gravada depois de o dono ver o
+  rascunho, e nunca troca uma existente. [Motivo](#hábitos-só-do-que-o-dono-pede-25122026).
 - **O sonho da memória é do Rust (`hangar-dream` + `dream/` no `hangar-memory-service`); uma máquina sonha por
   todas.** Ela é a `machine` de `~/.hangar/dream/config.json`, que guarda a chave e nunca entra na
   configuração compartilhada. O `claude -p` do sonho não herda `ANTHROPIC_*`/`CLAUDE_*` e só tem
@@ -11075,6 +11075,24 @@ confiança 0,7 e até seis por conversa. O código do Hangar é próprio. O que 
 Padrão: DeepSeek Flash pela OpenRouter, com provedor pelo menor preço e raciocínio desligado, e teto de US$ 5 por mês. O teto
 só existe na OpenRouter: conta de assinatura não tem custo em dólar. Por isso "O mesmo de Quem anota" só vale com conta: na API
 paga o gasto não chegaria ao teto.
+
+## Hábitos só do que o dono pede (25/12/2026)
+
+Substitui a contagem de repetições da seção acima. Depois de um dia de uso, 25 dos 26 hábitos que valiam eram comandos que o
+agente já repetia sozinho (ler arquivo com `sed`, `python3 -I`), e nenhuma fala do dono tinha chegado a valer: ela precisava de
+seis repetições. Pedir ao modelo, em texto, que ignorasse o jeito do agente não bastou; por isso o corte passou para o código.
+O dono também não quer aprovar nada: se depender de clique, ele não usa.
+
+Medido com as mensagens dele de três dias, no DeepSeek Flash, por um roteiro que repete a regra fora do servidor:
+
+| Regra permanente decidida por | Valendo |
+|---|---|
+| resposta sim ou não do modelo | 78, com pedido de momento no meio ("não aumente o CPU") |
+| palavras copiadas da mensagem, conferidas | 41, muitas repetidas |
+| até oito palavras, e comparar com os conhecidos antes de criar | 18 |
+
+O peso do projeto na escolha caiu de 0,25 para 0,1, para a regra que vale em todo lugar não perder a vaga. O que se perde: o erro
+que o agente resolve sempre do mesmo jeito não vira hábito se o dono não falar dele.
 
 ## Custo na linha da lista sem reabrir o índice (25/12/2026)
 

@@ -510,9 +510,9 @@ fn change(root: &Path, skills: &Path, action: Action) -> Result<Option<Value>, E
             habit.approved = true;
             if let Some(old) = global.habits.iter().position(|h| h.id == id) {
                 let old = global.habits.remove(old);
-                habit.count = habit.count.saturating_add(old.count);
                 habit.delivered += old.delivered;
-                habit.sessions.extend(old.sessions);
+                habit.said.extend(old.said);
+                habit.rule |= old.rule;
             }
             global.habits.push(habit);
             // O global primeiro: uma queda no meio deixa o hábito nos dois, nunca em nenhum.
@@ -559,11 +559,11 @@ async fn view(st: &Arc<MemoryState>) -> Result<Value, Error> {
         }
         for (place, book) in &places {
             let label = if place == GLOBAL { Value::Null } else { json!(project::label(&root, place)) };
-            for habit in book.live().filter(|h| h.state(now) != habits::State::Candidate) {
+            for habit in book.live() {
                 let others = spread.get(habit.id.as_str()).copied().unwrap_or(0) - usize::from(place != GLOBAL);
                 listed.push(json!({
                     "place": place, "project": label, "id": habit.id, "trigger": habit.trigger, "text": habit.action,
-                    "state": habit.state(now), "confidence": habit.confidence(now), "count": habit.count, "sessions": habit.sessions.len(),
+                    "state": habit.state(now), "confidence": habit.confidence(now), "count": habit.said.len(), "sessions": habit.said.len(),
                     "quote": habit.quote, "last_seen": habit.last_seen, "delivered": habit.delivered, "other_projects": others,
                 }));
             }

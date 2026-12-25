@@ -10,8 +10,9 @@ use crate::Error;
 const DAY: i64 = 86_400;
 const NOW: i64 = 1_800_000_000;
 
-fn habit(id: &str, trigger: &str, action: &str, count: u32) -> Habit {
-    Habit { id: id.into(), trigger: trigger.into(), action: action.into(), count, last_seen: NOW, sessions: conversations(3), ..Default::default() }
+/// Pedido pelo dono em `times` conversas, sem ele dizer que é regra.
+fn habit(id: &str, trigger: &str, action: &str, times: usize) -> Habit {
+    Habit { id: id.into(), trigger: trigger.into(), action: action.into(), last_seen: NOW, said: conversations(times), ..Default::default() }
 }
 
 fn conversations(n: usize) -> BTreeSet<String> { (0..n).map(|i| format!("s{i}")).collect() }
@@ -96,84 +97,72 @@ fn a_codex_patch_sends_only_the_files() {
 }
 
 #[test]
-fn repetition_raises_the_confidence_and_time_or_opposition_lowers_it() {
-    let state = |count| habit("a", "ao testar", "rodar x", count).state(NOW);
-    assert_eq!([state(2), state(3), state(5), state(6), state(11)],
-        [State::Candidate, State::Watching, State::Watching, State::Active, State::Active]);
-    let mut strong = habit("a", "ao testar", "rodar x", 6);
-    assert!(strong.confidence(NOW + 8 * 7 * DAY) < strong.confidence(NOW));
-    strong.against = 1;
-    assert_eq!(strong.state(NOW), State::Watching);
-    strong.approved = true;
-    assert_eq!(strong.state(NOW + 365 * DAY), State::Active);
+fn a_rule_holds_at_once_and_a_plain_request_in_the_second_conversation() {
+    let state = |times| habit("a", "ao testar", "rodar x", times).state(NOW);
+    assert_eq!([1, 2, 6].map(state), [State::Watching, State::Active, State::Active]);
+    let mut rule = Habit { rule: true, ..habit("a", "ao testar", "rodar x", 1) };
+    assert_eq!(rule.state(NOW), State::Active);
+    assert!(rule.confidence(NOW + 8 * 7 * DAY) < rule.confidence(NOW));
+    rule.against = 1;
+    assert_eq!(rule.state(NOW), State::Watching, "o dono contrariou");
+    rule.approved = true;
+    assert_eq!(rule.state(NOW + 365 * DAY), State::Active);
 }
 
 #[test]
-fn one_long_conversation_is_not_a_habit() {
-    let seen_in = |n, said| Habit { sessions: conversations(n), said: conversations(said), ..habit("a", "ao testar", "rodar x", 40) };
-    assert_eq!([1, 2, 3].map(|n| seen_in(n, 0).state(NOW)), [State::Watching, State::Watching, State::Active]);
-    assert_eq!([1, 2].map(|said| seen_in(2, said).state(NOW)), [State::Watching, State::Active], "a pessoa precisa ter dito nas duas");
-    let approved = Habit { approved: true, ..seen_in(1, 0) };
-    assert_eq!(approved.state(NOW), State::Active, "o dono mandou valer");
+fn what_only_the_agent_repeats_is_never_a_habit() {
+    let (mut own, mut global) = (Book::default(), Book::default());
+    let reply = || reply::parse(r#"{"seen":[{"id":"velho","lines":[1,2,3],"rule":"linha"}],"new":[{"id":"a","trigger":"t","action":"b","lines":[1,2,3],"rule":"linha"}]}"#).unwrap();
+    // Guardado pela regra antiga, só com comandos do agente.
+    let old: Book = serde_json::from_value(json!({"habits": [{"id": "velho", "trigger": "ao ler", "action": "usar sed", "count": 152,
+        "sessions": ["0123456789abcdef", "1123456789abcdef", "2123456789abcdef"], "quote": "Você é filha ligada", "last_seen": NOW, "delivered": 37}]})).unwrap();
+    own.habits.extend(old.habits);
+    assert!(own.live().next().is_none() && opening(&own, &global, &BTreeSet::new(), NOW).0.is_empty(), "sai antes da próxima análise");
+    for what in [What::Tool, What::Error] { reply::apply(&mut own, &mut global, reply(), &lines(3, what), NOW); }
+    assert!(own.habits.is_empty() && global.habits.is_empty());
 }
 
 #[test]
-fn conversations_counted_the_old_way_do_not_add_to_the_new_ones() {
-    let old: std::collections::BTreeSet<_> = ["0123456789ab", "ba9876543210", "abcdef012345"].map(String::from).into();
-    let mut own = Book { habits: vec![Habit { sessions: old.clone(), said: old, ..habit("a", "ao testar", "rodar x", 6) }] };
-    assert_eq!(own.habits[0].state(NOW), State::Watching, "já na abertura, antes da próxima análise");
-    let seen = r#"{"seen":[{"id":"a","lines":[1]}]}"#;
-    reply::apply(&mut own, &mut Book::default(), reply::parse(seen).unwrap(), &lines(1, What::Tool), NOW);
-    assert_eq!(own.get("a").unwrap().state(NOW), State::Watching);
-}
-
-#[test]
-fn a_ticket_or_a_temporary_file_never_becomes_a_habit() {
-    let learned = |action: &str, what| {
+fn a_rule_needs_the_words_the_person_wrote() {
+    let learned = |rule: &str| {
+        let batch = [Line { session: "s".into(), what: What::User, text: "eu já falei, SEMPRE  usa pnpm em vez do npm aqui".into() }];
         let mut own = Book::default();
-        let reply = json!({"new": [{"id": "a", "trigger": "ao testar", "action": action, "lines": [1]}]}).to_string();
-        reply::apply(&mut own, &mut Book::default(), reply::parse(&reply).unwrap(), &lines(1, what), NOW);
-        !own.habits.is_empty()
+        let reply = json!({"new": [{"id": "a", "trigger": "t", "action": "b", "lines": [1], "rule": rule}]}).to_string();
+        reply::apply(&mut own, &mut Book::default(), reply::parse(&reply).unwrap(), &batch, NOW);
+        own.get("a").unwrap().rule
     };
-    for action in ["usar bash /mnt/deposito/tmp/pm-21373-helm/ritmo.sh", "gravar o log em `/tmp/vw`", "seguir a PM-21373", "seguir a PM-123", r"executar C:\Users\ana\AppData\Local\Temp\passo.ps1"] { assert!(!learned(action, What::Tool), "{action}"); }
-    for action in ["criar a worktree em /mnt/deposito/tmp/<PM>", "gravar a saída em /tmp", "usar datas ISO-8601", "conferir o SHA-256", "seguir ECMA-262 e IEEE-754", "editar /work/loja/tmp/cache.rs", r"gravar em C:\Temp\%USERNAME%", "gravar em /tmp/.", "limpar /tmp/$USER", "salvar em windows-1252",
-        "limpar src/tmp/cache"] { assert!(learned(action, What::Tool), "{action}"); }
-    assert!(learned("usar a trava /tmp/build.lock", What::User), "a pessoa pediu");
-    let mut own = Book { habits: vec![habit("velho", "ao esperar", "rodar /tmp/x/ritmo.sh", 12), habit("bom", "ao testar", "rodar x", 6)] };
-    reply::apply(&mut own, &mut Book::default(), reply::Reply::default(), &[], NOW);
-    assert!(own.get("velho").is_none() && own.get("bom").is_some(), "o que já estava guardado também sai");
+    assert_eq!(["sempre usa", "nunca", "", "a", "eu já falei, sempre usa pnpm em vez do npm"].map(learned), [true, false, false, false, false]);
+}
+
+#[test]
+fn what_holds_everywhere_is_learned_for_every_project() {
+    let (mut own, mut global) = (Book::default(), Book::default());
+    let found = r#"{"new":[{"id":"short","trigger":"ao responder","action":"ser curto","lines":[1],"rule":"linha","everywhere":true},
+        {"id":"here","trigger":"ao publicar","action":"não abrir MR","lines":[2],"rule":"linha"}]}"#;
+    reply::apply(&mut own, &mut global, reply::parse(found).unwrap(), &lines(2, What::User), NOW);
+    assert_eq!((own.habits.len(), own.get("here").unwrap().state(NOW)), (1, State::Active));
+    assert_eq!((global.habits.len(), global.get("short").unwrap().state(NOW)), (1, State::Active));
 }
 
 #[test]
 fn only_real_lines_of_the_batch_are_counted() {
     let (mut own, mut global) = (Book::default(), Book::default());
-    let batch = lines(5, What::Tool);
     let found = reply::parse(r#"texto {"new":[{"id":"Run Tests","trigger":"ao testar","action":"rodar pnpm","lines":[1,1,2,0,99]}]} fim"#).unwrap();
-    reply::apply(&mut own, &mut global, found, &batch, NOW);
-    let habit = own.get("run-tests").unwrap();
-    assert_eq!((habit.count, habit.sessions.len()), (2, 2));
-}
-
-#[test]
-fn an_error_and_its_fix_side_by_side_are_one_occurrence() {
-    let batch: Vec<Line> = ["a", "a", "a", "a", "b"].map(|s| Line { session: s.into(), what: What::Tool, text: "x".into() }).into();
-    let mut own = Book::default();
-    let found = reply::parse(r#"{"new":[{"id":"a","trigger":"t","action":"b","lines":[1,2,4,5]}]}"#).unwrap();
-    reply::apply(&mut own, &mut Book::default(), found, &batch, NOW);
-    assert_eq!(own.get("a").unwrap().count, 3);
+    reply::apply(&mut own, &mut global, found, &lines(5, What::User), NOW);
+    assert_eq!(own.get("run-tests").unwrap().said.len(), 2);
 }
 
 #[test]
 fn batches_add_up_and_a_dismissed_habit_never_returns() {
-    let (mut own, mut global) = (Book { habits: vec![habit("a", "ao testar", "rodar x", 4)] }, Book::default());
-    let batch = lines(4, What::Tool);
+    let (mut own, mut global) = (Book { habits: vec![habit("a", "ao testar", "rodar x", 1)] }, Book::default());
+    let batch = lines(4, What::User);
     let seen = r#"{"seen":[{"id":"a","lines":[1,2]}]}"#;
     reply::apply(&mut own, &mut global, reply::parse(seen).unwrap(), &batch, NOW);
     assert_eq!(own.get("a").unwrap().state(NOW), State::Active);
     own.get_mut("a").unwrap().dismissed = true;
-    let again = r#"{"seen":[{"id":"a","lines":[3]}],"new":[{"id":"a","trigger":"t","action":"b","lines":[4]}]}"#;
+    let again = r#"{"seen":[{"id":"a","lines":[3]}],"new":[{"id":"a","trigger":"t","action":"b","lines":[4],"rule":"linha"}]}"#;
     reply::apply(&mut own, &mut global, reply::parse(again).unwrap(), &batch, NOW);
-    assert_eq!((own.habits.len(), own.live().count(), own.get("a").unwrap().count), (1, 0, 6));
+    assert_eq!((own.habits.len(), own.live().count(), own.get("a").unwrap().rule), (1, 0, false));
 }
 
 #[test]
@@ -192,11 +181,9 @@ fn a_reply_without_json_is_refused() {
 }
 
 #[test]
-fn the_opening_carries_the_trigger_and_at_most_six() {
-    let own = Book { habits: (0..8).map(|i| habit(&format!("h{i}"), "ao testar", &format!("fazer {i}"), 6)).collect() };
-    let mut weak = habit("fraco", "ao ver", "não entra", 3);
-    weak.last_seen = NOW;
-    let global = Book { habits: vec![habit("rust", "ao mexer em rust", "rodar o clippy", 20), weak] };
+fn the_opening_carries_the_trigger_and_has_a_ceiling() {
+    let own = Book { habits: (0..super::SHOWN_MAX).map(|i| habit(&format!("h{i:02}"), "ao testar", &format!("fazer {i}"), 2)).collect() };
+    let global = Book { habits: vec![habit("rust", "ao mexer em rust", "rodar o clippy", 20), habit("fraco", "ao ver", "não entra", 1)] };
     let (text, shown) = opening(&own, &global, &BTreeSet::from(["rust".to_owned()]), NOW);
     assert_eq!(shown.len(), super::SHOWN_MAX);
     assert_eq!(shown[0], (true, "rust".to_owned()));

@@ -44,7 +44,6 @@ struct Habit {
     text: String,
     state: String,
     confidence: f64,
-    count: u64,
     sessions: u64,
     quote: Option<String>,
     last_seen: i64,
@@ -111,7 +110,7 @@ fn place_name(project: Option<&str>) -> String { project.map_or_else(|| tr("habi
 
 /// De onde o hábito veio e se está sendo usado.
 fn evidence(habit: &Habit, now: chrono::DateTime<Local>) -> Vec<String> {
-    let mut lines = vec![tr("habits_count").replace("{n}", &habit.count.to_string()).replace("{sessoes}", &habit.sessions.to_string())];
+    let mut lines = vec![tr("habits_count").replace("{sessoes}", &habit.sessions.to_string())];
     if let Some(quote) = &habit.quote { lines.push(tr("habits_quote").replace("{texto}", quote)); }
     if habit.other_projects > 0 { lines.push(tr("habits_other_projects").replace("{n}", &habit.other_projects.to_string())); }
     if habit.state == "active" { lines.push(tr("habits_delivered").replace("{n}", &habit.delivered.to_string())); }
