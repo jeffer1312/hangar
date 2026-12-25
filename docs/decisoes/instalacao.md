@@ -622,6 +622,9 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   montar a configuração. Trocar só o `cacheStores` foi descartado: o `@expo/metro-config` 57.0.12 tem formato binário próprio,
   e fora do `os.tmpdir()` o `expo start --clear` apaga na hora, pasta por pasta, um cache que outra worktree pode estar gravando.
   No CI o cache segue no lugar padrão, de onde o workflow pode guardá-lo.
+- **Medido.** Os 7 testes de `install_root.rs` pelo `cargo-pinned test`, com `/tmp` em tmpfs: antes, o `/tmp` cresceu 1.101 MB
+  e a cópia ficou lá; depois, terminou do mesmo tamanho e nada sobrou em `/var/tmp`. No Metro, foi conferido só que a configuração passa o
+  `os.tmpdir()` para `/var/tmp`.
 - **Limites.** Só o `cargo-pinned test` troca o temporário: no `cargo` direto a cópia passa pelo `/tmp` enquanto o teste roda.
   As sobras antigas do `/tmp` saem no reinício ou apagadas à mão.
 
