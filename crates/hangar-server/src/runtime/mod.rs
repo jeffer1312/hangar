@@ -24,7 +24,6 @@ pub mod queue {
 
     pub use hangar_core::fs::{QueueRefusal, read_replaced, read_replaced_to_string};
     pub(crate) use hangar_core::{fs::{atomic_write, replace}, queue_row::row_waits};
-    pub(super) use hangar_core::fs::invalid;
     #[cfg(test)]
     pub(crate) use hangar_core::fs::atomic_write_inspected;
     pub use hangar_runtime_queue::{

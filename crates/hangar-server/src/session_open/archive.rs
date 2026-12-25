@@ -10,7 +10,7 @@ use super::{AgentProvider, OpenError, OpenFacts, SessionSpec};
 use crate::accounts::{AccountService, Provider};
 
 pub use hangar_archive_resume::{ArchiveBody, Found, Plan, Where, move_conversation};
-pub(crate) use hangar_archive_resume::{UUID, agy_found, codex_owner, header, kimi_jsonl, redirect};
+pub(crate) use hangar_archive_resume::{agy_found, codex_owner, header, kimi_jsonl, redirect};
 
 /// Os registros de conversa que só o servidor sabe ler.
 pub(crate) struct ServerRecords;
