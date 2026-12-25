@@ -106,12 +106,12 @@ fn execute(
         crate::command_capture::configure_strict_exec(&mut command, !user_environment)?;
     }
     #[cfg(windows)]
-    let mut tree = crate::terminal_process::CommandTree::configure_std(&mut command)?;
+    let mut tree = hangar_core::terminal_process::CommandTree::configure_std(&mut command)?;
     let deadline = Instant::now() + timeout;
     let mut child = command.spawn()?;
     #[cfg(windows)]
     if let Err(error) = tree.attach_std(&child) {
-        use crate::terminal_process::OwnedTree;
+        use hangar_core::terminal_process::OwnedTree;
         let _ = tree.terminate();
         let _ = child.kill();
         let _ = child.wait();
@@ -183,7 +183,7 @@ fn execute(
         kill_tree(&mut child);
         #[cfg(windows)]
         {
-            use crate::terminal_process::OwnedTree;
+            use hangar_core::terminal_process::OwnedTree;
             tree.terminate()?;
         }
         let _ = child.wait();
@@ -212,7 +212,7 @@ fn execute(
                 kill_tree(&mut child);
                 #[cfg(windows)]
                 {
-                    use crate::terminal_process::OwnedTree;
+                    use hangar_core::terminal_process::OwnedTree;
                     tree.terminate()?;
                 }
                 let _ = child.wait();

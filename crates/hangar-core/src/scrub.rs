@@ -59,7 +59,7 @@ impl Scrubber {
     }
 
     /// A casa e a `LOCALAPPDATA` do ambiente do servidor (nos testes, a casa de teste).
-    pub fn for_env(env: &crate::accounts::environment::AccountEnvironment) -> Self {
+    pub fn for_env(env: &crate::account_env::AccountEnvironment) -> Self {
         Self::new(Some(env.home.to_string_lossy().into_owned()), env.base.get("LOCALAPPDATA").cloned())
     }
 

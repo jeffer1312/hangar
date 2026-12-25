@@ -4,47 +4,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
+pub use hangar_core::command_line::split;
+use hangar_core::command_line::exit_code;
+
 pub const TIMEOUT: Duration = Duration::from_secs(600);
 pub const UNRUNNABLE: i64 = -404;
 const TAIL_CHARS: usize = 8 * 1024;
 
 /// O `str.strip()` do Python também tira os separadores `\x1c`–`\x1f`.
 pub fn py_space(c: char) -> bool { c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c) }
-
-/// `shlex.split` (POSIX, sem comentários). `escapes: false` é o Windows: a contrabarra é parte do
-/// caminho, nunca escape.
-pub fn split(cmd: &str, escapes: bool) -> Result<Vec<String>, &'static str> {
-    #[derive(Clone, Copy, PartialEq)]
-    enum S { Space, Word, Quote(char), Escape(Option<char>) }
-    let ws = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n');
-    let (mut out, mut token, mut quoted, mut state) = (Vec::new(), String::new(), false, S::Space);
-    for c in cmd.chars() {
-        state = match state {
-            S::Space | S::Word if ws(c) => {
-                if state == S::Word || quoted { out.push(std::mem::take(&mut token)); quoted = false; }
-                S::Space
-            }
-            S::Space | S::Word if c == '\\' && escapes => S::Escape(None),
-            S::Space | S::Word if c == '"' || c == '\'' => { quoted = true; S::Quote(c) }
-            S::Space | S::Word => { token.push(c); S::Word }
-            S::Quote(q) if c == q => S::Word,
-            S::Quote('"') if c == '\\' && escapes => S::Escape(Some('"')),
-            S::Quote(q) => { token.push(c); S::Quote(q) }
-            S::Escape(inside) => {
-                // Dentro de aspas duplas só `\"` e `\\` escapam; o resto guarda a contrabarra.
-                if inside.is_some_and(|q| c != '\\' && c != q) { token.push('\\'); }
-                token.push(c);
-                inside.map_or(S::Word, S::Quote)
-            }
-        };
-    }
-    match state {
-        S::Quote(_) => Err("No closing quotation"),
-        S::Escape(_) => Err("No escaped character"),
-        S::Word => { out.push(token); Ok(out) }
-        S::Space => { if quoted { out.push(token); } Ok(out) }
-    }
-}
 
 /// O texto do `OSError` do Python (`[Errno 2] No such file or directory: 'x'`).
 fn os_error(e: &std::io::Error, what: &str) -> String {
@@ -78,15 +46,6 @@ fn tail(text: &str) -> String {
     let n = text.chars().count();
     text.chars().skip(n.saturating_sub(TAIL_CHARS)).collect()
 }
-
-#[cfg(unix)]
-pub(crate) fn exit_code(status: std::process::ExitStatus) -> i64 {
-    use std::os::unix::process::ExitStatusExt;
-    status.code().map(i64::from).or_else(|| status.signal().map(|s| -i64::from(s))).unwrap_or(-1)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn exit_code(status: std::process::ExitStatus) -> i64 { status.code().map_or(-1, i64::from) }
 
 /// `(código, cauda)`. Estourado o prazo, o grupo inteiro do comando morre (netos incluídos) e volta
 /// `(124, "timeout Ns")`.

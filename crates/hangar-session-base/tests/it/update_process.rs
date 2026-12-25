@@ -3,7 +3,7 @@
 #[cfg(unix)]
 #[test]
 fn timeout_kills_its_descendants_without_touching_another_process() {
-    use hangar_server::update::process::{ProcessError, run};
+    use hangar_session_base::update::process::{ProcessError, run};
     use std::{process::Command, time::Duration};
     let cwd = tempfile::tempdir().unwrap();
     let mut outside = Command::new("sleep").arg("60").spawn().unwrap();
@@ -82,7 +82,7 @@ fn spawn_persistent_child_helper() {
 #[test]
 fn successful_command_preserves_its_detached_helper() {
     let cwd = tempfile::tempdir().unwrap();
-    let result = hangar_server::update::process::run(
+    let result = hangar_session_base::update::process::run(
         &[
             std::env::current_exe().unwrap().display().to_string(),
             "--exact".into(),
@@ -106,7 +106,7 @@ fn successful_command_preserves_its_detached_helper() {
 
 #[test]
 fn timed_out_command_stops_its_auxiliary() {
-    use hangar_server::update::process::{ProcessError, run_with_env};
+    use hangar_session_base::update::process::{ProcessError, run_with_env};
     let cwd = tempfile::tempdir().unwrap();
     let result = run_with_env(
         &[
