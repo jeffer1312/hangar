@@ -2046,6 +2046,8 @@ Os 406 executáveis de antes apareceram todos nos logs das partes do Linux, cada
   (`hangar-memory-service`) e de 168 para 77 s (`hangar-memory`). O disco D vem sem nomes curtos 8.3, que dois testes do
   `hangar-workspace` exigem, então o passo liga a geração.
 - **`rust-lld` no Windows não entrou:** a segunda compilação do `resto` caiu só de 211 para 160 s.
+- **Só a `it` grava o cache dos testes.** Ele traz as dependências do `hangar-server`; as que só o `resto` usa vêm do
+  sccache. Três cópias por sistema não caberiam nos 10 GB do repositório.
 - **macOS segue num job só:** a conta roda poucos Macs ao mesmo tempo, e as partes ficariam na fila.
 
 ## Servidor Linux e Windows em runs separados (25/11/2026)

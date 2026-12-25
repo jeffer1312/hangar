@@ -291,7 +291,7 @@ jobs:
         run: |
           for parte in $PARTES; do
             if [ ! -f "partes/$parte" ]; then
-              echo "::notice::$PLATFORM: a parte $parte dos testes não passou; o sistema não publica."
+              echo "::notice::$PLATFORM: sem a marca da parte $parte dos testes (falhou, foi cancelada ou expirou); o sistema não publica."
               exit 0
             fi
           done
