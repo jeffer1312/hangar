@@ -20,7 +20,7 @@ pub struct Context {
 
 /// Arquivo ausente é `Null`; ilegível, grande demais ou corrompido vira `code`, porque perder
 /// a autenticação calado faria a organização rodar com outra credencial.
-pub(super) fn read_json(path: &Path, code: &'static str) -> Result<Value, &'static str> {
+pub fn read_json(path: &Path, code: &'static str) -> Result<Value, &'static str> {
     let failed = |cause: &str| {
         tracing::warn!(code, file = %path.display(), cause, "arquivo da conta de organização do ditado inválido");
         code

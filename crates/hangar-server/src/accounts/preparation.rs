@@ -129,7 +129,7 @@ impl AccountService {
     }
 
     /// Algum preparo desta conta já terminou; falha e rodada em andamento não desfazem isso.
-    pub(crate) fn prepared(account: &Account) -> bool {
+    pub fn prepared(account: &Account) -> bool {
         account.home.join(PREPARED_MARKER).is_file()
     }
 
@@ -173,7 +173,7 @@ impl AccountService {
             Err(_) => Err(AccountError::io()),
         }
     }
-    pub(crate) fn stored_status(&self, account: &Account, key: &AccountKey) -> Value {
+    pub fn stored_status(&self, account: &Account, key: &AccountKey) -> Value {
         let Ok(state) = hangar_codex_account_sync::state_file(&self.env.home, &account.home) else {
             return failed("codex_account_state_invalid");
         };
@@ -306,7 +306,7 @@ impl AccountService {
         Ok(self.preparation_status(account, &bridge).await)
     }
     /// Até quando esperar a guarda exclusiva: a manutenção ao fundo não é motivo de recusa.
-    pub(crate) fn background_deadline(&self, key: &AccountKey) -> std::time::Instant {
+    pub fn background_deadline(&self, key: &AccountKey) -> std::time::Instant {
         let background = self.preparations.lock().unwrap().get(key).is_some_and(|state| state.running && state.background);
         std::time::Instant::now() + if background { BACKGROUND_WAIT } else { Duration::ZERO }
     }

@@ -20,7 +20,7 @@ pub struct AccountKey {
 }
 
 pub use hangar_account_catalog::normalize_windows_path;
-pub(crate) use hangar_account_catalog::resolve_missing;
+pub use hangar_account_catalog::resolve_missing;
 
 impl AccountKey {
     pub fn new(provider: Provider, home: &Path) -> io::Result<Self> {

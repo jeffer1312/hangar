@@ -15,7 +15,7 @@ pub mod catalog;
 
 pub mod model_http;
 
-pub(crate) mod decimal;
+pub mod decimal;
 
 
 pub mod body;

@@ -9,9 +9,9 @@ use hangar_peer_store::client::{PeerClient, PeerError};
 use hangar_session_open_policy::AgentProvider;
 
 /// A lista de lá confere o login de cada conta antes de responder, o que passa do prazo comum entre máquinas.
-pub(crate) const ACCOUNTS_WAIT: Duration = Duration::from_secs(30);
+pub const ACCOUNTS_WAIT: Duration = Duration::from_secs(30);
 
-pub(crate) enum NotFound {
+pub enum NotFound {
     /// A lista de lá não veio.
     Unread(PeerError),
     /// A lista veio sem a conta, ou com mais de uma que serve: a frase diz quais há.
@@ -19,7 +19,7 @@ pub(crate) enum NotFound {
 }
 
 /// O identificador de lá: a pasta (Claude e Antigravity, cuja padrão é `default`) ou o id (Codex).
-pub(crate) async fn find(peers: &PeerClient, server: &str, provider: AgentProvider, account: &str) -> Result<String, NotFound> {
+pub async fn find(peers: &PeerClient, server: &str, provider: AgentProvider, account: &str) -> Result<String, NotFound> {
     let path = match provider {
         AgentProvider::Antigravity => "/api/antigravity-contas",
         AgentProvider::Codex => "/api/codex-contas",
@@ -38,7 +38,7 @@ fn rows_of(answer: &Value, provider: AgentProvider) -> &Value {
     if provider == AgentProvider::Antigravity { &answer["contas"] } else { answer }
 }
 
-pub(crate) fn pick(answer: &Value, provider: AgentProvider, account: &str, server: &str) -> Result<String, String> {
+pub fn pick(answer: &Value, provider: AgentProvider, account: &str, server: &str) -> Result<String, String> {
     let rows = rows_of(answer, provider).as_array().map(Vec::as_slice).unwrap_or_default();
     match provider {
         AgentProvider::Antigravity => antigravity(rows, account, server),
@@ -70,7 +70,7 @@ fn by_id_or_name(rows: &[Value], (id, label): (&str, &str), account: &str, serve
     }
 }
 
-pub(crate) fn is_antigravity_default(account: &str) -> bool {
+pub fn is_antigravity_default(account: &str) -> bool {
     ["", DEFAULT_ID, "padrao", "padrão"].iter().any(|name| account.trim().eq_ignore_ascii_case(name))
 }
 

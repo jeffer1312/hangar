@@ -455,7 +455,7 @@ impl AccountService {
             .put(&key, signature, generation, value.clone());
         value
     }
-    pub(crate) fn codex_command(&self) -> Option<tokio::process::Command> {
+    pub fn codex_command(&self) -> Option<tokio::process::Command> {
         let path = self
             .env
             .base

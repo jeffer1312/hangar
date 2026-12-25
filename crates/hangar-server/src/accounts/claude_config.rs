@@ -74,7 +74,7 @@ impl<T> At<T> for io::Result<T> {
     }
 }
 
-pub(crate) fn refused(detail: impl Into<String>) -> ConfigError { ConfigError::Refused(detail.into()) }
+pub fn refused(detail: impl Into<String>) -> ConfigError { ConfigError::Refused(detail.into()) }
 
 /// O resultado e os eventos `conta.reconciliar.*` do diário, que quem chama grava no arquivo dele.
 pub struct Outcome {
@@ -83,7 +83,7 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    pub(crate) fn failed(error: ConfigError) -> Self { Self { result: Err(error), diary: Vec::new() } }
+    pub fn failed(error: ConfigError) -> Self { Self { result: Err(error), diary: Vec::new() } }
 }
 
 // ── o sistema de arquivos como o Python o vê ──────────────────────────────────────────────────
@@ -543,7 +543,7 @@ fn event(event_name: &str, level: &str, op: &str) -> Value {
     json!({"evento": event_name, "nivel": level, "provider": "claude", "operacao": op})
 }
 
-pub(crate) fn account_id(dir: &Path) -> String { sha256_hex(&dir.to_string_lossy(), 8) }
+pub fn account_id(dir: &Path) -> String { sha256_hex(&dir.to_string_lossy(), 8) }
 
 /// Os primeiros `bytes` bytes do SHA-256 de `text`, em hexadecimal.
 fn sha256_hex(text: &str, bytes: usize) -> String {
@@ -706,7 +706,7 @@ fn collide(dir: &Path, destination: &Path, target: &Path) -> Result<Option<Strin
 }
 
 /// `str.isdigit` do Python 3.14 (Unicode 16): decimais e os dígitos sobrescritos, circulados etc.
-pub(crate) fn py_isdigit(c: char) -> bool {
+pub fn py_isdigit(c: char) -> bool {
     const DIGITS: [(u32, u32); 90] = [(0x30, 0x39), (0xB2, 0xB3), (0xB9, 0xB9), (0x660, 0x669), (0x6F0, 0x6F9), (0x7C0, 0x7C9),
         (0x966, 0x96F), (0x9E6, 0x9EF), (0xA66, 0xA6F), (0xAE6, 0xAEF), (0xB66, 0xB6F), (0xBE6, 0xBEF), (0xC66, 0xC6F),
         (0xCE6, 0xCEF), (0xD66, 0xD6F), (0xDE6, 0xDEF), (0xE50, 0xE59), (0xED0, 0xED9), (0xF20, 0xF29), (0x1040, 0x1049),
@@ -758,7 +758,7 @@ fn relink(text: &Path, at: &Path) -> io::Result<()> {
 
 /// Acesso e modificação de `meta` em `path`, e depois o modo (o `copystat`: o modo por último, para um
 /// modo sem escrita não barrar as datas).
-pub(crate) fn copy_stat(path: &Path, meta: &fs::Metadata) -> Result<()> {
+pub fn copy_stat(path: &Path, meta: &fs::Metadata) -> Result<()> {
     let times = fs::FileTimes::new().set_accessed(meta.accessed().at(path)?).set_modified(meta.modified().at(path)?);
     #[cfg(unix)]
     let file = fs::File::open(path).at(path)?;
@@ -785,7 +785,7 @@ fn copy2(from: &Path, to: &Path, meta: &fs::Metadata) -> Result<()> {
 fn copy_tree(from: &Path, to: &Path) -> Result<()> { copy_tree_without(from, to, &[]) }
 
 /// `skip`: nomes do primeiro nível que quem chama copia de outro jeito.
-pub(crate) fn copy_tree_without(from: &Path, to: &Path, skip: &[&str]) -> Result<()> {
+pub fn copy_tree_without(from: &Path, to: &Path, skip: &[&str]) -> Result<()> {
     fs::create_dir(to).at(to)?;
     for entry in fs::read_dir(from).at(from)? {
         let source = entry.at(from)?.path();
@@ -939,7 +939,7 @@ fn mirror_settings(target: &Path, destination: &Path) -> Result<Option<String>> 
 
 /// Leva o settings.json principal às contas da home sem esperar a próxima sessão de cada uma. Devolve as que ficaram sem
 /// ele, com o motivo.
-pub(crate) fn mirror_to_accounts(home: &Path, wait: Wait) -> Vec<String> {
+pub fn mirror_to_accounts(home: &Path, wait: Wait) -> Vec<String> {
     let held = |path: &Path, create: bool| lock(path, create, wait.deadline())?.ok_or_else(|| refused(format!("a trava {} está ocupada", path.display())));
     list(home).into_iter().filter_map(|name| {
         let mirror = || -> Result<Option<String>> {
@@ -1017,7 +1017,7 @@ fn mirror_claude_json(home: &Path, principal: Option<&Path>, dir: &Path) -> Resu
 
 /// O que a conferência dos plugins ligados achou de errado no registro compartilhado.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PluginFinding {
+pub enum PluginFinding {
     Unreadable(String),
     NotRegistered(String),
     /// `user` diz se alguma das instalações sem pasta é de escopo de usuário.
@@ -1027,7 +1027,7 @@ pub(crate) enum PluginFinding {
 /// Plugin ligado no `settings.json` da conta sem instalação no compartilhado: avisa, nunca instala
 /// (instalar escreveria no compartilhado a partir de uma conta). A pasta sumida o reparo de
 /// `hangar_plugins::repair` reinstala pela pasta principal.
-pub(crate) fn check_plugins(home: &Path, dir: &Path) -> Result<Vec<String>> {
+pub fn check_plugins(home: &Path, dir: &Path) -> Result<Vec<String>> {
     Ok(plugin_findings(home, dir)?.into_iter().map(|finding| match finding {
         PluginFinding::Unreadable(warning) => warning,
         PluginFinding::NotRegistered(name) => format!("plugin {name} está ligado no settings.json mas não consta em installed_plugins.json — \
@@ -1038,7 +1038,7 @@ pub(crate) fn check_plugins(home: &Path, dir: &Path) -> Result<Vec<String>> {
     }).collect())
 }
 
-pub(crate) fn plugin_findings(home: &Path, dir: &Path) -> Result<Vec<PluginFinding>> {
+pub fn plugin_findings(home: &Path, dir: &Path) -> Result<Vec<PluginFinding>> {
     let Some(settings) = read_json(&dir.join("settings.json"))
         .map_err(|e| refused(format!("não consegui ler o settings.json da conta: {e}")))? else { return Ok(vec![]) };
     let Value::Object(settings) = settings else {

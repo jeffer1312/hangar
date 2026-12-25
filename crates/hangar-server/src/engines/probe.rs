@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use crate::{provider_models::ModelError};
+use crate::provider_models::ModelError;
 
 
 pub fn models(data: &Value) -> Result<Vec<Value>, String> {

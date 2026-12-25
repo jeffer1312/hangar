@@ -156,11 +156,11 @@ pub fn resolve_binding(accounts: &AccountService, binding: &str) -> Result<Value
         .ok_or_else(|| "CLIProxyAPI: não consegui resolver a conta vinculada".into())
 }
 
-pub(crate) fn engine_binding(env: &AccountEnvironment, engine: &str) -> Option<String> {
+pub fn engine_binding(env: &AccountEnvironment, engine: &str) -> Option<String> {
     store::state(env).0.get(engine)?.get("cliproxy_binding")?.as_str().map(str::to_owned)
 }
 
-pub(crate) fn engine_bound_entry(accounts: &AccountService, engine: &str, requested: Option<&str>) -> Result<Option<(String, Value)>, String> {
+pub fn engine_bound_entry(accounts: &AccountService, engine: &str, requested: Option<&str>) -> Result<Option<(String, Value)>, String> {
     let engines = store::state(&accounts.env).0;
     let Some(saved) = engines.get(engine) else { return Ok(None) };
     let Some(binding) = saved["cliproxy_binding"].as_str() else { return Ok(None) };
@@ -310,9 +310,9 @@ pub fn prefix_model(model: &str, prefix: &str) -> Result<String,String> {
 pub fn list_accounts(accounts: &AccountService) -> Result<Vec<Value>, String> { Ok(list_with_bindings(accounts, false)?.0) }
 
 /// As contas para o seletor e, em frases, o que ficou de fora e por quê.
-pub(crate) fn list_accounts_with_problems(accounts: &AccountService) -> Result<(Vec<Value>, Vec<String>), String> { list_with_bindings(accounts, false) }
+pub fn list_accounts_with_problems(accounts: &AccountService) -> Result<(Vec<Value>, Vec<String>), String> { list_with_bindings(accounts, false) }
 
-pub(crate) fn list_quota_accounts(accounts: &AccountService) -> Result<Vec<Value>, String> { Ok(list_with_bindings(accounts, true)?.0) }
+pub fn list_quota_accounts(accounts: &AccountService) -> Result<Vec<Value>, String> { Ok(list_with_bindings(accounts, true)?.0) }
 
 fn list_with_bindings(accounts: &AccountService, quota_only: bool) -> Result<(Vec<Value>, Vec<String>), String> {
     let (records, skipped) = read_credentials(&accounts.env)?;

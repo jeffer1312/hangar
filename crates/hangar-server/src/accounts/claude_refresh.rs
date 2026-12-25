@@ -375,7 +375,7 @@ impl LoginFacts {
 
 /// O login da conta recusado (na sessão) ou apagado (pelo CLI da renovação). Sem isto a perda só existia no
 /// diário da máquina. O limite é por conta: várias sessões na mesma conta morta contam um login perdido.
-pub(crate) fn report_login_lost(home: &Path, facts: &LoginFacts, cause: &str, session: Option<&str>) {
+pub fn report_login_lost(home: &Path, facts: &LoginFacts, cause: &str, session: Option<&str>) {
     if !hangar_core::warn_limit::allow(home.to_str(), "health:claude_login_lost") { return; }
     hangar_telemetry_marks::report_health("claude_login_lost", cause, hangar_usage_diary::Severity::Error, session, facts.telemetry(now()), None);
 }

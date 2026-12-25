@@ -19,7 +19,7 @@ fn clients_for(provider: Provider) -> &'static [&'static str] {
 }
 
 /// Nome da sessão do multiplexador → `pid:$id:criação` do servidor que a hospeda.
-pub(crate) type Instances = BTreeMap<String, String>;
+pub type Instances = BTreeMap<String, String>;
 
 /// Erro que deixa os fatos incompletos.
 struct Unknown;
@@ -308,7 +308,7 @@ fn parse_instances(stdout: &str) -> Result<Instances, ()> {
 /// `publish_terminal_birth`: o terminal que acabou de nascer na conta conta como uso dela até o
 /// lançador gravar o sidecar. Publicar leva junto os nascimentos cuja instância não vive mais.
 /// Chamar sob a guarda compartilhada da conta.
-pub(crate) fn publish_birth(home: &Path, name: &str, key: &AccountKey, instance: &str, live: &Instances) -> io::Result<()> {
+pub fn publish_birth(home: &Path, name: &str, key: &AccountKey, instance: &str, live: &Instances) -> io::Result<()> {
     let directory = home.join(".hangar/account-locks/births");
     std::fs::create_dir_all(&directory)?;
     for entry in std::fs::read_dir(&directory)?.flatten() {
@@ -324,7 +324,7 @@ pub(crate) fn publish_birth(home: &Path, name: &str, key: &AccountKey, instance:
 }
 
 /// Identidade das sessões vivas do multiplexador (tmux ou psmux).
-pub(crate) async fn terminal_instances() -> Result<Instances, ()> {
+pub async fn terminal_instances() -> Result<Instances, ()> {
     let mut command = hangar_core::terminal_process::child_command("tmux");
     command.args(["list-sessions", "-F", "#{session_name}\t#{pid}:#{session_id}:#{session_created}"])
         .stdin(std::process::Stdio::null()).kill_on_drop(true);
@@ -360,7 +360,7 @@ where
 impl AccountService {
     /// Fatos desta máquina somados aos do runtime Rust. Runtime ausente deixa os fatos
     /// incompletos: nunca prova que a conta está livre.
-    pub(crate) async fn usage(
+    pub async fn usage(
         &self,
         runtime: Option<&dyn AccountRuntime>,
         key: &AccountKey,

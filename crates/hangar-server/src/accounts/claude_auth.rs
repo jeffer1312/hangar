@@ -108,7 +108,7 @@ impl AccountService {
         }
         Ok(())
     }
-    pub(crate) fn claude_command(&self) -> Option<tokio::process::Command> {
+    pub fn claude_command(&self) -> Option<tokio::process::Command> {
         let program = self.claude_program()?;
         let mut command = tokio::process::Command::new(&program[0]);
         command.args(&program[1..]);
@@ -116,7 +116,7 @@ impl AccountService {
     }
     /// O `claude` do `PATH` da conta como argv. No Windows a instalação pelo npm deixa no `PATH`
     /// só o `claude.cmd`: o executável fica no pacote (`bin/claude.exe`; antigo, `node` + `cli.js`).
-    pub(crate) fn claude_program(&self) -> Option<Vec<std::path::PathBuf>> {
+    pub fn claude_program(&self) -> Option<Vec<std::path::PathBuf>> {
         let path = &self
             .env
             .base
