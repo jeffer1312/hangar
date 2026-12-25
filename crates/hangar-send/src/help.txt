@@ -8,6 +8,10 @@ hangar-send — mensagem entre sessões Claude via hangar.
   hangar-send <sessao> <mensagem...> orienta o turno atual quando suportado; senão, mantém na fila
                                  (como o recado chega: ver "TRANSPORTE" abaixo).
   hangar-send <servidor>::<sessao> <mensagem...>  idem, pra sessão em OUTRO servidor (peers.json)
+  hangar-send --notice <sessao> <mensagem...>  só aviso, sem nada a fazer ("mesclei", "build verde"):
+                                 não acorda a sessão, chega junto da próxima mensagem dela ou em
+                                 até 15 min. Pergunta, pedido, falha ou marco que ela está parada
+                                 esperando: sem --notice.
   hangar-send --pair <sessao|servidor::sessao> [tarefa...] [--substituir-tarefa]  pareia ESTA
                                        sessão com outra; com servidor::sessao o grupo junta as
                                        máquinas (uma delas guarda o grupo e o contrato; ver abaixo)
@@ -44,7 +48,10 @@ hangar-send — mensagem entre sessões Claude via hangar.
   hangar-send --close <sessao>       fecha OUTRA sessão, com ou sem terminal; servidor::sessao fecha noutra máquina
                                  (sai do grupo dela sem aviso). Nunca a própria.
   hangar-send --group <mensagem...>  AVISO pro grupo TODO de uma vez (marco: "terminei",
-                                 "contrato atualizado"). Chega como [grupo: X]. UNIDIRECIONAL —
+                                 "contrato atualizado"). Não acorda ninguém (como --notice), a
+                                 não ser que pergunte ou conte uma falha: quem está parado esperando
+                                 por isso recebe 1:1.
+                                 Chega como [grupo: X]. UNIDIRECIONAL —
                                  nunca responda um [grupo:] com --group (evita loop); responda 1:1.
                                  O backend entrega a cada membro pelo mesmo caminho do 1:1, em
                                  todas as máquinas do grupo (de outra máquina chega como

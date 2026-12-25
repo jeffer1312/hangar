@@ -8,14 +8,13 @@ use serde_json::{Map, Value, json};
 use crate::http::{Endpoint, Failure};
 use crate::{Ctx, identity, list, parse, path_segment, truthy};
 
-const USAGE: &str = "uso: hangar-send [--tmux] <sessao|servidor::sessao> <mensagem...>";
+const USAGE: &str = "uso: hangar-send [--notice] <sessao|servidor::sessao> <mensagem...>";
 
 pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     // `--tmux` fica aceito e é ignorado: o orq e o vigia ainda o mandam.
-    let args = match args.first().map(String::as_str) {
-        Some("--tmux") => &args[1..],
-        _ => args,
-    };
+    let flags = args.iter().take_while(|arg| matches!(arg.as_str(), "--tmux" | "--notice")).count();
+    let notice = args[..flags].iter().any(|arg| arg == "--notice");
+    let args = &args[flags..];
     let Some((target, words)) = args.split_first() else {
         let _ = writeln!(err, "{USAGE}");
         return 2;
@@ -42,7 +41,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         }
         let (name, attached) = identity::resolve(cx);
         let source = identity::message_source(cx, &name, attached);
-        return deliver(cx, &cx.local(), target, target, &message, source, out, err);
+        return deliver(cx, &cx.local(), target, target, &message, (source, notice), out, err);
     }
     // Lida uma vez: cada leitura custa até quatro chamadas ao tmux. O aviso só sai se o recado seguir.
     let (short, attached) = identity::resolve(cx);
@@ -90,7 +89,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     // O modelo que já escreveu "[de: eu] …" não ganha o prefixo em dobro.
     let source = identity::message_source(cx, &short, attached);
     let text = format!("[de: {sender}] {}", strip_sender(&message, &[sender.as_str(), short.as_str()]));
-    deliver(cx, &endpoint, target, session, &text, source, out, err)
+    deliver(cx, &endpoint, target, session, &text, (source, notice), out, err)
 }
 
 fn strip_sender(message: &str, senders: &[&str]) -> String {
@@ -116,13 +115,15 @@ fn is_external_alias(body: &[u8], alias: &str) -> bool {
     false
 }
 
-fn deliver(cx: &Ctx, endpoint: &Endpoint, target: &str, session: &str, text: &str, source: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+fn deliver(cx: &Ctx, endpoint: &Endpoint, target: &str, session: &str, text: &str, (source, notice): (&str, bool), out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let body = json!({"text": text, "steer": true}).to_string();
     let path = format!("/api/sessions/{}/input", path_segment(session));
     // Id do servidor que recebe o recado: lá, `[de: home::x]` e `[de: x]` são a mesma sessão.
     let home = target.split_once("::").map_or(cx.settings.server_id.as_str(), |(server, _)| server);
     let started = unix_now();
-    let fetched = cx.fetch_with(endpoint, "POST", &path, Some(&body), &[(identity::MESSAGE_SOURCE, source.into())]);
+    let mut headers = vec![(identity::MESSAGE_SOURCE, source.into())];
+    if notice { headers.push(("x-hangar-notice", "1".into())); }
+    let fetched = cx.fetch_with(endpoint, "POST", &path, Some(&body), &headers);
     if matches!(fetched, Err(Failure::Cut)) {
         // Nunca um segundo POST: só a conversa do destino diz se o recado entrou.
         return match check_arrival(cx, endpoint, home, session, text, started) {
@@ -338,7 +339,9 @@ pub(crate) fn report_delivery(response: &[u8], target: &str, out: &mut dyn Write
         let _ = writeln!(err, "erro: resposta ilegível do envio para {target} — não dá para dizer se foi entregue; confira com hangar-send --list");
         return 1;
     };
-    let line = if truthy(result.get("held")) {
+    let line = if truthy(result.get("notice")) {
+        format!("guardado -> {target} (aviso: não acorda a sessão, chega junto da próxima mensagem dela; não reenvie)")
+    } else if truthy(result.get("held")) {
         format!("guardado -> {target} (tem pergunta aberta ao dono; entra depois que ele responder, não reenvie)")
     } else if truthy(result.get("native")) {
         format!("entregue agora -> {target} (no socket do Claude dele, entra no meio do turno; retenção ou recusa pela política de lá chega depois como aviso [painel: entrega de recado])")

@@ -267,6 +267,11 @@ pub fn event(kind: ChatKind, id: String) -> ChatEvent {
 
 /// O `scrub_surrogates` que o validador do `ChatEvent` aplica em todo campo (models.py:241).
 pub fn finish(ev: &mut ChatEvent) {
+    // Os avisos guardados que foram junto da mensagem já apareceram na conversa quando chegaram.
+    if ev.kind == ChatKind::UserMsg && let Some(text) = &mut ev.text {
+        let shown = hangar_core::handoff::strip_notices(text).len();
+        text.truncate(shown);
+    }
     py::scrub_str(&mut ev.id);
     for s in [&mut ev.text, &mut ev.tool_name, &mut ev.tool_use_id, &mut ev.result, &mut ev.hook_error]
         .into_iter()

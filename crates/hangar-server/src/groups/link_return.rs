@@ -16,6 +16,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::notice_hold;
 use super::link_state::{self, LinkReturn, LinkReturns, ParentAnswer, blocking};
 pub(crate) use crate::assistant::followup::FollowedTurn;
 use crate::interactions::InteractionKind;
@@ -1123,6 +1124,7 @@ pub(crate) fn user_request(e: &ChatEvent) -> bool {
     }
     let stripped = hangar_conversation_transfer::strip_inline_dossier(e.text.as_deref().unwrap_or_default());
     !hangar_auto_continue::text::is_auto_continue(&stripped) && !hangar_night::is_answer(&stripped) && !plugin_notice(e)
+        && !stripped.starts_with(notice_hold::PREFIX)
 }
 
 fn plugin_notice(e: &ChatEvent) -> bool {
@@ -1598,7 +1600,10 @@ async fn give_back(st: &Arc<AppState>, row: &SessionRow, check: &Check<'_>, repl
     let dropped = reply.dropped;
     if let Some((code, reason)) = dropped { report(st, child, code, reason, ""); }
     if dropped == Some(RATE_LIMITED) && !rate.notice_once(child, Instant::now()) { return Outcome::Done; }
-    match deliver(st, check.parent, &reply).await {
+    // Com trabalho ainda rodando na filha e ela dizendo que espera, esta não é a resposta final: a próxima é.
+    let notice = dropped.is_none() && says_it_continues(&reply.text) && !notice_hold::needs_answer(&reply.text)
+        && super::idle_parent::running(st, row).await == Some(true);
+    match deliver(st, check.parent, &reply, notice).await {
         Sent::Yes => count(child, check, delivered_result(dropped), false),
         Sent::Maybe => {
             report(st, child, "link_return_maybe_delivered", "a resposta saiu para o pai e a confirmação não veio; talvez entregue, não repete", "");
@@ -1614,7 +1619,8 @@ async fn give_back(st: &Arc<AppState>, row: &SessionRow, check: &Check<'_>, repl
             return if again { Outcome::Retry } else { Outcome::Done };
         }
     }
-    if dropped.is_none() || dropped == Some(UNCHECKED) { rate.record(child, Instant::now()); }
+    // O aviso não acorda o pai, então não faz laço: contado, ele barraria a resposta final que vem depois.
+    if (dropped.is_none() && !notice) || dropped == Some(UNCHECKED) { rate.record(child, Instant::now()); }
     let (dir, name, notice, key) = (st.hangar_dir.clone(), child.to_owned(), dropped.is_some(), reply.key);
     let written = blocking(move || link_state::update(&dir, |all| {
         if let Some(entry) = all.get_mut(&name) { entry.returned_at = Some(reply_at); entry.returned_key = Some(key); entry.returned_notice = notice; }
@@ -1671,28 +1677,37 @@ pub(super) enum Sent {
     No(StatusCode, serde_json::Value),
 }
 
+/// A resposta diz que falta algo que segue andando. Sozinha não prova nada: quem chama confere o processo ou o motor.
+fn says_it_continues(text: &str) -> bool {
+    static CONTINUES: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
+        r"(?i)\b(aguard\w*|esper\w*|faltam?|em andamento|rodando|rodam?|na fila|ainda não|em segundo plano|compilando|seguem?|sigo|wait\w*|await\w*|running|in progress)\b").unwrap());
+    CONTINUES.is_match(text)
+}
+
 /// O pai de outra máquina recebe pela API de lá, como o recado `servidor::sessao`. Lá fora do ar (a conexão
 /// nem abriu) é falha passageira: tenta de novo até a resposta passar de `MAX_AGE`.
-async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent {
+async fn deliver(st: &AppState, parent: &str, reply: &Reply, notice: bool) -> Sent {
     use crate::session_write::input;
     // Só o dono pode ligar uma filha, inclusive entre as máquinas dele.
     let message = MessageContext::automation(st, true);
     let Some((server, name)) = parent.split_once("::") else {
-        let (status, answer) = if reply.in_conversation() {
+        let (status, answer) = if notice {
+            message.scope(input::deliver_notice(st, parent, &reply.text)).await
+        } else if reply.in_conversation() {
             message.scope(input::deliver_conversation(st, parent, &reply.text)).await
         } else {
             message.scope(input::deliver_reply(st, parent, &reply.text)).await
         };
         return if status.is_success() { Sent::Yes } else { Sent::No(status, answer) };
     };
-    deliver_remote(st, &message, server, name, &reply.remote_input(), true).await
+    deliver_remote(st, &message, server, name, &reply.remote_input(), true, notice).await
 }
 
 /// `automatic`: retorno automático, e não recado que a filha mandou.
-pub(super) async fn deliver_remote(st: &AppState, message: &MessageContext, server: &str, name: &str, body: &serde_json::Value, automatic: bool) -> Sent {
+pub(super) async fn deliver_remote(st: &AppState, message: &MessageContext, server: &str, name: &str, body: &serde_json::Value, automatic: bool, notice: bool) -> Sent {
     let path = format!("/api/sessions/{}/input", super::exit::segment(name));
     let peers = st.peers.with_message_source(message.wire_source());
-    remote_sent(peers.with_child_return(automatic).call_unsent(server, reqwest::Method::POST, &path, Some(body)).await)
+    remote_sent(peers.with_child_return(automatic).with_notice(notice).call_unsent(server, reqwest::Method::POST, &path, Some(body)).await)
 }
 
 fn remote_sent(result: Result<Option<serde_json::Value>, (crate::groups::peers::PeerError, bool)>) -> Sent {

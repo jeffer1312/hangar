@@ -298,7 +298,7 @@ struct AccountOrderArgs {
 }
 
 #[derive(Deserialize)]
-struct Send { alvo: String, texto: String, #[serde(default, rename = "tmux")] _tmux: bool }
+struct Send { alvo: String, texto: String, #[serde(default, rename = "tmux")] _tmux: bool, #[serde(default)] notice: bool }
 
 #[derive(Deserialize)]
 struct Group { texto: String, #[serde(default)] tmux: bool, #[serde(default)] sessao: String }
@@ -1745,7 +1745,7 @@ impl Tools {
         };
         let Some((server_id, session)) = a.alvo.split_once("::") else {
             let body = json!({"text": format!("[de: {me}] {texto}"), "steer": true});
-            return self.ok_from(Some(&me), Method::POST, &format!("/api/sessions/{}/input", segment(&a.alvo)), Some(body)).await.map(with_target);
+            return self.send_here(&me, &a.alvo, body, a.notice).await.map(with_target);
         };
         guest_stays_here()?;
         // Par externo primeiro (só o Rust sabe chamar a máquina de outra pessoa); apelido que não é
@@ -1767,13 +1767,13 @@ impl Tools {
                     return Err(format!("recusado: '{}' é esta sessão — o recado voltaria pra você. Quem é quem: tool `sessions` (campo `voce`).", a.alvo));
                 }
                 let body = json!({"text": format!("[de: {me}] {texto}"), "steer": true});
-                return self.ok_from(Some(&me), Method::POST, &format!("/api/sessions/{}/input", segment(session)), Some(body)).await.map(with_target);
+                return self.send_here(&me, session, body, a.notice).await.map(with_target);
             }
             PeerTarget::Remote(id) => id,
         };
         if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra envio cross-server".into()); }
         let body = json!({"text": format!("[de: {sid}::{me}] {texto}"), "steer": true});
-        let peers = self.st.peers.with_message_source(MessageContext::current().wire_source());
+        let peers = self.st.peers.with_message_source(MessageContext::current().wire_source()).with_notice(a.notice);
         match peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
             Ok(resp) => Ok(with_target(resp.unwrap_or_else(|| json!({})))),
             Err(e) => {
@@ -1788,6 +1788,14 @@ impl Tools {
                 Err(text)
             }
         }
+    }
+
+    async fn send_here(&self, me: &str, session: &str, body: Value, notice: bool) -> Result<Value, String> {
+        let guest = acting_guest().map(|guest| (&self.st, guest));
+        let header = notice.then_some(("x-hangar-notice", "1"));
+        let (status, value) = call_route_with(self.api.clone(), &self.st.cfg.auth_token, guest, Some(me), Method::POST,
+            &format!("/api/sessions/{}/input", segment(session)), Some(body), header).await;
+        if (200..300).contains(&status) { Ok(value) } else { Err(detail(status, &value)) }
     }
 
     async fn group(&self, headers: &HeaderMap, a: Group) -> Outcome {
@@ -3424,7 +3432,7 @@ mod tests {
     fn a_wrong_argument_lists_every_field_of_the_tool() {
         let raw = json!({"to": "s", "message": "oi"}).as_object().unwrap().clone();
         assert_eq!(args::<Send>("send", raw).err().as_deref(),
-            Some("argumentos inválidos para send: missing field `alvo`. Campos: alvo (string), texto (string), tmux (boolean, opcional)"));
+            Some("argumentos inválidos para send: missing field `alvo`. Campos: alvo (string), texto (string), tmux (boolean, opcional), notice (boolean, opcional)"));
     }
 
     fn child(linked_by: Option<&str>, peers: &[&str]) -> Sidecar {
@@ -3806,13 +3814,20 @@ fn guest_view(rows: Vec<Value>, visible: impl Fn(&str, Option<&str>) -> bool) ->
 
 /// A rota pública como o dono, fora de uma tool: a recusa do rascunho na chamada largada também passa por aqui.
 /// `guest`: o pedido vai pelo porteiro do convidado, sem o token do dono.
-pub(super) async fn call_route(mut api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
+pub(super) async fn call_route(api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
     caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+    call_route_with(api, token, guest, caller, method, path, body, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call_route_with(mut api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
+    caller: Option<&str>, method: Method, path: &str, body: Option<Value>, header: Option<(&'static str, &'static str)>) -> (u16, Value) {
     let agent = caller.map_or_else(|| "hangar-mcp".to_owned(), mcp_agent);
     let mut request = Request::builder().method(method).uri(path).header("user-agent", agent);
     if let Some(session_name) = caller { request = request.header("x-hangar-session", session_name); }
     if guest.is_none() { request = request.header("authorization", format!("Bearer {token}")); }
     if body.is_some() { request = request.header("content-type", "application/json"); }
+    if let Some((name, value)) = header { request = request.header(name, value); }
     let Ok(mut request) = request.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))) else {
         return (500, json!({"detail": "caminho inválido"}));
     };

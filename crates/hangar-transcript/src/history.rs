@@ -1114,6 +1114,14 @@ fn is_conversation(entry: &Map<String, Value>) -> bool {
     entry.get("conversation") == Some(&Value::Bool(true))
 }
 
+/// `notice_meta.kind` da nota que mostra um aviso guardado na hora em que ele chegou.
+pub const HELD_NOTICE: &str = "held_notice";
+
+/// O aviso guardado é recado de outra sessão: na conversa ele aparece como os outros, e não como fala do agente.
+fn is_held_notice(entry: &Map<String, Value>) -> bool {
+    is_local_output(entry) && entry.get("notice_meta").and_then(|meta| meta.get("kind")).and_then(Value::as_str) == Some(HELD_NOTICE)
+}
+
 /// `_entry_event` (pqueue.py:210).
 pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
     let id = entry.get("id").map_or_else(|| "None".to_string(), py::py_str);
@@ -1122,6 +1130,8 @@ pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
     let mut ev = if let Some(hook_error) = hook_error {
         let notice = entry.get("notice").and_then(Value::as_str).unwrap_or("hook_failed");
         ChatEvent { text: Some(notice.into()), hook_error: Some(hook_error.into()), ..event(ChatKind::Notice, format!("local-{id}")) }
+    } else if is_held_notice(entry) {
+        ChatEvent { text, queued_ts: entry.get("ts").and_then(py::number), ..event(ChatKind::UserMsg, format!("local-{id}")) }
     } else if is_local_output(entry) {
         ChatEvent { text, ..event(ChatKind::AssistantMsg, format!("local-{id}")) }
     } else {
@@ -1135,7 +1145,8 @@ pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
             ..event(ChatKind::UserMsg, format!("queued-{id}"))
         }
     };
-    if is_local_output(entry) {
+    // Com o mapa, os apps desenhariam o recado guardado como linha de aviso, sem quem o mandou.
+    if is_local_output(entry) && !is_held_notice(entry) {
         ev.notice_meta = entry.get("notice_meta").and_then(Value::as_object).cloned();
     }
     finish(&mut ev);
@@ -1167,7 +1178,8 @@ fn merge_queue(path: &Path, p: &mut Parsed) -> io::Result<()> {
         }
         let cap = strip(&strip_attach(text)).to_string();
         let committed = |k: &str| p.committed.get(k).copied().unwrap_or(-1.0);
-        let committed_at = committed(text).max(if cap.is_empty() { -1.0 } else { committed(&cap) });
+        let shown = strip(hangar_core::handoff::strip_notices(text));
+        let committed_at = committed(text).max(committed(shown)).max(if cap.is_empty() { -1.0 } else { committed(&cap) });
         if committed_at >= ts {
             continue;
         }
@@ -1334,6 +1346,15 @@ mod tests {
         // Entrada da pessoa com o campo forjado não vira aviso.
         let user = serde_json::json!({"id":"q1","text":"oi","delivered":false,"notice_meta":{"key":"x"}});
         assert!(super::entry_event(user.as_object().unwrap()).notice_meta.is_none());
+    }
+
+    #[test]
+    fn a_held_notice_shows_as_the_message_of_who_sent_it() {
+        let row = serde_json::json!({"id":"notice-1","text":"[grupo: api] terminei","ts":7.0,"papel":"assistant","confirmed":true,
+            "notice_meta":{"kind":super::HELD_NOTICE}});
+        let event = super::entry_event(row.as_object().unwrap());
+        assert_eq!((&event.kind, event.id.as_str(), event.text.as_deref()), (&hangar_api::chat::ChatKind::UserMsg, "local-notice-1", Some("[grupo: api] terminei")));
+        assert!(event.notice_meta.is_none(), "com o mapa, os apps o tomam por linha de aviso");
     }
 
     /// "Na conversa": a bolha leva a marca; a entrada comum fica como era, sem o campo no JSON.

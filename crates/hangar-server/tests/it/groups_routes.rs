@@ -108,6 +108,13 @@ fn input_hits(sink: &crate::sink::Sink, names: &[&str]) -> Vec<usize> {
     names.iter().map(|n| sink.count(n)).collect()
 }
 
+/// Avisos guardados para a sessão `name`, na ordem de chegada.
+fn held(srv: &Server, name: &str) -> Vec<String> {
+    let all: Value = std::fs::read(srv.pair.ancestors().nth(3).unwrap().join("hangar/child-holds.json")).ok()
+        .map(|raw| serde_json::from_slice(&raw).unwrap()).unwrap_or_default();
+    all[name].as_array().into_iter().flatten().map(|item| item["text"].as_str().unwrap().to_owned()).collect()
+}
+
 fn orchestrators(srv: &Server, names: &Value) {
     let home = srv.pair.parent().unwrap().parent().unwrap();
     let root = hangar_server::orchestration::runs::root(home);
@@ -157,6 +164,7 @@ async fn routes_sequence() {
             std::fs::write(srv.pair.join(format!("grupo-{gid}.md")), text).unwrap();
         }
         let before = input_hits(&srv.sink,&names);
+        let held_before: std::collections::HashMap<&str, usize> = names.into_iter().map(|n| (n, held(&srv, n).len())).collect();
         let (status, body) = call(srv.addr, step["method"].as_str().unwrap(), step["path"].as_str().unwrap(), step.get("body"), OWNER).await;
         if step["body_refused"] == true {
             // O 422 é do Rust, com código.
@@ -178,6 +186,13 @@ async fn routes_sequence() {
         assert_eq!((status as u64, actual), (step["status"].as_u64().unwrap(), common::canon(&step["response"])), "{name}");
         let after = input_hits(&srv.sink,&names);
         let delivered: Vec<&str> = names.iter().zip(before.iter().zip(&after)).filter(|(_, (b, a))| a > b).map(|(n, _)| *n).collect();
+        // O aviso de grupo não abre turno: a tabela diz para quem ele ficou guardado.
+        if name.starts_with("group_message") {
+            assert_eq!(delivered, Vec::<&str>::new(), "{name}: aviso não acorda ninguém");
+            let kept: Vec<&str> = names.into_iter().filter(|n| held(&srv, n).len() > held_before[*n]).collect();
+            assert_eq!(json!(kept), step["delivered"], "{name}: quem ficou com o aviso");
+            continue;
+        }
         assert_eq!(json!(delivered), step["delivered"], "{name}: quem recebeu recado");
     }
 }
@@ -446,7 +461,8 @@ async fn group_notice_reaches_each_outside_pair_once() {
     let (status, body) = call(srv.addr, "POST", "s0/group-message", Some(&json!({"text": "oi"})), OWNER).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["warning"], Value::Null, "{body}");
-    assert_eq!(input_hits(&srv.sink,&["s0", "s1", "s2"]), [0, 1, 0]);
+    assert_eq!(input_hits(&srv.sink,&["s0", "s1", "s2"]), [0, 0, 0], "o aviso não acorda os daqui");
+    assert_eq!(["s0", "s1", "s2"].map(|name| held(&srv, name)), [vec![], vec!["[grupo: s0] oi".to_owned()], vec![]]);
     for (other, session, alias) in [(&ana, "Y", "pc-ana"), (&bia, "W", "pc-bia")] {
         let calls = other.calls();
         assert_eq!(calls.len(), 1, "{alias}: {calls:?}");

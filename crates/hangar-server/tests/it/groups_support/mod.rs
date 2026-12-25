@@ -60,6 +60,8 @@ pub async fn machine(root: &Path, id: &str) -> Machine {
         "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string());
     let (python, _) = fake::spawn_fake().await;
     let mut state = AppState::new(fake::config(""));
+    // O aviso de grupo fica guardado em disco: sem isto, ele iria ao `~/.hangar` de quem roda o teste.
+    state.hangar_dir = home.join(".hangar");
     state.diag = python.bind_diary(state.diag.clone());
     state.accounts = hangar_server::accounts::AccountService::new(
         hangar_server::accounts::environment::AccountEnvironment::from_map(
@@ -132,6 +134,12 @@ pub fn read_json(path: PathBuf) -> Option<Value> { std::fs::read(path).ok().and_
 pub fn sidecar(m: &Machine, name: &str) -> Option<Value> { read_json(m.pair.join(format!("{name}.json"))) }
 
 pub fn record(m: &Machine, gid: &str) -> Option<Value> { read_json(m.pair.join("groups").join(format!("{gid}.json"))) }
+
+/// Avisos guardados para a sessão `name` de `m`, na ordem de chegada.
+pub fn notices(m: &Machine, name: &str) -> Vec<String> {
+    let held = read_json(m.state.hangar_dir.join("child-holds.json")).unwrap_or_default();
+    held[name].as_array().into_iter().flatten().map(|item| item["text"].as_str().unwrap().to_owned()).collect()
+}
 
 /// Recados que a sessão `name` de `m` recebeu.
 pub fn inputs(m: &Machine, name: &str) -> usize { m.sink.count(name) }

@@ -303,6 +303,15 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
             assert!(rust["inputSchema"]["properties"]["link"].is_object() && rust["inputSchema"]["properties"]["initial_prompt"].is_object());
             continue;
         }
+        // `notice` veio depois do Python: o recado que não acorda a sessão.
+        if name == "send" {
+            assert_eq!((&rust["outputSchema"], &rust["inputSchema"]["required"]), (&python["outputSchema"], &python["inputSchema"]["required"]));
+            for (key, schema) in python["inputSchema"]["properties"].as_object().unwrap() {
+                assert_eq!(&rust["inputSchema"]["properties"][key], schema, "parâmetro {key} do send igual ao Python");
+            }
+            assert_eq!(rust["inputSchema"]["properties"]["notice"]["default"], false, "o padrão continua acordando");
+            continue;
+        }
         if name != "new_session" {
             assert_eq!((&rust["inputSchema"], &rust["outputSchema"]), (&python["inputSchema"], &python["outputSchema"]), "{name} mantém schema do Python");
             continue;
@@ -464,6 +473,25 @@ async fn sessions_marks_the_caller() {
     let mut nobody = Mcp::open(s.addr, &[]).await;
     let rows = nobody.call("sessions", json!({})).await["structuredContent"]["result"].clone();
     assert!(rows.as_array().unwrap().iter().all(|r| r["voce"] == false));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_waits_and_goes_with_the_next_message() {
+    let s = scene_owned().await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    for text in ["mesclei", "build verde"] {
+        let held = mcp.call("send", json!({"alvo": "s0", "texto": text, "notice": true})).await;
+        assert_eq!((&held["structuredContent"]["held"], &held["structuredContent"]["notice"]), (&json!(true), &json!(true)), "{held}");
+    }
+    assert_eq!(s.sink.last("s0"), None, "aviso não abre turno");
+    assert!(!failed(&mcp.call("send", json!({"alvo": "s0", "texto": "pode revisar"})).await));
+    let sent = s.sink.last("s0").unwrap();
+    assert_eq!(hangar_core::handoff::strip_notices(&sent), "[de: beta] pode revisar");
+    let block = hangar_core::handoff::trailing_notices(&sent);
+    let place = |text: &str| block.find(&format!("[de: beta] {text}")).unwrap_or_else(|| panic!("falta {text}: {block}"));
+    assert!(place("mesclei") < place("build verde"));
+    assert!(!failed(&mcp.call("send", json!({"alvo": "s0", "texto": "outra"})).await));
+    assert_eq!(s.sink.last("s0").as_deref(), Some("[de: beta] outra"), "cada aviso vai uma vez");
 }
 
 #[tokio::test(flavor = "multi_thread")]

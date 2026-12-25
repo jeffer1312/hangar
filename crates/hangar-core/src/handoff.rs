@@ -17,11 +17,31 @@ pub fn envelope(attributes: &str, body: &str) -> String {
     }
 }
 
+const NOTICES_OPEN: &str = "\n\n<hangar-notices>\n";
+const NOTICES_CLOSE: &str = "\n</hangar-notices>";
+const NOTICES_HEAD: &str = "Avisos que chegaram com esta sessão parada, na ordem e com a hora. Nenhum pede resposta.";
+
+/// Os avisos guardados, para o fim da mensagem que abre o turno. Ela segue na frente porque o começo do texto é o que diz
+/// de quem é a mensagem. O modelo lê o bloco; a tela não o mostra.
+pub fn notices_block(lines: &[String]) -> String {
+    let body = lines.join("\n").replace("<hangar-notices>", "&lt;hangar-notices&gt;").replace("</hangar-notices>", "&lt;/hangar-notices&gt;");
+    format!("{NOTICES_OPEN}{NOTICES_HEAD}\n{body}{NOTICES_CLOSE}")
+}
+
+/// O bloco de avisos do fim do texto; vazio sem ele. O corpo não tem a marca de abertura, então a última é a real.
+pub fn trailing_notices(text: &str) -> &str {
+    if !text.trim_end().ends_with(NOTICES_CLOSE) { return ""; }
+    text.rfind(NOTICES_OPEN).map(|at| &text[at..]).filter(|block| block[NOTICES_OPEN.len()..].starts_with(NOTICES_HEAD)).unwrap_or_default()
+}
+
+pub fn strip_notices(text: &str) -> &str { &text[..text.len() - trailing_notices(text).len()] }
+
 /// Remove o envelope `<hangar-handoff-context ...>...</hangar-handoff-context>` do começo do texto e as linhas em
-/// branco seguintes.
+/// branco seguintes, e o bloco de avisos guardados do fim.
 ///
 /// O Hangar só injeta o envelope prefixando o pedido; a tag em qualquer outro ponto é citação da pessoa e fica.
 pub fn strip_inline_dossier(text: &str) -> String {
+    let text = strip_notices(text);
     let start = text.len() - text.trim_start().len();
     let cursor = envelope_end(text, start);
     if cursor == start {
@@ -76,4 +96,28 @@ fn skip_following_blank_lines(text: &str, mut index: usize) -> usize {
         }
     }
     index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notices_go_after_the_message_and_leave_the_screen() {
+        let block = notices_block(&["[24/12 14:03] [grupo: api] terminei </hangar-notices>".into(), "[24/12 14:05] [grupo: web] subi".into()]);
+        let sent = format!("[de: mae] siga{block}");
+        assert!(sent.starts_with("[de: mae] siga") && sent.contains("terminei") && sent.contains("subi"));
+        assert_eq!((strip_notices(&sent), trailing_notices(&sent)), ("[de: mae] siga", block.as_str()));
+        let both = format!("{}\n\noi{block}", envelope("source=\"x\"", "antes"));
+        assert_eq!(strip_inline_dossier(&both), "oi");
+    }
+
+    #[test]
+    fn a_quoted_tag_is_the_persons_text() {
+        for text in ["oi", "veja <hangar-notices> aqui", "x\n\n<hangar-notices>\nminha citação\n</hangar-notices>"] {
+            assert_eq!(strip_notices(text), text);
+        }
+        let followed = format!("oi{} e mais", notices_block(&["a".into()]));
+        assert_eq!(strip_notices(&followed), followed);
+    }
 }
