@@ -168,7 +168,7 @@ function Habits({ data, busy, act, run, reload }: {
 /** De onde o hábito veio e se está sendo usado. */
 function evidence(habit: MemoryHabit): string[] {
   return [
-    m.mobile_memory_habits_count({ n: habit.count, sessions: habit.sessions }),
+    m.mobile_memory_habits_count({ sessions: habit.sessions }),
     habit.quote ? m.mobile_memory_habits_quote({ text: habit.quote }) : '',
     habit.other_projects ? m.mobile_memory_habits_other_projects({ n: habit.other_projects }) : '',
     habit.state === 'active' ? m.mobile_memory_habits_delivered({ n: habit.delivered }) : '',
