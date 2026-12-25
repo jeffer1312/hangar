@@ -253,8 +253,9 @@ def watch(a, owner, repo):
 
     window_end = time.time() + a.window
     failures, missing_since, ready_sent = 0, None, None
-    if not a.reset:
-        ready_sent = load_state(held_ready_file(owner, repo, a.pr)).get("signature")
+    held_file = held_ready_file(owner, repo, a.pr)
+    if a.reset:
+        held_file.unlink(missing_ok=True)
     while True:
         now = time.time()
         if now - st["started"] > a.duration:
@@ -308,7 +309,10 @@ def watch(a, owner, repo):
         full = ready_signature(s)
         reviewed_head = locally_reviewed_head(owner, repo, a.pr)
         # Counted from the last wake-worthy change, not from the last green check: CI time already proves the quiet.
-        if ready(s, reviewed_head) and now - st["sig_since"] >= a.stable and ready_sent != full:
+        if not ready(s, reviewed_head):
+            # A late check or a moving base undid it, and the agent may have seen that in --once: announce the return.
+            ready_sent = None
+        elif now - st["sig_since"] >= a.stable and full not in (ready_sent, load_state(held_file).get("signature")):
             # Not kept on disk: a re-armed watch announces it again unless the agent held it (--hold-ready).
             ready_sent = full
             emit({"event": "ready", "pr": a.pr, "head": s["head"], "url": s["url"]})

@@ -73,6 +73,14 @@ class WatchTests(unittest.TestCase):
         self.state.write_text(json.dumps({"started": 1_000_000, "sig": sig, "bot_tails": {}}))
         self.assertEqual(self.times(self.watch(lambda t: pull(), 200), "ready"), [100])
 
+    def test_ready_undone_for_a_moment_is_announced_again_unless_held(self):
+        blip = {**pull(), "mergeable": "UNKNOWN"}
+        self.assertEqual(self.times(self.watch(lambda t: blip if t == 200 else pull(), 300), "ready"), [100, 220])
+        held = pr_watch.ready_signature(pr_watch.snapshot("eu", pull()))
+        pr_watch.held_ready_file("o", "r", 1).write_text(json.dumps({"signature": held}))
+        start = self.now
+        self.assertEqual(self.times(self.watch(lambda t: blip if t == start + 100 else pull(), 300), "ready"), [])
+
     def test_missing_gate_never_releases_and_warns_once(self):
         for gate in pr_watch.GATES:
             with self.subTest(gate):

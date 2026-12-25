@@ -77,7 +77,7 @@ sleeps, crons, or periodic updates).
    `url`) against current code. Fix every valid point (small ones included). Reject only factually
    wrong or out-of-scope points with **one** reply (`@coderabbitai` + evidence), then resolve
    (unresolved threads block `ready`).
-2. **`replies_in_resolved_threads`** (event only; read with `gh api repos/<repo>/pulls/comments/<id>`): ignore agreements; handle new objections like open threads.
+2. **`replies_in_resolved_threads`** (event only, not in `--once`; read with `gh api repos/<repo>/pulls/comments/<id>`; `truncated` → also read the newest of `gh api --paginate repos/<repo>/pulls/<N>/comments`): ignore agreements; handle new objections like open threads.
 3. **`reviews_on_head` (`nitpicks: true`)**: read `gh api repos/<repo>/pulls/<N>/reviews/<id>` and
    handle each nitpick identically; if any nitpick was skipped, post one top-level `@coderabbitai`
    comment listing which and why.
