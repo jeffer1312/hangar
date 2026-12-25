@@ -489,6 +489,17 @@ class CheckRules(unittest.TestCase):
             "TESTE_SLEEP",
         )
 
+    def test_a_comment_in_the_middle_of_a_call_does_not_hide_it(self):
+        self.refused("frontend/src/split.test.ts", "const t = new Date( // agora\n);\n", "TESTE_RELOGIO")
+        self.refused("frontend/src/split2.test.ts", "setTimeout // espera\n(done, 50);\n", "TESTE_SLEEP")
+        self.refused("crates/hangar-core/tests/split.rs",
+                     "assert!(started.elapsed // parede\n    () < Duration::from_secs(1));\n", "TESTE_WALL_CLOCK")
+
+    def test_binary_crlf_and_odd_names_are_read_like_any_other_file(self):
+        self.passes("mobile/src/bin.ts", "\0void Haptics.selectionAsync();\n")
+        self.refused("mobile/src/com espaço é.ts", "// a\r\nvoid Haptics.selectionAsync();\r\n", "VIBRACAO")
+        self.refused("mobile/src/quebra\nde linha.ts", "void Haptics.selectionAsync();\n", "VIBRACAO")
+
 
 if __name__ == "__main__":
     unittest.main()
