@@ -176,6 +176,22 @@ expect_eq "de novo: uma linha de senha só" "$(grep -c '^CP_AUTH_TOKEN=' "$R/bac
 expect_line "de novo: a senha atual é mantida" "$R/backend/.env" '^CP_AUTH_TOKEN=segredo-do-app-123$'
 expect_no "de novo: a senha nova não vaza" "$S/out2" 'outra-senha-456'
 
+# --- Caso: hostname sem o -I (Arch, macOS) não derruba o fim; o endereço vem da rota de rede ---
+new_sandbox sem-hostname-i
+fake hostname 'case "$*" in *-I*) echo "hostname: invalid option -- I" >&2; exit 64 ;; esac; echo maquina'
+fake ip 'echo "8.8.8.8 via 192.168.0.1 dev eth0 src 192.168.0.77 uid 1000"'
+run_install "$S/out" "${APP_ARGS[@]}"; rc=$?
+expect_eq "sem-hostname-i: sai 0" "$rc" 0
+expect_eq "sem-hostname-i: FIM ok" "$(last_line "$S/out")" '##HANGAR-FIM## ok'
+expect_line "sem-hostname-i: endereço pela rota" "$S/out" 'http://192\.168\.0\.77:'
+new_sandbox sem-endereco
+fake hostname 'case "$*" in *-I*) exit 64 ;; esac; echo maquina'
+fake ip 'exit 1'
+fake ipconfig 'exit 1'
+run_install "$S/out" "${APP_ARGS[@]}"; rc=$?
+expect_eq "sem-endereco: sai 0" "$rc" 0
+expect_line "sem-endereco: diz o que trocar no endereço" "$S/out" 'http://IP-DESTE-PC:'
+
 # --- Caso: máquina migrada para o pacote lê e grava os dados em ~/.hangar/config ---
 new_sandbox migrada
 mkdir -p "$S/home/.hangar/config"
