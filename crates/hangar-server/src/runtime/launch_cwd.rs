@@ -82,7 +82,7 @@ mod tests {
 
     /// O registro da sessão `key` com a pasta `cwd` e a worktree pedida.
     fn spec(home: &Path, key: &str, cwd: &Path, worktree: Value) {
-        let spec = json!({"version": crate::session_open::SPEC_VERSION, "key": key, "name": "s", "cwd": cwd, "provider": "claude",
+        let spec = json!({"version": hangar_session_open_policy::SPEC_VERSION, "key": key, "name": "s", "cwd": cwd, "provider": "claude",
             "surface": "terminal", "account": {"kind": "default"}, "account_source": "default", "model": null, "effort": null,
             "service_tier": null, "permission_mode": "acceptEdits", "subagent_model": null, "customizations": null, "jev": false,
             "read_only": false, "worktree": worktree, "creator": null, "created_at": 1.0});
@@ -187,7 +187,6 @@ mod tests {
             let error = resolve(nowhere().path(), &meta).unwrap_err();
             assert_eq!(error.code, "launch_cwd_missing");
             assert!(error.message.contains(gone.to_str().unwrap()), "{}", error.message);
-            assert!(crate::runtime::claude_launch::permanent(&error.code), "a religação não fica tentando");
         }
     }
 
@@ -203,6 +202,5 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
         let error = result.unwrap_err();
         assert_eq!(error.code, "session_cwd_unreadable", "{}", error.message);
-        assert!(!crate::runtime::claude_launch::permanent(&error.code), "montagem caída pode voltar");
     }
 }

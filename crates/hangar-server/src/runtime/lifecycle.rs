@@ -213,12 +213,6 @@ pub fn read_native_conversation(config:&std::path::Path,pid:i64)->Result<String,
     if value["pid"].as_i64()!=Some(pid) {return Err(failure("lifecycle_native_binding"));}
     Ok(sid.into())
 }
-pub fn read_native_cwd(config:&std::path::Path,pid:i64)->Option<String> {
-    let raw=std::fs::read(config.join("sessions").join(format!("{pid}.json"))).ok()?;
-    let value:serde_json::Value=serde_json::from_slice(&raw).ok()?;
-    if value["pid"].as_i64()!=Some(pid) {return None;}
-    value["cwd"].as_str().filter(|cwd|!cwd.is_empty()).map(str::to_owned)
-}
 pub fn native_conversation(config:&std::path::Path,pid:i64,birth:f64,procs:&dyn ProcessView)->Result<String,RuntimeError> {
     let before=procs.recipe(pid).map_err(|_|failure("lifecycle_process_read"))?;
     if !crate::terminal_facts::same_birth(before.birth,birth) {return Err(failure("lifecycle_process_changed"));}
@@ -226,35 +220,8 @@ pub fn native_conversation(config:&std::path::Path,pid:i64,birth:f64,procs:&dyn 
     if procs.recipe(pid).map_err(|_|failure("lifecycle_process_read"))?!=before {return Err(failure("lifecycle_native_binding"));}
     Ok(sid)
 }
-pub fn launched_agent(procs:&dyn ProcessView,root:i64,conversation:&str)->Result<(i64,f64),RuntimeError> {
-    let (recipe,_)=launched_agent_recipe(procs,root,conversation)?;
-    Ok(recipe.agent_identity())
-}
-
-/// Como [`launched_agent`], devolvendo já a `Recipe` capturada e o id de conversa do argv: uma varredura
-/// acha o agente e outra só confirma o escolhido (antes eram três leituras da tabela do SO na subida).
-pub(super) fn launched_agent_recipe(procs:&dyn ProcessView,root:i64,_conversation:&str)->Result<(super::claude_relaunch::Recipe,String),RuntimeError> {
-    let children=procs.children(Duration::ZERO).map_err(|_|failure("lifecycle_process_read"))?;
-    let mut pending=vec![(root,0usize)];let mut found=Vec::new();let mut seen=std::collections::HashSet::new();
-    while let Some((pid,depth))=pending.pop() {
-        if !seen.insert(pid) {continue;}
-        if let Ok(recipe)=procs.recipe(pid) {
-            if let Ok(sid)=super::claude_relaunch::Recipe::argument_conversation(&recipe)
-                && let Ok(captured)=super::claude_relaunch::Recipe::capture_with_children(&children,procs,root,pid,recipe.birth,&sid,false) {
-                found.push((depth,captured,sid));
-            }
-        }
-        pending.extend(children.get(&pid).into_iter().flatten().map(|pid|(*pid,depth+1)));
-    }
-    let depth=found.iter().map(|(depth,_,_)|*depth).min().ok_or_else(||failure("relaunch_agent_identity"))?;
-    let mut owners:Vec<_>=found.into_iter().filter(|(at,_,_)|*at==depth).collect();
-    if owners.len()!=1 {return Err(failure("relaunch_agent_identity"));}
-    let (_,recipe,sid)=owners.remove(0);
-    // A árvore lida antes dos processos não vê um pid que morreu e foi reaproveitado: relê-a para o escolhido.
-    let (pid,birth)=recipe.agent_identity();
-    let recipe=super::claude_relaunch::Recipe::capture(procs,root,pid,birth,&sid,false)?;
-    Ok((recipe,sid))
-}
+pub use super::claude_relaunch::launched_agent;
+pub(super) use super::claude_relaunch::launched_agent_recipe;
 pub async fn permission_mode(io:&dyn TerminalIo,binding:&TerminalBinding)->Result<String,RuntimeError> {
     pane(io,binding).await?;
     let output=mux(io,binding,vec!["capture-pane".into(),"-p".into(),"-t".into(),binding.pane.clone()]).await?;

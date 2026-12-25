@@ -23,7 +23,7 @@ pub type Reading = Option<(u64, Option<String>)>;
 /// O modelo do retrato do ator (`{"name","effort"}`) como id do `agy` (`gemini-4-neon-low`).
 pub fn footer_model(value: &Value) -> Option<String> {
     let name = value["name"].as_str().filter(|name| !name.trim().is_empty())?;
-    let footer = crate::terminal_state::AgyFooter {
+    let footer = hangar_core::terminal_state::AgyFooter {
         mode: None,
         model: name.to_owned(),
         effort: value["effort"].as_str().filter(|effort| !effort.is_empty()).map(str::to_owned),
@@ -33,7 +33,7 @@ pub fn footer_model(value: &Value) -> Option<String> {
 
 /// O modelo da linha: o do rodapé, escrito como o id real quando o transcript respondeu com o mesmo.
 pub fn row_model(footer: Option<&str>, answered: Option<&str>) -> Option<String> {
-    use crate::terminal_state::agy_model_key;
+    use hangar_core::terminal_state::agy_model_key;
     match (footer, answered) {
         (Some(footer), Some(answered)) if agy_model_key(answered) == footer => Some(answered.to_owned()),
         (Some(footer), _) => Some(footer.to_owned()),
@@ -162,7 +162,7 @@ impl AgyContextCache {
         row.model = row_model(row.model.as_deref(), answered);
         // A janela gravada vale para o modelo dela: trocado o modelo, até a statusline seguinte, vale a do models.dev.
         let window = status.filter(|(_, model)| same_model(model.as_deref(), row.model.as_deref())).map(|(window, _)| window)
-            .or_else(|| row.model.as_deref().and_then(|model| crate::costs::pricing::context_window(pricing_dir, model)))
+            .or_else(|| row.model.as_deref().and_then(|model| hangar_costs::pricing::context_window(pricing_dir, model)))
             .unwrap_or(0);
         row.context = reading.as_ref().filter(|(used, _)| *used > 0).map(|(used, _)| ContextUse { used: *used, window, compact_at: None, compact_auto: false });
     }

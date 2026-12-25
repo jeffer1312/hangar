@@ -14,6 +14,11 @@ pub const OTHERS: [&str; 4] = ["pi", "omp", "kimi", "antigravity"];
 /// Linha com terminal de um desses provedores: o Antigravity sem terminal é do ator sem terminal, não do pane.
 pub fn is_other(provider: &str, headless: bool) -> bool { !headless && OTHERS.contains(&provider) }
 
+/// Linha cuja vista vem do retrato do runtime: a sem terminal e todo Codex e OpenCode (com terminal o ator é o mesmo).
+pub fn from_runtime(row: &SessionRow) -> bool {
+    matches!(row.provider.as_str(), "codex" | "opencode") || (row.headless && matches!(row.provider.as_str(), "claude" | "antigravity"))
+}
+
 /// Estado publicado pelo ator da sessão.
 #[derive(Clone, Debug, Deserialize)]
 pub struct RowState {
@@ -82,11 +87,11 @@ pub struct Fetched {
 }
 
 /// Mantém o diagnóstico da lista; o estado vem dos atores em processo.
-pub struct FactsClient { pub diag: crate::diag::DiagClient }
+pub struct FactsClient { pub diag: hangar_core::diag::DiagClient }
 
 impl FactsClient {
     pub fn new() -> Self {
-        Self { diag: crate::diag::DiagClient::new() }
+        Self { diag: hangar_core::diag::DiagClient::new() }
     }
 }
 

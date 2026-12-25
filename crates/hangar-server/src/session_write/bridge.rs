@@ -189,7 +189,7 @@ async fn listed_transcript(st: &AppState, name: &str) -> Option<std::path::PathB
     st.list.discovered_session(name).await.ok().flatten().and_then(|(row, _)| row.jsonl).map(std::path::PathBuf::from)
 }
 
-/// O spec da sessão fechada fica no disco (retomada): descrição e sugestão saem só com ele, em `record::remove`.
+/// O spec da sessão fechada fica no disco (retomada): descrição e sugestão saem só com ele, em `session_open::remove_record`.
 fn forget_session_indexes(st: &AppState, name: &str) {
     st.side.hubs.forget_pages(name);
     crate::visual::forget(st, name);

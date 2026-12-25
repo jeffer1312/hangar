@@ -1,7 +1,7 @@
 //! Controle por teclado do Claude (BTab) e do Codex (seletor do `/permissions`); memória e reabertura
 //! pertencem ao executor.
-use crate::{runtime::protocol::RuntimeError, state::permission::parse_permission_mode,
-    terminal_input::{IoFailure, PermissionSequence, TerminalDriver}};
+use crate::{runtime::protocol::RuntimeError, terminal_input::{IoFailure, PermissionSequence, TerminalDriver}};
+use hangar_terminal_monitor::permission::parse_permission_mode;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -203,7 +203,7 @@ fn codex_refused(code: &str, message: &str) -> RuntimeError { RuntimeError::new(
 /// Menu alheio na tela (do Codex, a confirmação do Full Access, um `/permissions` aberto pelo usuário,
 /// um overlay): a tecla seria resposta dele.
 fn codex_foreign_menu(screen: &str) -> Result<(), RuntimeError> {
-    let analysis = crate::terminal_state::analyze(screen);
+    let analysis = hangar_core::terminal_state::analyze(screen);
     if analysis.overlay || analysis.codex_menu.is_some() || codex_full_access_confirmation(screen) || codex_picker_open(screen) {
         return Err(codex_refused("permission_menu_open", "há um menu aberto no terminal da sessão"));
     }
@@ -629,7 +629,7 @@ mod tests {
     async fn long_menu_with_old_mode_in_history_never_receives_btab() {
         let trailing = (0..10).map(|i| format!("model detail {i}\n")).collect::<String>();
         let pane = format!("{}\nChoose a model\n❯ 1. Sonnet\n  2. Opus\nEnter to confirm · Esc to cancel\n{trailing}", screen("manual"));
-        let analysis = crate::terminal_state::analyze(&pane);
+        let analysis = hangar_core::terminal_state::analyze(&pane);
         assert!(!analysis.overlay);
         assert_eq!(analysis.options, Some(vec!["Sonnet".into(), "Opus".into()]));
         assert_eq!(parse_permission_mode(&pane), Some("manual"));

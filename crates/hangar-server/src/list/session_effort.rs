@@ -45,7 +45,7 @@ impl SessionEfforts {
                     let scan = match previous.advance(Path::new(&transcript), &mut unmatched) {
                         Ok(scan) => Some(scan),
                         Err(error) => {
-                            if error.kind() != std::io::ErrorKind::NotFound && crate::warn_limit::allow(None, "session_effort_transcript_unreadable") {
+                            if error.kind() != std::io::ErrorKind::NotFound && hangar_core::warn_limit::allow(None, "session_effort_transcript_unreadable") {
                                 tracing::warn!(code = "session_effort_transcript_unreadable", kind = ?error.kind(), "transcript ilegível para o esforço");
                             }
                             None
@@ -78,7 +78,7 @@ impl SessionEfforts {
         let mut live = HashSet::new();
         let mut live_pids = HashSet::new();
         for row in rows.iter_mut().filter(|row| matches!(row.provider.as_str(), "claude" | "opencode")) {
-            if super::bridge::from_runtime(row) {
+            if super::facts::from_runtime(row) {
                 // Sem terminal o esforço é o da vista viva; statusline e transcript seriam de outra hora.
                 row.effort = headless.and_then(|views| views.get(&row.name))
                     .and_then(|snapshot| snapshot["view"]["effort"].as_str()).filter(|e| !e.is_empty()).map(str::to_owned);

@@ -35,13 +35,13 @@ pub fn locked<T>(dir:&Path,name:&str,body:impl FnOnce(&Path) -> io::Result<T>) -
 
 /// Ausente, ilegível ou não-objeto: nenhum sidecar, como o `load` do Python.
 pub fn load(path:&Path) -> Option<Meta> {
-    match serde_json::from_slice::<Value>(&super::queue::read_replaced(path).ok()?).ok()? { Value::Object(meta)=>Some(meta), _=>None }
+    match serde_json::from_slice::<Value>(&hangar_core::fs::read_replaced(path).ok()?).ok()? { Value::Object(meta)=>Some(meta), _=>None }
 }
 
 /// Como `load`, mas só a ausência é `Ok(None)`: arquivo que existe e não se lê é erro, para quem
 /// decide pelo sidecar se a sessão é dele.
 pub fn read(path:&Path) -> io::Result<Option<Meta>> {
-    let raw = match super::queue::read_replaced(path) {
+    let raw = match hangar_core::fs::read_replaced(path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -52,7 +52,7 @@ pub fn read(path:&Path) -> io::Result<Option<Meta>> {
     }
 }
 
-pub(crate) fn write(path:&Path,meta:&Meta) -> io::Result<()> { super::queue::atomic_write(path,&serde_json::to_vec(meta)?) }
+pub(crate) fn write(path:&Path,meta:&Meta) -> io::Result<()> { hangar_core::fs::atomic_write(path,&serde_json::to_vec(meta)?) }
 
 fn text<'a>(meta:&'a Meta,field:&str) -> Option<&'a str> { meta.get(field).and_then(Value::as_str).filter(|s|!s.is_empty()) }
 
@@ -224,12 +224,20 @@ pub fn update(dir:&Path,name:&str,fields:&Meta) -> io::Result<Option<Meta>> {
     })
 }
 
+/// Thread principal aberta pela TUI, como `sessions.primary_thread` do Python: subagente e outra pasta não trocam o vínculo.
+pub fn primary_thread(thread:&Value,cwd:Option<&str>) -> bool {
+    cwd.is_some() && thread["cwd"].as_str() == cwd && matches!(thread["source"].as_str(),Some("cli" | "vscode"))
+        && thread["parentThreadId"].as_str().is_none_or(str::is_empty) && thread["threadSource"] != "subagent"
+        && thread["canAcceptDirectInput"] != false
+        && thread["id"].as_str().is_some_and(|id|!id.is_empty()) && thread["path"].as_str().is_some_and(|path|!path.is_empty())
+}
+
 /// `sessions.switch_thread`: a TUI abriu outra conversa principal (`/new`). Só no sidecar desta vida
 /// (endpoint e pid do app-server) e só a partir da conversa anterior; subagente nunca entra.
 pub fn switch_thread(dir:&Path,name:&str,thread:&Value,previous:&str,endpoint:&str,app_pid:u32) -> io::Result<bool> {
     locked(dir,name,|path| {
         let Some(meta) = load(path) else { return Ok(false) };
-        if !same_process(&meta,endpoint,app_pid) || !super::codex::primary_thread(thread,text(&meta,"cwd")) { return Ok(false); }
+        if !same_process(&meta,endpoint,app_pid) || !primary_thread(thread,text(&meta,"cwd")) { return Ok(false); }
         let recorded = meta.get("thread_id").and_then(Value::as_str);
         if recorded == thread["id"].as_str() { return Ok(true); }
         if recorded != Some(previous) { return Ok(false); }

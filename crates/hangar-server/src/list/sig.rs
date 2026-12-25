@@ -5,7 +5,7 @@ use hangar_api::session::{ContextUse, SessionRow};
 use regex::Regex;
 use serde_json::{json, Value};
 
-use crate::transcript::pyjson;
+use hangar_transcript::pyjson;
 
 static MODEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"🤖\s*([^(│]+)").unwrap());
 static EFFORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"🤖[^(│]*\(([^)│]*)\)").unwrap());

@@ -47,7 +47,7 @@ impl EndedBlock {
 /// só por aqui, fora do `events`, e o feed do hub a publica coalescida.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LiveState {
-    pub binding: Option<crate::interactions::InteractionBinding>,
+    pub binding: Option<hangar_interactions::InteractionBinding>,
     pub public_state: Value,
     pub preview: String,
     /// Sem valor conserva os sinalizadores dos atores anteriores; o texto permanece em `preview`.

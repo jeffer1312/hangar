@@ -93,7 +93,7 @@ impl Mux for ProcessMux {
     }
 
     fn diary(&self, line: serde_json::Value) {
-        if self.diary.is_some() { crate::diag::record(self.diary.clone(), vec![line], "multiplexador"); }
+        if self.diary.is_some() { hangar_core::diag::record(self.diary.clone(), vec![line], "multiplexador"); }
     }
 
     fn run(&self, argv: Vec<String>) -> BoxFuture<'_, MuxOutput> {
@@ -101,7 +101,7 @@ impl Mux for ProcessMux {
             #[cfg(unix)]
             let (argv, secrets) = match std::env::var_os("XDG_RUNTIME_DIR") {
                 Some(dir) => {
-                    let path = Path::new(&dir).join("hangar/env").join(format!("{}.env", crate::mods::state::random_hex(8)));
+                    let path = Path::new(&dir).join("hangar/env").join(format!("{}.env", hangar_core::ids::random_hex(8)));
                     match private_launch(argv.clone(), &path) {
                         (private, Some(contents)) => match write_private(&path, &contents) {
                             Ok(()) => (private, Some(path)),
@@ -109,7 +109,7 @@ impl Mux for ProcessMux {
                                 tracing::warn!(kind = ?error.kind(), "arquivo de segredos do pane não foi gravado; as chaves seguem pelo -e");
                                 if self.diary.is_some() {
                                     let line = serde_json::json!({"evento": "mux.segredos_no_argv", "nivel": "aviso", "erro_tipo": format!("{:?}", error.kind())});
-                                    let _ = crate::diag::record(self.diary.clone(), vec![line], "multiplexador").await;
+                                    let _ = hangar_core::diag::record(self.diary.clone(), vec![line], "multiplexador").await;
                                 }
                                 (argv, None)
                             }
@@ -143,7 +143,7 @@ impl Mux for ProcessMux {
             if let Some(path) = &secrets && out.code.is_some_and(|code| code != 0) { let _ = std::fs::remove_file(path); }
             if self.diary.is_some()
                 && let Some(line) = command_line(&argv, &out, failure, started.elapsed(), self.timeout, simultaneous) {
-                let _ = crate::diag::record(self.diary.clone(), vec![line], "multiplexador").await;
+                let _ = hangar_core::diag::record(self.diary.clone(), vec![line], "multiplexador").await;
             }
             out
         })
@@ -205,7 +205,7 @@ fn command_line(argv: &[String], out: &MuxOutput, failure: Option<(&str, Option<
 pub(crate) mod tests {
     use super::*;
     #[cfg(target_os = "linux")]
-    use crate::session_open::AgentProvider;
+    use hangar_session_open_policy::AgentProvider;
     use hangar_terminal_launch::test_support::{claude, machine};
     #[cfg(target_os = "linux")]
     use hangar_terminal_launch::test_support::{FakeMux, ok};
@@ -219,8 +219,8 @@ pub(crate) mod tests {
     fn the_read_only_agent_replaces_the_shell_inside_the_sandbox() {
         let dir = tempfile::tempdir().unwrap();
         let (dash, bwrap) = (dir.path().join("dash"), dir.path().join("bwrap"));
-        crate::write_test_executable(&dash, "#!/bin/bash\nshift\neval \"$1\"\n");
-        crate::write_test_executable(&bwrap, format!("#!/bin/bash\nshift\nexec '{}' \"$@\"\n", dash.display()));
+        hangar_core::terminal_process::write_test_executable(&dash, "#!/bin/bash\nshift\neval \"$1\"\n");
+        hangar_core::terminal_process::write_test_executable(&bwrap, format!("#!/bin/bash\nshift\nexec '{}' \"$@\"\n", dash.display()));
         let argv = sandboxed(&[bwrap.to_string_lossy().into_owned()], &["sleep".into(), "30".into()], false);
         let mut child = std::process::Command::new(&argv[0]).args(&argv[1..]).spawn().unwrap();
         let comm = || std::fs::read_to_string(format!("/proc/{}/comm", child.id())).unwrap_or_default().trim().to_owned();
@@ -242,12 +242,12 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (marker, ran) = (dir.path().join("shell-do-usuario"), dir.path().join("rodou"));
         let shell = dir.path().join("fakeshell");
-        crate::write_test_executable(&shell, format!("#!/bin/sh\ntouch '{}'\nexec /bin/sh \"$@\"\n", marker.display()));
+        hangar_core::terminal_process::write_test_executable(&shell, format!("#!/bin/sh\ntouch '{}'\nexec /bin/sh \"$@\"\n", marker.display()));
         let conf = dir.path().join("tmux.conf");
         std::fs::write(&conf, format!("set -g default-shell '{}'\n", shell.display())).unwrap();
         let program = dir.path().join("tmux");
         let socket = format!("hangar-shell-{}", std::process::id());
-        crate::write_test_executable(&program, format!("#!/bin/sh\nexec tmux -L {socket} -f '{}' \"$@\"\n", conf.display()));
+        hangar_core::terminal_process::write_test_executable(&program, format!("#!/bin/sh\nexec tmux -L {socket} -f '{}' \"$@\"\n", conf.display()));
         let env = TerminalEnv { program: program.to_string_lossy().into_owned(), ..machine() };
         let mut pane = claude(Vec::new(), None);
         pane.cwd = dir.path().to_string_lossy().into_owned();
@@ -295,11 +295,11 @@ pub(crate) mod tests {
     #[ignore = "usa o systemd e o journal do usuário"]
     async fn real_scope_keeps_the_key_out_of_the_journal() {
         let dir = tempfile::tempdir().unwrap();
-        let socket = format!("kr-{}", crate::mods::state::random_hex(4));
+        let socket = format!("kr-{}", hangar_core::ids::random_hex(4));
         let tmux = dir.path().join("tmux");
         std::fs::write(&tmux, format!("#!/bin/sh\nexec tmux -L {socket} -f /dev/null \"$@\"\n")).unwrap();
         std::fs::set_permissions(&tmux, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let key = format!("sk-{}", crate::mods::state::random_hex(8));
+        let key = format!("sk-{}", hangar_core::ids::random_hex(8));
         let out = dir.path().join("out");
         let env = TerminalEnv { program: tmux.to_string_lossy().into_owned(), display: Vec::new(), ..machine() };
         let pane = PaneSpec { name: socket.clone(), cwd: dir.path().to_string_lossy().into_owned(), provider: AgentProvider::Claude,
@@ -367,7 +367,7 @@ pub(crate) mod tests {
     async fn a_failed_mux_command_goes_to_the_diary() {
         let dir = tempfile::tempdir().unwrap();
         let tmux = dir.path().join("tmux");
-        crate::write_test_executable(&tmux, concat!("#!/bin/sh\ncase \"$1\" in new-session) echo 'create window failed: fork failed' >&2; exit 1;; ",
+        hangar_core::terminal_process::write_test_executable(&tmux, concat!("#!/bin/sh\ncase \"$1\" in new-session) echo 'create window failed: fork failed' >&2; exit 1;; ",
             "send-keys) echo 'texto digitado secreto' >&2; exit 1;; has-session) echo \"can't find session: x\" >&2; exit 1;; esac\n"));
         let diary = dir.path().join("diario");
         let mux = ProcessMux { diary: Some(diary.clone()), ..ProcessMux::default() };

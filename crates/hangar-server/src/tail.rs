@@ -1230,4 +1230,24 @@ mod tests {
         assert!(f0.contains("\"tool_use_id\":\"agy:40:1\""), "{f0}");
         assert!(f1.contains("\"tool_use_id\":\"agy:40:2\""), "{f1}");
     }
+
+    #[test]
+    fn committed_frames_skip_user_messages_and_cli_notes() {
+        let frame = tail_frame("assistant_msg", "**Pronto**, terminei.");
+        assert_eq!(crate::state::preview::committed_from_frame(&frame).as_deref(), Some("Pronto, terminei."));
+        assert_eq!(crate::state::preview::committed_from_frame(&tail_frame("user_msg", "oi")), None);
+        assert_eq!(crate::state::preview::committed_from_frame(&tail_frame("thinking", "raciocínio")), None);
+        let update = sse_frame("message", &serde_json::json!({"kind": "thinking", "id": "u", "text": "Publicado.",
+            "progress_update": true}).to_string(), Some("k:3"));
+        assert_eq!(crate::state::preview::committed_from_frame(&update).as_deref(), Some("Publicado."));
+        // O aviso da CLI sai depois da resposta, no mesmo formato: não pode tomar o lugar dela.
+        let note = sse_frame("message", &serde_json::json!({"kind": "assistant_msg", "id": "retry-ok:u1",
+            "text": "⚙️ A API voltou na 3ª tentativa"}).to_string(), Some("k:2"));
+        assert_eq!(crate::state::preview::committed_from_frame(&note), None);
+    }
+
+    fn tail_frame(kind: &str, text: &str) -> bytes::Bytes {
+        let data = serde_json::json!({"kind": kind, "id": "x", "text": text}).to_string();
+        sse_frame("message", &data, Some("k:1"))
+    }
 }

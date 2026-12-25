@@ -1,6 +1,6 @@
 //! Captura separada dos dois canais; timeout e cancelamento encerram só a árvore criada.
-use crate::{
-    accounts::environment::AccountEnvironment,
+use hangar_core::{
+    account_env::AccountEnvironment,
     terminal_process::{self, CommandTree, OwnedTree},
 };
 use std::{io, process::Stdio, time::Duration};
@@ -173,7 +173,7 @@ pub async fn capture_bytes(
             }
         };
         if outcome.is_err() {
-            crate::accounts::refresh_guard::finish(&mut tree).await;
+            hangar_claude_p::refresh_guard::finish(&mut tree).await;
         }
         let status = child.wait().await;
         let status = match outcome.and_then(|()| status.map_err(CaptureFailure::from_io)) {

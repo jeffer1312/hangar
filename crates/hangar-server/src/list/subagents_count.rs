@@ -25,7 +25,7 @@ pub(crate) fn fill(rows: &mut [SessionRow], headless: Option<&BTreeMap<String, V
 /// recontadas. Morta segue sem nenhum.
 pub(crate) fn fill_partial(rows: &mut [SessionRow], previous: &[SessionRow], plugin: &PluginLives) {
     for row in rows.iter_mut() {
-        let (count, since) = match previous.iter().find(|p| p.name == row.name).filter(|_| super::bridge::from_runtime(row)) {
+        let (count, since) = match previous.iter().find(|p| p.name == row.name).filter(|_| super::facts::from_runtime(row)) {
             Some(_) if row.state == "dead" => (0, None),
             Some(kept) => (kept.subagents_running, kept.subagents_since),
             None => running(row, None, plugin.get(&row.name)),

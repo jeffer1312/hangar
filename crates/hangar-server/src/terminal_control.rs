@@ -1,5 +1,5 @@
 //! Observador tmux com tela-sombra VT100 em memória: streaming `%output` sem `capture-pane` a cada rodada.
-use crate::terminal_state::{self, PaneAnalysis};
+use hangar_core::terminal_state::{self, PaneAnalysis};
 use hangar_terminal_shadow::{DEFAULT_SCROLLBACK, SeedModes, ShadowScreen, unescape_tmux_output};
 use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, VecDeque}, path::PathBuf, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Duration};

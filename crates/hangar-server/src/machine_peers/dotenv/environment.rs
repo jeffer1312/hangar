@@ -59,7 +59,7 @@ impl SettingsSnapshot {
         Self{environment,file}
     }
     pub fn capture(home:&std::path::Path,backend:Option<&std::path::Path>,environment:SettingsEnvironment)->Result<Self,String>{
-        let raw=crate::user_data::read_env_raw(home,backend)?.unwrap_or_default();
+        let raw=hangar_core::user_data::read_env_raw(home,backend)?.unwrap_or_default();
         Ok(Self::from_parts(environment,raw))
     }
     pub fn environment(&self)->&SettingsEnvironment { &self.environment }

@@ -1,9 +1,9 @@
 //! Fatos locais do executor Claude, com o mesmo registro de interações e plugin.
 use std::{io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime}};
 use serde_json::Value;
-use crate::interactions::{ExpectedInteraction, InteractionBinding, InteractionError, plugin_semantic, plugin_target};
+use hangar_interactions::{ExpectedInteraction, InteractionBinding, InteractionError, plugin_semantic, plugin_target};
 use crate::list::procs::{ProcessView, SystemProcs};
-use crate::plugin::{PluginQuestion, Store};
+use hangar_plugin_state::{PluginQuestion, Store};
 use crate::terminal_input::{self as input, CommandRequest, InputFacts, InputLimits, NativeMessage, NoFacts, PluginReply, PluginRequest, ServiceError, TerminalBinding, TerminalDriver, TerminalIo};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -275,7 +275,7 @@ impl LocalTerminalFacts {
         if !plugin_current(&facts, target.metadata.cut(target.created)) || !has_mode(&facts, "receipt_v2") { return Err(ServiceError(InteractionError::Unavailable.code())); }
         let store = self.plugin.as_ref().ok_or(ServiceError(InteractionError::Unavailable.code()))?;
         let mut questions = store.pending_all(&binding, Instant::now())?.into_iter().filter(|question| {
-            let kind = if question.id.starts_with("perm:") { crate::interactions::InteractionKind::Approval } else { crate::interactions::InteractionKind::Question };
+            let kind = if question.id.starts_with("perm:") { hangar_interactions::InteractionKind::Approval } else { hangar_interactions::InteractionKind::Question };
             question.interaction_id == expected.interaction_id && plugin_target(kind, &question.id) == expected.target
         });
         let question = questions.next().ok_or(ServiceError(InteractionError::Changed.code()))?;
@@ -327,7 +327,7 @@ pub(crate) fn read_native_record(path: &Path) -> Result<Option<Value>, ServiceEr
     let stuck = std::fs::metadata(path).and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age >= STUCK_NATIVE_RECORD);
     if !stuck { return Err(unavailable); }
     let record = path.to_string_lossy();
-    if crate::warn_limit::allow(Some(&record), "terminal_native_record_invalid") {
+    if hangar_core::warn_limit::allow(Some(&record), "terminal_native_record_invalid") {
         tracing::warn!(code = "terminal_native_record_invalid", %record, bytes = bytes.len(), kind = ?error.classify(), "registro nativo do Claude ilegível e parado; vale como ausente");
     }
     Ok(None)
@@ -342,7 +342,7 @@ fn native_record(metadata: &TerminalMetadata, conversation: &str) -> Result<Opti
 fn current_transcript(procs: &dyn ProcessView, metadata: &TerminalMetadata, conversation: &str, transcript: &Path, recent: bool) -> Result<(), ServiceError> {
     // A etapa que falhou vai ao log: o código sozinho não separa pasta, transcript, arquivos do processo ou ambiguidade.
     let unavailable = |stage: &'static str, kind: Option<std::io::ErrorKind>| {
-        if crate::warn_limit::allow(Some(conversation), stage) {
+        if hangar_core::warn_limit::allow(Some(conversation), stage) {
             tracing::warn!(code = "terminal_conversation_unavailable", stage, pid = metadata.agent_pid, kind = ?kind,
                 "conversa do terminal sem prova");
         }
@@ -361,7 +361,7 @@ fn current_transcript(procs: &dyn ProcessView, metadata: &TerminalMetadata, conv
             Ok(path) => path,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
-                if crate::warn_limit::allow(Some(conversation), "terminal_transcript_fd_unreadable") {
+                if hangar_core::warn_limit::allow(Some(conversation), "terminal_transcript_fd_unreadable") {
                     tracing::warn!(conversation, kind = ?error.kind(), "arquivo aberto do agente ilegível; conversa sem prova");
                 }
                 unreadable = true;
@@ -383,7 +383,7 @@ fn current_transcript(procs: &dyn ProcessView, metadata: &TerminalMetadata, conv
 /// `/pull` o long-poll fecha por um instante.
 fn plugin_alive(plugin: &Value) -> bool {
     plugin["waiter_open"] == true
-        || plugin["heartbeat_age_ms"].as_u64().is_some_and(|age| Duration::from_millis(age) < crate::state::facts::ALIVE)
+        || plugin["heartbeat_age_ms"].as_u64().is_some_and(|age| Duration::from_millis(age) < hangar_terminal_monitor::facts::ALIVE)
 }
 
 fn native_state(status: &str) -> Option<&'static str> { match status { "idle" | "shell" => Some("idle"), "busy" => Some("working"), "waiting" => Some("awaiting_input"), _ => None } }
@@ -573,8 +573,8 @@ mod tests {
     }
     #[tokio::test]
     async fn native_then_current_plugin_then_hook_decide_idle() {
-        use crate::plugin::Pull;
-        let dir=tempfile::tempdir().unwrap();let mut target=target(dir.path());let binding=LocalTerminalFacts::binding(&target);let plugin=Arc::new(Store::new(Arc::new(crate::interactions::InteractionStore::default())));plugin.interactions().bind(&binding).unwrap();plugin.bind(&binding).unwrap();
+        use hangar_plugin_state::Pull;
+        let dir=tempfile::tempdir().unwrap();let mut target=target(dir.path());let binding=LocalTerminalFacts::binding(&target);let plugin=Arc::new(Store::new(Arc::new(hangar_interactions::InteractionStore::default())));plugin.interactions().bind(&binding).unwrap();plugin.bind(&binding).unwrap();
         let now=SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();let mut stamp=(now*1000.0) as u64;let mut instance=String::new();while stamp>0 {instance.insert(0,char::from_digit((stamp%36) as u32,36).unwrap());stamp/=36;}
         let poll=plugin.begin_pull(&binding,Pull {instance,modos:vec!["user".into(),"receipt_v2".into()],estado:Some("working".into()),session_id:Some("sid".into())},Instant::now()).unwrap();
         std::fs::create_dir(dir.path().join("sessions")).unwrap();std::fs::create_dir(dir.path().join(".hangar-state")).unwrap();let native=dir.path().join("sessions").join(format!("{}.json",target.metadata.agent_pid));
@@ -593,10 +593,10 @@ mod tests {
     #[cfg(target_os="linux")]
     #[tokio::test]
     async fn open_plugin_pull_proves_the_conversation_without_the_native_record() {
-        use crate::plugin::Pull;
+        use hangar_plugin_state::Pull;
         let dir=tempfile::tempdir().unwrap();let target=target(dir.path());let binding=LocalTerminalFacts::binding(&target);
         std::fs::create_dir_all(target.transcript.parent().unwrap()).unwrap();std::fs::write(&target.transcript,"").unwrap();
-        let plugin=Arc::new(Store::new(Arc::new(crate::interactions::InteractionStore::default())));plugin.interactions().bind(&binding).unwrap();plugin.bind(&binding).unwrap();
+        let plugin=Arc::new(Store::new(Arc::new(hangar_interactions::InteractionStore::default())));plugin.interactions().bind(&binding).unwrap();plugin.bind(&binding).unwrap();
         let local=LocalTerminalFacts::new(frame(),Some(plugin.clone()),None);
         // Sem registro nativo nem o transcript aberto pelo processo, e sem plugin: não há prova.
         assert_eq!(local.check(&target,&target.binding).await.unwrap_err().0,"terminal_conversation_unavailable");
@@ -613,10 +613,10 @@ mod tests {
     /// senão a entrada pisca em erro a cada troca de `/pull` (no Windows nada mais prova).
     #[tokio::test]
     async fn plugin_between_pulls_still_proves_the_conversation_without_the_native_record() {
-        use crate::plugin::Pull;
+        use hangar_plugin_state::Pull;
         let dir=tempfile::tempdir().unwrap();let target=target(dir.path());let binding=LocalTerminalFacts::binding(&target);
         std::fs::create_dir_all(target.transcript.parent().unwrap()).unwrap();std::fs::write(&target.transcript,"").unwrap();
-        let plugin=Arc::new(Store::new(Arc::new(crate::interactions::InteractionStore::default())));plugin.interactions().bind(&binding).unwrap();plugin.bind(&binding).unwrap();
+        let plugin=Arc::new(Store::new(Arc::new(hangar_interactions::InteractionStore::default())));plugin.interactions().bind(&binding).unwrap();plugin.bind(&binding).unwrap();
         let local=LocalTerminalFacts::new(frame(),Some(plugin.clone()),None);
         let now=SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();let mut stamp=(now*1000.0) as u64;let mut instance=String::new();while stamp>0 {instance.insert(0,char::from_digit((stamp%36) as u32,36).unwrap());stamp/=36;}
         let poll=plugin.begin_pull(&binding,Pull {instance,modos:vec!["fill".into()],estado:Some("idle".into()),session_id:Some("sid".into())},Instant::now()).unwrap();
@@ -673,7 +673,7 @@ mod tests {
         // Formulário A publicado na primeira etapa, como a lista e o monitor fazem.
         let run=|screens:Vec<String>| {
             std::fs::write(&sidecar,&form_a).unwrap();
-            let interactions=Arc::new(crate::interactions::InteractionStore::default());let plugin=Arc::new(Store::new(interactions.clone()));
+            let interactions=Arc::new(hangar_interactions::InteractionStore::default());let plugin=Arc::new(Store::new(interactions.clone()));
             interactions.bind(&binding).unwrap();plugin.bind(&binding).unwrap();
             let id=crate::state::ask::observe_terminal(&interactions,&binding,&target.transcript,&step_one).unwrap().unwrap().interaction_id.unwrap();
             let expected=interactions.expected(&binding,Some(&id)).unwrap();
@@ -697,7 +697,7 @@ mod tests {
         let (_,expected,io,driver)=run(vec![step_two]);
         std::fs::write(&sidecar,&form_b).unwrap();
         let result=driver.guarded_answer(&expected,&answers).await;
-        assert_eq!((result.disposition,result.code.as_str()),(input::Disposition::Rejected,crate::interactions::InteractionError::Changed.code()));
+        assert_eq!((result.disposition,result.code.as_str()),(input::Disposition::Rejected,hangar_interactions::InteractionError::Changed.code()));
         assert!(io.keys.lock().unwrap().is_empty());
     }
     #[tokio::test]
@@ -710,7 +710,7 @@ mod tests {
         let closed="────────────────────────────────\n❯ \n────────────────────────────────\n".to_string();
         let limits=InputLimits {settle:Duration::ZERO,literal_settle:Duration::ZERO,multiline_settle:Duration::ZERO,slash_settle:Duration::ZERO,proof_attempts:2,ready_attempts:2,cleanup_attempts:2};
         let setup=|screens:Vec<String>| {
-            let interactions=Arc::new(crate::interactions::InteractionStore::default());let plugin=Arc::new(Store::new(interactions.clone()));
+            let interactions=Arc::new(hangar_interactions::InteractionStore::default());let plugin=Arc::new(Store::new(interactions.clone()));
             interactions.bind(&binding).unwrap();plugin.bind(&binding).unwrap();
             let io=Arc::new(FormIo {screens,at:Mutex::new(0),keys:Mutex::new(Vec::new())});
             let facts=Arc::new(FormFacts {local:LocalTerminalFacts::new(io.clone(),Some(plugin),None),target:target.clone()});
@@ -777,7 +777,7 @@ mod tests {
         std::fs::write(&sidecar,json!({"tool_input":{"questions":[{"question":"Cor?","header":"Cor","multiSelect":false,"options":[{"label":"Azul"},{"label":"Verde"}]}]}}).to_string()).unwrap();
         // O cursor não anda (as setas não chegam): as teclas falham com o mesmo picker na tela.
         let picker="   Cor?\n\n ❯ 1. Azul\n   2. Verde\n   3. Type something.\n   4. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n".to_string();
-        let interactions=Arc::new(crate::interactions::InteractionStore::default());let plugin=Arc::new(Store::new(interactions.clone()));
+        let interactions=Arc::new(hangar_interactions::InteractionStore::default());let plugin=Arc::new(Store::new(interactions.clone()));
         interactions.bind(&binding).unwrap();plugin.bind(&binding).unwrap();
         let id=crate::state::ask::observe_terminal(&interactions,&binding,&target.transcript,&picker).unwrap().unwrap().interaction_id.unwrap();
         let expected=interactions.expected(&binding,Some(&id)).unwrap();

@@ -1,7 +1,8 @@
 //! Diretórios efetivos da lista, resolvidos sem consultar o processo Python.
 use super::discover_other::Dirs;
-use crate::accounts::environment::AccountEnvironment;
+use hangar_core::account_env::AccountEnvironment;
 use crate::machine_peers::dotenv::SettingsSnapshot;
+use serde_json::Value;
 use std::path::PathBuf;
 
 pub fn from_snapshot(
@@ -15,10 +16,19 @@ pub fn from_snapshot(
     Dirs::resolve(env, projects.as_deref())
 }
 
+/// `{"home", "claude", "codex_home", "pi_sessions", "omp_config", "omp_agent", "kimi_home"}`;
+/// faltou um campo, nenhum vale.
+pub fn parse_dirs(raw: &str) -> Option<Dirs> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    let p = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(PathBuf::from);
+    Some(Dirs { home: p("home")?, claude: p("claude")?, codex_home: p("codex_home")?, pi_sessions: p("pi_sessions")?,
+        omp_config: p("omp_config")?, omp_agent: p("omp_agent")?, kimi_home: p("kimi_home")? })
+}
+
 pub fn system() -> Result<Dirs, &'static str> {
     if let Some(raw) = std::env::var_os("HANGAR_LIST_DIRS") {
         let raw = raw.into_string().map_err(|_| "list_dirs_invalid")?;
-        return super::bridge::parse_dirs(&raw).ok_or("list_dirs_invalid");
+        return parse_dirs(&raw).ok_or("list_dirs_invalid");
     }
     let env = AccountEnvironment::capture();
     let backend = hangar_core::install_root::server_backend().ok_or("list_cwd_unavailable")?;

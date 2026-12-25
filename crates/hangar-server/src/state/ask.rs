@@ -25,13 +25,13 @@ fn later_step(event: &StateEvent, question: &AskQuestion) -> bool {
         .any(|item| same_question(event.question.as_deref(), &item.question) && matches_item(event, question, item, false))
 }
 
-fn question_target() -> crate::interactions::InteractionTarget {
-    crate::interactions::InteractionTarget { kind: crate::interactions::InteractionKind::Question, request_key: "terminal:askq".into() }
+fn question_target() -> hangar_interactions::InteractionTarget {
+    hangar_interactions::InteractionTarget { kind: hangar_interactions::InteractionKind::Question, request_key: "terminal:askq".into() }
 }
 
 /// O sidecar responde por este menu: a primeira etapa, ou uma seguinte do formulário já publicado.
 /// O resto (outra pergunta, rótulo que não casa, etapa sem a primeira) fica com os botões do pane.
-fn holds(interactions: &crate::interactions::InteractionStore, binding: &crate::interactions::InteractionBinding,
+fn holds(interactions: &hangar_interactions::InteractionStore, binding: &hangar_interactions::InteractionBinding,
     question: &AskQuestion, revision: &str, event: &StateEvent) -> Result<bool, String> {
     if matches(event, question) { return Ok(true); }
     if !later_step(event, question) { return Ok(false); }
@@ -40,7 +40,7 @@ fn holds(interactions: &crate::interactions::InteractionStore, binding: &crate::
 }
 
 /// `holds` para o menu já retratado (`interaction_pane`), que é o que o escritor confere.
-pub fn holds_pane(interactions: &crate::interactions::InteractionStore, binding: &crate::interactions::InteractionBinding,
+pub fn holds_pane(interactions: &hangar_interactions::InteractionStore, binding: &hangar_interactions::InteractionBinding,
     jsonl: &Path, pane: &serde_json::Value) -> Result<bool, String> {
     let Some((question, revision)) = read_revision(jsonl)? else { return Ok(false) };
     holds(interactions, binding, &question, &revision, &pane_event(pane))
@@ -177,7 +177,7 @@ fn answered_in_transcript(jsonl: &Path, call: &str, revision: &str) -> Result<(b
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok((false, seen_before)),
         // Ilegível não prova nada: a pergunta segue pendente, e o menu que não é ela segue respondível.
         Err(e) => {
-            if crate::warn_limit::allow(jsonl.file_stem().and_then(|s| s.to_str()), "askq_transcript_unreadable") {
+            if hangar_core::warn_limit::allow(jsonl.file_stem().and_then(|s| s.to_str()), "askq_transcript_unreadable") {
                 tracing::warn!(transcript = %jsonl.display(), code = "askq_transcript_unreadable", io_kind = ?e.kind(), "askq: transcript ilegível, pergunta segue pendente");
             }
             return Ok((false, true));
@@ -242,7 +242,7 @@ pub fn read_revision(jsonl: &Path) -> Result<Option<(AskQuestion, String)>, Stri
     // reiniciado com a pergunta aberta também parece vida nova) e com registro.
     let sid = jsonl.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
     if older_than_life(sid, written) {
-        if crate::warn_limit::allow(Some(sid), "askq_previous_life") {
+        if hangar_core::warn_limit::allow(Some(sid), "askq_previous_life") {
             tracing::info!(session = sid, code = "askq_previous_life", "askq: sidecar de uma vida anterior da conversa, fora da pergunta aberta");
         }
         return Ok(None);
@@ -262,7 +262,7 @@ pub fn read_revision(jsonl: &Path) -> Result<Option<(AskQuestion, String)>, Stri
 fn unusable(path: &Path, code: &'static str, io_kind: Option<ErrorKind>) -> Option<(AskQuestion, String)> {
     // Por sessão: uma conversa com o sidecar torto não cala o aviso das outras.
     let session = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-    if crate::warn_limit::allow(Some(session), code) {
+    if hangar_core::warn_limit::allow(Some(session), code) {
         tracing::warn!(session, sidecar = %path.display(), code, io_kind = ?io_kind, "askq: sidecar inutilizável, fica o menu do pane");
     }
     None
@@ -283,12 +283,12 @@ pub(crate) fn submit_tab(pane: &str) -> bool {
     pane.lines().filter(|line| line.trim_start().starts_with(['❯', '›'])).last().is_some_and(|line| line.contains("Submit answers"))
 }
 
-pub fn observe_menu(interactions: &crate::interactions::InteractionStore,
-    binding: &crate::interactions::InteractionBinding, jsonl: &Path, pane: &str) -> Result<Option<String>, String> {
+pub fn observe_menu(interactions: &hangar_interactions::InteractionStore,
+    binding: &hangar_interactions::InteractionBinding, jsonl: &Path, pane: &str) -> Result<Option<String>, String> {
     // A aba de envio é o mesmo menu sendo enviado: retratá-la trocaria o ID que o envio confere.
     if submit_tab(pane) { return Ok(None); }
-    let target = crate::interactions::InteractionTarget { kind: crate::interactions::InteractionKind::Menu, request_key: "terminal:menu".into() };
-    let analysis = crate::terminal_state::analyze(pane);
+    let target = hangar_interactions::InteractionTarget { kind: hangar_interactions::InteractionKind::Menu, request_key: "terminal:menu".into() };
+    let analysis = hangar_core::terminal_state::analyze(pane);
     let event = StateEvent { state: analysis.state.clone(), question: analysis.question.clone(), options: analysis.options.clone(), ..Default::default() };
     let held = match read_revision(jsonl)? {
         Some((question, revision)) if analysis.state == "awaiting_input" => holds(interactions, binding, &question, &revision, &event)?,
@@ -300,7 +300,7 @@ pub fn observe_menu(interactions: &crate::interactions::InteractionStore,
     interactions.observe(binding, &target, semantic).map_err(|e| e.code().to_owned())
 }
 
-pub fn observe_screen_menu(plugin: &crate::plugin::Store, binding: &crate::interactions::InteractionBinding,
+pub fn observe_screen_menu(plugin: &hangar_plugin_state::Store, binding: &hangar_interactions::InteractionBinding,
     jsonl: &Path, pane: &str) -> Result<(Option<String>, Option<serde_json::Map<String, serde_json::Value>>), String> {
     let interactions = plugin.interactions();
     let mut notice = plugin.plan_notice(binding).map_err(|e| e.0.to_owned())?;
@@ -310,15 +310,15 @@ pub fn observe_screen_menu(plugin: &crate::plugin::Store, binding: &crate::inter
         interactions.observe(binding, &plan_target(&call), None).map_err(|e| e.code().to_owned())?;
         notice = None;
     }
-    let analysis = crate::terminal_state::analyze(pane);
-    if submit_tab(pane) || !crate::terminal_state::plan_dialog(&analysis) {
+    let analysis = hangar_core::terminal_state::analyze(pane);
+    if submit_tab(pane) || !hangar_core::terminal_state::plan_dialog(&analysis) {
         // Plano pendente e um menu que a âncora não reconhece (o CLI mudou a frase): nunca vira menu comum.
         if notice.is_some() && analysis.state == "awaiting_input" && !submit_tab(pane) { return Err("plan_dialog_unrecognized".into()); }
         if let Some(n) = &notice { interactions.observe(binding, &plan_target(&n.tool_use_id), None).map_err(|e| e.code().to_owned())?; }
         return Ok((observe_menu(interactions, binding, jsonl, pane)?, None));
     }
     // O diálogo do plano nunca vira menu comum: sem o aviso do plugin, é falha visível.
-    let menu = crate::interactions::InteractionTarget { kind: crate::interactions::InteractionKind::Menu, request_key: "terminal:menu".into() };
+    let menu = hangar_interactions::InteractionTarget { kind: hangar_interactions::InteractionKind::Menu, request_key: "terminal:menu".into() };
     interactions.observe(binding, &menu, None).map_err(|e| e.code().to_owned())?;
     let n = notice.ok_or("plan_notice_missing")?;
     let mut semantic = crate::terminal_input::interaction_semantic(pane, None).map_err(|e| e.code().to_owned())?;
@@ -329,21 +329,21 @@ pub fn observe_screen_menu(plugin: &crate::plugin::Store, binding: &crate::inter
 }
 
 /// Tipo `Menu`: a resposta é a tecla no diálogo do pane, conferida pelo mesmo escritor dos menus.
-pub fn plan_target(tool_use_id: &str) -> crate::interactions::InteractionTarget {
-    crate::interactions::plugin_target(crate::interactions::InteractionKind::Menu, &format!("plan:{tool_use_id}"))
+pub fn plan_target(tool_use_id: &str) -> hangar_interactions::InteractionTarget {
+    hangar_interactions::plugin_target(hangar_interactions::InteractionKind::Menu, &format!("plan:{tool_use_id}"))
 }
 
 /// Mesmo quadro e semântica que o escritor reconfere antes do primeiro efeito. Única regra para a
 /// publicação (lista e monitor) e para os fatos do executor.
-pub fn observe_terminal(interactions: &crate::interactions::InteractionStore,
-    binding: &crate::interactions::InteractionBinding, jsonl: &Path, pane: &str) -> Result<Option<AskQuestion>, String> {
+pub fn observe_terminal(interactions: &hangar_interactions::InteractionStore,
+    binding: &hangar_interactions::InteractionBinding, jsonl: &Path, pane: &str) -> Result<Option<AskQuestion>, String> {
     let target = question_target();
     let pending = read_revision(jsonl)?;
     let Some((mut question, revision)) = pending else {
         interactions.observe_revision(binding, &target, None, None).map_err(|e| e.code().to_owned())?;
         return Ok(None);
     };
-    let analysis = crate::terminal_state::analyze(pane);
+    let analysis = hangar_core::terminal_state::analyze(pane);
     let submit = submit_tab(pane);
     // Sem menu na tela a pergunta não está aberta: o hook nunca apaga o sidecar respondido.
     if analysis.state != "awaiting_input" && !submit { return Ok(None); }
@@ -355,7 +355,7 @@ pub fn observe_terminal(interactions: &crate::interactions::InteractionStore,
         // publicada (servidor reiniciado no meio), a etapa fica com os botões do pane.
         let Some(published) = interactions.current(binding, &target).map_err(|e| e.code().to_owned())?
             .filter(|published| published.source_revision.as_deref() == Some(revision.as_str())) else {
-            if !submit && crate::warn_limit::allow(Some(&binding.key), "askq_step_unpublished") {
+            if !submit && hangar_core::warn_limit::allow(Some(&binding.key), "askq_step_unpublished") {
                 tracing::info!(key = binding.key.as_str(), code = "askq_step_unpublished", "askq: etapa do formulário sem a primeira publicada, fica com os botões do pane");
             }
             return Ok(None);
@@ -379,7 +379,7 @@ pub fn failure_code(code: &str) -> &'static str {
         "askq_consumed_lock", "askq_revision_missing", "askq_unreadable", "askq_transcript_unreadable", "askq_scan_lock"];
     let base = code.split(':').next().unwrap_or(code);
     KNOWN.into_iter().find(|known| *known == base)
-        .or_else(|| crate::interactions::InteractionError::from_code(code).map(|error| error.code()))
+        .or_else(|| hangar_interactions::InteractionError::from_code(code).map(|error| error.code()))
         .unwrap_or("terminal_question_unavailable")
 }
 
@@ -418,7 +418,7 @@ mod tests {
             let name = row["name"].as_str().unwrap();
             let state = match row["pane"].as_str() {
                 Some(pane) => {
-                    let a = crate::terminal_state::analyze(pane);
+                    let a = hangar_core::terminal_state::analyze(pane);
                     assert_eq!(serde_json::to_value(&a.options).unwrap(), row["options"], "{name}: menu do pane");
                     StateEvent { state: a.state, options: a.options, ..Default::default() }
                 }
@@ -445,9 +445,9 @@ mod tests {
     const SUBMIT: &str = "Review your answers\n → Azul\n → A\n\n ❯ 1. Submit answers\n   2. Cancel\n";
     const OTHER: &str = "   Outra?\n\n ❯ 1. X\n   2. Y\n";
 
-    fn bound_store() -> (crate::interactions::InteractionStore, crate::interactions::InteractionBinding) {
-        let store = crate::interactions::InteractionStore::default();
-        let binding = crate::interactions::InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
+    fn bound_store() -> (hangar_interactions::InteractionStore, hangar_interactions::InteractionBinding) {
+        let store = hangar_interactions::InteractionStore::default();
+        let binding = hangar_interactions::InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
         store.bind(&binding).unwrap();
         (store, binding)
     }
@@ -607,7 +607,7 @@ mod tests {
         let menu = "   Quais?\n\n ❯ 1. [ ] Alfa\n   2. [x] Bravo\n";
         let id = observe_menu(&store, &binding, &jsonl, menu).unwrap().unwrap();
         let expected = store.expected(&binding, Some(&id)).unwrap();
-        assert_eq!((expected.target.kind.clone(), expected.source_revision.clone()), (crate::interactions::InteractionKind::Menu, None));
+        assert_eq!((expected.target.kind.clone(), expected.source_revision.clone()), (hangar_interactions::InteractionKind::Menu, None));
         assert_eq!(observe_menu(&store, &binding, &jsonl, SUBMIT), Ok(None));
         assert_eq!(store.expected(&binding, Some(&id)).unwrap(), expected);
         assert_ne!(observe_menu(&store, &binding, &jsonl, OTHER).unwrap().unwrap(), id);
@@ -622,11 +622,11 @@ mod tests {
         let jsonl = dir.path().join("projects/p/sid.jsonl");
         std::fs::create_dir_all(jsonl.parent().unwrap()).unwrap();
         std::fs::write(&jsonl, "").unwrap();
-        let binding = crate::interactions::InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
-        let store = crate::plugin::Store::new(std::sync::Arc::new(crate::interactions::InteractionStore::default()));
+        let binding = hangar_interactions::InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
+        let store = hangar_plugin_state::Store::new(std::sync::Arc::new(hangar_interactions::InteractionStore::default()));
         store.interactions().bind(&binding).unwrap();
         store.bind(&binding).unwrap();
-        let menu = crate::interactions::InteractionTarget { kind: crate::interactions::InteractionKind::Menu, request_key: "terminal:menu".into() };
+        let menu = hangar_interactions::InteractionTarget { kind: hangar_interactions::InteractionKind::Menu, request_key: "terminal:menu".into() };
 
         // Diálogo do plano sem o aviso do plugin: falha visível, e o menu do pane não ganha ID.
         assert_eq!(observe_screen_menu(&store, &binding, &jsonl, PLAN), Err("plan_notice_missing".to_owned()));
@@ -637,7 +637,7 @@ mod tests {
         let id = id.unwrap();
         assert_eq!(plan.unwrap(), *json!({"plan":"# Plano","path":"/p.md","tool_use_id":"toolu_1"}).as_object().unwrap());
         let expected = store.interactions().expected(&binding, Some(&id)).unwrap();
-        assert_eq!(expected.target, crate::interactions::plugin_target(crate::interactions::InteractionKind::Menu, "plan:toolu_1"));
+        assert_eq!(expected.target, hangar_interactions::plugin_target(hangar_interactions::InteractionKind::Menu, "plan:toolu_1"));
         assert_eq!(expected.semantic["pane"]["options"], json!(["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"]));
         assert!(store.interactions().current(&binding, &menu).unwrap().is_none());
         assert_eq!(observe_screen_menu(&store, &binding, &jsonl, PLAN).unwrap().0.as_deref(), Some(id.as_str()));

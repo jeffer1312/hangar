@@ -5,18 +5,33 @@ use std::time::{Duration, Instant};
 
 pub const HOLD: Duration = Duration::from_secs(3);
 
+/// Leitura dos sockets falhou: só log, a linha sai sem `ports`.
+pub const PORTS_UNAVAILABLE: &str = "session_ports_unavailable";
+/// Porta de sessão sem loopback só dela: só log, o túnel segue a ordem de sempre.
+pub const PORT_UNREACHED: &str = "session_port_unreached";
+/// Mapa do túnel sem rodada recente: só log, o túnel segue a ordem de sempre.
+pub const PORT_MAP_STALE: &str = "session_port_map_stale";
+/// Falha ao identificar a pergunta de uma linha Claude (sidecar, plugin, vínculo do Rust): a tela recebe um
+/// código só, com frase; o código interno vai ao diário da lista.
+pub const INTERACTION_UNAVAILABLE: &str = "interacao_indisponivel";
+/// O OpenCode responde, mas a cópia da conversa que o chat lê parou.
+pub const OPENCODE_BEHIND: &str = "opencode_chat_behind";
+/// O socket de controle caiu e o ator religa ao mesmo app-server: a TUI segue respondendo, então é
+/// diagnóstico (`diagnostic`), nunca aviso na tela.
+pub const CODEX_CONTROL_LOST: &str = "codex_control_lost";
+
 /// Falha de acompanhamento, dado velho ou condição que some sozinha: vai ao diário, nunca à tela.
 const DIAGNOSTIC: [&str; 36] = [
-    crate::state::facts::UNAVAILABLE, crate::state::monitor::OBSERVATION_FAILED, crate::state::monitor::PERMISSION_FAILED,
+    hangar_terminal_monitor::facts::UNAVAILABLE, crate::state::monitor::OBSERVATION_FAILED, crate::state::monitor::PERMISSION_FAILED,
     crate::list::facts::UNAVAILABLE, "list_capture_failed", "list_runtime_unavailable", crate::list::classify::RUNTIME_ABSENT,
-    "loop_life_changed", "loop_life_unavailable", "loop_list_unavailable", "loop_provider_unsupported", "codex_sem_conexao", crate::runtime::codex_terminal::CONTROL_LOST,
-    crate::list::ports::UNAVAILABLE, crate::list::ports::UNREACHED, crate::list::ports::MAP_STALE,
-    crate::runtime::other_terminal::AGY_LIVE_TRANSCRIPT_UNREADABLE, crate::runtime::other_terminal::AGY_LIVE_STATUS_UNREADABLE,
-    crate::runtime::other_terminal::AGY_LIVE_SUBAGENTS_UNREADABLE, "company_inbox_poll_failed", "visual_before_failed",
+    "loop_life_changed", "loop_life_unavailable", "loop_list_unavailable", "loop_provider_unsupported", "codex_sem_conexao", CODEX_CONTROL_LOST,
+    PORTS_UNAVAILABLE, PORT_UNREACHED, PORT_MAP_STALE,
+    hangar_agy_live::TRANSCRIPT_UNREADABLE, hangar_agy_live::STATUS_UNREADABLE,
+    hangar_agy_live::SUBAGENTS_UNREADABLE, "company_inbox_poll_failed", "visual_before_failed",
     "visual_after_failed", "memory_embedding_unavailable", "memory_sync_unavailable", "memory_depot_unavailable", "memory_team_unavailable",
     "pending_corrupt", "save_failed", "state_missing", "assistant_integration_still_failing", "assistant_attachments_failed",
     "assistant_media_refused", "assistant_media_transcription_failed", "ardia_update_check_failed", "ardia_update_pacman_busy",
-    crate::runtime::opencode::BEHIND,
+    OPENCODE_BEHIND,
 ];
 
 /// Códigos de tela que a telemetria conhece (`problem_shown`); outro sai `other`.
@@ -27,7 +42,7 @@ pub const SCREEN: &[&str] = &[
     "codex_turno_cortado", "codex_esforco_nao_aplicado", "limit_switch_no_room", "limit_switch_failed", "limit_switch_no_target",
     "limit_switch_login_lost", "terminal_clear_not_applied", "terminal_input_stalled", "terminal_input_composer_busy",
     "terminal_input_delivery_unproved", "terminal_input_delivery_composer_busy", "terminal_out_of_memory", "terminal_died",
-    "runtime_falhou", crate::list::bridge::INTERACTION_UNAVAILABLE, crate::list::facts::TRANSFER_UNREADABLE,
+    "runtime_falhou", INTERACTION_UNAVAILABLE, crate::list::facts::TRANSFER_UNREADABLE,
 ];
 
 /// O código vai só ao diário, qualquer que seja o estado da sessão.
@@ -36,7 +51,7 @@ pub fn is_diagnostic(code: &str) -> bool { DIAGNOSTIC.contains(&code) }
 /// O código não pede a pessoa: sai da saída (lista e conversa) e vai ao diário. A pergunta sem identidade
 /// só pede a pessoa enquanto a sessão espera a resposta dela.
 pub fn diagnostic(code: &str, state: &str) -> bool {
-    is_diagnostic(code) || (code == crate::list::bridge::INTERACTION_UNAVAILABLE && state != "awaiting_input")
+    is_diagnostic(code) || (code == INTERACTION_UNAVAILABLE && state != "awaiting_input")
 }
 
 /// Diagnóstico não cobre código de tela: `new` não entra no lugar de `current`, que o portão mostraria.
@@ -45,12 +60,12 @@ pub fn keeps(current: Option<&str>, new: &str) -> bool { current.is_some_and(|cu
 /// Registro do aviso tirado da tela: o diário recebe o código e o detalhe que a tela teria mostrado (uma
 /// vez por minuto por sessão e código), e o log também.
 /// `cause`: motivo fechado de `WARN_CAUSES` que o contador `server_warn` leva; o detalhe nunca é lido.
-pub fn report_hidden(diag: &crate::diag::DiagClient, session: &str, code: &str, detail: Option<&str>, cause: Option<hangar_core::warn_cause::WarnCause>) {
-    if crate::warn_limit::allow(Some(session), &format!("problem_hidden:{code}")) {
+pub fn report_hidden(diag: &hangar_core::diag::DiagClient, session: &str, code: &str, detail: Option<&str>, cause: Option<hangar_core::warn_cause::WarnCause>) {
+    if hangar_core::warn_limit::allow(Some(session), &format!("problem_hidden:{code}")) {
         let cause = cause.as_ref().map(|cause| cause as &(dyn std::error::Error + 'static));
         tracing::warn!(session, code, detail, cause, "aviso de diagnóstico fora da tela");
         if let Some((code, cause)) = health(code, detail) {
-            crate::telemetry_hooks::report_health(code, cause, hangar_usage_diary::Severity::Warn, Some(session), Vec::new(), None);
+            hangar_telemetry_marks::report_health(code, cause, hangar_usage_diary::Severity::Warn, Some(session), Vec::new(), None);
         }
     }
     diag.report_with("rust.problem_hidden", session, code, "aviso de diagnóstico fora da tela",
@@ -60,7 +75,7 @@ pub fn report_hidden(diag: &crate::diag::DiagClient, session: &str, code: &str, 
 /// A falha de saúde (`events::HEALTH`) que o aviso escondido é, e a causa tirada do detalhe. O detalhe
 /// é um código fixo deste binário ou o texto fixo do `TerminalError`; o que não está aqui sai `other`.
 pub fn health(code: &str, detail: Option<&str>) -> Option<(&'static str, &'static str)> {
-    use crate::state::{facts::UNAVAILABLE, monitor::{OBSERVATION_FAILED, PERMISSION_FAILED}};
+    use hangar_terminal_monitor::{OBSERVATION_FAILED, PERMISSION_FAILED, facts::UNAVAILABLE};
     let detail = detail.unwrap_or_default();
     // Vínculo da vida: igual nos três, só o nome do cofre de permissões muda.
     let binding = match detail {
@@ -226,7 +241,7 @@ mod tests {
 
     #[test]
     fn telemetry_hidden_warnings_become_health_with_a_closed_cause() {
-        use crate::state::{facts::UNAVAILABLE, monitor::{OBSERVATION_FAILED, PERMISSION_FAILED}};
+        use hangar_terminal_monitor::{OBSERVATION_FAILED, PERMISSION_FAILED, facts::UNAVAILABLE};
         let known: [(&str, &[&str]); 3] = [
             (UNAVAILABLE, &["plugin_runtime_absent", "state_runtime_unbound", "state_lifecycle_unbound", "runtime_binding",
                 "state_lifecycle_binding_missing", "erro_interacao_desatualizada", "state_binding_changed", "plugin_store_unavailable",

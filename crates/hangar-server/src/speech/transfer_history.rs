@@ -13,7 +13,7 @@ use std::{
 use hangar_api::{chat::{ChatEvent, ChatKind, HandoffDivider}, session::SessionRow};
 use serde_json::Value;
 
-use crate::transcript::{InternalInfo, LineParser, Provider, pyjson};
+use hangar_transcript::{InternalInfo, LineParser, Provider, pyjson};
 
 /// Todo agente entra numa troca de agente ou de máquina; o orquestrador e o canal sem terminal do Claude, não.
 pub(crate) fn is_agent(provider: Provider) -> bool {
@@ -61,7 +61,7 @@ fn commit_inline_keys(event: &ChatEvent, committed: &mut HashMap<String, f64>) {
         return;
     }
     let ts = event.ts.unwrap_or(0.);
-    for key in crate::transcript::history::chaves_de_commit(text) {
+    for key in hangar_transcript::history::chaves_de_commit(text) {
         let value = committed.entry(key).or_default();
         if ts > *value {
             *value = ts;
@@ -565,7 +565,7 @@ fn read_once(
     {
         return Err(invalid("A identidade da transferência é inválida."));
     }
-    let record: Value = serde_json::from_slice(&crate::runtime::queue::read_replaced(
+    let record: Value = serde_json::from_slice(&hangar_core::fs::read_replaced(
         &home
             .join(".hangar/conversation-transfers")
             .join(format!("{id}.json")),
@@ -604,7 +604,7 @@ fn read_once(
         let account = record["destination_meta"]["codex_home"]
             .as_str()
             .filter(|v| !v.is_empty());
-        if crate::locate::session_key(&path.to_string_lossy()) != thread
+        if hangar_transcript::location::session_key(&path.to_string_lossy()) != thread
             || !row
                 .codex_home
                 .as_deref()
@@ -627,8 +627,8 @@ fn read_once(
         .filter_map(|entry| entry.get("text").and_then(Value::as_str).map(str::to_owned))
         .flat_map(|text| {
             [
-                crate::transcript::py::strip(&text).to_owned(),
-                crate::transcript::py::strip(&crate::transcript::history::strip_attach(&text))
+                hangar_transcript::py::strip(&text).to_owned(),
+                hangar_transcript::py::strip(&hangar_transcript::history::strip_attach(&text))
                     .to_owned(),
             ]
         })
@@ -1036,7 +1036,7 @@ fn source_events_tagged(source: &Value, id: &str, tag: &str, limit: usize) -> io
             let mut line = Vec::new();
             let mut old = VecDeque::new();
             let mut seen = HashSet::new();
-            let mut repl = crate::transcript::ReplLinks::default();
+            let mut repl = hangar_transcript::ReplLinks::default();
             let mut previous = 0.;
             let mut start = 0.;
             let mut dropped = false;
@@ -1071,7 +1071,7 @@ fn source_events_tagged(source: &Value, id: &str, tag: &str, limit: usize) -> io
                         ..ChatEvent::default()
                     }]
                 } else {
-                    crate::transcript::parse_claude_object(row.as_object().unwrap())
+                    hangar_transcript::parse_claude_object(row.as_object().unwrap())
                 };
                 repl.apply(&mut events, None, 0);
                 for mut event in events {
@@ -1265,7 +1265,7 @@ fn store(home: &Path) -> std::path::PathBuf {
 
 /// `load_transfer`: ausência é `None`; registro ilegível ou de outro id é erro.
 pub(crate) fn load_record(home: &Path, id: &str) -> io::Result<Option<Value>> {
-    let raw = match crate::runtime::queue::read_replaced(&store(home).join(format!("{id}.json"))) {
+    let raw = match hangar_core::fs::read_replaced(&store(home).join(format!("{id}.json"))) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         other => other?,
     };
@@ -1319,7 +1319,7 @@ fn indexed_record(home: &Path, codex_home: &Path, thread: &str, require_records:
         "thread-{}.json",
         hex_digest(ring::digest::digest(&ring::digest::SHA256, key.as_bytes()))
     );
-    let raw = match crate::runtime::queue::read_replaced(&store(home).join("indexes").join(name)) {
+    let raw = match hangar_core::fs::read_replaced(&store(home).join("indexes").join(name)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         other => other?,
     };
@@ -1368,10 +1368,10 @@ fn check_record(record: &Value, path: &Path, owner_home: &Path) -> io::Result<()
 
 fn matches_rollout(record: &Value, path: &Path, owner_home: &Path) -> bool {
     let boundary = &record["boundary"];
-    (record["destination_meta"]["provider"] == "claude" && boundary["thread_id"].as_str() == Some(crate::locate::session_key(&path.to_string_lossy()).as_str()))
+    (record["destination_meta"]["provider"] == "claude" && boundary["thread_id"].as_str() == Some(hangar_transcript::location::session_key(&path.to_string_lossy()).as_str()))
         || boundary["rollout_path"].as_str().is_some_and(|r| same(path, Path::new(r)))
         || (record["destination_meta"]["codex_home"].as_str().is_some_and(|h| same(owner_home, Path::new(h)))
-            && boundary["thread_id"].as_str() == Some(crate::locate::session_key(&path.to_string_lossy()).as_str()))
+            && boundary["thread_id"].as_str() == Some(hangar_transcript::location::session_key(&path.to_string_lossy()).as_str()))
 }
 
 fn imported_ids(boundary: &Value) -> io::Result<HashSet<&str>> {
@@ -1492,9 +1492,9 @@ fn selected_rows(row: &SessionRow, home: &Path) -> io::Result<Option<SelectedRow
     let record = match row.transfer_id.as_deref() {
         Some(id) => Some(load_record(home, id)?.ok_or_else(|| invalid("O registro da transferência desapareceu."))?),
         None if row.provider == "claude" => hangar_conversation_transfer::Store::new(home.join(".hangar/conversation-transfers"))
-            .for_conversation("claude",&crate::locate::session_key(&path.to_string_lossy()))
+            .for_conversation("claude",&hangar_transcript::location::session_key(&path.to_string_lossy()))
             .map_err(|_|invalid("A transferência está ilegível."))?.map(serde_json::to_value).transpose().map_err(|_|invalid("A transferência está inválida."))?,
-        None => indexed_record(home, owner, &crate::locate::session_key(&path.to_string_lossy()), true)?,
+        None => indexed_record(home, owner, &hangar_transcript::location::session_key(&path.to_string_lossy()), true)?,
     };
     let Some(record) = record else { return Ok(None) };
     if is_empty_complete(&record) {
@@ -1560,7 +1560,7 @@ pub(crate) struct BatonReadError {
 }
 
 pub(crate) fn baton_window(row: &SessionRow, home: &Path, claude: &Path) -> Result<BatonWindow, BatonReadError> {
-    let info = crate::locate::info_of(row, claude);
+    let info = crate::list::info::info_of(row, claude);
     let mut verification = false;
     with_stable_queue(&info, || {
         verification = false;
@@ -1606,7 +1606,7 @@ pub(crate) fn baton_window(row: &SessionRow, home: &Path, claude: &Path) -> Resu
         if !transferred && let Some(path) = row.jsonl.as_deref() {
             parser = parser.with_path(Path::new(path));
         }
-        let mut repl = crate::transcript::ReplLinks::default();
+        let mut repl = hangar_transcript::ReplLinks::default();
         let (mut parsed, mut position, mut previous, mut start, mut seen) = (Vec::new(), base, 0., 0., HashSet::new());
         for (index, raw) in rows.iter().enumerate() {
             let offset = position;
@@ -1616,7 +1616,7 @@ pub(crate) fn baton_window(row: &SessionRow, home: &Path, claude: &Path) -> Resu
             if clock > 0. { previous = clock; if start == 0. { start = clock; } }
             let source = transferred && index < source_len;
             let mut events = if source {
-                let mut events = crate::transcript::parse_claude_object(value.as_object().unwrap());
+                let mut events = hangar_transcript::parse_claude_object(value.as_object().unwrap());
                 repl.apply(&mut events, None, 0);
                 events
             } else { parser.feed(raw.as_bytes(), offset) };
@@ -1626,7 +1626,7 @@ pub(crate) fn baton_window(row: &SessionRow, home: &Path, claude: &Path) -> Resu
         }
         for event in parser.flush() { parsed.push((event.ts.unwrap_or(previous), event.offset.unwrap_or(position), event)); }
         // `merged_history(limit=600)` conserva a janela inteira, não só seiscentos eventos.
-        let mut span = crate::transcript::TAIL_WINDOW;
+        let mut span = hangar_transcript::TAIL_WINDOW;
         let offset = if transferred { 0 } else { loop {
             let lower = position.saturating_sub(span);
             let mut cursor = base;
@@ -1699,7 +1699,7 @@ impl LiveContext {
     }
     fn resolve_transfer(&self,path:&Path)->io::Result<Option<LiveFilter>> {
         let store = hangar_conversation_transfer::Store::new(self.home.join(".hangar/conversation-transfers"));
-        let conversation = crate::locate::session_key(&path.to_string_lossy());
+        let conversation = hangar_transcript::location::session_key(&path.to_string_lossy());
         if let Some(record) = store.for_conversation("claude",&conversation).map_err(|_|invalid("A transferência está ilegível."))?
             && record.source.is_some()
         {
@@ -1757,7 +1757,7 @@ impl LiveContext {
             Some(id)=>Some(load_record(&self.home,id)?.ok_or_else(||invalid("O registro da transferência desapareceu."))?),
             // Sessão que nunca foi transferida não perde a cauda por um índice ilegível.
             None=>match owner {
-                Some(owner)=>indexed_record(&self.home,owner,&crate::locate::session_key(&path.to_string_lossy()),false).unwrap_or_else(|error| {
+                Some(owner)=>indexed_record(&self.home,owner,&hangar_transcript::location::session_key(&path.to_string_lossy()),false).unwrap_or_else(|error| {
                     tracing::warn!(session=%self.name,kind=?error.kind(),code="transfer_index_unreadable","índice de transferência ilegível; cauda sem filtro");
                     None
                 }),
@@ -1806,7 +1806,7 @@ pub(crate) fn verify_boundary(record: &Value, path: &Path, owner_home: &Path) ->
 pub(crate) fn archived_claude_tail(record:&Value,path:&Path,home:&Path,limit:usize) -> io::Result<Vec<ChatEvent>> {
     let row: SessionRow = serde_json::from_value(serde_json::json!({"name":required(record,"name")?,"provider":"claude","jsonl":path,"transfer_id":required(record,"id")?}))
         .map_err(|_| invalid("A sessão transferida está inválida."))?;
-    let mut info = crate::locate::info_of(&row,home);
+    let mut info = crate::list::info::info_of(&row,home);
     info.history = serde_json::json!({});
     read_claude_transfer(&row,home,&info,limit)?.ok_or_else(||invalid("A conversa transferida está indisponível."))
 }
@@ -1851,7 +1851,7 @@ pub(crate) fn historical_image(record: &Value, event_id: &str, index: i64) -> io
     let source = &image["source"];
     let Some(data) = source["data"].as_str().filter(|_| source["type"] == "base64") else { return Ok(None) };
     let Ok(raw) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data) else { return Ok(None) };
-    Ok(Some((raw, crate::session_media::served_media(source["media_type"].as_str()).to_owned())))
+    Ok(Some((raw, hangar_transcript::images::served_media(source["media_type"].as_str()).to_owned())))
 }
 
 #[cfg(test)]
@@ -1867,7 +1867,7 @@ mod citation_index_contract {
     fn missing_indexed_record_is_strict_only_for_citation_authorization() {
         let dir=tempfile::tempdir().unwrap(); let home=dir.path(); let owner=home.join("codex"); std::fs::create_dir(&owner).unwrap();
         let thread="019f99de-9572-7221-89c0-80c62f883d44";
-        let key=format!("[{}, {}]",json!(crate::accounts::catalog::resolved(&owner)),json!(thread));
+        let key=format!("[{}, {}]",json!(hangar_core::account_env::resolve_account_path(&owner)),json!(thread));
         let indexes=home.join(".hangar/conversation-transfers/indexes"); std::fs::create_dir_all(&indexes).unwrap();
         std::fs::write(indexes.join(format!("thread-{}.json",hex_digest(ring::digest::digest(&ring::digest::SHA256,key.as_bytes())))),json!(["a563a017-af37-42e8-a8e5-2bd837584f8e"]).to_string()).unwrap();
         assert!(archive_record(home,&owner,thread).unwrap().is_none(),"Arquivo mantém a seleção anterior que pula ausência");
@@ -1881,8 +1881,8 @@ mod citation_index_contract {
         let dir=tempfile::tempdir().unwrap(); let home=dir.path(); let owner=home.join("codex"); std::fs::create_dir(&owner).unwrap();
         let thread="019f99de-9572-7221-89c0-80c62f883d44";
         let path=owner.join(format!("rollout-fixture-{thread}.jsonl")); std::fs::write(&path,b"{}\n").unwrap();
-        assert_eq!(crate::locate::session_key(&path.to_string_lossy()),thread);
-        let key=format!("[{}, {}]",json!(crate::accounts::catalog::resolved(&owner)),json!(thread));
+        assert_eq!(hangar_transcript::location::session_key(&path.to_string_lossy()),thread);
+        let key=format!("[{}, {}]",json!(hangar_core::account_env::resolve_account_path(&owner)),json!(thread));
         let indexes=home.join(".hangar/conversation-transfers/indexes"); std::fs::create_dir_all(&indexes).unwrap();
         std::fs::write(indexes.join(format!("thread-{}.json",hex_digest(ring::digest::digest(&ring::digest::SHA256,key.as_bytes())))),b"{").unwrap();
         assert!(indexed_record(home,&owner,thread,false).is_err());

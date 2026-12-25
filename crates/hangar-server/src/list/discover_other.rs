@@ -23,7 +23,7 @@ fn env_os(procs: &dyn ProcessView, pid: i64, name: &str) -> Option<OsString> {
     match procs.env_var(pid, name) {
         Ok(v) => v.filter(|v| !v.is_empty()),
         Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound && crate::warn_limit::allow(None, "list_environ_unreadable") {
+            if error.kind() != std::io::ErrorKind::NotFound && hangar_core::warn_limit::allow(None, "list_environ_unreadable") {
                 tracing::warn!(code = "list_environ_unreadable", pid, io_kind = ?error.kind(), "ambiente do processo ilegível");
             }
             None
@@ -156,7 +156,7 @@ fn number(value: Option<&Value>) -> Option<f64> {
 
 /// A lista roda a cada 1,5 s: um aviso por minuto por chave e código.
 fn warn_limited(key: &str, code: &'static str, field: &str) {
-    if crate::warn_limit::allow(Some(key), code) {
+    if hangar_core::warn_limit::allow(Some(key), code) {
         tracing::warn!(code, key, field, "list: entrada recusada");
     }
 }
@@ -657,7 +657,7 @@ fn headless_transcript(cwd: &str, sid: &str, config_dir: Option<&str>, dirs: &Di
         return expected.to_string_lossy().into_owned();
     }
     let moved = found_or_scan(&HEADLESS_FOUND, (base.clone(), file.clone()), Some(MISS_TTL), || {
-        match crate::runtime::claude_launch::moved_transcript(&base, &file) {
+        match crate::runtime::moved_transcript::find(&base, &file) {
             Ok(found) => found.map(|path| path.to_string_lossy().into_owned()),
             Err(error) => {
                 if error.kind() != std::io::ErrorKind::NotFound {
@@ -711,7 +711,7 @@ pub fn opencode_rows(dirs: &Dirs, panes: &[Pane], problems: &mut Problems) -> Ve
         let mut row = links::blank_row(&name);
         row.lifecycle_id = links::session_life(text(meta, "key").as_deref(), None);
         row.cwd = text(meta, "cwd");
-        row.jsonl = Some(crate::runtime::opencode_launch::mirror_path(&dirs.home, &conversation).to_string_lossy().into_owned());
+        row.jsonl = Some(hangar_opencode::mirror::file(&dirs.home, &conversation).to_string_lossy().into_owned());
         row.provider = "opencode".to_owned();
         row.headless = !panes.iter().any(|pane| pane.session == name);
         row.model = text(meta, "model");
@@ -810,7 +810,7 @@ mod tests {
         let old = a.join(file).to_string_lossy().into_owned();
         assert_eq!(found_or_scan(&cache, key.clone(), None, || Some(old.clone())), Some(old));
         let result = found_or_scan(&cache, key, Some(Duration::ZERO), || {
-            crate::runtime::claude_launch::moved_transcript(root.path(), file).unwrap().map(|path| path.to_string_lossy().into_owned())
+            crate::runtime::moved_transcript::find(root.path(), file).unwrap().map(|path| path.to_string_lossy().into_owned())
         });
         assert_eq!(result, Some(b.join(file).to_string_lossy().into_owned()));
     }
@@ -823,13 +823,13 @@ mod tests {
         let unreadable = root.path().join("unreadable");
         std::fs::create_dir(&unreadable).unwrap();
         std::os::unix::fs::symlink(file, unreadable.join(file)).unwrap();
-        assert!(crate::runtime::claude_launch::moved_transcript(root.path(), file).is_err());
+        assert!(crate::runtime::moved_transcript::find(root.path(), file).is_err());
 
         let readable = root.path().join("readable");
         std::fs::create_dir(&readable).unwrap();
         let history = readable.join(file);
         std::fs::write(&history, "{}\n").unwrap();
-        assert_eq!(crate::runtime::claude_launch::moved_transcript(root.path(), file).unwrap(), Some(history));
+        assert_eq!(crate::runtime::moved_transcript::find(root.path(), file).unwrap(), Some(history));
     }
 
     #[test]

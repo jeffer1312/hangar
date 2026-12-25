@@ -385,14 +385,6 @@ fn hook_origin(source:&str) -> String {
     parts.iter().position(|part|*part == "cache").and_then(|index|parts.get(index+2)).map_or_else(||source.to_owned(),|plugin|(*plugin).to_owned())
 }
 
-/// Thread principal aberta pela TUI, como `sessions.primary_thread` do Python: subagente e outra pasta não trocam o vínculo.
-pub(crate) fn primary_thread(thread:&Value,cwd:Option<&str>) -> bool {
-    cwd.is_some() && thread["cwd"].as_str() == cwd && matches!(thread["source"].as_str(),Some("cli" | "vscode"))
-        && thread["parentThreadId"].as_str().is_none_or(str::is_empty) && thread["threadSource"] != "subagent"
-        && thread["canAcceptDirectInput"] != false
-        && thread["id"].as_str().is_some_and(|id|!id.is_empty()) && thread["path"].as_str().is_some_and(|path|!path.is_empty())
-}
-
 fn retry_problem(problem:Option<&str>) -> bool { matches!(problem,Some("codex_sem_conexao" | "codex_limite_uso")) }
 /// Problemas do turno: somem quando a resposta chega ou um item novo do turno começa, como no Python.
 fn turn_problem(problem:Option<&str>) -> bool {
@@ -1486,7 +1478,7 @@ impl Engine {
     fn thread_started(&mut self,params:&Value,effects:&mut Vec<Effect>) {
         let thread = &params["thread"];
         let Some(id) = thread["id"].as_str().filter(|id|*id != self.thread_id) else { return };
-        if !primary_thread(thread,self.metadata["cwd"].as_str()) { return; }
+        if !super::codex_sidecar::primary_thread(thread,self.metadata["cwd"].as_str()) { return; }
         self.cancel_subagent_calls(effects);
         let previous = std::mem::replace(&mut self.thread_id,id.to_owned());
         crate::telemetry_hooks::terminal::codex_thread(&self.state.session, id);

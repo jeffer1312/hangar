@@ -30,7 +30,7 @@ pub struct Cano {
     pub pid: u32,
     pub escuta: String,
     pub token: String,
-    #[serde(deserialize_with = "crate::json_envelope::float")]
+    #[serde(deserialize_with = "hangar_core::json_envelope::float")]
     pub ts: f64,
     pub versao: u32,
     #[serde(flatten)]
@@ -161,7 +161,7 @@ pub fn cano_binary() -> Result<PathBuf, ProcessError> {
                 .into_iter().flatten().collect(),
         };
         let found = candidates.into_iter().find(|bin| probe_binary(bin));
-        if found.is_none() && crate::warn_limit::allow(None, "cano_binary") { tracing::warn!("hangar-cano ausente ou não roda nesta máquina"); }
+        if found.is_none() && hangar_core::warn_limit::allow(None, "cano_binary") { tracing::warn!("hangar-cano ausente ou não roda nesta máquina"); }
         found
     };
     found.map(|path| FOUND.get_or_init(|| path).clone()).ok_or(ProcessError::NoCano)
@@ -269,7 +269,7 @@ pub(crate) use hangar_core::process::resolve_program;
 /// Socket unix na pasta do arquivo da sessão; TCP em loopback onde não há socket unix ou o caminho
 /// passa do limite do kernel. Sufixo por subida: o cano anterior da mesma chave pode estar morrendo.
 fn new_listen(key: &str, dir: &Path) -> String {
-    let suffix = &crate::mods::state::random_hex(2);
+    let suffix = &hangar_core::ids::random_hex(2);
     let socket = dir.join(format!("cano-{}-{suffix}.sock", key16(key)));
     if cfg!(unix) && socket.as_os_str().len() < 100 {
         return format!("unix:{}", socket.display());
@@ -395,7 +395,7 @@ fn spawn_outside_job(cmd: &mut tokio::process::Command) -> std::io::Result<tokio
 async fn spawn_once(spec:&PreparedRecipe)->Result<(Cano, super::cano::CanoConnection),Started> {
     use std::io::{Read,Seek};
     let escuta = new_listen(&spec.key, &spec.sidecar_dir);
-    let token = crate::mods::state::random_hex(16);
+    let token = hangar_core::ids::random_hex(16);
     let log = spec.sidecar_dir.join(format!("cano-{}.log", key16(&spec.key)));
     let mut argv=spec.prefix.clone();
     argv.push(spec.bin.clone().into_os_string());
@@ -418,7 +418,7 @@ async fn spawn_once(spec:&PreparedRecipe)->Result<(Cano, super::cano::CanoConnec
     // do disco: só este processo o lê, e nada sobra na pasta da sessão.
     let mut scope_err = None;
     let stderr = if spec.prefix.is_empty() { std::process::Stdio::null() } else {
-        let path = spec.sidecar_dir.join(format!("cano-{}-{}.scope-err", key16(&spec.key), crate::mods::state::random_hex(2)));
+        let path = spec.sidecar_dir.join(format!("cano-{}-{}.scope-err", key16(&spec.key), hangar_core::ids::random_hex(2)));
         let file = std::fs::File::options().read(true).write(true).create_new(true).open(&path)
             .map_err(|e| Started::Failed(ProcessError::Spawn(format!("stderr do escopo: {}", e.kind()))))?;
         let _ = std::fs::remove_file(&path);
@@ -502,7 +502,7 @@ async fn stop_cano(cano: &Cano, key: &str, sidecar_dir: &Path, hard: bool) -> Re
     // conferência do pid, para a espera não abrir intervalo entre conferir e matar. Cano sem a marca
     // (antigo ou remontado da ligação) espera.
     if cano.extra.get("sem_renovacao_claude").and_then(Value::as_bool) != Some(true) {
-        crate::accounts::refresh_guard::settle().await;
+        hangar_claude_p::refresh_guard::settle().await;
     }
     let (pid, key_owned) = (cano.pid, key.to_owned());
     let state = tokio::task::spawn_blocking(move || identify(pid, &key_owned)).await
@@ -733,13 +733,13 @@ pub fn sweep_orphans(claude_dir: &Path, codex_dir: &Path, antigravity_dir: &Path
             };
             if codex && meta["headless"] != true { continue; }
             if let Some(key) = meta["key"].as_str().filter(|key| !key.is_empty()) { live.insert(key.to_owned()); }
-            if codex && let Some(pool_key) = super::codex_pool::shared_pool_key(&meta["cano"]) {
+            if codex && let Some(pool_key) = super::pool_records::shared_pool_key(&meta["cano"]) {
                 live.insert(pool_key.to_owned());
             }
         }
     }
     let killed = kill_orphans(&live, owner);
-    super::codex_pool::prune_orphaned_records(codex_dir, &live);
+    super::pool_records::prune_orphaned_records(codex_dir, &live);
     Some(killed)
 }
 

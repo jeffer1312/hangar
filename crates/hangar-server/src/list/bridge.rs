@@ -17,13 +17,14 @@ use super::context::{self, ContextCache, ReadingInputs};
 use super::discover::{self, Resolver};
 use super::discover_other::{self, Dirs};
 use super::capped;
-use super::facts::{self as list_facts, FactsClient, ListFacts};
+use super::facts::{self as list_facts, FactsClient, ListFacts, from_runtime};
 use super::facts_files::{self, HookStates};
 use super::{local_facts, local_shortcuts, local_transfers};
 use super::mux::{Mux, Pane};
 use super::plan::PlanTracker;
 use super::procs::{self, ChildrenMap, ProcessView};
 use super::reply::ReplyCache;
+pub use super::dirs::parse_dirs;
 
 /// Descoberta reaproveitada por quem pede dentro deste prazo (acima do tique de 1,5 s; criação,
 /// fechamento e renomeação invalidam via `epoch`).
@@ -86,15 +87,6 @@ impl ListEnv {
         };
         Self { mux: Mux::default(), capture_program: "tmux".into(), procs: Arc::new(procs::SystemProcs::default()), dirs }
     }
-}
-
-/// `{"home", "claude", "codex_home", "pi_sessions", "omp_config", "omp_agent", "kimi_home"}`;
-/// faltou um campo, nenhum vale.
-pub fn parse_dirs(raw: &str) -> Option<Dirs> {
-    let v: Value = serde_json::from_str(raw).ok()?;
-    let p = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(PathBuf::from);
-    Some(Dirs { home: p("home")?, claude: p("claude")?, codex_home: p("codex_home")?, pi_sessions: p("pi_sessions")?,
-        omp_config: p("omp_config")?, omp_agent: p("omp_agent")?, kimi_home: p("kimi_home")? })
 }
 
 /// Quantas listas do dono estão abertas no Rust (o hub).
@@ -1219,12 +1211,7 @@ fn run_discovery(panes: &[Pane], procs: &dyn ProcessView, children: &ChildrenMap
     (found.rows, found.agent_pids, found.problems)
 }
 
-/// Retrato do runtime (por chave) no nome de cada linha Claude sem terminal e de cada linha Codex: a
-/// linha leva a chave na vida (`k:<chave>`). Linha sem chave fica fora, como sessão parada. Codex com
-/// terminal só entra quando o Rust tem o ator dela: quem publica é o dono, não a presença do pane.
-/// Falha ao identificar a pergunta de uma linha Claude (sidecar, plugin, vínculo do Rust): a tela recebe um
-/// código só, com frase; o código interno vai ao diário da lista.
-pub(crate) const INTERACTION_UNAVAILABLE: &str = "interacao_indisponivel";
+pub(crate) use crate::problem_gate::INTERACTION_UNAVAILABLE;
 impl ListBridge {
     /// Linha com problema que ainda não valeu pelo prazo sai sem ele. `complete`: rodada com todas as
     /// linhas; o portão de quem sumiu da lista vai embora.
@@ -1305,11 +1292,9 @@ fn claude_problems(rows: &[SessionRow], headless: &BTreeMap<String, String>, ter
     problems
 }
 
-/// Linha cuja vista vem do retrato do runtime: a sem terminal e todo Codex e OpenCode (com terminal o ator é o mesmo).
-pub(super) fn from_runtime(row: &SessionRow) -> bool {
-    matches!(row.provider.as_str(), "codex" | "opencode") || (row.headless && matches!(row.provider.as_str(), "claude" | "antigravity"))
-}
-
+/// Retrato do runtime (por chave) no nome de cada linha Claude sem terminal e de cada linha Codex: a
+/// linha leva a chave na vida (`k:<chave>`). Linha sem chave fica fora, como sessão parada. Codex com
+/// terminal só entra quando o Rust tem o ator dela: quem publica é o dono, não a presença do pane.
 fn headless_by_name(rows: &[SessionRow], by_key: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     let mut by_key = by_key;
     rows.iter().filter(|r| from_runtime(r)).filter_map(|r| {

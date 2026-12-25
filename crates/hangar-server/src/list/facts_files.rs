@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use super::capped::Capped;
-use crate::transcript::ts_of_iso;
+use hangar_transcript::ts_of_iso;
 
 const MARKER_DIR: &str = ".hangar-state";
 const NATIVE_DIR: &str = "sessions";
@@ -129,7 +129,7 @@ fn read_file(path: &Path, what: &'static str) -> Result<Option<Vec<u8>>, ()> {
         Ok(raw) => Ok(Some(raw)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => {
-            if crate::warn_limit::allow(None, "list_state_file_unreadable") {
+            if hangar_core::warn_limit::allow(None, "list_state_file_unreadable") {
                 tracing::warn!(code = "list_state_file_unreadable", what, kind = ?e.kind(), "arquivo de estado ilegível");
             }
             Err(())
@@ -186,7 +186,7 @@ fn read_native(path: &Path) -> Result<(String, Native), &'static str> {
     let Some(state) = native_state(&status) else {
         // Texto do disco: curto, e com o teto do `warn_limit` em vez de um conjunto sem fim.
         let status: String = status.chars().take(32).collect();
-        if crate::warn_limit::allow(None, &format!("list_native_status:{status}")) {
+        if hangar_core::warn_limit::allow(None, &format!("list_native_status:{status}")) {
             tracing::warn!(status, "registro nativo com status desconhecido; a sessão cai no marcador ou no pane");
         }
         // Código fixo: o texto do disco fica só no log.
@@ -204,7 +204,7 @@ fn entries(dir: &Path, what: &'static str) -> Option<Vec<std::fs::DirEntry>> {
         Err(e) if e.kind() == ErrorKind::NotFound => Some(Vec::new()),
         Err(e) => {
             let code = format!("{what}:{:?}", e.kind());
-            if crate::warn_limit::allow(None, &format!("list_state_dir_unreadable:{code}")) {
+            if hangar_core::warn_limit::allow(None, &format!("list_state_dir_unreadable:{code}")) {
                 tracing::warn!(what, kind = ?e.kind(), "pasta de estado ilegível");
             }
             super::facts::note("rust.list_state_dir_unreadable", "", code, "pasta de estado ilegível; fica o último estado lido");
@@ -234,9 +234,9 @@ pub fn demote_marker(dirs: &[PathBuf], sid: &str) {
         let Ok(Some(m)) = read_marker(&path) else { continue };
         if m.state != "awaiting_input" { continue; }
         let body = serde_json::json!({"state": "idle", "ts": m.ts}).to_string();
-        if let Err(e) = crate::runtime::queue::atomic_write(&path, body.as_bytes()) {
+        if let Err(e) = hangar_core::fs::atomic_write(&path, body.as_bytes()) {
             let code = format!("list_demote_write:{:?}", e.kind());
-            if crate::warn_limit::allow(None, &code) {
+            if hangar_core::warn_limit::allow(None, &code) {
                 tracing::warn!(code, "lista: marcador fantasma não regravado; o próximo tique tenta de novo");
             }
             super::facts::note("rust.list_demote_failed", "", code, "marcador fantasma não regravado");
@@ -507,7 +507,7 @@ fn parsed_sid(path: &Path, parsed: &Parsed) -> Option<String> {
 /// A lista roda a cada 1,5 s: um aviso por minuto por sessão e código, no log e no diário. `session` é o
 /// nome do arquivo (o id da conversa); `file`, o arquivo recusado, que diz também a pasta da conta.
 pub fn warn_file(session: &str, code: &'static str, field: &str, file: Option<&Path>) {
-    if crate::warn_limit::allow(Some(session), code) {
+    if hangar_core::warn_limit::allow(Some(session), code) {
         tracing::warn!(code, session, field, path = ?file, "list: arquivo da sessão recusado");
     }
     let fields = file.map_or(Value::Null, |file| serde_json::json!({

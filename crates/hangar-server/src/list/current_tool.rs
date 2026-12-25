@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::capped::Capped;
 use super::facts_files::{FileKey, file_key};
-use crate::transcript::Provider;
+use hangar_transcript::Provider;
 
 struct Read { jsonl: String, version: Option<FileKey>, provider: String, tool: Option<CurrentTool> }
 
@@ -41,7 +41,7 @@ impl ToolSource {
     }
 
     fn candidate(&mut self, row: &mut SessionRow, views: Option<&BTreeMap<String, Value>>) -> Option<CurrentTool> {
-        if super::bridge::from_runtime(row) {
+        if super::facts::from_runtime(row) {
             let view = views?.get(&row.name).filter(|s| s["error"].is_null() && s["view"]["alive"] == true)?;
             return serde_json::from_value(view["view"]["current_tool"].clone()).ok();
         }

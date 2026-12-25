@@ -3,7 +3,7 @@ pub use hangar_core::terminal_delivery::{Cleanup, DeliveryResult, DeliveryStage,
 use hangar_other_terminal_policy::{compact, stash_held};
 pub use hangar_other_terminal_policy::{ComposerSnapshot, Proof, unstyle};
 use regex::Regex;
-use crate::interactions::{ExpectedInteraction, InteractionError, InteractionKind, InteractionStore};
+use hangar_interactions::{ExpectedInteraction, InteractionError, InteractionKind, InteractionStore};
 use serde_json::{Value, json};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, future::Future, path::PathBuf, pin::Pin, sync::{Arc, LazyLock, atomic::{AtomicU64, Ordering}}, time::Duration};
@@ -43,7 +43,7 @@ impl InputFacts {
     /// um novo prompt de primeiro plano. A exceção vale apenas para a entrega.
     pub(crate) fn foreground_idle(&self) -> bool {
         self.idle || self.ready && !self.open_question && self.screen.as_deref().is_some_and(|screen| {
-            let state = crate::terminal_state::analyze(screen);
+            let state = hangar_core::terminal_state::analyze(screen);
             let waiting = state.label.as_deref()
                 .and_then(|label| label.strip_prefix("Waiting for "))
                 .and_then(|label| label.split_once(" background "))
@@ -56,7 +56,7 @@ impl InputFacts {
             // agentes abaixo dela é o que prova que o busy vem só do subagente.
             // O resumo do turno que acabou ("✻ Worked for 2m") também vem como `spinner`; só o quadro com "…" é vivo.
             waiting || !state.spinner.as_deref().is_some_and(|s| s.contains('…'))
-                && crate::terminal_state::background_agents_listed(screen)
+                && hangar_core::terminal_state::background_agents_listed(screen)
         })
     }
 }
@@ -232,7 +232,7 @@ impl ProcessIo {
             Ok(Ok(stdout)) => Some(Ok((CommandOutput { success: true, stdout }, Vec::new()))),
             Ok(Err(failure)) if typed && failure.written => Some(Err(IoFailure { code: failure.code, may_have_written: true })),
             Ok(Err(failure)) => {
-                if crate::warn_limit::allow(Some(&request.args[target_at]), failure.code) {
+                if hangar_core::warn_limit::allow(Some(&request.args[target_at]), failure.code) {
                     tracing::warn!(code = failure.code, session = %request.args[target_at], %verb, "psmux direto falhou antes de escrever; o comando segue pelo CLI");
                 }
                 None
@@ -267,12 +267,12 @@ impl ProcessIo {
             use std::process::Stdio;
             let mut command=child_command(request.program);
             command.args(request.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-            let mut tree=crate::terminal_process::CommandTree::configure(&mut command)
+            let mut tree=hangar_core::terminal_process::CommandTree::configure(&mut command)
                 .map_err(|_|IoFailure {code:"command_containment",may_have_written:false})?;
             let mut child = Self::spawn_with_retry(&mut command).await
                 .map_err(|_| IoFailure { code: "spawn_failed", may_have_written: false })?;
             if tree.attach(&child).is_err() {
-                crate::terminal_process::finish(&mut tree).await;
+                hangar_core::terminal_process::finish(&mut tree).await;
                 child.wait().await.map_err(|_|IoFailure {code:"command_wait_failed",may_have_written:true})?;
                 return Err(IoFailure {code:"command_containment",may_have_written:true});
             }
@@ -293,8 +293,8 @@ impl ProcessIo {
                 };
                 let (_, bytes) = tokio::try_join!(input, output)?;
                 // Líder recolhido antes do `finish` soltaria o número do grupo para reuso.
-                if let Err(error) = crate::terminal_process::leader_exited(&mut child).await {
-                    if crate::warn_limit::allow(None, "command_wait_proof_failed") {
+                if let Err(error) = hangar_core::terminal_process::leader_exited(&mut child).await {
+                    if hangar_core::warn_limit::allow(None, "command_wait_proof_failed") {
                         tracing::warn!(code="command_wait_proof_failed", io_kind=?error.kind(), os_error=?error.raw_os_error(),
                             reason="fim do comando não comprovado", "comando do multiplexador");
                     }
@@ -303,7 +303,7 @@ impl ProcessIo {
                 Ok::<_, std::io::Error>(bytes)
             };
             let result=timeout(self.command_timeout,work).await;
-            crate::terminal_process::finish(&mut tree).await;
+            hangar_core::terminal_process::finish(&mut tree).await;
             let status=child.wait().await.map_err(|_|IoFailure {code:"command_wait_failed",may_have_written:true})?;
             // Só na falha, e só o que já está no cano: um neto que herdou o stderr não segura o comando.
             let mut errors = Vec::new();
@@ -373,11 +373,11 @@ fn cursor(screen: &str) -> Option<usize> { CURSOR.captures_iter(screen).last()?.
 /// como o Python: a lista de tarefas abaixo do picker empurra o rodapé para fora das últimas linhas.
 fn live_picker(screen: &str) -> bool {
     if cursor(screen).is_none() { return false; }
-    if crate::terminal_state::analyze(screen).overlay { return true; }
+    if hangar_core::terminal_state::analyze(screen).overlay { return true; }
     let lines: Vec<_> = screen.lines().collect();
     let Some(last) = lines.iter().rposition(|l| CURSOR.is_match(l)) else { return false };
     lines[last..].iter().rposition(|l| l.contains("Esc to cancel") || l.contains("to navigate"))
-        .is_some_and(|footer| !lines[last + footer..].iter().any(|l| crate::terminal_state::is_rule(l)))
+        .is_some_and(|footer| !lines[last + footer..].iter().any(|l| hangar_core::terminal_state::is_rule(l)))
 }
 /// `_CAIXA_OPCAO`: múltipla escolha só com a caixinha numa linha de opção, nunca um `- [ ]` da conversa.
 fn multiple_choice(screen: &str) -> bool {
@@ -385,7 +385,7 @@ fn multiple_choice(screen: &str) -> bool {
     BOX_OPTION.is_match(screen)
 }
 fn overlay(screen: &str) -> bool {
-    let analysis = crate::terminal_state::analyze(screen);
+    let analysis = hangar_core::terminal_state::analyze(screen);
     analysis.overlay || analysis.state == "awaiting_input"
 }
 
@@ -396,7 +396,7 @@ fn agent_rows(screen: &str) -> Vec<AgentRow> {
     static ROW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(❯\s+)?([●◯])\s+(\S+)").unwrap());
     let screen = unstyle(screen, true);
     let lines: Vec<_> = screen.lines().collect();
-    let below = lines.iter().rposition(|l| crate::terminal_state::is_rule(l)).map_or(&lines[..0], |rule| &lines[rule + 1..]);
+    let below = lines.iter().rposition(|l| hangar_core::terminal_state::is_rule(l)).map_or(&lines[..0], |rule| &lines[rule + 1..]);
     below.iter().filter_map(|l| ROW.captures(l)).map(|c| AgentRow { name: c[3].into(), cursor: c.get(1).is_some(), viewed: &c[2] == "●" }).collect()
 }
 /// O texto digitado iria a um subagente: o painel marca outro agente que não o `main`, ou o composer
@@ -416,7 +416,7 @@ const MODS_KEYS: [&[&str]; 4] =[&["C-x", "Tab"], &["Tab"], &["Enter"], &["C-x", 
 
 /// Retrato comparável do menu: mover cursor e marcar caixas não troca a pergunta.
 pub fn interaction_pane(screen: &str) -> Result<Value, InteractionError> {
-    let analysis = crate::terminal_state::analyze(screen);
+    let analysis = hangar_core::terminal_state::analyze(screen);
     let options = analysis.options.filter(|options| !options.is_empty()).ok_or(InteractionError::Unavailable)?;
     if analysis.state != "awaiting_input" { return Err(InteractionError::Changed); }
     Ok(json!({"question": analysis.question, "options": options.iter().map(|label| {
@@ -502,7 +502,7 @@ impl PermissionSequence<'_> {
     pub(crate) async fn escape(&self) -> Result<(), IoFailure> { self.driver.key_inner("Escape").await }
     pub(crate) async fn capture(&self) -> Result<String, IoFailure> {
         let screen = self.screen().await?;
-        let analysis = crate::terminal_state::analyze(&screen);
+        let analysis = hangar_core::terminal_state::analyze(&screen);
         if analysis.overlay || analysis.options.is_some() {
             return Err(IoFailure { code: "permission_menu_open", may_have_written: false });
         }
@@ -514,7 +514,7 @@ impl PermissionSequence<'_> {
     pub(crate) async fn next(&self, expected: &str, deadline: tokio::time::Instant) -> Result<(), IoFailure> {
         let screen = tokio::time::timeout_at(deadline, self.capture()).await
             .map_err(|_| IoFailure { code: "permission_probe_timeout", may_have_written: false })??;
-        if crate::state::permission::parse_permission_mode(&screen) != Some(expected) {
+        if hangar_terminal_monitor::permission::parse_permission_mode(&screen) != Some(expected) {
             return Err(IoFailure { code: "permission_mode_changed", may_have_written: false });
         }
         let driver = self.driver;
@@ -594,8 +594,8 @@ impl TerminalDriver {
             let (screen, typed) = self.composer_capture().await?;
             let composer = Self::composer(&screen, &typed)?;
             let owned = guard.allow_owned && guard.input.is_some_and(|(text,before)| self.ours(&composer,text,before));
-            if !facts.ready || facts.open_question || crate::terminal_state::analyze(&screen).state == "awaiting_input"
-                || crate::terminal_state::footer_visible(&screen) || !composer.is_empty() && !owned {
+            if !facts.ready || facts.open_question || hangar_core::terminal_state::analyze(&screen).state == "awaiting_input"
+                || hangar_core::terminal_state::footer_visible(&screen) || !composer.is_empty() && !owned {
                 return Err(failure(InteractionError::Changed));
             }
         } else if let Some(pane) = guard.pane {
@@ -867,7 +867,7 @@ impl TerminalDriver {
     }
     fn composer(screen: &str, typed: &str) -> Result<ComposerSnapshot, IoFailure> {
         if overlay(screen) { return Err(IoFailure { code: "overlay", may_have_written: false }); }
-        if crate::terminal_state::footer_focus(screen) { return Err(IoFailure { code: "footer_focus", may_have_written: false }); }
+        if hangar_core::terminal_state::footer_focus(screen) { return Err(IoFailure { code: "footer_focus", may_have_written: false }); }
         if subagent_composer(screen, typed) { return Err(IoFailure { code: SUBAGENT_COMPOSER, may_have_written: false }); }
         let mut snapshot = ComposerSnapshot::parse(typed).ok_or(IoFailure { code: "composer_unreadable", may_have_written: false })?;
         snapshot.stashed = stash_held(screen);
@@ -894,7 +894,7 @@ impl TerminalDriver {
         let viewing = self.capture_inner().await?;
         if !agent_rows(&viewing).iter().any(|row| row.viewed && row.name == "main") { return Err(refused); }
         // O Esc só devolve o foco ao composer se ele ainda está no painel: no composer, interromperia o turno.
-        if crate::terminal_state::footer_focus(&unstyle(&viewing, true)) {
+        if hangar_core::terminal_state::footer_focus(&unstyle(&viewing, true)) {
             self.key_inner("Escape").await.map_err(|e| IoFailure { may_have_written: false, ..e })?;
         }
         for _ in 0..4 {
@@ -1151,7 +1151,7 @@ impl TerminalDriver {
                     let blocked = match self.verify().await { Ok(facts) if !facts.open_question => None, Ok(_) => Some("open_question"), Err(e) => Some(e.code) };
                     // Barrado, segue para a prova do transcript desta leitura.
                     if let Some(code) = blocked {
-                        if crate::warn_limit::allow(Some(&self.binding.name), "submit_enter_repeat_blocked") {
+                        if hangar_core::warn_limit::allow(Some(&self.binding.name), "submit_enter_repeat_blocked") {
                             tracing::warn!(session = %self.binding.name, code, "o texto seguiu no campo, mas o Enter de novo não saiu");
                         }
                     } else {
@@ -1410,7 +1410,7 @@ impl TerminalDriver {
         if self.services.writing().await.is_err() { return DeliveryResult::new(Disposition::Deferred, DeliveryStage::Write, "write_journal"); }
         let guard = expected.map(|expected| GuardedText { expected,closed:true,pane:None,input:Some((text,&before)),allow_owned:false });
         let answer = expected.and_then(|_| {
-            crate::telemetry_hooks::terminal::answer(&self.binding.name, &self.binding.conversation, id, text)
+            hangar_telemetry_marks::terminal::answer(&self.binding.name, &self.binding.conversation, id, text)
         });
         let write = if use_clipboard { self.clipboard_guarded(text, guard).await }
             else if pasted { self.paste_guarded(text, id, guard).await } else { self.literal_guarded(text, guard, direct).await };
@@ -1446,7 +1446,7 @@ impl TerminalDriver {
         let _serial = self.serial.lock().await;
         // Com o foco no rodapé o primeiro Esc só o devolve ao composer: o segundo interrompe.
         let focused = match self.composer_capture().await {
-            Ok((screen, _)) => crate::terminal_state::footer_focus(&screen),
+            Ok((screen, _)) => hangar_core::terminal_state::footer_focus(&screen),
             Err(e) => { tracing::warn!(pane=%self.binding.pane, code=e.code, "tela ilegível antes da interrupção; o foco do rodapé não foi conferido"); false }
         };
         if focused {
@@ -1558,7 +1558,7 @@ impl TerminalDriver {
     async fn plan_gone(&self, expected: &ExpectedInteraction) -> Option<DeliveryResult> {
         if !expected.target.request_key.starts_with("plugin:plan:") { return None; }
         match self.capture_inner().await {
-            Ok(screen) if crate::terminal_state::plan_dialog(&crate::terminal_state::analyze(&screen)) => None,
+            Ok(screen) if hangar_core::terminal_state::plan_dialog(&hangar_core::terminal_state::analyze(&screen)) => None,
             Ok(_) => Some(DeliveryResult::new(Disposition::Rejected, DeliveryStage::Identity, "plan_dialog_missing")),
             Err(error) => Some(Self::failed(error, DeliveryStage::Select)),
         }
@@ -1587,15 +1587,15 @@ impl TerminalDriver {
         self.settle().await;
         // O rótulo da opção virou o texto: a guarda do menu não serve mais, a prova é a própria linha.
         let typed = match self.capture_inner().await { Ok(s) => s, Err(e) => return DeliveryResult::new(Disposition::Unknown, DeliveryStage::Select, e.code) };
-        let analysis = crate::terminal_state::analyze(&typed);
+        let analysis = hangar_core::terminal_state::analyze(&typed);
         let label = analysis.options.as_ref().and_then(|o| o.get(2)).map(|l| compact(l)).unwrap_or_default();
-        if !crate::terminal_state::plan_dialog(&analysis) || cursor(&typed) != Some(option) || label.is_empty() || !compact(text).starts_with(&label) {
+        if !hangar_core::terminal_state::plan_dialog(&analysis) || cursor(&typed) != Some(option) || label.is_empty() || !compact(text).starts_with(&label) {
             return DeliveryResult::new(Disposition::Unknown, DeliveryStage::Select, "plan_feedback_unproved");
         }
         if let Err(e) = self.key_inner("Enter").await { return Self::key_failed(e, DeliveryStage::Select, true); }
         self.settle().await;
         match self.capture_inner().await {
-            Ok(after) if !after.trim().is_empty() && !crate::terminal_state::plan_dialog(&crate::terminal_state::analyze(&after)) =>
+            Ok(after) if !after.trim().is_empty() && !hangar_core::terminal_state::plan_dialog(&hangar_core::terminal_state::analyze(&after)) =>
                 DeliveryResult::new(Disposition::Accepted, DeliveryStage::Select, "selected"),
             _ => DeliveryResult::new(Disposition::Unknown, DeliveryStage::Select, "plan_still_open"),
         }
@@ -1705,7 +1705,7 @@ impl TerminalDriver {
         let questions: Vec<String> = expected.semantic["questions"].as_array().into_iter().flatten()
             .map(|q| q["question"].as_str().unwrap_or("").to_string()).collect();
         let values: Vec<Value> = answers.iter().map(|a| json!(a)).collect();
-        let text = crate::session_write::answer::chat_text(&values, &questions);
+        let text = hangar_interaction_policy::answer::chat_text(&values, &questions);
         if text.is_empty() { return self.answer_inner(answers, Some(expected), None).await; }
         if let Err(error) = self.check_interaction(expected).await { return Self::interaction_failure(error, false); }
         self.close_and_send(expected, &text, operation_id).await
@@ -1722,7 +1722,7 @@ impl TerminalDriver {
                 Ok(capture) => capture,
                 Err(error) => return DeliveryResult::new(Disposition::Unknown, DeliveryStage::Answer, error.code),
             };
-            if crate::terminal_state::footer_visible(&screen) || overlay(&screen) { continue; }
+            if hangar_core::terminal_state::footer_visible(&screen) || overlay(&screen) { continue; }
             let before = match Self::composer(&screen, &typed) {
                 Ok(before) if before.is_empty() => before,
                 _ => continue,
@@ -1748,7 +1748,7 @@ impl TerminalDriver {
         let questions: Vec<String> = expected.semantic["questions"].as_array().into_iter().flatten()
             .map(|q| q["question"].as_str().unwrap_or("").to_string()).collect();
         let values: Vec<Value> = answers.iter().map(|a| json!(a)).collect();
-        let text = crate::session_write::answer::fallback_text(&values, &questions);
+        let text = hangar_interaction_policy::answer::fallback_text(&values, &questions);
         if text.is_empty() { return None; }
         let screen = self.check_interaction(expected).await.ok()?;
         if !live_picker(&screen) { return None; }
@@ -1928,11 +1928,11 @@ pub fn native_message(facts: &InputFacts, text: &str) -> bool { facts.native.is_
 fn recognized_message(text: &str) -> Option<&str> { message_prefix(text).map(|(_, body)| body) }
 /// Nem menu nem diálogo, e o composer não se lê: espera que não é do Claude, é da leitura.
 pub(crate) fn composer_unreadable(screen: &str) -> bool {
-    let state = crate::terminal_state::analyze(screen);
+    let state = hangar_core::terminal_state::analyze(screen);
     !state.overlay && state.state != "awaiting_input" && ComposerSnapshot::parse(screen).is_none()
 }
 pub(crate) fn input_state(screen: &str) -> (bool, bool) {
-    let state = crate::terminal_state::analyze(screen);
+    let state = hangar_core::terminal_state::analyze(screen);
     (ComposerSnapshot::parse(screen).is_some() && !state.overlay && state.state != "awaiting_input", state.state == "idle")
 }
 /// Corpo completo do hook, sem envolver outra vez as respostas.

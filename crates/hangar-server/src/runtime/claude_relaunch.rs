@@ -68,7 +68,7 @@ impl Drop for Recipe {
                         match super::process::process_absent(&procs,pid,birth) {
                             Ok(true)=>break,
                             Ok(false)=>{},
-                            Err(error)=>if crate::warn_limit::allow(None,&error.code) {tracing::warn!(code=%error.code,"não consegui conferir a saída do dono dos settings privados");},
+                            Err(error)=>if hangar_core::warn_limit::allow(None,&error.code) {tracing::warn!(code=%error.code,"não consegui conferir a saída do dono dos settings privados");},
                         }
                         tokio::time::sleep(Duration::from_secs(1)).await;
                     }
@@ -285,7 +285,7 @@ impl Recipe {
         let dialog=format!("{}=",hangar_terminal_launch::ACCOUNT_DIALOG_ENV);
         if !recipe.environ.iter().any(|entry|entry.as_encoded_bytes().starts_with(dialog.as_bytes())) {recipe.environ.push(format!("{dialog}1").into());}
         use hangar_terminal_launch::{AUTO_MEMORY_ENV, MEMORY_BETA_ENV, PREVIOUS_AUTO_MEMORY_ENV};
-        let pairs = crate::session_open::claude::memory_pairs(memory_beta, |name| variable(&self.agent, name).and_then(OsStr::to_str));
+        let pairs = hangar_terminal_launch::memory_pairs(memory_beta, |name| variable(&self.agent, name).and_then(OsStr::to_str));
         recipe.environ.retain(|entry| {
             let key = entry.as_encoded_bytes().split(|b| *b == b'=').next().unwrap_or_default();
             ![AUTO_MEMORY_ENV, MEMORY_BETA_ENV, PREVIOUS_AUTO_MEMORY_ENV].iter().any(|name| {
@@ -444,7 +444,7 @@ impl Handoff {
             Ok(Self {endpoint,server:Some(server),private})
         }
         #[cfg(windows)] {
-            let endpoint=format!(r"\\.\pipe\hangar-relaunch-{}",crate::mods::state::random_hex(16));
+            let endpoint=format!(r"\\.\pipe\hangar-relaunch-{}",hangar_core::ids::random_hex(16));
             let server=private_pipe(&endpoint)?;
             Ok(Self {endpoint,server:Some(server),private})
         }
@@ -535,6 +535,40 @@ pub async fn helper(endpoint:&OsStr)->io::Result<i32> {
 }
 
 pub use hangar_terminal_launch::quote;
+
+/// A recusa de quem ainda procura o agente: nada foi reaberto nem encerrado.
+fn unproven(code:&str)->RuntimeError {RuntimeError::new(code,"a vida da sessão não foi comprovada; nenhum processo alheio será encerrado")}
+
+/// Pid e nascimento do agente que o processo `root` abriu para a conversa.
+pub fn launched_agent(procs:&dyn ProcessView,root:i64,conversation:&str)->Result<(i64,f64),RuntimeError> {
+    let (recipe,_)=launched_agent_recipe(procs,root,conversation)?;
+    Ok(recipe.agent_identity())
+}
+
+/// Como [`launched_agent`], devolvendo já a `Recipe` capturada e o id de conversa do argv: uma varredura
+/// acha o agente e outra só confirma o escolhido (antes eram três leituras da tabela do SO na subida).
+pub fn launched_agent_recipe(procs:&dyn ProcessView,root:i64,_conversation:&str)->Result<(Recipe,String),RuntimeError> {
+    let children=procs.children(std::time::Duration::ZERO).map_err(|_|unproven("lifecycle_process_read"))?;
+    let mut pending=vec![(root,0usize)];let mut found=Vec::new();let mut seen=std::collections::HashSet::new();
+    while let Some((pid,depth))=pending.pop() {
+        if !seen.insert(pid) {continue;}
+        if let Ok(recipe)=procs.recipe(pid) {
+            if let Ok(sid)=Recipe::argument_conversation(&recipe)
+                && let Ok(captured)=Recipe::capture_with_children(&children,procs,root,pid,recipe.birth,&sid,false) {
+                found.push((depth,captured,sid));
+            }
+        }
+        pending.extend(children.get(&pid).into_iter().flatten().map(|pid|(*pid,depth+1)));
+    }
+    let depth=found.iter().map(|(depth,_,_)|*depth).min().ok_or_else(||unproven("relaunch_agent_identity"))?;
+    let mut owners:Vec<_>=found.into_iter().filter(|(at,_,_)|*at==depth).collect();
+    if owners.len()!=1 {return Err(unproven("relaunch_agent_identity"));}
+    let (_,recipe,sid)=owners.remove(0);
+    // A árvore lida antes dos processos não vê um pid que morreu e foi reaproveitado: relê-a para o escolhido.
+    let (pid,birth)=recipe.agent_identity();
+    let recipe=Recipe::capture(procs,root,pid,birth,&sid,false)?;
+    Ok((recipe,sid))
+}
 
 #[cfg(test)]
 mod tests {
@@ -653,7 +687,7 @@ mod tests {
             recipes:HashMap::from([(10,process(10,&["/opt/hangar-cano"])),(11,process(11,bwrap)),(12,process(12,bwrap)),(13,process(13,&["/bin/claude","--session-id","sid"]))]),
             children:HashMap::from([(10,vec![11]),(11,vec![12]),(12,vec![13])]),
         };
-        let (agent,_)=super::super::lifecycle::launched_agent(&tree(&bwrap),10,"sid").unwrap();
+        let (agent,_)=launched_agent(&tree(&bwrap),10,"sid").unwrap();
         assert_eq!(agent,13);
         let recipe=Recipe::capture(&tree(&bwrap),10,13,1000.0,"sid",false).unwrap();
         assert_eq!(recipe.settings_path(OsStr::new("/tmp/hangar-engine-a.json"),false).unwrap(),Path::new("/proc/13/root/tmp/hangar-engine-a.json"));

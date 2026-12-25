@@ -486,8 +486,8 @@ fn payload(value: &Value) -> Result<Value,Response> {
 }
 
 async fn blocked(st:&Arc<AppState>,name:&str,rows:Vec<SessionRow>)->Result<bool,Response> {
-    use crate::list::local_transfers::TransferCheckError as E;
-    crate::list::local_transfers::transfer_active(st.list.env(),name,rows).await.map_err(|e| super::server::reply(&OpenError::new(503,"workspace_context",match e {
+    use crate::list::transfer_check::TransferCheckError as E;
+    crate::list::transfer_check::transfer_active(st.list.env(),name,rows).await.map_err(|e| super::server::reply(&OpenError::new(503,"workspace_context",match e {
         E::Identity=>"a identidade da sessão está indisponível", E::Life=>"a vida da sessão está indisponível",
         E::Interrupted=>"a leitura da transferência foi interrompida", E::Read=>"não foi possível ler a transferência",
     })))

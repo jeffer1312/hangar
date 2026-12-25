@@ -2,7 +2,7 @@
 //! o corpo de cada rota mora nos módulos irmãos.
 use axum::body::Bytes;
 
-use crate::session_open::AgentProvider;
+use hangar_session_open_policy::AgentProvider;
 
 /// O recorte do `AgentProvider` que o Rust escreve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

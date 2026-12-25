@@ -52,6 +52,14 @@ pub use hangar_session_open_policy::{
     Surface, WorktreeSpec,
 };
 
+/// Apaga o registro e, com ele fora, a descrição e a sugestão de nome guardadas em memória.
+pub(crate) fn remove_record(home: &std::path::Path, key: &str) -> std::io::Result<()> {
+    record::remove(home, key)?;
+    crate::session_description::forget(home, key);
+    crate::dictation::rename_suggestion::forget(home, key);
+    Ok(())
+}
+
 /// O vínculo, decidido antes de abrir; `Err` recusa a abertura. Só o `link: true` acusa a ligação que não cabe.
 pub(crate) fn link_plan(request: &SessionOpenRequest, caller: &OpenCaller) -> Result<LinkPlan, OpenError> {
     let remote = [request.name.as_deref(), request.creator.as_deref()].into_iter().flatten().any(crate::groups::local::is_remote);

@@ -148,6 +148,22 @@ fn same_dir(a: &str, b: &Path, windows: bool) -> bool {
     norm(a) == norm(&b.to_string_lossy())
 }
 
+/// A beta só muda o ambiente do Claude. Até um relançamento da mesma receita deve
+/// devolver o valor pessoal, inclusive o zero que força a memória automática.
+pub fn memory_pairs<'a>(enabled: bool, get: impl Fn(&str) -> Option<&'a str>) -> Vec<(String, String)> {
+    let previous = if get(MEMORY_BETA_ENV) == Some("1") { get(PREVIOUS_AUTO_MEMORY_ENV) } else { get(AUTO_MEMORY_ENV) };
+    let mut pairs = Vec::new();
+    if enabled {
+        pairs.push((MEMORY_BETA_ENV.into(), "1".into()));
+        pairs.push((AUTO_MEMORY_ENV.into(), "1".into()));
+    }
+    if let Some(value) = previous {
+        let name = if enabled { PREVIOUS_AUTO_MEMORY_ENV } else { AUTO_MEMORY_ENV };
+        pairs.push((name.into(), value.into()));
+    }
+    pairs
+}
+
 /// O `-e CLAUDE_CONFIG_DIR` vai quando a conta não é a padrão ou o servidor tem a variável (omitir
 /// não apagaria a herança). A padrão é a ausência: exportar `~/.claude` faz o CLI ler outro `.claude.json`.
 pub fn exports_config_dir(env: &TerminalEnv, config_dir: Option<&str>) -> Option<String> {

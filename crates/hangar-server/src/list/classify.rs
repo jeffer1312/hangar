@@ -6,17 +6,22 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
 use hangar_api::session::SessionRow;
+use hangar_interactions::InteractionBinding;
 use serde_json::Value;
 
 use super::capped::SESSION_CAP;
 use super::facts_files::{self, HookStates};
+use crate::runtime::protocol::RuntimeError;
 use crate::state::capture::MuxProcess;
 use crate::state::published::Published;
-use crate::terminal_state::{analyze, PaneAnalysis};
+use crate::terminal_facts::TerminalTarget;
+use hangar_core::terminal_state::{analyze, PaneAnalysis};
 use hangar_api::state::StateEvent;
 
 /// Escrita no transcript até 1 s depois do idle é o resumo pós-Stop, não turno novo.
@@ -34,14 +39,23 @@ pub const RUNTIME_ABSENT: &str = "list_runtime_absent";
 /// Capturas simultâneas numa rodada: cada uma é um processo do multiplexador.
 const CAPTURE_PARALLEL: usize = 4;
 
-/// Os quadros na ordem dos nomes, no máximo `CAPTURE_PARALLEL` processos de uma vez.
+/// O que a classificação pergunta ao runtime sobre a sessão Claude com terminal.
+pub trait PaneRuntime: Send + Sync {
+    /// `claude` aberto à mão, sem entrada nem falha no Rust.
+    fn hand_opened<'a>(&'a self, name: &'a str) -> BoxFuture<'a, bool>;
+    fn interaction_binding<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<InteractionBinding, RuntimeError>>;
+    fn terminal_target<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<TerminalTarget>, RuntimeError>>;
+    fn adopt_claude_terminal<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), RuntimeError>>;
+    fn plugin(&self) -> Result<Arc<hangar_plugin_state::Store>, RuntimeError>;
+}
+
 /// ID do menu do pane da sessão Claude com terminal do Rust, para os botões do card responderem pelo app.
 /// `before`: o vínculo lido antes da captura; mudou no meio, a leitura não vale.
-async fn menu_interaction<C: CaptureSource>(runtime: &crate::runtime::gateway::RuntimeRegistry, io: &C, row: &mut SessionRow,
-    before: Option<&crate::interactions::InteractionBinding>, pane: Result<&str, ()>) -> Result<Option<String>, String> {
+async fn menu_interaction<C: CaptureSource>(runtime: &dyn PaneRuntime, io: &C, row: &mut SessionRow,
+    before: Option<&InteractionBinding>, pane: Result<&str, ()>) -> Result<Option<String>, String> {
     // `claude` aberto à mão, sem entrada no Rust: não há resposta a identificar, nem problema.
     if runtime.hand_opened(&row.name).await { return Ok(None); }
-    let binding = runtime.interaction_binding_readonly(&row.name).await.map_err(|e| e.code)?;
+    let binding = runtime.interaction_binding(&row.name).await.map_err(|e| e.code)?;
     if before != Some(&binding) { return Err("erro_interacao_desatualizada".into()); }
     let target = runtime.terminal_target(&row.name).await.map_err(|e| e.code)?.ok_or("terminal_target_missing")?;
     if io.target(&row.name).as_deref() != Some(target.binding.pane.as_str()) { return Err("terminal_capture_target_changed".into()); }
@@ -50,7 +64,7 @@ async fn menu_interaction<C: CaptureSource>(runtime: &crate::runtime::gateway::R
     let store = runtime.plugin().map_err(|e| e.code)?;
     let question = crate::state::ask::observe_terminal(store.interactions(), &binding, jsonl, pane)?;
     let (menu, _) = crate::state::ask::observe_screen_menu(&store, &binding, jsonl, pane)?;
-    if runtime.interaction_binding_readonly(&row.name).await.map_err(|e| e.code)? != binding { return Err("erro_interacao_desatualizada".into()); }
+    if runtime.interaction_binding(&row.name).await.map_err(|e| e.code)? != binding { return Err("erro_interacao_desatualizada".into()); }
     if let Some(question) = question {
         row.pending_questions = row.pending_questions.max(1);
         // O formulário vai à linha com o ID dele: o card responde pelo `/answer`, como o passo a passo do chat.
@@ -67,6 +81,7 @@ async fn menu_interaction<C: CaptureSource>(runtime: &crate::runtime::gateway::R
     Ok(menu)
 }
 
+/// Os quadros na ordem dos nomes, no máximo `CAPTURE_PARALLEL` processos de uma vez.
 async fn capture_all<C: CaptureSource>(io: &C, names: Vec<&str>) -> Vec<Result<String, CaptureFailed>> {
     // Os futuros montados antes: um closure dentro do stream tira o `Send` da rodada.
     let pending: Vec<_> = names.into_iter().map(|n| io.capture(n)).collect();
@@ -113,8 +128,8 @@ pub struct Facts<'a> {
 /// Caches que atravessam rodadas.
 #[derive(Default)]
 pub struct Classifier {
-    plugin_runtime: Option<std::sync::Arc<crate::runtime::gateway::RuntimeRegistry>>,
-    permissions: Option<crate::state::permission::PermissionStore>,
+    plugin_runtime: Option<Arc<dyn PaneRuntime>>,
+    permissions: Option<hangar_terminal_monitor::permission::PermissionStore>,
     idle_checked: BTreeMap<String, f64>,
     status: BTreeMap<String, (f64, Option<String>)>,
     label: BTreeMap<String, Option<String>>,
@@ -131,7 +146,7 @@ fn mtime(name: &str, jsonl: Option<&str>) -> Option<f64> {
         // Ausente é o transcript que ainda não nasceu; o resto deixa a atividade cega e precisa de rastro.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
-            if crate::warn_limit::allow(Some(name), "list_transcript_unreadable") {
+            if hangar_core::warn_limit::allow(Some(name), "list_transcript_unreadable") {
                 tracing::warn!(session = name, kind = ?e.kind(), "lista: mtime do transcript ilegível");
             }
             None
@@ -263,22 +278,22 @@ fn first_note(name: &str, code: &str) -> bool {
 fn clear_notes(name: &str) { NOTED_CODES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(name); }
 
 impl Classifier {
-    pub fn set_plugin_runtime(&mut self, runtime: std::sync::Arc<crate::runtime::gateway::RuntimeRegistry>) { self.plugin_runtime = Some(runtime); }
+    pub fn set_plugin_runtime(&mut self, runtime: Arc<dyn PaneRuntime>) { self.plugin_runtime = Some(runtime); }
 
-    pub fn set_permissions(&mut self, permissions: crate::state::permission::PermissionStore) { self.permissions = Some(permissions); }
+    pub fn set_permissions(&mut self, permissions: hangar_terminal_monitor::permission::PermissionStore) { self.permissions = Some(permissions); }
 
-    async fn observe_permission(&self, name: &str, pane: &str, expected: Option<&crate::interactions::InteractionBinding>, revision: Option<crate::state::permission::MemoryRevision>) {
-        let (Some(runtime), Some(memory), Some(mode)) = (&self.plugin_runtime, &self.permissions, crate::state::permission::parse_permission_mode(pane)) else { return };
-        let mut bound = runtime.interaction_binding_readonly(name).await;
+    async fn observe_permission(&self, name: &str, pane: &str, expected: Option<&InteractionBinding>, revision: Option<hangar_terminal_monitor::permission::MemoryRevision>) {
+        let (Some(runtime), Some(memory), Some(mode)) = (&self.plugin_runtime, &self.permissions, hangar_terminal_monitor::permission::parse_permission_mode(pane)) else { return };
+        let mut bound = runtime.interaction_binding(name).await;
         // O Claude com terminal sem ator (aberto ou restaurado antes de qualquer escrita) é adotado, com teto.
         if bound.as_ref().is_err_and(|e| e.code == "runtime_binding") && adoption_due(name, std::time::Instant::now()) {
             match runtime.adopt_claude_terminal(name).await {
-                Ok(()) => bound = runtime.interaction_binding_readonly(name).await,
+                Ok(()) => bound = runtime.interaction_binding(name).await,
                 Err(error) => bound = Err(error),
             }
         }
         // O vínculo esperado (o da captura) e o visto no runtime: separa vida trocada de conversa trocada.
-        let side = |b: Option<&crate::interactions::InteractionBinding>| b.map(|b| format!("geração {} conversa {}", b.generation, b.conversation));
+        let side = |b: Option<&InteractionBinding>| b.map(|b| format!("geração {} conversa {}", b.generation, b.conversation));
         let failed = |code: String, reason: &'static str, fields: serde_json::Value| if first_note(name, &code) {
             super::facts::note_with("rust.list_permission_failed", name, code, reason, fields)
         };
@@ -449,7 +464,7 @@ impl Classifier {
         if !pending.is_empty() {
             let mut capture_bindings = BTreeMap::new();
             if let Some(runtime) = &self.plugin_runtime {
-                for &i in &pending { capture_bindings.insert(rows[i].name.clone(), runtime.interaction_binding_readonly(&rows[i].name).await); }
+                for &i in &pending { capture_bindings.insert(rows[i].name.clone(), runtime.interaction_binding(&rows[i].name).await); }
             }
             let mut permission_revisions = BTreeMap::new();
             if let Some(memory) = &self.permissions && let Ok(memory) = memory.lock() {
@@ -493,7 +508,7 @@ impl Classifier {
                 if let Some(runtime) = &self.plugin_runtime {
                     let before = capture_bindings.get(&row.name).and_then(|result| result.as_ref().ok()).cloned();
                     let pane = frames[k].as_ref().map(String::as_str).map_err(|_| ());
-                    match menu_interaction(runtime, io, row, before.as_ref(), pane).await { Ok(id) => row.interaction_id = id, Err(code) => row.problema = Some(code) }
+                    match menu_interaction(&**runtime, io, row, before.as_ref(), pane).await { Ok(id) => row.interaction_id = id, Err(code) => row.problema = Some(code) }
                 }
                 match row.last_activity {
                     Some(t) if a.state == "idle" => { self.idle_checked.insert(row.name.clone(), t); }
@@ -531,10 +546,10 @@ impl Classifier {
                 // O app responde (decisão do usuário): o quadro desta rodada não foi lido, então lê agora e dá ao
                 // card o ID do menu do pane, que o `/select` responde pelas teclas como no chat.
                 if let Some(runtime) = &self.plugin_runtime && !runtime.hand_opened(&row.name).await {
-                    let before = runtime.interaction_binding_readonly(&row.name).await.ok();
+                    let before = runtime.interaction_binding(&row.name).await.ok();
                     let frame = io.capture(&row.name).await;
                     if let Ok(pane) = &frame && let Some(options) = analyze(pane).options.filter(|o| !o.is_empty()) { row.options = Some(options); }
-                    match menu_interaction(runtime, io, row, before.as_ref(), frame.as_deref().map_err(|_| ())).await {
+                    match menu_interaction(&**runtime, io, row, before.as_ref(), frame.as_deref().map_err(|_| ())).await {
                         Ok(id) => row.interaction_id = id,
                         Err(code) => row.problema = Some(code),
                     }
@@ -554,7 +569,7 @@ impl Classifier {
         stale.sort_by(|a, b| age(&self.status, a).total_cmp(&age(&self.status, b)));
         stale.truncate(STATUS_BUDGET);
         for name in stale {
-            let binding = match &self.plugin_runtime { Some(runtime) => runtime.interaction_binding_readonly(&name).await.ok(), None => None };
+            let binding = match &self.plugin_runtime { Some(runtime) => runtime.interaction_binding(&name).await.ok(), None => None };
             let revision = self.permissions.as_ref().and_then(|memory| memory.lock().ok())
                 .and_then(|memory| binding.as_ref().map(|binding| memory.revision(&binding.conversation)));
             match io.capture(&name).await {
@@ -635,7 +650,7 @@ impl Classifier {
     }
 
     fn capture_failed(&self, name: &str, e: CaptureFailed) {
-        if crate::warn_limit::allow(Some(name), e.code) {
+        if hangar_core::warn_limit::allow(Some(name), e.code) {
             tracing::warn!(session = name, code = e.code, "lista: captura do pane falhou");
         }
     }
@@ -725,7 +740,7 @@ mod tests {
         let mut state = hangar_api::state::StateEvent { state: row.state.clone(), label: row.label.clone(), question: row.question.clone(),
             options: row.options.clone(), interaction_id: row.interaction_id.clone(), ..Default::default() };
         let held = [serde_json::json!({"id": "perm:t1", "interaction_id": "shown", "questions": [], "tool": "Bash", "resumo": "ls"})];
-        crate::state::facts::project_plugin_state(&mut state, &held).unwrap();
+        hangar_terminal_monitor::facts::project_plugin_state(&mut state, &held).unwrap();
         assert_eq!((state.state.as_str(), state.question.as_deref(), state.interaction_id.as_deref()), ("awaiting_input", Some("Bash: ls"), Some("shown")));
         assert_eq!(state.options, Some(vec!["Yes".into(), "No".into()]));
         assert_eq!(state.label, None);
@@ -734,6 +749,19 @@ mod tests {
         row2.jsonl = row.jsonl.clone();
         run(&mut row2, &dirs, &io, Some(&BTreeMap::new())).await;
         assert_eq!(row2.state, "working");
+    }
+
+    /// Runtime sem entrada da sessão; qualquer outra pergunta é erro do teste.
+    struct HandOpened;
+
+    impl PaneRuntime for HandOpened {
+        fn hand_opened<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, bool> { Box::pin(async { true }) }
+        fn interaction_binding<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<InteractionBinding, RuntimeError>> {
+            Box::pin(async { Err(RuntimeError::new("runtime_binding", "sem entrada")) })
+        }
+        fn terminal_target<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<Option<TerminalTarget>, RuntimeError>> { Box::pin(async { Ok(None) }) }
+        fn adopt_claude_terminal<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<(), RuntimeError>> { Box::pin(async { Ok(()) }) }
+        fn plugin(&self) -> Result<Arc<hangar_plugin_state::Store>, RuntimeError> { Err(RuntimeError::new("plugin_store_unavailable", "sem plugin")) }
     }
 
     /// Parity M12: `claude` aberto à mão (sem entrada no Rust) não ganha o aviso `runtime_binding`.
@@ -745,7 +773,7 @@ mod tests {
         let facts = Facts { hooks: &hooks, alive: &|_| false, config_dirs: &dirs, headless: Some(&BTreeMap::new()),
                             problems: &BTreeMap::new(), stall_seconds: 300.0, monitors: &Published::default() };
         let mut classifier = Classifier::default();
-        classifier.set_plugin_runtime(std::sync::Arc::new(crate::runtime::gateway::RuntimeRegistry::new("i".into())));
+        classifier.set_plugin_runtime(Arc::new(HandOpened));
         classifier.classify(std::slice::from_mut(&mut row), &facts, &io).await;
         assert_eq!(row.problema, None);
     }
@@ -1034,14 +1062,14 @@ mod tests {
         assert_eq!((form.interaction_id.as_deref(), form.questions[0].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>()),
                    (Some("form-1"), vec!["Azul", "Verde"]));
         // É o ID que o aviso ao pai cita e o `child_answer` devolve.
-        assert_eq!(crate::groups::link_return::open_interaction(&asked).as_deref(), Some("form-1"));
+        assert_eq!(hangar_interactions::open_interaction(&asked).as_deref(), Some("form-1"));
         // A aprovação aberta segue sendo o pedido citado; a pergunta secreta não vai ao pai.
         let mut approval = row(true);
         headless_state(&mut approval, Some(&view(Some("perm-1"), false)), None);
-        assert_eq!((approval.ask_form.is_none(), crate::groups::link_return::open_interaction(&approval).as_deref()), (true, Some("perm-1")));
+        assert_eq!((approval.ask_form.is_none(), hangar_interactions::open_interaction(&approval).as_deref()), (true, Some("perm-1")));
         let mut secret = row(true);
         headless_state(&mut secret, Some(&view(None, true)), None);
-        assert!(secret.ask_form.is_none() && crate::groups::link_return::open_interaction(&secret).is_none());
+        assert!(secret.ask_form.is_none() && hangar_interactions::open_interaction(&secret).is_none());
         // Com terminal (Codex do ator do Rust) o formulário fica fora: a resposta escrita não tem confirmação.
         let mut terminal = row(false);
         codex_question(&mut terminal, view(None, false)["f"]["view"]["public_state"]["codex_question"].as_object());

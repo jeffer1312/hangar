@@ -387,8 +387,8 @@ fn event(kind: &str, offset: u64, ts: f64) -> ChatEvent {
 
 /// O `/history` de verdade: offsets vêm do leitor, não do teste.
 fn real_history(path: &Path) -> Vec<ChatEvent> {
-    crate::transcript::merged_history_with_notices(&crate::transcript::HistoryRequest { provider: Provider::Codex, jsonl: path.to_owned(),
-        queue: None, limit: None, tail_window: crate::transcript::TAIL_WINDOW }).unwrap()
+    hangar_transcript::merged_history_with_notices(&hangar_transcript::HistoryRequest { provider: Provider::Codex, jsonl: path.to_owned(),
+        queue: None, limit: None, tail_window: hangar_transcript::TAIL_WINDOW }).unwrap()
 }
 
 #[test]

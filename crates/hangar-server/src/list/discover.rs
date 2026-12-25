@@ -54,7 +54,7 @@ impl Problems {
             self.1 += 1;
             return;
         }
-        if !crate::warn_limit::allow(Some(key), code) {
+        if !hangar_core::warn_limit::allow(Some(key), code) {
             return;
         }
         tracing::warn!(code, key, reason, "list: descoberta contornou uma falha");
@@ -249,7 +249,7 @@ fn config_dir(procs: &dyn ProcessView, pid: i64) -> Option<PathBuf> {
     match procs.env_var(pid, "CLAUDE_CONFIG_DIR") {
         Ok(v) => v.filter(|v| !v.is_empty()).map(PathBuf::from),
         Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound && crate::warn_limit::allow(None, "list_environ_unreadable") {
+            if error.kind() != std::io::ErrorKind::NotFound && hangar_core::warn_limit::allow(None, "list_environ_unreadable") {
                 tracing::warn!(code = "list_environ_unreadable", pid, io_kind = ?error.kind(), "ambiente do processo ilegível");
             }
             None
@@ -285,10 +285,18 @@ fn config_base_of(procs: &dyn ProcessView, pid: i64, default: &Path) -> PathBuf 
     config_dir(procs, pid).unwrap_or_else(|| default.parent().unwrap_or(default).to_path_buf())
 }
 
+/// A pasta que o Claude grava no registro nativo do processo `pid`, sob a pasta da conta.
+pub fn read_native_cwd(config:&std::path::Path,pid:i64)->Option<String> {
+    let raw=std::fs::read(config.join("sessions").join(format!("{pid}.json"))).ok()?;
+    let value:serde_json::Value=serde_json::from_slice(&raw).ok()?;
+    if value["pid"].as_i64()!=Some(pid) {return None;}
+    value["cwd"].as_str().filter(|cwd|!cwd.is_empty()).map(str::to_owned)
+}
+
 /// A pasta que o Claude grava no registro dele: o projeto do transcript sai dela. No psmux a do pane é a
 /// do Bash que o agente deixou vivo.
 fn claude_cwd(procs: &dyn ProcessView, pid: i64, projects_dir: &Path) -> Option<String> {
-    crate::runtime::lifecycle::read_native_cwd(&config_base_of(procs, pid, projects_dir), pid)
+    read_native_cwd(&config_base_of(procs, pid, projects_dir), pid)
 }
 
 /// Marcador do hook pelo `--session-id` do cmdline (`_active_marker_jsonl`): no resume o arquivo
@@ -557,7 +565,7 @@ fn agent_pane<'p>(panes: &[&'p Pane], procs: &dyn ProcessView, children: &Childr
             return p;
         }
         let name = &panes[0].session;
-        if crate::warn_limit::allow(Some(name), "list_no_agent_pane") {
+        if hangar_core::warn_limit::allow(Some(name), "list_no_agent_pane") {
             tracing::warn!(session = %name, panes = panes.len(), "nenhum pane parece do agente; usando o ativo");
         }
     }

@@ -254,7 +254,7 @@ impl PlanTracker {
 
 /// Pasta de planos que não lista: um aviso por minuto, no log e no diário.
 fn dir_unreadable(repo: &Path, e: &io::Error) {
-    if crate::warn_limit::allow(None, "list_plan_dir_unreadable") {
+    if hangar_core::warn_limit::allow(None, "list_plan_dir_unreadable") {
         tracing::warn!(code = "list_plan_dir_unreadable", kind = ?e.kind(), "pasta de planos ilegivel");
     }
     super::facts::note("rust.list_plan_unreadable", &row_key(repo), format!("list_plan_dir_unreadable:{:?}", e.kind()),
@@ -263,7 +263,7 @@ fn dir_unreadable(repo: &Path, e: &io::Error) {
 
 /// Roda a cada tique: um aviso por minuto, no log e no diário.
 fn plan_unreadable(e: &io::Error) {
-    if crate::warn_limit::allow(None, "list_plan_unreadable") {
+    if hangar_core::warn_limit::allow(None, "list_plan_unreadable") {
         tracing::warn!(code = "list_plan_unreadable", kind = ?e.kind(), "plano ilegivel");
     }
     super::facts::note("rust.list_plan_unreadable", "", format!("list_plan_unreadable:{:?}", e.kind()), "plano ilegível; fica de fora da eleição");

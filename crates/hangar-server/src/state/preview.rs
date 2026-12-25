@@ -56,7 +56,7 @@ impl HookFiles {
 }
 
 fn read_failed(stem: &str, e: &std::io::Error) {
-    if e.kind() != std::io::ErrorKind::NotFound && crate::warn_limit::allow(Some(stem), "preview_hook_read") {
+    if e.kind() != std::io::ErrorKind::NotFound && hangar_core::warn_limit::allow(Some(stem), "preview_hook_read") {
         tracing::warn!(stem, code = "preview_hook_read", kind = ?e.kind(), "prévia: arquivo do hook ilegível");
     }
 }
@@ -84,7 +84,7 @@ pub fn committed_from_frame(frame: &[u8]) -> Option<String> {
         Ok(ev) => ev,
         Err(e) => {
             // Sem isto a supressão pararia calada e a resposta gravada voltaria como prévia.
-            if crate::warn_limit::allow(None, "preview_committed_parse") {
+            if hangar_core::warn_limit::allow(None, "preview_committed_parse") {
                 tracing::warn!(code = "preview_committed_parse", category = ?e.classify(), "prévia: quadro do transcript ilegível");
             }
             return None;
@@ -95,7 +95,7 @@ pub fn committed_from_frame(frame: &[u8]) -> Option<String> {
 
 /// A resposta que o evento grava, normalizada como a prévia compara.
 pub fn committed_from_event(ev: ChatEvent) -> Option<String> {
-    (ev.is_agent_speech() && !crate::transcript::is_cli_note(&ev.id)).then_some(ev.text).flatten().filter(|t| !t.is_empty()).map(|t| norm(&t))
+    (ev.is_agent_speech() && !hangar_transcript::is_cli_note(&ev.id)).then_some(ev.text).flatten().filter(|t| !t.is_empty()).map(|t| norm(&t))
 }
 
 #[cfg(test)]
@@ -120,25 +120,5 @@ mod tests {
         std::fs::write(&file, r#"{"text": "dois", "ts": 2}"#).unwrap();
         assert_eq!(files.read(&dirs, "sid")[0].text, "dois");
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn committed_frames_skip_user_messages_and_cli_notes() {
-        let frame = tail_frame("assistant_msg", "**Pronto**, terminei.");
-        assert_eq!(committed_from_frame(&frame).as_deref(), Some("Pronto, terminei."));
-        assert_eq!(committed_from_frame(&tail_frame("user_msg", "oi")), None);
-        assert_eq!(committed_from_frame(&tail_frame("thinking", "raciocínio")), None);
-        let update = crate::tail::sse_frame("message", &serde_json::json!({"kind": "thinking", "id": "u", "text": "Publicado.",
-            "progress_update": true}).to_string(), Some("k:3"));
-        assert_eq!(committed_from_frame(&update).as_deref(), Some("Publicado."));
-        // O aviso da CLI sai depois da resposta, no mesmo formato: não pode tomar o lugar dela.
-        let note = crate::tail::sse_frame("message", &serde_json::json!({"kind": "assistant_msg", "id": "retry-ok:u1",
-            "text": "⚙️ A API voltou na 3ª tentativa"}).to_string(), Some("k:2"));
-        assert_eq!(committed_from_frame(&note), None);
-    }
-
-    fn tail_frame(kind: &str, text: &str) -> bytes::Bytes {
-        let data = serde_json::json!({"kind": kind, "id": "x", "text": text}).to_string();
-        crate::tail::sse_frame("message", &data, Some("k:1"))
     }
 }

@@ -40,7 +40,7 @@ fn projects_dir(config_dir: Option<&str>, home: &Path) -> PathBuf {
 /// O transcript da sessão, achado como na abertura: na pasta do cwd ou na pasta para onde a conversa foi.
 fn transcript_path(meta: &Value, home: &Path) -> Option<PathBuf> {
     let (cwd, sid) = (meta["cwd"].as_str()?, meta["session_id"].as_str()?);
-    Some(crate::runtime::claude_launch::transcript_in(&projects_dir(meta["config_dir"].as_str(), home), cwd, sid))
+    Some(crate::runtime::moved_transcript::transcript_in(&projects_dir(meta["config_dir"].as_str(), home), cwd, sid))
 }
 
 /// `_linha_parada`: o que a sessão escolheu na abertura e o contexto que o transcript mostra.

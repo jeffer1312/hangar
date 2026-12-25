@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
 use crate::terminal_input::{IoFailure, PermissionSequence, TerminalDriver};
-use crate::terminal_state::{analyze, lines, trim, whitespace};
+use hangar_core::terminal_state::{analyze, lines, trim, whitespace};
 
 /// Fraco → forte, como o `/effort`; modelos menores mostram só uma parte (lida ao vivo).
 pub const EFFORT_ORDER: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultracode"];
@@ -105,7 +105,7 @@ pub fn normalize(model: Option<&str>, effort: Option<&str>) -> Result<(Option<St
     let (model_kw, effort_kw) = (keyword(model), keyword(effort));
     if model_kw.is_none() && effort_kw.is_none() { return Err("must provide model or effort".into()); }
     if model_kw.as_deref().is_some_and(|k| !k.is_empty() && !P.keyword.is_match(k)
-        && !(k.starts_with("claude-") && crate::session_open::resolve::valid_model(k))) {
+        && !(k.starts_with("claude-") && hangar_session_open_policy::valid_model(k))) {
         return Err(format!("unknown model {}", py_repr(model.unwrap_or_default())));
     }
     if effort_kw.as_deref().is_some_and(|k| !k.is_empty() && !EFFORT_ORDER.contains(&k)) {

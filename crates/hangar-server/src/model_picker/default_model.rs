@@ -10,7 +10,7 @@ pub enum Snapshot {
 }
 
 fn object(config: &Path) -> Result<Option<Map<String, Value>>, String> {
-    let raw = match crate::runtime::queue::read_replaced(&config.join("settings.json")) {
+    let raw = match hangar_core::fs::read_replaced(&config.join("settings.json")) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(Map::new())),
         Err(error) => {
@@ -18,7 +18,7 @@ fn object(config: &Path) -> Result<Option<Map<String, Value>>, String> {
             return Ok(None);
         }
     };
-    let text = crate::terminal_state::trim(
+    let text = hangar_core::terminal_state::trim(
         std::str::from_utf8(&raw).map_err(|_| "settings.json não é UTF-8")?,
     );
     if text.is_empty() {
@@ -71,9 +71,9 @@ pub fn restore(config: &Path, before: &Snapshot) -> Result<bool, String> {
     std::fs::create_dir_all(config).map_err(|error| error.to_string())?;
     let text = format!(
         "{}\n",
-        crate::transcript::pyjson::dumps_indent(&Value::Object(data), 2, false)
+        hangar_transcript::pyjson::dumps_indent(&Value::Object(data), 2, false)
     );
-    crate::runtime::queue::atomic_write(&config.join("settings.json"), text.as_bytes())
+    hangar_core::fs::atomic_write(&config.join("settings.json"), text.as_bytes())
         .map_err(|error| error.to_string())?;
     Ok(true)
 }
@@ -97,7 +97,7 @@ pub async fn restore_after_write(config: &Path, before: &Snapshot) -> Result<boo
         let (config, before) = (config.to_owned(), before.clone());
         tokio::task::spawn_blocking(move || {
             std::fs::create_dir_all(&config).map_err(|error| error.to_string())?;
-            let _guard = crate::session_open::claude::lock_config(&config.join("settings.json"))?;
+            let _guard = hangar_core::config_lock::lock_config(&config.join("settings.json"))?;
             restore(&config, &before)
         })
         .await

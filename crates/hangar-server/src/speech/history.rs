@@ -8,7 +8,7 @@ use std::{
 use hangar_api::chat::{ChatEvent, ChatKind};
 use serde_json::Value;
 
-use crate::transcript::{InternalInfo, history, py, pyjson};
+use hangar_transcript::{InternalInfo, history, py, pyjson};
 
 #[path = "transfer_history.rs"]
 pub(crate) mod transfer_history;
@@ -28,7 +28,7 @@ pub fn read_row(
     claude: &Path,
     limit: usize,
 ) -> io::Result<Vec<ChatEvent>> {
-    let info = crate::locate::info_of(row, claude);
+    let info = crate::list::info::info_of(row, claude);
     if let Some(events) = transfer_history::read(row, home, &info, limit)? {
         return Ok(events);
     }

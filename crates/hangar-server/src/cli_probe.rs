@@ -1,5 +1,5 @@
 //! Uma captura de capacidade por CLI, compartilhada entre instalação e diagnóstico.
-use crate::accounts::environment::AccountEnvironment;
+use hangar_core::account_env::AccountEnvironment;
 use hangar_core::pycompat::py::strip as py_strip;
 use crate::command_capture::{Output, capture};
 use std::{

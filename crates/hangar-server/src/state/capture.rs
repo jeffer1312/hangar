@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::monitor::{CaptureFailed, Frame, PoolCapture};
 use crate::terminal_control::TerminalPool;
-use crate::terminal_state::analyze;
+use hangar_core::terminal_state::analyze;
 
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -66,7 +66,7 @@ impl MuxProcess {
             Ok(Err(failure)) => failure.code,
             Err(_) => "psmux_direct_panicked",
         };
-        if crate::warn_limit::allow(Some(target), code) {
+        if hangar_core::warn_limit::allow(Some(target), code) {
             tracing::warn!(code, session = target, "captura direta do psmux falhou; segue pelo CLI");
         }
         None
@@ -182,7 +182,7 @@ mod tests {
     use hangar_api::state::StateEvent;
     use tokio::sync::Notify;
 
-    use crate::state::facts::Dead;
+    use hangar_terminal_monitor::facts::Dead;
     use crate::state::monitor::{FileFacts, Monitor, RoundFacts, Sources};
 
     const IDLE: &str = "● pronto\n────────────\n❯\n────────────\n🤖 Opus 4.5\n";

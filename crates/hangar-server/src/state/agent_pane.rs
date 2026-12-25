@@ -32,7 +32,7 @@ pub fn resolve(panes: &[Pane], children: &ChildrenMap, argv_of: &dyn Fn(i64) -> 
         Some(p) => p.target(),
         None => {
             let session = panes[0].session.as_str();
-            if crate::warn_limit::allow(Some(session), "state_agent_pane_unknown") {
+            if hangar_core::warn_limit::allow(Some(session), "state_agent_pane_unknown") {
                 tracing::warn!(code = "state_agent_pane_unknown", session, panes = panes.len(),
                     "estado: nenhum pane parece do agente; a captura usa a janela ativa");
             }

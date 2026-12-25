@@ -71,7 +71,7 @@ pub struct IoTasks {
 }
 
 impl IoTasks {
-    pub fn hold_lease(mut self, lease: std::sync::Arc<super::queue::Lease>) -> Self {
+    pub fn hold_lease(mut self, lease: std::sync::Arc<hangar_runtime_queue::Lease>) -> Self {
         let reader = self.reader_task;
         let writer = self.writer_task;
         let reader_lease = lease.clone();
@@ -161,7 +161,7 @@ async fn open(binding: &CanoBinding) -> Result<BufReader<Socket>, RuntimeError> 
                 let address: std::net::SocketAddr = address.parse()
                     .map_err(|_| RuntimeError::new("cano_address", "endereço do cano inválido"))?;
                 if !address.ip().is_loopback() { return Err(RuntimeError::new("cano_address", "cano fora do loopback")); }
-                tokio::net::TcpStream::connect(address).await.map(|mut tcp| { crate::nodelay(&mut tcp); Box::new(tcp) as Socket })
+                tokio::net::TcpStream::connect(address).await.map(|mut tcp| { hangar_core::net::nodelay(&mut tcp); Box::new(tcp) as Socket })
             } else if let Some(path) = binding.escuta.strip_prefix("unix:") {
                 #[cfg(unix)]
                 { tokio::net::UnixStream::connect(path).await.map(|unix| Box::new(unix) as Socket) }
@@ -519,7 +519,7 @@ async fn guarded_bytes<W: AsyncWrite + Unpin>(write: &mut W, bytes: &[u8], state
         .map_err(|error:std::io::Error|ClientError::Io(error.to_string()));
     raw_write_result(result,state).map_err(|error| match error {
         ClientError::NotWritten { code } => {
-            let error = crate::interactions::InteractionError::from_code(&code).map(crate::interactions::runtime_error)
+            let error = hangar_interactions::InteractionError::from_code(&code).map(hangar_claude_engine::protocol::runtime_error)
                 .unwrap_or_else(||RuntimeError::new(&code,"escrita recusada pela guarda"));
             (WriteOutcome::NotWritten,Some(error))
         },

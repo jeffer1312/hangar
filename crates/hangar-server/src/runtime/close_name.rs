@@ -11,6 +11,7 @@ use serde_json::{Value,json};
 use super::codex_sidecar::{self,Meta};
 use super::gateway::RuntimeRegistry;
 use super::lifecycle::ClosedIngress;
+pub use super::forget_queue::forget_queue;
 use super::process::{self,Liveness};
 use super::protocol::RuntimeError;
 use crate::list::discover_other::truthy;
@@ -249,22 +250,6 @@ async fn stop_parked(dir:&Path,name:&str,queue_dir:&Path) -> Result<bool,Runtime
         }
     }
     Ok(killed)
-}
-
-/// A fila que a sessão morta deixou no nome (a projeção `.hangar-queue/<nome>.jsonl`, que o Rust lê
-/// no histórico), o vínculo `then` dela (`.hangar-chain/<nome>.json`) e o loop: a nova não os herda.
-pub fn forget_queue(claude_base: &Path, name: &str) -> std::io::Result<()> {
-    // O loop que não saiu não segura a limpeza da fila e do `then`; o erro dele volta no fim.
-    let looped = crate::loops::store::Store::new(claude_base).forget(name);
-    let projection = hangar_transcript::location::queue_path(claude_base, name);
-    let chain = claude_base.join(".hangar-chain").join(projection.file_name().unwrap_or_default()).with_extension("json");
-    for path in [projection.with_extension("jsonl.tmp"), projection, chain.with_extension("json.tmp"), chain] {
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-    }
-    looped
 }
 
 /// A fila do nome, o `then` e o loop: a próxima sessão com o nome não os herda.

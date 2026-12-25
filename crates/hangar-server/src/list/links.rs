@@ -68,7 +68,7 @@ fn pair_of(name: &str, dirs: &Dirs, problems: &mut Problems) -> Option<Sidecar> 
 const EXTERNAL_FIELDS: [&str; 8] = ["share_id", "local_session", "alias", "peer_owner", "peer_session", "peer_address", "peer_token", "created_at"];
 
 fn external_unreadable(field: &str) {
-    if crate::warn_limit::allow(None, "list_external_pairs_unreadable") {
+    if hangar_core::warn_limit::allow(None, "list_external_pairs_unreadable") {
         tracing::warn!(code = "list_external_pairs_unreadable", field, "list: external_pairs.json recusado, sem par externo");
     }
 }
@@ -308,7 +308,7 @@ pub fn dedupe_collisions(rows: &mut [SessionRow], sids: &HashMap<String, Option<
                 continue;
             }
             // Colisão dura enquanto as duas sessões vivem: uma linha por minuto basta.
-            if crate::warn_limit::allow(Some(&rows[i].name), "list_collision") {
+            if hangar_core::warn_limit::allow(Some(&rows[i].name), "list_collision") {
                 tracing::info!(code = "list_collision", name = %rows[i].name, jsonl = %base,
                     owner = owner.map(|o| rows[o].name.as_str()).unwrap_or("none"), "transcript emprestado descartado");
             }
@@ -569,7 +569,7 @@ fn scan_growth(jsonl: &Path, old: &TailScan, from: u64, key: (i128, u64), now: s
 
 /// (último `cwd`, caminhos citados pelas ferramentas com o `cwd` da linha), do mais recente para o
 /// mais antigo.
-fn claude_tail(jsonl: &Path, problems: &mut Problems) -> Option<Arc<ClaudeTail>> { claude_tail_at(jsonl, crate::telemetry_hooks::uptime(), problems) }
+fn claude_tail(jsonl: &Path, problems: &mut Problems) -> Option<Arc<ClaudeTail>> { claude_tail_at(jsonl, hangar_telemetry_marks::uptime(), problems) }
 
 fn claude_tail_at(jsonl: &Path, now: std::time::Duration, problems: &mut Problems) -> Option<Arc<ClaudeTail>> {
     {
@@ -626,7 +626,7 @@ type WorktreeList = (Option<std::time::SystemTime>, std::time::Duration, Arc<Vec
 static WORKTREES: LazyLock<Mutex<Capped<String, WorktreeList>>> = LazyLock::new(Default::default);
 
 /// `worktree_paths` do repositório principal, relido só quando a pasta de administração muda.
-fn worktrees_of(main: &str) -> Arc<Vec<String>> { worktrees_at(main, crate::telemetry_hooks::uptime()) }
+fn worktrees_of(main: &str) -> Arc<Vec<String>> { worktrees_at(main, hangar_telemetry_marks::uptime()) }
 
 fn worktrees_at(main: &str, now: std::time::Duration) -> Arc<Vec<String>> {
     let stamp = std::fs::metadata(Path::new(main).join(".git").join("worktrees")).and_then(|m| m.modified()).ok();

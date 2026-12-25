@@ -35,7 +35,7 @@ pub fn shells_of(pid: i64, procs: &dyn ProcessView) -> Vec<ShellVivo> {
         Ok(c) => c,
         Err(e) => {
             // Vazio aqui diria "nenhum comando rodando" justo quando a TUI diz que há.
-            if crate::warn_limit::allow(None, "state_shells_unreadable") {
+            if hangar_core::warn_limit::allow(None, "state_shells_unreadable") {
                 tracing::warn!(code = "state_shells_unreadable", kind = ?e.kind(), "estado: filhos do agente ilegíveis");
             }
             return Vec::new();

@@ -7,6 +7,8 @@ pub mod edges;
 pub mod facts;
 pub mod live;
 pub mod monitor;
+#[cfg(test)]
+mod monitor_tests;
 pub mod other;
 pub mod other_preview;
 pub mod pane;

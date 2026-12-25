@@ -14,7 +14,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
 
-use super::{Account, AccountSource, AgentProvider, BenchEnv, PermissionMode, SPEC_VERSION, ServiceTier, SessionSpec, Surface};
+use hangar_session_open_policy::{Account, AccountSource, AgentProvider, BenchEnv, PermissionMode, SPEC_VERSION, ServiceTier, SessionSpec, Surface};
 
 pub fn dir(home: &Path) -> PathBuf { home.join(".hangar").join("session-specs") }
 
@@ -34,7 +34,7 @@ static WRITING: Mutex<()> = Mutex::new(());
 pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
     let path = path(home, &spec.key)?;
     if !path.try_exists()? {
-        crate::memory::summary::remember_project(&home.join(".hangar"), &spec.key, Path::new(&spec.cwd));
+        hangar_memory::origins::remember_project(&home.join(".hangar"), &spec.key, Path::new(&spec.cwd));
     }
     // O Arquivo reabre a mesma conversa com outra chave, inclusive depois de desligar a beta.
     remember_privacy(home, &spec.key, spec.conversation.as_deref())?;
@@ -160,7 +160,7 @@ pub(crate) fn confirm_binding(home: &Path, spec: &SessionSpec) -> io::Result<()>
 
 fn write_at(home: &Path, path: &Path, spec: &SessionSpec) -> io::Result<()> {
     std::fs::create_dir_all(dir(home))?;
-    crate::runtime::queue::atomic_write(path, &serde_json::to_vec_pretty(spec)?)
+    hangar_core::fs::atomic_write(path, &serde_json::to_vec_pretty(spec)?)
 }
 
 /// A troca de conta em curso: o spec de destino, gravado antes de a conversa mudar de conta e apagado quando
@@ -172,17 +172,13 @@ pub fn switching_path(home: &Path, key: &str) -> io::Result<PathBuf> {
 
 pub fn write_switching(home: &Path, spec: &SessionSpec) -> io::Result<()> { write_at(home, &switching_path(home, &spec.key)?, spec) }
 
-/// A abertura que não nasceu tira o registro que gravou.
+/// A abertura que não nasceu tira o registro que gravou. Só o arquivo: os índices em memória saem em
+/// `session_open::remove_record`, do servidor.
 pub fn remove(home: &Path, key: &str) -> io::Result<()> {
-    let removed = match std::fs::remove_file(path(home, key)?) {
+    match std::fs::remove_file(path(home, key)?) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
-    };
-    if removed.is_ok() {
-        crate::session_description::forget(home, key);
-        crate::dictation::rename_suggestion::forget(home, key);
     }
-    removed
 }
 
 /// O modo com que a conversa nasceu, fora de `plan` (que não diz a classe), no registro mais recente dela:
@@ -190,14 +186,14 @@ pub fn remove(home: &Path, key: &str) -> io::Result<()> {
 /// (`permission_mode._launch_mode`).
 pub fn launch_mode(home: &Path, conversation: &str) -> Option<String> {
     std::fs::read_dir(dir(home)).ok()?.flatten().filter_map(|entry| {
-        let spec: Value = serde_json::from_slice(&crate::runtime::queue::read_replaced(&entry.path()).ok()?).ok()?;
+        let spec: Value = serde_json::from_slice(&hangar_core::fs::read_replaced(&entry.path()).ok()?).ok()?;
         let mode = (spec["conversation"] == conversation).then(|| text(&spec, "permission_mode")).flatten().filter(|mode| mode != "plan")?;
         Some((spec["created_at"].as_f64().unwrap_or(0.0), mode))
     }).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, mode)| mode)
 }
 
 fn binding_history_path(home: &Path, conversation: &str) -> Option<PathBuf> {
-    super::archive::UUID.is_match(conversation).then(|| dir(home).join("conversations").join(format!("{conversation}.json")))
+    hangar_archive_resume::UUID.is_match(conversation).then(|| dir(home).join("conversations").join(format!("{conversation}.json")))
 }
 
 /// Kimi e Antigravity podem informar a conversa só depois da publicação do spec.
@@ -241,7 +237,7 @@ pub(crate) fn archived_claude(home: &Path, conversation: &str) -> Option<Session
 
 /// `Ok(None)` só quando não existe; arquivo ilegível ou de outra versão é erro, nunca um spec inventado.
 pub fn read(home: &Path, key: &str) -> io::Result<Option<SessionSpec>> {
-    let bytes = match crate::runtime::queue::read_replaced(&path(home, key)?) {
+    let bytes = match hangar_core::fs::read_replaced(&path(home, key)?) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),

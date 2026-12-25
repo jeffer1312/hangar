@@ -101,7 +101,7 @@ fn prepare_with(payload: &Value, provider: &str, shrink: bool) -> Result<Value, 
     }
 }
 
-pub(super) fn batch_validator(provider:String,mut template:Value) -> super::queue::BatchValidator {
+pub(super) fn batch_validator(provider:String,mut template:Value) -> hangar_runtime_queue::BatchValidator {
     Box::new(move |rows| {
         let Some(row)=rows.as_array_mut().and_then(|rows|rows.first_mut()).filter(|row|row["batch_entries"].is_array()) else {return Ok(());};
         let terminal=provider=="claude-terminal";
@@ -126,7 +126,7 @@ pub(super) fn batch_validator(provider:String,mut template:Value) -> super::queu
         else if provider=="opencode" {template["calls"][0]["body"]["files"]=prepared["prompt"].clone();}
         else {template["params"]["input"]=prepared["input"].clone();}
         if template.to_string().len()>super::protocol::MAX_FRAME {
-            return Err(super::queue::invalid(super::queue::BATCH_SIZE_MESSAGE));
+            return Err(hangar_core::fs::invalid(hangar_runtime_queue::BATCH_SIZE_MESSAGE));
         }
         if !terminal {row["batch_prompt"]=prepared;}
         Ok(())
@@ -179,7 +179,7 @@ mod batch_tests {
     fn queued_batch_runtime_prepared_images_are_frozen_across_retries() {
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("image.png");std::fs::write(&path,b"original").unwrap();
         let mut rows=json!([{"text":format!("texto \u{1f4ce} imagem: {}",path.display()),"batch_entries":[]}]);
-        let validate=||batch_validator("claude".into(),super::super::claude::ClaudeEngine::input_frame("batch",&json!({"text":""})));
+        let validate=||batch_validator("claude".into(),hangar_claude_engine::ClaudeEngine::input_frame("batch",&json!({"text":""})));
         validate()(&mut rows).unwrap();let original=rows.clone();
         std::fs::write(&path,vec![0u8;IMAGE_CAP as usize]).unwrap();
         validate()(&mut rows).unwrap();
@@ -256,7 +256,7 @@ mod batch_tests {
         let dir=tempfile::tempdir().unwrap();let image=dir.path().join("test.png");std::fs::write(&image,b"image-bytes").unwrap();
         let text=format!("primeira\nsegunda\n\u{1f4ce} imagem: {}",image.display());
         let mut rows=json!([{"id":"batch","text":text,"batch_entries":[{"id":"a"},{"id":"b"},{"id":"c"}]}]);
-        batch_validator("claude".into(),super::super::claude::ClaudeEngine::input_frame("batch",&json!({"text":""})))(&mut rows).unwrap();
+        batch_validator("claude".into(),hangar_claude_engine::ClaudeEngine::input_frame("batch",&json!({"text":""})))(&mut rows).unwrap();
         let prepared=prepare_prompt(&json!({"text":text}),"claude").unwrap();
         let image=prepared["content"][1].clone();
         for (index,(visible,image,expected)) in [
@@ -269,7 +269,7 @@ mod batch_tests {
             ("[Image #1]primeira\nsegunda\n\u{1f4ce} imagem:",json!({"type":"image","source":{"data":"other-bytes"}}),false),
         ].into_iter().enumerate() {
             let path=dir.path().join(format!("{index}.jsonl"));std::fs::write(&path,"").unwrap();
-            let mut receipts=super::super::receipt::ReceiptIndex::new("claude","sid");let cursor=receipts.capture(&path).unwrap();
+            let mut receipts=hangar_runtime_queue::ReceiptIndex::new("claude","sid");let cursor=receipts.capture(&path).unwrap();
             let record=json!({"type":"user","sessionId":"sid","message":{"role":"user","content":[{"type":"text","text":visible},image]}});
             std::fs::write(&path,format!("{record}\n")).unwrap();receipts.scan(&path).unwrap();
             assert_eq!(receipts.match_after(&path,&cursor,&rows[0],&Default::default()).unwrap().is_some(),expected,"cenário {index}");
@@ -290,7 +290,7 @@ mod batch_tests {
             (json!("nossa em C:\\Sistemas"),false),
         ].into_iter().enumerate() {
             let path=dir.path().join(format!("t{index}.jsonl"));std::fs::write(&path,"").unwrap();
-            let mut receipts=super::super::receipt::ReceiptIndex::new("claude","sid");let cursor=receipts.capture(&path).unwrap();
+            let mut receipts=hangar_runtime_queue::ReceiptIndex::new("claude","sid");let cursor=receipts.capture(&path).unwrap();
             let record=json!({"type":"user","sessionId":"sid","message":{"role":"user","content":content}});
             std::fs::write(&path,format!("{record}\n")).unwrap();receipts.scan(&path).unwrap();
             assert_eq!(receipts.match_after(&path,&cursor,&rows[0],&Default::default()).unwrap().is_some(),expected,"cenário {index}");
@@ -299,7 +299,7 @@ mod batch_tests {
         let old=json!({"id":"old","text":text,"batch_entries":[{"id":"a"}],"desistiu":true,
             "batch_image_receipt":rows[0]["batch_image_receipt"],"batch_image_source_receipt":rows[0]["batch_image_source_receipt"]});
         let path=dir.path().join("old.jsonl");std::fs::write(&path,"").unwrap();
-        let mut receipts=super::super::receipt::ReceiptIndex::new("claude","sid");let cursor=receipts.capture(&path).unwrap();
+        let mut receipts=hangar_runtime_queue::ReceiptIndex::new("claude","sid");let cursor=receipts.capture(&path).unwrap();
         std::fs::write(&path,format!("{}\n",json!({"type":"user","sessionId":"sid","message":{"role":"user","content":text}}))).unwrap();
         receipts.scan(&path).unwrap();
         assert!(receipts.match_after(&path,&cursor,&old,&Default::default()).unwrap().is_some());
@@ -310,8 +310,8 @@ mod batch_tests {
         let dir=tempfile::tempdir().unwrap();let mut text=String::new();
         for n in 0..3 {let path=dir.path().join(format!("{n}.png"));std::fs::write(&path,vec![0u8;IMAGE_CAP as usize]).unwrap();text.push_str(&format!("\u{1f4ce} imagem: {}\n",path.display()));}
         let mut rows=json!([{"text":text,"batch_entries":[]}]);
-        let error=batch_validator("claude".into(),super::super::claude::ClaudeEngine::input_frame("batch",&json!({"text":""})))(&mut rows).unwrap_err();
-        assert_eq!(super::super::queue::refusal(&error),Some(super::super::queue::BATCH_SIZE_MESSAGE));
+        let error=batch_validator("claude".into(),hangar_claude_engine::ClaudeEngine::input_frame("batch",&json!({"text":""})))(&mut rows).unwrap_err();
+        assert_eq!(hangar_runtime_queue::refusal(&error),Some(hangar_runtime_queue::BATCH_SIZE_MESSAGE));
     }
 }
 
@@ -674,7 +674,7 @@ fn last_usage(meta: &Value) -> Result<Value, RuntimeError> {
     for line in py_splitlines(&text).into_iter().rev() {
         if !line.contains("\"assistant\"") { continue; }
         // Primeira linha do corte ou escrita em andamento.
-        let Some(entry) = crate::transcript::pyjson::loads_lossless(line) else { continue };
+        let Some(entry) = hangar_transcript::pyjson::loads_lossless(line) else { continue };
         // O Python chamava `.get` no que veio e estourava se não fosse objeto.
         let Value::Object(entry) = entry else { return Err(error("policy_input")) };
         if entry.get("type").and_then(Value::as_str) != Some("assistant") || entry.get("isSidechain").is_some_and(truthy) { continue; }
@@ -720,11 +720,11 @@ fn stamp_in(home: &Path, server: Option<&str>, config_dir: Option<&str>) -> Resu
         None => server.map_or_else(|| home.join(".claude"), std::path::PathBuf::from),
     };
     // O `.claude.json` que o CLI lê: sem a variável (conta padrão), o da home.
-    let exported = crate::session_open::terminal::config_dir_to_export(server, &home.join(".claude"), cfg!(windows),
+    let exported = hangar_terminal_launch::config_dir_to_export(server, &home.join(".claude"), cfg!(windows),
         Some(&root.to_string_lossy()));
     let claude_json = if exported.is_some() { root.join(".claude.json") } else { home.join(".claude.json") };
     let mcp = match read_text(&claude_json)? {
-        Some(text) => match crate::transcript::pyjson::loads_lossless(&text) {
+        Some(text) => match hangar_transcript::pyjson::loads_lossless(&text) {
             Some(Value::Object(fields)) => fields.get("mcpServers").cloned().unwrap_or(Value::Null),
             Some(_) => Value::Null,
             None => return Err(RuntimeError::new("policy_io", "configuração ilegível")),
@@ -732,7 +732,7 @@ fn stamp_in(home: &Path, server: Option<&str>, config_dir: Option<&str>) -> Resu
         None => Value::Null,
     };
     let settings = read_text(&root.join("settings.json"))?.unwrap_or_default();
-    let joined = format!("{}\0{settings}", crate::transcript::pyjson::dumps(&mcp, true));
+    let joined = format!("{}\0{settings}", hangar_transcript::pyjson::dumps(&mcp, true));
     Ok(sha1_smol::Sha1::from(joined.as_bytes()).digest().to_string())
 }
 
@@ -778,7 +778,7 @@ fn unknown_private(payload: &Value, meta: &Value, now: f64) -> Result<Value, Run
     private_dir(&directory).map_err(io)?;
     let file = directory.join(if meta["provider"] == "claude" { "claude-headless-desconhecidos.jsonl" } else { "codex-headless-desconhecidos.jsonl" });
     if std::fs::metadata(&file).is_ok_and(|stat| stat.len() > UNKNOWN_FILE_CAP) { return Ok(json!({"recorded": false, "reason": "file_limit"})); }
-    let mut line = crate::transcript::pyjson::dumps_unicode(&json!({"ts": now, "sessao": meta["name"], "tipo": kind, "evento": payload["event"]}), false);
+    let mut line = hangar_transcript::pyjson::dumps_unicode(&json!({"ts": now, "sessao": meta["name"], "tipo": kind, "evento": payload["event"]}), false);
     line.push('\n');
     let mut stream = std::fs::OpenOptions::new().create(true).append(true).open(&file).map_err(io)?;
     std::io::Write::write_all(&mut stream, line.as_bytes()).map_err(io)?;
