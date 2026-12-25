@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
-use hangar_server::accounts::environment::AccountEnvironment;
-use hangar_server::config_sync::{jev_startup, runtime::RuntimeConfig};
-use hangar_server::machine_peers::dotenv::{SettingsEnvironment, SettingsSnapshot};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_harness_setup::config_sync::{jev_startup, runtime::RuntimeConfig};
+use hangar_session_base::machine_peers::dotenv::{SettingsEnvironment, SettingsSnapshot};
 
 const MAIN: &str = ".claude.json";
 const ACCOUNT: &str = ".claude-x/.claude.json";
@@ -119,7 +119,7 @@ impl Home {
     }
     /// Todo o texto do diário desta pasta.
     fn diary_text(&self) -> String {
-        let Some(dir) = hangar_server::diag::diary_dir_in(&self.env()) else { return String::new() };
+        let Some(dir) = hangar_core::diag::diary_dir_in(&self.env()) else { return String::new() };
         let Ok(files) = std::fs::read_dir(dir) else { return String::new() };
         files.map(|file| std::fs::read_to_string(file.expect("arquivo do diário").path()).expect("diário")).collect()
     }

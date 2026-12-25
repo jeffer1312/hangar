@@ -1,10 +1,10 @@
-use hangar_server::codex_setup::plugin_edits;
+use hangar_harness_setup::codex_setup::plugin_edits;
 use serde_json::{Value,json};
 
 #[cfg(unix)]
 #[tokio::test]
 async fn codex_service_plugin_selection_persists_through_the_real_writer() {
- use hangar_server::accounts::environment::AccountEnvironment;
+ use hangar_accounts_service::accounts::environment::AccountEnvironment;
  use std::os::unix::fs::PermissionsExt;
  let root=tempfile::tempdir().unwrap();let account=root.path().join("account");let bin=root.path().join("bin");
  std::fs::create_dir(&account).unwrap();std::fs::create_dir(&bin).unwrap();let script=bin.join("codex");

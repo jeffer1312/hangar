@@ -1,4 +1,4 @@
-use hangar_server::codex_setup::plugins::{self, Context, Runtime};
+use hangar_harness_setup::codex_setup::plugins::{self, Context, Runtime};
 use std::{path::Path, sync::Mutex};
 struct Fixture {
     name: String,

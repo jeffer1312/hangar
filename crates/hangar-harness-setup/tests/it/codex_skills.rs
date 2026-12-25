@@ -1,4 +1,5 @@
-use hangar_server::{accounts::environment::AccountEnvironment,codex_setup::{skills,files}};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_harness_setup::codex_setup::{skills,files};
 use serde_json::json;
 proptest::proptest!{
  #![proptest_config(proptest::test_runner::Config::with_cases(48))]

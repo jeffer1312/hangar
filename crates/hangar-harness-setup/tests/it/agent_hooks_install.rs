@@ -1,11 +1,7 @@
 //! Hooks no Rust: o que o instalador grava e conserta no Codex, no Kimi, na exportação, na
 //! importação e na saúde.
-use hangar_server::{
-    accounts::environment::AccountEnvironment,
-    codex_setup::stage_sources,
-    config_sync::export,
-    harness_setup::{codex_hooks, health, hooks, kimi_hooks},
-};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_harness_setup::{codex_setup::stage_sources, config_sync::export, harness_setup::{codex_hooks, health, hooks, kimi_hooks}};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -200,7 +196,7 @@ fn kimi_boot_repair_never_installs_and_leaves_correct_entries_byte_identical() {
     assert!(kimi_hooks::repair(&env).unwrap().is_empty());
     assert_eq!(fs::read_to_string(&path).unwrap(), personal);
     assert!(!path.with_file_name("config.toml.bak-hangar").exists());
-    let program = hangar_server::codex_setup::hook_command::hook_server(root.path()).unwrap();
+    let program = hangar_harness_setup::codex_setup::hook_command::hook_server(root.path()).unwrap();
     let correct = format!("[[hooks]]\nevent = 'Stop'\ncommand = '\"{}\" kimi-state-hook'\ntimeout = 5\n", program.display());
     fs::write(&path, &correct).unwrap();
     assert!(kimi_hooks::repair(&env).unwrap().is_empty());

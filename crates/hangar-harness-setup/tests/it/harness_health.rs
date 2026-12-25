@@ -1,5 +1,6 @@
 //! As leituras de saúde dos harnesses nunca reescrevem a configuração externa.
-use hangar_server::{accounts::environment::AccountEnvironment, harness_setup::health};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_harness_setup::harness_setup::health;
 
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(48))]

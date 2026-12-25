@@ -1,4 +1,4 @@
-use hangar_server::codex_setup::trust;
+use hangar_harness_setup::codex_setup::trust;
 use proptest::prelude::*;
 use serde_json::json;
 use std::path::Path;

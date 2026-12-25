@@ -1,4 +1,4 @@
-use hangar_server::codex_setup::normalize;
+use hangar_harness_setup::codex_setup::normalize;
 use serde_json::json;
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(48))]

@@ -1,7 +1,5 @@
-use hangar_server::{
-    accounts::environment::AccountEnvironment,
-    codex_setup::{phase::{Error, State}, stage_flow::{self, Actions, Configuration}, stage_sources},
-};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_harness_setup::codex_setup::{phase::{Error, State}, stage_flow::{self, Actions, Configuration}, stage_sources};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -13,7 +11,7 @@ impl Actions for ImportSourceProbe {
     async fn history(&mut self) -> Result<Value, Error> { Ok(json!({})) }
     fn fingerprint(&mut self) -> Result<String, Error> { Ok("source".into()) }
     async fn open(&mut self, home: &Path, _: &Path, _: bool) -> Result<(), Error> {
-        self.staged = Some(hangar_server::codex_setup::files::object(&home.join(".claude.json"))?);
+        self.staged = Some(hangar_harness_setup::codex_setup::files::object(&home.join(".claude.json"))?);
         Err(Error { kind: "ProbeComplete", message: String::new() })
     }
     async fn detect(&mut self) -> Result<Vec<Value>, Error> { unreachable!() }

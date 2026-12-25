@@ -52,8 +52,6 @@ mod integrations_copy;
 mod integrations_index;
 mod integrations_remote_caller;
 mod jev_aux_proxy;
-mod jev_page;
-mod jev_startup;
 mod lifecycle_agents;
 mod login_guests;
 #[cfg(unix)]

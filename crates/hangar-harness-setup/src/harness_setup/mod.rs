@@ -226,13 +226,6 @@ mod opencode_data;
 pub mod service;
 mod repair;
 pub mod installer;
-pub mod http;
-pub mod routing;
-
-/// `spawn_optional_skills` com o ambiente e a integração do Codex deste servidor.
-pub fn sync_optional_skills_async(state: &crate::routes::AppState) {
-    spawn_optional_skills(state.accounts.env.clone(), state.codex_setup.get().and_then(|r| r.as_ref().ok()).cloned());
-}
 
 #[cfg(test)]
 mod tests {

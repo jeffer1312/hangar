@@ -1,8 +1,6 @@
 //! Hooks e pontes de skills que a subida confere: os casos que o instalador Python provava.
-use hangar_server::{
-    accounts::{AccountService, environment::AccountEnvironment},
-    harness_setup::{self, codex_hooks, hooks, skills},
-};
+use hangar_accounts_service::accounts::{AccountService, environment::AccountEnvironment};
+use hangar_harness_setup::harness_setup::{self, codex_hooks, hooks, skills};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -31,7 +29,7 @@ fn read(path: &Path) -> Value {
 
 /// `"<programa dos hooks>" <subcomando>`: o lançador estável da casa, ou o servidor quando não há.
 fn command(home: &Path, mode: &str) -> String {
-    let program = hangar_server::codex_setup::hook_command::hook_server(home).unwrap();
+    let program = hangar_harness_setup::codex_setup::hook_command::hook_server(home).unwrap();
     format!("\"{}\" {mode}", program.display())
 }
 
@@ -157,7 +155,7 @@ fn startup_repairs_an_existing_python_guard_but_never_installs_one() {
     let (service, settings, repo) = claude_home(root.path());
     let old = format!("\"{0}/.hangar/current/python/bin/python3\" \"{0}/.claude/hooks/guard_tmux.py\"", root.path().display());
     fs::write(&settings, json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": old}]}]}}).to_string()).unwrap();
-    let names: Vec<&str> = hangar_server::config_sync::after::HOOKS.iter().copied()
+    let names: Vec<&str> = hangar_harness_setup::config_sync::after::HOOKS.iter().copied()
         .filter(|name| *name != "ensure_guard_hooks_installed").collect();
     hooks::sync_installers(&service, &repo, &names).unwrap();
     let data = read(&settings);
@@ -204,7 +202,7 @@ fn shared_config_hooks_item_runs_the_seven_installers_with_the_subcommands() {
     let (service, settings, repo) = claude_home(root.path());
     let old = format!("python3 \"{}/.claude/hooks/guard_tmux.py\"", root.path().display());
     fs::write(&settings, json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": old}]}]}}).to_string()).unwrap();
-    let names = hangar_server::config_sync::after::HOOKS;
+    let names = hangar_harness_setup::config_sync::after::HOOKS;
     assert_eq!(names.len(), 7);
     hooks::sync_installers(&service, &repo, names).unwrap();
     let data = read(&settings);
@@ -244,7 +242,7 @@ fn pair_context_replaces_the_old_script_in_every_account_and_the_base() {
     fs::write(legacy.join(".credentials.json"), "{}").unwrap();
     fs::create_dir_all(legacy.join("projects")).unwrap();
     let repo = root.path().join("repo");
-    let exe = hangar_server::codex_setup::hook_command::hook_server(root.path()).unwrap();
+    let exe = hangar_harness_setup::codex_setup::hook_command::hook_server(root.path()).unwrap();
     let expected = json!([{"matcher": "startup|resume|clear|compact", "hooks": [{"type": "command",
         "command": format!("\"{}\" pair-context \"{}\" || exit 0", exe.display(), base.join(".hangar-pair").display())}]}]);
     let scanned = AccountService::new(env(root.path(), &[]));

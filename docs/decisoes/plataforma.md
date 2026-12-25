@@ -8532,10 +8532,27 @@ servidor os reexporta no mesmo caminho.
   está livre.
 - Ficaram no servidor as rotas (`accounts/*_routes.rs`, `accounts/http.rs`, `engines/routes.rs`, `engines/model_http.rs`,
   `provider_models/routes.rs`), `accounts/release.rs`, que encerra sessões, a instalação do CLIProxy, o OpenCode de
-  `provider_models/` e a implementação de `CodexSetup` (`codex_setup/account_prepare.rs`).
+  `provider_models/`. A implementação de `CodexSetup` foi depois para o `hangar-harness-setup`.
 - As travas, os caches e as recusas em memória (`static`) existem só nesse crate. Módulo de conta novo entra nele, nunca numa
   cópia no servidor.
 - O `warn_module` conta o aviso pelo módulo de dentro (`hangar_accounts_service::engines::store` → `engines`).
+
+**O preparo dos agentes (24/12/2026).** `hangar-harness-setup` (18.670 linhas de Rust, com testes) leva `harness_setup/`
+(hooks, skills, instruções, barra, saúde, conserto e instalação dos harnesses), `codex_setup/` (a integração do Codex e o preparo das
+contas dele), `config_sync/` (o `RuntimeConfig` e a configuração compartilhada), a chave do CLIProxy e a escolha do Ardia. Os módulos
+mantêm o nome, e o servidor os reexporta no mesmo caminho.
+
+- As sessões vivas respondem pelo `AccountRuntime` das contas. O `RuntimeConfig` lê o servidor pelo trait `SettingsSource`
+  (`config_sync/runtime.rs`), com o ambiente das contas e os ajustes da subida; `RuntimeConfig::from_state(&st)` continua valendo.
+- Ficaram no servidor as rotas (`harness_setup/{http,routing}.rs`, `codex_setup/{options_http,personal_hooks_http}.rs`,
+  `config_sync/{http,apply_http,runtime_http}.rs`), o serviço único do Codex preso ao `AppState` (`codex_setup/service_binding.rs`) e o
+  pós-aplicar com a publicação do plugin (`config_sync/state.rs`).
+- As travas, os caches e a vez das escritas (`static`) existem só nesse crate: escritor novo de `settings.json`, `hooks.json` ou
+  `runtime-config.json` entra nele, nunca numa cópia no servidor.
+- Desceram junto o executor de comandos com prazo (`hangar_session_base::update::process`), o limpador do relatório
+  (`hangar_core::scrub`), a divisão da linha de comando (`hangar_core::command_line`) e o destino do Jev (`hangar_core::llm_url`), que o
+  `hangar-voice` reexporta: depender dele traria o WebRTC para o preparo.
+- O `warn_module` conta o aviso pelo módulo de dentro (`hangar_harness_setup::config_sync::jev_startup` → `config_sync`).
 
 No Assistente ficou no servidor a ponte com as tools (`mcp.rs`, `http.rs`) e a ligação por voz (`call/`). O nó que falta é
 `runtime`, `list`, `session_open`, `session_write` e `state`, que todos os recursos usam.

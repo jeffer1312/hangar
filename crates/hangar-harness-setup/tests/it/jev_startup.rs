@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use hangar_server::accounts::environment::AccountEnvironment;
-use hangar_server::config_sync::{jev_startup, runtime::RuntimeConfig};
-use hangar_server::machine_peers::dotenv::{SettingsEnvironment, SettingsSnapshot};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_harness_setup::config_sync::{jev_startup, runtime::RuntimeConfig};
+use hangar_session_base::machine_peers::dotenv::{SettingsEnvironment, SettingsSnapshot};
 
 const MAIN: &str = ".claude.json";
 const ACCOUNT: &str = ".claude-x/.claude.json";
@@ -44,7 +44,7 @@ impl Home {
     }
     /// O catálogo de contas dá a pasta da conta já resolvida, pela mesma função da produção.
     fn account_source(&self) -> String {
-        let dir = hangar_server::accounts::catalog::resolved(&self.at(".claude-x"));
+        let dir = hangar_accounts_service::accounts::catalog::resolved(&self.at(".claude-x"));
         dir.join(".claude.json").to_string_lossy().into_owned()
     }
     fn text(&self, rel: &str, text: &str) {
@@ -113,7 +113,7 @@ impl Home {
     }
     /// Etapas registradas no diário com o código da migração.
     fn failures(&self) -> Vec<String> {
-        let Some(dir) = hangar_server::diag::diary_dir_in(&self.env()) else {
+        let Some(dir) = hangar_core::diag::diary_dir_in(&self.env()) else {
             return Vec::new();
         };
         let Ok(files) = std::fs::read_dir(dir) else {

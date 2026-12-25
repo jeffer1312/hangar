@@ -1,4 +1,4 @@
-use hangar_server::codex_setup::{files,phase::{Error,State},pipeline_round::{self,Actions,Context},status};
+use hangar_harness_setup::codex_setup::{files,phase::{Error,State},pipeline_round::{self,Actions,Context},status};
 use serde_json::{Value,json};
 struct Fake{scenario:String,events:Vec<Value>}
 impl Actions for Fake{
@@ -33,8 +33,8 @@ fn codex_service_review_deep_registry_replacement_is_stack_safe(){
 async fn codex_service_review_deep_child(){
  let field=std::env::var("HANGAR_CODEX_DEEP_FIELD").unwrap();let temp=tempfile::tempdir().unwrap();let home=temp.path();let account=home.join(".codex");std::fs::create_dir_all(&account).unwrap();std::fs::create_dir(home.join(".claude")).unwrap();std::fs::write(home.join(".claude/settings.json"),"{}").unwrap();let work=status::root(home,&account).unwrap();std::fs::create_dir_all(&work).unwrap();
  let deep=format!("{}0{}","[".repeat(10000),"]".repeat(10000));let raw=if field=="status"{format!("{{\"status\":{{\"unknown\":{deep}}}}}")}else{format!("{{\"fingerprint\":{deep}}}")};std::fs::write(work.join("estado.json"),raw).unwrap();
- let state=State::new(status::snapshot());let(_,cancel)=tokio::sync::watch::channel(false);let context=Context{home,account:&account,work:&work,state:&state,force:true,memory:false,cancel};let mut actions=Fake{scenario:"instructions-error".into(),events:vec![]};let response=pipeline_round::run(&context,&mut actions).await.unwrap();assert_eq!(response["estado"],"erro");hangar_server::orchestration::codec::discard(response);
- let record=files::object(&work.join("estado.json")).unwrap();assert_eq!(record["status"]["estado"],"erro");assert!(record["fingerprint"].is_string());hangar_server::orchestration::codec::discard(record);
+ let state=State::new(status::snapshot());let(_,cancel)=tokio::sync::watch::channel(false);let context=Context{home,account:&account,work:&work,state:&state,force:true,memory:false,cancel};let mut actions=Fake{scenario:"instructions-error".into(),events:vec![]};let response=pipeline_round::run(&context,&mut actions).await.unwrap();assert_eq!(response["estado"],"erro");hangar_core::orq_codec::codec::discard(response);
+ let record=files::object(&work.join("estado.json")).unwrap();assert_eq!(record["status"]["estado"],"erro");assert!(record["fingerprint"].is_string());hangar_core::orq_codec::codec::discard(record);
 }
 #[tokio::test]
 async fn codex_service_final_checkpoint_failure_never_reports_success() {

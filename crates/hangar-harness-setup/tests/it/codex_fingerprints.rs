@@ -1,7 +1,5 @@
-use hangar_server::{
-    accounts::environment::AccountEnvironment,
-    codex_setup::fingerprints,
-};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_harness_setup::codex_setup::fingerprints;
 use serde_json::json;
 
 #[test]

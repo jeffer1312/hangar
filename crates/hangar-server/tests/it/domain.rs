@@ -28,7 +28,6 @@ mod accounts_codex_login;
 mod accounts_preparation;
 #[cfg(target_os = "linux")]
 mod accounts_reconcile;
-mod agent_hooks_install;
 mod archive_history;
 mod archive_list;
 mod ask_route;
@@ -44,18 +43,7 @@ mod client_api;
 mod cliproxy_keys;
 mod codec_values;
 mod codex_batch;
-mod codex_ecc;
-mod codex_fingerprints;
-mod codex_fragments;
 mod codex_hook_wrappers;
-mod codex_normalize;
-mod codex_pipeline_round;
-mod codex_plugin_edits;
-mod codex_plugins;
-mod codex_service;
-mod codex_skills;
-mod codex_stage_sources;
-mod codex_trust;
 #[cfg(unix)]
 mod codex_tui;
 #[cfg(windows)]
@@ -101,10 +89,8 @@ mod groups_peers;
 mod groups_text;
 #[cfg(unix)]
 mod hangar_codex_shell;
-mod harness_health;
 mod harness_routes;
 mod harness_setup;
-mod harness_startup;
 mod http_cors;
 mod http_route_response;
 mod json_large_input;

@@ -52,7 +52,7 @@ impl RuntimeConfig {
             let endpoint = self.get("jev_endpoint");
             let model = self.get("jev_model");
             let (endpoint, model) =
-                hangar_voice::jev::destination(&key, endpoint.as_str(), model.as_str());
+                hangar_core::llm_url::destination(&key, endpoint.as_str(), model.as_str());
             output.insert("TYPESAFE_API_KEY".into(), json!(key));
             output.insert(
                 "JEV_ENDPOINT".into(),

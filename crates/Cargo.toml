@@ -45,6 +45,7 @@ members = [
     "hangar-guest-accounts",
     "hangar-guest-schema",
     "hangar-harness-hooks",
+    "hangar-harness-setup",
     "hangar-hide-children",
     "hangar-history-cli",
     "hangar-http-file",
@@ -296,6 +297,7 @@ hangar-core = { path = "hangar-core" }
 hangar-other-terminal-policy = { path = "hangar-other-terminal-policy" }
 hangar-runtime-queue = { path = "hangar-runtime-queue" }
 hangar-accounts-service = { path = "hangar-accounts-service" }
+hangar-harness-setup = { path = "hangar-harness-setup" }
 hangar-session-base = { path = "hangar-session-base" }
 hangar-session-open-fields = { path = "hangar-session-open-fields" }
 hangar-session-open-policy = { path = "hangar-session-open-policy" }

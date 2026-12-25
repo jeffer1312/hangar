@@ -1,7 +1,5 @@
-use hangar_server::{
-    codex_setup::ecc::{self, Runner},
-    command_capture::{ByteOutput, CaptureFailure, CaptureOptions},
-};
+use hangar_session_base::command_capture::{ByteOutput, CaptureFailure, CaptureOptions};
+use hangar_harness_setup::codex_setup::ecc::{self, Runner};
 use serde_json::json;
 use std::{path::PathBuf, time::Duration};
 struct NoExecution;

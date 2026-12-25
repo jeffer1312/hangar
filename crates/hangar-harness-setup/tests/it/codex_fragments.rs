@@ -1,4 +1,4 @@
-use hangar_server::codex_setup::fragments;
+use hangar_harness_setup::codex_setup::fragments;
 use serde_json::json;
 proptest::proptest! {
  #![proptest_config(proptest::test_runner::Config::with_cases(48))]
@@ -19,7 +19,7 @@ proptest::proptest! {
 /// novo chega lá.
 #[test]
 fn computer_control_entry_follows_the_main_file_into_codex_config() {
- use hangar_server::codex_setup::config_edits::{Sources,prepare};
+ use hangar_harness_setup::codex_setup::config_edits::{Sources,prepare};
  let name="hangar-computer-control";
  let entry=json!({"command":"/h/.hangar/computer-control/hangar-computer-control","args":[],"env":{"HCC_AGENTS_DIR":"/h/t"}});
  let other=json!({"command":"o"});

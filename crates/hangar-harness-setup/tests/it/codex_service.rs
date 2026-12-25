@@ -1,4 +1,6 @@
-use hangar_server::{accounts::{AccountService,AccountKey,Provider,GuardMode,environment::AccountEnvironment,preparation::PREPARED_MARKER},codex_setup::{service::Service,repair::Actions,files,status},config_sync::runtime::RuntimeConfig,machine_peers::dotenv::{SettingsEnvironment,SettingsSnapshot}};
+use hangar_accounts_service::accounts::{AccountService,AccountKey,Provider,GuardMode,environment::AccountEnvironment,preparation::PREPARED_MARKER};
+use hangar_session_base::machine_peers::dotenv::{SettingsEnvironment,SettingsSnapshot};
+use hangar_harness_setup::{codex_setup::{service::Service,repair::Actions,files,status}, config_sync::runtime::RuntimeConfig};
 use serde_json::{Value,json};
 use std::{path::{Path,PathBuf},sync::Arc,time::Duration};
 use tokio::sync::Notify;
@@ -13,7 +15,7 @@ struct ActionsFixture{outcome:Value,entered:Option<Arc<Notify>>,release:Option<A
 impl Actions for ActionsFixture{
  async fn install(&mut self,account:&Path)->Result<(),String>{
   if self.install_failed{return Err("fixture hooks".into());}
-  if let Some(repo)=&self.native_install {hangar_server::harness_setup::codex_hooks::sync_checked(account,repo,cfg!(windows))?;}
+  if let Some(repo)=&self.native_install {hangar_harness_setup::harness_setup::codex_hooks::sync_checked(account,repo,cfg!(windows))?;}
   else {std::fs::write(account.join("hooks.json"),b"installed").unwrap();}
   Ok(())
  }
@@ -27,7 +29,7 @@ impl Actions for ActionsFixture{
  }
  async fn close(&mut self)->Result<(),String>{Ok(())}
 }
-fn ready(accounts:&AccountService,account:&hangar_server::accounts::catalog::Account,value:bool){
+fn ready(accounts:&AccountService,account:&hangar_accounts_service::accounts::catalog::Account,value:bool){
  let path=if account.is_default{status::root(&accounts.env.home,&account.home).unwrap().join("estado.json")}else{
   let key=AccountKey::new(Provider::Codex,&account.home).unwrap();accounts.locks.sidecar(&key,"prepare-result.json").unwrap()
  };
