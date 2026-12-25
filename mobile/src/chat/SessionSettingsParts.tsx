@@ -19,12 +19,15 @@ export function EffortSection({ effort }: { effort: EffortView }) {
   const at = levels.findIndex((it) => it.selected);
   return <View style={styles.section}>
     {effort.loading ? <Skeleton rows={1} /> : effort.error ? <Failure text={effort.error} onRetry={() => void effort.load?.()} />
-      : !levels.length ? <View style={styles.none}><Text style={styles.noneText}>{m.native_picker_no_reasoning()}</Text></View>
+      : !levels.length ? <EffortHint text={m.native_picker_no_reasoning()} />
         : <StopSlider brain unset={!!clear} label={m.native_new_chat_reasoning()} stops={clear ? [{ id: '', label: m.criar_padrao() }, ...levels] : levels} index={at + first}
           disabled={effort.applying} onChange={(i) => (i < first ? clear?.() : effort.select(levels[i - first].id))} />}
     <Notice text={effort.notice} />
   </View>;
 }
+
+/** No lugar da barra, quando não há níveis a mostrar. */
+export function EffortHint({ text }: { text: string }) { return <View style={styles.none}><Text style={styles.noneText}>{text}</Text></View>; }
 
 export function Skeleton({ rows }: { rows: number }) {
   return <View style={styles.skeleton} accessibilityLabel={m.native_ctl_loading()} accessibilityRole="progressbar">

@@ -48,10 +48,12 @@ impl Models {
             let mut cache = self.cache.lock().unwrap();
             let now = Instant::now();
             for (order, row) in (0u64..).zip(saved) {
+                // A lista sai do `raw` de novo: a gravada por uma versão anterior não tem os campos que o servidor passou a ler.
+                let models = super::parse("claude", &serde_json::json!({"models": &row.raw}), None).unwrap_or(row.models);
                 cache.entry(("claude".into(), row.home)).or_insert(Cached {
                     signature: row.signature,
                     at: now + Duration::from_micros(order),
-                    models: row.models,
+                    models,
                     raw: row.raw,
                     version: String::new(),
                     durable: true,

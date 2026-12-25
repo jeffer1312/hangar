@@ -10,6 +10,8 @@ export interface PillMenuItem {
   id?: string;
   hint?: string;
   selected?: boolean;
+  /** Níveis de raciocínio do modelo, quando o servidor os diz. */
+  efforts?: string[];
   /** OpenCode: o provedor do modelo, que vira o grupo dele na lista, e se é de graça. */
   provider?: string;
   free?: boolean;

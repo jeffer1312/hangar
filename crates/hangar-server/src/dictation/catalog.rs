@@ -1149,7 +1149,7 @@ mod token_tests {
         let context = claude_account(&service, root.path(), EXPIRED_MS);
         saved(&service, &context, "anterior");
         let fresh = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
-        assert_eq!(fresh.unwrap().0, vec![json!({"id":"anterior"})]);
+        assert_eq!(fresh.unwrap().0[0]["id"], "anterior");
     }
 
     #[tokio::test]
@@ -1204,7 +1204,7 @@ mod token_tests {
         saved(&service, &context, "anterior");
         std::fs::write(context.home.join("settings.json"), json!({"permissions":{"allow":["Bash(ls)"]}}).to_string()).unwrap();
         let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
-        assert_eq!(answer.unwrap().0, vec![json!({"id":"anterior"})]);
+        assert_eq!(answer.unwrap().0[0]["id"], "anterior");
     }
 
     #[tokio::test]

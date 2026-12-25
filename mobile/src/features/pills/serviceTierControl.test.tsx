@@ -337,6 +337,42 @@ it('troca os níveis pelo aviso quando o modelo deixa de oferecer raciocínio', 
   expect(container.textContent).toContain('native_picker_no_reasoning');
 });
 
+it('os níveis do catálogo valem mais que o nome do modelo', async () => {
+  state.rows[0] = { ...state.rows[0], provider: 'claude', model: 'Haiku 5.5' };
+  api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [{ id: 'haiku', name: 'Haiku 5.5', efforts: ['low', 'max'] }] });
+  const { container } = await mount('claude', 'a', { which: 'model', n: 1 });
+  await setReasoning(container, 'reasoning_level_max');
+  expect(api.modelWrite).toHaveBeenLastCalledWith('sess', { effort: 'max', scope: 'session' }, state.servers[0]);
+});
+
+it('o comando de raciocínio abre a folha antes de a lista dizer os níveis do Haiku', async () => {
+  state.rows[0] = { ...state.rows[0], provider: 'claude', model: 'Haiku 5.5' };
+  api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [{ id: 'haiku', name: 'Haiku 5.5', efforts: ['low', 'max'] }] });
+  const { container } = await mount('claude', 'a', { which: 'effort', n: 1 });
+  expect(reasoning(container)).not.toBeNull();
+});
+
+it('conversa sem resposta ainda acha os níveis pelo apelido com que abriu', async () => {
+  state.rows[0] = { ...state.rows[0], provider: 'claude', model: 'haiku' };
+  api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [{ id: 'haiku', name: 'Haiku 5.5', efforts: ['low', 'max'] }] });
+  const { container } = await mount('claude', 'a', { which: 'model', n: 1 });
+  await setReasoning(container, 'reasoning_level_max');
+  expect(api.modelWrite).toHaveBeenLastCalledWith('sess', { effort: 'max', scope: 'session' }, state.servers[0]);
+});
+
+it('modelo trocado pelo terminal leva os níveis dele, mesmo com o nome repetido na lista', async () => {
+  const sonnet = { name: 'Sonnet 5.6', efforts: ['low', 'max'] };
+  state.statusLine = '🤖 Haiku4.5';
+  api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [
+    { id: 'haiku', name: 'Haiku 4.5', efforts: [] }, { id: 'sonnet', ...sonnet }, { id: 'claude-sonnet-5-6', ...sonnet }] });
+  const { container, refresh } = await mount('claude', 'a', { which: 'model', n: 1 });
+  expect(reasoning(container)).toBeNull();
+  state.statusLine = '🤖 Sonnet5.6';
+  await refresh();
+  await setReasoning(container, 'reasoning_level_max');
+  expect(api.modelWrite).toHaveBeenLastCalledWith('sess', { effort: 'max', scope: 'session' }, state.servers[0]);
+});
+
 it('layout A esconde raciocínio do Haiku informado pela lista antes da statusline', async () => {
   state.rows[0] = { ...state.rows[0], provider: 'claude', model: 'Haiku4.5' };
   api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [{ id: 'haiku', name: 'Haiku 4.5' }] });
@@ -518,6 +554,43 @@ describe('Troca de conta na folha de ajustes real', () => {
     expect(api.transfer).toHaveBeenCalledExactlyOnceWith('sess', { credential_id: 'claude:/b', source_life: source.lifecycle_id,
       source_jsonl: source.jsonl, model: 'opus', effort: 'high', when_idle: true }, state.servers[0]);
     expect(container.querySelector('[role="tab"]')).toBeNull();
+  });
+
+  it('a aba de outro agente não mostra a barra desta conversa: os níveis são os do modelo escolhido ali', async () => {
+    state.rows[0] = { ...state.rows[0], provider: 'claude', model: 'Opus 5.5', lifecycle_id: 'k:claude', jsonl: '/example/conversation.jsonl' };
+    api.models.mockResolvedValue({ kind: 'claude', engine: null, models: [{ id: 'opus', name: 'Opus 5.5', efforts: ['low', 'xhigh'] }] });
+    api.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [
+      { provider: 'codex', account: 'a', label: 'Work', credential: 'codex:a', models: [{ id: 'sol', name: 'Sol', efforts: ['low', 'high'] }] },
+    ] });
+    const { container } = await mount('claude', 'a', { which: 'model', n: 1 });
+    const action = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+    const stops = async () => {
+      const seen: string[] = [];
+      for (let i = 0; i < 8; i++) {
+        seen.push(reasoning(container)!.getAttribute('aria-valuetext')!);
+        await act(async () => reasoning(container)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
+      }
+      return [...new Set(seen)];
+    };
+    expect(reasoning(container)).not.toBeNull();
+    await act(async () => action(providerName('codex'))!.click());
+    expect(reasoning(container)).toBeNull();
+    expect(container.textContent).toContain(m.mobile_picker_effort_pick_model());
+    await act(async () => action('Sol')!.click());
+    expect(await stops()).toEqual([m.criar_padrao(), 'reasoning_level_low', 'reasoning_level_high']);
+  });
+
+  it('modelo do Claude sem níveis não ganha a lista fixa quando os outros da conta trazem os deles', async () => {
+    state.rows[0] = { ...state.rows[0], provider: 'codex', lifecycle_id: 'k:codex', jsonl: '/example/conversation.jsonl' };
+    api.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [
+      { provider: 'claude', account: '/a', label: 'Work', credential: 'claude:/a', models: [{ id: 'opus', name: 'Opus', efforts: ['low'] }, { id: 'old', name: 'Old' }] },
+    ] });
+    const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
+    const action = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+    await act(async () => action(providerName('claude'))!.click());
+    await act(async () => action('Old')!.click());
+    expect(action(m.mobile_picker_handoff_go({ agent: providerName('claude') }))).not.toBeNull();
+    expect(reasoning(container)).toBeNull();
   });
 
   it('a conversa vai para o OpenCode, e ele só aparece na barra quando a máquina o tem', async () => {

@@ -2719,7 +2719,9 @@ Decisão:
   cérebro da bolinha enche com o nível e cada nível tem a sua comemoração, da menor à maior; a força sai da posição, então o último
   nível é sempre o mais forte, com três ou com seis. A escolha só sobe ao soltar, e a bolinha volta se a gravação falhar. Só o arraste de
   lado é da barra: rolar a tela por cima dela não troca nada. Na conversa nova a primeira parada é "Padrão"; no Codex e no OpenCode ela
-  mostra os níveis do modelo padrão, e escolher um fixa esse modelo. A folha nativa fica fora da raiz de gestos do app: a barra traz a própria `GestureHandlerRootView`.
+  mostra os níveis do modelo padrão, e escolher um fixa esse modelo. Os níveis são os do modelo, nunca palpite pelo nome: o servidor repassa
+  os `supportedEffortLevels` do CLI do Claude como `efforts` (o Haiku 5.5 tem os cinco e o Opus 4.6 não tem `xhigh`), e o palpite só vale em
+  servidor antigo. `ultracode` é do `/effort` do terminal. Na aba de outro agente a barra só aparece depois de escolher um modelo dele. A folha nativa fica fora da raiz de gestos do app: a barra traz a própria `GestureHandlerRootView`.
 - **Permissão fora de "Mais opções".** Na conversa nova é um bloco no pé, que abre uma página da mesma folha com o que cada modo faz;
   na aberta os modos ficam direto na aba Sessão. A velocidade foi para "Mais opções" na conversa nova. As frases são só dos modos do Claude: em outro agente o mesmo nome pode agir diferente.
 - **Uso.** O contexto vem primeiro, com o que ele quer dizer, e os números raros ficam atrás de "Ver tudo". O limite de compactação usa
