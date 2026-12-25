@@ -65,7 +65,7 @@ impl HeadlessSource for crate::runtime::gateway::RuntimeRegistry {
 pub trait ListShares: Send + Sync {
     /// Marca as linhas compartilhadas e o acesso de cada par externo; `aside` são as linhas fora da lista principal.
     fn mark(&self, rows: &mut [SessionRow], aside: &mut [SessionRow]);
-    /// A vida da sessão, da última sonda ainda fresca; `None` = não se soube.
+    /// A vida da sessão, pela sonda guardada enquanto está fresca; `None` = não se soube, e não que ela acabou.
     fn life<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<String>>;
 }
 
