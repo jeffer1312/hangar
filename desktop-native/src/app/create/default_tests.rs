@@ -115,6 +115,27 @@ fn the_open_body_does_not_depend_on_what_this_computer_saved(cx: &mut TestAppCon
 }
 
 #[::gpui::test]
+fn the_baton_takes_the_codex_permission_only_without_a_terminal(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|_, cx| view.update(cx, |dialog, cx| {
+        dialog.provider = "codex";
+        dialog.permission = "Ask for approval".into();
+        dialog.headless_owner = Some(true);
+        dialog.headless = true;
+        let body = dialog.baton_body("s", "/p", cx);
+        assert_eq!((&body["headless"], &body["permission_mode"]), (&json!(true), &json!("Ask for approval")));
+
+        dialog.headless = false;
+        let body = dialog.baton_body("s", "/p", cx);
+        assert_eq!((&body["headless"], &body["permission_mode"]), (&json!(false), &Value::Null), "com terminal o servidor recusa o campo");
+
+        dialog.provider = "claude";
+        dialog.permission = "plan".into();
+        assert_eq!(dialog.baton_body("s", "/p", cx)["permission_mode"], json!("plan"));
+    }));
+}
+
+#[::gpui::test]
 fn home_mode_pill_applies_to_this_conversation_only(cx: &mut TestAppContext) {
     let (view, cx) = dialog(cx);
     cx.update(|window, cx| view.update(cx, |dialog, cx| {

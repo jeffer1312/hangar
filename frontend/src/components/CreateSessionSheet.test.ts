@@ -1094,6 +1094,20 @@ describe('CreateSessionSheet — modelo e esforço do Codex', () => {
     } finally { await unmount(comp); location.hash = ''; }
   });
 
+  it('bastão para Codex sem terminal leva a permissão escolhida', async () => {
+    const { comp } = await abrirNoCodex({ name: 'origin', cwd: '/tmp/x', serverId: 'B' });
+    vi.mocked(api.passarBastao).mockResolvedValueOnce({ name: 'successor', texto: '', kickoff: '' } as api.BastaoResult);
+    try {
+      [...document.querySelectorAll<HTMLElement>('.modo')]
+        .find((b) => b.textContent?.includes(m.criar_modo_exec_headless()))!.click();
+      await flush();
+      await escolherNoCombo('#perm-pick', 'Ask for approval');
+      (document.querySelector('.primary-btn') as HTMLElement).click(); await flush();
+      expect(api.passarBastao).toHaveBeenLastCalledWith('origin',
+        expect.objectContaining({ provider: 'codex', headless: true, permission_mode: 'Ask for approval' }), expect.objectContaining({ id: 'B' }));
+    } finally { await unmount(comp); location.hash = ''; }
+  });
+
   it('oferece a lista do catálogo do Codex', async () => {
     const { comp } = await abrirNoCodex();
     expect(vi.mocked(api.modelOptionsForServer).mock.calls.at(-1)?.slice(0, 5)).toEqual([

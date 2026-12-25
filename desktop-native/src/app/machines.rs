@@ -268,6 +268,26 @@ fn join_lines(servers: &[ServerEntry], ids: &HashMap<String, Option<String>>, re
     lines
 }
 
+/// As entradas do servidor conectado, por todos os endereços dele.
+fn connected_entries(lines: &[Line]) -> Vec<String> {
+    lines.iter().filter(|l| l.this).flat_map(|l| &l.entries).map(|s| s.id.clone()).collect()
+}
+
+/// A máquina que assume quando a conectada é removida. A com as sessões ocultas só entra na falta de outra: sem ela, o cartão
+/// de conexão pediria de novo um token que está guardado.
+fn next_server(list: &[ServerEntry]) -> Option<ServerEntry> {
+    let mut saved = list.iter().filter(|s| !s.ephemeral);
+    saved.clone().find(|s| !s.disabled).or_else(|| saved.next()).cloned()
+}
+
+/// Tira do arquivo as entradas `leaving`; as outras ficam, inclusive as que não deu para ler. A próxima já entra como a conexão
+/// ativa: fora do ar agora, o app ainda abre nela depois.
+fn forget_saved(path: &std::path::Path, list: &[ServerEntry], leaving: &[String], readded: &HashSet<String>) -> std::io::Result<()> {
+    let kept: Vec<ServerEntry> = servers::persistable(list).into_iter().filter(|s| !leaving.contains(&s.id)).collect();
+    let (address, token) = next_server(&kept).map(|s| (s.address, s.token)).unwrap_or_default();
+    save_connection(path, &address, &token, &kept, readded)
+}
+
 fn parse_peers(value: &Value) -> Option<Vec<Peer>> {
     value.as_array()?.iter().map(|p| Some(Peer { id: p.get("id")?.as_str()?.to_owned(), url: p.get("base_url")?.as_str()?.to_owned(),
         enabled: p.get("enabled").and_then(Value::as_bool).unwrap_or(true),
@@ -1792,20 +1812,20 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Sair e remover a última máquina: o endereço e o token guardados saem do disco e a conexão acaba. Falso quando o arquivo
-    /// ficou; aí nada muda na tela além do aviso.
+    /// Sair apaga o arquivo das conexões; remover tira dele só esta máquina. Nos dois a conexão acaba. Falso quando o disco
+    /// recusou; aí nada muda na tela além do aviso.
     fn forget_connection(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.machines.leave_error = None;
-        let removed = saved_connection_path().map_or(Ok(()), |path| {
-            // Remover só esta máquina não leva junto as que não deu para ler, com o token delas.
-            if leave == Leave::Remove && !servers::read_saved_at(&path).map_err(std::io::Error::other)?.unread.is_empty() {
-                return save_connection(&path, "", "", &[], &HashSet::new());
-            }
-            match std::fs::remove_file(path) {
+        let leaving = if leave == Leave::Remove { connected_entries(&self.machine_lines()) } else { Vec::new() };
+        let removed = saved_connection_path().map_or(Ok(()), |path| save_in_order(&LAST_SAVE, save_ticket(), || match (leave, &self.saved_unread) {
+            // O arquivo ainda não foi lido: a lista da memória não tem as outras máquinas, e gravá-la as apagaria.
+            (Leave::Remove, Some(reason)) => Err(std::io::Error::other(reason.clone())),
+            (Leave::Remove, None) => forget_saved(&path, &self.servers, &leaving, &self.readded),
+            (Leave::SignOut, _) => match std::fs::remove_file(path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
-            }
-        });
+            },
+        }));
         if removed.is_err() {
             let key = match leave { Leave::SignOut => "machines_sign_out_error", Leave::Remove => "machines_remove_error" };
             self.machines.leave_error = Some((leave, tr(key)));
@@ -1815,12 +1835,16 @@ impl Hangar {
         self.saved_unread = None;
         self.drop_connection(window, cx);
         (self.api, self.server, self.unsaved_connection) = (None, None, None);
+        // Só depois de a conexão acabar: com ela ativa, a gravação da lista devolveria a máquina ao arquivo.
+        if leave == Leave::Remove { self.forget_entries(&leaving, cx); }
         self.reset_device(window, cx);
         self.server_config.reconnected(String::new());
         // Voltar pede o token de novo, como no web.
         self.token.update(cx, |input, cx| input.set_value("", window, cx));
         self.close_settings(window, cx);
-        self.open_connection(window, cx);
+        // O cartão de conexão não lista as máquinas guardadas: com outra na lista, o app segue nela, como o web.
+        if let Some(next) = next_server(&self.servers).filter(|_| leave == Leave::Remove) { self.activate_server(next, window, cx); }
+        if self.api.is_none() { self.open_connection(window, cx); }
         true
     }
 
@@ -2579,7 +2603,9 @@ impl Hangar {
         let remove = div().flex().flex_col().items_end().gap(px(6.))
             .when_some(remove_error, |el, error| el.child(div().id("machines-remove-error").role(Role::Alert)
                 .text_size(px(12.5)).text_color(theme::danger_text()).child(error)))
+            // Antes de cada endereço dizer de quem é, o segundo endereço desta máquina passaria por outra e ficaria salvo.
             .child(Button::new("machines-remove").ghost().small().label(tr("machines_remove_here")).text_color(theme::danger())
+                .disabled(m.ids_pending > 0)
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_leave(Leave::Remove, window, cx))));
 
         let (summary, light) = self.reach_summary();
@@ -2898,6 +2924,42 @@ mod tests {
         assert_eq!(lines.len(), 5);
         assert_eq!(host_key("https://casa.ts.net/hangar/"), host_key("http://CASA.ts.net/hangar"));
         assert_ne!(host_key("https://pocket.test/casa"), host_key("https://pocket.test/notebook"));
+    }
+
+    #[test]
+    fn removing_the_connected_machine_keeps_the_others_and_the_unreadable_ones() {
+        use super::{connected_entries, forget_saved, next_server, save_connection, save_in_order, servers::read_saved_at};
+        use std::collections::HashSet;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connection.json");
+        let broken = serde_json::json!({"id": "nb", "label": "Notebook", "address": "https://nb.test", "token": "nb-token", "disabled": "talvez"});
+        std::fs::write(&path, serde_json::json!({"address": "https://casa.test", "token": "t", "servers": [broken]}).to_string()).unwrap();
+        // A casa está guardada por dois endereços; os dois são a mesma máquina.
+        let list = [entry("casa", "https://casa.test", false), entry("casa-lan", "http://192.168.0.5:8765", false), entry("vps", "https://vps.test", false)];
+        let ids = HashMap::from([("casa".to_owned(), Some("casa".to_owned())), ("casa-lan".to_owned(), Some("casa".to_owned()))]);
+        save_connection(&path, "https://casa.test", "t", &list, &HashSet::new()).unwrap();
+
+        let leaving = connected_entries(&join_lines(&list, &ids, &HashMap::new(), &[], "https://casa.test"));
+        forget_saved(&path, &list, &leaving, &HashSet::new()).unwrap();
+        let saved = read_saved_at(&path).unwrap();
+        let vps = Some(("https://vps.test".to_owned(), "t".to_owned()));
+        assert_eq!(saved.active, vps, "a próxima abertura vai para a que ficou, não para a removida");
+        let kept: Vec<_> = saved.servers.unwrap().into_iter().map(|s| (s.id, s.token)).collect();
+        assert_eq!(kept, [("vps".to_owned(), "t".to_owned())]);
+        assert_eq!(saved.unread, [broken]);
+
+        // Uma gravação pedida antes da remoção e que só roda depois não devolve a casa ao arquivo.
+        let last = std::sync::Mutex::new(2);
+        save_in_order(&last, 1, || save_connection(&path, "https://casa.test", "t", &list, &HashSet::new())).unwrap();
+        assert_eq!(read_saved_at(&path).unwrap().active, vps);
+
+        assert_eq!(next_server(&[entry("off", "https://off.test", true), list[2].clone()]).map(|s| s.id), Some("vps".to_owned()));
+        assert_eq!(next_server(&[entry("off", "https://off.test", true)]).map(|s| s.id), Some("off".to_owned()), "a oculta assume na falta de outra");
+
+        // A última que sai deixa a lista vazia, não ausente: sem a lista, as máquinas do app Electron entrariam de novo.
+        forget_saved(&path, &list[2..], &["vps".to_owned()], &HashSet::new()).unwrap();
+        let saved = read_saved_at(&path).unwrap();
+        assert_eq!((saved.active, saved.servers.map(|s| s.len())), (None, Some(0)));
     }
 
     #[test]

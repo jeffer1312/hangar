@@ -656,14 +656,16 @@ impl Hangar {
         let active = Some((self.server.clone().unwrap_or_default(), self.active_token.clone())).filter(|(a, t)| !a.is_empty() && !t.is_empty());
         let servers = persistable(&self.servers);
         let (connection, tx) = (self.connection, self.tx.clone());
-        let (unread, readded) = (self.saved_unread.clone(), self.readded.clone());
+        let (unread, readded, ticket) = (self.saved_unread.clone(), self.readded.clone(), save_ticket());
         self.runtime.spawn(async move {
             let saved = tokio::task::spawn_blocking(move || {
                 if let Some(reason) = unread { return Err(reason); }
                 let path = saved_connection_path().ok_or("sem pasta de configuração")?;
-                // Sem conexão ativa a lista grava do mesmo jeito, mantendo a conexão que o arquivo já tinha.
-                let (address, token) = active.or_else(load_connection).unwrap_or_default();
-                save_connection(&path, &address, &token, &servers, &readded).map_err(|e| e.to_string())
+                save_in_order(&LAST_SAVE, ticket, || {
+                    // Sem conexão ativa a lista grava do mesmo jeito, mantendo a conexão que o arquivo já tinha.
+                    let (address, token) = active.or_else(load_connection).unwrap_or_default();
+                    save_connection(&path, &address, &token, &servers, &readded).map_err(|e| e.to_string())
+                })
             }).await;
             if let Err(error) = saved.map_err(|e| e.to_string()).and_then(|r| r) {
                 let _ = tx.send(Envelope { connection, selection: None, payload: Payload::ConnectionNotSaved(error) }).await;
