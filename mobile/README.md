@@ -35,7 +35,7 @@ O app usa as mensagens compiladas do core (`@hangar/core/src/paraglide/messages`
 cópia só, gerada e ignorada pelo git. Os scripts `start`, `android`, `ios`, `test` e `typecheck`
 a compilam (`i18n:compile`). No EAS, o hook `eas-build-post-install` a compila antes do bundle; sem
 ela o build quebra em `Unable to resolve module .../paraglide/messages`. Não volte a compilar uma
-cópia própria no app: o checador de tipos lê as duas, e com ~3.000 chaves o `tsc` já passava do heap padrão do Node.
+cópia própria no app: o checador de tipos leria as ~3.000 chaves em dobro.
 
 ## Perfis de build (`eas.json`)
 
