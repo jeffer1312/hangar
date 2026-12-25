@@ -31,10 +31,9 @@
 # Este arquivo e ASCII puro e SEM BOM: o `irm` do 5.1 nao tira o BOM, e a primeira linha
 # viraria "\uFEFF# ..." - que o iex tenta executar como comando.
 #
-# Instale num disco LOCAL. Numa pasta compartilhada por rede (`\\servidor\...`) o `uv sync` e o
-# `npm ci` recriariam `backend\.venv` e `frontend\node_modules` por cima dos da maquina de
-# origem - e esses sao dela, nao seus: o venv aponta pro Python daquela maquina e o node_modules
-# traz o binario nativo dela. Instalar de uma segunda maquina quebra a instalacao da primeira.
+# Instale num disco LOCAL. Numa pasta compartilhada por rede (`\\servidor\...`) o
+# `backend\.env` e os binarios sao da maquina de origem: instalar de uma segunda quebra a
+# instalacao da primeira.
 #
 # Sem [ValidateSet] no -Tailscale: sob `irm | iex` o param() vira declaracao de variavel, e o
 # atributo recusa o valor vazio do padrao ("would no longer be valid"), derrubando o iex inteiro.

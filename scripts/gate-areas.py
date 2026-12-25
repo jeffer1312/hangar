@@ -47,10 +47,9 @@ MOBILE_CONFIG = ("mobile/package.json", "mobile/package-lock.json", "mobile/babe
                  "mobile/app.json", "mobile/eas.json", "mobile/plugins/")
 CI_ALL = (".github/workflows/ci.yml", "scripts/gate-areas.py", "scripts/test_ci_areas.py")
 CI_OMP = ("plugins/hangar/", "scripts/omp/", "scripts/pi/", "scripts/tests/", "scripts/test-omp-extensions.mjs") + NODE
-CI_FRONTEND = ("frontend/", "packages/", "assets/", "VERSION", "tsconfig.json",
-               "crates/hangar-api/tests/fixtures/status.json",
-               "plugins/hangar/hooks/contextRefs.ts", "plugins/hangar/hooks/contextRefs.fixtures.ts",
-               "scripts/test-i18n-compile.mjs") + NODE + INLANG
+CI_CORE = ("packages/", "crates/hangar-api/tests/fixtures/status.json",
+           "plugins/hangar/hooks/contextRefs.ts", "plugins/hangar/hooks/contextRefs.fixtures.ts",
+           "scripts/test-i18n-compile.mjs") + NODE + INLANG
 CI_STATUSLINE = (".node-version", "scripts/configure-statusline.cjs", "scripts/test-configure-statusline.cjs")
 
 
@@ -220,7 +219,7 @@ def main() -> None:
     if "--ci" in sys.argv[1:]:
         files = [] if "--all" in sys.argv[1:] else sys.stdin.read().split("\0")
         every = "--all" in sys.argv[1:] or touches(files, CI_ALL)
-        for name, paths in zip(("omp", "frontend", "statusline"), (CI_OMP, CI_FRONTEND, CI_STATUSLINE)):
+        for name, paths in zip(("omp", "core", "statusline"), (CI_OMP, CI_CORE, CI_STATUSLINE)):
             print(f"{name}={'true' if every or touches(files, paths) else 'false'}")
         return
     if "--rust-packages" in sys.argv[1:]:

@@ -51,12 +51,6 @@ backend/server.log
 backend/.coverage
 
 # Design mocks / experimentos locais (nao fazem parte do app)
-frontend/animation-plan.*
-frontend/public/lottie/
-frontend/public/lottie-mock.html
-frontend/public/lottie2.html
-frontend/public/motion-mock.html
-frontend/public/stitch/
 lottie-preview.html
 splash-preview.html
 robot-icon.png
@@ -86,10 +80,12 @@ docs/handoffs/
 !.claude/skills/hangar-video
 .claude/skills/hangar-video/
 
-# Cache de build criado por engano na raiz (o vite/vitest do projeto roda em frontend/, e o
-# frontend/.gitignore ja cobre o de la). Sem esta regra, um `npm`/`vite` rodado da raiz deixa um
-# node_modules aparecendo como nao-rastreado.
 node_modules/
+
+# Checkout antigo guarda aqui o dist e o node_modules da tela web que saiu: sem ignorar, a arvore fica
+# suja e o Atualizar recusa.
+/frontend/*
+!/frontend/package.json
 
 # Worktrees locais do superpowers (git worktree add). Sem isto, o conteudo inteiro da worktree
 # aparece como nao-rastreado no `git status` do repo principal.

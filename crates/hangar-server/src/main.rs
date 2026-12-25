@@ -411,6 +411,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     }
     state.startup = hangar_server::startup::Readiness::pending();
     state.front = hangar_server::routes::front_address(&state.accounts.env.home, state.cfg.listen);
+    if state.front.is_some() && !hangar_boot::settings::keeps_inherited() { hangar_server::update::migrate::retire_front(state.accounts.env.home.clone()); }
     // Servidor aberto por teste não toma as portas fixas do Connect do servidor da máquina.
     let free_ports = hangar_boot::settings::keeps_inherited();
     let fixed_port = |addr: Option<std::net::SocketAddr>| if free_ports { addr.map(|addr| std::net::SocketAddr::new(addr.ip(), 0)) } else { addr };

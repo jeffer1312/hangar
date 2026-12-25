@@ -76,9 +76,6 @@ class MontarPacoteTests(unittest.TestCase):
                 api = re.search(r"^pub const CLIENT_API: u32 = (\d+);",
                                 (REPO / "crates/hangar-api/src/lib.rs").read_text(), re.M).group(1)
                 self.assertEqual(manifest["api"], int(api))
-                trees = _git("rev-parse", "HEAD:frontend", "HEAD:packages", "HEAD:messages", "HEAD:project.inlang",
-                             "HEAD:package.json", "HEAD:package-lock.json") + "\n"
-                self.assertEqual(manifest["dist_key"], hashlib.sha256(trees.encode()).hexdigest())
 
                 exe = ".exe" if os_name.startswith("windows") else ""
                 for b in ("hangar-server", "hangar-cano"):
@@ -120,7 +117,6 @@ class MontarPacoteTests(unittest.TestCase):
                 self.assertEqual(entry, {
                     "version": version, "asset": archive.name, "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
                     "protocol": manifest["protocol"], "api": manifest["api"], "commit": manifest["commit"],
-                    "dist_key": manifest["dist_key"],
                 })
                 warnings = {w["id"] for w in notes["warnings"]}
                 self.assertIn("2026-10-24-pacote-por-versao", warnings)

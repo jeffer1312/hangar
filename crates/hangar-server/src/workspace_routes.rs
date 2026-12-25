@@ -933,7 +933,7 @@ fn resolve_many(
     )
 }
 
-pub(crate) use hangar_http_file::{html_escape, ranges, RangeError, serve_open_file};
+pub(crate) use hangar_http_file::{html_escape, serve_open_file};
 async fn serve_file(path: &Path, headers: &HeaderMap, download: bool, width: Option<u32>) -> Response {
     let file = match tokio::fs::File::open(path).await {
         Ok(f) => f,

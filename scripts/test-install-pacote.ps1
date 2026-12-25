@@ -56,36 +56,6 @@ try {
     $pacote = $false; . $env_
     Assert ($envFile -eq "$versao\backend\.env") 'checkout nao migrado: .env do backend'
 
-    # --- Tela web: a da dist_key em ~\.hangar\ui, ou pendencia ---
-    . (Trecho 'function Tela-Web-Ligada' 'web_ui')
-    New-Item -ItemType Directory -Force -Path (Join-Path $casa '.hangar') | Out-Null
-    $tela = Trecho 'if ($pacote) {' '$precisa = $false'
-    '{ "web_ui": true }' | Set-Content -Encoding ASCII (Join-Path $casa '.hangar\web-ui.json')
-    $chave = 'a' * 64
-    [IO.File]::WriteAllText((Join-Path $versao 'manifest.json'), "{`n  `"channel`": `"latest`",`n  `"dist_key`": `"$chave`",`n  `"version`": `"0.1.0.42`"`n}`n")
-    $pacote = $true; $precisa = $true
-    New-Item -ItemType Directory -Force -Path (Join-Path $casa ".hangar\ui\$chave") | Out-Null
-    '' | Set-Content (Join-Path $casa ".hangar\ui\$chave\index.html")
-    Limpa; . $tela
-    Assert ((Saida) -match 'a tela vem pronta com o pacote') 'tela: pronta quando a pasta da chave existe'
-    Assert (-not $precisa) 'tela: nada a compilar no pacote'
-    Remove-Item -Recurse -Force (Join-Path $casa '.hangar\ui')
-    Limpa; . $tela
-    Assert ((Saida) -match "falha tela web: nao esta em ~\\\.hangar\\ui\\$chave") 'tela: ausente vira pendencia com a chave'
-    '{ "web_ui": false }' | Set-Content -Encoding ASCII (Join-Path $casa '.hangar\web-ui.json')
-    Limpa; . $tela
-    Assert ((Saida) -match 'tela web desligada' -and (Saida) -notmatch 'falha') 'tela: desligada nao e pendencia'
-    Remove-Item (Join-Path $casa '.hangar\web-ui.json')
-    Limpa; . $tela
-    Assert ((Saida) -match 'tela web desligada') 'tela: sem escolha gravada fica desligada'
-    $pacote = $false; $precisa = $true; . $tela
-    Assert (-not $precisa) 'tela: desligada nao compila no checkout'
-    $pacote = $true
-    '{ "web_ui": true }' | Set-Content -Encoding ASCII (Join-Path $casa '.hangar\web-ui.json')
-    '{}' | Set-Content -Encoding ASCII (Join-Path $versao 'manifest.json')
-    Limpa; . $tela
-    Assert ((Saida) -match 'falha tela web: .*sem dist_key') 'tela: manifesto sem dist_key vira pendencia'
-
     # --- Passos marcados pelo hangar-server do pacote, com a saida visivel ---
     New-Item -ItemType Directory -Force -Path (Join-Path $versao 'bin') | Out-Null
     $log = Join-Path $raizTeste 'server.log'
@@ -103,6 +73,7 @@ public static class FakeMark {
     $env:FAKE_LOG = $log
     $passos = Trecho 'if ($pacote -and -not $Update' 'install-package --mark-steps'
     $raiz = $versao; $pacote = $true; $Update = $false; $pacoteNovo = $true
+    New-Item -ItemType Directory -Force -Path (Join-Path $casa '.hangar') | Out-Null
     $marcador = Join-Path $casa '.hangar\fresh-package'
     [IO.File]::WriteAllText($marcador, '')
     Limpa; . $passos

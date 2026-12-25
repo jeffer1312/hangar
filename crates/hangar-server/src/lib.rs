@@ -142,7 +142,6 @@ pub mod machine_peers;
 pub mod machine_move;
 pub mod install_root;
 pub mod update;
-pub mod ui;
 pub use hangar_vault as vault;
 mod vault_host;
 pub mod voice;

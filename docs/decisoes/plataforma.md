@@ -470,7 +470,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   400 `erro_subagente_sem_link`) e fica na máquina da criadora. A marca mora em `~/.hangar/link-subagents.json`, vai na
   linha da sessão só enquanto ela tem pai (órfã volta à lista) e segue renomeação e fechamento. Renomeado, a linha leva
   `opened_as`, o nome da abertura, que é o da chamada na conversa do pai. Quem a abre é a linha dela na
-  conversa do pai; fora da lista, é sessão completa. A web, sem essa linha, continua a listá-la.
+  conversa do pai; fora da lista, é sessão completa.
   [Motivo](#modelo-chamado-na-frase-vira-subagente-23122026).
 
 ### Rede, Connect e convidados
@@ -515,8 +515,6 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   sai quando a pessoa adiciona de novo a mesma máquina e ela responde: entrada criada pelo app no mesmo endereço,
   adição que falhou e convite não a tiram. Arquivo que não abriu por inteiro nunca é regravado: a
   gravação recusa e a leitura se repete (2 s crescendo até 1 min).
-  Na web a mesma regra vale para o `cp_servers`, com o aviso na página Máquinas e só o campo no diário, uma vez; lista inteira quebrada vai para `cp_servers_unread` antes de a
-  nova ser gravada, e sair da conta apaga as duas.
   Na sessão, só o campo ilegível se perde e a linha fica como problema; evento da conversa e mensagem do
   Assistente viram um aviso no lugar deles, e o cursor passa por eles. Em tela que soma leituras (Contas,
   conta da sessão, tarefa agendada, Integrações, Git), a que falhou vira aviso com o motivo e não esconde nem
@@ -568,7 +566,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#compartilhar-sessão-a-porta-do-convidado-é-a-única-na-internet).
 - **Link de convite pela internet só aparece conferido de fora.** A criação (Rust) espera o nome no
   DNS público e a página do Funnel ou do Connect igual à de `127.0.0.1:8766`; não abriu, revoga e responde 409
-  `share_reach_failed` com a etapa. Nativo e PWA não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](#link-de-convite-só-aparece-conferido-de-fora).
+  `share_reach_failed` com a etapa. Os apps não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](#link-de-convite-só-aparece-conferido-de-fora).
 - **Par externo: o token de entrada é a raiz `Share` de `kind: "pair"`, o de saída mora
   em `external_pairs.json`; os dois arquivos são só do Rust.** A pessoa da empresa mora no registro do
   convite (`shares.json`, campo `person`) e sai com ele
@@ -756,7 +754,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   o whisper.cpp em loopback, sem instalar componentes. Texto, imagem, arquivo e ditado passam
   pela mesma parada, esperando transcrição e organização antes de enviar. Ditado sem sessão,
   reorganização, catálogo e status/teste de provedores são atendidos só pelo Rust: as portas do
-  Python não os repassam e não há motor STT de reserva. A tela web segue a mesma regra. Contrato e evidência em
+  Python não os repassam e não há motor STT de reserva. Contrato e evidência em
   [plataforma.md](#transcrição-no-rust-e-envio-encerra-o-ditado).
 
 ### Conteúdo da conversa
@@ -770,11 +768,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   prefixo. O aparelho da última mensagem de cada sessão fica em `~/.hangar/origem-ultima.json`, que
   não se consome: as ferramentas o leem no meio do turno (`origin::last_device`, uma hora).
   `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o celular
-  abre pelo túnel de portas quando a porta está na lista da sessão (senão avisa), a versão web só
-  oferece o botão rodando na máquina da sessão, e a tool diz à sessão quando o dono está no celular;
+  abre pelo túnel de portas quando a porta está na lista da sessão (senão avisa), e a tool diz à sessão quando o dono está no celular;
   `browser_open` avisa que ele não vê o navegador. Com o navegador da sessão no app de outra máquina, o
   `browser_open` (e o `goto`, também pelo `hangar-preview`) abre o rascunho do `html_render` por uma porta local só dele
-  (`draft_port`), que o túnel de portas alcança, e recusa com o motivo a porta do servidor e o IP de rede. Celular e web mostram os arquivos do
+  (`draft_port`), que o túnel de portas alcança, e recusa com o motivo a porta do servidor e o IP de rede. O celular mostra os arquivos do
   `SendUserFile` e as imagens citadas numa pergunta; a rota `/file` também aceita o caminho
   citado na pergunta ainda aberta. O recado de pergunta de filha leva os caminhos que ela
   citou. Evidência em [plataforma.md](#origem-da-mensagem-do-dono-14122026).
@@ -806,7 +803,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
-  (PWA `srcdoc` com fetch autenticado, casca `blob:`, nativo em contexto de navegador próprio).
+  (casca `blob:`; no nativo, contexto de navegador próprio).
   Limpeza só pela varredura contra a lista; conjunto incerto não apaga nada. A fonte exibida,
   copiada ou salva vem do servidor, sem o que ele injetou; link da página e do chat passam pela
   mesma `links::open_link`. Ao conectar, o aparelho recebe de novo só as páginas que ainda não têm

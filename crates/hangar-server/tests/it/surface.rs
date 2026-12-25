@@ -114,6 +114,5 @@ mod update_routes;
 mod update_startup_steps;
 mod update_state_contract;
 mod update_steps_without_python;
-mod web_ui;
 #[cfg(unix)]
 mod workflows;

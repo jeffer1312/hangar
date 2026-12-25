@@ -385,3 +385,25 @@ e revisor da `orquestrar` (grupo `orq` próprio), sessões da voz. Entrar no gru
 avisos `[grupo: …]` a quem entra, então só com `link`. Saiu porque o dono pediu que a sessão aberta
 por outra nasça filha dela; as exceções viraram casos em que o padrão não liga ou abre com
 `link: false`.
+
+## Tela web: regras de quando ela existia (até 25/12/2026)
+
+(Substituído em 25/12/2026 → [A tela web foi removida](frontend.md#a-tela-web-foi-removida-25122026).)
+As fontes ficam no histórico do git, em `frontend/`.
+
+- **Interface.** Duas vistas com corte em 820 px (`Sidebar` e `SessionList`), quadro (`#/board`) e canvas (`#/canvas`) sem SSE por
+  cartão (o navegador limita a ~6 por host: o estado vinha do `sessionsStore`, um por servidor). Configuração em modal, com
+  container query. Superfície em painel de vidro transparente. Bloco com overflow próprio em `position: relative`.
+  Animação de `transform` só em elemento HTML, nunca em SVG. No iOS, sem `backdrop-filter` nem `transform` no vidro.
+  Lista de mensagens janelada em 120. O `svelte-check` precisava de `disableSizeLimit` e do TypeScript 6.
+- **Servida pelo Rust quando ligada.** `GET`/`PUT /api/web-ui` gravava `~/.hangar/web-ui.json`; a tela saía de
+  `~/.hangar/ui/<dist_key>/` (checkout: `frontend/dist`), com ETag, Range e cache imutável dos assets. Ligar baixava a tela
+  antes de gravar a escolha; desligada, a raiz respondia 404 `web_ui_disabled`.
+- **Tela pronta pela chave das fontes.** O CI publicava `frontend-dist-<chave>.tar.gz` e `.sha256` na release
+  `dist-commits`, com a chave tirada do `git rev-parse` das árvores de entrada (`frontend`, `packages`, `messages`,
+  `project.inlang` e os dois `package*.json`); o manifesto do pacote a levava em `dist_key`, e o motor `git` baixava por ela ou
+  compilava na máquina.
+- **No Windows, `npm ci` na raiz só com o front parado**, e a pasta que o atualizador criava em `frontend/` entrava no
+  `.gitignore`, senão virava mudança local.
+- **Lista de máquinas da web.** Item ilegível do `cp_servers` virava aviso na página Máquinas, e a lista inteira quebrada ia para
+  `cp_servers_unread` antes de a nova ser gravada.
