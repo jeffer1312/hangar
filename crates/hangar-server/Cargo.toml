@@ -169,8 +169,6 @@ hangar-docs.workspace = true
 hangar-pages.workspace = true
 hangar-provider-hooks.workspace = true
 regex.workspace = true
-# Largura em células para cortar o pane na coluna da conversa (`plugin_screen.cell_width`).
-unicode-width.workspace = true
 memchr.workspace = true
 md-5.workspace = true
 sha1_smol.workspace = true
@@ -190,8 +188,7 @@ futures-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 subtle = { workspace = true }
-# io-std: o stdin é o cano que avisa a morte do Python.
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time", "fs", "signal"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 chrono = { workspace = true }

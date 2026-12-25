@@ -12,13 +12,12 @@ struct Fixed {
     peak: AtomicUsize,
     delay: Mutex<Duration>,
     signal: (Mutex<(usize, bool)>, Condvar),
-    first_call: Mutex<Option<Instant>>,
 }
 impl Fixed {
     fn new(value: Result<Scopes, ()>) -> Arc<Self> {
         Arc::new(Self { value: Mutex::new(value), calls: AtomicUsize::new(0),
             active: AtomicUsize::new(0), peak: AtomicUsize::new(0), delay: Mutex::new(Duration::ZERO),
-            signal: (Mutex::new((0, false)), Condvar::new()), first_call: Mutex::new(None) })
+            signal: (Mutex::new((0, false)), Condvar::new()) })
     }
     fn hold(&self) { self.signal.0.lock().unwrap().1 = true; }
     fn release(&self) { self.signal.0.lock().unwrap().1 = false; self.signal.1.notify_all(); }
@@ -32,7 +31,6 @@ impl ScopeSource for Fixed {
     fn fetch(&self) -> Result<Scopes, CollectError> {
         assert_eq!(std::thread::current().name(), Some("custos-scan"));
         assert!(tokio::runtime::Handle::try_current().is_err(), "a varredura roda fora do executor Tokio");
-        self.first_call.lock().unwrap().get_or_insert_with(Instant::now);
         self.calls.fetch_add(1, Ordering::SeqCst);
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(active, Ordering::SeqCst);

@@ -2962,7 +2962,6 @@ async fn remote_read_list_and_status_work_across_machines_and_enforce_security_g
     let remote_root_str = remote_root.to_string_lossy().into_owned();
     let remote = scene_tuned(true, None, false, "workstation-02", Share::Store, move |st| {
         isolated_accounts(st);
-        let home = st.accounts.env.home.clone();
         let hangar_dir = st.hangar_dir.clone();
         std::fs::create_dir_all(&hangar_dir).unwrap();
         write_json(&hangar_dir.join("peers.json"), json!({"secret_token": "tok"}));
@@ -2973,7 +2972,6 @@ async fn remote_read_list_and_status_work_across_machines_and_enforce_security_g
         write_json(&claude_dir.join(".credentials.json"), json!({"token": "tok"}));
         std::fs::create_dir_all(hangar_dir.join("logs/diario")).unwrap();
         std::fs::write(hangar_dir.join("logs/diario/hoje.jsonl"), "troca de conta\n").unwrap();
-        let _ = home;
     })
     .await;
 

@@ -27,7 +27,7 @@ use crate::transcript::history::merged_history_capped;
 use crate::transcript::{HistoryRequest, Provider, TAIL_WINDOW};
 
 const TICK: Duration = Duration::from_secs(2);
-/// Espera padrão de estabilização após `idle` antes de decidir (evita pegar pausa entre turnos).
+/// Espera de estabilização após `idle` antes de decidir (evita pegar pausa entre turnos).
 const DEFAULT_SETTLE: Duration = Duration::from_secs(10);
 /// Limite máximo de guarda de uma execução em memória/disco (evita vazamento se a sessão travar para sempre).
 const MAX_RUN_AGE_SECS: f64 = 12.0 * 3600.0;
@@ -407,15 +407,6 @@ fn write_runs(home: &Path, runs: &[TrackedRun]) -> io::Result<()> {
     crate::runtime::queue::atomic_write(&path, &serde_json::to_vec(runs)?)
 }
 
-fn settle_duration() -> Duration {
-    std::env::var("HANGAR_SCHEDULED_SETTLE_MS")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|&ms| ms > 0)
-        .map(Duration::from_millis)
-        .unwrap_or(DEFAULT_SETTLE)
-}
-
 fn clean_reason(raw: Option<&str>) -> Option<String> {
     // As quebras ficam: as opções do pedido vêm uma por linha.
     let lines: Vec<String> = raw?.lines().map(one_line).filter(|line| !line.is_empty()).collect();
@@ -558,8 +549,6 @@ struct NotifyOwnerBody {
     #[serde(default)]
     reason: Option<String>,
     #[serde(default)]
-    message: Option<String>,
-    #[serde(default)]
     kind: Option<crate::owner_ask::Kind>,
     #[serde(default)]
     replies: Vec<String>,
@@ -645,7 +634,7 @@ async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Re
     }
     let key = crate::dictation::rename_suggestion::key_of(st, name, row.lifecycle_id.as_deref()).await;
     let scheduled = st.scheduled_tasks.tracker.snapshot().iter().any(|run| run.session_name == name || key.as_deref() == Some(run.session_key.as_str()));
-    let reason = clean_reason(parsed.reason.as_deref().or(parsed.message.as_deref()));
+    let reason = clean_reason(parsed.reason.as_deref());
     let notice = reason.as_deref().map(one_line);
     // Com `kind`, a sessão só fica marcada; avisa o celular apenas a tarefa agendada, que rodava oculta. O registro vem antes: recusado, a
     // sessão segue oculta e acompanhada.
@@ -698,7 +687,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 st.diag.report("rust.scheduled_tasks", "scheduled_tasks", "scheduled_hidden_store_unreadable", "tarefa de carga das execuções ocultas falhou");
             }
         }
-        let settle = settle_duration();
+        let settle = DEFAULT_SETTLE;
         let mut idle_since: HashMap<String, (Instant, Option<f64>)> = HashMap::new();
         let mut close_retries: HashMap<String, CloseRetry> = HashMap::new();
         loop {
@@ -773,6 +762,8 @@ fn read_last_turn_reply(row: &SessionRow) -> io::Result<(Option<String>, bool, b
     Ok((reply, true, last_is_coord))
 }
 
+/// O texto do assistente depois do último pedido. Turno com mais eventos que a janela (muitas ferramentas) fica
+/// sem o pedido nela: vale o fim, que é todo do turno atual, e o `false` diz que o começo não foi lido.
 fn turn_reply_with_coord(events: &[ChatEvent]) -> (Option<String>, bool, bool) {
     let prompt_at = events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg);
     let texts: Vec<&str> = events[prompt_at.map_or(0, |idx| idx + 1)..]
@@ -784,14 +775,6 @@ fn turn_reply_with_coord(events: &[ChatEvent]) -> (Option<String>, bool, bool) {
         .last()
         .is_some_and(|last| hangar_delegation::coord_marker::is_coord_only_reply(last));
     ((!texts.is_empty()).then(|| texts.join("\n\n")), prompt_at.is_some(), last_is_coord)
-}
-
-/// O texto do assistente depois do último pedido. Turno com mais eventos que a janela (muitas ferramentas) fica
-/// sem o pedido nela: vale o fim, que é todo do turno atual, e o `false` diz que o começo não foi lido.
-#[cfg(test)]
-fn turn_reply(events: &[ChatEvent]) -> (Option<String>, bool) {
-    let (reply, seen, _) = turn_reply_with_coord(events);
-    (reply, seen)
 }
 
 /// Motivo e causa da revelação depois da triagem; `None` = segue em silêncio. Sem Jev ninguém julga o turno
@@ -1285,7 +1268,7 @@ mod tests {
     #[test]
     fn turn_reply_ignores_older_turns_and_reads_the_end_of_a_long_one() {
         let ev = |kind: ChatKind, text: &str| ChatEvent { kind, text: Some(text.to_owned()), ..Default::default() };
-        assert_eq!(turn_reply(&[]), (None, false));
+        assert_eq!(turn_reply_with_coord(&[]), (None, false, false));
         // Pedido fora da janela: tudo nela é do turno atual, e o fim é a resposta.
         let long = [
             ev(ChatKind::AssistantMsg, "olhando os logs"),
@@ -1293,11 +1276,11 @@ mod tests {
             ev(ChatKind::Thinking, "pensando"),
             ev(ChatKind::AssistantMsg, SILENT_REPLY),
         ];
-        assert_eq!(turn_reply(&long), (Some(format!("olhando os logs\n\n{SILENT_REPLY}")), false));
+        assert_eq!(turn_reply_with_coord(&long), (Some(format!("olhando os logs\n\n{SILENT_REPLY}")), false, false));
         let old = ev(ChatKind::AssistantMsg, "turno anterior");
-        assert_eq!(turn_reply(&[old.clone(), ev(ChatKind::UserMsg, "pedido")]), (None, true));
-        let reply = turn_reply(&[old, ev(ChatKind::UserMsg, "pedido"), ev(ChatKind::AssistantMsg, " feito ")]);
-        assert_eq!(reply, (Some("feito".to_owned()), true));
+        assert_eq!(turn_reply_with_coord(&[old.clone(), ev(ChatKind::UserMsg, "pedido")]), (None, true, false));
+        let reply = turn_reply_with_coord(&[old, ev(ChatKind::UserMsg, "pedido"), ev(ChatKind::AssistantMsg, " feito ")]);
+        assert_eq!(reply, (Some("feito".to_owned()), true, false));
 
         // Apenas o último bloco textual do turno decide se a resposta é interna/boletim de coordenação.
         let coord_then_final = [

@@ -86,11 +86,6 @@ impl LinkPlan {
 /// porque o provedor omitido vem da criadora. Vai no prompt, não no `SessionStart`: o vínculo só é
 /// gravado depois de o processo subir. Devolve se a linha entrou: só a filha que a leu precisa do recado quando a
 /// ligação não se faz.
-#[cfg(test)]
-pub(crate) fn prefix_child_line(resolved: &mut Resolved, parent: &str) -> bool {
-    prefix_child_line_for(resolved, parent, false)
-}
-
 pub(crate) fn prefix_child_line_for(resolved: &mut Resolved, parent: &str, verified: bool) -> bool {
     if !crate::groups::link_return::returnable(resolved.spec.provider.name()) { return false; }
     let Some(prompt) = resolved.initial_prompt.as_mut().filter(|p| !p.is_empty()) else { return false };

@@ -12,7 +12,7 @@ pub(in crate::runtime) mod storage;
 pub(in crate::runtime) mod targets;
 pub use hangar_terminal_drive::{
     OtherFrame, OtherIo, OtherTarget, OtherWriteGuard, PendingInteraction, drive,
-    kimi_approval_open, kimi_picker_open, lifecycle_id, menu_interaction, read_pending_interaction,
+    kimi_approval_open, lifecycle_id, menu_interaction, read_pending_interaction,
 };
 pub use storage::open_queue;
 pub use targets::discovery;
@@ -570,7 +570,6 @@ pub struct OtherProcess {
 pub enum OtherEnd {
     Requested,
     Disappeared,
-    Replaced,
 }
 #[derive(Clone, Debug)]
 pub struct OtherClosed {

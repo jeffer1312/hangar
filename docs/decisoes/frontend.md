@@ -1357,8 +1357,8 @@ Shared tokens/keyframes live in `app.css` (`--ease-out`, `--spring`, …); a glo
 **Who owns the PTY.** Every panel is a Rust PTY, Windows included
 (`crates/hangar-server/src/term/`), and the front door is the Rust too on every port: owner,
 share guest, guest with login and owner via Connect, with every handshake refusal answered there.
-One panel per session across ALL ports lives in the Rust `Terms`; the 409 asks it (`term.active`),
-and `terminal_panel` comes from its health. The Python engines described below no longer exist;
+One panel per session across ALL ports lives in the Rust `Terms`; the 409 asks it (`Terms::is_active`),
+and `terminal_panel` comes from `/api/config`. The Python engines described below no longer exist;
 the text stays as the history of the rules.
 
 (`app/termsock.py` + `components/TerminalPanel.svelte`,

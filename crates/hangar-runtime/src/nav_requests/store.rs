@@ -88,22 +88,15 @@ impl NavStore {
         lock(&self.map).get(name).filter(|m| at - m.ts <= TTL_SECS).cloned()
     }
 
-    pub fn put(self: &Arc<Self>, name: &str, url: String, at: f64) -> Marker {
-        let marker = Marker { url, ts: at };
-        lock(&self.map).insert(name.to_owned(), marker.clone());
+    pub fn put(self: &Arc<Self>, name: &str, url: String, at: f64) {
+        lock(&self.map).insert(name.to_owned(), Marker { url, ts: at });
         self.saved();
-        marker
     }
 
-    /// `true` se havia marcador.
-    pub fn confirm(self: &Arc<Self>, name: &str) -> bool {
-        let had = lock(&self.map).remove(name).is_some();
-        if had { self.saved(); }
-        had
+    /// Tira o marcador; sem ele, nada muda.
+    pub fn confirm(self: &Arc<Self>, name: &str) {
+        if lock(&self.map).remove(name).is_some() { self.saved(); }
     }
-
-    /// Sessão que acabou (fechada, ou outra nasce no nome): a nova não herda o pedido.
-    pub fn forget(self: &Arc<Self>, name: &str) { self.confirm(name); }
 
     pub fn rename(self: &Arc<Self>, old: &str, new: &str) {
         let mut map = lock(&self.map);
@@ -239,7 +232,7 @@ mod tests {
         store.rename("a", "b");
         assert!(store.get("a", now()).is_none());
         assert_eq!(store.get("b", now()).unwrap().url, "http://x");
-        store.forget("b");
+        store.confirm("b");
         assert!(store.live(now()).is_empty());
     }
 

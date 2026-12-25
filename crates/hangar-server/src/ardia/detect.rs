@@ -45,24 +45,17 @@ pub struct Detection {
     pub state: InstallState,
     pub cli_path: Option<PathBuf>,
     pub skill_installed: bool,
-    pub bundled_cli_dir: Option<PathBuf>,
     pub platform_supported: bool,
 }
 
 pub fn detect(home: &Path, hangar_dir: &Path) -> Detection {
-    detect_with_path(home, hangar_dir, std::env::var_os("PATH").as_deref())
-}
-
-pub fn detect_with_path(home: &Path, hangar_dir: &Path, path_env: Option<&OsStr>) -> Detection {
     let state = detect_browser(home, hangar_dir);
-    let bundled_cli_dir = state.path().and_then(find_bundled_cli_dir);
-    let cli_path = find_cli(home, path_env);
+    let cli_path = find_cli(home, std::env::var_os("PATH").as_deref());
     let skill_installed = has_skill(home);
     Detection {
         state,
         cli_path,
         skill_installed,
-        bundled_cli_dir,
         platform_supported: platform_supported(),
     }
 }

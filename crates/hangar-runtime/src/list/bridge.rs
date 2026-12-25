@@ -111,9 +111,7 @@ pub struct ProduceFacts {
 /// Lista decorada e os fatos da mesma rodada (terminais de atalho, escondidas do dono), que o hub
 /// entrega junto.
 #[derive(Clone)]
-pub struct Produced { pub rows: Arc<Vec<SessionRow>>, pub facts: Arc<ListFacts>,
-    /// `false`: o estado de uma vida Pi/omp/Kimi ainda não foi comprovado nesta rodada.
-    pub facts_ok: bool }
+pub struct Produced { pub rows: Arc<Vec<SessionRow>>, pub facts: Arc<ListFacts> }
 
 /// Últimas leituras boas do disco que podem falhar numa rodada: transferências e atalhos.
 #[derive(Default)]
@@ -736,7 +734,7 @@ impl ListBridge {
         crate::owner_ask::store::fill_rows(&self.dirs()?.home, &mut changed, &self.facts.diag);
         super::reply::only_free(&mut changed, &super::reply::orq_groups(snap.rows.iter()));
         public_problems(&mut changed);
-        list_facts::mark_stale(&mut changed, &snap.facts, snap.facts_ok);
+        list_facts::mark_stale(&mut changed, &snap.facts);
         crate::session_visibility::fill::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
         self.gate_problems(&mut changed, false);
         self.demote(effects);
@@ -744,7 +742,7 @@ impl ListBridge {
         for new in changed {
             if let Some(row) = rows.iter_mut().find(|r| r.name == new.name) { *row = new; }
         }
-        let produced = Produced { rows: Arc::new(rows), facts: snap.facts, facts_ok: snap.facts_ok };
+        let produced = Produced { rows: Arc::new(rows), facts: snap.facts };
         if let Some(s) = slot.as_mut() { s.produced = produced.clone(); }
         Ok(Partial::Done(produced))
     }
@@ -767,7 +765,7 @@ impl ListBridge {
                 row.problema = Some(list_facts::UNAVAILABLE.into());
                 fresh = false;
             }
-            return list_facts::Fetched { states: Arc::new(states), ok: true, fresh };
+            return list_facts::Fetched { states: Arc::new(states), fresh };
         };
         for row in rows.iter_mut().filter(|row| list_facts::is_other(&row.provider, row.headless)) {
             // Adotada ou abrindo já tem quem vigie a vida (o ator e o laço de abertura): adotar só sem dono.
@@ -809,7 +807,7 @@ impl ListBridge {
                 None => { row.problema = Some(list_facts::UNAVAILABLE.into()); fresh = false; }
             }
         }
-        list_facts::Fetched { states: Arc::new(states), ok: true, fresh }
+        list_facts::Fetched { states: Arc::new(states), fresh }
     }
 
     async fn produce_round(&self, input: &ProduceFacts) -> Result<(Produced, Option<Arc<Round>>), ListError> {
@@ -831,10 +829,8 @@ impl ListBridge {
         let sessions = (!unproved).then_some(seen);
         let shortcuts = self.shortcuts.round(move || async move { local_shortcuts::list_all(&program, &kids, sessions).await });
         let (runtime, plugins) = tokio::join!(runtime, self.plugin_facts(&rows));
-        let (facts_ok, facts_fresh) = (fetched.ok, fetched.fresh);
-        let states = fetched.states;
-        let facts = Arc::new(self.local_facts(&rows, &dirs, states, shortcuts).await?);
-        let (mut rows, mut aside) = list_facts::apply(Arc::unwrap_or_clone(rows), &facts, facts_ok);
+        let facts = Arc::new(self.local_facts(&rows, &dirs, fetched.states, shortcuts).await?);
+        let (mut rows, mut aside) = list_facts::apply(Arc::unwrap_or_clone(rows), &facts);
         if let Some(share) = self.shares.get() { share.mark(&mut rows, &mut aside); }
         let mut targets = pane_targets(&panes, &agent_pids, &children);
         if let Some(registry) = self.plugin_runtime.get() {
@@ -923,13 +919,13 @@ impl ListBridge {
         let orq = super::reply::orq_groups(rows.iter());
         crate::owner_ask::store::fill_rows(&self.dirs()?.home, &mut rows, &self.facts.diag);
         super::reply::only_free(&mut rows, &orq);
-        list_facts::mark_stale(&mut rows, &facts, facts_ok);
+        list_facts::mark_stale(&mut rows, &facts);
         crate::session_visibility::fill::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         self.gate_problems(&mut rows, true);
         self.prune_gone(&rows, Instant::now());
-        self.record_live(&rows, facts_fresh && !facts.unknown);
+        self.record_live(&rows, fetched.fresh && !facts.unknown);
         let round = keep.then(|| Arc::new(Round { inputs, pre }));
-        Ok((Produced { rows: Arc::new(rows), facts, facts_ok }, round))
+        Ok((Produced { rows: Arc::new(rows), facts }, round))
     }
 
     /// Os fatos que o Python dava sobre todas as linhas, lidos do disco: transferências, orquestrações,
@@ -1111,7 +1107,7 @@ impl ListBridge {
 
     /// `_forget`: nome reusado por outra sessão não herda nada da morta. Não espera, como `seed`.
     pub fn forget(&self, name: &str) {
-        self.nav.forget(name);
+        self.nav.confirm(name);
         lock(&self.plugin_projection).remove(name);
         lock(&self.problems).remove(name);
         crate::dictation::rename_suggestion::index::forget_pane_key(name);
@@ -1813,7 +1809,7 @@ mod tests {
             Box::pin(async move {
                 r.fetch_add(1, Ordering::SeqCst);
                 g.acquire().await.unwrap().forget();
-                Ok(Produced { rows: Arc::new(rows), facts: Arc::new(ListFacts { unknown: false, ..Default::default() }), facts_ok: true })
+                Ok(Produced { rows: Arc::new(rows), facts: Arc::new(ListFacts { unknown: false, ..Default::default() }) })
             })
         }));
         (bridge, rounds, gate)

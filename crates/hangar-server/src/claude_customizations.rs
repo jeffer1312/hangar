@@ -13,15 +13,10 @@ use tokio::io::AsyncReadExt;
 
 const MAX_PLUGINS: usize = 512;
 
-#[derive(Deserialize)]
-#[serde(tag = "op", content = "args", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     Catalog(Context),
     Prepare(Prepare),
-    Remember(Remember),
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Context {
     cwd: PathBuf,
     config_dir: PathBuf,
@@ -52,12 +47,6 @@ impl Selection {
         self.plugins.is_empty() && self.skills.is_empty() && self.blocked_skills.is_empty()
     }
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Remember {
-    session_id: String,
-    settings: Value,
-}
 /// O que a conta, o projeto e a escolha da sessão desligaram na lista do `/`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,10 +62,10 @@ struct Hidden {
     plugins: Vec<String>,
 }
 
-/// A operação `prepare` da ponte, para a abertura de sessão do próprio Rust: `{"settings": …}`.
+/// A operação `prepare`, para a abertura de sessão do próprio Rust: `{"settings": …}`.
 pub(crate) async fn prepare_for_open(st: &Arc<AppState>, args: Value) -> std::result::Result<Value, (u16, &'static str, &'static str)> {
-    let op = serde_json::from_value::<Operation>(json!({"op": "prepare", "args": args})).map_err(|_| { let e = invalid(); (e.status, e.code, e.detail) })?;
-    run(st, op).await.map_err(|e| (e.status, e.code, e.detail))
+    let args = serde_json::from_value::<Prepare>(args).map_err(|_| { let e = invalid(); (e.status, e.code, e.detail) })?;
+    run(st, Operation::Prepare(args)).await.map_err(|e| (e.status, e.code, e.detail))
 }
 
 pub(crate) const CATALOG_PATH: &str = "/api/claude/customizations";
@@ -150,10 +139,6 @@ async fn run(st: &Arc<AppState>, op: Operation) -> Result<Value> {
                 session_key(&args.session_id)?;
                 validate_context(&args.cwd, &args.config_dir)?;
                 if let Some(selection) = &args.selection { selection_settings(selection)?; }
-            },
-            Operation::Remember(args) => {
-                session_key(&args.session_id)?;
-                restricted_settings(&args.settings)?;
             },
         }
         Ok::<_, CustomizationError>(op)
@@ -872,10 +857,6 @@ fn execute(op: Operation, installations: Vec<Installation>, root: &Path) -> Resu
                 settings
             } else if args.resume { load_settings(root, &args.session_id)? } else { json!({}) };
             Ok(settings_result(settings))
-        },
-        Operation::Remember(args) => {
-            save_settings(root, &args.session_id, &args.settings)?;
-            Ok(settings_result(args.settings))
         },
     }
 }

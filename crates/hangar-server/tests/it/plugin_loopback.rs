@@ -81,8 +81,7 @@ impl Server {
 
 fn http() -> reqwest::Client { reqwest::Client::builder().no_proxy().build().unwrap() }
 
-async fn setup() -> (Arc<Fake>, Server, Mods) {
-    let (python, _) = spawn_fake().await;
+async fn setup() -> (Server, Mods) {
     let mut mods = None;
     let server = Server::launch(|| {
         let state = AppState::new(config("127.0.0.1"));
@@ -90,7 +89,7 @@ async fn setup() -> (Arc<Fake>, Server, Mods) {
         mods = Some(state.mods.clone());
         state
     }).await;
-    (python, server, mods.unwrap())
+    (server, mods.unwrap())
 }
 
 async fn post(server: SocketAddr, route: &str, body: Value) -> reqwest::Response {
@@ -100,7 +99,7 @@ async fn post(server: SocketAddr, route: &str, body: Value) -> reqwest::Response
 
 #[tokio::test]
 async fn specific_bind_mirrors_terminal_ui_through_the_announced_loopback() {
-    let (_python, mut server, mods) = setup().await;
+    let (mut server, mods) = setup().await;
     let response = post(server.bridge, "ui", json!({"sessao":"t", "token":mint(OWNER, "t"),
         "above":{"type":"Text", "children":["ponte"]}, "columns":80, "panes":[]})).await;
     assert_eq!(response.status().as_u16(), 200);
@@ -113,7 +112,7 @@ async fn specific_bind_mirrors_terminal_ui_through_the_announced_loopback() {
 
 #[tokio::test]
 async fn click_url_uses_the_same_attempt_on_public_and_loopback_entries() {
-    let (_python, mut server, mods) = setup().await;
+    let (mut server, mods) = setup().await;
     let attempt = mods.begin_click("t", "band", "test", "link");
     let start = post(server.bridge, "press-start", json!({"sessao":"t", "token":mint(OWNER,"t"),
         "requestId":"band", "plugin":"test", "element":"link"})).await;
@@ -134,7 +133,7 @@ async fn click_url_uses_the_same_attempt_on_public_and_loopback_entries() {
 
 #[tokio::test]
 async fn bridge_never_promotes_owner_guest_or_internal_credentials_to_plugin_identity() {
-    let (_python, mut server, mods) = setup().await;
+    let (mut server, mods) = setup().await;
     for extra_header in [("authorization", format!("Bearer {OWNER}")), ("authorization", "Bearer guest".into()),
         ("x-hangar-internal", SECRET.into())] {
         let response = http().post(format!("http://{}/api/plugin/ui", server.bridge))
@@ -174,7 +173,7 @@ async fn plugin_and_mods_endpoints_are_rust() {
 
 #[tokio::test]
 async fn loopback_does_not_publish_the_rest_of_the_public_or_private_api() {
-    let (_python, mut server, _mods) = setup().await;
+    let (mut server, _mods) = setup().await;
     for path in ["/api/sessions", "/internal/list/facts", "/__hangar_server/health", "/__hangar_server/terminal",
         "/api/sessions/t/plugin/press", "/api/plugin-extra/whoami", "/api/plugin/%2e%2e/sessions", "/api/plugin/missing"] {
         let response = http().post(format!("http://{}{path}", server.bridge)).header("authorization", format!("Bearer {OWNER}"))

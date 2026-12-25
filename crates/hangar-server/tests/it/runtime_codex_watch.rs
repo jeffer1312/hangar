@@ -301,7 +301,7 @@ async fn text_to_a_codex_terminal_still_opening_waits_in_the_rust_queue() {
     let registry = registry().await;
     let watcher = fx.watcher();
     registry.bind_watcher(watcher.clone());
-    let (_,server) = serve_owner(registry.clone()).await;
+    let server = serve_owner(registry.clone()).await;
     // Teto abaixo dos 120 s que a abertura da TUI pode levar.
     let (status,body) = tokio::time::timeout(Duration::from_secs(60),
         post_owner(server,"cx-new","input",r#"{"text":"oi antes da TUI","steer":true}"#)).await.expect("responde sem esperar a TUI");
@@ -328,7 +328,7 @@ async fn text_to_a_launching_codex_terminal_waits_in_the_rust_queue() {
     fx.put_sidecar("cx-l",json!({"name":"cx-l","provider":"codex","launching":true,"key":"k-l","cwd":fx.root}));
     let registry = registry().await;
     registry.bind_watcher(fx.watcher());
-    let (_,server) = serve_owner(registry).await;
+    let server = serve_owner(registry).await;
     let (status,body) = post_owner(server,"cx-l","input",r#"{"text":"durante a importação"}"#).await;
     assert_eq!((status,body["delivered"].clone()),(200,json!(false)),"{body}");
     assert!(queued(&fx,"k-l","durante a importação"),"{}",fx.queue_json("k-l"));
@@ -343,7 +343,7 @@ async fn a_codex_terminal_still_opening_refuses_what_is_not_text_and_reports_a_s
     fx.pane_key("k-new");
     let registry = registry().await;
     registry.bind_watcher(fx.watcher());
-    let (_,server) = serve_owner(registry).await;
+    let server = serve_owner(registry).await;
     for (route,body) in [("interrupt","{}"),("input",r#"{"text":"/compact"}"#)] {
         let (status,reply) = post_owner(server,"cx-new",route,body).await;
         assert_eq!((status,reply["detail"]["code"].as_str()),(409,Some("codex_terminal_starting")),"{route}: {reply}");
@@ -363,7 +363,7 @@ async fn text_to_an_opening_codex_whose_queue_belongs_to_an_old_life_is_a_coded_
     fx.old_queue("k-old","cx-new",3,json!({"created":1,"tui_pid":1,"endpoint":"ws://127.0.0.1:1","app_pid":1}));
     let registry = registry().await;
     registry.bind_watcher(fx.watcher());
-    let (_,server) = serve_owner(registry).await;
+    let server = serve_owner(registry).await;
     let answered = tokio::time::timeout(Duration::from_secs(10),post_owner(server,"cx-new","input",r#"{"text":"oi"}"#)).await
         .expect("responde sem laço");
     assert_eq!((answered.0,answered.1["detail"]["code"].as_str()),(503,Some("codex_terminal_adopted_meanwhile")),"{}",answered.1);
@@ -408,7 +408,7 @@ async fn limits_of_a_rust_codex_that_cannot_open_answers_its_code() {
     registry.bind_watcher(fx.watcher());
     // Sem terminal parado e sem `cwd`: o Rust é o dono e não consegue abrir.
     fx.put_sidecar("cx-h",json!({"name":"cx-h","provider":"codex","headless":true,"key":"k-h","thread_id":"t"}));
-    let (_,server) = serve_owner(registry).await;
+    let server = serve_owner(registry).await;
     let response = crate::fake::client().get(format!("http://{server}/api/sessions/cx-h/limits"))
         .header("authorization",format!("Bearer {}",crate::fake::OWNER)).send().await.unwrap();
     assert_eq!(response.status().as_u16(),503);
@@ -1106,7 +1106,7 @@ async fn a_parked_headless_codex_is_opened_here_instead_of_going_to_python() {
 #[tokio::test]
 async fn delete_r1_3_codex_headless_with_a_live_actor_closes_in_rust() {
     let (fx,registry,cano) = live_headless("k-live").await;
-    let (_, server) = serve_owner(registry.clone()).await;
+    let server = serve_owner(registry.clone()).await;
     delete_closes_live_headless(&fx,&registry,server,crate::fake::OWNER,"k-live",cano).await;
 }
 
@@ -1115,7 +1115,7 @@ async fn delete_r1_3_codex_headless_with_a_live_actor_closes_in_rust() {
 #[tokio::test]
 async fn delete_r1_01_login_guest_closes_a_live_codex_headless() {
     let (fx,registry,cano) = live_headless("k-guest").await;
-    let (_, server, token) = serve_guest(registry.clone(), &fx.home, &fx.root.join("claude"), &fx.tmux).await;
+    let (server, token) = serve_guest(registry.clone(), &fx.home, &fx.root.join("claude"), &fx.tmux).await;
     crate::session_close_by_name::guest_owns(&fx.home, "cx-h");
     delete_closes_live_headless(&fx,&registry,server,token,"k-guest",cano).await;
 }
@@ -1167,18 +1167,17 @@ async fn unreadable_sidecar_refuses_the_close_and_never_reaches_python() {
     let refused = registry.kill_codex_terminal("cx-proof").await.expect("sidecar presente").unwrap_err();
     assert_eq!(refused.code,"close_sidecar_unreadable");
     assert!(std::fs::read_to_string(&fx.panes).unwrap().starts_with("cx-proof\t"),"nada foi encerrado");
-    let (_, server) = serve_owner(registry.clone()).await;
+    let server = serve_owner(registry.clone()).await;
     let (status, body) = delete_session(server, "cx-proof").await;
     assert_eq!(status, 500);
     assert_eq!(body["detail"]["code"], "close_sidecar_unreadable", "{body}");
 }
 
-/// Servidor com o registro (e a vigia ligada nele), diante de um Python falso.
-pub(crate) async fn serve_owner(registry: Arc<hangar_server::runtime::gateway::RuntimeRegistry>) -> (Arc<crate::fake::Fake>, std::net::SocketAddr) {
-    let (python, _) = crate::fake::spawn_fake().await;
+/// Servidor com o registro (e a vigia ligada nele).
+pub(crate) async fn serve_owner(registry: Arc<hangar_server::runtime::gateway::RuntimeRegistry>) -> std::net::SocketAddr {
     let state = hangar_server::routes::AppState::new(crate::fake::config("127.0.0.1"));
     assert!(state.state.runtime.set(registry).is_ok());
-    (python, crate::fake::spawn_state(state).await)
+    crate::fake::spawn_state(state).await
 }
 
 async fn delete_session(server: std::net::SocketAddr, name: &str) -> (u16, Value) {
@@ -1210,7 +1209,7 @@ async fn owner_delete_closes_in_rust_with_then_and_closed_name_and_never_reaches
     let chain = claude.join(".hangar-chain/cx-proof.json");
     std::fs::create_dir_all(chain.parent().unwrap()).unwrap();
     std::fs::write(&chain, r#"{"target":"outra","text":"oi"}"#).unwrap();
-    let (_, server) = serve_owner_in(registry.clone(), &fx).await;
+    let (server, _) = serve_in(registry.clone(), &fx.home, &fx.root.join("claude"), &fx.tmux, false).await;
     let (status, body) = delete_session(server, "cx-proof").await;
     assert_eq!((status, body), (200, json!({"ok": true, "warning": null})));
     assert!(!registry.owns_codex_terminal("cx-proof"));
@@ -1239,7 +1238,7 @@ async fn delete_r1_01_login_guest_closes_an_adopted_codex_terminal() {
     registry.bind_watcher(watcher.clone());
     watcher.round(&registry).await;
     assert!(registry.owns_codex_terminal("cx-proof"));
-    let (_, server, token) = serve_guest(registry.clone(), &fx.home, &fx.root.join("claude"), &fx.tmux).await;
+    let (server, token) = serve_guest(registry.clone(), &fx.home, &fx.root.join("claude"), &fx.tmux).await;
     crate::session_close_by_name::guest_owns(&fx.home, "cx-proof");
     let response = crate::fake::client().delete(format!("http://{server}/api/sessions/cx-proof")).bearer_auth(token).send().await.unwrap();
     let status = response.status().as_u16();
@@ -1252,22 +1251,16 @@ async fn delete_r1_01_login_guest_closes_an_adopted_codex_terminal() {
     finish(&mut [&mut app,&mut tui]);
 }
 
-/// `serve_owner` com a lista e a conta nas pastas da prova: o `then` e o nome fechado caem nelas.
-async fn serve_owner_in(registry: Arc<RuntimeRegistry>, fx: &Fixture) -> (Arc<crate::fake::Fake>, std::net::SocketAddr) {
-    let (python, server, _) = serve_in(registry, &fx.home, &fx.root.join("claude"), &fx.tmux, false).await;
-    (python, server)
-}
-
-/// `serve_owner_in` com o convidado com conta que vê as sessões sem dono, e sem convites; devolve o
+/// `serve_in` com o convidado com conta que vê as sessões sem dono, e sem convites; devolve o
 /// token dele.
 pub(crate) async fn serve_guest(registry: Arc<RuntimeRegistry>, home: &std::path::Path, claude: &std::path::Path, tmux: &std::path::Path)
-    -> (Arc<crate::fake::Fake>, std::net::SocketAddr, &'static str) {
+    -> (std::net::SocketAddr, &'static str) {
     serve_in(registry, home, claude, tmux, true).await
 }
 
+/// O servidor com a lista e a conta nas pastas da prova: o `then` e o nome fechado caem nelas.
 async fn serve_in(registry: Arc<RuntimeRegistry>, home: &std::path::Path, claude: &std::path::Path, tmux: &std::path::Path, guest: bool)
-    -> (Arc<crate::fake::Fake>, std::net::SocketAddr, &'static str) {
-    let (python, _) = crate::fake::spawn_fake().await;
+    -> (std::net::SocketAddr, &'static str) {
     let mut state = hangar_server::routes::AppState::new(crate::fake::config("127.0.0.1"));
     let (home_text, claude) = (home.to_string_lossy().into_owned(), claude.to_string_lossy().into_owned());
     state.accounts = hangar_server::accounts::AccountService::new(AccountEnvironment::from_map(
@@ -1285,7 +1278,7 @@ async fn serve_in(registry: Arc<RuntimeRegistry>, home: &std::path::Path, claude
         crate::session_close_by_name::login_guest(&mut state, home)
     } else { crate::fake::OWNER };
     assert!(state.state.runtime.set(registry).is_ok());
-    (python, crate::fake::spawn_state(state).await, token)
+    (crate::fake::spawn_state(state).await, token)
 }
 
 /// O fechamento não depende mais do segredo interno virar cabeçalho: nada segue ao Python.
@@ -1327,7 +1320,7 @@ async fn owner_delete_that_fails_in_rust_answers_its_code_and_never_reaches_pyth
     let registry = registry().await;
     registry.bind_watcher(watcher.clone());
     watcher.round(&registry).await;
-    let (_, server) = serve_owner(registry.clone()).await;
+    let server = serve_owner(registry.clone()).await;
     let (status, body) = delete_session(server, "cx-proof").await;
     assert_eq!((status, body["detail"]["code"].as_str()), (500, Some("close_kill_survived")));
     assert!(registry.owns_codex_terminal("cx-proof"),"nada foi encerrado");
@@ -1373,7 +1366,7 @@ async fn implementing_the_plan_is_answered_in_the_rust_through_the_pane_lock() {
     let menu = "• Plano pronto\n\n  Implement this plan?\n\n› 1. Yes, implement this plan\n  2. No, stay in Plan mode\n\n  Press enter to confirm or esc to go back\n";
     std::fs::write(fx.panes.with_extension("screen"),menu).unwrap();
     std::fs::write(fx.panes.with_extension("after"),"• Implementando o plano\n\n› \n").unwrap();
-    let (_, server_addr) = serve_owner(registry.clone()).await;
+    let server_addr = serve_owner(registry.clone()).await;
     let post = || crate::fake::client().post(format!("http://{server_addr}/api/sessions/cx-proof/codex/plan/implement"))
         .header("authorization", format!("Bearer {}", crate::fake::OWNER)).send();
     let response = post().await.unwrap();
@@ -1495,7 +1488,7 @@ async fn owner_broadcast_answers_the_rust_code_for_a_codex_terminal_it_cannot_ad
     let registry = registry().await;
     registry.bind_watcher(fx.watcher());
     // A lista do teste: o multiplexador do fixture (nenhum pane) e pastas de sessão vazias, que respondem.
-    let (_, server, _) = serve_in(registry, &fx.home, &fx.home.join(".claude"), &fx.tmux, false).await;
+    let (server, _) = serve_in(registry, &fx.home, &fx.home.join(".claude"), &fx.tmux, false).await;
     let response = crate::fake::client().post(format!("http://{server}/api/broadcast"))
         .header("authorization", format!("Bearer {}", crate::fake::OWNER)).header("content-type","application/json")
         .body(json!({"names":["cx-proof","claude-x"],"text":"oi"}).to_string()).send().await.unwrap();
@@ -1615,7 +1608,7 @@ async fn clear_of_a_headless_codex_opens_a_new_thread_without_turn_start() {
         assert!(Instant::now() < ready_until,"o Codex terminou de abrir");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let (_,server) = serve_owner(registry.clone()).await;
+    let server = serve_owner(registry.clone()).await;
     let generation = fx.queue_json("k-clear")["generation"].as_u64().unwrap();
     let handle = registry.handle("k-clear",generation).await.unwrap();
     let hold = handle.hold_turns().await.unwrap();
@@ -1943,7 +1936,7 @@ async fn codex_sleep_gives_up_mid_turn() {
     watcher.round(&registry).await;
     assert!(registry.owns_codex_terminal("cx-proof"));
     // Turno aberto: o app-server aceita o `turn/start` e nunca o encerra.
-    let (_python,addr) = serve_owner(registry.clone()).await;
+    let addr = serve_owner(registry.clone()).await;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let (status,body) = post_owner(addr,"cx-proof","input",r#"{"text":"trabalhe"}"#).await;
@@ -2006,7 +1999,7 @@ async fn reading_an_asleep_codex_answers_from_its_file_and_wakes_nothing() {
     let registry = sleep_registry(&fx).await;
     let watcher = relaunch_watcher(&fx,&waking_tmux(&fx,&server.endpoint,"Approve for me"));
     registry.bind_watcher(watcher);
-    let (_,addr) = serve_owner(registry.clone()).await;
+    let addr = serve_owner(registry.clone()).await;
     let get = |route:&'static str| async move {
         let response = crate::fake::client().get(format!("http://{addr}/api/sessions/cx-proof/{route}"))
             .header("authorization",format!("Bearer {}",crate::fake::OWNER)).send().await.unwrap();
@@ -2117,7 +2110,7 @@ async fn reading_a_codex_route_of_an_asleep_claude_wakes_nothing() {
     std::fs::write(dir.join("cl.json"),meta.to_string()).unwrap();
     let registry = sleep_registry(&fx).await;
     registry.bind_watcher(fx.watcher());
-    let (_,addr) = serve_owner(registry.clone()).await;
+    let addr = serve_owner(registry.clone()).await;
     for (route,code) in [("models",Some("erro_models_so_codex")),("commands",None),("limits",Some("erro_limits_so_codex")),("codex-permissions",Some("erro_permissao_so_codex"))] {
         let response = crate::fake::client().get(format!("http://{addr}/api/sessions/cl/{route}"))
             .header("authorization",format!("Bearer {}",crate::fake::OWNER)).send().await.unwrap();

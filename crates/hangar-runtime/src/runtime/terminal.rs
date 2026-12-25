@@ -538,7 +538,7 @@ impl Executor {
                 "input_stalled":self.stall.as_ref().filter(|s|s.surfaced).map(|s|s.code.clone()).or_else(||self.clear_notice.map(|_|"clear_not_applied".into()))
                     .or_else(||state.terminal_write_blocked(&self.target.binding.conversation).then(||if self.composer_held {"delivery_composer_busy"} else {"delivery_unproved"}.to_owned()))
                     .or_else(||self.no_safe_delivery.then(||"no_safe_delivery".to_owned()))
-                    .or_else(||self.batch_blocked.then(||super::queue::BATCH_TOO_LARGE.to_owned()))},"channels":{},"error":self.last_error}))
+                    .or_else(||self.batch_blocked.then(||super::queue::BATCH_TOO_LARGE.to_owned()))},"error":self.last_error}))
     }
     async fn publish(&self)->Result<(),RuntimeError> {
         self.revision.fetch_add(1,Ordering::AcqRel);

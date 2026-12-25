@@ -47,13 +47,6 @@ fn dispatch(command: &str, args: &[String], value: &Value) -> Result<Value, Stri
                 .map_err(|error| error.msg)?;
             Ok(json!(prefix))
         }
-        Some("omp-directory") => {
-            let home = value["home"].as_str().filter(|home| !home.is_empty()).ok_or("provider_home_missing")?;
-            let env: BTreeMap<String, String> = serde_json::from_value(value["env"].clone()).map_err(|_| "provider_environment_invalid")?;
-            let strict = value.get("strict").map_or(Some(false), Value::as_bool).ok_or("provider_strict_invalid")?;
-            let (directory, warning) = crate::omp_sync::agent_directory(Path::new(home), &env, strict)?;
-            Ok(json!({"agent_dir": directory, "warning": warning}))
-        }
         _ => Err("provider_operation_unknown".into()),
     }
 }

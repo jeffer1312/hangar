@@ -129,7 +129,7 @@ fn run_context_cases(file: &str) -> usize {
                         declared,
                         engine,
                     });
-                    cache.store(row_name, &jsonl, now, reading, version)
+                    cache.store_with(row_name, &jsonl, now, reading, version, None)
                 } else {
                     cache.cached(row_name, &jsonl)
                 };
@@ -232,12 +232,12 @@ fn context_cache_sees_the_first_answer_and_measurement_before_its_ttl() {
     std::fs::write(&jsonl, "").unwrap();
     let path = jsonl.to_str().unwrap();
     let mut cache = ContextCache::default();
-    cache.store("new", path, 0.0, (None, Some("opus".into())), context::source_version(path));
+    cache.store_with("new", path, 0.0, (None, Some("opus".into())), context::source_version(path), None);
     assert!(!cache.stale("new", path, 1.0));
     std::fs::write(&jsonl, r#"{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":76604}}}"#).unwrap();
     assert!(cache.stale("new", path, 2.0), "a primeira resposta não espera 20 segundos");
     let version = context::source_version(path);
-    cache.store("new", path, 2.0, context::read(&jsonl, dir.path(), Some("opus"), None), version);
+    cache.store_with("new", path, 2.0, context::read(&jsonl, dir.path(), Some("opus"), None), version, None);
     assert!(!cache.stale("new", path, 3.0));
     std::fs::write(jsonl.with_extension("context.json"), r#"{"used":76604,"window":1000000}"#).unwrap();
     assert!(cache.stale("new", path, 4.0), "a medida do Claude não espera o cache vencer");
@@ -253,7 +253,7 @@ fn context_cache_does_not_stamp_new_files_on_an_old_reading() {
     let version = context::source_version(path);
     let reading = context::read(&jsonl, dir.path(), None, None);
     std::fs::write(jsonl.with_extension("context.json"), r#"{"used":76604,"window":1000000}"#).unwrap();
-    cache.store("new", path, 0.0, reading, version);
+    cache.store_with("new", path, 0.0, reading, version, None);
     assert!(cache.stale("new", path, 1.0), "a medida que chegou durante a leitura não pode ficar presa no cache");
 }
 
@@ -262,18 +262,18 @@ fn context_cache_keeps_previous_only_for_same_transcript() {
     let mut cache = ContextCache::default();
     let ctx = hangar_api::session::ContextUse { used: 5, window: 200_000, compact_at: None, compact_auto: false };
     assert!(cache.stale("s", "/a.jsonl", 0.0));
-    let first = cache.store("s", "/a.jsonl", 0.0, (Some(ctx), Some("m".into())), context::source_version("/a.jsonl"));
+    let first = cache.store_with("s", "/a.jsonl", 0.0, (Some(ctx), Some("m".into())), context::source_version("/a.jsonl"), None);
     assert_eq!(first, (Some(ctx), Some("m".into())));
     // Dentro dos 20 s não relê.
     assert!(!cache.stale("s", "/a.jsonl", 20.0));
     assert_eq!(cache.cached("s", "/a.jsonl"), first);
     // Venceu e a leitura veio vazia: mesmo transcript mantém contexto e modelo.
     assert!(cache.stale("s", "/a.jsonl", 20.5));
-    assert_eq!(cache.store("s", "/a.jsonl", 20.5, (None, Some("conta".into())), context::source_version("/a.jsonl")), first);
+    assert_eq!(cache.store_with("s", "/a.jsonl", 20.5, (None, Some("conta".into())), context::source_version("/a.jsonl"), None), first);
     // Transcript novo: relê na hora e não herda nada.
     assert!(cache.stale("s", "/b.jsonl", 21.0));
     assert_eq!(cache.cached("s", "/b.jsonl"), (None, None));
-    assert_eq!(cache.store("s", "/b.jsonl", 21.0, (None, Some("conta".into())), context::source_version("/b.jsonl")), (None, Some("conta".into())));
+    assert_eq!(cache.store_with("s", "/b.jsonl", 21.0, (None, Some("conta".into())), context::source_version("/b.jsonl"), None), (None, Some("conta".into())));
     cache.forget("s");
     assert!(cache.stale("s", "/b.jsonl", 21.0));
     assert_eq!(cache.cached("s", "/b.jsonl"), (None, None));

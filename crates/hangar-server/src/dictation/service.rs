@@ -1,14 +1,6 @@
 use super::{guards, model::*, prompts};
 use serde_json::{Value, json};
 
-pub async fn organize(
-    state: &crate::routes::AppState,
-    request: OrganizationRequest,
-    config: &OrganizationConfig,
-) -> OrganizationResult {
-    organize_started(state, request, config, tokio::time::Instant::now()).await
-}
-
 pub async fn organize_started(
     state: &crate::routes::AppState,
     request: OrganizationRequest,

@@ -76,18 +76,6 @@ impl Provider {
     pub fn name(self) -> &'static str { AgentProvider::from(self).name() }
 }
 
-/// Provedor+modo (`true` = sem terminal) que a tabela entrega ao Rust na entrada de texto: é o que a
-/// saúde anuncia, para o Python não guardar a mesma lista.
-pub fn owned_modes() -> Vec<(Provider, bool)> {
-    let mut owned = Vec::new();
-    for provider in [Provider::Claude, Provider::Codex, Provider::Pi, Provider::Omp, Provider::Kimi, Provider::Antigravity, Provider::OpenCode] {
-        for headless in [true, false] {
-            if decide(WriteRoute::Input, provider, !headless) == Owner::Rust { owned.push((provider, headless)); }
-        }
-    }
-    owned
-}
-
 /// O corpo tem a forma mínima que a rota espera? Só a forma; o modelo estrito cada rota confere.
 /// Sessão do Rust com corpo fora disso recebe `erro_corpo_invalido` daqui, nunca o repasse.
 pub fn body_ok(route: WriteRoute, body: &Bytes) -> bool {
@@ -129,11 +117,6 @@ mod tests {
             assert_eq!(decide(CodexControl, Provider::Antigravity, terminal), Owner::Refused);
             assert_eq!(decide(CodexPermission, Provider::Antigravity, terminal), Owner::Refused);
         }
-    }
-
-    #[test]
-    fn owned_modes_come_from_the_table() {
-        assert_eq!(owned_modes(), vec![(Provider::Claude, true), (Provider::Claude, false), (Provider::Codex, true), (Provider::Codex, false), (Provider::Pi,false), (Provider::Omp,false), (Provider::Kimi,false), (Provider::Antigravity, true), (Provider::Antigravity, false), (Provider::OpenCode, true), (Provider::OpenCode, false)]);
     }
 
     #[test]

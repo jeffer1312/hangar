@@ -33,7 +33,7 @@ async fn terminal_app() -> (Arc<Fake>, std::net::SocketAddr, Mods, Arc<FakePane>
     let server = spawn_state_for(&python, state).await;
     let pane = Arc::new(FakePane::new(&mods, "t", "tmux-01-tres-paineis-150"));
     let life = mods.new_life();
-    mods.attach_terminal("t", "proc-t", life, TerminalLink::new("t".into(), life, pane.clone(), mods.clone(), Limits::quick()));
+    mods.attach_terminal("t", "proc-t", life, TerminalLink::anchored("t".into(), life, pane.clone(), mods.clone(), Limits::quick(), Default::default()));
     mods.terminal_ui("t", view(&[("pm-mock-pm", "xx-00000", "pm-a", "xxxxx"), ("pm-mock-mr", "MR ●2", "mr-a", "xxxxx"),
         ("pm-mock-jenkins", "Jenkins", "jenkins-a", "xxxxx")]));
     (python, server, mods, pane)

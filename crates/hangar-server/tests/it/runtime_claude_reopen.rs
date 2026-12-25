@@ -283,7 +283,7 @@ async fn the_mode_route_answers_like_python_and_never_reaches_it() {
     fx.transcript();
     fx.put_sidecar(json!({"name":"s1","provider":"claude","headless":true,"key":key,"cwd":fx.cwd,"session_id":SID,"permission_mode":"acceptEdits","cano":null}));
     let registry = fx.registry().await;
-    let (_, server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
     assert_eq!(post(server,"modo-execucao",json!({"terminal":false})).await,(200,json!({"ok":true,"terminal":false})),"o modo em que já está");
     assert_eq!(post(server,"modo-execucao",json!({"terminal":true})).await,(200,json!({"ok":true,"terminal":true})));
     registry.close(&key,2).await.unwrap();
@@ -299,7 +299,7 @@ async fn a_message_waiting_in_the_queue_holds_the_reload_with_the_python_code() 
     std::fs::write(fx.queue.join(format!("runtime/{key}.json")),json!({"key":key,"owner_key":key,"generation":1,"name":"s1",
         "rows":[{"id":"1","text":"oi","delivered":false}]}).to_string()).unwrap();
     let registry = fx.registry().await;
-    let (_python, server) = crate::runtime_codex_watch::serve_owner(registry).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry).await;
     let (status,body) = post(server,"recarregar",json!({})).await;
     assert_eq!((status,body["detail"]["code"].as_str()),(409,Some("erro_fila_pendente")));
     assert_eq!(body["detail"]["msg"],"há mensagens na fila esperando entrega");
@@ -319,7 +319,7 @@ async fn the_queue_held_by_the_usage_limit_goes_along_with_the_reopen() {
     let (sink,_hits) = tokio::sync::mpsc::unbounded_channel();
     registry.set_limit_sink(sink);
     registry.usage_limit(LimitHit { name:"s1".into(),provider:"claude".into(),account:None,limit:UsageLimit { window:"five_hour".into(),resets_at:None } });
-    let (_python, server) = crate::runtime_codex_watch::serve_owner(registry).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry).await;
     let (_,body) = post(server,"recarregar",json!({})).await;
     assert_ne!(body["detail"]["code"].as_str(),Some("erro_fila_pendente"),"{body}");
 }
@@ -1101,7 +1101,7 @@ async fn reload_stalled_and_check_delivery(turn_open:bool,never_initialized:bool
         let view=handle.view().await.unwrap();
         view["public_state"]["problema"]=="headless_delivery_stalled" && view["in_progress"]==turn_open && view["initialized"]!=never_initialized
             && view["pending"].as_array().is_some_and(|p|p.is_empty()!=turn_open)}}).await;
-    let (_python,server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
     let (status,body) = post(server,"recarregar",json!({})).await;
     assert_eq!((status,&body),(200,&json!({"ok":true})),"{body}");
     assert!(hangar_server::runtime::process::liveness(deaf.first,key)!=hangar_server::runtime::process::Liveness::Ours,"o cano surdo saiu");
@@ -1118,7 +1118,7 @@ async fn reload_stalled_and_check_delivery(turn_open:bool,never_initialized:bool
 #[tokio::test]
 async fn reload_without_stalled_delivery_still_refuses_a_waiting_queue() {
     let deaf = deaf_headless_with_a_waiting_message(Duration::from_secs(3600),false,false).await;
-    let (_python,server) = crate::runtime_codex_watch::serve_owner(deaf.registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(deaf.registry.clone()).await;
     let (status,body) = post(server,"recarregar",json!({})).await;
     assert_eq!((status,body["detail"]["code"].as_str()),(409,Some("erro_fila_pendente")),"{body}");
     assert!(hangar_server::runtime::process::liveness(deaf.first,&deaf.key)==hangar_server::runtime::process::Liveness::Ours,"nada foi encerrado");
@@ -1277,7 +1277,7 @@ async fn delete_r1_3_headless_claude_whose_agent_outlives_the_cano_is_500() {
     let registry = headless_registry(&fx).await;
     let reopened = registry.reopen_claude_session("s1",mode_switch(false),None).await.expect("é sessão Claude daqui");
     assert!(reopened.is_ok(),"{:?}",reopened.err().map(|f|f.error.code));
-    let (_,server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
     let response = crate::fake::client().delete(format!("http://{server}/api/sessions/s1")).bearer_auth(crate::fake::OWNER).send().await.unwrap();
     let status = response.status().as_u16();
     let body:Value = serde_json::from_str(&response.text().await.unwrap()).unwrap_or(Value::Null);
@@ -1303,7 +1303,7 @@ async fn delete_r1_01_login_guest_closes_a_headless_claude_of_the_rust() {
     let registry = headless_registry(&fx).await;
     let reopened = registry.reopen_claude_session("s1",mode_switch(false),None).await.expect("é sessão Claude daqui");
     assert!(reopened.is_ok(),"{:?}",reopened.err().map(|f|f.error.code));
-    let (_,server,token) = crate::runtime_codex_watch::serve_guest(registry.clone(),&fx.home,&fx.home.join(".claude"),&fx.tmux).await;
+    let (server, token) = crate::runtime_codex_watch::serve_guest(registry.clone(),&fx.home,&fx.home.join(".claude"),&fx.tmux).await;
     crate::session_close_by_name::guest_owns(&fx.home, "s1");
     let response = crate::fake::client().delete(format!("http://{server}/api/sessions/s1")).bearer_auth(token).send().await.unwrap();
     let status = response.status().as_u16();
@@ -1407,7 +1407,7 @@ async fn r4_08_bypass_refused_by_a_headless_claude_reopens_it_in_bypass_through_
     fx.put_sidecar(json!({"name":"s1","provider":"claude","headless":true,"key":key,"cwd":fx.cwd,"session_id":SID,"permission_mode":"manual","cano":null}));
     std::fs::write(fx.home.join("refuse-bypass"),"").unwrap();
     let registry = headless_registry(&fx).await;
-    let (_,server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
     let (status,body) = post(server,"permission-mode",json!({"mode":"bypassPermissions"})).await;
     assert_eq!(status,200,"{body}");
     let meta:Value = serde_json::from_slice(&std::fs::read(fx.sidecar_path("s1")).unwrap()).unwrap();
@@ -1433,7 +1433,7 @@ async fn r4_09_bypass_outside_the_cycle_reopens_through_the_route_without_shift_
         .with_codex_environment(AccountEnvironment::from_map([("HOME".to_owned(),fx.home.to_string_lossy().into_owned()),("PATH".to_owned(),std::env::var("PATH").unwrap())].into()))
         .with_terms(Arc::new(hangar_server::term::Terms::default())).with_permissions(memory)).await;
     registry.bind_watcher(fx_watcher(&fx));
-    let (_,server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
     let (status,body) = post(server,"permission-mode",json!({"mode":"bypassPermissions"})).await;
     assert_eq!((status,body["reopened"].clone(),body["current"].clone()),(200,json!(true),json!("bypassPermissions")),"{body}");
     let sent = std::fs::read_to_string(fx.state.with_extension("sent")).unwrap_or_default();
@@ -1462,7 +1462,7 @@ async fn an_open_question_holds_the_mode_switch_of_a_terminal() {
     std::fs::write(asks.join(format!("{SID}.json")),json!({"tool_use_id":"t1","tool_input":{"questions":[
         {"question":"Cor?","header":"Cor","multiSelect":false,"options":[{"label":"Azul","description":""},{"label":"Verde","description":""}]}]}}).to_string()).unwrap();
     let registry = terminal_registry(&fx).await;
-    let (_python,server) = crate::runtime_codex_watch::serve_owner(registry).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry).await;
     let (status,body) = post(server,"modo-execucao",json!({"terminal":false})).await;
     assert_eq!((status,body["detail"]["code"].as_str(),body["detail"]["msg"].as_str()),
         (409,Some("erro_sessao_esperando_resposta"),Some("há uma permissão ou pergunta esperando resposta")),"{body}");
@@ -1615,7 +1615,7 @@ async fn resume_refuses_a_bad_id_and_a_session_that_does_not_exist() {
     let fx = fixture();
     // O multiplexador de pé com outra sessão: `s1` não existe.
     std::process::Command::new(&fx.tmux).args(["new-session","-d","-s","outra","-c"]).arg(&fx.cwd).status().unwrap();
-    let (_python,server) = crate::runtime_codex_watch::serve_owner(fx.registry().await).await;
+    let server = crate::runtime_codex_watch::serve_owner(fx.registry().await).await;
     let (status,body) = post(server,"resume",json!({"session_id":"nao-e-uuid"})).await;
     assert_eq!((status,body["detail"]["code"].as_str(),body["detail"]["msg"].as_str()),(422,Some("erro_session_id_invalido"),Some("session_id invalido")),"{body}");
     let (status,body) = post(server,"resume",json!({"session_id":SID})).await;
@@ -1759,7 +1759,7 @@ async fn write_to_asleep_queues_text_and_wakes_once() {
     // A vida nova digita a fila no pane: sem isso a entrega falharia e a linha ficaria incerta.
     std::fs::write(fx.state.with_extension("keys"),"").unwrap();
     let registry = fx.registry().await;
-    let (_,server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
     let stored = (200,json!({"ok":true,"delivered":false,"steered":false,"native":false}));
     assert_eq!(post(server,"input",json!({"text":"um"})).await,stored,"a primeira guarda e acorda");
     until("o acordar chegou à subida do terminal",||{let held=fx.state.with_extension("held");async move {held.exists()}}).await;
@@ -1807,7 +1807,7 @@ async fn write_after_the_new_life_took_the_queue_is_stored_not_refused() {
     std::fs::write(fx.state.with_extension("keys"),"").unwrap();
     std::fs::write(fx.state.with_extension("next-screen"),UNREADABLE_FOOTER).unwrap();
     let registry = fx.registry().await;
-    let (_python,server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
     let stored = (200,json!({"ok":true,"delivered":false,"steered":false,"native":false}));
     assert_eq!(post(server,"input",json!({"text":"um"})).await,stored);
     until("a vida nova pegou a fila e o acordar segue",||{let registry=registry.clone();async move {
@@ -1871,7 +1871,7 @@ async fn queue_panel_on_asleep_changes_the_queue_and_wakes_nothing() {
     let key = "d1".repeat(16);
     asleep_terminal(&fx,&key);
     let registry = fx.registry().await;
-    let (_,server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
     for text in ["um","dois"] { registry.queue_asleep("s1",&key,text,None).await.map_err(|e|e.code).unwrap(); }
     assert_eq!(registry.write_health("s1").await,Some(true),"o painel da adormecida tem botões");
     let rows = || -> Vec<Value> {
@@ -1908,7 +1908,7 @@ async fn text_stored_while_another_reopen_fails_wakes_the_session_again() {
     std::fs::write(fx.state.with_extension("keys"),"").unwrap();
     std::fs::write(fx.state.with_extension("hold"),"").unwrap();
     let registry = fx.registry().await;
-    let (_python,server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
     let switch = {let registry=registry.clone();tokio::spawn(async move {
         registry.reopen_claude_session("s1",mode_switch(true),None).await.map(|outcome|outcome.map(|_|()).map_err(|f|(f.error.code,f.stopped)))
     })};
@@ -1940,7 +1940,7 @@ async fn reading_the_permission_mode_does_not_wake_the_asleep_session() {
     let fx = fixture();
     asleep_terminal(&fx,&"c7".repeat(16));
     let registry = fx.registry().await;
-    let (_python,server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
     let response = crate::fake::client().get(format!("http://{server}/api/sessions/s1/permission-modes"))
         .header("authorization", format!("Bearer {}", crate::fake::OWNER)).send().await.unwrap();
     let status = response.status().as_u16();
@@ -2024,7 +2024,7 @@ async fn account_switch_on_asleep_reopens_with_terminal() {
 async fn transfer_on_asleep_is_refused() {
     let fx = fixture();
     asleep_terminal(&fx,&"c5".repeat(16));
-    let (_,server) = crate::runtime_codex_watch::serve_owner(fx.registry().await).await;
+    let server = crate::runtime_codex_watch::serve_owner(fx.registry().await).await;
     let (status,body) = post(server,"conta",json!({"credential_id":"codex:x"})).await;
     assert_eq!((status,body["detail"]["code"].as_str()),(409,Some("erro_sessao_adormecida")),"{body}");
     assert!(fx.sidecar_path("s1").exists(),"segue adormecida");
@@ -2053,7 +2053,7 @@ async fn a_session_moving_to_another_machine_is_never_raised_here() {
     registry.clone().register_claude_headless().await;
     assert!(registry.handle(&key,1).await.is_err(),"a subida não sobe a sessão com fila");
     assert_eq!(registry.open_claude_headless("s1",true).await.map(|r|r.map_err(|e|e.code)),Some(Err(hangar_server::machine_move::guard::BUSY.to_owned())));
-    let (_, server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
     let (status, body) = post(server,"input",json!({"text":"depois"})).await;
     assert_eq!(status,200,"o texto fica na fila: {body}");
     assert_eq!(post(server,"interrupt",json!({})).await.0,409);
@@ -2078,7 +2078,7 @@ async fn writing_to_a_session_that_moved_says_where_it_went() {
     moved.record.phase_at = 4_000_000_000.0;
     save(&fx.home,&moved).unwrap();
     let registry = fx.registry().await;
-    let (_, server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let server = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
     let (status, body) = post(server,"input",json!({"text":"tarde"})).await;
     assert_eq!((status, body["detail"]["code"].as_str()), (409, Some("session_moved")), "{body}");
     assert_eq!(body["detail"]["params"]["target"], "casa::s1");

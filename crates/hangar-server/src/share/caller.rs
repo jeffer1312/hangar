@@ -70,11 +70,6 @@ impl SessionPath {
     }
 }
 
-/// Sessão que a rota nomeia (o terminal `term-X/term` conta como X); `None` fora de sessão.
-pub fn path_session(path: &str) -> Option<String> {
-    SessionPath::parse(path).map(|p| p.session)
-}
-
 pub fn guest_allowed(method: &Method, raw: &str, grant: &GuestGrant) -> bool {
     allowed(method, raw, SessionPath::parse(raw).as_ref(), grant)
 }
