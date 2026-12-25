@@ -346,7 +346,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ficam fora dessas podas. Sem a marca da worktree dona (target passado
   por `--target-dir`), o wrapper não entra.
   Com wrapper do usuário, fontes substituídas, dependência local fora do workspace ou Cargo anterior
-  à 1.100, continua valendo a invalidação de fingerprints na troca de árvore. O script pega a
+  à 1.100, continua valendo a invalidação de fingerprints na troca de árvore, que poupa a unidade com a
+  marca de uma worktree. `--manifest-path` do próprio `crates/Cargo.toml` usa o cache como se não estivesse ali. O script pega a
   trava `/tmp/hangar-build.lock` e copia os executáveis para o `crates/target` do checkout na mesma
   trava. O `CP_RUST_SERVER_BIN` roda essa cópia. No `test`, que não gera a biblioteca dinâmica do
   `hangar-auth`, o script a compila antes num `build -p hangar-auth --lib` com o mesmo perfil e target. A trava deixa um build por vez na
@@ -358,7 +359,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ([motivo](#build-e-teste-na-máquina-do-dono-21122026)). Em sessão de agente, o próprio `cargo-pinned` recusa o segundo
   `check` do `hangar-server` da mesma entrega e o `check` dele com os testes; repete se falhou ou depois do push, e
   `HANGAR_CHECK_AUTORIZADO=<motivo>` libera, só com pedido do dono. Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
-  de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos. O `MemoryHigh` fica num
+  de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos; no `check` e no `clippy` do
+  `desktop-native` sem `--bin`, `--bins`, `--tests`, `--all-targets` nem `--profile test`, 2 GB por job ([motivo](#jobs-do-nativo-e-cache-do-servidor-preservado-25122026)). O `MemoryHigh` fica num
   escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
   `CARGO_BUILD_JOBS` explícito vence; sem `systemd-run --user` o build roda sem teto. No `test`, a
@@ -374,6 +376,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [Build e teste locais rápidos](#build-e-teste-locais-rápidos-23102026) e
   [Todos os núcleos com o servidor em fila](#todos-os-núcleos-com-o-servidor-em-fila-01122026),
   [Teste fora da trava da máquina](#teste-fora-da-trava-da-máquina-15122026).
+- **Temporário grande fica fora da RAM.** No Linux com `/tmp` em tmpfs, o `cargo-pinned test` usa `TMPDIR=/var/tmp`; o
+  `mobile/metro.config.js` guarda o cache do Metro em `/var/tmp/metro-cache`, menos no CI. `TMPDIR` já definido vence nos
+  dois. [Motivo](#temporários-grandes-fora-da-ram-25122026).
 - **Nada depende de onde o cargo guarda os intermediários do target.** Script e teste só contam com
   o que o cargo publica na raiz do perfil (`target/<perfil>/<binário>`) e com o `executable` das
   mensagens JSON. Quem precisa dos intermediários (`podar-target`, `cargo-freshness.sh`, a poda por
@@ -604,6 +609,26 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `"mode": "package"`, também rodando de um checkout. No Linux e no macOS o servidor abre o Codex
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
+
+## Temporários grandes fora da RAM (25/12/2026)
+
+- **O caso.** No notebook de 23 GB com `/tmp` em tmpfs, o `df` mostrou 9,3 GB usados em 24/11, 9,7 em 26/11, 7,1 em
+  02/12 e 12 GB (97%) em 22/12, com 15 a 21 GB de swap. Em 22/12, 1,2 GB eram do `metro-cache` e 1,2 GB de uma
+  `hangar-it-outside-*` com o binário de teste de 17/12.
+- **Cópia do servidor nos testes.** O `install_root.rs` copiava o binário debug (1.100.140.552 bytes) para uma pasta por build
+  que nunca saía. De btrfs para tmpfs não há hard link nem reflink, e a cópia ia inteira para a RAM. Agora ela sai com o
+  teste, uma por teste (são dois). Em `/var/tmp` no mesmo btrfs o reflink funciona (`cp --reflink=always` a partir de
+  `/home`, com um arquivo pequeno), e a cópia divide os blocos com o original. Podar as pastas antigas pela data foi
+  descartado: outra worktree podia apagar a cópia na hora em que o teste a reusava.
+- **Cache do Metro.** O Expo grava em `os.tmpdir()/metro-cache`. O `metro.config.js` troca o `TMPDIR` do processo antes de
+  montar a configuração. Trocar só o `cacheStores` foi descartado: o `@expo/metro-config` 57.0.12 tem formato binário próprio,
+  e fora do `os.tmpdir()` o `expo start --clear` apaga na hora, pasta por pasta, um cache que outra worktree pode estar gravando.
+  No CI o cache segue no lugar padrão, de onde o workflow pode guardá-lo.
+- **Medido.** Os 7 testes de `install_root.rs` pelo `cargo-pinned test`, com `/tmp` em tmpfs: antes, o `/tmp` cresceu 1.101 MB
+  e a cópia ficou lá; depois, terminou do mesmo tamanho e nada sobrou em `/var/tmp`. No Metro, foi conferido só que a configuração passa o
+  `os.tmpdir()` para `/var/tmp`.
+- **Limites.** Só o `cargo-pinned test` troca o temporário: no `cargo` direto a cópia passa pelo `/tmp` enquanto o teste roda.
+  As sobras antigas do `/tmp` saem no reinício ou apagadas à mão.
 
 ## Espera do CI sem laço de `sleep` (25/12/2026)
 
@@ -1384,6 +1409,37 @@ os passos do que mudou, e árvore que já passou não roda nada.
   verificado inteiro, e cada push seguinte nele ou na `main` também.
 - **`release.yml` saiu.** Empacotava o shell Electron em tag `v*` (última em 25/08); nada no
   instalador, no Atualizar, no app nativo nem no site lê essas releases.
+
+## Jobs do nativo e cache do servidor preservado (25/12/2026)
+
+- **O caso.** O `check` do `desktop-native` pelo `cargo-pinned` caía na regra de 9 GB por job, que existe
+  por causa das duas cópias do `hangar_server`, crate que o nativo não compila. Numa máquina de 16 threads e
+  32 GB, com 26 GB livres, saía `-j 2`: das 19 rodadas do nativo com `-j` nos transcripts de novembro e
+  dezembro, 14 foram `-j 2` e 3 `-j 1`. Dez worktrees novas em 23 e 24/12 levaram de 353 a 395 s cada só nas
+  dependências, com a trava da máquina presa (datas dos `.rmeta` nos targets).
+- **Medido.** Primeiro `check` do nativo sem target, no mesmo commit, com 28 GB livres e uma rodada de cada: a regra
+  de 9 GB deu `-j 2` e 7min07s; a de 2 GB, `-j 13` e 2min56s. São as mesmas 707 unidades. A CPU somada sobe de 12min38s
+  para 21min32s.
+- **Por que 2 GB e só no `check`.** `gpui`, `gpui-component` e `hangar-native` são conferidos em cadeia, e o
+  resto são dependências pequenas. No `build` as dependências saem com `opt-level = 3` e o `gpui-component`
+  começa com o `gpui` ainda gerando código, e o pico disso não foi medido: fica nos 9 GB, como os alvos
+  escolhidos à mão. `--bins --tests` e `--all-targets` conferem duas cópias do `hangar-native` juntas (até
+  7,8 GB, mais 2,2 GB de swap). Sem `MemAvailable` (macOS) vale `-j 2`. O `MemoryHigh` vale igual.
+- **Memória do `check`.** Picos dos escopos no journal do systemd, 23 e 24/12, casados com o comando pela hora do
+  fim: o `rustc` do `hangar-native` roda sozinho no fim e chega a 4 a 6 GB. Dois primeiros `check --tests` com
+  `CARGO_BUILD_JOBS=6` levaram 214 e 215 s, com pico de 5,8 e 6,4 GB. Nas duas rodadas
+  medidas acima, o pico do escopo foi de 5,1 GB mais 0,5 de swap com `-j 2` e de 3,6 GB mais 2,3 de swap com `-j 13`.
+- **O nativo apagava o cache do servidor.** Num target configurado e dividido (o do notebook), o build do
+  nativo passa pelo `cargo-freshness.sh`, que invalidava os crates de `crates/` de todas as worktrees: em
+  24/12, 21 de 31 unidades do `hangar-server` e 36 de 50 do `hangar-api` estavam sem fingerprint, e nenhuma
+  do `serde`. A unidade com `.hangar-worktree` já tem identidade própria por worktree, então a troca de árvore
+  não a confunde. Repetido num target dividido entre duas worktrees, com o `check` do `hangar-costs` pronto numa e um do
+  nativo na outra: antes, 12 unidades invalidadas e refeitas; depois, nenhuma.
+- **`--manifest-path` do `crates/`.** Agentes passam o caminho do próprio workspace, e qualquer
+  `--manifest-path` tirava o build do cache compartilhado. Com o `check` do `hangar-costs` já feito, repetir com o
+  argumento refazia 197 unidades em 53,5 s; agora, nenhuma, em 0,7 s.
+- **Não entrou:** dividir entre worktrees as dependências do nativo. O GPUI de `vendor/` tem o mesmo hash em
+  todas as árvores, e uma com `vendor/` diferente poderia reaproveitar o da outra; exige prova com build.
 
 ## Layout do target no Cargo 1.100 (14/11/2026)
 

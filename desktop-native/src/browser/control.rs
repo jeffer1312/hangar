@@ -77,8 +77,8 @@ pub(crate) fn desktop_agent(version: &Value) -> Value {
 /// O que o agente está fazendo agora, para a faixa do painel. `target` é o nome do alvo na árvore da página ou a tecla.
 pub struct Activity { pub verb: String, pub target: Option<String> }
 
-pub const EVENTS: [&str; 13] = ["Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Log.entryAdded", "Network.requestWillBeSent",
-    "Network.responseReceived", "Network.loadingFinished", "Network.loadingFailed", "Page.frameNavigated", "Page.navigatedWithinDocument",
+pub const EVENTS: [&str; 14] = ["Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Log.entryAdded", "Network.requestWillBeSent",
+    "Network.responseReceived", "Network.loadingFinished", "Network.loadingFailed", "Page.frameNavigated", "Page.frameDetached", "Page.navigatedWithinDocument",
     "Page.javascriptDialogOpening", "Page.javascriptDialogClosed", "Page.downloadWillBegin", "Page.fileChooserOpened"];
 
 const LOG_MAX: usize = 200;
@@ -207,8 +207,8 @@ struct State {
     last_ref: u64,
     console: VecDeque<String>,
     network: VecDeque<String>,
-    /// Requisições sem resposta, por id, e quando saíram: redirecionamento repete o id e não conta duas vezes.
-    inflight: HashMap<String, Instant>,
+    /// Requisições sem resposta, por id: quando saíram e de qual quadro. Redirecionamento repete o id e não conta duas vezes.
+    inflight: HashMap<String, (Instant, String)>,
     /// Método e endereço por id, até a requisição terminar: a falha (`loadingFailed`) não traz o endereço.
     requests: HashMap<String, (String, String)>,
     /// Diálogo aberto agora (tipo e texto), lido quando ele fecha.
@@ -574,7 +574,7 @@ impl<P: Page> Controller<P> {
                 // Teto contra requisição que nunca termina (stream, socket): o mapa só serve à linha de falha.
                 if s.requests.len() > 500 { s.requests.clear(); }
                 let url = p["request"]["url"].as_str().unwrap_or("").to_owned();
-                if !s.ignored(&url) { s.inflight.insert(id.clone(), Instant::now()); }
+                if !s.ignored(&url) { s.inflight.insert(id.clone(), (Instant::now(), p["frameId"].as_str().unwrap_or("").to_owned())); }
                 s.requests.insert(id, (p["request"]["method"].as_str().unwrap_or("GET").to_owned(), url));
             }
             "Network.responseReceived" if p["response"]["url"].as_str().is_some_and(|u| u.starts_with("chrome-extension:")) => {}
@@ -635,6 +635,12 @@ impl<P: Page> Controller<P> {
             // Requisição cancelada do documento anterior nem sempre vira `loadingFailed`: limpa `inflight` aqui no
             // commit da navegação, antes dos fetches do novo documento entrarem (nunca depois em `after_navigation()`).
             "Page.frameNavigated" if p["frame"]["parentId"].is_null() => { s.navigated = true; s.navs += 1; s.chooser = None; s.inflight.clear(); }
+            // Iframe que passou a outro processo (`swap`) ou saiu da página: o fim das requisições dele não chega a esta sessão.
+            "Page.frameDetached" => if let Some(frame) = p["frameId"].as_str() {
+                let before = s.inflight.len();
+                s.inflight.retain(|_, (_, owner)| owner != frame);
+                if s.inflight.len() != before { s.last_network = Instant::now(); }
+            },
             "Page.navigatedWithinDocument" => s.navs += 1,
             _ => {}
         }
@@ -1583,7 +1589,7 @@ impl<P: Page> Controller<P> {
                         // A rede é ouvida desde o nascimento: a consulta longa que a página abriu não pode segurar para sempre.
                         let quiet = {
                             let s = self.state.borrow();
-                            !s.inflight.iter().any(|(id, at)| holds_idle(at.elapsed().as_millis() as u64, older.contains(id))) && s.last_network.elapsed().as_millis() > 500
+                            !s.inflight.iter().any(|(id, (at, _))| holds_idle(at.elapsed().as_millis() as u64, older.contains(id))) && s.last_network.elapsed().as_millis() > 500
                         };
                         quiet && self.value("document.readyState").await?.as_str() == Some("complete")
                     }
@@ -1653,7 +1659,7 @@ impl<P: Page> Controller<P> {
                 let s = self.state.borrow();
                 let ms = |at: &Instant| at.elapsed().as_millis() as u64;
                 // Rede calada antes da espera não diz nada do que a página ainda vai pedir.
-                (ms(&s.last_network).min(waited), s.inflight.values().map(ms).collect::<Vec<_>>())
+                (ms(&s.last_network).min(waited), s.inflight.values().map(|(at, _)| ms(at)).collect::<Vec<_>>())
             };
             if page_still(still, silent, &ages) {
                 break if ages.is_empty() { String::new() } else { format!(" (uma requisição da página segue sem resposta há mais de {} s)", LONG_POLL_MS / 1000) };
@@ -2314,6 +2320,21 @@ mod tests {
         start("9", "http://localhost:3000/api/dados");
         block_on(c.after_navigation());
         assert!(c.state.borrow().inflight.contains_key("9"), "after_navigation não pode apagar fetches já iniciados na página nova");
+    }
+
+    #[test]
+    fn a_detached_frame_stops_holding_the_wait() {
+        let c = ctl(|_, _| Ok(json!({})));
+        let start = |id: &str, frame: &str| c.on_event("Network.requestWillBeSent", &json!({"requestId": id, "type": "Document", "frameId": frame, "request": {"method": "GET", "url": "blob:null/x"}}));
+        let waiting = || { let mut ids: Vec<String> = c.state.borrow().inflight.keys().cloned().collect(); ids.sort(); ids };
+        start("1", "main");
+        start("2", "isolated");
+        start("3", "removed");
+        assert_eq!(waiting(), ["1", "2", "3"], "o iframe segura a espera enquanto carrega");
+        c.on_event("Page.frameDetached", &json!({"frameId": "isolated", "reason": "swap"}));
+        assert_eq!(waiting(), ["1", "3"]);
+        c.on_event("Page.frameDetached", &json!({"frameId": "removed", "reason": "remove"}));
+        assert_eq!(waiting(), ["1"], "a do quadro principal continua contando");
     }
 
     #[test]
