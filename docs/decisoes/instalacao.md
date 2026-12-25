@@ -605,6 +605,16 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
 
+## Espera do CI sem laço de `sleep` (25/12/2026)
+
+- **Medido.** Nas sessões de agente de 23/11 a 25/12/2026, 89 esperas de CI escritas à mão somam 15,1 h. Em 17 delas
+  um check falhou no meio e o agente só soube 98 s depois (mediana; máximo de 746 s), porque a espera ia até o último
+  check.
+- **A regra.** O `--fail-fast` do `gh pr checks --watch` sai na primeira falha, e em segundo plano a sessão não fica
+  presa ao comando. O `gh run watch` não tem essa opção: só volta com o run inteiro concluído, e por isso fica para o
+  run avulso. A skill `pr-review-auto` continua sendo o caminho do PR acompanhado, porque também traz as conversas do
+  CodeRabbit.
+
 ## Build e teste na máquina do dono (21/12/2026)
 
 - **O caso.** Os agentes compilavam e testavam o `hangar-server` a cada etapa, também em subagente, e seguravam
