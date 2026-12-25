@@ -134,14 +134,15 @@ struct OperationState {
     idle: Option<Held>,
 }
 
-struct Held { conn: Connection, file: Fingerprint }
+/// `file` é o índice visto antes de abrir; sem ele, a conexão criou o arquivo e serve só à operação dela.
+struct Held { conn: Connection, file: Option<Fingerprint> }
 
 impl Held {
     /// Fora do Windows o arquivo pode sumir ou ser trocado com a conexão aberta, que seguiria no que já saiu do disco;
     /// e outra versão do servidor pode ter recriado as tabelas com o esquema dela.
     fn reusable(&self, path: &Path) -> bool {
         let same = fs::metadata(path).map(|m| Fingerprint::from_metadata(&m))
-            .is_ok_and(|now| now.size > 0 && (now.dev, now.ino) == (self.file.dev, self.file.ino));
+            .is_ok_and(|now| now.size > 0 && self.file.as_ref().is_some_and(|file| (now.dev, now.ino) == (file.dev, file.ino)));
         if !same {
             // Fechar com checkpoint gravaria o WAL desta conexão no arquivo que alguém esvaziou.
             let _ = self.conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
@@ -259,9 +260,9 @@ impl Index {
     }
 
     fn hold(&self) -> Result<Held, IndexError> {
-        let conn = self.connect()?;
-        let metadata = fs::metadata(&self.path).map_err(|e| disk_error("metadados_indice", &e))?;
-        Ok(Held { conn, file: Fingerprint::from_metadata(&metadata) })
+        // Lida depois de abrir, a identidade poderia ser a de um arquivo trocado no meio, e a conexão velha passaria por boa.
+        let file = fs::metadata(&self.path).ok().map(|m| Fingerprint::from_metadata(&m));
+        Ok(Held { conn: self.connect()?, file })
     }
 
     fn rebuild(&self, state: &mut OperationState) -> Result<(), IndexError> {
@@ -1181,6 +1182,14 @@ mod recovery_tests {
         assert!(dir.path().join(format!("{FILE_NAME}-wal")).exists(), "sem fechar, o WAL não é apagado");
         index.rebuild(&mut index.operations.lock().unwrap()).unwrap();
         assert!(!marked(), "a reconstrução solta a conexão do arquivo apagado");
+    }
+
+    #[test]
+    fn connection_is_kept_only_when_its_file_was_seen_before_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index { path: dir.path().join("new.sqlite3"), ..Index::open(dir.path()).unwrap() };
+        assert!(!index.hold().unwrap().reusable(&index.path), "esta abertura criou o arquivo");
+        assert!(index.hold().unwrap().reusable(&index.path));
     }
 
     #[cfg(unix)]
