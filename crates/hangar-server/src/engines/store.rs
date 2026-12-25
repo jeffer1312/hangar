@@ -230,7 +230,7 @@ fn change(
     let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let target = path(env);
     target.parent().ok_or("arquivo sem diretório")?;
-    let _lock = crate::session_rename::files::lock_file(&target.with_extension("lock"))
+    let _lock = hangar_core::fs::lock_file_with_parent(&target.with_extension("lock"))
         .map_err(|e| e.to_string())?;
     let (mut map, corrupt) = state(env);
     if corrupt {
@@ -241,9 +241,9 @@ fn change(
     }
     let changed = apply(&mut map)?;
     if changed {
-        crate::runtime::queue::atomic_write(
+        hangar_core::fs::atomic_write(
             &target,
-            crate::transcript::pyjson::dumps_indent(&Value::Object(map), 2, false).as_bytes(),
+            hangar_transcript::pyjson::dumps_indent(&Value::Object(map), 2, false).as_bytes(),
         )
         .map_err(|e| e.to_string())?;
     }

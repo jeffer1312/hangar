@@ -241,7 +241,7 @@ impl ServerHost {
         if !closed {
             tracing::warn!(code = "guest_unclaimed_session_alive", "a sessão do convidado sem dono não foi encerrada");
         }
-        if let Err(error) = super::record::remove(&self.env.home, &opened.key) {
+        if let Err(error) = super::remove_record(&self.env.home, &opened.key) {
             tracing::warn!(kind = ?error.kind(), "registro da sessão do convidado ficou para trás");
         }
         // Sem o spec ela não reabre: não fica na lista como caída.

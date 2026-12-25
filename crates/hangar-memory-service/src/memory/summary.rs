@@ -12,6 +12,7 @@ use hangar_api::session::{SessionRow, same_life};
 use hangar_memory::{
     Error,
     layer::{self, Layer},
+    origins::{active, origin_path, remember_project},
     project,
     settings::{self, Settings, SummaryMode},
     store::Store,
@@ -337,45 +338,6 @@ impl Drop for Running {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.0);
-    }
-}
-
-fn active(settings: &Settings) -> bool {
-    settings.enabled && settings.summary != SummaryMode::Manual && settings.capture_since > 0
-}
-
-// A vida só pode alimentar o projeto em que nasceu, mesmo que a origem Git mude depois.
-fn origin_path(root: &Path, key: &str) -> Result<std::path::PathBuf, Error> {
-    let directory = root.join("origins");
-    let path = directory.join(hangar_core::ids::sha256_hex(key.as_bytes()));
-    if directory.is_symlink() || path.is_symlink() {
-        return Err(Error::Unavailable);
-    }
-    Ok(path)
-}
-
-pub fn remember_project(dir: &Path, key: &str, cwd: &Path) {
-    let Ok(state) = settings::read(dir) else {
-        return;
-    };
-    if !active(&state) {
-        return;
-    }
-    let recorded = settings::with_enabled(dir, state.generation, |root| {
-        let path = origin_path(root, key)?;
-        if !path.try_exists()? {
-            let id = project::resolve(root, cwd)?;
-            std::fs::create_dir_all(root.join("origins"))?;
-            hangar_core::fs::atomic_write(&path, id.as_bytes())?;
-        }
-        Ok(())
-    });
-    // A sessão continua utilizável sem captura.
-    if recorded.is_err() {
-        tracing::warn!(
-            code = "memory_capture_origin_missing",
-            "captura indisponível para a nova conversa"
-        );
     }
 }
 

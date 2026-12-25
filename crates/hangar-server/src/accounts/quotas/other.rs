@@ -150,7 +150,7 @@ fn json_object(bytes: Option<Vec<u8>>, invalid: &'static str, problems: &mut Vec
 /// `str.strip()` do Python: também tira os separadores U+001C–U+001F, que o `trim` não tira.
 pub use hangar_core::pycompat::py::strip as py_strip;
 
-pub(crate) fn kimi_config(env: &AccountEnvironment) -> PathBuf {
+pub fn kimi_config(env: &AccountEnvironment) -> PathBuf {
     env_value(env, "KIMI_CODE_HOME").map(PathBuf::from).unwrap_or_else(|| env.home.join(".kimi-code")).join("config.toml")
 }
 
@@ -338,11 +338,11 @@ pub fn load(env: &AccountEnvironment) -> Config {
 }
 
 /// O alias que leva o Kimi ao provedor `credential_id`, pelo `config.toml` desta máquina. Bloqueante.
-pub(crate) fn kimi_alias_for(env: &AccountEnvironment, credential_id: &str, saved: Option<&str>) -> Option<String> {
+pub fn kimi_alias_for(env: &AccountEnvironment, credential_id: &str, saved: Option<&str>) -> Option<String> {
     hangar_limit_switch::kimi_alias_for(load(env).kimi_text.as_deref()?, credential_id, saved)
 }
 
-pub(crate) fn falsy(value: &Value) -> bool {
+pub fn falsy(value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::Bool(b) => !b,
@@ -642,7 +642,7 @@ pub fn opencode(html: &str, now: f64) -> Vec<Value> {
 /// Cliente das fontes: proxy atual do sistema, sem seguir redirecionamento (a chave nunca vai a
 /// outro endereço) e conexão com prazo curto, para recusa não ocupar o prazo inteiro.
 pub fn client() -> Result<reqwest::Client, crate::accounts::catalog::AccountError> {
-    crate::http_client()
+    hangar_core::net::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10))
         .connect_timeout(std::time::Duration::from_secs(3))
@@ -859,7 +859,7 @@ pub(super) async fn read_source(
 /// A renovação é do Kimi, que coordena a rotação com as sessões abertas.
 /// O servidor auxiliar usa porta efêmera e uma pasta de trabalho vazia.
 async fn renew_kimi(env: &AccountEnvironment) -> Result<(), KimiRenewalError> {
-    use crate::terminal_process::{self, CommandTree};
+    use hangar_core::terminal_process::{self, CommandTree};
     use KimiRenewalError::Unavailable;
 
     let mut env = env.clone();
@@ -903,7 +903,7 @@ async fn renew_kimi(env: &AccountEnvironment) -> Result<(), KimiRenewalError> {
         static LOOPBACK: std::sync::OnceLock<Result<reqwest::Client, ()>> = std::sync::OnceLock::new();
         let client = LOOPBACK
             .get_or_init(|| {
-                crate::http_client()
+                hangar_core::net::http_client()
                     .no_proxy()
                     .redirect(reqwest::redirect::Policy::none())
                     .build()

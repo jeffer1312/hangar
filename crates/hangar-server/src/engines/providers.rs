@@ -2,8 +2,8 @@
 use crate::{
     accounts::AccountService,
     provider_discovery::Providers,
-    session_open::{AgentProvider, OpenError, resolve::ProviderCatalog},
 };
+use hangar_session_open_policy::{AgentProvider, OpenError, ProviderCatalog};
 use serde_json::{Value, json};
 
 pub struct Snapshot {
@@ -16,11 +16,11 @@ impl Snapshot {
         let available = AgentProvider::ALL.into_iter()
             .filter(|provider| probes.get(provider.name()).is_some_and(|probe|probe.available))
             .collect();
-        let selection = crate::session_open::facts::provider_catalog(available,logins,engines,codex,remembered);
+        let selection = hangar_session_open_policy::provider_catalog(available,logins,engines,codex,remembered);
         Self { probes, selection }
     }
     pub fn response(&self) -> Value {
-        let chosen = crate::session_open::resolve::choose_provider(&self.selection);
+        let chosen = hangar_session_open_policy::choose_provider(&self.selection);
         Value::Object(self.probes.iter().map(|(name,probe)| (name.clone(),json!({
             "disponivel":probe.available,"motivo":probe.reason,"default":name==chosen.name(),
         }))).collect())

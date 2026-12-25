@@ -2819,4 +2819,14 @@ mod tests {
             vec![LimitProblem::LoginLost { code: "limit_switch_config_unreadable".into() }]
         );
     }
+
+    /// Toda recusa que chega ao vigia da troca de conta tem causa própria: fora do catálogo, a projeção a lê `other`.
+    #[test]
+    fn every_login_refusal_has_its_own_login_lost_cause() {
+        let causes = hangar_telemetry::events::HEALTH.iter().find(|h| h.code == "claude_login_lost").unwrap().causes;
+        let refusals = LOGIN_REFUSALS.into_iter().chain(hangar_claude_engine::AUTH_ERRORS);
+        for code in refusals.chain(["hangar_renewal"]) {
+            assert!(causes.contains(&code), "{code}");
+        }
+    }
 }

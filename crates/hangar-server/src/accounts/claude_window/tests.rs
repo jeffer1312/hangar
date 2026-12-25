@@ -415,7 +415,7 @@ async fn real_window_shows_the_whole_link_and_closes() {
     env.home = root.path().into();
     let windows = local(&env);
     let key = AccountKey::new(super::super::Provider::Claude, &account).unwrap();
-    let op = crate::mods::state::random_hex(16);
+    let op = hangar_core::ids::random_hex(16);
     windows.open(&key, &op).await.unwrap();
     let mut url = None;
     for _ in 0..60 {

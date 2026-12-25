@@ -224,7 +224,7 @@ impl QuotaCache {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        crate::runtime::queue::atomic_write(path, &serde_json::to_vec(&self.entries)?)?;
+        hangar_core::fs::atomic_write(path, &serde_json::to_vec(&self.entries)?)?;
         self.dirty = false;
         // O histórico é só para o gráfico da semana: falhar nele não pode impedir o cache de cotas.
         let fresh: Vec<_> = self.week_readings().into_iter()

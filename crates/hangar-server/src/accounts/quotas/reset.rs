@@ -289,7 +289,7 @@ fn save(path: &std::path::Path, attempts: &[Attempt]) -> Result<(), AccountError
         body.push_str(&serde_json::to_string(attempt).map_err(|_| AccountError::io())?);
         body.push('\n');
     }
-    crate::runtime::queue::atomic_write(path, body.as_bytes()).map_err(|_| {
+    hangar_core::fs::atomic_write(path, body.as_bytes()).map_err(|_| {
         failure(
             503,
             "codex_reset_failed",
@@ -346,7 +346,7 @@ mod tests {
         let bin = temp.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let cli = bin.join("codex");
-        crate::write_test_executable(&cli, r#"#!/usr/bin/env node
+        hangar_core::terminal_process::write_test_executable(&cli, r#"#!/usr/bin/env node
 const fs=require('fs'),path=require('path');
 const home=process.env.CODEX_HOME, ledger=path.join(process.env.HOME,'.hangar','codex-reset-attempts.json');
 const rows=path.join(home,'consumes.jsonl');
@@ -433,7 +433,7 @@ rl.on('line',line=>{
         let bin = temp.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let cli = bin.join("codex");
-        crate::write_test_executable(&cli, r#"#!/usr/bin/env node
+        hangar_core::terminal_process::write_test_executable(&cli, r#"#!/usr/bin/env node
 const rl=require('readline').createInterface({input:process.stdin});
 rl.on('line',line=>{
  const m=JSON.parse(line); if(!m.id)return;

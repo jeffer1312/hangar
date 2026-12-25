@@ -1,6 +1,6 @@
 //! A observação das entradas do terminal mora em `hangar-telemetry-marks`; aqui fica quem diz se a sessão é só do dono.
 pub(crate) use hangar_telemetry_marks::terminal::{
-    Watch, answer, changed, codex, codex_history, codex_thread, dispatch, guest_input, initial, new_antigravity,
+    Watch, changed, codex, codex_history, codex_thread, dispatch, guest_input, initial, new_antigravity,
 };
 
 pub(crate) fn owner_in(st: &crate::routes::AppState, name: &str) -> bool {

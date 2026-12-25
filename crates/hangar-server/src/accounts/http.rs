@@ -2,6 +2,7 @@ use super::{
     AccountKey, GuardMode, Provider,
     bridge::AccountsBridge,
     catalog::{AccountError, codex_dto, disconnected_auth, idle_sync},
+    runtime::AccountRuntime,
 };
 use axum::{
     extract::Request,
@@ -41,7 +42,7 @@ pub(crate) fn journal_scope(path: &str) -> String {
     }
 }
 pub fn matches(method: &Method, path: &str) -> bool {
-    if super::antigravity::matches(method, path) { return true; }
+    if super::antigravity_routes::matches(method, path) { return true; }
     if *method == Method::POST && path.strip_prefix("/api/codex-contas/")
         .and_then(|tail|tail.strip_suffix("/rate-limit-reset")).is_some_and(|id|!id.is_empty() && !id.contains('/')) {return true;}
     if *method == Method::GET && matches!(path, "/api/cotas" | "/api/cotas/sugestao" | "/api/credenciais") { return true; }
@@ -49,7 +50,7 @@ pub fn matches(method: &Method, path: &str) -> bool {
     if matches!(*method,Method::GET|Method::POST|Method::DELETE) && path.strip_prefix("/api/codex-contas/")
         .and_then(|tail|tail.strip_suffix("/login")).is_some_and(|id|!id.is_empty() && !id.contains('/')) {return true;}
     if *method == Method::POST && codex_sign_out(path).is_some() {return true;}
-    if claude_matches(method, path) || super::login_browser::matches(method, path) {
+    if claude_matches(method, path) || super::login_browser_routes::matches(method, path) {
         return true;
     }
     (matches!(*method, Method::GET | Method::POST)
@@ -81,8 +82,8 @@ pub(super) fn error(error: AccountError) -> Response {
 pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    if super::antigravity::matches(&method, &path) {
-        return super::antigravity::public(state, request).await;
+    if super::antigravity_routes::matches(&method, &path) {
+        return super::antigravity_routes::public(state, request).await;
     }
     let service = state.accounts.clone();
     // DELETE de um segmento é sempre exclusão: a conta pode se chamar login, prepare...
@@ -99,10 +100,10 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
         return reset_operation(&state,&id,&body).await;
     }
     if matches!(path.as_str(), "/api/cotas" | "/api/cotas/sugestao") {
-        return super::quotas::public(state, request).await;
+        return super::quota_routes::public(state, request).await;
     }
     if method == Method::GET && path == "/api/credenciais" {
-        return super::credentials::public(state, request).await;
+        return super::credential_routes::public(state, request).await;
     }
     if device_matches(&method, &path) {
         let query: std::collections::HashMap<String,String> = form_urlencoded::parse(
@@ -115,8 +116,8 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
     if claude_matches(&method, &path) {
         return claude_public(state, request).await;
     }
-    if super::login_browser::matches(&method, &path) {
-        return super::login_browser::public(state, request).await;
+    if super::login_browser_routes::matches(&method, &path) {
+        return super::login_browser_routes::public(state, request).await;
     }
     if !deletion && let Some(id) = codex_sign_out(&path) {
         let Ok(id) = percent_encoding::percent_decode_str(id).decode_utf8() else {
@@ -360,9 +361,9 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
             json!({}),
         ));
     }
-    let runtime = state.state.runtime.get().map(|r| &**r);
+    let runtime = account_runtime(&state);
     let facts = super::bridge::settle_usage(
-        || service.usage(runtime, &key),
+        || service.usage(runtime.as_deref(), &key),
         std::time::Duration::from_secs(10),
     )
     .await;
@@ -392,6 +393,11 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
         Ok(Err(err)) => error(err),
         Err(_) => error(AccountError::io()),
     }
+}
+
+/// Quem responde às contas pelas sessões vivas; `None` antes de o runtime subir.
+pub(crate) fn account_runtime(state: &crate::routes::AppState) -> Option<Arc<dyn AccountRuntime>> {
+    state.state.runtime.get().map(|runtime| runtime.clone() as Arc<dyn AccountRuntime>)
 }
 
 pub(crate) fn bridge(state: &crate::routes::AppState) -> Result<AccountsBridge, AccountError> {
@@ -462,7 +468,7 @@ async fn codex_operation(state:&crate::routes::AppState,action:&str,id:&str,atte
             },
             None=>Err(AccountError::io()),
         },
-        "login"=>state.accounts.start_codex_login(&account,state.state.runtime.get().cloned(),
+        "login"=>state.accounts.start_codex_login(&account,account_runtime(state),
             super::codex_login::CodexInvalidator::new(state.dictation_models.clone())).await,
         "cancel"=>state.accounts.cancel_codex_login(&account,attempt_id).await,
         _=>Err(AccountError::io()),
@@ -484,7 +490,7 @@ async fn codex_sign_out_operation(
     let invalidator = super::codex_login::CodexInvalidator::new(state.dictation_models.clone());
     state
         .accounts
-        .sign_out_codex(&account, state.state.runtime.get().cloned(), invalidator)
+        .sign_out_codex(&account, account_runtime(state), invalidator)
         .await
 }
 
@@ -496,7 +502,7 @@ async fn device_operation(state: &crate::routes::AppState, action: &str, attempt
     if action=="status" {return Json(state.accounts.device_logins.status()).into_response();}
     if action=="cancel" {return match state.accounts.device_logins.cancel(attempt).await {Ok(value)=>Json(value).into_response(),Err(err)=>error(err)};}
     let invalidator=super::codex_login::CodexInvalidator::new(state.dictation_models.clone());
-    let runtime=state.state.runtime.get().cloned();
+    let runtime=account_runtime(state);
     let result=match action {
         "start"=>state.accounts.start_device_login(runtime,invalidator).await,
         "propagate"|"import"=>state.accounts.propagate_device(runtime,invalidator,action=="import").await,

@@ -1,6 +1,7 @@
 //! Abertura de sessão única: `SessionOpenRequest` (o pedido no fio, o `CreateBody` do Python mais
 //! `inherit`) → `resolve_open()` → `SessionSpec` (tudo decidido, gravado por sessão). Reabrir é o
 //! spec gravado ⊕ `SessionChange`. Spec: `docs/specs/2026-10-15-unified-session-open.md`.
+pub use hangar_session_base::session_open::{record, terminal};
 pub mod adopt;
 pub mod agents;
 pub mod archive;
@@ -20,7 +21,6 @@ pub mod local;
 pub mod open;
 pub mod opencode;
 pub mod orphans;
-pub mod record;
 /// Reúne as regras que o servidor usa na abertura e em seus demais fluxos.
 pub mod resolve {
     pub use hangar_session_open_policy::{
@@ -37,7 +37,6 @@ pub mod resolve {
 pub mod restore;
 pub mod restore_snapshot;
 pub mod server;
-pub mod terminal;
 #[cfg(test)]
 mod kimi_permission_tests;
 #[cfg(test)]
@@ -51,6 +50,14 @@ pub use hangar_session_open_policy::{
     PermissionMode, SPEC_VERSION, ServiceTier, SessionChange, SessionOpenRequest, SessionSpec,
     Surface, WorktreeSpec,
 };
+
+/// Apaga o registro e, com ele fora, a descrição e a sugestão de nome guardadas em memória.
+pub(crate) fn remove_record(home: &std::path::Path, key: &str) -> std::io::Result<()> {
+    record::remove(home, key)?;
+    crate::session_description::forget(home, key);
+    crate::dictation::rename_suggestion::forget(home, key);
+    Ok(())
+}
 
 /// O vínculo, decidido antes de abrir; `Err` recusa a abertura. Só o `link: true` acusa a ligação que não cabe.
 pub(crate) fn link_plan(request: &SessionOpenRequest, caller: &OpenCaller) -> Result<LinkPlan, OpenError> {

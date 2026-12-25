@@ -548,7 +548,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     };
     let inbox_endpoint = async {
         if has_runtime {
-            crate::provider_models::inbox::install_endpoint(state.clone()).await;
+            crate::provider_models::install_endpoint(state.clone()).await;
         }
     };
     let policy_migrate = async {

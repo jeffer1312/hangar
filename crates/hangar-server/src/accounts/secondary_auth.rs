@@ -38,7 +38,7 @@ fn pi_logged(path: &Path) -> bool {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|value| value.get(PROVIDER).cloned())
-        .is_some_and(|entry| entry.is_object() && entry["type"] == "oauth" && crate::costs::accumulator::truthy(entry.get("refresh")))
+        .is_some_and(|entry| entry.is_object() && entry["type"] == "oauth" && hangar_costs::accumulator::truthy(entry.get("refresh")))
 }
 
 fn write_pi(env: &AccountEnvironment, tokens: &Value) -> (bool, String) {
@@ -86,7 +86,7 @@ fn python_dumps(entries: &[(&str, &Value)]) -> String {
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).clone()))
         .collect();
-    crate::transcript::pyjson::dumps(&Value::Object(object), false)
+    hangar_transcript::pyjson::dumps(&Value::Object(object), false)
 }
 
 fn insert_omp(db: &Path, tokens: &Value) -> rusqlite::Result<bool> {

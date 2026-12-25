@@ -378,7 +378,7 @@ mod psmux_direct_tests {
     fn verify(program: &str, dir: &std::path::Path) {
         let until = Instant::now() + Duration::from_secs(5);
         let listing = hangar_psmux::list_panes(dir, "#{session_name}", until).unwrap();
-        crate::list::mux::verify_for_test(program, dir, listing.servers);
+        hangar_pane_list::verify_for_test(program, dir, listing.servers);
     }
 
     #[tokio::test]

@@ -398,7 +398,7 @@ impl AccountService {
             json!({"state":"error","reason":"erro_login_script_failed","machine":login.target.machine})
         });
         let target = target.filter(|_| script.is_some());
-        crate::runtime::queue::atomic_write(
+        hangar_core::fs::atomic_write(
             &record,
             json!({"key":key,"operation":operation})
                 .to_string()
@@ -1193,7 +1193,7 @@ mod tests {
         let source = "const fs=require('fs'),p=require('path');process.stdout.write(JSON.stringify({loggedIn:true,email:'fixture@example.test',subscriptionType:'pro'}));process.exit(0);";
         fs::write(script, source).unwrap();
         #[cfg(unix)]
-        crate::write_test_executable(&fixture.join("claude"), format!("#!/usr/bin/env node\n{source}"));
+        hangar_core::terminal_process::write_test_executable(&fixture.join("claude"), format!("#!/usr/bin/env node\n{source}"));
         let separator = if cfg!(windows) { ";" } else { ":" };
         let path = format!("{}{separator}{}", fixture.display(), std::env::var("PATH").unwrap());
         let home = root.path().to_string_lossy().into_owned();
@@ -1367,7 +1367,7 @@ mod tests {
         #[cfg(unix)]
         {
             
-            crate::write_test_executable(&fixture.join("claude"), format!("#!/usr/bin/env node\n{source}"));
+            hangar_core::terminal_process::write_test_executable(&fixture.join("claude"), format!("#!/usr/bin/env node\n{source}"));
         }
         let separator = if cfg!(windows) { ";" } else { ":" };
         let path = format!(
@@ -1491,7 +1491,7 @@ mod tests {
         #[cfg(unix)]
         {
             
-            crate::write_test_executable(&fixture.join("claude"), format!("#!/usr/bin/env node\n{source}"));
+            hangar_core::terminal_process::write_test_executable(&fixture.join("claude"), format!("#!/usr/bin/env node\n{source}"));
         }
         let separator = if cfg!(windows) { ";" } else { ":" };
         let path = format!(
@@ -1607,7 +1607,7 @@ mod tests {
         fs::create_dir_all(script.parent().unwrap()).unwrap();
         fs::write(script, source).unwrap();
         #[cfg(unix)]
-        crate::write_test_executable(&fixture.join("claude"), format!("#!/usr/bin/env node\n{source}"));
+        hangar_core::terminal_process::write_test_executable(&fixture.join("claude"), format!("#!/usr/bin/env node\n{source}"));
         let separator = if cfg!(windows) { ";" } else { ":" };
         let path = format!("{}{separator}{}", fixture.display(), std::env::var("PATH").unwrap());
         let home = root.to_string_lossy().into_owned();

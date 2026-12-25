@@ -8505,6 +8505,23 @@ contagem segue no mesmo módulo. O aviso que foi para um crate de outro nome (`h
 lado na mesma máquina, foi de 1 min 26 s e 6,55 GB de pico para 1 min 2 s e 5,71 GB; a primeira rodada compilou também
 parte dos crates de baixo, então a diferença de tempo não é só da divisão.
 
+**Colunas do tmux pedem idioma UTF-8 (24/12/2026).** Sem `UTF-8` em `LC_ALL`, `LC_CTYPE` ou `LANG`, o tmux (visto no 3.4 e no
+3.8a) escreve `_` no lugar da tabulação, e quem separa as colunas por ela não acha nada. `hangar-terminal-pty` chama o tmux com
+`-u`, como o controle do terminal já fazia. Comando novo que lê colunas usa `-u` no Unix; os leitores antigos, como o de
+`hangar-pane-list`, ainda dependem do idioma do serviço.
+
+**A base da sessão (24/12/2026).** `hangar-session-base` (30.007 linhas, com testes) leva o que a lista, as contas e o
+`runtime` usam em comum: processos e panes, a descoberta e os fatos da lista, os sidecars, o registro da abertura, o cano, a
+captura da tela e a entrada do terminal. Os módulos mantêm o nome, e o servidor os reexporta no mesmo caminho.
+
+- O único trait é o `PaneRuntime` (`list/classify.rs`), os cinco pontos em que a classificação dos panes pergunta ao
+  `RuntimeRegistry`. O servidor o implementa em `runtime/pane_runtime.rs`.
+- Apagar o registro de uma sessão é `session_open::remove_record`, no servidor: além do arquivo, ele esquece a descrição e
+  a sugestão de nome. O `record::remove` do crate só apaga o arquivo.
+- O `warn_module` conta o aviso pelo módulo de dentro (`hangar_session_base::list::procs` → `list`), como no servidor.
+- Ficaram no servidor `state/facts.rs`, que recebe o `RuntimeRegistry`, e o resto de `runtime/close_name.rs`, que fala com o
+  gateway e o terminal do Codex.
+
 No Assistente ficou no servidor a ponte com as tools (`mcp.rs`, `http.rs`) e a ligação por voz (`call/`). O nó que falta é
 `runtime`, `accounts`, `list`, `session_open`, `session_write` e `state`, que todos os recursos usam.
 

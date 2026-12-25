@@ -43,7 +43,7 @@ pub(crate) async fn rows(st: &Arc<AppState>) -> Result<Vec<SessionRow>, Response
     }).await.map_err(|_|unavailable())?
 }
 pub(crate) async fn blocked(st: &AppState, rows: Vec<SessionRow>, name: &str) -> Result<bool, Response> {
-    crate::list::local_transfers::transfer_active(st.list.env(), name, rows).await.map_err(|_| unavailable())
+    crate::list::transfer_check::transfer_active(st.list.env(), name, rows).await.map_err(|_| unavailable())
 }
 fn find(rows: &[SessionRow], name: &str) -> Option<SessionRow> { rows.iter().find(|row| row.name == name).cloned() }
 

@@ -7,7 +7,7 @@
 use super::environment::AccountEnvironment;
 use super::storage::{self, CLAUDE_MARKER, PENDING};
 use super::{AccountKey, AccountLocks, AccountService, GuardMode, LockError, Provider};
-use crate::transcript::{py, pyjson};
+use hangar_transcript::{py, pyjson};
 use serde_json::{Map, Value, json};
 use std::ffi::OsString;
 use std::fs;
@@ -74,7 +74,7 @@ impl<T> At<T> for io::Result<T> {
     }
 }
 
-pub(crate) fn refused(detail: impl Into<String>) -> ConfigError { ConfigError::Refused(detail.into()) }
+pub fn refused(detail: impl Into<String>) -> ConfigError { ConfigError::Refused(detail.into()) }
 
 /// O resultado e os eventos `conta.reconciliar.*` do diário, que quem chama grava no arquivo dele.
 pub struct Outcome {
@@ -83,7 +83,7 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    pub(crate) fn failed(error: ConfigError) -> Self { Self { result: Err(error), diary: Vec::new() } }
+    pub fn failed(error: ConfigError) -> Self { Self { result: Err(error), diary: Vec::new() } }
 }
 
 // ── o sistema de arquivos como o Python o vê ──────────────────────────────────────────────────
@@ -115,7 +115,7 @@ fn name_of(path: &Path) -> String { path.file_name().unwrap_or_default().to_stri
 /// Irmão com pid e aleatório no nome: nome fixo apagaria um arquivo legítimo do usuário.
 fn sibling(path: &Path) -> PathBuf {
     let mut name: OsString = path.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".hangar-novo.{}.{}", std::process::id(), crate::mods::state::random_hex(4)));
+    name.push(format!(".hangar-novo.{}.{}", std::process::id(), hangar_core::ids::random_hex(4)));
     path.with_file_name(name)
 }
 
@@ -385,7 +385,7 @@ thread_local! {
 fn read_claude_json(path: &Path) -> std::result::Result<Option<Value>, String> {
     #[cfg(test)]
     REPLACED_READS.with(|reads| reads.borrow_mut().push(path.to_owned()));
-    parse_json(path, crate::runtime::queue::read_replaced(path))
+    parse_json(path, hangar_core::fs::read_replaced(path))
 }
 
 fn parse_json(path: &Path, read: io::Result<Vec<u8>>) -> std::result::Result<Option<Value>, String> {
@@ -422,7 +422,7 @@ fn py_eq_map(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
 fn write_replacing(path: &Path, text: &str) -> Result<()> {
     let temp = sibling(path);
     fs::write(&temp, text).at(&temp)?;
-    crate::runtime::queue::replace(&temp, path).between(&temp, path)
+    hangar_core::fs::replace(&temp, path).between(&temp, path)
 }
 
 // ── travas ────────────────────────────────────────────────────────────────────────────────────
@@ -450,7 +450,7 @@ impl Wait {
 
 /// A recusa no limite com o fim dela no diário: sem ele, a reconciliação que não terminou não deixava rastro.
 pub fn late_outcome(limit: Duration) -> Outcome {
-    let mut end = event("conta.reconciliar.fim", "erro", &crate::mods::state::random_hex(8));
+    let mut end = event("conta.reconciliar.fim", "erro", &hangar_core::ids::random_hex(8));
     end["codigo"] = json!("limite");
     end["ms"] = json!(limit.as_millis() as u64);
     let detail = format!("a reconciliação da conta passou do limite de {} s", limit.as_secs_f64());
@@ -524,7 +524,7 @@ pub fn reconcile_locked(home: &Path, principal: Option<&Path>, dir: &Path, proje
 
 /// O corpo, sem travas: quem chama já as segura.
 pub fn reconcile(home: &Path, principal: Option<&Path>, dir: &Path, project: Option<&str>) -> Outcome {
-    let op = crate::mods::state::random_hex(8);
+    let op = hangar_core::ids::random_hex(8);
     let started = Instant::now();
     let mut diary = vec![event("conta.reconciliar.inicio", "ok", &op)];
     let result = steps(home, principal, dir, project, &op, &mut diary);
@@ -543,7 +543,7 @@ fn event(event_name: &str, level: &str, op: &str) -> Value {
     json!({"evento": event_name, "nivel": level, "provider": "claude", "operacao": op})
 }
 
-pub(crate) fn account_id(dir: &Path) -> String { sha256_hex(&dir.to_string_lossy(), 8) }
+pub fn account_id(dir: &Path) -> String { sha256_hex(&dir.to_string_lossy(), 8) }
 
 /// Os primeiros `bytes` bytes do SHA-256 de `text`, em hexadecimal.
 fn sha256_hex(text: &str, bytes: usize) -> String {
@@ -687,7 +687,7 @@ fn link(destination: &Path, target: &Path) -> Result<()> {
     // Nunca cai para cópia: ela passaria a divergir do original calada.
     make_symlink(target, &temp).map_err(|e| refused(format!("não consegui criar o atalho {}: {} -> {}: {e}. {SYMLINK_HINT}",
         name_of(destination), target.display(), temp.display())))?;
-    crate::runtime::queue::replace(&temp, destination).between(&temp, destination)
+    hangar_core::fs::replace(&temp, destination).between(&temp, destination)
 }
 
 /// O caminho existe e não é o atalho esperado. Tipo incompatível vai para a gaveta; arquivo contra
@@ -706,7 +706,7 @@ fn collide(dir: &Path, destination: &Path, target: &Path) -> Result<Option<Strin
 }
 
 /// `str.isdigit` do Python 3.14 (Unicode 16): decimais e os dígitos sobrescritos, circulados etc.
-pub(crate) fn py_isdigit(c: char) -> bool {
+pub fn py_isdigit(c: char) -> bool {
     const DIGITS: [(u32, u32); 90] = [(0x30, 0x39), (0xB2, 0xB3), (0xB9, 0xB9), (0x660, 0x669), (0x6F0, 0x6F9), (0x7C0, 0x7C9),
         (0x966, 0x96F), (0x9E6, 0x9EF), (0xA66, 0xA6F), (0xAE6, 0xAEF), (0xB66, 0xB6F), (0xBE6, 0xBEF), (0xC66, 0xC6F),
         (0xCE6, 0xCEF), (0xD66, 0xD6F), (0xDE6, 0xDEF), (0xE50, 0xE59), (0xED0, 0xED9), (0xF20, 0xF29), (0x1040, 0x1049),
@@ -758,7 +758,7 @@ fn relink(text: &Path, at: &Path) -> io::Result<()> {
 
 /// Acesso e modificação de `meta` em `path`, e depois o modo (o `copystat`: o modo por último, para um
 /// modo sem escrita não barrar as datas).
-pub(crate) fn copy_stat(path: &Path, meta: &fs::Metadata) -> Result<()> {
+pub fn copy_stat(path: &Path, meta: &fs::Metadata) -> Result<()> {
     let times = fs::FileTimes::new().set_accessed(meta.accessed().at(path)?).set_modified(meta.modified().at(path)?);
     #[cfg(unix)]
     let file = fs::File::open(path).at(path)?;
@@ -785,7 +785,7 @@ fn copy2(from: &Path, to: &Path, meta: &fs::Metadata) -> Result<()> {
 fn copy_tree(from: &Path, to: &Path) -> Result<()> { copy_tree_without(from, to, &[]) }
 
 /// `skip`: nomes do primeiro nível que quem chama copia de outro jeito.
-pub(crate) fn copy_tree_without(from: &Path, to: &Path, skip: &[&str]) -> Result<()> {
+pub fn copy_tree_without(from: &Path, to: &Path, skip: &[&str]) -> Result<()> {
     fs::create_dir(to).at(to)?;
     for entry in fs::read_dir(from).at(from)? {
         let source = entry.at(from)?.path();
@@ -939,7 +939,7 @@ fn mirror_settings(target: &Path, destination: &Path) -> Result<Option<String>> 
 
 /// Leva o settings.json principal às contas da home sem esperar a próxima sessão de cada uma. Devolve as que ficaram sem
 /// ele, com o motivo.
-pub(crate) fn mirror_to_accounts(home: &Path, wait: Wait) -> Vec<String> {
+pub fn mirror_to_accounts(home: &Path, wait: Wait) -> Vec<String> {
     let held = |path: &Path, create: bool| lock(path, create, wait.deadline())?.ok_or_else(|| refused(format!("a trava {} está ocupada", path.display())));
     list(home).into_iter().filter_map(|name| {
         let mirror = || -> Result<Option<String>> {
@@ -1000,7 +1000,7 @@ fn mirror_claude_json(home: &Path, principal: Option<&Path>, dir: &Path) -> Resu
     if mcp_plan(&principal, &copy).is_none() { return Ok(None); }
     // Regrava sob a trava do Claude Code, relendo dentro dela: uma sessão viva da conta grava o mesmo arquivo.
     // Sem a trava grava assim mesmo, como o Python e o próprio Claude Code.
-    let _lock = crate::session_open::claude::lock_config(&destination).inspect_err(|error| {
+    let _lock = hangar_core::config_lock::lock_config(&destination).inspect_err(|error| {
         tracing::warn!(code = "claude_mcp_mirror_lock_unavailable", file = %destination.display(), error = error as &dyn std::error::Error,
             "trava do .claude.json indisponível; o espelho dos MCP grava sem ela");
     }).ok();
@@ -1017,7 +1017,7 @@ fn mirror_claude_json(home: &Path, principal: Option<&Path>, dir: &Path) -> Resu
 
 /// O que a conferência dos plugins ligados achou de errado no registro compartilhado.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PluginFinding {
+pub enum PluginFinding {
     Unreadable(String),
     NotRegistered(String),
     /// `user` diz se alguma das instalações sem pasta é de escopo de usuário.
@@ -1027,7 +1027,7 @@ pub(crate) enum PluginFinding {
 /// Plugin ligado no `settings.json` da conta sem instalação no compartilhado: avisa, nunca instala
 /// (instalar escreveria no compartilhado a partir de uma conta). A pasta sumida o reparo de
 /// `hangar_plugins::repair` reinstala pela pasta principal.
-pub(crate) fn check_plugins(home: &Path, dir: &Path) -> Result<Vec<String>> {
+pub fn check_plugins(home: &Path, dir: &Path) -> Result<Vec<String>> {
     Ok(plugin_findings(home, dir)?.into_iter().map(|finding| match finding {
         PluginFinding::Unreadable(warning) => warning,
         PluginFinding::NotRegistered(name) => format!("plugin {name} está ligado no settings.json mas não consta em installed_plugins.json — \
@@ -1038,7 +1038,7 @@ pub(crate) fn check_plugins(home: &Path, dir: &Path) -> Result<Vec<String>> {
     }).collect())
 }
 
-pub(crate) fn plugin_findings(home: &Path, dir: &Path) -> Result<Vec<PluginFinding>> {
+pub fn plugin_findings(home: &Path, dir: &Path) -> Result<Vec<PluginFinding>> {
     let Some(settings) = read_json(&dir.join("settings.json"))
         .map_err(|e| refused(format!("não consegui ler o settings.json da conta: {e}")))? else { return Ok(vec![]) };
     let Value::Object(settings) = settings else {
@@ -1232,10 +1232,10 @@ este `hangar-server conta`, e a abertura de sessão roda a mesma reconciliação
 /// Falha não chega a quem chamou.
 pub fn write_cli_diary(env: &AccountEnvironment, events: &[Value]) {
     if events.is_empty() { return; }
-    let Some(dir) = crate::runtime::local_policy::log_base_in(env).map(|base| base.join("diario").join("hangar-conta")) else { return };
+    let Some(dir) = hangar_core::paths::log_base_in(env).map(|base| base.join("diario").join("hangar-conta")) else { return };
     if fs::create_dir_all(&dir).is_err() { return; }
     let Ok(Some(_held)) = lock(&dir.with_extension("lock"), true, Instant::now() + Duration::from_secs(5)) else { return };
-    let _ = crate::diag::write_diary(&dir, events, chrono::Local::now());
+    let _ = hangar_core::diag::write_diary(&dir, events, chrono::Local::now());
 }
 
 /// `contas.listar`: os nomes das contas do Hangar, em ordem.

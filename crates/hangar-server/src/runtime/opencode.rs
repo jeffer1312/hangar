@@ -12,8 +12,7 @@ use serde_json::{Value,json};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::Arc;
 
-/// O OpenCode responde, mas a cópia da conversa que o chat lê parou.
-pub(crate) const BEHIND:&str = "opencode_chat_behind";
+pub(crate) use crate::problem_gate::OPENCODE_BEHIND as BEHIND;
 
 /// Mensagem aceita que não abre turno neste prazo: a fila volta a andar.
 const START_LIMIT:f64 = 30.0;

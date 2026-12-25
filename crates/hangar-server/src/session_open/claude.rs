@@ -161,23 +161,6 @@ pub fn relaunch_tier(spec: &SessionSpec, facts: &dyn super::OpenFacts) -> Option
     Some(tier)
 }
 
-/// A beta só muda o ambiente do Claude. Até um relançamento da mesma receita deve
-/// devolver o valor pessoal, inclusive o zero que força a memória automática.
-pub(crate) fn memory_pairs<'a>(enabled: bool, get: impl Fn(&str) -> Option<&'a str>) -> Vec<(String, String)> {
-    use hangar_terminal_launch::{AUTO_MEMORY_ENV, MEMORY_BETA_ENV, PREVIOUS_AUTO_MEMORY_ENV};
-    let previous = if get(MEMORY_BETA_ENV) == Some("1") { get(PREVIOUS_AUTO_MEMORY_ENV) } else { get(AUTO_MEMORY_ENV) };
-    let mut pairs = Vec::new();
-    if enabled {
-        pairs.push((MEMORY_BETA_ENV.into(), "1".into()));
-        pairs.push((AUTO_MEMORY_ENV.into(), "1".into()));
-    }
-    if let Some(value) = previous {
-        let name = if enabled { PREVIOUS_AUTO_MEMORY_ENV } else { AUTO_MEMORY_ENV };
-        pairs.push((name.into(), value.into()));
-    }
-    pairs
-}
-
 /// O pane do Claude: argv do agente (com o motor e o só leitura em volta) e o `-e` da sessão.
 pub fn pane(spec: &SessionSpec, sid: &str, ctx: &ClaudeContext) -> PaneSpec {
     let mut claude: Vec<String> = vec!["claude".into(), (if ctx.resume { "--resume" } else { "--session-id" }).into(), sid.into()];
@@ -226,7 +209,7 @@ pub fn pane(spec: &SessionSpec, sid: &str, ctx: &ClaudeContext) -> PaneSpec {
     env.push(("CLAUDE_CODE_NO_FLICKER".into(), "1".into()));
     // Retomar conversa de outra conta abre a tela "belongs to another account" e trava a troca de conta.
     env.push((ACCOUNT_DIALOG_ENV.into(), "1".into()));
-    env.extend(memory_pairs(ctx.memory_beta, |name| ctx.server_env.get(name).map(String::as_str)));
+    env.extend(hangar_terminal_launch::memory_pairs(ctx.memory_beta, |name| ctx.server_env.get(name).map(String::as_str)));
     if let Some(bridge) = ctx.bridge.filter(|_| hooks && !ctx.plugin_roots.is_empty()) {
         env.push(("HANGAR_PLUGIN_URL".into(), format!("http://127.0.0.1:{}/api/plugin", bridge.port)));
         env.push(("HANGAR_PLUGIN_TOKEN".into(), crate::mods::bridge::mint_keyed(&bridge.secret, &spec.name, ctx.bridge_key)));

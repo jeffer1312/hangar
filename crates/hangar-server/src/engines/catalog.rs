@@ -1,6 +1,7 @@
 //! Catálogo do motor: cache para leitura, consulta nova antes de uma troca.
 use super::{probe, proxy, store};
-use crate::{accounts::AccountService, orchestration::truthy, provider_models::ModelError};
+use crate::{accounts::AccountService, provider_models::ModelError};
+use hangar_core::pycompat::truthy;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,

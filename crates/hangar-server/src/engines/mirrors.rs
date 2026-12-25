@@ -2,13 +2,18 @@
 use std::{collections::{BTreeMap,HashSet},fs,io::Write,path::Path,sync::{LazyLock,Mutex}};
 use serde_json::{Value,json};
 use crate::accounts::environment::AccountEnvironment;
-use crate::orchestration::truthy;
+use hangar_core::pycompat::truthy;
 
 static LOCK: Mutex<()> = Mutex::new(());
 static TABLE: LazyLock<regex::Regex> = LazyLock::new(||regex::Regex::new(r"^\s*\[\[?([^\]]+)\]\]?\s*(?:#.*)?\s*$").unwrap());
 static ENGINE_BLOCK: LazyLock<regex::Regex> = LazyLock::new(||regex::Regex::new(r"(?m)^# >>> hangar: provedor (\S+) \(app/agentes_sync\)").unwrap());
 
-pub use crate::harness_setup::files::{directory, write_preserving};
+pub use hangar_core::account_env::directory;
+
+/// Escrita atômica com o modo do arquivo existente.
+pub fn write_preserving(path: &Path, text: &str) -> Result<(), String> {
+    hangar_core::fs::write_preserving(path, text.as_bytes()).map_err(|e| e.to_string())
+}
 
 pub fn builtin(base: &str) -> Option<&'static str> {
     let base = base.trim().trim_end_matches('/'); let base = base.split_once("://").map_or(base,|(_,b)|b).strip_prefix("www.").unwrap_or(base.split_once("://").map_or(base,|(_,b)|b));
@@ -74,7 +79,7 @@ fn json_file(path: &Path, invalid: &str) -> Result<Value,String> {
     let v: Value = serde_json::from_str(&text(path).map_err(|_|invalid.to_owned())?).map_err(|_|invalid.to_owned())?;
     if v.is_object() { Ok(v) } else { Err(invalid.into()) }
 }
-fn write_json(path: &Path, value: &Value) -> Result<(),String> { backup(path)?; write_preserving(path,&format!("{}\n",crate::transcript::pyjson::dumps_indent(value,2,false))) }
+fn write_json(path: &Path, value: &Value) -> Result<(),String> { backup(path)?; write_preserving(path,&format!("{}\n",hangar_transcript::pyjson::dumps_indent(value,2,false))) }
 
 fn pi_model(model: &Value, catalog: &BTreeMap<String,Value>) -> Value {
     let absent = Value::Null; let cat = model["id"].as_str().and_then(|id|catalog.get(id)).unwrap_or(&absent);

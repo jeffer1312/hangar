@@ -562,7 +562,7 @@ async fn engine_models(context: &context::Context) -> Result<Vec<Value>, &'stati
         .env
         .get("ANTHROPIC_API_KEY")
         .ok_or("dictation_catalog_unavailable")?;
-    let client = crate::http_client()
+    let client = hangar_core::net::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()
@@ -791,7 +791,7 @@ async fn codex_http(
     {
         return Ok(None);
     }
-    let client = crate::http_client()
+    let client = hangar_core::net::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()

@@ -13,7 +13,7 @@ pub use hangar_core::account_env::{Account, resolve_account_path as resolved};
 pub(crate) use hangar_core::account_env::display_account_path as displayed;
 
 pub use hangar_account_catalog::{AccountError, valid_name};
-pub(crate) use hangar_account_catalog::projects_mtime;
+pub use hangar_account_catalog::projects_mtime;
 fn canonical(provider: Provider, path: &Path) -> Result<PathBuf, AccountError> {
     AccountKey::new(provider, path)
         .map(|key| key.canonical_home)

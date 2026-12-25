@@ -1,0 +1,20 @@
+//! Descoberta da lista de sessões e a leitura dos arquivos que dizem o estado delas.
+pub mod agy_context;
+pub mod capped;
+pub mod choices;
+pub mod classify;
+pub mod current_tool;
+pub mod dirs;
+pub mod discover;
+pub mod discover_other;
+pub mod facts;
+pub mod facts_files;
+pub mod info;
+pub mod links;
+pub mod local_transfers;
+pub mod mux;
+pub mod plan;
+pub mod plugin_tools;
+pub mod procs;
+pub mod session_effort;
+pub mod sig;

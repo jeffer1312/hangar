@@ -487,7 +487,7 @@ pub(super) fn sidecar_service(provider:&str,dir:&std::path::Path,name:&str,key:&
     if provider == "opencode" { return super::opencode_sidecar::patch(dir,name,key,payload,view); }
     match (provider == "claude",kind == "session.clear_cano") {
         (true,true)=>super::claude_sidecar::clear_cano(dir,name,key,payload),
-        (true,false)=>super::claude_sidecar::patch(dir,name,key,payload,view),
+        (true,false)=>super::claude_sidecar::patch(dir,name,key,payload,view,crate::claude_customizations::remember),
         (false,true)=>super::codex_sidecar::clear_cano(dir,name,key,payload),
         (false,false)=>super::codex_sidecar::patch_headless(dir,name,key,payload,view),
     }
@@ -3943,7 +3943,7 @@ fn moved_transcript(target:&super::terminal::TerminalTarget)->Option<PathBuf> {
     // Com `/clear` e mudança de pasta juntos, o `/clear` vai primeiro: seguir o arquivo antigo recarregaria o chat à toa.
     if super::lifecycle::read_native_conversation(config,pid).is_ok_and(|current|current!=sid.as_str()) {return None;}
     let (projects,file)=(config.join("projects"),format!("{sid}.jsonl"));
-    match super::lifecycle::read_native_cwd(config,pid) {
+    match crate::list::discover::read_native_cwd(config,pid) {
         Some(cwd)=>Some(projects.join(hangar_workspace::worktrees::sanitize_cwd(&cwd)).join(file)).filter(|path|path.exists()),
         None=>std::fs::read_dir(projects).into_iter().flatten().flatten().map(|dir|dir.path().join(&file)).find(|path|path.is_file()),
     }

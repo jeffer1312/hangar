@@ -19,12 +19,9 @@ use super::procs::{CHILDREN_TTL, ChildrenMap};
 
 pub(crate) use hangar_session_ports::owners::{StopFacts, session_keys};
 
-/// Leitura dos sockets falhou: só log, a linha sai sem `ports`.
-pub(crate) const UNAVAILABLE: &str = "session_ports_unavailable";
-/// Porta de sessão sem loopback só dela: só log, o túnel segue a ordem de sempre.
-pub(crate) const UNREACHED: &str = "session_port_unreached";
-/// Mapa do túnel sem rodada recente: só log, o túnel segue a ordem de sempre.
-pub(crate) const MAP_STALE: &str = "session_port_map_stale";
+pub(crate) use crate::problem_gate::PORTS_UNAVAILABLE as UNAVAILABLE;
+pub(crate) use crate::problem_gate::PORT_UNREACHED as UNREACHED;
+pub(crate) use crate::problem_gate::PORT_MAP_STALE as MAP_STALE;
 
 fn pid_of(value: &Value) -> Option<u32> { value.as_u64().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid > 0) }
 

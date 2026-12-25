@@ -216,7 +216,8 @@ class CheckRules(unittest.TestCase):
         self.refused("crates/hangar-terminal-launch/src/other.rs", 'args = vec!["new-session", "-d"];\n', "LANCADOR")
 
     def test_the_launcher_and_its_tests_pass(self):
-        self.passes("crates/hangar-server/src/session_open/terminal.rs", 'args = vec!["new-session", "-d"];\n')
+        self.passes("crates/hangar-server/src/session_open/tests.rs", 'args = vec!["new-session", "-d"];\n')
+        self.passes("crates/hangar-session-base/src/session_open/terminal.rs", 'args = vec!["new-session", "-d"];\n')
         self.passes("crates/hangar-terminal-launch/src/lib.rs", 'args = vec!["new-session", "-d"];\n')
         self.passes("crates/hangar-antigravity/src/call.rs", 'args(["new-session", "-d"])\n')
         self.refused("crates/hangar-antigravity/src/other.rs", 'args(["new-session", "-d"])\n', "LANCADOR")

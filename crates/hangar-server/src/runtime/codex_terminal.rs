@@ -26,9 +26,7 @@ use super::cano_reconnect::CanoReconnect;
 /// Problema da sessão quando o app-server saiu ou mudou (`Gone`): pede a pessoa. Código já traduzido em
 /// todas as telas; o que aconteceu vai no detalhe.
 pub const DISCONNECTED:&str = "runtime_falhou";
-/// O socket de controle caiu e o ator religa ao mesmo app-server: a TUI segue respondendo, então é
-/// diagnóstico (`problem_gate::diagnostic`), nunca aviso na tela.
-pub const CONTROL_LOST:&str = "codex_control_lost";
+pub use crate::problem_gate::CODEX_CONTROL_LOST as CONTROL_LOST;
 
 #[derive(Clone,Debug,PartialEq)]
 pub struct CodexTerminalTarget {

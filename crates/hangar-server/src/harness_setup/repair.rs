@@ -1,13 +1,13 @@
 //! O conserto usa as mesmas escritas da instalação e devolve a falha da ação.
 use super::{health, health_details as details, service::Service};
 use crate::{
-    accounts::{Provider, claude_config},
+    accounts::{Provider, claude_config, runtime::AccountRuntime},
     engines::{mirrors, probe},
     orchestration::codec,
 };
 use crate::accounts::environment::AccountEnvironment;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path, time::Duration};
+use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 #[derive(Debug)]
 pub struct Failure {
     pub code: Option<&'static str>,
@@ -75,7 +75,7 @@ impl Service {
             .clone()
             .ok_or_else(|| failed("serviço de autenticação indisponível"))?;
         self.accounts
-            .propagate_device(self.runtime.clone(), invalidator, import)
+            .propagate_device(self.runtime.clone().map(|runtime| runtime as Arc<dyn AccountRuntime>), invalidator, import)
             .await
             .map_err(|e| Failure {
                 code: Some(e.code),

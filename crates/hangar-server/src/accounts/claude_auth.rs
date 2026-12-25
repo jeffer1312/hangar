@@ -108,7 +108,7 @@ impl AccountService {
         }
         Ok(())
     }
-    pub(crate) fn claude_command(&self) -> Option<tokio::process::Command> {
+    pub fn claude_command(&self) -> Option<tokio::process::Command> {
         let program = self.claude_program()?;
         let mut command = tokio::process::Command::new(&program[0]);
         command.args(&program[1..]);
@@ -116,7 +116,7 @@ impl AccountService {
     }
     /// O `claude` do `PATH` da conta como argv. No Windows a instalação pelo npm deixa no `PATH`
     /// só o `claude.cmd`: o executável fica no pacote (`bin/claude.exe`; antigo, `node` + `cli.js`).
-    pub(crate) fn claude_program(&self) -> Option<Vec<std::path::PathBuf>> {
+    pub fn claude_program(&self) -> Option<Vec<std::path::PathBuf>> {
         let path = &self
             .env
             .base
@@ -194,11 +194,11 @@ impl AccountService {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let mut tree = crate::terminal_process::CommandTree::configure(&mut command)
+        let mut tree = hangar_core::terminal_process::CommandTree::configure(&mut command)
             .map_err(|_| "cli_not_started")?;
         let mut child = command.spawn().map_err(|_| "cli_not_started")?;
         if tree.attach(&child).is_err() {
-            crate::terminal_process::finish(&mut tree).await;
+            hangar_core::terminal_process::finish(&mut tree).await;
             let _ = child.wait().await;
             // O processo já existiu: conta como CLI que rodou.
             return Err("cli_failed");
@@ -371,7 +371,7 @@ impl AccountService {
         if fs::read_to_string(&file).is_ok_and(|saved| saved == email) {
             return;
         }
-        if let Err(error) = crate::runtime::queue::atomic_write(&file, email.as_bytes()) {
+        if let Err(error) = hangar_core::fs::atomic_write(&file, email.as_bytes()) {
             tracing::warn!(code = "claude_last_email_unsaved", %error, "email da conta não foi guardado");
         }
     }
@@ -408,7 +408,7 @@ impl AccountService {
                     &tmp,
                     serde_json::to_vec_pretty(&data).map_err(std::io::Error::other)?,
                 )?;
-                let result = crate::runtime::queue::replace(&tmp, &path);
+                let result = hangar_core::fs::replace(&tmp, &path);
                 if result.is_err() {
                     let _ = fs::remove_file(tmp);
                 }
@@ -538,7 +538,7 @@ mod last_email_tests {
             else process.stdout.write(JSON.stringify(fs.existsSync(c)?{loggedIn:true,email:'work@example.test'}:{loggedIn:false}));";
         fs::write(script, source).unwrap();
         #[cfg(unix)]
-        crate::write_test_executable(&native.join("claude"), format!("#!/usr/bin/env node\n{source}"));
+        hangar_core::terminal_process::write_test_executable(&native.join("claude"), format!("#!/usr/bin/env node\n{source}"));
         #[cfg(windows)]
         fs::write(native.join("claude.cmd"), "@echo off").unwrap();
         let path = std::env::join_paths(

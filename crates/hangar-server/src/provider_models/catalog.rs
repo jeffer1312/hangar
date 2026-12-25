@@ -45,11 +45,11 @@ pub(super) fn program_from(provider: &str, environment: &[(String, String)]) -> 
     }
     #[cfg(not(unix))]
     {
-        crate::runtime::process::resolve_program(provider, environment.iter().map(|(k, v)| (k, v)))
+        hangar_core::process::resolve_program(provider, environment.iter().map(|(k, v)| (k, v)))
     }
 }
 
-pub(super) fn global_error(provider: &str, message: String, absent: bool) -> ModelError {
+pub fn global_error(provider: &str, message: String, absent: bool) -> ModelError {
     let code = format!(
         "erro_{provider}_{}",
         if absent { "ausente" } else { "list_models" }
@@ -84,7 +84,7 @@ pub(super) fn read_from<'a>(
         } else {
             vec!["--list-models"]
         };
-        let mut command = crate::terminal_input::child_command(executable.as_os_str());
+        let mut command = hangar_core::terminal_process::child_command(executable.as_os_str());
         command
             .env_clear()
             .envs(environment)
@@ -93,16 +93,16 @@ pub(super) fn read_from<'a>(
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
-        for key in crate::terminal_process::PRIVATE_ENV_KEYS {
+        for key in hangar_core::terminal_process::PRIVATE_ENV_KEYS {
             command.env_remove(key);
         }
-        let mut tree = crate::terminal_process::CommandTree::configure(&mut command)
+        let mut tree = hangar_core::terminal_process::CommandTree::configure(&mut command)
             .map_err(|e| global_error(provider, e.to_string(), false))?;
         let mut child = command
             .spawn()
             .map_err(|e| global_error(provider, e.to_string(), false))?;
         if let Err(error) = tree.attach(&child) {
-            crate::terminal_process::finish(&mut tree).await;
+            hangar_core::terminal_process::finish(&mut tree).await;
             let _ = child.wait().await;
             return Err(global_error(provider, error.to_string(), false));
         }
@@ -119,7 +119,7 @@ pub(super) fn read_from<'a>(
             let (a, b, c) = tokio::join!(
                 stdout.read_to_end(&mut out),
                 stderr.read_to_end(&mut err),
-                crate::terminal_process::leader_exited(&mut child)
+                hangar_core::terminal_process::leader_exited(&mut child)
             );
             a?;
             b?;
@@ -127,7 +127,7 @@ pub(super) fn read_from<'a>(
             Ok::<_, std::io::Error>((out, err))
         })
         .await;
-        crate::terminal_process::finish(&mut tree).await;
+        hangar_core::terminal_process::finish(&mut tree).await;
         let status = child
             .wait()
             .await

@@ -86,6 +86,13 @@ fn held(error: &io::Error) -> bool {
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic_write_inner(path,bytes, |_| Ok(()))
 }
+/// `atomic_write` que mantém o modo do arquivo de antes.
+pub fn write_preserving(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mode = fs::metadata(path).ok().map(|m| m.permissions());
+    atomic_write(path, bytes)?;
+    if let Some(mode) = mode { fs::set_permissions(path, mode)?; }
+    Ok(())
+}
 #[cfg(any(test, feature = "test-support"))]
 pub fn atomic_write_inspected(path:&Path,bytes:&[u8],before:impl FnOnce(&File)->io::Result<()>)->io::Result<()> {atomic_write_inner(path,bytes,before)}
 fn atomic_write_inner(path:&Path,bytes:&[u8],before:impl FnOnce(&File)->io::Result<()>)->io::Result<()> {

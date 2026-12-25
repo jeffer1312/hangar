@@ -22,7 +22,7 @@ impl AccountsBridge {
 /// então o Hangar não lança nada novo na conta: o `claude` de uma renovação ou janela de login que
 /// acabou de fechar, e os MCPs dele, somem sozinhos em segundos; um deles morrendo no meio da
 /// varredura deixa a leitura incompleta. Sessão é uso de verdade e recusa na hora.
-pub(crate) async fn settle_usage<F, Fut>(mut read: F, budget: Duration) -> UsageFacts
+pub async fn settle_usage<F, Fut>(mut read: F, budget: Duration) -> UsageFacts
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = UsageFacts>,

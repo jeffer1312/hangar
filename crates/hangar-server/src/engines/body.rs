@@ -1,6 +1,6 @@
 //! Validação da borda tipada original; erros mantêm ordem, localização e entrada recebida.
-use crate::http_cors::{internal_error, json_guarded};
-use crate::orchestration::{body, codec};
+use hangar_core::http_cors::{internal_error, json_guarded};
+use hangar_core::orq_codec::{body, codec};
 use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
@@ -149,7 +149,7 @@ fn text_error(field: Field, value: &Value, location: Vec<Value>) -> Option<Value
 pub fn typed(schema: Schema, bytes: &[u8], headers: &HeaderMap) -> Result<Value, Response> {
     let value = if bytes.is_empty() {
         Value::Null
-    } else if crate::http_body_input::is_json(headers) {
+    } else if hangar_core::http_body_input::is_json(headers) {
         body::parse(bytes).map_err(|(status, error)| json_guarded(status, error))?
     } else {
         Value::String(

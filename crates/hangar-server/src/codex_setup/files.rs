@@ -22,6 +22,8 @@ mod contract_tests;
 
 pub use hangar_codex_instructions::Error;
 pub use hangar_codex_instructions::files::{object, read};
+use crate::accounts::integration_lock::restricted_directory;
+pub use crate::accounts::integration_lock::{ExclusiveGuard, exclusive};
 pub(super) use hangar_codex_instructions::projects::matches_json_record;
 pub fn bytes(data: &Value) -> Result<Vec<u8>, Error> {
     let text = crate::orchestration::codec::dumps_indented_utf8(data,2).map_err(|error|Error::Invalid(error.into()))?;
@@ -33,20 +35,6 @@ pub fn hash(raw: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-fn restricted_directory(path: &Path) -> Result<(), Error> {
-    if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
-        Err(error) => Err(error.into()),
-    }
 }
 pub fn backup(path: &Path, raw: &[u8], root: &Path) -> Result<(), Error> {
     restricted_directory(root)?;
@@ -159,30 +147,6 @@ pub fn transform(
         "Arquivo continua mudando: {}; tentar novamente",
         path.file_name().unwrap_or_default().to_string_lossy()
     )))
-}
-pub struct ExclusiveGuard {
-    file: fs::File,
-}
-impl Drop for ExclusiveGuard {
-    fn drop(&mut self) {
-        // Fechar só o descritor mantém a trava quando um filho herdou a referência.
-        if let Err(error) = self.file.unlock() {
-            tracing::warn!(
-                code = "codex_integration_unlock_failed",
-                io_kind = ?error.kind(),
-                "não foi possível liberar a trava da integração; o descritor será fechado"
-            );
-        }
-    }
-}
-pub async fn exclusive(path: &Path) -> Result<ExclusiveGuard, Error> {
-    restricted_directory(
-        path.parent()
-            .ok_or_else(|| Error::Invalid("lock sem diretório".into()))?,
-    )?;
-    Ok(ExclusiveGuard {
-        file: hangar_core::fs::lock_exclusive(path).await?,
-    })
 }
 pub fn remap(value: &Value, old: &Path, new: &Path) -> Value {
     match value {

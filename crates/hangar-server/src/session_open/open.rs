@@ -1062,7 +1062,7 @@ fn write_record(host: &dyn OpenHost, spec: &SessionSpec, diary: &mut Diary, stag
 }
 
 fn forget_record(host: &dyn OpenHost, key: &str) {
-    if let Err(error) = super::record::remove(host.home(), key) {
+    if let Err(error) = super::remove_record(host.home(), key) {
         tracing::warn!(kind = ?error.kind(), "registro da abertura que não nasceu ficou para trás");
     }
 }
@@ -1335,7 +1335,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
         }
         let undone = match &previous {
             Some(previous) => super::record::write(host.home(), previous),
-            None => super::record::remove(host.home(), &spec.key),
+            None => super::remove_record(host.home(), &spec.key),
         };
         if let Err(error) = undone {
             tracing::warn!(kind = ?error.kind(), "registro da abertura que não nasceu não voltou ao de antes");

@@ -1,5 +1,4 @@
 //! O preparo conserva a guarda até as operações nativas terminarem, mesmo sem o chamador.
-mod native;
 use super::{
     AccountKey, AccountService, GuardMode, Provider,
     bridge::AccountsBridge,
@@ -24,33 +23,6 @@ pub trait CodexSetup: Send + Sync {
     fn trust_project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>>;
     /// Uma abertura passou: a manutenção ao fundo confere se a fonte mudou.
     fn wake(&self) {}
-}
-impl CodexSetup for crate::codex_setup::service::Service {
-    fn update(self: Arc<Self>, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>> {
-        Box::pin(async move {
-            match self.update_and_wait("account_prepare", force).await {
-                Ok(source) => Ok(source),
-                Err(error) => match self.status() {
-                    Ok(source) if matches!(source["estado"].as_str(), Some("erro" | "parcial" | "indisponivel")) => Ok(source),
-                    _ => Err(error),
-                },
-            }
-        })
-    }
-    fn repair(self: Arc<Self>, account: Account) -> futures_util::future::BoxFuture<'static, Result<Option<bool>, String>> {
-        Box::pin(async move { self.repair_account(account, false).await })
-    }
-    fn project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
-        Box::pin(async move { self.prepare_project(&account.home, Path::new(&cwd)).await })
-    }
-    fn status(&self) -> Result<Value, String> { crate::codex_setup::service::Service::status(self) }
-    fn inherit(self: Arc<Self>, account: Account, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>> {
-        Box::pin(async move { Ok(native::inherit(&self.accounts, &account, force).await) })
-    }
-    fn trust_project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
-        Box::pin(async move { native::pretrust(&self.accounts, &account, &cwd).await })
-    }
-    fn wake(&self) { self.wake.notify_one(); }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -157,7 +129,7 @@ impl AccountService {
     }
 
     /// Algum preparo desta conta já terminou; falha e rodada em andamento não desfazem isso.
-    pub(crate) fn prepared(account: &Account) -> bool {
+    pub fn prepared(account: &Account) -> bool {
         account.home.join(PREPARED_MARKER).is_file()
     }
 
@@ -191,7 +163,7 @@ impl AccountService {
     }
     pub(crate) fn persist(path: &Path, value: &Value) -> Result<(), AccountError> {
         // A publicação atômica usa o mesmo volume e não remove o lock de existência.
-        crate::runtime::queue::atomic_write(path, value.to_string().as_bytes())
+        hangar_core::fs::atomic_write(path, value.to_string().as_bytes())
             .map_err(|_| AccountError::io())
     }
     fn clear_force(&self, key: &AccountKey) -> Result<(), AccountError> {
@@ -201,7 +173,7 @@ impl AccountService {
             Err(_) => Err(AccountError::io()),
         }
     }
-    pub(crate) fn stored_status(&self, account: &Account, key: &AccountKey) -> Value {
+    pub fn stored_status(&self, account: &Account, key: &AccountKey) -> Value {
         let Ok(state) = hangar_codex_account_sync::state_file(&self.env.home, &account.home) else {
             return failed("codex_account_state_invalid");
         };
@@ -292,7 +264,7 @@ impl AccountService {
                     let gate = service.preparation_gate(&key);
                     let serial = gate.lock().await;
                     // A ausência da tarefa após reinício não confirma efeitos da operação anterior.
-                    let integration = crate::codex_setup::files::exclusive(&account.home.join(".hangar-integracao.lock")).await;
+                    let integration = super::integration_lock::exclusive(&account.home.join(".hangar-integracao.lock")).await;
                     let result = if integration.is_ok() { failed("account_prepare_interrupted") }
                         else { failed("account_prepare_state_failed") };
                     let result =
@@ -334,7 +306,7 @@ impl AccountService {
         Ok(self.preparation_status(account, &bridge).await)
     }
     /// Até quando esperar a guarda exclusiva: a manutenção ao fundo não é motivo de recusa.
-    pub(crate) fn background_deadline(&self, key: &AccountKey) -> std::time::Instant {
+    pub fn background_deadline(&self, key: &AccountKey) -> std::time::Instant {
         let background = self.preparations.lock().unwrap().get(key).is_some_and(|state| state.running && state.background);
         std::time::Instant::now() + if background { BACKGROUND_WAIT } else { Duration::ZERO }
     }
@@ -479,7 +451,7 @@ impl AccountService {
         // Sem o portão nem a trava da integração: uma rodada ao fundo não segura a abertura.
         if Self::prepared(account) {
             let (account_home, home, directory) = (account.clone(), account.home.clone(), cwd.clone());
-            tokio::task::spawn_blocking(move || crate::session_open::codex::pretrust(&home, &directory))
+            tokio::task::spawn_blocking(move || super::codex_trust::pretrust(&home, &directory))
                 .await
                 .map_err(|_| AccountError::io())?;
             let setup = self.codex_preparation_service()?;
@@ -524,7 +496,7 @@ impl AccountService {
     /// servidor, e a resposta e o log levam o motivo de uma falha, o mesmo que o comando mostra. Bloqueante.
     pub fn seed_claude(&self, path: &Path) -> Result<(), AccountError> {
         let outcome = super::claude_config::seed(&self.env.home, Some(self.env.default_claude_json().as_path()), path);
-        crate::diag::record_blocking(crate::diag::diary_dir_in(&self.env).as_deref(), &outcome.diary, "conta");
+        hangar_core::diag::record_blocking(hangar_core::diag::diary_dir_in(&self.env).as_deref(), &outcome.diary, "conta");
         outcome.result.map(drop).map_err(|error| {
             tracing::warn!(%error, "o preparo da conta Claude falhou");
             AccountError::new(500, "account_prepare_failed", format!("não foi possível preparar a conta: {}", error.cause()), json!({}))
@@ -551,7 +523,7 @@ impl AccountService {
                 if previous.key != key || previous.account_id != account.id {
                     return Err(AccountError::io());
                 }
-                let _integration = crate::codex_setup::files::exclusive(&account.home.join(".hangar-integracao.lock"))
+                let _integration = super::integration_lock::exclusive(&account.home.join(".hangar-integracao.lock"))
                     .await.map_err(|_| AccountError::io())?;
                 std::fs::remove_file(&path).map_err(|_| AccountError::io())?;
             }
