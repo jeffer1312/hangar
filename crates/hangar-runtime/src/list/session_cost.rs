@@ -24,7 +24,7 @@ struct Entry {
     busy: bool,
     /// Depois de uma falha (índice ainda não pronto, SQLite ocupado), a próxima tentativa só a partir daqui.
     retry_at: Option<std::time::Instant>,
-    /// Quando `cost` foi calculado: a tarifa muda sem o transcript mudar, e a conta volta depois de `RATES_AGE`.
+    /// Quando `cost` foi calculado.
     computed_at: Option<std::time::Instant>,
     /// A versão da pasta dos subagentes e os arquivos listados nela.
     listed: Option<(Option<FileKey>, Vec<PathBuf>)>,
@@ -37,7 +37,10 @@ pub(crate) struct SessionCosts {
 }
 
 const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+/// A tarifa muda sem o transcript mudar.
 const RATES_AGE: std::time::Duration = std::time::Duration::from_secs(600);
+/// Sessão trabalhando grava o transcript sem parar, e cada conta reescreve as linhas dele no índice.
+const GROWTH_AGE: std::time::Duration = std::time::Duration::from_secs(15);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
@@ -98,6 +101,10 @@ impl SessionCosts {
 
     /// `whole`: a rodada inteira, que também esquece os transcripts que saíram da lista.
     pub(crate) fn fill(&self, rows: &mut [SessionRow], whole: bool) {
+        self.fill_at(rows, whole, std::time::Instant::now());
+    }
+
+    fn fill_at(&self, rows: &mut [SessionRow], whole: bool, now: std::time::Instant) {
         let Some(jobs) = self.jobs.get() else { return };
         let jobs = lock(jobs);
         let mut entries = lock(&self.entries);
@@ -115,8 +122,12 @@ impl SessionCosts {
                 live.insert(transcript);
                 continue;
             }
-            let waiting = entry.retry_at.is_some_and(|at| std::time::Instant::now() < at);
-            let stale = entry.done.as_ref() != Some(&version) || entry.computed_at.is_none_or(|at| at.elapsed() >= RATES_AGE);
+            let waiting = entry.retry_at.is_some_and(|at| now < at);
+            // O transcript que parou antes do prazo segue diferente de `done`: a rodada seguinte a ele pede a conta final.
+            // Sem valor anterior para mostrar, a primeira resposta da sessão não espera.
+            let limit = if entry.done.as_ref() == Some(&version) { RATES_AGE }
+                else if entry.cost.is_some() { GROWTH_AGE } else { std::time::Duration::ZERO };
+            let stale = entry.computed_at.is_none_or(|at| now.saturating_duration_since(at) >= limit);
             if stale && !entry.busy && !waiting && jobs.send((transcript.clone(), version)).is_ok() {
                 entry.busy = true;
             }
@@ -157,9 +168,7 @@ mod tests {
         }}).to_string()).unwrap();
         let transcript = dir.path().join("projects/-repo/s1.jsonl");
         std::fs::create_dir_all(dir.path().join("projects/-repo/s1/subagents")).unwrap();
-        std::fs::write(&transcript, assistant("a", json!({"input_tokens": 1_000_000, "output_tokens": 0}))).unwrap();
-        std::fs::write(dir.path().join("projects/-repo/s1/subagents/agent-x.jsonl"),
-            assistant("b", json!({"input_tokens": 0, "output_tokens": 1_000_000}))).unwrap();
+        std::fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
         let collector = Arc::new(Collector::new(dir.path().join("index"), pricing, dir.path().join("areas.json"), Arc::new(NoScopes)));
 
         let costs = SessionCosts::default();
@@ -170,6 +179,15 @@ mod tests {
         let (computed, done) = mpsc::channel();
         costs.bind_notifying(collector, Some(computed));
         costs.fill(&mut rows, true);
+        done.recv().expect("a thread da conta terminou sem guardar");
+        let asked = || lock(&costs.entries)[transcript.to_str().unwrap()].busy;
+        let due = || lock(&costs.entries)[transcript.to_str().unwrap()].computed_at.unwrap() + GROWTH_AGE;
+
+        std::fs::write(&transcript, assistant("a", json!({"input_tokens": 1_000_000, "output_tokens": 0}))).unwrap();
+        std::fs::write(dir.path().join("projects/-repo/s1/subagents/agent-x.jsonl"),
+            assistant("b", json!({"input_tokens": 0, "output_tokens": 1_000_000}))).unwrap();
+        // No instante da conta anterior: sem custo ainda, a primeira resposta não espera o prazo.
+        costs.fill_at(&mut rows, true, due() - GROWTH_AGE);
         assert_eq!(rows[0].cost_usd, None, "a conta não roda na rodada");
         done.recv().expect("a thread da conta terminou sem guardar");
         costs.fill(&mut rows, true);
@@ -179,7 +197,9 @@ mod tests {
         let mut grown = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
         std::io::Write::write_all(&mut grown, assistant("c", json!({"input_tokens": 1_000_000, "output_tokens": 0})).as_bytes()).unwrap();
         drop(grown);
-        costs.fill(&mut rows, true);
+        costs.fill_at(&mut rows, true, due() - std::time::Duration::from_millis(1));
+        assert!(!asked(), "o transcript cresceu, mas a conta anterior é recente");
+        costs.fill_at(&mut rows, true, due());
         assert_eq!(rows[0].cost_usd, Some(30.0), "até a conta nova, o valor anterior");
         done.recv().expect("a thread da conta terminou sem guardar");
         costs.fill(&mut rows, true);
@@ -189,7 +209,7 @@ mod tests {
         std::io::Write::write_all(&mut unpriced, format!("{}\n", json!({"type": "assistant", "timestamp": "2026-10-01T12:00:00Z",
             "requestId": "d", "message": {"id": "d", "model": "modelo-sem-tarifa", "usage": {"input_tokens": 10}}})).as_bytes()).unwrap();
         drop(unpriced);
-        costs.fill(&mut rows, true);
+        costs.fill_at(&mut rows, true, due());
         done.recv().expect("a thread da conta terminou sem guardar");
         costs.fill(&mut rows, true);
         assert_eq!(rows[0].cost_usd, Some(35.0), "modelo sem tarifa não apaga o custo");

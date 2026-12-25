@@ -284,6 +284,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Fim de turno do loop e do `then`, e a retomada na subida, releem a lista que falhou (2 s dobrando até
   60 s) enquanto houver loop ativo ou vínculo; transição nova da sessão cancela, para não dar duas voltas.
   Medidas em [plataforma.md](#lista-do-dono-no-hangar-server).
+- **O custo do Claude na linha da lista é refeito no máximo a cada 15 s enquanto o transcript cresce, e o índice de
+  custos reaproveita a conexão SQLite.** Quem pede a conta final é o tique da lista, sem temporizador próprio. A conexão
+  guardada sai antes de apagar os arquivos do índice e não volta de operação com erro.
+  [Medição](#custo-na-linha-da-lista-sem-reabrir-o-índice-25122026).
 - **Ajuste do servidor que não se leu é lido de novo.** `AppState::settings_snapshot` guarda só a leitura
   boa (a da vida do servidor); a subida insiste até 3 s antes dos serviços que nascem dela uma vez só.
 - **A porta privada de loopback do Rust mora no mesmo processo**, anunciada na saúde somente como
@@ -10971,6 +10975,40 @@ confiança 0,7 e até seis por conversa. O código do Hangar é próprio. O que 
 Padrão: DeepSeek Flash pela OpenRouter, com provedor pelo menor preço e raciocínio desligado, e teto de US$ 5 por mês. O teto
 só existe na OpenRouter: conta de assinatura não tem custo em dólar. Por isso "O mesmo de Quem anota" só vale com conta: na API
 paga o gasto não chegaria ao teto.
+
+## Custo na linha da lista sem reabrir o índice (25/12/2026)
+
+Com cerca de 4 sessões Claude trabalhando, a thread `lista-custo` gastou 10,4% e 7,3% de um núcleo e gravou 6,9 e 5,4 MB/s,
+em duas janelas de 60 s (`/proc/<pid>/task/*/{stat,io}` da thread, diferença entre o começo e o fim). O `-wal` do índice
+renasceu 724 vezes em 30 s. Eram duas causas:
+
+- **A conta era pedida de novo a cada crescimento** do transcript ou de um subagente, e ela passa por todos os arquivos da
+  sessão. Agora espera 15 s desde a última conta pronta, salvo quando ela ainda não deu valor. O transcript que para antes
+  do prazo continua diferente da versão contada, e o tique de 1,5 s da lista pede a conta final na primeira volta depois dele.
+- **Cada operação do índice abria e fechava uma conexão**, e fechar a última faz checkpoint e apaga o WAL. Num script Python
+  que repete o ciclo sobre uma cópia do índice, manter a conexão levou de cerca de 545 para 40 KB gravados e de 10–12 para
+  1 ms por arquivo. O `Index` guarda uma conexão entre operações; a operação simultânea abre a própria. Descartado: fechar
+  sem checkpoint (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`), porque cada abertura relê o WAL inteiro. Noutra rodada do mesmo ciclo
+  (300 gravações sobre 60 transcripts recentes), abrir e fechar deu 455 KB e 19,7 ms por arquivo, sem checkpoint 972 KB e
+  30,9 ms, e a conexão mantida 69 KB e 1,3 ms.
+
+A conexão guardada só é usada se o arquivo do índice for o mesmo visto antes de ela abrir e o esquema for o desta versão. Senão
+ela fecha, e a operação abre o arquivo que estiver no caminho, sem apagar nada: outro processo pode ter acabado de recriar o
+índice. Com o arquivo trocado ou esvaziado, ela fecha sem checkpoint, para não gravar nele o WAL antigo. No Windows, a pasta
+do índice não pode mais ser apagada com o servidor ligado.
+
+**Medido com o código do `hangar-costs` em release**, sobre cópia do índice e de quatro transcripts reais (26 a 64 MB, 129
+subagentes): 60 s simulados, com uma linha por segundo em cada um e a lista a cada 1,5 s. São três rodadas; a tabela traz a
+mediana.
+
+| Versão | Contas | CPU | Gravado |
+|---|---:|---:|---:|
+| Antes | 160 | 2.480 ms | 447,2 MB |
+| Só a conexão mantida | 160 | 490 ms | 25,9 MB |
+| Conexão mantida e espera de 15 s | 16 | 50 ms | 2,8 MB |
+
+Os custos no começo e no fim saíram idênticos nas nove rodadas. A espera de 15 s entrou como intervalo do programa de medição,
+não pela thread da lista. O ganho no servidor em uso não foi medido.
 
 ## Aviso que não pede ação não acorda a sessão (25/12/2026)
 
