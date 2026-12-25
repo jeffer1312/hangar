@@ -58,12 +58,9 @@ def pin_artifacts(records, source_target, target_dir, workspace):
     source_target, target_dir, workspace = (Path(path).resolve() for path in (source_target, target_dir, workspace))
     copies, servers, libraries = {}, [], []
 
-    def in_target(path):
-        return Path(path).resolve().is_relative_to(source_target)
-
     def source(path):
         path = Path(path).resolve(strict=True)
-        if not in_target(path):
+        if not path.is_relative_to(source_target):
             raise ValueError("cargo_artifact_outside_target")
         return path
 
@@ -83,9 +80,9 @@ def pin_artifacts(records, source_target, target_dir, workspace):
             if Path(record["manifest_path"]).resolve() != workspace / "hangar-auth/Cargo.toml":
                 raise ValueError("auth_artifact_from_other_workspace")
             for filename in record["filenames"]:
-                # Só como dependência ela fica no build-dir, sem par a publicar.
-                if Path(filename).suffix in {".so", ".dylib", ".dll"} and in_target(filename):
-                    libraries.append((record, source(filename)))
+                # Só como dependência ela fica fora do target; quem forma par é a seleção abaixo.
+                if Path(filename).suffix in {".so", ".dylib", ".dll"}:
+                    libraries.append((record, Path(filename).resolve()))
 
     pairs = []
     for record, executable, destination in servers:

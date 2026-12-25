@@ -1451,8 +1451,8 @@ Com o cache aquecido e o diretório final separado, o script publicou o par na w
   executável antes de ele rodar. Nesse caso os testes ficam dentro da trava, como antes.
 - **Publicação.** O par `hangar-server`/`hangar-auth` sai depois de compilar, antes dos testes: teste
   falho não segura mais a cópia, que é a do código atual.
-- **Biblioteca que é só dependência (25/12/2026).** Com o cache das worktrees, o `hangar-auth` compilado só como
-  dependência (`--lib`, crate pequeno) fica no build-dir, fora do target. A publicação saía com
+- **Biblioteca que é só dependência (25/12/2026).** O Cargo só leva ao target a `cdylib` pedida na linha de
+  comando; com o cache das worktrees, o `hangar-auth` compilado como dependência fica no build-dir. A publicação saía com
   `cargo_artifact_outside_target` e, como passou a vir antes dos testes, eles não rodavam: 109 comandos `test` de 15 a
   17/12 terminaram assim, 74 deles sem `--no-run`. Agora essa biblioteca é ignorada; servidor sem a biblioteca do próprio
   target continua falhando com `auth_library_missing_from_build`.

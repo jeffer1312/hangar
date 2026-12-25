@@ -340,7 +340,7 @@ class CargoPinnedTests(unittest.TestCase):
                 result = subprocess.run(
                     ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
                     cwd=root,
-                    env={**environment, "FAKE_WRONG": wrong},
+                    env={**environment, "FAKE_WRONG": wrong, "FAKE_DEPENDENCY_LIBRARY": "1"},
                     capture_output=True,
                     text=True,
                 )
