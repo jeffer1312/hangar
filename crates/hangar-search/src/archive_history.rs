@@ -250,7 +250,7 @@ pub async fn history(State(host): State<Arc<dyn Host>>, ConnectInfo(peer): Conne
                     }
                     serde_json::to_vec(&payload)
                 } else {
-                    serde_json::to_vec(&evs)
+                    serde_json::to_vec(&hangar_transcript::wire::clip_page(evs))
                 };
                 match encoded {
                     Ok(body) => Outcome::Done(([(header::CONTENT_TYPE, "application/json")], body).into_response()),

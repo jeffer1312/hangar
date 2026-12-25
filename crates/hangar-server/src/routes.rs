@@ -2063,7 +2063,7 @@ pub(crate) async fn history(
             }
         };
         let Some(events) = cut.apply(events, limit) else { return history_cursor_missing(req.headers()) };
-        let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(events));
+        let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(crate::transcript::wire::clip_page(events)));
         cors(req.headers(), response.headers_mut());
         if let Some(mark) = cut.mark() { mark_history_page(req.headers(), response.headers_mut(), mark); }
         return response;
@@ -2107,7 +2107,7 @@ pub(crate) async fn history(
         }
         tail::log_skipped(&log_name, skipped);
         let Some(evs) = cut.apply(evs, limit) else { return Ok(None) };
-        Ok(Some((etag, Some(serde_json::to_vec(&evs)?))))
+        Ok(Some((etag, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(evs))?))))
     })
     .await;
     let (etag, body) = match done {

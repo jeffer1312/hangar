@@ -342,7 +342,7 @@ fn read(path: &Path, identity: &Identity, tail: usize, events: usize) -> Option<
     out.insert("state".into(), json!(parsed.state));
     out.insert("endedAt".into(), json!(parsed.ended));
     if events > 0 {
-        out.insert("events".into(), json!(parsed.events.iter().skip(parsed.events.len().saturating_sub(events)).collect::<Vec<_>>()));
+        out.insert("events".into(), json!(parsed.events.iter().skip(parsed.events.len().saturating_sub(events)).cloned().map(crate::transcript::wire::clip_for_wire).collect::<Vec<_>>()));
     }
     Some(out)
 }
