@@ -407,7 +407,7 @@ def build(out: pathlib.Path) -> list[pathlib.Path]:
     )
     # referência local quebrada vira 404 no ar; o deploy.sh roda o build, então falha aqui
     missing = []
-    for page in pages + [out / "privacidade.html", out / "privacy.html", out / "gratis.html"]:
+    for page in sorted(out.rglob("*.html")):
         for ref in re.findall(r'(?:src|href|poster|data-src|data-poster)="(/[^"#]*)"', page.read_text(encoding="utf-8")):
             target = out / ref.lstrip("/")
             if ref.endswith("/"):
