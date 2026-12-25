@@ -73,11 +73,16 @@ OTA não renova o perfil Apple gratuito de 7 dias: a assinatura ainda precisa se
   `VERSION` da raiz. Muda à mão, quando a loja exige uma maior.
 - Número do build (Android `versionCode`, iOS `buildNumber`) mora no servidor EAS
   (`appVersionSource: remote`) e sobe sozinho a cada build `preview` (`autoIncrement`). Android só
-  instala por cima um APK com o mesmo pacote (`com.hangar.mobile`), a mesma assinatura e número
+  instala por cima um APK com o mesmo pacote (`br.dev.hangar`), a mesma assinatura e número
   igual ou maior.
 - A tela Sobre não mostra o número do build: para saber qual binário está instalado, compare
   `appBuildVersion`/`gitCommitHash` do `eas build:list` com
-  `adb shell dumpsys package com.hangar.mobile | grep version`.
+  `adb shell dumpsys package br.dev.hangar | grep version`.
+- O pacote Android é `br.dev.hangar`, e o iOS continua `com.hangar.mobile`: o `com.hangar.mobile` da Play
+  nasceu em conta pessoal e herdou a exigência de 14 dias de teste fechado mesmo depois de transferido para a
+  conta da empresa, e um pacote nunca pode ser reaproveitado na Play. O `runtimeVersion` não subiu na
+  troca: o JS é o mesmo, e o app antigo segue recebendo OTA. Quem tem o APK antigo instalado não recebe o
+  novo por cima: o `br.dev.hangar` entra como um segundo app, sem os dados do primeiro.
 - Não troque o `package`/`bundleIdentifier` para instalar "ao lado": vira outro app, sem os dados.
 
 ```bash
@@ -113,7 +118,10 @@ build identifica o HEAD e, sozinho, não identifica alterações locais enviadas
 ```
 
 - **Android**: o keystore mora no servidor Expo e as builds `preview` reutilizam o mesmo, o que
-  mantém a atualização por cima. Não há keystore no repositório; não gere outro.
+  mantém a atualização por cima. Não há keystore no repositório; não gere outro. O `br.dev.hangar`
+  tem keystore próprio, criado pelo EAS no primeiro build dele, e a chave FCM V1 de push
+  (`hangar-fcm@hangar-app-push`) ligada nas credenciais desse pacote; o `GOOGLE_SERVICES_JSON` do EAS
+  traz os dois pacotes.
 - **iOS**: precisa de conta Apple Developer ligada ao projeto EAS, certificado de distribuição e
   perfil ad hoc com o UDID de cada iPhone (`eas device:create`). Criar essas credenciais exige
   login Apple interativo: `(cd mobile && EXPO_NO_CAPABILITY_SYNC=1 eas credentials --platform ios)`, ou o `eas build` acima

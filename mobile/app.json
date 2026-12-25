@@ -49,7 +49,7 @@
       }
     },
     "android": {
-      "package": "com.hangar.mobile",
+      "package": "br.dev.hangar",
       "intentFilters": [
         {
           "action": "VIEW",
