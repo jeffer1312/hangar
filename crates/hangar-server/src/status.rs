@@ -671,7 +671,7 @@ impl Live {
         let supervisor = &self.st.connect_supervisor;
         let mut connect = supervisor.status();
         if !supervisor.linked_hint() { connect.error = None; }
-        let keyring_locked = match self.st.list.keyring.current() {
+        let keyring_locked = match self.st.hub.keyring.current() {
             crate::keyring::KeyringState::Locked => Some(true),
             crate::keyring::KeyringState::Unlocked => Some(false),
             crate::keyring::KeyringState::Absent => None,

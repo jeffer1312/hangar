@@ -63,7 +63,7 @@ fn mine(row: &SessionRow) -> bool {
 }
 
 async fn key_of(st: &AppState, row: &SessionRow) -> String {
-    crate::session_description::row_key(&st.list.env().mux, row).await.unwrap_or_else(|| format!("n:{}", row.name))
+    crate::session_description::index::row_key(&st.list.env().mux, row).await.unwrap_or_else(|| format!("n:{}", row.name))
 }
 
 async fn keyed(st: &AppState, night: Option<&Night>, rows: &[SessionRow]) -> Vec<(String, SessionRow)> {

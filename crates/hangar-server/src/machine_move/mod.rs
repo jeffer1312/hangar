@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::session_open::OpenError;
 
-pub mod guard;
+pub use hangar_runtime::machine_move::guard;
 pub mod incoming;
 pub mod outgoing;
 pub mod preview;

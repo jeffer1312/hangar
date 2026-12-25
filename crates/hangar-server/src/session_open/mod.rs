@@ -1,63 +1,26 @@
 //! Abertura de sessão única: `SessionOpenRequest` (o pedido no fio, o `CreateBody` do Python mais
 //! `inherit`) → `resolve_open()` → `SessionSpec` (tudo decidido, gravado por sessão). Reabrir é o
 //! spec gravado ⊕ `SessionChange`. Spec: `docs/specs/2026-10-15-unified-session-open.md`.
-pub use hangar_session_base::session_open::{record, terminal};
-pub mod adopt;
-pub mod agents;
+//! A resolução, o preparo e a subida moram no `hangar-runtime`; aqui ficam as rotas, a CLI e o vínculo com a criadora.
+pub use hangar_runtime::session_open::*;
 pub mod archive;
 pub mod baton;
 #[cfg(test)]
 pub(crate) mod cases;
-pub mod claude;
 pub mod cli;
-pub mod codex;
 #[cfg(all(test, target_os = "linux"))]
 mod contract;
-pub mod facts;
 pub mod fallen;
-pub mod fallen_store;
 pub mod legacy_restore;
-pub mod local;
-pub mod open;
-pub mod opencode;
-pub mod orphans;
-/// Reúne as regras que o servidor usa na abertura e em seus demais fluxos.
-pub mod resolve {
-    pub use hangar_session_open_policy::{
-        CodexCatalogError, CodexLogin, CreatorFacts, OpenCaller, OpenFacts, ProviderCatalog, Resolved,
-        ServerDefaults, choose_provider, resolve_open,
-    };
-
-    pub(crate) use hangar_session_open_policy::{
-        creator_codex_mode, creator_mode, fit_name, folder_pattern, valid_model,
-    };
-    #[cfg(test)]
-    pub(crate) use hangar_session_open_policy::folder_base;
-}
+pub mod opencode_terminal;
 pub mod restore;
-pub mod restore_snapshot;
 pub mod server;
 #[cfg(test)]
 mod kimi_permission_tests;
 #[cfg(test)]
 mod tests;
 
-pub use resolve::{OpenCaller, OpenFacts, Resolved, resolve_open};
 pub use server::create;
-
-pub use hangar_session_open_policy::{
-    Account, AccountSource, AgentProvider, BenchEnv, ChangeReason, ClaudeCustomizations, OpenError,
-    PermissionMode, SPEC_VERSION, ServiceTier, SessionChange, SessionOpenRequest, SessionSpec,
-    Surface, WorktreeSpec,
-};
-
-/// Apaga o registro e, com ele fora, a descrição e a sugestão de nome guardadas em memória.
-pub(crate) fn remove_record(home: &std::path::Path, key: &str) -> std::io::Result<()> {
-    record::remove(home, key)?;
-    crate::session_description::forget(home, key);
-    crate::dictation::rename_suggestion::forget(home, key);
-    Ok(())
-}
 
 /// O vínculo, decidido antes de abrir; `Err` recusa a abertura. Só o `link: true` acusa a ligação que não cabe.
 pub(crate) fn link_plan(request: &SessionOpenRequest, caller: &OpenCaller) -> Result<LinkPlan, OpenError> {
