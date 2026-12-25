@@ -1701,7 +1701,7 @@ impl NewSession {
             }
             // Plugins e skills mexidos nesta tela também são escolha: a tarefa nova os guarda.
             if self.scheduled_original.is_none() && self.customization_payload().is_some() { changed.insert("claude_customizations"); }
-            if self.scheduled_original.is_none() && (scheduled_launch::pins_provider(&changed) || self.provider_touched || self.task_agent_known()) {
+            if self.scheduled_original.is_none() && (self.provider_touched || self.task_agent_known()) {
                 changed.insert("provider");
             }
             let launch = scheduled_launch::merge(self.scheduled_original.as_ref(), self.open_body("", &cwd, "", cx), &changed);

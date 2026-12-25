@@ -17,14 +17,9 @@ pub(super) fn switch_provider(changed: &mut HashSet<&'static str>, editing: bool
     if editing { changed.extend(provider_fields()); return; }
     // A escolha feita no provedor anterior não vale no novo; pasta, Jev e modos valem em todos. O Fast segue na tela
     // depois da troca, e a abertura o deixa vazio onde ele não vale.
-    changed.retain(|key| any_provider(key));
+    changed.retain(|key| matches!(*key, "cwd" | "jev" | "headless" | "read_only" | "service_tier"));
     changed.insert("provider");
 }
-
-fn any_provider(key: &str) -> bool { matches!(key, "cwd" | "jev" | "headless" | "read_only" | "service_tier") }
-
-/// Conta, modelo e afins só valem no agente em que a pessoa os escolheu.
-pub(super) fn pins_provider(changed: &HashSet<&'static str>) -> bool { changed.iter().any(|key| !any_provider(key)) }
 
 pub(super) fn merge(
     original: Option<&Value>,
@@ -46,9 +41,11 @@ pub(super) fn merge(
             }
             Value::Object(result)
         }
-        // Tarefa nova: a pasta e o que a pessoa escolheu.
+        // Tarefa nova: só a pasta e o que a pessoa escolheu; opção de um provedor leva o provedor junto.
         None => {
-            let keep = |key: &str| key == "cwd" || changed.contains(key);
+            // Sem terminal só vale no Claude e no Codex: conta como opção do provedor.
+            let provider_bound = changed.iter().any(|key| !matches!(*key, "cwd" | "provider" | "jev" | "read_only"));
+            let keep = |key: &str| key == "cwd" || changed.contains(key) || (key == "provider" && provider_bound);
             Value::Object(current.as_object().into_iter().flatten().filter(|(key, _)| keep(key)).map(|(k, v)| (k.clone(), v.clone())).collect())
         }
     };
@@ -60,7 +57,7 @@ pub(super) fn merge(
 
 #[cfg(test)]
 mod tests {
-    use super::{merge, pins_provider, provider_fields, switch_provider};
+    use super::{merge, provider_fields, switch_provider};
     use serde_json::json;
     use std::collections::HashSet;
 
@@ -125,14 +122,15 @@ mod tests {
         );
     }
 
-    /// Conta, modelo e modo que a tela só mostrou continuam do servidor; o modelo escolhido leva junto o agente dele.
+    /// Tarefa nova guarda só o que a pessoa escolheu: o padrão que a tela mostrou é decidido pelo servidor a cada rodada.
     #[test]
-    fn a_new_template_keeps_only_the_choices() {
+    fn a_new_template_does_not_freeze_what_the_screen_showed() {
         let current = json!({"cwd":"/workspace/app", "provider":"codex", "model":"gpt", "effort":"high", "headless":true, "jev":false});
         assert_eq!(merge(None, current.clone(), &HashSet::new()), json!({"cwd":"/workspace/app"}));
-        assert_eq!(merge(None, current, &HashSet::from(["headless"])), json!({"cwd":"/workspace/app", "headless":true}));
-        assert!(!pins_provider(&HashSet::from(["cwd", "headless", "jev"])));
-        assert!(pins_provider(&HashSet::from(["cwd", "model"])));
+        // Modelo só existe no provedor mostrado: escolher um fixa o provedor junto.
+        assert_eq!(merge(None, current.clone(), &HashSet::from(["model"])), json!({"cwd":"/workspace/app", "provider":"codex", "model":"gpt"}));
+        // Sem terminal só vale no Claude e no Codex: escolher o modo fixa o provedor mostrado.
+        assert_eq!(merge(None, current, &HashSet::from(["headless"])), json!({"cwd":"/workspace/app", "provider":"codex", "headless":true}));
     }
 
     /// Na tarefa nova, o que a tela preencheu no provedor novo e o que a pessoa escolheu no anterior não viram escolha.
