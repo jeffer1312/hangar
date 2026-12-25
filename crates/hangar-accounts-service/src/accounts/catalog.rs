@@ -45,7 +45,7 @@ pub struct AccountService {
     pub codex_setup: std::sync::Arc<std::sync::Mutex<Option<std::sync::Weak<dyn super::preparation::CodexSetup>>>>,
     /// Tabela de processos da varredura de uso das contas; `None` é a da máquina.
     #[doc(hidden)]
-    pub process_view: Option<std::sync::Arc<dyn crate::list::procs::ProcessView>>,
+    pub process_view: Option<std::sync::Arc<dyn hangar_session_base::list::procs::ProcessView>>,
 }
 impl AccountService {
     pub fn new(env: AccountEnvironment) -> Self {

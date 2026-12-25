@@ -4790,7 +4790,7 @@ subida tira a entrada antiga com o comentário do Hangar acima dela.
   Depois entraram `sessions/` (08/10) e, em 24/10, `.claude.json.lock` (pasta de trava do CLI) e
   `mcp-needs-auth-cache.json` (cache do CLI por conta): no uso real o primeiro foi para a gaveta e
   o segundo subiu para o `~/.claude`. A lista hoje é `ACCOUNT_RUNTIME` em
-  `crates/hangar-server/src/accounts/claude_config.rs` (a reconciliação é do Rust desde 24/10).
+  `crates/hangar-accounts-service/src/accounts/claude_config.rs` (a reconciliação é do Rust desde 24/10).
 
 ## Statusline por sidecar, não pelo pane
 

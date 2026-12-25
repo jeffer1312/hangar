@@ -2,7 +2,7 @@
 //! e sidecars de sessão. Não adquirem a proteção de existência (o chamador pode já ter
 //! exclusividade), e leitura parcial nunca prova que a conta está livre.
 use super::{AccountKey, AccountService, Provider, UsageFacts, environment::expand, runtime::AccountRuntime};
-use crate::list::procs::{ProcessView, vanished};
+use hangar_session_base::list::procs::{ProcessView, vanished};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -371,7 +371,7 @@ impl AccountService {
                 tokio::task::spawn_blocking(move || {
                     let procs: std::sync::Arc<dyn ProcessView> = match &service.process_view {
                         Some(view) => view.clone(),
-                        None => std::sync::Arc::new(crate::list::procs::SystemProcs::whole_machine()),
+                        None => std::sync::Arc::new(hangar_session_base::list::procs::SystemProcs::whole_machine()),
                     };
                     let fixture = service.env.terminal_fixture.clone();
                     local_usage(&service, &owned, &*procs, &mut || match &fixture {
@@ -399,7 +399,7 @@ impl AccountService {
 mod tests {
     use super::*;
     use crate::accounts::environment::AccountEnvironment;
-    use crate::list::procs::ChildrenMap;
+    use hangar_session_base::list::procs::ChildrenMap;
     use std::{collections::HashMap, ffi::OsString, sync::{Arc, Mutex}};
 
     #[derive(Clone, Default)]

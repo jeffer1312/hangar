@@ -31,7 +31,7 @@ pub async fn login_path(env: &AccountEnvironment) -> String {
 
 impl Discovery {
     pub async fn login_path(&self, env: &AccountEnvironment) -> String {
-        let key = crate::cli_probe::environment_key(env);
+        let key = hangar_session_base::cli_probe::environment_key(env);
         let slot = self
             .paths
             .lock()
@@ -52,7 +52,7 @@ impl Discovery {
                 .get("SHELL")
                 .map(String::as_str)
                 .unwrap_or("/bin/sh");
-            match crate::command_capture::capture_with_account_env(
+            match hangar_session_base::command_capture::capture_with_account_env(
                 vec![
                     shell.into(),
                     "-l".into(),
@@ -79,7 +79,7 @@ impl Discovery {
         path
     }
     pub async fn providers(&self, env: &AccountEnvironment) -> Result<Providers, String> {
-        let key = crate::cli_probe::environment_key(env);
+        let key = hangar_session_base::cli_probe::environment_key(env);
         let slot = self
             .probes
             .lock()

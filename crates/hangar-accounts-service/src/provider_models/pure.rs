@@ -371,7 +371,7 @@ pub fn new_line_matches(
 mod numeric_contract_tests {
     #[test]
     fn python_context_labels_reject_invalid_separators_and_accept_unicode_digits() {
-        let f:serde_json::Value=serde_json::from_str(include_str!("../orchestration/fixtures/bigint.json")).unwrap();
+        let f:serde_json::Value=serde_json::from_str(include_str!("../../../hangar-server/src/orchestration/fixtures/bigint.json")).unwrap();
         for case in f["labels"].as_array().unwrap() {
             let result = super::parse_omp(case["raw"].as_str().unwrap());
             if case.get("error").is_some(){assert_eq!(result.unwrap_err().status,500);}

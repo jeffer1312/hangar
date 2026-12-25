@@ -1,5 +1,5 @@
 use super::*;
-use crate::session_open::terminal::MuxOutput;
+use hangar_session_base::session_open::terminal::MuxOutput;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -404,7 +404,7 @@ fn broken_claude_json_has_no_trusted_folder() {
 }
 
 /// Prova com o multiplexador e a CLI da máquina, numa conta temporária:
-/// `cargo test -p hangar-server --lib real_window -- --ignored`.
+/// `cargo test -p hangar-accounts-service --lib real_window -- --ignored`.
 #[tokio::test]
 #[ignore]
 async fn real_window_shows_the_whole_link_and_closes() {

@@ -8,8 +8,8 @@
 mod contract_quotas_other_cases;
 
 use contract_quotas_other_cases::{NOW, READERS, SOURCES, TZ};
-use hangar_server::accounts::environment::AccountEnvironment;
-use hangar_server::accounts::quotas::other::{self, Endpoints, Reader};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::quotas::other::{self, Endpoints, Reader};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

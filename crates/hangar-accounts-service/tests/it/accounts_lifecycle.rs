@@ -1,5 +1,5 @@
 //! Prova de descritores entre processos, incluindo o chamador Python.
-use hangar_server::accounts::{
+use hangar_accounts_service::accounts::{
     AccountKey, AccountLocks, GuardMode, LockError, Provider, UsageFacts,
 };
 use std::time::{Duration, Instant};
@@ -14,13 +14,13 @@ fn shared_key_fixture() {
         let provider: Provider = serde_json::from_value(row["provider"].clone()).unwrap();
         for value in row["inputs"].as_array().unwrap() {
             let canonical = if row["windows"] == true {
-                hangar_server::accounts::types::normalize_windows_path(value.as_str().unwrap())
+                hangar_accounts_service::accounts::types::normalize_windows_path(value.as_str().unwrap())
             } else {
                 value.as_str().unwrap().to_owned()
             };
             assert_eq!(canonical, row["canonical"]);
             assert_eq!(
-                hangar_server::accounts::types::key_digest(provider, &canonical),
+                hangar_accounts_service::accounts::types::key_digest(provider, &canonical),
                 row["sha256"]
             );
         }

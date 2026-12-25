@@ -106,6 +106,7 @@ hangar-quota-priority.workspace = true
 hangar-other-terminal-policy.workspace = true
 hangar-runtime-queue.workspace = true
 hangar-claude-engine.workspace = true
+hangar-accounts-service.workspace = true
 hangar-session-base.workspace = true
 hangar-session-open-fields.workspace = true
 hangar-session-open-policy.workspace = true

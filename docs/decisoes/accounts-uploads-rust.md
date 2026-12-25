@@ -143,7 +143,7 @@ A manutenção do config dir de cada conta Claude do Hangar (atalhos para o `~/.
 espelho do `settings.json` com `enabledPlugins` por plugin, espelho dos `mcpServers` do
 `~/.claude.json`, atalho da memória de cada projeto, conferência de plugins, gaveta `.drift`,
 semeadura do `.claude.json` sem `oauthAccount` na criação) é do Rust:
-`crates/hangar-server/src/accounts/claude_config.rs`.
+`crates/hangar-accounts-service/src/accounts/claude_config.rs`.
 
 - A abertura de sessão (inclusive a reserva pré-aquecida e o `hangar-server open` com o servidor
   fora) reconcilia em processo sob a guarda da conta, com teto de 120 s que vale para as travas e

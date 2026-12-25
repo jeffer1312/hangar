@@ -89,7 +89,7 @@ pub async fn refresh_agy_quota(
     use hangar_antigravity::usage::Outcome;
     // Diário só quando a falha da conta muda: a mesma falha volta a cada minuto enquanto a tela pede.
     static LAST: ProblemLog = std::sync::LazyLock::new(Default::default);
-    let program = crate::cli_probe::resolve_program("agy", env)?;
+    let program = hangar_session_base::cli_probe::resolve_program("agy", env)?;
     let home = env.home.clone();
     let path = account.quota_path(&home);
     let process = match hangar_antigravity::env::cli_env(&account, &home, env.base.keys().cloned()) {

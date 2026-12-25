@@ -134,12 +134,12 @@ enum Owner { Mine, Other, Gone, Unknown }
 
 /// A conta do processo pelo `CLAUDE_CONFIG_DIR` dele, numa leitura dos processos só (`procs`). Processo de
 /// outro dono (ambiente negado) não é o Claude desta conta; só a falha sem motivo conhecido fica em dúvida.
-fn account_process(procs: &dyn crate::list::procs::ProcessView, pid: i64, dir: &Path) -> Owner {
+fn account_process(procs: &dyn hangar_session_base::list::procs::ProcessView, pid: i64, dir: &Path) -> Owner {
     let mine = super::catalog::resolved(dir);
     match procs.env_var(pid, "CLAUDE_CONFIG_DIR") {
         Ok(Some(config)) if super::catalog::resolved(Path::new(&config)) == mine => Owner::Mine,
         Ok(_) => Owner::Other,
-        Err(error) if crate::list::procs::vanished(&error) => Owner::Gone,
+        Err(error) if hangar_session_base::list::procs::vanished(&error) => Owner::Gone,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Owner::Other,
         Err(_) => Owner::Unknown,
     }
@@ -637,7 +637,7 @@ fn steps(home: &Path, principal: Option<&Path>, dir: &Path, project: Option<&str
             if text == "sessions" {
                 let mut event = event("conta.reconciliar.sessions_link", "ok", op);
                 // Uma leitura dos processos para a troca inteira: no Windows cada leitura nova é uma captura.
-                let procs = crate::list::procs::SystemProcs::default();
+                let procs = hangar_session_base::list::procs::SystemProcs::default();
                 let swapped = unlink_sessions(&destination, &target, &|pid| account_process(&procs, pid, dir), &mut event);
                 diary.push(event);
                 report.keep(swapped.map(|()| None))?;

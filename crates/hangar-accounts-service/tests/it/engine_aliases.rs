@@ -1,5 +1,5 @@
 //! O escritor único preserva a leitura tolerante e a rejeição de texto impossível de gravar.
-use hangar_server::accounts::{aliases, environment::AccountEnvironment};
+use hangar_accounts_service::accounts::{aliases, environment::AccountEnvironment};
 use serde_json::Value;
 
 proptest::proptest! {

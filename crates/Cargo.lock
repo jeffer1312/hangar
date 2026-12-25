@@ -1239,6 +1239,58 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-accounts-service"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "form_urlencoded",
+ "futures-util",
+ "hangar-account-catalog",
+ "hangar-antigravity",
+ "hangar-claude-p",
+ "hangar-cliproxy-setup",
+ "hangar-codex",
+ "hangar-codex-account-sync",
+ "hangar-codex-instructions",
+ "hangar-core",
+ "hangar-costs",
+ "hangar-limit-switch",
+ "hangar-opencode-cookie",
+ "hangar-other-terminal-policy",
+ "hangar-peer-store",
+ "hangar-quota-history",
+ "hangar-quota-priority",
+ "hangar-session-base",
+ "hangar-session-open-policy",
+ "hangar-telemetry",
+ "hangar-telemetry-marks",
+ "hangar-transcript",
+ "hangar-usage-diary",
+ "image",
+ "libc",
+ "num-bigint 0.5.1",
+ "percent-encoding",
+ "proptest",
+ "regex",
+ "reqwest",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "hangar-agent-hooks"
 version = "0.1.0"
 dependencies = [
@@ -2783,6 +2835,7 @@ dependencies = [
  "form_urlencoded",
  "futures-util",
  "hangar-account-catalog",
+ "hangar-accounts-service",
  "hangar-agent-hooks",
  "hangar-agy-live",
  "hangar-agy-mic",

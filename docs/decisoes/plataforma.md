@@ -6504,8 +6504,8 @@ credenciais antigas de LLM. `harness` usa a conta da conversa de destino, com mo
 separado para Claude e Codex; `external_api` usa somente endpoint, chave e modelo próprios.
 Transcrição, narração e organização continuam capacidades separadas.
 
-O organizador, os prompts, as travas de conteúdo e os produtores de catálogo Claude/Codex moram em
-`crates/hangar-server/src/dictation/`. A porta privada recebe JSON autenticado, com limite de corpo;
+O organizador, os prompts e as travas de conteúdo moram em `crates/hangar-server/src/dictation/`, e os
+produtores de catálogo Claude/Codex em `crates/hangar-accounts-service/src/dictation/`. A porta privada recebe JSON autenticado, com limite de corpo;
 o protocolo interno passou a 52 nos dois lados. Python conserva autenticação, upload, configuração
 e transporte. Saíram o motor de ditado de `narrar.py` e a reserva `_via_claude`, inclusive do cliente
 externo compartilhado; narração, sugestão e tradução continuam usando esse cliente sem reserva.
@@ -8522,8 +8522,23 @@ captura da tela e a entrada do terminal. Os módulos mantêm o nome, e o servido
 - Ficaram no servidor `state/facts.rs`, que recebe o `RuntimeRegistry`, e o resto de `runtime/close_name.rs`, que fala com o
   gateway e o terminal do Codex.
 
+**As contas (24/12/2026).** `hangar-accounts-service` (26.674 linhas de Rust, com testes) leva `accounts/` (login, renovação,
+cota, travas, uso e a janela do login), `engines/`, os catálogos e a troca de modelo de `provider_models/`, a descoberta dos
+agentes e, do ditado, o catálogo, o contexto e o processo da CLI, que as contas também usam. Os módulos mantêm o nome, e o
+servidor os reexporta no mesmo caminho.
+
+- O que as contas perguntam às sessões vivas passa pelo trait `AccountRuntime` (`accounts/runtime.rs`), que o servidor
+  implementa em `runtime/account_runtime.rs`. Sem quem responda, os fatos de uso saem incompletos: nunca provam que a conta
+  está livre.
+- Ficaram no servidor as rotas (`accounts/*_routes.rs`, `accounts/http.rs`, `engines/routes.rs`, `engines/model_http.rs`,
+  `provider_models/routes.rs`), `accounts/release.rs`, que encerra sessões, a instalação do CLIProxy, o OpenCode de
+  `provider_models/` e a implementação de `CodexSetup` (`codex_setup/account_prepare.rs`).
+- As travas, os caches e as recusas em memória (`static`) existem só nesse crate. Módulo de conta novo entra nele, nunca numa
+  cópia no servidor.
+- O `warn_module` conta o aviso pelo módulo de dentro (`hangar_accounts_service::engines::store` → `engines`).
+
 No Assistente ficou no servidor a ponte com as tools (`mcp.rs`, `http.rs`) e a ligação por voz (`call/`). O nó que falta é
-`runtime`, `accounts`, `list`, `session_open`, `session_write` e `state`, que todos os recursos usam.
+`runtime`, `list`, `session_open`, `session_write` e `state`, que todos os recursos usam.
 
 `members` do `crates/Cargo.toml` tem um crate por linha: numa linha só, dois PRs com crate novo sempre conflitavam.
 
