@@ -1,21 +1,6 @@
 //! O auxiliar do Jev no ambiente de uma sessão, sem o estado do servidor.
+use hangar_core::llm_url::session_helps;
 use serde_json::Value;
-
-/// `session` dispensa o auxiliar por API; sem escolha, ele vale quando há endereço ou chave gravados
-/// (pela mesma regra de `saved`; só a chave basta ao Computer Use, que cai no CLIProxy padrão),
-/// senão a dúvida volta para a sessão.
-pub fn session_helps(get: impl Fn(&str) -> Value) -> bool {
-    let text = |key: &str| get(key).as_str().map(str::trim).unwrap_or_default().to_owned();
-    match text("jev_aux_mode").as_str() {
-        "session" => true,
-        "api" => false,
-        _ => {
-            let aux = ["jev_aux_base_url", "jev_aux_api_key", "jev_aux_modelo", "jev_aux_esforco"].iter().any(|k| !get(k).is_null());
-            let (url, key) = if aux { ("jev_aux_base_url", "jev_aux_api_key") } else { ("jev_texto_base_url", "jev_texto_api_key") };
-            text(url).is_empty() && text(key).is_empty()
-        }
-    }
-}
 
 pub const AUX_FIELDS: [&str; 4] = ["jev_aux_base_url", "jev_aux_api_key", "jev_aux_modelo", "jev_aux_esforco"];
 

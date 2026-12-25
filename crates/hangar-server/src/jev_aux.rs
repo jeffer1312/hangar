@@ -2,11 +2,10 @@
 //! O `runtime-config.json` só é lido aqui; quem grava é o `/api/config` do Python.
 
 pub mod session;
-pub(crate) use session::session_helps;
 use session::AUX_FIELDS;
 
 use crate::routes::{AppState, cors, gate, pass};
-pub(crate) use crate::config_sync::jev::session_helps;
+pub(crate) use hangar_core::llm_url::session_helps;
 use crate::session_write::{detail_body, json_response};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{Method, StatusCode};
