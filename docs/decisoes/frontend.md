@@ -2845,7 +2845,7 @@ cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam
 - **Variável própria, e não `EAS_BUILD_PROFILE`.** A `eas-cli` lê os entitlements na máquina de quem dispara o build, com o `env` do
   perfil, para ligar a capacidade no App ID e gerar o perfil de provisionamento. A variável do worker não existe nessa hora, e a
   capacidade sairia desligada. Conferido no código da `eas-cli` 23.2.0 e com `expo config --type introspect`: com a variável sai
-  `aps-environment`; sem ela, nada. O valor `development` é o do `expo-notifications`; a assinatura de loja o troca por `production`.
+  `aps-environment`; sem ela, nada. Com `--non-interactive` a `eas-cli` não liga capacidade: no App ID ela foi ligada pelo portal. O valor `development` é o do `expo-notifications`; a assinatura de loja o troca por `production`.
 - **Quem diz se há push é a Apple.** A OTA é a mesma para a App Store e o SideStore, e o `Constants.expoConfig` vem dela, não do
   binário. O perfil embutido (`expo-application`) também não serve: a App Store o retira, e a 0.1.1, sem push, ficaria igual à 0.1.2.
   O registro na Apple não depende da permissão, então vem primeiro, e quem não pode receber não vê a pergunta do sistema. Outra falha

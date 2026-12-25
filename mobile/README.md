@@ -119,9 +119,9 @@ build identifica o HEAD e, sozinho, não identifica alterações locais enviadas
   login Apple interativo: `(cd mobile && EXPO_NO_CAPABILITY_SYNC=1 eas credentials --platform ios)`, ou o `eas build` acima
   sem `--non-interactive`. Aparelho fora do perfil não instala.
 - **Push no iOS**: a chave APNs `3UAGTDY78J` está no EAS, ligada ao `com.hangar.mobile`, e a cópia fica em
-  `~/.config/hangar/`. O primeiro build `production` com push precisa entrar na conta Apple (ou da chave da API do
-  App Store Connect) para ligar Push Notifications no App ID e gerar outro perfil de provisionamento; com o perfil
-  antigo a assinatura falha. Build ou `eas credentials` do iOS em outro perfil leva `EXPO_NO_CAPABILITY_SYNC=1`, senão desliga o push da loja
+  `~/.config/hangar/`. Push Notifications já está ligado no App ID. Se for desligado, ligue de novo no portal da Apple:
+  o build com `--non-interactive` não liga capacidade, só refaz o perfil de provisionamento que ela invalidou, e para
+  isso precisa de `EXPO_ASC_API_KEY_PATH`, `EXPO_ASC_KEY_ID` e `EXPO_ASC_ISSUER_ID`. Build ou `eas credentials` do iOS em outro perfil leva `EXPO_NO_CAPABILITY_SYNC=1`, senão desliga o push da loja
   ([motivo](../docs/decisoes/frontend.md#push-no-iphone-só-no-build-da-app-store-25122026)).
 
 `npx expo export` só prova o bundle JS; não substitui a compilação nativa nem conta como APK.
