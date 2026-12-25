@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   subscribe: vi.fn(),
   push: vi.fn(),
   getToken: vi.fn(async () => ({ data: 'ExponentPushToken[abc]' })),
+  deviceToken: vi.fn(async () => ({ type: 'ios', data: 'apns-1' })),
   request: vi.fn(),
   channel: vi.fn(async () => null),
   handler: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock('expo-notifications', () => ({
   getPermissionsAsync: vi.fn(async () => ({ status: h.permission })),
   requestPermissionsAsync: h.request.mockImplementation(async () => ({ status: h.permission })),
   getExpoPushTokenAsync: h.getToken,
+  getDevicePushTokenAsync: h.deviceToken,
   setNotificationHandler: h.handler,
   clearLastNotificationResponse: h.clear,
   DEFAULT_ACTION_IDENTIFIER: 'default-action',
@@ -32,7 +34,7 @@ vi.mock('@hangar/core', () => ({
 vi.mock('@hangar/core/src/paraglide/runtime', async (importOriginal) => ({ ...await importOriginal<object>(), getLocale: () => 'pt' }));
 vi.mock('../../stores/servers', () => ({ useServers: vi.fn() }));
 
-import { handleNotificationResponse, installNotificationHandler, openFromNotification, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied } from './expoPush';
+import { devicePushState, handleNotificationResponse, installNotificationHandler, openFromNotification, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied } from './expoPush';
 import { openWhatsAppDraft, useWhatsAppTarget } from '../whatsapp/target';
 
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 't1' };
@@ -44,17 +46,64 @@ beforeEach(() => {
   h.subscribe.mockReset();
   h.push.mockReset();
   h.getToken.mockClear();
+  h.deviceToken.mockClear();
   h.request.mockClear();
   h.channel.mockClear();
   h.clear.mockClear();
 });
 
 describe('registerExpoPush', () => {
-  it('iOS não pede permissão', async () => {
+  it('iOS com o entitlement registra com o token da Apple', async () => {
     h.os = 'ios';
+    expect(await registerExpoPush([casa])).toBe('registered');
+    expect(h.getToken).toHaveBeenCalledWith({ projectId: 'proj-1', devicePushToken: { type: 'ios', data: 'apns-1' } });
+    expect(h.subscribe).toHaveBeenCalledWith(casa, 'ExponentPushToken[abc]', 'pt');
+  });
+
+  it('iOS com falha passageira da Apple reporta o erro e tenta de novo na volta', async () => {
+    h.os = 'ios';
+    h.deviceToken.mockRejectedValueOnce(new Error('sem conexão com o serviço de push'));
+    await expect(registerExpoPush([casa])).rejects.toThrow('sem conexão');
+    expect(h.request).not.toHaveBeenCalled();
+    expect(await retryExpoPushIfDenied([casa])).toBe('registered');
+  });
+
+  it('iOS sem alcançar a Apple desiste no prazo e tenta de novo na volta', async () => {
+    h.os = 'ios';
+    vi.useFakeTimers();
+    try {
+      h.deviceToken.mockImplementationOnce(() => new Promise(() => {}));
+      const stuck = expect(registerExpoPush([casa])).rejects.toThrow('apns_timeout');
+      await vi.runAllTimersAsync();
+      await stuck;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(h.request).not.toHaveBeenCalled();
+    expect(await retryExpoPushIfDenied([casa])).toBe('registered');
+  });
+
+  it('estado do aparelho separa ligado, negado e ainda não perguntado', async () => {
+    h.os = 'ios';
+    expect(await devicePushState()).toBe('on');
+    h.permission = 'denied';
+    expect(await devicePushState()).toBe('off');
+    h.permission = 'undetermined';
+    expect(await devicePushState()).toBe('ask');
+    h.deviceToken.mockRejectedValueOnce(new Error('sem conexão com o serviço de push'));
+    expect(await devicePushState()).toBe('ask');
+  });
+
+  it('iOS sem o entitlement (SideStore) não pede permissão nem insiste na volta', async () => {
+    h.os = 'ios';
+    const refused = new Error('nenhuma string de direito “aps-environment” válida encontrada para o aplicativo');
+    h.deviceToken.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused);
+    h.permission = 'undetermined';
+    expect(await devicePushState()).toBe('unsupported');
     expect(await registerExpoPush([casa])).toBe('unsupported');
     expect(h.request).not.toHaveBeenCalled();
     expect(h.getToken).not.toHaveBeenCalled();
+    expect(await retryExpoPushIfDenied([casa])).toBeNull();
   });
 
   it('permissão negada não busca token', async () => {

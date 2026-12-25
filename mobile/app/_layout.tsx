@@ -22,6 +22,7 @@ import { applyOrientationLock, reportLockFailure } from '../src/features/tablet/
 import { onFatalErrorStored, setFatalErrorRoute, takeFatalErrorNotice } from '../src/net/fatalErrors';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { installNotificationHandler, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied, useNotificationNavigation } from '../src/features/push/expoPush';
+import { reportPushError } from '../src/features/push/reportPushError';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import { autoReportUnanswered, registrarDiag, telemetryUnanswered } from '@hangar/core';
 import { askAutoReport, askTelemetry } from '../src/features/machines/startupQuestions';
@@ -56,10 +57,6 @@ aplicarMaterial(useAparencia.getState(), {
   escalaTexto: isTabletLandscape(Dimensions.get('window')) ? 19 / 17 : 1,
 });
 installNotificationHandler();
-
-const reportPushError = (e: unknown) => {
-  registrarDiag({ evento: 'push.register_failed', nivel: 'erro', codigo: 'expo_push_register_failed', detalhe: e instanceof Error ? e.message : String(e) });
-};
 
 function TabletTextScaleSync() {
   const tablet = useTabletLandscape();

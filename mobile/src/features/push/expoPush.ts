@@ -18,7 +18,6 @@ let lastResult: PushResult | null = null;
 let inflight: Promise<PushResult> | null = null;
 let pending: Server[] | null = null;
 
-// ponytail: só Android; o iOS do SideStore não assina o entitlement de push.
 export function registerExpoPush(servers: Server[]): Promise<PushResult> {
   return run(servers, true);
 }
@@ -60,10 +59,41 @@ export function installNotificationHandler(): void {
   });
 }
 
+const APNS_TIMEOUT_MS = 15_000;
+
+// Quem sabe se o binário tem o entitlement é a Apple: a OTA é a mesma na App Store e no SideStore, e a
+// recusa vem no idioma do aparelho, sempre citando a chave `aps-environment`.
+async function iosDeviceToken(): Promise<Notifications.DevicePushToken | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Sem alcançar a Apple, o iOS não responde nem com erro: sem prazo, a rodada ficaria presa e nada tentaria de novo.
+  const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('apns_timeout')), APNS_TIMEOUT_MS); });
+  try {
+    return await Promise.race([Notifications.getDevicePushTokenAsync(), timeout]);
+  } catch (e) {
+    if (e instanceof Error && e.message.includes('aps-environment')) return null;
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 'ask' = o sistema ainda não perguntou; 'unsupported' = iPhone com binário assinado sem push (SideStore). */
+export type DevicePushState = 'on' | 'off' | 'ask' | 'unsupported';
+export async function devicePushState(): Promise<DevicePushState> {
+  const { status } = await Notifications.getPermissionsAsync();
+  if (status === 'granted') return 'on';
+  if (status === 'denied') return 'off';
+  // Sem resposta da Apple não se sabe se falta suporte: a linha oferece ativar, e a falha aparece ali.
+  const refused = Platform.OS === 'ios' && await iosDeviceToken().then((token) => token === null, () => false);
+  return refused ? 'unsupported' : 'ask';
+}
+
 async function register(servers: Server[], ask: boolean): Promise<PushResult> {
-  if (Platform.OS !== 'android') return 'unsupported';
   let { status } = await Notifications.getPermissionsAsync();
   if (status !== 'granted' && !ask) return 'denied';
+  // Antes de perguntar: quem não pode receber push não vê a pergunta do sistema.
+  const devicePushToken = Platform.OS === 'ios' ? await iosDeviceToken() : undefined;
+  if (devicePushToken === null) return 'unsupported';
   // O canal precisa existir antes do pedido: no Android 13+ é ele que dispara a pergunta do sistema.
   await Notifications.setNotificationChannelAsync('default', {
     name: 'Hangar',
@@ -72,7 +102,7 @@ async function register(servers: Server[], ask: boolean): Promise<PushResult> {
   if (status !== 'granted') ({ status } = await Notifications.requestPermissionsAsync());
   if (status !== 'granted') return 'denied';
   const projectId = Constants.expoConfig?.extra?.eas?.projectId as string | undefined;
-  const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId });
+  const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId, devicePushToken });
   const locale = getLocale();
   // Servidor fora do ar não impede os outros; a falha de cada um já vai ao diário pelo apiFetch.
   const results = await Promise.allSettled(servers.filter(pushable).map((s) =>

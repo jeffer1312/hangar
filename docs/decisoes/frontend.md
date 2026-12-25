@@ -266,6 +266,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   entre publicações, com os `EXPO_PUBLIC_*` do EAS na chave, porque o valor fica gravado nos módulos transformados. Por
   isso ele empacota num passo próprio e publica com `--skip-bundler`: o `eas update --environment` sozinho apaga o cache.
   [Medição](#cache-do-metro-na-ota-25122026).
+- **Push no iOS só existe no build da App Store.** O perfil `production` do `eas.json` define `HANGAR_IOS_PUSH=1`, e o
+  `withoutApsEnvironment` tira o `aps-environment` de todo o resto, inclusive do IPA do SideStore. O JS não olha perfil, versão nem
+  `extra`: pergunta à Apple antes de pedir permissão, e a recusa que cita `aps-environment` vira "indisponíveis" em Notificações. Por
+  isso ligar o entitlement não subiu o `native-N`. [Motivo](#push-no-iphone-só-no-build-da-app-store-25122026).
 - **O app Expo tem o TypeScript 7 instalado; o front e o core ficam no 6.** O `svelte-check` precisa da API JS que o 7 tirou. A
   checagem de tipos dos três é do `tsrs`, não do `tsc`. No lock da
   raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
@@ -2833,3 +2837,26 @@ cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam
 - **Saíram** o `ignoreDeprecations` (nenhuma opção antiga em uso) e o `--max-old-space-size` do script, que não vale para o binário nativo.
 - **`expo.install.exclude`.** A lista de versões do SDK 57 pede `~6.0.3`.
 - **Provado com o lock de `mobile/`.** O `expo config` lê o `app.config.ts` com o 7.1.2, e a suíte do app passa. Sem prova: um build do EAS.
+
+## Push no iPhone só no build da App Store (25/12/2026)
+
+- **Caso.** O app nasceu sem push no iOS porque o IPA também é reassinado pelo SideStore com Apple ID gratuito, que não tem essa
+  capacidade. Com o app na App Store, a assinatura paga permite push, e o servidor já manda pela Expo para as duas plataformas.
+- **Variável própria, e não `EAS_BUILD_PROFILE`.** A `eas-cli` lê os entitlements na máquina de quem dispara o build, com o `env` do
+  perfil, para ligar a capacidade no App ID e gerar o perfil de provisionamento. A variável do worker não existe nessa hora, e a
+  capacidade sairia desligada. Conferido no código da `eas-cli` 23.2.0 e com `expo config --type introspect`: com a variável sai
+  `aps-environment`; sem ela, nada. O valor `development` é o do `expo-notifications`; a assinatura de loja o troca por `production`.
+- **Quem diz se há push é a Apple.** A OTA é a mesma para a App Store e o SideStore, e o `Constants.expoConfig` vem dela, não do
+  binário. O perfil embutido (`expo-application`) também não serve: a App Store o retira, e a 0.1.1, sem push, ficaria igual à 0.1.2.
+  O registro na Apple não depende da permissão, então vem primeiro, e quem não pode receber não vê a pergunta do sistema. Outra falha
+  (rede) é reportada e tentada de novo na volta ao app. Sem alcançar a Apple o iOS não chama nem o erro, então o pedido tem prazo de
+  15 s; sem ele a rodada ficava presa e nada era tentado de novo.
+- **Som.** No Android o som é do canal; no iOS o aviso sem `sound` chega mudo. Por isso o servidor manda `sound: default` a todos.
+- **Outros perfis desligariam o push da loja.** O App ID é um só, e a `eas-cli` desliga a capacidade que não vê nos entitlements:
+  build iOS `preview` ou `development` leva `EXPO_NO_CAPABILITY_SYNC=1`.
+- **`native-9` mantido.** O JS novo roda no binário antigo e só mostra "indisponíveis". Subir o runtime cortaria a OTA de quem já
+  tem o app, nas duas plataformas. A versão visível foi a 0.1.2 porque a 0.1.1 já está publicada e a Apple fecha a versão aprovada.
+- **Chave APNs.** `3UAGTDY78J` ("Hangar Push"), só de produção e só para `com.hangar.mobile`, ligada ao projeto no EAS. O time já
+  tinha duas chaves de time inteiro, que outros apps da empresa podem estar usando: não revogar para abrir vaga. Chave restrita a um app não
+  aceita "Sandbox & Production": push em build de desenvolvimento pediria outra chave.
+- **Sem prova ainda.** Em aparelho: o aviso chegando pela App Store, a recusa no SideStore e o texto dela em português.

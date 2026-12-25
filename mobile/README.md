@@ -43,7 +43,7 @@ cópia própria no app: o checador de tipos leria as ~3.000 chaves em dobro.
 |---|---|---|
 | `preview` | uso diário: APK Android e iOS ad hoc, instalação interna, sem Metro | caminho de instalação deste README |
 | `development` | `developmentClient: true`, carrega o JS do Metro | iPhone sem conta paga: ver "iPhone com Apple ID gratuito" |
-| `production` | loja (Android: teste fechado), canal OTA `preview` | `eas submit --platform android --id <build>` envia à faixa `alpha` com a chave em `~/.config/hangar/play-service-account.json` (conta de serviço `eas-submit` do projeto Google Cloud `hangar-play`) |
+| `production` | loja (Android: teste fechado), canal OTA `preview`; no iOS, o único com push (`HANGAR_IOS_PUSH`) | `eas submit --platform android --id <build>` envia à faixa `alpha` com a chave em `~/.config/hangar/play-service-account.json` (conta de serviço `eas-submit` do projeto Google Cloud `hangar-play`) |
 
 ## Atualizações OTA (EAS Update)
 
@@ -109,7 +109,7 @@ build identifica o HEAD e, sozinho, não identifica alterações locais enviadas
 
 ```bash
 (cd mobile && eas build --platform android --profile preview)
-(cd mobile && eas build --platform ios --profile preview)
+(cd mobile && EXPO_NO_CAPABILITY_SYNC=1 eas build --platform ios --profile preview)
 ```
 
 - **Android**: o keystore mora no servidor Expo e as builds `preview` reutilizam o mesmo, o que
@@ -118,6 +118,11 @@ build identifica o HEAD e, sozinho, não identifica alterações locais enviadas
   perfil ad hoc com o UDID de cada iPhone (`eas device:create`). Criar essas credenciais exige
   login Apple interativo: `(cd mobile && eas credentials --platform ios)`, ou o `eas build` acima
   sem `--non-interactive`. Aparelho fora do perfil não instala.
+- **Push no iOS**: a chave APNs `3UAGTDY78J` está no EAS, ligada ao `com.hangar.mobile`, e a cópia fica em
+  `~/.config/hangar/`. O primeiro build `production` com push precisa entrar na conta Apple (ou da chave da API do
+  App Store Connect) para ligar Push Notifications no App ID e gerar outro perfil de provisionamento; com o perfil
+  antigo a assinatura falha. Build iOS de outro perfil leva `EXPO_NO_CAPABILITY_SYNC=1`, senão desliga o push da loja
+  ([motivo](../docs/decisoes/frontend.md#push-no-iphone-só-no-build-da-app-store-25122026)).
 
 `npx expo export` só prova o bundle JS; não substitui a compilação nativa nem conta como APK.
 
@@ -135,7 +140,7 @@ Dev build: instala uma vez e depois cada edição aparece na hora, pelo Metro.
    mostra.
 
 Limites do Apple ID gratuito: a assinatura vale 7 dias (o SideStore renova), no máximo 3 apps
-instalados assim e sem push da Apple.
+instalados assim e sem push da Apple (a tela Notificações mostra "indisponíveis").
 
 ## Emulador Android com o app de desenvolvimento
 
@@ -213,7 +218,7 @@ sem afirmar que toda regra compartilhável já foi extraída.
   Kimi não têm aceitação registrada no aparelho.
 - Voz/ditado dependem dos recursos de áudio configurados no servidor; sem eles, aparecem
   indisponíveis com o motivo.
-- Sem notificação push com o app fechado e sem loja.
+- iPhone: push só no app da App Store, a partir da 0.1.2; o IPA do SideStore não recebe.
 - Board, Canvas e navegador embutido são do desktop/PWA, não do app. O app tem terminal real
   para sessões com terminal, com espelho disponível como alternativa explícita.
 - Situação de aceitação de cada entrega: `docs/analysis/2026-09-29-mobile-acceptance.md`.

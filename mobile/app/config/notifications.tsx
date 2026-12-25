@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Platform, Text, TextInput, View } from 'react-native';
-import { getPermissionsAsync } from 'expo-notifications';
+import { AppState, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { getPushSettingsForServer, setQuietHoursForServer, type Server } from '@hangar/core';
 import { Box, Chip, ConfigRow, Disclosure, Muted, RowShell, ServerConfigPage, useInputStyle } from '../../src/features/config/ServerConfigParts';
 import { Pill } from '../../src/features/config/PageHeader';
 import { useServerConfig } from '../../src/features/config/serverConfig';
 import { useSettingsColors } from '../../src/features/config/colors';
-import { openNotificationSettings } from '../../src/features/push/expoPush';
+import { devicePushState, openNotificationSettings, registerExpoPush, type DevicePushState } from '../../src/features/push/expoPush';
+import { reportPushError } from '../../src/features/push/reportPushError';
+import { useServers } from '../../src/stores/servers';
+import { toast } from '../../src/ui/Toast';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const KEYS = ['notify_finished', 'finish_min_seconds', 'notify_dead', 'stall_seconds'];
@@ -15,7 +17,7 @@ const KEYS = ['notify_finished', 'finish_min_seconds', 'notify_dead', 'stall_sec
 export default function Notifications() {
   const cfg = useServerConfig();
   return (
-    <ServerConfigPage cfg={cfg} extra={<>{Platform.OS === 'android' ? <DevicePush /> : null}{cfg.server ? <QuietHours server={cfg.server} /> : null}</>}>
+    <ServerConfigPage cfg={cfg} extra={<><DevicePush />{cfg.server ? <QuietHours server={cfg.server} /> : null}</>}>
       <Box>{KEYS.map((k) => <ConfigRow key={k} cfg={cfg} k={k} />)}</Box>
     </ServerConfigPage>
   );
@@ -23,19 +25,31 @@ export default function Notifications() {
 
 /** Permissão do aparelho, relida ao voltar dos ajustes do sistema. */
 function DevicePush() {
-  const [granted, setGranted] = useState<boolean | null>(null);
+  const [state, setState] = useState<DevicePushState | null>(null);
+  const read = useCallback(() => { devicePushState().then(setState, () => setState('off')); }, []);
   useEffect(() => {
-    const read = () => { getPermissionsAsync().then((p) => setGranted(p.status === 'granted'), () => setGranted(false)); };
     read();
-    const sub = AppState.addEventListener('change', (state) => { if (state === 'active') read(); });
+    const sub = AppState.addEventListener('change', (next) => { if (next === 'active') read(); });
     return () => sub.remove();
-  }, []);
-  if (granted === null) return null;
+  }, [read]);
+  if (state === null) return null;
+  const activate = () => {
+    registerExpoPush(useServers.getState().servers)
+      .catch((e: unknown) => { reportPushError(e); return 'failed' as const; })
+      .then((result) => { if (result === 'failed') toast.erro(m.push_erro_ativar()); read(); });
+  };
+  const chip = { on: m.push_device_on, off: m.push_device_off, ask: m.push_device_ask, unsupported: m.push_device_unsupported }[state]();
   return (
     <Box>
-      <RowShell icon="Bell" title={m.push_device_row()}
-        chips={<Chip text={granted ? m.push_device_on() : m.push_device_off()} tone={granted ? 'success' : 'muted'} />}>
-        {granted ? null : <View style={styles.line}><Pill icon="Settings" label={m.push_device_open_settings()} onPress={() => { void openNotificationSettings(); }} /></View>}
+      <RowShell icon="Bell" title={m.push_device_row()} chips={<Chip text={chip} tone={state === 'on' ? 'success' : 'muted'} />}
+        help={state === 'unsupported' ? m.push_device_unsupported_help() : undefined}>
+        {state === 'off' || state === 'ask' ? (
+          <View style={styles.line}>
+            {state === 'off'
+              ? <Pill icon="Settings" label={m.push_device_open_settings()} onPress={() => { void openNotificationSettings(); }} />
+              : <Pill icon="Bell" label={m.push_ativar_todos()} onPress={activate} />}
+          </View>
+        ) : null}
       </RowShell>
     </Box>
   );

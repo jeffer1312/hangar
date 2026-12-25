@@ -319,7 +319,9 @@ async fn deliver(path: PathBuf, base: String, diag: DiagClient, notify: Notify) 
     for targets in all.chunks(MAX_MESSAGES) {
         let messages: Vec<Value> = targets.iter().map(|e| {
             json!({"to": e.token, "title": format!("{} · {}", e.label, notify.title.pick(&e.locale)),
-                "body": notify.body.pick(&e.locale), "data": notify.data(&e.server_id), "channelId": "default", "priority": "high"})
+                "body": notify.body.pick(&e.locale), "data": notify.data(&e.server_id), "channelId": "default",
+                // O iOS só toca o aviso com `sound`; no Android o som é do canal.
+                "sound": "default", "priority": "high"})
         }).collect();
         match post(
             client,
