@@ -271,10 +271,19 @@ fn connected_entries(lines: &[Line]) -> Vec<String> {
     lines.iter().filter(|l| l.this).flat_map(|l| &l.entries).map(|s| s.id.clone()).collect()
 }
 
-/// Tira do arquivo as entradas `leaving` e a conexão ativa; as outras máquinas ficam, inclusive as que não deu para ler.
+/// A máquina que assume quando a conectada é removida. A com as sessões ocultas só entra na falta de outra: sem ela, o cartão
+/// de conexão pediria de novo um token que está guardado.
+fn next_server(list: &[ServerEntry]) -> Option<ServerEntry> {
+    let mut saved = list.iter().filter(|s| !s.ephemeral);
+    saved.clone().find(|s| !s.disabled).or_else(|| saved.next()).cloned()
+}
+
+/// Tira do arquivo as entradas `leaving`; as outras ficam, inclusive as que não deu para ler. A próxima já entra como a conexão
+/// ativa: fora do ar agora, o app ainda abre nela depois.
 fn forget_saved(path: &std::path::Path, list: &[ServerEntry], leaving: &[String], readded: &HashSet<String>) -> std::io::Result<()> {
     let kept: Vec<ServerEntry> = servers::persistable(list).into_iter().filter(|s| !leaving.contains(&s.id)).collect();
-    save_connection(path, "", "", &kept, readded)
+    let (address, token) = next_server(&kept).map(|s| (s.address, s.token)).unwrap_or_default();
+    save_connection(path, &address, &token, &kept, readded)
 }
 
 fn parse_peers(value: &Value) -> Option<Vec<Peer>> {
@@ -1806,7 +1815,7 @@ impl Hangar {
     fn forget_connection(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.machines.leave_error = None;
         let leaving = if leave == Leave::Remove { connected_entries(&self.machine_lines()) } else { Vec::new() };
-        let removed = saved_connection_path().map_or(Ok(()), |path| match (leave, &self.saved_unread) {
+        let removed = saved_connection_path().map_or(Ok(()), |path| save_in_order(&LAST_SAVE, save_ticket(), || match (leave, &self.saved_unread) {
             // O arquivo ainda não foi lido: a lista da memória não tem as outras máquinas, e gravá-la as apagaria.
             (Leave::Remove, Some(reason)) => Err(std::io::Error::other(reason.clone())),
             (Leave::Remove, None) => forget_saved(&path, &self.servers, &leaving, &self.readded),
@@ -1814,7 +1823,7 @@ impl Hangar {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
             },
-        });
+        }));
         if removed.is_err() {
             let key = match leave { Leave::SignOut => "machines_sign_out_error", Leave::Remove => "machines_remove_error" };
             self.machines.leave_error = Some((leave, tr(key)));
@@ -1831,7 +1840,9 @@ impl Hangar {
         // Voltar pede o token de novo, como no web.
         self.token.update(cx, |input, cx| input.set_value("", window, cx));
         self.close_settings(window, cx);
-        self.open_connection(window, cx);
+        // O cartão de conexão não lista as máquinas guardadas: com outra na lista, o app segue nela, como o web.
+        if let Some(next) = next_server(&self.servers).filter(|_| leave == Leave::Remove) { self.activate_server(next, window, cx); }
+        if self.api.is_none() { self.open_connection(window, cx); }
         true
     }
 
@@ -2913,7 +2924,7 @@ mod tests {
 
     #[test]
     fn removing_the_connected_machine_keeps_the_others_and_the_unreadable_ones() {
-        use super::{connected_entries, forget_saved, save_connection, servers::read_saved_at};
+        use super::{connected_entries, forget_saved, next_server, save_connection, save_in_order, servers::read_saved_at};
         use std::collections::HashSet;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("connection.json");
@@ -2927,14 +2938,24 @@ mod tests {
         let leaving = connected_entries(&join_lines(&list, &ids, &HashMap::new(), &[], "https://casa.test"));
         forget_saved(&path, &list, &leaving, &HashSet::new()).unwrap();
         let saved = read_saved_at(&path).unwrap();
-        assert_eq!(saved.active, None, "a conexão removida não volta na próxima abertura");
+        let vps = Some(("https://vps.test".to_owned(), "t".to_owned()));
+        assert_eq!(saved.active, vps, "a próxima abertura vai para a que ficou, não para a removida");
         let kept: Vec<_> = saved.servers.unwrap().into_iter().map(|s| (s.id, s.token)).collect();
         assert_eq!(kept, [("vps".to_owned(), "t".to_owned())]);
         assert_eq!(saved.unread, [broken]);
 
+        // Uma gravação pedida antes da remoção e que só roda depois não devolve a casa ao arquivo.
+        let last = std::sync::Mutex::new(2);
+        save_in_order(&last, 1, || save_connection(&path, "https://casa.test", "t", &list, &HashSet::new())).unwrap();
+        assert_eq!(read_saved_at(&path).unwrap().active, vps);
+
+        assert_eq!(next_server(&[entry("off", "https://off.test", true), list[2].clone()]).map(|s| s.id), Some("vps".to_owned()));
+        assert_eq!(next_server(&[entry("off", "https://off.test", true)]).map(|s| s.id), Some("off".to_owned()), "a oculta assume na falta de outra");
+
         // A última que sai deixa a lista vazia, não ausente: sem a lista, as máquinas do app Electron entrariam de novo.
         forget_saved(&path, &list[2..], &["vps".to_owned()], &HashSet::new()).unwrap();
-        assert_eq!(read_saved_at(&path).unwrap().servers.map(|s| s.len()), Some(0));
+        let saved = read_saved_at(&path).unwrap();
+        assert_eq!((saved.active, saved.servers.map(|s| s.len())), (None, Some(0)));
     }
 
     #[test]
