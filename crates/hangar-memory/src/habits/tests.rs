@@ -119,12 +119,12 @@ fn one_long_conversation_is_not_a_habit() {
 
 #[test]
 fn conversations_counted_the_old_way_do_not_add_to_the_new_ones() {
-    let old = ["0123456789ab", "ba9876543210"].map(String::from).into();
-    let mut own = Book { habits: vec![Habit { sessions: old, ..habit("a", "ao testar", "rodar x", 6) }] };
+    let old: std::collections::BTreeSet<_> = ["0123456789ab", "ba9876543210", "abcdef012345"].map(String::from).into();
+    let mut own = Book { habits: vec![Habit { sessions: old.clone(), said: old, ..habit("a", "ao testar", "rodar x", 6) }] };
+    assert_eq!(own.habits[0].state(NOW), State::Watching, "já na abertura, antes da próxima análise");
     let seen = r#"{"seen":[{"id":"a","lines":[1]}]}"#;
     reply::apply(&mut own, &mut Book::default(), reply::parse(seen).unwrap(), &lines(1, What::Tool), NOW);
-    let habit = own.get("a").unwrap();
-    assert_eq!((habit.sessions.len(), habit.state(NOW)), (1, State::Watching));
+    assert_eq!(own.get("a").unwrap().state(NOW), State::Watching);
 }
 
 #[test]
@@ -135,8 +135,8 @@ fn a_ticket_or_a_temporary_file_never_becomes_a_habit() {
         reply::apply(&mut own, &mut Book::default(), reply::parse(&reply).unwrap(), &lines(1, what), NOW);
         !own.habits.is_empty()
     };
-    for action in ["usar bash /mnt/deposito/tmp/pm-21373-helm/ritmo.sh", "gravar o log em `/tmp/vw`", "seguir a PM-21373", "seguir a PM-123"] { assert!(!learned(action, What::Tool), "{action}"); }
-    for action in ["criar a worktree em /mnt/deposito/tmp/<PM>", "gravar a saída em /tmp", "usar datas ISO-8601", "conferir o SHA-256", "editar /work/loja/src/tmp/cache.rs", "gravar em /tmp/.", "limpar /tmp/$USER", "salvar em windows-1252",
+    for action in ["usar bash /mnt/deposito/tmp/pm-21373-helm/ritmo.sh", "gravar o log em `/tmp/vw`", "seguir a PM-21373", "seguir a PM-123", r"executar C:\Users\ana\AppData\Local\Temp\passo.ps1"] { assert!(!learned(action, What::Tool), "{action}"); }
+    for action in ["criar a worktree em /mnt/deposito/tmp/<PM>", "gravar a saída em /tmp", "usar datas ISO-8601", "conferir o SHA-256", "seguir ECMA-262 e IEEE-754", "editar /work/loja/tmp/cache.rs", r"gravar em C:\Temp\%USERNAME%", "gravar em /tmp/.", "limpar /tmp/$USER", "salvar em windows-1252",
         "limpar src/tmp/cache"] { assert!(learned(action, What::Tool), "{action}"); }
     assert!(learned("usar a trava /tmp/build.lock", What::User), "a pessoa pediu");
     let mut own = Book { habits: vec![habit("velho", "ao esperar", "rodar /tmp/x/ritmo.sh", 12), habit("bom", "ao testar", "rodar x", 6)] };

@@ -98,7 +98,9 @@ impl Habit {
         // Arredondado para 0,7 não virar 0,6999 na comparação.
         let value = (value * 100.).round() / 100.;
         if self.approved { return value.max(ACTIVE_FROM); }
-        let spread = self.sessions.len() >= ACTIVE_SESSIONS || self.said.len() >= ACTIVE_SESSIONS_SAID;
+        // Até 24/12/2026 a conversa era outra coisa, com 12 letras: somada à de agora, a mesma contaria duas vezes.
+        let distinct = |of: &BTreeSet<String>| of.iter().filter(|s| s.len() != 12).count();
+        let spread = distinct(&self.sessions) >= ACTIVE_SESSIONS || distinct(&self.said) >= ACTIVE_SESSIONS_SAID;
         if spread { value } else { value.min(NARROW_MAX) }
     }
 
@@ -134,8 +136,6 @@ impl Book {
 
     /// Tira o que envelheceu sem se confirmar e segura o tamanho do arquivo.
     fn trim(&mut self, now: i64) {
-        // Até 24/12/2026 a conversa era outra coisa, com 12 letras: somada à de agora, a mesma contaria duas vezes.
-        for habit in &mut self.habits { habit.sessions.retain(|s| s.len() != 12); }
         self.habits.retain(|h| {
             if h.dismissed || h.approved { return true; }
             let one_off = h.said.is_empty() && h.quote.is_none() && reply::one_off(&format!("{} {}", h.trigger, h.action));

@@ -118,13 +118,13 @@ fn count(habit: &mut Habit, seen: &Seen<'_>, now: i64) {
 /// serve às próximas.
 pub(super) fn one_off(text: &str) -> bool {
     static TICKET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b([A-Z]{2,10})-\d{3,}\b").unwrap());
-    // Só perto da raiz (/tmp, /var/tmp, /mnt/disco/tmp): mais fundo, é pasta do projeto.
-    static TEMPORARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[\s`'\x22=(])/(?:[^\s`'\x22,;)/]+/){0,2}tmp/([^\s`'\x22,;)]+)").unwrap());
+    // Só o do sistema e o da raiz de um disco: outro `tmp` é pasta do projeto.
+    static TEMPORARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[\s`'\x22=(])/(?:var/|private/(?:var/)?|(?:mnt|media)/(?:[^\s`'\x22,;)/]+/){1,2})?tmp/([^\s`'\x22,;)]+)|(?i:\\temp\\)([^\s`'\x22,;)]+)").unwrap());
     // Norma, codificação, cifra e placa também têm essa forma.
-    TICKET.captures_iter(text).any(|c| !["ISO", "RFC", "CP", "ES", "SHA", "AES", "HTTP", "RTX", "GTX"].contains(&&c[1]))
+    TICKET.captures_iter(text).any(|c| !["ISO", "RFC", "CP", "ES", "SHA", "AES", "HTTP", "ECMA", "IEEE", "RTX", "GTX", "RX"].contains(&&c[1]))
         || TEMPORARY.captures_iter(text).any(|c| {
-            let name = c[1].trim_end_matches(['.', ':', '/']);
-            !name.is_empty() && !name.contains(['<', '$', '*', '{', '['])
+            let name = c.get(1).or_else(|| c.get(2)).map_or("", |m| m.as_str()).trim_end_matches(['.', ':', '/', '\\']);
+            !name.is_empty() && !name.contains(['<', '$', '%', '*', '{', '['])
         })
 }
 
