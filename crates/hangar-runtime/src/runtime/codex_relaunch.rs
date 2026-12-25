@@ -17,6 +17,7 @@ use crate::list::procs::{ProcessView,SystemProcs,exited};
 use crate::mods::state::random_hex;
 use crate::permission_control::PermissionAction;
 use crate::state::capture::{MuxProcess,TIMEOUT};
+use crate::session_open::restore_snapshot::Parting;
 use crate::session_open::terminal::PaneSpec;
 use serde_json::{Value,json};
 use std::path::{Path,PathBuf};
@@ -602,9 +603,12 @@ impl Watcher {
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64());
         asleep.insert("asleep".into(),json!({"wake_surface":"terminal","since":since,"mode":mode}));
         // Fora da fotografia antes de fechar: depois de um reboot ela acorda pela mensagem, não pelo restore.
-        { let (home,owned) = (self.cfg.home.clone(),name.to_owned()); let _ = tokio::task::spawn_blocking(move||crate::session_open::restore_snapshot::forget(&home,&owned)).await; }
+        let parting = Parting::start(self.cfg.home.clone(),name).await;
+        let stopped = self.stop_terminal(registry,name,&target,&meta,turns).await;
+        // Não parou por completo: segue aberta, ou caiu sem ninguém fechar; nos dois casos a marca sai.
+        let parting = if stopped.is_err() { Parting::keep(parting).await; None } else { parting };
         // Antes do kill tudo é recusa e nada mudou; depois dele, falha a registrar.
-        match self.stop_terminal(registry,name,&target,&meta,turns).await {
+        match stopped {
             Ok(())=>{},
             Err(error) if kill_phase(&error)=>return Err(error),
             Err(error)=>return gave_up(error),
@@ -617,7 +621,7 @@ impl Watcher {
         if let Err(error) = self.sidecar_put(name,&asleep).await {
             // Sem o arquivo adormecido a sessão ficaria parada sem dono: o terminal volta como estava.
             return Err(match self.open_terminal(registry,name,&target.key,&back,mode.as_deref(),&back_pane).await {
-                Ok(_)=>error,
+                Ok(_)=>{ Parting::keep(parting).await; error },
                 Err(restore)=>RuntimeError::new(&restore.code,&format!("{} (e o terminal não voltou: {})",error.message,restore.message)),
             });
         }

@@ -80,7 +80,8 @@ case "$1" in
     case "$5" in
       '#{{pane_pid}}') echo "$PID";;
       $'#{{session_name}}\t#{{pane_id}}\t#{{session_created}}') printf '%s\t%%7\t%s\n' "$NAME" "$BORN";;
-      '#{{session_name}}'*) printf '%s\t%%7\t%s\t%s\t0\t0\t0\n' "$NAME" "$BORN" "$PID";;
+      # `$S.copy`: alguém rolando o histórico do pane.
+      '#{{session_name}}'*) printf '%s\t%%7\t%s\t%s\t0\t%s\t0\n' "$NAME" "$BORN" "$PID" "$(if [ -f "$S.copy" ]; then echo 1; else echo 0; fi)";;
       '#{{pane_pid}}'*) printf '%s\t%s\t%%7\t%s\n' "$PID" "$NAME" "$BORN";;
       # Com `remain-on-exit`, o pane do processo que saiu fica morto, com a tela.
       '#{{pane_dead}}'*) if [ -n "$(tr -d '\0' < /proc/$PID/cmdline 2>/dev/null)" ]; then printf '0\t\n'; else printf '1\t1\n'; fi;;
@@ -1722,6 +1723,24 @@ async fn sleep_terminal_gives_up_when_busy() {
     let awake = awake_terminal(&"b6".repeat(16),false).await;
     std::fs::write(awake.fx.state.with_extension("attached"),"").unwrap();
     awake.refused(Duration::ZERO,"cliente do multiplexador olhando").await;
+}
+
+/// O sono tira a sessão da fotografia antes de pará-la: recusada a parada, ela volta para lá na hora.
+#[tokio::test]
+async fn sleep_refused_at_the_stop_keeps_the_session_in_the_restore_snapshot() {
+    let key = "b7".repeat(16);
+    let awake = awake_terminal(&key,false).await;
+    let home = awake.fx.home.clone();
+    let sessions = json!({key:{"name":"s1","provider":"claude","conversation":SID}});
+    std::fs::create_dir_all(home.join(".hangar")).unwrap();
+    std::fs::write(home.join(".hangar/session-restore.json"),json!({"mux_started":1,"sessions":sessions}).to_string()).unwrap();
+    let before = hangar_server::session_open::restore::read(&home);
+    std::fs::write(awake.fx.state.with_extension("copy"),"").unwrap();
+    let outcome = awake.registry.sleep_claude_terminal("s1",Duration::ZERO).await.map_err(|e|(e.code,e.message));
+    let after = hangar_server::session_open::restore::read(&home);
+    awake.fx.finish();
+    assert_eq!(outcome,Ok(false),"alguém está olhando");
+    assert_eq!(after,before);
 }
 
 /// Duas mensagens na adormecida, a segunda no meio do acordar: as duas guardadas, um acordar só e um terminal

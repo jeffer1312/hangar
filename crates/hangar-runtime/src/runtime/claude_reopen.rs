@@ -14,6 +14,7 @@ use super::protocol::RuntimeError;
 use super::terminal::TerminalTarget;
 use crate::list::procs::{ProcessView,SystemProcs};
 use crate::session_open::claude::ClaudeContext;
+use crate::session_open::restore_snapshot::Parting;
 use crate::session_open::terminal::{Mux, MuxOutput, PaneSpec, TerminalEnv};
 use crate::session_open::{Account,ChangeReason,PermissionMode,SessionChange,SessionSpec,Surface};
 use hangar_claude_engine::{policy_unread,refuses_login};
@@ -986,9 +987,11 @@ impl RuntimeRegistry {
         let since=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64());
         meta["asleep"]=json!({"wake_surface":"terminal","since":since});
         // Fora da fotografia antes de fechar: um tique no meio a daria por sumida, e depois de um reboot ela
-        // acorda pela mensagem, não pelo restore. Se a sessão ficar, ela volta à fotografia em até dois tiques.
-        {let owned=name.to_owned();let _=tokio::task::spawn_blocking(move||crate::session_open::restore_snapshot::forget(&home,&owned)).await;}
-        match self.stop_claude(name,&current,Surface::Headless).await {
+        // acorda pela mensagem, não pelo restore. Se a sessão ficar, a marca sai.
+        let parting=Parting::start(home,name).await;
+        let stopped=self.stop_claude(name,&current,Surface::Headless).await;
+        let parting=if matches!(stopped,Err(Stop::Before(_)|Stop::Alive(_))) {Parting::keep(parting).await;None} else {parting};
+        match stopped {
             Ok(())=>{},
             // Rolando o histórico do pane: alguém está olhando.
             Err(Stop::Before(error)) if error.code=="lifecycle_panel"=>return Ok(false),
@@ -997,7 +1000,7 @@ impl RuntimeRegistry {
                 super::actor::mark_live_error(&self.live_channel(name),&error.code,&error.message);
                 return Err(error);
             },
-            Err(Stop::After(error))=>return Err(self.restore_claude(name,&current,error).await.error),
+            Err(Stop::After(error))=>return Err(self.restore_kept(name,&current,error,parting).await.error),
         }
         if let Some(program)=&mux {
             // O shell do painel (`term-<nome>`) sai junto, só com a marca de que é nosso.
@@ -1011,7 +1014,7 @@ impl RuntimeRegistry {
         let written=tokio::task::spawn_blocking(move||super::codex_sidecar::put(&dir,&owned,&meta)).await;
         if !matches!(written,Ok(Ok(()))) {
             // Sem o arquivo a sessão sumiria da lista sem processo: volta como estava.
-            return Err(self.restore_claude(name,&current,refused("lifecycle_sidecar_io","o arquivo da sessão adormecida não foi gravado")).await.error);
+            return Err(self.restore_kept(name,&current,refused("lifecycle_sidecar_io","o arquivo da sessão adormecida não foi gravado"),parting).await.error);
         }
         tracing::info!(session=%name,idle_s=idle.as_secs(),"sessão com terminal adormecida");
         let event=json!({"evento":"sessao.adormecida","nivel":"ok","sessao":name,"provider":"claude","parada_s":idle.as_secs()});
@@ -1047,6 +1050,16 @@ impl RuntimeRegistry {
     }
 
     async fn reopen_checked(&self,name:&str,change:SessionChange,between:Option<&dyn Between>,resume:Option<&str>,provider_source:Option<&hangar_api::session::ClaudeProviderSource>,engine_source:Option<&EngineReopenSource>,guest:Option<&str>) -> Result<Reopened,ReopenFailure> {
+        let mut parting=None;
+        let reopened=self.reopen_steps(name,change,between,resume,provider_source,engine_source,guest,&mut parting).await;
+        // Voltou com terminal depois de falhar: segue aberta, e a marca de fechada sai.
+        if reopened.as_ref().is_err_and(|failure|failure.landed==Some(Surface::Terminal)) {Parting::keep(parting).await;}
+        reopened
+    }
+
+    /// `parting`: a marca que tirou a sessão da fotografia, enquanto vale.
+    #[allow(clippy::too_many_arguments)]
+    async fn reopen_steps(&self,name:&str,change:SessionChange,between:Option<&dyn Between>,resume:Option<&str>,provider_source:Option<&hangar_api::session::ClaudeProviderSource>,engine_source:Option<&EngineReopenSource>,guest:Option<&str>,parting:&mut Option<Parting>) -> Result<Reopened,ReopenFailure> {
         let transfer=|| {
             // A troca de agente à espera também conta: a vida nova do Claude levaria a fila que ela segurou para o Codex.
             let open=self.handoff_held(name) || super::codex_relaunch::transfer_open(&self.codex_environment().home,name,None,None);
@@ -1182,10 +1195,11 @@ impl RuntimeRegistry {
         } else { None };
         // Para o sem terminal, fora da fotografia antes de o pane fechar, como no sono: o tique no meio a daria por caída.
         if next.surface==Surface::Headless && current.spec.surface==Surface::Terminal {
-            let (home,owned)=(self.codex_environment().home,name.to_owned());
-            let _=tokio::task::spawn_blocking(move||crate::session_open::restore_snapshot::forget(&home,&owned)).await;
+            *parting=Parting::start(self.codex_environment().home,name).await;
         }
-        match self.stop_claude(name,&current,next.surface).await {
+        let stopped=self.stop_claude(name,&current,next.surface).await;
+        if matches!(stopped,Err(Stop::Before(_)|Stop::Alive(_))) {Parting::keep(parting.take()).await;}
+        match stopped {
             Ok(())=>{},
             Err(Stop::Before(error))=>{
                 if let Some(mark) = provider_mark.as_mut() { mark.keep = false; }
@@ -1705,6 +1719,13 @@ impl RuntimeRegistry {
             tracing::warn!(session=%name,kind=?error.kind(),"marca da troca restaurada não pôde ser removida");
         }
         restored
+    }
+
+    /// `restore_claude` de quem saiu da fotografia para parar: voltou com terminal, a marca sai.
+    async fn restore_kept(&self,name:&str,current:&Current,error:RuntimeError,parting:Option<Parting>) -> ReopenFailure {
+        let failure=self.restore_claude(name,current,error).await;
+        if failure.landed==Some(Surface::Terminal) {Parting::keep(parting).await;}
+        failure
     }
 
     /// Falhou depois de encerrar: a sessão volta pelo spec de antes; sem terminal, se nem o terminal de antes

@@ -316,12 +316,20 @@ fn drop_closed(snap: &mut Snapshot, closed: &mut Vec<String>) {
 }
 
 /// Se o servidor de agora é o da fotografia (no Windows, se a subida já restaurou). Quando não é, as fechadas de
-/// propósito saem dela antes de decidir o que reabrir: fechar as últimas sessões acaba com o servidor do tmux, e
-/// elas voltariam como se ele tivesse caído.
-fn same_server(snap: &mut Snapshot, current: MuxStart, windows: Option<bool>) -> bool {
+/// propósito saem dela, na memória e no arquivo, antes de decidir o que reabrir: fechar as últimas sessões acaba
+/// com o servidor do tmux, e elas voltariam como se ele tivesse caído.
+fn same_server(home: &Path, snap: &mut Snapshot, current: MuxStart, windows: Option<bool>) -> bool {
     let same = if cfg!(windows) { windows == Some(false) } else { matches!(current, MuxStart::Started(at) if snap.mux_started == Some(at)) };
-    if !same { drop_closed(snap, &mut CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)); }
-    same
+    if same { return true; }
+    let mut closed = CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if closed.is_empty() { return false; }
+    drop_names(snap, &closed);
+    // Sem gravar, as marcas ficam para a próxima passada: o arquivo velho as reabriria depois de um reinício.
+    match write(home, snap) {
+        Ok(()) => closed.clear(),
+        Err(error) => tracing::warn!(code = "session_restore_unwritten", kind = ?error.kind(), "fotografia das sessões não gravada"),
+    }
+    false
 }
 
 /// Os nomes que o restore ainda pode reabrir: a varredura de grupos os conta como vivos, senão tiraria os
@@ -983,7 +991,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
             }
         }
         let discovered=live.is_some();
-        let same = same_server(&mut snap, current, windows);
+        let same = same_server(&home, &mut snap, current, windows);
         // Restaurando no Windows: volta tudo o que não está vivo, como na subida sem servidor.
         let current = if cfg!(windows) && windows == Some(true) { MuxStart::NoServer } else { current };
         hold(&snap, same);
@@ -1740,9 +1748,28 @@ mod tests {
         write(dir.path(), &memory).unwrap();
         forget(dir.path(), "fechada-com-o-servidor-1");
         forget(dir.path(), "fechada-com-o-servidor-2");
-        assert!(!same_server(&mut memory, MuxStart::NoServer, Some(true)));
+        // O laço regravou a cópia dele por cima do `forget`.
+        write(dir.path(), &memory).unwrap();
+        assert!(!same_server(dir.path(), &mut memory, MuxStart::NoServer, Some(true)));
         let pending = to_restore(&memory, MuxStart::NoServer, &HashSet::new()).unwrap();
         assert_eq!(pending.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["k3"]);
+        assert_eq!(read(dir.path()), memory, "o arquivo também, para um reinício não as reabrir");
+    }
+
+    /// A parada recusada devolve a sessão à fotografia: se o servidor cair logo depois, ela volta.
+    #[test]
+    fn a_session_that_refused_to_stop_is_still_restored() {
+        let _serial = DRAINS_CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let mut memory = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(),
+            sessions: [("k1".into(), entry("seguiu-viva", Some("c1")))].into() };
+        write(dir.path(), &memory).unwrap();
+        let parting = super::super::restore_snapshot::forget_before_stop(dir.path(), "seguiu-viva");
+        assert!(read(dir.path()).sessions.is_empty(), "marcada, sai do arquivo na hora");
+        parting.undo();
+        assert_eq!(read(dir.path()), memory);
+        same_server(dir.path(), &mut memory, MuxStart::NoServer, Some(true));
+        assert_eq!(to_restore(&memory, MuxStart::NoServer, &HashSet::new()).unwrap().len(), 1);
     }
 
     #[test]

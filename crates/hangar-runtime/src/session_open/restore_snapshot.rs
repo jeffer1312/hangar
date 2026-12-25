@@ -88,7 +88,11 @@ pub fn write(home: &Path, snap: &Snapshot) -> std::io::Result<()> {
 pub static CLOSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// A sessão fechada de propósito (o `DELETE`) sai da fotografia na hora: não volta no próximo reboot.
-pub fn forget(home: &Path, name: &str) {
+pub fn forget(home: &Path, name: &str) { forget_before_stop(home, name); }
+
+/// `forget` de quem ainda vai parar a sessão. Se ela seguir viva, `Parting::undo`: marcada como fechada, a que
+/// caísse com o servidor antes da próxima fotografia não voltaria.
+pub fn forget_before_stop(home: &Path, name: &str) -> Parting {
     let mut closed = CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     closed.push(name.to_owned());
     let mut snap = read(home);
@@ -100,6 +104,36 @@ pub fn forget(home: &Path, name: &str) {
     drop(closed);
     super::fallen_store::mark_forgotten(name);
     super::fallen_store::remove(home, name);
+    let entries = before.sessions.into_iter().filter(|(_, entry)| entry.name == name).collect();
+    Parting { home: home.to_owned(), name: name.to_owned(), entries }
+}
+
+/// A marca de fechada e o que ela tirou da fotografia.
+pub struct Parting { home: PathBuf, name: String, entries: BTreeMap<String, Entry> }
+
+impl Parting {
+    /// A sessão segue viva: tira a marca e devolve a entrada dela.
+    pub fn undo(self) {
+        let mut closed = CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = closed.iter().rposition(|name| *name == self.name) { closed.remove(at); }
+        let mut snap = read(&self.home);
+        let before = snap.clone();
+        for (key, entry) in self.entries { snap.sessions.entry(key).or_insert(entry); }
+        if snap != before && let Err(error) = write(&self.home, &snap) {
+            tracing::warn!(code = "session_restore_unwritten", kind = ?error.kind(), "a sessão que seguiu viva ficou fora da fotografia até o próximo tique");
+        }
+    }
+
+    /// `forget_before_stop` fora do runtime; `None`: a tarefa não rodou.
+    pub async fn start(home: PathBuf, name: &str) -> Option<Self> {
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || forget_before_stop(&home, &name)).await.ok()
+    }
+
+    /// `undo` fora do runtime.
+    pub async fn keep(parting: Option<Self>) {
+        if let Some(parting) = parting { let _ = tokio::task::spawn_blocking(move || parting.undo()).await; }
+    }
 }
 
 pub fn drop_names(snap: &mut Snapshot, names: &[String]) {
