@@ -670,7 +670,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `jev_endpoint` e `jev_model` no `runtime_config`; no ambiente `TYPESAFE_API_KEY`, `JEV_ENDPOINT`
   e `JEV_MODEL`, já resolvidos. Não existe chave do Jev só para o Computer Use. A regra do destino
   (chave `sk-or-` ou endereço do OpenRouter) tem cinco cópias que mudam juntas: `destination` em
-  `crates/hangar-voice/src/jev.rs`, `jev::destination` em
+  `crates/hangar-core/src/llm_url.rs`, `jev::destination` em
   `desktop-native/src/app/server_config.rs`, `destinoDoJev` em `shell/jev_objetivo.cjs` (só o CLI
   fora de sessão), `jev_destination` de `runtime/codex_launch.rs` (ambiente do Codex que o Rust
   lança) e `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração

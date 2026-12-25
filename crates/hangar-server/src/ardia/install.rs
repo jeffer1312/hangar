@@ -381,7 +381,7 @@ async fn run_cli_and_skills(
         }
     }
     let home_copy = home.to_path_buf();
-    tokio::task::spawn_blocking(move || detect::sync_agent_skills(&home_copy))
+    tokio::task::spawn_blocking(move || super::sync_agent_skills(&home_copy))
         .await
         .map_err(|error| Failure::new("ardia_skills_failed", format!("falha interna ao sincronizar skill do Antigravity: {error}")))?;
     Ok(())
