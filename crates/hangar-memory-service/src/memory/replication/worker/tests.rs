@@ -244,6 +244,25 @@ async fn only_fleet_machines_link_and_exchange() {
 }
 
 #[tokio::test]
+async fn only_a_batch_with_changes_wakes_the_semantic_index() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    pair(&a, &b, None).await;
+    let id = a.save();
+    b.st.embeddings.take_wake();
+    a.tick().await.unwrap();
+    assert!(b.store().get(&id).is_ok());
+    assert!(b.st.embeddings.take_wake());
+    a.tick().await.unwrap();
+    assert!(!b.st.embeddings.take_wake());
+    a.save();
+    a.tick().await.unwrap();
+    assert!(b.st.embeddings.take_wake());
+}
+
+#[tokio::test]
 async fn relay_hands_over_without_simultaneous_connections_and_acknowledges_only_after_apply() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;

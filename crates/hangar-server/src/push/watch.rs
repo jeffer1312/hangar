@@ -533,7 +533,7 @@ impl Watch {
                 Err(code) => { source.failure(&sid, &code); return; }
             };
         }
-        let orq = crate::list::reply::current_orq_groups(&self.st);
+        let orq = crate::list::hub::current_orq_groups(&self.st);
         let raw = scanned.then(|| reply.as_deref().filter(|_| !answered));
         let choice = row.as_ref().is_some_and(|row| turn_notices(&row.provider) && awaits_choice(row, raw, &orq));
         // Monitor ou build em segundo plano segura o "Terminou", nunca o pedido ao dono.

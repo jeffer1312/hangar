@@ -19,14 +19,17 @@ const CONNECT_RETRY_MS = 1000;
 // Teto de quem espera a decisão sem confiar no abort do fetch; com Connect, cabem a segunda prova e a leitura da
 // rede local pelo próprio Connect.
 const ROUTE_WAIT_MS = 6000;
+// Aparelho sem Tailscale nunca acha a rota: cada "não achei" seguido da mesma máquina espera mais.
+const REMOTE_RETRY_MS = [30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000];
 
 const rotas = new Map<string, { base: string; connection: string }>();
 const emCurso = new Map<string, { promise: Promise<void>; connection: string }>();
 const generations = new Map<string, object>();
-const remoteReads = new Map<string, { promise: Promise<LanInfo | null>; expires: number }>();
+const remoteReads = new Map<string, { promise: Promise<LanInfo | null>; expires: number; misses: number }>();
 const reachReads = new Map<string, { promise: Promise<unknown>; expires: number }>();
 const routeListeners = new Set<() => void>();
 const connectionKey = (server: Server) => JSON.stringify([server.baseUrl, server.token]);
+const keyServerId = (key: string) => (JSON.parse(key) as unknown[])[0];
 
 /** Avisa quando a rota de algum servidor muda: URL de mídia montada antes ficaria no endereço velho. */
 export function subscribeRoutes(listener: () => void): () => void {
@@ -104,6 +107,11 @@ export function esquecerRota(id: string): void {
   const had = rotas.delete(id);
   emCurso.delete(id);
   generations.delete(id);
+  // Conexão nova pode ser outra rede: a sonda volta ao primeiro intervalo, sem repetir a cada queda.
+  for (const [key, read] of remoteReads) if (keyServerId(key) === id) {
+    read.misses = 0;
+    read.expires = Math.min(read.expires, Date.now() + REMOTE_RETRY_MS[0]);
+  }
   if (had) notifyRoutes();
 }
 
@@ -129,7 +137,7 @@ function readReach(server: Server, base: string): Promise<unknown> {
 
 /** A máquina avisou que o Connect mudou: a próxima leitura de `/api/alcance` vai à rede, sem a guardada. */
 export function forgetReach(id: string): void {
-  for (const key of reachReads.keys()) if ((JSON.parse(key) as unknown[])[0] === id) reachReads.delete(key);
+  for (const key of reachReads.keys()) if (keyServerId(key) === id) reachReads.delete(key);
 }
 
 /** Descobre uma alternativa remota depois de uma conexão autenticada. */
@@ -158,10 +166,12 @@ export function discoverRemoteRoute(server: Server): Promise<LanInfo | null> {
     return null;
   }).then((result) => {
     const current = remoteReads.get(key);
-    if (current?.promise === read) current.expires = result ? Infinity : Date.now() + 30_000;
+    if (current?.promise === read) {
+      current.expires = result ? Infinity : Date.now() + REMOTE_RETRY_MS[Math.min(current.misses++, REMOTE_RETRY_MS.length - 1)];
+    }
     return result;
   });
-  remoteReads.set(key, { promise: read, expires: Infinity });
+  remoteReads.set(key, { promise: read, expires: Infinity, misses: existing?.misses ?? 0 });
   return read;
 }
 

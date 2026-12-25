@@ -85,5 +85,15 @@ else
     printf 'ok --quiet mostra só o que falhou\n'
 fi
 
+# O outro hook do .claude/settings.json: o aviso só chega ao agente como JSON no stdout.
+core_notice() { jq -n --arg f "$1" '{tool_input: {file_path: $f}}' | node "$ROOT/scripts/hook-core-tocado.mjs"; }
+if core_notice '/x/packages/core/src/a.ts' |
+        jq -e '.hookSpecificOutput | .hookEventName == "PostToolUse" and (.additionalContext | contains("npm run check"))' >/dev/null &&
+    [[ -z "$(core_notice '/x/frontend/src/a.ts')$(core_notice '/x/packages/core/src/paraglide/a.js')" ]]; then
+    printf 'ok hook do core avisa o agente só no packages/core\n'
+else
+    printf 'FALHOU hook do core avisa o agente só no packages/core\n'; failed=1
+fi
+
 (( failed )) && { echo "test-check-pr-locally: FALHOU"; exit 1; }
 echo "test-check-pr-locally: ok"

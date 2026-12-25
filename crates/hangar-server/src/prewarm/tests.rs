@@ -436,7 +436,7 @@ async fn an_account_without_login_is_refused_like_the_opening() {
     std::fs::create_dir_all(&account).unwrap();
     std::fs::write(account.join(crate::accounts::storage::CLAUDE_MARKER), "").unwrap();
     let env = BTreeMap::from([("HOME".to_owned(), w.root.display().to_string()), ("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
-    w.fake.host = Some(crate::session_open::local::LocalHost::new(env, None));
+    w.fake.host = Some(crate::session_open::local::LocalHost::new(env, None, crate::runtime_host::agent_prep()));
     let request = SessionOpenRequest { config_dir: Some(account.display().to_string()), ..w.request("opus") };
     let error = w.store.reserve(&w.fake, &request, "tela").await.unwrap_err();
     assert_eq!((error.status, error.code), (409, Some("erro_conta_sem_login")));
@@ -466,7 +466,7 @@ async fn the_reserve_reconciles_the_hangar_account_and_logs_its_warnings() {
     w.write(&account.join("CLAUDE.md"), "# editado na conta");
     std::fs::create_dir_all(w.root.join("proj")).unwrap();
     let env = BTreeMap::from([("HOME".to_owned(), w.root.display().to_string()), ("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
-    w.fake.host = Some(crate::session_open::local::LocalHost::new(env, None));
+    w.fake.host = Some(crate::session_open::local::LocalHost::new(env, None, crate::runtime_host::agent_prep()));
     let request = SessionOpenRequest { config_dir: Some(account.display().to_string()), ..w.request("opus") };
     w.store.reserve(&w.fake, &request, "tela").await.unwrap();
     assert_eq!(std::fs::read_link(account.join("skills")).unwrap(), w.root.join(".claude/skills"), "a conta foi reconciliada");

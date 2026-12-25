@@ -513,6 +513,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`); com a rota no
   Connect e o salvo ainda não perguntado, ele é perguntado na hora, uma vez por decisão (`route::reach_owner`). Entre servidores a
   ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo.
+  No Expo, a procura do Tailscale de máquina sem `remote` espera 30 s, 1, 2, 5, 10 e 30 min a cada "não achei"
+  seguido (`discoverRemoteRoute`); `esquecerRota` (queda da conexão, volta ao app) traz a espera de volta a 30 s.
   Prova do Connect sem resposta (rede ou prazo de 4 s) é repetida uma vez, 1 s depois, antes de a decisão
   desistir: o celular voltando do fundo perde a primeira com a rede ainda acordando (`routeWaitMs`).
   Connect que liga vira rota sem reiniciar: com o `stage` em `ready` (conferido de fora), a lista manda o
@@ -1806,6 +1808,16 @@ novo, o motor ignora o `init` antigo do retrato. A conferência de chave, vida e
 
 Num dos casos o hook levou 3 s: é o prazo dele, compatível com a espera pela [trava da
 memória](#trava-da-memória-e-troca-de-conta-24122026).
+
+## Lote vazio da memória não acorda o índice (25/12/2026)
+
+Com ninguém usando a máquina, a sincronização da memória gastava de 13 a 22 pontos percentuais de um núcleo (três
+janelas de 150 a 420 s, CPU do `hangar-server` com e sem acesso a `~/.hangar/memory`). A outra máquina manda um lote
+por vínculo a cada volta, com ou sem mudança, e todo lote recebido acordava o índice por significado, que relê todos os
+projetos: 85 passes por 49 projetos em 200 s, quando a volta normal de 30 s daria uns 7. Cada passe toma o
+`access.lock`. Agora só acorda o lote que traz mudança (`Batch::has_changes`); o que mudar sem vir no
+lote (nota editada à mão, conflito que o lote vazio resolve) espera a volta de 30 s ou, em projeto com envio em espera
+depois de falha, o fim dessa espera (5 min a 6 h); até lá a busca dele segue por texto. Ganho estimado, não medido: 10 a 20 pontos de um núcleo e ~90% menos passes.
 
 ## Trava da memória e troca de conta (24/12/2026)
 
@@ -4422,7 +4434,7 @@ tinha a TypeSafe fixa.
   do Jev no nativo), `destinoDoJev` do `shell/jev_objetivo.cjs` (só o CLI fora de sessão),
   `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração
   vermelha do `orq advance`, ver 01/12 abaixo; a cópia do `orq.py` saiu com ele) e `jev_destination` de
-  `crates/hangar-server/src/runtime/codex_launch.rs`, chamada pelo `jev_env` (11/10/2026: o Rust monta o ambiente do Codex
+  `crates/hangar-runtime/src/runtime/codex_launch.rs`, chamada pelo `jev_env` (11/10/2026: o Rust monta o ambiente do Codex
   que ele lança e relança, e o `hangar-server` não tinha leitor do Jev; o `env_jev` do Python foi
   portado, nunca copiado do processo que morre). OpenRouter quando o
   endereço é dele ou, sem endereço, quando a chave começa com `sk-or-`. Padrões: TypeSafe
@@ -5261,6 +5273,16 @@ rede local nova (IP trocado por DHCP, primeira vez) é aprendida e provada ali, 
 responde. No nativo, o que o Connect recusa (bilhete de página, pareamento, token de peers, `/api/connect/link`)
 pergunta ao salvo na hora quando a decisão não o perguntou, uma vez por decisão; o botão "Abrir no
 navegador" aparece enquanto essa pergunta não foi feita, e sem resposta a recusa aparece como antes.
+
+**A procura do Tailscale recua (25/12/2026).** O app pergunta pelo Tailscale a cada ping da lista (8 s), com o "não achei"
+guardado por 30 s fixos: iPhone sem Tailscale sondava as quatro máquinas o dia inteiro. No diário do servidor de 24/12/2026,
+3.765 das 6.858 linhas (45%, 1,18 de 2,65 MB) eram `machines.request_failed`, e 3.296 delas sondas a `*.ts.net`; cada volta
+pede também um `/api/alcance`, que roda o `tailscale status` no servidor. A mesma sequência de horários com a espera
+crescente, zerada a cada silêncio de mais de 45 s, dá cerca de 1.180 sondas (64% a menos). A espera volta a 30 s em
+`esquecerRota`, que já roda na queda da conexão e na ida ao segundo plano: quem sai do app para ligar o Tailscale não espera
+os 30 min. Ela volta a 30 s, e não a zero, para a conexão que cai e volta não sondar a cada queda. Todo "não achei"
+conta, inclusive servidor sem Tailscale e `/api/alcance` que falhou, porque a pergunta também custa ao servidor. Custo:
+Tailscale ligado no aparelho ou no servidor com o app aberto e a conexão de pé só é achado na sonda seguinte, em até 30 min.
 
 `baseUrl` segue sendo a identidade (dedupe, sincronização, agrupamento, diário, endereço mandado
 ao par). Chamada nova sai por `baseOf(s)` ou pelo `getBaseUrl` do `ApiEnv`; `s.baseUrl` cru numa
@@ -7581,7 +7603,7 @@ repete os hooks de SessionStart da conta.
 Antes, cada conversa aberta de Claude ou Codex tinha no Python um `stats_pump` relendo o transcript
 a cada 1 s pela conexão interna, e a medida exata ia e voltava: o ator do Rust a publicava em
 `/runtime/events`, o `live_rate` do Python a guardava por nome, e o hub sobrepunha a do plugin. Agora
-o `crates/hangar-server/src/stats.rs` dobra o mesmo arquivo (porte das contas de Claude e Codex do
+o `crates/hangar-runtime/src/stats.rs` dobra o mesmo arquivo (porte das contas de Claude e Codex do
 `stats.py`), um produtor por ligação do hub, acordado pelo observador do arquivo e por um tique de
 1 s (a medida exata chega fora do arquivo). Os acumuladores são compartilhados por (provider,
 caminho), com os 16 soltos mais recentes guardados para a reabertura. A medida exata (plugin e canal
@@ -8516,19 +8538,19 @@ Teste que fala com o tmux de verdade usa `-u`, porque não passa pela partida.
 captura da tela e a entrada do terminal. Os módulos mantêm o nome, e o servidor os reexporta no mesmo caminho.
 
 - O único trait é o `PaneRuntime` (`list/classify.rs`), os cinco pontos em que a classificação dos panes pergunta ao
-  `RuntimeRegistry`. O servidor o implementa em `runtime/pane_runtime.rs`.
-- Apagar o registro de uma sessão é `session_open::remove_record`, no servidor: além do arquivo, ele esquece a descrição e
+  `RuntimeRegistry`. O `hangar-runtime` o implementa em `runtime/pane_runtime.rs`.
+- Apagar o registro de uma sessão é `session_open::remove_record`, no `hangar-runtime`: além do arquivo, ele esquece a descrição e
   a sugestão de nome. O `record::remove` do crate só apaga o arquivo.
 - O `warn_module` conta o aviso pelo módulo de dentro (`hangar_session_base::list::procs` → `list`), como no servidor.
-- Ficaram no servidor `state/facts.rs`, que recebe o `RuntimeRegistry`, e o resto de `runtime/close_name.rs`, que fala com o
-  gateway e o terminal do Codex.
+- Ficaram fora dela `state/facts.rs`, que recebe o `RuntimeRegistry`, e o resto de `runtime/close_name.rs`, que fala com o
+  gateway e o terminal do Codex: os dois estão no `hangar-runtime`.
 
 **As contas (24/12/2026).** `hangar-accounts-service` (26.674 linhas de Rust, com testes) leva `accounts/` (login, renovação,
 cota, travas, uso e a janela do login), `engines/`, os catálogos e a troca de modelo de `provider_models/`, a descoberta dos
 agentes e, do ditado, o catálogo, o contexto e o processo da CLI, que as contas também usam. Os módulos mantêm o nome, e o
 servidor os reexporta no mesmo caminho.
 
-- O que as contas perguntam às sessões vivas passa pelo trait `AccountRuntime` (`accounts/runtime.rs`), que o servidor
+- O que as contas perguntam às sessões vivas passa pelo trait `AccountRuntime` (`accounts/runtime.rs`), que o `hangar-runtime`
   implementa em `runtime/account_runtime.rs`. Sem quem responda, os fatos de uso saem incompletos: nunca provam que a conta
   está livre.
 - Ficaram no servidor as rotas (`accounts/*_routes.rs`, `accounts/http.rs`, `engines/routes.rs`, `engines/model_http.rs`,
@@ -8555,8 +8577,41 @@ mantêm o nome, e o servidor os reexporta no mesmo caminho.
   `hangar-voice` reexporta: depender dele traria o WebRTC para o preparo.
 - O `warn_module` conta o aviso pelo módulo de dentro (`hangar_harness_setup::config_sync::jev_startup` → `config_sync`).
 
-No Assistente ficou no servidor a ponte com as tools (`mcp.rs`, `http.rs`) e a ligação por voz (`call/`). O nó que falta é
-`runtime`, `list`, `session_open`, `session_write` e `state`, que todos os recursos usam.
+**O corte do runtime (24/12/2026).** Antes de sair do servidor, `runtime/`, `state/`, `list/`, a abertura (`session_open/open.rs` e
+os planos de cada agente), `side.rs`, a fila e os custos ao vivo passaram a citar só crates já extraídos e uns aos outros.
+
+- O que só o servidor tem chega por quatro traits, implementados em `runtime_host.rs`: `OpenPanels` (painel de terminal
+  aberto), `ListShares` (convites e pares), `ScheduledRows` (marca de tarefa agendada) e `AgentPrep` (hooks, regras e skills
+  dos agentes). Sem quem responda, a lista não marca nada, a tecla de permissão é recusada e a troca para o
+  Antigravity pula o preparo com aviso.
+- Os convidados não viraram trait: `login_guests/store.rs` desceu inteiro. Um trait sem ligação mostraria a sessão escondida.
+- Leitura de disco que a lista ou o runtime usa fica num arquivo sem `AppState` dentro do módulo dela
+  (`session_description/index.rs`, `owner_ask/store.rs`, `subagents/read.rs`), com o `static` dela; as rotas ficam no pai, no
+  servidor. O aviso segue contado no mesmo módulo.
+- Chaveiro, etiquetas, avisos ignorados e filhas escondidas são do `ListHub`, que os publica; o `ListBridge` não os guarda.
+
+**O runtime (25/12/2026).** `hangar-runtime` (cerca de 81 mil linhas de Rust, com testes) leva os atores e a posse da escrita do terminal
+(`runtime/`), o estado ao vivo (`state/`), a lista (`list/`), o hub do SSE do chat (`side.rs`), a fila na tela, o acompanhamento e os
+custos dos transcripts, a abertura até o cano ou o terminal (`session_open/`) e os arquivos sem `AppState` que eles leem. Os
+módulos mantêm o nome, e o servidor os reexporta no mesmo caminho. `crates/hangar-server/src` ficou com cerca de 169 mil linhas.
+
+- Ficaram no servidor `list/hub.rs`, `list/pair_levels.rs` e `state/pane.rs`, que dependem das rotas e dos convites, as
+  implementações dos quatro traits em `runtime_host.rs` e, da abertura, a rota, a CLI, o vínculo com a criadora, a volta
+  depois de reinício (`restore.rs`, `legacy_restore.rs`, `fallen.rs`), o Arquivo, o bastão e o terminal do OpenCode. O spec, a
+  conversa e o modo de permissão com que a caída reabre são de `session_open/restore_spec.rs`, no crate.
+- A decisão de quem atende uma escrita é `session_write/route.rs`, no crate: porta, entrada no registro e tabela, sem
+  responder HTTP. A medida de contexto do plugin é `plugin/context.rs`. As rotas dos dois ficam no servidor.
+- Os índices, os caches e as travas em memória (`static`) existem só nesse crate. Módulo de sessão novo que não usa o
+  `AppState` entra nele, nunca numa cópia no servidor.
+- A feature `test-support`, ligada só nos testes do servidor, abre o diário lido no teste (`diag::test_support`), a época da
+  lista, o localizador fixo, o relógio e a contagem das reservas, o prazo da reconciliação e o registro que falha.
+- `session_open/cases.rs` fica no servidor e é incluído pelo caminho nos testes do `hangar-runtime` e do
+  `hangar-terminal-launch`; o `SHARED_FIXTURES` do `gate-areas.py` roda os dois quando ele muda.
+- O `rustc` dele entra na mesma fila do `hangar_server` em `scripts/cargo-worktree-rustc`: dois desses juntos esgotam a memória.
+- O `warn_module` conta o aviso pelo módulo de dentro (`hangar_runtime::list::bridge` → `list`).
+
+No Assistente ficou no servidor a ponte com as tools (`mcp.rs`, `http.rs`) e a ligação por voz (`call/`). Do nó que todos os
+recursos usavam, ainda moram no servidor as rotas de `session_write/` e de `session_open/`.
 
 `members` do `crates/Cargo.toml` tem um crate por linha: numa linha só, dois PRs com crate novo sempre conflitavam.
 
@@ -10200,6 +10255,12 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   branch em andamento pode ainda não ter a novidade, o `CLIENT_API` ou a marca de escape que um commit seguinte
   traz, e a descrição nem existe no push. **Por quê:** as travas só rodavam juntas no CI, e o autor descobria a
   falha depois do PR aberto; no Codex, no Antigravity ou à mão nada as rodava antes.
+- **O hook só abre o Node em comando do `gh` (25/12/2026).** Ele rodava em todo Bash: 116.005 vezes num mês,
+  32 ms cada, com 5% dos comandos citando o `gh`. O `"if": "Bash(gh *)"` do `.claude/settings.json` olha cada
+  parte do comando composto e tira o `VAR=valor` da frente, então `cd x && gh pr create` continua passando pelo
+  hook; comando que o Claude Code não consegue separar roda o hook. Não use `Bash(gh pr create *)`: padrão com mais
+  que o nome do comando dispara em todo `$()` e `$VAR`. Escapam `env … gh`, `sudo gh` e o comando composto nas
+  versões 2.1.85 a 2.1.88; antes da 2.1.85 o campo é ignorado e o hook roda em tudo. Quem barra segue sendo o portão.
 - **Seção acrescentada depois.** O `pr-description.yml` roda quando a descrição muda e reexecuta só o job
   `description` do último run do Portão no mesmo commit, só quando o resultado dele não bate mais com a descrição
   atual (o CodeRabbit regrava o resumo na descrição a cada revisão); o `merge-gate` reexecuta junto, por depender dele, e os
@@ -10230,6 +10291,12 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   local do head, como no filtro de caminho. O #1207 nunca ficou `ready`, mesmo verde e revisado, porque a `pr_watch.py` só
   conhecia o filtro. O motivo é lido no título do check ("N files exceed the limit of 100", "No files to review"): o aviso
   no comentário some quando o CodeRabbit o reescreve, quatro minutos depois no #1207.
+- **A vigia libera na consulta em que o PR fica verde (25/12/2026).** Os 90 s sem novidade contam da última thread, revisão,
+  comentário, falha ou commit, não do último check verde: em 128 casos o `ready` saía com mediana de 127 s de atraso. A
+  consulta é a cada 20 s (2 pontos GraphQL cada, 360 por hora por PR, de 5.000). `ready` exige `merge-gate` e `ci-gate`
+  em SUCCESS: eles só nascem quando os jobs anteriores acabam, e a proteção da `main` não os exige. Os dois rodam em todo
+  PR, inclusive só de documentação; onde não nascem (`[skip ci]`, run de fork esperando aprovação, repositório sem os
+  workflows), a vigia avisa `checks_missing` em 10 min, em vez de esperar calada.
 - **Por quê (quem mescla corrige):** com o achado virando comentário, PRs prontos ficavam parados de madrugada
   esperando o autor responder a achado que o revisor podia corrigir.
 

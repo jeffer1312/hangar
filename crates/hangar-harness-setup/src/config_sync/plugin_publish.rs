@@ -1,5 +1,6 @@
 //! Arquivos que permitem ao CLI encontrar o plugin e a identidade da máquina.
 use super::{bundle::{Blob,Error},files};
+use hangar_session_base::plugin_token::machine_key;
 use serde_json::json;
 use std::{io,path::{Path,PathBuf}};
 
@@ -88,15 +89,6 @@ pub fn publish(home:&Path,repo:Option<&Path>,port:u16,secret:&str,enabled:bool)-
     publish_directories(&directory.join("plugin-dir"),repo,enabled)?;
     address
 }
-
-/// A assinatura da ponte do plugin: HMAC-SHA256 do token do dono (ou "hangar", sem token), em 32 dígitos hexadecimais.
-pub fn hmac_hex(secret: &str, message: &str) -> String {
-    let secret = if secret.is_empty() { "hangar" } else { secret };
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
-    ring::hmac::sign(&key, message.as_bytes()).as_ref()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-pub fn machine_key(secret: &str) -> String { hmac_hex(secret, "plugin:machine") }
 
 /// `plugin.json`: onde a ponte atende e a chave desta máquina.
 fn publish_address(directory:&Path,port:u16,secret:&str)->Result<(),Error> {

@@ -242,7 +242,7 @@ mod tests {
     #[tokio::test]
     async fn verdict_goes_to_the_diary_with_each_pick_and_its_confidence() {
         let home = tempfile::tempdir().unwrap();
-        let (diag, reports) = crate::runtime::gateway::tests::diag_sink().await;
+        let (diag, reports) = crate::diag::test_support::diag_sink().await;
         let mut st = crate::telemetry_hooks::test_state(home.path(), false);
         std::sync::Arc::get_mut(&mut st).unwrap().diag = diag;
         note_verdict(&st, "task", "notify", Some(&picks(("notify", 0.913), ("yes", 0.7))));

@@ -167,8 +167,8 @@ export default defineConfig({
     paraglideVitePlugin({
       project: '../project.inlang',
       outdir: './src/paraglide',
-      // Sem `emitTsDeclarations`: gerar os `.d.ts` domina o tempo do build, e ninguém os lê (o
-      // svelte-check tira os tipos do JSDoc dos `.js`).
+      // Sem `emitTsDeclarations`: gerar os `.d.ts` domina o tempo do build. O que o svelte-check lê
+      // sai do scripts/i18n-compile.mjs.
       // Cadeia de resolucao: escolha manual (localStorage) manda; sem escolha, segue o idioma do
       // sistema (navigator.languages); sem nada disso, cai no en (o baseLocale). E o que faz
       // "Seguir o sistema" ser so apagar a chave do localStorage.

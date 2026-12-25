@@ -9,6 +9,7 @@ pub mod loops;
 pub mod machine_peers;
 pub mod model_picker;
 pub mod permission_control;
+pub mod plugin_token;
 pub mod problem_gate;
 pub mod runtime;
 pub mod session_open;

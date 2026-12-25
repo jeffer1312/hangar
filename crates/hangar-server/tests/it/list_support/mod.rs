@@ -54,7 +54,7 @@ pub fn calls(root: &Path, sub: &str) -> usize {
 
 /// `private`: a porta privada do mesmo estado, a das pontes que o Python chama.
 pub struct Server { pub addr: SocketAddr, pub python: Arc<fake::Fake>, pub list: Arc<ListBridge>,
-    pub devices: Arc<hangar_server::connect::devices::Store> }
+    pub hub: Arc<hangar_server::list::hub::ListHub>, pub devices: Arc<hangar_server::connect::devices::Store> }
 
 pub async fn server(root: &Path, n: usize) -> Server { server_trusting(root, n, "").await }
 
@@ -84,11 +84,12 @@ pub async fn server_trusting(root: &Path, n: usize, trusted: &str) -> Server {
     state.list = list.clone();
     state.side.locate = Arc::new(hangar_server::locate::ListLocate { list: list.clone() });
     let state = Arc::new(state);
+    let hub = state.hub.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Server { addr, python, list, devices }
+    Server { addr, python, list, hub, devices }
 }
 
 pub async fn get(addr: SocketAddr, token: &str) -> (u16, Value) {
