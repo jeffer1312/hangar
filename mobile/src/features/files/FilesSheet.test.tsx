@@ -53,6 +53,7 @@ const mocks = vi.hoisted(() => {
     soModificados: true,
     buscaCortada: false,
     loading: false,
+    drafts: new Map(),
   };
   const setFileState = (patch: Partial<typeof fileState>) => Object.assign(fileState, patch);
   const use = Object.assign((selector: (value: typeof fileState) => unknown) => selector(fileState), {
