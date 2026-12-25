@@ -734,6 +734,7 @@ async fn charged_by_key(state: &AppState, provider: AgentProvider, engine: Optio
         AgentProvider::Codex => state.accounts.visible_codex_accounts(),
     };
     let mut accounts = accounts.map_err(|_| Error::unavailable())?;
+    accounts.sort_by_key(|account| !account.is_default);
     if let Some(chosen) = account {
         let home = std::fs::canonicalize(chosen).ok();
         let is_chosen = |id: &str, path: &std::path::Path| id == chosen || (home.is_some() && std::fs::canonicalize(path).ok() == home);
@@ -795,9 +796,14 @@ async fn confirm_agent(state: &AppState, target: &Target, asked: Option<&AskedBy
             let account = if provider == AgentProvider::Codex { request.codex_account } else { request.config_dir };
             (provider, request.engine, account)
         }
-        Target::Session { name, .. } => {
-            // Sem linha (não existe ou o convidado não alcança), quem recusa é a conferência do destino.
-            let Some(row) = session_row(state, name, guest).await? else { return Ok(()) };
+        Target::Session { name, session_key, .. } => {
+            let Some(row) = session_row(state, name, guest).await? else {
+                // A execução segue a chave até a sessão renomeada ou encerrada; o convidado só alcança a do nome.
+                return match session_key.as_deref().filter(|_| guest.is_none()) {
+                    Some(key) => confirm_recorded(state, key).await,
+                    None => Ok(()),
+                };
+            };
             let Some(provider) = AgentProvider::parse(&row.provider) else { return Ok(()) };
             // `claude:<pasta>` ou `codex:<pasta>`.
             let account = row.conta.and_then(|account| account.split_once(':').map(|(_, home)| home.to_owned()));
@@ -807,6 +813,26 @@ async fn confirm_agent(state: &AppState, target: &Target, asked: Option<&AskedBy
     let engine = engine.filter(|engine| !engine.is_empty());
     if charged_by_key(state, provider, engine.as_deref(), account.as_deref()).await? {
         return Err(unconfirmed_paid_agent(provider, engine.as_deref()));
+    }
+    Ok(())
+}
+/// `confirm_agent` pelo registro da sessão; sem registro, a execução não tem o que seguir.
+async fn confirm_recorded(state: &AppState, key: &str) -> Result<(), Error> {
+    use crate::session_open::Account;
+    let (home, key) = (state.accounts.env.home.clone(), key.to_owned());
+    let recorded = tokio::task::spawn_blocking(move || crate::session_open::record::read(&home, &key))
+        .await
+        .map_err(|_| Error::unavailable())?
+        .map_err(|_| Error::unavailable())?;
+    let Some(spec) = recorded else { return Ok(()) };
+    let (engine, account) = match &spec.account {
+        Account::Engine { name, .. } => (Some(name.as_str()), None),
+        Account::Claude { config_dir } => (None, Some(config_dir.as_str())),
+        Account::Codex { account_id } => (None, Some(account_id.as_str())),
+        _ => (None, None),
+    };
+    if charged_by_key(state, spec.provider, engine, account).await? {
+        return Err(unconfirmed_paid_agent(spec.provider, engine));
     }
     Ok(())
 }

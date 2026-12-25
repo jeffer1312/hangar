@@ -611,19 +611,20 @@ pub fn choose_provider(catalog: &ProviderCatalog) -> AgentProvider {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Login { Subscription, ApiKey, SignedOut, Unknown }
 
-/// Contas entre as quais a abertura escolhe: com uma de assinatura, a escolha vai para ela, a única com cota lida.
-pub fn charged_by_key(logins: &[Login]) -> bool {
-    logins.contains(&Login::ApiKey) && !logins.contains(&Login::Subscription)
-}
+/// Sem conta escolhida, a abertura parte da padrão ou, com ela deslogada, da primeira conectada, e só sai dela para uma
+/// de cota lida, que a conta por chave não tem: decide a conta de partida. `logins` vem com a padrão na frente.
+pub fn charged_by_key(logins: &[Login]) -> bool { first_login(logins) == Some(Login::ApiKey) }
+
+fn first_login(logins: &[Login]) -> Option<Login> { logins.iter().copied().find(|login| *login != Login::SignedOut) }
 
 /// O agente da tarefa agendada que não diz qual. O último usado fica de fora: qualquer sessão aberta no app o troca. Login
 /// ilegível não tira o Claude, para uma falha de leitura não gravar outro; sem assinatura nenhuma, não há escolha.
 pub fn task_provider(available: &[AgentProvider], claude: &[Login], codex: &[Login]) -> Option<AgentProvider> {
     let signed_out = !claude.is_empty() && claude.iter().all(|login| *login == Login::SignedOut);
-    if available.is_empty() || (available.contains(&AgentProvider::Claude) && !signed_out && !charged_by_key(claude)) {
+    if available.contains(&AgentProvider::Claude) && !signed_out && !charged_by_key(claude) {
         return Some(AgentProvider::Claude);
     }
-    (available.contains(&AgentProvider::Codex) && codex.contains(&Login::Subscription)).then_some(AgentProvider::Codex)
+    (available.contains(&AgentProvider::Codex) && first_login(codex) == Some(Login::Subscription)).then_some(AgentProvider::Codex)
 }
 
 /// `_creator_permission_mode` / `_codex_as_claude_mode`: o modo da criadora no nome do `--permission-mode`.

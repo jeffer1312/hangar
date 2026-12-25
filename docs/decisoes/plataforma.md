@@ -10175,8 +10175,9 @@ cada execução perguntava o padrão do servidor, que é o `last_session_provide
 - **Sessão não agenda gasto por chave sozinha.** A tool e o `hangar-send --tasks` mandam `creator`; com ele, OpenCode, Pi, omp,
   Claude com motor e Claude ou Codex logado por chave voltam 409 até vir `confirm_paid: true`. Vale também para destino Sessão, e
   para religar ou mudar o horário de uma tarefa já gravada. O login por chave do Claude é o `authMethod` do `claude auth status`
-  (2.1.358: `api_key`, `api_key_helper` e `third_party`; `claude.ai` e `oauth_token` são assinatura). Sem conta escolhida, basta
-  uma de assinatura para não perguntar: a abertura vai para a de cota lida, que só ela tem. O servidor não sabe se a chave é de
+  (2.1.358: `api_key`, `api_key_helper` e `third_party`; `claude.ai` e `oauth_token` são assinatura). Sem conta escolhida, decide a
+  conta de partida da abertura (a padrão ou, com ela deslogada, a primeira conectada): ela só sai dali para uma de cota lida, que a
+  conta por chave não tem. Destino Sessão renomeado ou encerrado é conferido pelo registro da chave que a execução segue. O servidor não sabe se a chave é de
   um plano, então pergunta na dúvida, inclusive com o login do Codex ilegível. O Kimi fica de fora: o uso medido aqui é o do
   plano Kimi Code, e a chave avulsa no `config.toml` dele não é detectada. Pelo app não há pergunta: a pessoa escolheu o agente.
 

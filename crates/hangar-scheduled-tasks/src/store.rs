@@ -592,13 +592,19 @@ pub(crate) fn repeated(task: Task, input: &TaskInput, guest: Option<&str>) -> Re
 }
 /// O pedido sem agente repete igual depois de o servidor gravar o agente decidido.
 fn same_launch(stored: &serde_json::Value, input: &serde_json::Value) -> bool {
-    let mut stored = stored.clone();
-    if input.get("provider").is_none()
-        && let Some(stored) = stored.as_object_mut()
-    {
-        stored.retain(|key, _| !matches!(key.as_str(), "provider" | "engine" | "engine_account") || input.get(key).is_some());
+    // Nulo e texto vazio são ausência, como na abertura.
+    let said = |key: &str| input.get(key).is_some_and(|value| !value.is_null() && value != "");
+    if said("provider") {
+        return stored == input;
     }
-    stored == *input
+    let undecided = |launch: &serde_json::Value| {
+        let mut launch = launch.clone();
+        if let Some(fields) = launch.as_object_mut() {
+            fields.retain(|key, _| !matches!(key.as_str(), "provider" | "engine" | "engine_account") || said(key));
+        }
+        launch
+    };
+    undecided(stored) == undecided(input)
 }
 fn read(connection: &Connection, id: &str) -> Result<Task, Error> {
     let parts = connection

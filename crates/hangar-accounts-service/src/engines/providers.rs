@@ -58,7 +58,8 @@ pub async fn read(service: &AccountService) -> Result<Snapshot,OpenError> {
     let mut logins = Vec::new();
     if available("claude") {
         match service.claude_accounts() {
-            Ok(accounts) => {
+            Ok(mut accounts) => {
+                accounts.sort_by_key(|(_,account)|!account.is_default);
                 // Todas de uma vez: a abertura de sessão sem provedor espera por esta leitura, e em janelas ela
                 // somaria o tempo da CLI mais lenta de cada janela.
                 logins = futures_util::future::join_all(accounts.iter().map(|(_,account)|service.read_claude_auth(account))).await;
@@ -67,8 +68,9 @@ pub async fn read(service: &AccountService) -> Result<Snapshot,OpenError> {
         }
     }
     let codex = if available("codex") {
-        let accounts = service.visible_codex_accounts()
+        let mut accounts = service.visible_codex_accounts()
             .map_err(|error|OpenError::new(error.status,error.code,error.message).with_params(error.params))?;
+        accounts.sort_by_key(|account|!account.is_default);
         futures_util::future::join_all(accounts.iter().map(|account|service.read_codex_auth_fast(account))).await
     } else { Vec::new() };
     let runtime = hangar_core::account_env::runtime_config(&service.env);
