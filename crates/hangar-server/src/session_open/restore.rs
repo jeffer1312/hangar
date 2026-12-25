@@ -1782,6 +1782,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("tmux");
         crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        let _global = super::super::orphans::GLOBAL.lock().await;
         super::super::orphans::hold_for_test("orfa-sem-vinculo");
         confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("orfa-sem-vinculo", None), vanish_seen()).await;
         assert_eq!(super::super::fallen::get(dir.path(), "orfa-sem-vinculo"), None);
