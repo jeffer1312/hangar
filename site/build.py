@@ -208,6 +208,7 @@ def render_page(i):
         **{f"LUCIDE:{name}": lucide(name) for name in LUCIDE},
         "PLAY_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "android"),
         "APPLE_PATH": OS_ICONS[OS_ICON["iphone"]],
+        "ANDROID_PATH": OS_ICONS[OS_ICON["android"]],
         **{k: heading(S.T[k][i]) for k in ("f_h2", "p_h2", "b_h", "m_h2", "t_h2", "n_h2", "h_h2", "close_h2", "pv_h3", "cli_h")},
         "lang_switch": lang_switch(lang),
         "SMALL": render_small(i),
