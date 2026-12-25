@@ -10161,8 +10161,10 @@ cada execução perguntava o padrão do servidor, que é o `last_session_provide
   o do pedido, senão o da sessão que pede (com o motor dela), senão o `task_provider`: o Claude, e só com ele comprovadamente
   deslogado ou ausente o Codex conectado. Login ilegível não tira o Claude. Nunca o último usado nem um cobrável por chave:
   sem opção de assinatura, 409 `scheduled_agent_required`. Sessão que pede e não é achada também é recusada, não cai no padrão.
+  A conta (Claude ou Codex) da sessão não é herdada: a abertura escolhe a que tem cota.
 - **As telas mostram e gravam o mesmo agente**: `task_default` do `GET /api/providers`; servidor antigo não manda, e vale o Claude.
-- **Tarefa antiga sem agente** usa o `task_provider` na execução, sem regravar; na edição, ganha o agente mostrado.
+- **Tarefa antiga sem agente** usa o `task_provider` na execução, sem regravar, porque a execução nunca muda a tarefa; na edição,
+  ganha o agente. A que só tem opção exclusiva (`codex_account`, `engine`…) já sai do `GET` com o agente dito.
 - **Sessão não agenda gasto por chave sozinha.** A tool e o `hangar-send --tasks` mandam `creator`; com ele, OpenCode, Pi, omp,
   Claude com motor e Codex logado por chave voltam 409 até vir `confirm_paid: true`. Vale também para destino Sessão. O
   servidor não sabe se a chave é de um plano, então pergunta na dúvida, inclusive com o login do Codex ilegível. O Kimi fica

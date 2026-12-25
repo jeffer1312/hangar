@@ -6,9 +6,6 @@ export type TaskSchedule = { kind: 'once'; at: string } | { kind: 'weekly'; time
 export const SCHEDULED_LAUNCH_FIELDS = ['cwd', 'provider', 'config_dir', 'codex_account', 'engine', 'engine_account', 'model', 'effort', 'service_tier',
   'permission_mode', 'subagent_model', 'claude_customizations', 'jev', 'code_mode', 'omp_profile', 'read_only', 'headless'] as const;
 export type TaskLaunch = Pick<CreateSessionBody, Exclude<(typeof SCHEDULED_LAUNCH_FIELDS)[number], 'code_mode' | 'read_only'>> & { code_mode?: boolean; read_only?: boolean };
-/** O agente que a tarefa já decide: o gravado ou, na antiga sem ele, o dono da opção exclusiva (`requested_provider` do servidor). */
-export const launchProvider = (launch: TaskLaunch): TaskLaunch['provider'] | null => launch.provider
-  ?? (launch.config_dir || launch.engine || launch.subagent_model ? 'claude' : launch.codex_account ? 'codex' : launch.omp_profile ? 'omp' : null);
 export type TaskVisibility = 'visible' | 'hidden' | 'hidden_notify';
 export type TaskTarget = { kind: 'new'; launch: TaskLaunch; worktree: boolean; base?: string } | { kind: 'session'; name: string; session_key?: string; conversation?: string };
 export interface ScheduledTaskInput { name: string; prompt: string; enabled: boolean; schedule: TaskSchedule; target: TaskTarget; visibility?: TaskVisibility }

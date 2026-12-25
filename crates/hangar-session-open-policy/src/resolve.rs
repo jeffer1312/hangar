@@ -209,7 +209,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     let creator_info = match creator { Some(name) => facts.creator(name)?, None => None };
     // Provedor omitido: opção exclusiva de um provedor decide; senão o da criadora (o par quer o mesmo
     // agente), e só sem criadora o padrão do servidor.
-    let (provider, provider_source) = match requested_provider(request)? {
+    let (provider, provider_source) = match decided_provider(request)? {
         Some(provider) => (provider, None),
         None => match &creator_info {
             Some(info) => (info.provider, Some("inherited")),
@@ -586,7 +586,7 @@ pub fn provider_catalog(available: Vec<AgentProvider>, claude_logins: &[Option<b
 }
 
 /// O provedor que o próprio pedido decide: o nomeado ou, sem nome, o dono da opção exclusiva.
-pub fn requested_provider(request: &SessionOpenRequest) -> Result<Option<AgentProvider>, OpenError> {
+pub fn decided_provider(request: &SessionOpenRequest) -> Result<Option<AgentProvider>, OpenError> {
     Ok(match &request.provider {
         Some(name) => Some(AgentProvider::parse(name)
             .ok_or_else(|| OpenError::new(400, "erro_provider_sessao_invalido", "provider invalido"))?),

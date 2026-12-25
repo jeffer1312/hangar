@@ -92,13 +92,6 @@ it('sem escolha mostra e grava o Claude, mesmo com outro agente como último usa
   expect(writes[0]).toMatchObject({ target: { kind: 'new', launch: { cwd: '/projeto', provider: 'claude' }, worktree: false } });
 });
 
-it('editar tarefa antiga sem agente conserva o dono da opção gravada', async () => {
-  await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto', codex_account: 'trabalho' }, worktree: false } });
-  expect(host.textContent).toContain('Codex');
-  await act(async () => save().click());
-  expect((writes[0].target as { launch: object }).launch).toEqual({ cwd: '/projeto', codex_account: 'trabalho', provider: 'codex' });
-});
-
 it('com o Claude deslogado mostra e grava o agente que o servidor indica para tarefas', async () => {
   providers = { claude: { disponivel: true }, opencode: { disponivel: true, default: true }, codex: { disponivel: true, task_default: true } };
   await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false } });

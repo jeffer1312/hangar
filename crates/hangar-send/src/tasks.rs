@@ -15,22 +15,22 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     let request = match words.as_slice() {
         [] | ["list"] => Ok(("GET", ROOT.to_owned(), None)),
         ["create", body] => object(body).and_then(|mut task| {
+            let me = identity::me(cx, true, err);
             // Sem destino, o pedido vem para a sessão que chamou, como na tool.
             if !task.contains_key("target") {
-                let me = identity::me(cx, true, err);
                 if me == "cli" {
                     return Err("erro: fora de uma sessão, informe \"target\" na tarefa".to_owned());
                 }
                 task.insert("target".into(), json!({"kind": "session", "name": me}));
             }
             task.entry("enabled").or_insert(json!(true));
-            sign(cx, &mut task, err);
+            sign(&mut task, &me);
             Ok(("POST", ROOT.to_owned(), Some(Value::Object(task))))
         }),
         ["update", id, revision, body] => revision_of(revision).and_then(|revision| {
             let mut task = object(body)?;
             task.insert("revision".into(), json!(revision));
-            sign(cx, &mut task, err);
+            sign(&mut task, &identity::me(cx, true, err));
             Ok(("PUT", format!("{ROOT}/{}", path_segment(id)), Some(Value::Object(task))))
         }),
         [action @ ("enable" | "disable"), id, revision] => revision_of(revision).map(|revision| {
@@ -61,8 +61,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
 }
 
 /// A sessão que pede: dela o servidor herda o agente e cobra o sim do dono para o pago por chave.
-fn sign(cx: &Ctx, task: &mut Map<String, Value>, err: &mut dyn Write) {
-    let me = identity::me(cx, true, err);
+fn sign(task: &mut Map<String, Value>, me: &str) {
     if me != "cli" {
         task.insert("creator".into(), json!(me));
     }

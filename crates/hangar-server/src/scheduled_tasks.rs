@@ -535,13 +535,11 @@ impl Host for SessionHost {
                     request.name_base = Some(attempt.session_name.clone());
                     request.scheduled_task = Some(attempt.task.id.clone());
                     // Tarefa gravada antes de o agente ser decidido na criação.
-                    match hangar_session_open_policy::requested_provider(&request) {
-                        Ok(Some(_)) => {}
-                        Ok(None) => match default_provider(&state).await {
+                    if let Ok(None) = hangar_session_open_policy::decided_provider(&request) {
+                        match default_provider(&state).await {
                             Ok(provider) => request.provider = Some(provider.name().to_owned()),
                             Err(error) => return failed(&error.message, false, None),
-                        },
-                        Err(error) => return failed(&error.msg, false, None),
+                        }
                     }
                     request.initial_prompt = Some(dispatched_prompt);
                     request.remember_provider = false;
@@ -699,21 +697,17 @@ fn asked_by(body: &mut Value) -> Result<Option<AskedBy>, Error> {
         Some(_) => Err(Error::invalid("creator deve ser o nome da sessão.")),
     }
 }
-/// O agente de quem não disse qual (`task_provider`). O cobrado por chave nunca é escolhido sozinho.
+/// O agente de quem não disse qual. O cobrado por chave nunca é escolhido sozinho.
 async fn default_provider(state: &AppState) -> Result<AgentProvider, Error> {
-    let selection = crate::engines::providers::read(&state.accounts)
+    crate::engines::providers::read(&state.accounts)
         .await
         .map_err(|error| Error { status: error.status, code: "scheduled_providers_unavailable", message: error.msg })?
-        .selection;
-    match hangar_session_open_policy::task_provider(&selection) {
-        // O motor só entra quando a tarefa o pede: aqui o Claude é o da assinatura.
-        Some(provider) if !charged_by_key(state, provider, None, None).await? => Ok(provider),
-        _ => Err(Error {
+        .task
+        .ok_or_else(|| Error {
             status: 409,
             code: "scheduled_agent_required",
             message: "A tarefa não diz o agente, e nenhum de assinatura está conectado nesta máquina. Escolha o agente da tarefa.".into(),
-        }),
-    }
+        })
 }
 /// A sessão de quem pede, ao alcance do convidado; lista que não se leu é erro, e não ausência.
 async fn session_row(state: &AppState, name: &str, guest: Option<&Guest>) -> Result<Option<SessionRow>, Error> {
@@ -732,16 +726,12 @@ async fn session_row(state: &AppState, name: &str, guest: Option<&Guest>) -> Res
 async fn charged_by_key(state: &AppState, provider: AgentProvider, engine: Option<&str>, codex_account: Option<&str>) -> Result<bool, Error> {
     Ok(match provider {
         AgentProvider::OpenCode | AgentProvider::Pi | AgentProvider::Omp => true,
-        AgentProvider::Claude => engine.is_some_and(|engine| !engine.is_empty()),
+        AgentProvider::Claude => engine.is_some(),
         AgentProvider::Codex => {
             let accounts = state.accounts.visible_codex_accounts().map_err(|_| Error::unavailable())?;
-            for account in accounts.iter().filter(|account| codex_account.is_none_or(|id| account.id == id)) {
-                // Login que não se leu também pergunta.
-                if !matches!(state.accounts.read_codex_auth_fast(account).await["method"].as_str(), Some("oauth" | "none")) {
-                    return Ok(true);
-                }
-            }
-            false
+            let logins = accounts.iter().filter(|account| codex_account.is_none_or(|id| account.id == id))
+                .map(|account| state.accounts.read_codex_auth_fast(account));
+            futures_util::future::join_all(logins).await.iter().any(crate::engines::providers::codex_by_key)
         }
         AgentProvider::Kimi | AgentProvider::Antigravity => false,
     })
@@ -752,7 +742,7 @@ async fn settle_agent(state: &AppState, target: &mut Target, asked: Option<&Aske
     let (provider, engine, codex_account) = match target {
         Target::New { launch, .. } => {
             let mut request = validate_launch(launch)?;
-            let provider = match hangar_session_open_policy::requested_provider(&request).map_err(|error| Error::invalid(error.msg))? {
+            let provider = match hangar_session_open_policy::decided_provider(&request).map_err(|error| Error::invalid(error.msg))? {
                 Some(provider) => provider,
                 None => match asked.and_then(|asked| asked.session.as_deref()) {
                     Some(name) => {
@@ -774,7 +764,7 @@ async fn settle_agent(state: &AppState, target: &mut Target, asked: Option<&Aske
             (provider, request.engine, request.codex_account)
         }
         Target::Session { name, .. } => {
-            if asked.is_none() {
+            if asked.is_none_or(|asked| asked.confirmed) {
                 return Ok(());
             }
             // Sem linha (não existe ou o convidado não alcança), quem recusa é a conferência do destino.
@@ -783,6 +773,7 @@ async fn settle_agent(state: &AppState, target: &mut Target, asked: Option<&Aske
             (provider, row.engine, None)
         }
     };
+    let engine = engine.filter(|engine| !engine.is_empty());
     if asked.is_some_and(|asked| !asked.confirmed)
         && charged_by_key(state, provider, engine.as_deref(), codex_account.as_deref()).await?
     {
@@ -798,7 +789,7 @@ fn unknown_caller() -> Error {
     }
 }
 fn unconfirmed_paid_agent(provider: AgentProvider, engine: Option<&str>) -> Error {
-    let agent = match engine.filter(|engine| !engine.is_empty()) {
+    let agent = match engine {
         Some(engine) => format!("{} com o motor {engine}", provider.name()),
         None => provider.name().to_owned(),
     };
@@ -1115,6 +1106,12 @@ fn task_value(task: Task) -> Value {
             object.insert("guest".into(), json!(guest));
         }
     }
+    // Tarefa antiga que só tem a opção exclusiva de um agente: as telas recebem o agente dito.
+    if let Some(launch) = value.pointer_mut("/target/launch").filter(|launch| launch.get("provider").is_none())
+        && let Some(provider) = validate_launch(launch).ok().and_then(|request| hangar_session_open_policy::decided_provider(&request).ok().flatten())
+    {
+        launch["provider"] = json!(provider.name());
+    }
     value
 }
 
@@ -1368,6 +1365,14 @@ mod tests {
         serde_json::from_value(json!({"id": id, "revision": 1, "name": format!("Tarefa {id}"), "prompt": "Revise.",
             "enabled": enabled, "schedule": {"kind": "interval", "minutes": 5}, "target": target, "next_run_at": next,
             "last_run_at": null, "last_status": "never", "last_error": null, "last_session": null})).unwrap()
+    }
+
+    /// A tarefa antiga só com a opção exclusiva sai com o agente dito, e a sem nenhuma continua sem.
+    #[test]
+    fn an_old_task_leaves_with_the_agent_its_options_decide() {
+        let shown = |launch: Value| task_value(task("a", true, None, json!({"kind": "new", "launch": launch, "worktree": false})))["target"]["launch"]["provider"].clone();
+        assert_eq!(shown(json!({"cwd": "/w", "codex_account": "trabalho"})), "codex");
+        assert_eq!(shown(json!({"cwd": "/w"})), Value::Null);
     }
 
     /// A linha marca a sessão em que a tarefa manda (pelo nome) e a conversa que ela abriu (pela chave do spec);
