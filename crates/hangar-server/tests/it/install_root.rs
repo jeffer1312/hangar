@@ -8,7 +8,7 @@ fn launch(home: &Path, args: &[&str]) -> std::process::Output {
 
 /// Sem `current` o lançador cai no checkout acima do próprio binário (modo desenvolvedor). No CI o
 /// target fica dentro do repositório: a recusa sem `current` só se prova com uma cópia fora dele.
-/// A cópia sai com o teste: guardada entre execuções, cada build deixava mais de 1 GB no temporário.
+/// A cópia sai com o teste: guardada entre execuções, a de cada build se acumulava no temporário.
 fn launch_outside_checkout(home: &Path, args: &[&str]) -> std::process::Output {
     let src = Path::new(env!("CARGO_BIN_EXE_hangar-server"));
     let dir = tempfile::tempdir().unwrap();
