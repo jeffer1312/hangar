@@ -1,15 +1,16 @@
 import { fold } from './accountsList';
+import type { ModelOffer } from './openCodeOffers';
 
 /** Uma linha da lista de modelos; sem `provider` ela não pertence a grupo (o "Padrão" da sessão nova). */
-export interface OpenCodeModelRow { id: string; label: string; provider?: string; free?: boolean; selected?: boolean }
+export interface OpenCodeModelRow { id: string; label: string; provider?: string; free?: boolean; offer?: ModelOffer | null; selected?: boolean }
 
 export type OpenCodeModelEntry =
   | { kind: 'title'; key: string; title: string }
   | { kind: 'model'; key: string; row: OpenCodeModelRow; favorite: boolean; inFavorites: boolean };
 
 /** Servidor antigo não manda o nome do provedor: vale o id dele, que vem no começo do id do modelo. */
-export const openCodeModelRow = (model: { id: string; name?: string; provider_name?: string; free?: boolean }, selected: boolean): OpenCodeModelRow =>
-  ({ id: model.id, label: model.name || model.id, provider: model.provider_name || model.id.split('/')[0], free: model.free, selected });
+export const openCodeModelRow = (model: { id: string; name?: string; provider_name?: string; free?: boolean; offer?: ModelOffer | null }, selected: boolean): OpenCodeModelRow =>
+  ({ id: model.id, label: model.name || model.id, provider: model.provider_name || model.id.split('/')[0], free: model.free, offer: model.offer, selected });
 
 /** Favoritos no topo e depois cada provedor, na ordem que o OpenCode manda. Na busca só ficam os provedores. */
 export function openCodeModelEntries(
