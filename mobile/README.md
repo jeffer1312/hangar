@@ -43,7 +43,7 @@ cópia própria no app: o checador de tipos leria as ~3.000 chaves em dobro.
 |---|---|---|
 | `preview` | uso diário: APK Android e iOS ad hoc, instalação interna, sem Metro | caminho de instalação deste README |
 | `development` | `developmentClient: true`, carrega o JS do Metro | iPhone sem conta paga: ver "iPhone com Apple ID gratuito" |
-| `production` | loja (Android: teste fechado), canal OTA `preview` | `eas submit --platform android --id <build>` envia à faixa `alpha` com a chave em `~/.config/hangar/play-service-account.json` (conta de serviço `eas-submit` do projeto Google Cloud `hangar-play`) |
+| `production` | loja (Android: teste fechado), canal OTA `preview`; no iOS, o único com push (`HANGAR_IOS_PUSH`) | `eas submit --platform android --id <build>` envia à faixa `alpha` com a chave em `~/.config/hangar/play-service-account.json` (conta de serviço `eas-submit` do projeto Google Cloud `hangar-play`) |
 
 ## Atualizações OTA (EAS Update)
 
@@ -69,15 +69,20 @@ OTA não renova o perfil Apple gratuito de 7 dias: a assinatura ainda precisa se
 
 ## Versão
 
-- Versão visível (`app.json` → `expo.version`, mostrada na tela Sobre das configurações) = `major.minor.patch`
-  do arquivo `VERSION` da raiz. Muda à mão, junto com o `VERSION`.
+- Versão visível (`app.json` → `expo.version`, mostrada na tela Sobre das configurações) é a da loja, independente do
+  `VERSION` da raiz. Muda à mão, quando a loja exige uma maior.
 - Número do build (Android `versionCode`, iOS `buildNumber`) mora no servidor EAS
   (`appVersionSource: remote`) e sobe sozinho a cada build `preview` (`autoIncrement`). Android só
-  instala por cima um APK com o mesmo pacote (`com.hangar.mobile`), a mesma assinatura e número
+  instala por cima um APK com o mesmo pacote (`br.dev.hangar`), a mesma assinatura e número
   igual ou maior.
 - A tela Sobre não mostra o número do build: para saber qual binário está instalado, compare
   `appBuildVersion`/`gitCommitHash` do `eas build:list` com
-  `adb shell dumpsys package com.hangar.mobile | grep version`.
+  `adb shell dumpsys package br.dev.hangar | grep version`.
+- O pacote Android é `br.dev.hangar`, e o iOS continua `com.hangar.mobile`: o `com.hangar.mobile` da Play
+  nasceu em conta pessoal e herdou a exigência de 14 dias de teste fechado mesmo depois de transferido para a
+  conta da empresa, e um pacote nunca pode ser reaproveitado na Play. O `runtimeVersion` não subiu na
+  troca: o JS é o mesmo, e o app antigo segue recebendo OTA. Quem tem o APK antigo instalado não recebe o
+  novo por cima: o `br.dev.hangar` entra como um segundo app, sem os dados do primeiro.
 - Não troque o `package`/`bundleIdentifier` para instalar "ao lado": vira outro app, sem os dados.
 
 ```bash
@@ -109,15 +114,23 @@ build identifica o HEAD e, sozinho, não identifica alterações locais enviadas
 
 ```bash
 (cd mobile && eas build --platform android --profile preview)
-(cd mobile && eas build --platform ios --profile preview)
+(cd mobile && EXPO_NO_CAPABILITY_SYNC=1 eas build --platform ios --profile preview)
 ```
 
 - **Android**: o keystore mora no servidor Expo e as builds `preview` reutilizam o mesmo, o que
-  mantém a atualização por cima. Não há keystore no repositório; não gere outro.
+  mantém a atualização por cima. Não há keystore no repositório; não gere outro. O `br.dev.hangar`
+  tem keystore próprio, criado pelo EAS no primeiro build dele, e a chave FCM V1 de push
+  (`hangar-fcm@hangar-app-push`) ligada nas credenciais desse pacote; o `GOOGLE_SERVICES_JSON` do EAS
+  traz os dois pacotes.
 - **iOS**: precisa de conta Apple Developer ligada ao projeto EAS, certificado de distribuição e
   perfil ad hoc com o UDID de cada iPhone (`eas device:create`). Criar essas credenciais exige
-  login Apple interativo: `(cd mobile && eas credentials --platform ios)`, ou o `eas build` acima
+  login Apple interativo: `(cd mobile && EXPO_NO_CAPABILITY_SYNC=1 eas credentials --platform ios)`, ou o `eas build` acima
   sem `--non-interactive`. Aparelho fora do perfil não instala.
+- **Push no iOS**: a chave APNs `3UAGTDY78J` está no EAS, ligada ao `com.hangar.mobile`, e a cópia fica em
+  `~/.config/hangar/`. Push Notifications já está ligado no App ID. Se for desligado, ligue de novo no portal da Apple:
+  o build com `--non-interactive` não liga capacidade, só refaz o perfil de provisionamento que ela invalidou, e para
+  isso precisa de `EXPO_ASC_API_KEY_PATH`, `EXPO_ASC_KEY_ID` e `EXPO_ASC_ISSUER_ID`. Build ou `eas credentials` do iOS em outro perfil leva `EXPO_NO_CAPABILITY_SYNC=1`, senão desliga o push da loja
+  ([motivo](../docs/decisoes/frontend.md#push-no-iphone-só-no-build-da-app-store-25122026)).
 
 `npx expo export` só prova o bundle JS; não substitui a compilação nativa nem conta como APK.
 
@@ -135,7 +148,7 @@ Dev build: instala uma vez e depois cada edição aparece na hora, pelo Metro.
    mostra.
 
 Limites do Apple ID gratuito: a assinatura vale 7 dias (o SideStore renova), no máximo 3 apps
-instalados assim e sem push da Apple.
+instalados assim e sem push da Apple (a tela Notificações mostra "indisponíveis").
 
 ## Emulador Android com o app de desenvolvimento
 
@@ -213,7 +226,7 @@ sem afirmar que toda regra compartilhável já foi extraída.
   Kimi não têm aceitação registrada no aparelho.
 - Voz/ditado dependem dos recursos de áudio configurados no servidor; sem eles, aparecem
   indisponíveis com o motivo.
-- Sem notificação push com o app fechado e sem loja.
+- iPhone: push só no app da App Store, a partir da 0.1.2; o IPA do SideStore não recebe.
 - Board, Canvas e navegador embutido são do desktop, não do app. O app tem terminal real
   para sessões com terminal, com espelho disponível como alternativa explícita.
 - Situação de aceitação de cada entrega: `docs/analysis/2026-09-29-mobile-acceptance.md`.

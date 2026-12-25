@@ -213,6 +213,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   provedor, raciocínio no pé, favoritos e busca entre todos. Modelo de outro agente leva a conversa, sempre com confirmação. Folha
   com rodapé fixo tem altura calculada (`tallSheetHeight`), nunca `scrollable`.
   [Motivo](#seletor-de-modelos-do-celular-igual-ao-do-computador-24122026).
+- **Modelo do OpenCode é uma linha só, por família, com os provedores em "Usar por".** Vale nos dois apps; as regras moram em
+  `openCodeOffers.ts` (core) e `controls/offers.rs` (nativo) e mudam juntas.
+  [Motivo](#modelos-do-opencode-por-família-25122026).
 - **Folha do Expo fecha com `open={false}` e só desmonta no `onDismiss`.** `{open && <Sheet open>}` deixa no iPhone uma foto parada
   dela por cima da tela. [Motivo](#folha-do-app-só-desmonta-depois-de-sair-22122026).
 - **Menu de ações da sessão no Expo é a `ActionTray` (`mobile/src/features/tray/`), nunca `ActionSheetIOS` nem o `MenuView` nativo.** Quem monta é a
@@ -266,6 +269,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   entre publicações, com os `EXPO_PUBLIC_*` do EAS na chave, porque o valor fica gravado nos módulos transformados. Por
   isso ele empacota num passo próprio e publica com `--skip-bundler`: o `eas update --environment` sozinho apaga o cache.
   [Medição](#cache-do-metro-na-ota-25122026).
+- **Push no iOS só existe no build da App Store.** O perfil `production` do `eas.json` define `HANGAR_IOS_PUSH=1`, e o
+  `withoutApsEnvironment` tira o `aps-environment` de todo o resto, inclusive do IPA do SideStore. O JS não olha perfil, versão nem
+  `extra`: pergunta à Apple antes de pedir permissão, e a recusa que cita `aps-environment` vira "indisponíveis" em Notificações. Por
+  isso ligar o entitlement não subiu o `native-N`. [Motivo](#push-no-iphone-só-no-build-da-app-store-25122026).
 - **O app Expo tem o TypeScript 7 instalado; o front e o core ficam no 6.** O `svelte-check` precisa da API JS que o 7 tirou. A
   checagem de tipos dos três é do `tsrs`, não do `tsc`. No lock da
   raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
@@ -2776,8 +2783,27 @@ Decisão:
 - **Uso.** O contexto vem primeiro, com o que ele quer dizer, e os números raros ficam atrás de "Ver tudo". O limite de compactação usa
   ali uma barra de seis paradas; a de passo fino continua nos ajustes do servidor e no aviso de conversa compactada.
 - **Linha da lista.** A `LegendList` só redesenha a linha que muda: sem `extraData`, o toque usava funções de um desenho antigo.
-- **Pendente:** o formulário de Nova sessão segue com a lista anterior (`OpenCodeModelList`).
 - **Sem prova ainda.** Em aparelho: a altura da folha com o teclado aberto, o TalkBack e o arraste da barra dentro do pé que rola.
+
+## Modelos do OpenCode por família (25/12/2026)
+
+- **Caso.** Com chave de vários provedores a lista passa de 250 linhas, em blocos por provedor, e o mesmo modelo aparece em três ou
+  quatro. Numa máquina real, 259 linhas eram 173 modelos.
+- **Uma linha por modelo.** O servidor manda em cada um o `offer` (`ModelOffer`): a chave que junta o mesmo modelo, a família, o
+  lançamento e o preço. Quem o oferece vem em "Usar por", na ordem grátis, plano Go e menor preço; o provedor em uso continua marcado.
+- **Ordem.** Favoritos, os três últimos usados e as famílias, fechadas, com três nomes de amostra. Aberta, a família mostra os seis
+  mais novos e o resto atrás de "Mostrar mais". Família de um modelo só vai para "Outros"; até doze modelos a lista é corrida.
+- **Filtros.** Todos, Grátis, Go, OpenCode e um por provedor conectado, com a contagem. O grátis do OpenCode sai do filtro OpenCode,
+  porque tem o próprio. O filtro fica guardado por aparelho; o de um provedor que saiu volta a "Todos". A busca obedece a ele e, sem
+  resultado, oferece procurar em todos, contando também os outros agentes. Na busca que junta agentes, o da conversa vem antes, para
+  o Enter não levá-la embora, e a linha diz o provedor.
+- **O provedor da pessoa vence o preferido.** Buscar pelo nome dele, a estrela e o recente usam o provedor pedido, marcado ou usado.
+- **Preço zerado fora do provedor `opencode` não é grátis:** num login por assinatura ele vem zerado, então a linha fica sem rótulo,
+  mas vem antes do que é cobrado por uso.
+- **Onde moram as regras.** `packages/core/src/openCodeOffers.ts` e `desktop-native/src/app/controls/offers.rs`, com os mesmos casos de
+  teste. Valem na conversa aberta e na nova, nos dois apps, e no celular também no formulário de Nova sessão.
+- **Servidor antigo** não manda o `offer`, e a lista por provedor continua.
+- **Sem prova ainda.** Em aparelho: a altura do pé com "Usar por" e o raciocínio juntos.
 
 ## Cache do Metro na OTA (25/12/2026)
 
@@ -2833,3 +2859,26 @@ cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam
 - **Saíram** o `ignoreDeprecations` (nenhuma opção antiga em uso) e o `--max-old-space-size` do script, que não vale para o binário nativo.
 - **`expo.install.exclude`.** A lista de versões do SDK 57 pede `~6.0.3`.
 - **Provado com o lock de `mobile/`.** O `expo config` lê o `app.config.ts` com o 7.1.2, e a suíte do app passa. Sem prova: um build do EAS.
+
+## Push no iPhone só no build da App Store (25/12/2026)
+
+- **Caso.** O app nasceu sem push no iOS porque o IPA também é reassinado pelo SideStore com Apple ID gratuito, que não tem essa
+  capacidade. Com o app na App Store, a assinatura paga permite push, e o servidor já manda pela Expo para as duas plataformas.
+- **Variável própria, e não `EAS_BUILD_PROFILE`.** A `eas-cli` lê os entitlements na máquina de quem dispara o build, com o `env` do
+  perfil, para ligar a capacidade no App ID e gerar o perfil de provisionamento. A variável do worker não existe nessa hora, e a
+  capacidade sairia desligada. Conferido no código da `eas-cli` 23.2.0 e com `expo config --type introspect`: com a variável sai
+  `aps-environment`; sem ela, nada. Com `--non-interactive` a `eas-cli` não liga capacidade: no App ID ela foi ligada pelo portal. O valor `development` é o do `expo-notifications`; a assinatura de loja o troca por `production`.
+- **Quem diz se há push é a Apple.** A OTA é a mesma para a App Store e o SideStore, e o `Constants.expoConfig` vem dela, não do
+  binário. O perfil embutido (`expo-application`) também não serve: a App Store o retira, e a 0.1.1, sem push, ficaria igual à 0.1.2.
+  O registro na Apple não depende da permissão, então vem primeiro, e quem não pode receber não vê a pergunta do sistema. Outra falha
+  (rede) é reportada e tentada de novo na volta ao app. Sem alcançar a Apple o iOS não chama nem o erro, então o pedido tem prazo de
+  15 s; sem ele a rodada ficava presa e nada era tentado de novo.
+- **Som.** No Android o som é do canal; no iOS o aviso sem `sound` chega mudo. Por isso o servidor manda `sound: default` a todos.
+- **Outros perfis desligariam o push da loja.** O App ID é um só, e a `eas-cli` desliga a capacidade que não vê nos entitlements:
+  `eas build` e `eas credentials` do iOS em `preview` ou `development` levam `EXPO_NO_CAPABILITY_SYNC=1`.
+- **`native-9` mantido.** O JS novo roda no binário antigo e só mostra "indisponíveis". Subir o runtime cortaria a OTA de quem já
+  tem o app, nas duas plataformas. A versão visível foi a 0.1.2 porque a 0.1.1 já está publicada e a Apple fecha a versão aprovada.
+- **Chave APNs.** `3UAGTDY78J` ("Hangar Push"), só de produção e só para `com.hangar.mobile`, ligada ao projeto no EAS. O time já
+  tinha duas chaves de time inteiro, que outros apps da empresa podem estar usando: não revogar para abrir vaga. Chave restrita a um app não
+  aceita "Sandbox & Production": push em build de desenvolvimento pediria outra chave.
+- **Sem prova ainda.** Em aparelho: o aviso chegando pela App Store, a recusa no SideStore e o texto dela em português.

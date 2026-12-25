@@ -804,6 +804,13 @@ pub fn save_favorite_models(list: &[String]) {
     }
 }
 
+/// O último filtro da lista do OpenCode e os últimos modelos usados nele, o mais novo antes.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct OpenCodePicker { pub filter: String, pub recents: Vec<String> }
+
+pub fn opencode_picker_path() -> Option<PathBuf> { Some(dir()?.join("opencode-picker.json")) }
+
 /// Sem arquivo, ou arquivo ilegível, abre no padrão; o motivo da falha de leitura volta para ser mostrado.
 pub fn load() -> Result<Appearance, String> {
     *IMAGE_NAME.write().unwrap_or_else(|e| e.into_inner()) = read_image_name();

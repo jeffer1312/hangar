@@ -220,6 +220,7 @@ fn model_row(agent: &str, model: &Value) -> AgentModel {
     AgentModel {
         name: model["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(own).to_owned(),
         efforts: model["efforts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        offer: serde_json::from_value(model["offer"].clone()).unwrap_or_default(),
         id,
     }
 }
