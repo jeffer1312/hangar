@@ -19,7 +19,7 @@ use super::{AgentProvider, OpenCaller, Surface};
 use crate::auto_continue::EVENT as CONTINUE_EVENT;
 pub use super::restore_snapshot::{Entry, FILE, Snapshot, Stranded, forget, read};
 pub use super::restore_spec::{resolve_orphan, resolved_for, spec_for_restore};
-use super::restore_snapshot::{CLOSED, Closed, write};
+use super::restore_snapshot::{closed, write};
 
 /// Ausente por mais que isto com o servidor de pé: fechada de propósito.
 pub const ABSENT: f64 = 120.0;
@@ -309,24 +309,18 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
     }
 }
 
-/// Leva à fotografia o que mudou por fora desde a última; chamar com `CLOSED` travada.
-fn drop_closed(snap: &mut Snapshot, closed: &mut Closed) {
-    closed.apply(snap);
-    closed.clear();
-}
-
 /// Se o servidor de agora é o da fotografia (no Windows, se a subida já restaurou). Quando não é, as fechadas de
 /// propósito saem dela, na memória e no arquivo, antes de decidir o que reabrir: fechar as últimas sessões acaba
 /// com o servidor do tmux, e elas voltariam como se ele tivesse caído.
 fn same_server(home: &Path, snap: &mut Snapshot, current: MuxStart, windows: Option<bool>) -> bool {
     let same = if cfg!(windows) { windows == Some(false) } else { matches!(current, MuxStart::Started(at) if snap.mux_started == Some(at)) };
     if same { return true; }
-    let mut closed = CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if closed.is_empty() { return false; }
-    closed.apply(snap);
+    let mut all = closed();
+    let Some(changed) = all.get(home) else { return false };
+    changed.apply(snap);
     // Sem gravar, as marcas ficam para a próxima passada: o arquivo velho as reabriria depois de um reinício.
     match write(home, snap) {
-        Ok(()) => closed.clear(),
+        Ok(()) => { all.remove(home); }
         Err(error) => tracing::warn!(code = "session_restore_unwritten", kind = ?error.kind(), "fotografia das sessões não gravada"),
     }
     false
@@ -1027,8 +1021,9 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
                     // O psmux não decide o restore pela hora do servidor; ela fica para dizer depois se a máquina reiniciou.
                     let started = match current { MuxStart::Started(at) if cfg!(windows) => Some(at), _ => snap.mux_started };
                     let mut next = observe(&snap, &alive, now(), started);
-                    let mut closed = CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let fell = vanished(&snap, &next, &closed.names);
+                    let mut all = closed();
+                    let changed = all.remove(&home).unwrap_or_default();
+                    let fell = vanished(&snap, &next, &changed.names);
                     let gone: Vec<serde_json::Value> = fell.iter().map(|(_, entry)| json!({
                         "evento": "sessao.sumiu", "nivel": "aviso", "sessao": entry.name, "codigo": "session_gone_without_close",
                         "conversa": entry.conversation, "detalhe": "a sessão saiu do multiplexador sem o fechamento pelo Hangar"})).collect();
@@ -1036,7 +1031,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
                     for (key, entry) in fell {
                         tokio::spawn(confirm_fallen(home.clone(), program.clone(), key, entry, vanish_seen()));
                     }
-                    drop_closed(&mut next, &mut closed);
+                    changed.apply(&mut next);
                     if next != snap {
                         if let Err(error) = write(&home, &next) {
                             tracing::warn!(code = "session_restore_unwritten", kind = ?error.kind(), "fotografia das sessões não gravada");
@@ -1734,14 +1729,30 @@ mod tests {
         assert!(first_skip("sk-a", Some("session_restore_no_spec")), "depois de entrar na fotografia");
     }
 
-    /// `CLOSED` é do processo: os testes que o esvaziam rodam um de cada vez.
-    static DRAINS_CLOSED: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use super::super::restore_snapshot::forget_before_stop;
+
+    /// O que o laço faz numa passada com o mesmo servidor.
+    fn drop_closed(home: &Path, memory: &mut Snapshot) { closed().remove(home).unwrap_or_default().apply(memory); }
+
+    /// O fechamento numa home não mexe na fotografia de outra.
+    #[test]
+    fn a_session_closed_in_another_home_leaves_this_snapshot_alone() {
+        let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        forget(other.path(), "mesmo-nome");
+        let saved = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(),
+            sessions: [("k1".into(), entry("mesmo-nome", Some("c1")))].into() };
+        write(dir.path(), &saved).unwrap();
+        same_server(dir.path(), &mut Snapshot::default(), MuxStart::NoServer, Some(true));
+        assert_eq!(read(dir.path()), saved, "nada gravado por cima");
+        let mut memory = saved.clone();
+        drop_closed(dir.path(), &mut memory);
+        assert_eq!(memory, saved);
+        assert!(closed().contains_key(other.path()), "a marca espera o laço da home dela");
+    }
 
     /// Fechar as últimas sessões acaba com o servidor: elas não voltam, e a que caiu com ele volta.
     #[test]
     fn sessions_closed_before_the_server_ended_are_not_restored() {
-        let _serial = DRAINS_CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let mut memory = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(), sessions: [
             ("k1".into(), entry("fechada-com-o-servidor-1", Some("c1"))), ("k2".into(), entry("fechada-com-o-servidor-2", Some("c2"))),
@@ -1761,7 +1772,6 @@ mod tests {
     /// mudado: se o servidor cair logo depois, ela volta. Fechada depois disso, não volta.
     #[test]
     fn a_session_that_refused_to_stop_is_still_restored() {
-        let _serial = DRAINS_CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let mut memory = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(),
             sessions: [("k1".into(), entry("seguiu-viva", Some("c1")))].into() };
@@ -1769,7 +1779,7 @@ mod tests {
         let before = memory.clone();
         let parting = forget_before_stop(dir.path(), "seguiu-viva");
         assert!(read(dir.path()).sessions.is_empty(), "marcada, sai do arquivo na hora");
-        drop_closed(&mut memory, &mut CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        drop_closed(dir.path(), &mut memory);
         assert!(memory.sessions.is_empty(), "o tique a tirou da memória");
         parting.undo();
         assert_eq!(read(dir.path()), before);
@@ -1786,7 +1796,6 @@ mod tests {
     /// Sem ler o arquivo, a devolvida não o regrava: ele ficaria só com ela.
     #[test]
     fn a_refused_stop_leaves_an_unreadable_snapshot_file_alone() {
-        let _serial = DRAINS_CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let mut memory = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(),
             sessions: [("k1".into(), entry("ficou-1", Some("c1"))), ("k2".into(), entry("ficou-2", Some("c2")))].into() };
@@ -1797,25 +1806,21 @@ mod tests {
         parting.undo();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
         let before = memory.clone();
-        drop_closed(&mut memory, &mut CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        drop_closed(dir.path(), &mut memory);
         assert_eq!(memory, before, "o laço a tem, e regrava o arquivo inteiro");
     }
 
     #[test]
     fn a_session_closed_on_purpose_leaves_the_snapshot_at_once() {
-        let _serial = DRAINS_CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
-        // Nomes só deste teste: `CLOSED` é do processo, e o `forget` de outro teste com o mesmo nome a tiraria daqui.
         let snap = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(),
             sessions: [("k1".into(), entry("fechada-agora", Some("c1"))), ("k2".into(), entry("segue-aberta", Some("c2")))].into() };
         write(dir.path(), &snap).unwrap();
         forget(dir.path(), "fechada-agora");
         assert_eq!(read(dir.path()).sessions.keys().collect::<Vec<_>>(), ["k2"], "o arquivo, já");
         let mut memory = snap.clone();
-        let mut closed = CLOSED.lock().unwrap();
-        drop_closed(&mut memory, &mut closed);
+        drop_closed(dir.path(), &mut memory);
         assert!(!memory.sessions.contains_key("k1") && memory.sessions.contains_key("k2"), "a do laço também, antes de gravar");
-        assert!(closed.is_empty());
     }
 
     #[test]
