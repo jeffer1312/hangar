@@ -159,10 +159,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [Testes do servidor em três partes](#testes-do-servidor-em-três-partes-25122026). Na main e no
   canal, o push novo cancela os jobs de teste e de build do run anterior; o `publish` (Server e Native)
   tem grupo próprio sem cancelamento e nunca é cortado no meio do upload. Cache só a main grava, e quem
-  grava apaga as cópias antigas do mesmo prefixo. O `dist` do servidor usa LTO completo; o do app nativo, LTO leve (`thin`, 4 unidades de
-  código). Evidência em
+  grava apaga as cópias antigas do mesmo prefixo. O `dist` do servidor e o do app nativo usam LTO leve (`thin`): 4 unidades de código no app e no
+  servidor do Windows, 1 no resto do servidor, porque 4 não cabem na memória do runner Linux. Evidência em
   [CI paralelo e cancelamento](#ci-testes-em-paralelo-e-cancelamento-do-run-substituído-19102026) e
-  [LTO leve no app nativo](#lto-leve-no-app-nativo-22122026).
+  [LTO leve no app nativo](#lto-leve-no-app-nativo-22122026) e
+  [LTO leve no servidor](#lto-leve-no-servidor-25122026).
 - **Cada sistema do servidor tem o próprio run no CI, e nenhum espera o outro.** O `server.yml` compila só o
   Linux e o `server-windows.yml`, com os mesmos gatilhos, só o Windows; o Package escuta os dois e confere cada
   sistema no workflow dele. Num run só, o `publish` e o Package do Linux esperavam os testes do Windows.
@@ -183,7 +184,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   branches não testam macOS. Antes, o run inteiro esperava o Mac (cerca de 1 h a 1,5 h contra 20 min do
   Linux) e o Package e as publicações de Linux e Windows ficavam presas nele.
 - **A rodada do servidor no Mac tem prazo próprio e não é cancelada por merge novo.** Os testes têm 180 min no job e 120
-  no passo, o build tem 300 (chegou a 180 min em 24/12/2026, quase tudo no LTO completo do `hangar-server`), e a rodada nova espera a que está em curso (`concurrency` do `server-macos.yml`; só a mais nova da fila fica).
+  no passo, o build tem 300 (chegou a 180 min em 24/12/2026, quase tudo no LTO completo que o `hangar-server` usava), e a rodada nova espera a que está em curso (`concurrency` do `server-macos.yml`; só a mais nova da fila fica).
   A fila é da rodada inteira: com uma para o build e outra para os testes, um commit podia testar sem ter binário.
   Entre 30/10 e 23/12/2026 nenhum binário de Mac saiu: a compilação levava 45 min, os testes outros 41, o Intel era
   cortado aos 90 em toda rodada e cada merge cancelava a anterior. Os testes rodam com o `TMPDIR` do runner, porque o do macOS passa por um atalho
@@ -386,7 +387,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `build/<pacote>/<hash>/`, com um caso de cada no teste. Evidência em
   [Layout do target no Cargo 1.100](#layout-do-target-no-cargo-1100-14112026).
 - **Build Rust: testes de integração do `hangar-server` num executável só, e o CI publica com LTO
-  fat só na `main`.** Teste novo entra como módulo de `crates/hangar-server/tests/it/`; teste que
+  só na `main`.** Teste novo entra como módulo de `crates/hangar-server/tests/it/`; teste que
   mexe em estado do processo inteiro (PATH, HOME, TZ, logger global, gancho de pânico) vai para um
   `[[test]]` à parte no `Cargo.toml`. Quem reexecuta o próprio executável monta o nome com
   `exact_name(module_path!(), …)` e confere `assert_ran_one`; filho de `fork` sem `exec` chama
@@ -1418,7 +1419,7 @@ os passos do que mudou, e árvore que já passou não roda nada.
   processo o ergue), e o padrão do Windows é 15,625 ms: teste de prazo que passa aqui pode falhar
   no runner; 4 núcleos dedicados contra 4 vCPU compartilhadas, Windows 11 26100
   contra Server 2022, e o cache frio de cada rodada do CI.
-- **O que só o CI faz**: build release (LTO fat na `main`; `zigbuild` com glibc 2.28 no Linux), macOS, a
+- **O que só o CI faz**: build release (LTO leve na `main`; `zigbuild` com glibc 2.28 no Linux), macOS, a
   publicação dos binários e do `dist-latest`, e o `passos` (o pre-commit faz o mesmo por commit).
 - **Cache do Rust no Actions: só a `main` grava, toda branch lê o dela.** Em 07/10 o repositório
   estava em 7,3 GB de 10 GB, com cópias de 2 a 3,6 GB gravadas por branches `fix/*`; a parte1
@@ -2088,6 +2089,46 @@ está no CI) não exercitam a atualização nem a criação de sessão.
   `hangar-video`: mudança neles não rodava o `Native`. O `gate-areas.py` segue os `path` dos
   `Cargo.toml` (inclusive os `workspace = true`), e o filtro do `native.yml` ganhou os dois.
 
+## LTO leve no servidor (25/12/2026)
+
+No build publicado, quase todo o tempo é do próprio `hangar-server`, que nenhum cache cobre. As duas versões compiladas do
+zero, uma depois da outra, na mesma máquina do GitHub (run 51742401202, uma rodada por sistema):
+
+| | LTO completo, 1 unidade | `thin` (Linux 1 unidade, Windows 4) |
+|---|---|---|
+| Só o `hangar-server` no Linux | 26 min 27 s | 20 min 18 s |
+| Só o `hangar-server` no Windows | 34 min 49 s | 19 min 52 s |
+| Build inteiro no Linux | 32 min 00 s | 26 min 27 s |
+| Build inteiro no Windows | 42 min 46 s | 26 min 58 s |
+| Binário no Linux | 161 MB | 173 MB |
+| Binário no Windows | 214 MB | 251 MB |
+
+Só vale comparar builds na mesma máquina: com o LTO completo, o `hangar-server` levou de 15 a 33 min no Linux da `main` no
+mesmo dia (runs 51739258900 e 51707852762).
+
+A velocidade do servidor ficou praticamente igual: subir no Linux piorou 2%, abrir conversa melhorou (run 51764591719). Os dois binários e uma cópia do completo, que mostra o ruído, subiram
+alternados na mesma máquina, 40 vezes cada, com 311 conversas geradas. Diferença mediana do `thin` contra o completo:
+
+| | Linux | Windows |
+|---|---|---|
+| Subir | +2,2% | +0,9% |
+| Ler os custos do zero | -0,1% | +0,6% |
+| Listar pastas do Arquivo | -1,1% | +0,8% |
+| Abrir conversa de 30 MB | -4,4% | -6,1% |
+| Abrir o fim da conversa | -6,2% | -3,3% |
+| Buscar | -0,4% | +1,5% |
+| CPU total | -2,7% | -1,7% |
+| Memória no pico | +6,1% (a cópia deu +4,4%) | +4,3% |
+
+Com 4 unidades o Linux passa dos 16 GB do runner: duas rodadas caíram no mesmo ponto, e a que teve swap extra usou 15,1 GB
+e mais 4,7 GB dele (run 51727012295). Com 1 unidade o pico foi 10,3 GB. Por isso o perfil tem 1 e só o build do Windows
+passa `--config profile.dist.codegen-units=4`. A opção vai no comando e não em variável `CARGO_*` porque variável entra na
+chave do sccache também do perfil `release`.
+
+O cache do `dist` e o do `release` mudaram de `server-v3` para `server-v4`: a chave leva o nome do perfil e não o
+conteúdo dele, e com ela igual o build restauraria as dependências do LTO completo, sem gravar as novas. Não medido: o
+macOS, e sessão viva com terminal.
+
 ## Chave do sccache igual no PR e na main (24/12/2026)
 
 No Portão o sccache acertava 11% (126 erros em 142), mesmo em PR que não toca `crates/` (run 51668138272); na `main`,
@@ -2140,8 +2181,8 @@ acerto no sccache, o cargo ainda gastava 24 min 52 s no Linux e 36 min 33 s no W
 | Binário no Windows | 220 MB | 232 MB |
 
 O dono aceitou o binário maior em troca do tempo, revendo para o app a escolha de 19/10. Não medido: a fluidez do app e
-o macOS, que não teve runner. O servidor fica com o LTO completo: no Windows o `thin` levou 45 min 51 s, dentro da faixa
-do completo.
+o macOS, que não teve runner. O servidor ficou com o LTO completo naquele dia: no Windows o `thin` levou 45 min 51 s, dentro da
+faixa do completo. Mudou em [LTO leve no servidor](#lto-leve-no-servidor-25122026).
 
 ## Testes do servidor em três partes (25/12/2026)
 

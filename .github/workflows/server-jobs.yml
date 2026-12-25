@@ -305,7 +305,7 @@ jobs:
           # Reexecutar os jobs que falharam repete este também no sistema que já tinha passado.
           overwrite: true
 
-  # PERFIL: a main publica com o `dist` (LTO completo, uma unidade de código); a pré-release de branch, com o
+  # PERFIL: a main publica com o `dist` (LTO leve); a pré-release de branch, com o
   # `release` comum, que lê o cache do job `cache-release`. Só na main, no canal e no workflow_dispatch.
   build:
     if: inputs.branch == 'main' || inputs.branch == 'beta' || github.event_name == 'workflow_dispatch'
@@ -344,8 +344,8 @@ jobs:
           path: &cache-perfil |
             crates/target/${{ env.PERFIL }}
             crates/target/x86_64-unknown-linux-gnu/${{ env.PERFIL }}
-          key: &chave-perfil server-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
-          restore-keys: &chave-perfil-parcial server-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+          key: &chave-perfil server-v4-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
+          restore-keys: &chave-perfil-parcial server-v4-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
       - if: matrix.target != ''
         run: rustup target add ${{ matrix.target }}
       # Zig e cargo-zigbuild baixados prontos (sha256 conferido): evita compilar cargo-zigbuild a cada push
@@ -380,7 +380,8 @@ jobs:
           HANGAR_GOOGLE_CLIENT_SECRET: ${{ secrets.HANGAR_GOOGLE_CLIENT_SECRET }}
         run: |
           test -n "$(printf %s "$HANGAR_GOOGLE_CLIENT_SECRET" | tr -d '[:space:]')" || { echo "::error::sem HANGAR_GOOGLE_CLIENT_SECRET: a release sairia sem o login de um clique do Google"; exit 1; }
-      - run: &build-perfil cargo ${{ matrix.zigbuild && 'zigbuild' || 'build' }} --locked --profile "$PERFIL" -p hangar-server -p hangar-cano -p hangar-auth --bin hangar-server --bin hangar-cano --lib ${{ matrix.target && format('--target {0}{1}', matrix.target, matrix.zigbuild && '.2.28' || '') || '' }}
+      # Quatro unidades só no Windows: no Linux elas passam da memória do runner.
+      - run: &build-perfil cargo ${{ matrix.zigbuild && 'zigbuild' || 'build' }} --locked --profile "$PERFIL" ${{ runner.os == 'Windows' && '--config profile.dist.codegen-units=4' || '' }} -p hangar-server -p hangar-cano -p hangar-auth --bin hangar-server --bin hangar-cano --lib ${{ matrix.target && format('--target {0}{1}', matrix.target, matrix.zigbuild && '.2.28' || '') || '' }}
         # Segredo do cliente Desktop do Google (login de um clique), fora do git; build sem ele só tem o projeto próprio.
         env:
           HANGAR_GOOGLE_CLIENT_SECRET: ${{ secrets.HANGAR_GOOGLE_CLIENT_SECRET }}
@@ -435,7 +436,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PREFIXO: server-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+          PREFIXO: *chave-perfil-parcial
           CHAVE: ${{ steps.cache-perfil.outputs.cache-primary-key }}
         run: *apagar-antigos
 
@@ -722,7 +723,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PREFIXO: server-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+          PREFIXO: *chave-perfil-parcial
           CHAVE: ${{ steps.consulta.outputs.cache-primary-key }}
         run: *apagar-antigos
 
