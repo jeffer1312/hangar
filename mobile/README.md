@@ -73,11 +73,14 @@ OTA não renova o perfil Apple gratuito de 7 dias: a assinatura ainda precisa se
   do arquivo `VERSION` da raiz. Muda à mão, junto com o `VERSION`.
 - Número do build (Android `versionCode`, iOS `buildNumber`) mora no servidor EAS
   (`appVersionSource: remote`) e sobe sozinho a cada build `preview` (`autoIncrement`). Android só
-  instala por cima um APK com o mesmo pacote (`com.hangar.mobile`), a mesma assinatura e número
+  instala por cima um APK com o mesmo pacote (`br.dev.hangar`), a mesma assinatura e número
   igual ou maior.
 - A tela Sobre não mostra o número do build: para saber qual binário está instalado, compare
   `appBuildVersion`/`gitCommitHash` do `eas build:list` com
-  `adb shell dumpsys package com.hangar.mobile | grep version`.
+  `adb shell dumpsys package br.dev.hangar | grep version`.
+- O pacote Android é `br.dev.hangar`, e o iOS continua `com.hangar.mobile`: o `com.hangar.mobile` da Play
+  nasceu em conta pessoal e herdou a exigência de 14 dias de teste fechado mesmo depois de transferido para a
+  conta da empresa, e um pacote nunca pode ser reaproveitado na Play.
 - Não troque o `package`/`bundleIdentifier` para instalar "ao lado": vira outro app, sem os dados.
 
 ```bash
