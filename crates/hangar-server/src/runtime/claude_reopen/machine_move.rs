@@ -4,7 +4,7 @@ use super::*;
 use super::super::gateway::EntryHandle;
 
 /// O que a mudança leva da sessão parada.
-pub(crate) struct MovedSource { pub spec: SessionSpec, pub conversation: String, pub transcript: PathBuf }
+pub struct MovedSource { pub spec: SessionSpec, pub conversation: String, pub transcript: PathBuf }
 
 impl RuntimeRegistry {
     /// Pi e omp não passam pela transferência entre agentes: o estado vem do ator do terminal.
@@ -44,7 +44,7 @@ impl RuntimeRegistry {
     }
 
     /// A sessão já aceitaria parar agora (livre, sem pergunta aberta); só confere.
-    pub(crate) async fn move_ready(&self, name: &str) -> Result<(), String> {
+    pub async fn move_ready(&self, name: &str) -> Result<(), String> {
         self.move_current(name).await.map(drop).map_err(|error| match error.code.as_str() {
             "erro_sessao_iniciando" | "erro_sessao_esperando_resposta" | "erro_sessao_trabalhando"
             | "lifecycle_busy" | "lifecycle_uncertain" | "terminal_panel_active" => "session_transfer_source_busy".to_owned(),
@@ -55,7 +55,7 @@ impl RuntimeRegistry {
 
     /// Para o agente sem tirar spec, sidecar nem fila, e confirma a saída dos processos. A porta de entrada
     /// fica fechada só durante a parada.
-    pub(crate) async fn stop_for_machine_move(&self, name: &str) -> Result<MovedSource, Stop> {
+    pub async fn stop_for_machine_move(&self, name: &str) -> Result<MovedSource, Stop> {
         let current = self.move_current(name).await.map_err(Stop::Before)?;
         let transcript = transfer::current_source(&current, &self.codex_environment());
         self.ingress().hold_transfer(name, Duration::from_secs(60)).await

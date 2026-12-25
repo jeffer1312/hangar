@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::procs::ChildrenMap;
 
 pub(crate) const PREFIX: &str = "shortcut-";
-pub(crate) const FORMAT: &str = "#{session_name}\t#{@cp_shortcut_owner}\t#{@cp_shortcut_id}\t#{session_created}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_pid}\t#{@cp_shortcut_seq}\t#{@cp_shortcut_key}\t#{@cp_shortcut_origin}\t#{@cp_shortcut_ask}\t#{@cp_shortcut_label}";
+pub const FORMAT: &str = "#{session_name}\t#{@cp_shortcut_owner}\t#{@cp_shortcut_id}\t#{session_created}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_pid}\t#{@cp_shortcut_seq}\t#{@cp_shortcut_key}\t#{@cp_shortcut_origin}\t#{@cp_shortcut_ask}\t#{@cp_shortcut_label}";
 const MUX_TIMEOUT: Duration = Duration::from_secs(5);
 /// Servidor calado não come o prazo do CLI que vem depois.
 #[cfg(windows)]
@@ -25,9 +25,9 @@ const MIN_GAP: Duration = Duration::from_secs(1);
 const ORPHAN_GRACE_S: u64 = 60;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Row {
-    pub(crate) tmux: String, pub(crate) owner: String, pub(crate) id: String, pub(crate) created: u64, pub(crate) alive: bool, pub(crate) exit_code: Option<i64>,
-    pub(crate) pid: Option<u32>, pub(crate) label: String, pub(crate) seq: u64, pub(crate) key: String, pub(crate) origin: String, pub(crate) ask: bool,
+pub struct Row {
+    pub tmux: String, pub owner: String, pub id: String, pub created: u64, pub alive: bool, pub exit_code: Option<i64>,
+    pub pid: Option<u32>, pub label: String, pub seq: u64, pub key: String, pub origin: String, pub ask: bool,
 }
 
 fn is_id(s: &str) -> bool { s.len() == 6 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) }
@@ -35,7 +35,7 @@ fn is_id(s: &str) -> bool { s.len() == 6 && s.bytes().all(|b| matches!(b, b'0'..
 fn digits(s: &str) -> Option<u64> { (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten() }
 
 /// `_read_rows` sobre a saída do `list-sessions`.
-pub(crate) fn parse(out: &str, windows_status: impl Fn(&str) -> (bool, Option<i64>)) -> Vec<Row> {
+pub fn parse(out: &str, windows_status: impl Fn(&str) -> (bool, Option<i64>)) -> Vec<Row> {
     out.lines().filter_map(|line| {
         let p: Vec<&str> = line.splitn(12, '\t').collect();
         if p.len() != 12 || !p[0].starts_with(PREFIX) || !is_id(p[2]) { return None; }
@@ -181,7 +181,7 @@ fn idle_windows(target: &str, pane_pid: u32, screen: &str, children: &ChildrenMa
 }
 
 /// `terminal_prompt.pending_question`: a pergunta que o terminal espera responder.
-pub(crate) async fn pending_question(program: &OsStr, target: &str, pane_pid: Option<u32>, children: &ChildrenMap) -> Option<Value> {
+pub async fn pending_question(program: &OsStr, target: &str, pane_pid: Option<u32>, children: &ChildrenMap) -> Option<Value> {
     let pane_pid = pane_pid.filter(|p| *p != 0)?;
     if !cfg!(windows) && !reading_tty(pane_pid, children) { return None; }
     let where_ = format!("={target}:");
@@ -202,7 +202,7 @@ pub(crate) async fn pending_question(program: &OsStr, target: &str, pane_pid: Op
     Some(question)
 }
 
-pub(crate) fn forget_target(target: &str) { last().remove(target); }
+pub fn forget_target(target: &str) { last().remove(target); }
 
 /// (sessão dona, pid do pane) de cada terminal de atalho vivo, da última leitura: o servidor que o
 /// atalho sobe é da sessão dona.
@@ -210,7 +210,7 @@ static OWNERS: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
 
 pub(crate) fn owner_pids() -> Vec<(String, u32)> { OWNERS.lock().unwrap_or_else(|e| e.into_inner()).clone() }
 
-pub(crate) fn maintain(rows: &[Row]) {
+pub fn maintain(rows: &[Row]) {
     #[cfg(windows)]
     sweep_orphans(&rows.iter().map(|r| r.id.as_str()).collect());
     let alive: std::collections::HashSet<&str> = rows.iter().filter(|r|r.alive).map(|r|r.tmux.as_str()).collect();

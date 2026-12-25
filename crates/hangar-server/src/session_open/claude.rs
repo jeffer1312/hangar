@@ -98,7 +98,7 @@ pub fn jev_pairs(on: bool, runtime: &Value, proxy: Option<&hangar_jev_aux_usage:
 }
 
 /// `apply_settings` numa linha de comando sem `--settings`: as escolhas da conversa em JSON compacto.
-pub(crate) fn settings_json(settings: &Value) -> String { settings_value(settings).to_string() }
+pub fn settings_json(settings: &Value) -> String { settings_value(settings).to_string() }
 
 pub(crate) fn settings_value(settings: &Value) -> Value {
     let mut merged = Map::new();
@@ -115,7 +115,7 @@ pub(crate) fn settings_value(settings: &Value) -> Value {
 
 /// No Windows o comando do `new-session` perde as aspas do JSON e o Claude recusa abrir: as escolhas
 /// vão num arquivo. O nome é o hash do conteúdo, então conversas com as mesmas escolhas dividem o arquivo.
-pub(crate) fn settings_file(home: &Path, settings: &Value) -> std::io::Result<String> {
+pub fn settings_file(home: &Path, settings: &Value) -> std::io::Result<String> {
     let json = settings_json(settings);
     let dir = home.join(".hangar").join("claude-settings");
     let path = dir.join(format!("{}.json", sha1_smol::Sha1::from(&json).digest()));
@@ -267,7 +267,7 @@ pub fn account_result(account: &str, result: Result<Vec<String>, crate::accounts
 
 static PRETRUST: Mutex<()> = Mutex::new(());
 
-pub(crate) use hangar_core::config_lock::lock_config;
+pub use hangar_core::config_lock::lock_config;
 use hangar_core::config_lock::lock_path as config_lock_path;
 
 /// `_pretrust_cwd`: a pasta nasce confiada no `.claude.json` que a sessão lê (senão ela nasce presa

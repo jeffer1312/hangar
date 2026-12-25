@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Recusa que passa sozinha quando o turno acaba: a troca pedida com `when_idle` espera em vez de falhar.
-pub(crate) fn waits(code: &str) -> bool {
+pub fn waits(code: &str) -> bool {
     matches!(code, "session_transfer_source_busy" | "session_transfer_queue_pending" | "session_transfer_busy" | "session_transfer_gate_unavailable")
 }
 
@@ -39,13 +39,13 @@ fn destination_error(failure:RuntimeError) -> TransferError {
     error("session_transfer_destination_failed").with_status(502).with_params(json!({"runtime_code":failure.code,"stage":"destination"}))
 }
 
-pub(crate) fn store(home: &Path) -> Store {
+pub fn store(home: &Path) -> Store {
     Store::new(home.join(".hangar/conversation-transfers"))
 }
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Request {
+pub struct Request {
     pub credential_id: String,
     pub source_life: String,
     #[serde(default)]
@@ -97,7 +97,7 @@ impl Request {
         self.source_jsonl.as_deref().filter(|s| !s.is_empty())
     }
 
-    pub(crate) fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.target().is_some()
             && !self.source_life.is_empty()
             && self.model.as_ref().is_none_or(|m| !m.trim().is_empty())
@@ -1178,7 +1178,7 @@ async fn check_target(
 }
 
 impl RuntimeRegistry {
-    pub(crate) async fn transfer_key(&self, name: &str) -> Result<Option<String>, TransferError> {
+    pub async fn transfer_key(&self, name: &str) -> Result<Option<String>, TransferError> {
         if let Some(spec) =
             crate::session_open::record::from_sidecars(&self.codex_environment().home, name)
                 .map_err(|_| error("session_transfer_source_changed"))?
@@ -1249,7 +1249,7 @@ impl RuntimeRegistry {
         }
         Ok(lives)
     }
-    pub(crate) async fn pending_transfer_snapshot(
+    pub async fn pending_transfer_snapshot(
         &self,names:std::collections::HashSet<String>,
     )->Result<(HashMap<String,String>,std::collections::HashSet<String>),TransferError> {
         let lives=self.pending_transfer_lives().await?;
@@ -1266,7 +1266,7 @@ impl RuntimeRegistry {
     }
     /// Vida de origem da transferência pendente só desta sessão, e se o registro dela ficou sem conferir.
     /// Sem registro incompleto não consulta o multiplexador.
-    pub(crate) async fn pending_transfer_life(&self,name:&str)->(Option<String>,bool) {
+    pub async fn pending_transfer_life(&self,name:&str)->(Option<String>,bool) {
         let records=match store(&self.codex_environment().home).incomplete_for_session(name) {
             Ok(records)=>records,
             Err(failure)=>{tracing::warn!(session=%name,code=%failure.code,"convite conservado até conferir a transferência desta sessão");return (None,true)},
@@ -1278,7 +1278,7 @@ impl RuntimeRegistry {
         }
     }
     /// A origem já aceitaria a transferência agora (livre, sem pergunta aberta); só confere, não para nada.
-    pub(crate) async fn transfer_ready(&self, name: &str) -> Result<(), TransferError> {
+    pub async fn transfer_ready(&self, name: &str) -> Result<(), TransferError> {
         self.transfer_current(name)
             .await
             .map(|_| ())
@@ -1287,7 +1287,7 @@ impl RuntimeRegistry {
     /// Entrada interna usada pela troca automática por limite (`limit_switch`): resolve automaticamente
     /// a origem viva (`source_life` e `source_jsonl`) da sessão em qualquer um dos 4 harnesses e valida
     /// cota apenas com cache (`cached_only = true`), sem bloquear em rede.
-    pub(crate) async fn transfer_for_limit_switch(
+    pub async fn transfer_for_limit_switch(
         &self,
         name: &str,
         credential_id: String,
@@ -1314,7 +1314,7 @@ impl RuntimeRegistry {
         self.transfer_with_quota_mode(name, request, service, models, true).await
     }
 
-    pub(crate) async fn transfer_to_codex(
+    pub async fn transfer_to_codex(
         &self,
         name: &str,
         request: Request,
@@ -1681,7 +1681,7 @@ impl RuntimeRegistry {
         Ok(())
     }
 
-    pub(crate) async fn recover_transfers(&self) {
+    pub async fn recover_transfers(&self) {
         let store = store(&self.codex_environment().home);
         match store.scan_incomplete() {
             Ok(scan) => {
@@ -1697,7 +1697,7 @@ impl RuntimeRegistry {
             Err(e) => tracing::warn!(code=%e.code,"registros de transferência ilegíveis"),
         }
     }
-    pub(crate) async fn recover_transfer(
+    pub async fn recover_transfer(
         &self,
         mut record: TransferRecord,
     ) -> Result<Value, TransferError> {

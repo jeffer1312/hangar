@@ -253,7 +253,7 @@ pub(super) fn pane_of<'a>(panes:&'a [Pane],name:&str) -> Option<&'a Pane> {
 /// Quanto a conversa pode ficar abrindo (sidecar `launching` ou pane sem sidecar) antes de virar erro.
 const LAUNCH_WAIT:Duration = Duration::from_secs(120);
 
-pub(crate) fn queue_files(queue_dir:&Path,key:&str) -> (PathBuf,PathBuf) {
+pub fn queue_files(queue_dir:&Path,key:&str) -> (PathBuf,PathBuf) {
     let runtime = queue_dir.join("runtime");
     (runtime.join(format!("{key}.json")),runtime.join(format!("{key}.lock")))
 }

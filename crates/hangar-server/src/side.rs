@@ -156,7 +156,7 @@ const LATEST: [&str; 10] = ["state", "suggest", "ask_question", "stats", "previe
 const ASK_QUESTION: usize = 2;
 const PLUGIN_UI: usize = 7;
 /// Mesmos tetos do Python (`plugin_bridge.TOASTS_KEPT`, `TOAST_MAX_MS`).
-pub(crate) use hangar_mods::{TOAST_MAX_MS, TOASTS_KEPT, remaining_ms};
+pub use hangar_mods::{TOAST_MAX_MS, TOASTS_KEPT, remaining_ms};
 /// Bolhas da fila que o retrato guarda para quem abre o chat depois; acima disso sai a confirmada mais velha.
 const QUEUE_KEPT: usize = 32;
 /// Ids apagados lembrados para recusar um quadro atrasado deles.
@@ -237,7 +237,7 @@ pub struct SideCtx {
 impl SideCtx {
     /// A conversa da sessão: a do runtime daqui quando ele abriu o Claude (ele já confirmou a troca e
     /// religou o hub), senão a descoberta. Sem isso a vigia desfaria o `/clear` que a descoberta ainda não viu.
-    pub(crate) async fn info(&self, name: &str) -> Result<Option<InternalInfo>, crate::locate::InfoFailed> {
+    pub async fn info(&self, name: &str) -> Result<Option<InternalInfo>, crate::locate::InfoFailed> {
         if let Some(runtime) = self.runtime.get() {
             if let Some(info) = runtime.claude_info(name).await { return Ok(Some(info)); }
             // Sessão já adotada com conversa definitiva: lê direto sem disputar `ensure_other`,
@@ -607,7 +607,7 @@ impl Hub {
     }
 
     /// A descoberta leu a sessão: o arquivo da fila que ela traz passa à vigia, que acorda se ele mudou.
-    pub(crate) fn learn_queue(&self, info: &InternalInfo) {
+    pub fn learn_queue(&self, info: &InternalInfo) {
         let path = info.history.get("queue").and_then(serde_json::Value::as_str).map(PathBuf::from);
         let mut slot = self.queue_path.lock().unwrap();
         if *slot != path {
@@ -642,7 +642,7 @@ impl Hub {
 
     pub fn wake(&self) -> Arc<Notify> { self.wake.clone() }
 
-    pub(crate) fn diag(&self) -> &crate::diag::DiagClient { &self.ctx.diag }
+    pub fn diag(&self) -> &crate::diag::DiagClient { &self.ctx.diag }
 
     pub fn committed(&self) -> Option<Arc<str>> { self.committed.lock().unwrap().clone() }
 
@@ -763,7 +763,7 @@ impl Hub {
         }
     }
 
-    pub(crate) fn plugin_rates(&self) -> Arc<crate::plugin::rate_store::RateStore> { self.ctx.hubs.plugin_rates() }
+    pub fn plugin_rates(&self) -> Arc<crate::plugin::rate_store::RateStore> { self.ctx.hubs.plugin_rates() }
 
     /// Aparelho novo cuja leitura da descoberta difere da ligação. Provider trocado religa já; outro
     /// transcript fica com a vigia do hub (`watch_binding`), que só troca lido duas vezes: uma
@@ -1214,7 +1214,7 @@ async fn run_side(hub: Arc<Hub>) {
 
 /// Quadro que só o dono recebe: aviso de mod (texto dele), pedido de navegador (url com o token), pedido do
 /// cofre e rascunho de WhatsApp.
-pub(crate) fn owner_only(frame: &[u8]) -> bool {
+pub fn owner_only(frame: &[u8]) -> bool {
     state_frame(frame, &["plugin_toast", "nav", "vault", "integrations_approvals", "whatsapp_outbox", "page", "visual", "bench"])
 }
 

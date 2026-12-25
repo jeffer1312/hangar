@@ -26,7 +26,7 @@ impl RuntimeRegistry {
     }
 
     /// Entrada sem terminal do Antigravity aberta aqui para `name`.
-    pub(crate) async fn antigravity_headless(&self,name:&str) -> Option<(String,u64,RuntimeHandle)> {
+    pub async fn antigravity_headless(&self,name:&str) -> Option<(String,u64,RuntimeHandle)> {
         self.entries.lock().await.iter().find_map(|(key,entry)|match &entry.handle {
             EntryHandle::Headless(handle) if entry.name == name && entry.provider == "antigravity" => Some((key.clone(),entry.generation,handle.clone())),
             _ => None,

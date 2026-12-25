@@ -14,12 +14,12 @@ use super::{AgentProvider, SessionSpec, Surface};
 
 pub const CAUSE: &str = "psmux_orphan";
 
-pub(super) fn lifecycle(fallen: &super::fallen_store::Fallen) -> Option<String> {
+pub fn lifecycle(fallen: &super::fallen_store::Fallen) -> Option<String> {
     (fallen.cause == CAUSE).then_some(())?;
     Some(format!("o:{}:{}:{}", fallen.key, fallen.orphan_pid?, fallen.orphan_birth?))
 }
 
-pub(super) fn accepts_action(fallen: &super::fallen_store::Fallen, requested: Option<&str>) -> bool {
+pub fn accepts_action(fallen: &super::fallen_store::Fallen, requested: Option<&str>) -> bool {
     if fallen.cause == CAUSE { requested.is_some() && lifecycle(fallen).as_deref() == requested }
     else { requested.is_none() }
 }

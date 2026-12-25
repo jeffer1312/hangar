@@ -171,7 +171,7 @@ impl RuntimeRegistry {
 impl RuntimeRegistry {
     /// Fila da sessão sem terminal parada (sem entrada aqui): o arquivo de estado da chave recebe o nome
     /// novo na geração dele. `false`: a chave não tem fila.
-    pub(crate) async fn rename_parked_queue(
+    pub async fn rename_parked_queue(
         &self,
         key: &str,
         name: &str,

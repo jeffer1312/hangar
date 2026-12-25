@@ -23,22 +23,22 @@ pub use rename::Detached;
 /// `Headless`: ator sem terminal (cano). `Terminal`: entrada terminal do Claude. `CodexTerminal`: o mesmo
 /// ator do Codex, sobre o WebSocket do app-server adotado, com a TUI no pane.
 #[derive(Clone)]
-pub(crate) enum EntryHandle {
+pub enum EntryHandle {
     Headless(RuntimeHandle),
     OtherTerminal {target:Box<super::other_terminal::OtherTarget>,handle:super::other_terminal::OtherHandle},
     Terminal {target:super::terminal::TerminalTarget,handle:super::terminal::TerminalHandle},
     CodexTerminal {target:Box<CodexTerminalTarget>,handle:RuntimeHandle,cell:AdoptionCell},
 }
 impl EntryHandle {
-    pub(crate) async fn snapshot(&self)->Result<Value,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.snapshot().await,Self::Terminal {handle,..}=>handle.snapshot().await,Self::OtherTerminal {handle,..}=>handle.snapshot().await}}
+    pub async fn snapshot(&self)->Result<Value,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.snapshot().await,Self::Terminal {handle,..}=>handle.snapshot().await,Self::OtherTerminal {handle,..}=>handle.snapshot().await}}
     /// Só o ator do Codex/sem terminal tem motor próprio; o de terminal do Claude não é sessão Codex.
-    pub(crate) async fn view(&self)->Result<Value,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.view().await,Self::Terminal {..}=>Err(failure("runtime_terminal")),Self::OtherTerminal {handle,..}=>handle.snapshot().await.map(|snapshot|snapshot["view"].clone())}}
-    pub(crate) async fn stop(&self)->Result<(),RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.stop().await,Self::Terminal {handle,..}=>handle.stop().await,Self::OtherTerminal {handle,..}=>handle.stop().await}}
-    pub(crate) async fn command(&self,command:RuntimeCommand)->Result<RuntimeReply,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.command(command).await,Self::Terminal {handle,..}=>handle.command(command).await,Self::OtherTerminal {handle,..}=>handle.command(command).await}}
-    pub(crate) async fn queue(&self,id:String,action:Action)->Result<Value,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.queue(id,action).await,Self::Terminal {handle,..}=>handle.queue(id,action).await,Self::OtherTerminal {handle,..}=>handle.queue(id,action).await}}
-    pub(crate) async fn drain(&self)->Result<Value,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.drain().await,Self::Terminal {handle,..}=>handle.drain().await,Self::OtherTerminal {handle,..}=>handle.drain().await}}
-    pub(crate) async fn confirm(&self)->Result<Value,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.confirm().await,Self::Terminal {handle,..}=>handle.confirm().await,Self::OtherTerminal {handle,..}=>handle.confirm().await}}
-    pub(crate) async fn ensure_projection(&self)->Result<Value,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.ensure_projection().await,Self::Terminal {handle,..}=>handle.ensure_projection().await,Self::OtherTerminal {handle,..}=>handle.ensure_projection().await}}
+    pub async fn view(&self)->Result<Value,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.view().await,Self::Terminal {..}=>Err(failure("runtime_terminal")),Self::OtherTerminal {handle,..}=>handle.snapshot().await.map(|snapshot|snapshot["view"].clone())}}
+    pub async fn stop(&self)->Result<(),RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.stop().await,Self::Terminal {handle,..}=>handle.stop().await,Self::OtherTerminal {handle,..}=>handle.stop().await}}
+    pub async fn command(&self,command:RuntimeCommand)->Result<RuntimeReply,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.command(command).await,Self::Terminal {handle,..}=>handle.command(command).await,Self::OtherTerminal {handle,..}=>handle.command(command).await}}
+    pub async fn queue(&self,id:String,action:Action)->Result<Value,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.queue(id,action).await,Self::Terminal {handle,..}=>handle.queue(id,action).await,Self::OtherTerminal {handle,..}=>handle.queue(id,action).await}}
+    pub async fn drain(&self)->Result<Value,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.drain().await,Self::Terminal {handle,..}=>handle.drain().await,Self::OtherTerminal {handle,..}=>handle.drain().await}}
+    pub async fn confirm(&self)->Result<Value,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.confirm().await,Self::Terminal {handle,..}=>handle.confirm().await,Self::OtherTerminal {handle,..}=>handle.confirm().await}}
+    pub async fn ensure_projection(&self)->Result<Value,RuntimeError> {match self {Self::Headless(h) | Self::CodexTerminal {handle:h,..}=>h.ensure_projection().await,Self::Terminal {handle,..}=>handle.ensure_projection().await,Self::OtherTerminal {handle,..}=>handle.ensure_projection().await}}
     /// Pane presente: entrada terminal do Claude ou Codex com TUI.
     pub(crate) fn has_terminal(&self) -> bool { !matches!(self,Self::Headless(_)) }
 }
@@ -79,7 +79,7 @@ async fn probe_within(handle:&EntryHandle,limit:Duration) -> Option<bool> {
 /// Entrada aberta de uma sessão, achada por nome, para as rotas de escrita do Rust.
 #[allow(dead_code)] // o `handle` é lido pelas rotas de escrita que entram depois
 /// `busy`: o ator não respondeu em 1 s; quem escreve decide se espera por ele (`settle_busy`).
-pub struct WriteTarget { pub key:String,pub generation:u64,pub provider:String,pub terminal:bool,pub healthy:bool,pub busy:bool,pub(crate) handle:EntryHandle }
+pub struct WriteTarget { pub key:String,pub generation:u64,pub provider:String,pub terminal:bool,pub healthy:bool,pub busy:bool,pub handle:EntryHandle }
 
 /// Prazo do fechamento da porta.
 const INGRESS_CLOSE_WAIT:Duration = Duration::from_secs(60);
@@ -171,7 +171,7 @@ impl Drop for WakingSlot<'_> {
 
 /// A escrita achou a sessão adormecida, acordando ou sendo reaberta: o texto vai à fila, o resto espera.
 pub const ASLEEP_WAKING:&str = "session_asleep_waking";
-pub(crate) fn asleep_waking() -> RuntimeError { RuntimeError::new(ASLEEP_WAKING,"a sessão adormecida está sendo reaberta; tente de novo em instantes") }
+pub fn asleep_waking() -> RuntimeError { RuntimeError::new(ASLEEP_WAKING,"a sessão adormecida está sendo reaberta; tente de novo em instantes") }
 
 use hangar_api::session::HandoffState;
 
@@ -451,13 +451,13 @@ fn use_cwd(target:&mut RuntimeTarget,cwd:&std::path::Path) {
 }
 /// Marca da configuração que o `claude -p` leu ao nascer: o botão Recarregar e a adoção da reserva
 /// pré-aquecida comparam com ela. Bloqueante.
-pub(crate) fn claude_config_stamp(config_dir:Option<&str>) -> Option<String> {
+pub fn claude_config_stamp(config_dir:Option<&str>) -> Option<String> {
     super::local_policy::config_stamp(config_dir)
         .inspect_err(|error|tracing::warn!(code=%error.code,"configuração da conta ilegível; sem marca de recarga")).ok()
 }
 /// Sobe o cano com o comando já montado, sem sessão registrada nem sidecar gravado: a subida da sessão
 /// (`launch_if_needed`) e a reserva pré-aquecida. A marca vai no `cano` como `config_marca`.
-pub(crate) async fn spawn_unregistered(spec:&process::LaunchSpec,stamp:Option<String>) -> Result<process::Cano,process::ProcessError> {
+pub async fn spawn_unregistered(spec:&process::LaunchSpec,stamp:Option<String>) -> Result<process::Cano,process::ProcessError> {
     spawn_unregistered_connected(spec,stamp).await.map(|(cano,_)|cano)
 }
 
@@ -891,7 +891,7 @@ impl RuntimeRegistry {
     pub fn expect_watcher(&self) { if self.watcher.get().is_none() { self.watcher_pending.send_replace(true); } }
     /// `Ok(None)`: a subida não liga vigia. `Err`: ela não ligou no teto; a escrita sai com o código, sem
     /// virar sessão sem dono.
-    pub(crate) async fn wait_watcher(&self) -> Result<Option<Arc<super::codex_terminal::Watcher>>,RuntimeError> {
+    pub async fn wait_watcher(&self) -> Result<Option<Arc<super::codex_terminal::Watcher>>,RuntimeError> {
         let mut pending = self.watcher_pending.subscribe();
         // Teto: subida que parou no meio nunca segura a escrita para sempre.
         if tokio::time::timeout(WATCHER_WAIT, pending.wait_for(|pending| !pending)).await.is_err() {
@@ -1045,13 +1045,13 @@ impl RuntimeRegistry {
     }
     /// A sessão pode estar viva na outra máquina: nada a revive aqui. `Some` traz a chave da fila dela
     /// quando o registro a diz.
-    pub(crate) fn moving_away(&self,name:&str) -> Option<Option<String>> {
+    pub fn moving_away(&self,name:&str) -> Option<Option<String>> {
         let moving = crate::machine_move::guard::blocking(&self.policy.codex_environment().home,name);
         if moving.is_some() { tracing::warn!(session=%name,code=crate::machine_move::guard::BUSY,"a sessão está mudando de máquina; não revive aqui"); }
         moving
     }
     /// Para onde a sessão foi, se ela saiu daqui para outra máquina.
-    pub(crate) fn moved_to(&self,name:&str) -> Option<String> { crate::machine_move::guard::moved(&self.policy.codex_environment().home,name) }
+    pub fn moved_to(&self,name:&str) -> Option<String> { crate::machine_move::guard::moved(&self.policy.codex_environment().home,name) }
     /// Acorda a sessão adormecida numa tarefa própria e volta na hora: quem escreveu pode desistir sem
     /// interromper. Um acordar por sessão; o segundo pedido no meio dele não faz nada.
     pub fn wake(&self,name:&str,key:&str) {
@@ -1582,7 +1582,7 @@ impl RuntimeRegistry {
     }
     /// Nada em aberto na sessão sem terminal `name`: nem turno, nem pergunta, nem tarefa em segundo plano. Sem entrada, ela está
     /// estacionada e não tem processo. `None` = o motor não disse.
-    pub(crate) async fn headless_quiet(&self,name:&str) -> Option<bool> {
+    pub async fn headless_quiet(&self,name:&str) -> Option<bool> {
         let handle=self.entries.lock().await.values().find(|entry|entry.name==name).map(|entry|entry.handle.clone());
         let Some(handle)=handle else {return Some(true)};
         let view=tokio::time::timeout(Duration::from_secs(1),handle.view()).await.ok()?.ok()?;
@@ -1721,7 +1721,7 @@ impl RuntimeRegistry {
         Some(if launch { self.open_inner_with_prepared(target,Some(dir),true,prepared).await } else { self.open_managed(target,dir).await }.map(|_|()))
     }
     /// Ambiente-base do Codex (o de teste, se injetado), para a troca de modo montar lançador e conta.
-    pub(crate) fn codex_environment(&self) -> crate::accounts::environment::AccountEnvironment { self.policy.codex_environment() }
+    pub fn codex_environment(&self) -> crate::accounts::environment::AccountEnvironment { self.policy.codex_environment() }
     /// Alvos dos atores do Codex com terminal abertos aqui, para a vigia.
     pub async fn codex_terminals(&self) -> Vec<CodexTerminalTarget> {
         self.entries.lock().await.values().filter_map(|entry|match &entry.handle {
@@ -2185,7 +2185,7 @@ impl RuntimeRegistry {
         self.adopt_claude_terminal_entered(name,&pass).await
     }
     /// Quem já reteve a vida não readquire ingresso enquanto um fechamento espera esse passe.
-    pub(crate) async fn adopt_claude_terminal_entered(&self,name:&str,pass:&super::ingress::IngressPass)->Result<(),RuntimeError> {
+    pub async fn adopt_claude_terminal_entered(&self,name:&str,pass:&super::ingress::IngressPass)->Result<(),RuntimeError> {
         if !pass.protects(&self.ingress,name) {return Err(failure("runtime_ingress_mismatch"));}
         if self.has_entry(None,name).await {return Ok(());}
         let Some(watcher)=self.watcher.get().cloned() else {return Ok(())};
@@ -2263,7 +2263,7 @@ impl RuntimeRegistry {
         self.adopt_claude_terminal(name).await?;
         self.drain_ready(name).await
     }
-    pub(crate) async fn drain_entered(&self,name:&str,pass:&super::ingress::IngressPass)->Result<Value,RuntimeError> {
+    pub async fn drain_entered(&self,name:&str,pass:&super::ingress::IngressPass)->Result<Value,RuntimeError> {
         self.adopt_claude_terminal_entered(name,pass).await?;
         self.drain_ready(name).await
     }
@@ -2317,7 +2317,7 @@ impl RuntimeRegistry {
         map.retain(|key,sender|key==name || sender.receiver_count()>0 || sender.sender_count()>1 || sender.borrow().error.is_some());
         map.entry(name.to_owned()).or_insert_with(||tokio::sync::watch::channel(Default::default()).0).subscribe()
     }
-    pub(crate) fn terminal_status_sender(&self,name:&str) -> super::terminal_status::StatusSender {
+    pub fn terminal_status_sender(&self,name:&str) -> super::terminal_status::StatusSender {
         let mut map=self.terminal_status.lock().unwrap_or_else(|e|e.into_inner());
         map.retain(|key,sender|key==name || sender.receiver_count()>0 || sender.sender_count()>1 || sender.borrow().error.is_some());
         map.entry(name.to_owned()).or_insert_with(||tokio::sync::watch::channel(Default::default()).0).clone()
@@ -3777,7 +3777,7 @@ impl RuntimeRegistry {
     }
 
     /// Alguma sessão Codex da conta com turno em andamento. Ator que não responde não segura a manutenção.
-    pub(crate) async fn codex_working(&self,key:&crate::accounts::AccountKey) -> bool {
+    pub async fn codex_working(&self,key:&crate::accounts::AccountKey) -> bool {
         let handles:Vec<_> = self.entries.lock().await.values()
             .filter(|entry|entry.provider == "codex" && entry.account_key.as_ref() == Some(key)).map(|entry|entry.handle.clone()).collect();
         for handle in handles {
@@ -4211,7 +4211,7 @@ fn pick_inline_queue_target(rows: &Value) -> InlineQueueTarget {
     InlineQueueTarget::None
 }
 
-pub(crate) fn inject_inline_into_queue_file(
+pub fn inject_inline_into_queue_file(
     queue_dir: &std::path::Path,
     home: &std::path::Path,
     key: &str,

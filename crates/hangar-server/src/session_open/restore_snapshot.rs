@@ -78,14 +78,14 @@ pub fn read(home: &Path) -> Snapshot {
     }
 }
 
-pub(super) fn write(home: &Path, snap: &Snapshot) -> std::io::Result<()> {
+pub fn write(home: &Path, snap: &Snapshot) -> std::io::Result<()> {
     std::fs::create_dir_all(home.join(".hangar"))?;
     crate::runtime::queue::atomic_write(&path(home), &serde_json::to_vec_pretty(snap)?)
 }
 
 /// Os nomes fechados de propósito desde a última fotografia: o laço os tira da que ele tem na memória antes
 /// de gravar, sob esta mesma trava, para não regravar a entrada que `forget` acabou de tirar.
-pub(super) static CLOSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub static CLOSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// A sessão fechada de propósito (o `DELETE`) sai da fotografia na hora: não volta no próximo reboot.
 pub fn forget(home: &Path, name: &str) {
@@ -102,7 +102,7 @@ pub fn forget(home: &Path, name: &str) {
     super::fallen_store::remove(home, name);
 }
 
-pub(super) fn drop_names(snap: &mut Snapshot, names: &[String]) {
+pub fn drop_names(snap: &mut Snapshot, names: &[String]) {
     snap.sessions.retain(|_, entry| !names.contains(&entry.name));
     for old in &mut snap.stranded { old.sessions.retain(|_, entry| !names.contains(&entry.name)); }
     snap.stranded.retain(|old| !old.sessions.is_empty());

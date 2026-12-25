@@ -57,7 +57,7 @@ pub fn transcript(env: &AccountEnvironment, spec: &SessionSpec, sid: &str) -> Pa
 
 /// Como `transcript`, mas sem consultar o cache negativo de `moved_transcript::find` (usado após
 /// movimentação de conversa entre contas para não ler um miss gravado antes da cópia).
-pub(crate) fn transcript_fresh(env: &AccountEnvironment, spec: &SessionSpec, sid: &str) -> PathBuf {
+pub fn transcript_fresh(env: &AccountEnvironment, spec: &SessionSpec, sid: &str) -> PathBuf {
     let base = projects_base(env, spec);
     let file = format!("{sid}.jsonl");
     moved_transcript::forget_miss(&base, &file);
@@ -230,7 +230,7 @@ pub fn relaunch_meta(mut sidecar: Value, conversation: &str, mode: &str, model: 
 }
 
 /// A janela do motor que a abertura não leu é relida a cada subida; lida, vai ao sidecar.
-pub(crate) fn refresh_window(spec: &mut SessionSpec, facts: &dyn crate::session_open::OpenFacts, sidecar_dir: &Path, name: &str) {
+pub fn refresh_window(spec: &mut SessionSpec, facts: &dyn crate::session_open::OpenFacts, sidecar_dir: &Path, name: &str) {
     if !matches!(spec.account, Account::Engine { context_window_unknown: true, .. }) { return; }
     spec.refresh_engine_window(facts);
     let Account::Engine { context_window: Some(window), context_window_unknown: false, .. } = spec.account else { return };
@@ -284,7 +284,7 @@ pub(crate) fn prepare_for_reopen(
 }
 
 /// A velocidade que caiu na volta fica gravada: a tela e a próxima subida leem a de verdade, não a antiga.
-pub(crate) fn persist_relaunch_tier(spec: &mut SessionSpec, facts: &dyn crate::session_open::OpenFacts, sidecar_dir: &Path, name: &str) {
+pub fn persist_relaunch_tier(spec: &mut SessionSpec, facts: &dyn crate::session_open::OpenFacts, sidecar_dir: &Path, name: &str) {
     let tier = crate::session_open::claude::relaunch_tier(spec, facts);
     if tier == spec.service_tier { return; }
     spec.service_tier = tier;

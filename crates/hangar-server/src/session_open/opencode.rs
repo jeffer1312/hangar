@@ -15,7 +15,7 @@ pub(crate) fn sidecar(spec: &SessionSpec) -> Value {
     meta
 }
 
-pub(crate) fn pane(env: &AccountEnvironment, name: &str, meta: &Value) -> Result<PaneSpec, RuntimeError> {
+pub fn pane(env: &AccountEnvironment, name: &str, meta: &Value) -> Result<PaneSpec, RuntimeError> {
     let text = |field: &str| meta[field].as_str().filter(|value| !value.is_empty()).map(str::to_owned)
         .ok_or_else(|| RuntimeError::new("launch_meta", &format!("sidecar sem `{field}`")));
     let conversation = text("conversation_id")?;

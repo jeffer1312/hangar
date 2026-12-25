@@ -5,10 +5,10 @@ use super::local_transfers::session_phase;
 
 /// Por que não deu para saber se a sessão está em transferência; cada rota diz isso do seu jeito.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TransferCheckError { Identity, Life, Interrupted, Read }
+pub enum TransferCheckError { Identity, Life, Interrupted, Read }
 
 /// Transferência ainda em curso para `name`, pelas linhas já descobertas; sem linha, pela vida do pane.
-pub(crate) async fn transfer_active(env: &super::bridge::ListEnv, name: &str, rows: Vec<SessionRow>) -> Result<bool, TransferCheckError> {
+pub async fn transfer_active(env: &super::bridge::ListEnv, name: &str, rows: Vec<SessionRow>) -> Result<bool, TransferCheckError> {
     let dirs = env.dirs.clone().ok_or(TransferCheckError::Identity)?;
     let row = rows.into_iter().find(|row| row.name == name);
     let birth = if row.is_none() {

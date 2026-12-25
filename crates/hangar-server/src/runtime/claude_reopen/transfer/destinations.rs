@@ -1061,7 +1061,7 @@ impl RuntimeRegistry {
     /// Primeiro turno da sessão que chegou de outra máquina: o envelope (nota, ou nota com resumo) fica pendente
     /// num registro marcado como mudança de máquina e entra na primeira linha da fila; sem linha esperando, vai
     /// com a próxima mensagem. O registro não tem origem nem vida de destino: não é troca de agente.
-    pub(crate) async fn deliver_machine_move_envelope(
+    pub async fn deliver_machine_move_envelope(
         &self,
         name: &str,
         provider: AgentProvider,

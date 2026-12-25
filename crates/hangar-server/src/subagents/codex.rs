@@ -114,7 +114,7 @@ fn first_line(path: &Path) -> std::io::Result<Header> {
 
 /// A conversa principal; `Ok(None)` enquanto ela não nasceu: o Codex só cria o arquivo e grava o
 /// `session_meta` na primeira mensagem. Primeira linha inteira que não é o cabeçalho é arquivo estragado.
-pub(super) fn parent_thread(path: &Path) -> Result<Option<String>, &'static str> {
+pub fn parent_thread(path: &Path) -> Result<Option<String>, &'static str> {
     const UNREADABLE: &str = "codex_subagents_source_unavailable";
     match first_line(path) {
         Ok(Header::Session(identity)) => Ok(Some(identity.id)),
@@ -234,7 +234,7 @@ pub(super) fn list(parent: &Path) -> Vec<Map<String, Value>> {
     list_checked(parent).unwrap_or_default()
 }
 
-pub(super) fn list_checked(parent: &Path) -> Result<Vec<Map<String, Value>>, &'static str> {
+pub fn list_checked(parent: &Path) -> Result<Vec<Map<String, Value>>, &'static str> {
     let mut out = children(parent)?.into_iter().map(|(path, identity)| {
         read(&path, &identity, LIST_TAIL, 0).unwrap_or_else(|| unreadable(&identity.id, mtime(&path)))
     }).collect::<Vec<_>>();
@@ -246,7 +246,7 @@ pub(super) fn get(parent: &Path, id: &str, events: i64) -> Option<Map<String, Va
     get_checked(parent, id, events).ok().flatten()
 }
 
-pub(super) fn get_checked(parent: &Path, id: &str, events: i64) -> Result<Option<Map<String, Value>>, &'static str> {
+pub fn get_checked(parent: &Path, id: &str, events: i64) -> Result<Option<Map<String, Value>>, &'static str> {
     if !valid_id(id) { return Ok(None); }
     let Some((path, identity)) = children(parent)?.into_iter().find(|(_, identity)| identity.id == id) else { return Ok(None) };
     Ok(Some(read(&path, &identity, DETAIL_TAIL, usize::try_from(events.max(0)).unwrap_or(0))

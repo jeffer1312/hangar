@@ -139,7 +139,7 @@ impl StateEnv {
     fn program(&self) -> std::ffi::OsString { self.list.env().capture_program.clone() }
 
     /// Pane do agente (cache de 60 s); sem resposta da descoberta, `=nome:` sem guardar.
-    pub(crate) async fn agent_target(&self, name: &str) -> String {
+    pub async fn agent_target(&self, name: &str) -> String {
         if let Some(registry) = self.runtime.get()
             && let Ok(Some(target)) = registry.terminal_target(name).await {
             return target.binding.pane;

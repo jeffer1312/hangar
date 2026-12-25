@@ -46,7 +46,7 @@ impl LocalFacts {
     }
 
     /// A abertura da mudança de máquina `id`, que já segura o nome pela própria reserva.
-    pub(crate) fn moving_in(mut self, id: &str) -> Self {
+    pub fn moving_in(mut self, id: &str) -> Self {
         self.machine_move_in = Some(id.to_owned());
         self
     }
@@ -186,7 +186,7 @@ fn cliproxy(msg: impl Into<String>) -> OpenError { OpenError::new(400, "erro_cli
 
 /// Os motores do `engines.json`, separando o ausente (nenhum motor) do ilegível, que não diz se um motor
 /// sumiu: quem reabre recusa em vez de tirar a sessão do motor.
-pub(crate) fn engine_names(env: &AccountEnvironment) -> Result<Vec<String>, String> {
+pub fn engine_names(env: &AccountEnvironment) -> Result<Vec<String>, String> {
     let path = env.base.get("CP_ENGINES_FILE").filter(|p| !p.is_empty()).map(PathBuf::from)
         .unwrap_or_else(|| env.home.join(".claude").join("engines.json"));
     match read_json(&path)? {
@@ -228,7 +228,7 @@ pub fn fixed_account(accounts: &AccountService, engine: &str, account: &str) -> 
     Ok(super::claude::EngineRoute { account: account.to_owned(), credential_id, home, base_url: local, prefix, binding })
 }
 
-pub(crate) fn session_engine_route(accounts: &AccountService, engine: &str, account: Option<&str>, binding: Option<&str>) -> Result<Option<super::claude::EngineRoute>, OpenError> {
+pub fn session_engine_route(accounts: &AccountService, engine: &str, account: Option<&str>, binding: Option<&str>) -> Result<Option<super::claude::EngineRoute>, OpenError> {
     let mismatch = || cliproxy("O vínculo deste motor mudou. Confirme a conta da conversa antes de reabri-la.");
     match account {
         Some(account) => {
@@ -250,7 +250,7 @@ pub(crate) fn session_engine_route(accounts: &AccountService, engine: &str, acco
     }
 }
 
-pub(crate) fn claude_provider_route(accounts: &AccountService, engine: &str, account: &str, binding: &str) -> Result<super::claude::EngineRoute, OpenError> {
+pub fn claude_provider_route(accounts: &AccountService, engine: &str, account: &str, binding: &str) -> Result<super::claude::EngineRoute, OpenError> {
     let changed = || OpenError::new(409, "erro_cliproxy_conta", "A conta vinculada mudou ou está indisponível. Escolha novamente.");
     if account.is_empty() || binding.is_empty() { return Err(changed()); }
     let route = session_engine_route(accounts, engine, Some(account), Some(binding)).map_err(|_| changed())?
@@ -301,7 +301,7 @@ async fn engine_models(base: &str, key: &str) -> Result<Vec<Value>, String> {
 }
 
 /// `permissions.defaultMode` do `settings.json` da pasta de conta Claude; `Err` = settings ilegível.
-pub(crate) fn claude_default_mode(config_dir: &Path) -> Result<Option<String>, String> {
+pub fn claude_default_mode(config_dir: &Path) -> Result<Option<String>, String> {
     Ok(read_json(&config_dir.join("settings.json"))?.and_then(|settings| text(&settings["permissions"]["defaultMode"])))
 }
 
@@ -332,7 +332,7 @@ fn codex_error(error: AccountError) -> OpenError {
 
 /// `cliproxy.local()`: endereço do CLIProxyAPI desta máquina; `None` sem config utilizável.
 /// `cliproxy.is_local_engine`: o motor aponta para o CLIProxyAPI desta máquina.
-pub(crate) fn local_engine(env: &AccountEnvironment, engine: &str) -> bool {
+pub fn local_engine(env: &AccountEnvironment, engine: &str) -> bool {
     let cfg = &engines_of(env)[engine];
     cliproxy_base(&env.home).is_some_and(|local| crate::engines::store::normalize_base(cfg["base_url"].as_str().unwrap_or("").trim()) == local)
 }
@@ -343,7 +343,7 @@ fn cliproxy_base(home: &Path) -> Option<String> {
     config.base_url.ok()
 }
 
-pub(super) fn is_name_claimed(name: &str, take_reserved: bool) -> bool {
+pub fn is_name_claimed(name: &str, take_reserved: bool) -> bool {
     if take_reserved {
         super::open::NameClaim::opening_without_reserves(name)
     } else {

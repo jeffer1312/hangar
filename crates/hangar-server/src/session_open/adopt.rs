@@ -84,7 +84,7 @@ impl Adopting {
 
     /// Logo antes de gravar, depois do `--prep`: o mesmo nome, o processo vivo e a configuração da conta
     /// igual à que ele leu ao nascer. Não: a reserva sai. Devolve se ainda adota.
-    pub(crate) async fn confirm(&mut self, spec: &SessionSpec) -> bool {
+    pub async fn confirm(&mut self, spec: &SessionSpec) -> bool {
         let Some(reserve) = &self.reserve else { return false };
         let (pid, key, dir) = (reserve.cano.pid, reserve.key.clone(), spec.account.config_dir().map(str::to_owned));
         let recorded = reserve.cano.extra.get("config_marca").and_then(Value::as_str).map(str::to_owned);
@@ -111,10 +111,10 @@ impl Adopting {
         }
     }
 
-    pub(crate) fn was_adopted(&self) -> bool { self.outcome.as_deref() == Some("adotada") }
+    pub fn was_adopted(&self) -> bool { self.outcome.as_deref() == Some("adotada") }
 
     /// O sidecar já aponta o processo: o recibo sai (a subida do servidor não pode matá-lo).
-    pub(crate) async fn adopted(&mut self) {
+    pub async fn adopted(&mut self) {
         let Some(reserve) = self.reserve.take() else { return };
         self.store.adopted(&reserve.key, &reserve.name).await;
         self.outcome = Some("adotada".into());

@@ -80,7 +80,7 @@ impl DialMap {
 
 /// O loopback que chega ao processo da sessão em `port` quando não é o `127.0.0.1` de sempre, pela rodada recente
 /// da lista (`port_tunnel`). Sem lista aberta não há rodada, e o túnel segue a ordem de sempre.
-pub(crate) fn dial_first(port: u16) -> Option<IpAddr> {
+pub fn dial_first(port: u16) -> Option<IpAddr> {
     DIAL_FIRST.lock().unwrap_or_else(|e| e.into_inner()).get(port, Instant::now())
 }
 
@@ -108,7 +108,7 @@ fn listening(candidates: Vec<u32>) -> std::io::Result<Arc<Scan>> { LAST.read(can
 
 /// Depois de parar um servidor (`port_stop`): a próxima rodada relê os sockets em vez de servir a
 /// leitura guardada, que ainda tem a porta. O mapa de filhos não precisa: pid morto não tem socket.
-pub(crate) fn forget_scan() { LAST.forget(); }
+pub fn forget_scan() { LAST.forget(); }
 
 /// Bloqueante (proc e sockets): chamar fora da thread do runtime.
 pub(crate) fn fill(rows: &mut [SessionRow], panes: &[Pane], agent_pids: &HashMap<String, u32>, children: &ChildrenMap, dirs: &Dirs) {

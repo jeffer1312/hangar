@@ -18,12 +18,12 @@ const HISTORY_LIMIT: usize = 8;
 /// A resposta à conferência do Hangar pode vir depois de várias ferramentas: a anterior a ela fica mais longe.
 const CHECK_LIMIT: usize = 200;
 // Mesmo teto do `DEEP_TAIL` dos links: cauda sem evento não pode fazer a lista reler o arquivo todo.
-pub(crate) const MAX_TAIL: u64 = 8 * 1024 * 1024;
+pub const MAX_TAIL: u64 = 8 * 1024 * 1024;
 const MAX_CHARS: usize = 160;
 
 pub use hangar_transcript::plain::plain_text;
 
-pub(crate) fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBuf>, limit: usize) -> io::Result<Vec<(f64, ChatEvent)>> {
+pub fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBuf>, limit: usize) -> io::Result<Vec<(f64, ChatEvent)>> {
     let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue, limit: Some(limit), tail_window: TAIL_WINDOW };
     dated_history_capped(&req, MAX_TAIL)
 }
@@ -50,7 +50,7 @@ fn shown_tail(provider: Provider, jsonl: &Path, queue: Option<PathBuf>) -> io::R
 }
 
 /// O texto cru da última resposta, com a marcação que a linha da lista tira.
-pub(crate) fn last_reply_text(provider: Provider, jsonl: &Path) -> io::Result<Option<String>> {
+pub fn last_reply_text(provider: Provider, jsonl: &Path) -> io::Result<Option<String>> {
     let (mut events, _, found) = shown_tail(provider, jsonl, None)?;
     Ok(found.and_then(|i| events.swap_remove(i).1.text))
 }
@@ -168,7 +168,7 @@ pub fn orq_groups<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> Vec<Str
 }
 
 /// A marca é de opções em letras, e não do pedido aberto pelo `notify_owner`, que também a acende.
-pub(crate) fn awaits_letters(row: &SessionRow) -> bool { row.awaiting_reply && row.owner_ask.is_none() }
+pub fn awaits_letters(row: &SessionRow) -> bool { row.awaiting_reply && row.owner_ask.is_none() }
 
 /// A escolha em letras é do dono só na sessão livre: parada, sem fila nem pergunta aberta, fora de filha ligada e de
 /// papel de orquestração, onde quem responde é o pai ou o condutor.

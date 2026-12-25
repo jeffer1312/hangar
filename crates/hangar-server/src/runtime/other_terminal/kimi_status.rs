@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 /// O que a conversa diz do agente principal: modelo e esforço vigentes e os tokens no contexto.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub(crate) struct WireFacts {
+pub struct WireFacts {
     pub alias: Option<String>,
     pub effort: Option<String>,
     pub tokens: Option<f64>,
@@ -144,7 +144,7 @@ const MAX_LINE: usize = 1 << 20;
 
 /// Leitura incremental do `wire.jsonl`: só o que cresceu desde a última rodada, e a linha ainda incompleta espera.
 #[derive(Default)]
-pub(crate) struct WireTail {
+pub struct WireTail {
     path: PathBuf,
     offset: u64,
     partial: Vec<u8>,
@@ -154,7 +154,7 @@ pub(crate) struct WireTail {
 }
 
 impl WireTail {
-    pub(crate) fn read(&mut self, path: &Path) -> std::io::Result<&WireFacts> {
+    pub fn read(&mut self, path: &Path) -> std::io::Result<&WireFacts> {
         let mut file = std::fs::File::open(path)?;
         let len = file.metadata()?.len();
         // Outro arquivo ou arquivo que encolheu: a conversa mudou, recomeça do zero.

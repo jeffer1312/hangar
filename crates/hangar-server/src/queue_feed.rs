@@ -119,7 +119,7 @@ pub(crate) struct QueueFrame {
 }
 
 /// Relógio de parede em segundos, o `time.time()` do Python.
-pub(crate) fn wall_now() -> f64 {
+pub fn wall_now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 

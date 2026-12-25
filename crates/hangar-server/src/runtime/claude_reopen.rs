@@ -5,7 +5,7 @@
 //! Falha antes de encerrar não muda nada; falha depois volta a sessão pelo spec antigo e o erro sai com
 //! código. O modo vem do spec e do que o Rust observou da sessão, nunca de uma leitura do rodapé feita na
 //! hora: sem modo conhecido, recusa.
-pub(crate) mod transfer;
+pub mod transfer;
 pub mod dossier;
 mod machine_move;
 
@@ -47,7 +47,7 @@ const NEW_ALIVE:&str = "reopen_new_alive";
 
 /// Onde o encerramento da vida antiga parou: antes do processo sair (nada mudou), com ele vivo depois
 /// de pedido o fim (não se reabre por cima), ou depois de ele sair (a sessão volta pelo spec antigo).
-pub(crate) enum Stop { Before(RuntimeError), Alive(RuntimeError), After(RuntimeError) }
+pub enum Stop { Before(RuntimeError), Alive(RuntimeError), After(RuntimeError) }
 
 /// A vida que roda agora.
 enum Life {
@@ -67,7 +67,7 @@ enum Life {
 /// e a base fora do plano.
 struct Current { spec:SessionSpec, sid:String, generation:u64, life:Life, previous_non_plan:Option<String>, settings:Option<Value> }
 
-pub(crate) struct EngineReopenSource { spec: SessionSpec, sid: String, generation: u64 }
+pub struct EngineReopenSource { spec: SessionSpec, sid: String, generation: u64 }
 
 impl EngineReopenSource {
     fn matches(&self, current: &Current) -> bool {
@@ -1031,18 +1031,18 @@ impl RuntimeRegistry {
     }
 
     /// `guest`: o convidado com login dono da sessão, que a marca da troca guarda para a caída da subida.
-    pub(crate) async fn reopen_claude_provider(&self, name: &str, source: &hangar_api::session::ClaudeProviderSource, change: SessionChange, guest: Option<&str>) -> Option<Result<Reopened, ReopenFailure>> {
+    pub async fn reopen_claude_provider(&self, name: &str, source: &hangar_api::session::ClaudeProviderSource, change: SessionChange, guest: Option<&str>) -> Option<Result<Reopened, ReopenFailure>> {
         if let Err(error) = self.claude_spec(name).await? { return Some(Err(ReopenFailure::refused(error))); }
         Some(self.reopen_checked(name, change, None, None, Some(source), None, guest).await)
     }
 
-    pub(crate) async fn claude_engine_source(&self, name: &str, expected: &SessionSpec) -> Result<EngineReopenSource, ReopenFailure> {
+    pub async fn claude_engine_source(&self, name: &str, expected: &SessionSpec) -> Result<EngineReopenSource, ReopenFailure> {
         let current = self.claude_current(name, BusyCheck::Skip, false).await.map_err(ReopenFailure::refused)?;
         if !same_engine_spec(expected, &current.spec) { return Err(ReopenFailure::refused(engine_source_changed())); }
         Ok(EngineReopenSource { spec: current.spec, sid: current.sid, generation: current.generation })
     }
 
-    pub(crate) async fn reopen_claude_engine(&self, name: &str, source: &EngineReopenSource, change: SessionChange) -> Result<Reopened, ReopenFailure> {
+    pub async fn reopen_claude_engine(&self, name: &str, source: &EngineReopenSource, change: SessionChange) -> Result<Reopened, ReopenFailure> {
         self.reopen_checked(name, change, None, None, None, Some(source), None).await
     }
 

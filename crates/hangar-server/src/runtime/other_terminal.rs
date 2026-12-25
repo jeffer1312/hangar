@@ -7,7 +7,7 @@ pub(in crate::runtime) use dispatch::{send_opening, set_opening_permission_mode}
 mod deferred_episode;
 mod native;
 mod observe;
-pub(crate) mod kimi_status;
+pub mod kimi_status;
 pub(in crate::runtime) mod storage;
 pub(in crate::runtime) mod targets;
 pub use hangar_terminal_drive::{

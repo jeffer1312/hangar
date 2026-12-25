@@ -48,7 +48,7 @@ pub fn read(path: &Path) -> io::Result<Option<Value>> {
 pub fn write(path: &Path, value: &Value) -> io::Result<()> {
     write_bytes(path, &serde_json::to_vec_pretty(value)?)
 }
-pub(super) fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let parent = path
         .parent()
@@ -389,7 +389,7 @@ impl Store {
         });
         Ok(owned || guests.iter().any(|g| g.sees_owner))
     }
-    pub(crate) fn bind_memory(&self, home:PathBuf) {
+    pub fn bind_memory(&self, home:PathBuf) {
         let _ = self.memory_home.set(home);
     }
     // Só leitura: a vida que recebeu memória do dono não passa para a sessão do convidado.
@@ -397,7 +397,7 @@ impl Store {
         let (Some(home), Some(life)) = (self.memory_home.get(), life) else { return false };
         hangar_memory::privacy::disclosed(home, hangar_memory::privacy::Identity::life(name, life))
     }
-    pub(crate) fn private_conversation(&self, sid:&str) -> bool {
+    pub fn private_conversation(&self, sid:&str) -> bool {
         self.memory_home.get().is_some_and(|home| hangar_memory::privacy::private_conversation(home, sid))
     }
     pub fn visible(&self, viewer: Option<&Guest>, name: &str, life: Option<&str>) -> bool {
@@ -412,7 +412,7 @@ impl Store {
 fn missing() -> Failure {
     Failure::code(404, "erro_convidado_inexistente", "convidado não existe")
 }
-pub(crate) fn truth(v: Option<&Value>, default: bool) -> bool {
+pub fn truth(v: Option<&Value>, default: bool) -> bool {
     match v {
         None => default,
         Some(Value::Null) => false,

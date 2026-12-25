@@ -45,7 +45,7 @@ pub struct ListLocate {
 }
 
 /// Uma rodada da lista travada (multiplexador, fatos do Python) não pendura `/history` e `/events`.
-pub(crate) const LOCATE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const LOCATE_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Locate for ListLocate {
     fn info<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<InternalInfo>, InfoFailed>> {

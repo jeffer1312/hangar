@@ -572,7 +572,7 @@ fn iso_ts(value: Option<&Value>) -> Option<f64> {
 }
 
 /// Identidade do arquivo: (dispositivo, índice). No Windows vem do handle, como o `st_ino` do Python.
-pub(crate) fn identity(file: &std::fs::File, metadata: &std::fs::Metadata) -> io::Result<(u64, u64)> {
+pub fn identity(file: &std::fs::File, metadata: &std::fs::Metadata) -> io::Result<(u64, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

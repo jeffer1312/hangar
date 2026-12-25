@@ -103,12 +103,12 @@ pub trait OpenHost: Send + Sync {
 
 /// Leitura presa (FIFO, montagem travada) ou trava que não solta recusa a abertura em vez de segurá-la
 /// para sempre.
-pub(crate) const RECONCILE_LIMIT: Duration = Duration::from_secs(120);
+pub const RECONCILE_LIMIT: Duration = Duration::from_secs(120);
 
 pub use hangar_core::ids::uuid4;
 
 /// Um id de conversa novo.
-pub(crate) fn new_session_id() -> String { uuid4(&crate::mods::state::random_hex(16)) }
+pub fn new_session_id() -> String { uuid4(&crate::mods::state::random_hex(16)) }
 
 /// Os eventos do diário de uma criação, na ordem do `registry.create` (`@diag.rastrear`).
 /// `marks`: quando cada etapa começou; cada uma dura até a seguinte (a última, até o fim do lançamento).
@@ -215,13 +215,13 @@ fn terminal_refused(error: &hangar_terminal_launch::SpawnError) -> OpenError {
 fn name_in_use() -> OpenError { OpenError::new(409, "erro_nome_em_uso", "ja existe uma sessao com esse nome") }
 
 /// O tmux que não respondeu: não dá para saber se o nome está livre.
-pub(crate) fn mux_unavailable(detail: &str) -> OpenError {
+pub fn mux_unavailable(detail: &str) -> OpenError {
     OpenError::new(503, "erro_mux_indisponivel", "o tmux não respondeu — a lista de sessões está indisponível")
         .with_params(json!({"detalhe": detail}))
 }
 
 /// O pane pode ter nascido sem o multiplexador confirmar: nada em volta dele é desfeito.
-pub(crate) const UNCERTAIN: &str = "session_open_uncertain";
+pub const UNCERTAIN: &str = "session_open_uncertain";
 
 /// O passo de cada criação em curso, pelo nome sanitizado da sessão nova (`GET
 /// /api/sessions/creation-progress`): a tela de criar consulta enquanto espera e sabe que não travou.
@@ -270,13 +270,13 @@ fn opening_names() -> std::sync::MutexGuard<'static, BTreeMap<(PathBuf, String),
 /// A reserva do nome enquanto a abertura corre: a segunda abertura do mesmo nome é recusada. A vazia
 /// (`Default`) não segura nada.
 #[derive(Default)]
-pub(crate) struct NameClaim(Option<(PathBuf, String)>);
+pub struct NameClaim(Option<(PathBuf, String)>);
 
 impl NameClaim {
-    pub(crate) fn take(home: &Path, name: &str) -> Result<Self, OpenError> { Self::hold(home, name, false) }
+    pub fn take(home: &Path, name: &str) -> Result<Self, OpenError> { Self::hold(home, name, false) }
 
     /// O nome da reserva pré-aquecida: a derivação do dono o trata como livre e a abertura descarta a reserva.
-    pub(crate) fn reserve(home: &Path, name: &str) -> Result<Self, OpenError> { Self::hold(home, name, true) }
+    pub fn reserve(home: &Path, name: &str) -> Result<Self, OpenError> { Self::hold(home, name, true) }
 
     fn hold(home: &Path, name: &str, reserve: bool) -> Result<Self, OpenError> {
         let key = (home.to_owned(), name.to_owned());
@@ -287,15 +287,15 @@ impl NameClaim {
     }
 
     /// O nome da reserva adotada (ou descartada no meio da abertura) passa a ser de uma abertura comum.
-    pub(crate) fn promote(&self) {
+    pub fn promote(&self) {
         if let Some(key) = &self.0 && let Some(reserve) = opening_names().get_mut(key) { *reserve = false; }
     }
 
     /// O nome segurado, se há.
-    pub(crate) fn name(&self) -> Option<&str> { self.0.as_ref().map(|(_, name)| name.as_str()) }
+    pub fn name(&self) -> Option<&str> { self.0.as_ref().map(|(_, name)| name.as_str()) }
 
     /// Há abertura (ou reserva) em curso com esse nome, em qualquer casa deste processo.
-    pub(crate) fn opening(name: &str) -> bool { opening_names().keys().any(|(_, n)| n == name) }
+    pub fn opening(name: &str) -> bool { opening_names().keys().any(|(_, n)| n == name) }
 
     /// Como `opening`, sem contar as reservas pré-aquecidas.
     pub(crate) fn opening_without_reserves(name: &str) -> bool {
@@ -314,7 +314,7 @@ async fn read_only_prefix(host: &dyn OpenHost, cwd: &str, config_dir: Option<&st
 
 /// O envelope do só leitura com o ambiente, a casa e quem roda programas: a abertura e o relançamento do
 /// Codex (que o reaplica) usam o mesmo.
-pub(crate) async fn read_only_envelope<'a>(env: &BTreeMap<String, String>, home: &Path, cwd: &str, config_dir: Option<&str>,
+pub async fn read_only_envelope<'a>(env: &BTreeMap<String, String>, home: &Path, cwd: &str, config_dir: Option<&str>,
     run: &'a (dyn Fn(Vec<String>, Duration) -> BoxFuture<'a, MuxOutput> + Sync)) -> Result<Vec<String>, OpenError> {
     let refuse = |msg: String| OpenError::new(400, "erro_criacao_sessao", msg).because("read_only_unavailable");
     let refused = |msg: String| OpenError::new(400, "erro_criacao_sessao", msg).because("read_only_refused");
@@ -476,7 +476,7 @@ pub async fn open_adopting(host: &dyn OpenHost, resolved: Resolved, caller: &Ope
     opened
 }
 
-pub(super) async fn reopen_orphan(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCaller, fallen: &super::fallen_store::Fallen) -> Result<Opened, OpenError> {
+pub async fn reopen_orphan(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCaller, fallen: &super::fallen_store::Fallen) -> Result<Opened, OpenError> {
     let (provider, name, ctx) = (resolved.spec.provider.name(), resolved.spec.name.clone(), failure_ctx(&resolved.spec));
     let opened = open_resolved(host, resolved, caller, None, Some(fallen)).await;
     if let Err(error) = &opened { count_open_failed(host.telemetry(), caller, provider, error, &name, ctx); }
@@ -652,9 +652,9 @@ fn wire_provider(provider: &str) -> hangar_telemetry::events::Provider {
 
 tokio::task_local! {
     /// A abertura que uma tarefa agendada pediu (`scheduled_tasks`): `opened_by` sai `scheduled`.
-    pub(crate) static SCHEDULED_OPEN: ();
+    pub static SCHEDULED_OPEN: ();
     /// Sessão nasce oculta da lista (marca gravada logo após o registro, antes de aparecer na lista).
-    pub(crate) static START_HIDDEN: ();
+    pub static START_HIDDEN: ();
 }
 
 fn opened_by(restore: bool, creator: bool) -> hangar_telemetry::events::OpenedBy {
@@ -674,7 +674,7 @@ fn wire_session(spec: &SessionSpec) -> (hangar_telemetry::events::Provider, hang
 }
 
 /// Modelo e esforço do spec nas listas fechadas; motor sai `engine`, nunca o nome dele.
-pub(crate) fn telemetry_profile(spec: &SessionSpec) -> hangar_telemetry::speed::Profile {
+pub fn telemetry_profile(spec: &SessionSpec) -> hangar_telemetry::speed::Profile {
     use hangar_telemetry::events::{Code, EFFORTS, model};
     let engine = matches!(spec.account, Account::Engine { .. });
     hangar_telemetry::speed::Profile { model: model(spec.model.as_deref().unwrap_or("default"), engine),
@@ -693,12 +693,12 @@ fn count_opened(telemetry: Option<&hangar_telemetry::Telemetry>, caller: &OpenCa
         .with("permission", Code::fixed(spec.permission_mode.map_or("default", permission_name)))
         .with("restore", restore).with("jev", spec.jev).with("prewarm", prewarm).with("worktree", spec.worktree.is_some())
         .with("opened_by", opened_by);
-    telemetry.duration(Event::SessionOpened, crate::telemetry_ctx::with_pressure(dims), took);
+    telemetry.duration(Event::SessionOpened, crate::telemetry_ctx::pressure::with_pressure(dims), took);
 }
 
 /// `session_open_failed` da abertura e da recusa da resolução (`refusal_diary`), só do dono. A recusa de criação
 /// também vai ao registro de saúde da sessão `name`, com `ctx` (de `failure_ctx`, quando o spec foi resolvido).
-pub(crate) fn count_open_failed(telemetry: Option<&hangar_telemetry::Telemetry>, caller: &OpenCaller, provider: &str, error: &OpenError,
+pub fn count_open_failed(telemetry: Option<&hangar_telemetry::Telemetry>, caller: &OpenCaller, provider: &str, error: &OpenError,
                                 name: &str, ctx: Vec<(&'static str, String)>) {
     use hangar_telemetry::events::{Code, Dims, Event};
     let Some(telemetry) = telemetry.filter(|_| matches!(caller, OpenCaller::Owner)) else { return };
@@ -754,7 +754,7 @@ async fn launch(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: Option<V
 }
 
 /// A conta que a sessão lê, como a trava das contas a identifica.
-pub(crate) fn account_key(host: &dyn OpenHost, spec: &SessionSpec, codex_home: Option<&str>) -> Result<crate::accounts::AccountKey, OpenError> {
+pub fn account_key(host: &dyn OpenHost, spec: &SessionSpec, codex_home: Option<&str>) -> Result<crate::accounts::AccountKey, OpenError> {
     let account_home = spec.account.config_dir().map(PathBuf::from)
         .or_else(|| host.env().get("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from))
         .unwrap_or_else(|| host.home().join(".claude"));
@@ -767,7 +767,7 @@ pub(crate) fn account_key(host: &dyn OpenHost, spec: &SessionSpec, codex_home: O
 /// O começo de toda abertura e da reserva pré-aquecida: login da conta do Hangar, guarda compartilhada
 /// da conta (vale até quem chamou soltá-la) e a reconciliação da conta, aqui mesmo. Devolve a guarda
 /// e os avisos da reconciliação.
-pub(crate) async fn prepare_account(host: &dyn OpenHost, spec: &SessionSpec, codex_home: Option<&str>)
+pub async fn prepare_account(host: &dyn OpenHost, spec: &SessionSpec, codex_home: Option<&str>)
     -> Result<(Option<crate::accounts::AccountGuard>, Vec<String>), OpenError> {
     let config_dir = spec.account.config_dir().map(str::to_owned);
     let locks = crate::accounts::AccountLocks::new(host.home().join(".hangar").join("account-locks"));
@@ -844,13 +844,13 @@ fn engine_route(host: &dyn OpenHost, spec: &SessionSpec) -> Result<Option<claude
 
 /// O pane do Claude, o transcript da conversa nova e a rota da conta ChatGPT fixa do motor.
 /// As escolhas de plugins e skills da conversa: as pedidas e, na retomada, as que ela já tinha guardado.
-pub(crate) async fn conversation_settings(host: &dyn OpenHost, spec: &SessionSpec, sid: &str, resume: bool) -> Result<Option<Value>, OpenError> {
+pub async fn conversation_settings(host: &dyn OpenHost, spec: &SessionSpec, sid: &str, resume: bool) -> Result<Option<Value>, OpenError> {
     let settings = chosen_settings(host, spec, sid, resume).await?;
     Ok(with_hooks_off(settings, spec.hooks_off))
 }
 
 /// Por cima do que a conversa escolheu: o ajuste vale em toda subida, também na retomada.
-pub(crate) fn with_hooks_off(settings: Option<Value>, hooks_off: bool) -> Option<Value> {
+pub fn with_hooks_off(settings: Option<Value>, hooks_off: bool) -> Option<Value> {
     if !hooks_off { return settings; }
     let mut settings = settings.filter(Value::is_object).unwrap_or_else(|| json!({}));
     settings["disableAllHooks"] = json!(true);
@@ -921,7 +921,7 @@ pub(crate) fn bench_isolation_meta(spec: &SessionSpec, meta: &mut Value) {
 
 /// O sidecar do Claude sem terminal com os campos que o Python grava (`sessions.save`): os dois lados
 /// ainda o leem, e um revert não pode reabrir a sessão em modo errado.
-pub(crate) fn headless_sidecar(spec: &SessionSpec, sid: &str, previous_non_plan: Option<PermissionMode>, settings: Option<&Value>,
+pub fn headless_sidecar(spec: &SessionSpec, sid: &str, previous_non_plan: Option<PermissionMode>, settings: Option<&Value>,
                     route: Option<&claude::EngineRoute>) -> Value {
     let (engine, context_window) = match &spec.account {
         Account::Engine { name, context_window, .. } => (Some(name.clone()), *context_window),

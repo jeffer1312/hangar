@@ -156,7 +156,7 @@ fn write_private(file: &Path, body: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, file)
 }
 
-pub(super) static SIGNED_PAGE: LazyLock<regex::Regex> =
+pub static SIGNED_PAGE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"^http://[^/]+/api/sessions/[^/?#]+/(pages/[A-Za-z0-9_-]{1,128}|visual/[0-9-]{1,40}/compare)\?").unwrap());
 
 #[cfg(test)]

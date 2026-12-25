@@ -20,7 +20,7 @@ pub fn moved(home: &Path, name: &str) -> Option<String> {
 }
 
 /// A recusa de quem tentaria reviver a sessão travada.
-pub(crate) fn busy() -> RuntimeError { RuntimeError::new(BUSY, "a sessão está mudando de máquina") }
+pub fn busy() -> RuntimeError { RuntimeError::new(BUSY, "a sessão está mudando de máquina") }
 
 pub fn refusal(name: &str) -> OpenError {
     OpenError::new(409, BUSY, format!("a sessão {name} está mudando de máquina"))

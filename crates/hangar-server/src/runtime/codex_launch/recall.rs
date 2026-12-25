@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use toml::Table;
 
 pub const MODE: &str = "codex-recall-hook";
-pub(crate) const MARKERS: &str = ".hangar-recall";
+pub const MARKERS: &str = ".hangar-recall";
 const FAILURE: &str = "Hangar: falha no hook de contexto";
 const EVENTS: [(&str, &str); 5] = [
     ("SessionStart", "session_start"),
@@ -58,7 +58,7 @@ pub fn run(
     std::process::ExitCode::SUCCESS
 }
 
-pub(crate) fn flags(key: &str) -> Table {
+pub fn flags(key: &str) -> Table {
     let Some(home) = std::env::home_dir() else {
         return Table::new();
     };
@@ -75,11 +75,11 @@ pub(crate) fn flags(key: &str) -> Table {
     overrides(&program, key, cfg!(windows))
 }
 
-pub(crate) fn marker_base(home: &Path) -> PathBuf {
+pub fn marker_base(home: &Path) -> PathBuf {
     home.join(".claude")
 }
 
-pub(crate) fn append_args(argv: &mut Vec<String>, flags: Table) {
+pub fn append_args(argv: &mut Vec<String>, flags: Table) {
     for (name, value) in flags {
         argv.extend(["-c".into(), format!("{name}={value}")]);
     }

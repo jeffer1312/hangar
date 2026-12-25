@@ -283,7 +283,7 @@ impl RuntimeRegistry {
         Ok(())
     }
 
-    pub(crate) async fn ensure_other(&self, name: &str) -> Option<Result<(), RuntimeError>> {
+    pub async fn ensure_other(&self, name: &str) -> Option<Result<(), RuntimeError>> {
         self.adopt_other(name).await
     }
     pub(super) async fn adopt_other(&self, name: &str) -> Option<Result<(), RuntimeError>> {
@@ -907,7 +907,7 @@ impl RuntimeRegistry {
     }
     /// Troca de superfície ou de agente: o pane e o agente saem como no fechamento, mas fila, grupo, convites e
     /// o resto da sessão ficam, porque ela segue no mesmo nome. Quem chama segura a porta de entrada.
-    pub(crate) async fn stop_other_for_switch(&self, name: &str) -> Result<(), RuntimeError> {
+    pub async fn stop_other_for_switch(&self, name: &str) -> Result<(), RuntimeError> {
         let ready = self.entries.lock().await.values().find_map(|entry| match &entry.handle {
             EntryHandle::OtherTerminal { target, .. } if entry.name == name => Some((**target).clone()),
             _ => None,

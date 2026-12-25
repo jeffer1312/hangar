@@ -50,7 +50,7 @@ pub struct ListError { pub code: &'static str, pub detail: &'static str }
 fn fail(code: &'static str, detail: &'static str) -> ListError { ListError { code, detail } }
 
 /// O tique do `_ListRefresher`, contado do fim do trabalho.
-pub(crate) const TICK: Duration = Duration::from_millis(1500);
+pub const TICK: Duration = Duration::from_millis(1500);
 
 /// Retrato do runtime das sessões sem terminal, por chave da sessão.
 pub trait HeadlessSource: Send + Sync {
@@ -517,7 +517,7 @@ impl ListBridge {
 
     /// Os pids das sessões e os que a parada de servidor nunca sinaliza (`ports::of_session`), pela
     /// descoberta compartilhada e pelas chaves da lista publicada; `None` = a sessão não está na lista.
-    pub(crate) async fn port_stop_pids(&self, name: &str) -> Result<Option<super::ports::StopFacts>, ListError> {
+    pub async fn port_stop_pids(&self, name: &str) -> Result<Option<super::ports::StopFacts>, ListError> {
         let (rows, agent_pids, panes, children) = self.discovery(None).await?;
         if !rows.iter().any(|row| row.name == name) { return Ok(None); }
         let keys = super::ports::session_keys(&self.snapshot().await?.rows);
@@ -559,10 +559,10 @@ impl ListBridge {
     }
 
     /// As linhas da última rodada boa, sem pedir outra; `None` antes da primeira.
-    pub(crate) fn last_rows(&self) -> Option<Arc<Vec<SessionRow>>> { lock(&self.last_good).as_ref().map(|(_, _, rows)| rows.clone()) }
+    pub fn last_rows(&self) -> Option<Arc<Vec<SessionRow>>> { lock(&self.last_good).as_ref().map(|(_, _, rows)| rows.clone()) }
 
     /// A linha da última rodada boa, se nada foi invalidado desde então.
-    pub(crate) fn recent_row(&self, name: &str, max_age: Duration) -> Option<SessionRow> {
+    pub fn recent_row(&self, name: &str, max_age: Duration) -> Option<SessionRow> {
         let epoch = self.epoch.load(Ordering::SeqCst);
         lock(&self.last_good).as_ref().filter(|(at, seen, _)| *seen == epoch && at.elapsed() < max_age)
             .and_then(|(_, _, rows)| rows.iter().find(|r| r.name == name).cloned())
@@ -1186,7 +1186,7 @@ fn account_dir_name(name: &str) -> bool {
     name.starts_with(".claude") && !name.ends_with(".lock")
 }
 
-pub(crate) fn expand_home(path: &str, home: &Path) -> PathBuf {
+pub fn expand_home(path: &str, home: &Path) -> PathBuf {
     match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
         Some(rest) => home.join(rest),
         None if path == "~" => home.to_owned(),
@@ -1252,7 +1252,7 @@ impl ListBridge {
     /// Intervalo do tique da lista; permite aos testes provar acordar por arquivo sem depender de relógio real.
     pub fn set_tick(&self, tick: Duration) { self.tick_ms.store(tick.as_millis() as u64, std::sync::atomic::Ordering::Relaxed); }
 
-    pub(crate) fn tick(&self) -> Duration { Duration::from_millis(self.tick_ms.load(std::sync::atomic::Ordering::Relaxed)) }
+    pub fn tick(&self) -> Duration { Duration::from_millis(self.tick_ms.load(std::sync::atomic::Ordering::Relaxed)) }
 
     pub fn owner_clients_count(&self) -> u32 { self.owner_clients.load(std::sync::atomic::Ordering::Relaxed) }
 }
@@ -1331,7 +1331,7 @@ pub(crate) fn descends(pid: i64, root: i64, children: &ChildrenMap) -> bool {
     false
 }
 
-pub(crate) fn pid_alive(procs: &dyn ProcessView, pid: i64) -> bool { pid > 0 && procs.start_time(pid).is_some() }
+pub fn pid_alive(procs: &dyn ProcessView, pid: i64) -> bool { pid > 0 && procs.start_time(pid).is_some() }
 
 fn git_dir(row: &SessionRow) -> &str { row.git_cwd.as_deref().or(row.cwd.as_deref()).unwrap_or("") }
 

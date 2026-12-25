@@ -27,7 +27,7 @@ impl RuntimeRegistry {
         (opencode_sidecar::dir(&env.home),env.claude_base.join(".hangar-queue"))
     }
 
-    pub(crate) async fn opencode_session(&self,name:&str) -> Option<(String,u64,RuntimeHandle)> {
+    pub async fn opencode_session(&self,name:&str) -> Option<(String,u64,RuntimeHandle)> {
         self.entries.lock().await.iter().find_map(|(key,entry)|match &entry.handle {
             EntryHandle::Headless(handle) if entry.name == name && entry.provider == "opencode" => Some((key.clone(),entry.generation,handle.clone())),
             _ => None,

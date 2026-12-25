@@ -175,7 +175,7 @@ fn health_cause(cause: &str) -> Option<&'static str> {
     match cause { "oom-kill" => Some("out_of_memory"), OTHER => None, _ => Some("died") }
 }
 
-pub(crate) fn remember_provider_switch(home: &Path, name: &str, fallen: Fallen) -> bool {
+pub fn remember_provider_switch(home: &Path, name: &str, fallen: Fallen) -> bool {
     with_persisted(home, |map| {
         map.insert(name.to_owned(), fallen);
         ((), true)
