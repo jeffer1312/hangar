@@ -225,13 +225,7 @@ mod tests {
         let work = home.join(".codex-work");
         std::fs::create_dir(&work).unwrap();
         std::fs::write(work.join(crate::accounts::storage::CODEX_MARKER), json!({"version": 1, "id": "work"}).to_string()).unwrap();
-        let mut st = AppState::new(crate::config::Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            internal_secret: "s".into(),
-            auth_token: "owner".into(),
-            log_path: None,
-            trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut st = AppState::new(crate::config::test_config("s", "owner"));
         st.hangar_dir = home.join(".hangar");
         st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
             [("HOME".to_owned(), home.to_string_lossy().into_owned())].into(),
@@ -256,13 +250,7 @@ mod tests {
     #[tokio::test]
     async fn save_turning_on_by_hand_welcomes_and_runs_a_manual_round_over_the_last_24h() {
         let dir = tempfile::tempdir().unwrap();
-        let mut st = AppState::new(crate::config::Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            internal_secret: "s".into(),
-            auth_token: "owner".into(),
-            log_path: None,
-            trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut st = AppState::new(crate::config::test_config("s", "owner"));
         st.hangar_dir = dir.path().to_path_buf();
         let st = Arc::new(st);
         let store = st.assistant.store(&st.hangar_dir).unwrap();

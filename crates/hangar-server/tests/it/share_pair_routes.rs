@@ -2,11 +2,10 @@
 //! mentira; o Funnel e o tailscale também. Fora daqui: os 3 de `attach` (Task 8) e o
 //! `_pair_external` da lista (já em `list/links.rs`).
 #![cfg(unix)]
-use crate::fake;
+use crate::fake::{self, reach_dns_fails, reach_ok, serve};
 use crate::list_support;
 
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,7 +14,6 @@ use axum::Router;
 use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
-use axum::routing::get;
 use futures_util::future::BoxFuture;
 use hangar_server::groups::exit::leave_and_notify;
 use hangar_server::groups::orq::OrqVault;
@@ -28,13 +26,12 @@ use hangar_server::list::mux::Mux;
 use hangar_server::routes::AppState;
 use hangar_server::share::ShareState;
 use hangar_server::share::gate::{Gate, GuestConn, guard};
-use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
-use hangar_server::share::owner_routes::{LocalNet, OwnerShareState, Reach};
+use hangar_server::share::life::LifeProbe;
+use hangar_server::share::owner_routes::{LocalNet, OwnerShareState};
 use hangar_server::share::pair_routes::{self, PairState, Remote, Reply, guest_pair_router, owner_pair_router};
 use hangar_server::share::pairs::{ExternalPair, PairStore};
 use hangar_server::share::store::{Kind, ShareStore};
 use hangar_server::share::tunnel::{Output, Tailscale};
-use hangar_server::share_reach::Probe;
 use serde_json::{Value, json};
 
 const ADDR: &str = "https://a.tail.ts.net:8443";
@@ -96,13 +93,6 @@ impl Other {
     }
 }
 
-async fn serve(router: Router) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    addr
-}
-
 pub(crate) async fn other_machine() -> (Arc<Other>, String) {
     let other = Arc::new(Other::default());
     let o = other.clone();
@@ -135,43 +125,10 @@ impl Remote for FakeRemote {
     }
 }
 
-/// O DNS público responde 127.0.0.1 e o "Funnel" entrega a mesma página que a porta local.
-async fn reach_ok() -> Reach {
-    let doh = serve(Router::new().route("/resolve", get(|| async {
-        ([(header::CONTENT_TYPE, "application/dns-json")],
-         r#"{"Status":0,"Answer":[{"name":"eu.tail.ts.net.","type":1,"TTL":60,"data":"127.0.0.1"}]}"#)
-    }))).await;
-    let page = serve(Router::new().fallback(|| async { "<h1>convite</h1>" })).await;
-    Reach {
-        probe: Probe { doh: vec![format!("http://{doh}/resolve")], funnel_scheme: "http", funnel_port: page.port(), connect_port: 1, local_base: format!("http://{page}") },
-        every: Duration::from_millis(20),
-        deadline: Duration::from_secs(5),
-    }
-}
-
-async fn reach_dns_fails() -> Reach {
-    let doh = serve(Router::new().route("/resolve", get(|| async {
-        ([(header::CONTENT_TYPE, "application/dns-json")], r#"{"Status":3}"#)
-    }))).await;
-    Reach {
-        probe: Probe { doh: vec![format!("http://{doh}/resolve")], funnel_scheme: "http", funnel_port: 1, connect_port: 1, local_base: "http://127.0.0.1:1".into() },
-        every: Duration::from_millis(20),
-        deadline: Duration::from_millis(200),
-    }
-}
-
 /// Lojas de convite e de par numa pasta, sem tailscale de verdade (também usada pelos testes de grupo).
 pub(crate) fn share_state(shares: &Path, pair_dir: &Path, clock: Arc<Mutex<f64>>) -> Arc<ShareState> {
-    let facts = Arc::new(LifeFacts::default());
-    facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
-    Arc::new(ShareState { access_requests: Default::default(),
-        store: ShareStore::open(shares.to_path_buf(), Arc::new(move || *clock.lock().unwrap())),
-        pairs: PairStore::open(pair_dir.join("external_pairs.json")),
-        lives: Lives::new(Arc::new(FakeLife), facts),
-        tailscale: Arc::new(FakeTs),
-        tunnel: Default::default(),
-        connect: None,
-    })
+    fake::share_state(ShareStore::open(shares.to_path_buf(), Arc::new(move || *clock.lock().unwrap())),
+        PairStore::open(pair_dir.join("external_pairs.json")), Arc::new(FakeLife), Arc::new(FakeTs))
 }
 
 // --- ambiente -------------------------------------------------------------------------------
@@ -206,9 +163,7 @@ async fn env_with(o: Opts) -> Env {
     let root = dir.path().to_path_buf();
     let script = list_support::sessions(&root, 4);
     let home = root.join("home");
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-        "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     let mut state = AppState::new(fake::config(""));
     let runtime = Arc::new(crate::sink::registry().await);
     let sink = crate::sink::Sink::default();
@@ -228,7 +183,7 @@ async fn env_with(o: Opts) -> Env {
     let app = Arc::new(state);
     let (other, other_base) = other_machine().await;
     let remote = Arc::new(FakeRemote { target: other_base.clone(), broken: Mutex::default(), seen: Mutex::default() });
-    let reach = if o.reach_fails { reach_dns_fails().await } else { reach_ok().await };
+    let reach = if o.reach_fails { reach_dns_fails().await } else { reach_ok(false).await };
     let owner_state = Arc::new(OwnerShareState { share: share.clone(), owner_port: o.owner_port, bind_ip: "127.0.0.1".into(),
         net: Arc::new(NoNet), reach });
     let pair_state = Arc::new(PairState { app: app.clone(), owner: owner_state, remote: remote.clone() });
@@ -248,10 +203,7 @@ impl Env {
         let mut req = self.http.request(method.parse().unwrap(), format!("{base}{path}"));
         if let Some(t) = token { req = req.bearer_auth(t); }
         if let Some(b) = body { req = req.header("content-type", "application/json").body(b.to_string()); }
-        let r = req.send().await.unwrap();
-        let status = r.status().as_u16();
-        let text = r.text().await.unwrap();
-        (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        crate::fake::replied(req).await
     }
     async fn owner_post(&self, path: &str, body: Value) -> (u16, Value) { self.call(&self.owner, "POST", path, None, Some(body)).await }
     async fn accept(&self, name: &str) -> (u16, Value) {
@@ -1327,7 +1279,7 @@ async fn owner_shares(e: &Env, name: &str) -> Vec<Value> {
 
 async fn owner_share_base(e: &Env) -> String {
     let state = Arc::new(OwnerShareState { share: e.share.clone(), owner_port: 8765, bind_ip: "127.0.0.1".into(),
-        net: Arc::new(NoNet), reach: reach_ok().await });
+        net: Arc::new(NoNet), reach: reach_ok(false).await });
     format!("http://{}", serve(hangar_server::share::owner_routes::owner_router(state)).await)
 }
 

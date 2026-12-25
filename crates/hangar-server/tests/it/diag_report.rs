@@ -2,7 +2,7 @@
 //! do worker volta ao cliente, o 429 vira `diag_report_rate_limited` e o corpo enviado cabe no teto.
 //! O diário inteiro sai da pasta de logs do processo (`log_base`): sem diário, `diary` é `failed`.
 use axum::{Router, body::Bytes, extract::State, http::{HeaderMap, StatusCode}, routing::{post, put}};
-use hangar_server::{accounts::{AccountService, environment::AccountEnvironment}, auth::TrustedHosts, config::Config, routes::AppState};
+use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -55,14 +55,8 @@ impl Fixture {
         let worker = Arc::new(Worker { status: Mutex::new(status), refusal: Mutex::new("x"), reports: Mutex::default(), diaries: Mutex::default() });
         let (worker_addr, worker_task) = serve(Router::new().route("/api/relatorio", post(report))
             .route("/api/relatorio/diario", put(diary)).with_state(worker.clone())).await;
-        let mut state = AppState::new(Config {
-            listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "diag-internal".into(),
-            auth_token: OWNER.into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        state.accounts = AccountService::new(AccountEnvironment::from_map([
-            ("HOME".into(), home.path().to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.path().to_string_lossy().into_owned()),
-        ].into()));
+        let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "diag-internal", OWNER);
+        state.accounts = AccountService::new(AccountEnvironment::for_home(home.path()));
         state.diag_report_base = base.unwrap_or_else(|| format!("http://{worker_addr}"));
         let (addr, server) = serve(hangar_server::routes::router(Arc::new(state))).await;
         Fixture { base: format!("http://{addr}"), worker, _home: home, tasks: vec![worker_task, server] }

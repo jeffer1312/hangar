@@ -4,7 +4,7 @@ use axum::Router;
 use serde_json::{Value, json};
 
 use hangar_core::process::{CommandError, CommandOutput, Commands};
-use hangar_server::{accounts::{AccountService, environment::AccountEnvironment}, auth::TrustedHosts, config::Config, routes::AppState};
+use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
 
 #[derive(Default)]
 struct ScriptedCommands {
@@ -52,13 +52,7 @@ impl Fixture {
         let home = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: address,
-            internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state(address, "fixture-internal", "fixture-owner");
         state.origins_home = home.path().to_path_buf();
         state.accounts = AccountService::new(AccountEnvironment::from_map(
             [

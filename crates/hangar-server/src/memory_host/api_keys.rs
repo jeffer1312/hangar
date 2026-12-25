@@ -16,15 +16,8 @@ use crate::config_sync::runtime::RuntimeConfig;
 use crate::routes::AppState;
 
 fn test_state(home: &Path) -> Arc<AppState> {
-    let mut st = AppState::new(crate::config::Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "interno".into(),
-        auth_token: "dono".into(),
-        log_path: None,
-        trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
-    });
-    let path = home.to_str().unwrap();
-    st.accounts.env = AccountEnvironment::from_pairs([("HOME", path), ("USERPROFILE", path)]);
+    let mut st = AppState::new(crate::config::test_config("interno", "dono"));
+    st.accounts.env = AccountEnvironment::for_home(home);
     st.hangar_dir = home.join(".hangar");
     st.origins_home = home.to_path_buf();
     fs::create_dir_all(home.join(".claude")).unwrap();

@@ -28,11 +28,8 @@ use hangar_server::list::mux::Mux;
 use hangar_server::list::procs::{ChildrenMap, ProcessView};
 use hangar_server::login_guests::{Service as LoginGuestService, Settings as LoginGuestSettings};
 use hangar_server::routes::{AppState, router};
-use hangar_server::share::ShareState;
-use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
 use hangar_server::share::pairs::{ExternalPair, PairStore};
 use hangar_server::share::store::{Kind, ShareStore};
-use hangar_server::share::tunnel::{Output as TunnelOutput, Tailscale};
 use hangar_server::vault::{
     Key as VaultKey, KeyError as VaultKeyError, KeyStore as VaultKeyStore, Vault,
 };
@@ -51,7 +48,7 @@ use tempfile::TempDir;
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
-use crate::fake::{OWNER, SECRET, client, config};
+use crate::fake::{AliveLife, OfflineTs, OWNER, SECRET, client, config, share_state};
 
 const LONG_EXTERNAL_TOOL: &str =
     "tool_with_extremely_long_name_exceeding_sixty_four_bytes_limit_check";
@@ -116,34 +113,6 @@ impl ProcessView for DummyProcs {
     }
     fn fds(&self, _pid: i64) -> Vec<PathBuf> {
         Vec::new()
-    }
-}
-
-struct DummyLife;
-
-impl LifeProbe for DummyLife {
-    fn birth<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<u64>> {
-        Box::pin(async { Some(1) })
-    }
-    fn has_session<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<bool>> {
-        Box::pin(async { Some(true) })
-    }
-    fn sidecar(&self, name: &str) -> Option<(String, bool)> {
-        Some((format!("L-{name}"), false))
-    }
-    fn sidecar_exists(&self, _name: &str) -> bool {
-        false
-    }
-}
-
-struct DummyTs;
-
-impl Tailscale for DummyTs {
-    fn run<'a>(&'a self, _args: &'a [&'a str]) -> BoxFuture<'a, Result<TunnelOutput, String>> {
-        Box::pin(async { Err("offline".into()) })
-    }
-    fn needs_operator(&self) -> bool {
-        false
     }
 }
 
@@ -603,18 +572,7 @@ impl SceneBuilder {
             .map(|(n, p, pane, prov)| (n.as_str(), p.as_path(), pane.as_str(), prov.as_str()))
             .collect();
         let mux_script = write_mux_script(&root, &refs);
-        let dirs = parse_dirs(
-            &json!({
-                "home": home,
-                "claude": home.join(".claude"),
-                "codex_home": home.join(".codex"),
-                "pi_sessions": home.join(".pi/agent/sessions"),
-                "omp_config": home.join(".omp"),
-                "omp_agent": home.join(".omp/agent"),
-                "kimi_home": home.join(".kimi-code"),
-            })
-            .to_string(),
-        );
+        let dirs = parse_dirs(&crate::fake::dirs_json(&home));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -705,16 +663,8 @@ impl SceneBuilder {
                     std::fs::write(root.join("shares.json"), "{corrompido").unwrap();
                 }
                 let share_store = ShareStore::open(root.join("shares.json"), Arc::new(|| 1_000.0));
-                let facts = Arc::new(LifeFacts::default());
-                facts.apply_transfer_snapshot(Default::default(), Default::default());
-                let share = Arc::new(ShareState { access_requests: Default::default(),
-                    store: share_store,
-                    pairs: PairStore::open(home.join(".claude/.hangar-pair/external_pairs.json")),
-                    lives: Lives::new(Arc::new(DummyLife), facts),
-                    tailscale: Arc::new(DummyTs),
-                    tunnel: Default::default(),
-                    connect: None,
-                });
+                let share = share_state(share_store, PairStore::open(home.join(".claude/.hangar-pair/external_pairs.json")),
+                    Arc::new(AliveLife), Arc::new(OfflineTs));
                 list.set_shares(share.clone());
                 state.share = Some(share);
                 state.share_unavailable = false;
@@ -2733,15 +2683,12 @@ async fn fake_slack_api(
     (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], reply.to_string()).into_response()
 }
 
-async fn owner_json(addr: SocketAddr, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
+pub(crate) async fn owner_json(addr: SocketAddr, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let mut req = client().request(method, format!("http://{addr}{path}")).bearer_auth(OWNER);
     if let Some(body) = body {
         req = req.json(&body);
     }
-    let resp = req.send().await.unwrap();
-    let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(req).await
 }
 
 #[tokio::test(flavor = "multi_thread")]

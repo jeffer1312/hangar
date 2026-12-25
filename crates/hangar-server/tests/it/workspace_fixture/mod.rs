@@ -1,7 +1,7 @@
 //! Contexto de teste das rotas de Git/arquivos, com diário Rust em arquivo isolado.
 #![allow(dead_code)]
 use crate::fake::config;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
 
 pub type Diags = Arc<tempfile::TempDir>;
@@ -75,11 +75,7 @@ async fn build(root: &std::path::Path, home: Option<&std::path::Path>, mux: Opti
             ("CP_SCAN_ROOTS".into(),root.to_string_lossy().into_owned()),
         ].into())));
     let mut env=hangar_server::list::bridge::ListEnv::from_env();
-    env.dirs=hangar_server::list::bridge::parse_dirs(&json!({
-        "home":home,"claude":home.join(".claude"),"codex_home":home.join(".codex"),
-        "pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),
-        "omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")
-    }).to_string());
+    env.dirs=hangar_server::list::bridge::parse_dirs(&crate::fake::dirs_json(home));
     // Inventário vazio conhecido; a prova não depende do multiplexador instalado na máquina.
     #[cfg(unix)]
     let default_mux={
@@ -150,11 +146,7 @@ pub async fn real_terminal_fixture(
         hangar_server::accounts::environment::AccountEnvironment::from_map(environment));
     state.origins_home = home.into();
     let mut env = hangar_server::list::bridge::ListEnv::from_env();
-    env.dirs = hangar_server::list::bridge::parse_dirs(&json!({
-        "home":home,"claude":home.join(".claude"),"codex_home":home.join(".codex"),
-        "pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),
-        "omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")
-    }).to_string());
+    env.dirs = hangar_server::list::bridge::parse_dirs(&crate::fake::dirs_json(home));
     env.mux = hangar_server::list::mux::Mux::with_program(metadata_mux, std::time::Duration::from_secs(5));
     env.capture_program = terminal_mux.as_os_str().into();
     state.list = Arc::new(hangar_server::list::bridge::ListBridge::new(env,

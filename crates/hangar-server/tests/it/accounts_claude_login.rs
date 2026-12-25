@@ -1,6 +1,5 @@
 use futures_util::future::BoxFuture;
 use hangar_server::accounts::{AccountKey, claude_login::WindowClient, claude_window::WindowBackend};
-use hangar_server::{auth::TrustedHosts, config::Config, routes::AppState};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -55,13 +54,7 @@ async fn login_routes_reach_the_window_with_the_decoded_label() {
     let home = root.path().to_string_lossy().into_owned();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config {
-        listen: addr,
-        internal_secret: "contract-internal".into(),
-        auth_token: "contract-only".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(addr, "contract-internal", "contract-only");
     state.accounts = AccountService::new(AccountEnvironment::from_map(
         [("HOME".into(), home.clone()), ("USERPROFILE".into(), home), ("PATH".into(), String::new())].into(),
     ));
@@ -101,10 +94,7 @@ async fn login_routes_reach_the_window_with_the_decoded_label() {
 async fn open_attempt_keeps_its_window_and_guard_after_300_seconds() {
     use hangar_server::accounts::{AccountService, GuardMode, Provider, environment::AccountEnvironment};
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().to_string_lossy().into_owned();
-    let service = AccountService::new(AccountEnvironment::from_map(
-        [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-    ));
+    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
     let account = service
         .create(Provider::Claude, "work", |_| Ok(()))
         .unwrap();
@@ -332,10 +322,7 @@ fn onboarding_updates_both_default_readers_without_losing_configuration() {
     fs::create_dir(&account_home).unwrap();
     fs::write(account_home.join(".claude.json"), r#"{"theme":"dark"}"#).unwrap();
     fs::write(root.path().join(".claude.json"), r#"{"existing":"kept"}"#).unwrap();
-    let home = root.path().join("nested/..").to_string_lossy().into_owned();
-    let service = AccountService::new(AccountEnvironment::from_map(
-        [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-    ));
+    let service = AccountService::new(AccountEnvironment::for_home(&root.path().join("nested/..")));
     let account = Account {
         id: "default".into(),
         home: account_home.clone(),
@@ -368,10 +355,7 @@ fn onboarding_waits_for_a_reader_without_delete_sharing() {
     fs::create_dir(&account_home).unwrap();
     let config = account_home.join(".claude.json");
     fs::write(&config, r#"{"theme":"dark"}"#).unwrap();
-    let home = root.path().to_string_lossy().into_owned();
-    let service = AccountService::new(AccountEnvironment::from_map(
-        [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-    ));
+    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
     // Um CLI lendo o arquivo: só FILE_SHARE_READ, como o open() do Python e do Node.
     let reader = fs::OpenOptions::new()
         .read(true)

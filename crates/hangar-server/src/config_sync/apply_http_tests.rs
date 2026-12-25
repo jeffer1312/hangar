@@ -1,27 +1,13 @@
 use super::*;
 use crate::{
     accounts::{AccountService, environment::AccountEnvironment},
-    auth::TrustedHosts,
-    config::Config,
+    config::test_config,
 };
 static TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn state(home: &std::path::Path) -> Arc<AppState> {
-    let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let mut state = AppState::new(Config {
-        listen: address,
-        internal_secret: "fixture-internal".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
-    state.accounts = AccountService::new(AccountEnvironment::from_map(
-        [
-            ("HOME".into(), home.to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-        ]
-        .into(),
-    ));
+    let mut state = AppState::new(test_config("fixture-internal", "fixture-owner"));
+    state.accounts = AccountService::new(AccountEnvironment::for_home(home));
     Arc::new(state)
 }
 

@@ -173,12 +173,9 @@ async fn serve(registry: Arc<RuntimeRegistry>, wait: Duration) -> (Arc<Fake>, st
 }
 
 async fn post(server: std::net::SocketAddr, name: &str, route: &str, body: &str) -> (u16, Value) {
-    let response = client().post(format!("http://{server}/api/sessions/{name}/{route}"))
+    crate::fake::replied(client().post(format!("http://{server}/api/sessions/{name}/{route}"))
         .header("content-type", "application/json").header("authorization", format!("Bearer {OWNER}"))
-        .body(body.to_owned()).send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+        .body(body.to_owned())).await
 }
 
 async fn diary_of(python: &Fake, event: &str) -> Vec<Value> {

@@ -260,16 +260,7 @@ fn hooks_keep_partial_success_when_one_provider_fails() {
     use hangar_server::accounts::AccountService;
     use std::fs;
     let root = tempfile::tempdir().unwrap();
-    let env = AccountEnvironment::from_map(
-        [
-            ("HOME".into(), root.path().to_string_lossy().into_owned()),
-            (
-                "USERPROFILE".into(),
-                root.path().to_string_lossy().into_owned(),
-            ),
-        ]
-        .into(),
-    );
+    let env = AccountEnvironment::for_home(root.path());
     fs::create_dir_all(root.path().join(".kimi-code")).unwrap();
     fs::write(root.path().join(".kimi-code/config.toml"), "[").unwrap();
     fs::create_dir_all(&env.codex_default).unwrap();

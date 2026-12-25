@@ -12,19 +12,8 @@ fn fixture(name: &str) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 fn isolated_state(home: &Path) -> Arc<crate::routes::AppState> {
-    let mut st = crate::routes::AppState::new(crate::config::Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture-secret".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
-    });
-    st.accounts.env = crate::accounts::environment::AccountEnvironment::from_map(
-        std::collections::BTreeMap::from([
-            ("HOME".into(), home.to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-        ]),
-    );
+    let mut st = crate::routes::AppState::new(crate::config::test_config("fixture-secret", "fixture-owner"));
+    st.accounts.env = crate::accounts::environment::AccountEnvironment::for_home(home);
     st.groups = None;
     Arc::new(st)
 }
@@ -149,23 +138,7 @@ async fn review_unreadable_policy_aborts_role_write() {
         http::{Request, StatusCode},
     };
     let d = tempfile::tempdir().unwrap();
-    let mut st = crate::routes::AppState::new(crate::config::Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture-secret".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
-    });
-    st.accounts.env = crate::accounts::environment::AccountEnvironment::from_map(
-        std::collections::BTreeMap::from([
-            ("HOME".into(), d.path().to_string_lossy().into_owned()),
-            (
-                "USERPROFILE".into(),
-                d.path().to_string_lossy().into_owned(),
-            ),
-        ]),
-    );
-    st.groups = None;
+    let st = isolated_state(d.path());
     let path = policy::path(d.path());
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, [0xff, 0xfe]).unwrap();
@@ -173,7 +146,7 @@ async fn review_unreadable_policy_aborts_role_write() {
         .header("content-type","application/json").body(Body::from(json!({
             "papel":"executor","provider":"claude","conta":"padrao","modelo":"opus","esforco":"high","mtime":0
         }).to_string())).unwrap();
-    let reply = serve(&Arc::new(st), req).await;
+    let reply = serve(&st, req).await;
     assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let value: Value =
         serde_json::from_slice(&to_bytes(reply.into_body(), 65536).await.unwrap()).unwrap();

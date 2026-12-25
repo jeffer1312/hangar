@@ -109,9 +109,7 @@ async fn serve_list(registry: Arc<RuntimeRegistry>, home: &std::path::Path, dirs
         ].into()));
     // Pastas vazias: a lista responde, sem sessão nenhuma (pasta ausente seria a lista fora do ar).
     let mut list_env = hangar_server::list::bridge::ListEnv::from_env();
-    list_env.dirs = hangar_server::list::bridge::parse_dirs(&json!({"home": home, "claude": home.join(".claude"),
-        "codex_home": home.join(".codex"), "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-        "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string()).filter(|_| dirs);
+    list_env.dirs = hangar_server::list::bridge::parse_dirs(&crate::fake::dirs_json(home)).filter(|_| dirs);
     // Multiplexador falso sem sessão: sem ele, a máquina sem tmux (o Windows do CI) dá a lista fora do ar.
     let mux = home.join(if cfg!(windows) { "empty-mux.cmd" } else { "empty-mux" });
     #[cfg(windows)]

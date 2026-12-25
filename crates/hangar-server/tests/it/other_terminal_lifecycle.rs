@@ -236,12 +236,7 @@ fn registry_with_interactions(
     options.io_override = Some(io);
     options.after_closed = after;
     options.tick = Duration::from_millis(500);
-    let env = hangar_server::accounts::environment::AccountEnvironment::from_map(
-        std::collections::BTreeMap::from([
-            ("HOME".into(), root.to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), root.to_string_lossy().into_owned()),
-        ]),
-    );
+    let env = hangar_server::accounts::environment::AccountEnvironment::for_home(root);
     let registry = Arc::new(
         RuntimeRegistry::new("lifecycle-test".into())
         .with_interactions(interactions)

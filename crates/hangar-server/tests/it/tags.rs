@@ -1,7 +1,5 @@
 //! Etiquetas de máquina e conta: gravadas no servidor da máquina, iguais em todos os clientes.
-use hangar_server::{accounts::{AccountService, environment::AccountEnvironment}, auth::TrustedHosts, config::Config, routes::AppState};
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 struct Fixture {
     _home: tempfile::TempDir,
@@ -12,21 +10,8 @@ struct Fixture {
 impl Fixture {
     async fn start() -> Self {
         let home = tempfile::tempdir().unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: address, internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        state.accounts = AccountService::new(AccountEnvironment::from_map([
-            ("HOME".into(), home.path().to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.path().to_string_lossy().into_owned()),
-        ].into()));
-        let router = hangar_server::routes::router(Arc::new(state));
-        let task = tokio::spawn(async move {
-            axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
-        });
-        Self { _home: home, url: format!("http://{address}/api/tags"), task }
+        let (base, task) = crate::common::serve_home(home.path(), |_| {}).await;
+        Self { _home: home, url: format!("{base}/api/tags"), task }
     }
 
     async fn send(&self, method: reqwest::Method, body: Option<&str>) -> (u16, Value) {

@@ -13,13 +13,22 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
+use axum::routing::get;
 use eventsource_stream::{Event, EventStreamError, Eventsource};
 use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use hangar_server::auth::TrustedHosts;
 use hangar_server::config::Config;
+use hangar_server::share::ShareState;
+use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
+use hangar_server::share::owner_routes::Reach;
+use hangar_server::share::pairs::PairStore;
+use hangar_server::share::store::ShareStore;
+use hangar_server::share::tunnel::{Output, Tailscale};
+use hangar_server::share_reach::Probe;
 use serde_json::{Value, json};
 
 pub const OWNER: &str = "dono-token";
@@ -336,6 +345,15 @@ pub fn mods_route(st: Arc<hangar_server::routes::AppState>, name: &str, route: &
 pub fn client() -> reqwest::Client {
     hangar_server::http_client().redirect(reqwest::redirect::Policy::none()).build().unwrap()
 }
+
+/// Envia o pedido: o status e o corpo em JSON, ou o texto quando não é JSON.
+pub async fn replied(request: reqwest::RequestBuilder) -> (u16, Value) {
+    let response = request.send().await.unwrap();
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+}
+
 /// Linha sintética no formato do Claude (nunca conversa real): user com texto e relógio crescente.
 pub fn claude_line(i: usize) -> String {
     format!(
@@ -462,4 +480,66 @@ pub async fn readings(fake: &Fake, n: usize) {
         let at = fake.info_calls();
         wait_until(|| fake.info_calls() > at).await;
     }
+}
+
+/// Serve `router` numa porta de loopback.
+pub async fn serve(router: Router) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    addr
+}
+
+/// O DNS público responde 127.0.0.1 e só a porta da entrada esperada (Connect ou Funnel) entrega a página.
+pub async fn reach_ok(connect: bool) -> Reach {
+    let doh = serve(Router::new().route("/resolve", get(|| async {
+        ([(header::CONTENT_TYPE, "application/dns-json")],
+         r#"{"Status":0,"Answer":[{"name":"x.","type":1,"TTL":60,"data":"127.0.0.1"}]}"#)
+    }))).await;
+    let page = serve(Router::new().fallback(|| async { "<h1>convite</h1>" })).await;
+    let (funnel_port, connect_port) = if connect { (1, page.port()) } else { (page.port(), 1) };
+    Reach {
+        probe: Probe { doh: vec![format!("http://{doh}/resolve")], funnel_scheme: "http", funnel_port, connect_port, local_base: format!("http://{page}") },
+        every: Duration::from_millis(20),
+        deadline: Duration::from_secs(5),
+    }
+}
+
+/// O DNS público nunca conhece o nome: a conferência falha no estágio `dns`.
+pub async fn reach_dns_fails() -> Reach {
+    let doh = serve(Router::new().route("/resolve", get(|| async {
+        ([(header::CONTENT_TYPE, "application/dns-json")], r#"{"Status":3}"#)
+    }))).await;
+    Reach {
+        probe: Probe { doh: vec![format!("http://{doh}/resolve")], funnel_scheme: "http", funnel_port: 1, connect_port: 1, local_base: "http://127.0.0.1:1".into() },
+        every: Duration::from_millis(20),
+        deadline: Duration::from_millis(200),
+    }
+}
+
+/// Toda sessão é viva, com a chave `L-<nome>`.
+pub struct AliveLife;
+
+impl LifeProbe for AliveLife {
+    fn birth<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<u64>> { Box::pin(async { None }) }
+    fn has_session<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<bool>> { Box::pin(async { Some(true) }) }
+    fn sidecar(&self, name: &str) -> Option<(String, bool)> { Some((format!("L-{name}"), false)) }
+    fn sidecar_exists(&self, _name: &str) -> bool { false }
+}
+
+pub struct OfflineTs;
+
+impl Tailscale for OfflineTs {
+    fn run<'a>(&'a self, _args: &'a [&'a str]) -> BoxFuture<'a, Result<Output, String>> {
+        Box::pin(async { Err("offline".into()) })
+    }
+    fn needs_operator(&self) -> bool { false }
+}
+
+/// Convites sobre as lojas dadas, sem transferência em curso e sem Connect.
+pub fn share_state(store: ShareStore, pairs: PairStore, life: Arc<dyn LifeProbe>, tailscale: Arc<dyn Tailscale>) -> Arc<ShareState> {
+    let facts = Arc::new(LifeFacts::default());
+    facts.apply_transfer_snapshot(Default::default(), Default::default());
+    Arc::new(ShareState { access_requests: Default::default(), store, pairs, lives: Lives::new(life, facts),
+        tailscale, tunnel: Default::default(), connect: None })
 }

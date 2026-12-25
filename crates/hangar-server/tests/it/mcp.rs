@@ -72,9 +72,7 @@ async fn scene_tuned(groups: bool, peers: Option<hangar_server::groups::peers::P
         w0.display(), w1.display(), w1.display(), w1.display()));
     let home = root.join("home");
     write_json(&home.join(".hangar/claude-headless/sem-term.json"), json!({"name": "sem-term", "key": "k123", "session_id": "s"}));
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-        "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     let mut state = AppState::new(fake::config("127.0.0.1"));
     state.server_id=server.to_owned();
     let sink = crate::sink::Sink::default();
@@ -135,6 +133,15 @@ async fn scene_tuned(groups: bool, peers: Option<hangar_server::groups::peers::P
 fn write_json(path: &Path, value: Value) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, value.to_string()).unwrap();
+}
+
+/// `peers` gravado no `peers.json` da pasta devolvida, que precisa viver enquanto o cliente é usado.
+fn peer_client(peers: Value) -> (tempfile::TempDir, hangar_server::groups::peers::PeerClient) {
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("peers.json");
+    write_json(&file, peers);
+    (dir, PeerClient::new(PeerBook::new(Some(file))))
 }
 
 /// Cliente MCP mínimo do transporte HTTP streamable: `initialize`, avisos e pedidos com resposta.
@@ -701,7 +708,6 @@ async fn close_session_refuses_itself_unknown_server_and_unknown() {
 async fn close_session_reaches_the_peer() {
     use axum::http::{HeaderMap, HeaderValue, Uri, header::CONTENT_TYPE};
     use axum::routing::{delete, get};
-    use hangar_server::groups::peers::{PeerBook, PeerClient};
     let seen: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
     let sink = seen.clone();
     let app = axum::Router::new()
@@ -717,10 +723,8 @@ async fn close_session_reaches_the_peer() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("peers.json");
-    write_json(&file, json!({"lab": {"base_url": format!("http://{addr}"), "token": "tok-lab"}}));
-    let s = scene_full(false, Some(PeerClient::new(PeerBook::new(Some(file))))).await;
+    let (_dir, peers) = peer_client(json!({"lab": {"base_url": format!("http://{addr}"), "token": "tok-lab"}}));
+    let s = scene_full(false, Some(peers)).await;
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
     let closed = mcp.call("close_session", json!({"alvo": "lab::filha"})).await;
     assert!(!failed(&closed), "{closed}");
@@ -1588,11 +1592,8 @@ async fn a_shared_session_does_not_read_whatsapp() {
 /// máquina do dono vai junto e chega à rota `POST /move` da própria sessão (aqui sem runtime, que a recusa com o código dela).
 #[tokio::test(flavor = "multi_thread")]
 async fn continue_on_machine_refuses_a_shared_session_and_reaches_the_move_route() {
-    use hangar_server::groups::peers::{PeerBook, PeerClient};
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("peers.json");
-    write_json(&file, json!({"lab": {"base_url": "http://127.0.0.1:9", "token": "tok-lab"}}));
-    let s = scene_shared(true, Some(PeerClient::new(PeerBook::new(Some(file)))), false, "", true).await;
+    let (_dir, peers) = peer_client(json!({"lab": {"base_url": "http://127.0.0.1:9", "token": "tok-lab"}}));
+    let s = scene_shared(true, Some(peers), false, "", true).await;
     let share = s.state.share.clone().unwrap();
     share.store.create("s0", None, hangar_server::share::store::Kind::Share, false).unwrap();
     let mut invited = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
@@ -1982,7 +1983,6 @@ async fn a_draft_born_after_the_call_was_cancelled_is_declined() {
 async fn placement_machine_opens_there_with_its_id_fixed_and_answers_the_target() {
     use axum::http::header::CONTENT_TYPE;
     use axum::routing::{get, post};
-    use hangar_server::groups::peers::{PeerBook, PeerClient};
     let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
     let sink = seen.clone();
     // Lá o `CP_SERVER_ID` não é a chave do `peers.json` daqui: o pedido leva o id de lá, o `target`, a chave.
@@ -2000,10 +2000,8 @@ async fn placement_machine_opens_there_with_its_id_fixed_and_answers_the_target(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("peers.json");
-    write_json(&file, json!({"lab": {"base_url": format!("http://{addr}"), "token": "tok-lab"}}));
-    let s = scene_tuned(false, Some(PeerClient::new(PeerBook::new(Some(file)))), false, "", Share::Absent, isolated_accounts).await;
+    let (_dir, peers) = peer_client(json!({"lab": {"base_url": format!("http://{addr}"), "token": "tok-lab"}}));
+    let s = scene_tuned(false, Some(peers), false, "", Share::Absent, isolated_accounts).await;
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
     // A pasta pessoal daqui vira a de lá.
     let result = mcp.call("new_session", json!({"nome": "filha", "cwd": s.home, "machine": "lab", "provider": "claude", "inherit": false})).await;
@@ -2036,7 +2034,6 @@ async fn placement_machine_opens_there_with_its_id_fixed_and_answers_the_target(
 async fn placement_reserves_the_folder_only_after_the_other_machine_opens() {
     use axum::http::{StatusCode, header::CONTENT_TYPE};
     use axum::routing::{get, post};
-    use hangar_server::groups::peers::{PeerBook, PeerClient};
     use std::sync::atomic::{AtomicBool, Ordering};
     let facts = json!({"server_id": "lab-id", "version": "1", "capable": true, "mem_total": 0, "mem_available": 0, "working": 0,
         "cpu_pct": null, "repos": [{"project": "git:github.com/a/b", "root": "/lab/b"}], "clone_dir": null}).to_string();
@@ -2054,10 +2051,8 @@ async fn placement_reserves_the_folder_only_after_the_other_machine_opens() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("peers.json");
-    write_json(&file, json!({"lab": {"base_url": format!("http://{addr}"), "token": "tok-lab"}}));
-    let s = scene_tuned(false, Some(PeerClient::new(PeerBook::new(Some(file)))), false, "", Share::Absent, isolated_accounts).await;
+    let (_dir, peers) = peer_client(json!({"lab": {"base_url": format!("http://{addr}"), "token": "tok-lab"}}));
+    let s = scene_tuned(false, Some(peers), false, "", Share::Absent, isolated_accounts).await;
     let repo = s.home.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     for args in [&["init", "-q", "-b", "main"][..], &["remote", "add", "origin", "https://github.com/a/b"],
@@ -2080,9 +2075,8 @@ async fn placement_reserves_the_folder_only_after_the_other_machine_opens() {
 /// As contas e as regras do balanceamento na pasta pessoal da cena, nunca na de quem roda o teste.
 fn isolated_accounts(state: &mut AppState) {
     use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
-    let home = state.origins_home.display().to_string();
     state.hangar_dir = state.origins_home.join(".hangar");
-    state.accounts = AccountService::new(AccountEnvironment::from_map([("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into()));
+    state.accounts = AccountService::new(AccountEnvironment::for_home(&state.origins_home));
     state.search = hangar_server::search::Index::for_accounts(
         hangar_server::search_host::agents(&state.accounts.env),
         &state.hangar_dir.join("search"),
@@ -2138,7 +2132,6 @@ async fn placement_suggest_chooses_without_opening() {
 #[tokio::test(flavor = "multi_thread")]
 async fn account_order_saves_the_named_accounts_and_clears_with_an_empty_list() {
     use axum::routing::{get, put};
-    use hangar_server::groups::peers::{PeerBook, PeerClient};
     let answer = |body: Value| hangar_core::http::json_response(axum::http::StatusCode::OK, body);
     let saved: Arc<Mutex<Vec<Value>>> = Arc::default();
     let sink = saved.clone();
@@ -2158,10 +2151,8 @@ async fn account_order_saves_the_named_accounts_and_clears_with_an_empty_list() 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("peers.json");
-    write_json(&file, json!({"lab": {"base_url": format!("http://{addr}"), "token": "tok-lab"}}));
-    let s = scene_tuned(false, Some(PeerClient::new(PeerBook::new(Some(file)))), false, "", Share::Absent, isolated_accounts).await;
+    let (_dir, peers) = peer_client(json!({"lab": {"base_url": format!("http://{addr}"), "token": "tok-lab"}}));
+    let s = scene_tuned(false, Some(peers), false, "", Share::Absent, isolated_accounts).await;
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
 
     let placed = mcp.call("account_order", json!({"provider": "claude", "accounts": ["trabalho", "default"], "machine": "lab"})).await;
@@ -2185,7 +2176,6 @@ async fn account_order_saves_the_named_accounts_and_clears_with_an_empty_list() 
 #[tokio::test(flavor = "multi_thread")]
 async fn fleet_machines_sessions_and_alias_resolution() {
     use axum::routing::{get, post};
-    use hangar_server::groups::peers::{PeerBook, PeerClient};
 
     let received_inputs: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
     let received_opens: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2251,12 +2241,9 @@ async fn fleet_machines_sessions_and_alias_resolution() {
     let peer_addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap(); });
 
-    let dir = tempfile::tempdir().unwrap();
-    let peers_file = dir.path().join("peers.json");
-    write_json(&peers_file, json!({
+    let (_dir, peers) = peer_client(json!({
         "workstation-02": {"base_url": format!("http://{peer_addr}"), "token": "tok-workstation"}
     }));
-    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
     let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Absent, isolated_accounts).await;
 
     // 1. Perfil local: GET vazio -> PUT -> GET persistido.
@@ -2359,7 +2346,6 @@ async fn fleet_machines_sessions_and_alias_resolution() {
 #[tokio::test(flavor = "multi_thread")]
 async fn fleet_mcp_tools_enforce_shared_session_guard() {
     use axum::routing::get;
-    use hangar_server::groups::peers::{PeerBook, PeerClient};
 
     let peer_app = axum::Router::new()
         .route("/api/placement/facts", get(|| async {
@@ -2384,12 +2370,9 @@ async fn fleet_mcp_tools_enforce_shared_session_guard() {
     let peer_addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap(); });
 
-    let dir = tempfile::tempdir().unwrap();
-    let peers_file = dir.path().join("peers.json");
-    write_json(&peers_file, json!({
+    let (_dir, peers) = peer_client(json!({
         "workstation-02": {"base_url": format!("http://{peer_addr}"), "token": "tok-ws"}
     }));
-    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
     let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Store, isolated_accounts).await;
     let _ = s.state.fleet.refresh(&s.state).await;
 
@@ -2442,7 +2425,6 @@ async fn new_session_machine_local_stays_local_when_server_id_is_empty() {
 #[tokio::test(flavor = "multi_thread")]
 async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards() {
     use axum::routing::get;
-    use hangar_server::groups::peers::{PeerBook, PeerClient};
 
     let saw_peek_query = Arc::new(Mutex::new((None::<String>, None::<String>)));
     let peek_query_ref = saw_peek_query.clone();
@@ -2598,13 +2580,10 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
     let old_peer_addr = old_listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(old_listener, old_peer_app).await.unwrap(); });
 
-    let dir = tempfile::tempdir().unwrap();
-    let peers_file = dir.path().join("peers.json");
-    write_json(&peers_file, json!({
+    let (_dir, peers) = peer_client(json!({
         "workstation-02": {"base_url": format!("http://{peer_addr}"), "token": "tok-ws"},
         "old-peer": {"base_url": format!("http://{old_peer_addr}"), "token": "tok-old"}
     }));
-    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
     let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Store, isolated_accounts).await;
     let _ = s.state.fleet.refresh(&s.state).await;
 
@@ -2785,7 +2764,6 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
 #[tokio::test(flavor = "multi_thread")]
 async fn remote_child_status_child_answer_and_responder_validate_link_on_destination() {
     use axum::routing::post;
-    use hangar_server::groups::peers::{PeerBook, PeerClient};
     use hangar_server::interactions::{InteractionKind, native_target};
 
     const REMOTE_ANSWER_LEN: usize = 9200;
@@ -2835,14 +2813,11 @@ async fn remote_child_status_child_answer_and_responder_validate_link_on_destina
     tokio::spawn(async move { axum::serve(old_listener, axum::Router::new()).await.unwrap(); });
 
     // Servidor pai (`casa`) apontando para `lab`, `uncertain` e `legacy` no `peers.json`.
-    let dir = tempfile::tempdir().unwrap();
-    let peers_file = dir.path().join("peers.json");
-    write_json(&peers_file, json!({
+    let (_dir, peers) = peer_client(json!({
         "lab": {"base_url": format!("http://{}", lab.addr), "token": OWNER},
         "uncertain": {"base_url": format!("http://{unc_addr}"), "token": OWNER},
         "legacy": {"base_url": format!("http://{old_addr}"), "token": OWNER}
     }));
-    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
     let casa = scene_tuned(true, Some(peers), false, "casa", Share::Absent, isolated_accounts).await;
 
     let mut mcp = Mcp::open(casa.addr, &[("x-hangar-pane", "%7")]).await;
@@ -2930,7 +2905,6 @@ async fn remote_read_list_and_status_work_across_machines_and_enforce_security_g
     use hangar_core::project::ProjectId;
     use hangar_placement::{KnownRepo, MachineProfile};
     use hangar_server::fleet::{FleetMachine, FleetSnapshot};
-    use hangar_server::groups::peers::{PeerBook, PeerClient};
 
     let remote_root_tmp = tempfile::tempdir().unwrap();
     let remote_root = hangar_workspace::real(remote_root_tmp.path());
@@ -3004,12 +2978,9 @@ async fn remote_read_list_and_status_work_across_machines_and_enforce_security_g
     .await;
 
     // Sobe o servidor local (`laptop-main`) com `workstation-02` no `peers.json` e snapshot da frota.
-    let peers_dir = tempfile::tempdir().unwrap();
-    let peers_file = peers_dir.path().join("peers.json");
-    write_json(&peers_file, json!({
+    let (_peers_dir, peers) = peer_client(json!({
         "workstation-02": {"base_url": format!("http://{}", remote.addr), "token": OWNER}
     }));
-    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
     let repo_dir_str = repo_dir.to_string_lossy().into_owned();
     let local = scene_tuned(true, Some(peers), false, "laptop-main", Share::Store, move |st| {
         isolated_accounts(st);
@@ -3189,15 +3160,11 @@ async fn remote_read_list_and_status_work_across_machines_and_enforce_security_g
 /// compartilha o membro, quando há par externo ou quando um peer fica sem confirmação (fail-closed).
 #[tokio::test(flavor = "multi_thread")]
 async fn shared_guard_allows_verified_own_peer_groups_and_blocks_shared_or_unverified_peers() {
-    use hangar_server::groups::peers::{PeerBook, PeerClient};
 
     // Peer próprio (`lab`) rodando rotas reais (`/api/groups/{gid}/unshared-check`) com `casa` no `peers.json`.
-    let lab_peers_dir = tempfile::tempdir().unwrap();
-    let lab_peers_file = lab_peers_dir.path().join("peers.json");
-    write_json(&lab_peers_file, json!({
+    let (_lab_peers_dir, lab_peers) = peer_client(json!({
         "casa": {"base_url": "http://127.0.0.1:9", "token": OWNER}
     }));
-    let lab_peers = PeerClient::new(PeerBook::new(Some(lab_peers_file)));
     let lab = scene_tuned(true, Some(lab_peers), false, "lab", Share::Store, isolated_accounts).await;
     write_json(
         &lab.home.join(".claude/.hangar-pair/s1.json"),
@@ -3210,13 +3177,10 @@ async fn shared_guard_allows_verified_own_peer_groups_and_blocks_shared_or_unver
     tokio::spawn(async move { axum::serve(old_listener, axum::Router::new()).await.unwrap(); });
 
     // Máquina local (`casa`, dona do grupo `g-own`) com `lab` e `legacy` no `peers.json`.
-    let peers_dir = tempfile::tempdir().unwrap();
-    let peers_file = peers_dir.path().join("peers.json");
-    write_json(&peers_file, json!({
+    let (_peers_dir, peers) = peer_client(json!({
         "lab": {"base_url": format!("http://{}", lab.addr), "token": OWNER},
         "legacy": {"base_url": format!("http://{old_addr}"), "token": OWNER}
     }));
-    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
     let casa = scene_tuned(true, Some(peers), false, "casa", Share::Store, isolated_accounts).await;
 
     let group_record_path = casa.home.join(".claude/.hangar-pair/groups/g-own.json");

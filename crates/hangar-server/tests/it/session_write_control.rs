@@ -244,11 +244,8 @@ pub(crate) async fn serve_with_interactions(registry: Arc<RuntimeRegistry>, inte
 pub(crate) async fn send(server: std::net::SocketAddr, method: &str, path: &str, body: &str) -> (u16, Value) {
     let url = format!("http://{server}/api/sessions/{path}");
     let request = client().request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), url);
-    let response = request.header("content-type", "application/json").header("authorization", format!("Bearer {OWNER}"))
-        .body(body.to_owned()).send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(request.header("content-type", "application/json").header("authorization", format!("Bearer {OWNER}"))
+        .body(body.to_owned())).await
 }
 
 #[tokio::test]

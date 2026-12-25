@@ -9,9 +9,9 @@ use axum::Router;
 use axum::routing::get;
 use serde_json::{Value, json};
 
-use crate::fake::{OWNER, client};
+use crate::fake::client;
 use crate::integrations_remote_caller::{closed_port, write_peers};
-use crate::mcp_integrations::{FakeSlackApi, McpClient, SceneBuilder, TestScene, login_slack_app, pane_key, structured};
+use crate::mcp_integrations::{FakeSlackApi, McpClient, SceneBuilder, TestScene, login_slack_app, owner_json, pane_key, structured};
 
 const LIMIT: Duration = Duration::from_secs(60);
 const SLACK: &str = "slack-app";
@@ -83,18 +83,8 @@ async fn machines() -> Machines {
     }
 }
 
-async fn send(scene: &TestScene, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
-    let mut req = client().request(method, format!("http://{}{path}", scene.addr)).bearer_auth(OWNER);
-    if let Some(body) = body {
-        req = req.json(&body);
-    }
-    let resp = req.send().await.unwrap();
-    let status = resp.status().as_u16();
-    (status, serde_json::from_str(&resp.text().await.unwrap()).unwrap_or(Value::Null))
-}
-
 async fn copy(scene: &TestScene, id: &str, to: &[&str]) -> (u16, Value) {
-    send(scene, reqwest::Method::POST, &format!("/api/integrations/{id}/copy"), Some(json!({"to": to}))).await
+    owner_json(scene.addr, reqwest::Method::POST, &format!("/api/integrations/{id}/copy"), Some(json!({"to": to}))).await
 }
 
 fn outcome(body: &Value, server_id: &str) -> String {
@@ -133,14 +123,14 @@ fn remote_ids(machines: &Value, server_id: &str) -> Vec<String> {
 }
 
 async fn view(scene: &TestScene, id: &str) -> Value {
-    let (_, list) = send(scene, reqwest::Method::GET, "/api/integrations", None).await;
+    let (_, list) = owner_json(scene.addr, reqwest::Method::GET, "/api/integrations", None).await;
     list["integrations"].as_array().unwrap().iter().find(|i| i["id"] == id).cloned().unwrap_or_else(|| panic!("{list}"))
 }
 
 /// Entra de novo no Slack de mentira (o mesmo `xoxp-1` de sempre).
 async fn relogin(scene: &TestScene) {
     let start = format!("/api/integrations/{SLACK}/oauth/start");
-    let (status, started) = send(scene, reqwest::Method::POST, &start, Some(json!({"origin_client": "mobile"}))).await;
+    let (status, started) = owner_json(scene.addr, reqwest::Method::POST, &start, Some(json!({"origin_client": "mobile"}))).await;
     assert_eq!(status, 200, "{started}");
     let url = started["authorize_url"].as_str().unwrap();
     let state = form_urlencoded::parse(url.split_once('?').unwrap().1.as_bytes()).find(|(k, _)| k == "state").map(|(_, v)| v.into_owned()).unwrap();
@@ -188,16 +178,16 @@ async fn integrations_copy_online_shares_the_login_and_hides_the_duplicate() {
         assert_eq!(token(&m.destino, SLACK).await, Some(("xoxp-1".into(), Some((1, "dona".into())))));
         let members = |scene: &TestScene| scene.state.integrations.registry.get(SLACK).unwrap().unwrap().login_members;
         assert_eq!((members(&m.dona), members(&m.destino)), (vec!["destino".to_owned(), "dona".to_owned()], vec!["destino".to_owned(), "dona".to_owned()]));
-        let (_, list) = send(&m.destino, reqwest::Method::GET, "/api/integrations", None).await;
+        let (_, list) = owner_json(m.destino.addr, reqwest::Method::GET, "/api/integrations", None).await;
         let copied = list["integrations"].as_array().unwrap().iter().find(|i| i["id"] == SLACK).cloned().unwrap();
         assert_eq!(copied["status"], "ready", "{copied}");
 
         // A mesma conta não aparece duas vezes: daqui e por repasse da outra máquina.
         m.destino.state.fleet.refresh(&m.destino.state).await;
         m.dona.state.fleet.refresh(&m.dona.state).await;
-        let (_, remote) = send(&m.destino, reqwest::Method::GET, "/api/integrations/remote", None).await;
+        let (_, remote) = owner_json(m.destino.addr, reqwest::Method::GET, "/api/integrations/remote", None).await;
         assert_eq!(remote_ids(&remote, "dona"), ["so-la"], "{remote}");
-        let (_, remote) = send(&m.dona, reqwest::Method::GET, "/api/integrations/remote", None).await;
+        let (_, remote) = owner_json(m.dona.addr, reqwest::Method::GET, "/api/integrations/remote", None).await;
         assert!(!remote_ids(&remote, "destino").contains(&SLACK.to_owned()), "{remote}");
         let mut mcp = McpClient::open(m.destino.addr, &[("x-hangar-key", &pane_key("s1"))]).await;
         let listed = structured(&mcp.call("integrations_list", json!({})).await);
@@ -303,7 +293,7 @@ async fn integrations_copy_refuses_what_the_other_machine_cannot_take() {
         let kept = m.destino.state.integrations.registry.get("mail").unwrap().unwrap();
         assert!(kept.login_group.is_none(), "a integração do destino fica como estava");
         // A edição devolve a integração com as cópias, como a lista.
-        let (status, body) = send(&m.dona, reqwest::Method::PATCH, "/api/integrations/mail", Some(json!({"pinned": true}))).await;
+        let (status, body) = owner_json(m.dona.addr, reqwest::Method::PATCH, "/api/integrations/mail", Some(json!({"pinned": true}))).await;
         assert_eq!(status, 200, "{body}");
         assert_eq!(body["integration"]["copies"], copies, "{body}");
 
@@ -339,36 +329,36 @@ async fn integrations_copy_token_sync_takes_only_a_newer_generation() {
             ("t-b", 2, "b-outra", true, "t-b"),
             ("t-a", 2, "a-outra", false, "t-b"),
         ] {
-            let (status, body) = send(&m.destino, reqwest::Method::PUT, &path, Some(sync(access, n, server, &shared))).await;
+            let (status, body) = owner_json(m.destino.addr, reqwest::Method::PUT, &path, Some(sync(access, n, server, &shared))).await;
             assert_eq!((status, &body["accepted"]), (200, &json!(accepted)), "{access}: {body}");
             assert_eq!(token(&m.destino, SLACK).await.map(|(t, _)| t).as_deref(), Some(kept), "{access}");
         }
         // Token de outra configuração (outro endereço, escopo ou cliente) não entra, por mais nova que seja a geração.
         let mut other_config = sync("de-outra-config", 9, "z", &shared);
         other_config["oauth"]["config_fingerprint"] = json!(vec![1u8; 32]);
-        let (status, body) = send(&m.destino, reqwest::Method::PUT, &path, Some(other_config)).await;
+        let (status, body) = owner_json(m.destino.addr, reqwest::Method::PUT, &path, Some(other_config)).await;
         assert_eq!((status, &body["accepted"]), (200, &json!(false)), "{body}");
         assert_eq!(token(&m.destino, SLACK).await.map(|(t, _)| t).as_deref(), Some("t-b"));
-        let (status, body) = send(&m.destino, reqwest::Method::PUT, &path, Some(sync("x", 9, "z", "outro-grupo"))).await;
+        let (status, body) = owner_json(m.destino.addr, reqwest::Method::PUT, &path, Some(sync("x", 9, "z", "outro-grupo"))).await;
         assert_eq!((status, &body["detail"]["code"]), (409, &json!("integration_conflict")), "{body}");
         // Acesso já vencido sem refresh para renovar não entra.
         let mut dead = sync("morto", 9, "z", &shared);
         dead["oauth"]["expires_at"] = json!(1.0);
-        let (status, body) = send(&m.destino, reqwest::Method::PUT, &path, Some(dead)).await;
+        let (status, body) = owner_json(m.destino.addr, reqwest::Method::PUT, &path, Some(dead)).await;
         assert_eq!((status, &body["accepted"]), (200, &json!(false)), "{body}");
         assert_eq!(token(&m.destino, SLACK).await.map(|(t, _)| t).as_deref(), Some("t-b"));
 
         let latest = format!("/api/integrations/{SLACK}/token-latest?group={shared}&for=dona");
-        let (status, body) = send(&m.destino, reqwest::Method::GET, &latest, None).await;
+        let (status, body) = owner_json(m.destino.addr, reqwest::Method::GET, &latest, None).await;
         assert_eq!((status, &body["oauth"]["access_token"]), (200, &json!("t-b")), "{body}");
         // Máquina que só usa por repasse sabe o grupo, mas não é do login: não leva o token.
         let outsider = format!("/api/integrations/{SLACK}/token-latest?group={shared}&for=terceira");
-        let (status, body) = send(&m.destino, reqwest::Method::GET, &outsider, None).await;
+        let (status, body) = owner_json(m.destino.addr, reqwest::Method::GET, &outsider, None).await;
         assert_eq!((status, &body["detail"]["code"]), (403, &json!("integration_not_member")), "{body}");
         assert!(body["oauth"].is_null(), "{body}");
-        let (status, body) = send(&m.destino, reqwest::Method::GET, &format!("/api/integrations/{SLACK}/token-latest?group=outro&for=dona"), None).await;
+        let (status, body) = owner_json(m.destino.addr, reqwest::Method::GET, &format!("/api/integrations/{SLACK}/token-latest?group=outro&for=dona"), None).await;
         assert_eq!((status, &body["detail"]["code"]), (409, &json!("integration_conflict")), "{body}");
-        let (status, _) = send(&m.destino, reqwest::Method::GET, "/api/integrations/nada/token-latest?group=outro&for=dona", None).await;
+        let (status, _) = owner_json(m.destino.addr, reqwest::Method::GET, "/api/integrations/nada/token-latest?group=outro&for=dona", None).await;
         assert_eq!(status, 404);
     })
     .await
@@ -407,13 +397,13 @@ async fn integrations_copy_here_asks_the_owner_and_fails_clearly_when_it_is_off(
         login_slack_app(m.dona.addr).await;
         let here = |id: &str| json!({"server_id": "dona", "id": id});
 
-        let (status, body) = send(&m.destino, reqwest::Method::POST, "/api/integrations/remote/copy-here", Some(here(SLACK))).await;
+        let (status, body) = owner_json(m.destino.addr, reqwest::Method::POST, "/api/integrations/remote/copy-here", Some(here(SLACK))).await;
         assert_eq!((status, &body["status"]), (200, &json!("copied")), "{body}");
         assert_eq!(token(&m.destino, SLACK).await.map(|(t, _)| t).as_deref(), Some("xoxp-1"));
 
         write_peers(&m.destino_peers, &[("notebook", closed_port().await)]);
         m.destino.state.fleet.refresh(&m.destino.state).await;
-        let (status, body) = send(&m.destino, reqwest::Method::POST, "/api/integrations/remote/copy-here", Some(here("outra"))).await;
+        let (status, body) = owner_json(m.destino.addr, reqwest::Method::POST, "/api/integrations/remote/copy-here", Some(here("outra"))).await;
         assert_eq!((status, &body["detail"]["code"]), (503, &json!("integration_owner_offline")), "{body}");
     })
     .await
@@ -583,7 +573,7 @@ async fn integrations_copy_import_keeps_the_project_folder_and_says_why_it_refus
         register(&m.dona, "mail", "https://mcp.example.com/mcp");
         let slug = hangar_projects::slug("/home/dono/web ui");
         let projects = Some(json!({"projects": ["/home/dono/hangar", slug]}));
-        let (status, body) = send(&m.dona, reqwest::Method::PATCH, "/api/integrations/mail", projects).await;
+        let (status, body) = owner_json(m.dona.addr, reqwest::Method::PATCH, "/api/integrations/mail", projects).await;
         assert_eq!(status, 200, "{body}");
         let (_, body) = copy(&m.dona, "mail", &["destino"]).await;
         assert_eq!(outcome(&body, "destino"), "copied", "{body}");
@@ -595,7 +585,7 @@ async fn integrations_copy_import_keeps_the_project_folder_and_says_why_it_refus
         // Recusa que não é tipo nem preset desconhecido chega com o motivo, não como versão antiga.
         let mut config = serde_json::to_value(m.dona.state.integrations.registry.get("mail").unwrap().unwrap()).unwrap();
         config["id"] = json!("shared");
-        let (status, body) = send(&m.destino, reqwest::Method::PUT, "/api/integrations/import", Some(json!({"config": config}))).await;
+        let (status, body) = owner_json(m.destino.addr, reqwest::Method::PUT, "/api/integrations/import", Some(json!({"config": config}))).await;
         assert_eq!((status, &body["detail"]["code"]), (422, &json!("integration_import_invalid")), "{body}");
         assert!(body["detail"]["msg"].as_str().is_some_and(|msg| !msg.is_empty()), "{body}");
     })
@@ -657,7 +647,7 @@ async fn integrations_copy_deleted_copies_leave_no_trace() {
 
         // Apaga e recria com o mesmo id: a tela não diz mais que o destino tem cópia, e nada espera na fila.
         for id in ["mail", "doc"] {
-            let (status, body) = send(&m.dona, reqwest::Method::DELETE, &format!("/api/integrations/{id}"), None).await;
+            let (status, body) = owner_json(m.dona.addr, reqwest::Method::DELETE, &format!("/api/integrations/{id}"), None).await;
             assert_eq!(status, 200, "{body}");
             register(&m.dona, id, "https://mcp.example.com/mcp");
             let item = view(&m.dona, id).await;
@@ -672,7 +662,7 @@ async fn integrations_copy_deleted_copies_leave_no_trace() {
         login_slack_app(m.dona.addr).await;
         let (_, body) = copy(&m.dona, SLACK, &["destino"]).await;
         assert_eq!(outcome(&body, "destino"), "copied", "{body}");
-        let (status, body) = send(&m.destino, reqwest::Method::DELETE, &format!("/api/integrations/{SLACK}"), None).await;
+        let (status, body) = owner_json(m.destino.addr, reqwest::Method::DELETE, &format!("/api/integrations/{SLACK}"), None).await;
         assert_eq!(status, 200, "{body}");
         m.dona.state.integrations.oauth.refresh_access_token(SLACK).await.unwrap();
         let members = || m.dona.state.integrations.registry.get(SLACK).unwrap().unwrap().login_members;

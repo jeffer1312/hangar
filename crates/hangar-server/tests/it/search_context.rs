@@ -5,9 +5,7 @@ use super::fake::{OWNER, client};
 use axum::http::StatusCode;
 use hangar_server::{
     accounts::{AccountService, environment::AccountEnvironment},
-    auth::TrustedHosts,
-    config::Config,
-    routes::{AppState, router},
+    routes::router,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, net::SocketAddr, path::{Path, PathBuf}, sync::Arc};
@@ -38,32 +36,13 @@ impl Drop for Scene {
     fn drop(&mut self) { self.task.abort(); }
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap().flatten() {
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() { copy_tree(&entry.path(), &target) } else { std::fs::copy(entry.path(), target).unwrap(); }
-    }
-}
-
 impl Scene {
     /// HOME com as fixtures; `.claude-a` é a conta do servidor, as outras vêm do catálogo (ou de `fixed`).
     async fn new(fixed: Option<&str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
-        copy_tree(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search/home"), &home);
-        let kimi = home.join(".kimi-code/session_index.jsonl");
-        // Escapado como texto JSON: o `\` do caminho do Windows quebrava a linha do índice do Kimi.
-        let escaped = serde_json::to_string(&*home.to_string_lossy()).unwrap();
-        std::fs::write(&kimi, std::fs::read_to_string(&kimi).unwrap().replace("{HOME}", escaped.trim_matches('"'))).unwrap();
-        let cfg = Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            auth_token: OWNER.into(),
-            internal_secret: "isolated".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        };
-        let mut state = AppState::new(cfg);
+        crate::common::copy_search_home(&home);
+        let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "isolated", OWNER);
         state.hangar_dir = dir.path().join(".hangar");
         let text = |p: &Path| p.to_string_lossy().into_owned();
         let mut env = BTreeMap::from([

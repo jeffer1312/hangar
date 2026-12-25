@@ -6,7 +6,7 @@ use hangar_server::list::bridge::{ListBridge, ListEnv, parse_dirs};
 use hangar_server::list::facts::FactsClient;
 use hangar_server::list::mux::Mux;
 use hangar_server::routes::{AppState, router};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -62,9 +62,7 @@ pub async fn server(root: &Path, n: usize) -> Server { server_trusting(root, n, 
 pub async fn server_trusting(root: &Path, n: usize, trusted: &str) -> Server {
     let script = sessions(root, n);
     let home = root.join("home");
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-        "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     let (python, _) = fake::spawn_fake().await;
     let mut state = AppState::new(config(trusted));
     state.diag = python.bind_diary(state.diag.clone());
@@ -93,10 +91,7 @@ pub async fn server_trusting(root: &Path, n: usize, trusted: &str) -> Server {
 }
 
 pub async fn get(addr: SocketAddr, token: &str) -> (u16, Value) {
-    let resp = client().get(format!("http://{addr}/api/sessions")).bearer_auth(token).send().await.unwrap();
-    let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(client().get(format!("http://{addr}/api/sessions")).bearer_auth(token)).await
 }
 
 pub async fn open(addr: SocketAddr) -> Events {

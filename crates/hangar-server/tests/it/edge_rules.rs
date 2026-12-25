@@ -130,10 +130,7 @@ async fn diag_failure_writes_no_access_line() {
     state.diag = python.bind_diary(state.diag.clone());
     state.side.locate = python.locate();
     let home = tempfile::tempdir().unwrap();
-    state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::from_map([
-        ("HOME".into(), home.path().to_string_lossy().into_owned()),
-        ("USERPROFILE".into(), home.path().to_string_lossy().into_owned()),
-    ].into()));
+    state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::for_home(home.path()));
     // Porta fechada: o worker dos relatórios fora do ar é 502 `diag_report_unreachable`.
     state.diag_report_base = "http://127.0.0.1:9".into();
     let server = spawn_state(state).await;

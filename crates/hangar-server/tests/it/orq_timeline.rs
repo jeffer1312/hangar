@@ -1,6 +1,6 @@
 //! Contratos da timeline, projeção do painel, consumo, cache e tempos da orquestração.
-//! Portado de `backend/tests/test_orq_timeline.py`.
 
+use crate::common::copy_dir;
 use hangar_server::{
     costs,
     orchestration::{
@@ -21,19 +21,6 @@ const PARECER: &str = "/home/jefferson/.hangar/orq/2026-09-29-cad3e6fe/pareceres
 
 fn fixtures_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../backend/tests/fixtures/orq")
-}
-
-fn copy_dir(src: &Path, dst: &Path) {
-    std::fs::create_dir_all(dst).unwrap();
-    for entry in std::fs::read_dir(src).unwrap() {
-        let entry = entry.unwrap();
-        let target = dst.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
 }
 
 fn real_fixture(tmp: &Path) -> PathBuf {

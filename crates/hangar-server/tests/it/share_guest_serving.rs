@@ -7,7 +7,7 @@ use crate::fake;
 use crate::list_support;
 use crate::mods_support;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -25,7 +25,7 @@ use hangar_server::runtime::protocol::{CanoBinding, RuntimeTarget};
 use hangar_server::runtime::terminal::TerminalTarget;
 use hangar_server::share::ShareState;
 use hangar_server::share::gate::GuestConn;
-use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
+use hangar_server::share::life::LifeProbe;
 use hangar_server::share::pairs::PairStore;
 use hangar_server::share::store::{Kind, ShareStore};
 use hangar_server::share::tunnel::Real;
@@ -51,16 +51,8 @@ struct Guests { share: Arc<ShareState>, probe: Arc<Probe> }
 impl Guests {
     fn new(dir: &Path) -> Self {
         let probe = Arc::new(Probe::default());
-        let facts = Arc::new(LifeFacts::default());
-        facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
-        let share = Arc::new(ShareState { access_requests: Default::default(),
-            store: ShareStore::open(dir.join("shares.json"), Arc::new(|| 100.0)),
-            pairs: PairStore::open(dir.join("external_pairs.json")),
-            lives: Lives::new(probe.clone(), facts),
-            tailscale: Arc::new(Real),
-            tunnel: Default::default(),
-            connect: None,
-        });
+        let share = share_state(ShareStore::open(dir.join("shares.json"), Arc::new(|| 100.0)),
+            PairStore::open(dir.join("external_pairs.json")), probe.clone(), Arc::new(Real));
         Self { share, probe }
     }
     fn alive(&self, name: &str) {
@@ -104,9 +96,7 @@ async fn serve(mut state: AppState, python: Arc<Fake>, dir: &Path) -> Srv {
 async fn list_srv(root: &Path, n: usize) -> Srv {
     let script = list_support::sessions(root, n);
     let home = root.join("home");
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-        "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     let (python, _) = spawn_fake().await;
     let mut state = AppState::new(config(""));
     state.devices = Arc::new(hangar_server::devices::Registry::new(home.join(".hangar/devices.json")));
@@ -132,17 +122,11 @@ async fn plain_srv(dir: &Path, tune: impl FnOnce(&mut AppState)) -> Srv {
 }
 
 async fn get_json(url: String, token: &str) -> (u16, Value) {
-    let r = client().get(url).bearer_auth(token).send().await.unwrap();
-    let status = r.status().as_u16();
-    let text = r.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(client().get(url).bearer_auth(token)).await
 }
 
 async fn post_json(url: String, token: &str, body: Value) -> (u16, Value) {
-    let r = client().post(url).bearer_auth(token).header("content-type", "application/json").body(body.to_string()).send().await.unwrap();
-    let status = r.status().as_u16();
-    let text = r.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(client().post(url).bearer_auth(token).header("content-type", "application/json").body(body.to_string())).await
 }
 
 async fn open_sse(url: String) -> Events {

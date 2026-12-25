@@ -2,8 +2,6 @@
 use axum::{Router, routing::post};
 use hangar_server::{
     accounts::{AccountService, environment::AccountEnvironment},
-    auth::TrustedHosts,
-    config::Config,
     routes::{AppState, router},
 };
 use serde_json::{Value, json};
@@ -13,7 +11,7 @@ const SPOKEN: &str = "Fala original do ditado.";
 
 /// Contas num HOME temporário: o diário do teste não cai no da máquina.
 pub fn isolated_accounts(home: &Path) -> AccountService {
-    AccountService::new(environment(home))
+    AccountService::new(AccountEnvironment::for_home(home))
 }
 
 /// Grava a configuração real usada pela transcrição e pela organização do ditado.
@@ -32,14 +30,9 @@ pub fn configure(state: &AppState, snapshot: &Value) {
     std::fs::write(directory.join("runtime-config.json"), serde_json::to_vec(&values).unwrap()).unwrap();
 }
 
-fn environment(home: &Path) -> AccountEnvironment {
-    let home = home.to_string_lossy().into_owned();
-    AccountEnvironment::from_map([("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into())
-}
-
 /// As linhas `dictation.timing` do diário do servidor, esperando até chegarem `count`.
 pub async fn timing_lines(home: &Path, count: usize) -> (Vec<Value>, String) {
-    let dir: PathBuf = hangar_server::diag::diary_dir_in(&environment(home)).unwrap();
+    let dir: PathBuf = hangar_server::diag::diary_dir_in(&AccountEnvironment::for_home(home)).unwrap();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let text: String = std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| std::fs::read_to_string(e.path()).unwrap_or_default()).collect())
@@ -82,13 +75,7 @@ impl Server {
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: addr,
-            internal_secret: "private".into(),
-            auth_token: "owner".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state(addr, "private", "owner");
         state.hangar_dir = home.path().join(".hangar");
         state.accounts = isolated_accounts(home.path());
         configure(&state, &config);

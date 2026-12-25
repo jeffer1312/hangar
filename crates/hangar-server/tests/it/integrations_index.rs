@@ -6,9 +6,8 @@ use hangar_server::integrations::agent_index;
 use serde_json::{Value, json};
 use tokio::sync::watch::Receiver;
 
-use crate::fake::{OWNER, client};
 use crate::integrations_remote_caller::{closed_port, hide, pair, write_peers};
-use crate::mcp_integrations::{McpClient, SceneBuilder, TestScene, pane_key, structured};
+use crate::mcp_integrations::{McpClient, SceneBuilder, TestScene, owner_json, pane_key, structured};
 
 const LIMIT: Duration = Duration::from_secs(60);
 
@@ -54,14 +53,8 @@ async fn integrations_index_lists_both_machines_and_follows_changes() {
 
         // A integração daqui entra quando muda pela API; a política `allow_all` é escrita livre.
         pair.caller.register_http("linear", &pair.mock.url());
-        let resp = client()
-            .patch(format!("http://{}/api/integrations/linear", pair.caller.addr))
-            .bearer_auth(OWNER)
-            .json(&json!({"policy": "allow_all"}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), 200);
+        let (status, body) = owner_json(pair.caller.addr, reqwest::Method::PATCH, "/api/integrations/linear", Some(json!({"policy": "allow_all"}))).await;
+        assert_eq!(status, 200, "{body}");
         let items = index_until(&pair.caller, &mut rounds, |items| entry(items, "linear").is_some()).await;
         assert_eq!(entry(&items, "linear").map(|e| (&e["where"], &e["state"], &e["writes"])), Some((&json!("local"), &json!("ready"), &json!("free"))), "{items:?}");
 
@@ -76,14 +69,8 @@ async fn integrations_index_lists_both_machines_and_follows_changes() {
 
         // Presa a um projeto na dona: fora da linha de toda sessão e do integrations_list de sessão fora do projeto.
         pair.owner.register_http("projeto", &pair.mock.url());
-        let resp = client()
-            .patch(format!("http://{}/api/integrations/projeto", pair.owner.addr))
-            .bearer_auth(OWNER)
-            .json(&json!({"projects": ["/srv/app"]}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), 200);
+        let (status, body) = owner_json(pair.owner.addr, reqwest::Method::PATCH, "/api/integrations/projeto", Some(json!({"projects": ["/srv/app"]}))).await;
+        assert_eq!(status, 200, "{body}");
         rounds.borrow_and_update();
         pair.caller.state.fleet.refresh(&pair.caller.state).await;
         rounds.changed().await.unwrap();

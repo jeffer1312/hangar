@@ -19,6 +19,7 @@ use hangar_server::routes::{AppState, router};
 use hangar_server::runtime::gateway::RuntimeRegistry;
 
 use crate::fake::{OWNER, config};
+use crate::run_in_clean_process as isolated;
 
 struct Scene {
     _root: tempfile::TempDir,
@@ -122,9 +123,7 @@ esac
         let list=Arc::new(ListBridge::new(ListEnv {
             mux:Mux::with_program(&mux,Duration::from_secs(10)),capture_program:mux.into_os_string(),
             procs:Arc::new(hangar_server::list::procs::SystemProcs::default()),
-            dirs:parse_dirs(&json!({"home":home,"claude":home.join(".claude"),"codex_home":home.join(".codex"),
-                "pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),
-                "omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")}).to_string()),
+            dirs:parse_dirs(&crate::fake::dirs_json(&home)),
         },FactsClient::new()));
         state.list = list.clone();
         state.side.locate = Arc::new(hangar_server::locate::ListLocate { list });
@@ -186,34 +185,6 @@ esac
             .await
             .unwrap();
     }
-}
-
-// Cada caso nasce sem o ambiente e a sonda systemd da máquina do programador.
-fn isolated(test: &str) -> bool {
-    if std::env::var("SESSION_TOOLS_CHILD").as_deref() == Ok(test) {
-        return false;
-    }
-    let root = tempfile::tempdir().unwrap();
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command
-        .args(["--exact", test, "--nocapture"])
-        .env_clear()
-        .env("SESSION_TOOLS_CHILD", test)
-        .env("HOME", root.path())
-        .env("USERPROFILE", root.path())
-        .env("TMPDIR", root.path())
-        .env("PATH", "/usr/bin:/bin");
-    if let Some(value) = std::env::var_os("LD_LIBRARY_PATH") {
-        command.env("LD_LIBRARY_PATH", value);
-    }
-    let output = command.output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    true
 }
 
 #[tokio::test]
