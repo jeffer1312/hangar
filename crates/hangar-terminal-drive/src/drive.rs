@@ -31,6 +31,8 @@ const PROMPT_SETTLE: Duration = Duration::from_millis(20);
 const PROMPT_MULTILINE_SETTLE: Duration = Duration::from_millis(40);
 const READY_POLL: Duration = Duration::from_millis(100);
 const PROOF_INTERVAL: Duration = Duration::from_millis(25);
+/// A TUI recém-aberta desenha a caixa antes de ler o teclado: o texto digitado leva segundos para aparecer.
+const INPUT_PROOF_WAIT: Duration = Duration::from_secs(8);
 static READY_WARNED: LazyLock<Mutex<HashSet<(String, u64, String)>>> =
     LazyLock::new(Default::default);
 
@@ -539,7 +541,7 @@ async fn prompt_inner(
     } else {
         io.wait_change(if multiline { PROMPT_MULTILINE_SETTLE } else { PROMPT_SETTLE }).await;
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + INPUT_PROOF_WAIT;
     let mut positive = false;
     loop {
         match capture_fast(target, io).await {

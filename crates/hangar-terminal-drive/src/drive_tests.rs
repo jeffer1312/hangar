@@ -808,6 +808,23 @@ async fn drive_pi_warning_is_not_a_user_draft_in_the_physical_fallback() {
     assert_eq!(result.disposition, terminal_delivery::Disposition::Accepted);
     assert_eq!(io.writes().first(), Some(&(text.into(), true)));
 }
+#[tokio::test(start_paused = true)]
+async fn drive_prompt_waits_for_a_tui_that_draws_the_text_seconds_after_typing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut target = target(dir.path());
+    target.provider = hangar_transcript::Provider::Omp;
+    std::fs::write(&target.transcript, "").unwrap();
+    let text = "primeira mensagem na sessão recém-aberta";
+    // Uma leitura a cada 25 ms: a caixa segue vazia por 4 s do relógio falso.
+    let mut frames = vec![composer(""); 160];
+    frames.extend([composer(text), composer("")]);
+    let io = Io::frames(frames);
+    let started = tokio::time::Instant::now();
+    let result = drive::prompt(&target, &io, text, Some(&composer(""))).await;
+    assert!(started.elapsed() > std::time::Duration::from_secs(3), "o texto precisa demorar a aparecer");
+    assert_eq!(result.disposition, terminal_delivery::Disposition::Accepted);
+    assert_eq!(io.writes(), vec![(text.into(), true), ("Enter".into(), false)]);
+}
 #[derive(Clone)]
 struct Trace(Arc<Mutex<Vec<u8>>>);
 impl std::io::Write for Trace {
