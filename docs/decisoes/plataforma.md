@@ -8503,6 +8503,11 @@ contagem segue no mesmo módulo. O aviso que foi para um crate de outro nome (`h
 lado na mesma máquina, foi de 1 min 26 s e 6,55 GB de pico para 1 min 2 s e 5,71 GB; a primeira rodada compilou também
 parte dos crates de baixo, então a diferença de tempo não é só da divisão.
 
+**Colunas do tmux pedem idioma UTF-8 (24/12/2026).** Sem `UTF-8` em `LC_ALL`, `LC_CTYPE` ou `LANG`, o tmux (visto no 3.4 e no
+3.8a) escreve `_` no lugar da tabulação, e quem separa as colunas por ela não acha nada. `hangar-terminal-pty` chama o tmux com
+`-u`, como o controle do terminal já fazia. Comando novo que lê colunas usa `-u` no Unix; os leitores antigos, como o de
+`hangar-pane-list`, ainda dependem do idioma do serviço.
+
 **A base da sessão (24/12/2026).** `hangar-session-base` (30.007 linhas, com testes) leva o que a lista, as contas e o
 `runtime` usam em comum: processos e panes, a descoberta e os fatos da lista, os sidecars, o registro da abertura, o cano, a
 captura da tela e a entrada do terminal. Os módulos mantêm o nome, e o servidor os reexporta no mesmo caminho.
