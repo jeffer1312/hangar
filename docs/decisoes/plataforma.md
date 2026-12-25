@@ -8537,6 +8537,22 @@ servidor os reexporta no mesmo caminho.
   cópia no servidor.
 - O `warn_module` conta o aviso pelo módulo de dentro (`hangar_accounts_service::engines::store` → `engines`).
 
+**O corte do runtime (24/12/2026).** `runtime/`, `state/`, `list/`, a abertura (`session_open/open.rs` e os planos de cada
+agente), `side.rs`, a fila e os custos ao vivo ainda moram no servidor, mas só citam crates já extraídos e uns aos outros.
+Ficam `list/hub.rs`, `list/pair_levels.rs` e `state/pane.rs`, que dependem das rotas e dos convites.
+
+- O que só o servidor tem chega por quatro traits, implementados em `runtime_host.rs`: `OpenPanels` (painel de terminal
+  aberto), `ListShares` (convites e pares), `ScheduledRows` (marca de tarefa agendada) e `AgentPrep` (hooks, regras e skills
+  dos agentes). Sem quem responda, a lista não marca nada, a tecla de permissão é recusada e a troca para o
+  Antigravity pula o preparo com aviso.
+- Os convidados não viraram trait: `login_guests/store.rs` desce inteiro. Um trait sem ligação mostraria a sessão escondida.
+- Leitura de disco que a lista ou o runtime usa fica num arquivo sem `AppState` dentro do módulo dela
+  (`session_description/index.rs`, `owner_ask/store.rs`, `subagents/read.rs`), com o `static` dela; as rotas ficam no pai. O
+  aviso segue contado no mesmo módulo.
+- Chaveiro, etiquetas, avisos ignorados e filhas escondidas são do `ListHub`, que os publica; o `ListBridge` não os guarda.
+- Código novo nesses módulos não cita `crate::routes`, `crate::share`, `crate::term`, `crate::scheduled_tasks` nem
+  `crate::harness_setup`.
+
 No Assistente ficou no servidor a ponte com as tools (`mcp.rs`, `http.rs`) e a ligação por voz (`call/`). O nó que falta é
 `runtime`, `list`, `session_open`, `session_write` e `state`, que todos os recursos usam.
 
