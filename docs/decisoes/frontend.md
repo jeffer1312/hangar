@@ -262,7 +262,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   --platform all --message "…"`. Mudança nativa (pacote com código nativo, permissão, plugin,
   versão do Expo) não vai por OTA: sobe `runtimeVersion` (`native-N`) no `mobile/app.json` e gera
   binário novo (iOS: `ios-dev.yml` Release + SideStore; Android: `eas build --profile preview`).
-  Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`.
+  Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`. O workflow guarda o cache do Metro
+  entre publicações, com os `EXPO_PUBLIC_*` do EAS na chave, porque o valor fica gravado nos módulos transformados. Por
+  isso ele empacota num passo próprio e publica com `--skip-bundler`: o `eas update --environment` sozinho apaga o cache.
+  [Medição](#cache-do-metro-na-ota-25122026).
 - **O app Expo tem o TypeScript 7 instalado; o front e o core ficam no 6.** O `svelte-check` precisa da API JS que o 7 tirou. A
   checagem de tipos dos três é do `tsrs`, não do `tsc`. No lock da
   raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
@@ -2741,6 +2744,27 @@ Decisão:
 - **Linha da lista.** A `LegendList` só redesenha a linha que muda: sem `extraData`, o toque usava funções de um desenho antigo.
 - **Pendente:** o formulário de Nova sessão segue com a lista anterior (`OpenCodeModelList`).
 - **Sem prova ainda.** Em aparelho: a altura da folha com o teclado aberto, o TalkBack e o arraste da barra dentro do pé que rola.
+
+## Cache do Metro na OTA (25/12/2026)
+
+Cada OTA transformava de novo os cerca de 5.400 módulos de cada sistema: no run 51697170209 e no 51699404707, quase
+todo o tempo do job (864 s de 913 s no segundo) era o empacotamento. O Metro já guarda cada módulo pronto em
+`/tmp/metro-cache`, com o conteúdo do arquivo na chave, e o runner começava sempre vazio.
+
+Guardar a pasta não bastava: com `--environment`, o `eas update` empacota sempre com `--clear`, e o Metro começa apagando o
+cache ("Bundler cache is empty" no log da OTA). Ele faz isso porque o valor das `EXPO_PUBLIC_*` fica gravado nos módulos. O
+workflow empacota num passo próprio, com o mesmo ambiente e os mesmos argumentos (`eas env:exec` e `expo export`), põe essas
+variáveis na chave do cache e publica com `--skip-bundler`.
+
+Medido no run 51739436440, com os passos do workflow menos a publicação: 968 s sem cache, 170 s com ele e 171 s com um
+arquivo do core mudado. O cache tem 280 MB, 83 MB compactado. O pacote sem cache saiu com o mesmo sha256 do `expo export`
+direto (run 51718679618). Com cache, um sistema por vez, o resultado é byte a byte o mesmo. Com os dois juntos o sha256 pode
+variar, com ou sem cache: eles dividem a numeração dos módulos, e ela segue a ordem em que terminam; o conteúdo e as
+dependências dos 5.312 módulos do iOS e dos 5.401 do Android saíram iguais.
+
+A chave do Actions leva o que o Metro não vê: lock, `app.json`, configuração do Babel e do Metro e as `EXPO_PUBLIC_*`. O
+`restore-keys` exige o mesmo hash: cache de outra versão dos plugins daria módulo velho. A semana no fim da chave regrava o
+cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam refeitos em toda OTA.
 
 ## Ferramentas em resumo e marcas das próprias mensagens no celular (24/12/2026)
 
