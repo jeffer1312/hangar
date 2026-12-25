@@ -1218,17 +1218,19 @@ async fn run_with_ui(web_ui: Option<bool>, fail: bool) -> (Outcome, Machine, Vec
 
 #[tokio::test]
 async fn update_dist_is_fetched_after_prepare_and_before_the_machine_steps() {
-    let (outcome, machine, asked) = run_with_ui(None, false).await;
+    let (outcome, machine, asked) = run_with_ui(Some(true), false).await;
     assert_eq!(outcome, Outcome::Updated { version: NEW.into() });
     assert_eq!(asked, vec![(KEY.to_owned(), false)], "a chave do manifesto novo, antes do passo de máquina");
     assert!(machine.layout.hangar.join("ui").join(KEY).is_dir(), "baixada em ~/.hangar/ui");
 }
 
 #[tokio::test]
-async fn update_dist_is_not_fetched_with_the_web_ui_off() {
-    let (outcome, _machine, asked) = run_with_ui(Some(false), false).await;
-    assert_eq!(outcome, Outcome::Updated { version: NEW.into() });
-    assert!(asked.is_empty(), "{asked:?}");
+async fn update_dist_is_not_fetched_with_the_web_ui_off_or_never_chosen() {
+    for choice in [Some(false), None] {
+        let (outcome, _machine, asked) = run_with_ui(choice, false).await;
+        assert_eq!(outcome, Outcome::Updated { version: NEW.into() });
+        assert!(asked.is_empty(), "{choice:?}: {asked:?}");
+    }
 }
 
 #[tokio::test]
@@ -1315,7 +1317,7 @@ async fn update_unreadable_web_ui_choice_goes_to_the_diary_and_keeps_the_default
     job.ui = Some(&ui);
     job.diary_dir = Some(diary.clone());
     assert_eq!(run(&job, Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await, Outcome::Updated { version: NEW.into() });
-    assert_eq!(ui.asked.lock().unwrap().len(), 1, "o padrão é ligada");
+    assert!(ui.asked.lock().unwrap().is_empty(), "o padrão é desligada");
     let lines: String = std::fs::read_dir(&diary).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
     assert!(lines.contains("update_web_ui_unreadable"), "{lines}");
 }

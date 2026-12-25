@@ -57,7 +57,10 @@ try {
     Assert ($envFile -eq "$versao\backend\.env") 'checkout nao migrado: .env do backend'
 
     # --- Tela web: a da dist_key em ~\.hangar\ui, ou pendencia ---
+    . (Trecho 'function Tela-Web-Ligada' 'web_ui')
+    New-Item -ItemType Directory -Force -Path (Join-Path $casa '.hangar') | Out-Null
     $tela = Trecho 'if ($pacote) {' '$precisa = $false'
+    '{ "web_ui": true }' | Set-Content -Encoding ASCII (Join-Path $casa '.hangar\web-ui.json')
     $chave = 'a' * 64
     [IO.File]::WriteAllText((Join-Path $versao 'manifest.json'), "{`n  `"channel`": `"latest`",`n  `"dist_key`": `"$chave`",`n  `"version`": `"0.1.0.42`"`n}`n")
     $pacote = $true; $precisa = $true
@@ -73,6 +76,12 @@ try {
     Limpa; . $tela
     Assert ((Saida) -match 'tela web desligada' -and (Saida) -notmatch 'falha') 'tela: desligada nao e pendencia'
     Remove-Item (Join-Path $casa '.hangar\web-ui.json')
+    Limpa; . $tela
+    Assert ((Saida) -match 'tela web desligada') 'tela: sem escolha gravada fica desligada'
+    $pacote = $false; $precisa = $true; . $tela
+    Assert (-not $precisa) 'tela: desligada nao compila no checkout'
+    $pacote = $true
+    '{ "web_ui": true }' | Set-Content -Encoding ASCII (Join-Path $casa '.hangar\web-ui.json')
     '{}' | Set-Content -Encoding ASCII (Join-Path $versao 'manifest.json')
     Limpa; . $tela
     Assert ((Saida) -match 'falha tela web: .*sem dist_key') 'tela: manifesto sem dist_key vira pendencia'

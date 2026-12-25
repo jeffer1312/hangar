@@ -7,7 +7,7 @@ se o token for recusado ou se você removê-lo; sem nenhum servidor restante, o 
 
 ## Conectar ao servidor
 
-1. O backend imprime no boot um QR com URL + token (o mesmo do PWA, ver `docs/USAGE.md`).
+1. O backend imprime no boot um QR com URL + token (ver `docs/USAGE.md`).
 2. No app: **Escanear QR**, ou digitar a URL (`http://<ip-da-lan>:8765` ou o endereço Tailscale) e o token.
 3. O token fica no SecureStore do aparelho. Token recusado mostra a causa na tela de login;
    re-pareie pelo QR se ele foi trocado no servidor.
@@ -219,6 +219,6 @@ sem afirmar que toda regra compartilhável já foi extraída.
 - Voz/ditado dependem dos recursos de áudio configurados no servidor; sem eles, aparecem
   indisponíveis com o motivo.
 - iPhone: push só no app da App Store, a partir da 0.1.2; o IPA do SideStore não recebe.
-- Board, Canvas e navegador embutido são do desktop/PWA, não do app. O app tem terminal real
+- Board, Canvas e navegador embutido são do desktop, não do app. O app tem terminal real
   para sessões com terminal, com espelho disponível como alternativa explícita.
 - Situação de aceitação de cada entrega: `docs/analysis/2026-09-29-mobile-acceptance.md`.
