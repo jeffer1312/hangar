@@ -15,11 +15,10 @@ static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| re(r#"(?i)\b([a-z][a-z0-
 static AUTH_HEADER: LazyLock<Regex> = LazyLock::new(|| re(r#"(?i)(authorization):\s*(basic|bearer)\s+[^\s"'\\,;*]+"#));
 static BEARER: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\bBearer[ \t]+[A-Za-z0-9._~+/=-]+"));
 static JSON_SECRET: LazyLock<Regex> =
-    LazyLock::new(|| re(r#"(?i)"(password|token|secret|api_key|apikey|access_token|refresh_token|client_secret|authorization)"\s*:\s*"[^"*][^"]*""#));
-// Só nomes que são credencial de fato; `key=` sozinho pega `hotkey=ctrl` e afins.
-static KEY_VALUE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r#"(?i)\b(access_token|refresh_token|id_token|client_secret|api_key|apikey|cp_token|password|passwd|secret|token)=[^&\s'"\\,;*][^&\s'"\\,;]*"#)
-});
+    LazyLock::new(|| re(r#"(?i)"([\w-]*(?:api_?key|password|secret|token)|authorization)"\s*:\s*"[^"*][^"]*""#));
+// O prefixo faz parte do nome (`DB_PASSWORD`, `PGPASSWORD`); `key=` sozinho pega `hotkey=ctrl` e afins.
+static KEY_VALUE: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"(?i)\b([\w-]*(?:api_?key|passwd|password|secret|token))=[^&\s'"\\,;*][^&\s'"\\,;]*"#));
 static PREFIXED: LazyLock<Regex> = LazyLock::new(|| re(r"\b(sk-|glpat-|github_pat_|gh[pousr]_|xox[abpr]-|tskey-|hf_)[A-Za-z0-9_-]{8,}"));
 static AWS: LazyLock<Regex> = LazyLock::new(|| re(r"\bAKIA[0-9A-Z]{16}\b"));
 static JWT: LazyLock<Regex> = LazyLock::new(|| re(r"\beyJ[\w-]{8,}\.[\w-]+\.[\w-]*"));
@@ -68,8 +67,20 @@ mod tests {
     }
 
     #[test]
+    fn a_prefixed_name_is_still_a_credential() {
+        for name in ["DB_PASSWORD", "CP_AUTH_TOKEN", "PGPASSWORD", "accessToken", "OPENAI_API_KEY", "client-secret", "MYSQL_ROOT_PASSWD"] {
+            assert_eq!(scrub(&format!("export {name}=hunter2 && run")), format!("export {name}=*** && run"));
+        }
+        for name in ["DB_PASSWORD", "CP_AUTH_TOKEN", "accessToken", "OPENAI_API_KEY"] {
+            assert_eq!(scrub(&format!(r#"{{"{name}": "hunter2"}}"#)), format!(r#"{{"{name}":"***"}}"#));
+        }
+        let facts = r#"hotkey=ctrl · keyboard=abnt2 · max_tokens=4096 · tokenizer=bpe · secretaria=norte · {"hotkey": "ctrl", "max_tokens": "4096"}"#;
+        assert_eq!(scrub(facts), facts);
+    }
+
+    #[test]
     fn scrubbing_twice_changes_nothing() {
-        let once = scrub(&format!("{} password=x token=y Bearer zzz {{\"secret\": \"s\"}}", fake("sk-ant-"))).into_owned();
+        let once = scrub(&format!("{} password=x CP_AUTH_TOKEN=y Bearer zzz {{\"db_secret\": \"s\"}}", fake("sk-ant-"))).into_owned();
         assert_eq!(scrub(&once), once);
     }
 }
