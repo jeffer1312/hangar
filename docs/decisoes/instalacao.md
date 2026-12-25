@@ -15,14 +15,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   novo. O PR lista o que foi feito e o resultado de cada etapa; etapa não feita é item desmarcado
   e impede o merge. [Motivo](#atualização-real-antes-do-merge-17112026).
 - **O servidor só atende a API; a interface são os apps do computador e do celular.** Instalador, atualizador e pacote não
-  baixam nem compilam tela. O instalador, o guia e o site nunca mandam abrir o Hangar no navegador.
+  baixam nem compilam tela. O `/` responde 200 com um texto curto, e isso não muda: o Atualizar do checkout, inclusive o de
+  versões antigas, só aceita o servidor novo com 2xx ali (`system.rs`, `up`). O instalador, o guia e o site nunca mandam abrir o Hangar no navegador.
   [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
 - **O CI continua publicando o `frontend-dist.sha` e movendo a tag `dist-latest` a cada push na `main`, sem compilar tela.** A
   atualização automática do motor `git` só anda quando esse sha é o do topo da `main`, e a tag é a base do `git describe`
   da versão: tirar um dos dois para a atualização de quem está no git. Os arquivos da tela que já estão nas releases
   ficam, para servidor antigo. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
 - **A porta do front (`CP_FRONT_PORT`) é do `hangar-server`, na máquina migrada e no checkout, só com a API.** Há celular pareado
-  por ela. O servidor aposenta o serviço `hangar-frontend` ao subir; o instalador não cria o serviço, não grava a chave nova
+  por ela. O servidor aposenta o serviço `hangar-frontend` 3 min depois de pronto, fora da prova do Atualizar e do `deploy.sh`; o instalador não cria o serviço, não grava a chave nova
   nem apaga a que existe. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
 - **Instalador com portão de prova por etapa**: essencial que falha para na hora; extra opcional
   que falha entra na lista e o fim nunca diz "Pronto". Nada é dado como feito sem prova.
@@ -544,8 +545,8 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   tem `bin/`: o Rust vem do `~/.hangar/bin`, atualizado pelo `app.rust_release` do venv do checkout
   antes da troca no `on` e depois do `git pull` de cada atualização; falha é aviso e não para nada.
 - **A migração (`hangar-server migrate-package`) roda uma vez, fora do serviço, e se desfaz.**
-  Checkout editado, com arquivo novo, fora da `main` e da `beta`, sem upstream, à frente ou servido
-  pelo `vite` (`SERVE=preview`) vira modo desenvolvedor; o resto vira pacote do canal da branch
+  Checkout editado, com arquivo novo, fora da `main` e da `beta`, sem upstream ou à
+  frente vira modo desenvolvedor; o resto vira pacote do canal da branch
   (`beta` → `package-beta`, `main` → `package-latest`). Ela para o backend antes de mover os
   dados, registra cada efeito (`~/.hangar/migration.partial.json`, depois `migration.json`), desfaz
   tudo se falhar antes da prova e recusa rodar dentro do cgroup ou do Job do backend. `--undo`
@@ -605,7 +606,8 @@ responderia 404 com o interruptor ligado. No checkout não há o que baixar, e a
 o build. No checkout, um build antigo já presente é servido como está até a próxima atualização.
 
 O serviço antigo do front na 5173 (`hangar-frontend`) não é removido: ele também repassa a `/api`, e há `tailscale serve` e
-celular pareado apontando para ele. Continua no ar com o último build, que nada atualiza com a tela desligada.
+celular pareado apontando para ele. Continua no ar com o último build, que nada atualiza com a tela desligada. Isso mudou quando
+[a tela foi removida](frontend.md#a-tela-web-foi-removida-25122026).
 
 ## Temporários grandes fora da RAM (25/12/2026)
 

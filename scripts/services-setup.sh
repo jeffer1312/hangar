@@ -147,17 +147,16 @@ WantedBy=default.target
 EOF
 )"
 
-# O serviço da tela web (vite) não existe mais. O hangar-server atende a porta dele pelo CP_FRONT_PORT,
-# para quem pareou por ela: sem a chave no .env, a porta se perderia junto com a unit.
+# O serviço da tela web (vite) não existe mais, e o hangar-server o tira minutos depois de subir e atende a
+# porta dele pelo CP_FRONT_PORT, para quem pareou por ela. Aqui só a chave: tirar a unit agora, no gancho do
+# git pull, faria o deploy.sh antigo em voo rejeitar a versão e parar o servidor.
 if [[ -f "$SD_DIR/$FRONT" ]]; then
   if ! grep -qsE '^[[:space:]]*CP_FRONT_PORT=' "$ENV_FILE"; then
     if [[ -n "$(tail -c1 "$ENV_FILE" 2>/dev/null)" ]]; then echo >> "$ENV_FILE"; fi
     printf 'CP_FRONT_PORT=5173\n' >> "$ENV_FILE"
     MUDOU+=("$BACK")   # o servidor só lê o .env na subida
   fi
-  systemctl --user disable --now "$FRONT" 2>/dev/null || true
-  rm -f "$SD_DIR/$FRONT"
-  log "Removed $FRONT (o servidor assume a porta dela)"
+  log "$FRONT sai sozinho em alguns minutos (o servidor assume a porta dela)"
 fi
 
 systemctl --user daemon-reload

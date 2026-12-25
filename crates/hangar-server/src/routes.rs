@@ -1761,8 +1761,10 @@ pub(crate) fn outside_api(path: &str) -> bool {
 async fn without_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     if !outside_api(req.uri().path()) { return pass_any(State(st), ConnectInfo(peer), req).await; }
     if let Some(response) = crate::share::gate::preflight(&req) { return response; }
-    let mut response = crate::session_write::detail(StatusCode::NOT_FOUND, "web_ui_removed",
-        "o Hangar não tem mais tela no navegador: use o app do computador ou do celular", serde_json::json!({}));
+    const GONE: &str = "O Hangar não tem mais tela no navegador: use o app do computador ou do celular.";
+    // O Atualizar do checkout, inclusive o de versões antigas, só aceita o servidor novo com 2xx em `/`.
+    let mut response = if req.uri().path() == "/" && matches!(*req.method(), Method::GET | Method::HEAD) { GONE.into_response() }
+        else { crate::session_write::detail(StatusCode::NOT_FOUND, "web_ui_removed", GONE, serde_json::json!({})) };
     cors(req.headers(), response.headers_mut());
     response
 }

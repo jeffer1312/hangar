@@ -354,11 +354,15 @@ testes dela. Quem a tinha ligado a perde ao atualizar; a página guardada no nav
 O que fica, e por quê:
 
 - **`frontend/package.json`, sem código.** O Atualizar de servidor antigo no git roda `npm ci --workspace=@hangar/core
-  --workspace=frontend` já com o checkout novo; sem o workspace o comando falha e a versão volta atrás.
+  --workspace=frontend` já com o checkout novo; sem o workspace o comando falha e a versão volta atrás. O `preview` dele só
+  fica vivo: o `deploy.sh` antigo exige a unit `hangar-frontend` de pé para aceitar a versão.
+- **O `/` em 200.** O motor `git` prova o servidor novo por `GET /`. Com a tela só desligada ele respondia 404, e o
+  Atualizar de todo checkout voltava atrás.
 - **O `frontend-dist.sha` e a tag `dist-latest`.** A atualização automática do motor `git` só anda quando esse sha é o do
   topo da `main`, e a tag é a base do número de versão. O CI os publica a cada push, sem compilar tela.
 - **A porta do front (`CP_FRONT_PORT`).** O serviço antigo `hangar-frontend` também repassava a `/api`, e há celular
-  pareado por ele. O `hangar-server` aposenta o serviço e atende a porta, só com a API.
+  pareado por ele. O `hangar-server` atende a porta, só com a API, e aposenta o serviço 3 min depois de pronto: antes disso,
+  uma volta de versão deixaria a porta sem ninguém.
 - **Web push, as chaves dele e o que só a web usava em `packages/core` e `messages/`** saem num trabalho próprio.
 
 Nenhuma atualização real foi feita com esta versão até o registro desta entrada.

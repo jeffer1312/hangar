@@ -81,10 +81,10 @@ expect_line "checkout-rust: unit no hangar-server" "$UNIT" "ExecStart=\"$R/scrip
 # Checkout: o binário pode ser de antes do aviso ao systemd; fica simple.
 expect_line "checkout-rust: Type=simple" "$UNIT" "Type=simple"
 
-# Serviço de tela antigo: a unit sai e a porta dela fica no .env, de onde o servidor a assume.
+# Serviço de tela antigo: quem o tira é o servidor, depois; aqui a porta dele fica no .env.
 FRONT_LEGADO=1 sandbox front-legado 0
-[ -e "$H/.config/systemd/user/hangar-frontend.service" ] && flunk "front-legado: unit saiu" || pass "front-legado: unit saiu"
-expect_line "front-legado: serviço parado e desabilitado" "$S/calls" 'systemctl --user disable --now hangar-frontend.service'
+[ -e "$H/.config/systemd/user/hangar-frontend.service" ] && pass "front-legado: a unit fica para o servidor tirar" || flunk "front-legado: a unit fica para o servidor tirar"
+expect_no "front-legado: serviço não parado aqui" "$S/calls" 'hangar-frontend.service'
 expect_line "front-legado: porta gravada" "$R/backend/.env" 'CP_FRONT_PORT=5173'
 expect_line "front-legado: senha intacta" "$R/backend/.env" 'CP_AUTH_TOKEN=velho'
 expect_no "checkout-rust: sem serviço antigo, sem porta" "$ROOT/checkout-rust/repo/backend/.env" 'CP_FRONT_PORT'

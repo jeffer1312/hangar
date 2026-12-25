@@ -949,12 +949,14 @@ pub fn retire_front_command(windows: bool, checkout: &Path) -> String {
         && mv {unit} \"$HOME/.hangar/hangar-frontend.service.pre-pacote\" && systemctl --user daemon-reload; fi")
 }
 
-/// Na subida do servidor, em segundo plano: a unit ou tarefa que ainda existir só cairia e subiria sem
-/// parar, porque a tela que ela servia saiu do checkout, e no Windows seguraria a porta.
+/// Depois que o servidor fica pronto, em segundo plano: a unit ou tarefa que ainda existir não serve mais
+/// nada, e no Windows seguraria a porta. A espera cobre a prova do Atualizar e do `deploy.sh` antigos: o segundo exige a unit de pé, e uma volta de versão
+/// precisa dela.
 pub fn retire_front(home: PathBuf) {
     std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(180));
         let Some(root) = crate::install_root::root(&home) else { return };
-        let run = super::ShellRunner { timeout: Duration::from_secs(60) }.run(&retire_front_command(cfg!(windows), &root), &home);
+        let run = super::ShellRunner { timeout: Duration::from_secs(120) }.run(&retire_front_command(cfg!(windows), &root), &home);
         if run.code != Some(0) { tracing::warn!("o serviço do front (vite) não saiu e segue na porta dele: {}", run.output.trim()); }
     });
 }

@@ -1,10 +1,11 @@
 {
   "name": "frontend",
-  "//": "A tela web saiu; este workspace vazio fica porque o Atualizar de servidores antigos roda `npm ci --workspace=frontend` neste checkout e volta atrás se ele sumir.",
+  "//": "A tela web saiu; este workspace vazio fica porque o Atualizar de servidores antigos roda `npm ci --workspace=frontend` neste checkout e volta atrás se ele sumir. O preview só fica vivo: o deploy.sh antigo exige a unit hangar-frontend de pé, e o servidor novo a tira depois.",
   "private": true,
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "build": "node -e 0"
+    "build": "node -e 0",
+    "preview": "node -e \"setInterval(() => {}, 1e9)\""
   }
 }

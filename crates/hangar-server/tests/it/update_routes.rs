@@ -337,7 +337,7 @@ async fn update_notes_developer_mode_keeps_the_git_engine() {
 }
 
 /// A porta de quem servia a tela pelo `vite` (`CP_FRONT_PORT`) responde com as rotas do servidor, para o
-/// aparelho pareado por ela. Tela não há: o navegador leva o 404 que diz isso.
+/// aparelho pareado por ela. Tela não há: o navegador lê isso em `/`.
 #[tokio::test]
 async fn update_routes_front_port_answers_like_the_public_one_on_a_migrated_machine() {
     let home = tempfile::tempdir().unwrap();
@@ -394,8 +394,10 @@ async fn update_routes_front_port_answers_like_the_public_one_on_a_migrated_mach
     assert_eq!(status.status(), 200);
     assert_eq!(body(status).await["modo"], "pacote", "o dono pela porta do front é atendido pelo mesmo servidor");
     let page = client.get(format!("http://127.0.0.1:{front_port}/")).send().await.unwrap();
-    assert_eq!(page.status(), 404);
-    assert_eq!(body(page).await["detail"]["code"], "web_ui_removed");
+    assert_eq!(page.status(), 200, "o Atualizar do checkout prova o servidor novo por `/`");
+    let old_file = client.get(format!("http://127.0.0.1:{front_port}/index.html")).send().await.unwrap();
+    assert_eq!(old_file.status(), 404);
+    assert_eq!(body(old_file).await["detail"]["code"], "web_ui_removed");
     server.abort();
 }
 
