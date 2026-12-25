@@ -18,3 +18,4 @@ pub mod state;
 pub mod terminal_control;
 pub mod terminal_facts;
 pub mod terminal_input;
+pub mod update;

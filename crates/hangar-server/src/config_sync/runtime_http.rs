@@ -60,7 +60,7 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
             // A publicação sonda o `claude` por até 20 s: vai depois da resposta, na vez dela. Também na falha: a chave pode
             // ter sido gravada antes do que falhou, e a publicação lê o que ficou no disco.
             if values.contains_key("claude_function_hooks") {
-                runtime.spawn(super::plugin_publish::publish_for_state(state.clone()));
+                runtime.spawn(super::state::publish_plugin(state.clone()));
             }
             match applied {
                 Ok(value) => {

@@ -134,7 +134,7 @@ pub async fn handle(
     let saved = tokio::task::spawn_blocking(move || -> std::io::Result<(detect::Detection, Option<bool>)> {
         let choice = INSTALLER.save_choice(&hangar_dir, parsed.enabled, parsed.auto_update)?;
         if enabled {
-            detect::sync_agent_skills(&home);
+            super::sync_agent_skills(&home);
         }
         Ok((detect::detect(&home, &hangar_dir), choice))
     })

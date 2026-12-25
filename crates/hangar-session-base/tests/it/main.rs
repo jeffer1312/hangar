@@ -1,7 +1,8 @@
-//! Testes de integração da entrada do terminal, com multiplexador falso e de verdade.
+//! Testes de integração da entrada do terminal, com multiplexador falso e de verdade, e do executor de comandos.
 mod terminal_input;
 mod terminal_input_process;
 mod terminal_input_tmux;
+mod update_process;
 
 /// Nome para `--exact` neste executável: o caminho do módulo sem o prefixo do crate de teste.
 pub fn exact_name(module: &str, test: &str) -> String {

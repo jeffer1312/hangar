@@ -173,6 +173,8 @@ fn main() -> std::process::ExitCode {
     // Ainda sem threads: mexer no ambiente aqui é seguro, e as sessões não herdam o canal do systemd.
     let notifier = hangar_boot::notify::Notifier::from_lookup(|key| std::env::var(key).ok(), std::process::id());
     for key in ["NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID"] { unsafe { std::env::remove_var(key) } }
+    #[cfg(unix)]
+    if let Some((key, value)) = hangar_boot::locale::utf8_fix(|key| std::env::var(key).ok()) { unsafe { std::env::set_var(key, value) } }
     if args.is_empty() && let Err(code) = standalone() {
         return code;
     }

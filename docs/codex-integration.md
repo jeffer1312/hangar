@@ -14,7 +14,7 @@ pontuais e registra o que passou a gerenciar. A integração funciona sem o Code
 | `hangar-codex-tui` | Aguarda a reconciliação antes de abrir o app-server da sessão e a TUI; informa falhas sem impedir a abertura. |
 | Codex Desktop | Pode executar sua própria sincronização opcional, independente do Hangar. |
 
-O reconciliador fica em `crates/hangar-server/src/codex_setup/`. A abertura e o preparo de contas,
+O reconciliador fica em `crates/hangar-harness-setup/src/codex_setup/`. A abertura e o preparo de contas,
 o botão **Reconciliar agora** e a aplicação de configurações compartilhadas usam a mesma instância
 do serviço Rust. As rotas `/api/harness/codex/integracao` e `/sessao` publicam o estado e recebem
 os gatilhos; não há executor Python de reserva. Aplicar configurações agenda a integração, enquanto
@@ -45,7 +45,7 @@ está gravado. A conferência dos catálogos de plugins não depende desses port
 reinstalaria o plugin com a sessão aberta.
 
 Os hooks do próprio Hangar (`backend/hooks/`) não passam pelo importador: o hook de estado do
-Codex é instalado por `crates/hangar-server/src/harness_setup/codex_hooks.rs` na subida do servidor, como no Claude
+Codex é instalado por `crates/hangar-harness-setup/src/harness_setup/codex_hooks.rs` na subida do servidor, como no Claude
 e no Kimi, e os demais (prévia, AskUserQuestion, pareamento) são exclusivos do Claude. Numa
 máquina onde o instalador antigo escreveu o `hooks.json`, a primeira reconciliação remove
 exatamente as entradas registradas no espelho `~/.codex/.hangar-hooks.json` (com backup) e o

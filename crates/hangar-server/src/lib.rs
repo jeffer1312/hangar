@@ -624,13 +624,13 @@ mod tests {
 #[cfg(all(unix, test))]
 pub(crate) use hangar_core::terminal_process::write_test_executable;
 
+pub use hangar_harness_setup::cliproxy_config;
 pub mod codex_setup;
 pub mod codex_tui;
 
 pub mod harness_setup;
 pub mod provider_hooks;
 
-pub mod cliproxy_config;
 pub use hangar_core::value_coercion;
 pub use hangar_core::http_contract;
 pub use hangar_core::http_cors;

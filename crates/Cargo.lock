@@ -1974,6 +1974,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-harness-setup"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures-util",
+ "hangar-accounts-service",
+ "hangar-antigravity",
+ "hangar-api",
+ "hangar-claude-statusline",
+ "hangar-cliproxy-setup",
+ "hangar-codex",
+ "hangar-codex-account-sync",
+ "hangar-codex-instructions",
+ "hangar-computer-control-setup",
+ "hangar-config-bundle",
+ "hangar-core",
+ "hangar-costs",
+ "hangar-harness-hooks",
+ "hangar-jev-aux-usage",
+ "hangar-memory",
+ "hangar-opencode",
+ "hangar-optional-skills",
+ "hangar-placement",
+ "hangar-registration",
+ "hangar-session-base",
+ "hangar-terminal-launch",
+ "hangar-workspace",
+ "num-bigint 0.5.1",
+ "proptest",
+ "regex",
+ "reqwest",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "hangar-hide-children"
 version = "0.1.0"
 dependencies = [
@@ -2856,11 +2902,9 @@ dependencies = [
  "hangar-claude-statusline",
  "hangar-cliproxy-setup",
  "hangar-codex",
- "hangar-codex-account-sync",
  "hangar-codex-instructions",
  "hangar-codex-transfer",
  "hangar-computer-control-setup",
- "hangar-config-bundle",
  "hangar-connect",
  "hangar-connect-client",
  "hangar-connectors",
@@ -2877,6 +2921,7 @@ dependencies = [
  "hangar-guest-accounts",
  "hangar-guest-schema",
  "hangar-harness-hooks",
+ "hangar-harness-setup",
  "hangar-hide-children",
  "hangar-history-cli",
  "hangar-http-file",

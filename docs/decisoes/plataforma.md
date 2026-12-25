@@ -670,7 +670,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `jev_endpoint` e `jev_model` no `runtime_config`; no ambiente `TYPESAFE_API_KEY`, `JEV_ENDPOINT`
   e `JEV_MODEL`, já resolvidos. Não existe chave do Jev só para o Computer Use. A regra do destino
   (chave `sk-or-` ou endereço do OpenRouter) tem cinco cópias que mudam juntas: `destination` em
-  `crates/hangar-voice/src/jev.rs`, `jev::destination` em
+  `crates/hangar-core/src/llm_url.rs`, `jev::destination` em
   `desktop-native/src/app/server_config.rs`, `destinoDoJev` em `shell/jev_objetivo.cjs` (só o CLI
   fora de sessão), `jev_destination` de `runtime/codex_launch.rs` (ambiente do Codex que o Rust
   lança) e `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração
@@ -8507,8 +8507,9 @@ parte dos crates de baixo, então a diferença de tempo não é só da divisão.
 
 **Colunas do tmux pedem idioma UTF-8 (24/12/2026).** Sem `UTF-8` em `LC_ALL`, `LC_CTYPE` ou `LANG`, o tmux (visto no 3.4 e no
 3.8a) escreve `_` no lugar da tabulação, e quem separa as colunas por ela não acha nada. `hangar-terminal-pty` chama o tmux com
-`-u`, como o controle do terminal já fazia. Comando novo que lê colunas usa `-u` no Unix; os leitores antigos, como o de
-`hangar-pane-list`, ainda dependem do idioma do serviço.
+`-u`, como o controle do terminal já fazia. Para os outros leitores (lista de sessões, envio, religação), o servidor garante o
+idioma ao subir: `hangar_boot::locale` põe `LC_CTYPE` (ou `LC_ALL`, se for ela que vence) quando nenhuma das três traz UTF-8.
+Teste que fala com o tmux de verdade usa `-u`, porque não passa pela partida.
 
 **A base da sessão (24/12/2026).** `hangar-session-base` (30.007 linhas, com testes) leva o que a lista, as contas e o
 `runtime` usam em comum: processos e panes, a descoberta e os fatos da lista, os sidecars, o registro da abertura, o cano, a
@@ -8532,10 +8533,27 @@ servidor os reexporta no mesmo caminho.
   está livre.
 - Ficaram no servidor as rotas (`accounts/*_routes.rs`, `accounts/http.rs`, `engines/routes.rs`, `engines/model_http.rs`,
   `provider_models/routes.rs`), `accounts/release.rs`, que encerra sessões, a instalação do CLIProxy, o OpenCode de
-  `provider_models/` e a implementação de `CodexSetup` (`codex_setup/account_prepare.rs`).
+  `provider_models/`. A implementação de `CodexSetup` foi depois para o `hangar-harness-setup`.
 - As travas, os caches e as recusas em memória (`static`) existem só nesse crate. Módulo de conta novo entra nele, nunca numa
   cópia no servidor.
 - O `warn_module` conta o aviso pelo módulo de dentro (`hangar_accounts_service::engines::store` → `engines`).
+
+**O preparo dos agentes (24/12/2026).** `hangar-harness-setup` (18.670 linhas de Rust, com testes) leva `harness_setup/`
+(hooks, skills, instruções, barra, saúde, conserto e instalação dos harnesses), `codex_setup/` (a integração do Codex e o preparo das
+contas dele), `config_sync/` (o `RuntimeConfig` e a configuração compartilhada), a chave do CLIProxy e a escolha do Ardia. Os módulos
+mantêm o nome, e o servidor os reexporta no mesmo caminho.
+
+- As sessões vivas respondem pelo `AccountRuntime` das contas. O `RuntimeConfig` lê o servidor pelo trait `SettingsSource`
+  (`config_sync/runtime.rs`), com o ambiente das contas e os ajustes da subida; `RuntimeConfig::from_state(&st)` continua valendo.
+- Ficaram no servidor as rotas (`harness_setup/{http,routing}.rs`, `codex_setup/{options_http,personal_hooks_http}.rs`,
+  `config_sync/{http,apply_http,runtime_http}.rs`), o serviço único do Codex preso ao `AppState` (`codex_setup/service_binding.rs`) e o
+  pós-aplicar com a publicação do plugin (`config_sync/state.rs`).
+- As travas, os caches e a vez das escritas (`static`) existem só nesse crate: escritor novo de `settings.json`, `hooks.json` ou
+  `runtime-config.json` entra nele, nunca numa cópia no servidor.
+- Desceram junto o executor de comandos com prazo (`hangar_session_base::update::process`), o limpador do relatório
+  (`hangar_core::scrub`), a divisão da linha de comando (`hangar_core::command_line`) e o destino do Jev (`hangar_core::llm_url`), que o
+  `hangar-voice` reexporta: depender dele traria o WebRTC para o preparo.
+- O `warn_module` conta o aviso pelo módulo de dentro (`hangar_harness_setup::config_sync::jev_startup` → `config_sync`).
 
 No Assistente ficou no servidor a ponte com as tools (`mcp.rs`, `http.rs`) e a ligação por voz (`call/`). O nó que falta é
 `runtime`, `list`, `session_open`, `session_write` e `state`, que todos os recursos usam.

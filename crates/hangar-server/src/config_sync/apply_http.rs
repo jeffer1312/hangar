@@ -212,7 +212,7 @@ async fn work(
         .as_ref()
         .map(|config| crate::orchestration::truthy(&config.get("codex_sync")))
         .unwrap_or(true);
-    let actions = super::after::NativeActions {
+    let actions = super::state::NativeActions {
         state,
         repo: result.context.roots.hangar.clone().into(),
     };

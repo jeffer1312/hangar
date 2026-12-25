@@ -3,10 +3,7 @@
 use serde_json::{Value, json};
 use std::{sync::Mutex, time::Duration};
 
-pub const TYPESAFE_URL: &str = "https://api.typesafe.ai/v1/systemone";
-pub const TYPESAFE_MODEL: &str = "jev-latest";
-pub const OPENROUTER_URL: &str = "https://openrouter.ai/api/alpha/decisions";
-pub const OPENROUTER_MODEL: &str = "~typesafe/jev-latest";
+pub use hangar_core::llm_url::{OPENROUTER_MODEL, OPENROUTER_URL, TYPESAFE_MODEL, TYPESAFE_URL, destination, is_openrouter};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 /// Troca e ação de tela fazem o que a pessoa pediu e se desfazem com outra fala. Acima destes limites o Jev age sozinho
@@ -22,25 +19,6 @@ pub const ACTION_SURE: f64 = 0.7;
 pub struct Config { pub key: String, pub url: String, pub model: String }
 
 fn text(value: &Value) -> Option<String> { value.as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned) }
-
-pub fn is_openrouter(key: &str, endpoint: Option<&str>) -> bool {
-    match endpoint.map(str::trim).filter(|v| !v.is_empty()) {
-        Some(endpoint) => endpoint.contains("openrouter.ai"),
-        None => key.trim().starts_with("sk-or-"),
-    }
-}
-
-/// Endereço e modelo efetivos, pela regra do destino que o CLAUDE.md lista com as outras cópias. No
-/// OpenRouter, `typesafe/jev-latest` ganha o `~` do apelido, sem o qual ele responde "does not exist".
-pub fn destination(key: &str, endpoint: Option<&str>, model: Option<&str>) -> (Option<String>, Option<String>) {
-    let (endpoint, model) = (endpoint.map(str::trim).filter(|v| !v.is_empty()), model.map(str::trim).filter(|v| !v.is_empty()));
-    if is_openrouter(key, endpoint) {
-        let mut model = model.unwrap_or(OPENROUTER_MODEL).to_owned();
-        if model.starts_with("typesafe/") && model.ends_with("-latest") { model.insert(0, '~'); }
-        return (Some(endpoint.unwrap_or(OPENROUTER_URL).to_owned()), Some(model));
-    }
-    (Some(endpoint.unwrap_or(TYPESAFE_URL).to_owned()), Some(model.unwrap_or(TYPESAFE_MODEL).to_owned()))
-}
 
 /// O que a tela do Jev grava no servidor (`runtime-config.json`), senão o ambiente.
 pub fn config_from(runtime: &Value, settings_env: &Value, env_key: Option<String>) -> Option<Config> {
