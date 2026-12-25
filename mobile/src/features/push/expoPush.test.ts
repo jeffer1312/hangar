@@ -100,20 +100,27 @@ describe('registerExpoPush', () => {
     expect(await devicePushState()).toBe('off');
     h.permission = 'undetermined';
     expect(await devicePushState()).toBe('ask');
-    h.deviceToken.mockRejectedValueOnce(new Error('sem conexão com o serviço de push'));
-    expect(await devicePushState()).toBe('ask');
   });
 
   it('iOS sem o entitlement (SideStore) não pede permissão nem insiste na volta', async () => {
     h.os = 'ios';
     const refused = new Error('nenhuma string de direito “aps-environment” válida encontrada para o aplicativo');
-    h.deviceToken.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused);
+    h.deviceToken.mockRejectedValueOnce(refused);
     h.permission = 'undetermined';
-    expect(await devicePushState()).toBe('unsupported');
     expect(await registerExpoPush([casa])).toBe('unsupported');
     expect(h.request).not.toHaveBeenCalled();
     expect(h.getToken).not.toHaveBeenCalled();
     expect(await retryExpoPushIfDenied([casa])).toBeNull();
+    expect(await devicePushState()).toBe('unsupported');
+    h.permission = 'granted';
+    expect(await devicePushState()).toBe('unsupported');
+  });
+
+  it('iOS com a permissão negada não consulta a Apple', async () => {
+    h.os = 'ios';
+    h.permission = 'denied';
+    expect(await registerExpoPush([casa])).toBe('denied');
+    expect(h.deviceToken).not.toHaveBeenCalled();
   });
 
   it('permissão negada não busca token', async () => {
@@ -131,10 +138,13 @@ describe('registerExpoPush', () => {
     expect(h.subscribe).toHaveBeenCalledWith(work, 'ExponentPushToken[abc]', 'pt');
   });
 
-  it('falha num servidor não impede o outro, mas a rodada conta como falha', async () => {
+  it('falha num servidor não impede o outro, e a volta ao app tenta de novo', async () => {
     h.subscribe.mockImplementation(async (s: { id: string }) => { if (s.id === 'casa') throw new Error('404'); });
-    expect(await registerExpoPush([casa, work])).toBe('failed');
+    expect(await registerExpoPush([casa, work])).toBe('partial');
+    expect(await devicePushState()).toBe('on');
     expect(h.subscribe).toHaveBeenCalledWith(work, 'ExponentPushToken[abc]', 'pt');
+    h.subscribe.mockReset();
+    expect(await retryExpoPushIfDenied([casa, work])).toBe('registered');
   });
 
   it('nenhum servidor aceitou (ou lista vazia) é falha, não registro', async () => {

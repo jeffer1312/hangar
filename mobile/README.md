@@ -116,12 +116,12 @@ build identifica o HEAD e, sozinho, não identifica alterações locais enviadas
   mantém a atualização por cima. Não há keystore no repositório; não gere outro.
 - **iOS**: precisa de conta Apple Developer ligada ao projeto EAS, certificado de distribuição e
   perfil ad hoc com o UDID de cada iPhone (`eas device:create`). Criar essas credenciais exige
-  login Apple interativo: `(cd mobile && eas credentials --platform ios)`, ou o `eas build` acima
+  login Apple interativo: `(cd mobile && EXPO_NO_CAPABILITY_SYNC=1 eas credentials --platform ios)`, ou o `eas build` acima
   sem `--non-interactive`. Aparelho fora do perfil não instala.
 - **Push no iOS**: a chave APNs `3UAGTDY78J` está no EAS, ligada ao `com.hangar.mobile`, e a cópia fica em
   `~/.config/hangar/`. O primeiro build `production` com push precisa entrar na conta Apple (ou da chave da API do
   App Store Connect) para ligar Push Notifications no App ID e gerar outro perfil de provisionamento; com o perfil
-  antigo a assinatura falha. Build iOS de outro perfil leva `EXPO_NO_CAPABILITY_SYNC=1`, senão desliga o push da loja
+  antigo a assinatura falha. Build ou `eas credentials` do iOS em outro perfil leva `EXPO_NO_CAPABILITY_SYNC=1`, senão desliga o push da loja
   ([motivo](../docs/decisoes/frontend.md#push-no-iphone-só-no-build-da-app-store-25122026)).
 
 `npx expo export` só prova o bundle JS; não substitui a compilação nativa nem conta como APK.

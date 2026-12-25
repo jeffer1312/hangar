@@ -12,8 +12,8 @@ import { getLocale } from '@hangar/core/src/paraglide/runtime';
 // Convite (token de convidado), desligado e entrada montada para par externo não recebem push do dono.
 const pushable = (s: Server) => isOwnMachine(s) && !s.disabled;
 
-// 'failed' = nenhum servidor aceitou o token (ou nem houve token): a volta ao app tenta de novo.
-type PushResult = 'registered' | 'denied' | 'unsupported' | 'failed';
+// 'failed' = nenhum servidor aceitou o token (ou nem houve token); 'partial' = só alguns. Nos dois, a volta ao app tenta de novo.
+type PushResult = 'registered' | 'partial' | 'denied' | 'unsupported' | 'failed';
 let lastResult: PushResult | null = null;
 let inflight: Promise<PushResult> | null = null;
 let pending: Server[] | null = null;
@@ -24,7 +24,7 @@ export function registerExpoPush(servers: Server[]): Promise<PushResult> {
 
 /** Volta dos ajustes do sistema: quem negou e depois liberou precisa mandar o token agora. */
 export async function retryExpoPushIfDenied(servers: Server[]): Promise<PushResult | null> {
-  if (lastResult !== 'denied' && lastResult !== 'failed') return null;
+  if (lastResult !== 'denied' && lastResult !== 'failed' && lastResult !== 'partial') return null;
   // Quem negou não é perguntado a cada volta; na falha, a pergunta pode nem ter aparecido ainda.
   return run(servers, lastResult === 'failed');
 }
@@ -77,23 +77,24 @@ async function iosDeviceToken(): Promise<Notifications.DevicePushToken | null> {
   }
 }
 
-/** 'ask' = o sistema ainda não perguntou; 'failed' = permitido, mas alguma máquina não registrou; 'unsupported' = iPhone com binário assinado sem push (SideStore). */
+/** 'ask' = o sistema ainda não perguntou; 'failed' = permitido, mas nenhuma máquina registrou; 'unsupported' = iPhone com binário assinado sem push (SideStore). */
 export type DevicePushState = 'on' | 'off' | 'ask' | 'failed' | 'unsupported';
 export async function devicePushState(): Promise<DevicePushState> {
   const { status } = await Notifications.getPermissionsAsync();
-  if (status === 'granted') {
-    await inflight?.catch(() => {});
-    return lastResult === 'failed' ? 'failed' : 'on';
-  }
-  if (status === 'denied') return 'off';
-  // Sem resposta da Apple não se sabe se falta suporte: a linha oferece ativar, e a falha aparece ali.
-  const refused = Platform.OS === 'ios' && await iosDeviceToken().then((token) => token === null, () => false);
-  return refused ? 'unsupported' : 'ask';
+  if (lastResult === 'unsupported') return 'unsupported';
+  if (status === 'granted') return lastResult === 'failed' ? 'failed' : 'on';
+  return status === 'denied' ? 'off' : 'ask';
+}
+
+/** Fim da rodada em curso, dê certo ou não: o estado do aparelho pode ter mudado. */
+export function pushRoundSettled(): Promise<void> {
+  return inflight ? inflight.then(() => {}, () => {}) : Promise.resolve();
 }
 
 async function register(servers: Server[], ask: boolean): Promise<PushResult> {
   let { status } = await Notifications.getPermissionsAsync();
-  if (status !== 'granted' && !ask) return 'denied';
+  // No iOS a recusa é definitiva até a pessoa mudar nos ajustes: nem consulta a Apple.
+  if (status !== 'granted' && (!ask || (Platform.OS === 'ios' && status === 'denied'))) return 'denied';
   // Antes de perguntar: quem não pode receber push não vê a pergunta do sistema.
   const devicePushToken = Platform.OS === 'ios' ? await iosDeviceToken() : undefined;
   if (devicePushToken === null) return 'unsupported';
@@ -110,8 +111,9 @@ async function register(servers: Server[], ask: boolean): Promise<PushResult> {
   // Servidor fora do ar não impede os outros; a falha de cada um já vai ao diário pelo apiFetch.
   const results = await Promise.allSettled(servers.filter(pushable).map((s) =>
     subscribeExpoPushForServer(s, token, locale)));
-  // Um servidor recusado precisa cair no retry; só tudo aceito (e ao menos um) é registro.
-  return results.length > 0 && results.every((r) => r.status === 'fulfilled') ? 'registered' : 'failed';
+  const accepted = results.filter((r) => r.status === 'fulfilled').length;
+  if (accepted === 0) return 'failed';
+  return accepted === results.length ? 'registered' : 'partial';
 }
 
 /** Muda quando o registro precisa ser refeito: servidor entrou ou saiu, foi renomeado, ou o idioma mudou. */

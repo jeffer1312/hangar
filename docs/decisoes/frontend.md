@@ -2853,7 +2853,7 @@ cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam
   15 s; sem ele a rodada ficava presa e nada era tentado de novo.
 - **Som.** No Android o som é do canal; no iOS o aviso sem `sound` chega mudo. Por isso o servidor manda `sound: default` a todos.
 - **Outros perfis desligariam o push da loja.** O App ID é um só, e a `eas-cli` desliga a capacidade que não vê nos entitlements:
-  build iOS `preview` ou `development` leva `EXPO_NO_CAPABILITY_SYNC=1`.
+  `eas build` e `eas credentials` do iOS em `preview` ou `development` levam `EXPO_NO_CAPABILITY_SYNC=1`.
 - **`native-9` mantido.** O JS novo roda no binário antigo e só mostra "indisponíveis". Subir o runtime cortaria a OTA de quem já
   tem o app, nas duas plataformas. A versão visível foi a 0.1.2 porque a 0.1.1 já está publicada e a Apple fecha a versão aprovada.
 - **Chave APNs.** `3UAGTDY78J` ("Hangar Push"), só de produção e só para `com.hangar.mobile`, ligada ao projeto no EAS. O time já

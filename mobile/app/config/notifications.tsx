@@ -6,7 +6,7 @@ import { Box, Chip, ConfigRow, Disclosure, Muted, RowShell, ServerConfigPage, us
 import { Pill } from '../../src/features/config/PageHeader';
 import { useServerConfig } from '../../src/features/config/serverConfig';
 import { useSettingsColors } from '../../src/features/config/colors';
-import { devicePushState, openNotificationSettings, registerExpoPush, type DevicePushState } from '../../src/features/push/expoPush';
+import { devicePushState, openNotificationSettings, pushRoundSettled, registerExpoPush, type DevicePushState } from '../../src/features/push/expoPush';
 import { reportPushError } from '../../src/features/push/reportPushError';
 import { useServers } from '../../src/stores/servers';
 import { toast } from '../../src/ui/Toast';
@@ -26,7 +26,11 @@ export default function Notifications() {
 /** Permissão do aparelho, relida ao voltar dos ajustes do sistema. */
 function DevicePush() {
   const [state, setState] = useState<DevicePushState | null>(null);
-  const read = useCallback(() => { devicePushState().then(setState, () => setState('off')); }, []);
+  const read = useCallback(() => {
+    const show = () => { devicePushState().then(setState, () => setState('off')); };
+    show();
+    void pushRoundSettled().then(show);
+  }, []);
   useEffect(() => {
     read();
     const sub = AppState.addEventListener('change', (next) => { if (next === 'active') read(); });
