@@ -139,6 +139,7 @@ export * from './orgs';
 export * from './webhooks';
 export * from './apiKeys';
 export * from './openCodeModels';
+export * from './openCodeOffers';
 export * from './modelPicker';
 export * from './openCodeProviders';
 export * from './memoryVideo';

@@ -3,6 +3,7 @@ import { fold } from './accountsList';
 import type { AgentAccount, AgentPending } from './agentModels';
 import { OPENCODE_CREDENTIAL } from './api';
 import { providerName } from './format';
+import type { ModelOffer } from './openCodeOffers';
 import type { SessionInfo } from './types';
 
 /** Uma linha do seletor. `group` é o provedor do modelo no agente que tem mais de um; id vazio é o "Padrão". */
@@ -13,6 +14,7 @@ export interface PickerRow {
   hint?: string;
   group?: string;
   free?: boolean;
+  offer?: ModelOffer | null;
   selected?: boolean;
   disabled?: boolean;
 }
@@ -72,7 +74,8 @@ export function agentPickerRows(accounts: readonly AgentAccount[], agents: reado
     if (!agents.includes(provider)) continue;
     for (const model of models) {
       const key = `${provider}:${model.id}`;
-      if (!rows.has(key)) rows.set(key, { agent: provider, id: model.id, label: model.name, group: PROVIDER_LISTS.has(provider) ? label : undefined });
+      if (!rows.has(key)) rows.set(key, { agent: provider, id: model.id, label: model.name, group: PROVIDER_LISTS.has(provider) ? model.offer?.provider_name ?? label : undefined,
+        ...(model.offer ? { free: model.offer.free, offer: model.offer } : {}) });
     }
   }
   return [...rows.values()];
