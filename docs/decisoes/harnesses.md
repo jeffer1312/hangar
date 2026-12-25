@@ -4651,7 +4651,7 @@ lines]`, sem o conteúdo. O Claude tem guardado próprio no Ctrl+S, medido no me
   novo e perde o A.
 
 Daí as regras do escritor (`stash_draft`/`settle_draft`/`submit` em
-`crates/hangar-server/src/terminal_input.rs`): rascunho com marca de guardado já presente adia
+`crates/hangar-session-base/src/terminal_input.rs`): rascunho com marca de guardado já presente adia
 com `composer_busy` sem tecla nenhuma; Ctrl+S sem efeito (CLI sem guardado) também adia, com o
 rascunho intacto. Depois do Enter o composer não fica vazio (o rascunho volta na hora): prova o
 envio a marca sumir com o composer igual ao rascunho guardado; com guardado alheio, de conteúdo

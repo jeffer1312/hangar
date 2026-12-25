@@ -271,7 +271,7 @@ diverge, vale a `rust-crate-architecture`.
 ### Issue tracker
 
 Markdown versionado, não GitHub Issues: spec em `docs/specs/`, tickets como Tasks de um plano em
-`docs/planos/` — que é de onde `crates/hangar-server/src/list/plan.rs` lê a barra de progresso e de
+`docs/planos/` — que é de onde `crates/hangar-session-base/src/list/plan.rs` lê a barra de progresso e de
 onde `skills/orquestrar` recorta a Task do executor. Os dois também leem `docs/superpowers/plans/`,
 a pasta padrão do plugin Superpowers. O formato de `### Task N:`
 e `- [ ] **Step N: …**` é casado por regex e não é livre. Ver

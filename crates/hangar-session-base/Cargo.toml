@@ -1,0 +1,80 @@
+[package]
+name = "hangar-session-base"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+# `CanoConnection::from_stream` e `list::facts::notes_for`, que os testes do servidor também usam.
+test-support = ["hangar-core/test-support"]
+
+# Mesmas features do hangar-server: sem elas o target guarda outra cópia de cada dependência.
+[dependencies]
+hangar-agy-live.workspace = true
+hangar-antigravity.workspace = true
+hangar-api.workspace = true
+hangar-archive-resume.workspace = true
+hangar-bench-isolation.workspace = true
+hangar-claude-engine.workspace = true
+hangar-claude-p.workspace = true
+hangar-codex.workspace = true
+hangar-conversation-transfer.workspace = true
+hangar-core.workspace = true
+hangar-costs.workspace = true
+hangar-delegation.workspace = true
+hangar-group-store.workspace = true
+hangar-interaction-policy.workspace = true
+hangar-interactions.workspace = true
+hangar-memory.workspace = true
+hangar-mods.workspace = true
+hangar-opencode.workspace = true
+hangar-orq.workspace = true
+hangar-other-terminal-policy.workspace = true
+hangar-pane-list.workspace = true
+hangar-plugin-state.workspace = true
+hangar-psmux.workspace = true
+hangar-runtime-queue.workspace = true
+hangar-session-open-policy.workspace = true
+hangar-telemetry-marks.workspace = true
+hangar-terminal-launch.workspace = true
+hangar-terminal-monitor.workspace = true
+hangar-terminal-shadow.workspace = true
+hangar-transcript.workspace = true
+hangar-usage-diary.workspace = true
+hangar-workspace.workspace = true
+axum = { workspace = true, features = ["matched-path"] }
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+# Reduz a imagem que vai ao modelo; mesma versão e features do hangar-server.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+indexmap.workspace = true
+memchr.workspace = true
+num-bigint.workspace = true
+regex.workspace = true
+ring.workspace = true
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+sha1_smol.workspace = true
+# Processos fora do Linux (`list/procs.rs`; no Linux o leitor é o /proc).
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Wdk_System_SystemInformation", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+hangar-core = { workspace = true, features = ["test-support"] }
+hangar-pane-list = { workspace = true, features = ["test-support"] }
+hangar-telemetry.workspace = true
+hangar-terminal-launch = { workspace = true, features = ["test-support"] }
+proptest.workspace = true
+# Relógio pausado nos testes de permissão e de captura.
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true

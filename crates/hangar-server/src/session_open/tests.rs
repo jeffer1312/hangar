@@ -1600,7 +1600,7 @@ fn the_claude_pane_is_the_expected_one() {
         let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &roots, bridge: Some(&bridge), bridge_key: &"a".repeat(32),
             runtime_config: &runtime, server_env: &Default::default(), settings: Some(&settings).filter(|s| !s.is_null()),
             settings_file: None, read_only: read_only.as_deref(), windows: false, initial_prompt: None, engine_route: None, resume: false, allow_bypass: false };
-        let ours = terminal::new_session_argv(&terminal::tests::machine_at("<ROOT>/home/.claude"), &claude::pane(&spec, "<uuid:1>", &ctx));
+        let ours = terminal::new_session_argv(&hangar_terminal_launch::test_support::machine_at("<ROOT>/home/.claude"), &claude::pane(&spec, "<uuid:1>", &ctx));
         // O comando de dentro do `sh -c` do só leitura também é comparado por palavra. Diferença aceita: o
         // Rust abre com `exec` (no dash o shell ficava de pai do agente).
         let inner = |words: Vec<String>| words.iter().enumerate()
@@ -1612,7 +1612,7 @@ fn the_claude_pane_is_the_expected_one() {
         let (env, words) = launched_pane(&python);
         let words = inner(words);
         let (our_env, _) = launched_pane(&ours);
-        let our_words = inner(shell_words(&terminal::tests::undo_not_inherited(ours.last().unwrap())));
+        let our_words = inner(shell_words(&hangar_terminal_launch::test_support::undo_not_inherited(ours.last().unwrap())));
         assert_eq!(our_env, env, "{name}: -e");
         assert_eq!(our_words, words, "{name}: comando");
         compared += 1;
@@ -1639,7 +1639,7 @@ fn the_pi_omp_and_kimi_panes_are_the_expected_ones() {
         let ctx = agents::AgentContext { home: std::path::Path::new("/r/home"), server_env: &Default::default(), runtime_config: &runtime,
             read_only: None, windows: false };
         let pane = agents::pane(&spec, agents::Conversation::New("<uuid:1>"), &ctx).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let ours = terminal::new_session_argv(&terminal::tests::machine_at("<ROOT>/home/.claude"), &pane);
+        let ours = terminal::new_session_argv(&hangar_terminal_launch::test_support::machine_at("<ROOT>/home/.claude"), &pane);
         let (mut env, mut words) = launched_pane(&python);
         let at = words.iter().position(|w| w == agent).unwrap();
         let first = (0..at).rev().take_while(|&i| words[i].contains('=')).last().unwrap_or(at);
@@ -1658,7 +1658,7 @@ fn the_pi_omp_and_kimi_panes_are_the_expected_ones() {
         let sessions = agents::omp_agent_dir(home, &Default::default(), profile).join("sessions");
         let omp_dir = format!("{}{}", sessions.join(slug(&spec.cwd)).display(), std::path::MAIN_SEPARATOR);
         let relative: Vec<String> = sessions.strip_prefix(home).unwrap().iter().map(|c| c.to_string_lossy().into_owned()).collect();
-        let our_words: Vec<String> = shell_words(&terminal::tests::undo_not_inherited(ours.last().unwrap())).into_iter()
+        let our_words: Vec<String> = shell_words(&hangar_terminal_launch::test_support::undo_not_inherited(ours.last().unwrap())).into_iter()
             .map(|w| match &tail {
                 Some(tail) => w.replace(&omp_dir, &format!("<ROOT>/home/{}/-<ROOT_SANITIZED>-{tail}/", relative.join("/"))),
                 None => w,
@@ -1968,7 +1968,7 @@ fn a_tilde_folder_is_absolute_everywhere_in_the_launch() {
     assert_eq!(spec.cwd, absolute);
     let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
         server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: None, resume: false, allow_bypass: false };
-    let argv = terminal::new_session_argv(&terminal::tests::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
+    let argv = terminal::new_session_argv(&hangar_terminal_launch::test_support::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
     assert_eq!(argv[argv.iter().position(|a| a == "-c").unwrap() + 1], absolute);
     let transcript = claude::transcript(&spec, "sid", &home.join(".claude/projects"));
     assert_eq!(transcript.parent().unwrap().file_name().unwrap().to_string_lossy(), hangar_workspace::worktrees::sanitize_cwd(&absolute));
@@ -1990,7 +1990,7 @@ fn claude_terminal_argv(extra: Value, resume: bool) -> (SessionSpec, Vec<String>
     let spec = resolve::resolve_open(&request, &OWNER, &local_facts(&home, &runtime)).unwrap().spec;
     let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
         server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: None, resume, allow_bypass: false };
-    let argv = terminal::new_session_argv(&terminal::tests::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
+    let argv = terminal::new_session_argv(&hangar_terminal_launch::test_support::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
     (spec, argv)
 }
 

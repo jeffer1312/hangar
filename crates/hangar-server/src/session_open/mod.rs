@@ -1,6 +1,7 @@
 //! Abertura de sessão única: `SessionOpenRequest` (o pedido no fio, o `CreateBody` do Python mais
 //! `inherit`) → `resolve_open()` → `SessionSpec` (tudo decidido, gravado por sessão). Reabrir é o
 //! spec gravado ⊕ `SessionChange`. Spec: `docs/specs/2026-10-15-unified-session-open.md`.
+pub use hangar_session_base::session_open::{record, terminal};
 pub mod adopt;
 pub mod agents;
 pub mod archive;
@@ -20,7 +21,6 @@ pub mod local;
 pub mod open;
 pub mod opencode;
 pub mod orphans;
-pub mod record;
 /// Reúne as regras que o servidor usa na abertura e em seus demais fluxos.
 pub mod resolve {
     pub use hangar_session_open_policy::{
@@ -37,7 +37,6 @@ pub mod resolve {
 pub mod restore;
 pub mod restore_snapshot;
 pub mod server;
-pub mod terminal;
 #[cfg(test)]
 mod kimi_permission_tests;
 #[cfg(test)]

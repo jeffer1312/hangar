@@ -24,7 +24,7 @@ mod model_effort;
 pub mod permissions;
 pub mod relaunch;
 pub mod resume;
-pub mod table;
+pub use hangar_session_base::session_write::table;
 mod unowned;
 
 use std::net::SocketAddr;

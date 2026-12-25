@@ -3,7 +3,7 @@ pub use hangar_speech::{
     SpeechError, body, config, narration, suggestion, text_client, thought, translations, tts,
 };
 pub mod http;
-pub(crate) mod history;
+pub(crate) use hangar_session_base::speech::history;
 
 #[derive(Default)]
 pub struct Service {
