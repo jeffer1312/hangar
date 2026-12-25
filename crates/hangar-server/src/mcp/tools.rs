@@ -3964,7 +3964,14 @@ where
         .await
         .map_err(|e| format!("child_status_returns_unreadable: link-returns.json ilegível ({:?})", e.kind()))?;
     // A mesma escolha do retorno: a resposta que ele devolveu é a que se lê aqui.
-    let answered = link_return::answered(links.get(alvo), &events);
+    let mut answered = link_return::answered(links.get(alvo), &events);
+    // A página seguinte da que voltou de baixo de um turno interno: a última fala já é outra.
+    if let Some(asked) = answer_key.filter(|k| !k.is_empty() && *k != link_return::reply_key(answered))
+        && crate::coordination_beta::enabled(st)
+        && let Some(before) = link_return::covered(links.get(alvo), answered).filter(|before| link_return::reply_key(before) == asked)
+    {
+        answered = before;
+    }
     let busy = row.is_some_and(|r| matches!(r.state.as_str(), "working" | "awaiting_input"));
     let answer = if busy {
         None

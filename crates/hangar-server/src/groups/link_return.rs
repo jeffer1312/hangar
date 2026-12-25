@@ -1131,6 +1131,21 @@ fn plugin_notice(e: &ChatEvent) -> bool {
     e.kind == ChatKind::UserMsg && e.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_plugin_notice)
 }
 
+/// Aviso de tarefa em segundo plano ou de plugin: não é pedido de ninguém.
+fn notice(e: &ChatEvent) -> bool { plugin_notice(e) || e.kind == ChatKind::ToolResult && e.result.as_deref() == Some("task-notification") }
+
+/// O aviso na hora em que entrou na fila, que pode cair no meio de um turno; a entrega vem noutro evento.
+fn queued_notice(e: &ChatEvent) -> bool { notice(e) && e.id.starts_with("queued-") }
+
+/// A conversa até a fala em que a sessão parou, quando `events[at]` é o aviso que a acordou. O que chega no meio de um turno
+/// vem depois de ferramenta, não de fala.
+pub(super) fn rested_before(events: &[ChatEvent], at: usize) -> Option<&[ChatEvent]> {
+    if !notice(&events[at]) || queued_notice(&events[at]) { return None; }
+    let end = events[..at].iter().rposition(|e| !queued_notice(e))? + 1;
+    let last = events[..end].iter().rfind(|e| !matches!(e.kind, ChatKind::Notice | ChatKind::Other(_)) && !blank_answer(e))?;
+    (last.kind == ChatKind::AssistantMsg).then(|| &events[..end])
+}
+
 /// O último turno foi aberto por aviso de plugin: vários seguidos não são laço com o pai.
 fn opened_by_plugin(turn: &Turn) -> bool { turn.events.iter().rfind(|e| e.kind == ChatKind::UserMsg).is_some_and(plugin_notice) }
 
@@ -1262,6 +1277,32 @@ pub(crate) fn answered<'a>(link: Option<&LinkReturn>, all: &'a [ChatEvent]) -> &
     events
 }
 
+fn coord_only(e: &ChatEvent) -> bool { hangar_delegation::coord_marker::is_coord_only_reply(e.text.as_deref().unwrap_or_default()) }
+
+/// A conversa até a resposta que um turno interno encobriu. O aviso que chega antes do `SETTLE` abre outro turno, e quando ele
+/// acaba em `[coord-*]` só a fala dele é vista: a resposta final de antes nunca chegaria ao pai. `None`: a última fala não é
+/// interna, ou não há resposta encoberta neste pedido. A que já voltou é devolvida, e quem chama a reconhece pela chave.
+pub(crate) fn covered<'a>(link: Option<&LinkReturn>, events: &'a [ChatEvent]) -> Option<&'a [ChatEvent]> {
+    final_answer(events).filter(|(answer, _)| coord_only(answer))?;
+    // Depois de uma fala que conta falha ou pergunta, a de antes, sozinha, diria ao pai o contrário do que a filha já viu.
+    // A pergunta seguida de ferramenta é da filha para ela mesma.
+    let upsets = |i: usize| events[i].kind == ChatKind::AssistantMsg && !api_error(&events[i])
+        && events[i].text.as_deref().is_some_and(|text| notice_hold::tells_failure(text)
+            || notice_hold::needs_answer(text) && events[i + 1..].iter().find(|e| !queued_notice(e)).is_none_or(|next| next.kind != ChatKind::ToolUse));
+    let start = events.iter().rposition(user_request).map_or(0, |i| i + 1);
+    for at in (start..events.len()).rev() {
+        let Some(before) = rested_before(events, at).map(|before| answered(link, before)) else { continue };
+        let Some((answer, asked)) = final_answer(before) else { continue };
+        if coord_only(answer) || api_error(answer) { continue; }
+        if link.is_some_and(|link| link.returned_key.as_deref() == Some(answer_key(answer, asked).as_str())) { return Some(before); }
+        // Entregue a resposta de depois, as de antes dela já não interessam.
+        let newer = link.and_then(|link| link.returned_at).zip(answer.ts).is_some_and(|(returned, at)| at <= returned);
+        if newer || (before.len()..events.len()).any(upsets) { return None; }
+        if !is_progress(answer.text.as_deref().unwrap_or_default()) { return Some(before); }
+    }
+    None
+}
+
 /// Por que a resposta não volta.
 #[derive(Debug, PartialEq)]
 enum Refusal {
@@ -1274,7 +1315,7 @@ enum Refusal {
     Unchecked(String),
     /// O turno parou numa queda passageira que o continuar sozinho vai seguir: a resposta real volta depois.
     ApiError,
-    /// Coordenadora aninhada (avô → pai → neta): turno interno `[coord-interno]` não é resposta final ao pai.
+    /// Turno interno (`[coord-*]`) não é resposta final ao pai, e não encobre nenhuma que falte voltar.
     InternalTurn,
 }
 
@@ -1287,17 +1328,15 @@ fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
         return Err(Refusal::NotAsked);
     }
     let returned = |key: &str| c.link.as_ref().and_then(|l| l.returned_key.as_deref()) == Some(key);
-    let events = answered(c.link.as_ref(), &turn.events);
+    let mut events = answered(c.link.as_ref(), &turn.events);
+    if c.coordination_beta && final_answer(events).is_some_and(|(answer, _)| coord_only(answer)) {
+        events = covered(c.link.as_ref(), events).ok_or(Refusal::InternalTurn)?;
+    }
     let Some((answer, asked)) = final_answer(events) else {
         let key = unanswered_key(events);
         return Err(if returned(&key) { Refusal::AlreadyReturned } else { Refusal::NoAnswer(key) });
     };
     if c.continues && api_error(answer) { return Err(Refusal::ApiError); }
-    if c.coordination_beta
-        && hangar_delegation::coord_marker::is_coord_only_reply(answer.text.as_deref().unwrap_or_default())
-    {
-        return Err(Refusal::InternalTurn);
-    }
     let key = answer_key(answer, asked);
     if returned(&key) { return Err(Refusal::AlreadyReturned); }
     // `last_reply_at` cai no mtime do transcript sem hora no evento; a do evento é a da resposta.
@@ -1736,6 +1775,15 @@ fn says_it_continues(reply: &str) -> bool {
     !WAITS_PARENT.is_match(text) && text.split(['.', '!', ';', '\n']).any(still_running)
 }
 
+/// A resposta é só notícia de andamento: nenhuma frase traz resultado, pergunta ou falha. Na dúvida, `false`, como em `says_it_continues`.
+fn is_progress(text: &str) -> bool {
+    // "v4.0.24" e "https://x.dev" não acabam uma frase.
+    let mut parts = text.split(['!', ';', '\n']).flat_map(|part| part.split(". ")).flat_map(|part| part.split(", "))
+        .filter(|part| part.chars().any(char::is_alphanumeric)).peekable();
+    parts.peek().is_some() && parts.all(|part| still_running(part) || tells_next(part))
+        && !notice_hold::needs_answer(text) && !notice_hold::tells_failure(text)
+}
+
 /// Uma frase que conta um trabalho em andamento, ou o que a filha fará quando ele acabar.
 fn still_running(sentence: &str) -> bool {
     const WORK: &str = concat!(r"(?:builds?|compila\w*|testes?|su[ií]tes?|rodadas?|pipelines?|CI|revis(?:ão|ões|or\w*)|reviews?|juiz|juízes|(?:sub)?agentes?",
@@ -1762,6 +1810,14 @@ fn still_running(sentence: &str) -> bool {
     !SETTLED.is_match(sentence)
         && (NOW.captures_iter(sentence).any(|found| found.name("gap").is_none_or(|gap| !OTHER.is_match(gap.as_str())))
             || LATER.is_match(sentence) && MINE.is_match(sentence))
+}
+
+/// Uma frase que já abre no que a filha fará. "Publiquei e sigo para a próxima" abre no que ela fez.
+fn tells_next(sentence: &str) -> bool {
+    static NEXT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(concat!(
+        r"(?i)^\W*(?:(?:agora|então|depois|aí|eu|te)\s+)*(?:vou|sigo|publico|confiro|mando|faço|rodo|commito|escrevo|continuo|retomo|volto|abro|subo|reviso",
+        r"|entrego|respondo|corrijo|fecho|gero|gravo|provo|meço|mesclo|leio|aviso|I'll|I will|(?:quando|assim que|depois que) \w+)\b")).unwrap());
+    NEXT.is_match(sentence)
 }
 
 /// O pai de outra máquina recebe pela API de lá, como o recado `servidor::sessao`. Lá fora do ar (a conexão
@@ -3205,5 +3261,110 @@ mod tests {
             ev(ChatKind::AssistantMsg, "Entendido, vou anotar aqui."),
         ], true);
         assert_eq!(decide(&beta_check, &post_completion_grandchild), Err(Refusal::NotAsked));
+    }
+
+    fn at(kind: ChatKind, text: &str, ts: f64) -> ChatEvent { ChatEvent { ts: Some(NOW - ts), id: format!("{text}@{ts}"), ..ev(kind, text) } }
+
+    /// O aviso como o histórico o traz: a hora em que entrou na fila e, quando a sessão o recebe, a entrega.
+    fn task(id: &str, ts: f64) -> ChatEvent { ChatEvent { id: format!("{id}@{ts}"), result: Some("task-notification".into()), ..at(ChatKind::ToolResult, "", ts) } }
+
+    fn beta(link: LinkReturn) -> Check<'static> { Check { coordination_beta: true, link: Some(link), ..check() } }
+
+    fn fresh() -> LinkReturn { LinkReturn { linked_at: NOW - 600.0, ..LinkReturn::default() } }
+
+    /// Um pedido do pai, a resposta `first`, o aviso que acorda a filha e um turno que acaba em `last`.
+    fn overrun(first: &str, last: &str) -> Vec<ChatEvent> {
+        vec![
+            at(ChatKind::UserMsg, "[de: pai] acompanhe o PR", 500.0), at(ChatKind::AssistantMsg, first, 400.0),
+            task("queued-task:m", 392.0), task("u1", 392.0),
+            at(ChatKind::AssistantMsg, "Confiro a rodada.", 391.0), at(ChatKind::ToolUse, "", 390.0), at(ChatKind::ToolResult, "", 389.0),
+            at(ChatKind::AssistantMsg, last, 60.0),
+        ]
+    }
+
+    #[test]
+    fn a_result_covered_by_an_internal_turn_still_returns_once() {
+        let mut events = overrun("O PR entrou na main.", "[coord-interno] Em andamento.");
+        events.extend([task("u2", 50.0), at(ChatKind::AssistantMsg, "[coord-interno] Sigo esperando.", 40.0)]);
+        let done = turn(events.clone(), true);
+        let (answer, key) = decide(&beta(fresh()), &done).unwrap();
+        assert_eq!(answer, "O PR entrou na main.");
+
+        let by_key = LinkReturn { returned_key: Some(key.clone()), returned_at: Some(NOW - 40.0), ..fresh() };
+        assert_eq!(reply_key(covered(Some(&by_key), &events).unwrap()), key, "o `child_status` pagina a que voltou");
+        assert_eq!(decide(&beta(by_key), &done), Err(Refusal::AlreadyReturned));
+        let later = LinkReturn { returned_key: Some("outra".into()), returned_at: Some(NOW - 390.0), ..fresh() };
+        assert_eq!(decide(&beta(later), &done), Err(Refusal::InternalTurn), "uma de depois já voltou");
+
+        // Um pedido novo do pai fecha a conta do anterior.
+        events.insert(8, at(ChatKind::UserMsg, "[de: pai] e a build?", 55.0));
+        assert_eq!(decide(&beta(fresh()), &turn(events, true)), Err(Refusal::InternalTurn));
+    }
+
+    #[test]
+    fn a_line_from_the_middle_of_a_turn_is_not_a_covered_result() {
+        // A tarefa acaba entre a fala e a ferramenta da mesma mensagem, e só é entregue depois da ferramenta.
+        let mid = vec![
+            at(ChatKind::UserMsg, "[de: pai] revise", 500.0), at(ChatKind::AssistantMsg, "Achados reais. Corrijo os dois.", 400.0),
+            task("queued-task:m", 399.0), at(ChatKind::ToolUse, "", 398.0), at(ChatKind::ToolResult, "", 397.0), task("a1", 397.0),
+            at(ChatKind::AssistantMsg, "[coord-interno] Espero a revisão.", 60.0),
+        ];
+        assert_eq!(decide(&beta(fresh()), &turn(mid, true)), Err(Refusal::InternalTurn));
+    }
+
+    #[test]
+    fn only_a_result_that_still_holds_comes_out_from_under_an_internal_turn() {
+        let internal = "[coord-interno] Em andamento.";
+        for (first, last, why) in [
+            ("[coord-interno] Ainda não acabou.", internal, "nenhuma encoberta"),
+            ("Os testes estão rodando; aviso quando acabarem.", internal, "era só andamento"),
+            ("Rodada disparada pelo CI ainda não terminou. Confiro o log e publico.", internal, "era andamento e o passo seguinte"),
+            ("Aguardo a build da v4.0.24. Quando ela passar, mesclo.", internal, "o ponto da versão não acaba a frase"),
+            ("Tudo pronto.", "[coord-interno] A build falhou, corrijo.", "a filha viu o contrário"),
+        ] {
+            assert_eq!(decide(&beta(fresh()), &turn(overrun(first, last), true)), Err(Refusal::InternalTurn), "{why}");
+        }
+        // Andamento que também pergunta precisa chegar, e a entrega que só cita um andamento no meio também.
+        for kept in [
+            "A build está em andamento. Posso abrir o PR do teste?", "O plugin está no ar.\nCorreção com o review rodando: um push só.\nFaltou provar no Codex.",
+            "PR aberto e testes passaram. O CI está rodando.", "Os testes passaram. Ainda rodando o CI.", "A rota devolve as duas escalas. Falta o juiz para publicar.",
+            "PR aberto com os testes verdes, aguardando a revisão.", "Corrigi o parser, publiquei o pacote e sigo para a próxima tarefa.",
+        ] {
+            assert_eq!(decide(&beta(fresh()), &turn(overrun(kept, internal), true)).map(|(text, _)| text), Ok(kept));
+        }
+        // A falha contada numa nota do meio vale, mesmo com a última já tranquila; a que já voltou segue paginável.
+        let mut events = overrun("Tudo pronto.", "[coord-interno] A build falhou, corrijo.");
+        events.extend([task("u2", 50.0), at(ChatKind::AssistantMsg, "[coord-interno] Correção em revisão.", 40.0)]);
+        let returned = LinkReturn { returned_key: Some("Tudo pronto.@400".into()), returned_at: Some(NOW - 400.0), ..fresh() };
+        assert!(covered(Some(&returned), &events).is_some());
+        assert_eq!(decide(&beta(fresh()), &turn(events, true)), Err(Refusal::InternalTurn));
+
+        // Também vale a contada entre ferramentas, com ou sem a marca, e o turno acabando tranquilo.
+        for middle in ["[coord-interno] A build falhou, corrijo.", "O teste falhou no CI. Leio o log."] {
+            let mut events = overrun("Tudo pronto.", "[coord-interno] Em revisão.");
+            events[4] = at(ChatKind::AssistantMsg, middle, 391.0);
+            assert_eq!(decide(&beta(fresh()), &turn(events, true)), Err(Refusal::InternalTurn), "{middle}");
+        }
+
+        // A pergunta que a filha responde sozinha, com a ferramenta logo depois, não desmente nada.
+        let mut events = overrun("O PR entrou na main.", internal);
+        events[4] = at(ChatKind::AssistantMsg, "Foi o meu PR? Confiro.", 391.0);
+        assert_eq!(decide(&beta(fresh()), &turn(events, true)).map(|(text, _)| text), Ok("O PR entrou na main."));
+
+        // O erro de API não esconde a de antes dele.
+        let mut events = overrun("O PR entrou na main.", "API Error: 529");
+        events.extend([task("u2", 50.0), at(ChatKind::AssistantMsg, internal, 40.0)]);
+        assert_eq!(decide(&beta(fresh()), &turn(events, true)).map(|(text, _)| text), Ok("O PR entrou na main."));
+    }
+
+    #[test]
+    fn a_reply_to_the_held_notices_is_not_a_covered_result() {
+        let returned = LinkReturn { returned_key: Some("O PR entrou na main.@400".into()), returned_at: Some(NOW - 400.0), ..fresh() };
+        let events = vec![
+            at(ChatKind::UserMsg, "[de: pai] acompanhe o PR", 500.0), at(ChatKind::AssistantMsg, "O PR entrou na main.", 400.0),
+            at(ChatKind::UserMsg, "[painel: avisos guardados] A outra filha terminou.", 200.0), at(ChatKind::AssistantMsg, "Nada a fazer, encerro.", 190.0),
+            task("u1", 100.0), at(ChatKind::AssistantMsg, "[coord-interno] Vigia encerrada.", 60.0),
+        ];
+        assert_eq!(decide(&beta(returned), &turn(events, true)), Err(Refusal::AlreadyReturned));
     }
 }
