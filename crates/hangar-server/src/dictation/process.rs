@@ -1,5 +1,5 @@
 //! Subprocesso isolado: conserva a árvore até terminar e limita a saída sem registrá-la.
-use crate::terminal_process::CommandTree;
+use hangar_core::terminal_process::CommandTree;
 use serde_json::Value;
 use std::{process::Stdio, time::Duration};
 use tokio::{
@@ -107,7 +107,7 @@ impl Process {
         if output.len() > 2 * 1024 * 1024 {
             return Err("dictation_organization_failed");
         }
-        crate::terminal_process::leader_exited(self.child.as_mut().unwrap())
+        hangar_core::terminal_process::leader_exited(self.child.as_mut().unwrap())
             .await
             .map_err(|_| "dictation_organization_failed")?;
         Ok(output)
@@ -197,7 +197,7 @@ fn release(directory: Option<tempfile::TempDir>) {
                 Err(error) => error,
             };
             if started.elapsed() >= Duration::from_secs(5) {
-                if crate::warn_limit::allow(None, "dictation_directory_kept") {
+                if hangar_core::warn_limit::allow(None, "dictation_directory_kept") {
                     tracing::warn!(code = "dictation_directory_kept", io_kind = ?error.kind(), os_error = ?error.raw_os_error(),
                         reason = "pasta temporária do ditado ainda em uso; ficou para trás");
                 }

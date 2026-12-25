@@ -319,13 +319,13 @@ pub(crate) fn publish_birth(home: &Path, name: &str, key: &AccountKey, instance:
         if gone == Some(true) { let _ = std::fs::remove_file(&path); }
     }
     let row = serde_json::json!({"name": name, "provider": key.provider, "canonical_home": key.canonical_home, "instance": instance});
-    let token = crate::mods::state::random_hex(16);
-    crate::runtime::queue::atomic_write(&directory.join(format!("{token}.json")), row.to_string().as_bytes())
+    let token = hangar_core::ids::random_hex(16);
+    hangar_core::fs::atomic_write(&directory.join(format!("{token}.json")), row.to_string().as_bytes())
 }
 
 /// Identidade das sessões vivas do multiplexador (tmux ou psmux).
 pub(crate) async fn terminal_instances() -> Result<Instances, ()> {
-    let mut command = crate::terminal_input::child_command("tmux");
+    let mut command = hangar_core::terminal_process::child_command("tmux");
     command.args(["list-sessions", "-F", "#{session_name}\t#{pid}:#{session_id}:#{session_created}"])
         .stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(5), command.output()).await.map_err(|_| ())?.map_err(|_| ())?;

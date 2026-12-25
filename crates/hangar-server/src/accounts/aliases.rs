@@ -1,7 +1,7 @@
 //! Apelidos compartilhados entre contas; o arquivo não pertence ao login de nenhuma delas.
 use super::environment::AccountEnvironment;
 use super::quotas::other::py_strip;
-use crate::orchestration::codec;
+use hangar_core::orq_codec::codec;
 use serde_json::{Map, Value};
 use std::{io, path::PathBuf, sync::Mutex};
 
@@ -74,13 +74,13 @@ pub fn set(
             "apelido não pode ser gravado em UTF-8",
         ));
     }
-    let bytes = crate::transcript::pyjson::dumps_indent(&result, 1, false);
+    let bytes = hangar_transcript::pyjson::dumps_indent(&result, 1, false);
     let path = path(env);
     std::fs::create_dir_all(path.parent().unwrap())?;
     use std::io::Write;
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     tmp.write_all(bytes.as_bytes())?;
     tmp.as_file().sync_all()?;
-    crate::runtime::queue::replace(tmp.path(), &path)?;
+    hangar_core::fs::replace(tmp.path(), &path)?;
     Ok(current)
 }

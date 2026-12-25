@@ -357,7 +357,7 @@ fn start_login(id: &str, program: &Path, home: &Path, account: &Account, env: ha
         Ok(attempt) => attempt,
         Err(e) => return fail(500, "erro_login_nao_iniciou", &e.to_string()),
     };
-    let attempt_id = crate::mods::state::random_hex(16);
+    let attempt_id = hangar_core::ids::random_hex(16);
     // Login novo encerra o anterior da mesma conta.
     if let Some((_, _, mut old)) = attempts().insert(id.to_owned(), (attempt_id.clone(), Instant::now(), attempt)) { old.cancel(); }
     Json(json!({"attempt_id": attempt_id, "estado": "iniciando"})).into_response()
@@ -414,7 +414,7 @@ fn cancel_login(id: &str, attempt_id: Option<&str>) -> Response {
 }
 
 fn terms_windows(env: &super::environment::AccountEnvironment) -> PrivateWindows {
-    let diary = crate::diag::diary_dir_in(env);
+    let diary = hangar_core::diag::diary_dir_in(env);
     // Dono = a pasta do agy desta HOME: outro servidor no mesmo multiplexador tem outra.
     let owner = Account::default().gemini_dir(&env.home).to_string_lossy().into_owned();
     let terminal = super::claude_window::terminal_env(env);
@@ -433,7 +433,7 @@ async fn start_terms(attempts: &TermsAttempts, win: Arc<PrivateWindows>, home: &
     let closed = match slot.take() { Some(old) => old.finish().await.is_ok(), None => false };
     // O que sobrou com o prefixo é de tentativa cujo fechamento falhou (já registrado), ou de outra instância.
     if !closed { win.sweep(|_| true).await; }
-    let id = crate::mods::state::random_hex(16);
+    let id = hangar_core::ids::random_hex(16);
     let started = tokio::time::Instant::now();
     let live = Arc::new(Live { driver: Mutex::new(Driver::new(started.into_std())), stage: watch::channel(Stage::Starting).0 });
     let stop = Arc::new(Notify::new());

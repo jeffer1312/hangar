@@ -642,7 +642,7 @@ pub fn opencode(html: &str, now: f64) -> Vec<Value> {
 /// Cliente das fontes: proxy atual do sistema, sem seguir redirecionamento (a chave nunca vai a
 /// outro endereço) e conexão com prazo curto, para recusa não ocupar o prazo inteiro.
 pub fn client() -> Result<reqwest::Client, crate::accounts::catalog::AccountError> {
-    crate::http_client()
+    hangar_core::net::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10))
         .connect_timeout(std::time::Duration::from_secs(3))
@@ -859,7 +859,7 @@ pub(super) async fn read_source(
 /// A renovação é do Kimi, que coordena a rotação com as sessões abertas.
 /// O servidor auxiliar usa porta efêmera e uma pasta de trabalho vazia.
 async fn renew_kimi(env: &AccountEnvironment) -> Result<(), KimiRenewalError> {
-    use crate::terminal_process::{self, CommandTree};
+    use hangar_core::terminal_process::{self, CommandTree};
     use KimiRenewalError::Unavailable;
 
     let mut env = env.clone();
@@ -903,7 +903,7 @@ async fn renew_kimi(env: &AccountEnvironment) -> Result<(), KimiRenewalError> {
         static LOOPBACK: std::sync::OnceLock<Result<reqwest::Client, ()>> = std::sync::OnceLock::new();
         let client = LOOPBACK
             .get_or_init(|| {
-                crate::http_client()
+                hangar_core::net::http_client()
                     .no_proxy()
                     .redirect(reqwest::redirect::Policy::none())
                     .build()

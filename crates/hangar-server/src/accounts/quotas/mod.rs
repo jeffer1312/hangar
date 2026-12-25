@@ -39,7 +39,7 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
         form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
             .into_owned()
             .collect();
-    let force = match crate::query::bool_param(&query, "forcar") {
+    let force = match hangar_core::query::bool_param(&query, "forcar") {
         Ok(force) => force,
         Err(response) => return *response,
     };
@@ -95,7 +95,7 @@ pub struct Quotas {
     pub refresh: Arc<Mutex<()>>,
     proxy_reads: Arc<Mutex<()>>,
     pub runtime: Arc<std::sync::OnceLock<Arc<crate::runtime::gateway::RuntimeRegistry>>>,
-    pub diag: Arc<std::sync::OnceLock<crate::diag::DiagClient>>,
+    pub diag: Arc<std::sync::OnceLock<hangar_core::diag::DiagClient>>,
     pub endpoints: other::Endpoints,
     /// Problemas de config já levados ao diário: a lista é lida a cada poll e só a mudança conta.
     pub reported: Arc<std::sync::Mutex<Vec<&'static str>>>,
@@ -151,7 +151,7 @@ pub(crate) async fn refresh_agy_quota(
     env: &crate::accounts::environment::AccountEnvironment,
     account: hangar_antigravity::Account,
     force: bool,
-    diag: Option<&crate::diag::DiagClient>,
+    diag: Option<&hangar_core::diag::DiagClient>,
 ) -> Option<hangar_antigravity::usage::Outcome> {
     use hangar_antigravity::usage::Outcome;
     // Diário só quando a falha da conta muda: a mesma falha volta a cada minuto enquanto a tela pede.
@@ -924,7 +924,7 @@ impl AccountService {
 /// Montado por leitura de rede (com TLS compartilhado em `hangar_core::net`) para enxergar
 /// mudanças de proxy do sistema no Windows/macOS sem reiniciar o servidor.
 pub(crate) fn external_client(timeout: Duration) -> Result<reqwest::Client, AccountError> {
-    crate::http_client()
+    hangar_core::net::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
         .build()
@@ -1349,7 +1349,7 @@ mod tests {
             "#!/bin/sh\necho ran >> '{}'\nprintf '%s' '{{\"claudeAiOauth\":{{\"accessToken\":\"\",\"refreshToken\":\"fresh-r\",\"expiresAt\":20000000000000}}}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n",
             cli_ran.display()
         );
-        crate::write_test_executable(&bin.join("claude"), script.as_bytes());
+        hangar_core::terminal_process::write_test_executable(&bin.join("claude"), script.as_bytes());
         let mut env = crate::accounts::environment::AccountEnvironment::from_map(Default::default());
         env.home = temp.path().to_owned();
         env.claude_base = temp.path().join(".claude");

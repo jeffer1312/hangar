@@ -191,7 +191,7 @@ impl AccountService {
     }
     pub(crate) fn persist(path: &Path, value: &Value) -> Result<(), AccountError> {
         // A publicação atômica usa o mesmo volume e não remove o lock de existência.
-        crate::runtime::queue::atomic_write(path, value.to_string().as_bytes())
+        hangar_core::fs::atomic_write(path, value.to_string().as_bytes())
             .map_err(|_| AccountError::io())
     }
     fn clear_force(&self, key: &AccountKey) -> Result<(), AccountError> {
@@ -524,7 +524,7 @@ impl AccountService {
     /// servidor, e a resposta e o log levam o motivo de uma falha, o mesmo que o comando mostra. Bloqueante.
     pub fn seed_claude(&self, path: &Path) -> Result<(), AccountError> {
         let outcome = super::claude_config::seed(&self.env.home, Some(self.env.default_claude_json().as_path()), path);
-        crate::diag::record_blocking(crate::diag::diary_dir_in(&self.env).as_deref(), &outcome.diary, "conta");
+        hangar_core::diag::record_blocking(hangar_core::diag::diary_dir_in(&self.env).as_deref(), &outcome.diary, "conta");
         outcome.result.map(drop).map_err(|error| {
             tracing::warn!(%error, "o preparo da conta Claude falhou");
             AccountError::new(500, "account_prepare_failed", format!("não foi possível preparar a conta: {}", error.cause()), json!({}))

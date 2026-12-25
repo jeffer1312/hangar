@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use crate::{orchestration::truthy, provider_models::ModelError};
+use crate::{provider_models::ModelError};
 
 
 pub fn models(data: &Value) -> Result<Vec<Value>, String> {
@@ -18,7 +18,7 @@ pub async fn fetch(base: &str, key: &str) -> Result<Vec<Value>, ModelError> {
     let client = match CLIENT.get() {
         Some(client) => client.clone(),
         None => {
-            let built = crate::http_client().timeout(std::time::Duration::from_secs(15)).build()
+            let built = hangar_core::net::http_client().timeout(std::time::Duration::from_secs(15)).build()
                 .map_err(|_| ModelError::text(502, "não foi possível falar com o provedor"))?;
             CLIENT.get_or_init(|| built).clone()
         }

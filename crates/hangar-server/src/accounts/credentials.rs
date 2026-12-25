@@ -193,7 +193,7 @@ async fn codex_snapshot(state: &crate::routes::AppState, account: &super::catalo
 pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Response {
     let query: std::collections::HashMap<String, String> =
         form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
-    let force = match crate::query::bool_param(&query, "forcar") {
+    let force = match hangar_core::query::bool_param(&query, "forcar") {
         Ok(force) => force,
         Err(response) => return *response,
     };

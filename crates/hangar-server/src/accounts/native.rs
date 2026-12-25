@@ -158,7 +158,7 @@ pub(crate) struct NativeProcess {
     pub client: Client,
     pub completed: tokio::sync::mpsc::UnboundedReceiver<Value>,
     child: tokio::process::Child,
-    tree: crate::terminal_process::CommandTree,
+    tree: hangar_core::terminal_process::CommandTree,
     drain: tokio::task::JoinHandle<()>,
     closed: bool,
     _admin: super::storage::NewDirectory,
@@ -186,12 +186,12 @@ impl NativeProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let mut tree = crate::terminal_process::CommandTree::configure(&mut command)
+        let mut tree = hangar_core::terminal_process::CommandTree::configure(&mut command)
             .map_err(|_| "codex_account_login_failed")?;
         let (client, mut incoming, mut child) =
             Client::spawn_stdio(command).map_err(|_| "codex_account_login_failed")?;
         if tree.attach(&child).is_err() {
-            crate::terminal_process::finish(&mut tree).await;
+            hangar_core::terminal_process::finish(&mut tree).await;
             let _ = child.wait().await;
             return Err("codex_account_login_failed");
         }
@@ -261,7 +261,7 @@ impl NativeProcess {
             return;
         }
         self.drain.abort();
-        crate::terminal_process::finish(&mut self.tree).await;
+        hangar_core::terminal_process::finish(&mut self.tree).await;
         let _ = self.child.wait().await;
         self.closed = true;
     }

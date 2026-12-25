@@ -26,7 +26,7 @@ pub(super) fn message_id_from(hex: &str) -> String {
     hangar_core::ids::uuid4(hex).replace('-', "")
 }
 fn message_id() -> String {
-    message_id_from(&crate::mods::state::random_hex(16))
+    message_id_from(&hangar_core::ids::random_hex(16))
 }
 
 pub const QUESTION_TIMEOUT: Duration = Duration::from_secs(1);
@@ -408,7 +408,7 @@ async fn connection(store: Arc<Store>, mut socket: WebSocket, interval: Duration
             return;
         }
     };
-    let first: Value = match crate::transcript::pyjson::loads_lossless(&first) {
+    let first: Value = match hangar_transcript::pyjson::loads_lossless(&first) {
         Some(v) => v,
         None => {
             close(&mut socket, 1008).await;
@@ -436,7 +436,7 @@ async fn connection(store: Arc<Store>, mut socket: WebSocket, interval: Duration
           inbound=tokio::time::timeout_at(heartbeat,socket.recv())=>{
             match inbound{
               Err(_)=>{heartbeat=tokio::time::Instant::now()+interval;unanswered+=1;if unanswered>2{close(&mut socket,1000).await;break;}if socket.send(Message::Text(json!({"ping":true}).to_string().into())).await.is_err(){break;}}
-              Ok(Some(Ok(Message::Text(text))))=>{heartbeat=tokio::time::Instant::now()+interval;unanswered=0;if !message_fits(&text){close(&mut socket,1009).await;break;}let Some(value)=crate::transcript::pyjson::loads_lossless(&text)else{break};if !super::pure::truthy(&value["ping"])&&!super::pure::truthy(&value["pong"]){Store::respond_registered(&line,&value);}}
+              Ok(Some(Ok(Message::Text(text))))=>{heartbeat=tokio::time::Instant::now()+interval;unanswered=0;if !message_fits(&text){close(&mut socket,1009).await;break;}let Some(value)=hangar_transcript::pyjson::loads_lossless(&text)else{break};if !super::pure::truthy(&value["ping"])&&!super::pure::truthy(&value["pong"]){Store::respond_registered(&line,&value);}}
               Ok(Some(Ok(Message::Ping(data))))=>{heartbeat=tokio::time::Instant::now()+interval;unanswered=0;if socket.send(Message::Pong(data)).await.is_err(){break;}}
               Ok(Some(Ok(Message::Pong(_))))=>{heartbeat=tokio::time::Instant::now()+interval;unanswered=0;}
               _=>break,
@@ -470,7 +470,7 @@ pub fn write_endpoint(
         let result = (|| -> std::io::Result<PathBuf> {
             std::fs::create_dir_all(dir)?;
             let target = dir.join(".hangar-conn.json");
-            crate::runtime::queue::atomic_write(&target, value.to_string().as_bytes())?;
+            hangar_core::fs::atomic_write(&target, value.to_string().as_bytes())?;
             Ok(target)
         })();
         match result {

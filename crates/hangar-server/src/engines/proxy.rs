@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{fs, path::PathBuf, sync::LazyLock};
 use hangar_cliproxy_setup::login::{note_accepted, note_rejected, rejected};
 use super::store;
-use crate::orchestration::truthy;
+use hangar_core::pycompat::truthy;
 
 static PREFIX: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z").unwrap());
 static LEGACY: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\Ahangar-[0-9a-f]{24}\z").unwrap());
@@ -60,7 +60,7 @@ fn read_credentials(env: &AccountEnvironment) -> Result<(Vec<(PathBuf, Value)>, 
         if fault.is_some() { data["disabled"] = json!(true); }
         records.push((path, data));
     }
-    if !skipped.is_empty() && crate::warn_limit::allow(None, "cliproxy_credential_skipped") {
+    if !skipped.is_empty() && hangar_core::warn_limit::allow(None, "cliproxy_credential_skipped") {
         tracing::warn!(code = "cliproxy_credential_skipped", count = skipped.len(), "CLIProxyAPI: credencial ilegível ficou de fora; as outras seguem");
     }
     Ok((records, skipped))
@@ -146,7 +146,7 @@ pub fn resolve_binding(accounts: &AccountService, binding: &str) -> Result<Value
     let found = match associated(accounts, &records) {
         Ok(found) => found,
         Err(_) => {
-            if crate::warn_limit::allow(None, "cliproxy_native_association") {
+            if hangar_core::warn_limit::allow(None, "cliproxy_native_association") {
                 tracing::warn!("CLIProxyAPI: login Codex ilegível; a conta vinculada foi conferida no proxy");
             }
             entries(Vec::new(), &records)
@@ -319,7 +319,7 @@ fn list_with_bindings(accounts: &AccountService, quota_only: bool) -> Result<(Ve
     let mut found = match associated(accounts, &records) {
         Ok(found) => found,
         Err(_) if quota_only => {
-            if crate::warn_limit::allow(None, "cliproxy_quota_native_association") {
+            if hangar_core::warn_limit::allow(None, "cliproxy_quota_native_association") {
                 tracing::warn!("CLIProxyAPI: associação Codex indisponível; cotas seguem pela identidade do proxy");
             }
             entries(Vec::new(), &records)
@@ -343,7 +343,7 @@ pub fn set_management_key(env: &AccountEnvironment, key: &str) -> Result<(), Str
     if key.is_empty() { return match fs::remove_file(path) { Ok(()) => Ok(()), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()), Err(e) => Err(e.to_string()) }; }
     if !key.is_ascii() || key.contains(['\n','\r','\0']) { return Err("senha de gerenciamento só com caracteres ASCII, sem quebra de linha".into()); }
     fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    crate::runtime::queue::atomic_write(&path,key.as_bytes()).map_err(|e| e.to_string())
+    hangar_core::fs::atomic_write(&path,key.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn unnamed(accounts: &AccountService) -> Result<Vec<(Value, PathBuf)>, String> {
@@ -372,7 +372,7 @@ async fn name_accounts(accounts: &AccountService) -> Result<(), String> {
     static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
     let client = CLIENT
         .get_or_init(|| {
-            crate::http_client()
+            hangar_core::net::http_client()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(10))

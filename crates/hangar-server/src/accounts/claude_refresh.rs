@@ -375,16 +375,16 @@ impl LoginFacts {
 /// O login da conta recusado (na sessão) ou apagado (pelo CLI da renovação). Sem isto a perda só existia no
 /// diário da máquina. O limite é por conta: várias sessões na mesma conta morta contam um login perdido.
 pub(crate) fn report_login_lost(home: &Path, facts: &LoginFacts, cause: &str, session: Option<&str>) {
-    if !crate::warn_limit::allow(home.to_str(), "health:claude_login_lost") { return; }
-    crate::telemetry_hooks::report_health("claude_login_lost", cause, hangar_usage_diary::Severity::Error, session, facts.telemetry(now()), None);
+    if !hangar_core::warn_limit::allow(home.to_str(), "health:claude_login_lost") { return; }
+    hangar_telemetry_marks::report_health("claude_login_lost", cause, hangar_usage_diary::Severity::Error, session, facts.telemetry(now()), None);
 }
 
 /// A falha da renovação como registro de saúde, sem a conta: a etapa e o estado do login em faixas. O
 /// limite é por conta: sem ela, engoliria a recusa da segunda, que não se repete.
 fn report_refresh(home: &Path, stage: &'static str) {
-    if !crate::warn_limit::allow(home.to_str(), &format!("health:claude_refresh_failed:{stage}")) { return; }
+    if !hangar_core::warn_limit::allow(home.to_str(), &format!("health:claude_refresh_failed:{stage}")) { return; }
     let facts = login_facts(home).telemetry(now());
-    crate::telemetry_hooks::report_health("claude_refresh_failed", stage, hangar_usage_diary::Severity::Warn, None, facts, None);
+    hangar_telemetry_marks::report_health("claude_refresh_failed", stage, hangar_usage_diary::Severity::Warn, None, facts, None);
 }
 
 impl AccountService {
@@ -400,7 +400,7 @@ impl AccountService {
         if let (Some(line), Value::Object(extra)) = (line.as_object_mut(), extra) {
             line.extend(extra);
         }
-        crate::diag::record(crate::diag::diary_dir_in(&self.env), vec![line], "renovacao");
+        hangar_core::diag::record(hangar_core::diag::diary_dir_in(&self.env), vec![line], "renovacao");
     }
 
     /// A falha com a conta e a etapa no log e no diário: `renovacao-falhou` sozinho não diz o que caiu
@@ -568,7 +568,7 @@ impl AccountService {
         }
         let operation = super::claude_login::nonce().map_err(|e| self.failed(&account,"nonce", format!("{e:?}")))?;
         let record = self.login_record(&key).map_err(|e| self.failed(&account,"login_record", format!("{e:?}")))?;
-        crate::runtime::queue::atomic_write(
+        hangar_core::fs::atomic_write(
             &record,
             serde_json::json!({"key":key,"operation":operation})
                 .to_string()
@@ -895,7 +895,7 @@ mod tests {
         fs::write(account_home.join(".credentials.json"),
             json!({"claudeAiOauth":{"accessToken":"before","refreshToken":"refresh","expiresAt":1000}}).to_string()).unwrap();
         // Caminho absoluto: o `PATH` da CLI é só esta pasta, e sem o `sleep` ela sairia antes de a sessão pedir a conta.
-        crate::write_test_executable(&bin.join("claude"), b"#!/bin/sh\nexec /bin/sleep 30\n");
+        hangar_core::terminal_process::write_test_executable(&bin.join("claude"), b"#!/bin/sh\nexec /bin/sleep 30\n");
         let mut env = super::super::environment::AccountEnvironment::from_map(Default::default());
         env.home = temp.path().into();
         env.claude_base = temp.path().join(".claude");
@@ -935,7 +935,7 @@ mod tests {
         let old = json!({"claudeAiOauth":{"accessToken":"before","refreshToken":"refresh","expiresAt":1000}});
         fs::write(account_home.join(".credentials.json"), old.to_string()).unwrap();
         let cli = bin.join("claude");
-        crate::write_test_executable(&cli, b"#!/bin/sh\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"after\",\"refreshToken\":\"refresh\",\"expiresAt\":20000000000000}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n");
+        hangar_core::terminal_process::write_test_executable(&cli, b"#!/bin/sh\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"after\",\"refreshToken\":\"refresh\",\"expiresAt\":20000000000000}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n");
         // Uso de verdade: sidecar de sessão sem terminal na conta.
         let sidecars = temp.path().join(".hangar/claude-headless");
         fs::create_dir_all(&sidecars).unwrap();
@@ -1035,7 +1035,7 @@ mod tests {
         }});
         fs::write(account_home.join(".credentials.json"), fresh.to_string()).unwrap();
         let script = format!("#!/bin/sh\necho ran >> '{}'\nexit 0\n", cli_ran.display());
-        crate::write_test_executable(&bin.join("claude"), script.as_bytes());
+        hangar_core::terminal_process::write_test_executable(&bin.join("claude"), script.as_bytes());
         let mut env = super::super::environment::AccountEnvironment::from_map(Default::default());
         env.home = temp.path().into();
         env.claude_base = temp.path().join(".claude");
@@ -1211,7 +1211,7 @@ mod tests {
         fs::create_dir(&account_home).unwrap();
         fs::create_dir(&bin).unwrap();
         let cli = bin.join("claude");
-        crate::write_test_executable(
+        hangar_core::terminal_process::write_test_executable(
             &cli,
             b"#!/bin/sh\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"after\",\"refreshToken\":\"refresh-new\",\"expiresAt\":20000000000000}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n",
         );
@@ -1280,7 +1280,7 @@ mod tests {
         fs::create_dir(&bin).unwrap();
         fs::write(account_home.join(".credentials.json"),
             json!({"claudeAiOauth":{"accessToken":"before","refreshToken":"refresh","expiresAt":1000}}).to_string()).unwrap();
-        crate::write_test_executable(
+        hangar_core::terminal_process::write_test_executable(
             &bin.join("claude"),
             b"#!/bin/sh\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"\",\"refreshToken\":\"\",\"expiresAt\":0}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n",
         );
@@ -1297,6 +1297,6 @@ mod tests {
         let runtime = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("synthetic".into()));
         assert_eq!(service.refresh_claude(&account, windows, Some(runtime), true).await, Err("renovacao-falhou"));
         assert!(login_facts(&account.home).dead());
-        assert!(!crate::warn_limit::allow(account.home.to_str(), "health:claude_login_lost"), "a perda do login não foi reportada");
+        assert!(!hangar_core::warn_limit::allow(account.home.to_str(), "health:claude_login_lost"), "a perda do login não foi reportada");
     }
 }

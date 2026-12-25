@@ -361,7 +361,7 @@ fn write(path: &Path, text: &str) {
 #[cfg(unix)]
 fn executable(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    crate::write_test_executable(path, text);
+    hangar_core::terminal_process::write_test_executable(path, text);
 }
 #[cfg(unix)]
 fn route_state(
@@ -792,7 +792,7 @@ fn inbox_atomic_writer_creates_private_temporary_before_any_bytes() {
     let root = tempfile::tempdir().unwrap();
     let target = root.path().join(".hangar-conn.json");
     let observed = std::sync::atomic::AtomicBool::new(false);
-    crate::runtime::queue::atomic_write_inspected(&target, b"fixture-token", |file| {
+    hangar_core::fs::atomic_write_inspected(&target, b"fixture-token", |file| {
         assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
         assert_eq!(file.metadata()?.len(), 0);
         assert!(!target.exists());

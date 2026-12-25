@@ -35,7 +35,7 @@ impl DeviceOAuth {
             return Err(AccountError::io());
         }
         // O servidor OAuth de verdade passa pelo proxy do ambiente; o de loopback, nunca.
-        let mut builder = crate::http_client();
+        let mut builder = hangar_core::net::http_client();
         if loopback {
             builder = builder.no_proxy();
         }
@@ -256,7 +256,7 @@ fn write_atomic(path: &Path, value: &Value, strict: bool) -> Result<(), &'static
     if !(if strict { storage::real_dir(parent) } else { parent.is_dir() }) {
         return Err("device_storage_failed");
     }
-    crate::runtime::queue::atomic_write(path, value.to_string().as_bytes())
+    hangar_core::fs::atomic_write(path, value.to_string().as_bytes())
         .map_err(|_| "device_storage_failed")
 }
 

@@ -36,7 +36,7 @@ impl ModelError {
             use axum::response::IntoResponse;
             return (axum::http::StatusCode::INTERNAL_SERVER_ERROR,"Internal Server Error").into_response();
         }
-        crate::session_write::json_response(
+        hangar_core::http::json_response(
             axum::http::StatusCode::from_u16(self.status)
                 .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
             json!({"detail":self.detail}),

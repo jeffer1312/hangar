@@ -345,7 +345,7 @@ pub trait BrowserChannel: Send + Sync {
 }
 
 pub struct AppChannel {
-    pub peers: Arc<crate::groups::peers::PeerClient>,
+    pub peers: Arc<hangar_peer_store::client::PeerClient>,
     pub server_id: String,
     pub browser: Arc<LoginBrowser>,
 }
@@ -364,7 +364,7 @@ impl BrowserChannel for AppChannel {
             let body = serde_json::to_value(&request).map_err(|_| "login_request_invalid".to_string())?;
             match self.peers.call(&machine, reqwest::Method::POST, "/api/login-browser/open", Some(&body)).await {
                 Ok(_) => Ok(()),
-                Err(crate::groups::peers::PeerError::Refused { detail, .. }) => {
+                Err(hangar_peer_store::client::PeerError::Refused { detail, .. }) => {
                     Err(detail["code"].as_str().unwrap_or("erro_login_browser_failed").to_owned())
                 }
                 Err(_) => Err("erro_login_machine_unreachable".to_owned()),
@@ -407,10 +407,10 @@ impl BrowserChannel for AppChannel {
             }
             let path = format!("/api/login-browser/input?operation={operation}");
             // O texto digitado pode ser a senha da conta.
-            let body = crate::groups::peers::json_body(Some(&input));
-            match self.peers.send_secret(false, machine, reqwest::Method::POST, &path, body, crate::groups::peers::MAX_BODY).await {
+            let body = hangar_peer_store::client::json_body(Some(&input));
+            match self.peers.send_secret(false, machine, reqwest::Method::POST, &path, body, hangar_peer_store::client::MAX_BODY).await {
                 Ok(_) => Ok(()),
-                Err(crate::groups::peers::PeerError::Refused { detail, .. }) => {
+                Err(hangar_peer_store::client::PeerError::Refused { detail, .. }) => {
                     Err(detail["code"].as_str().unwrap_or("erro_login_view_input_invalid").to_owned())
                 }
                 Err(_) => Err("erro_login_machine_unreachable".to_owned()),
@@ -965,7 +965,7 @@ fn launch_detached(command: BrowserCommand) -> std::io::Result<()> {
     };
     #[cfg(not(unix))]
     let mut process = Command::new(&command.program);
-    let display = crate::display_env::for_launch(|key| std::env::var(key).ok());
+    let display = hangar_core::display_env::for_launch(|key| std::env::var(key).ok());
     let mut child = process
         .args(&command.args)
         .envs(display)
@@ -999,7 +999,7 @@ impl super::AccountService {
     pub fn remember_login_target(&self, label: &str, target: &Target) -> std::io::Result<()> {
         let file = self.login_target_file(label).ok_or_else(|| std::io::Error::other("conta desconhecida"))?;
         let stored = Target { label: String::new(), email: None, ..target.clone() };
-        crate::runtime::queue::atomic_write(&file, serde_json::to_string(&stored)?.as_bytes())
+        hangar_core::fs::atomic_write(&file, serde_json::to_string(&stored)?.as_bytes())
     }
 }
 

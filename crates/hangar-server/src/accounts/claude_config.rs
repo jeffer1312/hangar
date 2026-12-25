@@ -7,7 +7,7 @@
 use super::environment::AccountEnvironment;
 use super::storage::{self, CLAUDE_MARKER, PENDING};
 use super::{AccountKey, AccountLocks, AccountService, GuardMode, LockError, Provider};
-use crate::transcript::{py, pyjson};
+use hangar_transcript::{py, pyjson};
 use serde_json::{Map, Value, json};
 use std::ffi::OsString;
 use std::fs;
@@ -115,7 +115,7 @@ fn name_of(path: &Path) -> String { path.file_name().unwrap_or_default().to_stri
 /// Irmão com pid e aleatório no nome: nome fixo apagaria um arquivo legítimo do usuário.
 fn sibling(path: &Path) -> PathBuf {
     let mut name: OsString = path.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".hangar-novo.{}.{}", std::process::id(), crate::mods::state::random_hex(4)));
+    name.push(format!(".hangar-novo.{}.{}", std::process::id(), hangar_core::ids::random_hex(4)));
     path.with_file_name(name)
 }
 
@@ -385,7 +385,7 @@ thread_local! {
 fn read_claude_json(path: &Path) -> std::result::Result<Option<Value>, String> {
     #[cfg(test)]
     REPLACED_READS.with(|reads| reads.borrow_mut().push(path.to_owned()));
-    parse_json(path, crate::runtime::queue::read_replaced(path))
+    parse_json(path, hangar_core::fs::read_replaced(path))
 }
 
 fn parse_json(path: &Path, read: io::Result<Vec<u8>>) -> std::result::Result<Option<Value>, String> {
@@ -422,7 +422,7 @@ fn py_eq_map(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
 fn write_replacing(path: &Path, text: &str) -> Result<()> {
     let temp = sibling(path);
     fs::write(&temp, text).at(&temp)?;
-    crate::runtime::queue::replace(&temp, path).between(&temp, path)
+    hangar_core::fs::replace(&temp, path).between(&temp, path)
 }
 
 // ── travas ────────────────────────────────────────────────────────────────────────────────────
@@ -450,7 +450,7 @@ impl Wait {
 
 /// A recusa no limite com o fim dela no diário: sem ele, a reconciliação que não terminou não deixava rastro.
 pub fn late_outcome(limit: Duration) -> Outcome {
-    let mut end = event("conta.reconciliar.fim", "erro", &crate::mods::state::random_hex(8));
+    let mut end = event("conta.reconciliar.fim", "erro", &hangar_core::ids::random_hex(8));
     end["codigo"] = json!("limite");
     end["ms"] = json!(limit.as_millis() as u64);
     let detail = format!("a reconciliação da conta passou do limite de {} s", limit.as_secs_f64());
@@ -524,7 +524,7 @@ pub fn reconcile_locked(home: &Path, principal: Option<&Path>, dir: &Path, proje
 
 /// O corpo, sem travas: quem chama já as segura.
 pub fn reconcile(home: &Path, principal: Option<&Path>, dir: &Path, project: Option<&str>) -> Outcome {
-    let op = crate::mods::state::random_hex(8);
+    let op = hangar_core::ids::random_hex(8);
     let started = Instant::now();
     let mut diary = vec![event("conta.reconciliar.inicio", "ok", &op)];
     let result = steps(home, principal, dir, project, &op, &mut diary);
@@ -687,7 +687,7 @@ fn link(destination: &Path, target: &Path) -> Result<()> {
     // Nunca cai para cópia: ela passaria a divergir do original calada.
     make_symlink(target, &temp).map_err(|e| refused(format!("não consegui criar o atalho {}: {} -> {}: {e}. {SYMLINK_HINT}",
         name_of(destination), target.display(), temp.display())))?;
-    crate::runtime::queue::replace(&temp, destination).between(&temp, destination)
+    hangar_core::fs::replace(&temp, destination).between(&temp, destination)
 }
 
 /// O caminho existe e não é o atalho esperado. Tipo incompatível vai para a gaveta; arquivo contra
@@ -1000,7 +1000,7 @@ fn mirror_claude_json(home: &Path, principal: Option<&Path>, dir: &Path) -> Resu
     if mcp_plan(&principal, &copy).is_none() { return Ok(None); }
     // Regrava sob a trava do Claude Code, relendo dentro dela: uma sessão viva da conta grava o mesmo arquivo.
     // Sem a trava grava assim mesmo, como o Python e o próprio Claude Code.
-    let _lock = crate::session_open::claude::lock_config(&destination).inspect_err(|error| {
+    let _lock = hangar_core::config_lock::lock_config(&destination).inspect_err(|error| {
         tracing::warn!(code = "claude_mcp_mirror_lock_unavailable", file = %destination.display(), error = error as &dyn std::error::Error,
             "trava do .claude.json indisponível; o espelho dos MCP grava sem ela");
     }).ok();
@@ -1232,10 +1232,10 @@ este `hangar-server conta`, e a abertura de sessão roda a mesma reconciliação
 /// Falha não chega a quem chamou.
 pub fn write_cli_diary(env: &AccountEnvironment, events: &[Value]) {
     if events.is_empty() { return; }
-    let Some(dir) = crate::runtime::local_policy::log_base_in(env).map(|base| base.join("diario").join("hangar-conta")) else { return };
+    let Some(dir) = hangar_core::paths::log_base_in(env).map(|base| base.join("diario").join("hangar-conta")) else { return };
     if fs::create_dir_all(&dir).is_err() { return; }
     let Ok(Some(_held)) = lock(&dir.with_extension("lock"), true, Instant::now() + Duration::from_secs(5)) else { return };
-    let _ = crate::diag::write_diary(&dir, events, chrono::Local::now());
+    let _ = hangar_core::diag::write_diary(&dir, events, chrono::Local::now());
 }
 
 /// `contas.listar`: os nomes das contas do Hangar, em ordem.

@@ -44,7 +44,7 @@ impl Default for Timing {
 
 pub async fn prepare(io: &dyn Io, timing: Timing) -> Result<(), ModelError> {
     if let Ok(screen) = io.capture().await {
-        let state = crate::terminal_state::analyze(&screen);
+        let state = hangar_core::terminal_state::analyze(&screen);
         if state.state == "awaiting_input" || state.overlay {
             return Err(ModelError::text(
                 409,
@@ -351,7 +351,7 @@ async fn kimi_close_picker(io: &dyn Io, timing: Timing) -> Result<(), ModelError
 /// `/model <id>` no `agy`, só com a sessão parada e a caixa vazia (como o Claude na troca de modo). Confirma pelo
 /// rodapé com o modelo pedido ou por uma linha nova "Model set to".
 pub async fn agy_switch(io: &dyn Io, id: &str, timing: Timing) -> Result<Value, ModelError> {
-    use crate::terminal_state::{agy_analyze, agy_footer, agy_model_set};
+    use hangar_core::terminal_state::{agy_analyze, agy_footer, agy_model_set};
     let refused = |code: &str, message: &str| ModelError::coded(409, code, message, json!({}));
     let first = io.capture().await?;
     let analysis = agy_analyze(&first);

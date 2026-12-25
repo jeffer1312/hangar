@@ -567,6 +567,28 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
 /// A recusa do modo pedido pelo convidado (abertura e rotas de troca de modo).
 pub const GUEST_MODE_REFUSED: &str = "erro_convidado_modo_permissao";
 
+/// `_session_provider_catalog` com os logins já lidos: conectado se algum login diz que sim (Claude
+/// também com motor configurado); desconectado só se todos dizem que não. Ilegível não conta.
+pub fn provider_catalog(available: Vec<AgentProvider>, claude_logins: &[Option<bool>], engines: bool,
+                        codex_states: &[String], remembered: Option<String>) -> ProviderCatalog {
+    let (mut connected, mut disconnected) = (Vec::new(), Vec::new());
+    if available.contains(&AgentProvider::Claude) {
+        if claude_logins.contains(&Some(true)) || engines {
+            connected.push(AgentProvider::Claude);
+        } else if !claude_logins.is_empty() && claude_logins.iter().all(|login| *login == Some(false)) {
+            disconnected.push(AgentProvider::Claude);
+        }
+    }
+    if available.contains(&AgentProvider::Codex) {
+        if codex_states.iter().any(|s| s == "connected") {
+            connected.push(AgentProvider::Codex);
+        } else if !codex_states.is_empty() && codex_states.iter().all(|s| s == "disconnected") {
+            disconnected.push(AgentProvider::Codex);
+        }
+    }
+    ProviderCatalog { available, connected, disconnected, remembered }
+}
+
 /// `session_defaults.choose_provider`.
 pub fn choose_provider(catalog: &ProviderCatalog) -> AgentProvider {
     let remembered = catalog.remembered.as_deref().and_then(AgentProvider::parse)

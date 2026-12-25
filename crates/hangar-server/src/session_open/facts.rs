@@ -266,28 +266,6 @@ fn base_model(model: &str, prefix: &str) -> Result<String, OpenError> {
     Ok(model.to_owned())
 }
 
-/// `_session_provider_catalog` com os logins já lidos: conectado se algum login diz que sim (Claude
-/// também com motor configurado); desconectado só se todos dizem que não. Ilegível não conta.
-pub(crate) fn provider_catalog(available: Vec<AgentProvider>, claude_logins: &[Option<bool>], engines: bool,
-                               codex_states: &[String], remembered: Option<String>) -> ProviderCatalog {
-    let (mut connected, mut disconnected) = (Vec::new(), Vec::new());
-    if available.contains(&AgentProvider::Claude) {
-        if claude_logins.contains(&Some(true)) || engines {
-            connected.push(AgentProvider::Claude);
-        } else if !claude_logins.is_empty() && claude_logins.iter().all(|login| *login == Some(false)) {
-            disconnected.push(AgentProvider::Claude);
-        }
-    }
-    if available.contains(&AgentProvider::Codex) {
-        if codex_states.iter().any(|s| s == "connected") {
-            connected.push(AgentProvider::Codex);
-        } else if !codex_states.is_empty() && codex_states.iter().all(|s| s == "disconnected") {
-            disconnected.push(AgentProvider::Codex);
-        }
-    }
-    ProviderCatalog { available, connected, disconnected, remembered }
-}
-
 /// `engines.catalog_model`: o `[1m]` do GPT marca a janela de 1M e não existe no catálogo.
 fn catalog_model(model: &str) -> &str {
     static ONE_M: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\Agpt-\d[^/]*\[1m\]\z").unwrap());

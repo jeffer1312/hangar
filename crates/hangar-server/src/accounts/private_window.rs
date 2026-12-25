@@ -52,7 +52,7 @@ impl PrivateWindows {
     /// Linha de aviso no diário de uso, quando há diário.
     pub fn record(&self, event: &'static str, code: &'static str) {
         if self.diary.is_some() {
-            crate::diag::record(self.diary.clone(), vec![json!({"evento": event, "nivel": "aviso", "codigo": code})], "contas");
+            hangar_core::diag::record(self.diary.clone(), vec![json!({"evento": event, "nivel": "aviso", "codigo": code})], "contas");
         }
     }
 

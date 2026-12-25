@@ -5,8 +5,8 @@ use reqwest::Method;
 use serde_json::Value;
 
 use super::antigravity::DEFAULT_ID;
-use crate::groups::peers::{PeerClient, PeerError};
-use crate::session_open::AgentProvider;
+use hangar_peer_store::client::{PeerClient, PeerError};
+use hangar_session_open_policy::AgentProvider;
 
 /// A lista de lá confere o login de cada conta antes de responder, o que passa do prazo comum entre máquinas.
 pub(crate) const ACCOUNTS_WAIT: Duration = Duration::from_secs(30);
