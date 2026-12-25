@@ -30,6 +30,8 @@ jobs:
     with:
       branch: ${{ github.event.workflow_run.head_branch }}
       ref: ${{ github.event.workflow_run.head_sha }}
+      # Poucos Macs por conta: dividir os testes só poria as partes na fila.
+      partes: '["tudo"]'
       # Mac Intel em runner Intel: os testes rodam na arquitetura que vai usar o binário.
       sistemas: >-
         [
