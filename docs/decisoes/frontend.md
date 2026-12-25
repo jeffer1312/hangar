@@ -2791,7 +2791,8 @@ Decisão:
   mais novos e o resto atrás de "Mostrar mais". Família de um modelo só vai para "Outros"; até doze modelos a lista é corrida.
 - **Filtros.** Todos, Grátis, Go, OpenCode e um por provedor conectado, com a contagem. O grátis do OpenCode sai do filtro OpenCode,
   porque tem o próprio. O filtro fica guardado por aparelho; o de um provedor que saiu volta a "Todos". A busca obedece a ele e, sem
-  resultado, oferece procurar em todos.
+  resultado, oferece procurar em todos, contando também os outros agentes. Na busca que junta agentes, o da conversa vem antes, para
+  o Enter não levá-la embora, e a linha diz o provedor.
 - **Preço zerado fora do provedor `opencode` não é grátis:** num login por assinatura ele vem zerado, então a linha fica sem rótulo.
 - **Onde moram as regras.** `packages/core/src/openCodeOffers.ts` e `desktop-native/src/app/controls/offers.rs`, com os mesmos casos de
   teste. Valem na conversa aberta e na nova, nos dois apps, e no celular também no formulário de Nova sessão.
