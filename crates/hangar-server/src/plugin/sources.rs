@@ -324,7 +324,6 @@ impl Sources for NativeSources {
 mod tests {
     use super::*;
     use crate::interactions::InteractionBinding;
-    use serde_json::json;
 
     fn binding(generation: u64) -> InteractionBinding {
         InteractionBinding { key: "k".into(), conversation: "sid".into(), generation }

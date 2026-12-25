@@ -987,10 +987,10 @@ impl RuntimeRegistry {
         let since=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64());
         meta["asleep"]=json!({"wake_surface":"terminal","since":since});
         // Fora da fotografia antes de fechar: um tique no meio a daria por sumida, e depois de um reboot ela
-        // acorda pela mensagem, não pelo restore. Se a sessão ficar, a marca sai.
+        // acorda pela mensagem, não pelo restore. Se o terminal ficar, a marca sai.
         let parting=Parting::start(home,name).await;
         let stopped=self.stop_claude(name,&current,Surface::Headless).await;
-        let parting=if matches!(stopped,Err(Stop::Before(_)|Stop::Alive(_))) {Parting::keep(parting).await;None} else {parting};
+        let parting=if matches!(stopped,Err(Stop::Before(_))) {Parting::keep(parting).await;None} else {parting};
         match stopped {
             Ok(())=>{},
             // Rolando o histórico do pane: alguém está olhando.
@@ -1050,16 +1050,6 @@ impl RuntimeRegistry {
     }
 
     async fn reopen_checked(&self,name:&str,change:SessionChange,between:Option<&dyn Between>,resume:Option<&str>,provider_source:Option<&hangar_api::session::ClaudeProviderSource>,engine_source:Option<&EngineReopenSource>,guest:Option<&str>) -> Result<Reopened,ReopenFailure> {
-        let mut parting=None;
-        let reopened=self.reopen_steps(name,change,between,resume,provider_source,engine_source,guest,&mut parting).await;
-        // Voltou com terminal depois de falhar: segue aberta, e a marca de fechada sai.
-        if reopened.as_ref().is_err_and(|failure|failure.landed==Some(Surface::Terminal)) {Parting::keep(parting).await;}
-        reopened
-    }
-
-    /// `parting`: a marca que tirou a sessão da fotografia, enquanto vale.
-    #[allow(clippy::too_many_arguments)]
-    async fn reopen_steps(&self,name:&str,change:SessionChange,between:Option<&dyn Between>,resume:Option<&str>,provider_source:Option<&hangar_api::session::ClaudeProviderSource>,engine_source:Option<&EngineReopenSource>,guest:Option<&str>,parting:&mut Option<Parting>) -> Result<Reopened,ReopenFailure> {
         let transfer=|| {
             // A troca de agente à espera também conta: a vida nova do Claude levaria a fila que ela segurou para o Codex.
             let open=self.handoff_held(name) || super::codex_relaunch::transfer_open(&self.codex_environment().home,name,None,None);
@@ -1075,6 +1065,16 @@ impl RuntimeRegistry {
         }.map_err(ReopenFailure::refused)?;
         // A transferência que começou enquanto esta esperava a porta.
         transfer()?;
+        let mut parting=None;
+        let reopened=self.reopen_steps(name,change,between,resume,provider_source,engine_source,guest,&mut parting).await;
+        // Voltou com terminal depois de falhar: segue aberta, e a marca de fechada sai com a porta ainda fechada.
+        if reopened.as_ref().is_err_and(|failure|failure.landed==Some(Surface::Terminal)) {Parting::keep(parting).await;}
+        reopened
+    }
+
+    /// Com a porta da sessão já fechada. `parting`: a marca que a tirou da fotografia, enquanto vale.
+    #[allow(clippy::too_many_arguments)]
+    async fn reopen_steps(&self,name:&str,change:SessionChange,between:Option<&dyn Between>,resume:Option<&str>,provider_source:Option<&hangar_api::session::ClaudeProviderSource>,engine_source:Option<&EngineReopenSource>,guest:Option<&str>,parting:&mut Option<Parting>) -> Result<Reopened,ReopenFailure> {
         // Conferido de novo sob a porta: outra troca pode ter terminado enquanto esta esperava.
         let meta=self.claude_sidecar(name).await.map_err(ReopenFailure::refused)?;
         // Acordar a sessão que outra reabertura já acordou seria um segundo Claude na mesma conversa.
@@ -1198,7 +1198,7 @@ impl RuntimeRegistry {
             *parting=Parting::start(self.codex_environment().home,name).await;
         }
         let stopped=self.stop_claude(name,&current,next.surface).await;
-        if matches!(stopped,Err(Stop::Before(_)|Stop::Alive(_))) {Parting::keep(parting.take()).await;}
+        if matches!(stopped,Err(Stop::Before(_))) {Parting::keep(parting.take()).await;}
         match stopped {
             Ok(())=>{},
             Err(Stop::Before(error))=>{

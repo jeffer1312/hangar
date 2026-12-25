@@ -1258,6 +1258,40 @@ async fn a_terminal_session_goes_headless_on_the_same_conversation_and_mode() {
     registry.close_with_kill(&key,generation(&fx,&key)).await.unwrap();
 }
 
+/// O passo do meio da troca falha, com o terminal antigo já fechado.
+struct MoveFails;
+impl hangar_server::runtime::claude_reopen::Between for MoveFails {
+    fn check<'a>(&'a self,_:&'a hangar_server::session_open::SessionSpec,_:&'a hangar_server::session_open::SessionSpec,_:&'a str)
+        -> futures_util::future::BoxFuture<'a,Result<(),hangar_server::runtime::protocol::RuntimeError>> { Box::pin(async { Ok(()) }) }
+    fn apply<'a>(&'a self,_:&'a hangar_server::session_open::SessionSpec,_:&'a hangar_server::session_open::SessionSpec,_:&'a str)
+        -> futures_util::future::BoxFuture<'a,Result<(),hangar_server::runtime::protocol::RuntimeError>> {
+        Box::pin(async { Err(hangar_server::runtime::protocol::RuntimeError::new("move_failed","a conversa não mudou de conta")) })
+    }
+    fn undo<'a>(&'a self,_:&'a hangar_server::session_open::SessionSpec,_:&'a hangar_server::session_open::SessionSpec,_:&'a str)
+        -> futures_util::future::BoxFuture<'a,Result<(),hangar_server::runtime::protocol::RuntimeError>> { Box::pin(async { Ok(()) }) }
+}
+
+/// A ida para sem terminal que falha com o pane já fechado reabre o terminal: a sessão volta à fotografia.
+#[tokio::test]
+async fn a_failed_switch_that_returns_to_the_terminal_stays_in_the_restore_snapshot() {
+    let fx = fixture();
+    fx.transcript();
+    let key = "36".repeat(16);
+    terminal_with_spec(&fx,&key);
+    let sessions = json!({key:{"name":"s1","provider":"claude","conversation":SID}});
+    std::fs::write(fx.home.join(".hangar").join(hangar_server::session_open::restore::FILE),json!({"mux_started":1,"sessions":sessions}).to_string()).unwrap();
+    let before = hangar_server::session_open::restore::read(&fx.home);
+    let old_agent = fx.agent().unwrap();
+    let registry = headless_registry(&fx).await;
+    let failure = registry.reopen_claude_session("s1",mode_switch(false),Some(&MoveFails)).await.expect("é sessão Claude daqui").err();
+    let after = hangar_server::session_open::restore::read(&fx.home);
+    fx.finish();
+    let failure = failure.map(|f|(f.error.code,f.stopped,f.landed));
+    assert_eq!(failure,Some(("move_failed".into(),true,Some(hangar_server::session_open::Surface::Terminal))));
+    assert!(gone(old_agent),"o pane antigo fechou");
+    assert_eq!(after,before);
+}
+
 /// R1.3 (D16): o Claude sem terminal aberto aqui cujo agente sobrevive ao cano não fecha pelo nome: o
 /// `DELETE` é 500 `session_kill_unconfirmed`, e sidecar e fila ficam para a próxima tentativa.
 #[tokio::test]

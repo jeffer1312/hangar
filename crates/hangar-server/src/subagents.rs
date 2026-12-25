@@ -534,8 +534,6 @@ pub(crate) fn conversation(row: &SessionRow, bound: Option<Binding>) -> Option<(
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
-
     use super::*;
 
     /// Conversa real do `agy` (pai com um subagente), com a pasta `brain` da fixture do leitor.

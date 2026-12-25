@@ -1969,6 +1969,40 @@ async fn codex_terminal_lowered_by_the_app_wakes_in_ask() {
     reaper.join().unwrap();
 }
 
+/// O terminal fechou e o processo antigo resistiu: ela segue fora da fotografia, senão o restore abriria outro
+/// Codex na mesma conversa.
+#[tokio::test]
+async fn codex_sleep_with_a_surviving_process_stays_out_of_the_restore_snapshot() {
+    let fx = fixture();
+    let server = fake_app_server(true).await;
+    let (mut app,tui) = (stubborn_app_server(&server.endpoint),tui());
+    let tui_pid = tui.id();
+    fx.put_sidecar("cx-proof",sleepy_meta(&fx,&server.endpoint,&app,&tui));
+    std::fs::write(&fx.panes,format!("cx-proof\t1\t{tui_pid}\t/w\t%7\t\tcodex\t1700000000\t0\t0\n")).unwrap();
+    std::fs::write(fx.panes.with_extension("pids"),tui_pid.to_string()).unwrap();
+    let reaper = reap(vec![tui]);
+    let registry = sleep_registry(&fx).await;
+    let watcher = relaunch_watcher(&fx,&waking_tmux(&fx,&server.endpoint,"Approve for me"));
+    registry.bind_watcher(watcher.clone());
+    watcher.round(&registry).await;
+    let key = key_of(&fx.sidecar("cx-proof").unwrap());
+    let sessions = json!({key:{"name":"cx-proof","provider":"codex","conversation":RESUMABLE}});
+    std::fs::write(fx.home.join(".hangar/session-restore.json"),json!({"mux_started":1,"sessions":sessions}).to_string()).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(60),async { loop {
+        match watcher.sleep(&registry,"cx-proof",Duration::ZERO).await {
+            Err(error)=>break error,
+            Ok(slept)=>assert!(!slept,"o processo antigo resiste: não adormece"),
+        }
+        tokio::task::yield_now().await;
+    } }).await.expect("a parada respondeu");
+    let left = hangar_server::session_open::restore::read(&fx.home);
+    let _ = app.kill();
+    let _ = app.wait();
+    reaper.join().unwrap();
+    assert_eq!(error.code,"relaunch_process_alive");
+    assert!(left.sessions.is_empty(),"{left:?}");
+}
+
 #[tokio::test]
 async fn codex_sleep_gives_up_mid_turn() {
     let fx = fixture();

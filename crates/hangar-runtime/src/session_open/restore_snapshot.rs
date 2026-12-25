@@ -63,17 +63,19 @@ pub struct Entry {
 fn path(home: &Path) -> PathBuf { home.join(".hangar").join(FILE) }
 
 /// Ausente = vazia; ilegível também, com aviso: a próxima fotografia a refaz.
-pub fn read(home: &Path) -> Snapshot {
+pub fn read(home: &Path) -> Snapshot { load(home).unwrap_or_default() }
+
+/// `None`: ausente, ou ilegível com aviso. Quem acrescenta ao arquivo não parte daí: gravaria só o que acrescentou.
+fn load(home: &Path) -> Option<Snapshot> {
     match std::fs::read(path(home)) {
-        Ok(raw) => serde_json::from_slice(&raw).unwrap_or_else(|error| {
-            tracing::warn!(code = "session_restore_unreadable", error = &error as &dyn std::error::Error, "fotografia das sessões ilegível; o restore desta subida não tem o que reabrir");
-            Snapshot::default()
-        }),
+        Ok(raw) => serde_json::from_slice(&raw).inspect_err(|error| {
+            tracing::warn!(code = "session_restore_unreadable", error = error as &dyn std::error::Error, "fotografia das sessões ilegível; o restore desta subida não tem o que reabrir");
+        }).ok(),
         Err(error) => {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(code = "session_restore_unreadable", kind = ?error.kind(), "fotografia das sessões ilegível");
             }
-            Snapshot::default()
+            None
         }
     }
 }
@@ -83,18 +85,41 @@ pub fn write(home: &Path, snap: &Snapshot) -> std::io::Result<()> {
     crate::runtime::queue::atomic_write(&path(home), &serde_json::to_vec_pretty(snap)?)
 }
 
-/// Os nomes fechados de propósito desde a última fotografia: o laço os tira da que ele tem na memória antes
-/// de gravar, sob esta mesma trava, para não regravar a entrada que `forget` acabou de tirar.
-pub static CLOSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// O que mudou no arquivo por fora do laço desde a última fotografia. Ele leva à que tem na memória antes de
+/// gravar ou de decidir o restore, sob esta mesma trava: nem regrava a que `forget` tirou, nem perde a que voltou.
+pub static CLOSED: std::sync::Mutex<Closed> = std::sync::Mutex::new(Closed { names: Vec::new(), kept: Vec::new() });
+
+pub struct Closed {
+    /// Os nomes fechados de propósito.
+    pub names: Vec<String>,
+    /// As entradas de quem não chegou a fechar (`Parting::undo`): um tique no meio as tirou da memória.
+    kept: Vec<(String, Entry)>,
+}
+
+impl Closed {
+    pub fn is_empty(&self) -> bool { self.names.is_empty() && self.kept.is_empty() }
+
+    /// As devolvidas primeiro: a que fechou depois de voltar sai.
+    pub fn apply(&self, snap: &mut Snapshot) {
+        for (key, entry) in &self.kept { snap.sessions.entry(key.clone()).or_insert_with(|| entry.clone()); }
+        drop_names(snap, &self.names);
+    }
+
+    pub fn clear(&mut self) {
+        self.names.clear();
+        self.kept.clear();
+    }
+}
 
 /// A sessão fechada de propósito (o `DELETE`) sai da fotografia na hora: não volta no próximo reboot.
 pub fn forget(home: &Path, name: &str) { forget_before_stop(home, name); }
 
-/// `forget` de quem ainda vai parar a sessão. Se ela seguir viva, `Parting::undo`: marcada como fechada, a que
-/// caísse com o servidor antes da próxima fotografia não voltaria.
+/// `forget` de quem ainda vai parar a sessão. Se o terminal seguir de pé, `Parting::undo`: marcada como fechada, a
+/// que caísse com o servidor antes da próxima fotografia não voltaria. Terminal fechado com o processo antigo ainda
+/// vivo fica marcado: reaberta, a sessão teria dois agentes na mesma conversa.
 pub fn forget_before_stop(home: &Path, name: &str) -> Parting {
     let mut closed = CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    closed.push(name.to_owned());
+    closed.names.push(name.to_owned());
     let mut snap = read(home);
     let before = snap.clone();
     drop_names(&mut snap, &[name.to_owned()]);
@@ -112,11 +137,13 @@ pub fn forget_before_stop(home: &Path, name: &str) -> Parting {
 pub struct Parting { home: PathBuf, name: String, entries: BTreeMap<String, Entry> }
 
 impl Parting {
-    /// A sessão segue viva: tira a marca e devolve a entrada dela.
+    /// O terminal segue de pé: tira a marca e devolve a entrada dela. Chamar com a porta da sessão ainda fechada: a
+    /// marca tirada é a última com o nome, que depois da porta pode ser a de outro fechamento.
     pub fn undo(self) {
         let mut closed = CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(at) = closed.iter().rposition(|name| *name == self.name) { closed.remove(at); }
-        let mut snap = read(&self.home);
+        if let Some(at) = closed.names.iter().rposition(|name| *name == self.name) { closed.names.remove(at); }
+        closed.kept.extend(self.entries.clone());
+        let Some(mut snap) = load(&self.home) else { return };
         let before = snap.clone();
         for (key, entry) in self.entries { snap.sessions.entry(key).or_insert(entry); }
         if snap != before && let Err(error) = write(&self.home, &snap) {
@@ -136,7 +163,7 @@ impl Parting {
     }
 }
 
-pub fn drop_names(snap: &mut Snapshot, names: &[String]) {
+fn drop_names(snap: &mut Snapshot, names: &[String]) {
     snap.sessions.retain(|_, entry| !names.contains(&entry.name));
     for old in &mut snap.stranded { old.sessions.retain(|_, entry| !names.contains(&entry.name)); }
     snap.stranded.retain(|old| !old.sessions.is_empty());

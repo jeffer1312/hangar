@@ -69,6 +69,10 @@ fn codex_opening(panes:&[crate::list::mux::Pane],name:&str) -> bool {
 /// Falha depois de mexer em processo, sem volta automática: a rota responde 500 com o código.
 pub fn kill_phase(error:&RuntimeError) -> bool { error.code.starts_with("relaunch_kill") || error.code == "relaunch_process_alive" }
 
+/// A parada que falhou deixou o terminal de pé. Só o processo que resistiu diz o contrário: ele é conferido com o
+/// pane já fechado.
+fn pane_stands(error:&RuntimeError) -> bool { error.code != "relaunch_process_alive" }
+
 fn supported(mode:Option<&str>) -> Option<&'static str> {
     let mode = mode?.trim();
     SUPPORTED.into_iter().find(|name|name.eq_ignore_ascii_case(mode))
@@ -605,8 +609,8 @@ impl Watcher {
         // Fora da fotografia antes de fechar: depois de um reboot ela acorda pela mensagem, não pelo restore.
         let parting = Parting::start(self.cfg.home.clone(),name).await;
         let stopped = self.stop_terminal(registry,name,&target,&meta,turns).await;
-        // Não parou por completo: segue aberta, ou caiu sem ninguém fechar; nos dois casos a marca sai.
-        let parting = if stopped.is_err() { Parting::keep(parting).await; None } else { parting };
+        // Terminal de pé: a marca sai.
+        let parting = if stopped.as_ref().is_err_and(pane_stands) { Parting::keep(parting).await; None } else { parting };
         // Antes do kill tudo é recusa e nada mudou; depois dele, falha a registrar.
         match stopped {
             Ok(())=>{},
