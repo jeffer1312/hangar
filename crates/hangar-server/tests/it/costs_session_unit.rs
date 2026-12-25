@@ -214,6 +214,8 @@ fn checked_single_rollout_keeps_row_order_generation_and_existing_scope() {
     assert!(index.read_costs(Some("codex:avulso"), None, None).unwrap().is_empty());
 }
 
+// No Windows a pasta não sai com a conexão do índice aberta.
+#[cfg(unix)]
 #[test]
 fn checked_single_rollout_returns_disk_error_when_index_directory_disappears() {
     let dir = tempfile::tempdir().unwrap();

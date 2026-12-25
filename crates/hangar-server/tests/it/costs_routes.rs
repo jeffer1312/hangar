@@ -972,6 +972,8 @@ async fn session_cost_unavailable_index_fails_with_code() {
     assert_eq!(h.upstream.scope_reads.load(Ordering::SeqCst), 0);
 }
 
+// No Windows a pasta não sai com a conexão do índice aberta.
+#[cfg(unix)]
 #[tokio::test]
 async fn session_cost_index_disk_loss_after_open_fails_with_code() {
     let h = Harness::new(false, false).await;
