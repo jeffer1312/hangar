@@ -44,7 +44,43 @@ pub fn ended_payload(session: &str, ended: String) -> serde_json::Value {
     serde_json::json!({"session": session, "text": "", "ended": ended, "md": true, "full": true, "vivo": true})
 }
 
+const LIVE_TOOL_TEXT_LIMIT: usize = 8_000;
+
 /// A ferramenta ao vivo como os clientes a leem (`{"nome","input"}`): texto em outro formato derruba o chat deles.
-pub fn live_tool_text(name: &str, input: &serde_json::Value) -> String {
+/// Arquivo inteiro escrito pela ferramenta não vai ao vivo: fica o rabo, e o definitivo vem do transcript.
+pub fn live_tool_text(name: &str, mut input: serde_json::Value) -> String {
+    keep_tail(&mut input);
     hangar_core::pycompat::pyjson::dumps(&serde_json::json!({"nome": name, "input": input}), false)
+}
+
+fn keep_tail(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            if let Some((start, _)) = text.char_indices().rev().nth(LIVE_TOOL_TEXT_LIMIT - 1).filter(|(start, _)| *start > 0) {
+                *text = format!("[…] {}", &text[start..]);
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(keep_tail),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(keep_tail),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    #[test]
+    fn a_giant_live_input_keeps_only_the_end() {
+        let big = format!("{}fim", "é".repeat(50_000));
+        let sent: Value = serde_json::from_str(&super::live_tool_text("Write", json!({"file_path": "/a.txt", "content": big, "edits": [{"new_string": big}]}))).unwrap();
+        assert_eq!((sent["nome"].as_str(), sent["input"]["file_path"].as_str()), (Some("Write"), Some("/a.txt")));
+        for text in [&sent["input"]["content"], &sent["input"]["edits"][0]["new_string"]] {
+            let text = text.as_str().unwrap();
+            assert!(text.starts_with("[…] é") && text.ends_with("éfim") && text.chars().count() < 8_100, "{}", text.chars().count());
+        }
+        let limit = "a".repeat(8_000);
+        let whole: Value = serde_json::from_str(&super::live_tool_text("Write", json!({"content": limit}))).unwrap();
+        assert_eq!(whole["input"]["content"], limit);
+    }
 }

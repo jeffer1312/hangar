@@ -803,6 +803,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   é por evento de arquivo; palavra inteira vem antes de pedaço (`whole`); o id do trecho é o do
   histórico. Evidência em
   [plataforma.md](#busca-perguntar-e-arquivo-no-rust-01112026).
+- **Texto gigante de ferramenta sai cortado para os aparelhos; o evento de dentro fica inteiro.** O `/history`, as
+  mensagens do `/events`, o histórico do Arquivo e o detalhe do subagente passam por `hangar_transcript::wire`: cada
+  texto de `tool_input` e de `result` acima de `WIRE_TEXT_MAX` vai só com o começo e o aviso do corte, e o `patch`
+  acima de `WIRE_PATCH_MAX` perde o fim das linhas longas, nunca uma linha. A ferramenta ao vivo (`ferramenta`) sai só
+  com o rabo de cada texto, em `live_tool_text`, para todos os agentes. `text` nunca é cortado: os clientes casam a
+  mensagem enviada pelo texto. O corte fica na saída, nunca no parser: transferência, busca e memória leem a conversa
+  inteira. Rota nova que mande `ChatEvent` a aparelho passa por ali. [Medição](#conteúdo-gigante-cortado-na-saída-25122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
@@ -1831,6 +1838,18 @@ novo, o motor ignora o `init` antigo do retrato. A conferência de chave, vida e
 
 Num dos casos o hook levou 3 s: é o prazo dele, compatível com a espera pela [trava da
 memória](#trava-da-memória-e-troca-de-conta-24122026).
+
+## Conteúdo gigante cortado na saída (25/12/2026)
+
+Uma conversa ficou presa em "Carregando histórico" no iPhone e o app fechou com ela aberta. O `/history?limit=400` dela
+tinha 282 MB e levava 14,5 s; o de outras três conversas, com o mesmo limite, tinha de 0,5 a 0,9 MB e levava 0,1 s. Quase
+tudo eram quatro chamadas de `Write` com cerca de 72 MB cada na entrada, que nunca teve teto. Subir o prazo do
+cliente ou baixar o número de eventos não resolve: um evento só já basta para travar.
+
+O teto de 128 KB por texto deixa arquivo de código comum chegar inteiro. No diff de um arquivo acima dele, a contagem de
+linhas vale só para o pedaço enviado, e o aviso aparece no fim. A queda (`SIGTRAP` em `ExpoModulesJSI`, 12h54) é
+compatível com a entrega desse corpo ao JavaScript, mas os endereços não foram traduzidos: a ligação é inferência. O
+tempo depois do corte não foi medido; o servidor ainda lê as linhas grandes do disco.
 
 ## Lote vazio da memória não acorda o índice (25/12/2026)
 
