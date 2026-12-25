@@ -1136,7 +1136,8 @@
           ...(opening?.engine_account ? { engine_account: opening.engine_account } : {}),
           model: body.model,
           effort: body.effort,
-          permission_mode: body.provider === 'claude' ? (permissao || null) : null,
+          // O Codex com terminal recusa o campo: a permissão dele só existe sem terminal.
+          permission_mode: body.provider === 'claude' || (body.provider === 'codex' && requestedHeadless) ? (permissao || null) : null,
           omp_profile: body.provider === 'omp' ? (perfilOmp.trim() || null) : null,
           // Só Claude e Codex têm modo sem terminal; nos outros o seletor nem aparece.
           headless: (body.provider === 'claude' || body.provider === 'codex') ? requestedHeadless : false,

@@ -1666,6 +1666,32 @@ impl NewSession {
         body
     }
 
+    /// O corpo do bastão, que vai por rota própria.
+    fn baton_body(&self, name: &str, cwd: &str, cx: &App) -> Value {
+        let provider = self.provider;
+        let claude = provider == "claude";
+        let text = |s: &str| if s.is_empty() { Value::Null } else { json!(s) };
+        let omp = self.omp.read(cx).value().trim().to_owned();
+        // O Codex com terminal recusa o campo: a permissão dele só existe sem terminal.
+        let takes_permission = match provider {
+            "codex" => self.headless && !self.headless_inherited(),
+            _ => matches!(provider, "claude" | "kimi" | "opencode" | "antigravity"),
+        };
+        let mut body = json!({"name": name, "cwd": cwd, "provider": provider, "model": text(&self.model), "effort": text(&self.effort),
+            "config_dir": if claude { self.requested_config() } else { json!(self.agy_requested_dir()) },
+            "engine": if claude { text(&self.engine) } else { Value::Null },
+            "permission_mode": if takes_permission { text(&self.permission) } else { Value::Null },
+            "omp_profile": if provider == "omp" { text(&omp) } else { Value::Null },
+            "headless": has_surfaces(provider) && self.headless_on(),
+            "resumo_por_modelo": self.baton_by_model});
+        if provider == "codex" { body["codex_account"] = json!(self.codex_account); }
+        if claude && self.proxy_accounts().is_some() { body["engine_account"] = json!(self.engine_account); }
+        if claude && let Some(binding) = self.proxy_binding() { body["engine_binding"] = json!(binding); }
+        if self.headless_inherited() { body.as_object_mut().unwrap().remove("headless"); }
+        if let Some(customizations) = self.customization_payload() { body["claude_customizations"] = json!(customizations); }
+        body
+    }
+
     pub(super) fn scheduled_touch(&mut self, fields: &[&'static str]) {
         if self.scheduled {
             self.scheduled_changed.extend(fields.iter().copied());
@@ -1744,7 +1770,6 @@ impl NewSession {
         let mut requested_branch = (!wanted.is_empty()).then(|| wanted.clone());
         // Sem nome digitado, a branch é o nome final da sessão, que só sai do `unique_name` abaixo.
         let branch_is_name = self.compact && self.new_branch && typed_empty && self.baton.is_none();
-        let text = |s: &str| if s.is_empty() { Value::Null } else { json!(s) };
         let mut body = self.open_body(&name, &cwd, &wanted, cx);
         if let Some(task) = &self.assistant {
             body["initial_prompt"] = json!(task.prompt);
@@ -1752,23 +1777,7 @@ impl NewSession {
         }
         let baton = self.baton.as_ref().map(|b| b.name.clone());
         let jev = self.jev_choice().filter(|_| baton.is_none());
-        if baton.is_some() {
-            let claude = provider == "claude";
-            let omp = self.omp.read(cx).value().trim().to_owned();
-            body = json!({"name": name, "cwd": cwd, "provider": provider, "model": text(&self.model), "effort": text(&self.effort),
-                "config_dir": if claude { self.requested_config() } else { json!(self.agy_requested_dir()) },
-                "engine": if claude { text(&self.engine) } else { Value::Null },
-                "permission_mode": if claude || matches!(provider, "kimi" | "opencode") { text(&self.permission) } else { Value::Null },
-                "omp_profile": if provider == "omp" { text(&omp) } else { Value::Null },
-                "headless": has_surfaces(provider) && self.headless_on(),
-                "resumo_por_modelo": self.baton_by_model});
-            if provider == "codex" { body["codex_account"] = json!(self.codex_account); }
-            if provider == "antigravity" && !self.permission.is_empty() { body["permission_mode"] = json!(self.permission); }
-            if claude && self.proxy_accounts().is_some() { body["engine_account"] = json!(self.engine_account); }
-            if claude && let Some(binding) = self.proxy_binding() { body["engine_binding"] = json!(binding); }
-            if self.headless_inherited() { body.as_object_mut().unwrap().remove("headless"); }
-            if let Some(customizations) = self.customization_payload() { body["claude_customizations"] = json!(customizations); }
-        }
+        if baton.is_some() { body = self.baton_body(&name, &cwd, cx); }
         // Sonda falhada deixa o Claude por omissão, e isso não é escolha a lembrar.
         if self.provider_touched || self.providers.ok().is_some() {
             body["remember_provider"] = json!(true);
