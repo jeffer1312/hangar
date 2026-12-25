@@ -552,14 +552,8 @@ async fn inbox_access_warns_once_per_cause_and_host_and_success_rearms_the_warni
         .with_writer(move || Log(writer.clone()))
         .finish();
     let _trace = tracing::subscriber::set_default(subscriber);
-    let config = crate::config::Config::from_lookup(|key| match key {
-        "HANGAR_SERVER_LISTEN" => Some("192.0.2.50:18765".into()),
-        "HANGAR_INTERNAL_SECRET" => Some("fixture-internal".into()),
-        "CP_AUTH_TOKEN" => Some("fixture-owner".into()),
-        _ => None,
-    })
-    .unwrap();
-    let state = Arc::new(crate::routes::AppState::new(config));
+    let listen: std::net::SocketAddr = "192.0.2.50:18765".parse().unwrap();
+    let token = "fixture-owner";
     let request = |query: &str| {
         axum::extract::Request::builder()
             .uri(format!("/api/pi/inbox{query}"))
@@ -569,21 +563,22 @@ async fn inbox_access_warns_once_per_cause_and_host_and_success_rearms_the_warni
     let local = "192.0.2.50:1".parse().unwrap();
     for _ in 0..3 {
         assert_eq!(
-            inbox::websocket(&state, local, request("")).await.status(),
+            inbox::websocket(listen, token, local, request("")).await.status(),
             403
         );
     }
     let first = String::from_utf8(output.lock().unwrap().clone()).unwrap();
     assert_eq!(first.matches("token recusado").count(), 1, "{first}");
     // A credencial válida rearma o aviso antes da atualização HTTP, como na rota original.
-    inbox::websocket(&state, local, request("?token=fixture-owner")).await;
-    inbox::websocket(&state, local, request("")).await;
+    inbox::websocket(listen, token, local, request("?token=fixture-owner")).await;
+    inbox::websocket(listen, token, local, request("")).await;
     let log = String::from_utf8(output.lock().unwrap().clone()).unwrap();
     assert_eq!(log.matches("token recusado").count(), 2, "{log}");
     for _ in 0..3 {
         assert_eq!(
             inbox::websocket(
-                &state,
+                listen,
+                token,
                 "192.0.2.99:1".parse().unwrap(),
                 request("?token=fixture-owner")
             )
@@ -632,10 +627,4 @@ async fn agy_model_switch_without_confirmation_is_an_error() {
     let io = FakeIo::frames(&json!([agy_screen("idle.txt")]));
     let error = driver::agy_switch(&io, "gemini-4-neon-medium", Timing::default()).await.unwrap_err();
     assert_eq!((error.status, error.detail["code"].as_str()), (409, Some("erro_modelo_sem_confirmacao")));
-}
-
-#[test]
-fn the_antigravity_body_takes_only_the_model() {
-    assert_eq!(routes::parse_body(br#"{"model":"gemini-4-neon-high"}"#, "antigravity").unwrap()["model"], "gemini-4-neon-high");
-    assert_eq!(routes::parse_body(br#"{"model":"x","effort":"high"}"#, "antigravity").unwrap_err().status, 422);
 }

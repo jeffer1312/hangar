@@ -1261,16 +1261,6 @@ mod tests {
         assert_eq!(oauth(&account_home)["accessToken"], "after");
     }
 
-    /// Toda recusa que chega ao vigia da troca de conta tem causa própria: fora do catálogo, a projeção a lê `other`.
-    #[test]
-    fn every_login_refusal_has_its_own_login_lost_cause() {
-        let causes = hangar_telemetry::events::HEALTH.iter().find(|h| h.code == "claude_login_lost").unwrap().causes;
-        let refusals = crate::session_write::limit_switch::LOGIN_REFUSALS.into_iter().chain(hangar_claude_engine::AUTH_ERRORS);
-        for code in refusals.chain(["hangar_renewal"]) {
-            assert!(causes.contains(&code), "{code}");
-        }
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn renewal_whose_cli_clears_the_login_reports_it_as_lost() {

@@ -49,7 +49,7 @@ pub(super) fn program_from(provider: &str, environment: &[(String, String)]) -> 
     }
 }
 
-pub(super) fn global_error(provider: &str, message: String, absent: bool) -> ModelError {
+pub fn global_error(provider: &str, message: String, absent: bool) -> ModelError {
     let code = format!(
         "erro_{provider}_{}",
         if absent { "ausente" } else { "list_models" }

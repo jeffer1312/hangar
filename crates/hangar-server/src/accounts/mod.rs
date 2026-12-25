@@ -1,13 +1,16 @@
 //! Proteção de existência e fatos estritos de uso das contas.
 pub mod antigravity;
+pub(crate) mod antigravity_routes;
 pub mod bridge;
 pub mod aliases;
 pub mod catalog;
 pub mod claude_config;
 pub mod credentials;
+mod credential_routes;
 pub mod claude_auth;
 pub mod claude_login;
 pub mod login_browser;
+mod login_browser_routes;
 pub mod login_view;
 pub mod claude_window;
 pub mod private_window;
@@ -25,6 +28,7 @@ pub mod order_routes;
 pub mod integration_lock;
 pub mod preparation;
 pub mod quotas;
+mod quota_routes;
 pub mod runtime;
 pub mod claude_refresh;
 pub use hangar_claude_p::refresh_guard;

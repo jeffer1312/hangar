@@ -286,7 +286,7 @@ pub fn local(accounts: &super::environment::AccountEnvironment) -> ClaudeWindows
 }
 
 /// O multiplexador da máquina no ambiente das contas, também o das janelas dos Termos do `agy`.
-pub(super) fn terminal_env(accounts: &super::environment::AccountEnvironment) -> TerminalEnv {
+pub fn terminal_env(accounts: &super::environment::AccountEnvironment) -> TerminalEnv {
     // Na forma da chave da conta: a pasta padrão escrita de outro jeito ganharia o `-e` no psmux.
     let default = accounts.home.join(".claude");
     let default_config_dir = AccountKey::new(super::Provider::Claude, &default).map_or(default, |key| key.canonical_home);

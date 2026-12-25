@@ -42,7 +42,7 @@ pub(crate) fn journal_scope(path: &str) -> String {
     }
 }
 pub fn matches(method: &Method, path: &str) -> bool {
-    if super::antigravity::matches(method, path) { return true; }
+    if super::antigravity_routes::matches(method, path) { return true; }
     if *method == Method::POST && path.strip_prefix("/api/codex-contas/")
         .and_then(|tail|tail.strip_suffix("/rate-limit-reset")).is_some_and(|id|!id.is_empty() && !id.contains('/')) {return true;}
     if *method == Method::GET && matches!(path, "/api/cotas" | "/api/cotas/sugestao" | "/api/credenciais") { return true; }
@@ -50,7 +50,7 @@ pub fn matches(method: &Method, path: &str) -> bool {
     if matches!(*method,Method::GET|Method::POST|Method::DELETE) && path.strip_prefix("/api/codex-contas/")
         .and_then(|tail|tail.strip_suffix("/login")).is_some_and(|id|!id.is_empty() && !id.contains('/')) {return true;}
     if *method == Method::POST && codex_sign_out(path).is_some() {return true;}
-    if claude_matches(method, path) || super::login_browser::matches(method, path) {
+    if claude_matches(method, path) || super::login_browser_routes::matches(method, path) {
         return true;
     }
     (matches!(*method, Method::GET | Method::POST)
@@ -82,8 +82,8 @@ pub(super) fn error(error: AccountError) -> Response {
 pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    if super::antigravity::matches(&method, &path) {
-        return super::antigravity::public(state, request).await;
+    if super::antigravity_routes::matches(&method, &path) {
+        return super::antigravity_routes::public(state, request).await;
     }
     let service = state.accounts.clone();
     // DELETE de um segmento é sempre exclusão: a conta pode se chamar login, prepare...
@@ -100,10 +100,10 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
         return reset_operation(&state,&id,&body).await;
     }
     if matches!(path.as_str(), "/api/cotas" | "/api/cotas/sugestao") {
-        return super::quotas::public(state, request).await;
+        return super::quota_routes::public(state, request).await;
     }
     if method == Method::GET && path == "/api/credenciais" {
-        return super::credentials::public(state, request).await;
+        return super::credential_routes::public(state, request).await;
     }
     if device_matches(&method, &path) {
         let query: std::collections::HashMap<String,String> = form_urlencoded::parse(
@@ -116,8 +116,8 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
     if claude_matches(&method, &path) {
         return claude_public(state, request).await;
     }
-    if super::login_browser::matches(&method, &path) {
-        return super::login_browser::public(state, request).await;
+    if super::login_browser_routes::matches(&method, &path) {
+        return super::login_browser_routes::public(state, request).await;
     }
     if !deletion && let Some(id) = codex_sign_out(&path) {
         let Ok(id) = percent_encoding::percent_decode_str(id).decode_utf8() else {
