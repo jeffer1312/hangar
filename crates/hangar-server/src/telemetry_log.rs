@@ -156,12 +156,6 @@ mod tests {
         assert_eq!(dropped.load(Ordering::Relaxed), 2, "o descarte é contado");
     }
 
-    /// A linha como sai do servidor: a limpeza roda depois da captura e não pode comer o código nem a causa.
-    fn scrubbed(line: &Line) -> String {
-        let scrubber = crate::diag_report::Scrubber::new(Some("/home/fulano".into()), None);
-        crate::telemetry_scrub::clean(&scrubber, &line.message, &crate::telemetry_scrub::Names::default().words().unwrap())
-    }
-
     /// A falha de E/S da fila sai com o código e a causa fechada, sem a frase do erro, que pode citar o caminho.
     #[test]
     fn a_queue_io_failure_goes_out_with_its_cause_and_without_the_path() {
@@ -172,10 +166,47 @@ mod tests {
             assert_eq!(err.code, "queue_io");
         });
         let captured = rx.try_recv().unwrap();
-        let cleaned = scrubbed(&captured);
-        assert!(cleaned.contains("code=queue_io"), "{cleaned}");
-        assert!(cleaned.contains("cause=io_error"), "{cleaned}");
+        assert!(captured.message.contains("code=queue_io"), "{}", captured.message);
+        assert!(captured.message.contains("cause=io_error"), "{}", captured.message);
         assert!(!captured.message.contains("fulano") && !captured.message.contains("sessao-privada"), "{}", captured.message);
+    }
+
+    #[test]
+    fn warn_cause_survives_capture_and_scrub_while_free_text_and_secrets_are_dropped() {
+        use hangar_core::warn_cause::WarnCause;
+        let (tx, mut rx) = mpsc::channel(8);
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let cause = WarnCause::new("json_invalid");
+        let queue_cause = WarnCause::new("queue_closed");
+        let secret_msg = format!("falha em /home/fulano/.claude.json com token {}exemplo1234567890", "sk-");
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(Capture(tx, Arc::default())), || {
+            tracing::warn!(
+                target: "hangar_server::config_sync",
+                code = "jev_startup_migration_failed",
+                step = "chave",
+                cause = &cause as &dyn std::error::Error,
+                msg = %secret_msg,
+                "migração do Jev da subida falhou"
+            );
+            tracing::warn!(
+                target: "hangar_server::runtime",
+                code = "queue_io",
+                cause = &queue_cause as &dyn std::error::Error,
+                reason = "C:\\Users\\Fulano\\sessao-privada\\state.json falhou",
+                "runtime falhou em E/S (diário ou transcript)"
+            );
+        });
+        let scrubber = crate::diag_report::Scrubber::new(Some("/home/fulano".into()), None);
+        let words = crate::telemetry_scrub::Names::default().words().unwrap();
+        let first = crate::telemetry_scrub::clean(&scrubber, &rx.try_recv().unwrap().message, &words);
+        let second = crate::telemetry_scrub::clean(&scrubber, &rx.try_recv().unwrap().message, &words);
+        assert!(first.contains("code=jev_startup_migration_failed"), "{first}");
+        assert!(first.contains("step=chave"), "{first}");
+        assert!(first.contains("cause=json_invalid"), "{first}");
+        assert!(!first.contains("fulano") && !first.contains("exemplo1234567890"), "{first}");
+        assert!(second.contains("code=queue_io"), "{second}");
+        assert!(second.contains("cause=queue_closed"), "{second}");
+        assert!(!second.contains("Fulano") && !second.contains("sessao-privada"), "{second}");
     }
 
     #[test]
@@ -197,10 +228,9 @@ mod tests {
             );
         });
         let captured = rx.try_recv().unwrap();
-        let cleaned = scrubbed(&captured);
-        assert!(cleaned.contains("code=jev_startup_migration_failed"), "{cleaned}");
-        assert!(cleaned.contains("step=chave"), "{cleaned}");
-        assert!(cleaned.contains("cause=json_invalid"), "{cleaned}");
+        assert!(captured.message.contains("code=jev_startup_migration_failed"), "{}", captured.message);
+        assert!(captured.message.contains("step=chave"), "{}", captured.message);
+        assert!(captured.message.contains("cause=json_invalid"), "{}", captured.message);
         assert!(!captured.message.contains("fulano"), "{}", captured.message);
         assert!(!captured.message.contains("tsk-secret"), "{}", captured.message);
     }
