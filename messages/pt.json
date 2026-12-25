@@ -13840,6 +13840,7 @@
   "scheduled_session_queue_hint": "Usa o agente e a conta da conversa. Se estiver ocupada, o pedido entra na fila.",
   "scheduled_folder": "Pasta do projeto",
   "scheduled_agent": "Agente",
+  "scheduled_agent_choose": "Escolha o agente",
   "scheduled_account": "Conta",
   "scheduled_model": "Modelo",
   "scheduled_model_default": "Padrão da conta",

@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{FakeServer, Home, Route, plain_host};
+use common::{FakeServer, Home, Route, as_session, plain_host};
 use serde_json::{Value, json};
 
 fn body(server: &FakeServer) -> Value {
@@ -23,7 +23,7 @@ fn an_update_sends_only_the_changed_fields_with_the_revision() {
     let done = Home::new(server.port, "").run(&["--tasks", "update", "ab c", "7", r#"{"prompt": "Revise de novo."}"#], &[], &plain_host());
     assert_eq!(done.code, 0, "{}", done.stderr);
     assert_eq!(server.requests()[0].path, "/api/scheduled-tasks/ab%20c");
-    assert_eq!(body(&server), json!({"prompt": "Revise de novo.", "revision": 7}));
+    assert_eq!(body(&server), json!({"prompt": "Revise de novo.", "revision": 7, "creator": null}), "sem sessão conhecida, o servidor ainda cobra o sim do dono");
 }
 
 #[test]
@@ -50,6 +50,20 @@ fn a_create_outside_a_session_needs_a_target_and_sends_nothing() {
     let targeted = r#"{"name": "Lembrete", "prompt": "Confira o CI.", "schedule": {"kind": "interval", "minutes": 60}, "target": {"kind": "session", "name": "s1"}}"#;
     assert_eq!(home.run(&["--tasks", "create", targeted], &[], &plain_host()).code, 0);
     assert_eq!(body(&server)["enabled"], json!(true), "criar sem enabled liga a tarefa");
+}
+
+#[test]
+fn a_task_from_a_session_says_who_asks() {
+    let server = FakeServer::start(vec![Route::new("*", "/api/scheduled-tasks", 200, "{}")]);
+    let home = Home::new(server.port, "");
+    let task = r#"{"name": "Lembrete", "prompt": "Confira o CI.", "schedule": {"kind": "interval", "minutes": 60}}"#;
+    for args in [["--tasks", "create", task].as_slice(), &["--tasks", "update", "t1", "2", r#"{"prompt": "Outro."}"#],
+        &["--tasks", "enable", "t1", "2", r#"{"confirm_paid": true}"#]] {
+        assert_eq!(as_session(&home, args).code, 0);
+    }
+    let creators: Vec<Value> = server.requests().iter().map(|r| serde_json::from_slice::<Value>(&r.body).unwrap()["creator"].clone()).collect();
+    assert_eq!(creators, [json!("eu"), json!("eu"), json!("eu")]);
+    assert_eq!(serde_json::from_slice::<Value>(&server.requests()[2].body).unwrap(), json!({"enabled": true, "revision": 2, "creator": "eu", "confirm_paid": true}));
 }
 
 #[test]

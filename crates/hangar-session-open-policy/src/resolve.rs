@@ -209,12 +209,8 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     let creator_info = match creator { Some(name) => facts.creator(name)?, None => None };
     // Provedor omitido: opção exclusiva de um provedor decide; senão o da criadora (o par quer o mesmo
     // agente), e só sem criadora o padrão do servidor.
-    let (provider, provider_source) = match &request.provider {
-        Some(name) => (AgentProvider::parse(name)
-            .ok_or_else(|| OpenError::new(400, "erro_provider_sessao_invalido", "provider invalido"))?, None),
-        None if request.config_dir.is_some() || truthy(&request.engine) || request.subagent_model.is_some() => (AgentProvider::Claude, None),
-        None if request.codex_account.is_some() => (AgentProvider::Codex, None),
-        None if truthy(&request.omp_profile) => (AgentProvider::Omp, None),
+    let (provider, provider_source) = match decided_provider(request)? {
+        Some(provider) => (provider, None),
         None => match &creator_info {
             Some(info) => (info.provider, Some("inherited")),
             None => {
@@ -589,6 +585,18 @@ pub fn provider_catalog(available: Vec<AgentProvider>, claude_logins: &[Option<b
     ProviderCatalog { available, connected, disconnected, remembered }
 }
 
+/// O provedor que o próprio pedido decide: o nomeado ou, sem nome, o dono da opção exclusiva.
+pub fn decided_provider(request: &SessionOpenRequest) -> Result<Option<AgentProvider>, OpenError> {
+    Ok(match &request.provider {
+        Some(name) => Some(AgentProvider::parse(name)
+            .ok_or_else(|| OpenError::new(400, "erro_provider_sessao_invalido", "provider invalido"))?),
+        None if request.config_dir.is_some() || truthy(&request.engine) || request.subagent_model.is_some() => Some(AgentProvider::Claude),
+        None if request.codex_account.is_some() => Some(AgentProvider::Codex),
+        None if truthy(&request.omp_profile) => Some(AgentProvider::Omp),
+        None => None,
+    })
+}
+
 /// `session_defaults.choose_provider`.
 pub fn choose_provider(catalog: &ProviderCatalog) -> AgentProvider {
     let remembered = catalog.remembered.as_deref().and_then(AgentProvider::parse)
@@ -597,6 +605,34 @@ pub fn choose_provider(catalog: &ProviderCatalog) -> AgentProvider {
         .or_else(|| catalog.available.iter().copied().find(|p| catalog.connected.contains(p)))
         .or_else(|| catalog.available.first().copied())
         .unwrap_or(AgentProvider::Claude)
+}
+
+/// Como a conta entrou, para quem decide gasto sem uma pessoa na tela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Login { Subscription, ApiKey, SignedOut, Unknown }
+
+/// Sem conta escolhida, a abertura parte da padrão ou, com ela deslogada, da primeira conectada, e só sai dela para uma
+/// de cota lida, que a conta por chave não tem: decide a conta de partida. `logins` vem com a padrão na frente.
+/// Login que não se leu conta como chave: na dúvida, o dono decide.
+pub fn charged_by_key(logins: &[Login]) -> bool { matches!(first_login(logins), Some(Login::ApiKey | Login::Unknown)) }
+
+fn first_login(logins: &[Login]) -> Option<Login> { logins.iter().copied().find(|login| *login != Login::SignedOut) }
+
+/// O agente da tarefa agendada que não diz qual. O último usado fica de fora: qualquer sessão aberta no app o troca. Login
+/// ilegível não tira o Claude, para uma falha de leitura não gravar outro; sem assinatura nenhuma, não há escolha.
+pub fn task_provider(available: &[AgentProvider], claude: &[Login], codex: &[Login]) -> Option<AgentProvider> {
+    let signed_out = !claude.is_empty() && claude.iter().all(|login| *login == Login::SignedOut);
+    if available.contains(&AgentProvider::Claude) && !signed_out && first_login(claude) != Some(Login::ApiKey) {
+        return Some(AgentProvider::Claude);
+    }
+    if available.contains(&AgentProvider::Codex) && first_login(codex) == Some(Login::Subscription) {
+        return Some(AgentProvider::Codex);
+    }
+    // Máquina que nunca teve Claude nem Codex continua rodando as tarefas dela.
+    if available.contains(&AgentProvider::Claude) || available.contains(&AgentProvider::Codex) {
+        return None;
+    }
+    [AgentProvider::Kimi, AgentProvider::Antigravity].into_iter().find(|provider| available.contains(provider))
 }
 
 /// `_creator_permission_mode` / `_codex_as_claude_mode`: o modo da criadora no nome do `--permission-mode`.

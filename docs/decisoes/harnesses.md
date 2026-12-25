@@ -402,7 +402,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Provedor omitido usa a última abertura humana do servidor.** A memória só muda após a
   criação confirmada; convidado e criação automatizada não a escrevem. Sem preferência válida,
   conta conectada vence CLI apenas instalado. A seleção inicial respeita a escolha feita à
-  mão enquanto carrega; conta Codex padrão deslogada cede a uma adicional conectada.
+  mão enquanto carrega; conta Codex padrão deslogada cede a uma adicional conectada. Tarefa agendada não segue a última
+  abertura: [agente decidido na criação](plataforma.md#tarefas-agendadas-o-agente-é-decidido-na-criação-25122026).
   Ver [provedor padrão da abertura](#provedor-padrão-da-abertura).
 
 - **O plugin do Hangar entra só por `--plugin-dir`, nunca pela pasta de skills.** Na cadeia

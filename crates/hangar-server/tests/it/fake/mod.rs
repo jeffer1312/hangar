@@ -261,7 +261,7 @@ pub fn dirs_json(home: &Path) -> String {
 }
 
 /// Lista sem pane nenhum (o `true` responde vazio ao `list-panes`) e com as pastas dos agentes em `home`.
-fn empty_list(home: &Path) -> Arc<hangar_server::list::bridge::ListBridge> {
+pub fn empty_list(home: &Path) -> Arc<hangar_server::list::bridge::ListBridge> {
     use hangar_server::list::bridge::{ListBridge, ListEnv, parse_dirs};
     let dirs = parse_dirs(&dirs_json(home));
     Arc::new(ListBridge::new(ListEnv { mux: hangar_server::list::mux::Mux::with_program("true", Duration::from_secs(5)),
