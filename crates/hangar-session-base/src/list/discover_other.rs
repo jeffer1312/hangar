@@ -884,7 +884,7 @@ mod tests {
 
     /// Custo de um tique da descoberta + decoração com 20 sessões Claude num repositório com 5
     /// worktrees, transcripts de 2 MB (5 crescem por tique), 220 marcadores, pergunta e statusline.
-    /// `cargo test --release -p hangar-server --lib list::discover_other::tests::tick_cost -- --ignored --nocapture`
+    /// `cargo test --release -p hangar-session-base --lib list::discover_other::tests::tick_cost -- --ignored --nocapture`
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore]
@@ -1169,7 +1169,7 @@ mod tests {
     /// Descoberta de 20 sessões sobre as pastas REAIS desta máquina (só leitura): os 20 projetos
     /// com mais transcripts, metade com `--session-id` (o mais novo do projeto), metade sem (cai
     /// nos marcadores), e os sidecars reais de `~/.hangar`.
-    /// `cargo test --release -p hangar-server --lib list::discover_other::tests::tick_cost_real -- --ignored --nocapture`
+    /// `cargo test --release -p hangar-session-base --lib list::discover_other::tests::tick_cost_real -- --ignored --nocapture`
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore]
