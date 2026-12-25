@@ -988,11 +988,11 @@ impl Fetcher for ReleaseFetcher {
             let manifest = Manifest::parse(&std::fs::read(dir.join(hangar_package::MANIFEST_FILE)).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
             let mut notes = Vec::new();
-            // Escolha ilegível: a tela fica ligada (o padrão), e a leitura que falhou fica na nota.
+            // Escolha ilegível: a tela fica desligada (o padrão), e a leitura que falhou fica na nota.
             let web_ui = crate::ui::enabled(&self.home).unwrap_or_else(|e| {
-                tracing::warn!(code = "update_web_ui_unreadable", "migrate: escolha da tela web ilegível, segue ligada: {e}");
-                notes.push(format!("a escolha da tela web (~/.hangar/web-ui.json) está ilegível ({e}); a tela segue ligada"));
-                true
+                tracing::warn!(code = "update_web_ui_unreadable", "migrate: escolha da tela web ilegível, fica desligada: {e}");
+                notes.push(format!("a escolha da tela web (~/.hangar/web-ui.json) está ilegível ({e}); a tela fica desligada"));
+                false
             });
             if let Some(key) = manifest.dist_key.as_deref() && web_ui
                 && let Err(e) = crate::ui::fetch(key, &layout.hangar.join("ui")).await {

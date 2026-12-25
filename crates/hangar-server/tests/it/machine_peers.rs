@@ -139,7 +139,7 @@ fn doctor_qr_cli_operates_without_server_or_python() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        "  Abra no celular: https://fixture.invalid/?token=contract-owner\n\n"
+        "  Leia com o app do celular: https://fixture.invalid/?token=contract-owner\n\n"
     );
     assert!(
         out.stderr.is_empty(),

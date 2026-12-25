@@ -7,9 +7,8 @@ Single power user (developer) with **more than one machine**. Drives live Claude
 sessions running in tmux on his own machines, over LAN/VPN. Not multi-tenant, not
 public: LAN/VPN-only by design.
 
-**Desktop no Rust; web para PWA/mobile.** O celular e o desktop continuam atendidos,
-cada um no seu cliente. Electron e desktop web entram em descontinuação gradual,
-conforme a [decisão do projeto](docs/decisoes/frontend.md#desktop-no-rust-web-para-pwamobile).
+**Desktop no app em Rust; celular no app Expo.** A tela web está depreciada e vem desligada,
+conforme a [decisão do projeto](docs/decisoes/instalacao.md#tela-web-desligada-por-padrão-25122026).
 
 ## Product purpose
 Ler a conversa estruturada e controlar a sessão (enviar mensagens, escolher opções,
@@ -45,8 +44,7 @@ neutral user bubble, chat rhythm). When in doubt about chat UX, look there first
   tmux pane is only peeked for live *state*.
 - State legibility first: the user must always know if a session is working, idle, or
   waiting on them, without reading text.
-- Funcionalidades desktop evoluem no Rust; funcionalidades web atendem PWA/mobile.
-  Código compartilhado preserva o uso existente, sem exigir novas telas desktop na web.
+- Funcionalidades de desktop evoluem no app em Rust e as do celular no app Expo; a web não recebe recurso novo.
 - Reduce trips to the terminal: when a Claude Code capability is hidden in the TUI,
   prefer exposing it in the app over documenting a terminal workaround.
 

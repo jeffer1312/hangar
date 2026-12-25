@@ -265,7 +265,7 @@ impl Hangar {
                 .when_some(setup.user.as_ref(), |el, user| el.child(div().text_sm().child(tr("sync_config_usuario_atual").replace("{usuario}", user))))
                 .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("sync_config_como_entrar")))
                 .child(self.mark(div().rounded(px(8.)).flex().items_center().gap_2()
-                    .child(div().flex_1().min_w_0().font_family(theme::MONO).text_sm().truncate().child(address.clone()))
+                    .child(div().flex_1().min_w_0().font_family(theme::MONO).text_sm().truncate().child(address))
                     .child(Button::new("sync-copy").outline().small().icon(IconName::Copy)
                         .label(tr(if self.sync.copied { "sync_config_copiado" } else { "sync_config_copiar" }))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -274,8 +274,6 @@ impl Hangar {
                             cx.notify();
                         }))), "sync_config_copiar"))
                 .child(div().flex().items_center().gap_2()
-                    .child(Button::new("sync-open").outline().small().label(tr("sync_config_abrir"))
-                        .on_click(move |_, _, cx| cx.open_url(&address)))
                     .child(self.mark(div().rounded(px(8.)).child(Button::new("sync-disable").outline().small().label(tr("sync_config_desativar"))
                         .disabled(self.sync.saving).on_click(cx.listener(|this, _, window, cx| this.confirm_disable_sync(window, cx)))), "sync_config_desativar")))
         } else {

@@ -12,7 +12,7 @@ fn boot_pairing_without_a_terminal_leaves_the_token_out() {
         pairing::print_boot(&settings(public), "192.0.2.10", false, &mut output).unwrap();
         let text = String::from_utf8(output).unwrap();
         assert!(!text.contains("segredo-do-dono") && !text.contains("token="), "{text}");
-        assert!(text.contains("Pareamento (abra no celular): ") && text.contains("App nativo: http://192.0.2.10:8765/"), "{text}");
+        assert!(text.contains("Pareamento (leia com o app do celular): ") && text.contains("App nativo: http://192.0.2.10:8765/"), "{text}");
         let front = if public.is_empty() { "http://192.0.2.10:8765/" } else { "https://casa.ts.net/" };
         assert!(text.contains(front), "{text}");
     }
@@ -26,7 +26,7 @@ fn pairing_on_a_terminal_keeps_the_token() {
         if boot { pairing::print_boot(&settings(""), "192.0.2.10", true, &mut output).unwrap(); }
         else { pairing::print(&settings(""), "192.0.2.10", true, &mut output).unwrap(); }
         let text = String::from_utf8(output).unwrap();
-        assert!(text.contains("Scan to pair, or open: http://192.0.2.10:8765/?token=segredo-do-dono"), "{text}");
+        assert!(text.contains("Scan with the Hangar phone app: http://192.0.2.10:8765/?token=segredo-do-dono"), "{text}");
         assert!(text.contains("App nativo: http://192.0.2.10:8765/?token=segredo-do-dono"), "{text}");
     }
 }
@@ -37,6 +37,6 @@ fn the_pairing_command_keeps_the_token_when_piped() {
     let mut output = Vec::new();
     pairing::print(&settings(""), "192.0.2.10", false, &mut output).unwrap();
     let text = String::from_utf8(output).unwrap();
-    assert!(text.contains("Pareamento (abra no celular): http://192.0.2.10:8765/?token=segredo-do-dono"), "{text}");
+    assert!(text.contains("Pareamento (leia com o app do celular): http://192.0.2.10:8765/?token=segredo-do-dono"), "{text}");
     assert!(text.contains("App nativo: http://192.0.2.10:8765/?token=segredo-do-dono"), "{text}");
 }

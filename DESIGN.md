@@ -1,8 +1,8 @@
 # hangar — Design System
 
-Escopo: web/PWA no celular. As referências ao desktop web abaixo descrevem o legado;
-novas interfaces desktop são feitas em `desktop-native/`, conforme a
-[decisão do projeto](docs/decisoes/frontend.md#desktop-no-rust-web-para-pwamobile).
+Escopo: a tela web (`frontend/`), depreciada e desligada por padrão. Interface nova é feita em
+`desktop-native/` e em `mobile/`, conforme a
+[decisão do projeto](docs/decisoes/instalacao.md#tela-web-desligada-por-padrão-25122026).
 
 Source of truth: `frontend/src/app.css` (tokens + shared keyframes). This file summarizes it;
 when they disagree, `app.css` wins. Dark is the default (`:root`); light is `[data-theme="light"]`,
@@ -53,8 +53,7 @@ deliberate, contained exception.
 ## Desktop web legado (referência do que existe)
 - `DesktopShell` mounts the persistent `Sidebar` beside the `Chat` at `min-width: 820px`.
 - Collapsed sidebar = an icon/initials rail; hover expands it.
-- Esta estrutura permanece durante a transição; trabalho novo na web atende PWA/mobile,
-  sem exigir adaptação desktop.
+- Esta estrutura permanece até a remoção da web; trabalho novo não entra nela.
 
 ## Bans (inherited from impeccable, enforced here)
 No gradient text, no colored side-stripe borders, no decorative glass, no em dashes in UI copy,

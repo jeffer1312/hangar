@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Linking, Text, View } from 'react-native';
+import { Alert, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import * as Clipboard from 'expo-clipboard';
 import { disableSyncForServer, getSyncSetupForServer, setupSyncForServer, type SyncSetup } from '@hangar/core';
@@ -133,7 +133,6 @@ export default function SyncPage() {
           </View>
           <View style={styles.row}>
             <Pill icon="Copy" label={copied ? m.native_sync_config_copiado() : m.native_sync_config_copiar()} onPress={copy} />
-            <Pill icon="ExternalLink" label={m.native_sync_config_abrir()} onPress={() => { void Linking.openURL(address); }} />
             {disable}
           </View>
         </View>
