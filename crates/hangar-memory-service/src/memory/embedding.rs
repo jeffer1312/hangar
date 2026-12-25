@@ -80,6 +80,11 @@ impl Service {
         self.wake.notify_one();
     }
 
+    #[cfg(test)]
+    pub(crate) fn take_wake(&self) -> bool {
+        std::pin::pin!(self.wake.notified()).enable()
+    }
+
     fn start(
         &self,
         credential: ResolvedCredential,
