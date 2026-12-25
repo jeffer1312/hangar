@@ -246,22 +246,19 @@ async fn assistant_round_moves_from_claude_without_login_to_codex() {
     assert_eq!(round.calls, [RoundCall { tool: "integrations_list".into(), arguments: json!({}), failed: false, unread: false, file: None }]);
 }
 
-/// O Codex nem sobe (conta que sumiu); o Claude roda.
-struct CodexMissing;
+/// Um motor em que só muda o que a tentativa faz; `rows` são as cotas das contas.
+struct Runs<F> {
+    rows: Vec<Value>,
+    run: F,
+}
 
-impl Executor for CodexMissing {
+impl<F: Fn(Attempt<'_>) -> Result<Output, Failure> + Send + Sync> Executor for Runs<F> {
     fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
-        Box::pin(async move {
-            if attempt.engine.provider == EngineProvider::Codex {
-                return Err(Failure::Start("a conta Codex trabalho não existe nesta máquina".into()));
-            }
-            (attempt.on_line)(SUCCESS);
-            Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
-        })
+        Box::pin(async move { (self.run)(attempt) })
     }
 
     fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
-        Box::pin(async { Ok(two_accounts()) })
+        Box::pin(async move { Ok(self.rows.clone()) })
     }
 
     fn machine(&self) -> BoxFuture<'_, Machine> {
@@ -281,7 +278,15 @@ async fn assistant_round_engine_that_does_not_start_moves_to_the_next() {
     ];
     store.save_settings(settings, now()).unwrap();
 
-    let (round, _) = round(&state, &CodexMissing).await;
+    // O Codex nem sobe (conta que sumiu); o Claude roda.
+    let codex_missing = Runs { rows: two_accounts(), run: |attempt: Attempt<'_>| -> Result<Output, Failure> {
+        if attempt.engine.provider == EngineProvider::Codex {
+            return Err(Failure::Start("a conta Codex trabalho não existe nesta máquina".into()));
+        }
+        (attempt.on_line)(SUCCESS);
+        Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
+    } };
+    let (round, _) = round(&state, &codex_missing).await;
     assert_eq!(round.status, RoundStatus::Done);
     assert_eq!(round.account.as_deref(), Some("padrão"), "rodou na Claude depois do Codex que não subiu");
 }
@@ -326,40 +331,22 @@ async fn assistant_round_stopped_fails_and_closes_the_token() {
     assert_eq!(next.status, RoundStatus::Done, "a parada vale só para a rodada em curso");
 }
 
-/// Grava pelo MCP, como o modelo faria, e então bate no limite.
-struct PostsThenLimited {
-    state: Arc<AppState>,
-    runs: Mutex<usize>,
-}
-
-impl Executor for PostsThenLimited {
-    fn run<'a>(&'a self, _attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
-        Box::pin(async move {
-            *self.runs.lock().unwrap() += 1;
-            let store = self.state.assistant.store(&self.state.hangar_dir).unwrap();
-            let round = store.last_round().unwrap().expect("a rodada já foi aberta");
-            self.state.assistant.write(&round.id, |_| Ok(())).unwrap();
-            Ok(Output { code: 1, stdout: String::new(), stderr: LIMIT_STDERR.to_owned() })
-        })
-    }
-
-    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
-        Box::pin(async { Ok(two_accounts()) })
-    }
-
-    fn machine(&self) -> BoxFuture<'_, Machine> {
-        Box::pin(async { Machine::default() })
-    }
-}
-
 #[tokio::test]
 async fn assistant_round_limit_after_a_write_does_not_retry() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
-    let posts = PostsThenLimited { state: state.clone(), runs: Mutex::new(0) };
+    let runs = Mutex::new(0_usize);
+    // Grava pelo MCP, como o modelo faria, e então bate no limite.
+    let posts = Runs { rows: two_accounts(), run: |_: Attempt<'_>| -> Result<Output, Failure> {
+        *runs.lock().unwrap() += 1;
+        let store = state.assistant.store(&state.hangar_dir).unwrap();
+        let round = store.last_round().unwrap().expect("a rodada já foi aberta");
+        state.assistant.write(&round.id, |_| Ok(())).unwrap();
+        Ok(Output { code: 1, stdout: String::new(), stderr: LIMIT_STDERR.to_owned() })
+    } };
 
     let round = run_round(&state, &posts, RoundTrigger::Schedule, None, now()).await.unwrap();
-    assert_eq!(*posts.runs.lock().unwrap(), 1, "a outra conta repetiria o que já foi gravado");
+    assert_eq!(*runs.lock().unwrap(), 1, "a outra conta repetiria o que já foi gravado");
     assert_eq!(round.status, RoundStatus::Limited);
 }
 
@@ -398,33 +385,17 @@ async fn assistant_round_without_a_result_line_shows_the_last_stderr_line() {
     assert!(last.text.contains("Error: o MCP não respondeu"), "{}", last.text);
 }
 
-/// As leituras falharam e nada foi gravado: a rodada diz o que não leu, não "Nada novo.".
-struct ReadsFail(Arc<AppState>);
-
-impl Executor for ReadsFail {
-    fn run<'a>(&'a self, _attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
-        Box::pin(async move {
-            let store = self.0.assistant.store(&self.0.hangar_dir).unwrap();
-            let round = store.last_round().unwrap().expect("a rodada já foi aberta");
-            self.0.assistant.read_failed(&round.id, "slack", "integration_auth_required: entre de novo");
-            Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
-        })
-    }
-
-    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn machine(&self) -> BoxFuture<'_, Machine> {
-        Box::pin(async { Machine::default() })
-    }
-}
-
 #[tokio::test]
 async fn assistant_round_whose_reads_all_failed_says_what_it_could_not_read() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
-    let reads = ReadsFail(state.clone());
+    // As leituras falharam e nada foi gravado: a rodada diz o que não leu, não "Nada novo.".
+    let reads = Runs { rows: Vec::new(), run: |_: Attempt<'_>| -> Result<Output, Failure> {
+        let store = state.assistant.store(&state.hangar_dir).unwrap();
+        let round = store.last_round().unwrap().expect("a rodada já foi aberta");
+        state.assistant.read_failed(&round.id, "slack", "integration_auth_required: entre de novo");
+        Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
+    } };
 
     let (round, last) = round(&state, &reads).await;
     assert_eq!(round.status, RoundStatus::Done);
@@ -619,39 +590,22 @@ async fn assistant_round_quiet_line_counts_the_open_pendings() {
     assert_eq!((last.kind, last.open_pendings), (MessageKind::Quiet, Some(1)));
 }
 
-/// Só grava nota pelo MCP, como o `assistant_remember`, e termina bem.
-struct OnlyNotes {
-    state: Arc<AppState>,
-}
-
-impl Executor for OnlyNotes {
-    fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
-        Box::pin(async move {
-            let store = self.state.assistant.store(&self.state.hangar_dir).unwrap();
-            let round = store.last_round().unwrap().expect("a rodada já foi aberta");
-            self.state.assistant.write(&round.id, |writes| {
-                writes.acted = true;
-                Ok(())
-            }).unwrap();
-            (attempt.on_line)(SUCCESS);
-            Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
-        })
-    }
-
-    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn machine(&self) -> BoxFuture<'_, Machine> {
-        Box::pin(async { Machine::default() })
-    }
-}
-
 #[tokio::test]
 async fn assistant_round_that_only_saved_a_note_is_not_quiet() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
-    let round = run_round(&state, &OnlyNotes { state: state.clone() }, RoundTrigger::Owner, None, now()).await.unwrap();
+    // Só grava nota pelo MCP, como o `assistant_remember`, e termina bem.
+    let only_notes = Runs { rows: Vec::new(), run: |attempt: Attempt<'_>| -> Result<Output, Failure> {
+        let store = state.assistant.store(&state.hangar_dir).unwrap();
+        let round = store.last_round().unwrap().expect("a rodada já foi aberta");
+        state.assistant.write(&round.id, |writes| {
+            writes.acted = true;
+            Ok(())
+        }).unwrap();
+        (attempt.on_line)(SUCCESS);
+        Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
+    } };
+    let round = run_round(&state, &only_notes, RoundTrigger::Owner, None, now()).await.unwrap();
     assert_eq!(round.status, RoundStatus::Done);
     let store = state.assistant.store(&state.hangar_dir).unwrap();
     assert!(store.messages(None, 10).unwrap().iter().all(|m| m.kind != MessageKind::Quiet), "nota é gravação da rodada");

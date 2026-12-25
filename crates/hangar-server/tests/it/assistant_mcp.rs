@@ -141,7 +141,7 @@ impl Scene {
 }
 
 /// Um cliente MCP da rodada, com o token dela no `Authorization`, como o `--mcp-config` manda.
-struct RoundClient {
+pub(crate) struct RoundClient {
     addr: SocketAddr,
     token: String,
     session: Option<String>,
@@ -162,7 +162,7 @@ impl RoundClient {
             "capabilities": {}, "clientInfo": {"name": "assistant-round", "version": "0"}}})
     }
 
-    async fn open(addr: SocketAddr, token: &str) -> Self {
+    pub(crate) async fn open(addr: SocketAddr, token: &str) -> Self {
         let mut round = Self { addr, token: token.to_owned(), session: None, next: 0 };
         let init = round.post(&Self::initialize()).send().await.unwrap();
         assert_eq!(init.status(), 200, "a rodada aberta conecta");
@@ -172,11 +172,11 @@ impl RoundClient {
         round
     }
 
-    async fn call(&mut self, tool: &str, arguments: Value) -> Value {
+    pub(crate) async fn call(&mut self, tool: &str, arguments: Value) -> Value {
         self.request("tools/call", json!({"name": tool, "arguments": arguments})).await
     }
 
-    async fn tools(&mut self) -> Vec<String> {
+    pub(crate) async fn tools(&mut self) -> Vec<String> {
         let listed = self.request("tools/list", json!({})).await;
         listed["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
     }

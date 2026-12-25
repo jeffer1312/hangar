@@ -1752,21 +1752,20 @@ async fn approvals_decisions_and_cancel_work_and_persist_allow_always() {
     let (st_t, _, _) = call_owner(srv.addr, Method::POST, "/api/integrations/fixture-app/test", None).await;
     assert_eq!(st_t, 200);
 
-    // 1. allow_once + interação obsoleta (409).
-    let w_once = srv
-        .state
-        .integrations
-        .approvals
-        .open_request(OpenApprovalRequest {
-            origin: "sessao-1".into(),
-            session_key: "sk-1".into(),
+    let open = |origin: &str, session_key: &str, preview: &str, reason: &str| {
+        srv.state.integrations.approvals.open_request(OpenApprovalRequest {
+            origin: origin.into(),
+            session_key: session_key.into(),
             integration_id: "fixture-app".into(),
             integration_name: "Fixture App".into(),
             tool: "write_action".into(),
-            arguments_preview: r#"{"payload":"a"}"#.into(),
-            reason: "Escrever teste".into(),
+            arguments_preview: preview.into(),
+            reason: reason.into(),
         })
-        .unwrap();
+    };
+
+    // 1. allow_once + interação obsoleta (409).
+    let w_once = open("sessao-1", "sk-1", r#"{"payload":"a"}"#, "Escrever teste").unwrap();
     let card_once = w_once.card().clone();
     let (st_stale, _, _) = call_owner(
         srv.addr,
@@ -1789,20 +1788,7 @@ async fn approvals_decisions_and_cancel_work_and_persist_allow_always() {
     assert_eq!(w_once.wait().await, ApprovalResolution::AllowOnce);
 
     // 2. allow_always persiste em allowed_tools e muda effective_access no GET /tools.
-    let w_always = srv
-        .state
-        .integrations
-        .approvals
-        .open_request(OpenApprovalRequest {
-            origin: "sessao-1".into(),
-            session_key: "sk-1".into(),
-            integration_id: "fixture-app".into(),
-            integration_name: "Fixture App".into(),
-            tool: "write_action".into(),
-            arguments_preview: "{}".into(),
-            reason: "Liberar sempre".into(),
-        })
-        .unwrap();
+    let w_always = open("sessao-1", "sk-1", "{}", "Liberar sempre").unwrap();
     let card_always = w_always.card().clone();
     let (st_always, _, _) = call_owner(
         srv.addr,
@@ -1826,20 +1812,7 @@ async fn approvals_decisions_and_cancel_work_and_persist_allow_always() {
     );
 
     // 3. deny gera cooldown na sessão.
-    let w_deny = srv
-        .state
-        .integrations
-        .approvals
-        .open_request(OpenApprovalRequest {
-            origin: "sessao-1".into(),
-            session_key: "sk-1".into(),
-            integration_id: "fixture-app".into(),
-            integration_name: "Fixture App".into(),
-            tool: "write_action".into(),
-            arguments_preview: "{}".into(),
-            reason: "Negar".into(),
-        })
-        .unwrap();
+    let w_deny = open("sessao-1", "sk-1", "{}", "Negar").unwrap();
     let card_deny = w_deny.card().clone();
     let (st_deny, _, _) = call_owner(
         srv.addr,
@@ -1851,32 +1824,11 @@ async fn approvals_decisions_and_cancel_work_and_persist_allow_always() {
     assert_eq!(st_deny, 200);
     assert_eq!(w_deny.wait().await, ApprovalResolution::Denied);
 
-    let cooldown_res = srv.state.integrations.approvals.open_request(OpenApprovalRequest {
-        origin: "sessao-1".into(),
-        session_key: "sk-1".into(),
-        integration_id: "fixture-app".into(),
-        integration_name: "Fixture App".into(),
-        tool: "write_action".into(),
-        arguments_preview: "{}".into(),
-        reason: "Repetir".into(),
-    });
+    let cooldown_res = open("sessao-1", "sk-1", "{}", "Repetir");
     assert!(matches!(cooldown_res, Err(hangar_integrations::ApprovalError::Cooldown)));
 
     // 4. DELETE cancela pedido e segundo DELETE dá 404.
-    let w_cancel = srv
-        .state
-        .integrations
-        .approvals
-        .open_request(OpenApprovalRequest {
-            origin: "sessao-2".into(),
-            session_key: "sk-2".into(),
-            integration_id: "fixture-app".into(),
-            integration_name: "Fixture App".into(),
-            tool: "write_action".into(),
-            arguments_preview: "{}".into(),
-            reason: "Cancelar".into(),
-        })
-        .unwrap();
+    let w_cancel = open("sessao-2", "sk-2", "{}", "Cancelar").unwrap();
     let cancel_id = w_cancel.card().id.clone();
     let (st_del, _, _) = call_owner(
         srv.addr,

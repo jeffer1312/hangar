@@ -219,35 +219,30 @@ fn diary_keeps_problems_and_restarts_of_the_last_day_only() {
     assert!(restarts[0].restart_line().contains("backend.inicio ok - 0.1.0.8380"));
 }
 
-/// B-19: o lançador sem servidor sai com 3 e o gerenciador o religa sem fim; a linha `lancador.falhou`
-/// que ele grava entra nos reinícios do relatório, não só nos problemas.
+/// O que derruba ou religa o servidor entra nos reinícios do relatório. B-19: o lançador sem servidor sai com 3 e o
+/// gerenciador o religa sem fim. Decisão 38: no Windows o lançador religa o servidor que cai, e a queda leva o código
+/// de saída, a vida e a espera. A saída da vida anterior leva tipo, causa e versões.
 #[test]
-fn launcher_failure_is_listed_among_the_restarts() {
-    let dir = tempfile::tempdir().unwrap();
+fn launcher_and_exit_lines_are_listed_among_the_restarts() {
     let now = fixed_local();
-    let ts = |h: i64| (now - TimeDelta::hours(h)).to_rfc3339();
-    write(&dir.path().join(format!("diario/servidor-rust/uso-{}.jsonl", day(now))), &format!("{}\n", json!({"ts": ts(1),
-        "evento": "lancador.falhou", "nivel": "erro", "codigo": "launch_no_server", "detalhe": "/home/fulano/.hangar/versions/v1/bin/hangar-server"})));
-    let Diary { problems, restarts } = collect::read_diary(&collect::diary_files(dir.path()), now, &scrubber());
-    assert_eq!(restarts.len(), 1, "{:?}", restarts.iter().map(DiaryEntry::restart_line).collect::<Vec<_>>());
-    assert!(restarts[0].restart_line().contains("lancador.falhou erro launch_no_server"), "{}", restarts[0].restart_line());
-    assert_eq!(problems.len(), 1, "nível erro segue também entre os problemas");
-}
-
-/// Decisão 38: no Windows o lançador religa o servidor que cai; cada queda entra nos reinícios do
-/// relatório com o código de saída, a vida e a espera.
-#[test]
-fn launcher_relaunch_is_listed_among_the_restarts() {
-    let dir = tempfile::tempdir().unwrap();
-    let now = fixed_local();
-    let ts = |h: i64| (now - TimeDelta::hours(h)).to_rfc3339();
-    write(&dir.path().join(format!("diario/servidor-rust/uso-{}.jsonl", day(now))), &format!("{}\n", json!({"ts": ts(1),
-        "evento": "lancador.queda", "nivel": "erro", "codigo": "server_exited", "saida": "0xC0000409", "vida_s": 3, "queda": 2, "espera_ms": 4000})));
-    let Diary { restarts, .. } = collect::read_diary(&collect::diary_files(dir.path()), now, &scrubber());
-    assert_eq!(restarts.len(), 1, "{:?}", restarts.iter().map(DiaryEntry::restart_line).collect::<Vec<_>>());
-    let line = restarts[0].restart_line();
-    assert!(line.contains("lancador.queda erro server_exited"), "{line}");
-    assert!(line.contains("saida=0xC0000409") && line.contains("queda=2") && line.contains("espera_ms=4000"), "{line}");
+    let ts = (now - TimeDelta::hours(1)).to_rfc3339();
+    let cases: [(Value, &[&str]); 3] = [
+        (json!({"ts": ts, "evento": "lancador.falhou", "nivel": "erro", "codigo": "launch_no_server",
+            "detalhe": "/home/fulano/.hangar/versions/v1/bin/hangar-server"}), &["lancador.falhou erro launch_no_server"]),
+        (json!({"ts": ts, "evento": "lancador.queda", "nivel": "erro", "codigo": "server_exited", "saida": "0xC0000409", "vida_s": 3,
+            "queda": 2, "espera_ms": 4000}), &["lancador.queda erro server_exited", "saida=0xC0000409", "queda=2", "espera_ms=4000"]),
+        (json!({"ts": ts, "evento": "hangar_server.saida", "nivel": "aviso", "tipo": "update", "causa": "package", "de": "0.1.0.9000",
+            "para": "0.1.0.9010"}), &["hangar_server.saida aviso", "tipo=update", "causa=package", "de=0.1.0.9000", "para=0.1.0.9010"]),
+    ];
+    for (row, parts) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join(format!("diario/servidor-rust/uso-{}.jsonl", day(now))), &format!("{row}\n"));
+        let Diary { problems, restarts } = collect::read_diary(&collect::diary_files(dir.path()), now, &scrubber());
+        assert_eq!(restarts.len(), 1, "{row}: {:?}", restarts.iter().map(DiaryEntry::restart_line).collect::<Vec<_>>());
+        let line = restarts[0].restart_line();
+        for part in parts { assert!(line.contains(part), "{part}: {line}"); }
+        assert_eq!(problems.len(), 1, "{row}: nível diferente de `ok` segue também entre os problemas");
+    }
 }
 
 #[test]

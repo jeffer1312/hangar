@@ -2228,17 +2228,8 @@ fn a_proxy_only_chatgpt_account_resolves_without_a_codex_home() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_claude_terminal_open_runs_in_order() {
-    let runtime = test_runtime();
     for (name, status, last) in [("create_claude_terminal_default", 200, "sessao.criada"), ("create_claude_terminal_tmux_fails", 409, "sessao.criar_recusada")] {
-        let (_, fixture) = create_fixtures().into_iter().find(|(n, _)| n == name).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        materialize(&fixture, &root);
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        contract::prepare(&fixture["scenario"], &root, &repo).unwrap();
-        let env = [("HOME", root.join("home")), ("PATH", root.join("bin")), ("CP_AUTH_TOKEN", "t".into())]
-            .map(|(k, v)| (k.to_owned(), v.to_string_lossy().into_owned())).into_iter().collect();
-        let raw = runtime.block_on(contract::run(&fixture["scenario"], &root, env));
+        let (raw, _dir, root) = run_contract(name, |_| {});
         assert_eq!(raw["steps"][0]["status"], status, "{name}: {}", raw["steps"][0]["body"]);
         // O stderr do tmux é saída crua: não vai ao diário exportável.
         assert!(!raw["diary"].to_string().contains("server exited"), "{name}: {}", raw["diary"]);
@@ -2257,21 +2248,13 @@ fn the_claude_terminal_open_runs_in_order() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_codex_open_follows_the_cases() {
-    let runtime = test_runtime();
     let run = |name: &str, extra: Value| {
-        let (_, mut fixture) = create_fixtures().into_iter().find(|(n, _)| n == name).unwrap();
-        for (key, value) in extra.as_object().unwrap() { fixture["scenario"]["steps"][0]["json"][key] = value.clone(); }
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        materialize(&fixture, &root);
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        contract::prepare(&fixture["scenario"], &root, &repo).unwrap();
-        let env = [("HOME", root.join("home")), ("PATH", root.join("bin")), ("CP_AUTH_TOKEN", "t".into())]
-            .map(|(k, v)| (k.to_owned(), v.to_string_lossy().into_owned())).into_iter().collect();
-        let raw = runtime.block_on(contract::run(&fixture["scenario"], &root, env));
+        let (raw, dir, root) = run_contract(name, |s| {
+            for (key, value) in extra.as_object().unwrap() { s["steps"][0]["json"][key] = value.clone(); }
+        });
         let specs: Vec<Value> = std::fs::read_dir(root.join("home/.hangar/session-specs")).unwrap().flatten()
             .map(|e| serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap()).collect();
-        (fixture, raw, specs, root, dir)
+        (cases::named(name), raw, specs, root, dir)
     };
     let placed = |root: &std::path::Path, text: &str| text.replace("<ROOT>", &root.to_string_lossy());
     let events = |raw: &Value| -> Vec<String> { raw["diary"].as_array().unwrap().iter()
@@ -2565,7 +2548,7 @@ fn the_server_env_reads_the_backend_dotenv_like_python() {
     assert_eq!(server::server_env(BTreeMap::new(), &dir.path().join("ausente")), BTreeMap::new());
 }
 
-/// Um cenário de criação pelo lado Rust do harness, com `patch` no cenário e os repositórios Git dele
+/// Um cenário de `cases.rs` pelo lado Rust do harness, com `patch` no cenário e os repositórios Git dele
 /// inicializados. Devolve o resultado e a raiz (viva enquanto o `TempDir` viver).
 #[cfg(target_os = "linux")]
 fn run_contract(name: &str, patch: impl FnOnce(&mut Value)) -> (Value, tempfile::TempDir, PathBuf) {
@@ -2584,7 +2567,7 @@ fn run_contract_with(name: &str, patch: impl FnOnce(&mut Value), before: impl Fn
 /// A raiz pronta de um cenário (arquivos, repositórios e o que o harness monta) e o ambiente da abertura.
 #[cfg(target_os = "linux")]
 fn contract_setup(name: &str, patch: impl FnOnce(&mut Value)) -> (Value, tempfile::TempDir, PathBuf, std::collections::BTreeMap<String, String>) {
-    let (_, mut fixture) = create_fixtures().into_iter().find(|(n, _)| n == name).unwrap();
+    let mut fixture = cases::named(name);
     patch(&mut fixture["scenario"]);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -3365,28 +3348,6 @@ fn an_unreadable_creator_record_refuses_instead_of_inheriting_nothing() {
 
 // ── retomar ──────────────────────────────────────────────────────────────────────────────────
 
-/// Um cenário de retomada rodado pela abertura do Rust.
-#[cfg(target_os = "linux")]
-fn run_resume_fixture(name: &str, before: impl FnOnce(&std::path::Path)) -> (Value, Value, tempfile::TempDir, PathBuf) {
-    run_resume_patched(name, |_| {}, before)
-}
-
-#[cfg(target_os = "linux")]
-fn run_resume_patched(name: &str, patch: impl FnOnce(&mut Value), before: impl FnOnce(&std::path::Path)) -> (Value, Value, tempfile::TempDir, PathBuf) {
-    let mut fixture = cases::named(name);
-    patch(&mut fixture["scenario"]);
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    materialize(&fixture, &root);
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    contract::prepare(&fixture["scenario"], &root, &repo).unwrap();
-    before(&root);
-    let env = [("HOME", root.join("home")), ("PATH", root.join("bin")), ("CP_AUTH_TOKEN", "t".into())]
-        .map(|(k, v)| (k.to_owned(), v.to_string_lossy().into_owned())).into_iter().collect();
-    let raw = test_runtime().block_on(contract::run(&fixture["scenario"], &root, env));
-    (fixture, raw, dir, root)
-}
-
 /// Retomar do Arquivo abre pela criação do Rust com a conversa que já existe: o status, o nome (o da
 /// pasta, com `-2` se ocupado), o transcript e o `claude --resume` com os plugins são os do cenário; a
 /// conversa aberta noutra sessão e os pedidos inválidos são recusados com o código dele. Diferenças
@@ -3400,7 +3361,8 @@ fn an_archived_conversation_resumes_as_expected() {
     for name in ["archive_resume_claude", "archive_resume_name_collision", "archive_resume_named_with_model",
                  "archive_resume_conversation_open", "archive_resume_codex_bad_id", "archive_resume_invalid_config_dir",
                  "archive_resume_missing_transcript"] {
-        let (fixture, raw, _dir, root) = run_resume_fixture(name, terminal_default);
+        let fixture = cases::named(name);
+        let (raw, _dir, root) = run_contract_with(name, |_| {}, terminal_default);
         assert_ne!(raw["not_ours"], true, "{name}: a rota é do Rust");
         let place = |v: &Value| serde_json::from_str::<Value>(&contract::place(&v.to_string(), &root)).unwrap();
         let (want, got) = (place(&fixture["result"]["steps"][0]), &raw["steps"][0]);
@@ -3439,7 +3401,7 @@ fn an_archived_conversation_resumes_as_expected() {
 fn a_conversation_resumes_by_id_alone_with_the_surface_asked() {
     const SID: &str = "11111111-1111-4111-8111-111111111111";
     let nothing: &dyn Fn(&std::path::Path) = &|_| {};
-    let (_, raw, _dir, _root) = run_resume_patched("archive_resume_claude", |s| {
+    let (raw, _dir, _root) = run_contract_with("archive_resume_claude", |s| {
         s["steps"][0]["path"] = json!(format!("/api/archive/-/{SID}/resume"));
         s["steps"][0]["json"] = json!({"name": "retomada", "headless": false});
     }, nothing);
@@ -3454,13 +3416,13 @@ fn a_conversation_resumes_by_id_alone_with_the_surface_asked() {
 #[test]
 fn a_chosen_folder_replaces_the_recorded_one() {
     let chosen = |s: &mut Value| s["steps"][0]["json"] = json!({"cwd": "<ROOT>/escolhida"});
-    let (_, raw, _dir, root) = run_resume_patched("archive_resume_claude", chosen, |root| std::fs::create_dir(root.join("escolhida")).unwrap());
+    let (raw, _dir, root) = run_contract_with("archive_resume_claude", chosen, |root| std::fs::create_dir(root.join("escolhida")).unwrap());
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
     assert_eq!(raw["steps"][0]["body"]["cwd"], json!(root.join("escolhida")));
     let jsonl = raw["steps"][0]["body"]["jsonl"].as_str().unwrap();
     assert!(jsonl.contains(&hangar_workspace::worktrees::sanitize_cwd(&root.join("escolhida").to_string_lossy())) && std::path::Path::new(jsonl).is_file(),
         "a conversa foi junto para a pasta nova: {jsonl}");
-    let (_, raw, _dir, _root) = run_resume_patched("archive_resume_claude", chosen, |_| {});
+    let (raw, _dir, _root) = run_contract_with("archive_resume_claude", chosen, |_| {});
     assert_eq!((&raw["steps"][0]["status"], &raw["steps"][0]["body"]["detail"]["code"]), (&json!(400), &json!("erro_cwd_inexistente")));
 }
 
@@ -3470,7 +3432,7 @@ fn a_chosen_folder_replaces_the_recorded_one() {
 #[test]
 fn a_guest_resumes_in_place_and_never_moves_the_conversation() {
     let as_guest = |s: &mut Value| s["steps"][0]["guest_root"] = json!("<ROOT>");
-    let (_, raw, _dir, _root) = run_resume_patched("archive_resume_claude", as_guest, |_| {});
+    let (raw, _dir, _root) = run_contract_with("archive_resume_claude", as_guest, |_| {});
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
     let body = &raw["steps"][0]["body"];
     for field in ["config_dir", "account_source", "codex_home", "conta"] {
@@ -3480,7 +3442,7 @@ fn a_guest_resumes_in_place_and_never_moves_the_conversation() {
         s["steps"][0]["guest_root"] = json!("<ROOT>");
         s["steps"][0]["json"] = json!({"cwd": "<ROOT>/escolhida"});
     };
-    let (_, raw, _dir, root) = run_resume_patched("archive_resume_claude", elsewhere, |root| std::fs::create_dir(root.join("escolhida")).unwrap());
+    let (raw, _dir, root) = run_contract_with("archive_resume_claude", elsewhere, |root| std::fs::create_dir(root.join("escolhida")).unwrap());
     assert_eq!((&raw["steps"][0]["status"], &raw["steps"][0]["body"]["detail"]["code"]), (&json!(409), &json!("erro_retomada_convidado_mover")),
         "{}", raw["steps"][0]["body"]);
     let moved = hangar_workspace::worktrees::sanitize_cwd(&root.join("escolhida").to_string_lossy());
@@ -3497,7 +3459,7 @@ fn walk_has(dir: &std::path::Path, name: &str) -> bool {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_archived_conversation_follows_the_headless_default() {
-    let (_, raw, _dir, root) = run_resume_fixture("archive_resume_claude", |_| {});
+    let (raw, _dir, root) = run_contract("archive_resume_claude", |_| {});
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
     assert_eq!(raw["steps"][0]["body"]["headless"], true);
     assert!(!raw["subprocesses"].as_array().unwrap().iter().any(|p| p["argv"][0] == "new-session"), "sem pane");
@@ -3525,7 +3487,7 @@ fn pi_omp_kimi_and_codex_resume_from_the_archive_with_their_own_verb() {
         format!("<ROOT>/home/.codex/sessions/2026/10/01/rollout-2026-10-01T00-00-00-{ID}.jsonl"):
             format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{ID}\",\"cwd\":\"<ROOT>/work/proj\"}}}}\n"),
     });
-    let run = |provider: &str, sid: &str, before: &dyn Fn(&std::path::Path)| run_resume_patched("archive_resume_claude", |s| {
+    let run = |provider: &str, sid: &str, before: &dyn Fn(&std::path::Path)| run_contract_with("archive_resume_claude", |s| {
         for (k, v) in files.as_object().unwrap() { s["state"]["files"][k] = v.clone(); }
         s["steps"][0]["path"] = json!(format!("/api/archive/x/{sid}/resume"));
         s["steps"][0]["json"] = json!({"provider": provider});
@@ -3533,7 +3495,7 @@ fn pi_omp_kimi_and_codex_resume_from_the_archive_with_their_own_verb() {
     let terminal = |root: &std::path::Path| std::fs::write(root.join("home/.claude/runtime-config.json"), r#"{"headless_default": false}"#).unwrap();
     for (provider, sid, verb) in [("pi", ID.to_owned(), format!("pi --session-id {ID}")), ("omp", ID.to_owned(), "omp -r ".to_owned()),
                                   ("kimi", kimi.clone(), format!("kimi --session {kimi}"))] {
-        let (_, raw, _dir, root) = run(provider, &sid, &|_| {});
+        let (raw, _dir, root) = run(provider, &sid, &|_| {});
         assert_eq!(raw["steps"][0]["status"], 200, "{provider}: {}", raw["steps"][0]["body"]);
         assert_eq!(raw["steps"][0]["body"]["cwd"], json!(root.join("work/proj")), "{provider}: a pasta do cabeçalho");
         let created = raw["subprocesses"].as_array().unwrap().iter().find(|p| p["argv"][0] == "new-session").expect("com terminal");
@@ -3541,11 +3503,11 @@ fn pi_omp_kimi_and_codex_resume_from_the_archive_with_their_own_verb() {
         assert!(command.contains(&verb), "{provider}: {command}");
         if provider == "omp" { assert!(command.contains(&format!("_{ID}.jsonl")), "o omp retoma pelo caminho: {command}"); }
     }
-    let (_, raw, _dir, root) = run("codex", ID, &terminal);
+    let (raw, _dir, root) = run("codex", ID, &terminal);
     assert_eq!(raw["steps"][0]["status"], 200, "codex: {}", raw["steps"][0]["body"]);
     let created = raw["subprocesses"].as_array().unwrap().iter().find(|p| p["argv"][0] == "new-session").expect("com terminal");
     assert!(created["argv"].as_array().unwrap().last().unwrap().as_str().unwrap().contains(&format!("--resume {ID}")), "{created}");
-    let (_, raw, _dir, root2) = run("codex", ID, &|_| {});
+    let (raw, _dir, root2) = run("codex", ID, &|_| {});
     assert_eq!(raw["steps"][0]["status"], 200, "codex sem terminal: {}", raw["steps"][0]["body"]);
     let sidecar: Value = serde_json::from_slice(&std::fs::read(root2.join("home/.hangar/codex-sessions/proj.json")).unwrap()).unwrap();
     assert_eq!(sidecar["thread_id"], ID, "a subida retoma a thread do Arquivo");
@@ -3559,7 +3521,7 @@ fn pi_omp_kimi_and_codex_resume_from_the_archive_with_their_own_verb() {
         std::fs::create_dir_all(index.parent().unwrap()).unwrap();
         std::fs::write(index, r#"["44444444-4444-4444-8444-444444444444"]"#).unwrap();
     };
-    let (_, raw, _dir, _root) = run("codex", ID, &transferred);
+    let (raw, _dir, _root) = run("codex", ID, &transferred);
     assert_eq!((raw["steps"][0]["status"].clone(), raw["steps"][0]["body"]["detail"]["code"].clone()),
         (json!(409), json!("session_transfer_resume_unsupported")));
 }
@@ -3572,7 +3534,7 @@ fn pi_omp_kimi_and_codex_resume_from_the_archive_with_their_own_verb() {
 fn the_archive_moves_the_conversation_to_the_asked_account_and_back_only_on_a_clear_failure() {
     const SID: &str = "11111111-1111-4111-8111-111111111111";
     let terminal = |root: &std::path::Path| std::fs::write(root.join("home/.claude/runtime-config.json"), r#"{"headless_default": false}"#).unwrap();
-    let run = |fake: Value| run_resume_patched("archive_resume_claude", |s| {
+    let run = |fake: Value| run_contract_with("archive_resume_claude", |s| {
         s["steps"][0]["json"] = json!({"config_dir": "<ROOT>/home/.claude-b"});
         s["fakes"]["tmux_new_session"] = fake;
     }, terminal);
@@ -3580,13 +3542,13 @@ fn the_archive_moves_the_conversation_to_the_asked_account_and_back_only_on_a_cl
         let project = hangar_workspace::worktrees::sanitize_cwd(&root.join("work/proj").to_string_lossy());
         root.join(format!("home/{account}/projects/{project}/{SID}.jsonl")).is_file()
     };
-    let (_, raw, _dir, root) = run(Value::Null);
+    let (raw, _dir, root) = run(Value::Null);
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
     assert!(at(&root, ".claude-b") && !at(&root, ".claude"), "a conversa foi para a conta pedida");
-    let (_, raw, _dir, root) = run(json!({"rc": 1, "stderr": "boom"}));
+    let (raw, _dir, root) = run(json!({"rc": 1, "stderr": "boom"}));
     assert_ne!(raw["steps"][0]["status"], 200);
     assert!(at(&root, ".claude") && !at(&root, ".claude-b"), "recusada: a conversa voltou");
-    let (_, raw, _dir, root) = run(json!({"silent": true}));
+    let (raw, _dir, root) = run(json!({"silent": true}));
     assert_eq!(raw["steps"][0]["body"]["detail"]["code"], "session_open_uncertain", "{}", raw["steps"][0]["body"]);
     assert!(at(&root, ".claude-b") && !at(&root, ".claude"), "incerta: a conversa fica com a sessão que pode ter nascido");
 }
@@ -3602,7 +3564,7 @@ fn a_snapshot_entry_whose_terminal_fails_keeps_its_spec() {
         "account": {"kind": "default"}, "account_source": "default", "model": "opus", "effort": "high", "service_tier": null,
         "permission_mode": "bypassPermissions", "subagent_model": null, "customizations": null, "jev": true, "read_only": false,
         "worktree": null, "creator": "mae", "created_at": 1.0, "conversation": SID});
-    let (_, raw, _dir, root) = run_resume_patched("archive_resume_claude", |s| {
+    let (raw, _dir, root) = run_contract_with("archive_resume_claude", |s| {
         s["state"]["files"][format!("<ROOT>/home/.hangar/session-specs/{key}.json")] = spec.clone();
         s["fakes"]["tmux_new_session"] = json!({"rc": 1, "stderr": "boom"});
         s["steps"] = json!([{"call": "restore", "key": key,
@@ -3624,7 +3586,7 @@ fn a_snapshot_entry_comes_back_with_its_whole_spec_keeping_its_group_and_queue()
         "account": {"kind": "default"}, "account_source": "default", "model": "opus", "effort": "high", "service_tier": null,
         "permission_mode": "bypassPermissions", "subagent_model": null, "customizations": null, "jev": true, "read_only": false,
         "worktree": null, "creator": null, "created_at": 1.0, "conversation": SID});
-    let (_, raw, _dir, root) = run_resume_patched("archive_resume_claude", |s| {
+    let (raw, _dir, root) = run_contract_with("archive_resume_claude", |s| {
         s["state"]["files"][format!("<ROOT>/home/.hangar/session-specs/{key}.json")] = spec.clone();
         s["state"]["files"]["<ROOT>/home/.claude/.hangar-pair/proj.json"] = json!({"gid": "g1", "peers": ["outra"]});
         s["state"]["files"]["<ROOT>/home/.claude/.hangar-queue/proj.jsonl"] = json!({"id": "q1", "text": "depois", "delivered": false});
@@ -3663,7 +3625,7 @@ fn t4_remaining_restore_reuses_the_recorded_worktree_without_creating_it_again()
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap()
     };
-    let (_, raw, _dir, root) = run_resume_patched("archive_resume_claude", |s| {
+    let (raw, _dir, root) = run_contract_with("archive_resume_claude", |s| {
         s["state"]["files"][format!("<ROOT>/home/.hangar/session-specs/{key}.json")] = spec.clone();
         s["steps"] = json!([{"call": "restore", "key": key,
             "entry": {"name": "proj", "provider": "claude", "conversation": SID, "permission_mode": "acceptEdits"}}]);

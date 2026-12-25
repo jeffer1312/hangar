@@ -27,21 +27,7 @@ fn memory_rules_out_tokens_while_the_file_stays_the_same() {
 
 #[tokio::test]
 async fn login_guests_public_gate_denies_owner_routes_before_upstream() {
-    use hangar_server::login_guests::{Service, Settings};
-    let home = crate::physical_tempdir();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config { listen:address,
-        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
-        trusted:TrustedHosts::parse("127.0.0.1") });
-    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
-        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
-        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
-    service.store.create("Ana", home.path().to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
-    state.share = None;
-    state.login_guests = Arc::new(service);
-    let task=tokio::spawn(async move { axum::serve(listener,hangar_server::routes::router(Arc::new(state))
-        .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
+    let (address, task) = serve_ana(false).await;
     let client=reqwest::Client::new();
     for path in ["/api/config", "/api/peers", "/api/sessions/owner/share", "/api/push/vapid", "/api/push/settings", "/api/push/subscribe", "/api/push/mute", "/api/push/quiet-hours", "/api/push/expo/subscribe"] {
         let response=client.get(format!("http://{address}{path}")).bearer_auth("guest").send().await.unwrap();
@@ -60,21 +46,7 @@ async fn login_guests_public_gate_denies_owner_routes_before_upstream() {
 /// o porteiro do login não pode barrá-lo antes da rota.
 #[tokio::test]
 async fn login_guest_dictation_reaches_the_handler() {
-    use hangar_server::login_guests::{Service, Settings};
-    let home = crate::physical_tempdir();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config { listen:address,
-        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
-        trusted:TrustedHosts::parse("127.0.0.1") });
-    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
-        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
-        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
-    service.store.create("Ana", home.path().to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
-    state.share = None;
-    state.login_guests = Arc::new(service);
-    let task=tokio::spawn(async move { axum::serve(listener,hangar_server::routes::router(Arc::new(state))
-        .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
+    let (address, task) = serve_ana(false).await;
     let response=reqwest::Client::new().post(format!("http://{address}/api/dictation/transcribe")).bearer_auth("guest")
         .header("content-type","application/octet-stream").body(Vec::<u8>::new()).send().await.unwrap();
     let status=response.status().as_u16();
@@ -89,21 +61,7 @@ async fn login_guest_dictation_reaches_the_handler() {
 /// pelo porteiro do login (`login_guests/gate.rs` `check` → `deny`), que a remoção não pode perder.
 #[tokio::test]
 async fn login_guest_write_outside_its_reach_is_the_rust_403() {
-    use hangar_server::login_guests::{Service, Settings};
-    let home = crate::physical_tempdir();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config { listen:address,
-        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
-        trusted:TrustedHosts::parse("127.0.0.1") });
-    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
-        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
-        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
-    service.store.create("Ana", home.path().to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
-    state.share = None;
-    state.login_guests = Arc::new(service);
-    let task=tokio::spawn(async move { axum::serve(listener,hangar_server::routes::router(Arc::new(state))
-        .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
+    let (address, task) = serve_ana(false).await;
     let client=reqwest::Client::new();
     for route in ["keys", "term-input", "select", "select/submit", "answer", "interrupt", "steer", "model", "codex/mode", "question/skip", "codex/plan/implement"] {
         let response=client.post(format!("http://{address}/api/sessions/do-dono/{route}")).bearer_auth("guest")
@@ -122,21 +80,7 @@ async fn login_guest_write_outside_its_reach_is_the_rust_403() {
 /// W-09 do convidado com login: o porteiro dele não deixa o `whoami` passar (fora do alcance), antes da rota.
 #[tokio::test]
 async fn login_guest_whoami_is_the_rust_403() {
-    use hangar_server::login_guests::{Service, Settings};
-    let home = crate::physical_tempdir();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config { listen:address,
-        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
-        trusted:TrustedHosts::parse("127.0.0.1") });
-    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
-        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
-        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
-    service.store.create("Ana", home.path().to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
-    state.share = None;
-    state.login_guests = Arc::new(service);
-    let task=tokio::spawn(async move { axum::serve(listener,hangar_server::routes::router(Arc::new(state))
-        .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
+    let (address, task) = serve_ana(false).await;
     let response=reqwest::Client::new().get(format!("http://{address}/api/whoami")).bearer_auth("guest")
         .header("x-hangar-session","ana").send().await.unwrap();
     assert_eq!(response.status().as_u16(),403);

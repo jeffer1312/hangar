@@ -26,6 +26,35 @@ fn run(root: &std::path::Path, mode: &str, payload: &[u8], vars: &[(&str, &str)]
     child.wait_with_output().unwrap()
 }
 
+fn guard_bash(root: &std::path::Path, command: &str) -> Output {
+    run(root, "guard-tmux", &serde_json::to_vec(&json!({"tool_name":"Bash","tool_input":{"command":command}})).unwrap(), &[])
+}
+
+/// Confere a recusa e devolve o motivo.
+#[track_caller]
+fn denied_reason(result: &Output, context: impl std::fmt::Display) -> String {
+    assert_eq!(result.status.code(), Some(2), "{context}");
+    let output: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny", "{context}");
+    output["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_owned()
+}
+
+#[track_caller]
+fn assert_allowed(result: &Output, context: impl std::fmt::Display) {
+    assert!(result.status.success(), "{context}");
+    assert!(result.stdout.is_empty(), "{context}");
+}
+
+fn private_logs(root: &std::path::Path) -> std::path::PathBuf {
+    root.join(if cfg!(windows) { "local/hangar" } else { ".hangar" }).join("logs/privado")
+}
+
+fn home_env(root: &std::path::Path) -> hangar_server::accounts::environment::AccountEnvironment {
+    hangar_server::accounts::environment::AccountEnvironment::from_map(
+        [("HOME".into(), root.to_string_lossy().into_owned())].into(),
+    )
+}
+
 #[test]
 fn provider_hooks_kimi_turn_permission_and_question_events() {
     let root = tempfile::tempdir().unwrap();
@@ -111,22 +140,8 @@ fn provider_hooks_guard_blocks_both_channels_and_allows_isolated_sockets() {
         "pkill -f '(?P<a>t)mux(?P=a)?'",
         "printf x | xargs tmux",
     ] {
-        let result = run(
-            root.path(),
-            "guard-tmux",
-            &serde_json::to_vec(&json!({"tool_name":"Bash","tool_input":{"command":script}}))
-                .unwrap(),
-            &[],
-        );
-        assert_eq!(result.status.code(), Some(2), "{script}");
-        let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
-        assert!(
-            output["hookSpecificOutput"]["permissionDecisionReason"]
-                .as_str()
-                .unwrap()
-                .contains("probe-x")
-        );
+        let result = guard_bash(root.path(), script);
+        assert!(denied_reason(&result, script).contains("probe-x"));
         let text = String::from_utf8_lossy(&result.stderr);
         assert!(text.contains("BLOQUEADO"));
         assert!(text.contains("socket próprio"));
@@ -140,15 +155,7 @@ fn provider_hooks_guard_blocks_both_channels_and_allows_isolated_sockets() {
         "CMD=tmux; ${CMD} kill-server",
         "cat <<'EOF'\ntmux kill-server\nEOF",
     ] {
-        let result = run(
-            root.path(),
-            "guard-tmux",
-            &serde_json::to_vec(&json!({"tool_name":"Bash","tool_input":{"command":script}}))
-                .unwrap(),
-            &[],
-        );
-        assert!(result.status.success(), "{script}");
-        assert!(result.stdout.is_empty());
+        assert_allowed(&guard_bash(root.path(), script), script);
     }
 }
 
@@ -157,8 +164,8 @@ fn provider_hooks_guard_blocks_reading_vault_files_but_not_passing_the_path() {
     let root = tempfile::tempdir().unwrap();
     let linux = "/run/user/1000/hangar/vault-files/abc";
     let windows = r"C:\Users\eu\AppData\Local\hangar\vault-files\abc";
-    let guard = |payload: Value| {
-        run(root.path(), "guard-tmux", &serde_json::to_vec(&payload).unwrap(), &[("XDG_RUNTIME_DIR", "/run/user/1000")])
+    let guard = |payload: &Value| {
+        run(root.path(), "guard-tmux", &serde_json::to_vec(payload).unwrap(), &[("XDG_RUNTIME_DIR", "/run/user/1000")])
     };
     let bash = |command: String| json!({"tool_name":"Bash","tool_input":{"command":command}});
     for payload in [
@@ -192,11 +199,7 @@ fn provider_hooks_guard_blocks_reading_vault_files_but_not_passing_the_path() {
         json!({"tool_name":"Grep","tool_input":{"pattern":"x","path":"/run/user/1000"}}),
         json!({"tool_name":"Grep","tool_input":{"pattern":"x","glob":"**/vault-files/*"}}),
     ] {
-        let result = guard(payload.clone());
-        assert_eq!(result.status.code(), Some(2), "{payload}");
-        let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
-        let reason = output["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        let reason = denied_reason(&guard(&payload), &payload);
         assert!(reason.contains("vault_file") && reason.contains("bytes"), "{reason}");
         assert!(!reason.contains("probe-x"), "{reason}");
     }
@@ -215,9 +218,7 @@ fn provider_hooks_guard_blocks_reading_vault_files_but_not_passing_the_path() {
         json!({"tool_name":"Grep","tool_input":{"pattern":"x","path":"/home/eu"}}),
         json!({"tool_name":"Grep","tool_input":{"pattern":"x","path":"/run"}}),
     ] {
-        let result = guard(payload.clone());
-        assert!(result.status.success(), "{payload}");
-        assert!(result.stdout.is_empty(), "{payload}");
+        assert_allowed(&guard(&payload), &payload);
     }
 }
 
@@ -256,13 +257,7 @@ fn provider_hooks_guard_blocks_the_owner_keys_and_the_draft_answer_routes() {
     let (hangar, _) = checkouts(root.path());
     let guard = |payload: &Value| run(root.path(), "guard-tmux", &serde_json::to_vec(&in_dir(payload, &hangar)).unwrap(), &[]);
     let bash = |command: &str| json!({"tool_name":"Bash","tool_input":{"command":command}});
-    let denied = |payload: &Value| -> String {
-        let result = guard(payload);
-        assert_eq!(result.status.code(), Some(2), "{payload}");
-        let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny", "{payload}");
-        output["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_owned()
-    };
+    let denied = |payload: &Value| denied_reason(&guard(payload), payload);
     for payload in [
         bash("cat ~/.hangar/whatsapp/control.key"),
         bash("xxd /home/eu/.hangar/whatsapp/control.key"),
@@ -317,9 +312,7 @@ fn provider_hooks_guard_blocks_the_owner_keys_and_the_draft_answer_routes() {
         json!({"tool_name":"Read","tool_input":{"file_path":"/home/eu/Projetos/hangar/backend/.env.example"}}),
         json!({"tool_name":"Grep","tool_input":{"pattern":"x","path":"/home/eu/Projetos/hangar"}}),
     ] {
-        let result = guard(&payload);
-        assert!(result.status.success(), "{payload}");
-        assert!(result.stdout.is_empty(), "{payload}");
+        assert_allowed(&guard(&payload), &payload);
     }
 }
 
@@ -346,11 +339,7 @@ fn provider_hooks_guard_resolves_dot_segments_before_matching_the_owner_keys() {
         bash("cd /home/eu/.hangar/x/../config && cat .env"),
         bash("cd backend/. && cat .env"),
     ] {
-        let result = guard(&payload);
-        assert_eq!(result.status.code(), Some(2), "{payload}");
-        let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny", "{payload}");
-        let reason = output["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        let reason = denied_reason(&guard(&payload), &payload);
         assert!(reason.contains("control.key"), "{payload}: {reason}");
     }
     for payload in [
@@ -361,9 +350,7 @@ fn provider_hooks_guard_resolves_dot_segments_before_matching_the_owner_keys() {
         bash("cd backend/. && cat pyproject.toml"),
         bash(". ./scripts/env.sh"),
     ] {
-        let result = guard(&payload);
-        assert!(result.status.success(), "{payload}");
-        assert!(result.stdout.is_empty(), "{payload}");
+        assert_allowed(&guard(&payload), &payload);
     }
 }
 
@@ -392,9 +379,7 @@ fn provider_hooks_guard_anchors_backend_env_to_the_hangar_copy() {
         read("backend/.env", &other),
         read(&format!("{other}/backend/.env"), &hangar),
     ] {
-        let result = guard(&payload);
-        assert!(result.status.success(), "{payload}");
-        assert!(result.stdout.is_empty(), "{payload}");
+        assert_allowed(&guard(&payload), &payload);
     }
     for payload in [
         bash("cat backend/.env", &hangar),
@@ -410,10 +395,7 @@ fn provider_hooks_guard_anchors_backend_env_to_the_hangar_copy() {
         json!({"tool_name":"Bash","tool_input":{"command":"cd backend && cat .env"}}),
         json!({"tool_name":"Read","tool_input":{"file_path":"backend/.env"}}),
     ] {
-        let result = guard(&payload);
-        assert_eq!(result.status.code(), Some(2), "{payload}");
-        let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-        let reason = output["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        let reason = denied_reason(&guard(&payload), &payload);
         assert!(reason.contains("control.key"), "{payload}: {reason}");
     }
 }
@@ -447,10 +429,7 @@ fn provider_hooks_guard_follows_the_command_cd_and_fails_closed_on_an_unknown_fo
         bash("cat .env", &format!("{hangar}/backend")),
         pwsh(&format!("Set-Location {h}; Get-Content backend\\.env"), &other),
     ] {
-        let result = guard(&payload);
-        assert_eq!(result.status.code(), Some(2), "{payload}");
-        let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-        let reason = output["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        let reason = denied_reason(&guard(&payload), &payload);
         assert!(reason.contains("control.key"), "{payload}: {reason}");
     }
     for payload in [
@@ -464,9 +443,7 @@ fn provider_hooks_guard_follows_the_command_cd_and_fails_closed_on_an_unknown_fo
         bash("cat .env", &format!("{other}/backend")),
         bash("cat *", &format!("{other}/backend")),
     ] {
-        let result = guard(&payload);
-        assert!(result.status.success(), "{payload}");
-        assert!(result.stdout.is_empty(), "{payload}");
+        assert_allowed(&guard(&payload), &payload);
     }
 }
 
@@ -478,12 +455,7 @@ fn provider_hooks_guard_sees_owner_keys_through_quotes_escapes_and_globs() {
     let (_, other) = checkouts(root.path());
     let guard = |payload: &Value| run(root.path(), "guard-tmux", &serde_json::to_vec(payload).unwrap(), &[]);
     let bash = |command: &str| json!({"tool_name":"Bash","cwd":other,"tool_input":{"command":command}});
-    let reason_of = |payload: &Value| -> String {
-        let result = guard(payload);
-        assert_eq!(result.status.code(), Some(2), "{payload}");
-        let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-        output["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_owned()
-    };
+    let reason_of = |payload: &Value| denied_reason(&guard(payload), payload);
     for payload in [
         bash("cat ~/.hangar/whatsapp/control.ke?"),
         bash("cat ~/.hangar/config/.en?"),
@@ -521,9 +493,7 @@ fn provider_hooks_guard_sees_owner_keys_through_quotes_escapes_and_globs() {
         bash("curl -s http://127.0.0.1:8765/api/whatsapp/outbox/d1"),
         bash("curl -s 'http://127.0.0.1:8765/api/whatsapp/outbox/d1/media'"),
     ] {
-        let result = guard(&payload);
-        assert!(result.status.success(), "{payload}");
-        assert!(result.stdout.is_empty(), "{payload}");
+        assert_allowed(&guard(&payload), &payload);
     }
 }
 
@@ -554,10 +524,7 @@ fn provider_hooks_guard_takes_read_and_grep_paths_whole_and_literal() {
         bash(&format!("grep -f {} alvo.txt", sq(&hangar_env)), &other),
         bash(&format!("cd {} && cat .env", sq(&format!("{hangar}/backend"))), &other),
     ] {
-        let result = guard(&payload);
-        assert_eq!(result.status.code(), Some(2), "{payload}");
-        let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-        let reason = output["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        let reason = denied_reason(&guard(&payload), &payload);
         assert!(reason.contains("control.key"), "{payload}: {reason}");
     }
     for payload in [
@@ -568,9 +535,7 @@ fn provider_hooks_guard_takes_read_and_grep_paths_whole_and_literal() {
         bash(&format!("cat {}", sq(&other_env)), &hangar),
         bash(&format!("rg -n TOKEN {}", sq(&format!("{other}/backend"))), &hangar),
     ] {
-        let result = guard(&payload);
-        assert!(result.status.success(), "{payload}");
-        assert!(result.stdout.is_empty(), "{payload}");
+        assert_allowed(&guard(&payload), &payload);
     }
 }
 
@@ -596,10 +561,7 @@ fn provider_hooks_guard_cd_moves_the_folder_only_when_the_rest_depends_on_it() {
         bash(&format!("true || cd {o} && cat backend/.env"), &hangar),
         bash(&format!("cd {o} && cd {h}/backend && cat .env"), &other),
     ] {
-        let result = guard(&payload);
-        assert_eq!(result.status.code(), Some(2), "{payload}");
-        let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-        let reason = output["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        let reason = denied_reason(&guard(&payload), &payload);
         assert!(reason.contains("control.key"), "{payload}: {reason}");
     }
     for payload in [
@@ -609,9 +571,7 @@ fn provider_hooks_guard_cd_moves_the_folder_only_when_the_rest_depends_on_it() {
         bash(&format!("cd backend && cd {o}/backend && cat .env"), &hangar),
         bash(&format!("cd backend && cd {o}/backend && cat *"), &hangar),
     ] {
-        let result = guard(&payload);
-        assert!(result.status.success(), "{payload}");
-        assert!(result.stdout.is_empty(), "{payload}");
+        assert_allowed(&guard(&payload), &payload);
     }
 }
 
@@ -623,9 +583,7 @@ fn provider_hooks_guard_brace_expansion_has_a_ceiling() {
     let braces = "{".repeat(200_000);
     let payload = json!({"tool_name":"Bash","tool_input":{"command":format!("cat ~/.hangar/config/{braces}")}});
     let result = run(root.path(), "guard-tmux", &serde_json::to_vec(&payload).unwrap(), &[]);
-    assert_eq!(result.status.code(), Some(2), "{}", String::from_utf8_lossy(&result.stderr));
-    let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert!(output["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("control.key"));
+    assert!(denied_reason(&result, String::from_utf8_lossy(&result.stderr)).contains("control.key"));
     let fine = json!({"tool_name":"Bash","tool_input":{"command":"cat ~/.hangar/config/{a,b}{c,d}{e,f}"}});
     let result = run(root.path(), "guard-tmux", &serde_json::to_vec(&fine).unwrap(), &[]);
     assert!(result.status.success() && result.stdout.is_empty(), "{fine}");
@@ -644,10 +602,7 @@ fn provider_hooks_guard_draft_route_needs_the_whole_action_segment() {
         bash("curl -X POST 'http://127.0.0.1:8765/api/whatsapp/outbox/d1/send-edited?via=desktop'"),
         bash("curl -X POST 'http://127.0.0.1:8765/api/whatsapp/outbox/d1/{send,x}'"),
     ] {
-        let result = run(root.path(), "guard-tmux", &serde_json::to_vec(&payload).unwrap(), &[]);
-        assert_eq!(result.status.code(), Some(2), "{payload}");
-        let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-        let reason = output["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        let reason = denied_reason(&run(root.path(), "guard-tmux", &serde_json::to_vec(&payload).unwrap(), &[]), &payload);
         assert!(reason.contains("/api/whatsapp/outbox/"), "{payload}: {reason}");
     }
     for payload in [
@@ -656,23 +611,19 @@ fn provider_hooks_guard_draft_route_needs_the_whole_action_segment() {
         bash("curl -s http://127.0.0.1:8765/api/whatsapp/outbox/exemplo/send-edited.html"),
         bash("curl -s 'http://127.0.0.1:8765/api/whatsapp/outbox/exemplo/{send,x}.html'"),
     ] {
-        let result = run(root.path(), "guard-tmux", &serde_json::to_vec(&payload).unwrap(), &[]);
-        assert!(result.status.success(), "{payload}");
-        assert!(result.stdout.is_empty(), "{payload}");
+        assert_allowed(&run(root.path(), "guard-tmux", &serde_json::to_vec(&payload).unwrap(), &[]), &payload);
     }
 }
 
 #[test]
 fn provider_hooks_installer_migrates_python_preserves_toml_and_backup() {
-    use hangar_server::{accounts::environment::AccountEnvironment, harness_setup::kimi_hooks};
+    use hangar_server::harness_setup::kimi_hooks;
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(root.path().join(".kimi-code")).unwrap();
     let path = root.path().join(".kimi-code/config.toml");
     let raw = "# Minha configuração\ndefault_model = 'api/ação'\n[providers.x]\nbase_url = 'y'\n[[hooks]]\nevent = 'Stop'\ncommand = 'notifier --message ação'\n[[hooks]]\nevent = 'SessionStart'\ncommand = 'python /antigo/backend/hooks/kimi_state_hook.py' # comentário preservado\ntimeout = 5\n[[hooks]]\nevent = 'PreToolUse'\nmatcher = 'Bash'\ncommand = '''python /antigo/backend/hooks/guard_tmux.py'''\n";
     std::fs::write(&path, raw).unwrap();
-    let env = AccountEnvironment::from_map(
-        [("HOME".into(), root.path().to_string_lossy().into_owned())].into(),
-    );
+    let env = home_env(root.path());
     assert_eq!(kimi_hooks::sync(&env, root.path()).unwrap().len(), 1);
     let first = std::fs::read_to_string(&path).unwrap();
     assert!(first.starts_with(
@@ -696,15 +647,13 @@ fn provider_hooks_installer_migrates_python_preserves_toml_and_backup() {
 /// Hangar instalava sai na subida, e o resto do arquivo fica.
 #[test]
 fn provider_hooks_kimi_repair_drops_the_retired_turn_started_hook() {
-    use hangar_server::{accounts::environment::AccountEnvironment, harness_setup::kimi_hooks};
+    use hangar_server::harness_setup::kimi_hooks;
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(root.path().join(".kimi-code")).unwrap();
     let path = root.path().join(".kimi-code/config.toml");
     let raw = "default_model = 'k3'\n\n# hangar: integração da sessão.\n[[hooks]]\nevent = 'TurnStarted'\ncommand = 'python /antigo/backend/hooks/kimi_state_hook.py'\ntimeout = 5\n\n[[hooks]]\nevent = 'TurnStarted'\ncommand = 'notifier --pessoal'\n";
     std::fs::write(&path, raw).unwrap();
-    let env = AccountEnvironment::from_map(
-        [("HOME".into(), root.path().to_string_lossy().into_owned())].into(),
-    );
+    let env = home_env(root.path());
     assert_eq!(kimi_hooks::repair(&env).unwrap().len(), 1);
     let fixed = std::fs::read_to_string(&path).unwrap();
     assert_eq!(fixed, "default_model = 'k3'\n\n[[hooks]]\nevent = 'TurnStarted'\ncommand = 'notifier --pessoal'\n");
@@ -721,18 +670,12 @@ fn provider_hooks_fail_open_with_private_diagnostics_without_payload() {
             assert!(result.stdout.is_empty());
             assert!(result.stderr.is_empty());
         }
-        let log_root = if cfg!(windows) {
-            root.path().join("local/hangar")
+        let filename = if mode == "kimi-state-hook" {
+            "kimi_hook_error.log"
         } else {
-            root.path().join(".hangar")
+            "guard_tmux-falhas.log"
         };
-        let log = log_root
-            .join("logs/privado")
-            .join(if mode == "kimi-state-hook" {
-                "kimi_hook_error.log"
-            } else {
-                "guard_tmux-falhas.log"
-            });
+        let log = private_logs(root.path()).join(filename);
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.contains("invalid_json"));
         assert!(text.contains("payload_not_object"));
@@ -770,11 +713,6 @@ fn provider_hooks_fail_open_with_private_diagnostics_without_payload() {
         } else {
             root.path().join(".hangar")
         };
-        let filename = if mode == "kimi-state-hook" {
-            "kimi_hook_error.log"
-        } else {
-            "guard_tmux-falhas.log"
-        };
         let text =
             std::fs::read_to_string(fallback_root.join("logs/privado").join(filename)).unwrap();
         assert!(text.contains("invalid_json"));
@@ -807,11 +745,9 @@ fn provider_hooks_kimi_no_pane_no_ticket_and_ordinary_tool_no_state() {
 
 #[test]
 fn provider_hooks_installer_preserves_invalid_inline_and_absent_home() {
-    use hangar_server::{accounts::environment::AccountEnvironment, harness_setup::kimi_hooks};
+    use hangar_server::harness_setup::kimi_hooks;
     let root = tempfile::tempdir().unwrap();
-    let env = AccountEnvironment::from_map(
-        [("HOME".into(), root.path().to_string_lossy().into_owned())].into(),
-    );
+    let env = home_env(root.path());
     assert!(kimi_hooks::sync(&env, root.path()).unwrap().is_empty());
     let path = root.path().join(".kimi-code/config.toml");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -851,7 +787,7 @@ proptest::proptest! {
     #[test]
     fn provider_hooks_external_commands_never_panic(command in ".{0,256}") {
         let root = tempfile::tempdir().unwrap();
-        let result = run(root.path(), "guard-tmux", &serde_json::to_vec(&json!({"tool_name":"Bash","tool_input":{"command":command}})).unwrap(), &[]);
+        let result = guard_bash(root.path(), &command);
         proptest::prop_assert!(matches!(result.status.code(), Some(0 | 2)));
     }
     #[test]
@@ -865,17 +801,12 @@ proptest::proptest! {
 
 #[test]
 fn provider_hooks_pi_guard_installation_replaces_python_and_is_idempotent() {
-    use hangar_server::{
-        accounts::{AccountService, environment::AccountEnvironment},
-        harness_setup::hooks,
-    };
+    use hangar_server::{accounts::AccountService, harness_setup::hooks};
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(".claude/settings.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_vec(&json!({"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"python /old/.claude/hooks/guard_tmux.py"},{"type":"command","command":"personal --check"}]}]}})).unwrap()).unwrap();
-    let service = AccountService::new(AccountEnvironment::from_map(
-        [("HOME".into(), root.path().to_string_lossy().into_owned())].into(),
-    ));
+    let service = AccountService::new(home_env(root.path()));
     hooks::sync_installer(&service, root.path(), "ensure_guard_hooks_installed").unwrap();
     let first = std::fs::read_to_string(&path).unwrap();
     assert!(!first.contains("python"));
@@ -884,92 +815,6 @@ fn provider_hooks_pi_guard_installation_replaces_python_and_is_idempotent() {
     assert!(first.contains("personal --check"));
     hooks::sync_installer(&service, root.path(), "ensure_guard_hooks_installed").unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
-}
-
-#[test]
-fn provider_hooks_guard_preserves_existing_command_positions_and_regex_cases() {
-    let root = tempfile::tempdir().unwrap();
-    for (script, expected) in [
-        ("tmux kill-server", 2),
-        ("tmux kill-server 2>/dev/null", 2),
-        (
-            "which tmux && tmux -V\ntmux kill-server 2>/dev/null\ntmux new-session -d -s 'orig-test'",
-            2,
-        ),
-        ("/usr/bin/tmux kill-server", 2),
-        ("tmux kill-session -a", 2),
-        ("cd /tmp && tmux kill-server", 2),
-        ("tmux kill-session", 2),
-        ("pkill tmux", 2),
-        ("pkill -f 'tmux server'", 2),
-        ("killall tmux", 2),
-        ("sudo tmux kill-server", 2),
-        ("CP_X=1 tmux kill-server", 2),
-        ("echo oi; tmux kill-server", 2),
-        ("echo $(tmux kill-server)", 2),
-        ("(tmux kill-server)", 2),
-        ("eval \"tmux kill-server\"", 2),
-        ("bash -c \"tmux kill-server\"", 2),
-        ("sh -c \"tmux kill-server\"", 2),
-        ("bash -lc \"tmux kill-server\"", 2),
-        ("printf \"kill-server\\n\" | xargs tmux", 2),
-        ("timeout 5 tmux kill-server", 2),
-        ("pkill -f 't*mux'", 2),
-        ("pkill -f 'tm.x'", 2),
-        ("tmux -L teste kill-server", 0),
-        ("tmux -Lteste kill-server", 0),
-        ("tmux -S /tmp/sock kill-server", 0),
-        ("tmux kill-session -t '=orig-test:'", 0),
-        ("tmux -L probe-x kill-session", 0),
-        ("pkill -f app.main", 0),
-        ("pkill -f 'node .*vite'", 0),
-        ("tmux new-session -d -s x", 0),
-        ("tmux ls", 0),
-        ("echo 'tmux kill-server e proibido'", 0),
-        (
-            "git commit -m \"explica o incidente: tmux kill-server derrubou tudo\"",
-            0,
-        ),
-        ("grep -rn kill-server backend/", 0),
-        (
-            "rtk proxy git add x && git commit -m 'bloqueia tmux kill-server'",
-            0,
-        ),
-        (
-            "cat > /tmp/doc.md <<'EOF'\nNao rode tmux kill-server nunca.\nEOF",
-            0,
-        ),
-        (
-            "echo 'avisa: tmux kill-server e proibido' | hangar-send hangar",
-            0,
-        ),
-        (
-            "sed -i 's/tmux kill-server/tmux -L probe kill-server/' script.sh",
-            0,
-        ),
-        ("bash -c \"npm run build\"", 0),
-        ("eval \"$(fnm env)\"", 0),
-        ("xargs rm < lista.txt", 0),
-        ("pkill -f app.main", 0),
-        ("pkill -f '(?=t)t.*x'", 2),
-        ("pkill -f '(?P<a>t)mux(?P=a)?'", 2),
-    ] {
-        let result = run(
-            root.path(),
-            "guard-tmux",
-            &serde_json::to_vec(&json!({"tool_name":"Bash","tool_input":{"command":script}}))
-                .unwrap(),
-            &[],
-        );
-        assert_eq!(result.status.code(), Some(expected), "{script}");
-        if expected == 2 {
-            let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-            assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
-            assert!(String::from_utf8_lossy(&result.stderr).contains("BLOQUEADO"));
-        } else {
-            assert!(result.stdout.is_empty());
-        }
-    }
 }
 
 #[test]
@@ -984,13 +829,8 @@ fn provider_hooks_guard_wrong_command_logs_code_and_ignores_other_tools() {
             .status
             .success()
     );
-    let log_root = if cfg!(windows) {
-        root.path().join("local/hangar")
-    } else {
-        root.path().join(".hangar")
-    };
     let text =
-        std::fs::read_to_string(log_root.join("logs/privado/guard_tmux-falhas.log")).unwrap();
+        std::fs::read_to_string(private_logs(root.path()).join("guard_tmux-falhas.log")).unwrap();
     assert!(text.contains("command_not_string"));
     assert!(!text.contains("never_log_this"));
     let payload = serde_json::to_vec(
@@ -1005,13 +845,11 @@ fn provider_hooks_guard_wrong_command_logs_code_and_ignores_other_tools() {
 
 #[test]
 fn provider_hooks_installer_creates_missing_config_with_eight_native_entries() {
-    use hangar_server::{accounts::environment::AccountEnvironment, harness_setup::kimi_hooks};
+    use hangar_server::harness_setup::kimi_hooks;
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(root.path().join(".kimi-code")).unwrap();
     let path = root.path().join(".kimi-code").join("config.toml");
-    let env = AccountEnvironment::from_map(
-        [("HOME".into(), root.path().to_string_lossy().into_owned())].into(),
-    );
+    let env = home_env(root.path());
     for partial in [
         "",
         "[[hooks]]\nevent = 'Stop'\ncommand = 'python /antigo/backend/hooks/kimi_state_hook.py'\ntimeout = 5\n",
@@ -1241,13 +1079,8 @@ fn provider_hooks_invalid_field_types_preserve_diagnostic_and_ticket_boundaries(
         );
         assert!(output.status.success(), "{mode}: {payload}");
         assert!(output.stdout.is_empty());
-        let log_root = if cfg!(windows) {
-            root.path().join("local/hangar")
-        } else {
-            root.path().join(".hangar")
-        };
         assert_eq!(
-            log_root.join("logs/privado").exists(),
+            private_logs(root.path()).exists(),
             logged,
             "{mode}: {payload}"
         );
@@ -1274,28 +1107,20 @@ fn provider_hooks_guard_rejects_non_python_regex_extensions_like_the_previous_ho
         ("(?x)tm.x # (?<ignored>", 2),
     ] {
         let script = format!("pkill -f '{pattern}'");
-        let result = run(
-            root.path(),
-            "guard-tmux",
-            &serde_json::to_vec(&json!({"tool_name":"Bash","tool_input":{"command":script}}))
-                .unwrap(),
-            &[],
-        );
+        let result = guard_bash(root.path(), &script);
         assert_eq!(result.status.code(), Some(expected), "{pattern}");
     }
 }
 
 #[test]
 fn provider_hooks_installer_repoints_native_hooks_and_keeps_the_first_backup() {
-    use hangar_server::{accounts::environment::AccountEnvironment, harness_setup::kimi_hooks};
+    use hangar_server::harness_setup::kimi_hooks;
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(".kimi-code/config.toml");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let raw = "[[hooks]]\nevent = 'Stop'\ncommand = '\"/old/bin/hangar-server\" kimi-state-hook'\n";
     std::fs::write(&path, raw).unwrap();
-    let env = AccountEnvironment::from_map(
-        [("HOME".into(), root.path().to_string_lossy().into_owned())].into(),
-    );
+    let env = home_env(root.path());
     assert_eq!(kimi_hooks::sync(&env, root.path()).unwrap().len(), 1);
     assert!(!std::fs::read_to_string(&path).unwrap().contains("/old/"));
     std::fs::write(&path, "default_model = 'changed'\n").unwrap();
@@ -1315,16 +1140,7 @@ fn provider_hooks_review_empty_quoted_regex_keeps_its_argument() {
         "pkill -f ''   ",
         "pkill -f '' && echo done",
     ] {
-        let result = run(
-            root.path(),
-            "guard-tmux",
-            &serde_json::to_vec(&json!({"tool_name":"Bash","tool_input":{"command":script}}))
-                .unwrap(),
-            &[],
-        );
-        assert_eq!(result.status.code(), Some(2), "{script}");
-        let output: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
+        denied_reason(&guard_bash(root.path(), script), script);
     }
 }
 
@@ -1355,13 +1171,7 @@ fn provider_hooks_review_python_character_classes_keep_literals_and_ranges() {
         ("(?# [z--a])[t&&x]mux", 2),
     ] {
         let script = format!("pkill -f '{pattern}'");
-        let result = run(
-            root.path(),
-            "guard-tmux",
-            &serde_json::to_vec(&json!({"tool_name":"Bash","tool_input":{"command":script}}))
-                .unwrap(),
-            &[],
-        );
+        let result = guard_bash(root.path(), &script);
         assert_eq!(result.status.code(), Some(expected), "{pattern}");
     }
 }
@@ -1377,12 +1187,7 @@ fn guard_reads_quoted_windows_paths_but_leaves_pattern_escapes() {
         (r"C:\tools\tmux.exe kill-server", 2),
         (r"pkill -f '[\d-t]mux'", 0),
     ] {
-        let result = run(
-            root.path(),
-            "guard-tmux",
-            &serde_json::to_vec(&json!({"tool_name":"Bash","tool_input":{"command":script}})).unwrap(),
-            &[],
-        );
+        let result = guard_bash(root.path(), script);
         assert_eq!(result.status.code(), Some(expected), "{script}");
     }
 }
@@ -1395,7 +1200,7 @@ proptest::proptest! {
         let content: String = chars.into_iter().collect();
         let pattern = format!("[{content}]mux");
         let script = format!("pkill -f '{}'", pattern.replace('\'', "'\\''"));
-        let result = run(root.path(), "guard-tmux", &serde_json::to_vec(&json!({"tool_name":"Bash","tool_input":{"command":script}})).unwrap(), &[]);
+        let result = guard_bash(root.path(), &script);
         proptest::prop_assert!(matches!(result.status.code(), Some(0 | 2)));
     }
 }
@@ -1425,13 +1230,7 @@ fn provider_hooks_review_unicode_names_keep_python_spellings_and_aliases() {
         (r"[^\N{HANGUL SYLLABLE GA}]mux", 2),
     ] {
         let script = format!("pkill -f '{pattern}'");
-        let result = run(
-            root.path(),
-            "guard-tmux",
-            &serde_json::to_vec(&json!({"tool_name":"Bash","tool_input":{"command":script}}))
-                .unwrap(),
-            &[],
-        );
+        let result = guard_bash(root.path(), &script);
         assert_eq!(result.status.code(), Some(expected), "{pattern}");
     }
 }

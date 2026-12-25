@@ -305,9 +305,12 @@ async fn orchestrator_names_come_from_the_native_vault() {
     let home = dir.path().join("home");
     let mut st = state(None, Duration::from_secs(5)).await;
     isolated_accounts(&mut st,&home);
-    let names = vec!["a".to_owned(), "g1-orq".to_owned()];
+    let names = ["a", "g1-orq", "b", "unrelated-orq"].map(str::to_owned);
+    assert_eq!(is_orchestrator(&st,&names).await,Ok(Vec::new()),"sem execução ninguém é orquestrador");
     native_run(&home,false);
-    assert_eq!(is_orchestrator(&st,&names).await,Ok(vec!["g1-orq".into()]));
+    assert_eq!(is_orchestrator(&st,&names).await,Ok(vec!["g1-orq".into()]),"o sufixo sozinho não basta");
+    native_run(&home,true);
+    assert_eq!(is_orchestrator(&st,&names).await,Ok(Vec::new()),"execução encerrada sai da lista");
     std::fs::remove_dir_all(home.join(".hangar/orq")).unwrap();
     std::fs::write(home.join(".hangar/orq"),"ilegível").unwrap();
     assert!(is_orchestrator(&st,&names).await.is_err());
