@@ -1,6 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{PoisonError, RwLock};
 
 use hangar_core::pycompat::pyjson;
 use serde::{Deserialize, Serialize};
@@ -531,7 +532,10 @@ impl Store {
             .join(format!("{kind}-{}.json", digest(key.as_bytes())))
     }
     fn index_ids(&self, kind: &str, key: &str) -> Result<Vec<String>> {
-        let raw = match hangar_core::fs::read_replaced(&self.index_path(kind, key)) {
+        let path = self.index_path(kind, key);
+        // O índice por nome também é trocado ao renomear a sessão, fora da trava daqui.
+        let read = if kind == "session" { hangar_core::fs::read_replaced(&path) } else { read_index(&path) };
+        let raw = match read {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
@@ -543,6 +547,7 @@ impl Store {
         let mut ids = self.index_ids(kind, key)?;
         if !ids.iter().any(|v| v == id) {
             ids.push(id.to_owned());
+            let _swap = INDEX_SWAP.write().unwrap_or_else(PoisonError::into_inner);
             write_json(&self.index_path(kind, key), &json!(ids))?;
         }
         Ok(())
@@ -797,6 +802,23 @@ fn private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 static WRITES: AtomicU64 = AtomicU64::new(0);
+static INDEX_SWAP: RwLock<()> = RwLock::new(());
+
+/// Lê um índice que só o `Store` troca. A trava afasta a leitura do meio da troca, então a ausência vale na
+/// hora: o `read_replaced` esperaria por ela no Windows, e o Arquivo consulta um índice por conversa.
+///
+/// # Errors
+/// Devolve o erro de leitura, inclusive `NotFound`.
+pub fn read_index(path: &Path) -> std::io::Result<Vec<u8>> {
+    let read = {
+        let _still = INDEX_SWAP.read().unwrap_or_else(PoisonError::into_inner);
+        std::fs::read(path)
+    };
+    match read {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => hangar_core::fs::read_replaced(path),
+        outcome => outcome,
+    }
+}
 
 fn write_bytes(path: &Path, raw: &[u8]) -> Result<()> {
     private_dir(path.parent().ok_or_else(invalid)?)?;
@@ -941,6 +963,22 @@ mod tests {
         let taken = Store::generation();
         assert_eq!(store.take_inline_pending(second).unwrap().as_deref(), Some("envelope"));
         assert!(Store::generation() > taken, "tirar o envelope também é gravação");
+    }
+
+    #[test]
+    fn index_never_looks_missing_while_it_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("transfers"));
+        store.append_index("native", "conversa", "00000000-0000-4000-8000-000000000000").unwrap();
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| for n in 1..200 {
+                store.append_index("native", "conversa", &format!("00000000-0000-4000-8000-{n:012}")).unwrap();
+            });
+            while !writer.is_finished() {
+                assert!(!store.index_ids("native", "conversa").unwrap().is_empty());
+            }
+        });
+        assert_eq!(store.index_ids("native", "conversa").unwrap().len(), 200);
     }
 
     #[test]
