@@ -59,7 +59,7 @@ else
 fi
 
 if (( roda_front )); then
-    portao "frontend: check (svelte-check + tsc)" npm --prefix frontend run check
+    portao "frontend: check (svelte-check + tsrs)" npm --prefix frontend run check
     portao "frontend: test (vitest)" npm --prefix frontend test
     portao "frontend: build" npm --prefix frontend run build
 else

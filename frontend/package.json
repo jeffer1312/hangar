@@ -10,7 +10,7 @@
     "i18n:compile": "npm run i18n:compile -w @hangar/core && node ../scripts/i18n-compile.mjs compile --project ../project.inlang --outdir ./src/paraglide --strategy localStorage preferredLanguage baseLocale --output-structure locale-modules",
     "i18n:baseline": "node scripts/i18nBaseline.mjs",
     "icons": "node scripts/geraFileIcons.mjs",
-    "check": "npm run i18n:compile && flock -w 900 /tmp/hangar-verificacao.lock sh -c 'svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json \"$@\"' --",
+    "check": "npm run i18n:compile && flock -w 900 /tmp/hangar-verificacao.lock sh -c 'svelte-check --tsconfig ./tsconfig.app.json && tsrs -p tsconfig.node.json \"$@\"' --",
     "test": "npm run i18n:compile && flock -w 900 /tmp/hangar-verificacao.lock vitest run"
   },
   "devDependencies": {
@@ -23,6 +23,7 @@
     "material-icon-theme": "^5.38.1",
     "svelte": "^5.56.3",
     "svelte-check": "^4.6.0",
+    "tsrs": "7.1.0",
     "typescript": "~6.0.2",
     "vite": "^8.1.0",
     "vite-plugin-pwa": "^1.3.0",
