@@ -252,6 +252,41 @@ describe('rota até o servidor', () => {
     expect(reads).toBe(2);
   });
 
+  it('espera cada vez mais entre as sondas do Tailscale mudo, e esquecer a rota volta ao primeiro intervalo', async () => {
+    env(null);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-22T12:00:00Z'));
+    let probes = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === `${LAN}/api/alcance`) return new Response(JSON.stringify({ enderecos: [{ tipo: 'tailscale', url: TS }] }));
+      if (url.startsWith(TS)) {
+        probes++;
+        throw new TypeError('rede');
+      }
+      const challenge = new URL(url).searchParams.get('desafio')!;
+      return new Response(JSON.stringify({ identificador: 'maq', prova: createHmac('sha256', 't').update(`${challenge}|maq`).digest('hex') }));
+    }));
+    const saved = { ...srv({ url: LAN, id: 'maq' }), baseUrl: LAN };
+    const discoverAfter = (ms: number) => {
+      vi.setSystemTime(Date.now() + ms);
+      return discoverRemoteRoute(saved);
+    };
+    const expectNextProbeAfter = async (ms: number) => {
+      const before = probes;
+      await discoverAfter(ms - 1);
+      expect(probes).toBe(before);
+      await discoverAfter(1);
+      expect(probes).toBe(before + 1);
+    };
+    await decidirRota(saved);
+    expect(await discoverRemoteRoute(saved)).toBeNull();
+    for (const minutes of [0.5, 1, 2, 5, 10, 30, 30]) await expectNextProbeAfter(minutes * 60_000);
+
+    esquecerRota(saved.id);
+    await decidirRota(saved);
+    for (const minutes of [0.5, 0.5, 1]) await expectNextProbeAfter(minutes * 60_000);
+  });
+
   it('uma decisão antiga não volta depois que o cadastro troca de endereço', async () => {
     env(null);
     let finish!: (response: Response) => void;

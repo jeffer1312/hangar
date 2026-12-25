@@ -105,6 +105,10 @@ só entra num commit com a autorização dita pelo dono. Portão ou job do CI ve
 `verificar-local` pedido: leia `merge-gate`, `CI` e `verificar-local` em
 [Regras vigentes](docs/decisoes/instalacao.md#regras-vigentes).
 
+**Esperar o CI, sempre em segundo plano e nunca em laço de `sleep`:** PR acompanhado, a skill `pr-review-auto`
+(Monitor com `pr_watch.py`); fora dela, `gh pr checks <N> --watch --fail-fast`, com os checks já criados ("no checks reported" não é falha); run avulso,
+`gh run watch <id> --exit-status --interval 10`. [Motivo](docs/decisoes/instalacao.md#espera-do-ci-sem-laço-de-sleep-25122026).
+
 Claude sessions with a terminal must run as `claude --session-id <uuid>` **inside tmux** —
 `scripts/install-claude-wrapper.sh` sets this up. Headless Claude/Codex sessions are created by the
 app or `hangar-send --new ... --headless` and are discovered from their durable sidecars.

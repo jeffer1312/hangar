@@ -524,6 +524,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`); com a rota no
   Connect e o salvo ainda não perguntado, ele é perguntado na hora, uma vez por decisão (`route::reach_owner`). Entre servidores a
   ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo.
+  No Expo, a procura do Tailscale de máquina sem `remote` espera 30 s, 1, 2, 5, 10 e 30 min a cada "não achei"
+  seguido (`discoverRemoteRoute`); `esquecerRota` (queda da conexão, volta ao app) traz a espera de volta a 30 s.
   Prova do Connect sem resposta (rede ou prazo de 4 s) é repetida uma vez, 1 s depois, antes de a decisão
   desistir: o celular voltando do fundo perde a primeira com a rede ainda acordando (`routeWaitMs`).
   Connect que liga vira rota sem reiniciar: com o `stage` em `ready` (conferido de fora), a lista manda o
@@ -1817,6 +1819,16 @@ novo, o motor ignora o `init` antigo do retrato. A conferência de chave, vida e
 
 Num dos casos o hook levou 3 s: é o prazo dele, compatível com a espera pela [trava da
 memória](#trava-da-memória-e-troca-de-conta-24122026).
+
+## Lote vazio da memória não acorda o índice (25/12/2026)
+
+Com ninguém usando a máquina, a sincronização da memória gastava de 13 a 22 pontos percentuais de um núcleo (três
+janelas de 150 a 420 s, CPU do `hangar-server` com e sem acesso a `~/.hangar/memory`). A outra máquina manda um lote
+por vínculo a cada volta, com ou sem mudança, e todo lote recebido acordava o índice por significado, que relê todos os
+projetos: 85 passes por 49 projetos em 200 s, quando a volta normal de 30 s daria uns 7. Cada passe toma o
+`access.lock`. Agora só acorda o lote que traz mudança (`Batch::has_changes`); o que mudar sem vir no
+lote (nota editada à mão, conflito que o lote vazio resolve) espera a volta de 30 s ou, em projeto com envio em espera
+depois de falha, o fim dessa espera (5 min a 6 h); até lá a busca dele segue por texto. Ganho estimado, não medido: 10 a 20 pontos de um núcleo e ~90% menos passes.
 
 ## Trava da memória e troca de conta (24/12/2026)
 
@@ -5272,6 +5284,16 @@ rede local nova (IP trocado por DHCP, primeira vez) é aprendida e provada ali, 
 responde. No nativo, o que o Connect recusa (bilhete de página, pareamento, token de peers, `/api/connect/link`)
 pergunta ao salvo na hora quando a decisão não o perguntou, uma vez por decisão; o botão "Abrir no
 navegador" aparece enquanto essa pergunta não foi feita, e sem resposta a recusa aparece como antes.
+
+**A procura do Tailscale recua (25/12/2026).** O app pergunta pelo Tailscale a cada ping da lista (8 s), com o "não achei"
+guardado por 30 s fixos: iPhone sem Tailscale sondava as quatro máquinas o dia inteiro. No diário do servidor de 24/12/2026,
+3.765 das 6.858 linhas (45%, 1,18 de 2,65 MB) eram `machines.request_failed`, e 3.296 delas sondas a `*.ts.net`; cada volta
+pede também um `/api/alcance`, que roda o `tailscale status` no servidor. A mesma sequência de horários com a espera
+crescente, zerada a cada silêncio de mais de 45 s, dá cerca de 1.180 sondas (64% a menos). A espera volta a 30 s em
+`esquecerRota`, que já roda na queda da conexão e na ida ao segundo plano: quem sai do app para ligar o Tailscale não espera
+os 30 min. Ela volta a 30 s, e não a zero, para a conexão que cai e volta não sondar a cada queda. Todo "não achei"
+conta, inclusive servidor sem Tailscale e `/api/alcance` que falhou, porque a pergunta também custa ao servidor. Custo:
+Tailscale ligado no aparelho ou no servidor com o app aberto e a conexão de pé só é achado na sonda seguinte, em até 30 min.
 
 `baseUrl` segue sendo a identidade (dedupe, sincronização, agrupamento, diário, endereço mandado
 ao par). Chamada nova sai por `baseOf(s)` ou pelo `getBaseUrl` do `ApiEnv`; `s.baseUrl` cru numa
@@ -10244,6 +10266,12 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   branch em andamento pode ainda não ter a novidade, o `CLIENT_API` ou a marca de escape que um commit seguinte
   traz, e a descrição nem existe no push. **Por quê:** as travas só rodavam juntas no CI, e o autor descobria a
   falha depois do PR aberto; no Codex, no Antigravity ou à mão nada as rodava antes.
+- **O hook só abre o Node em comando do `gh` (25/12/2026).** Ele rodava em todo Bash: 116.005 vezes num mês,
+  32 ms cada, com 5% dos comandos citando o `gh`. O `"if": "Bash(gh *)"` do `.claude/settings.json` olha cada
+  parte do comando composto e tira o `VAR=valor` da frente, então `cd x && gh pr create` continua passando pelo
+  hook; comando que o Claude Code não consegue separar roda o hook. Não use `Bash(gh pr create *)`: padrão com mais
+  que o nome do comando dispara em todo `$()` e `$VAR`. Escapam `env … gh`, `sudo gh` e o comando composto nas
+  versões 2.1.85 a 2.1.88; antes da 2.1.85 o campo é ignorado e o hook roda em tudo. Quem barra segue sendo o portão.
 - **Seção acrescentada depois.** O `pr-description.yml` roda quando a descrição muda e reexecuta só o job
   `description` do último run do Portão no mesmo commit, só quando o resultado dele não bate mais com a descrição
   atual (o CodeRabbit regrava o resumo na descrição a cada revisão); o `merge-gate` reexecuta junto, por depender dele, e os
@@ -10274,6 +10302,12 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   local do head, como no filtro de caminho. O #1207 nunca ficou `ready`, mesmo verde e revisado, porque a `pr_watch.py` só
   conhecia o filtro. O motivo é lido no título do check ("N files exceed the limit of 100", "No files to review"): o aviso
   no comentário some quando o CodeRabbit o reescreve, quatro minutos depois no #1207.
+- **A vigia libera na consulta em que o PR fica verde (25/12/2026).** Os 90 s sem novidade contam da última thread, revisão,
+  comentário, falha ou commit, não do último check verde: em 128 casos o `ready` saía com mediana de 127 s de atraso. A
+  consulta é a cada 20 s (2 pontos GraphQL cada, 360 por hora por PR, de 5.000). `ready` exige `merge-gate` e `ci-gate`
+  em SUCCESS: eles só nascem quando os jobs anteriores acabam, e a proteção da `main` não os exige. Os dois rodam em todo
+  PR, inclusive só de documentação; onde não nascem (`[skip ci]`, run de fork esperando aprovação, repositório sem os
+  workflows), a vigia avisa `checks_missing` em 10 min, em vez de esperar calada.
 - **Por quê (quem mescla corrige):** com o achado virando comentário, PRs prontos ficavam parados de madrugada
   esperando o autor responder a achado que o revisor podia corrigir.
 

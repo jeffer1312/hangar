@@ -80,8 +80,9 @@ def pin_artifacts(records, source_target, target_dir, workspace):
             if Path(record["manifest_path"]).resolve() != workspace / "hangar-auth/Cargo.toml":
                 raise ValueError("auth_artifact_from_other_workspace")
             for filename in record["filenames"]:
+                # Só como dependência ela fica fora do target; quem forma par é a seleção abaixo.
                 if Path(filename).suffix in {".so", ".dylib", ".dll"}:
-                    libraries.append((record, source(filename)))
+                    libraries.append((record, Path(filename).resolve()))
 
     pairs = []
     for record, executable, destination in servers:

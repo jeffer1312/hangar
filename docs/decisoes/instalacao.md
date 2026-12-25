@@ -605,6 +605,16 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
 
+## Espera do CI sem laço de `sleep` (25/12/2026)
+
+- **Medido.** Nas sessões de agente de 23/11 a 25/12/2026, 89 esperas de CI escritas à mão somam 15,1 h. Em 17 delas
+  um check falhou no meio e o agente só soube 98 s depois (mediana; máximo de 746 s), porque a espera ia até o último
+  check.
+- **A regra.** O `--fail-fast` do `gh pr checks --watch` sai na primeira falha, e em segundo plano a sessão não fica
+  presa ao comando. O `gh run watch` não tem essa opção: só volta com o run inteiro concluído, e por isso fica para o
+  run avulso. A skill `pr-review-auto` continua sendo o caminho do PR acompanhado, porque também traz as conversas do
+  CodeRabbit.
+
 ## Build e teste na máquina do dono (21/12/2026)
 
 - **O caso.** Os agentes compilavam e testavam o `hangar-server` a cada etapa, também em subagente, e seguravam
@@ -1466,6 +1476,11 @@ Com o cache aquecido e o diretório final separado, o script publicou o par na w
   executável antes de ele rodar. Nesse caso os testes ficam dentro da trava, como antes.
 - **Publicação.** O par `hangar-server`/`hangar-auth` sai depois de compilar, antes dos testes: teste
   falho não segura mais a cópia, que é a do código atual.
+- **Biblioteca que é só dependência (25/12/2026).** O Cargo só leva ao target a `cdylib` pedida na linha de
+  comando; com o cache das worktrees, o `hangar-auth` compilado como dependência fica no build-dir. A publicação saía com
+  `cargo_artifact_outside_target` e, como passou a vir antes dos testes, eles não rodavam: 109 comandos `test` de 15 a
+  17/12 terminaram assim, 74 deles sem `--no-run`. Agora essa biblioteca é ignorada; servidor sem a biblioteca do próprio
+  target continua falhando com `auth_library_missing_from_build`.
 - **Limites.** A execução lê os executáveis do target da worktree sem cópia (testes do workspace se
   acham pelo `current_exe()`): outro build na MESMA worktree durante os testes os reescreve (no Windows, esse build falha com o executável em uso). O
   `verificar-local` tem trava própria em volta do `cargo` e ainda roda testes dentro dela.
@@ -1530,7 +1545,9 @@ maior RSS de um processo da medição.
   então o ganho sob pouca memória não foi medido.
 - **Não entrou, por mudar o resultado ou não render:** tipos das mensagens em `.d.ts` com `.js` sem
   JSDoc (suíte do front 382 s → 242 s, mas o `svelte-check` passa de 0 a 14.257 erros nos `.js`
-  gerados, e compilar as mensagens vai de 15 s a 77 s); uma cópia só das mensagens (o runtime do
+  gerados, e compilar as mensagens vai de 15 s a 77 s; em 25/12/2026 entrou outro `.d.ts`, com os `.js`
+  intactos e fora do projeto:
+  [evidência](frontend.md#tipos-das-mensagens-num-arquivo-compacto-25122026)); uma cópia só das mensagens (o runtime do
   front tem outra estratégia de idioma, e 20 testes do app trocam o idioma no runtime dele, que o
   core passaria a seguir); `tsc` incremental no core (7,8 s, 4,1 s, 7,7 s: ganho instável).
 
