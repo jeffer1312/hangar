@@ -1215,23 +1215,37 @@ fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool, 
     }
     // Na coordenação aninhada, um recado ou retorno de neta que chega depois que o pedido do pai
     // já teve resposta final real (não narração pré-ferramenta, não `api_error`, não `[coord-*]`)
-    // não reabre aquele pedido nem pode devolver resposta nova ao pai. O turno só dos avisos guardados também não.
-    for (offset, ev) in turn.events[last_idx + 1..].iter().enumerate() {
-        if ev.kind == ChatKind::UserMsg
-            && ev.text.as_deref().is_some_and(|text| notice_hold::opens_turn(text) || beta && hangar_delegation::coord_marker::is_child_peer_message(text))
-        {
-            let child_idx = last_idx + 1 + offset;
-            if let Some((prev_answer, _)) = final_answer(&turn.events[last_idx..child_idx])
-                && !api_error(prev_answer)
-                && !hangar_delegation::coord_marker::is_coord_only_reply(
-                    prev_answer.text.as_deref().unwrap_or_default(),
-                )
+    // não reabre aquele pedido nem pode devolver resposta nova ao pai.
+    if beta {
+        for (offset, ev) in turn.events[last_idx + 1..].iter().enumerate() {
+            if ev.kind == ChatKind::UserMsg
+                && ev.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_child_peer_message)
             {
-                return false;
+                let child_idx = last_idx + 1 + offset;
+                if let Some((prev_answer, _)) = final_answer(&turn.events[last_idx..child_idx])
+                    && !api_error(prev_answer)
+                    && !hangar_delegation::coord_marker::is_coord_only_reply(
+                        prev_answer.text.as_deref().unwrap_or_default(),
+                    )
+                {
+                    return false;
+                }
             }
         }
     }
-    true
+    !idle_notices_reply(&turn.events[last_idx..])
+}
+
+/// A última fala só encerra o turno que os avisos guardados abriram, depois de o pedido já ter resposta final. Com ferramenta
+/// no turno, ou se a resposta de antes dizia que faltava algo, a filha retomou o trabalho: essa fala é do pedido.
+fn idle_notices_reply(events: &[ChatEvent]) -> bool {
+    let Some(at) = events.iter().rposition(|e| e.kind == ChatKind::UserMsg) else { return false };
+    events[at].text.as_deref().is_some_and(notice_hold::opens_turn)
+        && !events[at..].iter().any(|e| matches!(e.kind, ChatKind::ToolUse | ChatKind::ToolResult))
+        && final_answer(&events[..at]).is_some_and(|(before, _)| {
+            let text = before.text.as_deref().unwrap_or_default();
+            !api_error(before) && !hangar_delegation::coord_marker::is_coord_only_reply(text) && !says_it_continues(text)
+        })
 }
 
 /// Por que a resposta não volta.
@@ -1675,13 +1689,26 @@ pub(super) enum Sent {
     No(StatusCode, serde_json::Value),
 }
 
-/// A resposta diz que falta algo que segue andando. Sozinha não prova nada: quem chama confere o processo ou o motor.
-/// Espera pela decisão de quem a abriu não conta: essa resposta é a final.
+/// A resposta diz que espera algo que termina sozinho (build, testes, revisão). Sozinha não prova nada: quem chama confere o
+/// processo ou o motor. Na dúvida, `false`, e a resposta acorda o pai: servidor de pé, comportamento descrito no relatório e
+/// espera pela decisão de quem a abriu são resposta final.
 fn says_it_continues(reply: &str) -> bool {
-    static CONTINUES: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
-        r"(?i)\b(aguard(o|ando|amos|a|am)|esper(o|ando|amos|a|am)|em andamento|em execução|rodando|na fila|ainda não|em segundo plano|compilando|faltam? (só|apenas|o|a|os|as|mais)|(trabalham?|rodam?|revisam?) agora|sigo (quando|assim que|com)|quando (a|o|os|as|ele|ela|eles|elas) [^.\n]{0,40}(terminar|acabar|voltar|sair|avisar)\w*|waiting|awaiting|running|in progress)\b").unwrap());
+    const WORK: &str = r"(?:builds?|compila\w*|testes?|su[ií]tes?|rodadas?|pipelines?|CI|revis(?:ão|ões|or\w*)|reviews?|juiz|juízes|(?:sub)?agentes?|provas?|cargas?|cópias?|gravação|instalação|migraç\w*|scripts?|comandos?|frentes?|tarefas?|tests?)";
+    static CONTINUES: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(&[
+        r"(?im)\b(?:compilando|sigo (?:aguardando|esperando)|(?:trabalham?|rodam?|revisam?) agora",
+        r"|(?:está|estão|seguem?|continuam?|ainda|já) em andamento",
+        r"|(?:quando|assim que) (?:(?:elas?|eles?|isso|tudo) )?(?:terminar|acabar)(?:em)?",
+        r"|ainda (?:roda|rodam|compila|não (?:terminou|terminaram|acabou|acabaram|voltou|voltaram))",
+        r"|WORK\b[^.\n]{0,25}\b(?:rodando|em execução|em segundo plano|na fila|(?:still )?running|in progress)",
+        r"|(?:rodando|em execução|running)\b[^.\n]{0,20}\bWORK",
+        r"|(?:aguard|esper)(?:o|ando|amos|a|am)\b[^.,;\n]{0,30}\b(?:WORK|terminar\w*|acabar\w*|o fim)",
+        r"|faltam?\b[^.,;\n]{0,25}\bWORK|faltam?\b[^.,;\n]{0,40}\bterminar",
+        r"|(?:quando|assim que)\b[^.,;\n]{0,20}\bWORK\b[^.,;\n]{0,25}\b(?:terminar|acabar|voltar|sair|fechar|passar)\w*",
+        r"|(?:waiting|awaiting)\b[^.,;\n]{0,20}\bWORK)\b",
+        r"|(?:^|\])\W*em andamento\b",
+    ].concat().replace("WORK", WORK)).unwrap());
     static WAITS_PARENT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
-        r#"(?i)\b(aguard|esper)\w*\s+(?:(?:o|a|os|as|por|pelo|pela|seu|sua|de)\s+){0,2}[`*"]*(publicar|ok\b|aval|aprova\w*|resposta|decis\w*|orienta\w*|instru\w*|libera\w*|coordenador\w*|você|autoriza\w*)"#).unwrap());
+        r#"(?i)\b(?:(?:aguard|esper)\w*|waiting for)\s+(?:(?:só|apenas|agora|o|a|os|as|por|pelo|pela|seu|sua|the|your)\s+){0,3}[`*"]*(?:publicar|ok\b|aval|aprova\w*|resposta|decis\w*|orienta\w*|instru\w*|libera\w*|coordenador\w*|você|autoriza\w*|confirma\w*|retorno|próxim\w*|sinal|escolha|ordem|pedido|approval|decision|answer|go-ahead)|\bno aguardo\b"#).unwrap());
     let text = hangar_delegation::coord_marker::parse_peer_header(reply).map_or(reply, |(_, body)| body);
     CONTINUES.is_match(text) && !WAITS_PARENT.is_match(text)
 }
@@ -1693,10 +1720,8 @@ async fn deliver(st: &AppState, parent: &str, reply: &Reply, notice: bool) -> Se
     // Só o dono pode ligar uma filha, inclusive entre as máquinas dele.
     let message = MessageContext::automation(st, true);
     let Some((server, name)) = parent.split_once("::") else {
-        let (status, answer) = if notice {
-            message.scope(input::deliver_notice(st, parent, &reply.text)).await
-        } else if reply.in_conversation() {
-            message.scope(input::deliver_conversation(st, parent, &reply.text)).await
+        let (status, answer) = if reply.in_conversation() {
+            message.scope(input::deliver_conversation(st, parent, &reply.text, notice)).await
         } else {
             message.scope(input::deliver_reply(st, parent, &reply.text)).await
         };
@@ -1869,6 +1894,13 @@ mod tests {
         *waiting.last_mut().unwrap() = ev(ChatKind::AssistantMsg, "[coord-interno] espero a neta");
         waiting.extend([flush(), ev(ChatKind::AssistantMsg, "pronto")]);
         assert_eq!(decide(&check(), &turn(waiting, false)).map(|(a, _)| a), Ok("pronto"), "o pedido seguia em aberto");
+        let mut building = asked("[de: pai] faz isso");
+        *building.last_mut().unwrap() = ev(ChatKind::AssistantMsg, "Compilando; aguardo terminar.");
+        building.extend([flush(), ev(ChatKind::AssistantMsg, "Build pronta")]);
+        assert!(decide(&check(), &turn(building, false)).is_ok(), "o que o pai teve até ali não era o final");
+        let mut resumed = asked("[de: pai] faz isso");
+        resumed.extend([flush(), ev(ChatKind::ToolUse, ""), ev(ChatKind::ToolResult, ""), ev(ChatKind::AssistantMsg, "o marco liberou, terminei")]);
+        assert!(decide(&check(), &turn(resumed, false)).is_ok(), "retomou o trabalho");
         let mut middle = asked("[de: pai] faz isso");
         middle.insert(3, ev(ChatKind::UserMsg, "[painel: avisos guardados] Chegaram durante o trabalho."));
         assert!(decide(&check(), &turn(middle, false)).is_ok(), "no meio do turno, ele segue do pai");
@@ -1884,6 +1916,15 @@ mod tests {
             ("[de: f] [filha] Commit local pronto. Aguardo o `PUBLICAR`.", false),
             ("[de: f] [filha] Dois caminhos prontos; espero a sua decisão.", false),
             ("[de: em andamento] [filha] Pronto.", false),
+            ("[de: f] [filha] Publico a branch quando ela terminar.", true),
+            ("[de: f] [filha] **Em andamento:** a compilação da branch.", true),
+            ("[de: f] [filha] Commit pronto. Aguardo confirmação para publicar.", false),
+            ("[de: f] [filha] Pronto, fico no aguardo.", false),
+            ("[de: f] [filha] Done. Waiting for your approval.", false),
+            ("[de: f] [filha] Pronto. Quando o usuário sair da tela, o rascunho é salvo.", false),
+            ("[de: f] [filha] Pronto. O servidor está rodando na porta 3000.", false),
+            ("[de: f] [filha] Os 90 testes passaram e o servidor ficou rodando em segundo plano.", false),
+            ("[de: f] [filha] Feito, nada em andamento.", false),
         ] { assert_eq!(says_it_continues(reply), continues, "{reply}"); }
     }
 

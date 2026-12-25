@@ -42,7 +42,7 @@ import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
 import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
-import { askPayloadFromToolUse, canChooseSurface, directChat, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
+import { askPayloadFromToolUse, canChooseSurface, directChat, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, reachedAgent, subagentEnded, subagentsRunning, isEmptyBand } from '@hangar/core';
 import { agentIdentities, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, subagentStatus } from '../features/activity/agentModel';
 import { publishOpenSubagents } from '../stores/openSubagents';
 import { useNow } from '../ui/useNow';
@@ -193,7 +193,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
 
   const { events, eventsRevision } = chat.use(useShallow((s) => ({ events: s.events, eventsRevision: s.eventsRevision })));
   const projectEvents = useMemo(() => createEventProjection(), [chat]);
-  const userMessages = useMemo(() => events.filter((e) => e.kind === 'user_msg' && !e.id.startsWith('queued-')).length, [events]);
+  const userMessages = useMemo(() => events.filter(reachedAgent).length, [events]);
   const stateEvent = chat.use((s) => s.stateEvent);
   const bufferingAnnounced = useRef(false);
   useEffect(() => {

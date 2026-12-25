@@ -4,7 +4,7 @@ use super::{Activity, ActivityTask, AgentBatches, AgentRun, Item, ShellRun, Task
     active_tasks_slot, command_label, fold_tasks, has_open_tasks, is_agent_call, is_linked_call, is_task_call, joins_thinking, loose_id,
     task_status, tool_key, whole_list, word_after, shown_agent_id, agent_run, codex_agent_identity,
     is_codex_agent_spawn, is_codex_agent_followup, opens_card, GROUP_MIN};
-use crate::api::dto::{ChatEvent, ChatEventExt as _};
+use crate::api::dto::ChatEvent;
 
 /// A região anterior a `from` conserva linhas e conteúdo, não apenas os eventos.
 #[derive(Clone, Copy, Debug)]
@@ -170,7 +170,7 @@ impl Incremental {
             self.segments.push(self.frontier);
             let hidden = super::hidden_message(event, view, &self.known_children) || self.is_mid_turn(i);
             self.hidden.push(hidden);
-            if event.kind == "assistant_msg" || crate::interaction::closes_question(event) { self.last_spoken = Some(i); }
+            if event.kind == "assistant_msg" || event.reached_agent() { self.last_spoken = Some(i); }
             // Mensagem escondida não fecha a sequência: o grupo passa por cima dela.
             if closes_run(event) && !hidden {
                 self.frontier = i + 1;
@@ -381,7 +381,7 @@ impl ActivityFold {
         let mut closed_foreground = false;
         let clears_foreground = matches!(event.kind.as_str(), "assistant_msg" | "thinking")
             || (event.kind == "notice" && matches!(event.text.as_deref(), Some("interrupted" | "turn_aborted")))
-            || (event.kind == "user_msg" && !event.id.starts_with("queued-")
+            || (event.reached_agent()
                 && !event.text.as_deref().is_some_and(|t| t.contains("<task-notification>")));
         if clears_foreground && !self.foreground_pending.is_empty() {
             for call in self.foreground_pending.drain() {

@@ -445,16 +445,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   adormece. Os clientes calculam a linha "N subagentes" da lista. Motivo em
   [plataforma.md](#sessão-filha-ligada-a-quem-a-abriu) e
   [plataforma.md](#filhas-ligadas-pergunta-ao-pai-parar-só-na-sessão-e-pai-que-fecha-27112026).
-- **Recado que não pede ação não acorda a sessão** (`groups/notice_hold.rs`). São avisos: o `[grupo: …]` que não pergunta nem conta falha; o `send` com
-  `notice: true` (`hangar-send --notice`, cabeçalho `x-hangar-notice` entre máquinas); e o retorno automático da filha que não é a
-  resposta final, por repetir o resultado que ela mandou à mãe há menos de 2 min ou por ela dizer que espera **e** ter comando ou
-  tarefa rodando, conferido no processo ou no motor. Ficam em `~/.hangar/child-holds.json`, aparecem na conversa na hora (nota
-  da fila, `held_notice`) e vão no fim da próxima mensagem que entrar, com a hora, num bloco que só o modelo vê
-  (`hangar_core::handoff::notices_block`). Turno aberto por outro caminho os recebe no meio (Claude e Codex). **Ninguém espera
-  para sempre: com 15 min do mais antigo, saem todos num turno só** (`[painel: avisos guardados]`). Continuam acordando na hora:
-  `[de: …]` sem a marca, resposta final da filha, retorno ou marco de grupo que termina em pergunta ou diz que travou, `[painel: …]`,
-  `[de fora: …]` e tudo em grupo `orq`. Sem conseguir guardar ou mostrar, entrega na hora. Evidência em
-  [plataforma.md](#aviso-que-não-pede-ação-não-acorda-a-sessão-25122026).
+- **Recado que não pede ação não acorda a sessão** (`groups/notice_hold.rs`). São avisos: o `[grupo: …]` que não pergunta nem conta
+  falha; o `send` com `notice: true` (`hangar-send --notice`, cabeçalho `x-hangar-notice` entre máquinas); e o retorno automático da
+  filha que não é a resposta final, por repetir o resultado que ela mandou à mãe há menos de 2 min ou por ela dizer que espera algo
+  que termina sozinho (build, testes, revisão) **e** ter comando ou tarefa rodando, conferido no processo ou no motor. Na dúvida,
+  acorda. Ficam em `~/.hangar/child-holds.json`, aparecem na conversa na hora (nota da fila de id `notice-…`) e vão no fim da próxima
+  mensagem que entrar, com a hora, num bloco que só o modelo vê (`hangar_core::handoff::notices_block`). Turno aberto por outro
+  caminho os recebe no meio (Claude e Codex). **Ninguém espera para sempre: com 15 min do mais antigo, saem todos num turno só**
+  (`[painel: avisos guardados]`). Continuam acordando na hora: `[de: …]` sem a marca, resposta final da filha, retorno ou marco de
+  grupo que termina em pergunta ou diz que travou, `[painel: …]`, `[de fora: …]` e tudo em grupo `orq`. Sem conseguir guardar ou
+  mostrar, entrega na hora. Evidência em [plataforma.md](#aviso-que-não-pede-ação-não-acorda-a-sessão-25122026).
 - **Subagente em outra sessão é uma filha ligada com a marca `subagent`, e não entra em lista de sessões do nativo nem do
   Expo.** `subagent` no `POST /api/sessions` (`new_session`, `--como-subagente`) exige a ligação (`link: true`; com `false`,
   400 `erro_subagente_sem_link`) e fica na máquina da criadora. A marca mora em `~/.hangar/link-subagents.json`, vai na
@@ -10917,34 +10917,43 @@ ferramenta. Um turno relê a conversa inteira, em média 268 mil tokens por pedi
 | `[painel: …]`, quase todo de um vigia de plugin | 163 | 32 |
 | `[grupo: …]` | 0 | 0 |
 
-- **O peso está no retorno da filha, não no grupo.** Dos 829, a regra reconhece 469 que não eram a resposta final: 193 repetiam o
-  recado recém-mandado e 276 vinham com trabalho ainda rodando ("compilando", "aguardo os revisores"). 410 deles não geraram ação.
+- **O peso está no retorno da filha, não no grupo.** Dos 829, a regra reconhece 364 que não eram a resposta final: 142 repetiam o
+  recado recém-mandado e 222 vinham com trabalho ainda rodando ("compilando", "aguardo os revisores"). 314 deles não geraram ação.
 - **Dois sinais juntos para "ainda trabalha".** Só o texto erra em "aguardo o PUBLICAR", que é resposta final. Só o processo erra em
   servidor de desenvolvimento deixado de pé. Espera pela decisão da mãe, pergunta em qualquer frase ou "bloqueada" acorda sempre.
+- **A lista do que "termina sozinho" é fechada.** Com qualquer "aguardo", "rodando" ou "quando o…", a regra segurava 469, e
+  prenderia respostas finais como "aguardo sua confirmação", "o servidor está rodando na porta 3000", "quando o usuário sair da
+  tela, o rascunho é salvo". Resposta final presa por 15 min custa mais do que um turno à toa.
 - **Repetido é o resultado, não qualquer recado recente.** "Comecei, vou testar" seguido do resultado em 90 s não é repetição: o
-  recado tem de trazer resultado ("PRONTO", "publicado"), ou a resposta tem de dizer que já avisou ("mandei à coordenadora"). Prazo
-  de 2 min, e cai se alguém escreveu à filha no meio. A marca fica na memória da máquina da mãe; perdida no reinício, o retorno
-  acorda. Recado que o `hangar-send` manda direto a uma filha de outra máquina não passa pelo servidor daqui e não a atualiza.
-- **Aplicada aos três dias, a regra segura 469 turnos: 410 sem ação e 59 com.** Espera até o turno seguinte da mãe: mediana de
-  1,5 min, 5,6 min em nove de cada dez. Nos 59 a mãe adiantou a conferência de trabalho ainda em curso; nenhum era pedido ou falha
+  recado tem de trazer resultado ("PRONTO", "publicado"), ou a resposta tem de dizer a quem já avisou ("mandei à coordenadora", não
+  "enviei o commit"). Prazo de 2 min, e cai se alguém escreveu à filha no meio. A marca fica na memória da máquina da mãe; perdida
+  no reinício, o retorno acorda. Recado que o `hangar-send` manda direto a uma filha de outra máquina não passa pelo servidor daqui
+  e não a atualiza.
+- **Aplicada aos três dias, a regra segura 364 turnos: 314 sem ação e 50 com.** Espera até o turno seguinte da mãe: mediana de
+  1,3 min, 5,5 min em nove de cada dez. Nos 50 a mãe adiantou a conferência de trabalho ainda em curso; nenhum era pedido ou falha
   que só chegasse por ali. No pior caso útil ela liberaria outra sessão 6,5 min depois.
-- **O ganho é em turnos, mais do que em tokens.** Turno sem ação é um pedido só ao modelo: os 469 leram 178 milhões de tokens,
-  1,7% do período.
-- **Resposta final sem ação continua acordando**, por decisão do dono: são 238 dos 648, como "o MR está em revisão", que espera algo
-  de fora do computador e não deixa processo para conferir.
-- **15 min:** nesses dados o prazo abriria 6 turnos; com 10 min seriam 13, e com 30, 1. Quem espera um marco não pode ficar mais do
+- **O ganho é em turnos, mais do que em tokens.** Turno sem ação é um pedido só ao modelo: os 364 leram 138 milhões de tokens,
+  1,3% do período.
+- **Resposta final sem ação continua acordando**, por decisão do dono: são 334 dos 648, como "o MR está em revisão", que espera algo
+  de fora do computador e não deixa processo para conferir, e o que a regra não reconhece com certeza.
+- **15 min:** nesses dados o prazo abriria 5 turnos; com 10 min seriam 9, e com 30, 1. Quem espera um marco não pode ficar mais do
   que isso parado, e quem sabe que o outro espera manda 1:1 sem `notice`.
 - **O turno só dos avisos não é pedido de ninguém** para o retorno da filha: não reabre o que o pai já teve respondido nem esconde o
-  que segue em aberto.
+  que segue em aberto. Se a filha usou ferramenta nele, ou se a resposta anterior dizia que faltava algo, a fala volta ao pai: é o
+  resultado do pedido.
 - **`[painel: …]` não entrou.** Os avisos do app pedem ação ou são protocolo de grupo, e os do vigia tiveram ação em 80%.
 - **O aviso vai depois da mensagem, não antes.** O começo do texto diz de quem ela é, e disso dependem o envelope entre sessões, a
   origem do dono e a conferência da coordenadora.
 - **O bloco não aparece na tela**, porque o aviso já apareceu quando chegou. Sai de qualquer ponto do texto: a fila junta mensagens num
   lote, e a regra do modo noite entra depois dele. O recibo da fila aceita o texto sem o bloco, que é o que o transcript do Codex dá.
-- **O aviso na conversa não encerra pergunta.** Ele é `user_msg` de id `local-notice-`, e a lista, o plano à espera e as letras
-  clicáveis passam por cima dele (`closesQuestion` nos apps, `is_held_notice_event` no servidor): a sessão segue esperando o dono.
+- **O aviso na conversa não encerra pergunta nem começa turno.** Ele é `user_msg` de id `local-notice-`, e a lista, o plano à espera,
+  as letras clicáveis e a hora do turno passam por cima dele: a sessão segue esperando o dono. A pergunta "esta mensagem chegou ao
+  agente?" tem uma resposta só, `ChatEvent::reached_agent` no Rust (servidor e desktop) e `reachedAgent` no core (web e celular), e
+  vale também para a da fila e a que um hook barrou.
 - **Turno aberto se confere no ator, não na linha da lista**: com subagente em segundo plano ela diz `working` sem turno nenhum, e o
   aviso abriria um.
+- **Aviso esperando não produz a lista de sessões.** Sem app aberto ninguém a mantém viva, e refazê-la a cada volta por um aviso sem
+  entrega devida custaria mais do que o turno poupado.
 - **Sessão fechada:** o aviso espera sete dias pela reabertura da mesma conversa e vai ao agente na primeira mensagem. A linha que o
   dono viu na chegada não volta à tela, como as outras notas da fila. O prazo recomeça na reabertura. Os outros recados guardados continuam caindo.
 - **Marco de grupo com pergunta ou falha acorda.** Nos três dias não houve `[grupo: …]` para medir, então na dúvida ele entra na hora.

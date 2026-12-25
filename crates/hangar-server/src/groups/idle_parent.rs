@@ -96,7 +96,7 @@ async fn round(st: &Arc<AppState>, boot: f64, told: &mut HashMap<String, Option<
         if !same { continue; }
         told.insert(parent.name.clone(), parent.last_reply_at);
         let text = notice(&own, &replies);
-        let (status, _) = MessageContext::automation(st, true).scope(input::deliver_conversation(st, &parent.name, &text)).await;
+        let (status, _) = MessageContext::automation(st, true).scope(input::deliver_conversation(st, &parent.name, &text, false)).await;
         if status.is_success() {
             st.diag.record_line(json!({"evento": "rust.idle_parent_told", "nivel": "ok", "sessao": parent.name, "codigo": "idle_parent_told"}));
         } else {

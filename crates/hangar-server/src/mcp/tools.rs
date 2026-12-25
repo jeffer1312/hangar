@@ -1262,8 +1262,13 @@ impl Tools {
     /// `caller`: a sessão que chamou a tool. Vai no `user-agent`, que o diário grava como `cliente`:
     /// sem ele, fechar ou mandar pelo MCP fica igual a um clique do dono.
     async fn route_from(&self, caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+        self.route_marked(caller, method, path, body, false).await
+    }
+
+    /// `notice`: a mensagem é só aviso e não acorda a sessão.
+    async fn route_marked(&self, caller: Option<&str>, method: Method, path: &str, body: Option<Value>, notice: bool) -> (u16, Value) {
         let guest = acting_guest().map(|guest| (&self.st, guest));
-        call_route(self.api.clone(), &self.st.cfg.auth_token, guest, caller, method, path, body).await
+        call_route_marked(self.api.clone(), &self.st.cfg.auth_token, guest, caller, method, path, body, notice).await
     }
 
     /// Corpo de sucesso da rota, ou a frase do erro.
@@ -1776,7 +1781,7 @@ impl Tools {
         let peers = self.st.peers.with_message_source(MessageContext::current().wire_source()).with_notice(a.notice);
         match peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
             Ok(resp) => {
-                crate::groups::notice_hold::heard(&format!("{resolved_server}::{session}"), "");
+                crate::groups::notice_hold::wrote_to(&format!("{resolved_server}::{session}"));
                 Ok(with_target(resp.unwrap_or_else(|| json!({}))))
             }
             Err(e) => {
@@ -1794,10 +1799,7 @@ impl Tools {
     }
 
     async fn send_here(&self, me: &str, session: &str, body: Value, notice: bool) -> Result<Value, String> {
-        let guest = acting_guest().map(|guest| (&self.st, guest));
-        let header = notice.then_some(("x-hangar-notice", "1"));
-        let (status, value) = call_route_with(self.api.clone(), &self.st.cfg.auth_token, guest, Some(me), Method::POST,
-            &format!("/api/sessions/{}/input", segment(session)), Some(body), header).await;
+        let (status, value) = self.route_marked(Some(me), Method::POST, &format!("/api/sessions/{}/input", segment(session)), Some(body), notice).await;
         if (200..300).contains(&status) { Ok(value) } else { Err(detail(status, &value)) }
     }
 
@@ -2190,7 +2192,7 @@ impl Tools {
                         });
                         let path = format!("/api/sessions/{}/linked-child-answer", segment(&name));
                         let peers = self.st.peers.with_message_source(MessageContext::current().wire_source());
-                        crate::groups::notice_hold::heard(&format!("{server}::{name}"), "");
+                        crate::groups::notice_hold::wrote_to(&format!("{server}::{name}"));
                         return match peers.call_unsent(&server, reqwest::Method::POST, &path, Some(&body)).await {
                             Ok(answer) => Ok(dict(answer.unwrap_or_else(|| json!({})))),
                             Err((crate::groups::peers::PeerError::Refused { status, detail }, _)) => {
@@ -2242,7 +2244,7 @@ impl Tools {
         let Some(attempt) = link_return::parent_answering(&self.st, alvo, interaction_id).await else {
             return Err(format!("link_returns_write_failed: não gravei que a resposta é sua; nada foi enviado a '{alvo}'. Tente de novo."));
         };
-        crate::groups::notice_hold::heard(alvo, "");
+        crate::groups::notice_hold::wrote_to(alvo);
         let body = json!({"answers": answers, "interaction_id": interaction_id});
         let (api, token, st, me, guest) = (self.api.clone(), self.st.cfg.auth_token.clone(), self.st.clone(), me.to_owned(), acting_guest());
         let (path, target) = (format!("/api/sessions/{}/answer", segment(alvo)), alvo.to_owned());
@@ -3821,18 +3823,18 @@ fn guest_view(rows: Vec<Value>, visible: impl Fn(&str, Option<&str>) -> bool) ->
 /// `guest`: o pedido vai pelo porteiro do convidado, sem o token do dono.
 pub(super) async fn call_route(api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
     caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
-    call_route_with(api, token, guest, caller, method, path, body, None).await
+    call_route_marked(api, token, guest, caller, method, path, body, false).await
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn call_route_with(mut api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
-    caller: Option<&str>, method: Method, path: &str, body: Option<Value>, header: Option<(&'static str, &'static str)>) -> (u16, Value) {
+async fn call_route_marked(mut api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
+    caller: Option<&str>, method: Method, path: &str, body: Option<Value>, notice: bool) -> (u16, Value) {
     let agent = caller.map_or_else(|| "hangar-mcp".to_owned(), mcp_agent);
     let mut request = Request::builder().method(method).uri(path).header("user-agent", agent);
     if let Some(session_name) = caller { request = request.header("x-hangar-session", session_name); }
     if guest.is_none() { request = request.header("authorization", format!("Bearer {token}")); }
     if body.is_some() { request = request.header("content-type", "application/json"); }
-    if let Some((name, value)) = header { request = request.header(name, value); }
+    if notice { request = request.header("x-hangar-notice", "1"); }
     let Ok(mut request) = request.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))) else {
         return (500, json!({"detail": "caminho inválido"}));
     };

@@ -32,7 +32,7 @@
   import TerminalMobile from '../components/TerminalMobile.svelte';
   import AskQuestionCard from '../components/AskQuestionCard.svelte';
   import AskQuestionSheet from '../components/AskQuestionSheet.svelte';
-  import { closesQuestion, isAgentSpeech, proposedPlan, recordsPreview } from '@hangar/core';
+  import { isAgentSpeech, pendingProposedPlan, pendingReplyPlan, reachedAgent, recordsPreview } from '@hangar/core';
   import { implementCodexPlan as requestCodexPlanImplementation } from '@hangar/core';
   import RunSheet from '../components/RunSheet.svelte';
   import MoreSheet from '../components/MoreSheet.svelte';
@@ -741,18 +741,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   let limitsOpen = $state(false);  // Task B: sheet de limites de uso Codex (badge da NavBar)
   let askPayload = $state<AskQuestionPayload | null>(null);
   let askOpen = $state(false);
-  const codexPlanEvent = $derived.by(() => {
-    if (sessionProvider !== 'codex') return null;
-    for (let i = events.length - 1; i >= 0; i--) {
-      const event = events[i];
-      if (closesQuestion(event)) return null;
-      if (event.kind === 'assistant_msg' && event.text) {
-        const plan = proposedPlan(event.text);
-        if (plan) return { id: event.id, plan };
-      }
-    }
-    return null;
-  });
+  const codexPlanEvent = $derived(sessionProvider === 'codex' ? pendingProposedPlan(events) : null);
   const codexPlan = $derived(codexPlanEvent?.plan ?? null);
 
   async function implementCodexPlan(plan: string) {
@@ -1457,7 +1446,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     if (pendente) {
       for (let i = events.length - 1; i >= 0; i--) {
         const event = events[i];
-        if (closesQuestion(event)) return null;
+        if (reachedAgent(event)) return null;
         if (event.kind === 'tool_use' && event.tool_name === 'ExitPlanMode'
             && (!pendente.tool_use_id || event.tool_use_id === pendente.tool_use_id)) {
           const doEvento = event.tool_input?.plan;
@@ -1467,16 +1456,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
       return null;
     }
     if (!sessionHeadless || stateEvent?.claude_permission_mode !== 'plan' || currentState !== 'idle') return null;
-    const anchor = claudePlanDiscovery?.anchor_id ?? null;
-    for (let i = events.length - 1; i >= 0; i--) {
-      const event = events[i];
-      if (closesQuestion(event)) return null;
-      if (event.kind === 'assistant_msg' && event.text && !event.id.startsWith('local-')
-          && (!anchor || event.id === anchor)) {
-        return { id: event.id, plan: event.text };
-      }
-    }
-    return null;
+    return pendingReplyPlan(events, claudePlanDiscovery?.anchor_id ?? null);
   });
   const headlessPlan = $derived(headlessPlanEvent?.plan ?? null);
 
@@ -1499,7 +1479,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     if (!id) return null;
     for (let i = events.length - 1; i >= 0; i--) {
       const event = events[i];
-      if (closesQuestion(event)) return null;
+      if (reachedAgent(event)) return null;
       if (event.id === id) return id;
     }
     return null;
@@ -1797,7 +1777,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     const server = renameServer;
     const row = sessaoAtual;
     if (!server || !row || (row.rename_suggestion && !row.rename_weak)) return;
-    const userMessages = events.filter((e) => e.kind === 'user_msg' && !e.id.startsWith('queued-')).length;
+    const userMessages = events.filter(reachedAgent).length;
     const asked = untrack(() => requestRenameSuggestionOnce(server, row, userMessages));
     if (!asked) return;
     const mine = ++renameLatest;

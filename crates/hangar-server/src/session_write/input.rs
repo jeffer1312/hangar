@@ -569,7 +569,7 @@ fn opening_provider(home: &std::path::Path, key: &str) -> Option<String> {
 async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: &str, steer: bool, conversation: bool, expected_turn: Option<Value>, include_uncertain: bool, count: InputCount<'_>, id: Option<&str>) -> ((StatusCode, Value), String) {
     let (text, carried) = crate::groups::notice_hold::attach(st, name, text).await;
     let sent = send_entry(st, name, target, &text, steer, conversation, expected_turn, include_uncertain, count, id).await;
-    crate::groups::notice_hold::settle(st, name, carried, sent.0.0.is_success() || sent.0.1["uncertain"] == true).await;
+    if sent.0.0.is_success() || sent.0.1["uncertain"] == true { carried.delivered(st, name).await; }
     sent
 }
 
@@ -960,7 +960,7 @@ fn received_line(name: &str, headers: &HeaderMap, peer: SocketAddr, text: &str, 
 async fn queue_opening(st: &AppState, name: &str, key: &str, text: &str, steer: bool) -> (StatusCode, Value) {
     let (text, carried) = crate::groups::notice_hold::attach(st, name, text).await;
     let answer = queue_opening_text(st, name, key, &text, steer).await;
-    crate::groups::notice_hold::settle(st, name, carried, answer.0.is_success()).await;
+    if answer.0.is_success() { carried.delivered(st, name).await; }
     answer
 }
 
@@ -1089,8 +1089,10 @@ async fn queue_while_asleep_entry(st: &AppState, name: &str, key: &str, text: &s
         }
         Err(error) => ((StatusCode::SERVICE_UNAVAILABLE, detail_body(&error.code, &error.message, json!({}))), None),
     };
-    crate::groups::notice_hold::settle(st, name, carried, answer.0.is_success()).await;
-    if answer.0.is_success() { count_queued(st, name, key, steer).await; }
+    if answer.0.is_success() {
+        carried.delivered(st, name).await;
+        count_queued(st, name, key, steer).await;
+    }
     (answer, entry)
 }
 
@@ -1122,14 +1124,10 @@ pub async fn deliver_reply(st: &AppState, name: &str, text: &str) -> (StatusCode
     write_input(st, name, text, false).await
 }
 
-/// Entrega no turno sem interrompê-lo, com a mesma fila de reserva do modo "Na conversa" do app.
-pub async fn deliver_conversation(st: &AppState, name: &str, text: &str) -> (StatusCode, Value) {
-    write_input_entry(st, name, text, Delivery::Conversation).await.0
-}
-
-/// O retorno da filha que ainda trabalha: não acorda a mãe.
-pub(crate) async fn deliver_notice(st: &AppState, name: &str, text: &str) -> (StatusCode, Value) {
-    write_input_entry(st, name, text, Delivery::Notice).await.0
+/// Entrega no turno sem interrompê-lo, com a mesma fila de reserva do modo "Na conversa" do app. `notice`: é só aviso (o
+/// retorno da filha que ainda trabalha) e não acorda a sessão.
+pub async fn deliver_conversation(st: &AppState, name: &str, text: &str, notice: bool) -> (StatusCode, Value) {
+    write_input_entry(st, name, text, Delivery::Conversation { notice }).await.0
 }
 
 /// O mesmo recado, com o id da linha que ele criou na fila de `name`, para tirá-la depois se ainda esperar.
@@ -1298,18 +1296,19 @@ pub(crate) async fn send_as_owner(st: &Arc<AppState>, name: &str, text: &str, he
 
 pub(crate) enum OwnerSend { Refused(String), Uncertain }
 
-enum Delivery { Queue, Steer, Conversation, Notice }
+enum Delivery { Queue, Steer, Conversation { notice: bool } }
 
 async fn write_input_entry(st: &AppState, name: &str, text: &str, delivery: Delivery) -> ((StatusCode, Value), Option<String>) {
-    let automatic = matches!(delivery, Delivery::Conversation | Delivery::Notice);
-    if let Some((answer, id)) = hold(st, name, text, automatic, MessageContext::current().enabled(), matches!(delivery, Delivery::Notice)).await { return (answer, Some(id)); }
+    let automatic = matches!(delivery, Delivery::Conversation { .. });
+    let notice = matches!(delivery, Delivery::Conversation { notice: true });
+    if let Some((answer, id)) = hold(st, name, text, automatic, MessageContext::current().enabled(), notice).await { return (answer, Some(id)); }
     write_now(st, name, text, delivery, automatic, None).await
 }
 
 /// O recado da filha que esperou o dono responder. Vai na conversa: na fila, entraria no fim do turno, por cima da próxima pergunta.
 /// `id`: o do envio; o do próprio recado ainda serve para cancelá-lo se ele cair na fila. `uncertain` na recusa: pode ter entrado.
 pub(crate) async fn deliver_held(st: &AppState, name: &str, text: &str, automatic: bool, id: &str) -> (StatusCode, Value) {
-    write_now(st, name, text, Delivery::Conversation, automatic, Some(id)).await.0
+    write_now(st, name, text, Delivery::Conversation { notice: false }, automatic, Some(id)).await.0
 }
 
 async fn write_now(st: &AppState, name: &str, text: &str, delivery: Delivery, automatic: bool, id: Option<&str>) -> ((StatusCode, Value), Option<String>) {
@@ -1343,7 +1342,7 @@ async fn write_now(st: &AppState, name: &str, text: &str, delivery: Delivery, au
             super::codex::slash_answer(&sent)
         }
         Write::Rust(held, target) => {
-            let conversation = conversation_route(matches!(delivery, Delivery::Conversation | Delivery::Notice), &target, text);
+            let conversation = conversation_route(matches!(delivery, Delivery::Conversation { .. }), &target, text);
             let count = InputCount::new(MessageContext::current(), &target, steer);
             let (result, entry) = send_with_entry(st, name, &target, text, steer, conversation, None, id.is_some(), count, id).await;
             drop(held);

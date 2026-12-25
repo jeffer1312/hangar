@@ -7,11 +7,11 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use hangar_api::session::SessionRow;
+use hangar_api::chat::HELD_NOTICE;
 use hangar_delegation::coord_marker::{parse_group_header, parse_peer_header};
 use serde_json::{Value, json};
 
-use super::child_hold::{self, Held};
+use super::child_hold::{self, Held, Outcome};
 use super::link_state::blocking;
 use crate::routes::AppState;
 use crate::state::monitor::wall_now;
@@ -30,44 +30,60 @@ pub(super) fn is_flush(text: &str) -> bool { text.trim_start().starts_with(PREFI
 /// Abriu um turno só para os avisos.
 pub(super) fn opens_turn(text: &str) -> bool { is_flush(text) && !text.trim_start().starts_with(IN_TURN) }
 
-/// O último recado que cada sessão recebeu por fora (`None`) e de cada remetente, na hora do servidor, e se ele contava um
-/// resultado. Some no reinício: sem ele, a resposta acorda a mãe, como antes.
-type Heard = HashMap<(String, Option<String>), (f64, bool)>;
+/// O que chegou às sessões há pouco, na hora do servidor. Some no reinício: sem ele, a resposta acorda a mãe, como antes.
+#[derive(Default)]
+struct Heard {
+    /// Quando cada sessão recebeu texto pela última vez.
+    wrote: HashMap<String, f64>,
+    /// O último recado que a sessão recebeu de cada remetente, e se ele contava um resultado.
+    told: HashMap<(String, String), (f64, bool)>,
+}
+
 static HEARD: LazyLock<Mutex<Heard>> = LazyLock::new(Default::default);
 
 fn regex(pattern: &str) -> regex::Regex { regex::Regex::new(pattern).unwrap() }
 
-/// Texto que uma sessão ou pessoa mandou pela rota, ou a sessão daqui a outra máquina (`servidor::sessao`). Retorno
-/// automático e pergunta repassada não passam aqui.
-pub(crate) fn heard(name: &str, text: &str) {
+/// Alguém escreveu a `name`, que pode ser de outra máquina (`servidor::sessao`): a resposta seguinte dela é nova.
+pub(crate) fn wrote_to(name: &str) {
     let now = wall_now();
     let mut heard = HEARD.lock().unwrap_or_else(PoisonError::into_inner);
-    heard.retain(|_, (at, _)| now - *at < REPEAT);
-    heard.insert((name.to_owned(), None), (now, false));
-    if let Some((sender, body)) = parse_peer_header(text) { heard.insert((name.to_owned(), Some(sender.to_owned())), (now, tells_result(body))); }
+    heard.wrote.retain(|_, at| now - *at < REPEAT);
+    heard.wrote.insert(name.to_owned(), now);
+}
+
+/// Texto que uma sessão ou pessoa mandou pela rota. Retorno automático e pergunta repassada não passam aqui.
+pub(crate) fn heard(name: &str, text: &str) {
+    wrote_to(name);
+    let Some((sender, body)) = parse_peer_header(text) else { return };
+    let (now, result) = (wall_now(), tells_result(body));
+    let mut heard = HEARD.lock().unwrap_or_else(PoisonError::into_inner);
+    heard.told.retain(|_, (at, _)| now - *at < REPEAT);
+    heard.told.insert((name.to_owned(), sender.to_owned()), (now, result));
 }
 
 /// O recado não entrou: o que a filha contou não chegou à mãe, e a resposta dela não repete nada.
 pub(crate) fn refused(name: &str, text: &str) {
     if let Some((sender, _)) = parse_peer_header(text) {
-        HEARD.lock().unwrap_or_else(PoisonError::into_inner).remove(&(name.to_owned(), Some(sender.to_owned())));
+        HEARD.lock().unwrap_or_else(PoisonError::into_inner).told.remove(&(name.to_owned(), sender.to_owned()));
     }
 }
 
-/// O recado já traz o resultado, em vez de avisar que o trabalho começou ou segue.
+/// O recado já traz o resultado, em vez de avisar que o trabalho começou ou segue. Na dúvida, não traz.
 fn tells_result(text: &str) -> bool {
     static DONE: LazyLock<regex::Regex> = LazyLock::new(|| regex(
         r"(?i)\b(pront[oa]s?|termin(ei|ou|ad[oa]s?)|conclu[ií]\w*|feit[oa]s?|aprovad[oa]s?|publicad[oa]s?|publiquei|mesclad[oa]s?|mesclei|corrigi\w*|aplicad[oa]s?|entregue|review|resolvid[oa]s?|resultados?|relat[oó]rio|done|finished|merged)\b"));
-    static GOING: LazyLock<regex::Regex> = LazyLock::new(|| regex(r"(?i)\b(comecei|iniciei|começando|iniciando|vou|sigo|seguindo|faço agora)\b"));
+    static GOING: LazyLock<regex::Regex> = LazyLock::new(|| regex(
+        r"(?i)\b(comecei|começou|começando|iniciei|iniciando|vou|sigo|seguindo|faço agora|ainda|faltam?|em andamento|aguard\w*|esper(o|a|ando|amos)|não (terminei|terminou|acabei|acabou|conclu\w+)|not (done|finished))\b"));
     DONE.is_match(text) && !GOING.is_match(text) && !needs_answer(text)
 }
 
 /// A filha acabou de contar isto à mãe por recado, e nada chegou a ela depois: o recado trazia o resultado, ou é a própria
-/// resposta que diz que já avisou.
+/// resposta que diz que já avisou a mãe.
 fn repeats(heard: &Heard, parent: &str, child: &str, reply: &str, now: f64) -> bool {
-    static SAID: LazyLock<regex::Regex> = LazyLock::new(|| regex(r"(?i)\b(avisei|mandei|enviei|reportei|repassei|entreguei|informei)\b"));
-    let Some((told, result)) = heard.get(&(parent.to_owned(), Some(child.to_owned()))).filter(|(at, _)| now - at < REPEAT) else { return false };
-    (*result || SAID.is_match(reply)) && heard.get(&(child.to_owned(), None)).is_none_or(|(asked, _)| asked < told)
+    static SAID: LazyLock<regex::Regex> = LazyLock::new(|| regex(
+        r"(?i)\b(avisei|mandei|enviei|reportei|repassei|entreguei|informei)\b[^.\n]{0,60}\b(coordenador\w*|mãe|você|recado|aviso|relatório|PRONTO|REVIEW|PUBLICADO|ANDAMENTO)\b"));
+    let Some((told, result)) = heard.told.get(&(parent.to_owned(), child.to_owned())).filter(|(at, _)| now - at < REPEAT) else { return false };
+    (*result || SAID.is_match(reply)) && heard.wrote.get(child).is_none_or(|asked| asked < told)
 }
 
 /// Faz uma pergunta ou diz que travou: quem recebe tem o que fazer.
@@ -88,10 +104,11 @@ fn tells_failure(text: &str) -> bool {
 /// Aviso por escolha de quem manda (`declared`), marco de grupo (`[grupo: …]`) ou resposta que repete o recado recém-mandado.
 fn is_notice(name: &str, text: &str, automatic: bool, declared: bool) -> bool {
     if declared { return true; }
-    if needs_answer(text) { return false; }
-    if parse_group_header(text).is_some() { return !tells_failure(text); }
-    automatic && parse_peer_header(text).is_some_and(|(child, reply)|
-        repeats(&HEARD.lock().unwrap_or_else(PoisonError::into_inner), name, child, reply, wall_now()))
+    // Quase toda mensagem para aqui: as regras de texto só leem o que pode ser aviso.
+    let (group, reply) = (parse_group_header(text).is_some(), parse_peer_header(text).filter(|_| automatic));
+    if !group && reply.is_none() || needs_answer(text) { return false; }
+    if group { return !tells_failure(text); }
+    reply.is_some_and(|(child, reply)| repeats(&HEARD.lock().unwrap_or_else(PoisonError::into_inner), name, child, reply, wall_now()))
 }
 
 /// Guarda o aviso e o mostra na conversa; `None` = não é aviso, ou não deu para guardar e mostrar: segue o caminho comum.
@@ -99,17 +116,16 @@ pub(crate) async fn hold(st: &AppState, name: &str, text: &str, automatic: bool,
     if text.trim_start().starts_with('/') || !is_notice(name, text, automatic, declared) { return None; }
     let Ok(Ok(Some(row))) = tokio::time::timeout(crate::locate::LOCATE_TIMEOUT, st.list.find_row(name)).await else { return None };
     // Na orquestração cada papel anda pelo recado que recebe.
-    if row.provider == "orq" || row.pair_gid.as_ref().is_some_and(|gid| crate::list::reply::current_orq_groups(st).contains(gid)) { return None; }
+    if crate::list::reply::orq_role(&row, &crate::list::reply::current_orq_groups(st)) { return None; }
     let held = Held::notice(text, automatic, counted, &row, wall_now());
     let (dir, to, id) = (st.hangar_dir.clone(), name.to_owned(), held.id.clone());
-    if let Err(error) = blocking(move || child_hold::keep(&dir, &to, held)).await {
+    if let Err(error) = blocking(move || child_hold::park(&dir, &to, held, true)).await {
         child_hold::failed(st, name, "notice_hold_store_failed", "o aviso não pôde ser guardado e entrou na hora", &child_hold::kind(&error));
         return None;
     }
     // Sem a nota o dono não veria o aviso: ele volta ao caminho comum.
-    let note = format!("notice-{id}");
-    let meta = json!({"kind": crate::transcript::history::HELD_NOTICE});
-    if let Err(code) = crate::notice_actions::note(st, name, &note, &format!("note:{id}"), text, meta).await {
+    let note = format!("{HELD_NOTICE}{id}");
+    if let Err(code) = crate::notice_actions::note(st, name, &note, &format!("note:{id}"), text, Value::Null).await {
         child_hold::failed(st, name, &code, "o aviso guardado não apareceu na conversa e entrou na hora", "");
         // Já foi junto de outra mensagem: entregar de novo o daria em dobro.
         if !matches!(child_hold::cancel(st, name, &id).await, Ok(true)) { return Some((answer(), id)); }
@@ -122,20 +138,32 @@ fn answer() -> (StatusCode, Value) {
     (StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false, "held": true, "notice": true}))
 }
 
-/// Os avisos que foram no fim de uma mensagem ainda sem resposta do envio. Largado no meio (o cliente desligou), voltam a
-/// esperar: repetir um aviso é melhor que o prender até o servidor reiniciar.
+/// Os avisos que foram no fim de uma mensagem. Sem `delivered` (recusada, ou o cliente desligou no meio), voltam a esperar:
+/// repetir um aviso é melhor que o prender até o servidor reiniciar.
+#[derive(Default)]
 pub(crate) struct Carried { dir: PathBuf, ids: Vec<String> }
 
 impl Drop for Carried {
     fn drop(&mut self) {
         if self.ids.is_empty() { return; }
-        if let Err(error) = child_hold::settle_notices(&self.dir, &self.ids, false) { tracing::warn!(%error, "avisos guardados não voltaram à espera"); }
+        if let Err(error) = child_hold::return_notices(&self.dir, &self.ids) { tracing::warn!(%error, "avisos guardados não voltaram à espera"); }
+    }
+}
+
+impl Carried {
+    /// A mensagem entrou, ou pode ter entrado.
+    pub(crate) async fn delivered(mut self, st: &AppState, name: &str) {
+        let (dir, ids) = (std::mem::take(&mut self.dir), std::mem::take(&mut self.ids));
+        if ids.is_empty() { return; }
+        if let Err(error) = blocking(move || child_hold::drop_notices(&dir, &ids)).await {
+            child_hold::failed(st, name, "child_hold_store_failed", "avisos entregues não saíram do arquivo e podem repetir", &child_hold::kind(&error));
+        }
     }
 }
 
 /// Junta à mensagem os avisos guardados da sessão. Comando de barra e de shell (`!`) não levam nada.
-pub(crate) async fn attach(st: &AppState, name: &str, text: &str) -> (String, Option<Carried>) {
-    let alone = || (text.to_owned(), None);
+pub(crate) async fn attach(st: &AppState, name: &str, text: &str) -> (String, Carried) {
+    let alone = || (text.to_owned(), Carried::default());
     if text.trim().is_empty() || text.trim_start().starts_with(['/', '!']) || !hangar_core::handoff::notices_of(text).is_empty() { return alone(); }
     let (dir, to) = (st.hangar_dir.clone(), name.to_owned());
     let taken = blocking(move || child_hold::take_notices(&dir, &to).map(|held|
@@ -144,7 +172,7 @@ pub(crate) async fn attach(st: &AppState, name: &str, text: &str) -> (String, Op
         Ok((_, held)) if held.is_empty() => alone(),
         Ok((carried, held)) => {
             let lines: Vec<String> = held.iter().map(|item| format!("[{}] {}", clock(item.at), item.text)).collect();
-            (format!("{text}{}", hangar_core::handoff::notices_block(&lines)), Some(carried))
+            (format!("{text}{}", hangar_core::handoff::notices_block(&lines)), carried)
         }
         Err(error) => {
             child_hold::failed(st, name, "child_hold_unreadable", "avisos guardados ilegíveis; a mensagem foi sem eles", &child_hold::kind(&error));
@@ -155,15 +183,6 @@ pub(crate) async fn attach(st: &AppState, name: &str, text: &str) -> (String, Op
 
 fn clock(at: f64) -> String {
     chrono::DateTime::from_timestamp(at as i64, 0).map_or_else(String::new, |at| at.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string())
-}
-
-/// `sent`: a mensagem entrou, ou pode ter entrado. Recusada, os avisos voltam a esperar.
-pub(crate) async fn settle(st: &AppState, name: &str, carried: Option<Carried>, sent: bool) {
-    let Some(mut carried) = carried else { return };
-    let (dir, ids) = (st.hangar_dir.clone(), std::mem::take(&mut carried.ids));
-    if let Err(error) = blocking(move || child_hold::settle_notices(&dir, &ids, sent)).await {
-        child_hold::failed(st, name, "child_hold_store_failed", "avisos entregues não saíram do arquivo e podem repetir", &child_hold::kind(&error));
-    }
 }
 
 /// Por que os avisos saem sem esperar outra mensagem.
@@ -179,10 +198,9 @@ pub(super) fn flush_for(notices: &[Held], turn: bool, now: f64) -> Option<Flush>
 
 /// Turno aberto agora, no Claude e no Codex: nos outros a mensagem esperaria na fila e abriria outro turno. A linha da lista
 /// não serve: com subagente em segundo plano ela diz `working` sem turno nenhum.
-pub(super) async fn in_turn(st: &AppState, row: &SessionRow) -> bool {
-    if !matches!(row.provider.as_str(), "claude" | "codex") { return false; }
+pub(super) async fn in_turn(st: &AppState, name: &str) -> bool {
     let Some(runtime) = st.state.runtime.get() else { return false };
-    let Some(target) = runtime.writable(&row.name).await else { return false };
+    let Some(target) = runtime.writable(name).await.filter(|target| matches!(target.provider.as_str(), "claude" | "codex")) else { return false };
     tokio::time::timeout(Duration::from_secs(1), target.handle.snapshot()).await.ok().and_then(Result::ok)
         .is_some_and(|snapshot| crate::runtime::protocol::turn_marker(&snapshot["view"]).is_some())
 }
@@ -195,42 +213,41 @@ pub(super) async fn flush(st: &AppState, name: &str, why: Flush) -> bool {
             (MAX_HELD / 60.0) as u32),
     };
     let (text, carried) = attach(st, name, &text).await;
-    if carried.is_none() { return true; }
-    let message = crate::session_write::message_source::MessageContext::automation(st, false);
-    let (status, answer) = message.scope(crate::session_write::input::deliver_held(st, name, &text, false, &crate::mods::state::random_hex(16))).await;
-    let sent = status.is_success() || answer["uncertain"] == true;
-    settle(st, name, carried, sent).await;
-    if !sent { child_hold::failed(st, name, answer["detail"]["code"].as_str().unwrap_or("child_hold_refused"), "avisos guardados ainda não entraram", status.as_str()); }
-    sent
+    if carried.ids.is_empty() { return true; }
+    let entered = child_hold::enter(st, name, &text, false, false, &crate::mods::state::random_hex(16)).await == Outcome::Done;
+    if entered { carried.delivered(st, name).await; }
+    entered
 }
 
 #[cfg(test)]
 mod tests {
+    use hangar_api::session::SessionRow;
+
     use super::*;
 
-    fn at(entries: &[(&str, Option<&str>, f64, bool)]) -> Heard {
-        entries.iter().map(|(to, from, at, result)| (((*to).to_owned(), from.map(str::to_owned)), (*at, *result))).collect()
+    /// `mae` ouviu de `filha` aos 100 s; `asked`: quando alguém escreveu à filha.
+    fn told(result: bool, asked: Option<f64>) -> Heard {
+        Heard { wrote: asked.map(|at| ("filha".to_owned(), at)).into_iter().collect(), told: [(("mae".to_owned(), "filha".to_owned()), (100.0, result))].into() }
     }
 
     #[test]
     fn the_return_right_after_the_childs_own_message_is_a_repeat() {
-        let told = at(&[("mae", Some("filha"), 100.0, true), ("mae", None, 100.0, false)]);
-        assert!(repeats(&told, "mae", "filha", "o relatório está pronto", 150.0));
-        assert!(!repeats(&told, "mae", "outra", "x", 150.0));
-        assert!(!repeats(&told, "mae", "filha", "x", 100.0 + REPEAT), "passou tempo: pode ser outro resultado");
-        let answered = at(&[("mae", Some("filha"), 100.0, true), ("filha", None, 110.0, false)]);
-        assert!(!repeats(&answered, "mae", "filha", "x", 150.0), "a mãe respondeu no meio: a resposta é nova");
-        let before = at(&[("mae", Some("filha"), 100.0, true), ("filha", None, 90.0, false)]);
-        assert!(repeats(&before, "mae", "filha", "x", 150.0));
-        let started = at(&[("mae", Some("filha"), 100.0, false)]);
+        let result = told(true, None);
+        assert!(repeats(&result, "mae", "filha", "o relatório está pronto", 150.0));
+        assert!(!repeats(&result, "mae", "outra", "x", 150.0));
+        assert!(!repeats(&result, "mae", "filha", "x", 100.0 + REPEAT), "passou tempo: pode ser outro resultado");
+        assert!(!repeats(&told(true, Some(110.0)), "mae", "filha", "x", 150.0), "a mãe respondeu no meio: a resposta é nova");
+        assert!(repeats(&told(true, Some(90.0)), "mae", "filha", "x", 150.0));
+        let started = told(false, None);
         assert!(!repeats(&started, "mae", "filha", "90 testes passaram", 150.0), "o recado só dizia que começou");
+        assert!(!repeats(&started, "mae", "filha", "90 testes passaram e enviei o commit para a branch", 150.0), "enviou outra coisa");
         assert!(repeats(&started, "mae", "filha", "Mandei o relatório à coordenadora", 150.0));
     }
 
     #[test]
     fn a_start_or_a_question_is_not_a_result() {
         for (text, result) in [("PRONTO relatorio.md", true), ("REVIEW api aprovado", true), ("comecei, vou rodar os testes", false),
-            ("parte A pronta, vou para a B", false), ("achei dois caminhos prontos, qual uso?", false), ("ANDAMENTO T1 e T2 em paralelo", false)] {
+            ("parte A pronta, vou para a B", false), ("ainda não terminei, faltam 2 testes", false), ("review começou", false), ("achei dois caminhos prontos, qual uso?", false), ("ANDAMENTO T1 e T2 em paralelo", false)] {
             assert_eq!(tells_result(text), result, "{text}");
         }
     }
@@ -246,7 +263,7 @@ mod tests {
             ("[de: api] build verde", false, true, true),
             ("[de: api] qual porta você usa", false, false, false),
             ("[de: filha-sem-recado] [filha] pronto", true, false, false),
-            ("[painel: vigia PM-1] a sessão está ociosa", false, false, false),
+            ("[painel: vigia T1] a sessão está ociosa", false, false, false),
             ("[de fora: ana] faz o deploy", false, false, false),
             ("pode seguir", false, false, false),
         ] { assert_eq!(is_notice("mae-regra", text, automatic, declared), notice, "{text}"); }

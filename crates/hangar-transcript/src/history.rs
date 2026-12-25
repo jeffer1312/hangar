@@ -1114,16 +1114,10 @@ fn is_conversation(entry: &Map<String, Value>) -> bool {
     entry.get("conversation") == Some(&Value::Bool(true))
 }
 
-/// `notice_meta.kind` da nota que mostra um aviso guardado na hora em que ele chegou.
-pub const HELD_NOTICE: &str = "held_notice";
-
 /// O aviso guardado é recado de outra sessão: na conversa ele aparece como os outros, e não como fala do agente.
 fn is_held_notice(entry: &Map<String, Value>) -> bool {
-    is_local_output(entry) && entry.get("notice_meta").and_then(|meta| meta.get("kind")).and_then(Value::as_str) == Some(HELD_NOTICE)
+    is_local_output(entry) && entry.get("id").and_then(Value::as_str).is_some_and(|id| id.starts_with(hangar_api::chat::HELD_NOTICE))
 }
-
-/// O evento de um aviso guardado. Mostra o recado, mas não é mensagem que o agente recebeu: nenhuma pergunta se encerra nele.
-pub fn is_held_notice_event(ev: &ChatEvent) -> bool { ev.kind == ChatKind::UserMsg && ev.id.starts_with("local-notice-") }
 
 /// `_entry_event` (pqueue.py:210).
 pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
@@ -1148,8 +1142,7 @@ pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
             ..event(ChatKind::UserMsg, format!("queued-{id}"))
         }
     };
-    // Com o mapa, os apps desenhariam o recado guardado como linha de aviso, sem quem o mandou.
-    if is_local_output(entry) && !is_held_notice(entry) {
+    if is_local_output(entry) {
         ev.notice_meta = entry.get("notice_meta").and_then(Value::as_object).cloned();
     }
     finish(&mut ev);
@@ -1353,12 +1346,11 @@ mod tests {
 
     #[test]
     fn a_held_notice_shows_as_the_message_of_who_sent_it() {
-        let row = serde_json::json!({"id":"notice-1","text":"[grupo: api] terminei","ts":7.0,"papel":"assistant","confirmed":true,
-            "notice_meta":{"kind":super::HELD_NOTICE}});
+        let row = serde_json::json!({"id":"notice-1","text":"[grupo: api] terminei","ts":7.0,"papel":"assistant","confirmed":true,"notice_meta":null});
         let event = super::entry_event(row.as_object().unwrap());
         assert_eq!((&event.kind, event.id.as_str(), event.text.as_deref()), (&hangar_api::chat::ChatKind::UserMsg, "local-notice-1", Some("[grupo: api] terminei")));
-        assert!(super::is_held_notice_event(&event));
-        assert!(event.notice_meta.is_none(), "com o mapa, os apps o tomam por linha de aviso");
+        assert!(event.is_held_notice() && !event.reached_agent());
+        assert!(event.notice_meta.is_none(), "com o mapa, os apps o desenhariam como linha de aviso, sem quem o mandou");
     }
 
     /// "Na conversa": a bolha leva a marca; a entrada comum fica como era, sem o campo no JSON.

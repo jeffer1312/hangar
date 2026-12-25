@@ -28,7 +28,7 @@ import { detailResult, WorkDetailContext } from './tools/workDetail';
 import { MessageRail, type MessageRailHandle, type OwnMessage } from './MessageRail';
 import { HtmlPageCard } from './tools/HtmlPageCard';
 import { SentFiles } from './CitedFiles';
-import { closesQuestion, isAgentSpeech, isOwnMessage, isSendUserFile, isSubagent, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
+import { isAgentSpeech, isOwnMessage, isSendUserFile, isSubagent, locateInMarkdown, modelDisplay, reachedAgent, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useCiteDialog } from '../stores/citeDialog';
 import { contextRefsKey } from '../stores/contextRefs';
@@ -527,7 +527,7 @@ export function MessageList({
     for (let i = filteredEvents.length - 1; i >= 0; i--) {
       const ev = filteredEvents[i];
       if (ev.kind === 'assistant_msg') return isNoticeLine(ev) ? null : ev.id;
-      if (closesQuestion(ev) && !ev.id.startsWith('held:')) return null;
+      if (reachedAgent(ev)) return null;
     }
     return null;
     // `eventsRevision`: o store pode trocar o conteúdo sem trocar a lista.
