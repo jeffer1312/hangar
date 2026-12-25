@@ -1,11 +1,12 @@
 //! Ciclo de modo do Antigravity pelo rodapé, com telas medidas.
 use super::drive::control;
+use super::drive_tests::bind_observed;
 use super::{OtherFrame, OtherIo, OtherTarget, OtherWriteGuard};
 use hangar_interactions::InteractionStore;
 use hangar_core::runtime_reply::{Disposition as RuntimeDisposition, RuntimeError, RuntimeReply};
 use serde_json::{Value, json};
 use futures_util::future::BoxFuture;
-use std::{collections::VecDeque, sync::Mutex};
+use std::{collections::VecDeque, sync::{Mutex, atomic::{AtomicUsize, Ordering}}};
 
 fn screen(name: &str) -> String {
     std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hangar-core/tests/fixtures/agy").join(name)).unwrap()
@@ -124,13 +125,10 @@ async fn the_bypass_reopen_check_refuses_a_draft_and_presses_nothing() {
 #[tokio::test(start_paused = true)]
 async fn the_terms_card_unchecks_the_data_box_and_presses_done_only_for_the_chosen_option() {
     let io = Screens::new(&["terms.txt", "terms.txt", "terms-unchecked.txt", "terms-unchecked-previous.txt", "terms-unchecked-done.txt", "idle.txt"]);
-    let store = InteractionStore::default();
     let target = target();
-    let binding = hangar_interactions::InteractionBinding { key: target.key.clone(), conversation: target.binding.conversation.clone(), generation: target.generation };
-    store.bind(&binding).unwrap();
     let analysis = hangar_core::terminal_state::agy_analyze(&screen("terms.txt"));
     let pending = super::menu_interaction(analysis.question, analysis.options.unwrap());
-    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
+    let (store, id) = bind_observed(&target, pending);
     let reply = control(&target, &io, &store, "op", "select", &json!({"option": 2, "interaction_id": id}), None).await.unwrap().reply;
     assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
     assert_eq!(io.keys(), ["Enter", "Down", "Right", "Enter"]);
@@ -203,18 +201,11 @@ async fn agy_question_answer_drives_option_and_other_text() {
     let done = &screen("idle.txt");
 
     let t = target();
-    let binding = hangar_interactions::InteractionBinding {
-        key: t.key.clone(),
-        conversation: t.binding.conversation.clone(),
-        generation: t.generation,
-    };
     let q = hangar_core::terminal_state::agy_question(screen_1).unwrap();
     let pending = super::agy_question_interaction(&q);
 
     // Escolha de opção numerada (SQLite = índice 1 -> linha 2).
-    let store = InteractionStore::default();
-    store.bind(&binding).unwrap();
-    let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
+    let (store, id) = bind_observed(&t, pending.clone());
     // A primeira leitura pode ser o quadro guardado; cursor e caixas vêm da segunda.
     let io = Screens::texts(&[screen_1, screen_1, screen_2, done]);
     let reply = control(&t, &io, &store, "op1", "answer_questions", &json!({
@@ -225,9 +216,7 @@ async fn agy_question_answer_drives_option_and_other_text() {
     assert_eq!(io.keys(), ["Down", "Enter"]);
 
     // Texto livre na opção "Other" (linha 3).
-    let store = InteractionStore::default();
-    store.bind(&binding).unwrap();
-    let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
+    let (store, id) = bind_observed(&t, pending.clone());
     let editor = "Qual banco usar?\n  1. Postgres\n  2. SQLite\n> 3. Other: \n\n  Enter Submit · Esc Cancel\n";
     let io = Screens::texts(&[screen_1, screen_1, screen_3, editor, done]);
     let reply = control(&t, &io, &store, "op2", "answer_questions", &json!({
@@ -238,9 +227,7 @@ async fn agy_question_answer_drives_option_and_other_text() {
     assert_eq!(io.keys(), ["Down", "Down", "Enter", "Firebird", "Enter"]);
 
     // O Enter no "Other" não abriu o campo (tela igual): nada é digitado e o resultado fica incerto.
-    let store = InteractionStore::default();
-    store.bind(&binding).unwrap();
-    let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
+    let (store, id) = bind_observed(&t, pending.clone());
     let io = Screens::texts(&[screen_1, screen_1, screen_3, screen_3]);
     let reply = control(&t, &io, &store, "op2b", "answer_questions", &json!({
         "interaction_id": id,
@@ -251,9 +238,7 @@ async fn agy_question_answer_drives_option_and_other_text() {
 
     // Avanço imediato para uma segunda pergunta confirma a entrega da primeira.
     let next_question = "Qual tema prefere?\n> 1. Escuro\n  2. Claro\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
-    let store = InteractionStore::default();
-    store.bind(&binding).unwrap();
-    let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
+    let (store, id) = bind_observed(&t, pending.clone());
     let io = Screens::texts(&[screen_1, screen_1, next_question]);
     let reply = control(&t, &io, &store, "op3", "answer_questions", &json!({
         "interaction_id": id,
@@ -262,9 +247,7 @@ async fn agy_question_answer_drives_option_and_other_text() {
     assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
 
     // `/select` também responde pergunta `agy_question` sem cair em `erro_sem_pergunta_kimi`.
-    let store = InteractionStore::default();
-    store.bind(&binding).unwrap();
-    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
+    let (store, id) = bind_observed(&t, pending);
     let io = Screens::texts(&[screen_1, screen_1, screen_2, done]);
     let reply = control(&t, &io, &store, "op4", "select", &json!({
         "interaction_id": id,
@@ -278,9 +261,7 @@ async fn agy_question_answer_drives_option_and_other_text() {
     let multi_2 = "Quais módulos?\n  1. [ ] Back\n> 2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
     let multi_q = hangar_core::terminal_state::agy_question(multi_1).unwrap();
     let multi_pending = super::agy_question_interaction(&multi_q);
-    let store = InteractionStore::default();
-    store.bind(&binding).unwrap();
-    let id = store.observe(&binding, &multi_pending.target, Some(multi_pending.semantic)).unwrap().unwrap();
+    let (store, id) = bind_observed(&t, multi_pending);
     let multi_2_marked = "Quais módulos?\n  1. [ ] Back\n> 2. [x] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
     let io = Screens::texts(&[multi_1, multi_1, multi_2, multi_2_marked]);
     let reply = control(&t, &io, &store, "op5", "select", &json!({
@@ -302,19 +283,12 @@ async fn agy_question_answer_drives_option_and_other_text() {
 #[tokio::test(start_paused = true)]
 async fn agy_question_multi_answer_left_open_is_not_accepted_and_other_text_is_one_line() {
     let t = target();
-    let binding = hangar_interactions::InteractionBinding {
-        key: t.key.clone(),
-        conversation: t.binding.conversation.clone(),
-        generation: t.generation,
-    };
 
     // A marcação muda a tela; o Enter que o agy não consumiu deixa a mesma pergunta aberta, só com [x].
     let multi = "Quais módulos?\n> 1. [ ] Back\n  2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
     let marked = "Quais módulos?\n> 1. [x] Back\n  2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
     let pending_multi = super::agy_question_interaction(&hangar_core::terminal_state::agy_question(multi).unwrap());
-    let store = InteractionStore::default();
-    store.bind(&binding).unwrap();
-    let id = store.observe(&binding, &pending_multi.target, Some(pending_multi.semantic.clone())).unwrap().unwrap();
+    let (store, id) = bind_observed(&t, pending_multi.clone());
     let io = Screens::texts(&[multi, multi, marked]);
     let reply = control(&t, &io, &store, "op1", "answer_questions", &json!({
         "interaction_id": id,
@@ -324,9 +298,7 @@ async fn agy_question_multi_answer_left_open_is_not_accepted_and_other_text_is_o
     assert_eq!(io.keys(), ["Space", "Enter"]);
 
     // A caixa já marcada por um `/select` aparece na tela de agora, mesmo que o primeiro quadro seja o de antes.
-    let store = InteractionStore::default();
-    store.bind(&binding).unwrap();
-    let id = store.observe(&binding, &pending_multi.target, Some(pending_multi.semantic.clone())).unwrap().unwrap();
+    let (store, id) = bind_observed(&t, pending_multi.clone());
     let io = Screens::texts(&[multi, marked, &screen("idle.txt")]);
     let reply = control(&t, &io, &store, "op1b", "answer_questions", &json!({
         "interaction_id": id,
@@ -336,9 +308,7 @@ async fn agy_question_multi_answer_left_open_is_not_accepted_and_other_text_is_o
     assert_eq!(io.keys(), ["Enter"]);
 
     // Texto livre numa múltipla escolha não aperta nada: Enter no "Other" enviaria o menu.
-    let store = InteractionStore::default();
-    store.bind(&binding).unwrap();
-    let id = store.observe(&binding, &pending_multi.target, Some(pending_multi.semantic.clone())).unwrap().unwrap();
+    let (store, id) = bind_observed(&t, pending_multi.clone());
     let io = Screens::texts(&[multi]);
     let result = control(&t, &io, &store, "op1c", "answer_questions", &json!({
         "interaction_id": id,
@@ -351,9 +321,7 @@ async fn agy_question_multi_answer_left_open_is_not_accepted_and_other_text_is_o
     let single = "Qual banco usar?\n> 1. Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
     let on_other = "Qual banco usar?\n  1. Postgres\n  2. SQLite\n> 3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
     let pending = super::agy_question_interaction(&hangar_core::terminal_state::agy_question(single).unwrap());
-    let store = InteractionStore::default();
-    store.bind(&binding).unwrap();
-    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
+    let (store, id) = bind_observed(&t, pending);
     let editor = "Qual banco usar?\n  1. Postgres\n  2. SQLite\n> 3. Other: \n\n  Enter Submit · Esc Cancel\n";
     let io = Screens::texts(&[single, single, on_other, editor, &screen("idle.txt")]);
     let reply = control(&t, &io, &store, "op2", "answer_questions", &json!({
@@ -506,7 +474,6 @@ fn agy_question_recognizes_numbered_banner_and_other_variants() {
 
 #[tokio::test(start_paused = true)]
 async fn agy_prompt_avoids_redundant_prove_calls() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     struct Counted { inner: Screens, proves: AtomicUsize }
     impl OtherIo for Counted {
         fn prove<'a>(&'a self, t: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
@@ -832,16 +799,9 @@ async fn agy_dismiss_and_select_work_on_inline_feedback_survey() {
 
     // Se a pessoa clicar em Skip (4ª opção) no cartão de fallback, envia o atalho '0'.
     let io_select = Screens::texts(&[inline, &idle]);
-    let store = InteractionStore::default();
-    let binding = hangar_interactions::InteractionBinding {
-        key: agy.key.clone(),
-        conversation: agy.binding.conversation.clone(),
-        generation: agy.generation,
-    };
-    store.bind(&binding).unwrap();
     let analysis = hangar_core::terminal_state::agy_analyze(inline);
     let pending = super::menu_interaction(analysis.question, analysis.options.unwrap());
-    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
+    let (store, id) = bind_observed(&agy, pending);
     let reply = control(&agy, &io_select, &store, "op", "select", &json!({"option": 4, "interaction_id": id}), None)
         .await
         .unwrap()
@@ -881,50 +841,53 @@ async fn agy_prompt_life_change_before_write_returns_deferred_identity() {
     assert_eq!(unknown.code, "other_terminal_delivery_unconfirmed");
 }
 
+/// Captura completa (FIFO) e sombra em filas separadas: a completa sem quadro falha, a sombra repete o último.
+#[derive(Default)]
+struct BarrierIo {
+    full_frames: Mutex<VecDeque<String>>,
+    shadow_frames: Mutex<VecDeque<String>>,
+    full_reads: AtomicUsize,
+    shadow_reads: AtomicUsize,
+    waits: AtomicUsize,
+    writes: AtomicUsize,
+}
+impl BarrierIo {
+    fn new(full: Vec<String>, shadow: Vec<String>) -> Self {
+        Self { full_frames: Mutex::new(full.into()), shadow_frames: Mutex::new(shadow.into()), ..Self::default() }
+    }
+}
+impl OtherIo for BarrierIo {
+    fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> { Box::pin(async { Ok(true) }) }
+    fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+        self.full_reads.fetch_add(1, Ordering::SeqCst);
+        let next = self.full_frames.lock().unwrap().pop_front();
+        Box::pin(async move { next.map(OtherFrame::from_styled).ok_or_else(|| super::failed("capture_failed")) })
+    }
+    fn capture_shadow<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+        self.shadow_reads.fetch_add(1, Ordering::SeqCst);
+        let mut frames = self.shadow_frames.lock().unwrap();
+        let next = if frames.len() > 1 { frames.pop_front().unwrap() } else { frames.front().cloned().unwrap_or_default() };
+        Box::pin(async move { Ok(OtherFrame::from_styled(next)) })
+    }
+    fn wait_change<'a>(&'a self, _: std::time::Duration) -> BoxFuture<'a, ()> {
+        self.waits.fetch_add(1, Ordering::SeqCst);
+        // Simula evento de `%output` chegando imediatamente, sem dormir o teto.
+        Box::pin(async {})
+    }
+    fn write<'a>(&'a self, _: &'a OtherTarget, _: &'a str, _: bool, _: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+    fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> { Box::pin(async { Ok(None) }) }
+    fn release<'a>(&'a self) -> BoxFuture<'a, ()> { Box::pin(async {}) }
+}
+
 #[tokio::test(start_paused = true)]
 async fn agy_prompt_uses_shadow_capture_and_wakes_immediately_on_change() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    struct ShadowIo {
-        frames: std::sync::Mutex<std::collections::VecDeque<String>>,
-        shadow_reads: AtomicUsize,
-        full_reads: AtomicUsize,
-        waits: AtomicUsize,
-    }
-    impl OtherIo for ShadowIo {
-        fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
-            Box::pin(async { Ok(true) })
-        }
-        fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
-            self.full_reads.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(OtherFrame::from_styled(screen("idle.txt"))) })
-        }
-        fn capture_shadow<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
-            self.shadow_reads.fetch_add(1, Ordering::SeqCst);
-            let next = self.frames.lock().unwrap().pop_front().unwrap_or_else(|| screen("idle.txt"));
-            Box::pin(async move { Ok(OtherFrame::from_styled(next)) })
-        }
-        fn wait_change<'a>(&'a self, _: std::time::Duration) -> BoxFuture<'a, ()> {
-            self.waits.fetch_add(1, Ordering::SeqCst);
-            // Simula evento de `%output` chegando imediatamente, sem dormir o teto.
-            Box::pin(async {})
-        }
-        fn write<'a>(&'a self, _: &'a OtherTarget, _: &'a str, _: bool, _: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
-            Box::pin(async { Ok(()) })
-        }
-        fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
-            Box::pin(async { Ok(None) })
-        }
-        fn release<'a>(&'a self) -> BoxFuture<'a, ()> { Box::pin(async {}) }
-    }
     let idle_text = screen("draft.txt").replace("> arrumar o teste do login", "> ");
     let typed_text = screen("draft.txt").replace("> arrumar o teste do login", "> oi");
     let initial = OtherFrame::from_styled(idle_text.clone());
-    let io = ShadowIo {
-        frames: std::sync::Mutex::new([typed_text, idle_text].into()),
-        shadow_reads: AtomicUsize::new(0),
-        full_reads: AtomicUsize::new(0),
-        waits: AtomicUsize::new(0),
-    };
+    let io = BarrierIo::new(vec![], vec![typed_text, idle_text]);
     let start = tokio::time::Instant::now();
     let res = crate::drive::prompt(&target(), &io, "oi", Some(&initial)).await;
     assert_eq!(res.disposition, hangar_core::terminal_delivery::Disposition::Accepted);
@@ -937,41 +900,9 @@ async fn agy_prompt_uses_shadow_capture_and_wakes_immediately_on_change() {
 
 #[tokio::test]
 async fn prompt_defers_without_writing_when_fifo_capture_fails_after_fast_ready() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    struct FailingBarrierIo {
-        writes: AtomicUsize,
-        full_reads: AtomicUsize,
-    }
-    impl OtherIo for FailingBarrierIo {
-        fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
-            Box::pin(async { Ok(true) })
-        }
-        fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
-            self.full_reads.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Err(crate::terminal::failed("capture_failed")) })
-        }
-        fn capture_shadow<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
-            let idle = screen("draft.txt").replace("> arrumar o teste do login", "> ");
-            Box::pin(async move { Ok(OtherFrame::from_styled(idle)) })
-        }
-        fn wait_change<'a>(&'a self, _: std::time::Duration) -> BoxFuture<'a, ()> {
-            Box::pin(async {})
-        }
-        fn write<'a>(&'a self, _: &'a OtherTarget, _: &'a str, _: bool, _: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
-            self.writes.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(()) })
-        }
-        fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
-            Box::pin(async { Ok(None) })
-        }
-        fn release<'a>(&'a self) -> BoxFuture<'a, ()> { Box::pin(async {}) }
-    }
     // Quadro inicial ainda carregando força o laço de prontidão com `capture_fast`.
     let booting = OtherFrame::from_styled("Iniciando...".into());
-    let io = FailingBarrierIo {
-        writes: AtomicUsize::new(0),
-        full_reads: AtomicUsize::new(0),
-    };
+    let io = BarrierIo::new(vec![], vec![screen("draft.txt").replace("> arrumar o teste do login", "> ")]);
     let mut kimi_target = target();
     kimi_target.provider = hangar_transcript::Provider::Kimi;
     let res = crate::drive::prompt(&kimi_target, &io, "oi", Some(&booting)).await;
@@ -983,50 +914,11 @@ async fn prompt_defers_without_writing_when_fifo_capture_fails_after_fast_ready(
 
 #[tokio::test]
 async fn prompt_resumes_waiting_when_fifo_capture_shows_not_ready_yet() {
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    struct RetryBarrierIo {
-        full_frames: Mutex<VecDeque<String>>,
-        shadow_frames: Mutex<VecDeque<String>>,
-        full_reads: AtomicUsize,
-        writes: AtomicUsize,
-    }
-    impl OtherIo for RetryBarrierIo {
-        fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
-            Box::pin(async { Ok(true) })
-        }
-        fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
-            self.full_reads.fetch_add(1, Ordering::SeqCst);
-            let next = self.full_frames.lock().unwrap().pop_front().unwrap_or_default();
-            Box::pin(async move { Ok(OtherFrame::from_styled(next)) })
-        }
-        fn capture_shadow<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
-            let next = self.shadow_frames.lock().unwrap().pop_front().unwrap_or_default();
-            Box::pin(async move { Ok(OtherFrame::from_styled(next)) })
-        }
-        fn wait_change<'a>(&'a self, _: std::time::Duration) -> BoxFuture<'a, ()> {
-            Box::pin(async {})
-        }
-        fn write<'a>(&'a self, _: &'a OtherTarget, _: &'a str, _: bool, _: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
-            self.writes.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(()) })
-        }
-        fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
-            Box::pin(async { Ok(None) })
-        }
-        fn release<'a>(&'a self) -> BoxFuture<'a, ()> { Box::pin(async {}) }
-    }
     let not_ready = "Iniciando Kimi...".to_string();
     let ready_idle = screen("draft.txt").replace("> arrumar o teste do login", "> ");
     let typed = screen("draft.txt").replace("> arrumar o teste do login", "> oi");
-    let io = RetryBarrierIo {
-        // 1.ª captura FIFO ainda não está pronta -> deve retomar a espera e só escrever após a 2.ª FIFO pronta.
-        full_frames: Mutex::new([not_ready.clone(), ready_idle.clone()].into()),
-        shadow_frames: Mutex::new([ready_idle.clone(), ready_idle.clone(), typed, ready_idle.clone()].into()),
-        full_reads: AtomicUsize::new(0),
-        writes: AtomicUsize::new(0),
-    };
+    // 1.ª captura FIFO ainda não está pronta -> deve retomar a espera e só escrever após a 2.ª FIFO pronta.
+    let io = BarrierIo::new(vec![not_ready.clone(), ready_idle.clone()], vec![ready_idle.clone(), ready_idle.clone(), typed, ready_idle]);
     let mut kimi_target = target();
     kimi_target.provider = hangar_transcript::Provider::Kimi;
     let initial = OtherFrame::from_styled(not_ready);

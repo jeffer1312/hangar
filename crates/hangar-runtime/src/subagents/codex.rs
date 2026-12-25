@@ -326,7 +326,7 @@ fn read(path: &Path, identity: &Identity, tail: usize, events: usize) -> Option<
                 }
                 if parsed.acc.calls.len() > DETAIL_TAIL { parsed.acc.calls.remove(0); }
                 if parsed.events.len() == parsed.capacity { parsed.events.pop_front(); }
-                parsed.events.push_back(event);
+                parsed.events.push_back(crate::transcript::wire::clip_for_wire(event));
             }
         }
         parsed.stamp = seen;

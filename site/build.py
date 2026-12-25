@@ -24,6 +24,7 @@ TICK = '<svg class="tick" width="18" height="18" viewBox="0 0 24 24" fill="none"
 OWN_ICONS = {
     "antigravity": '<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M20.553 21.436C21.743 22.329 23.527 21.734 21.891 20.098C16.984 15.34 18.025 2.254 11.928 2.254C5.832 2.254 6.873 15.34 1.966 20.098C0.181 21.882 2.114 22.329 3.304 21.436C7.914 18.314 7.616 12.812 11.928 12.812C16.241 12.812 15.943 18.314 20.553 21.436Z"></path></svg>',
     "pi": '<svg viewBox="0 0 560 560" fill="currentColor" aria-hidden="true"><path d="M420 280H280V140H0V0H420V280Z"></path><path d="M560 560H420V280H560V560Z"></path><path d="M140 560H0V140H140V280H280V420H140V560Z"></path></svg>',
+    "opencode": '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M22 24H2V0h20zM17 4.8H7v14.4h10z"></path></svg>',
     "omp": '<svg viewBox="0 0 120 90" fill="currentColor" aria-hidden="true"><rect x="10" y="8" width="100" height="12" rx="2"></rect><rect x="25" y="20" width="12" height="62" rx="2"></rect><rect x="75" y="20" width="12" height="45" rx="2"></rect><rect x="71" y="55" width="20" height="16" rx="3"></rect></svg>',
 }
 esc = html.escape
@@ -401,12 +402,12 @@ def build(out: pathlib.Path) -> list[pathlib.Path]:
         pages.append(dest)
     (out / "sitemap.xml").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-        + "".join(f"<url><loc>{S.BASE_URL}{p}</loc></url>" for p in ("/", "/en/", *TELEMETRY_PATH)) + "</urlset>\n",
+        + "".join(f"<url><loc>{S.BASE_URL}{p}</loc></url>" for p in ("/", "/en/", *TELEMETRY_PATH, "/gratis")) + "</urlset>\n",
         encoding="utf-8",
     )
     # referência local quebrada vira 404 no ar; o deploy.sh roda o build, então falha aqui
     missing = []
-    for page in pages + [out / "privacidade.html", out / "privacy.html"]:
+    for page in sorted(out.rglob("*.html")):
         for ref in re.findall(r'(?:src|href|poster|data-src|data-poster)="(/[^"#]*)"', page.read_text(encoding="utf-8")):
             target = out / ref.lstrip("/")
             if ref.endswith("/"):

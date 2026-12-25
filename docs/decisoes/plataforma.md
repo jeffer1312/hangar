@@ -800,6 +800,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   é por evento de arquivo; palavra inteira vem antes de pedaço (`whole`); o id do trecho é o do
   histórico. Evidência em
   [plataforma.md](#busca-perguntar-e-arquivo-no-rust-01112026).
+- **Texto gigante de ferramenta sai cortado para os aparelhos; o evento de dentro fica inteiro.** O `/history`, as
+  mensagens do `/events`, o histórico do Arquivo e o detalhe do subagente passam por `hangar_transcript::wire`: cada
+  texto de `tool_input` e de `result` acima de `WIRE_TEXT_MAX` vai só com o começo e o aviso do corte, e o `patch`
+  acima de `WIRE_PATCH_MAX` perde o fim das linhas longas, nunca uma linha. A ferramenta ao vivo (`ferramenta`) sai só
+  com o rabo de cada texto, em `live_tool_text`, para todos os agentes. `text` nunca é cortado: os clientes casam a
+  mensagem enviada pelo texto. O corte fica na saída, nunca no parser: transferência, busca e memória leem a conversa
+  inteira. Rota nova que mande `ChatEvent` a aparelho passa por ali. [Medição](#conteúdo-gigante-cortado-na-saída-25122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
@@ -1080,15 +1087,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   com quem quiser e ela segue igual ([motivo](#compartilhar-conversa-que-recebeu-memória-15122026)). A revisão do Sonho na beta usa somente o acervo
   local de projetos habilitados, em vez do destino Claude descrito a seguir.
   [Contrato e provas](#memória-privada-do-hangar-13122026).
-- **Os hábitos contam repetição, e quem conta é o Hangar, não o modelo.** `hangar-memory/src/habits*` e `hangar-memory-service/src/memory/habits.rs`:
-  o modelo só cita os números das linhas do lote, e a contagem, a confiança e a gravação são daqui. Nascem desligados,
-  por máquina, em `memory/habits/` (fora da réplica, do Sonho e do export). Só sai o corte: mensagem do dono, começo do
+- **Hábito vem do que o dono pede, nunca do que o agente repete, e vale sem ele aprovar nada.** `hangar-memory/src/habits*` e
+  `hangar-memory-service/src/memory/habits.rs`: o modelo cita as linhas, e o código só aceita as que são mensagem do dono. Regra
+  permanente vale na primeira vez, desde que o modelo copie as palavras que a tornam permanente ("sempre", "para de") e elas
+  estejam mesmo na mensagem, curta e sem contar texto colado; pedido comum vale na segunda conversa. O que serve a qualquer projeto já nasce em todos, e sai quando o projeto de origem é esquecido. Conversa compartilhada não ensina: ela não diz quem escreveu. Nascem
+  desligados, por máquina, em `memory/habits/` (fora da réplica, do Sonho e do export). Só sai o corte: mensagem do dono, começo do
   comando e do erro, mascarados; resultado que deu certo, conteúdo gravado (patch, heredoc, `python -c`), recado de outra sessão e texto de
-  tarefa agendada nunca saem. Hábito com 0,7 ou
-  mais entra na abertura com o gatilho, até seis, no mesmo teto dela. Só chega a 0,7 com três conversas distintas (duas, se a
-  pessoa disse nas duas; nenhuma, se ela mandou valer); as filhas contam com a conversa
-  que as abriu, guardada na posição de leitura; padrão com ticket ou caminho temporário de verdade não é gravado. Skill só é gravada depois de o dono ver o rascunho,
-  e nunca troca uma existente. [Motivo](#hábitos-aprendidos-com-o-que-se-repete-24122026).
+  tarefa agendada nunca saem. Até doze entram na abertura com o gatilho, no mesmo teto dela. As filhas contam com a conversa que
+  as abriu, guardada na posição de leitura. "Valer já" e a skill continuam opcionais; skill só é gravada depois de o dono ver o
+  rascunho, e nunca troca uma existente. [Motivo](#hábitos-só-do-que-o-dono-pede-25122026).
 - **O sonho da memória é do Rust (`hangar-dream` + `dream/` no `hangar-memory-service`); uma máquina sonha por
   todas.** Ela é a `machine` de `~/.hangar/dream/config.json`, que guarda a chave e nunca entra na
   configuração compartilhada. O `claude -p` do sonho não herda `ANTHROPIC_*`/`CLAUDE_*` e só tem
@@ -1828,6 +1835,18 @@ novo, o motor ignora o `init` antigo do retrato. A conferência de chave, vida e
 
 Num dos casos o hook levou 3 s: é o prazo dele, compatível com a espera pela [trava da
 memória](#trava-da-memória-e-troca-de-conta-24122026).
+
+## Conteúdo gigante cortado na saída (25/12/2026)
+
+Uma conversa ficou presa em "Carregando histórico" no iPhone e o app fechou com ela aberta. O `/history?limit=400` dela
+tinha 282 MB e levava 14,5 s; o de outras três conversas, com o mesmo limite, tinha de 0,5 a 0,9 MB e levava 0,1 s. Quase
+tudo eram quatro chamadas de `Write` com cerca de 72 MB cada na entrada, que nunca teve teto. Subir o prazo do
+cliente ou baixar o número de eventos não resolve: um evento só já basta para travar.
+
+O teto de 128 KB por texto deixa arquivo de código comum chegar inteiro. No diff de um arquivo acima dele, a contagem de
+linhas vale só para o pedaço enviado, e o aviso aparece no fim. A queda (`SIGTRAP` em `ExpoModulesJSI`, 12h54) é
+compatível com a entrega desse corpo ao JavaScript, mas os endereços não foram traduzidos: a ligação é inferência. O
+tempo depois do corte não foi medido; o servidor ainda lê as linhas grandes do disco.
 
 ## Lote vazio da memória não acorda o índice (25/12/2026)
 
@@ -11053,6 +11072,27 @@ confiança 0,7 e até seis por conversa. O código do Hangar é próprio. O que 
 Padrão: DeepSeek Flash pela OpenRouter, com provedor pelo menor preço e raciocínio desligado, e teto de US$ 5 por mês. O teto
 só existe na OpenRouter: conta de assinatura não tem custo em dólar. Por isso "O mesmo de Quem anota" só vale com conta: na API
 paga o gasto não chegaria ao teto.
+
+## Hábitos só do que o dono pede (25/12/2026)
+
+Substitui a contagem de repetições da seção acima. Depois de um dia de uso, 25 dos 26 hábitos que valiam eram comandos que o
+agente já repetia sozinho (ler arquivo com `sed`, `python3 -I`), e nenhuma fala do dono tinha chegado a valer: ela precisava de
+seis repetições. Pedir ao modelo, em texto, que ignorasse o jeito do agente não bastou; por isso o corte passou para o código.
+O dono também não quer aprovar nada: se depender de clique, ele não usa.
+
+Medido com as mensagens dele de três dias, no DeepSeek Flash, por um roteiro que repete a regra fora do servidor:
+
+| Regra permanente decidida por | Valendo |
+|---|---|
+| resposta sim ou não do modelo | 78, com pedido de momento no meio ("não aumente o CPU") |
+| palavras copiadas da mensagem, conferidas | 41, muitas repetidas |
+| até oito palavras, e comparar com os conhecidos antes de criar | 18 |
+| o mesmo, sem texto colado e sem aceitar a mensagem inteira como prova (a que ficou) | 23; uma fraca, tirada de um desabafo |
+
+As rodadas variam entre si, porque o modelo não responde igual duas vezes: a diferença entre 18 e 23 não mede a última regra.
+
+O peso do projeto na escolha caiu de 0,25 para 0,1, para a regra que vale em todo lugar não perder a vaga. O que se perde: o erro
+que o agente resolve sempre do mesmo jeito não vira hábito se o dono não falar dele.
 
 ## Custo na linha da lista sem reabrir o índice (25/12/2026)
 

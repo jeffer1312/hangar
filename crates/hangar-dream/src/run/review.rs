@@ -1012,23 +1012,16 @@ mod tests {
         }
     }
 
+    fn note(kind: &str, pinned: bool) -> Source {
+        Source { revision: 1, pinned, kind: kind.into(), title: "Título".into(), body: "Corpo.".into(), ..Source::default() }
+    }
+
     #[tokio::test]
     async fn dream_private_review_only_accepts_findings_with_real_evidence() {
         let temp = tempfile::tempdir().unwrap();
         let sources = ["a", "b"]
             .map(|id| {
-                (
-                    id.into(),
-                    Source {
-                        revision: 2,
-                        pinned: id == "a",
-                        kind: "note".into(),
-                        title: id.into(),
-                        body: "preferência confirmada".into(),
-                        evidence: None,
-                        ..Source::default()
-                    },
-                )
+                (id.into(), Source { revision: 2, body: "preferência confirmada".into(), ..note("note", id == "a") })
             })
             .into();
         let payer = || Payer::new(Auth::Key, &|_| None);
@@ -1059,42 +1052,9 @@ mod tests {
     #[test]
     fn dream_private_consolidation_parses_actions_and_protects_pinned_notes() {
         let sources: BTreeMap<String, Source> = [
-            (
-                "inbox/rascunho".into(),
-                Source {
-                    revision: 1,
-                    pinned: false,
-                    kind: "inbox".into(),
-                    title: "Rascunho".into(),
-                    body: "Sempre usar timeout de 8s no Qwen.".into(),
-                    evidence: None,
-                    ..Source::default()
-                },
-            ),
-            (
-                "decisions/fixada".into(),
-                Source {
-                    revision: 2,
-                    pinned: true,
-                    kind: "decision".into(),
-                    title: "Fixada".into(),
-                    body: "Regra do dono.".into(),
-                    evidence: None,
-                    ..Source::default()
-                },
-            ),
-            (
-                "notes/antiga".into(),
-                Source {
-                    revision: 1,
-                    pinned: false,
-                    kind: "note".into(),
-                    title: "Antiga".into(),
-                    body: "Versão velha.".into(),
-                    evidence: None,
-                    ..Source::default()
-                },
-            ),
+            ("inbox/rascunho".into(), note("inbox", false)),
+            ("decisions/fixada".into(), note("decision", true)),
+            ("notes/antiga".into(), note("note", false)),
         ]
         .into();
 
@@ -1122,14 +1082,6 @@ mod tests {
 
     #[test]
     fn dream_layers_elevate_and_link_to_the_catalog() {
-        let note = |kind: &str, pinned: bool| Source {
-            revision: 1,
-            pinned,
-            kind: kind.into(),
-            title: "Título".into(),
-            body: "Corpo.".into(),
-            ..Source::default()
-        };
         let sources: BTreeMap<String, Source> = [
             ("decisions/emojis".into(), note("decision", false)),
             ("notes/k".into(), note("note", false)),
@@ -1177,15 +1129,6 @@ mod tests {
 
     #[test]
     fn dream_private_consolidation_drops_cycles_reactivation_and_wrong_sources() {
-        let note = |kind: &str, pinned: bool| Source {
-            revision: 1,
-            pinned,
-            kind: kind.into(),
-            title: "Título".into(),
-            body: "Corpo.".into(),
-            evidence: None,
-            ..Source::default()
-        };
         let sources: BTreeMap<String, Source> = [
             ("notes/a".into(), note("note", false)),
             ("notes/b".into(), note("note", false)),
@@ -1274,15 +1217,7 @@ mod tests {
 
     #[test]
     fn dream_private_retire_parses_and_never_touches_pinned_or_session_notes() {
-        let note = |kind: &str, pinned: bool, truncated: bool| Source {
-            revision: 3,
-            pinned,
-            kind: kind.into(),
-            title: "Título".into(),
-            body: "PR #1120 mesclado.".into(),
-            truncated,
-            ..Source::default()
-        };
+        let note = |kind: &str, pinned: bool, truncated: bool| Source { revision: 3, truncated, ..note(kind, pinned) };
         let sources: BTreeMap<String, Source> = [
             ("notes/andamento".into(), note("note", false, false)),
             ("decisions/fixada".into(), note("decision", true, false)),
@@ -1322,17 +1257,10 @@ mod tests {
 
     #[test]
     fn dream_private_merge_and_supersede_never_retire_a_session_summary() {
-        let note = |kind: &str| Source {
-            revision: 2,
-            kind: kind.into(),
-            title: "Título".into(),
-            body: "Corpo.".into(),
-            ..Source::default()
-        };
         let sources: BTreeMap<String, Source> = [
-            ("sessions/resumo".into(), note("summary")),
-            ("notes/a".into(), note("note")),
-            ("notes/b".into(), note("note")),
+            ("sessions/resumo".into(), note("summary", false)),
+            ("notes/a".into(), note("note", false)),
+            ("notes/b".into(), note("note", false)),
         ]
         .into();
         let parse = |actions: &str| parse_reply(&sources, &format!(r#"{{"actions":[{actions}],"findings":[]}}"#));
@@ -1379,19 +1307,10 @@ mod tests {
 
     #[test]
     fn dream_private_chain_check_follows_a_promotion_into_a_note_it_reuses() {
-        let note = |kind: &str| Source {
-            revision: 1,
-            pinned: false,
-            kind: kind.into(),
-            title: "Título".into(),
-            body: "Corpo.".into(),
-            evidence: None,
-            ..Source::default()
-        };
         let sources: BTreeMap<String, Source> = [
-            ("notes/a".into(), note("note")),
-            ("notes/b".into(), note("note")),
-            ("inbox/e".into(), note("inbox")),
+            ("notes/a".into(), note("note", false)),
+            ("notes/b".into(), note("note", false)),
+            ("inbox/e".into(), note("inbox", false)),
         ]
         .into();
         let promote = r#"{"op":"promote","source_id":"inbox/e","target_kind":"note","topic":"a","title":"A","body":"A."}"#;
@@ -1432,12 +1351,7 @@ mod tests {
     }
 
     fn plain_notes(ids: &[&str]) -> BTreeMap<String, Source> {
-        ids.iter()
-            .map(|id| {
-                let source = Source { revision: 1, kind: "note".into(), title: "Título".into(), body: "Corpo.".into(), ..Source::default() };
-                ((*id).to_owned(), source)
-            })
-            .collect()
+        ids.iter().map(|id| ((*id).to_owned(), note("note", false))).collect()
     }
 
     #[test]

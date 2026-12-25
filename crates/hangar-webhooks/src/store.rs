@@ -828,17 +828,7 @@ mod tests {
     fn update_rate_limit_distinguishes_absent_null_and_value() {
         let store = Webhooks::in_memory();
         let created = store
-            .create(CreateWebhook {
-                name: "Limite".to_owned(),
-                port: 3456,
-                target_path: String::new(),
-                scope: WebhookScope::Machine,
-                session_name: None,
-                allowed_methods: Vec::new(),
-                rate_limit_per_min: Some(10),
-                max_body_bytes: None,
-                allowed_ips: Vec::new(),
-            })
+            .create(serde_json::from_value(serde_json::json!({"name": "Limite", "port": 3456, "rate_limit_per_min": 10})).unwrap())
             .unwrap();
         assert_eq!(created.rate_limit_per_min, Some(10));
 
@@ -864,17 +854,7 @@ mod tests {
         let path = dir.path().join("webhooks.json");
         std::fs::write(&path, b"{corrompido").unwrap();
         let store = Webhooks::open(path.clone());
-        let input = CreateWebhook {
-            name: "Nova".to_owned(),
-            port: 3457,
-            target_path: String::new(),
-            scope: WebhookScope::Machine,
-            session_name: None,
-            allowed_methods: Vec::new(),
-            rate_limit_per_min: None,
-            max_body_bytes: None,
-            allowed_ips: Vec::new(),
-        };
+        let input: CreateWebhook = serde_json::from_value(serde_json::json!({"name": "Nova", "port": 3457})).unwrap();
         assert_eq!(store.validate_create(&input).unwrap_err().code, "erro_webhook_armazenamento");
         let err = store.create(input).unwrap_err();
         assert_eq!(err.code, "erro_webhook_armazenamento");
@@ -888,17 +868,7 @@ mod tests {
         store.remove_for_session("sess-a");
         let err = store
             .create_checked(
-                CreateWebhook {
-                    name: "Sessão".to_owned(),
-                    port: 3458,
-                    target_path: String::new(),
-                    scope: WebhookScope::Session,
-                    session_name: Some("sess-a".to_owned()),
-                    allowed_methods: Vec::new(),
-                    rate_limit_per_min: None,
-                    max_body_bytes: None,
-                    allowed_ips: Vec::new(),
-                },
+                serde_json::from_value(serde_json::json!({"name": "Sessão", "port": 3458, "scope": "session", "session_name": "sess-a"})).unwrap(),
                 Some(close_gen),
             )
             .unwrap_err();
@@ -909,17 +879,7 @@ mod tests {
     async fn replay_refuses_truncated_raw_body() {
         let store = Webhooks::in_memory();
         let created = store
-            .create(CreateWebhook {
-                name: "Grande".to_owned(),
-                port: 3459,
-                target_path: String::new(),
-                scope: WebhookScope::Machine,
-                session_name: None,
-                allowed_methods: Vec::new(),
-                rate_limit_per_min: None,
-                max_body_bytes: Some(2 * 1024 * 1024),
-                allowed_ips: Vec::new(),
-            })
+            .create(serde_json::from_value(serde_json::json!({"name": "Grande", "port": 3459, "max_body_bytes": 2 * 1024 * 1024})).unwrap())
             .unwrap();
         let oversized = vec![b'x'; REPLAY_RAW_LIMIT + 1];
         let captured = build_captured(

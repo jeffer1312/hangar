@@ -116,7 +116,7 @@ pub fn get_subagent(provider: &str, jsonl: &Path, agent_id: &str, events: i64) -
     }
     // Falha de leitura deixa a chave ausente: lista vazia diria "nenhuma ferramenta chamada".
     if let Some(ev) = tail_events(&file, limit, kind) {
-        a.insert("events".into(), serde_json::to_value(ev).unwrap_or(Value::Array(Vec::new())));
+        a.insert("events".into(), serde_json::to_value(crate::transcript::wire::clip_page(ev)).unwrap_or(Value::Array(Vec::new())));
     }
     Some(a)
 }

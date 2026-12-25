@@ -178,13 +178,13 @@ T = {
  'd_req': ('Binários sem assinatura: no Windows, o SmartScreen avisa na primeira vez (Mais informações, Executar assim mesmo); no macOS, libere em Ajustes do Sistema, Privacidade e Segurança.',
            'Binaries are unsigned: on Windows, SmartScreen warns the first time (More info, Run anyway); on macOS, allow it in System Settings, Privacy &amp; Security.'),
  'close_h2': ('Traga seus agentes\npro mesmo hangar', 'Bring your agents\nunder one roof'),
- 'disclaimer': ('Ferramenta independente, licença AGPLv3. Não é afiliada nem endossada pela Anthropic, OpenAI, Google, Moonshot AI ou pelo projeto Pi.',
-                'Independent tool, AGPLv3 licensed. Not affiliated with or endorsed by Anthropic, OpenAI, Google, Moonshot AI or the Pi project.'),
+ 'disclaimer': ('Ferramenta independente, licença AGPLv3. Não é afiliada nem endossada pela Anthropic, OpenAI, Google, Moonshot AI nem pelos projetos Pi e OpenCode.',
+                'Independent tool, AGPLv3 licensed. Not affiliated with or endorsed by Anthropic, OpenAI, Google, Moonshot AI, or the Pi and OpenCode projects.'),
  'sponsored_by': ('Patrocinado por', 'Sponsored by'),
  'docs': ('Documentação', 'Docs'),
  'license': ('Licença', 'License'),
- 'description': ('Claude Code, Codex, Antigravity, Pi, omp e Kimi Code numa janela nativa e no celular. Open source, self-hosted.',
-                 'Claude Code, Codex, Antigravity, Pi, omp and Kimi Code in one native window and on your phone. Open source, self-hosted.'),
+ 'description': ('Claude Code, Codex, Antigravity, Pi, omp, Kimi Code e OpenCode numa janela nativa e no celular. Open source, self-hosted.',
+                 'Claude Code, Codex, Antigravity, Pi, omp, Kimi Code and OpenCode in one native window and on your phone. Open source, self-hosted.'),
  'cta_for': ('Baixar para', 'Download for'),
  'cta_phone': ('Usar no celular', 'Use it on your phone'),
  'selected': ('Selecionado', 'Selected'),
@@ -258,8 +258,8 @@ PHONE_CHIPS = (  # (ícone Lucide, pt, en)
     ("columns-2", "Diffs", "Diffs"),
 )
 
-AGENTS = (("claude", "Claude Code"), ("codex", "Codex"), ("antigravity", "Antigravity"), ("pi", "Pi"), ("omp", "omp"), ("kimi", "Kimi Code"))
-COMMANDS = {"claude": "claude", "codex": "codex", "antigravity": "agy", "pi": "pi", "omp": "omp", "kimi": "kimi"}
+AGENTS = (("claude", "Claude Code"), ("codex", "Codex"), ("antigravity", "Antigravity"), ("pi", "Pi"), ("omp", "omp"), ("kimi", "Kimi Code"), ("opencode", "OpenCode"))
+COMMANDS = {"claude": "claude", "codex": "codex", "antigravity": "agy", "pi": "pi", "omp": "omp", "kimi": "kimi", "opencode": "opencode"}
 
 DESKTOP, NOTEBOOK, SERVER = ("desktop", "desktop"), ("notebook", "notebook"), ("servidor", "server")
 SESSIONS = (  # (sessão, agente, estado, máquina); os estados são work, need e done
@@ -326,8 +326,8 @@ NEWS_CARDS = [  # (vídeo, altura dele com 520 px de largura, título pt/en, tex
 
 FAQ = [
     {"q": ("O que é o Hangar?", "What is Hangar?"),
-     "a": ("Um app de desktop e de celular para acompanhar e controlar os agentes de código que já rodam nas suas máquinas. Ele não é um agente novo: cada sessão é o CLI original (Claude Code, Codex, Antigravity, Pi, omp ou Kimi Code), e o Hangar lê a conversa e manda o que você digita.",
-           "A desktop and phone app to follow and steer the coding agents already running on your machines. It is not a new agent: each session is the original CLI (Claude Code, Codex, Antigravity, Pi, omp or Kimi Code), and Hangar reads the conversation and sends what you type.")},
+     "a": ("Um app de desktop e de celular para acompanhar e controlar os agentes de código que já rodam nas suas máquinas. Ele não é um agente novo: cada sessão é o CLI original (Claude Code, Codex, Antigravity, Pi, omp, Kimi Code ou OpenCode), e o Hangar lê a conversa e manda o que você digita.",
+           "A desktop and phone app to follow and steer the coding agents already running on your machines. It is not a new agent: each session is the original CLI (Claude Code, Codex, Antigravity, Pi, omp, Kimi Code or OpenCode), and Hangar reads the conversation and sends what you type.")},
     {"q": ("Preciso pagar ou ter outra assinatura?", "Do I need to pay or get another subscription?"),
      "a": ("Não. O Hangar é grátis e de código aberto, com licença AGPLv3. Os agentes usam as contas que você já tem em cada CLI, com os limites de cada uma.",
            "No. Hangar is free and open source, AGPLv3 licensed. The agents use the accounts you already have in each CLI, with each one's limits.")},

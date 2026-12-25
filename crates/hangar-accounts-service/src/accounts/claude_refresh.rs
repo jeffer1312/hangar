@@ -884,29 +884,37 @@ mod tests {
         drop(other);
     }
 
-    /// Renovação de verdade, presa no CLI: a sessão leva a conta e a renovação responde que cedeu.
+    /// Serviço com a conta `test` e uma CLI falsa em `root`; a credencial fica com o teste.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_running_renewal_yields_to_a_session() {
-        let temp = tempfile::tempdir().unwrap();
-        let account_home = temp.path().join(".claude-test");
-        let bin = temp.path().join("bin");
+    fn service_with_cli(root: &Path, script: &[u8]) -> (AccountService, Account) {
+        let account_home = root.join(".claude-test");
+        let bin = root.join("bin");
         fs::create_dir(&account_home).unwrap();
         fs::create_dir(&bin).unwrap();
-        fs::write(account_home.join(".credentials.json"),
-            json!({"claudeAiOauth":{"accessToken":"before","refreshToken":"refresh","expiresAt":1000}}).to_string()).unwrap();
-        // Caminho absoluto: o `PATH` da CLI é só esta pasta, e sem o `sleep` ela sairia antes de a sessão pedir a conta.
-        hangar_core::terminal_process::write_test_executable(&bin.join("claude"), b"#!/bin/sh\nexec /bin/sleep 30\n");
+        hangar_core::terminal_process::write_test_executable(&bin.join("claude"), script);
         let mut env = super::super::environment::AccountEnvironment::from_map(Default::default());
-        env.home = temp.path().into();
-        env.claude_base = temp.path().join(".claude");
-        env.codex_default = temp.path().join(".codex");
+        env.home = root.into();
+        env.claude_base = root.join(".claude");
+        env.codex_default = root.join(".codex");
         env.claude_fixed = format!("test:{}", account_home.display());
         env.base.insert("PATH".into(), bin.to_string_lossy().into_owned());
         // Sem o tmux da máquina: o resultado não pode depender do que roda nela.
         env.terminal_fixture = Some(Arc::new(|| Ok(String::new())));
         let service = AccountService::new(env);
         let account = service.claude_by_label("test").unwrap();
+        (service, account)
+    }
+
+    /// Renovação de verdade, presa no CLI: a sessão leva a conta e a renovação responde que cedeu.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_running_renewal_yields_to_a_session() {
+        let temp = tempfile::tempdir().unwrap();
+        // Caminho absoluto: o `PATH` da CLI é só esta pasta, e sem o `sleep` ela sairia antes de a sessão pedir a conta.
+        let (service, account) = service_with_cli(temp.path(), b"#!/bin/sh\nexec /bin/sleep 30\n");
+        let account_home = account.home.clone();
+        fs::write(account_home.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"before","refreshToken":"refresh","expiresAt":1000}}).to_string()).unwrap();
         let windows = WindowClient::with(Arc::new(super::super::claude_window::Refused));
         let runtime = Arc::new(crate::accounts::runtime::Idle);
         let key = AccountKey::new(Provider::Claude, &account_home).unwrap();
@@ -929,29 +937,17 @@ mod tests {
     #[tokio::test]
     async fn native_cli_renews_only_when_account_is_unused() {
         let temp = tempfile::tempdir().unwrap();
-        let account_home = temp.path().join(".claude-test");
-        let bin = temp.path().join("bin");
-        fs::create_dir(&account_home).unwrap();
-        fs::create_dir(&bin).unwrap();
+        let (service, account) = service_with_cli(
+            temp.path(),
+            b"#!/bin/sh\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"after\",\"refreshToken\":\"refresh\",\"expiresAt\":20000000000000}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n",
+        );
+        let account_home = account.home.clone();
         let old = json!({"claudeAiOauth":{"accessToken":"before","refreshToken":"refresh","expiresAt":1000}});
         fs::write(account_home.join(".credentials.json"), old.to_string()).unwrap();
-        let cli = bin.join("claude");
-        hangar_core::terminal_process::write_test_executable(&cli, b"#!/bin/sh\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"after\",\"refreshToken\":\"refresh\",\"expiresAt\":20000000000000}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n");
         // Uso de verdade: sidecar de sessão sem terminal na conta.
         let sidecars = temp.path().join(".hangar/claude-headless");
         fs::create_dir_all(&sidecars).unwrap();
         fs::write(sidecars.join("busy.json"), json!({"name":"busy","config_dir":account_home}).to_string()).unwrap();
-        let mut env = super::super::environment::AccountEnvironment::from_map(Default::default());
-        env.home = temp.path().into();
-        env.claude_base = temp.path().join(".claude");
-        env.codex_default = temp.path().join(".codex");
-        env.claude_fixed = format!("test:{}", account_home.display());
-        env.base
-            .insert("PATH".into(), bin.to_string_lossy().into_owned());
-        // Sem o tmux da máquina: o resultado não pode depender do que roda nela.
-        env.terminal_fixture = Some(Arc::new(|| Ok(String::new())));
-        let service = AccountService::new(env);
-        let account = service.claude_by_label("test").unwrap();
         let windows = WindowClient::with(Arc::new(super::super::claude_window::Refused));
         let runtime = Arc::new(crate::accounts::runtime::Idle);
         assert_eq!(
@@ -1021,11 +1017,10 @@ mod tests {
     #[tokio::test]
     async fn full_refresh_skips_cli_and_window_when_access_token_is_outside_cli_margin() {
         let temp = tempfile::tempdir().unwrap();
-        let account_home = temp.path().join(".claude-test");
-        let bin = temp.path().join("bin");
         let cli_ran = temp.path().join("cli-ran");
-        fs::create_dir(&account_home).unwrap();
-        fs::create_dir(&bin).unwrap();
+        let script = format!("#!/bin/sh\necho ran >> '{}'\nexit 0\n", cli_ran.display());
+        let (service, account) = service_with_cli(temp.path(), script.as_bytes());
+        let account_home = account.home.clone();
         let now_ms = now() * 1000.0;
         // Token ainda fora da margem em que o CLI renova.
         let fresh = json!({"claudeAiOauth":{
@@ -1035,17 +1030,6 @@ mod tests {
             "refreshTokenExpiresAt": now_ms + 7.0 * 86_400.0 * 1000.0
         }});
         fs::write(account_home.join(".credentials.json"), fresh.to_string()).unwrap();
-        let script = format!("#!/bin/sh\necho ran >> '{}'\nexit 0\n", cli_ran.display());
-        hangar_core::terminal_process::write_test_executable(&bin.join("claude"), script.as_bytes());
-        let mut env = super::super::environment::AccountEnvironment::from_map(Default::default());
-        env.home = temp.path().into();
-        env.claude_base = temp.path().join(".claude");
-        env.codex_default = temp.path().join(".codex");
-        env.claude_fixed = format!("test:{}", account_home.display());
-        env.base.insert("PATH".into(), bin.to_string_lossy().into_owned());
-        env.terminal_fixture = Some(Arc::new(|| Ok(String::new())));
-        let service = AccountService::new(env);
-        let account = service.claude_by_label("test").unwrap();
         let actions = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let windows = WindowClient::with(Arc::new(SpyWindows {
             actions: actions.clone(),
@@ -1207,24 +1191,11 @@ mod tests {
     #[tokio::test]
     async fn login_needed_refusal_records_once_per_credential_and_clears_on_new_login() {
         let temp = tempfile::tempdir().unwrap();
-        let account_home = temp.path().join(".claude-test");
-        let bin = temp.path().join("bin");
-        fs::create_dir(&account_home).unwrap();
-        fs::create_dir(&bin).unwrap();
-        let cli = bin.join("claude");
-        hangar_core::terminal_process::write_test_executable(
-            &cli,
+        let (service, account) = service_with_cli(
+            temp.path(),
             b"#!/bin/sh\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"after\",\"refreshToken\":\"refresh-new\",\"expiresAt\":20000000000000}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n",
         );
-        let mut env = super::super::environment::AccountEnvironment::from_map(Default::default());
-        env.home = temp.path().into();
-        env.claude_base = temp.path().join(".claude");
-        env.codex_default = temp.path().join(".codex");
-        env.claude_fixed = format!("test:{}", account_home.display());
-        env.base.insert("PATH".into(), bin.to_string_lossy().into_owned());
-        env.terminal_fixture = Some(Arc::new(|| Ok(String::new())));
-        let service = AccountService::new(env);
-        let account = service.claude_by_label("test").unwrap();
+        let account_home = account.home.clone();
         let key = AccountKey::new(Provider::Claude, &account_home).unwrap();
         let windows = WindowClient::with(Arc::new(super::super::claude_window::Refused));
         let runtime = Arc::new(crate::accounts::runtime::Idle);
@@ -1265,25 +1236,12 @@ mod tests {
     #[tokio::test]
     async fn renewal_whose_cli_clears_the_login_reports_it_as_lost() {
         let temp = tempfile::tempdir().unwrap();
-        let account_home = temp.path().join(".claude-test");
-        let bin = temp.path().join("bin");
-        fs::create_dir(&account_home).unwrap();
-        fs::create_dir(&bin).unwrap();
-        fs::write(account_home.join(".credentials.json"),
-            json!({"claudeAiOauth":{"accessToken":"before","refreshToken":"refresh","expiresAt":1000}}).to_string()).unwrap();
-        hangar_core::terminal_process::write_test_executable(
-            &bin.join("claude"),
+        let (service, account) = service_with_cli(
+            temp.path(),
             b"#!/bin/sh\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"\",\"refreshToken\":\"\",\"expiresAt\":0}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n",
         );
-        let mut env = super::super::environment::AccountEnvironment::from_map(Default::default());
-        env.home = temp.path().into();
-        env.claude_base = temp.path().join(".claude");
-        env.codex_default = temp.path().join(".codex");
-        env.claude_fixed = format!("test:{}", account_home.display());
-        env.base.insert("PATH".into(), bin.to_string_lossy().into_owned());
-        env.terminal_fixture = Some(Arc::new(|| Ok(String::new())));
-        let service = AccountService::new(env);
-        let account = service.claude_by_label("test").unwrap();
+        fs::write(account.home.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"before","refreshToken":"refresh","expiresAt":1000}}).to_string()).unwrap();
         let windows = WindowClient::with(Arc::new(super::super::claude_window::Refused));
         let runtime = Arc::new(crate::accounts::runtime::Idle);
         assert_eq!(service.refresh_claude(&account, windows, Some(runtime), true).await, Err("renovacao-falhou"));

@@ -44,7 +44,7 @@ impl Digest {
     pub fn observe(&mut self, event: &ChatEvent) {
         match event.kind {
             ChatKind::UserMsg => {
-                if let Some(text) = event.text.as_deref() { self.push(What::User, clean(text, USER_CHARS)); }
+                if let Some(text) = event.text.as_deref() { self.push(What::User, clean(&own_words(text), USER_CHARS)); }
             }
             ChatKind::ToolUse => {
                 let name = event.tool_name.as_deref().unwrap_or("ferramenta");
@@ -73,6 +73,13 @@ impl Digest {
     fn push(&mut self, what: What, text: String) {
         if !text.is_empty() { self.lines.push(Line { session: self.session.clone(), what, text }); }
     }
+}
+
+/// A mensagem sem o que ela só cita: texto colado, referência a outra conversa e bloco de código não são o dono falando.
+fn own_words(text: &str) -> std::borrow::Cow<'_, str> {
+    static QUOTED: LazyLock<Regex> = LazyLock::new(||
+        Regex::new(r"(?s)<pasted_content\b.*?(?:</pasted_content[^>]*>|\z)|<hangar-ref\b.*?(?:</hangar-ref>|\z)|```.*?(?:```|\z)|(?m:^[ \t]*>[^\n]*$)").unwrap());
+    QUOTED.replace_all(text, " ")
 }
 
 fn clean(text: &str, limit: usize) -> String {

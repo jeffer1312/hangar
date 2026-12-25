@@ -61,6 +61,29 @@ impl TestEnv {
             config,
         )
     }
+
+    async fn set_env(&self, id: &str, vars: &[(&str, &str)]) {
+        let env = vars
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), Zeroizing::new((*value).to_owned())))
+            .collect();
+        let secrets = IntegrationSecrets {
+            env,
+            ..IntegrationSecrets::default()
+        };
+        self.secrets.set(id, secrets).await.unwrap();
+    }
+
+    async fn set_access_token(&self, id: &str, access_token: &str) {
+        let secrets = IntegrationSecrets {
+            oauth: Some(OAuthTokens {
+                access_token: Zeroizing::new(access_token.to_owned()),
+                ..OAuthTokens::default()
+            }),
+            ..IntegrationSecrets::default()
+        };
+        self.secrets.set(id, secrets).await.unwrap();
+    }
 }
 
 fn fixture_bin() -> String {
@@ -163,6 +186,12 @@ async fn wait_until_pid_dead(pid: u32, deadline: Duration) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("processo {pid} ainda estava vivo após {:?}", deadline);
+}
+
+async fn dump_pid(manager: &McpClientManager, id: &str) -> u32 {
+    let dump = manager.call_tool(id, "dump_env", json!({})).await.unwrap();
+    let payload: Value = serde_json::from_str(&dump.text).unwrap();
+    payload["pid"].as_u64().unwrap() as u32
 }
 
 #[derive(Clone)]
@@ -369,60 +398,20 @@ async fn lazy_start_lists_tools_populates_cache_and_classifies_access() {
 
     // Fail-closed: ausência de readOnlyHint é tratada como escrita.
     let empty_allowed = BTreeSet::new();
-    assert_eq!(
-        classify_tool_access(
-            PermissionPolicy::ReadFreeAskWrite,
-            &empty_allowed,
-            Some(true),
-            "read_echo"
-        ),
-        ToolAccess::Read
-    );
-    assert_eq!(
-        classify_tool_access(
-            PermissionPolicy::ReadFreeAskWrite,
-            &empty_allowed,
-            Some(false),
-            "write_action"
-        ),
-        ToolAccess::AskWrite
-    );
-    assert_eq!(
-        classify_tool_access(
-            PermissionPolicy::ReadFreeAskWrite,
-            &empty_allowed,
-            None,
-            "unannotated_tool"
-        ),
-        ToolAccess::AskWrite
-    );
-    assert_eq!(
-        classify_tool_access(
-            PermissionPolicy::ReadOnly,
-            &empty_allowed,
-            None,
-            "unannotated_tool"
-        ),
-        ToolAccess::Blocked
-    );
-    assert_eq!(
-        classify_tool_access(
-            PermissionPolicy::ReadOnly,
-            &empty_allowed,
-            Some(true),
-            "read_echo"
-        ),
-        ToolAccess::Read
-    );
-    assert_eq!(
-        classify_tool_access(
-            PermissionPolicy::AllowAll,
-            &empty_allowed,
-            None,
-            "unannotated_tool"
-        ),
-        ToolAccess::AllowedAlways
-    );
+    for (policy, read_only, tool, expected) in [
+        (PermissionPolicy::ReadFreeAskWrite, Some(true), "read_echo", ToolAccess::Read),
+        (PermissionPolicy::ReadFreeAskWrite, Some(false), "write_action", ToolAccess::AskWrite),
+        (PermissionPolicy::ReadFreeAskWrite, None, "unannotated_tool", ToolAccess::AskWrite),
+        (PermissionPolicy::ReadOnly, None, "unannotated_tool", ToolAccess::Blocked),
+        (PermissionPolicy::ReadOnly, Some(true), "read_echo", ToolAccess::Read),
+        (PermissionPolicy::AllowAll, None, "unannotated_tool", ToolAccess::AllowedAlways),
+    ] {
+        assert_eq!(
+            classify_tool_access(policy, &empty_allowed, read_only, tool),
+            expected,
+            "{policy:?} com readOnlyHint {read_only:?} em {tool}"
+        );
+    }
 
     let summaries = env
         .tools_cache
@@ -555,13 +544,7 @@ async fn idle_ttl_terminates_stdio_process_and_respawns_on_next_call() {
         ..ClientConfig::default()
     });
 
-    let first = manager
-        .call_tool("idle-test", "dump_env", json!({}))
-        .await
-        .unwrap();
-    let pid1 = serde_json::from_str::<Value>(&first.text).unwrap()["pid"]
-        .as_u64()
-        .unwrap() as u32;
+    let pid1 = dump_pid(&manager, "idle-test").await;
     assert!(pid_alive(pid1).unwrap());
     assert_eq!(manager.running_ids(), vec!["idle-test".to_owned()]);
 
@@ -572,13 +555,7 @@ async fn idle_ttl_terminates_stdio_process_and_respawns_on_next_call() {
         "processo ocioso deveria encerrar"
     );
 
-    let second = manager
-        .call_tool("idle-test", "dump_env", json!({}))
-        .await
-        .unwrap();
-    let pid2 = serde_json::from_str::<Value>(&second.text).unwrap()["pid"]
-        .as_u64()
-        .unwrap() as u32;
+    let pid2 = dump_pid(&manager, "idle-test").await;
     assert_ne!(pid1, pid2, "nova chamada deve subir nova vida limpa");
     assert!(pid_alive(pid2).unwrap());
 
@@ -597,19 +574,11 @@ async fn call_timeout_kills_stuck_stdio_without_blocking_other_integrations() {
             vec!["FIXTURE_SLOW_STARTED_FILE".to_owned()],
         ))
         .unwrap();
-    env.secrets
-        .set(
-            "slow-int",
-            IntegrationSecrets {
-                env: BTreeMap::from([(
-                    "FIXTURE_SLOW_STARTED_FILE".to_owned(),
-                    Zeroizing::new(started_signal.display().to_string()),
-                )]),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_env(
+        "slow-int",
+        &[("FIXTURE_SLOW_STARTED_FILE", started_signal.to_str().unwrap())],
+    )
+    .await;
     env.registry
         .create(stdio_config("fast-int", PermissionPolicy::AllowAll, vec![]))
         .unwrap();
@@ -621,13 +590,7 @@ async fn call_timeout_kills_stuck_stdio_without_blocking_other_integrations() {
         ..ClientConfig::default()
     }));
 
-    let dump = manager
-        .call_tool("slow-int", "dump_env", json!({}))
-        .await
-        .unwrap();
-    let slow_pid = serde_json::from_str::<Value>(&dump.text).unwrap()["pid"]
-        .as_u64()
-        .unwrap() as u32;
+    let slow_pid = dump_pid(&manager, "slow-int").await;
     assert!(pid_alive(slow_pid).unwrap());
 
     // Subcaso A: independência entre integrações coordenada por arquivo-sinal.
@@ -643,25 +606,14 @@ async fn call_timeout_kills_stuck_stdio_without_blocking_other_integrations() {
         ))
         .unwrap();
     let gated_started = env._dir.path().join("gated_slow_started.flag");
-    env.secrets
-        .set(
-            "gated-slow",
-            IntegrationSecrets {
-                env: BTreeMap::from([
-                    (
-                        "FIXTURE_SLOW_STARTED_FILE".to_owned(),
-                        Zeroizing::new(gated_started.display().to_string()),
-                    ),
-                    (
-                        "FIXTURE_SLOW_RELEASE_FILE".to_owned(),
-                        Zeroizing::new(release_signal.display().to_string()),
-                    ),
-                ]),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_env(
+        "gated-slow",
+        &[
+            ("FIXTURE_SLOW_STARTED_FILE", gated_started.to_str().unwrap()),
+            ("FIXTURE_SLOW_RELEASE_FILE", release_signal.to_str().unwrap()),
+        ],
+    )
+    .await;
     let indep_manager = Arc::new(env.manager(ClientConfig {
         call_timeout: Duration::from_secs(5),
         exit_grace: Duration::from_millis(100),
@@ -732,26 +684,8 @@ async fn invalidate_and_shutdown_terminate_process_trees_immediately() {
         ..ClientConfig::default()
     });
 
-    let p1 = serde_json::from_str::<Value>(
-        &manager
-            .call_tool("int-1", "dump_env", json!({}))
-            .await
-            .unwrap()
-            .text,
-    )
-    .unwrap()["pid"]
-        .as_u64()
-        .unwrap() as u32;
-    let p2 = serde_json::from_str::<Value>(
-        &manager
-            .call_tool("int-2", "dump_env", json!({}))
-            .await
-            .unwrap()
-            .text,
-    )
-    .unwrap()["pid"]
-        .as_u64()
-        .unwrap() as u32;
+    let p1 = dump_pid(&manager, "int-1").await;
+    let p2 = dump_pid(&manager, "int-2").await;
     assert!(pid_alive(p1).unwrap() && pid_alive(p2).unwrap());
 
     manager.invalidate("int-1").await;
@@ -848,19 +782,7 @@ async fn remote_http_oauth_refreshes_once_on_401_and_returns_auth_expired_if_sti
     assert_eq!(refresher.calls.load(Ordering::SeqCst), 0);
 
     // Grava token expirado; primeiro 401 dispara refresh 1 vez e conclui a chamada com o novo token.
-    env.secrets
-        .set(
-            "http-oauth",
-            IntegrationSecrets {
-                oauth: Some(OAuthTokens {
-                    access_token: Zeroizing::new("token-expirado-v1".to_owned()),
-                    ..OAuthTokens::default()
-                }),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_access_token("http-oauth", "token-expirado-v1").await;
 
     let out = manager
         .call_tool("http-oauth", "read_echo", json!({"text": "oauth-ok"}))
@@ -920,19 +842,7 @@ async fn remote_http_oauth_handles_401_without_www_authenticate_header() {
             vec![],
         ))
         .unwrap();
-    env.secrets
-        .set(
-            "http-oauth-no-hdr",
-            IntegrationSecrets {
-                oauth: Some(OAuthTokens {
-                    access_token: Zeroizing::new("token-velho".to_owned()),
-                    ..OAuthTokens::default()
-                }),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_access_token("http-oauth-no-hdr", "token-velho").await;
 
     let refresher = Arc::new(MockRefresher {
         calls: AtomicUsize::new(0),
@@ -970,19 +880,7 @@ async fn list_tools_paginates_and_handles_disabled_tool_not_found_and_is_error()
     paginated.enabled = false;
     env.registry.create(paginated).unwrap();
 
-    env.secrets
-        .set(
-            "paginated",
-            IntegrationSecrets {
-                env: BTreeMap::from([(
-                    "FIXTURE_PAGINATE".to_owned(),
-                    Zeroizing::new("1".to_owned()),
-                )]),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_env("paginated", &[("FIXTURE_PAGINATE", "1")]).await;
 
     let manager = env.manager(ClientConfig {
         exit_grace: Duration::from_millis(100),
@@ -1050,19 +948,7 @@ async fn remote_http_oauth_refreshes_on_mid_session_401_and_requires_refresher()
             vec![],
         ))
         .unwrap();
-    env.secrets
-        .set(
-            "http-mid-401",
-            IntegrationSecrets {
-                oauth: Some(OAuthTokens {
-                    access_token: Zeroizing::new("token-inicial-v1".to_owned()),
-                    ..OAuthTokens::default()
-                }),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_access_token("http-mid-401", "token-inicial-v1").await;
 
     let refresher = Arc::new(MockRefresher {
         calls: AtomicUsize::new(0),
@@ -1139,19 +1025,7 @@ async fn concurrent_oauth_401_refreshes_once_without_cancelling_each_other() {
             vec![],
         ))
         .unwrap();
-    env.secrets
-        .set(
-            "http-concurrent-401",
-            IntegrationSecrets {
-                oauth: Some(OAuthTokens {
-                    access_token: Zeroizing::new("token-inicial-v1".to_owned()),
-                    ..OAuthTokens::default()
-                }),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_access_token("http-concurrent-401", "token-inicial-v1").await;
 
     let refresher = Arc::new(MockRefresher {
         calls: AtomicUsize::new(0),
@@ -1213,19 +1087,11 @@ async fn reaper_preserves_active_calls_and_invalidate_cancels_in_flight_call() {
             vec!["FIXTURE_SLOW_STARTED_FILE".to_owned()],
         ))
         .unwrap();
-    env.secrets
-        .set(
-            "active-race",
-            IntegrationSecrets {
-                env: BTreeMap::from([(
-                    "FIXTURE_SLOW_STARTED_FILE".to_owned(),
-                    Zeroizing::new(started_signal.display().to_string()),
-                )]),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_env(
+        "active-race",
+        &[("FIXTURE_SLOW_STARTED_FILE", started_signal.to_str().unwrap())],
+    )
+    .await;
 
     let manager = Arc::new(env.manager(ClientConfig {
         idle_ttl: Duration::from_millis(70),
@@ -1234,13 +1100,7 @@ async fn reaper_preserves_active_calls_and_invalidate_cancels_in_flight_call() {
         ..ClientConfig::default()
     }));
 
-    let dump = manager
-        .call_tool("active-race", "dump_env", json!({}))
-        .await
-        .unwrap();
-    let pid1 = serde_json::from_str::<Value>(&dump.text).unwrap()["pid"]
-        .as_u64()
-        .unwrap() as u32;
+    let pid1 = dump_pid(&manager, "active-race").await;
     assert!(pid_alive(pid1).unwrap());
 
     // Chamada mais longa que `idle_ttl`; o reaper não pode encerrar a sessão ativa.
@@ -1262,13 +1122,7 @@ async fn reaper_preserves_active_calls_and_invalidate_cancels_in_flight_call() {
 
     // Segunda fase: `invalidate` durante uma chamada em voo cancela a chamada e mata o processo filho.
     let _ = tokio::fs::remove_file(&started_signal).await;
-    let dump2 = manager
-        .call_tool("active-race", "dump_env", json!({}))
-        .await
-        .unwrap();
-    let pid2 = serde_json::from_str::<Value>(&dump2.text).unwrap()["pid"]
-        .as_u64()
-        .unwrap() as u32;
+    let pid2 = dump_pid(&manager, "active-race").await;
     assert!(pid_alive(pid2).unwrap());
 
     let m_call = manager.clone();
@@ -1311,25 +1165,14 @@ async fn connect_timeout_and_external_cancel_kill_hanging_stdio_init() {
             ],
         ))
         .unwrap();
-    env.secrets
-        .set(
-            "hang-init-timeout",
-            IntegrationSecrets {
-                env: BTreeMap::from([
-                    (
-                        "FIXTURE_HANG_INIT".to_owned(),
-                        Zeroizing::new("1".to_owned()),
-                    ),
-                    (
-                        "FIXTURE_PID_FILE".to_owned(),
-                        Zeroizing::new(pid_file_timeout.display().to_string()),
-                    ),
-                ]),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_env(
+        "hang-init-timeout",
+        &[
+            ("FIXTURE_HANG_INIT", "1"),
+            ("FIXTURE_PID_FILE", pid_file_timeout.to_str().unwrap()),
+        ],
+    )
+    .await;
 
     let timeout_manager = Arc::new(env.manager(ClientConfig {
         connect_timeout: Duration::from_millis(800),
@@ -1365,25 +1208,14 @@ async fn connect_timeout_and_external_cancel_kill_hanging_stdio_init() {
             ],
         ))
         .unwrap();
-    env.secrets
-        .set(
-            "hang-init-cancel",
-            IntegrationSecrets {
-                env: BTreeMap::from([
-                    (
-                        "FIXTURE_HANG_INIT".to_owned(),
-                        Zeroizing::new("1".to_owned()),
-                    ),
-                    (
-                        "FIXTURE_PID_FILE".to_owned(),
-                        Zeroizing::new(pid_file_cancel.display().to_string()),
-                    ),
-                ]),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_env(
+        "hang-init-cancel",
+        &[
+            ("FIXTURE_HANG_INIT", "1"),
+            ("FIXTURE_PID_FILE", pid_file_cancel.to_str().unwrap()),
+        ],
+    )
+    .await;
 
     let cancel_manager = env.manager(ClientConfig {
         connect_timeout: Duration::from_secs(10),
@@ -1451,19 +1283,7 @@ async fn rejects_reserved_http_headers_and_repeated_pagination_cursor() {
             vec!["FIXTURE_PAGINATE_LOOP".to_owned()],
         ))
         .unwrap();
-    env.secrets
-        .set(
-            "loop-cursor",
-            IntegrationSecrets {
-                env: BTreeMap::from([(
-                    "FIXTURE_PAGINATE_LOOP".to_owned(),
-                    Zeroizing::new("1".to_owned()),
-                )]),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_env("loop-cursor", &[("FIXTURE_PAGINATE_LOOP", "1")]).await;
 
     let manager = env.manager(ClientConfig {
         call_timeout: Duration::from_millis(300),
@@ -1540,19 +1360,7 @@ async fn concurrent_cold_oauth_401_deduplicates_refresh_and_rejects_blank_token(
             vec![],
         ))
         .unwrap();
-    env.secrets
-        .set(
-            "http-cold-401",
-            IntegrationSecrets {
-                oauth: Some(OAuthTokens {
-                    access_token: Zeroizing::new("token-expirado-v1".to_owned()),
-                    ..OAuthTokens::default()
-                }),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_access_token("http-cold-401", "token-expirado-v1").await;
 
     let refresher = Arc::new(SyncColdRefresher {
         calls: AtomicUsize::new(0),
@@ -1749,19 +1557,7 @@ async fn oauth_refresh_discards_token_if_integration_target_changed_during_refre
             vec![],
         ))
         .unwrap();
-    env.secrets
-        .set(
-            "oauth-target-switch",
-            IntegrationSecrets {
-                oauth: Some(OAuthTokens {
-                    access_token: Zeroizing::new("token-expirado-a".to_owned()),
-                    ..OAuthTokens::default()
-                }),
-                ..IntegrationSecrets::default()
-            },
-        )
-        .await
-        .unwrap();
+    env.set_access_token("oauth-target-switch", "token-expirado-a").await;
 
     let refresher = Arc::new(TargetSwitchRefresher {
         registry: env.registry.clone(),

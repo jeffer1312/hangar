@@ -1015,113 +1015,6 @@ mod tests {
         assert_eq!(delta_count, QUEUE_LIMIT, "exatamente QUEUE_LIMIT content_block_delta devem passar");
     }
 
-    struct StalledStdin {
-        entered: Arc<Notify>,
-        release: Arc<std::sync::atomic::AtomicBool>,
-        notified: bool,
-        written: Arc<Mutex<Vec<u8>>>,
-    }
-
-    impl AsyncWrite for StalledStdin {
-        fn poll_write(
-            mut self: std::pin::Pin<&mut Self>,
-            _cx: &mut std::task::Context<'_>,
-            buf: &[u8],
-        ) -> std::task::Poll<io::Result<usize>> {
-            if !self.release.load(Ordering::Acquire) {
-                if !self.notified {
-                    self.notified = true;
-                    self.entered.notify_one();
-                }
-                return std::task::Poll::Pending;
-            }
-            self.written.lock().unwrap().extend_from_slice(buf);
-            std::task::Poll::Ready(Ok(buf.len()))
-        }
-        fn poll_flush(self: std::pin::Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
-            std::task::Poll::Ready(Ok(()))
-        }
-        fn poll_shutdown(self: std::pin::Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
-            std::task::Poll::Ready(Ok(()))
-        }
-    }
-
-    #[tokio::test]
-    async fn reconnect_does_not_deadlock_while_old_client_is_blocked_writing_stdin() {
-        let entered = Arc::new(Notify::new());
-        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let written = Arc::new(Mutex::new(Vec::new()));
-        let stalled = StalledStdin {
-            entered: entered.clone(),
-            release: release.clone(),
-            notified: false,
-            written: written.clone(),
-        };
-        let inner = Arc::new(Inner {
-            state: Mutex::new(State::default()),
-            stdin: tokio::sync::Mutex::new(Some(StdinState::new(Box::new(stalled)))),
-            delivered: Notify::new(),
-            token: Some("tok".into()),
-            pid: 42,
-        });
-
-        // Cliente 1 conecta, lê snapshot e dispara uma escrita que trava no stdin.
-        let (mut c1_client, c1_server) = tokio::io::duplex(4096);
-        let t1 = tokio::spawn(serve_client(inner.clone(), c1_server));
-        c1_client.write_all(b"tok\n").await.unwrap();
-        let (c1_r, mut c1_w) = tokio::io::split(c1_client);
-        let mut c1_r = BufReader::new(c1_r);
-        let snap1 = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c1_r, protocol::MAX_FRAME))
-            .await.unwrap().unwrap();
-        assert!(matches!(snap1, Some(Frame::Line(_))));
-        let cmd = serde_json::json!({"type":"cano_input","operation_id":"op-stuck","frame":"{\"type\":\"user\"}"});
-        c1_w.write_all(format!("{cmd}\n").as_bytes()).await.unwrap();
-        // Aguarda sinal determinístico de que cliente 1 está segurando inner.stdin dentro de poll_write.
-        tokio::time::timeout(Duration::from_secs(5), entered.notified()).await.unwrap();
-
-        // Cliente 2 reconecta: deve receber o snapshot sem deadlock e assumir o stdin limpo.
-        let (mut c2_client, c2_server) = tokio::io::duplex(4096);
-        let t2 = tokio::spawn(serve_client(inner.clone(), c2_server));
-        c2_client.write_all(b"tok\n").await.unwrap();
-        let (c2_r, mut c2_w) = tokio::io::split(c2_client);
-        let mut c2_r = BufReader::new(c2_r);
-        let snap2 = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c2_r, protocol::MAX_FRAME))
-            .await
-            .expect("reconexão não pode dar deadlock com cliente antigo preso no stdin")
-            .unwrap();
-        assert!(matches!(snap2, Some(Frame::Line(_))), "cliente novo deve receber snapshot");
-
-        // Libera o pipe para o cliente 2 e valida o comportamento por plataforma:
-        // - Unix: o lock foi solto com 0 bytes escritos e o cliente 2 escreve normalmente (`written`).
-        // - Windows: a interrupção de escrita já iniciada em Blocking<File> invalida o pipe (`not_written`).
-        release.store(true, Ordering::Release);
-        let cmd2 = serde_json::json!({"type":"cano_input","operation_id":"op-new","frame":"{\"type\":\"user\",\"ok\":true}"});
-        c2_w.write_all(format!("{cmd2}\n").as_bytes()).await.unwrap();
-        let ack = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c2_r, protocol::MAX_FRAME))
-            .await.unwrap().unwrap();
-        let Some(Frame::Line(ack_bytes)) = ack else { panic!("esperava cano_input_ack") };
-        let ack_json: serde_json::Value = serde_json::from_slice(&ack_bytes).unwrap();
-        assert_eq!(ack_json["type"], "cano_input_ack");
-        assert_eq!(ack_json["operation_id"], "op-new");
-        #[cfg(unix)]
-        {
-            assert_eq!(ack_json["outcome"], "written");
-            assert_eq!(String::from_utf8(written.lock().unwrap().clone()).unwrap(), "{\"type\":\"user\",\"ok\":true}\n");
-        }
-        #[cfg(not(unix))]
-        {
-            assert_eq!(ack_json["outcome"], "not_written");
-            assert!(inner.stdin.lock().await.is_none(), "no Windows, takeover interrompido invalida o pipe");
-        }
-
-        drop(c2_w);
-        drop(c2_r);
-        drop(c1_w);
-        drop(c1_r);
-        let _ = tokio::time::timeout(Duration::from_secs(5), t1).await;
-        let _ = tokio::time::timeout(Duration::from_secs(5), t2).await;
-    }
-
     struct PartialThenStalledStdin {
         first_chunk: usize,
         entered_stall: Arc<Notify>,
@@ -1160,6 +1053,87 @@ mod tests {
         }
     }
 
+    /// Liga um cliente ao cano e devolve a tarefa, as duas pontas e o retrato recebido.
+    async fn connect_client(inner: &Arc<Inner>) -> (
+        tokio::task::JoinHandle<()>,
+        BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+        tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        Vec<u8>,
+    ) {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let task = tokio::spawn(serve_client(inner.clone(), server));
+        client.write_all(b"tok\n").await.unwrap();
+        let (reader, writer) = tokio::io::split(client);
+        let mut reader = BufReader::new(reader);
+        let snapshot = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut reader, protocol::MAX_FRAME))
+            .await
+            .expect("reconexão não pode dar deadlock com cliente antigo preso no stdin")
+            .unwrap();
+        let Some(Frame::Line(snapshot)) = snapshot else { panic!("cliente novo deve receber snapshot") };
+        (task, reader, writer, snapshot)
+    }
+
+    #[tokio::test]
+    async fn reconnect_does_not_deadlock_while_old_client_is_blocked_writing_stdin() {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let stalled = PartialThenStalledStdin {
+            first_chunk: 0,
+            entered_stall: entered.clone(),
+            release: release.clone(),
+            notified: false,
+            written: written.clone(),
+        };
+        let inner = Arc::new(Inner {
+            state: Mutex::new(State::default()),
+            stdin: tokio::sync::Mutex::new(Some(StdinState::new(Box::new(stalled)))),
+            delivered: Notify::new(),
+            token: Some("tok".into()),
+            pid: 42,
+        });
+
+        // Cliente 1 conecta, lê snapshot e dispara uma escrita que trava no stdin.
+        let (t1, c1_r, mut c1_w, _) = connect_client(&inner).await;
+        let cmd = serde_json::json!({"type":"cano_input","operation_id":"op-stuck","frame":"{\"type\":\"user\"}"});
+        c1_w.write_all(format!("{cmd}\n").as_bytes()).await.unwrap();
+        // Aguarda sinal determinístico de que cliente 1 está segurando inner.stdin dentro de poll_write.
+        tokio::time::timeout(Duration::from_secs(5), entered.notified()).await.unwrap();
+
+        // Cliente 2 reconecta: deve receber o snapshot sem deadlock e assumir o stdin limpo.
+        let (t2, mut c2_r, mut c2_w, _) = connect_client(&inner).await;
+
+        // Libera o pipe para o cliente 2 e valida o comportamento por plataforma:
+        // - Unix: o lock foi solto com 0 bytes escritos e o cliente 2 escreve normalmente (`written`).
+        // - Windows: a interrupção de escrita já iniciada em Blocking<File> invalida o pipe (`not_written`).
+        release.store(true, Ordering::Release);
+        let cmd2 = serde_json::json!({"type":"cano_input","operation_id":"op-new","frame":"{\"type\":\"user\",\"ok\":true}"});
+        c2_w.write_all(format!("{cmd2}\n").as_bytes()).await.unwrap();
+        let ack = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c2_r, protocol::MAX_FRAME))
+            .await.unwrap().unwrap();
+        let Some(Frame::Line(ack_bytes)) = ack else { panic!("esperava cano_input_ack") };
+        let ack_json: serde_json::Value = serde_json::from_slice(&ack_bytes).unwrap();
+        assert_eq!(ack_json["type"], "cano_input_ack");
+        assert_eq!(ack_json["operation_id"], "op-new");
+        #[cfg(unix)]
+        {
+            assert_eq!(ack_json["outcome"], "written");
+            assert_eq!(String::from_utf8(written.lock().unwrap().clone()).unwrap(), "{\"type\":\"user\",\"ok\":true}\n");
+        }
+        #[cfg(not(unix))]
+        {
+            assert_eq!(ack_json["outcome"], "not_written");
+            assert!(inner.stdin.lock().await.is_none(), "no Windows, takeover interrompido invalida o pipe");
+        }
+
+        drop(c2_w);
+        drop(c2_r);
+        drop(c1_w);
+        drop(c1_r);
+        let _ = tokio::time::timeout(Duration::from_secs(5), t1).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), t2).await;
+    }
+
     #[tokio::test]
     async fn partial_write_interrupted_on_reconnect_preserves_ndjson_framing() {
         let entered = Arc::new(Notify::new());
@@ -1184,25 +1158,14 @@ mod tests {
             pid: 42,
         });
 
-        let (mut c1_client, c1_server) = tokio::io::duplex(4096);
-        let t1 = tokio::spawn(serve_client(inner.clone(), c1_server));
-        c1_client.write_all(b"tok\n").await.unwrap();
-        let (c1_r, mut c1_w) = tokio::io::split(c1_client);
-        let mut c1_r = BufReader::new(c1_r);
-        let _ = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c1_r, protocol::MAX_FRAME)).await.unwrap().unwrap();
+        let (t1, c1_r, mut c1_w, _) = connect_client(&inner).await;
         let resp_frame = r#"{"type":"control_response","response":{"subtype":"success","request_id":"perm-1","response":{}}}"#;
         let cmd1 = serde_json::json!({"type":"cano_input","operation_id":"op-1","frame":resp_frame});
         c1_w.write_all(format!("{cmd1}\n").as_bytes()).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), entered.notified()).await.unwrap();
 
         // Cliente 2 assume durante escrita parcial travada: a permissão ainda NÃO foi respondida por inteiro.
-        let (mut c2_client, c2_server) = tokio::io::duplex(4096);
-        let t2 = tokio::spawn(serve_client(inner.clone(), c2_server));
-        c2_client.write_all(b"tok\n").await.unwrap();
-        let (c2_r, mut c2_w) = tokio::io::split(c2_client);
-        let mut c2_r = BufReader::new(c2_r);
-        let snap2 = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c2_r, protocol::MAX_FRAME)).await.unwrap().unwrap();
-        let Some(Frame::Line(snap2_bytes)) = snap2 else { panic!("esperava snapshot") };
+        let (t2, mut c2_r, mut c2_w, snap2_bytes) = connect_client(&inner).await;
         let snap2_json: serde_json::Value = serde_json::from_slice(&snap2_bytes).unwrap();
         assert_eq!(snap2_json["pendentes"].as_array().map(Vec::len), Some(1),
             "permissão não pode ser marcada como respondida antes da cauda drenar");

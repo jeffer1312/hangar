@@ -1,10 +1,13 @@
+mod common;
+
+use common::{Fixture, has};
 use futures_util::future::BoxFuture;
 use hangar_codex_account_sync::{ConfigPlan, Native, Paths, prepare};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 #[derive(Default)]
@@ -113,52 +116,6 @@ impl Native for Admin {
         1000.0
     }
 }
-struct Fixture {
-    _root: tempfile::TempDir,
-    source: PathBuf,
-    target: PathBuf,
-}
-impl Fixture {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let source = root.path().join(".codex");
-        let target = root.path().join(".codex-account");
-        fs::create_dir(&source).unwrap();
-        fs::create_dir(&target).unwrap();
-        Self {
-            _root: root,
-            source,
-            target,
-        }
-    }
-    fn paths(&self) -> Paths<'_> {
-        Paths {
-            home: self._root.path(),
-            source: &self.source,
-            destination: &self.target,
-        }
-    }
-    fn source(&self, name: &str, content: &str) {
-        let path = self.source.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-    fn target(&self, name: &str, content: &str) {
-        let path = self.target.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-    fn config(&self) -> Value {
-        toml::from_str(&fs::read_to_string(self.target.join("config.toml")).unwrap()).unwrap()
-    }
-}
-fn has(result: &Value, code: &str) -> bool {
-    result["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|issue| issue["code"] == code)
-}
 
 #[tokio::test]
 async fn changed_source_keeps_ownership_of_written_config_profiles_resources_and_plugins() {
@@ -180,7 +137,7 @@ async fn changed_source_keeps_ownership_of_written_config_profiles_resources_and
     assert!(has(&first, "codex_account_changed_during_prepare"));
     assert_eq!(admin.installed.get("sample"), Some(&true));
     assert_eq!(
-        fs::read_to_string(f.target.join("skills/shared/SKILL.md")).unwrap(),
+        fs::read_to_string(f.destination.join("skills/shared/SKILL.md")).unwrap(),
         "first"
     );
 
@@ -191,15 +148,15 @@ async fn changed_source_keeps_ownership_of_written_config_profiles_resources_and
 
     assert_eq!(second["status"], "ready", "{second}");
     assert!(!has(&second, "codex_account_resource_conflict"));
-    assert_eq!(f.config()["model"], "second");
-    assert!(f.config().get("personality").is_none());
-    assert!(!f.target.join("work.config.toml").exists());
+    assert_eq!(f.config("config.toml")["model"], "second");
+    assert!(f.config("config.toml").get("personality").is_none());
+    assert!(!f.destination.join("work.config.toml").exists());
     assert_eq!(
-        fs::read_to_string(f.target.join("skills/shared/SKILL.md")).unwrap(),
+        fs::read_to_string(f.destination.join("skills/shared/SKILL.md")).unwrap(),
         "second"
     );
     assert_eq!(
-        fs::read_to_string(f.target.join("skills/personal/SKILL.md")).unwrap(),
+        fs::read_to_string(f.destination.join("skills/personal/SKILL.md")).unwrap(),
         "personal"
     );
     assert_eq!(admin.installed.get("sample"), Some(&false));
@@ -221,8 +178,8 @@ async fn native_failure_after_resource_copy_keeps_ownership_for_the_next_removal
     let first = prepare(f.paths(), false, false, &mut admin).await;
     assert_eq!(first["status"], "error");
     assert!(has(&first, "codex_account_prepare_failed"));
-    assert!(f.target.join("work.config.toml").is_file());
-    assert!(f.target.join("skills/shared/SKILL.md").is_file());
+    assert!(f.destination.join("work.config.toml").is_file());
+    assert!(f.destination.join("skills/shared/SKILL.md").is_file());
 
     f.source("config.toml", "");
     fs::remove_file(f.source.join("work.config.toml")).unwrap();
@@ -230,9 +187,9 @@ async fn native_failure_after_resource_copy_keeps_ownership_for_the_next_removal
     let second = prepare(f.paths(), false, false, &mut admin).await;
 
     assert_eq!(second["status"], "ready", "{second}");
-    assert!(f.config().get("personality").is_none());
-    assert!(!f.target.join("work.config.toml").exists());
-    assert!(!f.target.join("skills/shared/SKILL.md").exists());
+    assert!(f.config("config.toml").get("personality").is_none());
+    assert!(!f.destination.join("work.config.toml").exists());
+    assert!(!f.destination.join("skills/shared/SKILL.md").exists());
 }
 
 #[tokio::test]
@@ -247,8 +204,8 @@ async fn later_profile_failure_keeps_the_manifest_of_the_earlier_written_profile
     };
     let first = prepare(f.paths(), false, false, &mut admin).await;
     assert_eq!(first["status"], "error");
-    assert!(f.target.join("a.config.toml").is_file());
-    assert!(!f.target.join("z.config.toml").exists());
+    assert!(f.destination.join("a.config.toml").is_file());
+    assert!(!f.destination.join("z.config.toml").exists());
 
     f.source("config.toml", "");
     fs::remove_file(f.source.join("a.config.toml")).unwrap();
@@ -256,6 +213,6 @@ async fn later_profile_failure_keeps_the_manifest_of_the_earlier_written_profile
     let second = prepare(f.paths(), false, false, &mut admin).await;
 
     assert_eq!(second["status"], "ready", "{second}");
-    assert!(f.config().get("personality").is_none());
-    assert!(!f.target.join("a.config.toml").exists());
+    assert!(f.config("config.toml").get("personality").is_none());
+    assert!(!f.destination.join("a.config.toml").exists());
 }

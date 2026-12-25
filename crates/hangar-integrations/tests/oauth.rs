@@ -11,14 +11,14 @@ use axum::extract::{Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{MethodRouter, get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hangar_integrations::{
     AuthConfig, ClientConfig, IntegrationConfig, IntegrationRegistry, IntegrationSecrets,
     IntegrationStatus, IntegrationUpdate, McpClientManager, MemoryKeyStore, OAUTH_CALLBACK_PATH,
-    OAuthError, OAuthManager, OAuthOrigin, OAuthStartInput, OAuthStartOutcome, OAuthTokens,
-    BuiltinApi, BuiltinService, ClientError, HangarAppOAuth, PermissionPolicy, PresetAuthKind, SecretStore, TokenRefresher, ToolsCache, Transport, brand_for, catalog, catalog_for_port,
+    OAuthCallbackResult, OAuthError, OAuthManager, OAuthOrigin, OAuthStartInput, OAuthStartOutcome,
+    OAuthTokens, BuiltinApi, BuiltinService, ClientError, HangarAppOAuth, PermissionPolicy, PresetAuthKind, SecretStore, TokenRefresher, ToolsCache, Transport, brand_for, catalog, catalog_for_port,
     compute_status, find_preset,
 };
 use ring::digest::{SHA256, digest};
@@ -718,6 +718,66 @@ async fn simulate_browser_authorize(authorize_url: &str) -> (String, String) {
     )
 }
 
+async fn start_desktop(oauth: &OAuthManager, id: &str) -> String {
+    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth
+        .start(id, start_input(OAuthOrigin::Desktop))
+        .await
+        .unwrap()
+    else {
+        panic!("esperava OpenUrl no desktop para {id}");
+    };
+    authorize_url
+}
+
+async fn finish_login(
+    oauth: &OAuthManager,
+    authorize_url: &str,
+) -> Result<OAuthCallbackResult, OAuthError> {
+    let (code, state_param) = simulate_browser_authorize(authorize_url).await;
+    oauth
+        .handle_callback(&state_param, Some(&code), None, None)
+        .await
+}
+
+fn json_route<S: Clone + Send + Sync + 'static>(value: Value) -> MethodRouter<S> {
+    get(move || async move { json_response(StatusCode::OK, value) })
+}
+
+fn prm_route<S: Clone + Send + Sync + 'static>(base_url: &str) -> MethodRouter<S> {
+    json_route(json!({
+        "resource": format!("{base_url}/mcp"),
+        "authorization_servers": [base_url]
+    }))
+}
+
+fn server_metadata_route<S: Clone + Send + Sync + 'static>(
+    base_url: &str,
+    with_registration: bool,
+) -> MethodRouter<S> {
+    let mut metadata = json!({
+        "issuer": base_url,
+        "authorization_endpoint": format!("{base_url}/authorize"),
+        "token_endpoint": format!("{base_url}/token")
+    });
+    if with_registration {
+        metadata["registration_endpoint"] = json!(format!("{base_url}/register"));
+    }
+    json_route(metadata)
+}
+
+fn authorize_route<S: Clone + Send + Sync + 'static>(code: &'static str) -> MethodRouter<S> {
+    get(move |Query(params): Query<HashMap<String, String>>| async move {
+        let redirect_uri = params.get("redirect_uri").cloned().unwrap_or_default();
+        let state_param = params.get("state").cloned().unwrap_or_default();
+        let location = format!("{redirect_uri}?code={code}&state={state_param}");
+        Response::builder()
+            .status(StatusCode::FOUND)
+            .header(header::LOCATION, location)
+            .body(Body::empty())
+            .unwrap()
+    })
+}
+
 fn query_params(url: &str) -> HashMap<String, String> {
     let query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
     form_urlencoded::parse(query.as_bytes())
@@ -1187,15 +1247,7 @@ async fn dcr_pkce_s256_full_flow_persists_tokens_and_reuses_client_registration(
 
     let oauth = env.oauth_manager();
     let started = oauth
-        .start(
-            "notion-work",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
+        .start("notion-work", start_input(OAuthOrigin::Desktop))
         .await
         .expect("start DCR deve suceder");
 
@@ -1223,9 +1275,7 @@ async fn dcr_pkce_s256_full_flow_persists_tokens_and_reuses_client_registration(
         "client_secret nunca pode vazar na authorize_url"
     );
 
-    let (code, state_param) = simulate_browser_authorize(&authorize_url).await;
-    let callback = oauth
-        .handle_callback(&state_param, Some(&code), None, None)
+    let callback = finish_login(&oauth, &authorize_url)
         .await
         .expect("callback deve trocar code por tokens validando PKCE");
     assert_eq!(callback.integration_id, "notion-work");
@@ -1254,15 +1304,7 @@ async fn dcr_pkce_s256_full_flow_persists_tokens_and_reuses_client_registration(
 
     // Segundo start com mesma porta e token_endpoint reutiliza client DCR sem novo /register.
     let started_again = oauth
-        .start(
-            "notion-work",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
+        .start("notion-work", start_input(OAuthOrigin::Desktop))
         .await
         .expect("reconectar deve reutilizar client registrado");
     assert!(matches!(started_again, OAuthStartOutcome::OpenUrl { .. }));
@@ -1321,11 +1363,7 @@ async fn cimd_uses_client_id_metadata_url_without_calling_dcr_register() {
     let params = query_params(&authorize_url);
     assert_eq!(params.get("client_id").map(String::as_str), Some(cimd_url));
 
-    let (code, state_param) = simulate_browser_authorize(&authorize_url).await;
-    let res = oauth
-        .handle_callback(&state_param, Some(&code), None, None)
-        .await
-        .expect("callback CIMD deve concluir");
+    let res = finish_login(&oauth, &authorize_url).await.expect("callback CIMD deve concluir");
     assert_eq!(res.status, IntegrationStatus::Ready);
 
     server_handle.abort();
@@ -1369,15 +1407,7 @@ async fn manual_client_google_sends_client_secret_on_token_exchange_never_in_aut
 
     let oauth = env.oauth_manager();
     let started = oauth
-        .start(
-            "gmail-pessoal",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
+        .start("gmail-pessoal", start_input(OAuthOrigin::Desktop))
         .await
         .expect("manual client deve montar authorize_url");
 
@@ -1398,9 +1428,7 @@ async fn manual_client_google_sends_client_secret_on_token_exchange_never_in_aut
         Some("https://www.googleapis.com/auth/gmail.readonly")
     );
 
-    let (code, state_param) = simulate_browser_authorize(&authorize_url).await;
-    let res = oauth
-        .handle_callback(&state_param, Some(&code), None, None)
+    let res = finish_login(&oauth, &authorize_url)
         .await
         .expect("callback deve validar client_secret no /token");
     assert_eq!(res.status, IntegrationStatus::Ready);
@@ -1595,21 +1623,7 @@ async fn state_security_single_use_entropy_expiry_and_provider_error() {
         .unwrap();
 
     let oauth = env.oauth_manager();
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth
-        .start(
-            "sec-test",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let authorize_url = start_desktop(&oauth, "sec-test").await;
 
     let state_param = query_params(&authorize_url).remove("state").unwrap();
     // Base64url sem padding mantém comprimento fixo para a entropia esperada.
@@ -1654,24 +1668,7 @@ async fn state_security_single_use_entropy_expiry_and_provider_error() {
     );
 
     // Replay após sucesso também falha com InvalidState.
-    let OAuthStartOutcome::OpenUrl {
-        authorize_url: auth2,
-        ..
-    } = oauth
-        .start(
-            "sec-test",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let auth2 = start_desktop(&oauth, "sec-test").await;
     let (code2, state2) = simulate_browser_authorize(&auth2).await;
     oauth
         .handle_callback(&state2, Some(&code2), None, None)
@@ -1687,24 +1684,7 @@ async fn state_security_single_use_entropy_expiry_and_provider_error() {
     // State expirado (TTL = ZERO no gerenciador de teste, sem sleep frágil).
     let expired_mgr =
         OAuthManager::new(env.registry.clone(), env.secrets.clone()).with_state_ttl(Duration::ZERO);
-    let OAuthStartOutcome::OpenUrl {
-        authorize_url: auth3,
-        ..
-    } = expired_mgr
-        .start(
-            "sec-test",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let auth3 = start_desktop(&expired_mgr, "sec-test").await;
     let state3 = query_params(&auth3).remove("state").unwrap();
     assert_eq!(
         expired_mgr
@@ -1735,26 +1715,8 @@ async fn concurrent_refresh_mcp_401_retry_and_invalid_grant_reconnect_flow() {
     env.registry.create(cfg.clone()).unwrap();
 
     let oauth = env.oauth_manager();
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth
-        .start(
-            "figma-rot",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
-    let (code, state_param) = simulate_browser_authorize(&authorize_url).await;
-    oauth
-        .handle_callback(&state_param, Some(&code), None, None)
-        .await
-        .unwrap();
+    let authorize_url = start_desktop(&oauth, "figma-rot").await;
+    finish_login(&oauth, &authorize_url).await.unwrap();
     // Temos access-token-v1 e refresh-token-v1.
 
     // Parte 1: duas chamadas simultâneas a refresh_access_token com refresh_token rotativo.
@@ -1865,29 +1827,8 @@ async fn concurrent_refresh_mcp_401_retry_and_invalid_grant_reconnect_flow() {
     server_state
         .force_invalid_grant
         .store(false, Ordering::SeqCst);
-    let OAuthStartOutcome::OpenUrl {
-        authorize_url: recon_url,
-        ..
-    } = oauth
-        .start(
-            "figma-rot",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl na reconexão");
-    };
-    let (code_rec, state_rec) = simulate_browser_authorize(&recon_url).await;
-    let rec_res = oauth
-        .handle_callback(&state_rec, Some(&code_rec), None, None)
-        .await
-        .unwrap();
+    let recon_url = start_desktop(&oauth, "figma-rot").await;
+    let rec_res = finish_login(&oauth, &recon_url).await.unwrap();
     assert_eq!(rec_res.status, IntegrationStatus::Ready);
     let restored = env.secrets.get("figma-rot").await.unwrap().unwrap();
     assert!(!restored.oauth.as_ref().unwrap().auth_expired);
@@ -1946,15 +1887,7 @@ async fn discovery_without_rfc9728_falls_back_to_origin_and_guides_when_dcr_abse
 
     let oauth = env.oauth_manager();
     let err = oauth
-        .start(
-            "no-dcr",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
+        .start("no-dcr", start_input(OAuthOrigin::Desktop))
         .await
         .expect_err("sem DCR e sem CIMD deve orientar oauth_manual_client");
     match err {
@@ -2006,11 +1939,7 @@ async fn refresh_preserves_non_rotating_token_marks_missing_rt_expired_and_redac
     else {
         panic!("esperava OpenUrl");
     };
-    let (code, state_param) = simulate_browser_authorize(&authorize_url).await;
-    oauth
-        .handle_callback(&state_param, Some(&code), None, None)
-        .await
-        .unwrap();
+    finish_login(&oauth, &authorize_url).await.unwrap();
 
     // Refresh não rotativo após CIMD preserva o refresh_token inicial e atualiza access_token.
     let tok2 = oauth.refresh_access_token("non-rot").await.unwrap();
@@ -2030,35 +1959,14 @@ async fn refresh_preserves_non_rotating_token_marks_missing_rt_expired_and_redac
     );
 
     // Reconectar sem cimd_client_id_url não reutiliza URL CIMD como DCR; faz DCR real.
-    let OAuthStartOutcome::OpenUrl {
-        authorize_url: dcr_url,
-        ..
-    } = oauth
-        .start(
-            "non-rot",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let dcr_url = start_desktop(&oauth, "non-rot").await;
     assert_eq!(server_state.register_calls.load(Ordering::SeqCst), 1);
 
     // Login que não retorna refresh_token -> tentativa de refresh marca auth_expired = true.
     server_state
         .omit_refresh_token_on_issue
         .store(true, Ordering::SeqCst);
-    let (code2, state2) = simulate_browser_authorize(&dcr_url).await;
-    oauth
-        .handle_callback(&state2, Some(&code2), None, None)
-        .await
-        .unwrap();
+    finish_login(&oauth, &dcr_url).await.unwrap();
     let err_no_rt = oauth.refresh_access_token("non-rot").await.unwrap_err();
     assert!(matches!(err_no_rt, OAuthError::InvalidGrant(_)));
     let expired = env.secrets.get("non-rot").await.unwrap().unwrap();
@@ -2092,24 +2000,7 @@ async fn refresh_preserves_non_rotating_token_marks_missing_rt_expired_and_redac
         )
         .await
         .unwrap();
-    let OAuthStartOutcome::OpenUrl {
-        authorize_url: leak_auth_url,
-        ..
-    } = oauth
-        .start(
-            "leak-check",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let leak_auth_url = start_desktop(&oauth, "leak-check").await;
     let leak_state = query_params(&leak_auth_url).remove("state").unwrap();
     let err = oauth
         .handle_callback(&leak_state, Some(code_sentinel), None, None)
@@ -2141,26 +2032,8 @@ async fn refresh_in_flight_does_not_overwrite_or_expire_concurrent_manual_reconn
     env.registry.create(cfg.clone()).unwrap();
 
     let oauth = env.oauth_manager();
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth
-        .start(
-            "race-id",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
-    let (code1, state1) = simulate_browser_authorize(&authorize_url).await;
-    oauth
-        .handle_callback(&state1, Some(&code1), None, None)
-        .await
-        .unwrap();
+    let authorize_url = start_desktop(&oauth, "race-id").await;
+    finish_login(&oauth, &authorize_url).await.unwrap();
     // Agora temos access-token-v1 / refresh-token-v1.
 
     // Subcaso A: refresh em voo retorna invalid_grant depois que handle_callback já reconectou ->
@@ -2178,29 +2051,8 @@ async fn refresh_in_flight_does_not_overwrite_or_expire_concurrent_manual_reconn
         .await
         .expect("refresh A deve entrar no /token e bloquear no gate");
 
-    let OAuthStartOutcome::OpenUrl {
-        authorize_url: recon_url_a,
-        ..
-    } = oauth
-        .start(
-            "race-id",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
-    let (code2, state2) = simulate_browser_authorize(&recon_url_a).await;
-    oauth
-        .handle_callback(&state2, Some(&code2), None, None)
-        .await
-        .unwrap();
+    let recon_url_a = start_desktop(&oauth, "race-id").await;
+    finish_login(&oauth, &recon_url_a).await.unwrap();
     // Agora secrets.bin tem access-token-v2 / refresh-token-v2.
 
     gate_a_allow.notify_one();
@@ -2237,29 +2089,8 @@ async fn refresh_in_flight_does_not_overwrite_or_expire_concurrent_manual_reconn
         .await
         .expect("refresh B deve emitir v3 e bloquear no gate");
 
-    let OAuthStartOutcome::OpenUrl {
-        authorize_url: recon_url_b,
-        ..
-    } = oauth
-        .start(
-            "race-id",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
-    let (code4, state4) = simulate_browser_authorize(&recon_url_b).await;
-    oauth
-        .handle_callback(&state4, Some(&code4), None, None)
-        .await
-        .unwrap();
+    let recon_url_b = start_desktop(&oauth, "race-id").await;
+    finish_login(&oauth, &recon_url_b).await.unwrap();
     // Agora secrets.bin tem access-token-v4 / refresh-token-v4.
 
     gate_b_allow.notify_one();
@@ -2359,21 +2190,7 @@ async fn discovery_prefers_all_path_aware_candidates_before_root_fallback() {
         .unwrap();
 
     let oauth = env.oauth_manager();
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth
-        .start(
-            "tenant-order",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let authorize_url = start_desktop(&oauth, "tenant-order").await;
     assert!(
         authorize_url.starts_with(&format!("http://{addr}/authorize-tenant-b")),
         "candidato path-aware deve ter prioridade sobre raiz: {authorize_url}"
@@ -2401,26 +2218,8 @@ async fn refresh_invalid_client_marks_auth_expired_and_dcr_reconnect_registers_f
     env.registry.create(cfg.clone()).unwrap();
 
     let oauth = env.oauth_manager();
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth
-        .start(
-            "dcr-invalid-client",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
-    let (code, state_param) = simulate_browser_authorize(&authorize_url).await;
-    oauth
-        .handle_callback(&state_param, Some(&code), None, None)
-        .await
-        .unwrap();
+    let authorize_url = start_desktop(&oauth, "dcr-invalid-client").await;
+    finish_login(&oauth, &authorize_url).await.unwrap();
     assert_eq!(server_state.register_calls.load(Ordering::SeqCst), 1);
 
     // Servidor remove dcr-client-1 para simular cliente DCR expirado/revogado -> retorna 401 invalid_client.
@@ -2447,34 +2246,13 @@ async fn refresh_invalid_client_marks_auth_expired_and_dcr_reconnect_registers_f
     );
 
     // Ao clicar em Reconectar (start) após auth_expired=true, registra novo client_id via DCR.
-    let OAuthStartOutcome::OpenUrl {
-        authorize_url: recon_url,
-        ..
-    } = oauth
-        .start(
-            "dcr-invalid-client",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let recon_url = start_desktop(&oauth, "dcr-invalid-client").await;
     assert_eq!(
         server_state.register_calls.load(Ordering::SeqCst),
         2,
         "após auth_expired=true, OAuthDcr deve registrar novo cliente DCR"
     );
-    let (code2, state2) = simulate_browser_authorize(&recon_url).await;
-    let rec_res = oauth
-        .handle_callback(&state2, Some(&code2), None, None)
-        .await
-        .unwrap();
+    let rec_res = finish_login(&oauth, &recon_url).await.unwrap();
     assert_eq!(rec_res.status, IntegrationStatus::Ready);
 
     let restored = env
@@ -2514,24 +2292,7 @@ async fn pending_authorize_url_helpers_track_latest_and_clear_on_callback_or_exp
     assert!(!oauth.is_pending_authorize_url("pending-helpers", "https://example.com"));
     assert_eq!(oauth.latest_pending_authorize_url("pending-helpers"), None);
 
-    let OAuthStartOutcome::OpenUrl {
-        authorize_url: url1,
-        ..
-    } = oauth
-        .start(
-            "pending-helpers",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let url1 = start_desktop(&oauth, "pending-helpers").await;
     assert!(oauth.is_pending_authorize_url("pending-helpers", &url1));
     assert!(!oauth.is_pending_authorize_url("outra-integracao", &url1));
     assert_eq!(
@@ -2539,24 +2300,7 @@ async fn pending_authorize_url_helpers_track_latest_and_clear_on_callback_or_exp
         Some(url1.clone())
     );
 
-    let OAuthStartOutcome::OpenUrl {
-        authorize_url: url2,
-        ..
-    } = oauth
-        .start(
-            "pending-helpers",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let url2 = start_desktop(&oauth, "pending-helpers").await;
     assert!(oauth.is_pending_authorize_url("pending-helpers", &url1));
     assert!(oauth.is_pending_authorize_url("pending-helpers", &url2));
     assert_eq!(
@@ -2564,46 +2308,21 @@ async fn pending_authorize_url_helpers_track_latest_and_clear_on_callback_or_exp
         Some(url2.clone())
     );
 
-    let (code2, state2) = simulate_browser_authorize(&url2).await;
-    oauth
-        .handle_callback(&state2, Some(&code2), None, None)
-        .await
-        .unwrap();
+    finish_login(&oauth, &url2).await.unwrap();
     assert!(!oauth.is_pending_authorize_url("pending-helpers", &url2));
     assert_eq!(
         oauth.latest_pending_authorize_url("pending-helpers"),
         Some(url1.clone())
     );
 
-    let (code1, state1) = simulate_browser_authorize(&url1).await;
-    oauth
-        .handle_callback(&state1, Some(&code1), None, None)
-        .await
-        .unwrap();
+    finish_login(&oauth, &url1).await.unwrap();
     assert!(!oauth.is_pending_authorize_url("pending-helpers", &url1));
     assert_eq!(oauth.latest_pending_authorize_url("pending-helpers"), None);
 
     // Tentativa já expirada não aparece nos helpers.
     let expired_mgr =
         OAuthManager::new(env.registry.clone(), env.secrets.clone()).with_state_ttl(Duration::ZERO);
-    let OAuthStartOutcome::OpenUrl {
-        authorize_url: url_exp,
-        ..
-    } = expired_mgr
-        .start(
-            "pending-helpers",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let url_exp = start_desktop(&expired_mgr, "pending-helpers").await;
     assert!(!expired_mgr.is_pending_authorize_url("pending-helpers", &url_exp));
     assert_eq!(
         expired_mgr.latest_pending_authorize_url("pending-helpers"),
@@ -2630,15 +2349,7 @@ async fn oauth_sends_canonical_rfc8707_resource_across_authorize_exchange_and_re
         .unwrap();
     let mismatch_err = mismatch_env
         .oauth_manager()
-        .start(
-            "res-mismatch",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
+        .start("res-mismatch", start_input(OAuthOrigin::Desktop))
         .await
         .expect_err("PRM sem barra final deve divergir da URL consultada com barra final");
     assert!(matches!(mismatch_err, OAuthError::DiscoveryFailed(_)));
@@ -2664,21 +2375,7 @@ async fn oauth_sends_canonical_rfc8707_resource_across_authorize_exchange_and_re
         .unwrap();
 
     let oauth = env.oauth_manager();
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth
-        .start(
-            "res-bound",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let authorize_url = start_desktop(&oauth, "res-bound").await;
     assert_eq!(
         query_params(&authorize_url).get("resource"),
         Some(&expected_resource)
@@ -2729,15 +2426,7 @@ async fn oauth_accepts_prm_resource_at_an_ancestor_path_and_requests_that_resour
         .unwrap();
     let oauth = env.oauth_manager();
     let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth
-        .start(
-            "ancestor-resource",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
+        .start("ancestor-resource", start_input(OAuthOrigin::Desktop))
         .await
         .expect("recurso anunciado na raiz do mesmo site deve ser aceito")
     else {
@@ -2745,11 +2434,7 @@ async fn oauth_accepts_prm_resource_at_an_ancestor_path_and_requests_that_resour
     };
     assert_eq!(query_params(&authorize_url).get("resource"), Some(&advertised));
 
-    let (code, state_param) = simulate_browser_authorize(&authorize_url).await;
-    oauth
-        .handle_callback(&state_param, Some(&code), None, None)
-        .await
-        .unwrap();
+    finish_login(&oauth, &authorize_url).await.unwrap();
     oauth.refresh_access_token("ancestor-resource").await.unwrap();
     assert_eq!(
         *state.token_resources.lock().await,
@@ -2766,7 +2451,6 @@ async fn oauth_accepts_prm_resource_at_an_ancestor_path_and_requests_that_resour
 async fn oauth_callback_aborts_without_persisting_if_target_config_changes_in_flight() {
     #[derive(Clone)]
     struct GateState {
-        base_url: String,
         token_gate: Arc<Mutex<Option<(Arc<Notify>, Arc<Notify>)>>>,
     }
 
@@ -2776,7 +2460,6 @@ async fn oauth_callback_aborts_without_persisting_if_target_config_changes_in_fl
     let token_started = Arc::new(Notify::new());
     let token_allow = Arc::new(Notify::new());
     let gate_state = GateState {
-        base_url: base_url.clone(),
         token_gate: Arc::new(Mutex::new(Some((
             token_started.clone(),
             token_allow.clone(),
@@ -2784,44 +2467,12 @@ async fn oauth_callback_aborts_without_persisting_if_target_config_changes_in_fl
     };
 
     let app = Router::new()
-        .route(
-            "/.well-known/oauth-protected-resource",
-            get(|State(st): State<GateState>| async move {
-                json_response(
-                    StatusCode::OK,
-                    json!({
-                        "resource": format!("{}/mcp", st.base_url),
-                        "authorization_servers": [st.base_url]
-                    }),
-                )
-            }),
-        )
+        .route("/.well-known/oauth-protected-resource", prm_route(&base_url))
         .route(
             "/.well-known/oauth-authorization-server",
-            get(|State(st): State<GateState>| async move {
-                json_response(
-                    StatusCode::OK,
-                    json!({
-                        "issuer": st.base_url,
-                        "authorization_endpoint": format!("{}/authorize", st.base_url),
-                        "token_endpoint": format!("{}/token", st.base_url)
-                    }),
-                )
-            }),
+            server_metadata_route(&base_url, false),
         )
-        .route(
-            "/authorize",
-            get(|Query(params): Query<HashMap<String, String>>| async move {
-                let redirect_uri = params.get("redirect_uri").cloned().unwrap_or_default();
-                let state_param = params.get("state").cloned().unwrap_or_default();
-                let location = format!("{redirect_uri}?code=gate-code-1&state={state_param}");
-                Response::builder()
-                    .status(StatusCode::FOUND)
-                    .header(header::LOCATION, location)
-                    .body(Body::empty())
-                    .unwrap()
-            }),
-        )
+        .route("/authorize", authorize_route("gate-code-1"))
         .route(
             "/token",
             post(|State(st): State<GateState>| async move {
@@ -2860,21 +2511,7 @@ async fn oauth_callback_aborts_without_persisting_if_target_config_changes_in_fl
         .unwrap();
 
     let oauth = env.oauth_manager();
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth
-        .start(
-            "target-change",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let authorize_url = start_desktop(&oauth, "target-change").await;
     let (code, state_param) = simulate_browser_authorize(&authorize_url).await;
 
     let oauth_bg = oauth.clone();
@@ -3000,17 +2637,11 @@ async fn discovery_rejects_missing_or_mismatched_prm_resource_and_as_issuer() {
         ))
         .unwrap();
     let oauth = env.oauth_manager();
-    let input = OAuthStartInput {
-        origin_client: OAuthOrigin::Desktop,
-        local_port: 8765,
-        public_base_url: None,
-        cimd_client_id_url: None,
-    };
 
     for m in 0..4 {
         mode.store(m, Ordering::SeqCst);
         let err = oauth
-            .start("disc-validate", input.clone())
+            .start("disc-validate", start_input(OAuthOrigin::Desktop))
             .await
             .expect_err(&format!("modo {m} deveria falhar validação RFC 9728/8414"));
         assert!(
@@ -3092,30 +2723,9 @@ async fn oauth_streams_and_rejects_oversized_chunked_response_without_content_le
         )
         .route(
             "/.well-known/oauth-authorization-server",
-            get(|State(st): State<BigState>| async move {
-                json_response(
-                    StatusCode::OK,
-                    json!({
-                        "issuer": st.base_url,
-                        "authorization_endpoint": format!("{}/authorize", st.base_url),
-                        "token_endpoint": format!("{}/token", st.base_url)
-                    }),
-                )
-            }),
+            server_metadata_route(&base_url, false),
         )
-        .route(
-            "/authorize",
-            get(|Query(params): Query<HashMap<String, String>>| async move {
-                let redirect_uri = params.get("redirect_uri").cloned().unwrap_or_default();
-                let state_param = params.get("state").cloned().unwrap_or_default();
-                let location = format!("{redirect_uri}?code=big-code-1&state={state_param}");
-                Response::builder()
-                    .status(StatusCode::FOUND)
-                    .header(header::LOCATION, location)
-                    .body(Body::empty())
-                    .unwrap()
-            }),
-        )
+        .route("/authorize", authorize_route("big-code-1"))
         .route(
             "/token",
             post(|State(st): State<BigState>| async move {
@@ -3141,17 +2751,11 @@ async fn oauth_streams_and_rejects_oversized_chunked_response_without_content_le
         ))
         .unwrap();
     let oauth = env.oauth_manager();
-    let start_input = OAuthStartInput {
-        origin_client: OAuthOrigin::Desktop,
-        local_port: 8765,
-        public_base_url: None,
-        cimd_client_id_url: None,
-    };
 
     // O erro deve chegar ANTES de `eof_gate` liberar o fim do stream, provando corte incremental.
     let prm_err = tokio::time::timeout(
         Duration::from_secs(3),
-        oauth.start("oversize-test", start_input.clone()),
+        oauth.start("oversize-test", start_input(OAuthOrigin::Desktop)),
     )
     .await
     .expect("corte incremental do PRM não pode aguardar EOF")
@@ -3163,7 +2767,7 @@ async fn oauth_streams_and_rejects_oversized_chunked_response_without_content_le
 
     oversize_prm.store(false, Ordering::SeqCst);
     let OAuthStartOutcome::OpenUrl { authorize_url, .. } =
-        oauth.start("oversize-test", start_input).await.unwrap()
+        oauth.start("oversize-test", start_input(OAuthOrigin::Desktop)).await.unwrap()
     else {
         panic!("esperava OpenUrl com controle JSON <256 KiB");
     };
@@ -3191,7 +2795,6 @@ async fn oauth_sanitizes_provider_error_descriptions_and_unknown_codes_across_fl
 
     #[derive(Clone)]
     struct ErrState {
-        base_url: String,
         dcr_error: Arc<AtomicBool>,
         token_mode: Arc<AtomicUsize>,
     }
@@ -3202,37 +2805,15 @@ async fn oauth_sanitizes_provider_error_descriptions_and_unknown_codes_across_fl
     let dcr_error = Arc::new(AtomicBool::new(true));
     let token_mode = Arc::new(AtomicUsize::new(0));
     let state = ErrState {
-        base_url: base_url.clone(),
         dcr_error: dcr_error.clone(),
         token_mode: token_mode.clone(),
     };
 
     let app = Router::new()
-        .route(
-            "/.well-known/oauth-protected-resource",
-            get(|State(st): State<ErrState>| async move {
-                json_response(
-                    StatusCode::OK,
-                    json!({
-                        "resource": format!("{}/mcp", st.base_url),
-                        "authorization_servers": [st.base_url]
-                    }),
-                )
-            }),
-        )
+        .route("/.well-known/oauth-protected-resource", prm_route(&base_url))
         .route(
             "/.well-known/oauth-authorization-server",
-            get(|State(st): State<ErrState>| async move {
-                json_response(
-                    StatusCode::OK,
-                    json!({
-                        "issuer": st.base_url,
-                        "authorization_endpoint": format!("{}/authorize", st.base_url),
-                        "token_endpoint": format!("{}/token", st.base_url),
-                        "registration_endpoint": format!("{}/register", st.base_url)
-                    }),
-                )
-            }),
+            server_metadata_route(&base_url, true),
         )
         .route(
             "/register",
@@ -3249,19 +2830,7 @@ async fn oauth_sanitizes_provider_error_descriptions_and_unknown_codes_across_fl
                 )
             }),
         )
-        .route(
-            "/authorize",
-            get(|Query(params): Query<HashMap<String, String>>| async move {
-                let redirect_uri = params.get("redirect_uri").cloned().unwrap_or_default();
-                let state_param = params.get("state").cloned().unwrap_or_default();
-                let location = format!("{redirect_uri}?code=err-code-1&state={state_param}");
-                Response::builder()
-                    .status(StatusCode::FOUND)
-                    .header(header::LOCATION, location)
-                    .body(Body::empty())
-                    .unwrap()
-            }),
-        )
+        .route("/authorize", authorize_route("err-code-1"))
         .route(
             "/token",
             post(|State(st): State<ErrState>| async move {
@@ -3302,15 +2871,9 @@ async fn oauth_sanitizes_provider_error_descriptions_and_unknown_codes_across_fl
         ))
         .unwrap();
     let oauth = env.oauth_manager();
-    let input = OAuthStartInput {
-        origin_client: OAuthOrigin::Desktop,
-        local_port: 8765,
-        public_base_url: None,
-        cimd_client_id_url: None,
-    };
 
     // 1) Erro no DCR não vaza código desconhecido nem error_description.
-    let reg_err = oauth.start("err-sanitized", input.clone()).await.unwrap_err();
+    let reg_err = oauth.start("err-sanitized", start_input(OAuthOrigin::Desktop)).await.unwrap_err();
     let reg_text = format!("{reg_err} | {reg_err:?}");
     assert!(!reg_text.contains(LEAK_SENTINEL));
     assert!(!reg_text.contains(UNKNOWN_CODE));
@@ -3318,11 +2881,7 @@ async fn oauth_sanitizes_provider_error_descriptions_and_unknown_codes_across_fl
 
     // 2) Erro no callback direto sanitiza error_description e código desconhecido.
     dcr_error.store(false, Ordering::SeqCst);
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } =
-        oauth.start("err-sanitized", input.clone()).await.unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let authorize_url = start_desktop(&oauth, "err-sanitized").await;
     let state_cb = query_params(&authorize_url).get("state").cloned().unwrap();
     let cb_err = oauth
         .handle_callback(&state_cb, None, Some(UNKNOWN_CODE), Some(LEAK_SENTINEL))
@@ -3334,32 +2893,16 @@ async fn oauth_sanitizes_provider_error_descriptions_and_unknown_codes_across_fl
 
     // 3) Erro na troca /token com código conhecido ignora error_description.
     token_mode.store(1, Ordering::SeqCst);
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } =
-        oauth.start("err-sanitized", input.clone()).await.unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
-    let (code, state_tok) = simulate_browser_authorize(&authorize_url).await;
-    let tok_err = oauth
-        .handle_callback(&state_tok, Some(&code), None, None)
-        .await
-        .unwrap_err();
+    let authorize_url = start_desktop(&oauth, "err-sanitized").await;
+    let tok_err = finish_login(&oauth, &authorize_url).await.unwrap_err();
     let tok_text = format!("{tok_err} | {tok_err:?}");
     assert!(!tok_text.contains(LEAK_SENTINEL));
     assert!(matches!(tok_err, OAuthError::InvalidGrant(_)));
 
     // 4) Conclui login válido e valida sanitização no TokenRefresher::refresh.
     token_mode.store(0, Ordering::SeqCst);
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } =
-        oauth.start("err-sanitized", input).await.unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
-    let (code_ok, state_ok) = simulate_browser_authorize(&authorize_url).await;
-    oauth
-        .handle_callback(&state_ok, Some(&code_ok), None, None)
-        .await
-        .unwrap();
+    let authorize_url = start_desktop(&oauth, "err-sanitized").await;
+    finish_login(&oauth, &authorize_url).await.unwrap();
 
     token_mode.store(2, Ordering::SeqCst);
     let ref_err = TokenRefresher::refresh(oauth.as_ref(), "err-sanitized")
@@ -3376,7 +2919,6 @@ async fn oauth_sanitizes_provider_error_descriptions_and_unknown_codes_across_fl
 async fn oauth_dcr_and_token_posts_do_not_follow_redirects() {
     #[derive(Clone)]
     struct RedirState {
-        base_url: String,
         sink_url: String,
         redirect_dcr: Arc<AtomicBool>,
         redirect_token: Arc<AtomicBool>,
@@ -3407,38 +2949,16 @@ async fn oauth_dcr_and_token_posts_do_not_follow_redirects() {
     let redirect_dcr = Arc::new(AtomicBool::new(true));
     let redirect_token = Arc::new(AtomicBool::new(true));
     let state = RedirState {
-        base_url: base_url.clone(),
         sink_url,
         redirect_dcr: redirect_dcr.clone(),
         redirect_token: redirect_token.clone(),
     };
 
     let app = Router::new()
-        .route(
-            "/.well-known/oauth-protected-resource",
-            get(|State(st): State<RedirState>| async move {
-                json_response(
-                    StatusCode::OK,
-                    json!({
-                        "resource": format!("{}/mcp", st.base_url),
-                        "authorization_servers": [st.base_url]
-                    }),
-                )
-            }),
-        )
+        .route("/.well-known/oauth-protected-resource", prm_route(&base_url))
         .route(
             "/.well-known/oauth-authorization-server",
-            get(|State(st): State<RedirState>| async move {
-                json_response(
-                    StatusCode::OK,
-                    json!({
-                        "issuer": st.base_url,
-                        "authorization_endpoint": format!("{}/authorize", st.base_url),
-                        "token_endpoint": format!("{}/token", st.base_url),
-                        "registration_endpoint": format!("{}/register", st.base_url)
-                    }),
-                )
-            }),
+            server_metadata_route(&base_url, true),
         )
         .route(
             "/register",
@@ -3456,19 +2976,7 @@ async fn oauth_dcr_and_token_posts_do_not_follow_redirects() {
                 )
             }),
         )
-        .route(
-            "/authorize",
-            get(|Query(params): Query<HashMap<String, String>>| async move {
-                let redirect_uri = params.get("redirect_uri").cloned().unwrap_or_default();
-                let state_param = params.get("state").cloned().unwrap_or_default();
-                let location = format!("{redirect_uri}?code=redir-code-1&state={state_param}");
-                Response::builder()
-                    .status(StatusCode::FOUND)
-                    .header(header::LOCATION, location)
-                    .body(Body::empty())
-                    .unwrap()
-            }),
-        )
+        .route("/authorize", authorize_route("redir-code-1"))
         .route(
             "/token",
             post(|State(st): State<RedirState>| async move {
@@ -3506,45 +3014,23 @@ async fn oauth_dcr_and_token_posts_do_not_follow_redirects() {
         ))
         .unwrap();
     let oauth = env.oauth_manager();
-    let input = OAuthStartInput {
-        origin_client: OAuthOrigin::Desktop,
-        local_port: 8765,
-        public_base_url: None,
-        cimd_client_id_url: None,
-    };
 
     // 1) POST /register com 307 não pode seguir redirect.
-    let dcr_err = oauth.start("no-redir", input.clone()).await.unwrap_err();
+    let dcr_err = oauth.start("no-redir", start_input(OAuthOrigin::Desktop)).await.unwrap_err();
     assert!(matches!(dcr_err, OAuthError::RegistrationFailed(_)));
     assert_eq!(sink_hits.load(Ordering::SeqCst), 0);
 
     // 2) POST /token (exchange) com 307 não pode seguir redirect.
     redirect_dcr.store(false, Ordering::SeqCst);
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } =
-        oauth.start("no-redir", input.clone()).await.unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
-    let (code, state_param) = simulate_browser_authorize(&authorize_url).await;
-    let exchange_err = oauth
-        .handle_callback(&state_param, Some(&code), None, None)
-        .await
-        .unwrap_err();
+    let authorize_url = start_desktop(&oauth, "no-redir").await;
+    let exchange_err = finish_login(&oauth, &authorize_url).await.unwrap_err();
     assert!(matches!(exchange_err, OAuthError::Network(_)));
     assert_eq!(sink_hits.load(Ordering::SeqCst), 0);
 
     // 3) POST /token (refresh) com 307 também não pode seguir redirect.
     redirect_token.store(false, Ordering::SeqCst);
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } =
-        oauth.start("no-redir", input).await.unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
-    let (code_ok, state_ok) = simulate_browser_authorize(&authorize_url).await;
-    oauth
-        .handle_callback(&state_ok, Some(&code_ok), None, None)
-        .await
-        .unwrap();
+    let authorize_url = start_desktop(&oauth, "no-redir").await;
+    finish_login(&oauth, &authorize_url).await.unwrap();
 
     redirect_token.store(true, Ordering::SeqCst);
     let refresh_err = oauth.refresh_access_token("no-redir").await.unwrap_err();
@@ -3599,31 +3085,13 @@ async fn oauth_manual_client_id_is_trimmed_consistently_in_start_callback_and_re
         .unwrap();
 
     let oauth = env.oauth_manager();
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth
-        .start(
-            "manual-trim-test",
-            OAuthStartInput {
-                origin_client: OAuthOrigin::Desktop,
-                local_port: 8765,
-                public_base_url: None,
-                cimd_client_id_url: None,
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("esperava OpenUrl");
-    };
+    let authorize_url = start_desktop(&oauth, "manual-trim-test").await;
     assert_eq!(
         query_params(&authorize_url).get("client_id"),
         Some(&"manual-trim".to_owned())
     );
 
-    let (code, state_param) = simulate_browser_authorize(&authorize_url).await;
-    oauth
-        .handle_callback(&state_param, Some(&code), None, None)
-        .await
-        .unwrap();
+    finish_login(&oauth, &authorize_url).await.unwrap();
     let renewed = oauth.refresh_access_token("manual-trim-test").await.unwrap();
     assert!(renewed.starts_with("access-token-"));
 
@@ -4180,10 +3648,7 @@ fn google_app_manager(env: &TestEnv, base: &str, secret: Option<&str>) -> OAuthM
 
 /// Inicia o login no desktop e devolve (`state`, `code_challenge`) da URL de autorização.
 async fn start_google_app_login(oauth: &OAuthManager, id: &str) -> (String, String) {
-    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth.start(id, start_input(OAuthOrigin::Desktop)).await.unwrap() else {
-        panic!("esperava OpenUrl no desktop");
-    };
-    let params = query_params(&authorize_url);
+    let params = query_params(&start_desktop(oauth, id).await);
     (params["state"].clone(), params["code_challenge"].clone())
 }
 
