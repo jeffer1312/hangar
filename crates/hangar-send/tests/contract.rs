@@ -3,9 +3,9 @@
 //! Dados (`contract/send_cases.json`): os 241 casos `send/*.json` capturados do script da base
 //! 2ad8e335e (argv, ambiente, arquivos antes, saída, código e pedidos HTTP), com as rotas dos
 //! servidores falsos, o livro de peers falso (`hangar-server peers|conta`) e o stub do tmux tirados de
-//! `capture_r34.py` da mesma captura (fase python-fora-do-pacote). Mais dois escritos à mão:
-//! `new__remote-conta-path` e `new__headless-codex-permission`. Placeholders: `$T` (pasta do
-//! caso), `$HTTP_LOCAL`, `$HTTP_PEER_<ID>`, `$DEAD_PORT`.
+//! `capture_r34.py` da mesma captura (fase python-fora-do-pacote). Mais quatro escritos à mão:
+//! `new__remote-conta-path`, `-prefix-only` e `-first-row`, e `new__headless-codex-permission`.
+//! Placeholders: `$T` (pasta do caso), `$HTTP_LOCAL`, `$HTTP_PEER_<ID>`, `$DEAD_PORT`.
 //!
 //! Comparados em todo caso não pulado: código, stdout, stderr e, por servidor, a lista de pedidos
 //! (método, caminho cru, `Authorization`, presença do `Content-Type` e corpo como JSON). O que mudou
@@ -449,7 +449,7 @@ fn every_captured_case_matches_or_has_a_decision() {
         }
     });
     assert!(failures.is_empty(), "{} divergências em {compared} casos ({skipped} pulados):\n{}", failures.len(), failures.join("\n"));
-    assert_eq!(compared + skipped, 243);
+    assert_eq!(compared + skipped, 245);
 }
 
 #[test]
