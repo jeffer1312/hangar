@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CRATES = ROOT / "crates"
 SERVER = "hangar-server"
+MOLD = ["mold", "-run"] if shutil.which("mold") else []
 
 
 def rest(packages: list[str]) -> int:
@@ -21,8 +22,7 @@ def rest(packages: list[str]) -> int:
     if not selected:
         print("nenhum crate mudado além do hangar-server")
         return 0
-    prefix = ["mold", "-run"] if shutil.which("mold") else []
-    command = [*prefix, "cargo", "test", "--locked", "--no-fail-fast", "--tests", *(a for p in selected for a in ("-p", p))]
+    command = [*MOLD, "cargo", "test", "--locked", "--no-fail-fast", "--tests", *(a for p in selected for a in ("-p", p))]
     print("+", " ".join(command), flush=True)
     return subprocess.run(command, cwd=CRATES).returncode
 
@@ -40,8 +40,7 @@ def integration(part: int, total: int) -> int:
     # Os testes executam o hangar-cano e o hangar-fixture-mcp: `cano_v2` e `catalog_live` só entram na compilação, para
     # o cargo gerar os dois na mesma invocação, com as mesmas features.
     helpers = ["--test", "cano_v2", "--test", "catalog_live"]
-    prefix = ["mold", "-run"] if shutil.which("mold") else []
-    for command in ([*prefix, "cargo", "test", *selection, *helpers, "--no-run"],
+    for command in ([*MOLD, "cargo", "test", *selection, *helpers, "--no-run"],
                     ["cargo", "test", "--no-fail-fast", *selection]):
         print("+", " ".join(command), flush=True)
         if code := subprocess.run(command, cwd=CRATES).returncode:

@@ -2016,7 +2016,7 @@ com o código da `main` (run 51718197288), compilação e execução: `it` 63 + 
 71 + 111 s, com o job inteiro em 339, 265 e 232 s. Num PR soma-se a compilação da biblioteca do servidor, que o
 sccache não tem. PR que mexe em crate de base continua recompilando quase tudo, agora em cada parte.
 
-O tempo de máquina fica parecido (três jobs no lugar de cinco), e o Portão deixa de depender do arquivo de 1 dia.
+A biblioteca compila três vezes por PR, então o tempo de máquina sobe, mas ninguém mais espera o preparo.
 
 ## LTO leve no app nativo (22/12/2026)
 
