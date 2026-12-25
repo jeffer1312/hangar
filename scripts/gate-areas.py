@@ -119,6 +119,7 @@ SHARED_FIXTURES = {
     # Os cenários da abertura: o hangar-runtime também os lê, e entra por depender do lançador.
     "crates/hangar-server/src/session_open/cases.rs": "hangar-terminal-launch",
     "crates/hangar-server/tests/fixtures/search/": "hangar-search",
+    "crates/hangar-server/tests/it/common/search_home.rs": "hangar-search",
     "crates/hangar-server/tests/it/fixtures/usage_limit/": "hangar-limit-switch",
 }
 

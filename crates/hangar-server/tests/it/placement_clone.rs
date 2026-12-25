@@ -13,8 +13,8 @@ impl Fixture {
         let base = tempfile::tempdir().unwrap();
         let home = base.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let (base, task) = crate::common::serve_home(&home, |_| {}).await;
-        Self { base, url: format!("{base}/api/placement/clone"), task }
+        let (address, task) = crate::common::serve_home(&home, |_| {}).await;
+        Self { base, url: format!("{address}/api/placement/clone"), task }
     }
 
     fn path(&self, rest: &str) -> PathBuf { self.base.path().join(rest) }
