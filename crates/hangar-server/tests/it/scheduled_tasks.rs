@@ -227,6 +227,48 @@ async fn scheduled_routes_ask_the_owner_before_a_session_schedules_a_paid_agent(
         task
     }).await;
     assert_eq!(status, 201, "agente de assinatura não pede confirmação");
+    let (status, refused) = send({
+        let mut task = fixture.input();
+        task["target"]["launch"]["model"] = json!("opus");
+        task["creator"] = json!("sessao");
+        task
+    }).await;
+    assert_eq!((status, refused["detail"]["code"].as_str()), (400, Some("scheduled_model_without_agent")), "{refused}");
+}
+/// Religar ou mudar o horário de uma tarefa paga já gravada também gasta; pausar e mudar o texto, não.
+#[tokio::test]
+async fn scheduled_routes_ask_the_owner_before_a_session_makes_a_paid_task_run_more() {
+    let fixture = Fixture::start().await;
+    let mut input = fixture.input();
+    input["target"]["launch"]["provider"] = json!("opencode");
+    let send = async |method: reqwest::Method, path: String, body: Value| {
+        let response = fixture.request(method, &path, Some(body)).await;
+        let status = response.status().as_u16();
+        (status, serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap())
+    };
+    let (_, task) = send(reqwest::Method::POST, String::new(), input).await;
+    let path = format!("/{}", task["id"].as_str().unwrap());
+    let mut revision = task["revision"].clone();
+    let schedule = json!({"kind": "interval", "minutes": 5});
+    for (method, path, body) in [
+        (reqwest::Method::PUT, path.clone(), json!({"schedule": schedule})),
+        (reqwest::Method::PUT, path.clone(), json!({"enabled": true})),
+        (reqwest::Method::PATCH, format!("{path}/enabled"), json!({"enabled": true})),
+    ] {
+        let mut asked = body.clone();
+        asked["revision"] = revision.clone();
+        asked["creator"] = json!("sessao");
+        let (status, refused) = send(method.clone(), path.clone(), asked.clone()).await;
+        assert_eq!((status, refused["detail"]["code"].as_str()), (409, Some("scheduled_paid_agent_unconfirmed")), "{body}: {refused}");
+        asked["confirm_paid"] = json!(true);
+        let (status, saved) = send(method, path, asked).await;
+        assert_eq!(status, 200, "{body}: {saved}");
+        revision = saved["revision"].clone();
+    }
+    let (status, saved) = send(reqwest::Method::PUT, path.clone(), json!({"prompt": "Outro pedido.", "revision": revision, "creator": "sessao"})).await;
+    assert_eq!(status, 200, "{saved}");
+    let (status, saved) = send(reqwest::Method::PATCH, format!("{path}/enabled"), json!({"enabled": false, "revision": saved["revision"], "creator": "sessao"})).await;
+    assert_eq!(status, 200, "{saved}");
 }
 #[tokio::test]
 async fn scheduled_routes_refuse_guests_internal_templates_and_missing_lives() {
@@ -422,6 +464,8 @@ async fn scheduled_routes_create_with_the_same_request_id_returns_the_first_task
         .await;
     assert_eq!(first.status(), 201);
     let first: Value = serde_json::from_slice(&first.bytes().await.unwrap()).unwrap();
+    // Quem pediu já fechou: a repetição devolve a tarefa sem procurar de quem herdar o agente.
+    body["creator"] = json!("sessao-fechada");
     let again = fixture.request(reqwest::Method::POST, "", Some(body)).await;
     assert_eq!(again.status(), 201);
     let again: Value = serde_json::from_slice(&again.bytes().await.unwrap()).unwrap();

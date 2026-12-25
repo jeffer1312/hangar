@@ -17,9 +17,14 @@ pub(super) fn switch_provider(changed: &mut HashSet<&'static str>, editing: bool
     if editing { changed.extend(provider_fields()); return; }
     // A escolha feita no provedor anterior não vale no novo; pasta, Jev e modos valem em todos. O Fast segue na tela
     // depois da troca, e a abertura o deixa vazio onde ele não vale.
-    changed.retain(|key| matches!(*key, "cwd" | "jev" | "headless" | "read_only" | "service_tier"));
+    changed.retain(|key| any_provider(key));
     changed.insert("provider");
 }
+
+fn any_provider(key: &str) -> bool { matches!(key, "cwd" | "jev" | "headless" | "read_only" | "service_tier") }
+
+/// Conta, modelo e afins só valem no agente em que a pessoa os escolheu.
+pub(super) fn pins_provider(changed: &HashSet<&'static str>) -> bool { changed.iter().any(|key| !any_provider(key)) }
 
 pub(super) fn merge(
     original: Option<&Value>,
@@ -41,9 +46,9 @@ pub(super) fn merge(
             }
             Value::Object(result)
         }
-        // Tarefa nova: a pasta, o agente mostrado e o que a pessoa escolheu.
+        // Tarefa nova: a pasta e o que a pessoa escolheu.
         None => {
-            let keep = |key: &str| matches!(key, "cwd" | "provider") || changed.contains(key);
+            let keep = |key: &str| key == "cwd" || changed.contains(key);
             Value::Object(current.as_object().into_iter().flatten().filter(|(key, _)| keep(key)).map(|(k, v)| (k.clone(), v.clone())).collect())
         }
     };
@@ -55,7 +60,7 @@ pub(super) fn merge(
 
 #[cfg(test)]
 mod tests {
-    use super::{merge, provider_fields, switch_provider};
+    use super::{merge, pins_provider, provider_fields, switch_provider};
     use serde_json::json;
     use std::collections::HashSet;
 
@@ -120,14 +125,14 @@ mod tests {
         );
     }
 
-    /// Tarefa nova guarda o agente que a tela mostrou, para não cair no último usado; conta, modelo e modo mostrados
-    /// sem escolha continuam do servidor.
+    /// Conta, modelo e modo que a tela só mostrou continuam do servidor; o modelo escolhido leva junto o agente dele.
     #[test]
-    fn a_new_template_keeps_the_shown_agent_and_only_the_other_choices() {
+    fn a_new_template_keeps_only_the_choices() {
         let current = json!({"cwd":"/workspace/app", "provider":"codex", "model":"gpt", "effort":"high", "headless":true, "jev":false});
-        assert_eq!(merge(None, current.clone(), &HashSet::new()), json!({"cwd":"/workspace/app", "provider":"codex"}));
-        assert_eq!(merge(None, current.clone(), &HashSet::from(["model"])), json!({"cwd":"/workspace/app", "provider":"codex", "model":"gpt"}));
-        assert_eq!(merge(None, current, &HashSet::from(["headless"])), json!({"cwd":"/workspace/app", "provider":"codex", "headless":true}));
+        assert_eq!(merge(None, current.clone(), &HashSet::new()), json!({"cwd":"/workspace/app"}));
+        assert_eq!(merge(None, current, &HashSet::from(["headless"])), json!({"cwd":"/workspace/app", "headless":true}));
+        assert!(!pins_provider(&HashSet::from(["cwd", "headless", "jev"])));
+        assert!(pins_provider(&HashSet::from(["cwd", "model"])));
     }
 
     /// Na tarefa nova, o que a tela preencheu no provedor novo e o que a pessoa escolheu no anterior não viram escolha.

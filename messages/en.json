@@ -13840,6 +13840,7 @@
   "scheduled_session_queue_hint": "Uses the conversation's agent and account. If busy, the request is queued.",
   "scheduled_folder": "Project folder",
   "scheduled_agent": "Agent",
+  "scheduled_agent_choose": "Choose the agent",
   "scheduled_account": "Account",
   "scheduled_model": "Model",
   "scheduled_model_default": "Account default",

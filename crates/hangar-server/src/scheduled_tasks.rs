@@ -706,7 +706,7 @@ async fn default_provider(state: &AppState) -> Result<AgentProvider, Error> {
         .ok_or_else(|| Error {
             status: 409,
             code: "scheduled_agent_required",
-            message: "A tarefa não diz o agente, e nenhum de assinatura está conectado nesta máquina. Escolha o agente da tarefa.".into(),
+            message: "A tarefa não diz o agente, e nesta máquina só há os que podem cobrar por chave de API ou estão desconectados. Escolha o agente da tarefa.".into(),
         })
 }
 /// A sessão de quem pede, ao alcance do convidado; lista que não se leu é erro, e não ausência.
@@ -723,60 +723,89 @@ async fn session_row(state: &AppState, name: &str, guest: Option<&Guest>) -> Res
     })
 }
 /// Agente que pode cobrar por chave de API. O Hangar não sabe se a chave é de um plano: na dúvida, pergunta.
-async fn charged_by_key(state: &AppState, provider: AgentProvider, engine: Option<&str>, codex_account: Option<&str>) -> Result<bool, Error> {
-    Ok(match provider {
-        AgentProvider::OpenCode | AgentProvider::Pi | AgentProvider::Omp => true,
-        AgentProvider::Claude => engine.is_some(),
-        AgentProvider::Codex => {
-            let accounts = state.accounts.visible_codex_accounts().map_err(|_| Error::unavailable())?;
-            let logins = accounts.iter().filter(|account| codex_account.is_none_or(|id| account.id == id))
-                .map(|account| state.accounts.read_codex_auth_fast(account));
-            futures_util::future::join_all(logins).await.iter().any(crate::engines::providers::codex_by_key)
+/// `account`: pasta ou nome da conta; sem ela, ou sem achá-la, valem todas as que a abertura pode escolher.
+async fn charged_by_key(state: &AppState, provider: AgentProvider, engine: Option<&str>, account: Option<&str>) -> Result<bool, Error> {
+    use crate::engines::providers::{claude_login, codex_login};
+    let accounts = match provider {
+        AgentProvider::OpenCode | AgentProvider::Pi | AgentProvider::Omp => return Ok(true),
+        AgentProvider::Kimi | AgentProvider::Antigravity => return Ok(false),
+        AgentProvider::Claude if engine.is_some() => return Ok(true),
+        AgentProvider::Claude => state.accounts.claude_accounts().map(|rows| rows.into_iter().map(|(_, account)| account).collect::<Vec<_>>()),
+        AgentProvider::Codex => state.accounts.visible_codex_accounts(),
+    };
+    let mut accounts = accounts.map_err(|_| Error::unavailable())?;
+    if let Some(chosen) = account {
+        let home = std::fs::canonicalize(chosen).ok();
+        let is_chosen = |id: &str, path: &std::path::Path| id == chosen || (home.is_some() && std::fs::canonicalize(path).ok() == home);
+        if accounts.iter().any(|account| is_chosen(&account.id, &account.home)) {
+            accounts.retain(|account| is_chosen(&account.id, &account.home));
         }
-        AgentProvider::Kimi | AgentProvider::Antigravity => false,
-    })
+    }
+    let logins = futures_util::future::join_all(accounts.iter().map(|account| async move {
+        match provider {
+            AgentProvider::Claude => claude_login(&state.accounts.read_claude_auth(account).await),
+            _ => codex_login(&state.accounts.read_codex_auth_fast(account).await),
+        }
+    }))
+    .await;
+    Ok(hangar_session_open_policy::charged_by_key(&logins))
 }
-/// Decide o agente na gravação: o pedido, senão o da sessão que pede, senão o padrão. Pedido de sessão para agente
-/// cobrado por chave só grava com o sim do dono.
+/// Decide o agente na gravação: o pedido, senão o da sessão que pede, senão o padrão.
 async fn settle_agent(state: &AppState, target: &mut Target, asked: Option<&AskedBy>, guest: Option<&Guest>) -> Result<(), Error> {
-    let (provider, engine, codex_account) = match target {
-        Target::New { launch, .. } => {
-            let mut request = validate_launch(launch)?;
-            let provider = match hangar_session_open_policy::decided_provider(&request).map_err(|error| Error::invalid(error.msg))? {
-                Some(provider) => provider,
-                None => match asked.and_then(|asked| asked.session.as_deref()) {
-                    Some(name) => {
-                        let row = session_row(state, name, guest).await?.ok_or_else(unknown_caller)?;
-                        // Sem o motor, a conversa do Claude que roda por ele agendaria noutra conta sem avisar.
-                        if let Some(engine) = row.engine.filter(|engine| !engine.is_empty()) {
-                            launch["engine"] = json!(engine);
-                            if let Some(account) = row.engine_account.filter(|account| !account.is_empty()) {
-                                launch["engine_account"] = json!(account);
-                            }
-                            request.engine = Some(engine);
-                        }
-                        AgentProvider::parse(&row.provider).ok_or_else(unknown_caller)?
+    let Target::New { launch, .. } = target else { return Ok(()) };
+    let request = validate_launch(launch)?;
+    let provider = match hangar_session_open_policy::decided_provider(&request).map_err(|error| Error::invalid(error.msg))? {
+        Some(provider) => provider,
+        // O modelo é de um agente só: herdado por outro, a tarefa falharia apenas na hora de rodar.
+        None if asked.is_some() && (request.model.is_some() || request.effort.is_some()) => {
+            return Err(Error {
+                status: 400,
+                code: "scheduled_model_without_agent",
+                message: "Informe em `target.launch.provider` o agente do modelo ou do esforço pedido.".into(),
+            });
+        }
+        None => match asked.and_then(|asked| asked.session.as_deref()) {
+            Some(name) => {
+                let row = session_row(state, name, guest).await?.ok_or_else(unknown_caller)?;
+                // Sem o motor, a conversa do Claude que roda por ele agendaria noutra conta sem avisar.
+                if let Some(engine) = row.engine.filter(|engine| !engine.is_empty()) {
+                    launch["engine"] = json!(engine);
+                    if let Some(account) = row.engine_account.filter(|account| !account.is_empty()) {
+                        launch["engine_account"] = json!(account);
                     }
-                    None => default_provider(state).await?,
-                },
-            };
-            launch["provider"] = json!(provider.name());
-            (provider, request.engine, request.codex_account)
+                }
+                AgentProvider::parse(&row.provider).ok_or_else(unknown_caller)?
+            }
+            None => default_provider(state).await?,
+        },
+    };
+    launch["provider"] = json!(provider.name());
+    Ok(())
+}
+/// Pedido de sessão que faz rodar um agente cobrado por chave só passa com o sim do dono.
+async fn confirm_agent(state: &AppState, target: &Target, asked: Option<&AskedBy>, guest: Option<&Guest>) -> Result<(), Error> {
+    if asked.is_none_or(|asked| asked.confirmed) {
+        return Ok(());
+    }
+    let (provider, engine, account) = match target {
+        Target::New { launch, .. } => {
+            let request = validate_launch(launch)?;
+            // Tarefa antiga sem agente roda no padrão, que nunca é o cobrado por chave.
+            let Ok(Some(provider)) = hangar_session_open_policy::decided_provider(&request) else { return Ok(()) };
+            let account = if provider == AgentProvider::Codex { request.codex_account } else { request.config_dir };
+            (provider, request.engine, account)
         }
         Target::Session { name, .. } => {
-            if asked.is_none_or(|asked| asked.confirmed) {
-                return Ok(());
-            }
             // Sem linha (não existe ou o convidado não alcança), quem recusa é a conferência do destino.
             let Some(row) = session_row(state, name, guest).await? else { return Ok(()) };
             let Some(provider) = AgentProvider::parse(&row.provider) else { return Ok(()) };
-            (provider, row.engine, None)
+            // `claude:<pasta>` ou `codex:<pasta>`.
+            let account = row.conta.and_then(|account| account.split_once(':').map(|(_, home)| home.to_owned()));
+            (provider, row.engine, account)
         }
     };
     let engine = engine.filter(|engine| !engine.is_empty());
-    if asked.is_some_and(|asked| !asked.confirmed)
-        && charged_by_key(state, provider, engine.as_deref(), codex_account.as_deref()).await?
-    {
+    if charged_by_key(state, provider, engine.as_deref(), account.as_deref()).await? {
         return Err(unconfirmed_paid_agent(provider, engine.as_deref()));
     }
     Ok(())
@@ -1289,8 +1318,13 @@ async fn inner(
             enabled: bool,
             revision: u64,
         }
+        let asked = asked_by(&mut body)?;
         let patch: Enabled = serde_json::from_value(body)
             .map_err(|_| Error::invalid("Informe enabled e revision."))?;
+        if patch.enabled && asked.is_some() {
+            let stored = engine.get(id.as_deref().unwrap_or_default()).await?;
+            confirm_agent(&state, &stored.input.target, asked.as_ref(), guest.as_ref()).await?;
+        }
         return Ok((
             StatusCode::OK,
             task_value(
@@ -1320,16 +1354,28 @@ async fn inner(
         let mut input: TaskInput = serde_json::from_value(body).map_err(|_| {
             Error::invalid("Informe todos os campos da tarefa no formato esperado.")
         })?;
-        settle_agent(&state, &mut input.target, asked.as_ref(), guest.as_ref()).await?;
-        engine
-            .create_as(input, request_id.as_deref(), guest_id)
-            .await?
+        // A repetição não depende de a sessão que pediu ainda existir.
+        match engine.created_by(&input, request_id.as_deref(), guest_id).await? {
+            Some(task) => task,
+            None => {
+                settle_agent(&state, &mut input.target, asked.as_ref(), guest.as_ref()).await?;
+                confirm_agent(&state, &input.target, asked.as_ref(), guest.as_ref()).await?;
+                engine
+                    .create_as(input, request_id.as_deref(), guest_id)
+                    .await?
+            }
+        }
     } else {
         // A edição pode trazer só o que muda: o agente não precisa reenviar a tarefa inteira.
         let mut patch: TaskPatch = serde_json::from_value(body)
             .map_err(|_| Error::invalid("Os campos da edição não estão no formato esperado."))?;
         if let Some(target) = &mut patch.target {
             settle_agent(&state, target, asked.as_ref(), guest.as_ref()).await?;
+            confirm_agent(&state, target, asked.as_ref(), guest.as_ref()).await?;
+        } else if asked.is_some() && (patch.schedule.is_some() || patch.enabled == Some(true)) {
+            // Rodar mais vezes ou voltar a rodar também gasta.
+            let stored = engine.get(id.as_deref().unwrap_or_default()).await?;
+            confirm_agent(&state, &stored.input.target, asked.as_ref(), guest.as_ref()).await?;
         }
         engine
             .update(id.as_deref().unwrap_or_default(), patch, revision)

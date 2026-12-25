@@ -62,8 +62,8 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
   const [defaultModel, setDefaultModel] = useState('');
   const [retry, setRetry] = useState(0);
   // O `default` da máquina é o último agente usado: numa tarefa ele poderia ser um cobrado por chave que ninguém escolheu.
-  const [serverProvider, setServerProvider] = useState<Provider | null>(null);
-  const known = launch.provider ?? serverProvider;
+  const [serverProvider, setServerProvider] = useState<Provider | null | undefined>(undefined);
+  const known = launch.provider ?? serverProvider ?? null;
   const provider = known ?? 'claude';
   const change = <T,>(set: (value: T) => void) => (value: T) => { set(value); setDirty(true); setError(''); };
   const patchLaunch = (patch: Partial<TaskLaunch>) => { setLaunch((old) => ({ ...old, ...patch })); setDirty(true); setError(''); };
@@ -88,7 +88,9 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
         if (!alive) return;
         if (providers) setProbe(providers);
         if (!known) {
-          if (providers) setServerProvider(CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.task_default) ?? 'claude');
+          // Servidor antigo não manda `task_default`; o novo que não marca nenhum não tem agente de assinatura.
+          if (providers) setServerProvider(CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.task_default)
+            ?? (Object.values(providers).some((p) => p.task_default !== undefined) ? null : 'claude'));
           return;
         }
         const [defaults, modelList, accountList] = await Promise.all([
@@ -108,7 +110,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
   }, [server, target.kind, provider, known, launch.engine, launch.config_dir, launch.codex_account, retry]);
 
   // Lista que falhou não segura a gravação: sem agente no pedido, o servidor decide ao gravar.
-  const waitingCatalog = catalogLoading || (target.kind === 'new' && !known && !catalogError);
+  const waitingCatalog = catalogLoading || (target.kind === 'new' && !launch.provider && serverProvider === undefined && !catalogError);
   const save = async () => {
     if (lock.current || waitingCatalog) return;
     const schedule = kind === 'weekly' ? { kind, time, weekdays: days } as const
@@ -139,7 +141,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     if (id === server.id || lock.current) return;
     onMachine?.(id);
     setTarget(target.kind === 'new' ? { kind: 'new', launch: {}, worktree: false } : { kind: 'session', name: '' });
-    setLaunch({}); setWorktree(false); setBase(''); setServerProvider(null); setFolderOpen(false);
+    setLaunch({}); setWorktree(false); setBase(''); setServerProvider(undefined); setFolderOpen(false);
     setSessions([]); setModels([]); setAccounts([]); setProbe({}); setDefaultModel('');
     setDirty(true); setError('');
   };
@@ -184,7 +186,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
       <MachineGroup>
         <SettingRow icon="Folder" label={m.scheduled_folder()} value={launch.cwd || m.scheduled_choose_folder()} disabled={busy} onPress={() => setFolderOpen(!folderOpen)} />
         {folderOpen ? <CwdPicker server={server} selected={launch.cwd} autoSelect={false} compact onPick={(cwd) => patchLaunch({ cwd })} onDone={() => setFolderOpen(false)} /> : null}
-        <SettingRow icon="Activity" label={m.scheduled_agent()} value={known ? providerName(provider) : catalogError ? m.scheduled_account_default() : m.scheduled_loading()} disabled={busy || catalogLoading}
+        <SettingRow icon="Activity" label={m.scheduled_agent()} value={known ? providerName(provider) : serverProvider === null ? m.scheduled_agent_choose() : catalogError ? m.scheduled_account_default() : m.scheduled_loading()} disabled={busy || catalogLoading}
           actions={CREATE_SESSION_PROVIDERS.map((p) => ({ id: p, title: providerName(p), attributes: { disabled: probe[p]?.disponivel === false } }))}
           onAction={(p) => { setLaunch({ cwd: launch.cwd, provider: p as Provider, ...(launch.read_only ? { read_only: true } : {}) }); setDirty(true); }} />
         {provider === 'claude' || provider === 'codex' ? <SettingRow icon="User" label={m.scheduled_account()} value={accounts.find((a) => a.id === accountValue)?.label ?? (accountValue || m.scheduled_account_default())}

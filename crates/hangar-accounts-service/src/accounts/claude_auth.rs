@@ -47,7 +47,12 @@ pub fn auth_public(raw: Option<Value>) -> Value {
             .filter(|s| !s.contains('\u{fffd}'))
             .map(str::to_owned)
     };
-    json!({"estado":"ok","loggedIn":logged,"email":text("email"),"plano":text("subscriptionType"),"motivo":null,"refreshExpiresAt":null})
+    let mut state = json!({"estado":"ok","loggedIn":logged,"email":text("email"),"plano":text("subscriptionType"),"motivo":null,"refreshExpiresAt":null});
+    // Só quando cobra por uso: o login de assinatura continua com os campos de sempre.
+    if logged && matches!(raw["authMethod"].as_str(), Some("api_key" | "api_key_helper" | "third_party")) {
+        state["by_key"] = json!(true);
+    }
+    state
 }
 pub fn token_signature(path: &Path, strict: bool) -> Result<Option<Vec<u8>>, AccountError> {
     let bytes = match fs::read(path.join(".credentials.json")) {

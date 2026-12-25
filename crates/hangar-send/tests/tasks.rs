@@ -57,11 +57,13 @@ fn a_task_from_a_session_says_who_asks() {
     let server = FakeServer::start(vec![Route::new("*", "/api/scheduled-tasks", 200, "{}")]);
     let home = Home::new(server.port, "");
     let task = r#"{"name": "Lembrete", "prompt": "Confira o CI.", "schedule": {"kind": "interval", "minutes": 60}}"#;
-    for args in [["--tasks", "create", task].as_slice(), &["--tasks", "update", "t1", "2", r#"{"prompt": "Outro."}"#]] {
+    for args in [["--tasks", "create", task].as_slice(), &["--tasks", "update", "t1", "2", r#"{"prompt": "Outro."}"#],
+        &["--tasks", "enable", "t1", "2", r#"{"confirm_paid": true}"#]] {
         assert_eq!(as_session(&home, args).code, 0);
     }
     let creators: Vec<Value> = server.requests().iter().map(|r| serde_json::from_slice::<Value>(&r.body).unwrap()["creator"].clone()).collect();
-    assert_eq!(creators, [json!("eu"), json!("eu")]);
+    assert_eq!(creators, [json!("eu"), json!("eu"), json!("eu")]);
+    assert_eq!(serde_json::from_slice::<Value>(&server.requests()[2].body).unwrap(), json!({"enabled": true, "revision": 2, "creator": "eu", "confirm_paid": true}));
 }
 
 #[test]

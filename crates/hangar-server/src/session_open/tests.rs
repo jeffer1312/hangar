@@ -1287,17 +1287,19 @@ fn the_provider_catalog_marks_disconnected_like_python() {
     assert_eq!(resolve::choose_provider(&c), Codex);
 }
 
-/// O agente da tarefa sem escolha: nunca o último usado nem um cobrável por chave que só está instalado.
+/// O agente da tarefa sem escolha: nunca um que cobre por chave.
 #[test]
-fn the_task_agent_ignores_the_last_used_one() {
+fn the_task_agent_never_charges_by_key() {
     use AgentProvider::{Claude, Codex, OpenCode, Pi};
-    let codex = |state: &str| vec![state.to_string()];
-    let pick = |available: Vec<AgentProvider>, login: Option<bool>, codex_state: &str|
-        hangar_session_open_policy::task_provider(&hangar_session_open_policy::provider_catalog(available, &[login], false, &codex(codex_state), Some("opencode".into())));
-    assert_eq!(pick(AgentProvider::ALL.to_vec(), Some(true), "connected"), Some(Claude));
-    assert_eq!(pick(AgentProvider::ALL.to_vec(), None, "connected"), Some(Claude), "login ilegível não troca o agente");
-    assert_eq!(pick(AgentProvider::ALL.to_vec(), Some(false), "connected"), Some(Codex));
-    assert_eq!(pick(vec![Pi, OpenCode], None, "disconnected"), None);
+    use hangar_session_open_policy::{Login::{ApiKey, SignedOut, Subscription, Unknown}, task_provider};
+    let all = AgentProvider::ALL;
+    assert_eq!(task_provider(&all, &[Subscription], &[Subscription]), Some(Claude));
+    assert_eq!(task_provider(&all, &[Unknown], &[Subscription]), Some(Claude), "login ilegível não troca o agente");
+    assert_eq!(task_provider(&all, &[ApiKey, Subscription], &[]), Some(Claude), "a abertura vai para a conta de assinatura");
+    assert_eq!(task_provider(&all, &[SignedOut], &[ApiKey, Subscription]), Some(Codex));
+    assert_eq!(task_provider(&all, &[ApiKey], &[Subscription]), Some(Codex));
+    assert_eq!(task_provider(&all, &[SignedOut], &[ApiKey]), None);
+    assert_eq!(task_provider(&[Pi, OpenCode], &[], &[]), None);
 }
 
 /// Criadora sem terminal sem modo no sidecar: vale o do transcript dela (api.py `_creator_permission_mode`).

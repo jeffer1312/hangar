@@ -92,7 +92,7 @@ pub(crate) fn has_surfaces(provider: &str) -> bool { matches!(provider, "claude"
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Probe { pub(super) disponivel: bool, #[serde(default)] default: bool,
     /// O agente da tarefa agendada sem escolha; servidor antigo não manda.
-    #[serde(default)] task_default: bool }
+    #[serde(default)] task_default: Option<bool> }
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Checkout { current: Option<String>, branches: Vec<String>, remotes: Vec<String>, dirty: bool,
@@ -1668,6 +1668,14 @@ impl NewSession {
         body
     }
 
+    /// O agente mostrado na tarefa nova é o que o servidor indicou (ou o Claude, num servidor antigo). Sem indicação, ou com
+    /// a lista que falhou, ele não vai no pedido: o servidor decide ou manda escolher.
+    fn task_agent_known(&self) -> bool {
+        !matches!(self.purpose, SessionDialogPurpose::Tickets) && self.providers.ok().is_some_and(|probes| {
+            probes.values().any(|probe| probe.task_default == Some(true)) || probes.values().all(|probe| probe.task_default.is_none())
+        })
+    }
+
     pub(super) fn scheduled_touch(&mut self, fields: &[&'static str]) {
         if self.scheduled {
             self.scheduled_changed.extend(fields.iter().copied());
@@ -1693,6 +1701,9 @@ impl NewSession {
             }
             // Plugins e skills mexidos nesta tela também são escolha: a tarefa nova os guarda.
             if self.scheduled_original.is_none() && self.customization_payload().is_some() { changed.insert("claude_customizations"); }
+            if self.scheduled_original.is_none() && (scheduled_launch::pins_provider(&changed) || self.provider_touched || self.task_agent_known()) {
+                changed.insert("provider");
+            }
             let launch = scheduled_launch::merge(self.scheduled_original.as_ref(), self.open_body("", &cwd, "", cx), &changed);
             if matches!(self.purpose,SessionDialogPurpose::Tickets) {
                 self.creating=true;
@@ -1995,7 +2006,7 @@ impl NewSession {
                     // Sem padrão marcado, volta ao Claude: o provedor do servidor anterior não vale aqui.
                     let provider = self.providers.ok().and_then(|probes| {
                         PROVIDERS.into_iter().find(|provider| probes.get(*provider)
-                            .is_some_and(|probe| probe.disponivel && if task { probe.task_default } else { probe.default }))
+                            .is_some_and(|probe| probe.disponivel && if task { probe.task_default == Some(true) } else { probe.default }))
                     }).unwrap_or("claude");
                     if provider != self.provider {
                         self.set_provider(provider, window, cx);

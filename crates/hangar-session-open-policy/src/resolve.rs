@@ -607,14 +607,23 @@ pub fn choose_provider(catalog: &ProviderCatalog) -> AgentProvider {
         .unwrap_or(AgentProvider::Claude)
 }
 
+/// Como a conta entrou, para quem decide gasto sem uma pessoa na tela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Login { Subscription, ApiKey, SignedOut, Unknown }
+
+/// Contas entre as quais a abertura escolhe: com uma de assinatura, a escolha vai para ela, a única com cota lida.
+pub fn charged_by_key(logins: &[Login]) -> bool {
+    logins.contains(&Login::ApiKey) && !logins.contains(&Login::Subscription)
+}
+
 /// O agente da tarefa agendada que não diz qual. O último usado fica de fora: qualquer sessão aberta no app o troca. Login
-/// ilegível não tira o Claude, para uma falha de leitura não gravar outro; sem Claude nem conta conectada, não há escolha.
-pub fn task_provider(catalog: &ProviderCatalog) -> Option<AgentProvider> {
-    let claude = AgentProvider::Claude;
-    if catalog.available.is_empty() || (catalog.available.contains(&claude) && !catalog.disconnected.contains(&claude)) {
-        return Some(claude);
+/// ilegível não tira o Claude, para uma falha de leitura não gravar outro; sem assinatura nenhuma, não há escolha.
+pub fn task_provider(available: &[AgentProvider], claude: &[Login], codex: &[Login]) -> Option<AgentProvider> {
+    let signed_out = !claude.is_empty() && claude.iter().all(|login| *login == Login::SignedOut);
+    if available.is_empty() || (available.contains(&AgentProvider::Claude) && !signed_out && !charged_by_key(claude)) {
+        return Some(AgentProvider::Claude);
     }
-    catalog.available.iter().copied().find(|p| catalog.connected.contains(p))
+    (available.contains(&AgentProvider::Codex) && codex.contains(&Login::Subscription)).then_some(AgentProvider::Codex)
 }
 
 /// `_creator_permission_mode` / `_codex_as_claude_mode`: o modo da criadora no nome do `--permission-mode`.

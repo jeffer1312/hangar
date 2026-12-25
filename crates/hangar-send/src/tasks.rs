@@ -8,14 +8,14 @@ use crate::{Ctx, identity, path_segment};
 
 const ROOT: &str = "/api/scheduled-tasks";
 const USAGE: &str = "uso: hangar-send --tasks [list] | create '<json>' | update <id> <revision> '<json com os campos que mudam>' | \
-enable|disable|delete <id> <revision> | run <id>";
+enable <id> <revision> ['{\"confirm_paid\": true}'] | disable|delete <id> <revision> | run <id>";
 
 pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let request = match words.as_slice() {
         [] | ["list"] => Ok(("GET", ROOT.to_owned(), None)),
         ["create", body] => object(body).and_then(|mut task| {
-            let me = identity::me(cx, true, err);
+            let (me, attached) = identity::sender(cx, true, err);
             // Sem destino, o pedido vem para a sessão que chamou, como na tool.
             if !task.contains_key("target") {
                 if me == "cli" {
@@ -24,17 +24,26 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
                 task.insert("target".into(), json!({"kind": "session", "name": me}));
             }
             task.entry("enabled").or_insert(json!(true));
-            sign(&mut task, &me);
+            sign(&mut task, &me, attached);
             Ok(("POST", ROOT.to_owned(), Some(Value::Object(task))))
         }),
         ["update", id, revision, body] => revision_of(revision).and_then(|revision| {
             let mut task = object(body)?;
             task.insert("revision".into(), json!(revision));
-            sign(&mut task, &identity::me(cx, true, err));
+            let (me, attached) = identity::sender(cx, true, err);
+            sign(&mut task, &me, attached);
             Ok(("PUT", format!("{ROOT}/{}", path_segment(id)), Some(Value::Object(task))))
         }),
-        [action @ ("enable" | "disable"), id, revision] => revision_of(revision).map(|revision| {
-            ("PATCH", format!("{ROOT}/{}/enabled", path_segment(id)), Some(json!({"enabled": *action == "enable", "revision": revision})))
+        ["enable", id, revision, confirm @ ..] if confirm.len() <= 1 => revision_of(revision).and_then(|revision| {
+            let mut body = confirm.first().map_or_else(|| Ok(Map::new()), |body| object(body))?;
+            body.insert("enabled".into(), json!(true));
+            body.insert("revision".into(), json!(revision));
+            let (me, attached) = identity::sender(cx, true, err);
+            sign(&mut body, &me, attached);
+            Ok(("PATCH", format!("{ROOT}/{}/enabled", path_segment(id)), Some(Value::Object(body))))
+        }),
+        ["disable", id, revision] => revision_of(revision).map(|revision| {
+            ("PATCH", format!("{ROOT}/{}/enabled", path_segment(id)), Some(json!({"enabled": false, "revision": revision})))
         }),
         ["delete", id, revision] => revision_of(revision).map(|revision| ("DELETE", format!("{ROOT}/{}?revision={revision}", path_segment(id)), None)),
         ["run", id] => Ok(("POST", format!("{ROOT}/{}/run", path_segment(id)), None)),
@@ -61,9 +70,10 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
 }
 
 /// A sessão que pede: dela o servidor herda o agente e cobra o sim do dono para o pago por chave.
-fn sign(task: &mut Map<String, Value>, me: &str) {
+/// O cliente anexado é palpite: pede o sim do dono, mas não empresta o agente de outra conversa.
+fn sign(task: &mut Map<String, Value>, me: &str, attached: bool) {
     if me != "cli" {
-        task.insert("creator".into(), json!(me));
+        task.insert("creator".into(), if attached { Value::Null } else { json!(me) });
     }
 }
 

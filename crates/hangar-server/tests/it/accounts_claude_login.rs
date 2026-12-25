@@ -309,6 +309,16 @@ fn native_identity_text_keeps_the_reference_contract() {
     assert_eq!(value["plano"], serde_json::Value::Null);
 }
 
+/// Só o login que cobra por uso leva a marca; o token de assinatura não.
+#[test]
+fn only_a_metered_claude_login_is_marked_by_key() {
+    use hangar_server::accounts::claude_auth::auth_public;
+    use serde_json::json;
+    let marked = |method: &str| auth_public(Some(json!({"loggedIn": true, "authMethod": method}))).get("by_key").is_some();
+    assert!(["api_key", "api_key_helper", "third_party"].into_iter().all(marked));
+    assert!(!["claude.ai", "oauth_token"].into_iter().any(marked));
+}
+
 #[test]
 fn onboarding_updates_both_default_readers_without_losing_configuration() {
     use hangar_server::accounts::{
