@@ -355,7 +355,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `check` do `hangar-server` da mesma entrega e o `check` dele com os testes; repete se falhou ou depois do push, e
   `HANGAR_CHECK_AUTORIZADO=<motivo>` libera, só com pedido do dono. Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
   de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos; o `check`/`clippy` do `desktop-native`, que não leva o
-  `hangar_server`, usa um job por GB livre ([medição](#check-do-desktop-native-com-todos-os-núcleos-25122026)). O `MemoryHigh` fica num
+  `hangar_server`, usa um job por GB livre, menos com `--bins`, `--bin` ou `--all-targets` ou sem `MemAvailable` ([medição](#check-do-desktop-native-com-todos-os-núcleos-25122026)). O `MemoryHigh` fica num
   escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
   `CARGO_BUILD_JOBS` explícito vence; sem `systemd-run --user` o build roda sem teto. No `test`, a
@@ -1492,8 +1492,13 @@ por job, que existe pelas duas cópias do `hangar_server`. O nativo não o compi
 - **Estimado, não medido.** Refazendo a agenda dessas compilações pelo grafo de dependências e a duração de cada
   unidade: 292 a 324 s com `-j 2` (17% abaixo do real), 73 a 81 s com `-j 8` e 66 a 73 s de `-j 12` em diante, que é o
   caminho crítico. O `check` seguinte, com só o `hangar-native` a conferir, não muda.
-- **Memória.** O pico com todos os núcleos não foi medido. O `MemoryHigh` do escopo continua valendo, e `build` e `test`
-  ficam na regra anterior: geram código e ligam o binário.
+- **Memória.** Picos dos escopos no journal do systemd, 23 e 24/12, casados com o comando pela hora do fim. O `rustc` do
+  `hangar-native` roda sozinho no fim e chega a 4 a 6 GB, com ou sem `--tests`. Dois primeiros `check --tests` com
+  `CARGO_BUILD_JOBS=6` levaram 214 e 215 s, com pico de 5,8 e 6,4 GB: as dependências em paralelo não passaram disso. Com
+  mais de 6 jobs o pico não foi medido; o `MemoryHigh` do escopo continua valendo.
+- **O que fica na regra dos 9 GB.** `--bins --tests` e `--all-targets` conferem duas cópias do `hangar-native` juntas (até
+  7,8 GB, mais 2,2 GB de swap). Sem `MemAvailable` (macOS) não há como limitar pela memória. `build` e `test` geram
+  código e ligam o binário.
 
 ## Build e teste locais rápidos (23/10/2026)
 

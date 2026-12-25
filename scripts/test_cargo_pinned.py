@@ -208,21 +208,26 @@ class CargoPinnedTests(unittest.TestCase):
                              [str(root / "crates/hangar-server"), "--exact", "filtro", "livre"])
             self.assertEqual(server.read_bytes(), b"new-server-from-cargo")
 
-    def test_native_check_uses_a_job_per_free_gigabyte_and_native_build_does_not(self):
+    def test_only_native_check_with_one_copy_and_known_memory_uses_a_job_per_free_gigabyte(self):
         cores = os.cpu_count()
-        for command, by_memory in (("check", 10), ("build", 1)):
-            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
+        available = f"MemAvailable: {12 * 1024 * 1024} kB\n"
+        for command, targets, memory, jobs in (
+            ("check", [], available, 10), ("check", ["--tests"], available, 10), ("build", [], available, 1),
+            ("check", ["--bins", "--tests"], available, 1), ("clippy", ["--all-targets"], available, 1),
+            ("check", [], "", 2),
+        ):
+            with self.subTest(command=command, targets=targets, memory=memory), tempfile.TemporaryDirectory() as tmp:
                 root, _, _, environment = self._checkout(Path(tmp))
                 meminfo = Path(tmp) / "meminfo"
-                meminfo.write_text(f"MemAvailable: {12 * 1024 * 1024} kB\n")
+                meminfo.write_text(memory)
                 environment.pop("CARGO_BUILD_JOBS")
                 result = subprocess.run(
                     ["bash", str(root / "scripts/cargo-pinned"), command, "--manifest-path",
-                     str(root / "desktop-native/Cargo.toml")],
+                     str(root / "desktop-native/Cargo.toml"), *targets],
                     cwd=root, env={**environment, "HANGAR_MEMINFO": str(meminfo)}, capture_output=True, text=True, timeout=120,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn(f"cargo-pinned: -j {min(cores, by_memory)},", result.stderr)
+                self.assertIn(f"cargo-pinned: -j {min(cores, jobs) if memory else jobs},", result.stderr)
 
     def test_failing_test_executable_fails_the_command(self):
         with tempfile.TemporaryDirectory() as tmp:

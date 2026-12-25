@@ -9,8 +9,8 @@
 # Pega a trava da máquina (HANGAR_BUILD_LOCK, padrão /tmp/hangar-build.lock) sozinho: não envolva
 # com outro flock nela, ou espera para sempre. Um build por vez na máquina, com prioridade baixa e teto
 # de memória pela memória livre ao pegar a vez. Com o wrapper das worktrees, que põe o rustc do
-# hangar_server em fila, e no check do desktop-native, usa todos os núcleos; sem ele, um job por
-# HANGAR_BUILD_GB_POR_JOB (padrão 9) livres. CARGO_BUILD_JOBS explícito vence.
+# hangar_server em fila, e no check do desktop-native com uma cópia só do hangar_native, usa todos os núcleos; no
+# resto, um job por HANGAR_BUILD_GB_POR_JOB (padrão 9) livres. CARGO_BUILD_JOBS explícito vence.
 # No `test`, a trava cobre a compilação e a publicação; os executáveis de teste rodam depois de soltá-la,
 # um por vez, com a mesma prioridade baixa e prazo de HANGAR_TEST_TIMEOUT cada (padrão 20m, 0 = sem
 # prazo): um teste preso não para a fila da máquina. Os doctests rodam dentro da trava, e todos os testes
@@ -221,18 +221,23 @@ if [[ ! "$por_job" =~ ^[1-9][0-9]*$ ]]; then
     echo "cargo-pinned: HANGAR_BUILD_GB_POR_JOB=$por_job não é um inteiro positivo; usando 9" >&2
     por_job=9
 fi
-# O desktop-native não leva o hangar_server, e o check não gera código: cada job cabe em ~1 GB, como com o wrapper.
+# O desktop-native não leva o hangar_server, e o rustc do hangar_native só começa depois das dependências: cada job
+# cabe em ~1 GB, como com o wrapper. Binário e testes no mesmo check são duas cópias dele juntas, e fica a regra antiga.
 native_check=0
 case "${1:-}" in
     check|clippy)
         for arg; do
-            case "$arg" in --) break ;; *desktop-native/Cargo.toml) native_check=1 ;; esac
+            case "$arg" in
+                --) break ;;
+                --all-targets|--bin|--bin=*|--bins) native_check=0; break ;;
+                *desktop-native/Cargo.toml) native_check=1 ;;
+            esac
         done ;;
 esac
 livre="$(awk '/^MemAvailable:/ {print $2}' "${HANGAR_MEMINFO:-/proc/meminfo}" 2>/dev/null || true)"
 if [[ -n "${CARGO_BUILD_JOBS:-}" ]]; then
     jobs="$CARGO_BUILD_JOBS"
-elif (( native_check )) || { [[ -n "$cache_mode" ]] && command -v flock >/dev/null; }; then
+elif { (( native_check )) && [[ -n "$livre" ]]; } || { [[ -n "$cache_mode" ]] && command -v flock >/dev/null; }; then
     # Com o rustc do hangar_server em fila no wrapper, cada outro crate cabe em ~1 GB.
     jobs="$(nproc 2>/dev/null || echo 2)"
     if [[ -n "$livre" ]]; then
