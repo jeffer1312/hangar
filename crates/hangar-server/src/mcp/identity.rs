@@ -19,6 +19,7 @@ use serde_json::Value;
 use subtle::ConstantTimeEq;
 
 use crate::list::mux::Mux;
+use crate::session_open::open::sidecar_exists;
 use hangar_core::agent_headers::header;
 pub use hangar_core::agent_headers::presented;
 
@@ -180,11 +181,6 @@ fn by_key(home: &Path, key: &str) -> Option<String> {
 /// `~/.hangar/session-specs/<chave>.json`, que o Rust grava ao abrir (32 hex).
 fn record_exists(home: &Path, key: &str) -> bool {
     crate::session_open::record::path(home, key).is_ok_and(|path| path.is_file())
-}
-
-pub(crate) fn sidecar_exists(home: &Path, name: &str) -> bool {
-    let file = format!("{}.json", crate::list::discover_other::sanitize_session_name(name));
-    ["claude-headless", "codex-sessions", "antigravity-sessions", "opencode-sessions"].iter().any(|dir| home.join(".hangar").join(dir).join(&file).exists())
 }
 
 #[cfg(test)]

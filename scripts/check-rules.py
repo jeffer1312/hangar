@@ -44,6 +44,8 @@ class LineRule(NamedTuple):
     paths: tuple[str, ...]
     pattern: re.Pattern
     allowed: re.Pattern
+    # Trecho mais barato que `pattern`, presente em todo arquivo que ela acusa.
+    needle: re.Pattern | None = None
 
 
 class TestRule(NamedTuple):
@@ -58,13 +60,17 @@ class TestRule(NamedTuple):
     safe_kind: str | None = None
     # Scanner dedicado (ex.: "set_timeout") quando regex simples não basta.
     scanner: str | None = None
+    # Para quem julga o texto sem comentários: trecho de uma linha só, que o arquivo cru tem sempre que a regra acusa
+    # (a `pattern` pode só casar depois de sair um comentário do meio dela).
+    needle: re.Pattern | None = None
 
 
 LINE_RULES = (
     LineRule(
         "NOME_ANTIGO", "Nome antigo (claude-pocket)",
         "O nome antigo só existe em ponte de compatibilidade: escreva com o nome novo e não leia o antigo.",
-        ("*", ":!*.md"), re.compile(r"[\w.:/-]*claude[-_]pocket[\w.:/-]*", re.I), re.compile(r"^scripts/(test_)?check[-_]rules\.py$")),
+        ("*", ":!*.md"), re.compile(r"[\w.:/-]*claude[-_]pocket[\w.:/-]*", re.I), re.compile(r"^scripts/(test_)?check[-_]rules\.py$"),
+        needle=re.compile(r"claude[-_]pocket", re.I)),
     LineRule(
         "VIBRACAO", "Vibração fora do src/ui/haptics.ts",
         "No Expo, a vibração sai só por mobile/src/ui/haptics.ts.",
@@ -81,7 +87,7 @@ LINE_RULES = (
         "LANCADOR", "Sessão aberta fora do lançador",
         "A abertura de sessão passa por hangar-terminal-launch e session_open. Os outros módulos mandam um SessionOpenRequest. O tmux privado (-L) da ligação do agy não é sessão do usuário e fica em hangar-antigravity/src/call.rs.",
         ("crates/*.rs",), re.compile(r"['\"]([^'\"\n]*\s)?new-session(?![\w-])"),
-        re.compile(r"^crates/(?:hangar-(?:server|session-base)/src/session_open/|hangar-terminal-launch/src/lib\.rs$|hangar-antigravity/src/call\.rs$)")),
+        re.compile(r"^crates/(?:hangar-(?:server|session-base|runtime)/src/session_open/|hangar-terminal-launch/src/lib\.rs$|hangar-antigravity/src/call\.rs$)")),
 )
 
 TEST_RULES = (
@@ -91,7 +97,8 @@ TEST_RULES = (
         JS_TEST_PATHS,
         re.compile(r"\bDate\.now\(\)|\bnew Date\(\s*\)"),
         re.compile(r"^scripts/(test_)?check[-_]rules\.py$"),
-        safe_kind="js_date"),
+        safe_kind="js_date",
+        needle=re.compile(r"Date\.now\(\)|new Date\(")),
     TestRule(
         "TESTE_RELOGIO", "Relógio real em teste Rust",
         "Use data/timestamp fixo, relógio injetado ou tempfile::tempdir() em vez de Utc::now()/Local::now()/SystemTime::now().",
@@ -118,7 +125,8 @@ TEST_RULES = (
         None,
         re.compile(r"(?!)"),
         safe_kind="js_timeout",
-        scanner="set_timeout"),
+        scanner="set_timeout",
+        needle=re.compile(r"setTimeout")),
     TestRule(
         "TESTE_SLEEP", "sleep fixo em teste Python",
         "Não use time.sleep/asyncio.sleep em testes Python: use evento/barreira ou condição determinística.",
@@ -132,7 +140,8 @@ TEST_RULES = (
         None,
         re.compile(r"(?!)"),
         safe_kind="rust_paused",
-        scanner="rust_wall_clock"),
+        scanner="rust_wall_clock",
+        needle=re.compile(r"\.elapsed")),
     TestRule(
         "TESTE_SKIP", "Teste pulado ou #[ignore] sem motivo",
         "Não introduza it.skip/describe.skip, @pytest.mark.skip/@unittest.skip sem motivo ou #[ignore] sem justificativa (#[ignore = \"...\"]).",
@@ -229,6 +238,7 @@ def strip_inline_comment(line: str, is_hash: bool, is_rust: bool = False) -> str
     return line
 
 
+@functools.cache
 def strip_comments(path: str, text: str) -> str:
     is_hash = path.endswith(HASH_FILES)
     is_rust = path.endswith(".rs")
@@ -376,6 +386,7 @@ def rust_test_blocks(text: str) -> str:
     return "\n".join(blocks)
 
 
+@functools.cache
 def test_code(path: str, text: str) -> str:
     """Trecho de teste de um arquivo: o arquivo todo se for de teste, ou só blocos #[cfg(test)] em .rs."""
     if TESTS.search(path):
@@ -701,7 +712,8 @@ def matches_in(path: str, snippet: str, pattern: re.Pattern, already_clean: bool
     return found
 
 
-def _scan_rust_test_chunks(path: str, snippet: str) -> list[tuple[str, bool]]:
+@functools.cache
+def _scan_rust_test_chunks(path: str, snippet: str) -> tuple[tuple[str, bool], ...]:
     """Separa cada `#[test]` / `#[tokio::test]` com fim balanceado para que helpers seguintes não herdem `start_paused`."""
     chunks: list[tuple[str, bool]] = []
     pos = 0
@@ -720,7 +732,7 @@ def _scan_rust_test_chunks(path: str, snippet: str) -> list[tuple[str, bool]]:
         pos = end
     if pos < len(snippet):
         chunks.append((snippet[pos:], False))
-    return chunks
+    return tuple(chunks)
 
 
 def test_rule_matches_tagged(path: str, snippet: str, rule: TestRule) -> list[tuple[str, str, bool]]:
@@ -766,7 +778,11 @@ def new_test_lines(base: str, head: str, rule: TestRule) -> list[str]:
     for status, before, after in changed(base, head, *rule.paths):
         if status == "D" or rule.allowed.search(after):
             continue
-        after_snippet = test_code(after, show(head, after))
+        text = show(head, after)
+        # Só o depois acusa: sem o trecho nele, nada a julgar.
+        if not (rule.needle or rule.pattern).search(text):
+            continue
+        after_snippet = test_code(after, text)
         if not after_snippet:
             continue
         before_safe_exact: dict[tuple[str, str], int] = {}
@@ -824,12 +840,15 @@ def new_lines(base: str, head: str, rule: LineRule) -> list[str]:
     for status, before, after in changed(base, head, *rule.paths):
         if status == "D" or not judged(after):
             continue
+        text = show(head, after)
+        if not (rule.needle or rule.pattern).search(text):
+            continue
         # Velha é só a que a regra já julgava: copiar de um teste para a produção é ocorrência nova.
         old: dict[str, int] = {}
         if status != "A" and judged(before):
             for key, _ in matches(before, show(start, before), rule):
                 old[key] = old.get(key, 0) + 1
-        for key, line in matches(after, show(head, after), rule):
+        for key, line in matches(after, text, rule):
             if old.get(key, 0) > 0:
                 old[key] -= 1
             else:
@@ -852,9 +871,37 @@ def changed(base: str, head: str, *paths: str) -> list[tuple[str, str, str]]:
     return found
 
 
+@functools.cache
+def blob_reader() -> subprocess.Popen:
+    # Um processo para todos os arquivos: abrir um `git show` por arquivo pesa em PR grande.
+    return subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+
+def read_blob(spec: str) -> str | None:
+    """O texto como o `git()` devolveria; None quando não é um arquivo legível por aqui."""
+    if "\n" in spec:
+        return None
+    reader = blob_reader()
+    reader.stdin.write(f"{spec}\n".encode())
+    reader.stdin.flush()
+    header = re.fullmatch(rb"\w+ (\w+) (\d+)\n", reader.stdout.readline())
+    if not header:
+        return None
+    size = int(header[2])
+    data = reader.stdout.read(size + 1)
+    # Objeto danificado: o cabeçalho sai inteiro e o conteúdo, cortado.
+    if header[1] != b"blob" or len(data) != size + 1:
+        return None
+    return data[:-1].decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+@functools.cache
 def show(rev: str, path: str) -> str:
     """O arquivo naquele commit; binário não tem texto a julgar."""
-    text = git("show", f"{rev}:{path}")
+    text = read_blob(f"{rev}:{path}")
+    if text is None:
+        # O `git show` dá o erro e a saída 2 de sempre.
+        text = git("show", f"{rev}:{path}")
     return "" if "\0" in text else text
 
 

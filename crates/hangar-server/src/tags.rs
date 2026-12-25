@@ -113,7 +113,7 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
     let path = path(&state.accounts.env.home);
     match tokio::task::spawn_blocking(move || apply(&path, change)).await {
         Ok(Ok(doc)) => {
-            if saving { state.list.tags.invalidate(); }
+            if saving { state.hub.tags.invalidate(); }
             json_response(StatusCode::OK, json!(doc))
         }
         Ok(Err(Failure::Full)) => failure(StatusCode::CONFLICT, "tags_full", "etiquetas demais; apague a de uma conta antes"),

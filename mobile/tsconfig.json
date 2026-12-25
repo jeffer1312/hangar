@@ -6,7 +6,6 @@
       "vitest/globals",
       "node"
     ],
-    "ignoreDeprecations": "6.0",
     "paths": {
       "expo-modules-core": ["./node_modules/expo/node_modules/expo-modules-core"],
       "expo-modules-core/*": ["./node_modules/expo/node_modules/expo-modules-core/*"]

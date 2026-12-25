@@ -8,9 +8,9 @@
 #       scripts/cargo-pinned test -p hangar-server --test it <filtro>
 # Pega a trava da máquina (HANGAR_BUILD_LOCK, padrão /tmp/hangar-build.lock) sozinho: não envolva
 # com outro flock nela, ou espera para sempre. Um build por vez na máquina, com prioridade baixa e teto
-# de memória pela memória livre ao pegar a vez. Com o wrapper das worktrees, que põe o rustc do
-# hangar_server em fila, usa todos os núcleos; sem ele, um job por HANGAR_BUILD_GB_POR_JOB (padrão 9, ou 2
-# no check do desktop-native) livres. CARGO_BUILD_JOBS explícito vence.
+# de memória pela memória livre ao pegar a vez. Com o wrapper das worktrees, que põe em fila o
+# rustc do hangar_server e do hangar_runtime, usa todos os núcleos; sem ele, um job por HANGAR_BUILD_GB_POR_JOB (padrão 9,
+# ou 2 no check do desktop-native) livres. CARGO_BUILD_JOBS explícito vence.
 # No `test`, a trava cobre a compilação e a publicação; os executáveis de teste rodam depois de soltá-la,
 # um por vez, com a mesma prioridade baixa e prazo de HANGAR_TEST_TIMEOUT cada (padrão 20m, 0 = sem
 # prazo): um teste preso não para a fila da máquina. Os doctests rodam dentro da trava, e todos os testes
@@ -217,7 +217,7 @@ if [[ -n "$cache_mode" ]]; then
 else
     bash "$raiz/scripts/cargo-freshness.sh" "$metadata" "$alvo"
 fi
-# Cada job paralelo precisa caber na memória livre: o rustc do hangar_server é o maior do workspace.
+# Cada job paralelo precisa caber na memória livre: os rustc do hangar_server e do hangar_runtime são os maiores do workspace.
 gib=$((1024 * 1024))
 folga=$((2 * gib))
 por_job_padrao=9
@@ -235,7 +235,7 @@ livre="$(awk '/^MemAvailable:/ {print $2}' "${HANGAR_MEMINFO:-/proc/meminfo}" 2>
 if [[ -n "${CARGO_BUILD_JOBS:-}" ]]; then
     jobs="$CARGO_BUILD_JOBS"
 elif [[ -n "$cache_mode" ]] && command -v flock >/dev/null; then
-    # Com o rustc do hangar_server em fila no wrapper, cada outro crate cabe em ~1 GB.
+    # Com o rustc do hangar_server e o do hangar_runtime em fila no wrapper, cada outro crate cabe em ~1 GB.
     jobs="$(nproc 2>/dev/null || echo 2)"
     if [[ -n "$livre" ]]; then
         by_memory=$(( (livre - folga) / gib ))

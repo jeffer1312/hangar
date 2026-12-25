@@ -6,7 +6,7 @@ use super::{
 };
 use hangar_accounts_service::accounts::AccountService;
 use hangar_core::pycompat::truthy;
-use hangar_core::llm_url::base_url;
+use hangar_core::llm_url::{base_url, session_helps};
 use hangar_computer_control_setup as setup;
 use serde_json::{Map, Value, json};
 use std::path::Path;
@@ -111,22 +111,6 @@ impl RuntimeConfig {
     }
     pub fn sync_jev(&self) -> Result<(), String> {
         self.sync_jev_typed().map_err(|e| e.msg)
-    }
-}
-
-/// `session` dispensa o auxiliar por API; sem escolha, ele vale quando há endereço ou chave gravados
-/// (pela mesma regra de `saved`; só a chave basta ao Computer Use, que cai no CLIProxy padrão),
-/// senão a dúvida volta para a sessão.
-pub fn session_helps(get: impl Fn(&str) -> Value) -> bool {
-    let text = |key: &str| get(key).as_str().map(str::trim).unwrap_or_default().to_owned();
-    match text("jev_aux_mode").as_str() {
-        "session" => true,
-        "api" => false,
-        _ => {
-            let aux = ["jev_aux_base_url", "jev_aux_api_key", "jev_aux_modelo", "jev_aux_esforco"].iter().any(|k| !get(k).is_null());
-            let (url, key) = if aux { ("jev_aux_base_url", "jev_aux_api_key") } else { ("jev_texto_base_url", "jev_texto_api_key") };
-            text(url).is_empty() && text(key).is_empty()
-        }
     }
 }
 

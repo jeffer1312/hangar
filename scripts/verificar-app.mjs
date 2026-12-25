@@ -25,7 +25,7 @@ const raiz = dirname(dirname(fileURLToPath(import.meta.url)));
 const app = join(raiz, 'mobile');
 
 // Duas perguntas, não uma. "A pasta existe?" deixava passar o caso mais comum no dia a dia:
-// alguém adiciona uma dependência no package.json e não reinstala. Aí o `tsc` sai 0 enquanto
+// alguém adiciona uma dependência no package.json e não reinstala. Aí o checador de tipos sai 0 enquanto
 // nada ainda importa o pacote novo, e o check fica verde escondendo a instalação atrasada —
 // que é o mesmo defeito que este arquivo existe para evitar, um degrau abaixo.
 //

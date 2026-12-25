@@ -28,8 +28,12 @@ if (!/packages[/\\]core[/\\]/.test(caminho)) process.exit(0);
 // Gerado pelo paraglide a cada compilação; editá-lo não é mexer no core.
 if (/[/\\]paraglide[/\\]/.test(caminho)) process.exit(0);
 
-console.error(
-  '[core] Este arquivo é consumido pelo front web E pelo app nativo.\n' +
-    '       Verifique os dois antes de dar por pronto:  npm run check   (na raiz, cobre os três)',
-);
-process.exit(0);
+// O stderr de um hook que sai 0 não chega ao agente; o additionalContext chega.
+console.log(JSON.stringify({
+  hookSpecificOutput: {
+    hookEventName: 'PostToolUse',
+    additionalContext:
+      '[core] Este arquivo é consumido pelo front web E pelo app nativo. A conferência que cobre os dois é ' +
+      '`npm run check` na raiz, uma vez, no fim do trabalho.',
+  },
+}));

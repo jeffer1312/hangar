@@ -2,6 +2,7 @@
 pub mod antigravity_sidecar;
 pub mod cano;
 pub mod claude_relaunch;
+pub mod claude_settings;
 pub mod claude_sidecar;
 pub mod codex_sidecar;
 pub mod forget_queue;

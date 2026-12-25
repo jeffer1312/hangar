@@ -32,10 +32,10 @@ Only terminal sessions use the tmux pane for live **state** and input. Server pi
   aparelho. Clientes: nativo (`desktop-native/src/voice/`) e PWA no celular
   (`lib/liveVoice.ts`). Contrato: "Regras vigentes" de
   [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md).
-- `crates/hangar-server/src/runtime/other_terminal/` — atores Pi, omp e Kimi: identidade da vida,
+- `crates/hangar-runtime/src/runtime/other_terminal/` — atores Pi, omp e Kimi: identidade da vida,
   estado, prévia, perguntas, fila, entrada, fechamento e troca de nome. Os leitores estruturados
   ficam em `hangar-transcript`; hooks e guarda do Kimi/Pi são comandos Rust em `provider_hooks/`.
-- O SSE do chat (`/events`) é do hub do Rust (`crates/hangar-server/src/side.rs`, uma fonte por
+- O SSE do chat (`/events`) é do hub do Rust (`crates/hangar-runtime/src/side.rs`, uma fonte por
   chave, não uma por conexão). O diário de uso (`/api/diag`, `/api/diag/arquivo`) é do Rust
   (`crates/hangar-usage-diary`).
 - Partida: o systemd, a tarefa do Windows ou o launchd chamam o `hangar-launcher launch backend`, que
@@ -64,7 +64,7 @@ Ao alterar instalação ou empacotamento, consulte a [evidência em instalacao.m
 # Conferência: a do que mudou, uma vez, no fim
 scripts/cargo-pinned check -p <crate>      # crates/; em agente, o hangar-server só uma vez por push e sem --tests (a trava recusa)
 scripts/cargo-pinned check --manifest-path ../desktop-native/Cargo.toml
-npm --prefix frontend run check            # svelte-check + tsc — THIS is the type gate
+npm --prefix frontend run check            # svelte-check + tsrs — THIS is the type gate
 npm run check:app                          # Expo; core ou messages/: `npm run check` na raiz, que cobre os três
 scripts/check-pr-locally --body-file <f>   # antes do gh pr create: as travas de diff do portão e a descrição (--pr N lê pelo gh)
 
@@ -104,6 +104,10 @@ julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marc
 só entra num commit com a autorização dita pelo dono. Portão ou job do CI vermelho, mudança no próprio portão ou
 `verificar-local` pedido: leia `merge-gate`, `CI` e `verificar-local` em
 [Regras vigentes](docs/decisoes/instalacao.md#regras-vigentes).
+
+**Esperar o CI, sempre em segundo plano e nunca em laço de `sleep`:** PR acompanhado, a skill `pr-review-auto`
+(Monitor com `pr_watch.py`); fora dela, `gh pr checks <N> --watch --fail-fast`, com os checks já criados ("no checks reported" não é falha); run avulso,
+`gh run watch <id> --exit-status --interval 10`. [Motivo](docs/decisoes/instalacao.md#espera-do-ci-sem-laço-de-sleep-25122026).
 
 Claude sessions with a terminal must run as `claude --session-id <uuid>` **inside tmux** —
 `scripts/install-claude-wrapper.sh` sets this up. Headless Claude/Codex sessions are created by the
@@ -172,7 +176,7 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 `crates/hangar-server/src/{harness_setup,codex_setup,config_sync}/`,
 `crates/hangar-antigravity/`, `crates/hangar-opencode/`, `crates/hangar-auto-continue/`, `crates/hangar-claude-engine/`,
 `crates/hangar-server/src/session_write/limit_switch.rs`, `crates/hangar-limit-switch/`,
-`crates/hangar-session-base/` (processos, cano, sidecars e entrada do terminal), `crates/hangar-server/src/runtime/` (atores Claude/Codex,
+`crates/hangar-session-base/` (processos, cano, sidecars e entrada do terminal), `crates/hangar-runtime/` (atores Claude/Codex, lista, abertura,
 lançamento, relançamento e religação ao mesmo cano em `cano_reconnect.rs`), statusline/prévia, hooks de estado, ou em sessão sem terminal:
 **leia a seção "Regras vigentes" de `docs/decisoes/harnesses.md`**. Cada regra ali já custou um
 bug calado.
