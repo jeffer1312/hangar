@@ -5,8 +5,7 @@
 //! `docs/superpowers/plans/2026-10-22-reserva-pre-aquecida-claude.md`.
 pub mod http;
 pub mod launcher;
-pub mod plan;
-pub mod store;
+pub use hangar_runtime::prewarm::{plan, store};
 #[cfg(test)]
 mod tests;
 

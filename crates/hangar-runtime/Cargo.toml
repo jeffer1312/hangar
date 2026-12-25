@@ -1,0 +1,104 @@
+[package]
+name = "hangar-runtime"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+# Costuras dos testes de quem usa o runtime: o diário lido no teste, a época e o relógio trocados, o registro que falha.
+test-support = []
+
+# Mesmas features do hangar-server: sem elas o target guarda outra cópia de cada dependência.
+[dependencies]
+hangar-accounts-service.workspace = true
+hangar-agent-hooks.workspace = true
+hangar-agy-live.workspace = true
+hangar-antigravity.workspace = true
+hangar-api.workspace = true
+hangar-archive-resume.workspace = true
+hangar-auto-continue.workspace = true
+hangar-bench-isolation.workspace = true
+hangar-claude-engine.workspace = true
+hangar-cliproxy-setup.workspace = true
+hangar-codex.workspace = true
+hangar-codex-instructions.workspace = true
+hangar-codex-transfer.workspace = true
+hangar-conversation-transfer.workspace = true
+hangar-core.workspace = true
+hangar-costs.workspace = true
+hangar-delegation.workspace = true
+hangar-ext-channel.workspace = true
+hangar-group-store.workspace = true
+hangar-harness-hooks.workspace = true
+hangar-interaction-policy.workspace = true
+hangar-interactions.workspace = true
+hangar-jev-aux-usage = { path = "../hangar-jev-aux-usage" }
+hangar-limit-switch.workspace = true
+hangar-machine-move.workspace = true
+hangar-memory.workspace = true
+hangar-mods.workspace = true
+hangar-opencode.workspace = true
+hangar-orq.workspace = true
+hangar-other-terminal-policy.workspace = true
+hangar-plugin-state.workspace = true
+hangar-provider-hooks.workspace = true
+hangar-psmux.workspace = true
+hangar-registration.workspace = true
+hangar-runtime-queue.workspace = true
+hangar-session-base.workspace = true
+hangar-session-open-policy.workspace = true
+hangar-session-ports.workspace = true
+hangar-telemetry.workspace = true
+hangar-telemetry-marks.workspace = true
+hangar-terminal-drive.workspace = true
+hangar-terminal-launch.workspace = true
+hangar-terminal-monitor.workspace = true
+hangar-transcript.workspace = true
+hangar-usage-diary.workspace = true
+hangar-work-review.workspace = true
+hangar-workspace = { path = "../hangar-workspace" }
+axum = { workspace = true, features = ["matched-path"] }
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+indexmap.workspace = true
+memchr.workspace = true
+notify.workspace = true
+num-bigint.workspace = true
+regex.workspace = true
+ring.workspace = true
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+sha1_smol.workspace = true
+subtle.workspace = true
+# O ambiente dos processos fora do Linux (`list/local_shortcuts.rs`) e a pressão da máquina; mesma versão do hangar-server.
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+toml.workspace = true
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Wdk_System_SystemInformation", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+hangar-core = { workspace = true, features = ["test-support"] }
+# `Client::fake`: o serviço do OpenCode de mentira.
+hangar-opencode = { workspace = true, features = ["test-support"] }
+hangar-pane-list = { workspace = true, features = ["test-support"] }
+# `CanoConnection::from_stream`: a conexão do cano montada pelo teste.
+hangar-session-base = { workspace = true, features = ["test-support"] }
+# `Telemetry::for_test` e `counted`: o motor dos testes, sem o ambiente da máquina.
+hangar-telemetry = { workspace = true, features = ["test-util"] }
+hangar-telemetry-marks = { workspace = true, features = ["test-support"] }
+hangar-terminal-launch = { workspace = true, features = ["test-support"] }
+proptest.workspace = true
+reqwest = { workspace = true, features = ["rustls", "multipart"] }
+# Relógio pausado: as rodadas do monitor contadas sem esperar o tempo real.
+tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite.workspace = true
+tracing-subscriber.workspace = true

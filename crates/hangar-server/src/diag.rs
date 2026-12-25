@@ -747,4 +747,4 @@ mod download_tests {
 }
 
 #[cfg(test)]
-pub(crate) mod test_support;
+pub(crate) use hangar_runtime::diag::test_support;

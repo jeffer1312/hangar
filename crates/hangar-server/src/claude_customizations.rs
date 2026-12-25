@@ -1,5 +1,5 @@
 //! Catálogo e escolhas por conversa; nenhuma escrita nas configurações do Claude.
-pub mod saved;
+pub use hangar_runtime::claude_customizations::saved;
 use saved::{
     CustomizationError, MAX_ITEMS, MAX_SOURCE, Result, error, invalid, load_settings, read_source, restricted_settings, save_settings,
     session_key, store_root, valid_part, valid_plugin, valid_skill,

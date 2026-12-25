@@ -1,6 +1,6 @@
 //! O retrato da máquina e da sessão na hora de uma falha, em valores fechados de `events::CONTEXT`, e o
 //! ambiente da máquina (`events::MACHINE`) que vai em cada pacote.
-pub mod pressure;
+pub use hangar_runtime::telemetry_ctx::pressure;
 use pressure::cpu_pct;
 pub(crate) use pressure::{start_cpu_sampler, with_pressure};
 

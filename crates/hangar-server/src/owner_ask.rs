@@ -1,6 +1,6 @@
 //! O pedido que a sessão abre ao dono pelo `notify_owner`. Fica em `~/.hangar/owner-asks.json` até o dono escrever na sessão,
 //! dispensar ou ela dizer que resolveu: recado de filha não o apaga. O Hangar nunca o abre nem pergunta à sessão por conta própria.
-pub mod store;
+pub use hangar_runtime::owner_ask::store;
 #[cfg(test)]
 use store::Store;
 use store::{Ask, GuestMark, same_time, update, with_store};

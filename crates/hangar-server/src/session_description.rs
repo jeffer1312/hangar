@@ -3,7 +3,7 @@
 //! escrevem pela mesma rota; o texto mora no spec (`SessionSpec::description`) e chega à linha da lista.
 //! `POST` na mesma rota preenche sozinho a sessão ainda sem descrição nem decisão do dono. O servidor não
 //! procura texto em conector: sem descrição, o cliente mostra a tarefa do grupo.
-pub mod index;
+pub use hangar_runtime::session_description::index;
 use index::{EVENT, with_index};
 
 use std::collections::HashSet;

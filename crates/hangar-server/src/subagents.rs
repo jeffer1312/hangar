@@ -7,9 +7,7 @@
 //!   Pi     `<transcript sem .jsonl>/<taskId>/run-<n>/session.jsonl` (só o run mais alto).
 //!   OpenCode o formato do Claude, gravado por `runtime/opencode_link/children.rs`,
 //!   Codex  rollouts da mesma conta com `parent_thread_id` igual à conversa principal.
-pub mod codex;
-pub mod lives;
-pub mod read;
+pub use hangar_runtime::subagents::{codex, lives, read};
 use lives::{headless_lives, merge_lives};
 use read::*;
 

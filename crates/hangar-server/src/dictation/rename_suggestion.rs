@@ -2,7 +2,7 @@
 //! O executor da organização do ditado nomeia pelo primeiro pedido e pela branch, a pedido do dono; a
 //! nome sugerido fica no spec e nunca é aplicado sozinho; a descrição que vem com veredito `boa` já é gravada
 //! (`session_description::store_auto`). Falha do executor não vai à tela, só ao diário.
-pub mod index;
+pub use hangar_runtime::dictation::rename_suggestion::index;
 use index::with_open;
 
 use std::io;

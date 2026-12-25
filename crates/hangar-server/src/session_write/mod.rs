@@ -24,7 +24,7 @@ mod model_effort;
 pub mod permissions;
 pub mod relaunch;
 pub mod resume;
-pub mod route;
+pub use hangar_runtime::session_write::route;
 pub use hangar_session_base::session_write::table;
 mod unowned;
 

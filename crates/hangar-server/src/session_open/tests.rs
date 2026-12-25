@@ -3715,7 +3715,7 @@ fn only_the_folder_name_is_marked_generic() {
             assert_eq!(folder.spec.name_auto, Some(true), "{name}: sem nome");
             server += 1;
         }
-        if let Ok(folder) = open(Some(resolve::fit_name(&resolve::folder_base(&request.cwd), "-2"))) {
+        if let Ok(folder) = open(Some(resolve::fit_name(&hangar_session_open_policy::folder_base(&request.cwd), "-2"))) {
             assert_eq!(folder.spec.name_auto, Some(true), "{name}: a tela mandou o nome da pasta");
             sent += 1;
         }

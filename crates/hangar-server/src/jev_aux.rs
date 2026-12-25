@@ -1,7 +1,7 @@
 //! Modelo auxiliar do Jev: lista os modelos do provedor e detecta o CLIProxyAPI local.
 //! O `runtime-config.json` só é lido aqui; quem grava é o `/api/config` do Python.
 
-pub mod session;
+pub use hangar_runtime::jev_aux::session;
 use session::AUX_FIELDS;
 
 use crate::routes::{AppState, cors, gate, pass};

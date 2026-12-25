@@ -1,5 +1,5 @@
 //! O padrão da abertura pertence ao servidor, para desktop e celular escolherem igual.
-pub mod store;
+pub use hangar_runtime::session_defaults::store;
 use store::{options_path, path, read, read_json};
 pub(crate) use store::{options, saved, scope_key};
 use axum::{body::to_bytes, extract::{ConnectInfo, Query, Request, State}, http::{Method, StatusCode}, response::Response};

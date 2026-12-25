@@ -2,7 +2,7 @@
 //! runtime, lê os fatos da sessão pela lista interna e pela fila, manda o "continue" pelo `/input` e escreve
 //! a nota pela fila. O registro é o mesmo da troca de conta no limite. O interruptor da sessão mora no spec
 //! (`PUT`/`DELETE /api/sessions/{name}/auto-continue`, só do dono) e chega à linha da lista.
-pub mod switch;
+pub use hangar_runtime::auto_continue::switch;
 use switch::{SWITCH_UNREADABLE, off_keys, with_off};
 pub(crate) use switch::EVENT;
 
