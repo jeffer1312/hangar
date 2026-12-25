@@ -217,9 +217,10 @@ hangar-send --tasks [list|create|update|enable|disable|delete|run] ...
                                  o resultado sai depois no list). A resposta da rota sai crua no stdout.
                                  Conversa nova sem target.launch.provider roda no agente desta sessão; fora de
                                  uma, no Claude ou, se ele faltar, estiver deslogado ou logado por chave de
-                                 API, no Codex de assinatura; sem nenhum dos dois, a tarefa é recusada e
-                                 pede o agente. Se o agente puder cobrar por chave de API, create, update e
-                                 enable voltam 409 sem gravar: pergunte ao dono e, com o sim dele, repita com
+                                 API, no Codex de assinatura; em máquina sem Claude nem Codex instalados, no
+                                 Kimi ou no Antigravity; fora isso, a tarefa é recusada e pede o agente.
+                                 Se o agente puder cobrar por chave de API, create, update e enable voltam 409
+                                 sem gravar: pergunte ao dono e, com o sim dele, repita com
                                  "confirm_paid": true no json (enable <id> <revision> '{"confirm_paid": true}')
 hangar-send --avisar [--kind needs_you|done|resolved] [--reply "<resposta sugerida>"] ["<motivo>"]
                                  pedido ao dono (reserva da tool notify_owner), sem notificação:

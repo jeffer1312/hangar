@@ -1139,7 +1139,8 @@ da máquina em que a tarefa vai rodar.
 
 Escolha **Nova conversa a cada execução** para definir pasta, agente, conta e modelo. O agente fica
 gravado na tarefa: ela começa no Claude (ou no Codex com assinatura, se o Claude faltar, estiver
-deslogado ou logado por chave de API; sem nenhum dos dois, você escolhe), e a que um agente cria a seu pedido usa o agente daquela
+deslogado ou logado por chave de API; em máquina sem Claude nem Codex instalados, no Kimi ou no
+Antigravity; fora isso, você escolhe), e a que um agente cria a seu pedido usa o agente daquela
 conversa. Se ele puder cobrar por chave de API, o agente pede a sua confirmação antes. A opção
 de worktree cria uma cópia própria do projeto para cada execução. Em **Uma conversa existente**,
 o pedido usa o agente e a conta daquela conversa e entra na fila se ela estiver ocupada. Se a
