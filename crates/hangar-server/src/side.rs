@@ -2692,6 +2692,8 @@ mod tests {
     #[tokio::test]
     async fn terminal_hub_bound_by_the_runtime_keys_the_conversation() {
         use crate::runtime::gateway::RuntimeRegistry;
+        // O número é de quem sobe o registro: o servidor passa o dele, e aqui basta os dois lados concordarem.
+        const PROTOCOL: u32 = 1;
         let dir = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -2699,7 +2701,7 @@ mod tests {
         let ctx = test_ctx();
         registry.bind_hubs(ctx.hubs.downgrade());
         assert!(ctx.runtime.set(registry.clone()).is_ok());
-        let server = tokio::spawn(crate::runtime::gateway::serve(listener, registry.clone(), "secret-test".into(), "instance-test".into(), crate::INTERNAL_PROTOCOL));
+        let server = tokio::spawn(crate::runtime::gateway::serve(listener, registry.clone(), "secret-test".into(), "instance-test".into(), PROTOCOL));
         let pid = std::process::id();
         let terminal = serde_json::json!({"name":"s","pane":"%1","conversation":"sid","generation":1,"created":1,"mux_argv":["fake"],"windows":false,"clipboard_lock_path":null});
         let descriptor = serde_json::json!({"name":"s","key":"terminal_key","provider":"claude","headless":false,
@@ -2707,7 +2709,7 @@ mod tests {
             "jsonl":dir.path().join("sid.jsonl"),"projection_dir":dir.path().join("projection"),"state_path":dir.path().join("state"),"lock_path":dir.path().join("lease"),"generation":1});
         let send = |command: serde_json::Value| reqwest::Client::new().post(format!("http://{address}/runtime/op"))
             .header("x-hangar-internal", "secret-test").header("x-hangar-runtime-instance", "instance-test").header("content-type", "application/json")
-            .body(serde_json::json!({"protocol":crate::INTERNAL_PROTOCOL,"instance":"instance-test","key":"terminal_key","generation":1,"operation_id":"op","clock":{"monotonic_s":0.0,"epoch_s":0.0},"command":command}).to_string()).send();
+            .body(serde_json::json!({"protocol":PROTOCOL,"instance":"instance-test","key":"terminal_key","generation":1,"operation_id":"op","clock":{"monotonic_s":0.0,"epoch_s":0.0},"command":command}).to_string()).send();
         assert!(send(serde_json::json!({"kind":"open","descriptor":descriptor})).await.unwrap().status().is_success());
         let info = ctx.info("s").await.unwrap().unwrap();
         let lease = ctx.hubs.acquire("s", Binding::from_info(&info).unwrap(), &ctx);

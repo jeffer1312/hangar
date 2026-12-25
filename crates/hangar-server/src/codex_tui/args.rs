@@ -188,6 +188,9 @@ pub(crate) fn parse(raw: &[String], env_name: Option<&str>) -> Result<Parsed, Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_open::codex::{Launch, launcher_argv, pane, prompt_args};
+    use serde_json::Value;
+    use std::collections::BTreeMap;
 
     fn run(raw: &[&str], name: Option<&str>) -> Result<Parsed, Refusal> {
         parse(&raw.iter().map(|s| s.to_string()).collect::<Vec<_>>(), name)
@@ -240,6 +243,42 @@ mod tests {
             assert_eq!(run(&["--tool-output-token-limit", text], Some("cx")),
                 Err(Refusal::Usage(format!("argument --tool-output-token-limit: invalid int value: '{text}'"))));
         }
+    }
+
+    fn launch() -> Launch {
+        Launch { cwd: "/w".into(), codex_home: "/h/.codex".into(), account: "default".into(), mode: "Full Access".into(), ..Launch::default() }
+    }
+
+    /// A primeira mensagem com quebra de linha sai do comando do pane sem quebra; o lançador a lê inteira.
+    #[test]
+    fn a_multi_line_prompt_leaves_the_pane_command_without_a_line_break() {
+        let text = "Primeira linha: responda apenas MULTI-OK.\r\nSegunda linha: confirme.\núltima";
+        let argv = launcher_argv(&Launch { prompt: Some(text.into()), ..launch() }, false).unwrap();
+        assert!(argv.iter().all(|arg| !arg.contains(['\r', '\n'])), "{argv:?}");
+        let at = argv.iter().position(|arg| arg == "--prompt-b64").expect("--prompt-b64");
+        assert!(!argv[at + 1].starts_with('-') && !argv[at + 1].contains(['=', ' ', '"', '\'']), "{}", argv[at + 1]);
+        let raw: Vec<String> = argv[2..].to_vec();
+        let Ok(Parsed::Run(args)) = parse(&raw, Some("cx")) else { panic!("{raw:?}") };
+        assert_eq!(args.prompt.as_deref(), Some(text));
+        assert_eq!(prompt_args("uma linha só", false), ["--prompt".to_owned(), "uma linha só".to_owned()]);
+    }
+
+    /// No Windows a primeira mensagem vai sempre em base64: o psmux roda o comando pelo PowerShell, que
+    /// corta o argumento na primeira aspa dupla. No Linux a de uma linha segue crua.
+    #[test]
+    fn on_windows_the_prompt_never_reaches_the_pane_command_raw() {
+        let line = r#"a folha "Mais ações" em C:\x\\y, do 'Expo' (`mobile/`)"#;
+        let pane_of = |text: &str, windows: bool| pane("cx", "k", &Launch { prompt: Some(text.into()), ..launch() }, false, &Value::Null, None,
+            windows, &BTreeMap::new()).unwrap().command;
+        for text in [line.to_owned(), format!("{line}\nsegunda linha")] {
+            let command = pane_of(&text, true);
+            assert!(!command.iter().any(|arg| arg.contains("Mais") || arg == "--prompt"), "o prompt foi cru para o comando do pane: {command:?}");
+            let at = command.iter().position(|arg| arg == "--prompt-b64").expect("--prompt-b64");
+            let raw: Vec<String> = command[2..].to_vec();
+            let Ok(Parsed::Run(args)) = parse(&raw, Some("cx")) else { panic!("{raw:?}") };
+            assert_eq!(args.prompt.as_deref(), Some(text.as_str()), "{}", command[at + 1]);
+        }
+        assert!(pane_of(line, false).windows(2).any(|pair| pair[0] == "--prompt" && pair[1] == line));
     }
 
     proptest::proptest! {

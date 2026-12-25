@@ -486,7 +486,8 @@ fn queue_io_cause(error: &std::io::Error) -> hangar_core::warn_cause::WarnCause 
 }
 
 fn failure(code:&str) -> RuntimeError { RuntimeError::new(code,"runtime indisponível; operação conservada no diário") }
-fn io_failure(error:std::io::Error) -> RuntimeError {
+/// A falha de E/S da fila ou do transcript: o aviso leva o código e a causa fechada.
+pub fn io_failure(error:std::io::Error) -> RuntimeError {
     if super::queue::refusal(&error) == Some(super::queue::BATCH_SIZE_MESSAGE) {
         return RuntimeError::new(super::queue::BATCH_TOO_LARGE,"O lote é grande demais. Edite ou remova mensagens da fila para enviar.");
     }
@@ -4570,7 +4571,6 @@ mod tests {
     #[test]
     fn queue_io_cause_classifies_refusals_and_io_kinds_without_free_text() {
         use std::io::{Error, ErrorKind};
-        use tracing_subscriber::layer::SubscriberExt;
 
         let cases = [
             (hangar_core::fs::invalid("estado da fila inválido"), "queue_state_invalid"),
@@ -4591,18 +4591,6 @@ mod tests {
             assert_eq!(cause.as_str(), expected);
             assert!(hangar_telemetry::events::WARN_CAUSES.contains(&cause.as_str()), "{expected}");
         }
-
-        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-        let subscriber = tracing_subscriber::registry().with(crate::telemetry_log::layer_for_test(tx));
-        tracing::subscriber::with_default(subscriber, || {
-            let err = io_failure(Error::other("/home/fulano/sessao-privada/state.json"));
-            assert_eq!(err.code, "queue_io");
-        });
-        let captured = rx.try_recv().unwrap();
-        assert!(captured.message.contains("code=queue_io"), "{}", captured.message);
-        assert!(captured.message.contains("cause=io_error"), "{}", captured.message);
-        assert!(!captured.message.contains("fulano") && !captured.message.contains("sessao-privada"), "{}", captured.message);
     }
 
     #[test]

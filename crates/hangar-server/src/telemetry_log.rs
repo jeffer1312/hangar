@@ -52,9 +52,6 @@ pub(crate) fn take_lines() -> Option<mpsc::Receiver<Line>> { CHANNEL.1.lock().ok
 /// A camada que `init_log` instala ao lado do `fmt`.
 pub fn layer() -> Capture { Capture(CHANNEL.0.clone(), CHANNEL.2.clone()) }
 
-#[cfg(test)]
-pub(crate) fn layer_for_test(tx: mpsc::Sender<Line>) -> Capture { Capture(tx, Arc::default()) }
-
 pub struct Capture(mpsc::Sender<Line>, Arc<AtomicU64>);
 
 impl<S: Subscriber> Layer<S> for Capture {
@@ -157,6 +154,21 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().message, "primeira");
         assert!(rx.try_recv().is_err());
         assert_eq!(dropped.load(Ordering::Relaxed), 2, "o descarte é contado");
+    }
+
+    /// A falha de E/S da fila sai com o código e a causa fechada, sem a frase do erro, que pode citar o caminho.
+    #[test]
+    fn a_queue_io_failure_goes_out_with_its_cause_and_without_the_path() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(Capture(tx, Arc::default())), || {
+            let err = crate::runtime::actor::io_failure(std::io::Error::other("/home/fulano/sessao-privada/state.json"));
+            assert_eq!(err.code, "queue_io");
+        });
+        let captured = rx.try_recv().unwrap();
+        assert!(captured.message.contains("code=queue_io"), "{}", captured.message);
+        assert!(captured.message.contains("cause=io_error"), "{}", captured.message);
+        assert!(!captured.message.contains("fulano") && !captured.message.contains("sessao-privada"), "{}", captured.message);
     }
 
     #[test]

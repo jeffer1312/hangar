@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use super::*;
-use crate::session_open::{claude, fallen, record, restore};
+use crate::session_open::{claude, fallen_store, record, restore_snapshot};
 
 #[tokio::test]
 #[ignore = "exige o runner Windows descartável com psmux preparado"]
@@ -35,10 +35,10 @@ async fn a_real_psmux_orphan_can_be_recovered_and_dismissed() {
         let transcript = claude::transcript(&spec, conversation, &projects);
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         std::fs::write(&transcript, "{\"type\":\"permission-mode\",\"permissionMode\":\"acceptEdits\"}\n").unwrap();
-        let entry = restore::Entry { name: name.into(), provider: AgentProvider::Claude, conversation: Some(conversation.into()),
+        let entry = restore_snapshot::Entry { name: name.into(), provider: AgentProvider::Claude, conversation: Some(conversation.into()),
             transcript: Some(transcript.to_string_lossy().into_owned()), permission_mode: Some("acceptEdits".into()), missing_since: None, unit: None,
             turn_open: false, last_line: None, guest: None };
-        let snapshot = restore::Snapshot { mux_started: None, mux_pid: None, stranded: Vec::new(), sessions: [(key.into(), entry)].into() };
+        let snapshot = restore_snapshot::Snapshot { mux_started: None, mux_pid: None, stranded: Vec::new(), sessions: [(key.into(), entry)].into() };
         let key_env = format!("CP_SESSION_KEY={key}");
         let launch = [
             OsStr::new("new-session"), OsStr::new("-d"), OsStr::new("-s"), OsStr::new(name),
@@ -53,16 +53,14 @@ async fn a_real_psmux_orphan_can_be_recovered_and_dismissed() {
         let seen = generation();
         let found = find_bound(name, key).await;
         register(home.path(), &found, &snapshot, Some(home.path()), seen);
-        let fallen = fallen::get(home.path(), name).expect("a sessão de prova apareceu como caída");
+        let fallen = fallen_store::get(home.path(), name).expect("a sessão de prova apareceu como caída");
         assert!(!fallen.orphan_descendants.is_empty());
-        let row = fallen::rows(home.path(), &[]).into_iter().find(|row| row.name == name).unwrap();
+        let row = fallen_store::rows(home.path(), &[]).into_iter().find(|row| row.name == name).unwrap();
         assert!(accepts_action(&fallen, row.lifecycle_id.as_deref()));
         assert!(!accepts_action(&fallen, None));
-        if reopen {
-            let resolved = restore::resolve_orphan(home.path(), &projects, key, &fallen.entry(name)).unwrap();
-            assert_eq!(resolved.resume.as_deref(), Some(conversation));
-            assert_eq!(resolved.spec.permission_mode, Some(crate::session_open::PermissionMode::AcceptEdits));
-        }
+        let entry = fallen.entry(name);
+        assert_eq!((entry.conversation.as_deref(), entry.transcript.as_deref()), (Some(conversation), Some(&*transcript.to_string_lossy())),
+            "a entrada com que o Reabrir confere a conversa");
         std::fs::rename(&displaced, &port).unwrap();
         assert_eq!(end_checked(home.path(), name, &fallen, Duration::ZERO), Err("psmux_orphan_unknown"));
         let pid = fallen.orphan_pid.unwrap();
@@ -78,8 +76,8 @@ async fn a_real_psmux_orphan_can_be_recovered_and_dismissed() {
             run(&mux, &launch).await;
             run(&mux, &[OsStr::new("kill-session"), OsStr::new("-t"), OsStr::new(name)]).await;
         }
-        restore::forget(home.path(), name);
-        assert!(fallen::get(home.path(), name).is_none());
+        restore_snapshot::forget(home.path(), name);
+        assert!(fallen_store::get(home.path(), name).is_none());
         eprintln!("{name}: vínculo, ficha reaparecida e encerramento conferidos");
     }
 }

@@ -1787,6 +1787,40 @@ mod tests {
         assert_eq!(super::super::fallen::get(dir.path(), "orfa-sem-vinculo"), None);
     }
 
+    /// O órfão do psmux reabre com o último modo que a conversa provou, e só com a conversa conhecida.
+    #[test]
+    fn a_psmux_orphan_reopens_with_the_mode_its_conversation_proves() {
+        let home = tempfile::tempdir().unwrap();
+        let (key, conversation) = ("f54d0180be54162a529ce67d5c55114a", "8b190b09-d66f-4069-a5d0-331ce61c866c");
+        let spec: super::super::SessionSpec = serde_json::from_value(json!({"version": 1, "key": key, "name": "hangar",
+            "cwd": "C:\\w\\erro", "provider": "claude", "surface": "terminal", "account": {"kind": "default"}, "account_source": "default",
+            "model": "opus", "effort": "high", "service_tier": null, "permission_mode": "bypassPermissions", "subagent_model": null,
+            "customizations": null, "jev": true, "read_only": false, "worktree": null, "creator": null,
+            "created_at": 1794831567.0, "conversation": conversation, "name_auto": true})).unwrap();
+        super::super::record::write(home.path(), &spec).unwrap();
+        let projects = home.path().join("projects");
+        let transcript = super::super::claude::transcript(&spec, conversation, &projects);
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let fallen = super::super::fallen::Fallen { key: key.into(), provider: AgentProvider::Claude, conversation: Some(conversation.into()),
+            permission_mode: Some("acceptEdits".into()), cwd: Some(spec.cwd), died_at: 1.0, cause: super::super::orphans::CAUSE.into(),
+            orphan_pid: Some(9032), orphan_birth: Some(42), orphan_descendants: vec![(9033, 43)],
+            orphan_transcript: Some(transcript.to_string_lossy().into_owned()), guest: None };
+        let mut entry = fallen.entry("hangar");
+        let resolve = |entry: &Entry| resolve_orphan(home.path(), &projects, key, entry);
+        assert_eq!(resolve(&entry).err().as_deref(), Some("restore_permission_unconfirmed"), "sem registro de modo na conversa");
+        std::fs::write(&transcript, "{\"type\":\"permission-mode\",\"permissionMode\":\"acceptEdits\"}\n").unwrap();
+        assert_eq!(resolve(&entry).unwrap().spec.permission_mode, Some(super::super::PermissionMode::AcceptEdits));
+        std::fs::write(&transcript, "{\"type\":\"permission-mode\",\"permissionMode\":\"acceptEdits\"}\n{\"type\":\"permission-mode\",\"permissionMode\":\"plan\"}\n").unwrap();
+        let resolved = resolve(&entry).unwrap();
+        assert_eq!(resolved.resume.as_deref(), Some(conversation));
+        assert_eq!(resolved.spec.permission_mode, Some(super::super::PermissionMode::Plan), "vale o último modo da conversa, não o da fotografia");
+        entry.transcript = None;
+        assert!(resolve(&entry).is_ok(), "fotografia de antes da atualização: o caminho sai do spec e da conversa");
+        entry.conversation = None;
+        assert_eq!(resolve(&entry).err().as_deref(), Some("restore_no_conversation"));
+    }
+
     /// Restaurada é o pane com o agente de pé: o shell parado (o `config.fish` travado) não conta.
     #[cfg(target_os = "linux")]
     #[tokio::test]

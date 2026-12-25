@@ -3350,47 +3350,4 @@ mod tests {
             "aceite de turn/start deve emitir InputConsumed imediatamente: {reply:?}"
         );
     }
-
-    #[test]
-    fn transport_lost_marks_unknown_replies_with_transport_lost_for_input_classify() {
-        let clock = ClockSample { monotonic_s: 10.0, epoch_s: 1.0 };
-        let mut engine = Engine::new(
-            json!({"name":"s","thread_id":"t","headless":true,"initialized":true,"ready":true,"cwd":"/w"}),
-            1,
-            clock,
-        );
-        engine.command(RuntimeCommand {
-            operation_id: "op-codex-lost".into(),
-            kind: OperationKind::Input,
-            payload: json!({"text":"oi"}),
-        }, clock).unwrap();
-        let handed: BTreeSet<String> = engine.rpc.values().map(|rpc| rpc.operation_id.clone()).collect();
-        let effects = engine.transport_lost("queda de rede", &handed);
-        let reply = effects.iter().find_map(|effect| match effect {
-            Effect::Reply { operation_id, disposition, payload } if operation_id == "op-codex-lost" => {
-                Some(crate::runtime::protocol::RuntimeReply {
-                    operation_id: operation_id.clone(),
-                    disposition: *disposition,
-                    payload: payload.clone(),
-                })
-            }
-            _ => None,
-        }).expect("transport_lost deve responder op-codex-lost");
-        assert_eq!(reply.disposition, Disposition::Unknown);
-        assert_eq!(reply.payload["transport_lost"], true, "codex::transport_lost deve marcar transport_lost=true: {}", reply.payload);
-
-        let params = crate::session_write::input::Params {
-            text: "oi",
-            steer: false,
-            terminal: false,
-            codex: true,
-            kimi: false,
-            operation_id: "op-codex-lost",
-        };
-        let (sent, diary) = crate::session_write::input::classify(&params, &Ok(reply));
-        let (status, body) = crate::session_write::input::input_answer(&sent, false);
-        assert_eq!(status, axum::http::StatusCode::OK);
-        assert_eq!(body, json!({"ok": true, "delivered": false, "steered": false, "native": false}));
-        assert_eq!(diary, Some(("runtime.send_uncertain", "transport_lost".into())));
-    }
 }

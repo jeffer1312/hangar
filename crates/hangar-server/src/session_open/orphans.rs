@@ -235,7 +235,7 @@ mod windows_test;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_open::{fallen, record};
+    use crate::session_open::{fallen_store, record};
 
     /// `NAMES` e `ENDED` são do processo: os testes que os trocam rodam um de cada vez.
     static GLOBAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -264,37 +264,29 @@ mod tests {
         let orphan = Orphan { name: "hangar".into(), pid: 9032 };
         let diary = home.path().join("diary");
         register(home.path(), &[(orphan.clone(), None)], &snapshot, Some(&diary), generation());
-        assert!(holds("hangar") && fallen::get(home.path(), "hangar").is_none());
+        assert!(holds("hangar") && fallen_store::get(home.path(), "hangar").is_none());
 
         register(home.path(), &[
             (orphan, Some(Binding { key: key.into(), provider: AgentProvider::Claude, birth: 42, descendants: vec![(9033, 43)] })),
             (Orphan { name: "sem-spec".into(), pid: 7 }, None),
         ], &snapshot, Some(&diary), generation());
 
-        let fallen = fallen::get(home.path(), "hangar").expect("o órfão com vínculo vira caída");
+        let fallen = fallen_store::get(home.path(), "hangar").expect("o órfão com vínculo vira caída");
         assert_eq!((fallen.key.as_str(), fallen.cause.as_str(), fallen.orphan_pid, fallen.orphan_birth, fallen.problem()),
-            (key, CAUSE, Some(9032), Some(42), fallen::OTHER));
+            (key, CAUSE, Some(9032), Some(42), fallen_store::OTHER));
         assert_eq!(fallen.conversation.as_deref(), Some("8b190b09-d66f-4069-a5d0-331ce61c866c"));
         assert_eq!(fallen.permission_mode.as_deref(), Some("acceptEdits"));
-        let mut entry = fallen.entry("hangar");
-        let resolve = |entry: &super::super::restore_snapshot::Entry| super::super::restore::resolve_orphan(home.path(), &projects, key, entry);
-        assert_eq!(resolve(&entry).err().as_deref(), Some("restore_permission_unconfirmed"), "sem registro de modo na conversa");
-        std::fs::write(&transcript, "{\"type\":\"permission-mode\",\"permissionMode\":\"acceptEdits\"}\n{\"type\":\"permission-mode\",\"permissionMode\":\"plan\"}\n").unwrap();
-        let resolved = resolve(&entry).unwrap();
-        assert_eq!(resolved.resume.as_deref(), Some(conversation));
-        assert_eq!(resolved.spec.permission_mode, Some(super::super::PermissionMode::Plan), "vale o último modo da conversa, não o da fotografia");
-        entry.transcript = None;
-        assert!(resolve(&entry).is_ok(), "fotografia de antes da atualização: o caminho sai do spec e da conversa");
-        entry.conversation = None;
-        assert_eq!(resolve(&entry).err().as_deref(), Some("restore_no_conversation"));
-        let published = fallen::rows(home.path(), &[]).remove(0).lifecycle_id;
+        let entry = fallen.entry("hangar");
+        assert_eq!((entry.name.as_str(), entry.conversation.as_deref(), entry.transcript.as_deref(), entry.permission_mode.as_deref()),
+            ("hangar", Some(conversation), Some(&*transcript.to_string_lossy()), Some("acceptEdits")), "é com ela que o Reabrir acha a conversa");
+        let published = fallen_store::rows(home.path(), &[]).remove(0).lifecycle_id;
         assert!(accepts_action(&fallen, published.as_deref()));
         assert!(!accepts_action(&fallen, None));
-        let replaced = fallen::Fallen { orphan_birth: Some(43), ..fallen.clone() };
+        let replaced = fallen_store::Fallen { orphan_birth: Some(43), ..fallen.clone() };
         assert!(!accepts_action(&replaced, published.as_deref()));
-        let rebound = fallen::Fallen { key: "other".into(), ..fallen };
+        let rebound = fallen_store::Fallen { key: "other".into(), ..fallen };
         assert!(!accepts_action(&rebound, published.as_deref()));
-        assert!(fallen::get(home.path(), "sem-spec").is_none(), "sem vínculo não há o que reabrir");
+        assert!(fallen_store::get(home.path(), "sem-spec").is_none(), "sem vínculo não há o que reabrir");
         assert!(holds("hangar") && holds("sem-spec"), "os dois seguram o nome no psmux");
 
         register(home.path(), &[], &snapshot, Some(&diary), generation());
