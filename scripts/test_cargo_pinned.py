@@ -208,6 +208,22 @@ class CargoPinnedTests(unittest.TestCase):
                              [str(root / "crates/hangar-server"), "--exact", "filtro", "livre"])
             self.assertEqual(server.read_bytes(), b"new-server-from-cargo")
 
+    def test_native_check_uses_a_job_per_free_gigabyte_and_native_build_does_not(self):
+        cores = os.cpu_count()
+        for command, by_memory in (("check", 10), ("build", 1)):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
+                root, _, _, environment = self._checkout(Path(tmp))
+                meminfo = Path(tmp) / "meminfo"
+                meminfo.write_text(f"MemAvailable: {12 * 1024 * 1024} kB\n")
+                environment.pop("CARGO_BUILD_JOBS")
+                result = subprocess.run(
+                    ["bash", str(root / "scripts/cargo-pinned"), command, "--manifest-path",
+                     str(root / "desktop-native/Cargo.toml")],
+                    cwd=root, env={**environment, "HANGAR_MEMINFO": str(meminfo)}, capture_output=True, text=True, timeout=120,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"cargo-pinned: -j {min(cores, by_memory)},", result.stderr)
+
     def test_failing_test_executable_fails_the_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, _, _, environment = self._checkout(Path(tmp))

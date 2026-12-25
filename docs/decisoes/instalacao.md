@@ -354,7 +354,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ([motivo](#build-e-teste-na-máquina-do-dono-21122026)). Em sessão de agente, o próprio `cargo-pinned` recusa o segundo
   `check` do `hangar-server` da mesma entrega e o `check` dele com os testes; repete se falhou ou depois do push, e
   `HANGAR_CHECK_AUTORIZADO=<motivo>` libera, só com pedido do dono. Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
-  de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos. O `MemoryHigh` fica num
+  de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos; o `check`/`clippy` do `desktop-native`, que não leva o
+  `hangar_server`, usa um job por GB livre ([medição](#check-do-desktop-native-com-todos-os-núcleos-25122026)). O `MemoryHigh` fica num
   escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
   `CARGO_BUILD_JOBS` explícito vence; sem `systemd-run --user` o build roda sem teto. No `test`, a
@@ -1480,6 +1481,19 @@ cargo; pico = maior soma de RSS e swap dos `rustc` numa amostra por segundo.
   dividindo mais o `hangar-server`.
 - **Memória:** com todos os núcleos a disponível desce mais (3,3 a 4 GB contra 6 a 8 GB), sem
   travar a máquina; o `MemoryHigh` recolhe a memória do build primeiro.
+
+## Check do desktop-native com todos os núcleos (25/12/2026)
+
+O `--manifest-path` do nativo desliga o wrapper das worktrees, então o `check` dele caía na regra dos 9 GB
+por job, que existe pelas duas cópias do `hangar_server`. O nativo não o compila.
+
+- **Medido.** Máquina de 16 núcleos com 20 a 27 GB disponíveis: `-j 2` em 29 de 40 chamadas do nativo e `-j 1` em
+  8. Nas cinco worktrees com os carimbos do cargo ainda no disco, o primeiro `check` levou de 354 a 393 s.
+- **Estimado, não medido.** Refazendo a agenda dessas compilações pelo grafo de dependências e a duração de cada
+  unidade: 292 a 324 s com `-j 2` (17% abaixo do real), 73 a 81 s com `-j 8` e 66 a 73 s de `-j 12` em diante, que é o
+  caminho crítico. O `check` seguinte, com só o `hangar-native` a conferir, não muda.
+- **Memória.** O pico com todos os núcleos não foi medido. O `MemoryHigh` do escopo continua valendo, e `build` e `test`
+  ficam na regra anterior: geram código e ligam o binário.
 
 ## Build e teste locais rápidos (23/10/2026)
 
