@@ -61,6 +61,14 @@ mod tests {
             created: 100.0,
         }
     }
+    pub(super) fn options() -> OtherOptions {
+        OtherOptions::new(
+            crate::terminal_control::TerminalPool::new(),
+            crate::provider_models::inbox::Store::new(),
+            Arc::new(crate::list::procs::SystemProcs::default()),
+            Arc::new(crate::interactions::InteractionStore::default()),
+        )
+    }
     #[test]
     fn other_terminal_same_life_requires_the_process_birth_and_conversation() {
         let original = target();
@@ -108,12 +116,7 @@ mod tests {
         let mut target = target();
         target.transcript = root.path().join("conversation-a.jsonl");
         std::fs::write(&target.transcript, b"").unwrap();
-        let options = OtherOptions::new(
-            crate::terminal_control::TerminalPool::new(),
-            crate::provider_models::inbox::Store::new(),
-            Arc::new(crate::list::procs::SystemProcs::default()),
-            Arc::new(crate::interactions::InteractionStore::default()),
-        );
+        let options = options();
         let observer = Observer::new(&target, &options).unwrap();
         let counting = Arc::new(CountingIo::default());
         let io: Arc<dyn OtherIo> = counting.clone();
@@ -127,12 +130,7 @@ mod tests {
         let mut target = target();
         target.transcript = root.path().join("conversation-a.jsonl");
         std::fs::write(&target.transcript, b"").unwrap();
-        let options = OtherOptions::new(
-            crate::terminal_control::TerminalPool::new(),
-            crate::provider_models::inbox::Store::new(),
-            Arc::new(crate::list::procs::SystemProcs::default()),
-            Arc::new(crate::interactions::InteractionStore::default()),
-        );
+        let options = options();
         let mut observer = Observer::new(&target, &options).unwrap();
         let io: Arc<dyn OtherIo> = Arc::new(CountingIo::default());
         let live = tokio::sync::watch::channel(None).0;
@@ -354,6 +352,39 @@ mod tests {
         assert_eq!(queue.snapshot().await.unwrap().rows[0]["desistiu"], json!(true));
     }
 
+    fn kimi_target(root: &std::path::Path, name: &str, config: &str, wire: &str) -> OtherTarget {
+        let mut target = target();
+        target.name = name.into();
+        target.provider = hangar_transcript::Provider::Kimi;
+        target.dirs.home = root.to_path_buf();
+        target.dirs.kimi_home = root.join(".kimi-code");
+        std::fs::create_dir_all(&target.dirs.kimi_home).unwrap();
+        std::fs::write(target.dirs.kimi_home.join("config.toml"), config).unwrap();
+        target.transcript = root.join("wire.jsonl");
+        std::fs::write(&target.transcript, wire).unwrap();
+        target
+    }
+
+    /// O `LimitHit` que cada rodada do mesmo observador emitiu.
+    async fn limit_hit_per_round(target: &OtherTarget, rounds: usize) -> Vec<Option<crate::runtime::gateway::LimitHit>> {
+        let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("test".into()));
+        let (sink, mut hits) = tokio::sync::mpsc::unbounded_channel();
+        registry.set_limit_sink(sink);
+        let mut options = options();
+        options.registry = Some(Arc::downgrade(&registry));
+        let mut observer = Observer::new(target, &options).unwrap();
+        let io: Arc<dyn OtherIo> = Arc::new(CountingIo::default());
+        let live = tokio::sync::watch::channel(None).0;
+        let snapshots = tokio::sync::watch::channel(snapshot_value(target, &[], None)).0;
+        let frames = tokio::sync::watch::channel(None).0;
+        let mut seen = vec![];
+        for _ in 0..rounds {
+            observer.round(target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
+            seen.push(hits.try_recv().ok());
+        }
+        seen
+    }
+
     #[tokio::test]
     async fn antigravity_terminal_quota_failure_emits_limit_hit_once_per_turn() {
         let root = tempfile::tempdir().unwrap();
@@ -372,25 +403,8 @@ mod tests {
         std::fs::File::options().write(true).open(&target.transcript).unwrap()
             .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).unwrap();
 
-        let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("test".into()));
-        let (sink, mut hits) = tokio::sync::mpsc::unbounded_channel();
-        registry.set_limit_sink(sink);
-
-        let mut options = OtherOptions::new(
-            crate::terminal_control::TerminalPool::new(),
-            crate::provider_models::inbox::Store::new(),
-            Arc::new(crate::list::procs::SystemProcs::default()),
-            Arc::new(crate::interactions::InteractionStore::default()),
-        );
-        options.registry = Some(Arc::downgrade(&registry));
-        let mut observer = Observer::new(&target, &options).unwrap();
-        let io: Arc<dyn OtherIo> = Arc::new(CountingIo::default());
-        let live = tokio::sync::watch::channel(None).0;
-        let snapshots = tokio::sync::watch::channel(snapshot_value(&target, &[], None)).0;
-        let frames = tokio::sync::watch::channel(None).0;
-
-        observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
-        let hit = hits.try_recv().expect("esperava LimitHit para Antigravity com terminal");
+        let hits = limit_hit_per_round(&target, 2).await;
+        let hit = hits[0].as_ref().expect("esperava LimitHit para Antigravity com terminal");
         assert_eq!(hit.name, "ag-term");
         assert_eq!(hit.provider, "antigravity");
         assert_eq!(hit.account, None, "a conta vem do spec no vigia, não do alvo");
@@ -398,78 +412,41 @@ mod tests {
         assert_eq!(hit.limit.resets_at, Some(1_000_000.0 + 45.0 * 60.0));
 
         // Segunda rodada no mesmo erro parado não deve emitir novamente.
-        observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
-        assert!(hits.try_recv().is_err(), "mesmo erro no mesmo turno não deve repetir LimitHit");
+        assert!(hits[1].is_none(), "mesmo erro no mesmo turno não deve repetir LimitHit");
     }
 
     #[tokio::test]
     async fn kimi_terminal_wire_rate_limit_emits_limit_hit_once_per_turn() {
         let root = tempfile::tempdir().unwrap();
-        let mut target = target();
-        target.name = "kimi-term".into();
-        target.provider = hangar_transcript::Provider::Kimi;
-        target.dirs.home = root.path().to_path_buf();
-        target.dirs.kimi_home = root.path().join(".kimi-code");
-        std::fs::create_dir_all(&target.dirs.kimi_home).unwrap();
-        std::fs::write(
-            target.dirs.kimi_home.join("config.toml"),
+        let target = kimi_target(
+            root.path(),
+            "kimi-term",
             "[models.\"kimi-code/k3\"]\nprovider = \"managed:kimi-code\"\n",
-        ).unwrap();
-        target.transcript = root.path().join("wire.jsonl");
-        std::fs::write(
-            &target.transcript,
             concat!(
                 "{\"type\":\"profile.bind\",\"agentId\":\"main\",\"modelAlias\":\"kimi-code/k3\"}\n",
                 "{\"type\":\"turn.prompt\",\"agentId\":\"main\",\"time\":1000000}\n",
                 "{\"type\":\"api.error\",\"agentId\":\"main\",\"statusCode\":429,\"message\":\"HTTP 429 rate limit exceeded\"}\n",
                 "{\"type\":\"turn.ended\",\"agentId\":\"main\",\"time\":1001000}\n"
             ),
-        ).unwrap();
-
-        let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("test".into()));
-        let (sink, mut hits) = tokio::sync::mpsc::unbounded_channel();
-        registry.set_limit_sink(sink);
-
-        let mut options = OtherOptions::new(
-            crate::terminal_control::TerminalPool::new(),
-            crate::provider_models::inbox::Store::new(),
-            Arc::new(crate::list::procs::SystemProcs::default()),
-            Arc::new(crate::interactions::InteractionStore::default()),
         );
-        options.registry = Some(Arc::downgrade(&registry));
-        let mut observer = Observer::new(&target, &options).unwrap();
-        let io: Arc<dyn OtherIo> = Arc::new(CountingIo::default());
-        let live = tokio::sync::watch::channel(None).0;
-        let snapshots = tokio::sync::watch::channel(snapshot_value(&target, &[], None)).0;
-        let frames = tokio::sync::watch::channel(None).0;
 
-        observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
-        let hit = hits.try_recv().expect("esperava LimitHit para Kimi com terminal");
+        let hits = limit_hit_per_round(&target, 2).await;
+        let hit = hits[0].as_ref().expect("esperava LimitHit para Kimi com terminal");
         assert_eq!(hit.name, "kimi-term");
         assert_eq!(hit.provider, "kimi");
         assert_eq!(hit.account.as_deref(), Some("kimi:managed:kimi-code"));
         assert_eq!(hit.limit.window, "kimi");
 
-        observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
-        assert!(hits.try_recv().is_err(), "mesmo erro no Kimi não deve repetir LimitHit");
+        assert!(hits[1].is_none(), "mesmo erro no Kimi não deve repetir LimitHit");
     }
 
     #[tokio::test]
     async fn kimi_terminal_recovered_429_does_not_emit_limit_hit() {
         let root = tempfile::tempdir().unwrap();
-        let mut target = target();
-        target.name = "kimi-recovered".into();
-        target.provider = hangar_transcript::Provider::Kimi;
-        target.dirs.home = root.path().to_path_buf();
-        target.dirs.kimi_home = root.path().join(".kimi-code");
-        std::fs::create_dir_all(&target.dirs.kimi_home).unwrap();
-        std::fs::write(
-            target.dirs.kimi_home.join("config.toml"),
+        let target = kimi_target(
+            root.path(),
+            "kimi-recovered",
             "[models.\"kimi-code/k3\"]\nprovider = \"managed:kimi-code\"\n",
-        ).unwrap();
-        target.transcript = root.path().join("wire.jsonl");
-        std::fs::write(
-            &target.transcript,
             concat!(
                 "{\"type\":\"profile.bind\",\"agentId\":\"main\",\"modelAlias\":\"kimi-code/k3\"}\n",
                 "{\"type\":\"turn.prompt\",\"agentId\":\"main\",\"time\":1000000}\n",
@@ -477,28 +454,11 @@ mod tests {
                 "{\"type\":\"context.append_message\",\"agentId\":\"main\",\"message\":{\"id\":\"a1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Concluído\"}]}}\n",
                 "{\"type\":\"turn.ended\",\"agentId\":\"main\",\"time\":1001000}\n"
             ),
-        ).unwrap();
-
-        let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("test".into()));
-        let (sink, mut hits) = tokio::sync::mpsc::unbounded_channel();
-        registry.set_limit_sink(sink);
-
-        let mut options = OtherOptions::new(
-            crate::terminal_control::TerminalPool::new(),
-            crate::provider_models::inbox::Store::new(),
-            Arc::new(crate::list::procs::SystemProcs::default()),
-            Arc::new(crate::interactions::InteractionStore::default()),
         );
-        options.registry = Some(Arc::downgrade(&registry));
-        let mut observer = Observer::new(&target, &options).unwrap();
-        let io: Arc<dyn OtherIo> = Arc::new(CountingIo::default());
-        let live = tokio::sync::watch::channel(None).0;
-        let snapshots = tokio::sync::watch::channel(snapshot_value(&target, &[], None)).0;
-        let frames = tokio::sync::watch::channel(None).0;
 
-        observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
+        let hits = limit_hit_per_round(&target, 1).await;
         assert!(
-            hits.try_recv().is_err(),
+            hits[0].is_none(),
             "erro 429 intermediário seguido de resposta real do assistente não pode disparar LimitHit"
         );
     }
@@ -506,20 +466,11 @@ mod tests {
     #[tokio::test]
     async fn kimi_terminal_limit_hit_names_the_account_of_the_model_that_failed() {
         let root = tempfile::tempdir().unwrap();
-        let mut target = target();
-        target.name = "kimi-switched".into();
-        target.provider = hangar_transcript::Provider::Kimi;
-        target.dirs.home = root.path().to_path_buf();
-        target.dirs.kimi_home = root.path().join(".kimi-code");
-        std::fs::create_dir_all(&target.dirs.kimi_home).unwrap();
-        std::fs::write(
-            target.dirs.kimi_home.join("config.toml"),
-            "[models.\"kimi-code/k3\"]\nprovider = \"managed:kimi-code\"\n[models.\"other/m\"]\nprovider = \"apikey\"\n",
-        ).unwrap();
-        target.transcript = root.path().join("wire.jsonl");
         // O 429 veio no modelo A; a troca para B foi gravada antes de o observador ler.
-        std::fs::write(
-            &target.transcript,
+        let target = kimi_target(
+            root.path(),
+            "kimi-switched",
+            "[models.\"kimi-code/k3\"]\nprovider = \"managed:kimi-code\"\n[models.\"other/m\"]\nprovider = \"apikey\"\n",
             concat!(
                 "{\"type\":\"profile.bind\",\"agentId\":\"main\",\"modelAlias\":\"kimi-code/k3\"}\n",
                 "{\"type\":\"turn.prompt\",\"agentId\":\"main\",\"time\":1000000}\n",
@@ -527,26 +478,10 @@ mod tests {
                 "{\"type\":\"turn.ended\",\"agentId\":\"main\",\"time\":1001000}\n",
                 "{\"type\":\"config.update\",\"agentId\":\"main\",\"modelAlias\":\"other/m\"}\n"
             ),
-        ).unwrap();
-
-        let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("test".into()));
-        let (sink, mut hits) = tokio::sync::mpsc::unbounded_channel();
-        registry.set_limit_sink(sink);
-        let mut options = OtherOptions::new(
-            crate::terminal_control::TerminalPool::new(),
-            crate::provider_models::inbox::Store::new(),
-            Arc::new(crate::list::procs::SystemProcs::default()),
-            Arc::new(crate::interactions::InteractionStore::default()),
         );
-        options.registry = Some(Arc::downgrade(&registry));
-        let mut observer = Observer::new(&target, &options).unwrap();
-        let io: Arc<dyn OtherIo> = Arc::new(CountingIo::default());
-        let live = tokio::sync::watch::channel(None).0;
-        let snapshots = tokio::sync::watch::channel(snapshot_value(&target, &[], None)).0;
-        let frames = tokio::sync::watch::channel(None).0;
 
-        observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
-        let hit = hits.try_recv().expect("esperava LimitHit para Kimi com terminal");
+        let hits = limit_hit_per_round(&target, 1).await;
+        let hit = hits[0].as_ref().expect("esperava LimitHit para Kimi com terminal");
         assert_eq!(hit.account.as_deref(), Some("kimi:managed:kimi-code"), "a conta de B não bateu o limite");
     }
 
@@ -566,12 +501,7 @@ mod tests {
                 "{\"type\":\"turn.ended\",\"agentId\":\"main\",\"time\":1001000}\n"
             ),
         ).unwrap();
-        let options = OtherOptions::new(
-            crate::terminal_control::TerminalPool::new(),
-            crate::provider_models::inbox::Store::new(),
-            Arc::new(crate::list::procs::SystemProcs::default()),
-            Arc::new(crate::interactions::InteractionStore::default()),
-        );
+        let options = options();
         let io: Arc<dyn OtherIo> = Arc::new(CountingIo::default());
 
         target.agent_birth = 999.0;

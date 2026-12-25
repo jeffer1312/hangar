@@ -1,59 +1,21 @@
 //! A lista de sessões repetida contra as entradas e saídas gravadas pelo Python
 //! (`backend/tests/fixtures/contract/gen_list.py`).
+use super::{apply_fs, real};
 use crate::common;
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::path::Path;
 
 use common::golden;
 use hangar_api::session::SessionRow;
 use hangar_runtime::list::{facts_files, sig};
 use serde_json::{Map, Value};
 
-const ROOT: &str = "⟦ROOT⟧";
-const ROOT_SAN: &str = "⟦ROOT_SAN⟧";
-
-/// `registry.sanitize_cwd` para a pasta do caso (sempre absoluta, sem separador final).
-fn sanitize(path: &str) -> String {
-    path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
-}
-
-fn real(s: &str, root: &Path) -> String {
-    let r = &root.to_str().unwrap().replace('\\', "/");
-    s.replace(ROOT_SAN, &sanitize(r)).replace(ROOT, r)
-}
-
 /// Linha do golden com os campos omitidos (iguais ao padrão) de volta.
 fn full_row(defaults: &Value, row: &Value) -> SessionRow {
     let mut obj: Map<String, Value> = defaults.as_object().unwrap().clone();
     obj.extend(row.as_object().unwrap().clone());
     serde_json::from_value(Value::Object(obj)).expect("linha do golden vira SessionRow")
-}
-
-fn set_mtime(path: &Path, epoch: f64) {
-    let t = SystemTime::UNIX_EPOCH + Duration::from_secs_f64(epoch);
-    std::fs::File::options().write(true).open(path).unwrap()
-        .set_times(std::fs::FileTimes::new().set_modified(t)).unwrap();
-}
-
-/// Aplica as operações `fs` de um tique (convenções do golden).
-fn apply_fs(ops: &Value, root: &Path, at: f64) {
-    for op in ops.as_array().into_iter().flatten() {
-        let path = PathBuf::from(real(op["path"].as_str().unwrap(), root));
-        match op["op"].as_str().unwrap() {
-            "mkdir" => std::fs::create_dir_all(&path).unwrap(),
-            "rm" if path.is_dir() => std::fs::remove_dir_all(&path).unwrap(),
-            "rm" => std::fs::remove_file(&path).unwrap(),
-            "write" => {
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, real(op["text"].as_str().unwrap(), root)).unwrap();
-                set_mtime(&path, op["mtime"].as_f64().unwrap_or(at));
-            }
-            "touch" => set_mtime(&path, op["mtime"].as_f64().unwrap()),
-            other => panic!("operação desconhecida {other}"),
-        }
-    }
 }
 
 /// Repete os casos de decoração e confere o que os leitores de arquivo decidem em cada linha:
@@ -76,7 +38,7 @@ fn decorate_markers_cases() {
         let dirs = [root.join("home/.claude"), root.join("home/.claude-alt")];
         for tick in case["ticks"].as_array().unwrap() {
             let at = tick["at"].as_f64().unwrap();
-            apply_fs(&tick["fs"], root, at);
+            apply_fs(&tick["fs"], at, |s| real(s, root));
             let alive: HashSet<i64> =
                 tick["procs"].as_array().unwrap().iter().map(|p| p["pid"].as_i64().unwrap()).collect();
             let hooks = facts_files::HookStates::load(&dirs);

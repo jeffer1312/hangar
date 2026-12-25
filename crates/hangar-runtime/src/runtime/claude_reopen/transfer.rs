@@ -2656,6 +2656,27 @@ fn digest(raw: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    pub(super) fn fixture_runtime(home: &Path) -> RuntimeRegistry {
+        RuntimeRegistry::new("fixture".into()).with_codex_environment(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".into(), home.to_string_lossy().into_owned())].into(),
+        ))
+    }
+
+    fn stopped_record(id: &str, name: &str, key: &str, origin: &Value) -> TransferRecord {
+        TransferRecord {
+            id: id.into(),
+            name: name.into(),
+            source_life: format!("k:{key}"),
+            phase: TransferPhase::SourceStopped,
+            source: None,
+            origin_meta: origin.clone(),
+            destination_meta: None,
+            boundary: None,
+            error_code: None,
+            inline_pending: None,
+        }
+    }
+
     #[cfg(unix)]
     struct TestProcessGuard(std::process::Child);
     #[cfg(unix)]
@@ -2683,8 +2704,7 @@ case "$1" in
 esac
 "#).unwrap();
         std::fs::set_permissions(&mux,std::fs::Permissions::from_mode(0o700)).unwrap();
-        let env = crate::accounts::environment::AccountEnvironment::from_map([("HOME".into(),home.to_string_lossy().into_owned())].into());
-        let runtime = RuntimeRegistry::new("fixture".into()).with_codex_environment(env);
+        let runtime = fixture_runtime(home);
         runtime.bind_watcher(Arc::new(Watcher::new(WatchConfig {home:home.into(),queue_dir:home.join(".claude/.hangar-queue"),
             mux:crate::list::mux::Mux::with_program(&mux,Duration::from_secs(5)),mux_program:mux.into_os_string()}).with_scope_probe(Vec::new)));
         let key = "11111111111111111111111111111111";
@@ -2693,8 +2713,8 @@ esac
         let mut spec = crate::session_open::record::claude_from_meta(&origin,"session",1.0).unwrap();
         spec.provider = crate::session_open::AgentProvider::Antigravity;spec.surface = Surface::Terminal;spec.account = Account::Antigravity {gemini_home:None};
         origin["provider"] = json!("antigravity");
-        let record = TransferRecord {id:"01234567-89ab-4cde-8fab-0123456789ab".into(),name:"session".into(),source_life:format!("k:{key}"),
-            phase:TransferPhase::SourceStopped,source:None,origin_meta:origin.clone(),destination_meta:Some(json!({"provider":"claude","key":key,"session_id":"22345678-1234-4234-8234-123456789abc"})),boundary:None,error_code:None,inline_pending:None};
+        let record = TransferRecord {destination_meta:Some(json!({"provider":"claude","key":key,"session_id":"22345678-1234-4234-8234-123456789abc"})),
+            ..stopped_record("01234567-89ab-4cde-8fab-0123456789ab","session",key,&origin)};
         let store = store(home);store.save(&record).unwrap();store.prepare_runtime(&record.id,origin,json!({})).unwrap();
         let mut private = store.runtime(&record.id).unwrap();private["spec"] = serde_json::to_value(spec).unwrap();private["source_stopped"] = json!(true);store.write_runtime(&record.id,&private).unwrap();
         let mut command = tokio::process::Command::new("/bin/cat");
@@ -2730,8 +2750,7 @@ case "$1" in
 esac
 "#).unwrap();
         std::fs::set_permissions(&mux,std::fs::Permissions::from_mode(0o700)).unwrap();
-        let env = crate::accounts::environment::AccountEnvironment::from_map([("HOME".into(),home.to_string_lossy().into_owned())].into());
-        let runtime = RuntimeRegistry::new("fixture".into()).with_codex_environment(env);
+        let runtime = fixture_runtime(home);
         runtime.bind_watcher(Arc::new(Watcher::new(WatchConfig {home:home.into(),queue_dir:home.join(".claude/.hangar-queue"),
             mux:crate::list::mux::Mux::with_program(&mux,Duration::from_secs(5)),mux_program:mux.into_os_string()}).with_scope_probe(Vec::new)));
         let key = "11111111111111111111111111111111";
@@ -2741,8 +2760,7 @@ esac
         spec.provider = crate::session_open::AgentProvider::Antigravity;spec.surface = Surface::Terminal;
         spec.account = Account::Antigravity {gemini_home:None};spec.permission_mode = Some(PermissionMode::Manual);
         origin["provider"] = json!("antigravity");origin["permission_mode"] = json!("manual");
-        let record = TransferRecord {id:"01234567-89ab-4cde-8fab-0123456789ab".into(),name:"session".into(),source_life:format!("k:{key}"),
-            phase:TransferPhase::SourceStopped,source:None,origin_meta:origin.clone(),destination_meta:None,boundary:None,error_code:None,inline_pending:None};
+        let record = stopped_record("01234567-89ab-4cde-8fab-0123456789ab","session",key,&origin);
         let store = store(home);store.save(&record).unwrap();store.prepare_runtime(&record.id,origin,json!({})).unwrap();
         let mut private = store.runtime(&record.id).unwrap();private["spec"] = serde_json::to_value(spec).unwrap();private["source_stopped"] = json!(true);store.write_runtime(&record.id,&private).unwrap();
         assert!(runtime.recover_transfer(record).await.is_err(),"abertura recusada não confirma a restauração");
@@ -2781,11 +2799,7 @@ esac
     async fn recovery_never_reopens_or_blocks_an_old_life_over_a_new_session() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        let env = crate::accounts::environment::AccountEnvironment::from_map(
-            [("HOME".into(), home.to_string_lossy().into_owned())].into(),
-        );
-        let runtime = RuntimeRegistry::new("fixture".into())
-        .with_codex_environment(env);
+        let runtime = fixture_runtime(home);
         let origin = json!({"name":"session","provider":"claude","key":"11111111111111111111111111111111","cwd":home,"config_dir":home.join(".claude"),"session_id":"original","jsonl":home.join("original.jsonl"),"headless":true,"permission_mode":"default"});
         let original =
             crate::session_open::record::claude_from_meta(&origin, "session", 1.0).unwrap();
@@ -2800,18 +2814,7 @@ esac
             newer_meta.as_object().unwrap(),
         )
         .unwrap();
-        let record = TransferRecord {
-            id: "01234567-89ab-4cde-8fab-0123456789ab".into(),
-            name: "session".into(),
-            source_life: format!("k:{}", original.key),
-            phase: TransferPhase::SourceStopped,
-            source: None,
-            origin_meta: origin.clone(),
-            destination_meta: None,
-            boundary: None,
-            error_code: None,
-            inline_pending: None,
-        };
+        let record = stopped_record("01234567-89ab-4cde-8fab-0123456789ab", "session", &original.key, &origin);
         let store = store(home);
         store.save(&record).unwrap();
         store
@@ -2847,23 +2850,8 @@ esac
     async fn recovery_does_not_restore_while_an_untracked_import_may_still_be_alive() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        let env = crate::accounts::environment::AccountEnvironment::from_map(
-            [("HOME".into(), home.to_string_lossy().into_owned())].into(),
-        );
-        let runtime = RuntimeRegistry::new("fixture".into())
-        .with_codex_environment(env);
-        let record = TransferRecord {
-            id: "11234567-89ab-4cde-8fab-0123456789ab".into(),
-            name: "session".into(),
-            source_life: "k:key".into(),
-            phase: TransferPhase::SourceStopped,
-            source: None,
-            origin_meta: json!({"key":"key"}),
-            destination_meta: None,
-            boundary: None,
-            error_code: None,
-            inline_pending: None,
-        };
+        let runtime = fixture_runtime(home);
+        let record = stopped_record("11234567-89ab-4cde-8fab-0123456789ab", "session", "key", &json!({"key":"key"}));
         let store = store(home);
         store.save(&record).unwrap();
         store
@@ -2890,18 +2878,7 @@ esac
         let service = AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
             [("HOME".into(), home.to_string_lossy().into_owned())].into(),
         ));
-        let record = TransferRecord {
-            id: "41234567-89ab-4cde-8fab-0123456789ab".into(),
-            name: "session".into(),
-            source_life: "k:key".into(),
-            phase: TransferPhase::SourceStopped,
-            source: None,
-            origin_meta: json!({"key":"key"}),
-            destination_meta: None,
-            boundary: None,
-            error_code: None,
-            inline_pending: None,
-        };
+        let record = stopped_record("41234567-89ab-4cde-8fab-0123456789ab", "session", "key", &json!({"key":"key"}));
         let store = store(home);
         store.save(&record).unwrap();
         store.prepare_runtime(&record.id, json!({}), json!({})).unwrap();
@@ -2924,11 +2901,7 @@ esac
         for provider in ["claude","antigravity"] {
             let dir = tempfile::tempdir().unwrap();
             let home = dir.path();
-            let env = crate::accounts::environment::AccountEnvironment::from_map(
-                [("HOME".into(), home.to_string_lossy().into_owned())].into(),
-            );
-            let runtime = RuntimeRegistry::new("fixture".into())
-            .with_codex_environment(env);
+            let runtime = fixture_runtime(home);
             let mut source=TestProcessGuard(std::process::Command::new("/bin/cat").stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
             let _input=source.0.stdin.take().unwrap();
@@ -2937,16 +2910,8 @@ esac
             let mut spec = crate::session_open::record::claude_from_meta(&origin, "session", 1.0).unwrap();
             if provider == "antigravity" {spec.provider=crate::session_open::AgentProvider::Antigravity;spec.account=Account::Antigravity {gemini_home:None};origin["provider"]=json!(provider);}
             let record = TransferRecord {
-                id: "51234567-89ab-4cde-8fab-0123456789ab".into(),
-                name: "session".into(),
-                source_life: format!("k:{}", spec.key),
                 phase: TransferPhase::Preparing,
-                source: None,
-                origin_meta: origin.clone(),
-                destination_meta: None,
-                boundary: None,
-                error_code: None,
-                inline_pending: None,
+                ..stopped_record("51234567-89ab-4cde-8fab-0123456789ab", "session", &spec.key, &origin)
             };
             let store = store(home);
             store.save(&record).unwrap();
@@ -2971,26 +2936,10 @@ esac
     async fn corrupt_transfer_is_local_and_does_not_prevent_other_recoveries() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        let env = crate::accounts::environment::AccountEnvironment::from_map(
-            [("HOME".into(), home.to_string_lossy().into_owned())].into(),
-        );
-        let runtime = RuntimeRegistry::new("fixture".into())
-        .with_codex_environment(env);
+        let runtime = fixture_runtime(home);
         let store = store(home);
-        let record = |id: &str, name: &str| TransferRecord {
-            id: id.into(),
-            name: name.into(),
-            source_life: "k:key".into(),
-            phase: TransferPhase::SourceStopped,
-            source: None,
-            origin_meta: json!({"key":"key"}),
-            destination_meta: None,
-            boundary: None,
-            error_code: None,
-            inline_pending: None,
-        };
-        let broken = record("21234567-89ab-4cde-8fab-0123456789ab", "broken");
-        let healthy = record("31234567-89ab-4cde-8fab-0123456789ab", "recoverable");
+        let broken = stopped_record("21234567-89ab-4cde-8fab-0123456789ab", "broken", "key", &json!({"key":"key"}));
+        let healthy = stopped_record("31234567-89ab-4cde-8fab-0123456789ab", "recoverable", "key", &json!({"key":"key"}));
         store.save(&broken).unwrap();
         store.save(&healthy).unwrap();
         store
@@ -3026,12 +2975,6 @@ esac
         assert!(blocks_transfer(&waiting, false) && blocks_transfer(&in_flight, false) && !blocks_transfer(&done, false));
         assert!(waits("session_transfer_source_busy") && waits("session_transfer_queue_pending"));
         assert!(!waits("session_transfer_login_required") && !waits("session_transfer_source_changed"));
-    }
-
-    #[test]
-    fn transfer_body_accepts_registered_provider_names_without_losing_source_identity() {
-        let request: Request = serde_json::from_value(json!({"credential_id":"claude:/account", "source_life":"k:key:g:1", "source_jsonl":"/source.jsonl", "model":"opus"})).unwrap();
-        assert!(request.valid());
     }
 
     #[test]
@@ -3074,13 +3017,6 @@ esac
         let mut without_life = base.clone();
         without_life.as_object_mut().unwrap().remove("source_life");
         assert!(serde_json::from_value::<Request>(without_life).is_err());
-        let mut without_jsonl = base.clone();
-        without_jsonl.as_object_mut().unwrap().remove("source_jsonl");
-        assert!(
-            serde_json::from_value::<Request>(without_jsonl)
-                .unwrap()
-                .valid()
-        );
         let mut wrong = base.clone();
         wrong["config_dir"] = json!("/claude");
         assert!(serde_json::from_value::<Request>(wrong).is_err());
@@ -3098,42 +3034,17 @@ esac
             ("kimi:managed:kimi-code", Some(Target::Kimi)),
             ("opencode:default", Some(Target::OpenCode)),
             ("pi:/x", None),
+            ("omp:/x", None),
+            ("claude:", None),
+            ("codex:", None),
             ("codex: ", None),
+            ("antigravity:", None),
+            ("kimi:", None),
+            ("", None),
         ] {
             assert_eq!(target(cred), expected, "{cred}");
             let body = json!({"credential_id":cred,"source_life":"k:key","source_jsonl":"/source.jsonl"});
             assert_eq!(serde_json::from_value::<Request>(body).unwrap().valid(), expected.is_some(), "{cred}");
-        }
-    }
-
-    #[test]
-    fn transfer_body_accepts_all_four_harness_credential_prefixes() {
-        for cred in [
-            "claude:/home/u/.claude",
-            "codex:/home/u/.codex",
-            "antigravity:/home/u/.gemini",
-            "kimi:managed:kimi-code",
-        ] {
-            let body = json!({
-                "credential_id": cred,
-                "source_life": "k:key",
-                "source_jsonl": "/source.jsonl"
-            });
-            assert!(
-                serde_json::from_value::<Request>(body).unwrap().valid(),
-                "credencial {cred} deve ser aceita"
-            );
-        }
-        for bad in ["pi:/x", "omp:/x", "claude:", "codex:", "antigravity:", "kimi:", ""] {
-            let body = json!({
-                "credential_id": bad,
-                "source_life": "k:key",
-                "source_jsonl": "/source.jsonl"
-            });
-            assert!(
-                !serde_json::from_value::<Request>(body).unwrap().valid(),
-                "credencial inválida {bad:?} deve ser recusada"
-            );
         }
     }
 
@@ -3827,7 +3738,7 @@ api_key = "sk-test-123"
             json!({"credential_id":"codex:/c","source_life":"k:1"}),
             json!({"credential_id":"codex:/c","source_life":"k:1","source_jsonl":null}),
             json!({"credential_id":"codex:/c","source_life":"k:1","source_jsonl":""}),
-            json!({"credential_id":"claude:/c","source_life":"k:1","source_jsonl":"/a.jsonl"}),
+            json!({"credential_id":"claude:/account","source_life":"k:key:g:1","source_jsonl":"/source.jsonl","model":"opus"}),
         ] {
             let req: Request = serde_json::from_value(raw).unwrap();
             assert!(req.valid());

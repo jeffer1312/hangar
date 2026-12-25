@@ -2,36 +2,6 @@ use hangar_runtime::stats::acquire;
 use hangar_transcript::Provider;
 use serde_json::json;
 
-#[test]
-fn pi_stats_preserve_usage_tool_time_and_first_response() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("session.jsonl");
-    let rows = [
-        json!({"type":"message","message":{"role":"user","timestamp":1000_000,"content":[{"type":"text","text":"oi"}]}}),
-        json!({"type":"message","message":{"role":"assistant","timestamp":1003_000,
-                "content":[{"type":"toolCall","id":"t1"}],"usage":{"input":20,"output":40,"cacheRead":80,"cacheWrite":0}}}),
-        json!({"type":"message","message":{"role":"toolResult","timestamp":1005_000,"toolCallId":"t1","content":[]}}),
-    ];
-    std::fs::write(
-        &path,
-        rows.iter()
-            .map(|row| format!("{row}\n"))
-            .collect::<String>(),
-    )
-    .unwrap();
-    let lease = acquire(Provider::Pi, &path);
-    let snapshot = lease.acc.lock().unwrap().collect().unwrap();
-    assert!(snapshot.is_some(), "Pi publica suas estatísticas");
-    let snapshot = snapshot.unwrap();
-    assert_eq!(snapshot["turns"], 1);
-    assert_eq!(snapshot["steps"], 1);
-    assert_eq!(snapshot["in_tok"], 100);
-    assert_eq!(snapshot["cache_pct"], 80);
-    assert_eq!(snapshot["ttft_ms"], 3000);
-    assert_eq!(snapshot["llm_ms"], 3000);
-    assert_eq!(snapshot["tool_ms"], 2000);
-}
-
 fn agent_snapshot(
     provider: Provider,
     rows: &[serde_json::Value],
@@ -60,24 +30,6 @@ fn agent_snapshot(
         assert!(!snapshot.contains_key("tok_s_recent"));
     }
     snapshot
-}
-
-#[test]
-fn pi_stats_duration_excludes_generation_from_tool_time() {
-    for provider in [Provider::Pi, Provider::Omp] {
-        let rows = [
-            json!({"type":"message","message":{"role":"user","timestamp":1000_000,"content":[{"type":"text","text":"oi"}]}}),
-            json!({"type":"message","message":{"role":"assistant","timestamp":1001_000,
-                "_piClaudeStyleThinkingDurationMs":7000,
-                "content":[{"type":"toolCall","id":"t1"}],"usage":{"input":20,"output":700,"cacheRead":80,"cacheWrite":0}}}),
-            json!({"type":"message","message":{"role":"toolResult","timestamp":1012_000,"toolCallId":"t1","content":[]}}),
-        ];
-        let snapshot = agent_snapshot(provider, &rows);
-        assert_eq!(snapshot["llm_ms"], 7000);
-        assert_eq!(snapshot["tok_s"], 100.0);
-        assert_eq!(snapshot["tool_ms"], 4000);
-        assert_eq!(snapshot["ttft_ms"], 1000);
-    }
 }
 
 #[test]
@@ -289,6 +241,8 @@ fn pi_stats_duration_boundaries_and_cache_creation_follow_the_reference() {
             assert_eq!(snapshot.get("llm_ms"), llm.as_ref());
             assert_eq!(snapshot.get("tool_ms"), tool.as_ref());
             assert_eq!(snapshot.get("tok_s"), rate.as_ref());
+            assert_eq!(snapshot["turns"], 1);
+            assert_eq!(snapshot["steps"], 1);
             assert_eq!(snapshot["in_tok"], 110);
             assert_eq!(snapshot["cache_pct"], 73);
             assert_eq!(snapshot["cache_read_tok"], 80);
