@@ -15,8 +15,10 @@ HEADING = re.compile(r"^[ \t]*##[ \t]+Revisão local\b", re.M)
 
 MESSAGE = (
     'A descrição do PR não tem a seção "## Revisão local". Antes de mesclar: mescle a origin/main na branch, '
-    "rode a skill simplify e depois code-review high no diff, confira as regras do AGENTS.md e de docs/decisoes/ "
-    'que o diff toca e corrija o que achar. Depois edite a descrição do PR com "## Revisão local" (o commit em que '
+    "rode as skills simplify e code-review high em paralelo sobre o mesmo commit, só para achados (o simplify aplica "
+    "sozinho: peça que só relate), e confira as regras do AGENTS.md e de docs/decisoes/ que o diff toca. Com os dois "
+    "de volta, junte todas as correções e releia uma vez só o diff delas; nova rodada só se a correção mudou o "
+    'desenho ou a releitura achou defeito. Depois edite a descrição do PR com "## Revisão local" (o commit em que '
     'a revisão rodou e o que ela achou) e, se o PR muda uma regra, "## Regras alteradas" com o motivo. '
     "Editar a descrição basta: este check roda de novo sem commit novo."
 )
