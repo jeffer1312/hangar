@@ -444,7 +444,7 @@ outros campos e o nome da sessão nunca são lidos.
 ### Linhas de aviso e erro do servidor
 
 - Os avisos (`WARN`) e erros (`ERROR`) que o servidor escreve no próprio log depois do início da
-  coleta vão no campo `logs` do pacote do dia: nível, módulo (`hangar_server::list`), mensagem limpa
+  coleta vão no campo `logs` do pacote do dia: nível, módulo (`hangar_runtime::list`), mensagem limpa
   e quantas vezes apareceu. A captura guarda até 256 linhas à espera da limpeza; numa rajada maior,
   as que não cabem saem e somam `log_dropped`.
 - A limpeza roda na máquina antes de gravar: trecho entre aspas vira `"…"`; as regras do "Reportar

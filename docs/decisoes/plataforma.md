@@ -4422,7 +4422,7 @@ tinha a TypeSafe fixa.
   do Jev no nativo), `destinoDoJev` do `shell/jev_objetivo.cjs` (só o CLI fora de sessão),
   `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração
   vermelha do `orq advance`, ver 01/12 abaixo; a cópia do `orq.py` saiu com ele) e `jev_destination` de
-  `crates/hangar-server/src/runtime/codex_launch.rs`, chamada pelo `jev_env` (11/10/2026: o Rust monta o ambiente do Codex
+  `crates/hangar-runtime/src/runtime/codex_launch.rs`, chamada pelo `jev_env` (11/10/2026: o Rust monta o ambiente do Codex
   que ele lança e relança, e o `hangar-server` não tinha leitor do Jev; o `env_jev` do Python foi
   portado, nunca copiado do processo que morre). OpenRouter quando o
   endereço é dele ou, sem endereço, quando a chave começa com `sk-or-`. Padrões: TypeSafe
@@ -7581,7 +7581,7 @@ repete os hooks de SessionStart da conta.
 Antes, cada conversa aberta de Claude ou Codex tinha no Python um `stats_pump` relendo o transcript
 a cada 1 s pela conexão interna, e a medida exata ia e voltava: o ator do Rust a publicava em
 `/runtime/events`, o `live_rate` do Python a guardava por nome, e o hub sobrepunha a do plugin. Agora
-o `crates/hangar-server/src/stats.rs` dobra o mesmo arquivo (porte das contas de Claude e Codex do
+o `crates/hangar-runtime/src/stats.rs` dobra o mesmo arquivo (porte das contas de Claude e Codex do
 `stats.py`), um produtor por ligação do hub, acordado pelo observador do arquivo e por um tique de
 1 s (a medida exata chega fora do arquivo). Os acumuladores são compartilhados por (provider,
 caminho), com os 16 soltos mais recentes guardados para a reabertura. A medida exata (plugin e canal
@@ -8516,19 +8516,19 @@ Teste que fala com o tmux de verdade usa `-u`, porque não passa pela partida.
 captura da tela e a entrada do terminal. Os módulos mantêm o nome, e o servidor os reexporta no mesmo caminho.
 
 - O único trait é o `PaneRuntime` (`list/classify.rs`), os cinco pontos em que a classificação dos panes pergunta ao
-  `RuntimeRegistry`. O servidor o implementa em `runtime/pane_runtime.rs`.
-- Apagar o registro de uma sessão é `session_open::remove_record`, no servidor: além do arquivo, ele esquece a descrição e
+  `RuntimeRegistry`. O `hangar-runtime` o implementa em `runtime/pane_runtime.rs`.
+- Apagar o registro de uma sessão é `session_open::remove_record`, no `hangar-runtime`: além do arquivo, ele esquece a descrição e
   a sugestão de nome. O `record::remove` do crate só apaga o arquivo.
 - O `warn_module` conta o aviso pelo módulo de dentro (`hangar_session_base::list::procs` → `list`), como no servidor.
-- Ficaram no servidor `state/facts.rs`, que recebe o `RuntimeRegistry`, e o resto de `runtime/close_name.rs`, que fala com o
-  gateway e o terminal do Codex.
+- Ficaram fora dela `state/facts.rs`, que recebe o `RuntimeRegistry`, e o resto de `runtime/close_name.rs`, que fala com o
+  gateway e o terminal do Codex: os dois estão no `hangar-runtime`.
 
 **As contas (24/12/2026).** `hangar-accounts-service` (26.674 linhas de Rust, com testes) leva `accounts/` (login, renovação,
 cota, travas, uso e a janela do login), `engines/`, os catálogos e a troca de modelo de `provider_models/`, a descoberta dos
 agentes e, do ditado, o catálogo, o contexto e o processo da CLI, que as contas também usam. Os módulos mantêm o nome, e o
 servidor os reexporta no mesmo caminho.
 
-- O que as contas perguntam às sessões vivas passa pelo trait `AccountRuntime` (`accounts/runtime.rs`), que o servidor
+- O que as contas perguntam às sessões vivas passa pelo trait `AccountRuntime` (`accounts/runtime.rs`), que o `hangar-runtime`
   implementa em `runtime/account_runtime.rs`. Sem quem responda, os fatos de uso saem incompletos: nunca provam que a conta
   está livre.
 - Ficaram no servidor as rotas (`accounts/*_routes.rs`, `accounts/http.rs`, `engines/routes.rs`, `engines/model_http.rs`,
@@ -8555,24 +8555,40 @@ mantêm o nome, e o servidor os reexporta no mesmo caminho.
   `hangar-voice` reexporta: depender dele traria o WebRTC para o preparo.
 - O `warn_module` conta o aviso pelo módulo de dentro (`hangar_harness_setup::config_sync::jev_startup` → `config_sync`).
 
-**O corte do runtime (24/12/2026).** `runtime/`, `state/`, `list/`, a abertura (`session_open/open.rs` e os planos de cada
-agente), `side.rs`, a fila e os custos ao vivo ainda moram no servidor, mas só citam crates já extraídos e uns aos outros.
-Ficam `list/hub.rs`, `list/pair_levels.rs` e `state/pane.rs`, que dependem das rotas e dos convites.
+**O corte do runtime (24/12/2026).** Antes de sair do servidor, `runtime/`, `state/`, `list/`, a abertura (`session_open/open.rs` e
+os planos de cada agente), `side.rs`, a fila e os custos ao vivo passaram a citar só crates já extraídos e uns aos outros.
 
 - O que só o servidor tem chega por quatro traits, implementados em `runtime_host.rs`: `OpenPanels` (painel de terminal
   aberto), `ListShares` (convites e pares), `ScheduledRows` (marca de tarefa agendada) e `AgentPrep` (hooks, regras e skills
   dos agentes). Sem quem responda, a lista não marca nada, a tecla de permissão é recusada e a troca para o
   Antigravity pula o preparo com aviso.
-- Os convidados não viraram trait: `login_guests/store.rs` desce inteiro. Um trait sem ligação mostraria a sessão escondida.
+- Os convidados não viraram trait: `login_guests/store.rs` desceu inteiro. Um trait sem ligação mostraria a sessão escondida.
 - Leitura de disco que a lista ou o runtime usa fica num arquivo sem `AppState` dentro do módulo dela
-  (`session_description/index.rs`, `owner_ask/store.rs`, `subagents/read.rs`), com o `static` dela; as rotas ficam no pai. O
-  aviso segue contado no mesmo módulo.
+  (`session_description/index.rs`, `owner_ask/store.rs`, `subagents/read.rs`), com o `static` dela; as rotas ficam no pai, no
+  servidor. O aviso segue contado no mesmo módulo.
 - Chaveiro, etiquetas, avisos ignorados e filhas escondidas são do `ListHub`, que os publica; o `ListBridge` não os guarda.
-- Código novo nesses módulos não cita `crate::routes`, `crate::share`, `crate::term`, `crate::scheduled_tasks` nem
-  `crate::harness_setup`.
 
-No Assistente ficou no servidor a ponte com as tools (`mcp.rs`, `http.rs`) e a ligação por voz (`call/`). O nó que falta é
-`runtime`, `list`, `session_open`, `session_write` e `state`, que todos os recursos usam.
+**O runtime (25/12/2026).** `hangar-runtime` (80.910 linhas de Rust, com testes) leva os atores e a posse da escrita do terminal
+(`runtime/`), o estado ao vivo (`state/`), a lista (`list/`), o hub do SSE do chat (`side.rs`), a fila na tela, o acompanhamento e os
+custos dos transcripts, a abertura até o cano ou o terminal (`session_open/`) e os arquivos sem `AppState` que eles leem. Os
+módulos mantêm o nome, e o servidor os reexporta no mesmo caminho. `crates/hangar-server/src` ficou com 168.906 linhas.
+
+- Ficaram no servidor `list/hub.rs`, `list/pair_levels.rs` e `state/pane.rs`, que dependem das rotas e dos convites, as
+  implementações dos quatro traits em `runtime_host.rs` e, da abertura, a rota, a CLI, o vínculo com a criadora, a volta
+  depois de reinício (`restore.rs`, `legacy_restore.rs`, `fallen.rs`), o Arquivo, o bastão e o terminal do OpenCode.
+- A decisão de quem atende uma escrita é `session_write/route.rs`, no crate: porta, entrada no registro e tabela, sem
+  responder HTTP. A medida de contexto do plugin é `plugin/context.rs`. As rotas dos dois ficam no servidor.
+- Os índices, os caches e as travas em memória (`static`) existem só nesse crate. Módulo de sessão novo que não usa o
+  `AppState` entra nele, nunca numa cópia no servidor.
+- A feature `test-support`, ligada só nos testes do servidor, abre o diário lido no teste (`diag::test_support`), a época da
+  lista, o localizador fixo, o relógio e a contagem das reservas, o prazo da reconciliação e o registro que falha.
+- `session_open/cases.rs` fica no servidor e é incluído pelo caminho nos testes do `hangar-runtime` e do
+  `hangar-terminal-launch`; o `SHARED_FIXTURES` do `gate-areas.py` roda os dois quando ele muda.
+- O `rustc` dele entra na mesma fila do `hangar_server` em `scripts/cargo-worktree-rustc`: dois desses juntos esgotam a memória.
+- O `warn_module` conta o aviso pelo módulo de dentro (`hangar_runtime::list::bridge` → `list`).
+
+No Assistente ficou no servidor a ponte com as tools (`mcp.rs`, `http.rs`) e a ligação por voz (`call/`). Do nó que todos os
+recursos usavam, ainda moram no servidor as rotas de `session_write/` e de `session_open/`.
 
 `members` do `crates/Cargo.toml` tem um crate por linha: numa linha só, dois PRs com crate novo sempre conflitavam.
 
