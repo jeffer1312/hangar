@@ -40,8 +40,12 @@ pub fn scrub(text: &str) -> Cow<'_, str> {
 
 /// Referência de shell (`$(openssl …)`, `${SENHA}`, `$SENHA`) e booleano não guardam segredo: mascarar só estraga o comando.
 fn literal(value: &str) -> bool {
-    let reference = value.strip_prefix('$').is_some_and(|name| {
-        name.starts_with(['(', '{']) || (!name.is_empty() && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+    // `${SENHA:-valor}` e `$(CHAVE=valor cmd)` trazem o segredo dentro: só a referência pura escapa.
+    let name = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let reference = value.strip_prefix('$').is_some_and(|rest| match (rest.strip_prefix('('), rest.strip_prefix('{')) {
+        (Some(command), _) => !command.contains('='),
+        (_, Some(braced)) => braced.strip_suffix('}').is_some_and(name),
+        _ => name(rest) && !rest.contains(|c: char| c.is_ascii_lowercase()),
     });
     !reference && !matches!(value, "true" | "false")
 }
@@ -83,6 +87,8 @@ mod tests {
             assert_eq!(scrub(&format!("export {name}=hunter2 && run")), format!("export {name}=*** && run"));
         }
         assert_eq!(scrub("DB_PASSWORD=$ecreta"), "DB_PASSWORD=***", "senha que começa com cifrão ainda é senha");
+        assert_eq!(scrub("password=${SENHA:-hunter2}"), "password=***", "o valor padrão é a senha");
+        assert_eq!(scrub("TOKEN=$(API_KEY=hunter2 helper)"), "TOKEN=*** helper)");
         for fact in ["hotkey=ctrl", "keyboard=abnt2", "max_tokens=4096", "tokenizer=bpe", "secretaria=norte", "has_token=true",
             "CP_AUTH_TOKEN=$(openssl rand -hex 24) ./run", "DB_PASSWORD=$DB_PASSWORD", "DB_PASSWORD=${SENHA}"] {
             assert_eq!(scrub(fact), fact);
