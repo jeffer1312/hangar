@@ -2,9 +2,9 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Keyboard, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { LegendList } from '@legendapp/list/react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { modelFavoriteKey, PICKER_FAVORITES, pickerEntries, providerName, type PickerEntry, type PickerRow, type Provider } from '@hangar/core';
+import { modelFavoriteKey, offeredRows, PICKER_FAVORITES, pickerEntries, providerName, type PickerEntry, type PickerRow, type Provider } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Empty, Failure, Notice, Skeleton } from '../../chat/SessionSettingsParts';
 import { useModelFavorites } from '../../stores/modelFavorites';
@@ -12,6 +12,8 @@ import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import { EASE_OUT } from '../../ui/motion';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
+import { OfferRoutes, OpenCodeOffers } from './OpenCodeOffers';
+import { FavoriteStar, rowStyles } from './PickerRowParts';
 import type { PillMenuItem } from './PillMenu';
 import { modelItemKey } from './pills';
 
@@ -25,7 +27,7 @@ export interface PickerTab { id: string; blocked?: string | null }
 export function pickerRow(agent: string, item: PillMenuItem): PickerRow {
   const id = modelItemKey(item);
   const group = item.provider ?? (agent === 'pi' || agent === 'omp' || agent === 'kimi' ? id.slice(0, Math.max(0, id.indexOf('/'))) || undefined : undefined);
-  return { agent, id, label: item.label, hint: item.hint === id ? undefined : item.hint, group, free: item.free, selected: !!item.selected, disabled: !!item.unavailable };
+  return { agent, id, label: item.label, hint: item.hint === id ? undefined : item.hint, group, free: item.free, offer: item.offer, selected: !!item.selected, disabled: !!item.unavailable };
 }
 
 const tabName = (id: string) => id === PICKER_FAVORITES ? m.native_picker_favorites()
@@ -62,27 +64,35 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
     if (box && content) setFooterScrolls(content > box + 1);
   };
   const { ids: favorites, toggle } = useModelFavorites();
-  const entries = useMemo(() => pickerEntries(rows, favorites, tab, query), [rows, favorites, tab, query]);
   const searching = !!query.trim();
+  const onOpenCode = tab === 'opencode';
+  const offered = useMemo(() => offeredRows(rows.filter((row) => row.agent === 'opencode')), [rows]);
+  const offers = onOpenCode || searching ? offered : null;
+  const entries = useMemo(() => pickerEntries(offers ? rows.filter((row) => row.agent !== 'opencode' || !row.id) : rows, favorites, tab, query), [rows, offers, favorites, tab, query]);
   const locked = disabled || !!busyKey;
   // A lista só redesenha a linha que muda: o toque passa pela ref para nunca usar o `onPick` de um desenho antigo.
   const latestPick = useRef(onPick);
   latestPick.current = onPick;
   const pick = (row: PickerRow) => { input.current?.blur(); if (!row.selected) haptic.selection(); latestPick.current(row); };
 
+  const inUse = (row: PickerRow) => (selectedKey ? selectedKey === modelFavoriteKey(row.agent, row.id) : !!row.selected);
+  const chosen = offers?.find(inUse);
+  // O agente da conversa vem antes na busca.
+  const openCodeFirst = onOpenCode || rows.some((row) => row.agent === 'opencode' && !!row.selected);
+
   const renderEntry = ({ item: entry }: { item: PickerEntry }) => {
     const { key, row, favorite, first, last, place } = entry;
     const selected = selectedKey ? selectedKey === key : !!row.selected;
     const detail = place ?? [row.group, row.hint].filter(Boolean).join(' · ');
-    return <View style={[styles.row, first && styles.first, last && styles.last, selected && styles.selected]}>
-      {first || selected ? null : <View style={styles.hairline} />}
+    return <View style={[rowStyles.row, first && rowStyles.first, last && rowStyles.last, selected && rowStyles.selected]}>
+      {first || selected ? null : <View style={rowStyles.hairline} />}
       <Pressable onPress={() => pick(row)} disabled={locked || row.disabled} accessibilityRole="radio"
         accessibilityLabel={[row.label, place ?? row.group, row.free ? m.model_picker_free() : null].filter(Boolean).join(', ')} accessibilityHint={row.hint}
         accessibilityState={{ selected, checked: selected, disabled: locked || !!row.disabled, busy: busyKey === key }}
-        style={({ pressed }) => [styles.pick, pressed && styles.pressed, row.disabled && styles.off]}>
+        style={({ pressed }) => [rowStyles.pick, pressed && rowStyles.pressed, row.disabled && rowStyles.off]}>
         {place ? <ProviderGlyph provider={row.agent} size={16} inline /> : null}
-        <View style={styles.name}>
-          <Text style={[styles.label, selected && styles.labelOn]} numberOfLines={2}>{row.label}</Text>
+        <View style={rowStyles.name}>
+          <Text style={[rowStyles.label, selected && rowStyles.labelOn]} numberOfLines={2}>{row.label}</Text>
           {detail ? <Text style={styles.hint} numberOfLines={2}>{detail}</Text> : null}
         </View>
         {row.free ? <Text style={styles.free}>{m.model_picker_free()}</Text> : null}
@@ -97,6 +107,8 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
   const partial = tab === PICKER_FAVORITES && !!entries.length;
   const list = loading && !searching && !partial ? <Skeleton rows={5} />
     : error && !searching && !partial ? <Failure text={error} onRetry={() => onRetry?.()} />
+      : offers ? <OpenCodeOffers rows={offers} query={query} filtered={onOpenCode} isOn={inUse} marked={selectedKey} named={searching} busyId={busyKey} locked={locked} onPick={pick}
+          head={searching && openCodeFirst ? undefined : entries} tail={searching && openCodeFirst ? entries : undefined} renderExtra={(entry) => renderEntry({ item: entry })} />
       : entries.length ? <LegendList style={styles.list} contentContainerStyle={styles.listContent} data={entries} keyExtractor={(entry) => entry.key} renderItem={renderEntry}
         extraData={`${selectedKey ?? ''}|${busyKey ?? ''}|${locked}`}
         estimatedItemSize={54} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" />
@@ -117,7 +129,7 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
             {id === PICKER_PROVIDERS ? <View style={styles.railRule} /> : null}
             <Pressable disabled={disabled} onPress={() => { if (!on) haptic.selection(); onTab(id); }}
               accessibilityRole="button" accessibilityLabel={tabName(id)} accessibilityHint={blocked ?? undefined} accessibilityState={{ selected: on, disabled }}
-              style={({ pressed }) => [styles.tab, on ? styles.tabOn : pressed && { backgroundColor: theme.tokens.fillSubtle }, blocked && styles.off]}>
+              style={({ pressed }) => [styles.tab, on ? styles.tabOn : pressed && { backgroundColor: theme.tokens.fillSubtle }, blocked && rowStyles.off]}>
               {id === PICKER_FAVORITES ? <Icon name="Star" size={20} filled color={theme.tokens.status.warning} />
                 : id === PICKER_PROVIDERS ? <Icon name="Cpu" size={20} color={theme.tokens.text.secondary} /> : <ProviderGlyph provider={id} size={21} inline />}
             </Pressable>
@@ -139,24 +151,10 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
     </View>
     {footer && !typing ? <ScrollView style={[styles.footer, !footerScrolls && styles.footerOpen]} contentContainerStyle={styles.footerContent} scrollEnabled={footerScrolls}
       onLayout={(e) => measureFooter({ box: e.nativeEvent.layout.height })} onContentSizeChange={(_w, content) => measureFooter({ content })}
-      nestedScrollEnabled keyboardShouldPersistTaps="handled">{footer}</ScrollView> : null}
+      nestedScrollEnabled keyboardShouldPersistTaps="handled">
+      {offered && chosen ? <OfferRoutes rows={offered} id={chosen.id} locked={locked} onPick={pick} /> : null}{footer}</ScrollView> : null}
   </>;
   return avoidKeyboard ? <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.root}>{body}</KeyboardAvoidingView> : <View style={styles.root}>{body}</View>;
-}
-
-function FavoriteStar({ on, label, onPress }: { on: boolean; label: string; onPress: () => void }) {
-  const { theme } = useUnistyles();
-  const reduced = useReducedMotion();
-  const scale = useSharedValue(1);
-  const pop = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
-  return <Pressable style={styles.star} accessibilityRole="button" accessibilityLabel={`${on ? m.native_picker_unfavorite() : m.native_picker_favorite()}: ${label}`}
-    onPress={() => {
-      haptic.selection();
-      if (!on && !reduced) scale.value = withSequence(withTiming(0.7, { duration: 80 }), withSpring(1, { duration: 320, dampingRatio: 0.5 }));
-      onPress();
-    }}>
-    <Animated.View style={pop}><Icon name="Star" size={19} filled={on} color={on ? theme.tokens.status.warning : theme.tokens.text.muted} /></Animated.View>
-  </Pressable>;
 }
 
 function RefreshButton({ disabled, onPress }: { disabled?: boolean; onPress: () => void }) {
@@ -164,7 +162,7 @@ function RefreshButton({ disabled, onPress }: { disabled?: boolean; onPress: () 
   const reduced = useReducedMotion();
   const turns = useSharedValue(0);
   const spin = useAnimatedStyle(() => ({ transform: [{ rotate: `${turns.value * 360}deg` }] }));
-  return <Pressable disabled={disabled} accessibilityRole="button" accessibilityLabel={m.native_voice_models_refresh()} style={({ pressed }) => [styles.refresh, pressed && styles.pressed]}
+  return <Pressable disabled={disabled} accessibilityRole="button" accessibilityLabel={m.native_voice_models_refresh()} style={({ pressed }) => [styles.refresh, pressed && rowStyles.pressed]}
     onPress={() => {
       if (!reduced) turns.value = withTiming(Math.ceil(turns.value) + 1, { duration: 600, easing: EASE_OUT });
       onPress();
@@ -192,21 +190,9 @@ const styles = StyleSheet.create((theme) => ({
   refresh: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   list: { flex: 1, minHeight: 0 },
   listContent: { paddingBottom: theme.base.space[4] },
-  row: { minHeight: 54, flexDirection: 'row', alignItems: 'center', overflow: 'hidden', backgroundColor: theme.tokens.fillSubtle },
-  first: { borderTopLeftRadius: theme.base.radius.xl, borderTopRightRadius: theme.base.radius.xl },
-  last: { borderBottomLeftRadius: theme.base.radius.xl, borderBottomRightRadius: theme.base.radius.xl },
-  selected: { backgroundColor: theme.tokens.accent.dim },
-  hairline: { position: 'absolute', top: 0, left: theme.base.space[4], right: 0, height: 1, backgroundColor: theme.tokens.border.subtle },
-  pick: { flex: 1, minWidth: 0, minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingLeft: theme.base.space[4], paddingVertical: theme.base.space[2] },
-  pressed: { opacity: 0.6 },
-  off: { opacity: 0.4 },
-  name: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
-  label: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, color: theme.tokens.text.primary },
-  labelOn: { fontWeight: theme.base.weight.semibold },
   hint: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
   free: { paddingHorizontal: theme.base.space[1.5], borderRadius: theme.base.radius.sm, borderWidth: 1, borderColor: theme.tokens.border.default,
     fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
-  star: { width: 46, minHeight: 54, alignItems: 'center', justifyContent: 'center' },
   noStar: { width: theme.base.space[3] },
   footerOpen: { overflow: 'visible' },
   footer: { flexGrow: 0, flexShrink: 1, maxHeight: '50%' },

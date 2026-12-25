@@ -118,7 +118,8 @@ mod tests {
             {"id": "velho", "providerID": "openai", "name": "Velho", "enabled": false},
         ]});
         let providers = json!({"data": [{"id": "openai", "name": "OpenAI", "settings": {"apiKey": "segredo"}}]});
-        assert_eq!(public(&answer, &providers), [json!({"id": "openai/gpt-x", "name": "GPT X", "efforts": ["low", "high"], "provider_name": "OpenAI", "free": false})]);
+        assert_eq!(public(&answer, &providers), [json!({"id": "openai/gpt-x", "name": "GPT X", "efforts": ["low", "high"], "provider_name": "OpenAI", "free": false,
+            "offer": {"provider": "openai", "provider_name": "OpenAI", "free": false, "same": "gptx", "family": "GPT", "family_order": 1, "released": 0, "price": null}})]);
         assert_eq!(public(&answer, &Value::Null)[0]["provider_name"], "openai", "sem o nome, fica o id");
     }
 
@@ -136,5 +137,23 @@ mod tests {
         let zero = json!([{"input": 0, "output": 0}]);
         let answer = json!({"data": [model("opencode", zero.clone()), model("openai", zero), model("opencode", json!([{"input": 0, "output": 2}])), model("opencode", json!([]))]});
         assert_eq!(public(&answer, &Value::Null).iter().map(|one| one["free"] == true).collect::<Vec<_>>(), [true, false, false, false]);
+    }
+
+    #[test]
+    fn the_same_model_is_recognized_across_providers_with_its_family_and_base_price() {
+        let model = |provider: &str, name: &str| json!({"id": name, "providerID": provider, "name": name, "time": {"released": 1_798_000_000_000_i64},
+            "cost": [{"tier": {"type": "context", "size": 200_000}, "input": 9, "output": 90}, {"input": 1.4, "output": 4.4}]});
+        let mut gratis = model("opencode", "GLM-5.4 Free");
+        gratis["cost"] = json!([{"input": 0, "output": 0}]);
+        let answer = json!({"data": [model("opencode", "GLM-5.4"), model("venice", "GLM 5.4"), gratis, model("opencode", "GLM-5.4 Fast"),
+            model("venice", "Obliteratus Kimi K3.1 Pro"), model("opencode", "Hy4.1 flash"), model("openai", "o3"),
+            model("openrouter", "GLM 5.4 (free)"), model("openrouter", "Command R"), model("openrouter", "Command R+"),
+            model("openrouter", "Qwen3 5B"), model("openrouter", "Qwen 35B")]});
+        let found = public(&answer, &Value::Null);
+        let of = |field: &str| found.iter().map(|one| one["offer"][field].clone()).collect::<Vec<_>>();
+        assert_eq!(of("same")[..4], ["glm5.4", "glm5.4", "glm5.4", "glm5.4fast"]);
+        assert_eq!(of("same")[7..], ["glm5.4free", "commandr", "commandr+", "qwen3-5b", "qwen35b"], "nomes parecidos de modelos diferentes não se juntam");
+        assert_eq!(of("family")[..7], [json!("GLM"), json!("GLM"), json!("GLM"), json!("GLM"), json!("Kimi"), json!("Hy"), Value::Null]);
+        assert_eq!((&of("price")[0], &of("released")[0]), (&json!([1.4, 4.4]), &json!(1_798_000_000_000_i64)));
     }
 }

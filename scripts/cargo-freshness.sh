@@ -40,6 +40,8 @@ done
 # Layout novo do cargo: o fingerprint de cada unidade fica em <perfil>/build/<pacote>/<hash>/fingerprint.
 for local_name in "${names[@]}"; do
     for entry in "$build"/*/build/"$local_name"/*/fingerprint "$build"/*/*/build/"$local_name"/*/fingerprint; do
+        # A unidade marcada pelo cargo-worktree-rustc tem identidade só da worktree dela: não há o que confundir.
+        [[ ! -e "${entry%/*}/.hangar-worktree" ]] || continue
         if [[ -L "$entry" ]]; then
             rm -- "$entry"
         elif [[ -d "$entry" ]]; then

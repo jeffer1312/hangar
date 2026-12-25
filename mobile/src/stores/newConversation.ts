@@ -10,6 +10,7 @@ import { prefs } from './prefs';
 import { useServers } from './servers';
 import { clearDraft, keepRecoverable, pendingMediaUpload, readDraft, withoutUpload, writeDraft, type DraftAttachment } from './drafts';
 import { resetCreatedChat, submitConversationDraft } from './chat';
+import { recordOpenCodeModel } from './openCodePicker';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { uploadAttachment } from './attachmentUpload';
 import { ensureAiConsent, hasAiConsent } from '../features/aiConsent/aiConsent';
@@ -257,6 +258,7 @@ async function runCreate(serverId: string, input: NewConversationInput, retried 
   try {
     session = await createSessionForServer(creator, creating.body);
     resetCreatedChat(serverId, session.name);
+    recordOpenCodeModel(creating.body.provider, creating.body.model);
   } catch (cause) {
     const status = statusOf(cause);
     // 4xx definitivo não criou nada; 409, 408, 5xx e rede podem ter criado. Nome em uso é recusa:

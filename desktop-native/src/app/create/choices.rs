@@ -121,6 +121,7 @@ pub(in crate::app) struct ModelOption {
     /// Só o OpenCode manda: o nome do provedor do modelo e se ele é de graça.
     provider_name: Option<String>,
     #[serde(default)] free: bool,
+    offer: Option<hangar_api::agent_models::ModelOffer>,
 }
 
 impl ModelOption {
@@ -964,7 +965,10 @@ impl NewSession {
     /// A busca vai abrir num menu ou trocar de agente: o campo diz o que acha, e os favoritos são os de agora.
     pub(super) fn prepare_menu_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let opencode = self.menu.get() == Some(Menu::Model) && self.provider == "opencode";
-        if opencode { self.favorites = controls::picker::read_favorites(); }
+        if opencode {
+            self.favorites = controls::picker::read_favorites();
+            self.offers = controls::offers::State::opened(&self.model);
+        }
         let hint = if opencode { controls::picker::search_label("opencode") } else { tr("ctl_search") };
         self.menu_query.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
     }
@@ -976,15 +980,54 @@ impl NewSession {
             && matched_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model).is_some_and(|m| m.value() == id);
         controls::picker::row_view(SharedString::from(format!("new-chat-model-{slot}{id}")), glyph, name, on, false, end, None)
             .disabled(self.creating || (self.proxy_accounts().is_some() && !self.engine_ready()))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                // O menu fica aberto: o raciocínio, ao lado, costuma ser a escolha seguinte.
-                this.model_choice_touched = true;
-                this.wish = None; this.model = chosen_model(this.catalog(), this.provider, this.proxy_accounts().is_some(), &this.model, &id);
-                if !this.fast_available() { this.service_tier = None; }
-                if !this.levels().contains(&this.effort) { this.effort.clear(); }
-                this.build_effort_pick(window, cx);
+            .on_click(cx.listener(move |this, _, window, cx| this.choose_model(&id, window, cx)))
+    }
+
+    /// O menu fica aberto: o raciocínio, ao lado, costuma ser a escolha seguinte.
+    fn choose_model(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.model_choice_touched = true;
+        self.wish = None;
+        self.model = chosen_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model, id);
+        if !self.fast_available() { self.service_tier = None; }
+        if !self.levels().contains(&self.effort) { self.effort.clear(); }
+        self.build_effort_pick(window, cx);
+        cx.notify();
+    }
+
+    /// As ofertas do catálogo do OpenCode; `None` com servidor antigo, que não as manda.
+    fn offered(&self) -> Option<Vec<controls::offers::Offered>> {
+        if self.provider != "opencode" { return None; }
+        let models: Option<Vec<_>> = self.catalog().iter().filter(|m| m.id != "default")
+            .map(|m| Some(controls::offers::Offered { id: m.value(), label: m.label(), offer: m.offer.clone()? })).collect();
+        models.filter(|list| !list.is_empty())
+    }
+
+    fn offer_step(&mut self, step: controls::offers::Step, cx: &mut Context<Self>) {
+        self.offers.apply(step, &self.link.runtime);
+        cx.notify();
+    }
+
+    /// Linha da lista agrupada do OpenCode, a mesma do seletor da conversa.
+    fn offer_row(&self, found: &[controls::offers::Offered], row: controls::offers::Row, cx: &mut Context<Self>) -> AnyElement {
+        use crate::app::controls::{offers::{self, favorite_key, Row}, picker};
+        let nested = row.nested();
+        if let (Some(step), Some(button)) = (row.step(), offers::step_row("new-chat", &row, false)) {
+            return offers::nested_row(button.on_click(cx.listener(move |this, _, _, cx| this.offer_step(step.clone(), cx))), nested).into_any_element();
+        }
+        let Row::Model { label, routes, all, .. } = row else { return div().into_any_element() };
+        let shown = &found[routes.iter().copied().find(|&n| found[n].id == self.model).unwrap_or(routes[0])];
+        let (favorite, keys) = offers::star_keys(all.iter().map(|&n| favorite_key(&found[n].id)), favorite_key(&shown.id), self.favorites.as_deref().unwrap_or_default());
+        let slot = if nested { "nested-" } else { "" };
+        let group = SharedString::from(format!("new-chat-star-{slot}{}", shown.id));
+        let star = div().when(!favorite, |el| el.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+            .child(picker::star_button(&format!("{slot}{}", favorite_key(&shown.id)), favorite).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                for key in &keys { this.favorites = picker::toggle_star(key.clone(), &this.link.runtime); }
                 cx.notify();
-            }))
+            })));
+        let name = div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::NORMAL).child(label).into_any_element();
+        let row = self.model_row(slot, "", shown.id.clone(), name, Some(offers::model_end(&shown.offer, false, star.into_any_element())), cx);
+        offers::nested_row(row, nested).group(group).into_any_element()
     }
 
     /// Linha de modelo do OpenCode: nos favoritos ela diz o provedor, que no bloco dele já é o título.
@@ -1007,8 +1050,9 @@ impl NewSession {
     /// O menu da pílula de modelo, no mesmo desenho do seletor da conversa: os agentes no trilho, a busca e a lista no
     /// meio, o raciocínio ao lado e, embaixo, a velocidade e a permissão; o padrão do servidor fecha o menu.
     pub(super) fn render_model_menu(&self, cx: &mut Context<Self>) -> Div {
-        use crate::app::controls::picker;
+        use crate::app::controls::{offers, picker};
         let query = self.menu_filter(cx);
+        let found = self.offered();
         // Lista de permissões que deixou de existir (o modo trocou na releitura): volta aos modelos.
         let access_open = self.access_open && self.permissions().is_some();
         let rail = (!self.is_transfer()).then(|| picker::rail_view(PROVIDERS.iter().map(|&p| {
@@ -1047,13 +1091,19 @@ impl NewSession {
                 if wanted(&query, &default, "") {
                     rows.push(self.model_row("", "", String::new(), name("", default, String::new()), None, cx).into_any_element());
                 }
-                for (title, models) in opencode_blocks(self.catalog(), self.favorites.as_deref().unwrap_or_default(), &query) {
+                if let Some(found) = &found {
+                    let starred = offers::starred(self.favorites.as_deref().unwrap_or_default());
+                    for offers::Line { title, row } in offers::lines(found, &self.offers, true, &query, &starred, 0) {
+                        rows.extend(title.map(|block| picker::group_title(offers::block_title(block)).into_any_element()));
+                        rows.push(self.offer_row(found, row, cx));
+                    }
+                } else { for (title, models) in opencode_blocks(self.catalog(), self.favorites.as_deref().unwrap_or_default(), &query) {
                     let in_favorites = title.is_none();
                     rows.push(picker::group_title(title.unwrap_or_else(|| tr("picker_favorites"))).into_any_element());
                     for model in models {
                         rows.push(self.opencode_row(model, in_favorites, name(&model.value(), model.label(), model.hint()), cx));
                     }
-                }
+                } }
                 Self::menu_list("new-chat-model-list", rows)
             }
             _ => {
@@ -1080,7 +1130,18 @@ impl NewSession {
                     .into_any_element()
             }).collect()
         };
-        let reasoning = picker::reasoning_view(model_label, efforts);
+        let routes: Vec<&offers::Offered> = found.iter().flat_map(|found| offers::routes(found, &self.model).into_iter().map(|n| &found[n])).collect();
+        let priced = routes.iter().any(|route| offers::priced(&route.offer));
+        let names = offers::route_names(&routes.iter().map(|route| (route.id.as_str(), &route.offer)).collect::<Vec<_>>());
+        let routes = routes.into_iter().zip(names).map(|(route, name)| {
+            let id = route.id.clone();
+            offers::route_row("new-chat", &route.id, name, &route.offer, route.id == self.model).disabled(self.creating)
+                .on_click(cx.listener(move |this, _, window, cx| this.choose_model(&id, window, cx))).into_any_element()
+        }).collect();
+        let reasoning = picker::side_view(model_label, routes, priced, efforts);
+        let filters = found.as_ref().filter(|_| !access_open).map(|found| offers::filters_view(offers::filters(found, &self.offers).into_iter().map(|filter| {
+            offers::filter_button("new-chat", &filter, cx).on_click(cx.listener(move |this, _, _, cx| this.offer_step(offers::Step::Filter(filter.id.clone()), cx)))
+        }).collect()));
         let engine = (self.compact && self.provider == "claude").then(|| {
             let body = if self.engines.loading { popup::skeleton("new-chat-engines", 1).into_any_element() }
                 else if let Some(Err(error)) = &self.engines.value {
@@ -1097,7 +1158,7 @@ impl NewSession {
             .child(Input::new(&self.menu_query).appearance(false).h(px(40.)).text_size(px(16.)).aria_label(picker::search_label(self.provider))
                 .prefix(chrome::small_icon(IconName::Search, 16., theme::faint())));
         let center = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).px(px(4.)).children(engine)
-            .when(!access_open, |el| el.child(search)).child(list);
+            .when(!access_open, |el| el.child(search)).children(filters).child(list);
         let access = self.permissions().map(|_| {
             let shown = self.permission_shown(&self.permission);
             Button::new("new-chat-access").ghost().small().selected(access_open).disabled(self.creating)

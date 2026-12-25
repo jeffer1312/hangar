@@ -1,35 +1,21 @@
 //! Só para provas: com HANGAR_NATIVE_UI_MAP=<arquivo>, grava a cada quadro que mudar a lista de
-//! elementos com id (caminho, bounds lógicos da janela, visível). HANGAR_NATIVE_FRAME_TIMES=1
-//! registra o instante de cada quadro no stderr. Sem as variáveis nada é instalado.
+//! elementos com id (caminho, bounds lógicos da janela, visível). Sem a variável nada é instalado.
 //! O mapa não leva texto da tela: só ids, que já são rótulos da interface.
 
 use gpui_kit::{ElementId, ElementRecord, Window};
 use serde_json::{json, Value};
-use std::io::Write;
 use std::path::PathBuf;
 
 pub fn install(window: &mut Window) {
-    let paths = std::env::var_os("HANGAR_NATIVE_UI_MAP").map(PathBuf::from).map(|path| {
-        let tmp = { let mut name = path.clone().into_os_string(); name.push(".tmp"); PathBuf::from(name) };
-        (path, tmp)
-    });
-    let frames = std::env::var_os("HANGAR_NATIVE_FRAME_TIMES").is_some();
-    if paths.is_none() && !frames { return; }
-    window.set_element_map_sink(map_sink(paths, frames, std::io::stderr()));
+    let Some(path) = std::env::var_os("HANGAR_NATIVE_UI_MAP").map(PathBuf::from) else { return };
+    let tmp = { let mut name = path.clone().into_os_string(); name.push(".tmp"); PathBuf::from(name) };
+    window.set_element_map_sink(map_sink(path, tmp));
 }
 
-fn map_sink(paths: Option<(PathBuf, PathBuf)>, mut frames: bool, mut trace: impl Write + 'static) -> impl FnMut(&[ElementRecord]) {
-    let epoch = std::time::Instant::now();
+fn map_sink(path: PathBuf, tmp: PathBuf) -> impl FnMut(&[ElementRecord]) {
     let (mut last, mut seq) = (Value::Null, 0u64);
     let mut map_failed = false;
     move |records| {
-        if frames {
-            if let Err(error) = write_trace(&mut trace, format_args!("frame {}", epoch.elapsed().as_micros())) {
-                frames = false;
-                crate::log_line(&format!("registro de quadros desativado após falha no stderr: {error}"));
-            }
-        }
-        let Some((path, tmp)) = &paths else { return };
         let elements = snapshot(records);
         if elements == last { return; }
         seq += 1;
@@ -45,10 +31,6 @@ fn map_sink(paths: Option<(PathBuf, PathBuf)>, mut frames: bool, mut trace: impl
             Err(_) => {}
         }
     }
-}
-
-fn write_trace(writer: &mut impl Write, line: std::fmt::Arguments<'_>) -> std::io::Result<()> {
-    writeln!(writer, "{line}")
 }
 
 fn snapshot(records: &[ElementRecord]) -> Value {
@@ -75,36 +57,11 @@ mod tests {
     use gpui_kit::{bounds, point, px, size, EntityId};
 
     #[test]
-    fn frame_trace_returns_failure_without_panicking_when_writer_is_full() {
-        use std::{cell::Cell, rc::Rc};
-        struct Full(Rc<Cell<usize>>);
-        impl Write for Full {
-            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-                self.0.set(self.0.get() + 1);
-                Err(std::io::Error::from_raw_os_error(28))
-            }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-        }
-        let writes = Rc::new(Cell::new(0));
-        assert_eq!(write_trace(&mut Full(writes.clone()), format_args!("frame {}", 100)).unwrap_err().raw_os_error(), Some(28));
-        let mut output = Vec::new();
-        write_trace(&mut output, format_args!("frame {}", 100)).unwrap();
-        assert_eq!(output, b"frame 100\n");
-
-        let mut sink = map_sink(None, true, Full(writes.clone()));
-        sink(&[]);
-        assert_eq!(writes.get(), 2);
-        sink(&[]);
-        sink(&[]);
-        assert_eq!(writes.get(), 2);
-    }
-
-    #[test]
     fn map_sink_retries_after_write_failure_and_recovers() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("map-dir");
         let path = dir.join("map.json");
-        let mut sink = map_sink(Some((path.clone(), dir.join("map.json.tmp"))), false, std::io::sink());
+        let mut sink = map_sink(path.clone(), dir.join("map.json.tmp"));
         sink(&[]);
         sink(&[]);
         assert!(!path.exists());

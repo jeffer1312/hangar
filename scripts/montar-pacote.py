@@ -38,11 +38,11 @@ TREES = ["resources", "scripts", "skills", "plugins", "shell", "messages",
 # Testes, provas, medições e ferramentas de quem desenvolve: rodam do checkout (modo desenvolvedor).
 EXCLUDE = [
     "*__pycache__*", "*.pyc", "*node_modules*", "*/tests/*", "*/test_*", "*/test-*", "*.test.*",
-    "scripts/hooks/*", "scripts/prova-*", "scripts/medir-*", "scripts/probe-*", "scripts/RODAR-TESTE*",
+    "scripts/hooks/*", "scripts/prova-*", "scripts/medir-*", "scripts/probe-*",
     "scripts/cargo-pinned", "scripts/cargo-worktree-*", "scripts/memory-scope", "scripts/podar-target",
-    "scripts/verificar-*", "scripts/ci-gates.sh",
+    "scripts/verificar-*",
     "scripts/check-*", "scripts/checar-*", "scripts/conferir-*", "scripts/core-front-tests.mjs",
-    "scripts/hook-*.mjs", "scripts/i18n-compile.mjs", "scripts/deploy.sh", "scripts/comparar-custos.py",
+    "scripts/hook-*.mjs", "scripts/i18n-compile.mjs", "scripts/deploy.sh",
     "scripts/post-merge.hook", "scripts/install-hooks.sh", "scripts/third-party-notices.sh",
     "scripts/migrate-to-*", "scripts/montar-pacote.py",
 ]

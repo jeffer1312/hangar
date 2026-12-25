@@ -199,7 +199,6 @@ pub async fn list_tools(launch: Launch) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::prelude::v1::test;
 
     fn home_with(name: &str, files: &[(&str, Value)]) -> PathBuf {
         let home = std::env::temp_dir().join(format!("hangar-computer-{name}-{}", std::process::id()));

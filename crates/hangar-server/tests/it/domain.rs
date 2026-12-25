@@ -106,7 +106,6 @@ mod mods_screen;
 mod native_setup_cli;
 mod pair_archive_default;
 mod pairing_print;
-mod perf_accounts_uploads;
 mod placement_clone;
 mod project_shortcuts;
 mod provider_hooks;

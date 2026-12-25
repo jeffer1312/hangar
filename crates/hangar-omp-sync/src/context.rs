@@ -221,11 +221,8 @@ fn blocked(controls: &Value, name: &str) -> bool {
         })
 }
 /// Configuração opt-in feita pelo CLI nativo, preservando arquivos e bloqueios pessoais.
-pub async fn configure(s: &Synchronizer, template: &Path, enabled: bool) -> Value {
-    let mut result = json!({"enabled":enabled,"changed":false,"items":[],"errors":[]});
-    if !enabled {
-        return result;
-    }
+pub async fn configure(s: &Synchronizer, template: &Path) -> Value {
+    let mut result = json!({"enabled":true,"changed":false,"items":[],"errors":[]});
     let action:Result<(),String>=async{
   let agent=s.directories()?.agent_dir;let global=s.claude_dir.join("CLAUDE.md");let append=agent.join("APPEND_SYSTEM.md");let rules=agent.join("rules");let canonical=rules.join(template.file_name().ok_or("OSError")?);let (body,valid)=rule_info(&fs::read_to_string(template).map_err(io::os_error)?);if !valid{return Err(err("Template de contexto inválido"))}preflight(&agent,&global,template,&body)?;fs::create_dir_all(&agent).map_err(io::os_error)?;let lock=agent.join(".hangar-claude-context.lock");if io::symlink(&lock){return Err(err("Trava simbólica de configuração recusada"))}let _guard=io::lock(&lock).await?;preflight(&agent,&global,template,&body)?;
   let (a,b,c)=tokio::join!(command(s,"get","disabledExtensions",None),command(s,"get","ttsr.disabledRules",None),command(s,"get","disabledProviders",None));let mut controls=json!({"disabledExtensions":a?,"ttsr.disabledRules":b?,"disabledProviders":c?});let mut selected=preflight(&agent,&global,template,&body)?;let name=stem(selected.as_deref().unwrap_or(&canonical));if blocked(&controls,&name){return Err(err("Política bloqueada pela configuração pessoal; bloqueio preservado"))}let previous=controls["disabledExtensions"].clone();let mut merged=previous.as_array().unwrap().clone();for id in DISABLED_CONTEXT_IDS{if !merged.iter().any(|v|v==id){merged.push(json!(id))}}let merged=json!(merged);if merged!=previous{if command(s,"set","disabledExtensions",Some(&merged)).await?!=merged{return Err(err("CLI não confirmou a configuração solicitada"))}result["changed"]=json!(true)}controls["disabledExtensions"]=command(s,"get","disabledExtensions",None).await?;selected=preflight(&agent,&global,template,&body)?;if blocked(&controls,&stem(selected.as_deref().unwrap_or(&canonical))){return Err(err("Política bloqueada pela configuração pessoal; bloqueio preservado"))}if DISABLED_CONTEXT_IDS.iter().any(|id|!controls["disabledExtensions"].as_array().unwrap().iter().any(|v|v==id)){return Err(err("Configuração de contexto mudou durante a operação"))}

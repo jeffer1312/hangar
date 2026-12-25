@@ -3,7 +3,7 @@
     "name": "Hangar",
     "slug": "hangar",
     "scheme": "hangar",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "runtimeVersion": "native-9",
     "updates": {
       "url": "https://u.expo.dev/9fd06001-323e-4b82-835f-6dfc3674236d",
@@ -49,7 +49,7 @@
       }
     },
     "android": {
-      "package": "com.hangar.mobile",
+      "package": "br.dev.hangar",
       "intentFilters": [
         {
           "action": "VIEW",

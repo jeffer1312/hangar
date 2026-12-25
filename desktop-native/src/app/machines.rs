@@ -20,6 +20,8 @@ use gpui_kit::component::{WindowExt, switch::Switch, tooltip::Tooltip};
 /// O web espera o serviço voltar por até 2 minutos, perguntando a cada 2 segundos.
 const RESTART_WAIT: Duration = Duration::from_secs(120);
 const RESTART_POLL: Duration = Duration::from_secs(2);
+/// Ligar a tela web baixa os arquivos dela antes de responder.
+const WEB_UI_ON_SECS: u64 = 200;
 /// Etapas da atualização passam de 5 minutos; a página Sobre espera 10.
 const UPGRADE_WAIT: Duration = Duration::from_secs(600);
 
@@ -1152,7 +1154,7 @@ impl Hangar {
         (m.web_ui_saving, m.web_ui_error) = (true, None);
         let (seq, done) = (m.web_ui_seq, self.machines_send_later());
         self.runtime.spawn(async move {
-            done(MachinesReply::WebUiSaved(seq, api.server_send(reqwest::Method::PUT, &["web-ui"], Some(json!({"web_ui": on})), 15).await)).await
+            done(MachinesReply::WebUiSaved(seq, api.server_send(reqwest::Method::PUT, &["web-ui"], Some(json!({"web_ui": on})), if on { WEB_UI_ON_SECS } else { 15 }).await)).await
         });
         cx.notify();
     }

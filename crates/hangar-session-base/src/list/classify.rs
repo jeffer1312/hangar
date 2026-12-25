@@ -820,47 +820,6 @@ mod tests {
         assert_eq!((row.state.as_str(), row.problema.as_deref()), ("awaiting_input", Some("list_capture_failed")));
     }
 
-    /// Custo de um tique com 20 sessões, sem o subprocesso (quadro fixo). Medir em release:
-    /// `cargo test --release -p hangar-session-base --lib list::classify::tests::tick_cost -- --ignored --nocapture`
-    #[tokio::test]
-    #[ignore]
-    async fn tick_cost() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = dir.path().join(".claude");
-        std::fs::create_dir_all(cfg.join(".hangar-state")).unwrap();
-        let dirs = vec![cfg.clone()];
-        let rows: Vec<SessionRow> = (0..20).map(|i| {
-            let jsonl = dir.path().join(format!("s{i}.jsonl"));
-            std::fs::write(&jsonl, "{}\n").unwrap();
-            serde_json::from_value(serde_json::json!({"name": format!("s{i}"), "jsonl": jsonl.to_str().unwrap()})).unwrap()
-        }).collect();
-        let frame = format!("{}\n{IDLE}", "● linha de resposta comprida o bastante\n".repeat(190));
-        for (label, marker) in [("marcador working", Some("working")), ("sem marcador (tudo no pane)", None),
-                                ("marcador awaiting (tudo no pane)", Some("awaiting_input"))] {
-            for i in 0..20 {
-                let f = cfg.join(format!(".hangar-state/s{i}.json"));
-                match marker {
-                    Some(m) => std::fs::write(&f, format!(r#"{{"state":"{m}","ts":1.0}}"#)).unwrap(),
-                    None => { let _ = std::fs::remove_file(&f); }
-                }
-            }
-            let hooks = HookStates::load(&dirs);
-            let (headless, problems) = (BTreeMap::new(), BTreeMap::new());
-            let facts = Facts { hooks: &hooks, alive: &|_| false, config_dirs: &dirs, headless: Some(&headless),
-                                problems: &problems, stall_seconds: 1e12, monitors: &Published::default() };
-            let mut c = Classifier::default();
-            let io = Fixed { frame: Ok(frame.clone()), wall: 1e9, calls: Mutex::new(0) };
-            let n = 200;
-            let t = process_start().elapsed();
-            for _ in 0..n {
-                let mut r = rows.clone();
-                c.classify(&mut r, &facts, &io).await;
-            }
-            let calls = *io.calls.lock().unwrap() as f64 / n as f64;
-            println!("{label}: {:.0} µs/tique, {calls:.1} capturas/tique", (process_start().elapsed() - t).as_micros() as f64 / n as f64);
-        }
-    }
-
     /// Captura que cede a vez enquanto está "rodando", contando quantas há ao mesmo tempo.
     struct Slow { now: Mutex<usize>, peak: Mutex<usize> }
 

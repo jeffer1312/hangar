@@ -42,17 +42,19 @@ fn fail(code: &'static str, detail: impl std::fmt::Display) -> FetchError { Fetc
 struct Setting { web_ui: bool }
 
 static SETTING_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Dois pedidos de ligar extrairiam na mesma pasta temporária.
+static MISSING_UI: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn setting_path(home: &Path) -> PathBuf { home.join(".hangar").join("web-ui.json") }
 
 /// A chave é um sha256 em hexadecimal minúsculo: vira nome de pasta, nada mais passa.
 fn valid_key(key: &str) -> bool { key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) }
 
-/// Tela web ligada nesta máquina; sem o arquivo, ligada.
+/// Tela web ligada nesta máquina; sem o arquivo, desligada.
 pub fn enabled(home: &Path) -> io::Result<bool> {
     match crate::runtime::queue::read_replaced(&setting_path(home)) {
         Ok(bytes) => serde_json::from_slice::<Setting>(&bytes).map(|s| s.web_ui).map_err(io::Error::other),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -62,7 +64,7 @@ fn enabled_for_request(home: &Path) -> io::Result<bool> {
     let _guard = SETTING_WRITE.lock().map_err(|_| io::Error::other("trava da configuração indisponível"))?;
     match std::fs::read(setting_path(home)) {
         Ok(bytes) => serde_json::from_slice::<Setting>(&bytes).map(|s| s.web_ui).map_err(io::Error::other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) if cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied => enabled(home),
         Err(error) => Err(error),
     }
@@ -178,8 +180,8 @@ fn contained(root: &Path, file: &Path) -> io::Result<PathBuf> {
 fn serve(home: &Path, method: &Method, uri: &axum::http::Uri, headers: &HeaderMap) -> Response {
     if !matches!(*method, Method::GET | Method::HEAD) { return static_error(StatusCode::METHOD_NOT_ALLOWED,"Method Not Allowed"); }
     let Some(parts) = relative(uri.path()) else { return static_error(StatusCode::NOT_FOUND,"Not Found"); };
-    if !enabled_for_request(home).unwrap_or_else(|error| { tracing::warn!("web-ui.json ilegível: {error}"); true }) {
-        return detail(StatusCode::NOT_FOUND,"web_ui_disabled","a tela web está desligada nesta máquina",json!({}));
+    if !enabled_for_request(home).unwrap_or_else(|error| { tracing::warn!("web-ui.json ilegível: {error}"); false }) {
+        return detail(StatusCode::NOT_FOUND,"web_ui_disabled","a tela web está desligada nesta máquina: use o app do Hangar no computador ou no celular",json!({}));
     }
     let Some(dir) = dist_dir(home) else { return static_error(StatusCode::NOT_FOUND,"Not Found"); };
     let root = match dir.canonicalize() { Ok(root) => root, Err(error) => return filesystem_error(error) };
@@ -335,6 +337,13 @@ pub async fn setting(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
         None
     };
     let home = st.accounts.env.home.clone();
+    if save.as_ref().is_some_and(|save| save.web_ui)
+        && let Err(e) = install_missing(&reqwest::Client::new(), DIST_COMMITS_URL, &home).await {
+        tracing::warn!(code = "web_ui_download_failed", "tela web não foi ligada: {e}");
+        let message = if e.code == "ui_not_built" { "a tela web não foi compilada neste checkout: rode npm run build -w frontend e ligue de novo" }
+            else { "não foi possível baixar os arquivos da tela web; ela continua desligada" };
+        return detail(StatusCode::SERVICE_UNAVAILABLE, "web_ui_download_failed", message, json!({"reason": e.code}));
+    }
     let result = tokio::task::spawn_blocking(move || {
         if let Some(save) = save {
             let _guard = SETTING_WRITE.lock().map_err(|_| io::Error::other("trava da configuração indisponível"))?;
@@ -351,6 +360,17 @@ pub async fn setting(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
     };
     tracing::warn!(code = "web_ui_unavailable", "tela web: escolha não lida ou não guardada: {cause}");
     detail(StatusCode::SERVICE_UNAVAILABLE, "web_ui_unavailable", "não foi possível ler ou guardar a escolha da tela web", json!({}))
+}
+
+/// Traz a tela que falta antes de ligá-la: desligada, a atualização não a baixa, e a raiz responderia 404.
+pub async fn install_missing(http: &reqwest::Client, base: &str, home: &Path) -> Result<(), FetchError> {
+    let _turn = MISSING_UI.lock().await;
+    let missing = || fail("ui_not_built", "sem index.html na pasta da tela");
+    let dir = dist_dir(home).ok_or_else(missing)?;
+    if dir.join("index.html").is_file() { return Ok(()); }
+    let ui_dir = home.join(".hangar").join("ui");
+    let key = dir.strip_prefix(&ui_dir).ok().and_then(Path::to_str).ok_or_else(missing)?;
+    fetch_from(http, base, key, &ui_dir).await.map(|_| ())
 }
 
 /// Baixa `frontend-dist-<chave>.tar.gz` de `dist-commits`, confere o `.sha256`, extrai em

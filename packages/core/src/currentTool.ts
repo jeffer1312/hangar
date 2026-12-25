@@ -1,3 +1,4 @@
+import { reachedAgent } from './reachedAgent';
 import type { ChatEvent, CurrentTool, ToolFamily } from './types';
 
 // A ferramenta em uso, reduzida a família, nome e um alvo curto e seguro. A mesma regra de
@@ -101,7 +102,7 @@ export function pendingTool(events: readonly ChatEvent[]): CurrentTool | null {
   const answered = new Set<string>();
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i];
-    if (ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && !ev.id.startsWith('held:')) return null;
+    if (reachedAgent(ev)) return null;
     if (!ev.tool_use_id) continue;
     if (ev.kind === 'tool_result') answered.add(ev.tool_use_id);
     else if (ev.kind === 'tool_use' && !answered.has(ev.tool_use_id)) return ev.tool_name ? currentTool(ev.tool_name, ev.tool_input) : null;

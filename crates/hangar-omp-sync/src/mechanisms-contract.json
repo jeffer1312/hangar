@@ -1,13 +1,6 @@
 {
   "origin": "d2a42410f9fe6df4ea491b296c7fea7b98d8b844",
   "platform": "linux",
-  "command": "python gen_mechanisms.py <checkout-baseline> <fixture-destino>",
-  "operations": [
-    "PluginSynchronizer.__init__",
-    "PluginSynchronizer.reconcile",
-    "PluginSynchronizer.import_marketplaces",
-    "_write"
-  ],
   "environment_input": {
     "HOME": "ignored-home",
     "USERPROFILE": "ignored-profile",
@@ -92,34 +85,12 @@
       "link_preserved": true
     }
   ],
-  "backend_unavailable": {
-    "reconcile": {
-      "complete_inventory": false,
-      "items": [],
-      "errors": [
-        "Trava de processo indisponível"
-      ],
-      "mode": "native"
-    },
-    "import_marketplaces": {
-      "complete_inventory": false,
-      "items": [],
-      "errors": [
-        "Trava de processo indisponível"
-      ],
-      "mode": "native"
-    }
-  },
   "atomic_success": {
     "bytes": "{\n  \"ação\": \"migração\",\n  \"itens\": [\n    1,\n    2\n  ]\n}\n",
     "order": [
       "fsync",
       "replace"
     ]
-  },
-  "atomic_failure": {
-    "unchanged": true,
-    "temporary_files": []
   },
   "packed_refs": {
     "files": {
@@ -153,12 +124,6 @@
       ],
       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     ]
-  },
-  "runner_cancel": {
-    "exception": "KeyboardInterrupt",
-    "descendant_alive": false,
-    "reaped": true,
-    "communicate_calls": 2
   },
   "origins": [
     {

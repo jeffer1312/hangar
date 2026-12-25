@@ -61,9 +61,10 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
   const [probe, setProbe] = useState<Record<string, { disponivel: boolean; motivo: string | null }>>({});
   const [defaultModel, setDefaultModel] = useState('');
   const [retry, setRetry] = useState(0);
-  // O padrão da máquina só é mostrado: gravá-lo congelaria o de hoje, e o servidor decide a cada execução.
-  const [serverProvider, setServerProvider] = useState<Provider | null>(null);
-  const provider = launch.provider ?? serverProvider ?? 'claude';
+  // O `default` da máquina é o último agente usado: numa tarefa ele poderia ser um cobrado por chave que ninguém escolheu.
+  const [serverProvider, setServerProvider] = useState<Provider | null | undefined>(undefined);
+  const known = launch.provider ?? serverProvider ?? null;
+  const provider = known ?? 'claude';
   const change = <T,>(set: (value: T) => void) => (value: T) => { set(value); setDirty(true); setError(''); };
   const patchLaunch = (patch: Partial<TaskLaunch>) => { setLaunch((old) => ({ ...old, ...patch })); setDirty(true); setError(''); };
   const discard = (done: () => void) => Alert.alert(m.scheduled_discard_title(), m.scheduled_discard_body(), [
@@ -86,9 +87,10 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
         const providers = await read(m.scheduled_agent(), getProvidersForServer(server));
         if (!alive) return;
         if (providers) setProbe(providers);
-        if (!launch.provider && !serverProvider) {
-          if (providers) setServerProvider(CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.default && providers[p]?.disponivel)
-            ?? CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.disponivel) ?? 'claude');
+        if (!known) {
+          // Servidor antigo não manda `task_default`; o novo que não marca nenhum não tem agente de assinatura.
+          if (providers) setServerProvider(CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.task_default)
+            ?? (Object.values(providers).some((p) => p.task_default !== undefined) || !providers.claude?.disponivel ? null : 'claude'));
           return;
         }
         const [defaults, modelList, accountList] = await Promise.all([
@@ -105,11 +107,10 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     };
     void load().catch((e) => { failures.add(scheduledError(e)); }).finally(() => { if (alive) { setCatalogError([...failures].join('\n')); setCatalogLoading(false); } });
     return () => { alive = false; };
-  }, [server, target.kind, provider, launch.provider, serverProvider, launch.engine, launch.config_dir, launch.codex_account, retry]);
+  }, [server, target.kind, provider, known, launch.engine, launch.config_dir, launch.codex_account, retry]);
 
-  const providerKnown = !!launch.provider || !!serverProvider;
-  // Lista que falhou não segura a gravação: sem escolha, o servidor decide a cada execução e recusa o que não existir.
-  const waitingCatalog = catalogLoading || (target.kind === 'new' && !providerKnown && !catalogError);
+  // Lista que falhou não segura a gravação: sem agente no pedido, o servidor decide ao gravar.
+  const waitingCatalog = catalogLoading || (target.kind === 'new' && !launch.provider && serverProvider === undefined && !catalogError);
   const save = async () => {
     if (lock.current || waitingCatalog) return;
     const schedule = kind === 'weekly' ? { kind, time, weekdays: days } as const
@@ -118,7 +119,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
         ? task.schedule.at : taskDateToInstant(date, time, timezone) ?? '' };
     const input: ScheduledTaskInput = { name: name.trim(), prompt: prompt.trim(), enabled, schedule,
       ...(visibility !== 'visible' || (task?.visibility && task.visibility !== 'visible') ? { visibility } : {}),
-      target: target.kind === 'new' ? { kind: 'new', launch, worktree, ...(base.trim() && worktree ? { base: base.trim() } : {}) } : target };
+      target: target.kind === 'new' ? { kind: 'new', launch: known ? { ...launch, provider: known } : launch, worktree, ...(base.trim() && worktree ? { base: base.trim() } : {}) } : target };
     const invalid = validateScheduledTask(input, Date.now() + clockOffset, task);
     if (invalid) { setError(validations[invalid]()); return; }
     // O pedido da tarefa vai para o agente quando ela rodar.
@@ -140,7 +141,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     if (id === server.id || lock.current) return;
     onMachine?.(id);
     setTarget(target.kind === 'new' ? { kind: 'new', launch: {}, worktree: false } : { kind: 'session', name: '' });
-    setLaunch({}); setWorktree(false); setBase(''); setServerProvider(null); setFolderOpen(false);
+    setLaunch({}); setWorktree(false); setBase(''); setServerProvider(undefined); setFolderOpen(false);
     setSessions([]); setModels([]); setAccounts([]); setProbe({}); setDefaultModel('');
     setDirty(true); setError('');
   };
@@ -185,14 +186,14 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
       <MachineGroup>
         <SettingRow icon="Folder" label={m.scheduled_folder()} value={launch.cwd || m.scheduled_choose_folder()} disabled={busy} onPress={() => setFolderOpen(!folderOpen)} />
         {folderOpen ? <CwdPicker server={server} selected={launch.cwd} autoSelect={false} compact onPick={(cwd) => patchLaunch({ cwd })} onDone={() => setFolderOpen(false)} /> : null}
-        <SettingRow icon="Activity" label={m.scheduled_agent()} value={providerKnown ? providerName(provider) : catalogError ? m.scheduled_account_default() : m.scheduled_loading()} disabled={busy || catalogLoading}
+        <SettingRow icon="Activity" label={m.scheduled_agent()} value={known ? providerName(provider) : serverProvider === null ? m.scheduled_agent_choose() : catalogError ? m.scheduled_account_default() : m.scheduled_loading()} disabled={busy || catalogLoading}
           actions={CREATE_SESSION_PROVIDERS.map((p) => ({ id: p, title: providerName(p), attributes: { disabled: probe[p]?.disponivel === false } }))}
           onAction={(p) => { setLaunch({ cwd: launch.cwd, provider: p as Provider, ...(launch.read_only ? { read_only: true } : {}) }); setDirty(true); }} />
         {provider === 'claude' || provider === 'codex' ? <SettingRow icon="User" label={m.scheduled_account()} value={accounts.find((a) => a.id === accountValue)?.label ?? (accountValue || m.scheduled_account_default())}
-          disabled={busy || catalogLoading || !providerKnown} actions={[{ id: '', title: m.scheduled_account_default() }, ...accounts.map((a) => ({ id: a.id, title: a.label, attributes: { disabled: a.disabled } }))]}
+          disabled={busy || catalogLoading || !known} actions={[{ id: '', title: m.scheduled_account_default() }, ...accounts.map((a) => ({ id: a.id, title: a.label, attributes: { disabled: a.disabled } }))]}
           onAction={(value) => patchLaunch({ ...pinProvider(value), ...(provider === 'claude' ? { config_dir: value || null, model: null } : { codex_account: value || null, model: null }) })} /> : null}
         <SettingRow icon="Cpu" label={m.scheduled_model()} value={models.find((model) => modelValue(model) === launch.model)?.name ?? launch.model ?? (defaultModel ? `${m.scheduled_model_default()} · ${defaultModel}` : m.scheduled_model_default())}
-          disabled={busy || catalogLoading || !providerKnown} actions={[{ id: '', title: m.scheduled_model_default() }, ...models.filter((md) => md.id !== 'default').map((model) => ({ id: modelValue(model), title: model.name ?? model.id }))]}
+          disabled={busy || catalogLoading || !known} actions={[{ id: '', title: m.scheduled_model_default() }, ...models.filter((md) => md.id !== 'default').map((model) => ({ id: modelValue(model), title: model.name ?? model.id }))]}
           onAction={(model) => patchLaunch({ ...pinProvider(model), model: model || null })} />
         <MachineRow title={m.scheduled_worktree()} checked={worktree} disabled={busy} onPress={() => change(setWorktree)(!worktree)} description={m.scheduled_worktree_hint()} />
         {worktree ? <MachineField label={m.scheduled_base()} value={base} onChangeText={change(setBase)} editable={!busy} /> : null}
