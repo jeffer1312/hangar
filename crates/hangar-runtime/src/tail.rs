@@ -71,7 +71,7 @@ pub fn comment_frame() -> Bytes {
 fn event_frames(events: Vec<hangar_api::chat::ChatEvent>, key: &str, fallback: u64) -> std::io::Result<Vec<Bytes>> {
     events.into_iter().map(|event| {
         let id = format!("{key}:{}", event.offset.unwrap_or(fallback));
-        let data = serde_json::to_string(&event).map_err(std::io::Error::other)?;
+        let data = serde_json::to_string(&crate::transcript::wire::clip_for_wire(event)).map_err(std::io::Error::other)?;
         Ok(sse_frame("message", &data, Some(&id)))
     }).collect()
 }

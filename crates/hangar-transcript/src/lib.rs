@@ -19,6 +19,7 @@ pub mod plain;
 pub mod current_tool;
 pub mod effort;
 pub mod turn_facts;
+pub mod wire;
 pub mod work_summary;
 mod peer;
 pub mod terminal_input;

@@ -2155,7 +2155,7 @@ impl ClaudeEngine {
                         self.tool_visible = true;
                         let name = self.tool_name.clone().unwrap_or_else(||"tool".into());
                         self.set_tool(&name,&json!({}));
-                        self.publish("tool",live_tool_text(self.tool_name.as_deref().unwrap_or("tool"),&json!({})),effects);
+                        self.publish("tool",live_tool_text(self.tool_name.as_deref().unwrap_or("tool"),json!({})),effects);
                     }
                     _ => {},
                 }
@@ -2198,7 +2198,7 @@ impl ClaudeEngine {
         let input = partial_input(&text);
         self.label = Some(tool_label(&name,&input));
         self.tool_visible = true;
-        self.publish("tool",live_tool_text(&name,&input),effects);
+        self.publish("tool",live_tool_text(&name,input),effects);
         self.changed(effects,true);
     }
 
