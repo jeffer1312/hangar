@@ -173,8 +173,8 @@ impl Panel {
             Some(listing) => {
                 let rows: HashSet<usize> = items.iter().filter_map(|item| match item { Item::Event(i) => Some(*i), _ => None }).collect();
                 let roles: Vec<(Author, Option<f64>)> = events.iter().enumerate().map(|(i, e)| {
-                    // A mensagem da fila ainda não chegou ao agente: não abre turno.
-                    let role = if e.kind == "user_msg" && !e.queued() && !e.id.starts_with("pending") { Author::User }
+                    // A mensagem que ainda não chegou ao agente não abre turno.
+                    let role = if e.reached_agent() && !e.id.starts_with("pending") { Author::User }
                         else if e.is_agent_speech() && rows.contains(&i) && !super::notice_line::is_notice_line(e) { Author::Agent }
                         else { Author::Other };
                     (role, e.ts)

@@ -166,7 +166,21 @@ pub struct ChatEvent {
     pub commit_blocks: Option<Vec<String>>,
 }
 
+/// Começo do id da nota que mostra um aviso guardado na hora em que ele chegou.
+pub const HELD_NOTICE: &str = "notice-";
+
 impl ChatEvent {
+    /// Aviso guardado: aparece na conversa, e o agente só o lê com a próxima mensagem.
+    pub fn is_held_notice(&self) -> bool {
+        self.kind == ChatKind::UserMsg && self.id.strip_prefix("local-").is_some_and(|id| id.starts_with(HELD_NOTICE))
+    }
+
+    /// Mensagem que chegou ao agente: encerra o que ele perguntou e abre ou segue um turno. A da fila, a que um hook barrou
+    /// e o aviso guardado não chegaram.
+    pub fn reached_agent(&self) -> bool {
+        self.kind == ChatKind::UserMsg && !self.id.starts_with("queued-") && !self.id.starts_with("held:") && !self.is_held_notice()
+    }
+
     /// A frase de andamento que as telas mostram como fala do agente, fora do bloco de raciocínio.
     pub fn is_progress_update(&self) -> bool {
         self.kind == ChatKind::Thinking && self.progress_update == Some(true) && self.text.as_deref().is_some_and(|t| !t.trim().is_empty())

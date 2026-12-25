@@ -79,6 +79,7 @@ export * from './tableChart';
 export * from './cotaResumo';
 export * from './orquestracao';
 export * from './proposedPlan';
+export * from './reachedAgent';
 export * from './slashCommands';
 export * from './credenciais';
 export * from './accountsList';

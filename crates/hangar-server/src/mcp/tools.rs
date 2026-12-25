@@ -298,7 +298,7 @@ struct AccountOrderArgs {
 }
 
 #[derive(Deserialize)]
-struct Send { alvo: String, texto: String, #[serde(default, rename = "tmux")] _tmux: bool }
+struct Send { alvo: String, texto: String, #[serde(default, rename = "tmux")] _tmux: bool, #[serde(default)] notice: bool }
 
 #[derive(Deserialize)]
 struct Group { texto: String, #[serde(default)] tmux: bool, #[serde(default)] sessao: String }
@@ -1266,8 +1266,13 @@ impl Tools {
     /// `caller`: a sessão que chamou a tool. Vai no `user-agent`, que o diário grava como `cliente`:
     /// sem ele, fechar ou mandar pelo MCP fica igual a um clique do dono.
     async fn route_from(&self, caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+        self.route_marked(caller, method, path, body, false).await
+    }
+
+    /// `notice`: a mensagem é só aviso e não acorda a sessão.
+    async fn route_marked(&self, caller: Option<&str>, method: Method, path: &str, body: Option<Value>, notice: bool) -> (u16, Value) {
         let guest = acting_guest().map(|guest| (&self.st, guest));
-        call_route(self.api.clone(), &self.st.cfg.auth_token, guest, caller, method, path, body).await
+        call_route_marked(self.api.clone(), &self.st.cfg.auth_token, guest, caller, method, path, body, notice).await
     }
 
     /// Corpo de sucesso da rota, ou a frase do erro.
@@ -1749,7 +1754,7 @@ impl Tools {
         };
         let Some((server_id, session)) = a.alvo.split_once("::") else {
             let body = json!({"text": format!("[de: {me}] {texto}"), "steer": true});
-            return self.ok_from(Some(&me), Method::POST, &format!("/api/sessions/{}/input", segment(&a.alvo)), Some(body)).await.map(with_target);
+            return self.send_here(&me, &a.alvo, body, a.notice).await.map(with_target);
         };
         guest_stays_here()?;
         // Par externo primeiro (só o Rust sabe chamar a máquina de outra pessoa); apelido que não é
@@ -1771,15 +1776,20 @@ impl Tools {
                     return Err(format!("recusado: '{}' é esta sessão — o recado voltaria pra você. Quem é quem: tool `sessions` (campo `voce`).", a.alvo));
                 }
                 let body = json!({"text": format!("[de: {me}] {texto}"), "steer": true});
-                return self.ok_from(Some(&me), Method::POST, &format!("/api/sessions/{}/input", segment(session)), Some(body)).await.map(with_target);
+                return self.send_here(&me, session, body, a.notice).await.map(with_target);
             }
             PeerTarget::Remote(id) => id,
         };
         if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra envio cross-server".into()); }
         let body = json!({"text": format!("[de: {sid}::{me}] {texto}"), "steer": true});
-        let peers = self.st.peers.with_message_source(MessageContext::current().wire_source());
+        let peers = self.st.peers.with_message_source(MessageContext::current().wire_source()).with_notice(a.notice);
         match peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
-            Ok(resp) => Ok(with_target(resp.unwrap_or_else(|| json!({})))),
+            Ok(resp) => {
+                let answer = resp.unwrap_or_else(|| json!({}));
+                // Guardado lá como aviso, a sessão ainda não leu nada novo.
+                if answer["notice"] != true { crate::groups::notice_hold::wrote_to(&format!("{resolved_server}::{session}")); }
+                Ok(with_target(answer))
+            }
             Err(e) => {
                 let text = peer_failed(&e, &resolved_server);
                 // A recusa da rota de lá leva o código dela: quem manda separa a sessão que não existe da escrita que caiu.
@@ -1792,6 +1802,11 @@ impl Tools {
                 Err(text)
             }
         }
+    }
+
+    async fn send_here(&self, me: &str, session: &str, body: Value, notice: bool) -> Result<Value, String> {
+        let (status, value) = self.route_marked(Some(me), Method::POST, &format!("/api/sessions/{}/input", segment(session)), Some(body), notice).await;
+        if (200..300).contains(&status) { Ok(value) } else { Err(detail(status, &value)) }
     }
 
     async fn group(&self, headers: &HeaderMap, a: Group) -> Outcome {
@@ -2183,6 +2198,7 @@ impl Tools {
                         });
                         let path = format!("/api/sessions/{}/linked-child-answer", segment(&name));
                         let peers = self.st.peers.with_message_source(MessageContext::current().wire_source());
+                        crate::groups::notice_hold::wrote_to(&format!("{server}::{name}"));
                         return match peers.call_unsent(&server, reqwest::Method::POST, &path, Some(&body)).await {
                             Ok(answer) => Ok(dict(answer.unwrap_or_else(|| json!({})))),
                             Err((crate::groups::peers::PeerError::Refused { status, detail }, _)) => {
@@ -2234,6 +2250,7 @@ impl Tools {
         let Some(attempt) = link_return::parent_answering(&self.st, alvo, interaction_id).await else {
             return Err(format!("link_returns_write_failed: não gravei que a resposta é sua; nada foi enviado a '{alvo}'. Tente de novo."));
         };
+        crate::groups::notice_hold::wrote_to(alvo);
         let body = json!({"answers": answers, "interaction_id": interaction_id});
         let (api, token, st, me, guest) = (self.api.clone(), self.st.cfg.auth_token.clone(), self.st.clone(), me.to_owned(), acting_guest());
         let (path, target) = (format!("/api/sessions/{}/answer", segment(alvo)), alvo.to_owned());
@@ -3429,7 +3446,7 @@ mod tests {
     fn a_wrong_argument_lists_every_field_of_the_tool() {
         let raw = json!({"to": "s", "message": "oi"}).as_object().unwrap().clone();
         assert_eq!(args::<Send>("send", raw).err().as_deref(),
-            Some("argumentos inválidos para send: missing field `alvo`. Campos: alvo (string), texto (string), tmux (boolean, opcional)"));
+            Some("argumentos inválidos para send: missing field `alvo`. Campos: alvo (string), texto (string), tmux (boolean, opcional), notice (boolean, opcional)"));
     }
 
     fn child(linked_by: Option<&str>, peers: &[&str]) -> Sidecar {
@@ -3811,13 +3828,20 @@ fn guest_view(rows: Vec<Value>, visible: impl Fn(&str, Option<&str>) -> bool) ->
 
 /// A rota pública como o dono, fora de uma tool: a recusa do rascunho na chamada largada também passa por aqui.
 /// `guest`: o pedido vai pelo porteiro do convidado, sem o token do dono.
-pub(super) async fn call_route(mut api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
+pub(super) async fn call_route(api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
     caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+    call_route_marked(api, token, guest, caller, method, path, body, false).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call_route_marked(mut api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
+    caller: Option<&str>, method: Method, path: &str, body: Option<Value>, notice: bool) -> (u16, Value) {
     let agent = caller.map_or_else(|| "hangar-mcp".to_owned(), mcp_agent);
     let mut request = Request::builder().method(method).uri(path).header("user-agent", agent);
     if let Some(session_name) = caller { request = request.header("x-hangar-session", session_name); }
     if guest.is_none() { request = request.header("authorization", format!("Bearer {token}")); }
     if body.is_some() { request = request.header("content-type", "application/json"); }
+    if notice { request = request.header("x-hangar-notice", "1"); }
     let Ok(mut request) = request.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))) else {
         return (500, json!({"detail": "caminho inválido"}));
     };
@@ -3928,22 +3952,24 @@ where
         }
         None => (fallback_events(row.is_some()).await?, true),
     };
+    let dir = st.hangar_dir.clone();
+    let links = link_state::blocking(move || link_state::read(&dir))
+        .await
+        .map_err(|e| format!("child_status_returns_unreadable: link-returns.json ilegível ({:?})", e.kind()))?;
+    // A mesma escolha do retorno: a resposta que ele devolveu é a que se lê aqui.
+    let answered = link_return::answered(links.get(alvo), &events);
     let busy = row.is_some_and(|r| matches!(r.state.as_str(), "working" | "awaiting_input"));
     let answer = if busy {
         None
     } else {
-        link_return::final_answer(&events).map(|(e, _)| e.text.clone().unwrap_or_default())
+        link_return::final_answer(answered).map(|(e, _)| e.text.clone().unwrap_or_default())
     };
-    let key = link_return::reply_key(&events);
+    let key = link_return::reply_key(answered);
     if let Some(asked) = answer_key.filter(|k| !k.is_empty())
         && (answer.is_none() || asked != key)
     {
         return Err(format!("child_status_cursor_expired: a resposta de '{alvo}' mudou desde a página lida; recomece sem offset"));
     }
-    let dir = st.hangar_dir.clone();
-    let links = link_state::blocking(move || link_state::read(&dir))
-        .await
-        .map_err(|e| format!("child_status_returns_unreadable: link-returns.json ilegível ({:?})", e.kind()))?;
     let returned = returned_text(links.get(alvo), &key);
     let unchecked = (!checked).then(|| link_return::unchecked_key(&events));
     let notified = notified_instead(links.get(alvo), &key, unchecked.as_deref());

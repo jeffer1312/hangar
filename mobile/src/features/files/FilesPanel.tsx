@@ -37,9 +37,10 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
   const soModificados = api.use((s) => s.soModificados);
   const buscaCortada = api.use((s) => s.buscaCortada);
   const loading = api.use((s) => s.loading);
+  const draft = api.use((s) => (s.selecionado === null ? undefined : s.drafts.get(s.selecionado)));
 
   const [aba, setAba] = useState<Aba>('arvore');
-  const [editando, setEditando] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
   const [qBusca, setQBusca] = useState('');
   const [modoBusca, setModoBusca] = useState<'names' | 'contents'>('names');
   const readOnly = useSessions((s) => isBenchSession(s, serverId, sessionName));
@@ -67,6 +68,12 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
   useEffect(() => {
     if (selecionado) setAba('arquivo');
   }, [selecionado]);
+
+  // Com texto por salvar, o arquivo reabre no editor, e o editor fica depois de gravar.
+  const hasDraft = draft !== undefined;
+  useEffect(() => {
+    if (hasDraft) setEditing(selecionado);
+  }, [hasDraft, selecionado]);
 
   const entries = entriesOf(porPasta, abertos);
   const listaCortada = listaCortadaOf(cortePorPasta, abertos);
@@ -150,12 +157,18 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
       ) : null}
 
       {aba === 'arquivo' ? (
-        editando && !readOnly && conteudo && conteudo.path === selecionado ? (
+        (hasDraft || editing === selecionado) && !readOnly && conteudo && conteudo.path === selecionado ? (
           <FileEditor
-            path={selecionado!}
+            key={conteudo.path}
+            path={conteudo.path}
             initialText={conteudo.text}
+            draft={draft}
+            onDraft={(text) => api.setDraft(conteudo.path, text)}
             onSalvar={handleSalvar}
-            onDescartar={() => setEditando(false)}
+            onDescartar={() => {
+              api.setDraft(conteudo.path, null);
+              setEditing(null);
+            }}
           />
         ) : selecionado ? (
           <FileViewer
@@ -166,7 +179,7 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
             erro={erro}
             escopo={escopo}
             onEscopo={(e) => void api.trocarEscopo(e)}
-            onEditar={readOnly ? undefined : () => setEditando(true)}
+            onEditar={readOnly ? undefined : () => setEditing(selecionado)}
             name={sessionName}
             server={servidor}
           />

@@ -1,4 +1,4 @@
-import { derivedQueuePanel, pendingAskFromEvents, pendingProposedPlan, pendingReplyPlan } from '@hangar/core';
+import { derivedQueuePanel, pendingAskFromEvents, pendingProposedPlan, pendingReplyPlan, reachedAgent } from '@hangar/core';
 import type { ChatEvent, Provider, QueuePanel } from '@hangar/core';
 
 type Plan = ReturnType<typeof pendingProposedPlan>;
@@ -34,7 +34,7 @@ export function createEventProjection() {
         lastPi = pendingAskFromEvents([ev], 'pi') ?? lastPi;
         lastKimi = pendingAskFromEvents([ev], 'kimi') ?? lastKimi;
       }
-      if (ev.kind === 'user_msg' && !ev.id.startsWith('queued-')) {
+      if (reachedAgent(ev)) {
         proposed = reply = null;
       } else {
         proposed = pendingProposedPlan([ev]) ?? proposed;

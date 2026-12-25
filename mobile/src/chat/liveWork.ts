@@ -1,4 +1,4 @@
-import type { ChatEvent, SubagentRun, ToolFamily } from '@hangar/core';
+import { reachedAgent, type ChatEvent, type SubagentRun, type ToolFamily } from '@hangar/core';
 import type { OrbActivity } from '../ui/orbFrame';
 
 const TOOL_ACTIVITY: Record<ToolFamily, OrbActivity> = {
@@ -38,7 +38,7 @@ export function turnStart(events: ChatEvent[], seenMs: number | null): number | 
   let sent: number | null = null;
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i];
-    if (ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && ev.ts) { sent = ev.ts * 1000; break; }
+    if (reachedAgent(ev) && ev.ts) { sent = ev.ts * 1000; break; }
   }
   if (sent === null) return seenMs;
   return seenMs === null ? sent : Math.max(sent, seenMs);
