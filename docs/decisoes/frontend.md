@@ -2637,7 +2637,8 @@ Decisão:
   dele só na sessão do iframe, que o app não ouve (Puppeteer e Playwright tratam o mesmo caso). As requisições do quadro
   deixam de contar no `Page.frameDetached` (`swap` ou `remove`): até ali o iframe segura a espera, e os 500 ms de rede calada
   recomeçam. Depois da troca, o que o iframe ainda carrega não conta: o que a página cria depois da própria carga pode
-  sair em branco na resposta, sem nota. Mecanismo lido no código do Chromium, sem reprodução local.
+  sair em branco na resposta, sem nota. Só vale para o Chrome completo e o Ardia: o `chrome-headless-shell` não isola o iframe e
+  já respondia em 0,7 s. Nos outros dois, a regra de espera repetida num script contra o navegador real caiu de 5,1 s para 0,6 a 0,8 s.
 - **Diferença.** Compara o que se aciona mais títulos e avisos (`alert`, `status`, `dialog`), pelo id do nó na árvore de
   acessibilidade. Avisos vêm primeiro, com teto de 8 por papel e 30 no total. Nó trocado por um igual só é casado
   com a ref antiga quando o par é único: com dois "Excluir" iguais, dizer qual virou qual poderia apagar a linha errada.
