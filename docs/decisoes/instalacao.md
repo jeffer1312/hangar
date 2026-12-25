@@ -1545,7 +1545,9 @@ maior RSS de um processo da medição.
   então o ganho sob pouca memória não foi medido.
 - **Não entrou, por mudar o resultado ou não render:** tipos das mensagens em `.d.ts` com `.js` sem
   JSDoc (suíte do front 382 s → 242 s, mas o `svelte-check` passa de 0 a 14.257 erros nos `.js`
-  gerados, e compilar as mensagens vai de 15 s a 77 s); uma cópia só das mensagens (o runtime do
+  gerados, e compilar as mensagens vai de 15 s a 77 s; em 25/12/2026 entrou outro `.d.ts`, com os `.js`
+  intactos e fora do projeto:
+  [evidência](frontend.md#tipos-das-mensagens-num-arquivo-compacto-25122026)); uma cópia só das mensagens (o runtime do
   front tem outra estratégia de idioma, e 20 testes do app trocam o idioma no runtime dele, que o
   core passaria a seguir); `tsc` incremental no core (7,8 s, 4,1 s, 7,7 s: ganho instável).
 
