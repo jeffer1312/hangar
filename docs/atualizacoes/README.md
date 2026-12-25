@@ -98,7 +98,6 @@ Passos marcados:
 | `2026-12-06-native-font-licenses` | licença de cada fonte embutida ao lado do app nativo instalado |
 | `2026-12-06-native-third-party-licenses` | avisos das bibliotecas Rust, do código do Zeron e dos ícones ao lado do app nativo instalado |
 | `2026-12-14-hangar-bench-posix` / `-windows` | lançador `hangar-bench` no `~/.local/bin` (`.cmd` e o atalho do Git Bash no Windows), fora da pasta da versão |
-| `2026-12-25-tela-web-desligada` | remove a unit ou a tarefa `hangar-frontend` (5173) e a `CP_FRONT_PORT` do `.env`, com a tela web desligada |
 
 Ficam sem o campo, mesmo com comando: os que rodam `install-hangar-send.sh`,
 `install-claude-wrapper.sh`/`setup-windows-wrappers.ps1` ou `hangar-server mcp-register` (conteúdo e

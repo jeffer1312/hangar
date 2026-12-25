@@ -10451,7 +10451,7 @@
   "native_sync_config_principal": "A máquina escolhida é {servidor}. Para usá-la como principal, escolha uma que costume ficar ligada e acessível pelos outros aparelhos.",
   "native_sync_config_ativada": "Sincronização ativada.",
   "native_sync_config_usuario_atual": "Usuário: {usuario}",
-  "native_sync_config_como_entrar": "Nos outros aparelhos, abra o app, informe este endereço e entre com o mesmo usuário e senha. A lista de máquinas será carregada automaticamente.",
+  "native_sync_config_como_entrar": "No celular, abra o app, informe este endereço e entre com o mesmo usuário e senha. A lista de máquinas será carregada automaticamente.",
   "native_sync_config_copiado": "Endereço copiado",
   "native_sync_config_desativada": "Sincronização desativada. A conta e os acessos salvos foram preservados.",
   "native_sync_config_conta_existente": "O acesso de {usuario} já está criado. Ative a sincronização para voltar a usá-lo com a mesma senha.",

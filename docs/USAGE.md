@@ -1645,7 +1645,7 @@ com Hangar; escolha um que costume ficar ligado e acessível pelos outros aparel
 2. Preencha usuário, senha e confirmação. Clique em **Ativar sincronização**.
 3. O Hangar cria o acesso e salva sua lista atual criptografada nessa máquina.
    Não é preciso editar arquivos, usar um token de ativação ou reiniciar o servidor.
-4. Nos outros aparelhos, abra o app, informe o endereço mostrado
+4. No celular, abra o app, informe o endereço mostrado
    na tela e entre com o mesmo usuário e senha. Existe um único cadastro por servidor principal.
 
 A senha não é enviada ao servidor, e a lista de acessos é cifrada no aparelho. Guarde a senha: não há recuperação pelo Hangar.

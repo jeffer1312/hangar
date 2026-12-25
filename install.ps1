@@ -1522,7 +1522,7 @@ $marcaArq = "$raiz\frontend\dist\.cp-build-stamp"
 
 # MESMA regra do services-setup.sh do Linux: instalacao NOVA nao registra servico de frontend — o
 # servidor Rust já serve o `frontend\dist` na raiz, então a tarefa era um SEGUNDO
-# servidor pro mesmo arquivo. Quem ligou a tela web e JA tem a tarefa registrada continua com ela: trocar a porta muda
+# servidor pro mesmo arquivo. Quem JA tem a tarefa registrada continua com ela: trocar a porta muda
 # a ORIGEM, e origem nova = localStorage vazio (cp_servers com os tokens, tema, layout do canvas).
 # Ninguem perde configuracao por causa de um `git pull`. Decidido AQUI, e nao no passo 7, porque o
 # firewall (passo 6) e o `npm ci` do passo 4 dependem da resposta.
@@ -1530,15 +1530,6 @@ $temTarefaFront = [bool](Get-ScheduledTask -TaskName 'hangar-frontend' -ErrorAct
 function Tela-Web-Ligada {
     $arquivo = Join-Path $HOME '.hangar\web-ui.json'
     return ((Test-Path -LiteralPath $arquivo) -and ((Ler-Texto $arquivo) -match '"web_ui"\s*:\s*true'))
-}
-# Tela web desligada (o padrao): a tarefa antiga sai, senao seguiria no ar com um build que nada atualiza.
-if ($temTarefaFront -and -not $SoChecar -and -not (Tela-Web-Ligada)) {
-    try {
-        Stop-HangarFrontend $raiz
-        Unregister-ScheduledTask -TaskName 'hangar-frontend' -Confirm:$false -ErrorAction Stop
-        $temTarefaFront = $false
-        Ok 'tarefa antiga da tela web removida'
-    } catch { Nota "nao consegui remover a tarefa antiga da tela web: $($_.Exception.Message)" }
 }
 
 $marca = $null

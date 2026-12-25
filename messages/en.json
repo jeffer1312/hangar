@@ -10451,7 +10451,7 @@
   "native_sync_config_principal": "The chosen machine is {servidor}. To use it as the main one, pick a machine that usually stays on and is reachable from your other devices.",
   "native_sync_config_ativada": "Sync enabled.",
   "native_sync_config_usuario_atual": "Username: {usuario}",
-  "native_sync_config_como_entrar": "On your other devices, open the app, enter this address and sign in with the same username and password. Your machine list will load automatically.",
+  "native_sync_config_como_entrar": "On your phone, open the app, enter this address and sign in with the same username and password. Your machine list will load automatically.",
   "native_sync_config_copiado": "Address copied",
   "native_sync_config_desativada": "Sync disabled. Your account and saved access credentials were kept.",
   "native_sync_config_conta_existente": "Sign-in for {usuario} already exists. Enable sync to use it again with the same password.",

@@ -625,7 +625,10 @@ apareceu em 42 e o do Android em 18. Só entra quem manda telemetria, e 6 máqui
 Quem nunca escolheu tem a tela desligada ao atualizar; quem gravou `web_ui: true` continua com ela. Com a tela desligada
 a atualização não baixa os arquivos: por isso ligar os baixa antes de gravar a escolha, senão a raiz
 responderia 404 com o interruptor ligado. No checkout não há o que baixar, e a recusa pede
-o build. O serviço antigo do front na 5173 (`hangar-frontend`) sai na atualização pelo instalador com a tela desligada.
+o build. No checkout, um build antigo já presente é servido como está até a próxima atualização.
+
+O serviço antigo do front na 5173 (`hangar-frontend`) não é removido: ele também repassa a `/api`, e há `tailscale serve` e
+celular pareado apontando para ele. Continua no ar com o último build, que nada atualiza com a tela desligada.
 
 ## Temporários grandes fora da RAM (25/12/2026)
 

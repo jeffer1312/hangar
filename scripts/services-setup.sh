@@ -71,12 +71,10 @@ if [[ "${1:-}" == "--backend-only" ]]; then BACKEND_ONLY=1; shift; fi
 # O `dev` deixou de ser opcao de INSTALACAO: o install.sh sempre buildou o dist e ninguem o
 # servia, entao a instalacao produzia artefato de producao e servia servidor de desenvolvimento.
 #
-# Padrao 'backend' vale so pra instalacao NOVA. Quem ligou a tela web e ja tem a unit do front no disco mantem o
+# Padrao 'backend' vale so pra instalacao NOVA. Quem ja tem a unit do front no disco mantem o
 # que tem: trocar a porta muda a ORIGEM, e origem nova = localStorage vazio (cp_servers com os
 # tokens, tema, layout do canvas). Ninguem perde configuracao por causa de um `git pull`.
 SERVE="${CP_SERVE:-}"
-# Tela web desligada (o padrão): o serviço antigo do front sai, senão seguiria no ar com um build que nada atualiza.
-if [[ -z "$SERVE" ]] && ! grep -qs '"web_ui"[[:space:]]*:[[:space:]]*true' "$HOME/.hangar/web-ui.json"; then SERVE=backend; fi
 FRONT_JA_EXISTE=0
 [[ -f "$SD_DIR/$FRONT" ]] && FRONT_JA_EXISTE=1
 
@@ -133,7 +131,7 @@ else
   BACK_RESTART='RestartSec=10'
 fi
 [[ "$BACKEND_ONLY" == 1 || "$PACOTE" == 1 ]] || [[ -x "$NODE_BIN/npm" ]] || { echo "npm nao encontrado em $NODE_BIN — instale Node 20+ (ou, se usa fnm, rode: fnm default <ver>)" >&2; exit 1; }
-[[ "$PACOTE" == 1 || "$SERVE" == backend || -d "$REPO/node_modules" ]] || log "WARNING: node_modules missing — run 'npm install' at the repo root first (frontend is a workspace)"
+[[ "$PACOTE" == 1 || "$FRONT_JA_EXISTE" == 0 || -d "$REPO/node_modules" ]] || log "WARNING: node_modules missing — run 'npm install' at the repo root first (frontend is a workspace)"
 [[ "$PACOTE" == 1 ]] && SERVE=backend
 
 if [[ "$BACKEND_ONLY" == 0 && -z "$SERVE" ]]; then
@@ -141,6 +139,8 @@ if [[ "$BACKEND_ONLY" == 0 && -z "$SERVE" ]]; then
     # Instalacao existente: NAO pergunta e NAO muda. Mexer aqui trocaria a porta de quem ja usa.
     SERVE=preview
     log "Frontend ja instalado — mantendo o servico no 5173 (use CP_SERVE=backend pra trocar)."
+  elif ! grep -qs '"web_ui"[[:space:]]*:[[:space:]]*true' "$HOME/.hangar/web-ui.json"; then
+    SERVE=backend   # tela web desligada: nao ha o que perguntar
   elif [[ -t 0 && -t 1 ]]; then
     # Sem terminal na saida ninguem ve a pergunta (o install.sh chama com ela em /dev/null).
     echo
