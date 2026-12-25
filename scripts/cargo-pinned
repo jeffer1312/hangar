@@ -25,6 +25,10 @@ trava="${HANGAR_BUILD_LOCK:-/tmp/hangar-build.lock}"
 # OpenSSL: com /usr/lib antes na busca, entra a do OpenSSL e o link quebra com "undefined symbol: aws_lc_...".
 # Zero = sempre o código embutido. Quem quer o do sistema define a variável.
 export AWS_LC_SYS_USE_SYSTEM="${AWS_LC_SYS_USE_SYSTEM:-0}"
+# /tmp em tmpfs é RAM, e os testes copiam para o temporário o binário inteiro do servidor.
+if [[ "${1:-}" == test && -z "${TMPDIR:-}" && "$(stat -f -c %T /tmp 2>/dev/null)" == tmpfs ]]; then
+    export TMPDIR=/var/tmp
+fi
 registro_check=
 entrega=
 recusa_check() {

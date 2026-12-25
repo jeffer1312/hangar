@@ -83,6 +83,7 @@ FAKE_TEST = r'''#!/usr/bin/env bash
 printf '%s\n' "$PWD" "$@" > "$FAKE_TEST_LOG"
 if flock -n "$HANGAR_BUILD_LOCK" true; then echo livre; else echo presa; fi >> "$FAKE_TEST_LOG"
 if { : >&9; } 2>/dev/null; then echo herdada; else echo fechada; fi > "$FAKE_TEST_LOG.fd"
+printf %s "${TMPDIR:-}" > "$FAKE_TEST_LOG.tmpdir"
 [[ -z ${FAKE_TEST_HANG:-} ]] || exec tail -f /dev/null
 exit "${FAKE_TEST_EXIT:-0}"
 '''
@@ -215,6 +216,23 @@ class CargoPinnedTests(unittest.TestCase):
             self.assertEqual(log.read_text().splitlines(),
                              [str(root / "crates/hangar-server"), "--exact", "filtro", "livre"])
             self.assertEqual(server.read_bytes(), b"new-server-from-cargo")
+
+    def test_tests_leave_a_tmpfs_tmp_unless_tmpdir_is_set(self):
+        for filesystem, own, expected in (
+            ("tmpfs", {}, "/var/tmp"), ("btrfs", {}, ""), ("tmpfs", {"TMPDIR": "/tmp"}, "/tmp"),
+        ):
+            with self.subTest(filesystem=filesystem, own=own), tempfile.TemporaryDirectory() as tmp:
+                root, _, _, environment = self._checkout(Path(tmp))
+                log = self._fake_test(Path(tmp), environment)
+                stat = Path(tmp) / "tools" / "stat"
+                stat.write_text(f"#!/bin/sh\necho {filesystem}\n")
+                stat.chmod(0o755)
+                result = subprocess.run(
+                    ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
+                    cwd=root, env={**environment, **own}, capture_output=True, text=True, timeout=120,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(Path(f"{log}.tmpdir").read_text(), expected)
 
     def test_auth_library_built_only_as_a_dependency_does_not_stop_the_tests(self):
         with tempfile.TemporaryDirectory() as tmp:
