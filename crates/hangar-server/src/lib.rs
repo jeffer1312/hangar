@@ -625,6 +625,7 @@ mod tests {
 #[cfg(all(unix, test))]
 pub(crate) use hangar_core::terminal_process::write_test_executable;
 
+pub use hangar_harness_setup::cliproxy_config;
 pub mod codex_setup;
 pub mod codex_tui;
 
