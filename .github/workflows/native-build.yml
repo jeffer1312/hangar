@@ -8,7 +8,7 @@ on:
   workflow_call:
     inputs:
       sistemas:
-        description: JSON com os sistemas (os, platform, exe, experimental)
+        description: JSON com os sistemas (os, platform, exe, experimental; `target` e `arch` na compilação cruzada)
         type: string
         required: true
       branch:
@@ -74,10 +74,12 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             desktop-native/target
-          key: &chave-native native-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-${{ hashFiles('desktop-native/Cargo.lock', 'desktop-native/rust-toolchain.toml') }}-${{ hashFiles('desktop-native/vendor/**') }}
+          key: &chave-native native-${{ runner.os }}-${{ matrix.arch || runner.arch }}-${{ env.PERFIL }}-${{ hashFiles('desktop-native/Cargo.lock', 'desktop-native/rust-toolchain.toml') }}-${{ hashFiles('desktop-native/vendor/**') }}
           restore-keys: &chave-native-parcial |
-            native-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-${{ hashFiles('desktop-native/Cargo.lock', 'desktop-native/rust-toolchain.toml') }}-
-            native-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+            native-${{ runner.os }}-${{ matrix.arch || runner.arch }}-${{ env.PERFIL }}-${{ hashFiles('desktop-native/Cargo.lock', 'desktop-native/rust-toolchain.toml') }}-
+            native-${{ runner.os }}-${{ matrix.arch || runner.arch }}-${{ env.PERFIL }}-
+      - if: matrix.target != ''
+        run: rustup target add ${{ matrix.target }}
       # O cargo julga crate de caminho pela data dos arquivos, e o checkout novo data tudo de agora: o GPUI
       # vendorizado recompilava inteiro a cada push, com o cache achado. Só com a chave exata (vendor igual ao
       # compilado no cache) a data antiga é verdade.
@@ -98,7 +100,7 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             mold -run cargo build --locked --profile "$PERFIL"
           else
-            cargo build --locked --profile "$PERFIL"
+            cargo build --locked --profile "$PERFIL" ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
           fi
         env:
           # A branch embutida faz o app trocar de canal mesmo para uma versão de contagem menor (update.rs).
@@ -114,7 +116,7 @@ jobs:
       - name: Empacotar
         run: |
           name=Hangar-${{ matrix.platform }}
-          bin="target/$PERFIL/hangar-native"
+          bin="target/${{ matrix.target && format('{0}/', matrix.target) || '' }}$PERFIL/hangar-native"
           mkdir -p out stage/licenses
           cp "$bin${{ matrix.exe }}" "out/$name${{ matrix.exe }}"
           cp licenses/*.txt stage/licenses/
@@ -155,7 +157,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PREFIXO: native-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+          PREFIXO: native-${{ runner.os }}-${{ matrix.arch || runner.arch }}-${{ env.PERFIL }}-
           CHAVE: ${{ steps.cache-rust.outputs.cache-primary-key }}
         run: &apagar-antigos |
           set -o pipefail
@@ -178,7 +180,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     concurrency:
-      group: native-cache-release-${{ inputs.branch }}-${{ matrix.os }}
+      group: native-cache-release-${{ inputs.branch }}-${{ matrix.platform }}
       cancel-in-progress: true
     permissions:
       contents: read
@@ -201,6 +203,8 @@ jobs:
           lookup-only: true
       - if: steps.consulta.outputs.cache-hit != 'true' && runner.os == 'Linux'
         run: *apt-linux
+      - if: steps.consulta.outputs.cache-hit != 'true' && matrix.target != ''
+        run: rustup target add ${{ matrix.target }}
       # A base é o cache anterior do mesmo perfil: só o que mudou compila.
       - if: &falta-native steps.consulta.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
@@ -213,7 +217,7 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             mold -run cargo build --locked --profile "$PERFIL"
           else
-            cargo build --locked --profile "$PERFIL"
+            cargo build --locked --profile "$PERFIL" ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
           fi
           ../scripts/podar-target --cache target
       - if: *falta-native
@@ -226,6 +230,6 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PREFIXO: native-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+          PREFIXO: native-${{ runner.os }}-${{ matrix.arch || runner.arch }}-${{ env.PERFIL }}-
           CHAVE: ${{ steps.consulta.outputs.cache-primary-key }}
         run: *apagar-antigos

@@ -1,0 +1,66 @@
+name: Prova macOS (temporária)
+on:
+  push:
+    branches: [fix/macos-ci]
+concurrency:
+  group: prova-macos
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  cruzado:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {dir: crates, cmd: "-p hangar-server -p hangar-cano -p hangar-auth --bin hangar-server --bin hangar-cano --lib", bins: "hangar-server hangar-cano libhangar_auth.dylib"}
+          - {dir: desktop-native, cmd: "", bins: "hangar-native"}
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    defaults: {run: {working-directory: "${{ matrix.dir }}"}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - run: rustup target add aarch64-apple-darwin
+      - run: cargo build --locked --release --target aarch64-apple-darwin ${{ matrix.cmd }}
+      - run: |
+          mkdir -p out
+          for b in ${{ matrix.bins }}; do
+            f=target/aarch64-apple-darwin/release/$b
+            file "$f"; test "$(lipo -archs "$f")" = arm64; codesign -dv "$f" 2>&1 | head -4; cp "$f" out/
+          done
+      - uses: actions/upload-artifact@v4
+        with: {name: "arm-${{ matrix.dir }}", path: "${{ matrix.dir }}/out/*", retention-days: 1}
+  roda-no-apple:
+    needs: cruzado
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {pattern: "arm-*", merge-multiple: true}
+      - run: |
+          uname -m; chmod +x hangar-*
+          ./hangar-cano --version || echo "cano saiu $?"
+          ./hangar-server --version || echo "server saiu $?"
+          ./hangar-native --version || echo "native saiu $?"
+  instaveis:
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    defaults: {run: {working-directory: crates}}
+    env: {CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0"}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - run: |
+          brew list tmux >/dev/null 2>&1 || brew install tmux || true
+          sudo ifconfig lo0 alias 127.0.0.2 up
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"; tmux -V
+      - run: cargo test --locked -p hangar-server --no-run
+      - name: Repetir sob carga
+        run: |
+          for i in $(seq 1 12); do yes > /dev/null & done
+          fail=0
+          for i in $(seq 1 30); do
+            cargo test --locked -p hangar-server --lib -- term::tests codex_setup --no-capture > "$RUNNER_TEMP/a$i" 2>&1 || { fail=1; echo "== lib $i"; grep -B3 -A8 -E 'panicked at' "$RUNNER_TEMP/a$i" | head -60; }
+            cargo test --locked -p hangar-server --test it -- cli_probe dictation_public_declared cdp_keepalive --no-capture > "$RUNNER_TEMP/b$i" 2>&1 || { fail=1; echo "== it $i"; grep -B3 -A8 -E 'panicked at' "$RUNNER_TEMP/b$i" | head -60; }
+          done
+          tail -3 "$RUNNER_TEMP/a30" "$RUNNER_TEMP/b30"; pkill yes || true; exit $fail

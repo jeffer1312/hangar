@@ -12,6 +12,10 @@ on:
         description: JSON com os sistemas de testes, build e publicação
         type: string
         required: true
+      testes:
+        description: JSON com os sistemas que rodam os testes; vazio são os de `sistemas`
+        type: string
+        default: ""
       cache_release:
         description: JSON com os sistemas do cache de release
         type: string
@@ -32,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.sistemas) }}
+        include: ${{ fromJSON(inputs.testes || inputs.sistemas) }}
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.experimental }}
     # Teste travado não pode segurar o portão nem a publicação pelas 6 h do padrão do GitHub.
@@ -265,9 +269,9 @@ jobs:
         with:
           path: &cache-perfil |
             crates/target/${{ env.PERFIL }}
-            crates/target/x86_64-unknown-linux-gnu/${{ env.PERFIL }}
-          key: &chave-perfil server-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
-          restore-keys: &chave-perfil-parcial server-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+            crates/target/${{ matrix.target || 'x86_64-unknown-linux-gnu' }}/${{ env.PERFIL }}
+          key: &chave-perfil server-v3-${{ runner.os }}-${{ matrix.arch || runner.arch }}-${{ env.PERFIL }}-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
+          restore-keys: &chave-perfil-parcial server-v3-${{ runner.os }}-${{ matrix.arch || runner.arch }}-${{ env.PERFIL }}-
       - if: matrix.target != ''
         run: rustup target add ${{ matrix.target }}
       # Zig e cargo-zigbuild baixados prontos (sha256 conferido): evita compilar cargo-zigbuild a cada push
@@ -357,7 +361,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PREFIXO: server-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+          PREFIXO: server-v3-${{ runner.os }}-${{ matrix.arch || runner.arch }}-${{ env.PERFIL }}-
           CHAVE: ${{ steps.cache-perfil.outputs.cache-primary-key }}
         run: *apagar-antigos
 
@@ -398,7 +402,7 @@ jobs:
         id: testes
         continue-on-error: true
         with:
-          name: testes-ok-${{ matrix.platform }}
+          name: testes-ok-${{ matrix.tested_by || matrix.platform }}
           path: ${{ runner.temp }}/testes-ok
       # Artefato ausente = build ou testes daquele sistema falharam ou foram cancelados: nada a publicar. Artefato
       # que existe e não baixou é falha de transporte: o job fica vermelho, nunca a release velha calada.
@@ -408,6 +412,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PLATFORM: ${{ matrix.platform }}
+          TESTED_BY: ${{ matrix.tested_by || matrix.platform }}
           BINARIOS: ${{ steps.binarios.outcome }}
           TESTES: ${{ steps.testes.outcome }}
         run: |
@@ -416,7 +421,7 @@ jobs:
             || { echo "::error::não consegui conferir os artefatos deste run"; exit 1; }
           faltou=()
           [ "$BINARIOS" = success ] || faltou+=("server-$PLATFORM")
-          [ "$TESTES" = success ] || faltou+=("testes-ok-$PLATFORM")
+          [ "$TESTES" = success ] || faltou+=("testes-ok-$TESTED_BY")
           for a in "${faltou[@]}"; do
             if grep -qxF -- "$a" <<<"$nomes"; then
               echo "::error::o artefato $a existe neste run e não baixou; a release não foi atualizada"
@@ -644,7 +649,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PREFIXO: server-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+          PREFIXO: server-v3-${{ runner.os }}-${{ matrix.arch || runner.arch }}-${{ env.PERFIL }}-
           CHAVE: ${{ steps.consulta.outputs.cache-primary-key }}
         run: *apagar-antigos
 

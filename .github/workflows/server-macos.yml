@@ -30,15 +30,21 @@ jobs:
     with:
       branch: ${{ github.event.workflow_run.head_branch }}
       ref: ${{ github.event.workflow_run.head_sha }}
-      # Mac Intel em runner Intel: os testes rodam na arquitetura que vai usar o binário.
+      # Tudo no runner Intel, com o binário Apple Silicon por compilação cruzada: o runner Apple gratuito passa horas sem
+      # vaga, o GitHub desiste do job e a rodada fica vermelha, mesmo com `continue-on-error`. Os testes rodam só na
+      # arquitetura do runner; o Apple publica com os testes do Intel verdes.
       sistemas: >-
         [
-          {"os": "macos-latest", "platform": "macos-aarch64", "exe": "", "target": "", "zigbuild": false,
-           "dir": "target", "experimental": false},
+          {"os": "macos-15-intel", "platform": "macos-aarch64", "exe": "", "target": "aarch64-apple-darwin", "zigbuild": false,
+           "dir": "target/aarch64-apple-darwin", "arch": "ARM64", "tested_by": "macos-x86_64", "experimental": false},
           {"os": "macos-15-intel", "platform": "macos-x86_64", "exe": "", "target": "", "zigbuild": false,
            "dir": "target", "experimental": false}
         ]
+      testes: >-
+        [
+          {"os": "macos-15-intel", "platform": "macos-x86_64", "experimental": false}
+        ]
       cache_release: >-
         [
-          {"os": "macos-latest", "target": "", "zigbuild": false}
+          {"os": "macos-15-intel", "target": "aarch64-apple-darwin", "arch": "ARM64", "zigbuild": false}
         ]

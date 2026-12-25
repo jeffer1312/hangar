@@ -24,9 +24,11 @@ jobs:
     with:
       branch: ${{ github.event.workflow_run.head_branch }}
       ref: ${{ github.event.workflow_run.head_sha }}
+      # O binário Apple Silicon sai do runner Intel, pelo mesmo motivo do server-macos.yml.
       sistemas: >-
         [
-          {"os": "macos-latest", "platform": "macos-aarch64", "exe": "", "experimental": false},
+          {"os": "macos-15-intel", "platform": "macos-aarch64", "exe": "", "target": "aarch64-apple-darwin", "arch": "ARM64",
+           "experimental": false},
           {"os": "macos-15-intel", "platform": "macos-x86_64", "exe": "", "experimental": false}
         ]
 
