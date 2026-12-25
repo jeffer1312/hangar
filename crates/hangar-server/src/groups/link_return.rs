@@ -1285,8 +1285,10 @@ fn coord_only(e: &ChatEvent) -> bool { hangar_delegation::coord_marker::is_coord
 pub(crate) fn covered<'a>(link: Option<&LinkReturn>, events: &'a [ChatEvent]) -> Option<&'a [ChatEvent]> {
     final_answer(events).filter(|(answer, _)| coord_only(answer))?;
     // Depois de uma fala que conta falha ou pergunta, a de antes, sozinha, diria ao pai o contrário do que a filha já viu.
-    let upsets = |e: &ChatEvent| e.kind == ChatKind::AssistantMsg && !api_error(e)
-        && e.text.as_deref().is_some_and(|text| notice_hold::tells_failure(text) || notice_hold::needs_answer(text));
+    // A pergunta seguida de ferramenta é da filha para ela mesma.
+    let upsets = |i: usize| events[i].kind == ChatKind::AssistantMsg && !api_error(&events[i])
+        && events[i].text.as_deref().is_some_and(|text| notice_hold::tells_failure(text)
+            || notice_hold::needs_answer(text) && events[i + 1..].iter().find(|e| !queued_notice(e)).is_none_or(|next| next.kind != ChatKind::ToolUse));
     let start = events.iter().rposition(user_request).map_or(0, |i| i + 1);
     for at in (start..events.len()).rev() {
         let Some(before) = rested_before(events, at).map(|before| answered(link, before)) else { continue };
@@ -1295,7 +1297,7 @@ pub(crate) fn covered<'a>(link: Option<&LinkReturn>, events: &'a [ChatEvent]) ->
         if link.is_some_and(|link| link.returned_key.as_deref() == Some(answer_key(answer, asked).as_str())) { return Some(before); }
         // Entregue a resposta de depois, as de antes dela já não interessam.
         let newer = link.and_then(|link| link.returned_at).zip(answer.ts).is_some_and(|(returned, at)| at <= returned);
-        if newer || events[before.len()..].iter().any(upsets) { return None; }
+        if newer || (before.len()..events.len()).any(upsets) { return None; }
         if !is_progress(answer.text.as_deref().unwrap_or_default()) { return Some(before); }
     }
     None
@@ -1775,16 +1777,15 @@ fn says_it_continues(reply: &str) -> bool {
 
 /// A resposta é só notícia de andamento: nenhuma frase traz resultado, pergunta ou falha. Na dúvida, `false`, como em `says_it_continues`.
 fn is_progress(text: &str) -> bool {
-    let mut parts = text.split(['.', '!', ';', '\n']).filter(|part| part.chars().any(char::is_alphanumeric)).peekable();
-    parts.peek().is_some() && parts.all(|part| tells_progress(part, true))
+    // "v4.0.24" e "https://x.dev" não acabam uma frase.
+    let mut parts = text.split(['!', ';', '\n']).flat_map(|part| part.split(". ")).flat_map(|part| part.split(", "))
+        .filter(|part| part.chars().any(char::is_alphanumeric)).peekable();
+    parts.peek().is_some() && parts.all(|part| still_running(part) || tells_next(part))
         && !notice_hold::needs_answer(text) && !notice_hold::tells_failure(text)
 }
 
 /// Uma frase que conta um trabalho em andamento, ou o que a filha fará quando ele acabar.
-fn still_running(sentence: &str) -> bool { tells_progress(sentence, false) }
-
-/// `plans`: vale também a frase que só diz o que vem depois.
-fn tells_progress(sentence: &str, plans: bool) -> bool {
+fn still_running(sentence: &str) -> bool {
     const WORK: &str = concat!(r"(?:builds?|compila\w*|testes?|su[ií]tes?|rodadas?|pipelines?|CI|revis(?:ão|ões|or\w*)|reviews?|juiz|juízes|(?:sub)?agentes?",
         r"|provas?|cargas?|cópias?|gravação|instalação|migraç\w*|scripts?|comandos?|frentes?|tarefas?|tests?)");
     fn of_work(pattern: &str) -> regex::Regex { regex::Regex::new(&pattern.replace("WORK", WORK)).unwrap() }
@@ -1808,8 +1809,15 @@ fn tells_progress(sentence: &str, plans: bool) -> bool {
         r"(?i)\b(?:não (?:falt\w+|est\w+|há|tem|tenho|fic\w+|rod\w+)|nada|nenhum\w*|servidor\w*|server|ambiente|porta|localhost|watch\w*|dev|espero que)\b").unwrap());
     !SETTLED.is_match(sentence)
         && (NOW.captures_iter(sentence).any(|found| found.name("gap").is_none_or(|gap| !OTHER.is_match(gap.as_str())))
-            || LATER.is_match(sentence) && MINE.is_match(sentence)
-            || plans && (LATER.is_match(sentence) || MINE.is_match(sentence)))
+            || LATER.is_match(sentence) && MINE.is_match(sentence))
+}
+
+/// Uma frase que já abre no que a filha fará. "Publiquei e sigo para a próxima" abre no que ela fez.
+fn tells_next(sentence: &str) -> bool {
+    static NEXT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(concat!(
+        r"(?i)^\W*(?:(?:agora|então|depois|aí|eu|te)\s+)*(?:vou|sigo|publico|confiro|mando|faço|rodo|commito|escrevo|continuo|retomo|volto|abro|subo|reviso",
+        r"|entrego|respondo|corrijo|fecho|gero|gravo|provo|meço|mesclo|leio|aviso|I'll|I will|(?:quando|assim que|depois que) \w+)\b")).unwrap());
+    NEXT.is_match(sentence)
 }
 
 /// O pai de outra máquina recebe pela API de lá, como o recado `servidor::sessao`. Lá fora do ar (a conexão
@@ -3311,6 +3319,7 @@ mod tests {
             ("[coord-interno] Ainda não acabou.", internal, "nenhuma encoberta"),
             ("Os testes estão rodando; aviso quando acabarem.", internal, "era só andamento"),
             ("Rodada disparada pelo CI ainda não terminou. Confiro o log e publico.", internal, "era andamento e o passo seguinte"),
+            ("Aguardo a build da v4.0.24. Quando ela passar, mesclo.", internal, "o ponto da versão não acaba a frase"),
             ("Tudo pronto.", "[coord-interno] A build falhou, corrijo.", "a filha viu o contrário"),
         ] {
             assert_eq!(decide(&beta(fresh()), &turn(overrun(first, last), true)), Err(Refusal::InternalTurn), "{why}");
@@ -3319,6 +3328,7 @@ mod tests {
         for kept in [
             "A build está em andamento. Posso abrir o PR do teste?", "O plugin está no ar.\nCorreção com o review rodando: um push só.\nFaltou provar no Codex.",
             "PR aberto e testes passaram. O CI está rodando.", "Os testes passaram. Ainda rodando o CI.", "A rota devolve as duas escalas. Falta o juiz para publicar.",
+            "PR aberto com os testes verdes, aguardando a revisão.", "Corrigi o parser, publiquei o pacote e sigo para a próxima tarefa.",
         ] {
             assert_eq!(decide(&beta(fresh()), &turn(overrun(kept, internal), true)).map(|(text, _)| text), Ok(kept));
         }
@@ -3335,6 +3345,11 @@ mod tests {
             events[4] = at(ChatKind::AssistantMsg, middle, 391.0);
             assert_eq!(decide(&beta(fresh()), &turn(events, true)), Err(Refusal::InternalTurn), "{middle}");
         }
+
+        // A pergunta que a filha responde sozinha, com a ferramenta logo depois, não desmente nada.
+        let mut events = overrun("O PR entrou na main.", internal);
+        events[4] = at(ChatKind::AssistantMsg, "Foi o meu PR? Confiro.", 391.0);
+        assert_eq!(decide(&beta(fresh()), &turn(events, true)).map(|(text, _)| text), Ok("O PR entrou na main."));
 
         // O erro de API não esconde a de antes dele.
         let mut events = overrun("O PR entrou na main.", "API Error: 529");

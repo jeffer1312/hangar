@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 use super::link_return::{rested_before, user_request};
 use super::link_state::blocking;
 use super::notice_hold::needs_answer;
+use super::service::GroupService;
 use crate::list::procs::{ProcessView, SystemProcs};
 use crate::list::hub::current_orq_groups;
 use crate::list::reply::{may_await, tail_events};
@@ -79,8 +80,7 @@ async fn round(st: &Arc<AppState>, boot: f64, told: &mut HashMap<String, Option<
         // Filha de outra máquina, fora da lista ou com o vínculo ilegível: daqui não se sabe se ela trabalha.
         let mut seen = true;
         for row in std::iter::once(&parent).chain(&children) {
-            let linked = super::coord_parent::linked_children_read(st, &row.name).await;
-            seen &= linked.is_some_and(|linked| linked.iter().all(|name| children.iter().any(|child| &child.name == name)));
+            seen &= linked_to(st.groups.as_deref(), &row.name).await.is_some_and(|linked| linked.iter().all(|name| children.iter().any(|child| &child.name == name)));
         }
         if !seen { continue; }
         let Some(mut own) = last_stop(parent).await else { continue };
@@ -112,6 +112,18 @@ async fn round(st: &Arc<AppState>, boot: f64, told: &mut HashMap<String, Option<
         } else {
             told.remove(&parent.name);
             st.diag.report(EVENT, &parent.name, &format!("idle_parent_not_told:{}", status.as_u16()), "o aviso à mãe parada não entrou");
+        }
+    }
+}
+
+/// As filhas que o arquivo da sessão guarda, inclusive as de outra máquina; `None` quando ele está lá e não foi lido.
+async fn linked_to(groups: Option<&GroupService>, name: &str) -> Option<Vec<String>> {
+    let Some(groups) = groups else { return Some(Vec::new()) };
+    match groups.link_strict(name).await {
+        Ok(sidecar) => Some(sidecar.map(|s| s.linked_children).unwrap_or_default()),
+        Err(error) => {
+            tracing::warn!(code = "idle_parent_links_unread", session = name, %error, "vigia da mãe parada: as filhas ligadas não foram lidas");
+            None
         }
     }
 }
@@ -244,10 +256,12 @@ fn waits(reply: &str, idle: f64) -> bool { is_coord_only_reply(reply) || idle >=
 /// "aguardo a aprovação", que nas conversas é quase sempre a do revisor do PR.
 fn waits_for_owner(reply: &str) -> bool {
     static OWNER: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
-        r"(?i)^(?P<before>.*?)\b(?:aguard|esper|depend|falt|precis|wait|need)\w*\s+(?:(?:só|apenas|que|a|o|as|os|de|da|do|por|pela|pelo|for)\s+){0,3}",
-        r"(?:seus?|suas?|você|ok|escolha|decis\w*|autoriza\w*|your?)\b")).unwrap());
+        r"(?i)^(?P<before>.*?)\b(?:(?:aguard|esper|depend|falt|precis|wait|need)\w*\s+(?:(?:só|apenas|a|o|as|os|de|da|do|por|pela|pelo|for)\s+){0,3}",
+        r"(?:seus?|suas?|você|ok|escolha|decis\w*|autoriza\w*|your?)|(?:precis|falt)\w*\s+que\s+você)\b")).unwrap());
     static NO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:não|nada|sem|nenhum\w*|no|not|nothing)\b").unwrap());
-    reply.split(['.', ';', '\n']).any(|part| OWNER.captures(part).is_some_and(|found| !NO.is_match(&found["before"])))
+    // A negação só vale na mesma oração: "sem revisor no PR, preciso que você aprove" é pedido.
+    let denied = |before: &str| before.rsplit(',').next().is_some_and(|clause| NO.is_match(clause));
+    reply.split(['.', ';', '\n']).any(|part| OWNER.captures(part).is_some_and(|found| !denied(&found["before"])))
 }
 
 /// A mãe espera, ainda não foi avisada desta parada e nada de fora explica o silêncio. Passado o `LONG`, nem o que é de fora
@@ -304,6 +318,17 @@ mod tests {
 
     fn stop(at: f64, reply: &str) -> Stop { Stop { reply: reply.into(), at, ..Default::default() } }
 
+    #[tokio::test]
+    async fn an_unreadable_link_file_is_not_a_session_without_children() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = super::super::store::PairDir::new(tmp.path().to_path_buf(), tmp.path().join("archive"));
+        let orq = crate::groups::orq::OrqVault::new().with_paths(tmp.path().to_path_buf(), tmp.path().to_path_buf());
+        let groups = GroupService::new(dir, Arc::new(orq), String::new());
+        assert_eq!(linked_to(Some(&groups), "mae").await, Some(Vec::new()), "sem arquivo não há ligada");
+        std::fs::write(tmp.path().join("mae.json"), "{\"linked_children\": [\"lab::").unwrap();
+        assert_eq!(linked_to(Some(&groups), "mae").await, None);
+    }
+
     #[test]
     fn a_marked_wait_is_told_soon() {
         let done = || [("f", stop(20.0, "A área 1 está concluída, quatro PMs mescladas. Nada ficou pendente."))];
@@ -317,12 +342,14 @@ mod tests {
         let child = [("f", stop(20.0, "[coord-interno] O PR entrou. Aguardo o pacote."))];
         let own = |reply: &str| stop(10.0, reply);
         for reply in ["Só falta o PR da filha. Quando passar, eu fecho a sessão.", "A build da develop passou. Faltam as da v4024 e da master.",
-            "Não preciso de nada seu; aviso quando o web ficar verde.", "Aguardo a filha terminar sua parte.", "Aguardo a aprovação para mesclar."] {
+            "Não preciso de nada seu; aviso quando o web ficar verde.", "Aguardo a filha terminar sua parte.", "Aguardo a aprovação para mesclar.",
+            "Espero que a sua filha acabe a dela."] {
             assert!(stuck(&own(reply), &child, LONG), "{reply}");
             assert!(!stuck(&own(reply), &child, STILL), "{reply}");
         }
         assert!(stuck(&Stop { review: Review::Open, ..own("Aguardo a revisão.") }, &child, LONG), "a notícia de fora pode ter se perdido");
-        for asks in ["As duas passaram.\n- **A) Mesclar**\n- **B) Esperar**", "Aguardo a sua aprovação para mesclar.", "O merge depende de você.", "Preciso que você aprove o merge."] {
+        for asks in ["As duas passaram.\n- **A) Mesclar**\n- **B) Esperar**", "Aguardo a sua aprovação para mesclar.", "O merge depende de você.",
+            "Preciso que você aprove o merge.", "Sem revisor no PR, preciso que você aprove."] {
             assert!(!stuck(&own(asks), &child, LONG), "{asks}");
         }
         assert!(notice(&own("Falta a build."), &child, LONG).contains("30 min"));
