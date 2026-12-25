@@ -1,4 +1,5 @@
 //! Memória e rotas da ponte do plugin do Claude.
+pub mod context;
 pub mod rate_store;
 pub mod routes;
 pub mod sources;

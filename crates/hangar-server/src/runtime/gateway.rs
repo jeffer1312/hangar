@@ -4269,7 +4269,7 @@ pub fn inject_inline_into_queue_file(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::runtime::queue::acquire_lease;
     use hangar_api::session::HandoffState;
@@ -4683,10 +4683,10 @@ pub(crate) mod tests {
         tokio::time::timeout(Duration::from_secs(2),async {loop {if registry.interaction_binding_readonly(&name).await.is_ok_and(|binding|binding.generation==2 && binding.conversation=="b") {break;}tokio::time::sleep(Duration::from_millis(10)).await;}}).await.unwrap();
         // Sem terminal, a medida segue o vínculo avançado (b, geração 2), não o metadado do boot (a).
         let (now,transcript)=registry.context_transcript(&name).await.unwrap();assert_eq!((now.generation,now.conversation.as_str()),(2,"b"));assert_eq!(transcript,dir.path().join("b.jsonl"));
-        let measure=||crate::plugin::routes::MeasuredContext {used:7,window:200};
+        let measure=||crate::plugin::context::MeasuredContext {used:7,window:200};
         let stale=crate::interactions::InteractionBinding {key:"key".into(),conversation:"a".into(),generation:1};
-        assert_eq!(crate::plugin::sources::publish_context(&registry,&name,&stale,measure(),||panic!("vida antiga não invalida")).await.unwrap_err().0,"plugin_conversation_mismatch");
-        crate::plugin::sources::publish_context(&registry,&name,&now,measure(),||{}).await.unwrap();
+        assert_eq!(crate::plugin::context::publish_context(&registry,&name,&stale,measure(),||panic!("vida antiga não invalida")).await.unwrap_err().0,"plugin_conversation_mismatch");
+        crate::plugin::context::publish_context(&registry,&name,&now,measure(),||{}).await.unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("b.context.json")).unwrap(),r#"{"used":7,"window":200}"#);assert!(!dir.path().join("a.context.json").exists());
         let current=registry.handle("key",2).await.unwrap();let snapshot=current.snapshot().await.unwrap();assert!(snapshot["error"].is_null());assert_eq!(current.queue("load-b".into(),Action::Load).await.unwrap(),json!([]));assert_eq!(users.load(std::sync::atomic::Ordering::Relaxed),0);
         registry.close("key",2).await.unwrap();server.abort();
@@ -4751,15 +4751,15 @@ pub(crate) mod tests {
         assert_eq!(registry.entry_binding("B").await,Some(Err("unbound_terminal_stale")));
         registry.entries.lock().await.get_mut("B").unwrap().generation=7;
         // Medida de contexto: a de A (SID e geração antigos) não toca B; falha de gravação aparece e não invalida a lista.
-        let measure=||crate::plugin::routes::MeasuredContext {used:10,window:100};
+        let measure=||crate::plugin::context::MeasuredContext {used:10,window:100};
         let invalidated=std::sync::atomic::AtomicUsize::new(0);let count=||{invalidated.fetch_add(1,std::sync::atomic::Ordering::Relaxed);};
         let old=InteractionBinding {key:"B".into(),conversation:"old-sid".into(),generation:1};
-        assert_eq!(crate::plugin::sources::publish_context(&registry,"same",&old,measure(),count).await.unwrap_err().0,"plugin_conversation_mismatch");
+        assert_eq!(crate::plugin::context::publish_context(&registry,"same",&old,measure(),count).await.unwrap_err().0,"plugin_conversation_mismatch");
         let blocked=dir.path().join("new-sid.context.json");std::fs::create_dir_all(blocked.join("keep")).unwrap();
-        assert_eq!(crate::plugin::sources::publish_context(&registry,"same",&binding,measure(),count).await.unwrap_err().0,"plugin_context_write_failed");
+        assert_eq!(crate::plugin::context::publish_context(&registry,"same",&binding,measure(),count).await.unwrap_err().0,"plugin_context_write_failed");
         assert_eq!(invalidated.load(std::sync::atomic::Ordering::Relaxed),0);
         std::fs::remove_dir_all(&blocked).unwrap();
-        crate::plugin::sources::publish_context(&registry,"same",&binding,measure(),count).await.unwrap();
+        crate::plugin::context::publish_context(&registry,"same",&binding,measure(),count).await.unwrap();
         assert_eq!(std::fs::read_to_string(&blocked).unwrap(),r#"{"used":10,"window":100}"#);
         assert!(!dir.path().join("old-sid.context.json").exists());
         assert_eq!(invalidated.load(std::sync::atomic::Ordering::Relaxed),1);
@@ -5707,7 +5707,7 @@ pub(crate) mod tests {
             std::fs::create_dir_all(&dir).unwrap();let file=dir.join(format!("{name}.json"));std::fs::write(&file,sidecar.to_string()).unwrap();file
         });
         let processes=Arc::new(ParkProcesses {canos:std::sync::Mutex::new(vec![i64::from(cano.0.id())]),dir:home.path().into(),agent:Default::default()});
-        let (diag,reports)=diag_sink().await;
+        let (diag,reports)=crate::diag::test_support::diag_sink().await;
         let (registry,_hubs)=park_registry(home.path(),processes,|registry|registry.with_diagnostics(diag).with_respawn_base(Duration::from_millis(20)));
         registry.open_claude_headless(name,false).await.unwrap().unwrap();
 
@@ -5727,13 +5727,6 @@ pub(crate) mod tests {
         crate::diag::test_support::wait_for(reports.path(), |report| report["codigo"]=="claude_sidecar_absent" && report["sessao"]==name).await;
         let absent=||crate::diag::test_support::rows(reports.path()).iter().filter(|report|report["codigo"]=="claude_sidecar_absent" && report["sessao"]==name).count();
         assert_eq!(absent(),1,"uma vez por sessão");
-    }
-
-    /// Diário real em pasta temporária para os testes do ciclo de vida.
-    pub(crate) async fn diag_sink() -> (crate::diag::DiagClient,Arc<tempfile::TempDir>) {
-        let reports = Arc::new(tempfile::tempdir().unwrap());
-        let diag = crate::diag::DiagClient::new().with_diary(Some(reports.path().to_owned()));
-        (diag,reports)
     }
 
     /// `close()` sem matar (troca de nome ou de conta pelo Python, parada do servidor) com um `claude_exit` que

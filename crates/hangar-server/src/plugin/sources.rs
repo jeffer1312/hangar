@@ -1,11 +1,12 @@
 //! Fontes locais da ponte do plugin; as nove rotas só são montadas no corte conjunto.
 use std::sync::{Arc, Weak};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use crate::interactions::InteractionBinding;
 use crate::routes::AppState;
 use crate::terminal_input::{CommandRequest, ProcessIo, TerminalBinding, TerminalIo};
-use super::routes::{Discovery, Identity, MeasuredContext, SourceFuture, Sources, Unowned, VisualMoment};
+use super::context::{MeasuredContext, publish_context};
+use super::routes::{Discovery, Identity, SourceFuture, Sources, Unowned, VisualMoment};
 use super::{PermissionGate, ServiceError};
 
 /// Como o Python: o app segura a permissão em qualquer modo, menos nos que não perguntam (`auto`,
@@ -318,22 +319,6 @@ impl Sources for NativeSources {
             Ok(())
         })
     }
-}
-
-/// Grava a medida no transcript da conversa vigente, com ou sem terminal. A vida é conferida antes e
-/// depois da gravação; a lista só é invalidada quando as duas conferências batem com quem mediu.
-pub(crate) async fn publish_context(registry: &crate::runtime::gateway::RuntimeRegistry, name: &str, binding: &InteractionBinding,
-    context: MeasuredContext, invalidate: impl FnOnce()) -> Result<(), ServiceError> {
-    let current = || async move { registry.context_transcript(name).await.map_err(|_| ServiceError("plugin_context_source_missing")) };
-    let (live, transcript) = current().await?;
-    if live != *binding { return Err(ServiceError("plugin_conversation_mismatch")); }
-    let path = transcript.with_extension("context.json");
-    let content = json!({"used":context.used,"window":context.window}).to_string();
-    tokio::task::spawn_blocking(move || crate::runtime::queue::atomic_write(&path, content.as_bytes()))
-        .await.map_err(|_| ServiceError("plugin_context_write_failed"))?.map_err(|_| ServiceError("plugin_context_write_failed"))?;
-    if current().await? != (live, transcript) { return Err(ServiceError("plugin_conversation_mismatch")); }
-    invalidate();
-    Ok(())
 }
 
 #[cfg(test)]

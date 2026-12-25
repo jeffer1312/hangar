@@ -1363,7 +1363,7 @@ mod tests {
     #[tokio::test]
     async fn reveal_records_the_trigger_only_for_a_tracked_run() {
         let home = tempfile::tempdir().unwrap();
-        let (diag, reports) = crate::runtime::gateway::tests::diag_sink().await;
+        let (diag, reports) = crate::diag::test_support::diag_sink().await;
         let st = isolated_state(home.path(), diag);
         assert_eq!(list_home(&st), home.path());
         let key = "b".repeat(32);

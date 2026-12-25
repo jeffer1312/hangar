@@ -2955,7 +2955,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn stale_facts_leave_the_state_and_go_to_the_diary() {
-        let (sink, reports) = crate::runtime::gateway::tests::diag_sink().await;
+        let (sink, reports) = crate::diag::test_support::diag_sink().await;
         let dir = tempfile::tempdir().unwrap();
         let ctx = SideCtx { queue_dir: Some(dir.path().to_path_buf()), problem_hold: crate::problem_gate::HOLD,
             diag: sink, ..test_ctx() };
