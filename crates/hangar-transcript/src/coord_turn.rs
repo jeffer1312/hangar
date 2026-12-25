@@ -44,6 +44,12 @@ impl CoordTurn {
         self.replied = ev.is_agent_speech() || (self.replied && opener.is_none() && ev.kind != ChatKind::ToolUse);
     }
 
+    /// O que foi visto até aqui pode não estar na conversa inteira, ou vir depois de algo que não foi lido.
+    pub(crate) fn doubt(&mut self) {
+        self.certain = false;
+        self.reply_known = false;
+    }
+
     /// `earlier` procura quem abriu o turno antes do trecho lido. Só é chamado com marcador no fim e turno
     /// desconhecido. Sem saber quem abriu, o marcador só sai: melhor um boletim à vista que uma resposta escondida.
     /// Devolve `true` quando acertou o marcador sem a certeza de quem abriu o turno.

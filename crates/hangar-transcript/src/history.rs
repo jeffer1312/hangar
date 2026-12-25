@@ -127,13 +127,14 @@ pub fn read_page<T>(req: &HistoryRequest, limit: Option<usize>, mut page: impl F
             merge_queue(queue, &mut parsed)?;
         }
         sort_items(&mut parsed.items);
-        let guessed = settle_coord(req, 0, parsed.items.iter_mut().map(|(_, _, _, ev)| ev));
         let whole = parsed.from == 0;
-        let trusted = if whole { 0 } else {
+        let newer = if whole { 0 } else {
             // Mais novo que todas as linhas não lidas: nenhuma delas cairia no meio, nem descartaria este como regravado.
             let unread = newest_before(&req.jsonl, parsed.from)?.max(parsed.unsure_until);
-            parsed.items.partition_point(|(ts, ..)| *ts <= unread).max(guessed).max(1)
+            parsed.items.partition_point(|(ts, ..)| *ts <= unread).max(1)
         };
+        let guessed = settle_coord(req, 0, newer, parsed.items.iter_mut().map(|(_, _, _, ev)| ev));
+        let trusted = if whole { 0 } else { newer.max(guessed) };
         let found = page(parsed.items.into_iter().map(|(_, _, _, ev)| ev).collect(), trusted);
         if found.is_some() || whole { return Ok(found); }
         want = want.map(|want| want.saturating_mul(4));
@@ -144,6 +145,8 @@ pub fn read_page<T>(req: &HistoryRequest, limit: Option<usize>, mut page: impl F
 fn newest_before(path: &Path, end: u64) -> io::Result<f64> {
     const KEY: &[u8] = b"\"timestamp\":\"";
     const REACH: usize = 64;
+    // Só neste formato a ordem do texto, até os segundos, é a da hora.
+    let plain = |text: &str| text.len() >= 20 && text.ends_with('Z') && text.as_bytes()[4] == b'-' && text.as_bytes()[10] == b'T';
     let finder = memchr::memmem::Finder::new(KEY);
     let mut file = File::open(path)?.take(end);
     let (mut buf, mut kept) = (vec![0; BACK_BLOCK as usize + REACH], 0);
@@ -156,8 +159,7 @@ fn newest_before(path: &Path, end: u64) -> io::Result<f64> {
             // Sem o fim da hora ainda: ela está no pedaço guardado para a volta seguinte.
             let Some(len) = memchr::memchr(b'"', value).filter(|len| *len < REACH - KEY.len()) else { continue };
             let Ok(text) = std::str::from_utf8(&value[..len]) else { continue };
-            // Até os segundos a ordem do texto é a da hora.
-            if text.get(..19) < newest.get(..19) { continue; }
+            if plain(text) && plain(&newest) && text.get(..19) < newest.get(..19) { continue; }
             if let Some(ts) = py::iso_timestamp(&text.replace('Z', "+00:00")) && (newest.is_empty() || ts > newest_ts) {
                 newest_ts = ts;
                 newest = text.to_owned();
@@ -199,7 +201,7 @@ pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>
     }
     sort_items(&mut parsed.items);
     // Antes do filtro: as ferramentas dizem se o recado chegou no meio do turno.
-    settle_coord(req, 0, parsed.items.iter_mut().map(|(_, _, _, ev)| ev));
+    settle_coord(req, 0, 0, parsed.items.iter_mut().map(|(_, _, _, ev)| ev));
     let mut msgs: Vec<ChatEvent> = parsed.items.into_iter().map(|(_, _, _, ev)| ev)
         .filter(|ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
         .collect();
@@ -248,8 +250,8 @@ pub(crate) fn opened_by_owner_before(provider: Provider, jsonl: &Path, before: u
 }
 
 /// Acerta os eventos a partir de `cut`; os de antes serão descartados e só dizem quem abriu o turno. Devolve a posição
-/// depois do último acertado sem a certeza disso (0 = nenhum).
-fn settle_coord<'a>(req: &HistoryRequest, cut: usize, evs: impl Iterator<Item = &'a mut ChatEvent>) -> usize {
+/// depois do último acertado sem a certeza disso (0 = nenhum); nada antes de `trusted` dá essa certeza.
+fn settle_coord<'a>(req: &HistoryRequest, cut: usize, trusted: usize, evs: impl Iterator<Item = &'a mut ChatEvent>) -> usize {
     let mut turn = CoordTurn::default();
     let mut guessed = 0;
     for (i, ev) in evs.enumerate() {
@@ -259,6 +261,7 @@ fn settle_coord<'a>(req: &HistoryRequest, cut: usize, evs: impl Iterator<Item = 
         }
         let offset = ev.offset;
         if turn.apply(ev, || opened_by_owner_before(req.provider, &req.jsonl, offset?)) { guessed = i + 1; }
+        if i < trusted { turn.doubt(); }
     }
     guessed
 }
@@ -284,7 +287,7 @@ fn merged_dated(req: &HistoryRequest, max_window: u64, truncate: bool, notices: 
     sort_items(&mut items);
     let mut evs: Vec<(f64, ChatEvent)> = items.into_iter().map(|(ts, _, _, ev)| (ts, ev)).collect();
     let cut = req.limit.filter(|_| truncate).map_or(0, |limit| evs.len().saturating_sub(limit));
-    settle_coord(req, cut, evs.iter_mut().map(|(_, ev)| ev));
+    settle_coord(req, cut, 0, evs.iter_mut().map(|(_, ev)| ev));
     evs.drain(..cut);
     Ok(evs)
 }
@@ -1057,7 +1060,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
             }
             prev_ts = line_ts;
         }
-        if notices_fold.as_ref().is_some_and(claude::NoticeFold::misses_notes) { chunk.unsure_until = prev_ts; }
+        if notices_fold.as_ref().is_some_and(claude::NoticeFold::misses_notes) { chunk.unsure_until = chunk.unsure_until.max(prev_ts); }
         if evs.is_empty() {
             continue;
         }
@@ -1711,6 +1714,29 @@ mod tests {
             assert_eq!(super::newest_before(&path, text.len() as u64).unwrap(), crate::ts_of_iso("2026-01-01T00:00:09.250Z").unwrap(), "{split}");
         }
         assert_eq!(super::newest_before(&path, 100).unwrap(), f64::INFINITY);
+        // Hora de outro fuso, maior só como texto.
+        let text = r#"{"timestamp":"2026-01-01T20:00:00+09:00"}{"timestamp":"2026-01-01T12:00:00Z"}"#;
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(super::newest_before(&path, text.len() as u64).unwrap(), crate::ts_of_iso("2026-01-01T12:00:00Z").unwrap());
+    }
+
+    #[test]
+    fn a_rewritten_prompt_does_not_say_who_opened_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("turn.jsonl");
+        // A cópia do pedido do dono, com a hora de antes, cai no turno que a filha abriu.
+        let mut lines = vec![(0, said("user", "dono", "como está?")), (1, said("assistant", "a", "Está indo.")),
+            (200, said("user", "filha", "[de: filha] [filha] PRONTO")), (0, said("user", "copia", "como está?")),
+            (201, called("b", "Bash")), (202, said("assistant", "resposta", "Nada mesclado.\n\n[coord-update]"))];
+        for i in 0..12 { lines.push((203 + i, said("user", &format!("u{i}"), "segue"))); }
+        std::fs::write(&jsonl, lines.into_iter().map(|(second, line)| stamped(line, second)).collect::<String>()).unwrap();
+        let (mut req, all) = whole(jsonl);
+        assert_eq!(all.iter().find(|event| event.id == "resposta").unwrap().text.as_deref(), Some("[coord-update]\nNada mesclado."));
+        // Cada tamanho começa a janela numa linha diferente.
+        for tail_window in (100..4000).step_by(50) {
+            req.tail_window = tail_window;
+            for event in &all { checked_page(&req, &all, &event.id, false, 1); }
+        }
     }
 
     #[test]

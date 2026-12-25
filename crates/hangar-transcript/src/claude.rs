@@ -257,7 +257,7 @@ pub(crate) struct NoticeFold {
     deferred_failures: Vec<DeferredHookFailure>,
     /// Maior tentativa do grupo aberto pela `retryAttempt == 1`.
     retries: Option<u64>,
-    /// Passou por uma falha da API antes da sincronia, que ficou sem nota.
+    /// Antes da sincronia passou por uma falha da API, ou pela resposta que pode ter vindo depois de uma: sem nota.
     skipped_retry: bool,
 }
 
@@ -461,6 +461,7 @@ impl NoticeFold {
             },
             Some("attachment") => self.on_attachment(obj, uid, at, events),
             Some("assistant") => {
+                self.skipped_retry |= !self.synced;
                 // Só a resposta fecha o grupo: um anexo no meio (mensagem digitada na espera) não.
                 if let Some(failed) = self.retries.take() {
                     if failed > 1 && obj.get("isApiErrorMessage") != Some(&Value::Bool(true))
