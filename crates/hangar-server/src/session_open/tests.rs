@@ -3188,6 +3188,8 @@ fn an_uncertain_terminal_keeps_the_worktree() {
 fn read_only_is_refused_before_the_worktree() {
     let (raw, _dir, root) = run_contract_with("create_worktree_new_branch", |s| s["steps"][0]["json"]["read_only"] = json!(true), |root| {
         let hook = root.join("home/pessoal/repo/.git/hooks/post-checkout");
+        // O modelo de repositório do git da máquina pode não trazer a pasta.
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         crate::write_test_executable(&hook, format!("#!/bin/sh\ntouch {}\n", root.join("checked-out").display()));
     });
     assert_eq!((raw["steps"][0]["status"].clone(), raw["steps"][0]["body"]["detail"]["code"].clone()),
