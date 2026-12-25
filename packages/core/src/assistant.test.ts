@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import {
-  answerAssistantPending, assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, getAssistantPendings, parseAssistantTimes, pickOwner,
+  answerAssistantPending, assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, getAssistantPendings, pickOwner,
   dismissAssistantCard, getClientApiForServer, hangarPreviewParts, assistantTakesOpened, postAssistantMessage, putAssistantBeta, readsApp, restoreAssistantCard, sendAssistantCard, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantIntegration,
   type AssistantStatus,
 } from './assistant';
@@ -98,13 +98,6 @@ it('o interruptor do Beta grava só o campo beta em PUT /api/assistant/beta', as
   expect(init?.method).toBe('PUT');
   expect(JSON.parse(String(init?.body))).toEqual({ beta: true });
   expect(answer.settings.enabled).toBe(true);
-});
-
-it('lê horários separados por vírgula e recusa qualquer um inválido', () => {
-  expect(parseAssistantTimes('14:00, 08:00 14:00')).toEqual(['08:00', '14:00']);
-  expect(parseAssistantTimes('08:00, 25:00')).toBeNull();
-  expect(parseAssistantTimes('8:00')).toBeNull();
-  expect(parseAssistantTimes('  ')).toBeNull();
 });
 
 it('resumo: cada link de cartão vira item, e a linha de baixo é o motivo dele', () => {

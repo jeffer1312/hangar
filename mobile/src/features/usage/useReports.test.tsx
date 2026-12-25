@@ -18,9 +18,9 @@ let root: Root;
 let node: HTMLDivElement;
 let latest: ReturnType<typeof useReports>;
 let latestCosts: ReturnType<typeof useReports<'costs'>>;
-type ProbeProps = { kind?: ReportKind; servers?: Server[]; period?: string; filters?: UsoFiltros; active?: boolean };
-function CostProbe({ servers = [a, b], period = '30d', filters = {}, active = true }: ProbeProps) {
-  const load = useReports('costs', servers, period, filters, active);
+type ProbeProps = { kind?: ReportKind; servers?: Server[]; period?: string; filters?: UsoFiltros; active?: boolean; summary?: boolean };
+function CostProbe({ servers = [a, b], period = '30d', filters = {}, active = true, summary = false }: ProbeProps) {
+  const load = useReports('costs', servers, period, filters, active, summary);
   latest = load;
   latestCosts = load;
   const merged = mergeReports(load.parts, period).report;
@@ -94,6 +94,27 @@ it('central de controle não recarrega nem esvazia o relatório; voltar do segun
   await act(async () => net.state?.('active'));
   expect(net.costs).toHaveBeenCalledTimes(2);
   expect(node.textContent).toBe('4');
+});
+
+it('resumo só das máquinas próprias conserva cache ao remontar e invalida credencial, endereço, conjunto e prazo', async () => {
+  net.costs.mockImplementation(() => Promise.resolve(cost('1d', 2)));
+  const show = (servers: Server[]) => render({ servers, period: '1d', summary: true });
+  const all = [a, b, server('guest', { invite: true }), server('off', { disabled: true }), server('temporary', { ephemeral: true })];
+  await show(all);
+  await act(async () => root.render(null));
+  await show(all);
+  expect(node.textContent).toBe('4');
+  expect(net.costs.mock.calls).toEqual([[a, '1d', false, true], [b, '1d', false, true]]);
+  const changed = { ...a, token: 'new-token', baseUrl: 'https://new.test' };
+  await show([changed, b]);
+  expect(net.costs).toHaveBeenCalledWith(changed, '1d', false, true);
+  await show([changed]);
+  expect(node.textContent).toBe('2');
+  await act(async () => root.render(null));
+  await act(async () => vi.advanceTimersByTimeAsync(60_001));
+  net.costs.mockClear();
+  await show([changed]);
+  expect(net.costs).toHaveBeenCalledTimes(1);
 });
 
 it('falha total não vira zeros, parcial nomeia causa e período incompatível não soma', async () => {

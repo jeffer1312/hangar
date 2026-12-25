@@ -64,7 +64,7 @@ export default function Maquinas() {
       <MachineGroup>
         <MachineRow title={m.sessao_adicionar_servidor()} action onPress={() => setAdding({ owner: active })} />
         {servers.length ? <MachineRow title={m.native_par_menu()} onPress={parear} /> : null}
-        {ready ? <UpdateAllMachines servers={todos} compact /> : null}
+        {ready ? <UpdateAllMachines servers={todos} /> : null}
       </MachineGroup>
       {adding ? <AddMachineSheet owner={adding.owner} onClose={closeAdd} onQr={() => { closeAdd(); router.push('/login' as never); }} /> : null}
       <PairAcceptSheet target={alvo} onClose={() => setAceite(null)} />

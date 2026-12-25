@@ -123,7 +123,6 @@ test('token novo apaga o cofre do servidor; evento igual ao antigo volta a valer
   created[0].trigger('vault', event);
   expect(useSessions.getState().vault.srv1?.requests[0]?.id).toBe('r1');
   useServers.setState({ servers: [{ ...useServers.getState().servers[0], token: 'new-token' }] });
-  useSessions.getState().refreshServers();
   expect(useSessions.getState().vault.srv1).toBeUndefined();
   await settle();
   created[0].trigger('vault', event);
@@ -160,7 +159,6 @@ test('integrations_approvals: guarda aprovações por servidor, ignora repetido/
 
   // Token novo apaga aprovações antigas; evento da conexão antiga é ignorado e da nova volta a valer.
   useServers.setState({ servers: [{ ...useServers.getState().servers[0], token: 'new-token' }] });
-  useSessions.getState().refreshServers();
   expect(useSessions.getState().integrationApprovals.srv1).toBeUndefined();
   await settle();
   created[0].trigger('integrations_approvals', event);
@@ -183,7 +181,6 @@ test('rascunhos de WhatsApp: evento guarda os pendentes, torto mantém o anterio
   created[0].trigger('whatsapp_outbox', '{"drafts":[]}');
   expect(useSessions.getState().whatsappOutbox.srv1?.drafts).toEqual([]);
   useServers.setState({ servers: [] });
-  useSessions.getState().refreshServers();
   expect(useSessions.getState().whatsappOutbox.srv1).toBeUndefined();
   release();
 });
@@ -578,7 +575,6 @@ describe('credencial de aparelho e rota do Connect', () => {
     expect(useServers.getState().servers).toHaveLength(1);
     expect(useServers.getState().aviso).toEqual({ tipo: 'token', label: server.label });
     expect(created).toHaveLength(0);
-    useSessions.getState().refreshServers();
     await settle();
     expect(created).toHaveLength(0);
 
@@ -620,7 +616,7 @@ test('dois retain() = um createEventSource; release dos dois = close() uma vez',
   expect(created[0].close).toHaveBeenCalledTimes(1);
 });
 
-test('um message com 2 sessões → order() com 2 slots ordenados como o front (aggregateSessions + sortSessions)', async () => {
+test('um message com 2 sessões → rows com as duas', async () => {
   useSessions.getState().retain();
   await settle();
   const es = created[0] as unknown as FakeES & { trigger: (t: string, d: string) => void };
@@ -629,12 +625,7 @@ test('um message com 2 sessões → order() com 2 slots ordenados como o front (
     { name: 'alpha', state: 'awaiting_input', jsonl: '/tmp/alpha.jsonl' },
   ]);
   es.trigger('sessions', payload);
-  const ordered = useSessions.getState().order();
-  expect(ordered).toHaveLength(2);
-  // sortSessions: awaiting_input primeiro, depois alfabético
-  expect(ordered.map((s) => s.name)).toEqual(['alpha', 'beta']);
-  // rows também deve ter 2
-  expect(useSessions.getState().rows).toHaveLength(2);
+  expect(useSessions.getState().rows.map((s) => s.name).sort()).toEqual(['alpha', 'beta']);
 });
 
 test('linha que não mudou mantém o mesmo objeto quando outra sessão do servidor muda', async () => {
@@ -748,7 +739,6 @@ test('fundo preserva lista e hidden; volta sincroniza uma vez com refs compartil
   expect(useSessions.getState().byServer[0].error).toBeNull();
   rel1();
   useSessions.getState().reconnect();
-  useSessions.getState().refreshServers();
   await settle();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(created).toHaveLength(1);
@@ -766,7 +756,6 @@ test('fundo preserva lista e hidden; volta sincroniza uma vez com refs compartil
 test('retain no fundo e retorno sem consumidores não conectam', async () => {
   useSessions.getState().setForeground(false);
   const rel = useSessions.getState().retain();
-  useSessions.getState().refreshServers();
   await settle();
   expect(fetchMock).not.toHaveBeenCalled();
   expect(created).toHaveLength(0);
@@ -1428,7 +1417,7 @@ describe('recusas e recuperação da lista', () => {
     rel();
   });
 
-  test.each(['refresh', 'recovered'])('403 é liberado por %s sem reabrir saudável nem antecipar outro prazo', async (action) => {
+  test('403 é liberado quando a máquina volta, sem reabrir saudável nem antecipar outro prazo', async () => {
     const first = useServers.getState().servers[0];
     const third = { ...second, id: 'srv3', baseUrl: 'http://localhost:8767' };
     useServers.setState({ servers: [first, second, third] });
@@ -1436,13 +1425,8 @@ describe('recusas e recuperação da lista', () => {
     fetchMock.mockImplementation(async (url: string) => response([], url.includes('8766') ? 403 : 200));
     const rel = useSessions.getState().retain();
     await settle();
-    if (action === 'recovered') {
-      registrarFalha(second.id);
-      registrarSucesso(second.id);
-    } else {
-      retentarAgora(second.id);
-      useSessions.getState().refreshServers();
-    }
+    registrarFalha(second.id);
+    registrarSucesso(second.id);
     await settle();
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('8766'))).toHaveLength(2);
     expect(created[0].close).not.toHaveBeenCalled();

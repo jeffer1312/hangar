@@ -122,11 +122,8 @@ export function usePanePoll(name: string, server: Server | null, lines = 200) {
     const subscription = AppState.addEventListener('change', (state) => p.setActive(state !== 'background'));
     p.start();
     return () => { p.stop(); subscription.remove(); poller.current = undefined; };
-    // `lines` não reinicia o laço de propósito (setLines abaixo) — porte do untrack da barra.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // `lines` não reinicia o laço de propósito (quem chama usa o setLines devolvido) — porte do untrack da barra.
   }, [name, server]);
-
-  useEffect(() => { poller.current?.setLines(lines); }, [lines]);
 
   const setAtBottom = useCallback((v: boolean) => poller.current?.setAtBottom(v), []);
   const setLines = useCallback((v: number) => poller.current?.setLines(v), []);

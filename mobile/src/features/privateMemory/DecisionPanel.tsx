@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 import { setStringAsync } from 'expo-clipboard';
 import {
   mayKeepRevision, verifiedRevision, decisionRevision, expireTeam, teamAccount, teamDraft, teamRole,
-  type DecisionContent, type MemoryNote, type projectMemory, type TeamDecision, type TeamDraft, type TeamRegistry, type TeamRequest, type TeamStatus,
+  type DecisionContent, type MemoryNote, type TeamBinding, type TeamDecision, type TeamDraft, type TeamRegistry, type TeamRequest, type TeamStatus,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { PickerRow, PlainRow } from '../dream/rows';
@@ -11,7 +11,7 @@ import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines
 
 type Props = {
   seed: MemoryNote | null;
-  api: Pick<ReturnType<typeof projectMemory>, 'team'>;
+  api: { team: (request: TeamRequest, binding: TeamBinding | null) => Promise<TeamStatus> };
   busy: boolean;
   request: (action: () => Promise<void>) => Promise<void>;
   onBack: () => void;

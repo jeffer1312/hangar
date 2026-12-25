@@ -39,11 +39,6 @@ vi.mock('../../ui/Sheet', () => ({
       createElement('button', { 'aria-label': 'dismiss-sheet', disabled: dismissible === false, onClick: () => { setVisible(false); onDismiss?.(); } }));
   }),
 }));
-vi.mock('@hangar/core/src/paraglide/messages', async original => ({
-  ...await original<typeof import('@hangar/core/src/paraglide/messages')>(),
-  mobile_accounts_claude_invalid_url: () => 'Link de autorização inválido.',
-  mobile_accounts_claude_invalid_code: () => 'Código inválido.',
-}));
 vi.mock('react-native', async original => ({
   ...await original<typeof import('react-native')>(),
   Alert: { alert: calls.alert },
@@ -644,14 +639,14 @@ describe('ClaudeAccountLogin', () => {
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
     await click(container, m.contas_login_abrir()); await click(container, m.contas_login_copiar_link());
     expect(calls.open).not.toHaveBeenCalled(); expect(calls.copy).not.toHaveBeenCalled();
-    expect(container.textContent).toContain('Link de autorização inválido.');
+    expect(container.textContent).toContain(m.mobile_accounts_claude_invalid_url());
   });
 
   it.each(['abc\nxyz', 'abc\rxyz', 'abc\0xyz', 'a'.repeat(4097), '   '])('recusa código inválido sem POST (%#)', async value => {
     const { root, container } = mount();
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server, label: 'work', onComplete: vi.fn(), onClose: vi.fn() })));
     await input(container, value); await click(container, m.contas_confirmar_codigo());
-    expect(calls.code).not.toHaveBeenCalled(); expect(container.textContent).toContain('Código inválido.');
+    expect(calls.code).not.toHaveBeenCalled(); expect(container.textContent).toContain(m.mobile_accounts_claude_invalid_code());
   });
 
   it('código em voo bloqueia swipe e segundo envio, e falha mantém código para leitura manual', async () => {

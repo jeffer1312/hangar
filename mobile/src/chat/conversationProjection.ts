@@ -162,7 +162,7 @@ function sameRow(a: MessageRow, b: MessageRow, results: Map<string, ChatEvent>, 
   if (a.type === 'page') return b.type === 'page' && a.ev === b.ev
     && results.get(a.ev.tool_use_id ?? '') === before.get(a.ev.tool_use_id ?? '');
   if (a.type === 'agents') return b.type === 'agents' && a.parts.length === b.parts.length && a.parts.every((ev, i) => ev === b.parts[i]) && sameCalls(a.calls, b.calls);
-  return b.type === 'fold' && a.source === b.source && a.parts.length === b.parts.length
+  return b.type === 'fold' && a.parts.length === b.parts.length
     && a.parts.every((ev, i) => ev === b.parts[i]
       && results.get(ev.tool_use_id ?? '') === before.get(ev.tool_use_id ?? ''));
 }
@@ -213,7 +213,7 @@ export function projectConversation(before: ConversationProjection | null, input
   };
   // Só o trecho da cauda exclusivo desta chamada pode crescer sem copiar seus recipientes.
   let editableFold: MessageRow | undefined;
-  const addFold = (ev: ChatEvent, id: string, source: 'tool' | 'group' | 'pensamento', extend: boolean) => {
+  const addFold = (ev: ChatEvent, id: string, extend: boolean) => {
     const index = rows.length - 1;
     let last = rows[index];
     if (last?.type === 'fold' && (input.merge || extend)) {
@@ -227,7 +227,7 @@ export function projectConversation(before: ConversationProjection | null, input
       remember(ev, index);
       return index;
     }
-    editableFold = { type: 'fold', id: `f-${id}`, parts: [ev], ...(!input.merge && { source }), summary: appendFoldSummary(undefined, [ev], resultOf(next.results)), resultOf: resultOf(next.results) };
+    editableFold = { type: 'fold', id: `f-${id}`, parts: [ev], summary: appendFoldSummary(undefined, [ev], resultOf(next.results)), resultOf: resultOf(next.results) };
     rows.push(editableFold);
     remember(ev, rows.length - 1);
     return rows.length - 1;
@@ -267,11 +267,11 @@ export function projectConversation(before: ConversationProjection | null, input
     const g = next.group;
     if (kind === 'work') {
       next.group = emptyGroup();
-      addFold(ev, `w-${ev.id}`, 'group', false);
+      addFold(ev, `w-${ev.id}`, false);
     } else if ((kind === 'thinking' && !isProgressUpdate(ev)) || (g.mode === 'thought' && kind === 'tool_use' && !batch
       && !isHtmlRenderTool(ev.tool_name) && entraNoPensamento(input.pref, ev.tool_name))) {
       const extend = g.mode === 'thought';
-      addFold(ev, extend ? `p-${g.first}` : `p-${ev.id}`, 'pensamento', extend);
+      addFold(ev, extend ? `p-${g.first}` : `p-${ev.id}`, extend);
       if (!extend) g.first = ev.id;
       g.mode = 'thought';
       g.count = 0;
@@ -293,7 +293,7 @@ export function projectConversation(before: ConversationProjection | null, input
             failures: left.failures + right.failures, memories: left.memories + right.memories, live: new Set([...left.live, ...right.live]),
             summarized: left.summarized || right.summarized,
           };
-          const row: MessageRow = { type: 'fold', id: `f-g-${g.first}`, source: 'group',
+          const row: MessageRow = { type: 'fold', id: `f-g-${g.first}`,
             parts: [...first.parts, ...second.parts, ev],
             summary: accumulateFoldSummary(summary, [ev], resultOf(next.results)), resultOf: resultOf(next.results) };
           rows.splice(rows.length - 2, 2, row);
@@ -301,7 +301,7 @@ export function projectConversation(before: ConversationProjection | null, input
           for (const part of row.parts) remember(part, rows.length - 1);
         }
       } else {
-        const index = addFold(ev, g.count >= groupMin ? `g-${g.first}` : ev.id, g.count >= groupMin ? 'group' : 'tool', extend && g.count > groupMin);
+        const index = addFold(ev, g.count >= groupMin ? `g-${g.first}` : ev.id, extend && g.count > groupMin);
         if (input.merge && !everyRun && g.count === 3 && rows[index].id === `f-${g.first}`) {
           rows[index].id = `f-g-${g.first}`;
         }
@@ -313,7 +313,7 @@ export function projectConversation(before: ConversationProjection | null, input
       if (page) {
         rows.push({ type: 'page', id: `p-${ev.id}`, ev, page });
         remember(ev, rows.length - 1);
-      } else addFold(ev, ev.id, 'tool', false);
+      } else addFold(ev, ev.id, false);
     } else {
       next.group = emptyGroup();
       rows.push({ type: 'event', id: ev.id, ev, ...(ev.orq && { dayTs }) });

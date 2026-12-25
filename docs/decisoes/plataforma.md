@@ -5889,7 +5889,7 @@ os dois é o pai de `0626ed24c`.
 
 ### Visão resumida da tela inicial (`?view=summary`)
 
-O card de uso da tela inicial (web, app e nativo) lê só `totals`, `by_day`, `by_model`,
+O card de uso da tela inicial (web e nativo) e a gaveta do app leem só `totals`, `by_day`, `by_model`,
 `sem_tarifa`, `applied` e `usd_brl`; o relatório inteiro tinha ~1 MB, quase todo `combos`.
 O detalhamento por projeto da Central (nativo, API 39) lê também `by_source`, `by_project` e
 `anterior`, que são pequenos. `GET /api/costs?view=summary` monta só esses nove campos pelas

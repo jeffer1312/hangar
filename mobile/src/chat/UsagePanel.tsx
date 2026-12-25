@@ -19,7 +19,6 @@ interface Props {
   serverId: string;
   name: string;
   onOpenLimits: () => void;
-  showTitle?: boolean;
 }
 
 const clamp = (n: number) => Math.min(100, Math.max(0, n));
@@ -32,7 +31,7 @@ const ROOM = { calm: m.usage_room_calm, near: m.usage_room_near, full: m.usage_r
 const QUOTA = { '5h': m.usage_quota_5h, '7d': m.usage_quota_7d, '30d': m.usage_quota_30d };
 
 // Lê só o que o SSE já trouxe; sem dado, mostra o vazio.
-export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: Props) {
+export function UsagePanel({ serverId, name, onOpenLimits }: Props) {
   const { theme } = useUnistyles();
   const chat = chatStore(serverId, name);
   const statusLine = chat.use((s) => s.statusLine);
@@ -64,8 +63,6 @@ export function UsagePanel({ serverId, name, onOpenLimits, showTitle = true }: P
 
   return (
       <ScrollView contentContainerStyle={styles.inner} nestedScrollEnabled accessibilityLabel={m.uso_aria()}>
-        {showTitle ? <Text style={styles.title} accessibilityRole="header">{m.uso_titulo()}</Text> : null}
-
         {empty ? <Text style={styles.sub}>{m.uso_vazio()}</Text> : null}
 
         {f && hasCtx ? <ContextCard status={f} serverId={serverId} editable={editable} /> : null}
@@ -168,7 +165,6 @@ function QuotaTile({ quota }: { quota: UsageWindow }) {
 
 const styles = StyleSheet.create((theme) => ({
   inner: { paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[1], paddingBottom: theme.base.space[6], gap: theme.base.space[3] },
-  title: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   grow: { flex: 1, minWidth: 0 },
   sub: { fontSize: theme.base.text.xs, lineHeight: 19, color: theme.tokens.text.secondary },
   small: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },

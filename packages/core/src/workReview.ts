@@ -141,9 +141,6 @@ const attempt = <T>(read: () => T): T | null => {
   try { return read(); } catch (e) { if (e instanceof Bad) return null; throw e; }
 };
 
-/** Revisão como o servidor manda; forma errada = `null`. */
-export function parseWorkReview(raw: unknown): WorkReview | null { return attempt(() => review(raw)); }
-
 export function parseWorkReviewResponse(raw: unknown): WorkReviewResponse | null {
   return attempt((): WorkReviewResponse => {
     const o = obj(raw);

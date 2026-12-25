@@ -113,19 +113,16 @@ export const SessionSettingsButton = memo(function SessionSettingsButton({ serve
     // Antes de a lista chegar, "sem níveis" é palpite: a folha abre e a barra decide depois da leitura.
     if (!openRequest?.n || (openRequest.which === 'effort' && own === 'antigravity')) return;
     openAt(openRequest.which === 'usage' ? 'usage' : openRequest.which === 'mode' || openRequest.which === 'account' ? 'session' : 'model');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest?.n]);
   useEffect(() => {
     if (!open) return;
     void model.load();
     if (isCodex && headless) void approval.load();
     // Só ao abrir: recarregar a cada statusline nova piscaria a lista aberta.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   useEffect(() => {
     if (open) void effort.load();
     // Os níveis acompanham o modelo, sem reler a cada atualização de tokens.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, model.model]);
   const plan = permission.current === 'plan';
   const icon = permission.current
@@ -247,21 +244,19 @@ export const SessionSettingsButton = memo(function SessionSettingsButton({ serve
             footer={shownTab === PICKER_PROVIDERS ? null : footer} /> : tab === 'session' ? <SessionSettingsContent cards>
             {accountCard}{modeCard}{approvalCard}<FastControl fast={fast} order={3} />
           </SessionSettingsContent>
-            : <UsagePanel serverId={serverId} name={name} showTitle={false}
+            : <UsagePanel serverId={serverId} name={name}
               onOpenLimits={() => navigateAfterClose(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}/codex-limits`)} />}
       </SessionSettingsFrame>
     </Sheet>} />;
 });
 
-type ModelView = Pick<ReturnType<typeof useModelControl>, 'display' | 'items' | 'select'> &
-  Partial<Pick<ReturnType<typeof useModelControl>, 'failed' | 'loading' | 'error' | 'notice' | 'load' | 'refresh'>>;
 export type FastView = Pick<ReturnType<typeof useServiceTierControl>, 'tier' | 'available' | 'choose'> &
   Partial<Pick<ReturnType<typeof useServiceTierControl>, 'hidden' | 'fast' | 'ultrafast' | 'loading' | 'applying' | 'error' | 'notice' | 'load'>>;
 
 // A criação entrega escolhas locais; só o controlador do chat conhece uma sessão viva.
 export function SessionSettingsControl({ onOpen, model, effort, fast, plan = false, icon, glyph, leading, modeText, panel, tourAnchor }: {
   onOpen: () => void;
-  model: Pick<ModelView, 'display' | 'failed'>; effort: Pick<EffortView, 'hidden' | 'value'>; fast: Pick<FastView, 'tier'>;
+  model: Pick<ReturnType<typeof useModelControl>, 'display'> & Partial<Pick<ReturnType<typeof useModelControl>, 'failed'>>; effort: Pick<EffortView, 'hidden' | 'value'>; fast: Pick<FastView, 'tier'>;
   // `glyph`: o chip mostra só ele e a seta; modelo e esforço seguem no valor lido e no painel.
   // `leading`: vem antes do modelo e do esforço, como o logo do agente na pílula do PC.
   plan?: boolean; icon?: IconName; glyph?: ReactNode; leading?: ReactNode; modeText?: string | null;

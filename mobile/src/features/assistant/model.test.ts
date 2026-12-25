@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
 import type { AssistantPending } from '@hangar/core';
-import { applyAssistantEvent, mergeAssistantPendings, ownerOpenCards, setAssistantCounts, useAssistantLive, useAssistantSnapshot } from './model';
+import { applyAssistantEvent, mergeAssistantPendings, ownerUnseenCards, setAssistantCounts, useAssistantLive, useAssistantSnapshot } from './model';
 
 beforeEach(() => useAssistantLive.setState({ byServer: {} }));
 
@@ -25,9 +25,9 @@ it('a contagem do botão é só a da dona, não a soma das máquinas', () => {
   applyAssistantEvent('casa', JSON.stringify({ messages_changed: false, open_cards: 1 }));
   applyAssistantEvent('trabalho', JSON.stringify({ messages_changed: false, open_cards: 3 }));
   const { byServer } = useAssistantLive.getState();
-  expect(ownerOpenCards(byServer, 'casa')).toBe(1);
-  expect(ownerOpenCards(byServer, 'vps')).toBe(0);
-  expect(ownerOpenCards(byServer, null)).toBe(0);
+  expect(ownerUnseenCards(byServer, 'casa')).toBe(1);
+  expect(ownerUnseenCards(byServer, 'vps')).toBe(0);
+  expect(ownerUnseenCards(byServer, null)).toBe(0);
 });
 
 it('a leitura atrasada não desfaz a pendência gravada depois; a igual mantém o mesmo objeto', () => {

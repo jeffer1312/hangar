@@ -432,7 +432,6 @@ const styles = StyleSheet.create((theme) => ({
   lead: { width: 36, alignItems: 'center', paddingTop: 1 },
   leadSmall: { width: 24, paddingTop: 0 },
   col: { flex: 1, gap: theme.base.space[0.5], minWidth: 0 },
-  linha: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], minWidth: 0 },
   nome: { fontSize: theme.base.text.base, lineHeight: 22, fontWeight: theme.base.weight.normal, flexShrink: 1 },
   nomeForte: { fontWeight: theme.base.weight.medium },
   // Quem empurra o tempo para a direita é o espaço da linha, que a pessoa pode tirar no editor.
@@ -440,7 +439,6 @@ const styles = StyleSheet.create((theme) => ({
   sub: { fontSize: theme.base.text.sm, lineHeight: 20 },
   // Na coluna ele já cabe; posto numa linha com outras peças, é o resumo que encolhe.
   subShrink: { flexShrink: 1 },
-  metaRow: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
   engine: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minWidth: 0, flexShrink: 0 },
   engineText: { fontWeight: theme.base.weight.semibold, flexShrink: 0 },
   metaRest: { flexShrink: 1 },

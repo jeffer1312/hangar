@@ -35,14 +35,6 @@ export function MachineSheetHeading({ title, onClose }: { title: string; onClose
   </View>;
 }
 
-export function ConnectionDot({ label, loaded, error }: { label: string; loaded: boolean; error?: string | null }) {
-  const { theme } = useUnistyles();
-  const c = useSettingsColors();
-  const status = error ? error === 'offline' ? m.mobile_machines_offline() : error : loaded ? m.mobile_machines_connected() : '';
-  return <View accessible accessibilityLabel={status ? `${label}, ${status}` : label}
-    style={{ width: 8, height: 8, borderRadius: theme.base.radius.full, backgroundColor: error ? theme.tokens.status.error : loaded ? theme.tokens.status.success : c.faint }} />;
-}
-
 export function Field({ label, ...props }: TextInputProps & { label: string }) {
   const c = useSettingsColors();
   return <View style={styles.field}>

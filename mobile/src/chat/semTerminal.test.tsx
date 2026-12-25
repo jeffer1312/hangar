@@ -72,7 +72,7 @@ vi.mock('./queueDelivery', async (original) => ({
 const realFirstInput = vi.hoisted(() => ({ enabled: false, send: vi.fn(), steer: vi.fn(), history: vi.fn(), transcribe: vi.fn(), relimpar: vi.fn(),
   upload: vi.fn(async (): Promise<{ path: string; media?: 'pending'; media_id?: string }> => ({ path: '/up/sess/ditado-1.m4a' })),
   media: vi.fn(async (): Promise<{ frames: string[]; transcript: string } | null> => null) }));
-const voiceInput = vi.hoisted(() => ({ recording: false, simulateRecorder: false, delayStop: false, stop: vi.fn(),
+const voiceInput = vi.hoisted(() => ({ simulateRecorder: false, delayStop: false, stop: vi.fn(),
   startPending: null as Promise<void> | null, startError: null as Error | null, stopWithoutResult: false,
   stopPending: null as Promise<void> | null, finishStop: null as null | (() => void), finished: null as Promise<void> | null,
   onFim: null as null | ((file: File, reason: MotivoFim, uri: string) => Promise<void>),
@@ -141,17 +141,16 @@ vi.mock('../features/create/CreateSessionSheet', () => ({ CreateSessionSheet: ({
   createElement('div', { 'data-create': layout }, createElement('button', { 'aria-label': 'comum_cancelar', onClick: onClose })) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../ui/HangarMark', () => ({ HangarMark: () => null }));
-const sheetEvents = vi.hoisted(() => ({ presented: undefined as (() => void) | undefined, dismissed: undefined as (() => void) | undefined }));
-vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: forwardRef(function NativeSheet({ children, onDidPresent, onDidDismiss }: {
-  children: ReactNode; onDidPresent?: () => void; onDidDismiss?: () => void;
+const sheetEvents = vi.hoisted(() => ({ dismissed: undefined as (() => void) | undefined }));
+vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: forwardRef(function NativeSheet({ children, onDidDismiss }: {
+  children: ReactNode; onDidDismiss?: () => void;
 }, ref) {
   const [visible, setVisible] = useState(false);
-  const events = useRef({ onDidPresent, onDidDismiss });
-  events.current = { onDidPresent, onDidDismiss };
+  const events = useRef({ onDidDismiss });
+  events.current = { onDidDismiss };
   useImperativeHandle(ref, () => ({
     present: async () => {
       setVisible(true);
-      sheetEvents.presented = () => events.current.onDidPresent?.();
       sheetEvents.dismissed = () => { setVisible(false); events.current.onDidDismiss?.(); };
     },
     dismiss: async () => { setVisible(false); },
@@ -173,7 +172,7 @@ vi.mock('../ui/AnchoredPanel', () => ({ AnchoredPanel: ({ open, onDismissed, onC
 vi.mock('../ui/AttachSheet', () => ({ AttachSheet: ({ open, sendToGroup }: {
   open: boolean; sendToGroup?: { onPress: () => void };
 }) => open && sendToGroup ? createElement('button', { 'aria-label': 'send-to-group', onClick: sendToGroup.onPress }) : null }));
-vi.mock('../features/usage/HomeUsageCard', () => ({ HomeUsageCard: () => null, TextTabs: () => null }));
+vi.mock('../features/usage/HomeUsageCard', () => ({ TextTabs: () => null }));
 vi.mock('./ContextRing', () => ({ ContextRing: () => null }));
 // Cada chave devolve o próprio nome, como nos outros testes de componente do app.
 vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({
@@ -276,7 +275,7 @@ vi.mock('../features/ditado/useDitado', () => ({ useDitado: (callbacks: {
     voiceInput.finished = callbacks.onFim(new File(['audio'], 'ditado.m4a', { type: 'audio/m4a' }), reason, 'file:///cache/ditado.m4a');
   };
   voiceInput.finishRecording = finishRecording;
-  return { gravando: voiceInput.recording || recording, rms: 0,
+  return { gravando: recording, rms: 0,
     iniciar: async () => {
       if (voiceInput.startPending) await voiceInput.startPending;
       if (voiceInput.startError) throw voiceInput.startError;
@@ -1790,12 +1789,10 @@ describe('Orientar texto do composer com os stores reais', () => {
     realFirstInput.steer.mockReset().mockResolvedValue({ ok: true });
     realFirstInput.send.mockReset().mockResolvedValue(undefined);
     useServers.getState().activeId = 's2';
-    voiceInput.recording = false;
     firstInput.attempt = null;
     chatStore('s1', 'sess').use.setState({ stateEvent: { session: 'sess', state: 'working' } });
   });
   afterEach(() => {
-    voiceInput.recording = false;
     setDictationInFlight('s1', 'sess', 'steer-voice', false);
     _resetChatsForTests();
   });
@@ -2010,7 +2007,6 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
     realFirstInput.upload.mockReset().mockResolvedValue({ path: answer.path });
     realFirstInput.transcribe.mockReset().mockResolvedValue(answer);
     voiceInput.simulateRecorder = true;
-    voiceInput.recording = false;
     voiceInput.delayStop = false;
     voiceInput.stopPending = null;
     voiceInput.finishStop = null;
