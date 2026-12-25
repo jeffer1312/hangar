@@ -45,11 +45,6 @@ pub struct Service {
 }
 impl Service {
     /// Costura para servidor isolado, sem inicializar produtores, sessões ou hooks da máquina.
-    pub fn with_engine(engine: Arc<Engine>, dispatch: DispatchHandle) -> Self {
-        let service = Self::from_engine(engine);
-        let _ = service.dispatch.set(dispatch);
-        service
-    }
     pub fn from_engine(engine: Arc<Engine>) -> Self {
         Self {
             engine: OnceCell::new_with(Some(engine)),

@@ -310,7 +310,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   é o único que compila e instala; os passos rodam em faixas paralelas (`git config
   hangar.verificarProcessos`, padrão 4; `1` = em fila). Um passo que passou
   fica gravado para a árvore, e a rodada seguinte só repete o que falta. O Node é o do `.node-version`
-  da árvore verificada, o mesmo do CI: com o `fnm` instalado, o script e o `ci-gates.sh` trocam sozinhos; sem
+  da árvore verificada, o mesmo do CI: com o `fnm` instalado, o script troca sozinho; sem
   ele, o aviso diz que front e mobile podem falhar por isso. Evidência em
   [Verificação local em paralelo](#verificação-local-em-paralelo-09102026).
 - **A verificação não compila sem memória, nem as duas versões do `hangar_server` juntas.** A

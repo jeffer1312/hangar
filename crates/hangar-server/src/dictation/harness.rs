@@ -126,13 +126,13 @@ async fn organize_before_deadline(
         );
     }
     let raw = original.raw.trim();
-    let output = match run_with_budget(
+    let output = match run_prompt_until(
         state,
         &context,
         model,
-        style,
+        None,
+        &prompts::with_references(style, original.recent_messages.as_deref()),
         raw,
-        original.recent_messages.as_deref(),
         deadline,
     )
     .await
@@ -166,47 +166,6 @@ async fn organize_before_deadline(
         estilo_aplicado: applied.into(),
         ..original
     }
-}
-
-pub async fn run(
-    state: &AppState,
-    context: &Context,
-    model: &str,
-    style: DictationStyle,
-    raw: &str,
-    references: Option<&[ReferenceMessage]>,
-) -> Result<String, &'static str> {
-    run_with_budget(
-        state,
-        context,
-        model,
-        style,
-        raw,
-        references,
-        tokio::time::Instant::now() + style.timeout(),
-    )
-    .await
-}
-
-async fn run_with_budget(
-    state: &AppState,
-    context: &Context,
-    model: &str,
-    style: DictationStyle,
-    raw: &str,
-    references: Option<&[ReferenceMessage]>,
-    deadline: tokio::time::Instant,
-) -> Result<String, &'static str> {
-    run_prompt_until(
-        state,
-        context,
-        model,
-        None,
-        &prompts::with_references(style, references),
-        raw,
-        deadline,
-    )
-    .await
 }
 
 /// O mesmo executor com outro prompt de sistema; quem chama confere a saída (sem `guards::validate`,

@@ -1506,24 +1506,25 @@ fn h48_h53_guard_matches_the_python_captures_and_bars_tmux_exe() {
     }
 }
 
-/// As capturas `preview__concurrent-8-*` (8 processos da mesma mensagem
-/// ao mesmo tempo, 20 vezes, na ordem de largada de cada repetição) repetidas com processos de
-/// verdade: cada processo sai 0 calado, o sidecar final é o da captura (`ts` por presença) e ao lado
-/// dele só fica a trava (os temporários com pid não sobram).
+/// 8 processos de verdade da mesma mensagem ao mesmo tempo, 20 vezes largando em ordem e 20
+/// embaralhados: cada um sai 0 calado, o sidecar final tem todos os pedaços em ordem (`ts` por
+/// presença) e ao lado dele só fica a trava (os temporários com pid não sobram).
 #[test]
-fn h17_h21_concurrent_preview_processes_match_the_captures() {
-    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../hangar-agent-hooks/tests/fixtures/contract");
-    for name in ["preview__concurrent-8-in-order", "preview__concurrent-8-shuffled"] {
-        let fixture: Value = serde_json::from_slice(&std::fs::read(format!("{fixtures}/{name}.json")).unwrap()).unwrap();
+fn h17_h21_concurrent_preview_processes_keep_every_part_in_order() {
+    let parts: serde_json::Map<String, Value> = (0..8).map(|i| (i.to_string(), json!(format!("[{i}]")))).collect();
+    let want = json!({"text": "[0][1][2][3][4][5][6][7]", "ts": null, "message_id": "msg_01", "parts": parts});
+    for shuffled in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("cfg");
         std::fs::create_dir_all(&config).unwrap();
         let sidecar = config.join(".hangar-preview/abc.json");
-        for run in fixture["runs"].as_array().unwrap() {
+        for rep in 0..20u64 {
+            let mut order: Vec<u64> = (0..8).collect();
+            // Embaralhamento determinístico por repetição.
+            if shuffled { order.sort_by_key(|i| (i + 1) * (rep % 9 + 2) % 11); }
             let _ = std::fs::remove_file(&sidecar);
             let mut children = Vec::new();
-            for index in run["start_order"].as_array().unwrap() {
-                let index = index.as_u64().unwrap();
+            for index in order {
                 let child = Command::new(env!("CARGO_BIN_EXE_hangar-server"))
                     .arg("preview-hook").env_clear().env("HOME", root.path()).env("USERPROFILE", root.path())
                     .env("CLAUDE_CONFIG_DIR", &config).env("PATH", "")
@@ -1540,18 +1541,16 @@ fn h17_h21_concurrent_preview_processes_match_the_captures() {
             }
             for (index, child) in children {
                 let out = child.wait_with_output().unwrap();
-                assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(), "{name} {index}: {out:?}");
+                assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(), "embaralhado={shuffled} {index}: {out:?}");
             }
             let mut got: Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
-            let mut want = run["sidecar"].clone();
             assert!(got["ts"].is_number());
             got["ts"] = Value::Null;
-            want["ts"] = Value::Null;
-            assert_eq!(got, want, "{name} rep {}", run["rep"]);
+            assert_eq!(got, want, "embaralhado={shuffled} rep {rep}");
             let mut others: Vec<String> = std::fs::read_dir(sidecar.parent().unwrap()).unwrap().flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "abc.json").collect();
             others.sort();
-            assert_eq!(serde_json::json!(others), run["other_files"], "{name} rep {}", run["rep"]);
+            assert_eq!(others, ["abc.lock"], "embaralhado={shuffled} rep {rep}");
         }
     }
 }

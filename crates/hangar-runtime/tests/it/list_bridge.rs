@@ -73,37 +73,3 @@ async fn claude_only_round_demotes() {
     }).await.expect("o marcador é regravado idle");
     assert_eq!(rewritten["ts"], marker["ts"]);
 }
-
-fn peak_rss_kb() -> u64 {
-    std::fs::read_to_string("/proc/self/status").unwrap().lines()
-        .find_map(|l| l.strip_prefix("VmHWM:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok()).unwrap_or(0)
-}
-
-/// Medida do tique com 20 sessões paradas (marcador `idle`, transcript de 200 linhas): rodar em
-/// release com `--ignored --nocapture`. O multiplexador de mentira responde na hora.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore]
-async fn measure_tick_20_sessions() {
-    let dir = tempfile::tempdir().unwrap();
-    let bridge = bridge_with_sessions(dir.path(), 20, ("idle", -60.0)).await;
-    let first = bridge.produce(&Default::default()).await.unwrap();
-    assert!(first.rows.iter().all(|r| r.problema.is_none()));
-    assert_eq!(first.rows.len(), 20);
-    let rss0 = peak_rss_kb();
-    let cpu = |s: &str| -> f64 { let f: Vec<&str> = s.rsplit(')').next().unwrap().split_whitespace().collect();
-        (11..=14).map(|i| f[i].parse::<f64>().unwrap()).sum::<f64>() / 100.0 };
-    let cpu0 = cpu(&std::fs::read_to_string("/proc/self/stat").unwrap());
-    let t0 = std::time::Instant::now();
-    let n = 300;
-    for i in 0..n {
-        bridge.invalidate();
-        let input = hangar_runtime::list::bridge::ProduceFacts { owner_clients: i % 2 };
-        let p = bridge.produce(&input).await.unwrap();
-        assert_eq!(p.rows.len(), 20);
-    }
-    let wall = t0.elapsed().as_secs_f64() / n as f64;
-    let cpu_tick = (cpu(&std::fs::read_to_string("/proc/self/stat").unwrap()) - cpu0) / n as f64;
-    println!("tique (20 sessões): parede {:.2} ms, CPU (com filhos) {:.2} ms, pico RSS {} → {} kB",
-        wall * 1e3, cpu_tick * 1e3, rss0, peak_rss_kb());
-}
-

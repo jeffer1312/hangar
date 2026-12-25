@@ -135,7 +135,6 @@ def main() -> None:
                     str(AQUI / "icon-maskable-512.png")], check=True)
 
     # ---- empacotamento de Electron e app nativo
-    png("icon.svg", "electron-icon-512.png", 512)
     gerar_ico("icon.ico", (16, 24, 32, 48, 64, 128, 256))
     gerar_icns()
 
@@ -151,14 +150,6 @@ def main() -> None:
     escrever("_gh.svg", cena("g", 1280, 640, TINTA_ESCURA, BRANCO, "#F2F2F2", 0.95))
     png("_gh.svg", "github-social-1280x640.png", 1280, 640)
     png("_avatar.svg", "github-avatar-460.png", 460)
-
-    # ---- site: og:image
-    escrever("_og.svg", cena("o", 1200, 630, TINTA_ESCURA, BRANCO, "#F2F2F2", 0.95))
-    png("_og.svg", "og-1200x630.png", 1200, 630)
-
-    # ---- README: lockup rasterizado nas duas tintas
-    png("logo-lockup-dark.svg", "logo-lockup-dark.png", 1000, 260)
-    png("logo-lockup-light.svg", "logo-lockup-light.png", 1000, 260)
 
     # ---- uma fonte para os icones de todos os clientes
     raiz = AQUI.parent.parent

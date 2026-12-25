@@ -14,7 +14,6 @@ from pathlib import Path
 ARQUIVOS = {
     "vitrine-desktop.jsonl": "vitrine.jsonl",
     "sem-plugins-desktop.jsonl": "sem-plugins.jsonl",
-    "sem-vitrine-desktop.jsonl": "sem-vitrine.jsonl",
 }
 AVISOS = {"ui_panes", "ui_invalidate", "ui_toast", "ui_status"}
 

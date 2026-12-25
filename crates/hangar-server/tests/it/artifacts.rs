@@ -154,7 +154,6 @@ async fn artifacts_isolated_api_proof() {
         {"id":"demo-chart","url":"https://claude.ai/artifact/demo-chart","title":"Gráfico atualizado","version":"demo-v2"},
         {"id":"123e4567-e89b-12d3-a456-426614174000","url":"https://claude.ai/code/artifact/123e4567-e89b-12d3-a456-426614174000","title":"Página do modelo","version":"template-v1"}]})
     );
-    println!("API isolada: HTTP {status}; {body}");
     assert_eq!(scene.request("s", None, "").await.0, StatusCode::FORBIDDEN);
     assert_eq!(scene.get("missing").await.0, StatusCode::NOT_FOUND);
 }
@@ -442,12 +441,6 @@ async fn artifacts_rewrite_of_indexed_middle_followed_by_append_invalidates_pref
     }
     assert_eq!(scene.items().await[0]["title"], "Mudado");
     assert_eq!(scene.items().await[0]["title"], "Mudado");
-    println!(
-        "Reescrita seguida de acréscimo: prefixo P={} bytes; arquivo novo F={} bytes; custo lógico esperado P+F={} bytes",
-        original.len(),
-        rewritten.len(),
-        original.len() + rewritten.len()
-    );
 }
 
 #[tokio::test]

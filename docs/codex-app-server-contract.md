@@ -256,9 +256,8 @@ nome diferente conforme a camada** (rollout on-disk vs protocolo JSON-RPC). Isso
 importante: `transcript.py`/parser de rollout do backend precisa de um mapeamento
 próprio, não pode reusar tipos do app-server diretamente.
 
-Fixture completa (12 linhas, anonimizada só pelo fato de rodar em `/tmp` com prompt
-inócuo) salva em
-`backend/tests/fixtures/codex/rollout_sample.jsonl`.
+A captura completa está embutida no caso `real_codex_rollout_sample` de
+`backend/tests/fixtures/contract/stats/cases.json`.
 
 ## Fallback: `codex exec --json`
 

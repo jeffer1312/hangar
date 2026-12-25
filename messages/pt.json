@@ -5744,7 +5744,6 @@
   "native_term_missing": "Sessão não encontrada neste servidor.",
   "native_term_opening_shell": "Abrindo Shell…",
   "native_term_shell_error": "O servidor não informou o nome do Shell.",
-  "native_term_fixture_error": "Não consegui carregar a demonstração do terminal.",
   "native_term_shortcut_close": "Fechar o terminal do atalho {label}",
   "native_term_shortcut_exit": "saiu com {code}",
   "native_term_shortcut_ended": "encerrado",

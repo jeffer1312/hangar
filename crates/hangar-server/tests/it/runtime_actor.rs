@@ -3736,10 +3736,9 @@ async fn confirm_poll_does_not_starve_under_fast_streaming_burst() {
     drop(push_tx);
     server.await.unwrap();
 
-    let step = confirmed_at_step.expect(
+    confirmed_at_step.expect(
         "CONFIRM_POLL sofreu starvation sob rajada contínua de eventos a cada 10 ms (300 ms virtuais sem confirmar)"
     );
-    eprintln!("[bench:2A] confirm_poll sob rajada contínua (10 ms/evento): confirmou no passo {step} (~{} ms virtuais)", step * 10);
 }
 
 /// Assim que todas as entradas despachadas confirmam (pelo eco `isReplay` da CLI), o `CONFIRM_POLL`

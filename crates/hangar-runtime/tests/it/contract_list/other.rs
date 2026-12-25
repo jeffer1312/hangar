@@ -176,6 +176,10 @@ fn replay(golden: &Value, cases: &[&str]) -> Vec<String> {
                 assert!(rows.iter().any(|r| &r.name == n && !r.headless), "{name}: pid de linha sem terminal {n}");
                 assert!(procs.0.contains_key(&i64::from(*pid)), "{name}: pid {pid} fora do tique");
             }
+            // Aqui o agente é o único processo do tique; o laço acima aceita o mapa vazio.
+            if matches!(*name, "pi_ticket" | "kimi_ticket") {
+                assert_eq!(found.agent_pids.len(), 1, "{name}: pane sem o pid do agente");
+            }
             let got: Vec<Value> = rows.iter().map(|r| dump(r, defaults)).collect();
             let expected: Vec<Value> = tick["expected"]["rows"].as_array().unwrap().iter().map(|r| world.real(r)).collect();
             if got != expected {
@@ -189,7 +193,7 @@ fn replay(golden: &Value, cases: &[&str]) -> Vec<String> {
 #[test]
 fn discovery_other_sequences() {
     let golden = common::golden("list_discovery.json");
-    let failures = replay(&golden, &["codex_with_and_without_thread", "claude_headless"]);
+    let failures = replay(&golden, &["pi_ticket", "kimi_ticket", "codex_with_and_without_thread", "claude_headless"]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -254,73 +258,6 @@ fn ticket_key_and_pi_paths() {
     // Valores calculados pelo `kimi_sessions.workdir_key` e pelo `sanitize_session_name` do Python.
     assert_eq!(discover_other::kimi_workdir_key("/tmp/kimi-acp-probe"), "wd_kimi-acp-probe_15ca61fc9ec9");
     assert_eq!(discover_other::sanitize_session_name("Área de trabalho."), "Area-de-trabalho");
-}
-
-/// Padrões do contrato original, escritos aqui para não depender da captura de saída.
-fn native_row_defaults() -> Value {
-    serde_json::from_str(r#"{
-        "lifecycle_id": null, "transfer_id": null, "transfer_phase": null,
-        "cwd": null, "jsonl": null, "provider": "claude", "headless": false,
-        "engine": null, "engine_account": null, "codex_home": null, "codex_service_tier": null,
-        "conta": null, "state": "idle", "last_activity": null, "last_reply": null,
-        "last_reply_at": null, "tracked": true, "branch": null, "worktree": false,
-        "worktree_path": null, "worktree_gone": false, "git_cwd": null, "git_dirty": null,
-        "git_ahead": null, "git_behind": null, "git_added": null, "git_removed": null,
-        "avisos": [], "label": null, "startup_steps": [], "question": null,
-        "pending_questions": 0, "options": null, "stalled": false, "problema": null,
-        "limited": false, "limit_reset": null, "shared": false, "guest_kind": null,
-        "owner": null, "then_target": null, "status_line": null, "context": null,
-        "model": null, "pair_peers": null, "pair_external": null, "pair_gid": null,
-        "pair_task": null, "orq_arbiter": null, "loop_status": null, "loop_iter": null,
-        "loop_max": null, "plan_name": null, "plan_task": null, "plan_task_total": null,
-        "plan_done": null, "plan_total": null, "plan_complete": null,
-        "plan_tasks": null, "plan_hidden": null
-    }"#).unwrap()
-}
-
-#[test]
-fn native_ticket_sequences_have_literal_rows() {
-    // Só as entradas do contrato medido; nenhum resultado esperado acompanha a fixture.
-    let cases: Value = serde_json::from_str(include_str!("../fixtures/discovery/native_inputs.json")).unwrap();
-    assert_eq!(cases.as_array().unwrap().iter().map(|case| case["name"].as_str().unwrap()).collect::<Vec<_>>(), ["pi_ticket", "kimi_ticket"]);
-    let defaults = native_row_defaults();
-    let root_pi = "⟦ROOT⟧/home/.pi/agent/sessions/-⟦ROOT_SAN⟧-work-g--/2027-01-15T08-00-00-000Z_88888888-8888-4888-8888-888888888888.jsonl";
-    for case in cases.as_array().unwrap() {
-        let expected = match case["name"].as_str().unwrap() {
-            "pi_ticket" => vec![
-                ("pi", "pi", "g", Some("⟦ROOT⟧/work/g/declarado.jsonl")),
-                ("pi", "pi", "g", Some(root_pi)),
-                ("pi", "pi", "g", Some(root_pi)),
-                ("pi", "pi", "g", Some(root_pi)),
-                ("pi", "pi", "g", None),
-                ("omp", "omp", "g", Some("⟦ROOT⟧/work/g/omp.jsonl")),
-            ],
-            "kimi_ticket" => vec![
-                ("kimi", "kimi", "k", Some("⟦ROOT⟧/home/.kimi-code/sessions/wd/kimi-sess-1/agents/main/wire.jsonl")),
-                ("kimi", "kimi", "k", None),
-                ("kimi", "kimi", "k", None),
-            ],
-            name => panic!("entrada sem expectativa literal: {name}"),
-        };
-        let world = World::new();
-        let mut resolver = Resolver::default();
-        let ticks = case["ticks"].as_array().unwrap();
-        assert_eq!(ticks.len(), expected.len());
-        for (tick, (name, provider, cwd, transcript)) in ticks.iter().zip(expected) {
-            world.apply_fs(tick["fs"].as_array().map_or(&[], Vec::as_slice), tick["at"].as_f64().unwrap());
-            let procs = FakeProcs(tick["procs"].as_array().unwrap().iter()
-                .map(|p| (p["pid"].as_i64().unwrap(), world.real(p))).collect());
-            let panes = tick["panes"].as_array().unwrap().iter().map(|p| pane_of(&world.real(p))).collect::<Vec<_>>();
-            let found = discover_other::discover_rows(&panes, &procs, &scan(&procs), &mut resolver, &world.dirs());
-            let mut row = json!({"name": name, "provider": provider,
-                "lifecycle_id": "t:1799999400", "cwd": format!("⟦ROOT⟧/work/{cwd}")});
-            if let Some(path) = transcript { row["jsonl"] = json!(path); }
-            else { row["tracked"] = json!(false); }
-            assert_eq!(found.rows.iter().map(|r| dump(r, defaults.as_object().unwrap())).collect::<Vec<_>>(),
-                vec![world.real(&row)], "{} @{}", case["name"], tick["at"]);
-            assert_eq!(found.agent_pids, HashMap::from([(name.to_owned(), if provider == "kimi" { 900 } else if provider == "omp" { 810 } else { 800 })]));
-        }
-    }
 }
 
 fn write_native_input(world: &World, path: &str, text: &str) {

@@ -338,64 +338,22 @@ check("  as DUAS linhas entraram no composer",
 # "linha-um-abc" com "linha-dois-xyz" sozinha no composer.
 frame("multi-linha colada via paste-buffer (JULGAR: 2 linhas? nada enviado?)", tela)
 
-# ── 9b. plano B do multi-linha: bracketed paste na mao, sem buffer ──────────
-# `paste-buffer -p` nao e magica: e o texto entre ESC[200~ e ESC[201~. Dando pra
-# mandar isso por send-keys -l, o paste_text() do tmux.py deixa de depender de
-# set-buffer/paste-buffer — e o mesmo codigo serve no tmux original e no psmux.
-if "linha-um-abc" not in tela:
-    print("\n9b. multi-linha por bracketed paste manual (plano B)")
-    run(["send-keys", "-t", alvo, "Escape"])
-    espera(0.5)
-    bp = "\x1b[200~" + "linha-tres-def\nlinha-quatro-ghi" + "\x1b[201~"
-    check("send-keys -l -- <ESC[200~ ... ESC[201~>",
-          run(["send-keys", "-t", alvo, "-l", "--", bp]).returncode == 0)
-    espera(1.5)
-    tela = captura()
-    check("  as DUAS linhas entraram (plano B)",
-          "linha-tres-def" in tela and "linha-quatro-ghi" in tela,
-          f"tela:\n{tela[-600:]}")
-    frame("multi-linha via bracketed paste manual (plano B)", tela)
-
-    # ── 9c. de onde vem a quebra: o \n no argumento do send-keys ────────────
-    # No plano B a 1a linha entrou e a 2a sumiu, com os marcadores ESC[200~/201~
-    # consumidos sem virar lixo. Logo o psmux ACEITA a sequencia e engasga no \n.
-    # Dois jeitos de nao ter \n nenhum no argumento:
-    #   C) separador \r dentro do bracketed paste — dentro dele o TUI insere quebra
-    #      em vez de submeter, que e a razao de o bracketed paste existir;
-    #   D) uma chamada por linha, com C-j (0x0A) entre elas como tecla NOMEADA.
-    # Qual passar vira o paste_text() do tmux.py no Windows.
-    print("\n9c. de onde vem a quebra do multi-linha")
-
-    run(["send-keys", "-t", alvo, "C-u"])   # limpa o composer (Escape nao limpou)
-    espera(0.8)
-    bp_r = "\x1b[200~" + "linha-cinco-jkl\rlinha-seis-mno" + "\x1b[201~"
-    run(["send-keys", "-t", alvo, "-l", "--", bp_r])
-    espera(1.5)
-    tela = captura()
-    # "as duas strings estao na tela" NAO basta: medido, o \r e engolido e as linhas
-    # chegam GRUDADAS ("linha-cinco-jkllinha-seis-mno"), o que passaria num teste frouxo
-    # e entregaria prompt corrompido. Exige a quebra de verdade.
-    check("C) bracketed paste com \\r no lugar do \\n",
-          "linha-cinco-jkl" in tela and "linha-seis-mno" in tela
-          and "linha-cinco-jkllinha-seis-mno" not in tela,
-          f"tela:\n{tela[-500:]}")
-    frame("plano C: bracketed paste separado por \\r", tela)
-
-    run(["send-keys", "-t", alvo, "C-u"])
-    espera(0.8)
-    run(["send-keys", "-t", alvo, "-l", "--", "linha-sete-pqr"])
-    run(["send-keys", "-t", alvo, "C-j"])   # 0x0A como tecla, nunca dentro do argumento
-    run(["send-keys", "-t", alvo, "-l", "--", "linha-oito-stu"])
-    espera(1.5)
-    tela = captura()
-    check("D) uma chamada por linha, com C-j entre elas",
-          "linha-sete-pqr" in tela and "linha-oito-stu" in tela,
-          f"tela:\n{tela[-500:]}")
-    check("  D) e o C-j NAO submeteu (as duas linhas seguem no composer)",
-          "linha-sete-pqr" in tela and "linha-oito-stu" in tela
-          and "✻" not in tela.split("linha-sete-pqr")[-1],
-          "se submeteu, a 1a linha virou prompt e o claude comecou a responder")
-    frame("plano D: uma chamada por linha, C-j entre elas", tela)
+# ── 9b. multi-linha do jeito que o servidor manda ────────────────────────
+# O psmux perde a quebra dentro do argumento, em \n e em \r, mesmo com bracketed paste:
+# vai uma chamada por linha, com C-j (0x0A) entre elas como tecla NOMEADA.
+print("\n9b. multi-linha, uma chamada por linha")
+run(["send-keys", "-t", alvo, "C-u"])
+espera(0.8)
+run(["send-keys", "-t", alvo, "-l", "--", "linha-sete-pqr"])
+run(["send-keys", "-t", alvo, "C-j"])   # 0x0A como tecla, nunca dentro do argumento
+run(["send-keys", "-t", alvo, "-l", "--", "linha-oito-stu"])
+espera(1.5)
+tela = captura()
+check("uma chamada por linha, com C-j entre elas, sem submeter",
+      "linha-sete-pqr" in tela and "linha-oito-stu" in tela
+      and "✻" not in tela.split("linha-sete-pqr")[-1],
+      "se submeteu, a 1a linha virou prompt e o claude comecou a responder")
+frame("multi-linha: uma chamada por linha, C-j entre elas", tela)
 
 # ── 9d. buffers: quem carrega a quebra de linha e quem nao ─────────────────
 # Isto certifica o que o CLAUDE.md passou a afirmar em 08/08/2026, depois de a nota
@@ -403,8 +361,7 @@ if "linha-um-abc" not in tela:
 # o paste-buffer FUNCIONA; quem nao carrega \n sao os BUFFERS. Sem esta secao a
 # correcao fica so na prosa, e prosa nao avisa quando o psmux mudar.
 #
-# Nivel de MODULO de proposito (as 9b/9c vivem dentro do `if` do Claude): estas tres
-# medicoes so falam com o multiplexador, nao precisam de TUI nenhum.
+# Estas três medições só falam com o multiplexador, não precisam de TUI nenhum.
 print("\n9d. o que os buffers fazem com a quebra de linha")
 
 _TXT = "buf-um-abc\nbuf-dois-def"
@@ -428,7 +385,7 @@ check("load-buffer ESCAPA a quebra e ninguem desescapa",
 # E o paste-buffer em si: entrega o que ESTIVER no buffer. Prova o instrumento — a
 # perda ja aconteceu na escrita, antes desta chamada.
 # O rc NAO basta como prova, e este arquivo e o lugar onde isso ja foi medido: o psmux
-# devolve rc=0 sem entregar (9c). Entao confere na TELA, igual as secoes vizinhas.
+# devolve rc=0 sem entregar. Então confere na TELA, igual às seções vizinhas.
 r_paste = run(["paste-buffer", "-b", "cp0", "-t", alvo])
 espera(1.0)
 tela = captura()

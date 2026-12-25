@@ -155,7 +155,6 @@ fn pairing_svg_decodes_the_exact_url() {
         "http://192.0.2.1:5173/?token=á&b=sim",
     ] {
         let svg = hangar_server::machine_peers::network::qr_svg(url).unwrap();
-        if let Ok(path) = std::env::var("HANGAR_QR_PROOF") { std::fs::write(path, &svg).unwrap(); }
         assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
         let size = regex::Regex::new(r#"viewBox="0 0 (\d+) (\d+)""#)
             .unwrap()

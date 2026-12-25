@@ -326,12 +326,8 @@ pub fn suggest_checks(cwd: &std::path::Path) -> Vec<String> {
     let package = cwd.join("package.json");
     if package.is_file() {
         let Ok(Ok(v)) = std::fs::read(&package).map(|raw| serde_json::from_slice::<Value>(&raw)) else { return out };
-        match v.get("scripts") {
-            Some(Value::Object(scripts)) => out.extend(["check", "test", "lint"].iter().filter(|s| scripts.contains_key(**s)).map(|s| format!("npm run {s}"))),
-            // `in` do Python numa lista procura o item.
-            Some(Value::Array(items)) => out.extend(["check", "test", "lint"].iter().filter(|s| items.iter().any(|i| i == **s)).map(|s| format!("npm run {s}"))),
-            Some(Value::String(text)) => out.extend(["check", "test", "lint"].iter().filter(|s| text.contains(**s)).map(|s| format!("npm run {s}"))),
-            _ => {}
+        if let Some(Value::Object(scripts)) = v.get("scripts") {
+            out.extend(["check", "test", "lint"].iter().filter(|s| scripts.contains_key(**s)).map(|s| format!("npm run {s}")));
         }
     }
     if cwd.join("pyproject.toml").is_file() || cwd.join("pytest.ini").is_file() { out.push("uv run pytest -x -q".into()); }

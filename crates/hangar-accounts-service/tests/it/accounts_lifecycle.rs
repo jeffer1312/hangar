@@ -1,4 +1,4 @@
-//! Prova de descritores entre processos, incluindo o chamador Python.
+//! Chaves, travas e fatos de uso das contas.
 use hangar_accounts_service::accounts::{
     AccountKey, AccountLocks, GuardMode, LockError, Provider, UsageFacts,
 };
@@ -147,40 +147,4 @@ fn incomplete_facts_cannot_authorize_exclusion() {
     assert_eq!(facts.ensure_unused(), Err("account_usage_unknown"));
     facts.complete = true;
     assert_eq!(facts.ensure_unused(), Err("account_in_use"));
-}
-
-use std::{
-    fs::OpenOptions,
-    io::{self, BufRead, Write},
-    path::PathBuf,
-};
-
-#[test]
-fn probe_process() {
-    let Some(path) = std::env::var_os("ACCOUNT_PROBE_PATH") else {
-        return;
-    };
-    let path = PathBuf::from(path);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .unwrap();
-    let shared = std::env::var("ACCOUNT_PROBE_MODE").as_deref() == Ok("shared");
-    let result = if shared {
-        file.try_lock_shared()
-    } else {
-        file.try_lock()
-    };
-    let state = match result {
-        Ok(()) => "acquired",
-        Err(std::fs::TryLockError::WouldBlock) => "busy",
-        Err(error) => panic!("falha ao adquirir descritor: {error}"),
-    };
-    println!("ACCOUNT_PROBE:{state}");
-    io::stdout().flush().unwrap();
-    let _ = io::stdin().lock().lines().next();
 }

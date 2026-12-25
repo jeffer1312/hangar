@@ -5744,7 +5744,6 @@
   "native_term_missing": "Session not found on this server.",
   "native_term_opening_shell": "Opening Shell…",
   "native_term_shell_error": "The server did not provide a Shell name.",
-  "native_term_fixture_error": "Could not load the terminal demo.",
   "native_term_shortcut_close": "Close the shortcut terminal {label}",
   "native_term_shortcut_exit": "exited {code}",
   "native_term_shortcut_ended": "ended",

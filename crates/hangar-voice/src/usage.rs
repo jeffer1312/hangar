@@ -50,7 +50,6 @@ pub fn numeric_leaves(value: &Value) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::prelude::v1::test;
     use serde_json::json;
 
     #[test]

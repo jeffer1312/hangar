@@ -146,7 +146,6 @@ pub fn decision(picks: &std::collections::HashMap<String, Pick>) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::prelude::v1::test;
 
     #[test]
     fn the_key_picks_the_provider_and_its_defaults() {
