@@ -78,8 +78,8 @@ if (raizHangar && (!repoAlvo || /\/hangar$/.test(repoAlvo))) {
     reasons.push(
       '[revisão] A descrição não tem a seção "## Revisão local" (AGENTS.md, "Revisão de código": ' +
         'o PR nasce pronto para mesclar). Antes de abrir: mescle a origin/main, rode as skills simplify e ' +
-        'code-review high em paralelo sobre o mesmo commit, só para achados (o simplify aplica sozinho: peça que só ' +
-        'relate), e confira as regras do AGENTS.md e de docs/decisoes/ que o diff toca. Com os dois de volta, junte ' +
+        'code-review high em paralelo sobre o mesmo diff (origin/main...HEAD), só para achados ' +
+        '(o simplify aplica sozinho: peça que só relate), e confira as regras do AGENTS.md e de docs/decisoes/ que o diff toca. Com os dois de volta, junte ' +
         'todas as correções e releia uma vez só o diff delas; nova rodada só se a correção mudou o desenho ou a ' +
         'releitura achou defeito. Depois abra o PR com --body ou --body-file contendo "## Revisão local" (o commit em que a ' +
         'revisão rodou e o que ela achou) e, se o PR muda uma regra, "## Regras alteradas" com o motivo. ' +

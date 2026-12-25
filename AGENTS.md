@@ -215,7 +215,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   subagente (que para e pergunta pela sessão); sem essa autorização é defeito na revisão. O
   `scripts/check-rules.py` barra linha nova em `backend/app` sem `HANGAR_PYTHON_AUTORIZADO`.
 - **Revisão de código: o PR nasce pronto para mesclar.** Antes do `gh pr create`, o autor mescla a
-  `origin/main`, roda `simplify` e `code-review high` em paralelo sobre o mesmo commit, só para achados (o
+  `origin/main`, roda `simplify` e `code-review high` em paralelo sobre o mesmo diff (`origin/main...HEAD`), só para achados (o
   `simplify` aplica sozinho: peça que só relate), e confere as regras deste arquivo e de `docs/decisoes/` que o
   diff toca. Só edita com os dois de volta: junta todas as correções e relê uma vez só o diff delas; nova rodada só se
   a correção mudou o desenho ou a releitura achou defeito. Roda `scripts/check-pr-locally` (as travas de diff do

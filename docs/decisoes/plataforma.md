@@ -10182,8 +10182,8 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
 ## O PR nasce pronto para mesclar (04/12/2026)
 
 - **Regra.** A revisão local é do autor e roda antes do `gh pr create`: mesclar a `origin/main`, `simplify`
-  e `code-review high` em paralelo sobre o mesmo commit, só para achados, e conferência das regras do `CLAUDE.md` e
-  de `docs/decisoes/` que o diff toca. Com os dois de volta, todas as correções juntas e uma releitura só do diff
+  e `code-review high` em paralelo sobre o mesmo diff (`origin/main...HEAD`), só para achados, e conferência das
+  regras do `CLAUDE.md` e de `docs/decisoes/` que o diff toca. Com os dois de volta, todas as correções juntas e uma releitura só do diff
   delas; nova rodada só se a correção mudou o desenho ou a releitura achou defeito.
   Regra alterada muda no próprio PR e aparece em `## Regras alteradas` na descrição; `## Revisão local` diz o
   commit em que a revisão rodou. Quem barra é o portão do CI: o job `description` do `gate.yml`
@@ -10193,10 +10193,11 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   descrição (`--body`, heredoc ou `--body-file`) não tem a seção e repete os passos. Só lembrar não bastava:
   o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
 - **Em paralelo e com uma releitura só (25/12/2026).** Antes era `simplify` e depois `code-review high`, e o agente
-  relia o PR inteiro a cada correção. Medido nas sessões de 23/11 a 25/12: de 21 a 24/12 foram 50 esperas de revisão,
-  1,7 h em 13 sessões, com releituras de até 1.004 s. Pela estimativa, as duas etapas juntas teriam levado 0,92 h em
-  vez de 1,19 h nesses 4 dias, e 2,05 h em vez de 3,16 h de 04 a 20/12. O `simplify` aplica as correções sozinho e lê
-  também a árvore suja: por isso só relata, e ninguém edita antes de os dois voltarem. Seguem iguais a seção
+  relia o PR inteiro a cada correção. Medido nas sessões de 23/11 a 25/12: de 21 a 24/12 foram 50 esperas de revisão e
+  releitura, 1,7 h em 13 sessões, com releituras de até 1.004 s. No mesmo período, 1,19 h é a soma só das
+  etapas que caberiam em paralelo (`simplify`, `code-review` e revisores do push); juntas, a estimativa é 0,92 h. De
+  04 a 20/12, a mesma conta dá 2,05 h em vez de 3,16 h. É teto: a regra não muda os revisores do push. O `simplify`
+  aplica as correções sozinho e lê também a árvore suja: por isso só relata, e ninguém edita antes de os dois voltarem. Seguem iguais a seção
   `## Revisão local`, o `check-pr-locally`, o CodeRabbit e o revisor exigido por hook de push.
 - **Por que no CI (05/12/2026).** A trava só existia no hook do Claude Code: PR aberto pelo Codex, pelo
   Antigravity ou à mão passava sem a seção.
