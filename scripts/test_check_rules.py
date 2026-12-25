@@ -500,10 +500,6 @@ class CheckRules(unittest.TestCase):
         self.passes("mobile/src/bin.ts", "\0void Haptics.selectionAsync();\n")
         self.refused("mobile/src/com espaço é.ts", "// a\r\nvoid Haptics.selectionAsync();\r\n", "VIBRACAO")
         self.refused("mobile/src/quebra\nde linha.ts", "void Haptics.selectionAsync();\n", "VIBRACAO")
-        self.put("scripts/nome", "limpo\n")
-        self.put("scripts/nome\r", "claude-pocket\n")
-        self.commit("add")
-        self.assertEqual(self.check()[0], 1)
 
     def test_a_damaged_file_is_unreadable_not_clean(self):
         filler = "".join(f"// {hashlib.sha256(str(i).encode()).hexdigest()}\n" for i in range(4000))

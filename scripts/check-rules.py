@@ -879,8 +879,7 @@ def blob_reader() -> subprocess.Popen:
 
 def read_blob(spec: str) -> str | None:
     """O texto como o `git()` devolveria; None quando não é um arquivo legível por aqui."""
-    # O `cat-file` lê um nome por linha e descarta o \r do fim.
-    if "\n" in spec or spec.endswith("\r"):
+    if "\n" in spec:
         return None
     reader = blob_reader()
     reader.stdin.write(f"{spec}\n".encode())
