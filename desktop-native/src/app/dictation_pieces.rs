@@ -6,7 +6,6 @@ use tokio::{runtime::Handle, task::JoinHandle};
 use crate::api::{Api, Failure};
 use super::dictation::{Vad, wav};
 
-pub(super) const FRAME_MS: u64 = 30;
 pub(super) const MIN_PIECE_MS: u64 = 8000;
 pub(super) const PAUSE_MS: u64 = 400;
 pub(super) const MAX_PIECE_MS: u64 = 20000;
@@ -196,8 +195,8 @@ mod tests {
     #[test]
     fn dictation_pieces_constants_are_the_shared_ones() {
         let c = &fixtures()["constants"];
-        assert_eq!([FRAME_MS, MIN_PIECE_MS, PAUSE_MS, MAX_PIECE_MS, FORCED_WINDOW_MS, TAIL_MERGE_MS, MIN_VOICE_MS],
-            ["frameMs", "minPieceMs", "pauseMs", "maxPieceMs", "forcedWindowMs", "tailMergeMs", "minVoiceMs"].map(|k| c[k].as_u64().unwrap()));
+        assert_eq!([MIN_PIECE_MS, PAUSE_MS, MAX_PIECE_MS, FORCED_WINDOW_MS, TAIL_MERGE_MS, MIN_VOICE_MS],
+            ["minPieceMs", "pauseMs", "maxPieceMs", "forcedWindowMs", "tailMergeMs", "minVoiceMs"].map(|k| c[k].as_u64().unwrap()));
     }
 
     /// Quadros `(ts_ms, nível)` de um caso, pela regra descrita no `about` das fixtures.

@@ -1392,8 +1392,6 @@ impl ActivityPanel {
 /// Estado do `Hangar` para a aba: a view, a conta do disco e as abas de subagente.
 pub(super) struct ActivityState {
     view: Entity<ActivityPanel>,
-    /// Subagentes no disco da sessão aberta; falha mantém o número anterior.
-    count: usize,
     count_seq: u64,
     count_busy: bool,
     count_loaded: bool,
@@ -1428,7 +1426,7 @@ fn tab_after_close(active: Option<u64>, closed: u64, previous: Option<u64>, rema
 
 impl ActivityState {
     pub fn new(cx: &mut App) -> Self {
-        Self { view: cx.new(ActivityPanel::new), count: 0, count_seq: 0, count_busy: false, count_loaded: false, count_failed: false, count_again: false, native_ids: HashSet::new(), subs: Vec::new(), count_timer: None, drawer_watched: false,
+        Self { view: cx.new(ActivityPanel::new), count_seq: 0, count_busy: false, count_loaded: false, count_failed: false, count_again: false, native_ids: HashSet::new(), subs: Vec::new(), count_timer: None, drawer_watched: false,
             tabs: Vec::new(), linked: None, active_tab: None, tab_seq: 0, pending_tab: None, tab_error: None,
             tab_scroll: ScrollHandle::new() }
     }
@@ -1496,7 +1494,7 @@ impl Hangar {
     /// Tarefas, agentes (mesmo os que terminaram), shells rodando, subagentes no disco ou processos vivos.
     pub(super) fn has_activity(&self) -> bool {
         let a = &self.conversation.activity;
-        !a.tasks.is_empty() || !a.agents.is_empty() || a.running_shells().next().is_some() || self.act.count > 0 || !self.chat.state.shells.is_empty() || !self.chat.state.codex_commands.is_empty()
+        !a.tasks.is_empty() || !a.agents.is_empty() || a.running_shells().next().is_some() || !self.act.subs.is_empty() || !self.chat.state.shells.is_empty() || !self.chat.state.codex_commands.is_empty()
     }
 
     pub(super) fn activity_tab(&self) -> bool {
@@ -1656,7 +1654,6 @@ impl Hangar {
         self.act.active_tab = None;
         self.act.pending_tab = None;
         self.act.tab_error = None;
-        self.act.count = 0;
         self.act.subs.clear();
         self.act.count_seq += 1;
         self.act.count_busy = false;
@@ -1742,7 +1739,6 @@ impl Hangar {
                 self.act.count_loaded = true;
                 project_native_subs(&mut subs, self.chat.state.codex_subagents.as_ref());
                 let before = self.has_activity();
-                self.act.count = subs.len();
                 // Redesenha só quando muda quem falhou, o modelo de alguém ou o que o terminado deixou: a batida não refaz a conversa a
                 // cada chamada contada.
                 let ended = |s: &SubRun| s.state.as_deref().map_or(s.finished || s.failed || s.ended.is_some(), |state| state != "running");

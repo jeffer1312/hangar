@@ -138,15 +138,15 @@ fn parse_handoff_models(provider: &str, credential: &str, catalog: &Value) -> Ve
         }).collect()
 }
 
-fn picker_providers_for(own: &str, can_handoff: bool, accounts: Option<&[HandoffAccount]>, has_accounts_notice: bool) -> Vec<(String, bool)> {
-    let mut tabs = vec![(own.to_owned(), true)];
+fn picker_providers_for(own: &str, can_handoff: bool, accounts: Option<&[HandoffAccount]>, has_accounts_notice: bool) -> Vec<String> {
+    let mut tabs = vec![own.to_owned()];
     if !can_handoff { return tabs; }
     let mut added = 0;
     if let Some(list) = accounts {
         for provider in HANDOFF_PROVIDERS {
             if provider == own { continue; }
             if list.iter().any(|a| a.provider == provider) {
-                tabs.push((provider.to_owned(), true));
+                tabs.push(provider.to_owned());
                 // O OpenCode não vem das contas: só com ele, a falha da leitura delas ainda precisa de uma aba.
                 if provider != "opencode" { added += 1; }
             }
@@ -154,7 +154,7 @@ fn picker_providers_for(own: &str, can_handoff: bool, accounts: Option<&[Handoff
     }
     if added == 0 && has_accounts_notice {
         if let Some(fallback) = HANDOFF_PROVIDERS.into_iter().find(|&p| p != own) {
-            tabs.push((fallback.to_owned(), true));
+            tabs.push(fallback.to_owned());
         }
     }
     tabs
@@ -524,7 +524,7 @@ impl Hangar {
     }
 
     /// Abas do trilho: o agente da sessão e os demais harnesses com conta disponível (ou aviso de falha na leitura).
-    fn picker_providers(&self) -> Vec<(String, bool)> {
+    fn picker_providers(&self) -> Vec<String> {
         let accounts = self.handoff_accounts();
         picker_providers_for(
             self.provider().0,
@@ -544,7 +544,7 @@ impl Hangar {
             .filter(|tab| {
                 if tab == FAVORITES { has_favorites }
                 else if tab == super::providers::TAB { self.provider_picker_available() }
-                else { providers.iter().any(|(p, enabled)| p == tab && *enabled) }
+                else { providers.contains(tab) }
             })
             .unwrap_or_else(|| if has_favorites { FAVORITES.into() } else { self.provider().0.to_owned() });
         PickerView { own, handoff, tab, has_favorites }
@@ -787,9 +787,9 @@ impl Hangar {
     fn picker_rail(&self, view: &PickerView, cx: &mut Context<Self>) -> Div {
         let tab = view.tab.clone();
         let has_favorites = view.has_favorites;
-        let button = |id: String, selected: bool, enabled: bool, label: String, child: AnyElement, cx: &mut Context<Self>| {
+        let button = |id: String, selected: bool, label: String, child: AnyElement, cx: &mut Context<Self>| {
             let tab = id.clone();
-            let button = rail_button(&id, selected, label, child).disabled(!enabled)
+            let button = rail_button(&id, selected, label, child)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.controls.picker_tab.as_deref() == Some(super::providers::TAB) {
                         this.controls.providers.reset();
@@ -806,12 +806,11 @@ impl Hangar {
         };
         let mut items = Vec::new();
         if has_favorites {
-            items.push(button(FAVORITES.into(), tab == FAVORITES, true, tr("picker_favorites"),
+            items.push(button(FAVORITES.into(), tab == FAVORITES, tr("picker_favorites"),
                 chrome::small_icon(IconName::Star, 16., theme::accent()).into_any_element(), cx));
         }
-        for (provider, enabled) in self.picker_providers() {
-            let label = if provider != self.provider().0 && !enabled { tr("picker_handoff_no_account") } else { provider_label(&provider) };
-            items.push(button(provider.clone(), tab == provider, enabled, label, chrome::provider_glyph(&provider, 20.).into_any_element(), cx));
+        for provider in self.picker_providers() {
+            items.push(button(provider.clone(), tab == provider, provider_label(&provider), chrome::provider_glyph(&provider, 20.).into_any_element(), cx));
         }
         use super::providers::TAB;
         if self.provider_picker_available() {
@@ -1262,25 +1261,25 @@ mod tests {
         let available = vec![acc("claude", "claude:/c"), acc("antigravity", "antigravity:/g"), acc("codex", "codex:/x"), acc("kimi", "kimi:k"), HandoffAccount::opencode()];
         assert_eq!(
             picker_providers_for("codex", true, Some(&available), false),
-            vec![("codex".into(), true), ("claude".into(), true), ("antigravity".into(), true), ("kimi".into(), true), ("opencode".into(), true)]
+            ["codex", "claude", "antigravity", "kimi", "opencode"]
         );
         assert_eq!(
             picker_providers_for("claude", true, Some(&available[4..]), true),
-            vec![("claude".into(), true), ("opencode".into(), true), ("antigravity".into(), true)],
+            ["claude", "opencode", "antigravity"],
             "a falha das contas segue com aba mesmo com o OpenCode à mão"
         );
         assert_eq!(
             picker_providers_for("claude", true, Some(&available[..2]), false),
-            vec![("claude".into(), true), ("antigravity".into(), true)]
+            ["claude", "antigravity"]
         );
         assert_eq!(
             picker_providers_for("claude", false, Some(&available), false),
-            vec![("claude".into(), true)]
+            ["claude"]
         );
         // Com falha na leitura de contas e nenhuma conta lida, mostra uma aba de aviso para expor o erro.
         assert_eq!(
             picker_providers_for("claude", true, Some(&[]), true),
-            vec![("claude".into(), true), ("antigravity".into(), true)]
+            ["claude", "antigravity"]
         );
     }
 

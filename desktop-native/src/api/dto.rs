@@ -2,7 +2,6 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ClaudeCustomizationSkill {
     pub name: String,
@@ -11,7 +10,6 @@ pub struct ClaudeCustomizationSkill {
     #[serde(default)] pub blocked: bool,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ClaudeCustomizationPlugin {
     pub id: String,
@@ -21,7 +19,6 @@ pub struct ClaudeCustomizationPlugin {
     #[serde(default)] pub skills: Vec<ClaudeCustomizationSkill>,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ClaudeCustomizationCatalog {
     pub plugins: Vec<ClaudeCustomizationPlugin>,
@@ -29,7 +26,6 @@ pub struct ClaudeCustomizationCatalog {
     #[serde(default)] pub warnings: Vec<String>,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ClaudeCustomizations {
     pub plugins: std::collections::BTreeMap<String, bool>,
@@ -38,7 +34,6 @@ pub struct ClaudeCustomizations {
 }
 
 /// `GET /api/plugins` e a resposta de toda mudança da página Plugins (o `result` vem à parte).
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PluginsState {
     pub plugins: Vec<InstalledPlugin>,
@@ -46,7 +41,6 @@ pub struct PluginsState {
     #[serde(default)] pub checked_at: Option<String>,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct InstalledPlugin {
     pub id: String,
@@ -61,7 +55,6 @@ pub struct InstalledPlugin {
     #[serde(default)] pub description: Option<String>,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PluginMarketplace {
     pub name: String,
@@ -72,7 +65,6 @@ pub struct PluginMarketplace {
     #[serde(default)] pub builtin: bool,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct AvailablePlugin {
     pub id: String,
@@ -82,14 +74,12 @@ pub struct AvailablePlugin {
     #[serde(default)] pub description: Option<String>,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PluginDetails {
     pub inventory: PluginInventory,
     #[serde(default)] pub always_on_tokens: Option<u64>,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PluginInventory {
     #[serde(default)] pub skills: Option<u32>,
@@ -100,7 +90,6 @@ pub struct PluginInventory {
 }
 
 /// O `result` de uma mudança: `outcome` do `update` é `up_to_date` ou `updated`.
-#[non_exhaustive]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PluginOperation {
     pub outcome: String,
@@ -333,7 +322,6 @@ impl PairExternalEntry {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-#[non_exhaustive]
 pub struct CliProxyAccount {
     pub account: String,
     pub credential_id: String,
@@ -482,24 +470,19 @@ pub struct OrqJev {
     #[serde(default)] pub probs: HashMap<String, Option<f64>>,
     /// Mapa aberto (`context`, `user`, `problem`, `deviation`, ...): o backend pode acrescentar chave.
     pub veto: Option<HashMap<String, Option<f64>>>,
-    #[serde(default)] pub held: Vec<String>,
     pub would_drop: Option<bool>,
     pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct OrqRegex {
-    /// `drop` | `wake`.
-    #[serde(default)] pub verdict: String,
     pub category: Option<String>,
 }
 
 /// `GET /api/sessions/{name}/orq/panel`.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct OrqPanel {
-    #[serde(default)] pub run: String,
     pub metadata: Option<OrqRunMetadata>,
-    #[serde(default)] pub gid: String,
     #[serde(default)] pub errors: Vec<OrqFileError>,
     #[serde(default)] pub empty: bool,
     #[serde(default)] pub timing: OrqTiming,
@@ -576,7 +559,6 @@ pub struct OrqDecision {
     pub ts: Option<String>,
     #[serde(default)] pub question: String,
     pub parecer: Option<String>,
-    #[serde(default)] pub event_id: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -630,14 +612,12 @@ pub struct OrqMinConfidence {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct OrqConsumption {
-    pub computed_at: Option<String>,
     pub since: Option<String>,
     pub until: Option<String>,
     #[serde(default)] pub sessions: OrqConsumptionSessions,
     #[serde(default)] pub totals: OrqConsumptionTotals,
     #[serde(default)] pub providers: Vec<OrqConsumptionProvider>,
     #[serde(default)] pub missing_prices: Vec<String>,
-    #[serde(default)] pub subagents: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -683,7 +663,6 @@ pub struct OrqIntegration {
     pub last: Option<OrqIntegrationLast>,
     /// `green` | `red` | `conflict` | `failed`.
     pub outcome: Option<String>,
-    pub red_log: Option<String>,
     #[serde(default)] pub delivery_checks: OrqDeliveryChecks,
 }
 
@@ -765,19 +744,6 @@ pub struct Stats {
     pub tok_s_now: Option<f64>,
     pub tok_s_recent: Option<f64>,
     #[serde(default)] pub tok_s_exact: bool,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct PlanPending {
-    #[serde(default)] pub plan: String,
-    pub path: Option<String>,
-}
-
-/// Plano do Claude sem terminal esperando aprovação, lido do mapa que o estado traz.
-pub fn plan_pending(state: &SessionState) -> Option<PlanPending> {
-    let pending = state.claude_plan_pending.as_ref()?;
-    let text = |key: &str| pending.get(key).and_then(Value::as_str).map(str::to_owned);
-    Some(PlanPending { plan: text("plan").unwrap_or_default(), path: text("path") })
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -1004,7 +970,7 @@ pub struct WorkReviewSummary {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatEvent, ChatEventExt, OrqEntry, OrqLine, OrqPanel, SessionInfo, SessionState, plan_pending, read_events, read_sessions};
+    use super::{ChatEvent, ChatEventExt, OrqEntry, OrqLine, OrqPanel, SessionInfo, read_events, read_sessions};
     use serde_json::json;
 
     #[test]
@@ -1270,10 +1236,5 @@ mod tests {
         assert_eq!(event.body(), "{\n  \"command\": \"ls\"\n}");
         let bad_skill: ChatEvent = serde_json::from_value(json!({"kind": "notice", "id": "n", "skill": {"body": "x"}})).unwrap();
         assert!(bad_skill.loaded_skill().is_none(), "skill sem nome não derruba a mensagem");
-        let state: SessionState = serde_json::from_value(json!({"session": "s", "state": "idle",
-            "claude_plan_pending": {"plan": "# Plano", "path": "/p.md", "tool_use_id": "t"}})).unwrap();
-        let plan = plan_pending(&state).unwrap();
-        assert_eq!((plan.plan.as_str(), plan.path.as_deref()), ("# Plano", Some("/p.md")));
-        assert!(plan_pending(&SessionState::default()).is_none());
     }
 }

@@ -59,7 +59,7 @@ pub async fn serve(mut stream: TcpStream, ws_key: &str, key: String, requests: a
     let accept = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
         ws::accept_key(ws_key));
     if tokio::io::AsyncWriteExt::write_all(&mut stream, accept.as_bytes()).await.is_err() { return; }
-    if let Err(e) = run(&mut stream, port, target).await { eprintln!("[nav] cliente CDP de {key} caiu: {e}"); }
+    if let Err(e) = run(&mut stream, port, target).await { eprintln!("[nav] cliente CDP de {key} caiu: {e:?}"); }
 }
 
 /// Liga o cliente ao pipe, repassa e, na saída por qualquer motivo, solta as sessões dele.

@@ -104,9 +104,6 @@ pub(crate) struct CatalogPreset {
     pub auth_kind: PresetAuthKind,
     #[serde(default)]
     pub default_scopes: Vec<String>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub requires_loopback_redirect: bool,
     #[serde(default)]
     pub setup_guide: Option<SetupGuide>,
     #[serde(default)]
@@ -233,12 +230,6 @@ pub(super) struct IntegrationItem {
     pub projects: Vec<String>,
     #[serde(default)]
     pub allowed_tools: BTreeSet<String>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub created_at: f64,
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub updated_at: f64,
     pub status: IntegrationStatus,
     #[serde(default)]
     pub last_error: Option<String>,
@@ -366,15 +357,9 @@ struct ToolsResponse {
 enum OAuthStartResponse {
     OpenUrl {
         authorize_url: String,
-        #[allow(dead_code)]
-        #[serde(default)]
-        redirect_uri: String,
     },
     HandoffDesktop {
         authorize_url: String,
-        #[allow(dead_code)]
-        #[serde(default)]
-        redirect_uri: String,
         #[serde(default)]
         reason: String,
     },
@@ -2600,7 +2585,7 @@ impl Render for IntegrationForm {
         ].map(|pol| {
             let id = SharedString::from(format!("integrations-form-policy-{pol:?}"));
             Radio::new(id)
-                .label(policy_label(pol, false))
+                .label(policy_label(pol))
                 .checked(self.policy == pol)
                 .disabled(off)
                 .on_change(cx.listener(move |this, _, _, cx| {
@@ -3156,16 +3141,9 @@ pub(super) fn status_presentation(status: IntegrationStatus) -> (String, Hsla) {
     }
 }
 
-pub(super) fn policy_label(policy: PermissionPolicy, short: bool) -> String {
+pub(super) fn policy_label(policy: PermissionPolicy) -> String {
     match policy {
-        PermissionPolicy::ReadFreeAskWrite => tr_shared(
-            if short {
-                "integrations_policy_read_free_ask_write_short"
-            } else {
-                "integrations_policy_read_free_ask_write"
-            },
-            &[],
-        ),
+        PermissionPolicy::ReadFreeAskWrite => tr_shared("integrations_policy_read_free_ask_write", &[]),
         PermissionPolicy::AllowAll => tr_shared("integrations_policy_allow_all", &[]),
         PermissionPolicy::ReadOnly => tr_shared("integrations_policy_read_only", &[]),
     }
@@ -3308,7 +3286,6 @@ impl CatalogPreset {
             url_editable: false,
             auth_kind: PresetAuthKind::OAuthHangarApp,
             default_scopes: Vec::new(),
-            requires_loopback_redirect: false,
             setup_guide: None,
             brand: Some(brand),
             hangar_app: None,
@@ -4402,7 +4379,7 @@ mod tests {
         crate::i18n::english_in_this_thread(false);
         assert_eq!(status_presentation(IntegrationStatus::Ready).0, "Conectada");
         assert_eq!(status_presentation(IntegrationStatus::AuthExpired).0, "Token expirado");
-        assert_eq!(policy_label(PermissionPolicy::ReadFreeAskWrite, true), "Leitura livre");
+        assert_eq!(policy_label(PermissionPolicy::ReadFreeAskWrite), "Leitura livre + aprovação na escrita");
         assert_eq!(tool_access_label(ToolAccess::AllowedAlways).0, "Sempre liberada");
 
         let item = |id: &str| IntegrationItem {
