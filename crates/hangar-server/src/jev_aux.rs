@@ -6,6 +6,7 @@ pub(crate) use session::session_helps;
 use session::AUX_FIELDS;
 
 use crate::routes::{AppState, cors, gate, pass};
+pub(crate) use crate::config_sync::jev::session_helps;
 use crate::session_write::{detail_body, json_response};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{Method, StatusCode};

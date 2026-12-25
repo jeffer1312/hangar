@@ -482,8 +482,9 @@ fn known_warn(code: &str) -> Option<&'static str> { hangar_telemetry::events::WA
 
 /// O módulo de topo do servidor (`hangar_server::plugin::routes` → `plugin`) ou o crate sem o prefixo.
 fn warn_module(target: &str) -> Code {
-    // Crate que leva vários módulos do servidor (memória com o Sonho e as chaves, base da sessão, contas): vale o de dentro.
-    let module = ["hangar_server::", "hangar_memory_service::", "hangar_session_base::", "hangar_accounts_service::"].iter().find_map(|root| target.strip_prefix(root)).map_or_else(
+    // Crate que leva vários módulos do servidor (memória com o Sonho e as chaves, base da sessão, contas, preparo dos agentes): vale o de dentro.
+    let module = ["hangar_server::", "hangar_memory_service::", "hangar_session_base::", "hangar_accounts_service::",
+        "hangar_harness_setup::"].iter().find_map(|root| target.strip_prefix(root)).map_or_else(
         || target.split("::").next().unwrap_or(target).strip_prefix("hangar_").unwrap_or(target),
         |rest| rest.split("::").next().unwrap_or(rest));
     // Recurso que saiu do servidor (`memory_service`, `vault_host`) continua contado com o nome de antes.
@@ -583,8 +584,8 @@ mod tests {
                 if lead && rest[code.len()..].starts_with('"') && code.len() <= 64 && !WARN_CODES.contains(&code) { missing.insert(format!("WARN_CODES {code}")); }
             }
         }
-        // Os três crates em que o aviso conta pelo módulo de dentro.
-        for entry in ["hangar-server/src", "hangar-session-base/src", "hangar-accounts-service/src"].iter().flat_map(|dir| std::fs::read_dir(crates.join(dir)).unwrap()) {
+        // Os quatro crates em que o aviso conta pelo módulo de dentro.
+        for entry in ["hangar-server/src", "hangar-session-base/src", "hangar-accounts-service/src", "hangar-harness-setup/src"].iter().flat_map(|dir| std::fs::read_dir(crates.join(dir)).unwrap()) {
             let entry = entry.unwrap();
             let name = entry.file_name().to_string_lossy().trim_end_matches(".rs").to_owned();
             if !name.contains("test") && !matches!(name.as_str(), "lib" | "main" | "bin") && !WARN_MODULES.contains(&name.as_str()) {
@@ -665,6 +666,10 @@ mod tests {
         assert_eq!(warn_module("hangar_accounts_service::provider_models::inbox").as_str(), "provider_models");
         assert_eq!(warn_module("hangar_accounts_service::provider_discovery").as_str(), "provider_discovery");
         assert_eq!(warn_module("hangar_accounts_service::dictation::catalog").as_str(), "dictation");
+        assert_eq!(warn_module("hangar_harness_setup::config_sync::jev_startup").as_str(), "config_sync");
+        assert_eq!(warn_module("hangar_harness_setup::codex_setup::maintenance").as_str(), "codex_setup");
+        assert_eq!(warn_module("hangar_harness_setup::harness_setup").as_str(), "harness_setup");
+        assert_eq!(warn_module("hangar_harness_setup::ardia").as_str(), "ardia");
         assert_eq!(warn_module("hangar_server::vault_host").as_str(), "vault");
         assert_eq!(warn_module("hangar_server::browser_host").as_str(), "browser_host");
         assert_eq!(warn_module("tokio::runtime").as_str(), "other");

@@ -20,7 +20,7 @@ use subtle::ConstantTimeEq;
 use super::http::{fits, invalid, reply};
 use super::model::PLUGIN_MAX;
 use super::state::{SurfaceExtra, TerminalPane, TerminalView};
-use super::token::{hmac_hex, mint, mint_keyed};
+pub use hangar_session_base::plugin_token::{machine_key, mint, mint_keyed};
 use crate::routes::AppState;
 
 const BODY_LIMIT: usize = 16 * 1024;
@@ -143,8 +143,6 @@ pub fn session_token_ok(secret: &str, name: &str, token: &str) -> bool {
 fn token_owner(token: &str) -> Option<&str> {
     token.split_once('.').map(|(key, _)| key)
 }
-
-pub fn machine_key(secret: &str) -> String { hmac_hex(secret, "plugin:machine") }
 
 pub fn machine_key_ok(secret: &str, key: &str) -> bool {
     machine_key(secret).as_bytes().ct_eq(key.as_bytes()).into()

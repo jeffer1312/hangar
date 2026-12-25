@@ -1,26 +1,6 @@
-//! Configuração compartilhada: pacote portável e aplicação com backup no destino.
-pub mod after;
-pub mod apply;
+//! As rotas da configuração compartilhada e o que ela precisa do estado; o resto é do `hangar-harness-setup`, reexportado no mesmo caminho.
+pub use hangar_harness_setup::config_sync::*;
 pub mod apply_http;
-mod apply_run;
-pub use hangar_config_bundle::{bundle, files};
-pub use crate::cli_probe;
-pub use crate::command_capture as command;
-pub mod describe;
-pub mod export;
 pub mod http;
-pub mod jev;
-pub mod jev_startup;
-pub mod legacy;
-pub mod metadata;
-pub use hangar_core::path_markers as paths;
-pub mod plugin_publish;
-pub mod preferences;
-#[cfg(test)]
-mod review_tests;
-pub mod runtime;
-mod runtime_defaults;
-pub mod runtime_error;
 pub mod runtime_http;
-pub(crate) mod runtime_values;
-pub(crate) mod value_equality;
+pub(crate) mod state;

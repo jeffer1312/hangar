@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use super::scrub::{Scrubber, mask_email, shorten_paths};
+use hangar_core::scrub::{Scrubber, mask_email, shorten_paths};
 
 const VALUE_MAX: usize = 120;
 const MESSAGE_MAX: usize = 160;

@@ -168,7 +168,8 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 
 ### Harnesses — Claude, Codex, Pi, omp, Kimi, Antigravity, OpenCode → [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md)
 
-**Antes de mexer em** `crates/hangar-server/src/harness_setup/`,
+**Antes de mexer em** `crates/hangar-harness-setup/` (hooks, skills, integração do Codex), nas rotas dele em
+`crates/hangar-server/src/{harness_setup,codex_setup,config_sync}/`,
 `crates/hangar-antigravity/`, `crates/hangar-opencode/`, `crates/hangar-auto-continue/`, `crates/hangar-claude-engine/`,
 `crates/hangar-server/src/session_write/limit_switch.rs`, `crates/hangar-limit-switch/`,
 `crates/hangar-session-base/` (processos, cano, sidecars e entrada do terminal), `crates/hangar-server/src/runtime/` (atores Claude/Codex,

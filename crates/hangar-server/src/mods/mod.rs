@@ -5,4 +5,4 @@ pub mod bridge;
 pub(crate) mod http;
 pub mod routes;
 pub mod terminal;
-pub mod token;
+pub use hangar_session_base::plugin_token as token;

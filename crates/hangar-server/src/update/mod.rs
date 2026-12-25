@@ -15,6 +15,7 @@ use hangar_package::{ExtractError, Manifest, PackageIndex, PlatformEntry, Versio
 use serde_json::{json, Value};
 
 pub(crate) use hangar_local_server::link::remove_link;
+pub use hangar_session_base::update::process;
 
 pub(crate) mod auto_gate;
 pub mod dev;
@@ -25,7 +26,6 @@ pub mod git_engine;
 pub mod install;
 pub mod migrate;
 pub mod periodic;
-pub mod process;
 pub mod restart;
 pub mod startup_output;
 pub mod state;

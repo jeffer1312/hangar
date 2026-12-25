@@ -9,7 +9,7 @@ impl TerminalServices for Facts {
  fn permission_guard<'a>(&'a self,_:&'a TerminalBinding)->ServiceFuture<'a,()>{Box::pin(async{Ok(())})}
 }
 struct IsolatedMux(String);
-impl Drop for IsolatedMux {fn drop(&mut self){let _=std::process::Command::new("tmux").args(["-L",&self.0,"kill-server"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();}}
+impl Drop for IsolatedMux {fn drop(&mut self){let _=std::process::Command::new("tmux").args(["-u","-L",&self.0,"kill-server"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();}}
 const FAKE_CLI:&str=r#"import os, sys, tty, termios, json, codecs, subprocess
 fd=sys.stdin.fileno(); old=termios.tcgetattr(fd); tty.setraw(fd)
 text=sys.argv[3]; incoming=''; messages=[]; stash=None; enter_delay=float(sys.argv[2])
@@ -60,9 +60,9 @@ async fn fake_cli_with(enter_delay:&str,draft:&str) -> FakeCli {
  // O stderr do CLI falso vai a um arquivo: quando o pane morre cedo, é a única pista do motivo.
  let cli_cmd=format!("python3 '{}' '{}' '{}' '{}' 2>'{}'",cli.display(),receipt.display(),enter_delay,draft,err.display());
  // -f /dev/null: o ~/.tmux.conf de quem roda (base-index 1, por exemplo) muda o alvo =test:0.0.
- let new=Command::new("tmux").args(["-L",&label,"-f","/dev/null","new-session","-d","-s","test","-x","100","-y","40",&cli_cmd]).output().await.unwrap();assert!(new.status.success(),"new-session: {}; fake_cli stderr: {}",String::from_utf8_lossy(&new.stderr),std::fs::read_to_string(&err).unwrap_or_default());
- let meta=Command::new("tmux").args(["-L",&label,"display-message","-p","-t","=test:0.0","#{pane_id}\t#{session_created}"]).output().await.unwrap();assert!(meta.status.success());let meta=String::from_utf8(meta.stdout).unwrap();let mut fields=meta.trim().split('\t');let pane=fields.next().unwrap().to_string();let created=fields.next().unwrap().parse().unwrap();
- let binding=TerminalBinding{name:"test".into(),pane,conversation:"fake-conversation".into(),generation:1,created,mux_argv:vec!["tmux".into(),"-L".into(),label.clone()],windows:false,clipboard_lock_path:None};
+ let new=Command::new("tmux").args(["-u","-L",&label,"-f","/dev/null","new-session","-d","-s","test","-x","100","-y","40",&cli_cmd]).output().await.unwrap();assert!(new.status.success(),"new-session: {}; fake_cli stderr: {}",String::from_utf8_lossy(&new.stderr),std::fs::read_to_string(&err).unwrap_or_default());
+ let meta=Command::new("tmux").args(["-u","-L",&label,"display-message","-p","-t","=test:0.0","#{pane_id}\t#{session_created}"]).output().await.unwrap();assert!(meta.status.success());let meta=String::from_utf8(meta.stdout).unwrap();let mut fields=meta.trim().split('\t');let pane=fields.next().unwrap().to_string();let created=fields.next().unwrap().parse().unwrap();
+ let binding=TerminalBinding{name:"test".into(),pane,conversation:"fake-conversation".into(),generation:1,created,mux_argv:vec!["tmux".into(),"-u".into(),"-L".into(),label.clone()],windows:false,clipboard_lock_path:None};
  let driver=TerminalDriver::new(binding.clone(),Arc::new(Facts(binding)),Arc::new(ProcessIo::default()),InputLimits{settle:Duration::from_millis(10),literal_settle:Duration::from_millis(25),multiline_settle:Duration::from_millis(25),slash_settle:Duration::from_millis(25),proof_attempts:200,ready_attempts:200,cleanup_attempts:4});
  tokio::time::timeout(Duration::from_secs(10), async {
   loop { if driver.capture().await.is_ok_and(|s|ComposerSnapshot::parse(&s).is_some()) { break; } tokio::task::yield_now().await; }
@@ -80,7 +80,7 @@ async fn terminal_input_tmux_owner_draft_is_stashed_and_comes_back_identical() {
  let f=fake_cli().await;let d=&f.driver;let tmux=|args:&[&str]|{let mut a=vec!["-L",f.label.as_str()];a.extend_from_slice(args);std::process::Command::new("tmux").args(a).output().unwrap()};
  // O dono deixou um rascunho de várias linhas, colado, sem Enter.
  let draft="rascunho do dono\nação \"aspas\" $HOME \\ C:\\x;";
- let mut load=std::process::Command::new("tmux").args(["-L",&f.label,"load-buffer","-b","dono","-"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+ let mut load=std::process::Command::new("tmux").args(["-u","-L",&f.label,"load-buffer","-b","dono","-"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
  std::io::Write::write_all(load.stdin.as_mut().unwrap(),draft.as_bytes()).unwrap();assert!(load.wait().unwrap().success());
  assert!(tmux(&["paste-buffer","-t","=test:0.0","-b","dono","-p","-d"]).status.success());
  tokio::time::timeout(Duration::from_secs(10), async { loop { if d.capture().await.is_ok_and(|s|s.contains("rascunho do dono")) { break; } tokio::task::yield_now().await; } }).await.expect("rascunho não apareceu no pane");
@@ -104,8 +104,8 @@ async fn terminal_input_tmux_slow_slash_command_never_sends_the_owner_draft() {
   assert_eq!(r.draft,Some(DraftOutcome::Returned),"{id}");
  }
  // O dono completa e manda o rascunho: tudo o que o driver deixou na entrada do CLI chega antes.
- assert!(std::process::Command::new("tmux").args(["-L",&f.label,"send-keys","-t","=test:0.0","-l","--","!\r"]).status().unwrap().success());
- let sent=Command::new("tmux").args(["-L",&f.label,"wait-for","sent-3"]).status();
+ assert!(std::process::Command::new("tmux").args(["-u","-L",&f.label,"send-keys","-t","=test:0.0","-l","--","!\r"]).status().unwrap().success());
+ let sent=Command::new("tmux").args(["-u","-L",&f.label,"wait-for","sent-3"]).status();
  assert!(tokio::time::timeout(Duration::from_secs(10),sent).await.expect("o CLI falso não recebeu a terceira mensagem").unwrap().success());
  let received:Vec<String>=serde_json::from_slice(&std::fs::read(&f.receipt).unwrap()).unwrap();
  assert_eq!(received,vec!["ok","/clear","rascunho do dono!"]);
@@ -124,9 +124,9 @@ async fn terminal_input_tmux_mouse_and_size_reach_the_program() {
  let dir=tempfile::tempdir().unwrap();let cli=dir.path().join("mouse_cli.py");let received=dir.path().join("received.bin");
  std::fs::write(&cli,MOUSE_CLI).unwrap();
  let label=format!("hangar-mods-test-{}-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),NEXT_MUX_LABEL.fetch_add(1,Ordering::Relaxed));let _guard=IsolatedMux(label.clone());
- let new=Command::new("tmux").args(["-L",&label,"-f","/dev/null","new-session","-d","-s","test","-x","100","-y","40",&format!("python3 '{}' '{}'",cli.display(),received.display())]).output().await.unwrap();assert!(new.status.success());
- let meta=Command::new("tmux").args(["-L",&label,"display-message","-p","-t","=test:","#{pane_id}\t#{session_created}"]).output().await.unwrap();let meta=String::from_utf8(meta.stdout).unwrap();let mut fields=meta.trim().split('\t');
- let binding=TerminalBinding{name:"test".into(),pane:fields.next().unwrap().into(),conversation:"c".into(),generation:1,created:fields.next().unwrap().parse().unwrap(),mux_argv:vec!["tmux".into(),"-L".into(),label.clone()],windows:false,clipboard_lock_path:None};
+ let new=Command::new("tmux").args(["-u","-L",&label,"-f","/dev/null","new-session","-d","-s","test","-x","100","-y","40",&format!("python3 '{}' '{}'",cli.display(),received.display())]).output().await.unwrap();assert!(new.status.success());
+ let meta=Command::new("tmux").args(["-u","-L",&label,"display-message","-p","-t","=test:","#{pane_id}\t#{session_created}"]).output().await.unwrap();let meta=String::from_utf8(meta.stdout).unwrap();let mut fields=meta.trim().split('\t');
+ let binding=TerminalBinding{name:"test".into(),pane:fields.next().unwrap().into(),conversation:"c".into(),generation:1,created:fields.next().unwrap().parse().unwrap(),mux_argv:vec!["tmux".into(),"-u".into(),"-L".into(),label.clone()],windows:false,clipboard_lock_path:None};
  let d=TerminalDriver::new(binding.clone(),Arc::new(Facts(binding)),Arc::new(ProcessIo::default()),InputLimits::default());
  tokio::time::timeout(Duration::from_secs(10), async { loop { if d.mods_formats().await.is_ok_and(|f|f.mouse) { break; } tokio::task::yield_now().await; } }).await.expect("modo mouse não ligou");
  assert_eq!(d.mods_formats().await.unwrap(),PaneFormats{mouse:true,in_mode:false,columns:100,rows:40});
@@ -134,13 +134,13 @@ async fn terminal_input_tmux_mouse_and_size_reach_the_program() {
  let want=b"\x1b[<0;10;3M\x1b[<0;10;3m";
  tokio::time::timeout(Duration::from_secs(10), async { loop { if std::fs::read(&received).is_ok_and(|b|b.windows(want.len()).any(|w|w==want)) { break; } tokio::task::yield_now().await; } }).await.expect("o programa recebeu o clique SGR na célula pedida");
  d.resize(144,45).await.unwrap();
- let size=Command::new("tmux").args(["-L",&label,"display-message","-p","-t","=test:","#{window_width}x#{window_height}"]).output().await.unwrap();
+ let size=Command::new("tmux").args(["-u","-L",&label,"display-message","-p","-t","=test:","#{window_width}x#{window_height}"]).output().await.unwrap();
  assert_eq!(String::from_utf8(size.stdout).unwrap().trim(),"144x45");
- let option=Command::new("tmux").args(["-L",&label,"show-options","-w","-t","=test:","window-size"]).output().await.unwrap();
+ let option=Command::new("tmux").args(["-u","-L",&label,"show-options","-w","-t","=test:","window-size"]).output().await.unwrap();
  assert_eq!(String::from_utf8(option.stdout).unwrap().trim(),"window-size latest","o tamanho volta a ser de quem se ligar");
  // Um cliente de controle (como o observador da prévia) entra no session_attached, mas não é terminal ligado.
- let mut control=std::process::Command::new("tmux").args(["-L",&label,"-C","attach-session","-f","ignore-size,no-output","-t","=test"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
- tokio::time::timeout(Duration::from_secs(10), async { loop { let a=Command::new("tmux").args(["-L",&label,"display-message","-p","-t","=test:","#{session_attached}"]).output().await.unwrap(); if String::from_utf8(a.stdout).unwrap().trim()=="1" { break; } tokio::task::yield_now().await; } }).await.expect("cliente tmux não anexou");
+ let mut control=std::process::Command::new("tmux").args(["-u","-L",&label,"-C","attach-session","-f","ignore-size,no-output","-t","=test"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+ tokio::time::timeout(Duration::from_secs(10), async { loop { let a=Command::new("tmux").args(["-u","-L",&label,"display-message","-p","-t","=test:","#{session_attached}"]).output().await.unwrap(); if String::from_utf8(a.stdout).unwrap().trim()=="1" { break; } tokio::task::yield_now().await; } }).await.expect("cliente tmux não anexou");
  assert_eq!(d.mods_clients().await.unwrap(),0);
  let _=control.kill();let _=control.wait();
 }
