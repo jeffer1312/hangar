@@ -1500,56 +1500,6 @@ fn only_a_pass_over_one_second_is_logged_at_info() {
     assert!(super::slow_pass(Duration::from_millis(1001)));
 }
 
-/// Medição da varredura de antes do índice pronto: `copies` cópias de cada transcript Claude das
-/// fixtures, cada uma numa pasta de projeto, com o termo raro ausente de todas.
-/// `SEARCH_BENCH_COPIES=600 cargo test --lib search::tests::scan_timing -- --ignored --nocapture`
-#[test]
-#[ignore = "medição"]
-fn scan_timing_synthetic() {
-    let copies: usize = std::env::var("SEARCH_BENCH_COPIES").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
-    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hangar-server/tests/fixtures/search/home");
-    let sources: Vec<PathBuf> = MTIMES.iter().chain([&RESERVE]).filter(|rel| rel.starts_with(".claude"))
-        .map(|rel| fixtures.join(rel)).filter(|p| p.exists()).collect();
-    let env = Env::small(quiet());
-    let mut bytes = 0;
-    for k in 0..copies {
-        let dir = env.root.join(format!("acct/projects/-home-u-p{k}"));
-        fs::create_dir_all(&dir).unwrap();
-        for (j, src) in sources.iter().enumerate() {
-            let dst = dir.join(format!("{k:08x}-0000-4000-8000-{j:012x}.jsonl"));
-            bytes += fs::copy(src, &dst).unwrap();
-            set_mtime(&dst, T0 + (k * sources.len() + j) as u64);
-        }
-    }
-    for q in ["login-claude-navegador", "sessão", "sessao hangar"] {
-        let started = Instant::now();
-        let hits = super::hits::search(&env.index, q, &std::collections::HashMap::new(), 50).unwrap();
-        eprintln!("bench {q:?}: {} arquivos, {} MB, {} trechos, {:.2?}", copies * sources.len(), bytes / 1_000_000, hits.len(), started.elapsed());
-    }
-}
-
-/// A mesma medida sobre as contas reais da máquina, só leitura; o banco fica num temporário.
-/// `SEARCH_BENCH_DIRS` restringe às contas Claude listadas (vírgula) e deixa os outros agentes de fora.
-#[test]
-#[ignore = "medição"]
-fn scan_timing_real_home() {
-    let tmp = tempfile::tempdir().unwrap();
-    let env = hangar_core::account_env::AccountEnvironment::capture();
-    let index = match std::env::var("SEARCH_BENCH_DIRS") {
-        Ok(dirs) => {
-            let dirs: Vec<String> = dirs.split(',').map(str::to_owned).collect();
-            let server = PathBuf::from(&dirs[0]);
-            Index::new(tmp.path(), Arc::new(move || Ok(server_accounts(&dirs, &server))), Arc::new(|_, _| {}), quiet())
-        }
-        Err(_) => Index::for_accounts(Agents { env, records: Arc::new(FakeRecords::default()) }, tmp.path(), Arc::new(|_, _| {}), quiet()),
-    };
-    for q in ["login-claude-navegador", "sessão"] {
-        let started = Instant::now();
-        let hits = super::hits::search(&index, q, &std::collections::HashMap::new(), 50).unwrap();
-        eprintln!("bench real {q:?}: {} trechos, {:.2?}", hits.len(), started.elapsed());
-    }
-}
-
 #[test]
 fn fast_scan_returns_exactly_what_the_sequential_scan_did() {
     // A varredura com pré-filtro e arquivos em paralelo contra a de antes (sequencial, parser em toda

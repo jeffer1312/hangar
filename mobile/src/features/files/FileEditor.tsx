@@ -2,24 +2,26 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MultilineInput } from '../../ui/MultilineInput';
+import type { FileDraft } from './filesStore';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 interface Props {
   path: string;
   initialText: string;
+  draft?: FileDraft;
+  onDraft: (text: string) => void;
   onSalvar: (texto: string) => Promise<string | null>;
   onDescartar: () => void;
 }
 
-export function FileEditor({ path, initialText, onSalvar, onDescartar }: Props) {
+export function FileEditor({ path, initialText, draft, onDraft, onSalvar, onDescartar }: Props) {
   const { theme } = useUnistyles();
-  const [texto, setTexto] = useState(initialText);
-  const [salvando, setSalvando] = useState(false);
-  const [erro, setErro] = useState<string | null>(null);
+  // O texto e a gravação moram na store: este editor some ao trocar de aba, e no tablet há dois do mesmo arquivo.
+  const texto = draft?.text ?? initialText;
+  const salvando = draft?.saving ?? false;
+  const erro = draft?.error ?? null;
   const [salvo, setSalvo] = useState(false);
   const salvoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => setTexto(initialText), [initialText]);
 
   useEffect(() => {
     return () => {
@@ -31,14 +33,7 @@ export function FileEditor({ path, initialText, onSalvar, onDescartar }: Props) 
 
   async function handleSalvar() {
     if (!sujo || salvando) return;
-    setSalvando(true);
-    setErro(null);
-    const falha = await onSalvar(texto);
-    setSalvando(false);
-    if (falha) {
-      setErro(falha);
-      return;
-    }
+    if (await onSalvar(texto)) return;
     setSalvo(true);
     if (salvoTimer.current) clearTimeout(salvoTimer.current);
     salvoTimer.current = setTimeout(() => setSalvo(false), 2000);
@@ -78,7 +73,7 @@ export function FileEditor({ path, initialText, onSalvar, onDescartar }: Props) 
       ) : null}
       <View style={styles.editor}>
         {/* Editor ocupa a tela: sem teto de altura, quem rola é o próprio campo. */}
-        <MultilineInput value={texto} onChangeText={setTexto} mono maxHeight={100000} style={{ flex: 1 }} />
+        <MultilineInput value={texto} onChangeText={onDraft} mono maxHeight={100000} style={{ flex: 1 }} />
       </View>
     </View>
   );

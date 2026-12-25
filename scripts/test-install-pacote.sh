@@ -54,7 +54,7 @@ expect_no "novo: nenhum Python" "$S/log/calls" '^(python3|uv) '
 expect_line "novo: push pelo hangar-server do pacote" "$S/log/server" '^vapid-setup$'
 expect_line "novo: fumaça pelo hangar-server do pacote" "$S/log/server" '^install-token$'
 expect_line "novo: frase da fumaça" "$S/out" 'o hangar-server executa nesta máquina'
-expect_line "novo: tela pronta" "$S/out" 'a tela vem pronta com o pacote'
+expect_line "novo: tela web desligada por padrão" "$S/out" 'tela web desligada'
 expect_line "novo: binários do pacote" "$S/out" 'hangar-server e hangar-cano: vieram no pacote'
 expect_line "novo: serviço sem --backend-only" "$S/log/scripts" 'services-setup.sh $'
 expect_line "novo: hangar-send e skills" "$S/log/scripts" '^\./scripts/install-hangar-send\.sh'
@@ -129,10 +129,12 @@ expect_no "sem-git: sem pendência" "$S/out" 'persistência de sessões não ins
 
 # --- Caso: --yes com git: a persistência roda como hoje ---
 pacote_sandbox com-git
+echo '{"web_ui": true}' > "$S/home/.hangar/web-ui.json"
 fake git 'exit 0'
 fake sudo "$SUDO_EXEC"
 run_install "$S/out" --yes --tailscale=nao --sem-nativo
 expect_line "com-git: persistência roda" "$S/log/scripts" 'tmux-persist-setup'
+expect_line "com-git: tela web ligada vem pronta" "$S/out" 'a tela vem pronta com o pacote'
 
 # --- Caso: rodou de novo numa instalação que já existia: nenhum passo marcado, e diz por quê ---
 pacote_sandbox de-novo
@@ -148,9 +150,9 @@ run_install "$S/out" --tailscale=nao --sem-nativo
 expect_no "local-bin: acha o claude" "$S/out" 'faltam: Claude Code|Claude Code continua faltando'
 expect_no "local-bin: o tmux do sistema vem antes" "$S/log/calls" '^tmux-do-local-bin'
 
-# --- Caso: a tela da chave do pacote não veio: pendência, não "vem pronta" ---
+# --- Caso: tela web ligada e a da chave do pacote não veio: pendência, não "vem pronta" ---
 pacote_sandbox sem-tela
-rm -rf "$S/home/.hangar/ui"
+rm -rf "$S/home/.hangar/ui"; echo '{"web_ui": true}' > "$S/home/.hangar/web-ui.json"
 run_install "$S/out" --app --tailscale=nao --sem-nativo; rc=$?
 expect_eq "sem-tela: sai 1" "$rc" 1
 expect_no "sem-tela: não diz que vem pronta" "$S/out" 'a tela vem pronta'

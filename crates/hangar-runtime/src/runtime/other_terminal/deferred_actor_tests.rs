@@ -92,11 +92,13 @@ async fn other_deferred_actor_reports_thresholds_from_real_drains() {
     handle.stop().await.unwrap();
     diag.flush().await;
     let rows = crate::diag::test_support::rows(diary.path());
-    let counts: Vec<_> = rows
+    let mut counts: Vec<_> = rows
         .iter()
         .filter(|row| row["codigo"] == "composer_busy")
         .map(|row| row["count"].as_u64().unwrap())
         .collect();
+    // Cada linha do diário é gravada numa tarefa própria: a ordem no arquivo varia.
+    counts.sort_unstable();
     assert_eq!(counts, vec![1, 6, 10]);
 }
 #[tokio::test]

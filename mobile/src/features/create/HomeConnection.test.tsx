@@ -205,7 +205,6 @@ it('Home real abre sessão com outro servidor pendente sem carregar criação oc
   expect(navigation.push).toHaveBeenCalledExactlyOnceWith(`/s/${healthy.id}/healthy-before`);
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); await flush(); });
   const calls = creationCalls();
-  console.info('arranque-sessoes', { count: calls.length, endpoints: calls });
   expect(calls).toEqual([]);
   expect(names()).toEqual(['healthy-before']);
   expect(unexpected).toEqual([]);
@@ -264,7 +263,6 @@ it('Home real carrega criação na primeira abertura e conserva escolhas ao alte
     '/api/claude-configs', '/api/cotas', '/api/engines', '/api/fs/roots', '/api/model-options', '/api/model-options', '/api/providers', '/api/session-defaults', '/api/worktrees',
   ];
   expect(creationCalls()).toEqual(loaded);
-  console.info('criacao-aberta', { count: creationCalls().length, endpoints: creationCalls() });
   await click('Sessões');
   expect(input.readOnly).toBe(true);
   expect(container.textContent).toContain('healthy-before');
@@ -278,7 +276,6 @@ it('Home real carrega criação na primeira abertura e conserva escolhas ao alte
   expect(button('Conta Claude: Conta fixture')).toBeTruthy();
   expect(button('Modelo, nível e permissão')?.getAttribute('aria-valuetext')).toBe('Modelo fixture B');
   expect(button('Enviar')?.disabled).toBe(false);
-  console.info('criacao-reaberta', { count: creationCalls().length, endpoints: creationCalls() });
   expect(creationCalls()).toEqual(loaded);
   expect(unexpected).toEqual([]);
   expect(diagnostics).toEqual([]);
@@ -301,7 +298,6 @@ it('Home real conserva caminho manual não confirmado ao alternar Sessões sem r
   await click('Sessões');
   await click('Nova conversa…');
   const rootsAfter = creationCalls().filter((path) => path === '/api/fs/roots').length;
-  console.info('pasta-nao-confirmada', { endpoint: '/api/fs/roots', before: rootsBefore, after: rootsAfter });
   const reopened = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Caminho do diretório"]');
   expect(reopened).toBe(manual);
   expect(reopened?.value).toBe('/fixture/unfinished');

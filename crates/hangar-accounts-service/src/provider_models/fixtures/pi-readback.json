@@ -1,6 +1,5 @@
 {
   "source_commit": "d2a42410f9fe6df4ea491b296c7fea7b98d8b844",
-  "generator": "PYTHON=<Python com dependências do backend> bash crates/hangar-server/src/provider_models/fixtures/regenerate.sh <checkout da source_commit>",
   "cases": [
     {
       "name": "success",

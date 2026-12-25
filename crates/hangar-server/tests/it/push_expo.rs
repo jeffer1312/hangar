@@ -265,6 +265,7 @@ async fn session_notice_uses_label_locale_and_session_data() {
     assert_eq!(message["body"], "pronto");
     assert_eq!(message["data"], json!({"server": "casa", "session": "s1"}));
     assert_eq!(message["channelId"], "default");
+    assert_eq!(message["sound"], "default");
     assert_eq!(message["priority"], "high");
 }
 

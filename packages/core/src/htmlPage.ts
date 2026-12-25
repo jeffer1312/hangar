@@ -2,6 +2,7 @@
 // `ownTheme`: a página leva as próprias cores e o app não lhe passa o tema.
 // `url`: site de verdade (modo URL); não há HTML para buscar, o app abre o endereço.
 import { isLocalMachineUrl } from './machineImport';
+import { reachedAgent } from './reachedAgent';
 import { hangarToolName, parseToolJson } from './toolSheet';
 import type { ChatEvent } from './types';
 
@@ -71,7 +72,7 @@ export function unseenLivePages(live: readonly LivePage[], events: readonly Chat
     if (since === null && ev.ts != null) since = ev.ts;
     // Começo do turno: a última mensagem da pessoa que chegou ao agente. A página de antes dela é de um turno que
     // acabou com o script interrompido e voltaria pelo reenvio da reconexão.
-    if (ev.kind === 'user_msg' && ev.ts != null && !ev.id.startsWith('queued-') && !ev.id.startsWith('pending')) turn = ev.ts;
+    if (reachedAgent(ev) && ev.ts != null && !ev.id.startsWith('pending')) turn = ev.ts;
     if (ev.kind === 'tool_use' && ev.tool_use_id) names.set(ev.tool_use_id, ev.tool_name);
   }
   // Segunda passada: um lote pode trazer o resultado antes da chamada.

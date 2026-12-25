@@ -3,11 +3,12 @@ import { fold } from './accountsList';
 import { apiFetchForServer } from './api';
 import type { ContextRef, ModelRef } from './contextRefs';
 import { providerName } from './format';
+import type { ModelOffer } from './openCodeOffers';
 import { isMissingRoute } from './pluginUi';
 import type { Server } from './servers';
 import type { SessionInfo } from './types';
 
-export interface AgentModel { id: string; name: string; efforts?: string[] }
+export interface AgentModel { id: string; name: string; efforts?: string[]; offer?: ModelOffer }
 
 export interface AgentAccount {
   provider: string;

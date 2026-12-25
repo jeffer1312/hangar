@@ -1515,6 +1515,22 @@ mod tests {
     }
 
     #[test]
+    fn held_notices_that_went_with_a_message_never_show() {
+        let block = hangar_core::handoff::notices_block(&["[24/12 14:03] [grupo: api] terminei".into()]);
+        let from_peer = format!("[de: x] oi{block}");
+        let wrapped = format!("<cross-session-message from=\"uds:/x\" from-name=\"x\">\n{from_peer}\n</cross-session-message>");
+        for (record, shown) in [
+            (json!({"type": "user", "uuid": "u", "message": {"role": "user", "content": format!("pode seguir{block}")}}), "pode seguir"),
+            (json!({"type": "user", "uuid": "u", "origin": {"kind": "peer", "name": "x", "body": from_peer},
+                "message": {"role": "user", "content": format!("Another Claude session sent a message:\n{wrapped}")}}), "[de: x] oi"),
+            (json!({"type": "queue-operation", "operation": "remove", "deliveryId": "d-1", "timestamp": "2026-12-24T17:03:00.000Z", "content": wrapped}), "[de: x] oi"),
+        ] {
+            let events = LineParser::new(Provider::Claude).feed(record.to_string().as_bytes(), 0);
+            assert_eq!(events.iter().map(|e| e.text.as_deref().unwrap()).collect::<Vec<_>>(), [shown]);
+        }
+    }
+
+    #[test]
     fn headless_peer_delivery_keeps_the_remove_timestamp() {
         let rem = json!({"type": "queue-operation", "operation": "remove", "deliveryId": "d-1",
             "timestamp": "2026-10-09T23:06:10.249Z",

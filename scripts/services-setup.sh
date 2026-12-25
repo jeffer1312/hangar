@@ -131,7 +131,7 @@ else
   BACK_RESTART='RestartSec=10'
 fi
 [[ "$BACKEND_ONLY" == 1 || "$PACOTE" == 1 ]] || [[ -x "$NODE_BIN/npm" ]] || { echo "npm nao encontrado em $NODE_BIN — instale Node 20+ (ou, se usa fnm, rode: fnm default <ver>)" >&2; exit 1; }
-[[ "$PACOTE" == 1 || -d "$REPO/node_modules" ]] || log "WARNING: node_modules missing — run 'npm install' at the repo root first (frontend is a workspace)"
+[[ "$PACOTE" == 1 || "$FRONT_JA_EXISTE" == 0 || -d "$REPO/node_modules" ]] || log "WARNING: node_modules missing — run 'npm install' at the repo root first (frontend is a workspace)"
 [[ "$PACOTE" == 1 ]] && SERVE=backend
 
 if [[ "$BACKEND_ONLY" == 0 && -z "$SERVE" ]]; then
@@ -139,6 +139,8 @@ if [[ "$BACKEND_ONLY" == 0 && -z "$SERVE" ]]; then
     # Instalacao existente: NAO pergunta e NAO muda. Mexer aqui trocaria a porta de quem ja usa.
     SERVE=preview
     log "Frontend ja instalado — mantendo o servico no 5173 (use CP_SERVE=backend pra trocar)."
+  elif ! grep -qs '"web_ui"[[:space:]]*:[[:space:]]*true' "$HOME/.hangar/web-ui.json"; then
+    SERVE=backend   # tela web desligada: nao ha o que perguntar
   elif [[ -t 0 && -t 1 ]]; then
     # Sem terminal na saida ninguem ve a pergunta (o install.sh chama com ela em /dev/null).
     echo
@@ -209,7 +211,7 @@ if [[ "$BACKEND_ONLY" == 1 || "$SERVE" == backend ]]; then
   # anterior faria os dois mandarem a pessoa pra uma porta que acabou de ser desligada; sem a
   # linha, o backend usa a PROPRIA porta (config.porta_do_front).
   sed -i -E '/^[[:space:]]*CP_FRONT_PORT=/d' "$ENV_FILE" 2>/dev/null || true
-  if [[ "$BACKEND_ONLY" == 1 ]]; then log "Skipping $FRONT (--backend-only)"; else log "Skipping $FRONT (o backend serve a interface no 8765)"; fi
+  if [[ "$BACKEND_ONLY" == 1 ]]; then log "Skipping $FRONT (--backend-only)"; else log "Skipping $FRONT (o servidor responde sozinho no 8765)"; fi
 else
   # Preview mantido: a interface responde no 5173, e o QR precisa dizer isso. Gravado explicito
   # porque o default do backend passou a ser "eu mesmo sirvo" — sem esta linha, quem ficou no
@@ -276,11 +278,9 @@ fi
 if [[ "$BACKEND_ONLY" == 1 || "$SERVE" == backend ]]; then
   systemctl --user enable --now "$BACK"
   if [[ "$SERVE" == backend && "$BACKEND_ONLY" == 0 ]]; then
-    log "Done. Backend up, servindo a interface em http://127.0.0.1:8765/"
-    [[ "$PACOTE" == 1 ]] || echo "  Pra desenvolver com recarga ao vivo: npm --prefix frontend run dev (porta 5173)"
+    log "Done. Servidor no ar em http://127.0.0.1:8765/"
   else
   log "Done. Backend up (frontend NAO instalado: --backend-only)."
-  echo "  Aponte um frontend ja existente para este backend — veja a URL no QR que ele imprime."
   fi
 else
   systemctl --user enable --now "$BACK" "$FRONT"

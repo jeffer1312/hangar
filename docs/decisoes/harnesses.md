@@ -183,7 +183,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   responderia por ele. "Permitir sempre" grava a regra no projeto inteiro do OpenCode, e o cartão diz isso; ao marcado, o
   servidor recusa. O texto que vem do OpenCode (recusa, saída do serviço) vai à tela, nunca ao registro.
   `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome, variantes, o nome do provedor
-  e se o modelo é de graça (custo zero só vale no provedor `opencode`: num login por assinatura ele também vem zerado).
+  e se o modelo é de graça (custo zero só vale no provedor `opencode`: num login por assinatura ele também vem zerado), mais o
+  `offer`: família, lançamento, preço de tabela e a chave que reconhece o mesmo modelo em outro provedor. O servidor calcula, os
+  apps só agrupam. Ver [Modelos do OpenCode por família](frontend.md#modelos-do-opencode-por-família-25122026).
   **O contexto da linha** é a soma dos tokens da última resposta com consumo sobre o `limit.context` do modelo, como na
   tela dele, e não a rota `/api/experimental/.../context/usage`, que falta nas versões mais antigas que o Hangar aceita.
   Leitura que falha vai ao registro, só com a causa. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
@@ -402,7 +404,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Provedor omitido usa a última abertura humana do servidor.** A memória só muda após a
   criação confirmada; convidado e criação automatizada não a escrevem. Sem preferência válida,
   conta conectada vence CLI apenas instalado. A seleção inicial respeita a escolha feita à
-  mão enquanto carrega; conta Codex padrão deslogada cede a uma adicional conectada.
+  mão enquanto carrega; conta Codex padrão deslogada cede a uma adicional conectada. Tarefa agendada não segue a última
+  abertura: [agente decidido na criação](plataforma.md#tarefas-agendadas-o-agente-é-decidido-na-criação-25122026).
   Ver [provedor padrão da abertura](#provedor-padrão-da-abertura).
 
 - **O plugin do Hangar entra só por `--plugin-dir`, nunca pela pasta de skills.** Na cadeia
@@ -7160,9 +7163,10 @@ Prova descartável no Claude Code 2.1.294, sessão `cx-btw-probe` com um mod de 
 ## Organização mínima do ditado
 
 Prova da issue 146 em 10/10/2026: Claude Code 2.1.296 e Codex CLI 0.162.1 executados pelo construtor
-Rust do organizador, contra provedor HTTP de captura local e autenticação sintética. O exemplo
-`crates/hangar-server/examples/dictation-context-probe.rs` reutiliza esse construtor; não mantém
-uma segunda lista de flags. Iscas de projeto, hook, plugin e skill ficaram fora do pedido.
+Rust do organizador, contra provedor HTTP de captura local e autenticação sintética. O exemplo que
+fazia a captura, `crates/hangar-server/examples/dictation-context-probe.rs`, reutilizava esse
+construtor, sem uma segunda lista de flags; saiu do repositório e a última versão está no commit
+`2b7be29cc`. Iscas de projeto, hook, plugin e skill ficaram fora do pedido.
 
 Na prova anterior com autenticação API, Claude enviou `tools=[]`, prompt de estilo e transcrição,
 com payload de 3.465 caracteres. Na prova OAuth com Claude 2.1.296 em 10/10/2026, a captura teve

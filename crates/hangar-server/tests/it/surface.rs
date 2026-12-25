@@ -98,7 +98,6 @@ mod share_reach;
 mod share_store;
 mod share_tunnel;
 mod standalone_boot;
-mod state_monitor_round;
 mod tags;
 mod terminal_control;
 mod terminal_refusal_log;

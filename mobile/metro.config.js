@@ -12,6 +12,10 @@ if (process.env.NODE_ENV !== 'production') {
 
 const raiz = path.resolve(__dirname, '..');
 
+// No Linux o /tmp costuma ser RAM, e o cache do Metro é grande. O Expo lê o os.tmpdir() ao criar a configuração e
+// de novo ao limpar o cache, por isso muda o temporário, e não só a pasta. No CI fica o padrão, que o workflow pode guardar.
+if (process.platform === 'linux' && !process.env.CI) process.env.TMPDIR ||= '/var/tmp';
+
 /** @type {import('expo/metro-config').MetroConfig} */
 const config = getDefaultConfig(__dirname);
 

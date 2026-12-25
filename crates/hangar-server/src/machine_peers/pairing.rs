@@ -68,10 +68,10 @@ pub fn print(settings:&Settings,lan_ip:&str,tty:bool,writer:&mut impl Write)->Re
     };
     if tty {
         emit(format!("{}\n",qr_text(&pwa)?))?;
-        emit(format!("  Scan to pair, or open: {pwa}\n\n"))?;
+        emit(format!("  Scan with the Hangar phone app: {pwa}\n\n"))?;
         emit(format!("{}\n",qr_text(&api)?))?;
     } else {
-        emit(format!("  Pareamento (abra no celular): {pwa}\n\n"))?;
+        emit(format!("  Pareamento (leia com o app do celular): {pwa}\n\n"))?;
     }
     emit(format!("  App nativo: {api}\n\n"))
 }
@@ -81,7 +81,7 @@ pub fn print(settings:&Settings,lan_ip:&str,tty:bool,writer:&mut impl Write)->Re
 pub fn print_boot(settings:&Settings,lan_ip:&str,tty:bool,writer:&mut impl Write)->Result<(),String> {
     if tty { return print(settings,lan_ip,tty,writer); }
     let (front,api)=settings.addresses(lan_ip);
-    let text=format!("  Pareamento (abra no celular): {front}/ (o QR com a senha: scripts/show-qr.sh num terminal)\n\n  App nativo: {api}/\n\n");
+    let text=format!("  Pareamento (leia com o app do celular): {front}/ (o QR com a senha: scripts/show-qr.sh num terminal)\n\n  App nativo: {api}/\n\n");
     writer.write_all(text.as_bytes()).and_then(|_|writer.flush()).map_err(|e|e.to_string())
 }
 pub fn cli(args:&[String])->std::process::ExitCode {

@@ -139,7 +139,7 @@ fn doctor_qr_cli_operates_without_server_or_python() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        "  Abra no celular: https://fixture.invalid/?token=contract-owner\n\n"
+        "  Leia com o app do celular: https://fixture.invalid/?token=contract-owner\n\n"
     );
     assert!(
         out.stderr.is_empty(),
@@ -155,7 +155,6 @@ fn pairing_svg_decodes_the_exact_url() {
         "http://192.0.2.1:5173/?token=á&b=sim",
     ] {
         let svg = hangar_server::machine_peers::network::qr_svg(url).unwrap();
-        if let Ok(path) = std::env::var("HANGAR_QR_PROOF") { std::fs::write(path, &svg).unwrap(); }
         assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
         let size = regex::Regex::new(r#"viewBox="0 0 (\d+) (\d+)""#)
             .unwrap()

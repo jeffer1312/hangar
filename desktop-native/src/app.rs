@@ -1933,20 +1933,6 @@ impl Hangar {
                 if this.update_in(cx, |this, window, cx| this.receive(envelope, window, cx)).is_err() { break; }
             }
         }).detach();
-        // Só para medir sem mouse: HANGAR_NATIVE_CYCLE_SECS seleciona as sessões em rodízio. Sem a variável, nada roda.
-        if let Some(every) = std::env::var("HANGAR_NATIVE_CYCLE_SECS").ok().and_then(|s| s.parse::<f64>().ok()).filter(|s| s.is_finite() && *s > 0.) {
-            cx.spawn_in(window, async move |this, cx| {
-                for turn in 0usize.. {
-                    cx.background_executor().timer(Duration::from_secs_f64(every)).await;
-                    let alive = this.update_in(cx, |this, window, cx| {
-                        let Some(next) = (!this.sessions.is_empty()).then(|| this.sessions[turn % this.sessions.len()].clone()) else { return };
-                        eprintln!("cycle {turn} {}", next.name);
-                        this.select(next, window, cx);
-                    });
-                    if alive.is_err() { break; }
-                }
-            }).detach();
-        }
         // A lista que um app anterior guardou no "Atualizar?"; daqui em diante quem mostra é o `Updater`.
         cx.defer_in(window, |_, window, cx| crate::update::confirm::show_legacy_pending(window, cx));
         #[cfg(debug_assertions)]
@@ -4990,7 +4976,7 @@ impl Hangar {
                     self.confirm_chat_message(&event, window, cx);
                 }
                 // O primeiro pedido feito com a conversa aberta também vale para a sugestão de nome.
-                let asked = event.kind == "user_msg" && !event.queued();
+                let asked = event.reached_agent();
                 if event.queued_confirmed == Some(true) {
                     let id = event.id.clone();
                     if self.chat.defer_confirmed(event) {
@@ -6439,7 +6425,7 @@ impl Hangar {
     fn codex_plan(&self) -> Option<(String, String)> {
         if self.provider() != ("codex", false) { return None; }
         for event in self.chat.events.iter().rev() {
-            if event.kind == "user_msg" && !event.queued() { return None; }
+            if event.reached_agent() { return None; }
             if event.kind == "assistant_msg" {
                 if let Some(plan) = event.text.as_deref().and_then(interaction::proposed_plan) { return Some((event.id.clone(), plan)); }
             }
@@ -6806,7 +6792,7 @@ impl Hangar {
             }
             if rebuilt.is_some_and(|delta| delta.full) { self.last_message = None; }
             if let Some(i) = (stable..events.len()).rfind(|&i| !self.conversation.is_hidden(i)
-                && (events[i].kind == "assistant_msg" || events[i].kind == "user_msg" && !events[i].queued())) {
+                && (events[i].kind == "assistant_msg" || events[i].reached_agent())) {
                 self.last_message = Some(i);
             }
         }
@@ -7371,7 +7357,7 @@ impl Hangar {
     /// Começo do turno: o que vier por último entre o último envio gravado e a virada vista ao vivo. Sem nenhum dos
     /// dois (conversa aberta no meio de um turno sem envio), não há o que contar.
     fn turn_start(&self) -> Option<Instant> {
-        let sent = self.chat.events.iter().rev().find(|event| event.kind == "user_msg" && !event.queued()).and_then(|event| event.ts)
+        let sent = self.chat.events.iter().rev().find(|event| event.reached_agent()).and_then(|event| event.ts)
             .and_then(activity::since_wall);
         match (sent, self.turn_seen) { (Some(sent), Some(seen)) => Some(sent.max(seen)), (sent, seen) => sent.or(seen) }
     }

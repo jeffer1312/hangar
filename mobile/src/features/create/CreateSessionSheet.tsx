@@ -35,6 +35,7 @@ import { OpenCodeModelList } from '../pills/OpenCodeModelList';
 import { ensureAgentModels, useAgentModels } from '../../stores/agentModels';
 import { useServers } from '../../stores/servers';
 import { readProject, rememberProject } from '../../stores/createPreferences';
+import { recordOpenCodeModel } from '../../stores/openCodePicker';
 import { autoSessionName, NO_PROJECT_CWD, type NewConversationInput } from '../../stores/newConversation';
 import { CwdPicker } from './CwdPicker';
 import { MachineMenu, MachineTile } from './MachineMenu';
@@ -1551,6 +1552,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
             ...(ticket && ticket.name === chosen.name ? { prewarm: ticket.id } : {}),
             ...(body.new_branch && !body.branch?.trim() ? { branch: sanitizeSessionName(chosen.name) } : {}) };
           const session = await createSessionForServer(active, elsewhere ? placementElsewhereBody(asked, elsewhere.server) : asked);
+          recordOpenCodeModel(body.provider, body.model);
           open(session.name);
           return;
         } catch (cause: unknown) {
@@ -1595,7 +1597,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     { agent: provider, id: '', label: m.criar_padrao(), hint: defaultModelName ? m.mobile_picker_default_now({ model: defaultModelName }) : m.mobile_picker_default_saved(), selected: !modelo },
     // No Claude, "default" é o recomendado da conta, e o "Padrão" de cima é o que está salvo na máquina.
     ...modelos.filter((md) => md.id !== 'default' || (provider === 'claude' && !catalogEngine)).map((md) => ({ agent: provider, id: pickerId(md), label: md.name || md.id, group: engineName ?? (md.provider_name || md.provider || (provider === 'opencode' ? md.id.split('/')[0] : undefined)),
-      free: md.free, hint: md.desc || md.context || (md.context_length ? ctxWindow(md.context_length).toUpperCase() : undefined), selected: valorModelo(md) === modelo })),
+      free: md.free, offer: md.offer, hint: md.desc || md.context || (md.context_length ? ctxWindow(md.context_length).toUpperCase() : undefined), selected: valorModelo(md) === modelo })),
   ], [retomavel, provider, modelos, modelo, defaultModelName, catalogEngine, engineName]);
   const pickModel = (row: PickerRow) => {
     if (row.agent === provider) {
@@ -1707,7 +1709,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
           </View>
         ) : subscreen ? (
           <View style={styles.folderScreen}>
-            <OpenCodeModelList style={styles.form} items={openCodeModels} onPick={(id) => { chooseModel(id); setSubscreen(null); }} />
+            <OpenCodeModelList style={styles.form} items={openCodeModels} onPick={(id, settled) => { chooseModel(id); if (settled) setSubscreen(null); }} />
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.formScroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">

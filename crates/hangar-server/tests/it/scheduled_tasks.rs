@@ -24,13 +24,17 @@ impl Fixture {
         Self::surface(false).await
     }
     async fn surface(connect: bool) -> Self {
-        Self::build(connect, None).await
+        Self::build(connect, None, false).await
+    }
+    /// Com a lista de sessões vazia, sem consultar o multiplexador da máquina.
+    async fn without_sessions() -> Self {
+        Self::build(false, None, true).await
     }
     /// Com sessões vivas no runtime e a conversa atual de cada uma dita pela descoberta.
     async fn with_runtime(runtime: Arc<hangar_server::runtime::gateway::RuntimeRegistry>, conversation: &'static str) -> Self {
-        Self::build(false, Some((runtime, conversation))).await
+        Self::build(false, Some((runtime, conversation)), false).await
     }
-    async fn build(connect: bool, runtime: Option<(Arc<hangar_server::runtime::gateway::RuntimeRegistry>, &'static str)>) -> Self {
+    async fn build(connect: bool, runtime: Option<(Arc<hangar_server::runtime::gateway::RuntimeRegistry>, &'static str)>, empty_list: bool) -> Self {
         let home = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -48,9 +52,15 @@ impl Fixture {
                     "USERPROFILE".into(),
                     home.path().to_string_lossy().into_owned(),
                 ),
+                // Só os agentes que o teste puser aqui: os CLIs da máquina não decidem o agente da tarefa.
+                ("PATH".into(), home.path().join("bin").to_string_lossy().into_owned()),
+                ("SHELL".into(), home.path().join("no-shell").to_string_lossy().into_owned()),
             ]
             .into(),
         ));
+        if empty_list {
+            state.list = crate::fake::empty_list(home.path());
+        }
         if let Some((runtime, conversation)) = runtime {
             state.side.locate = Arc::new(CurrentConversation(conversation));
             assert!(state.state.runtime.set(runtime).is_ok());
@@ -106,7 +116,13 @@ impl Fixture {
         request.send().await.unwrap()
     }
     fn input(&self) -> Value {
-        json!({"name":"Revisão","prompt":"Revise as mudanças.","enabled":true,"schedule":{"kind":"interval","minutes":10},"target":{"kind":"new","launch":{"cwd":self._home.path()},"worktree":false}})
+        json!({"name":"Revisão","prompt":"Revise as mudanças.","enabled":true,"schedule":{"kind":"interval","minutes":10},"target":{"kind":"new","launch":{"cwd":self._home.path(),"provider":"claude"},"worktree":false}})
+    }
+    /// O pedido que não diz o agente.
+    fn agentless(&self) -> Value {
+        let mut input = self.input();
+        input["target"]["launch"].as_object_mut().unwrap().remove("provider");
+        input
     }
 }
 #[tokio::test]
@@ -176,6 +192,117 @@ async fn scheduled_routes_owner_contract_revision_and_pause() {
             .status(),
         200
     );
+}
+/// O último agente usado nas sessões não decide o da tarefa: sem agente no pedido, ela nasce no Claude.
+#[cfg(unix)]
+#[tokio::test]
+async fn scheduled_routes_store_claude_instead_of_the_last_used_agent() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::start().await;
+    let home = fixture._home.path();
+    std::fs::create_dir_all(home.join("bin")).unwrap();
+    for name in ["claude", "opencode"] {
+        let program = home.join("bin").join(name);
+        std::fs::write(&program, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude/runtime-config.json"), r#"{"last_session_provider":"opencode"}"#).unwrap();
+    let mut asked = fixture.agentless();
+    asked["request_id"] = json!("req-1");
+    asked["target"]["launch"]["engine"] = json!("");
+    let response = fixture.request(reqwest::Method::POST, "", Some(asked.clone())).await;
+    assert_eq!(response.status(), 201);
+    let task: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(task["target"]["launch"]["provider"], "claude", "{task}");
+    // O agente gravado pelo servidor não faz a repetição do mesmo pedido parecer outro.
+    let response = fixture.request(reqwest::Method::POST, "", Some(asked)).await;
+    assert_eq!(response.status(), 201);
+    let again: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(again["id"], task["id"]);
+}
+/// Sem nenhum agente instalado não há padrão a gravar.
+#[tokio::test]
+async fn scheduled_routes_ask_for_the_agent_when_there_is_no_default() {
+    let fixture = Fixture::start().await;
+    let response = fixture.request(reqwest::Method::POST, "", Some(fixture.agentless())).await;
+    let status = response.status().as_u16();
+    let refused: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!((status, refused["detail"]["code"].as_str()), (409, Some("scheduled_agent_required")), "{refused}");
+}
+/// Pedido de sessão para agente cobrado por chave só grava com o sim do dono; a escolha feita no app já é dele.
+#[tokio::test]
+async fn scheduled_routes_ask_the_owner_before_a_session_schedules_a_paid_agent() {
+    let fixture = Fixture::start().await;
+    let mut input = fixture.input();
+    input["target"]["launch"]["provider"] = json!("opencode");
+    let send = async |body: Value| {
+        let response = fixture.request(reqwest::Method::POST, "", Some(body)).await;
+        let status = response.status().as_u16();
+        (status, serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap())
+    };
+    let mut asked = input.clone();
+    asked["creator"] = json!("sessao");
+    let (status, refused) = send(asked.clone()).await;
+    assert_eq!((status, refused["detail"]["code"].as_str()), (409, Some("scheduled_paid_agent_unconfirmed")), "{refused}");
+    asked["confirm_paid"] = json!(true);
+    let (status, confirmed) = send(asked).await;
+    assert_eq!((status, &confirmed["target"]["launch"]["provider"]), (201, &json!("opencode")), "{confirmed}");
+    assert!(confirmed.get("creator").is_none() && confirmed.get("confirm_paid").is_none(), "{confirmed}");
+    assert_eq!(send(input).await.0, 201, "pelo app, a escolha é da pessoa");
+    // Sem a CLI para responder, o token gravado diz que a conta é de assinatura.
+    let account = fixture._home.path().join(".claude");
+    std::fs::create_dir_all(&account).unwrap();
+    std::fs::write(account.join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#).unwrap();
+    let (status, _) = send({
+        let mut task = fixture.input();
+        task["target"]["launch"]["provider"] = json!("claude");
+        task["creator"] = json!("sessao");
+        task
+    }).await;
+    assert_eq!(status, 201, "agente de assinatura não pede confirmação");
+    let (status, refused) = send({
+        let mut task = fixture.agentless();
+        task["target"]["launch"]["model"] = json!("opus");
+        task["creator"] = json!("sessao");
+        task
+    }).await;
+    assert_eq!((status, refused["detail"]["code"].as_str()), (400, Some("scheduled_model_without_agent")), "{refused}");
+}
+/// Religar ou mudar o horário de uma tarefa paga já gravada também gasta; pausar e mudar o texto, não.
+#[tokio::test]
+async fn scheduled_routes_ask_the_owner_before_a_session_makes_a_paid_task_run_more() {
+    let fixture = Fixture::start().await;
+    let mut input = fixture.input();
+    input["target"]["launch"]["provider"] = json!("opencode");
+    let send = async |method: reqwest::Method, path: String, body: Value| {
+        let response = fixture.request(method, &path, Some(body)).await;
+        let status = response.status().as_u16();
+        (status, serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap())
+    };
+    let (_, task) = send(reqwest::Method::POST, String::new(), input).await;
+    let path = format!("/{}", task["id"].as_str().unwrap());
+    let mut revision = task["revision"].clone();
+    let schedule = json!({"kind": "interval", "minutes": 5});
+    for (method, path, body) in [
+        (reqwest::Method::PUT, path.clone(), json!({"schedule": schedule})),
+        (reqwest::Method::PUT, path.clone(), json!({"enabled": true})),
+        (reqwest::Method::PATCH, format!("{path}/enabled"), json!({"enabled": true})),
+    ] {
+        let mut asked = body.clone();
+        asked["revision"] = revision.clone();
+        asked["creator"] = json!("sessao");
+        let (status, refused) = send(method.clone(), path.clone(), asked.clone()).await;
+        assert_eq!((status, refused["detail"]["code"].as_str()), (409, Some("scheduled_paid_agent_unconfirmed")), "{body}: {refused}");
+        asked["confirm_paid"] = json!(true);
+        let (status, saved) = send(method, path, asked).await;
+        assert_eq!(status, 200, "{body}: {saved}");
+        revision = saved["revision"].clone();
+    }
+    let (status, saved) = send(reqwest::Method::PUT, path.clone(), json!({"prompt": "Outro pedido.", "revision": revision, "creator": "sessao"})).await;
+    assert_eq!(status, 200, "{saved}");
+    let (status, saved) = send(reqwest::Method::PATCH, format!("{path}/enabled"), json!({"enabled": false, "revision": saved["revision"], "creator": "sessao"})).await;
+    assert_eq!(status, 200, "{saved}");
 }
 #[tokio::test]
 async fn scheduled_routes_refuse_guests_internal_templates_and_missing_lives() {
@@ -299,6 +426,30 @@ async fn scheduled_routes_bind_the_current_life_instead_of_refusing_a_changed_on
     assert_eq!(task["target"], json!({"kind":"session","name":"same-name","session_key":"k-same-name","conversation":"after-clear"}));
 }
 
+/// A sessão de destino renomeada some da lista pelo nome antigo, mas a execução a segue pela chave: o agente vem do registro.
+#[tokio::test]
+async fn scheduled_routes_ask_the_owner_when_the_paid_session_was_renamed() {
+    let fixture = Fixture::without_sessions().await;
+    let home = fixture._home.path();
+    let response = fixture.request(reqwest::Method::POST, "", Some(fixture.input())).await;
+    assert_eq!(response.status(), 201);
+    let task: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    let id = task["id"].as_str().unwrap();
+    let key = "0123456789abcdef0123456789abcdef";
+    rusqlite::Connection::open(home.join(".hangar/scheduled-tasks.sqlite3")).unwrap()
+        .execute("UPDATE scheduled_tasks SET body = json_set(body, '$.target', json(?2)) WHERE id = ?1",
+            [id, json!({"kind":"session","name":"old-name","session_key":key}).to_string().as_str()]).unwrap();
+    let spec: hangar_server::session_open::SessionSpec = serde_json::from_value(json!({"version":1,"key":key,"name":"new-name",
+        "cwd":home,"provider":"opencode","surface":"terminal","account":{"kind":"default"},"account_source":"default","jev":false,
+        "read_only":false,"created_at":100.0})).unwrap();
+    hangar_server::session_open::record::write(home, &spec).unwrap();
+    let body = json!({"enabled":true,"revision":task["revision"],"creator":"sessao"});
+    let response = fixture.request(reqwest::Method::PATCH, &format!("/{id}/enabled"), Some(body)).await;
+    let status = response.status().as_u16();
+    let refused: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!((status, refused["detail"]["code"].as_str()), (409, Some("scheduled_paid_agent_unconfirmed")), "{refused}");
+}
+
 /// A descoberta diz qual conversa a sessão mostra agora (a do `/clear`, na mesma chave).
 struct CurrentConversation(&'static str);
 impl hangar_server::locate::Locate for CurrentConversation {
@@ -371,6 +522,8 @@ async fn scheduled_routes_create_with_the_same_request_id_returns_the_first_task
         .await;
     assert_eq!(first.status(), 201);
     let first: Value = serde_json::from_slice(&first.bytes().await.unwrap()).unwrap();
+    // Quem pediu já fechou: a repetição devolve a tarefa sem procurar de quem herdar o agente.
+    body["creator"] = json!("sessao-fechada");
     let again = fixture.request(reqwest::Method::POST, "", Some(body)).await;
     assert_eq!(again.status(), 201);
     let again: Value = serde_json::from_slice(&again.bytes().await.unwrap()).unwrap();

@@ -1,13 +1,5 @@
 {
   "source_commit": "d2a42410f9fe6df4ea491b296c7fea7b98d8b844",
-  "generator": "Python characterize_extra.py <referência congelada> <fixtures>",
-  "source_files_sha256": {
-    "api.py": "664f9cfa0dfc6f3e4f723f363b3dbb724e665e69659e93f657aba6ea8e52f12a",
-    "pi_models.py": "b3a14b6bfccc6cd3a68dc2356fd1c1c890c06d7629468ab9c49de860c82b2a5b",
-    "kimi_models.py": "22c58f0295bc3c81a1aa21ef0d830d28ad10a3d6aa3153a90cdccde3585363b2",
-    "pi_inbox.py": "13d0477691d0021f6a8198ba94e0bc7c625c29fb13360203c8b8815db487ea25",
-    "pi_catalog.py": "feb0b7e5cd19ea345bec8ebc16ff284fb1121ce43de3339368d4ac4d373b3aad"
-  },
   "bodies": [
     {
       "provider": "pi",

@@ -66,9 +66,12 @@ fn matches_query(needle: &[String], model: &AgentModel, provider: &str) -> bool 
     needle.iter().all(|part| hay.contains(part.as_str()))
 }
 
+pub(super) fn search_words(query: &str) -> Vec<String> {
+    fold_text(query).split(|c: char| c.is_whitespace() || c == '-').filter(|part| !part.is_empty()).map(str::to_owned).collect()
+}
+
 fn needle_of(query: &str) -> Vec<String> {
-    let folded = fold_text(query.trim());
-    let parts: Vec<String> = folded.split(|c: char| c.is_whitespace() || c == '-').filter(|part| !part.is_empty()).map(str::to_owned).collect();
+    let parts = search_words(query);
     if parts.iter().map(|part| part.chars().count()).sum::<usize>() < QUERY_MIN { Vec::new() } else { parts }
 }
 
@@ -400,7 +403,7 @@ mod tests {
 
     fn account(provider: &str, account: Option<&str>, label: &str, models: &[(&str, &str)]) -> AgentAccount {
         AgentAccount { provider: provider.into(), account: account.map(str::to_owned), label: label.into(), used_pct: Some(11.),
-            models: models.iter().map(|(id, name)| AgentModel { id: (*id).into(), name: (*name).into(), efforts: Vec::new() }).collect(), ..Default::default() }
+            models: models.iter().map(|(id, name)| AgentModel { id: (*id).into(), name: (*name).into(), ..Default::default() }).collect(), ..Default::default() }
     }
 
     fn agents() -> AgentModels {

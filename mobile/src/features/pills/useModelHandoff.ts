@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { handoffAccount, providerName, transferConversation, type AgentAccount, type AgentPending, type PickerRow, type Provider, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { AccountSession } from '../../chat/sessionAccountOptions';
+import { recordOpenCodeModel } from '../../stores/openCodePicker';
 import { toast } from '../../ui/Toast';
 import { modelEfforts } from './pills';
 
@@ -48,6 +49,7 @@ export function useModelHandoff({ server, session, accounts, failed, onDone }: {
       const accepted = 'pending' in result && result.pending ? !!result.handoff
         : result.ok && result.conta === account.credential && result.provider === pending.agent && !!result.transfer_id;
       if (!accepted) throw new Error(m.native_invalid_response());
+      recordOpenCodeModel(pending.agent, pending.id);
       toast.ok(result.ok ? pending.agent === 'opencode' ? m.mobile_session_switch_agent_success({ agent: account.label }) : m.mobile_session_account_success({ conta: account.label }) : m.handoff_waiting_agent({ agent: providerName(pending.agent as Provider) }));
       if (latestScope.current !== askedScope || attempt.current !== mine) return;
       setPending(null);
