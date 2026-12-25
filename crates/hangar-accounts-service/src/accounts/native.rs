@@ -292,7 +292,12 @@ pub fn auth_public(result: &Value) -> Value {
         return unavailable(false);
     };
     if account.is_null() {
-        return super::catalog::disconnected_auth();
+        let mut auth = super::catalog::disconnected_auth();
+        // Provedor próprio do `config.toml`: roda sem login da OpenAI, com a chave dele.
+        if result["requiresOpenaiAuth"] == false {
+            auth["by_key"] = json!(true);
+        }
+        return auth;
     }
     match account["type"].as_str() {
         Some("chatgpt") => {

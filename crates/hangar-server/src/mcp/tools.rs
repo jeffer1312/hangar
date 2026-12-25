@@ -457,6 +457,8 @@ struct WebhooksArgs {
 /// A rota de cada ação, sem efeito: criar sem destino agenda na própria sessão de quem chama.
 fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method, String, Option<Value>), String> {
     const ROOT: &str = "/api/scheduled-tasks";
+    // Nulo: quem pede não tem conversa de onde herdar o agente.
+    let creator = if voice { Value::Null } else { json!(me) };
     let action = a.action.as_str();
     let id = || a.id.as_deref().filter(|id| !id.is_empty()).map(segment)
         .ok_or_else(|| format!("scheduled_tasks {action}: informe `id` (o `id` da tarefa no `list`)"));
@@ -471,16 +473,22 @@ fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method
                 task.insert("target".into(), json!({"kind": "session", "name": me}));
             }
             task.entry("enabled").or_insert(json!(true));
+            task.insert("creator".into(), creator);
             if let Some(request_id) = &a.request_id { task.insert("request_id".into(), json!(request_id)); }
             (Method::POST, ROOT.to_owned(), Some(Value::Object(task)))
         }
         "update" => {
             let mut task = a.task.clone().ok_or("scheduled_tasks update: informe em `task` os campos que mudam")?;
             task.insert("revision".into(), json!(revision()?));
+            task.insert("creator".into(), creator);
             (Method::PUT, format!("{ROOT}/{}", id()?), Some(Value::Object(task)))
         }
-        "enable" | "disable" => (Method::PATCH, format!("{ROOT}/{}/enabled", id()?),
-            Some(json!({"enabled": action == "enable", "revision": revision()?}))),
+        "enable" => {
+            let mut body = json!({"enabled": true, "revision": revision()?, "creator": creator});
+            if let Some(confirmed) = a.task.as_ref().and_then(|task| task.get("confirm_paid")) { body["confirm_paid"] = confirmed.clone(); }
+            (Method::PATCH, format!("{ROOT}/{}/enabled", id()?), Some(body))
+        }
+        "disable" => (Method::PATCH, format!("{ROOT}/{}/enabled", id()?), Some(json!({"enabled": false, "revision": revision()?}))),
         "delete" => (Method::DELETE, format!("{ROOT}/{}?revision={}", id()?, revision()?), None),
         "run" => (Method::POST, format!("{ROOT}/{}/run", id()?), None),
         other => return Err(format!("scheduled_tasks: ação desconhecida `{other}` (list, create, update, enable, disable, delete, run)")),
@@ -3402,11 +3410,14 @@ mod tests {
         let body = body.unwrap();
         assert_eq!((&body["target"], &body["enabled"], &body["request_id"]), (&json!({"kind": "session", "name": "pai"}), &json!(true), &json!("r1")),
             "sem destino a tarefa vem para quem chamou");
+        assert_eq!(body["creator"], "pai", "o servidor herda o agente de quem chama");
         assert!(call(json!({"action": "create", "task": {"name": "n"}}), true).is_err(), "a voz não é sessão");
         assert_eq!(call(json!({"action": "update", "id": "a/b", "revision": 4, "task": {"prompt": "q"}}), false).unwrap(),
-            ("PUT".into(), "/api/scheduled-tasks/a%2Fb".into(), Some(json!({"prompt": "q", "revision": 4}))));
+            ("PUT".into(), "/api/scheduled-tasks/a%2Fb".into(), Some(json!({"prompt": "q", "revision": 4, "creator": "pai"}))));
         assert_eq!(call(json!({"action": "disable", "id": "t", "revision": 2}), false).unwrap(),
             ("PATCH".into(), "/api/scheduled-tasks/t/enabled".into(), Some(json!({"enabled": false, "revision": 2}))));
+        assert_eq!(call(json!({"action": "enable", "id": "t", "revision": 2, "task": {"confirm_paid": true}}), false).unwrap().2,
+            Some(json!({"enabled": true, "revision": 2, "creator": "pai", "confirm_paid": true})), "religar uma tarefa paga também pede o sim do dono");
         assert_eq!(call(json!({"action": "delete", "id": "t", "revision": 9}), false).unwrap().1, "/api/scheduled-tasks/t?revision=9");
         assert_eq!(call(json!({"action": "run", "id": "t"}), false).unwrap().1, "/api/scheduled-tasks/t/run");
         for missing in [json!({"action": "delete", "id": "t"}), json!({"action": "run"}), json!({"action": "update", "id": "t", "revision": 1}),

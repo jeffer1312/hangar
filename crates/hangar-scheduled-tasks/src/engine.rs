@@ -113,9 +113,8 @@ impl Engine {
     pub async fn create_with_request(&self, input: TaskInput, request_id: Option<&str>) -> Result<Task, Error> {
         self.create_as(input, request_id, None).await
     }
-    /// A repetição responde antes de conferir o destino, que pode ter mudado desde a primeira criação.
-    pub async fn create_as(&self, mut input: TaskInput, request_id: Option<&str>, guest: Option<&str>) -> Result<Task, Error> {
-        let (request_id, guest) = (request_id.map(str::to_owned), guest.map(str::to_owned));
+    /// A tarefa que este mesmo pedido já criou; `None` = pedido novo.
+    pub async fn created_by(&self, input: &TaskInput, request_id: Option<&str>, guest: Option<&str>) -> Result<Option<Task>, Error> {
         if guest.is_some() && input.visibility != Visibility::Visible {
             return Err(Error {
                 status: 403,
@@ -123,11 +122,18 @@ impl Engine {
                 message: "Só o dono pode agendar tarefas ocultas.".into(),
             });
         }
-        if let Some(request_id) = request_id.clone()
-            && let Some(task) = self.blocking(move |store| store.find_request(&request_id)).await?
-        {
-            return crate::store::repeated(task, &input, guest.as_deref());
+        let Some(request_id) = request_id.map(str::to_owned) else { return Ok(None) };
+        match self.blocking(move |store| store.find_request(&request_id)).await? {
+            Some(task) => crate::store::repeated(task, input, guest).map(Some),
+            None => Ok(None),
         }
+    }
+    /// A repetição responde antes de conferir o destino, que pode ter mudado desde a primeira criação.
+    pub async fn create_as(&self, mut input: TaskInput, request_id: Option<&str>, guest: Option<&str>) -> Result<Task, Error> {
+        if let Some(task) = self.created_by(&input, request_id, guest).await? {
+            return Ok(task);
+        }
+        let (request_id, guest) = (request_id.map(str::to_owned), guest.map(str::to_owned));
         self.prepare(&mut input, guest.as_deref()).await?;
         let (now, zone) = (self.now(), self.timezone);
         let created = self
