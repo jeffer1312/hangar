@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
-use crate::{api::dto::{AskItem, AskOption, AskPayload, ChatEvent}, delivery::SessionKey};
+use crate::{api::dto::{AskItem, AskOption, AskPayload, ChatEvent, ChatEventExt as _}, delivery::SessionKey};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanReview {
@@ -18,6 +18,12 @@ impl PlanReview {
     }
 }
 
+/// Mensagem que encerra o que a sessão perguntou. A da fila ainda não chegou ao agente, e o aviso guardado
+/// (`local-notice-`) só aparece na conversa: a sessão segue parada, com a pergunta de pé.
+pub fn closes_question(event: &ChatEvent) -> bool {
+    event.kind == "user_msg" && !event.queued() && !event.id.starts_with("local-notice-")
+}
+
 /// A aprovação é da chamada atual, nunca de uma resposta antiga que também mencione um plano.
 pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, provider: &str) -> Option<PlanReview> {
     if !matches!(provider, "claude" | "antigravity") || state.state != "awaiting_input" || state.question.is_none()
@@ -28,7 +34,7 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
     if let Some(id) = pending_id {
         if events.iter().any(|e| e.kind == "tool_result" && e.tool_use_id.as_deref() == Some(id)) { return None; }
         let matching = events.iter().rposition(|e| e.kind == "tool_use" && e.tool_name.as_deref() == Some("ExitPlanMode") && e.tool_use_id.as_deref() == Some(id));
-        if matching.is_some_and(|at| events[at + 1..].iter().any(|e| e.kind == "user_msg" && !e.id.starts_with("queued-"))) { return None; }
+        if matching.is_some_and(|at| events[at + 1..].iter().any(closes_question)) { return None; }
         let matching = matching.map(|at| &events[at]);
         return Some(PlanReview { tool_id: id.to_owned(), interaction_id: state.interaction_id.clone(), file_candidates: confirmed_plan_paths(events, id),
             plan: text(pending.and_then(|p| p.get("plan"))).or_else(|| text(matching.and_then(|e| e.tool_input.as_ref()?.get("plan")))).unwrap_or_default(),
@@ -41,7 +47,7 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
     if pending.is_none() && !plan_prompt { return None; }
     let mut answered = HashSet::new();
     for event in events.iter().rev() {
-        if event.kind == "user_msg" && !event.id.starts_with("queued-") { break; }
+        if closes_question(event) { break; }
         if event.kind == "tool_result" { if let Some(id) = event.tool_use_id.as_deref() { answered.insert(id); } }
         if event.kind == "tool_use" && event.tool_name.as_deref() == Some("ExitPlanMode") {
             let id = event.tool_use_id.as_deref().filter(|id| !id.is_empty() && !answered.contains(id))?;
@@ -66,7 +72,7 @@ fn confirmed_plan_paths(events: &[ChatEvent], exit_id: &str) -> Vec<String> {
     let mut paths = Vec::new();
     let mut before_exit = false;
     for event in events.iter().rev() {
-        if event.kind == "user_msg" && !event.id.starts_with("queued-") { break; }
+        if closes_question(event) { break; }
         if event.kind == "tool_use" && event.tool_use_id.as_deref() == Some(exit_id) { before_exit = true; continue; }
         if !before_exit { continue; }
         if event.kind == "tool_result" && event.is_error != Some(true) {
@@ -477,6 +483,8 @@ mod tests {
         events.push(tool("tool_result", "p", "", json!({})));
         assert!(plan_review(&events, &state, "claude").is_none());
         events.pop();
+        events.push(ChatEvent { kind: "user_msg".into(), id: "local-notice-1".into(), text: Some("[grupo: api] terminei".into()), ..Default::default() });
+        assert!(plan_review(&events, &state, "claude").is_some(), "o aviso guardado não respondeu nada");
         events.push(ChatEvent { kind: "user_msg".into(), id: "u".into(), text: Some("Nova tarefa".into()), ..Default::default() });
         assert!(plan_review(&events, &state, "claude").is_none());
     }

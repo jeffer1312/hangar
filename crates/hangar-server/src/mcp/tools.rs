@@ -1775,7 +1775,10 @@ impl Tools {
         let body = json!({"text": format!("[de: {sid}::{me}] {texto}"), "steer": true});
         let peers = self.st.peers.with_message_source(MessageContext::current().wire_source()).with_notice(a.notice);
         match peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
-            Ok(resp) => Ok(with_target(resp.unwrap_or_else(|| json!({})))),
+            Ok(resp) => {
+                crate::groups::notice_hold::heard(&format!("{resolved_server}::{session}"), "");
+                Ok(with_target(resp.unwrap_or_else(|| json!({}))))
+            }
             Err(e) => {
                 let text = peer_failed(&e, &resolved_server);
                 // A recusa da rota de lá leva o código dela: quem manda separa a sessão que não existe da escrita que caiu.
@@ -2187,6 +2190,7 @@ impl Tools {
                         });
                         let path = format!("/api/sessions/{}/linked-child-answer", segment(&name));
                         let peers = self.st.peers.with_message_source(MessageContext::current().wire_source());
+                        crate::groups::notice_hold::heard(&format!("{server}::{name}"), "");
                         return match peers.call_unsent(&server, reqwest::Method::POST, &path, Some(&body)).await {
                             Ok(answer) => Ok(dict(answer.unwrap_or_else(|| json!({})))),
                             Err((crate::groups::peers::PeerError::Refused { status, detail }, _)) => {
@@ -2238,6 +2242,7 @@ impl Tools {
         let Some(attempt) = link_return::parent_answering(&self.st, alvo, interaction_id).await else {
             return Err(format!("link_returns_write_failed: não gravei que a resposta é sua; nada foi enviado a '{alvo}'. Tente de novo."));
         };
+        crate::groups::notice_hold::heard(alvo, "");
         let body = json!({"answers": answers, "interaction_id": interaction_id});
         let (api, token, st, me, guest) = (self.api.clone(), self.st.cfg.auth_token.clone(), self.st.clone(), me.to_owned(), acting_guest());
         let (path, target) = (format!("/api/sessions/{}/answer", segment(alvo)), alvo.to_owned());

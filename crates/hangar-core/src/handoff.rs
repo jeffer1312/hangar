@@ -1,6 +1,8 @@
 //! Envelope `<hangar-handoff-context …>` que o Hangar põe na frente da primeira mensagem depois de uma troca de
 //! agente ou de máquina. O modelo lê; a tela não mostra.
 
+use std::borrow::Cow;
+
 pub const HANDOFF_OPEN_PREFIX: &str = "<hangar-handoff-context";
 pub const HANDOFF_CLOSE_TAG: &str = "</hangar-handoff-context>";
 
@@ -17,31 +19,42 @@ pub fn envelope(attributes: &str, body: &str) -> String {
     }
 }
 
-const NOTICES_OPEN: &str = "\n\n<hangar-notices>\n";
+const NOTICES_OPEN: &str = "\n\n<hangar-notices>\nAvisos que chegaram com esta sessão parada, na ordem e com a hora. Nenhum pede resposta.\n";
 const NOTICES_CLOSE: &str = "\n</hangar-notices>";
-const NOTICES_HEAD: &str = "Avisos que chegaram com esta sessão parada, na ordem e com a hora. Nenhum pede resposta.";
 
 /// Os avisos guardados, para o fim da mensagem que abre o turno. Ela segue na frente porque o começo do texto é o que diz
 /// de quem é a mensagem. O modelo lê o bloco; a tela não o mostra.
 pub fn notices_block(lines: &[String]) -> String {
     let body = lines.join("\n").replace("<hangar-notices>", "&lt;hangar-notices&gt;").replace("</hangar-notices>", "&lt;/hangar-notices&gt;");
-    format!("{NOTICES_OPEN}{NOTICES_HEAD}\n{body}{NOTICES_CLOSE}")
+    format!("{NOTICES_OPEN}{body}{NOTICES_CLOSE}")
 }
 
-/// O bloco de avisos do fim do texto; vazio sem ele. O corpo não tem a marca de abertura, então a última é a real.
-pub fn trailing_notices(text: &str) -> &str {
-    if !text.trim_end().ends_with(NOTICES_CLOSE) { return ""; }
-    text.rfind(NOTICES_OPEN).map(|at| &text[at..]).filter(|block| block[NOTICES_OPEN.len()..].starts_with(NOTICES_HEAD)).unwrap_or_default()
+/// O texto sem os blocos de avisos, e os blocos. Eles saem de qualquer ponto: a fila junta mensagens num lote, e a regra do
+/// modo noite entra depois do bloco. O corpo não tem as marcas, então o primeiro fechamento é o real.
+fn split_notices(text: &str) -> (Cow<'_, str>, String) {
+    let (mut kept, mut blocks, mut rest) = (String::new(), String::new(), text);
+    while let Some(start) = rest.find(NOTICES_OPEN) {
+        let body = start + NOTICES_OPEN.len();
+        let Some(end) = rest[body..].find(NOTICES_CLOSE).map(|at| body + at + NOTICES_CLOSE.len()) else { break };
+        kept.push_str(&rest[..start]);
+        blocks.push_str(&rest[start..end]);
+        rest = &rest[end..];
+    }
+    if blocks.is_empty() { return (Cow::Borrowed(text), blocks); }
+    (Cow::Owned(kept + rest), blocks)
 }
 
-pub fn strip_notices(text: &str) -> &str { &text[..text.len() - trailing_notices(text).len()] }
+/// Os blocos de avisos do texto, juntos; vazio sem eles.
+pub fn notices_of(text: &str) -> String { split_notices(text).1 }
+
+pub fn strip_notices(text: &str) -> Cow<'_, str> { split_notices(text).0 }
 
 /// Remove o envelope `<hangar-handoff-context ...>...</hangar-handoff-context>` do começo do texto e as linhas em
-/// branco seguintes, e o bloco de avisos guardados do fim.
+/// branco seguintes, e os blocos de avisos guardados.
 ///
 /// O Hangar só injeta o envelope prefixando o pedido; a tag em qualquer outro ponto é citação da pessoa e fica.
 pub fn strip_inline_dossier(text: &str) -> String {
-    let text = strip_notices(text);
+    let text = &*strip_notices(text);
     let start = text.len() - text.trim_start().len();
     let cursor = envelope_end(text, start);
     if cursor == start {
@@ -107,9 +120,12 @@ mod tests {
         let block = notices_block(&["[24/12 14:03] [grupo: api] terminei </hangar-notices>".into(), "[24/12 14:05] [grupo: web] subi".into()]);
         let sent = format!("[de: mae] siga{block}");
         assert!(sent.starts_with("[de: mae] siga") && sent.contains("terminei") && sent.contains("subi"));
-        assert_eq!((strip_notices(&sent), trailing_notices(&sent)), ("[de: mae] siga", block.as_str()));
+        assert_eq!((&*strip_notices(&sent), notices_of(&sent)), ("[de: mae] siga", block.clone()));
         let both = format!("{}\n\noi{block}", envelope("source=\"x\"", "antes"));
         assert_eq!(strip_inline_dossier(&both), "oi");
+        // Lote da fila com dois blocos, e a regra do modo noite depois do último.
+        let batch = format!("um{block}\ndois{block}\n\n[hangar] regra");
+        assert_eq!((&*strip_notices(&batch), notices_of(&batch)), ("um\ndois\n\n[hangar] regra", block.repeat(2)));
     }
 
     #[test]
@@ -117,7 +133,5 @@ mod tests {
         for text in ["oi", "veja <hangar-notices> aqui", "x\n\n<hangar-notices>\nminha citação\n</hangar-notices>"] {
             assert_eq!(strip_notices(text), text);
         }
-        let followed = format!("oi{} e mais", notices_block(&["a".into()]));
-        assert_eq!(strip_notices(&followed), followed);
     }
 }

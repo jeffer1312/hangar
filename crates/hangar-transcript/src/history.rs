@@ -1122,6 +1122,9 @@ fn is_held_notice(entry: &Map<String, Value>) -> bool {
     is_local_output(entry) && entry.get("notice_meta").and_then(|meta| meta.get("kind")).and_then(Value::as_str) == Some(HELD_NOTICE)
 }
 
+/// O evento de um aviso guardado. Mostra o recado, mas não é mensagem que o agente recebeu: nenhuma pergunta se encerra nele.
+pub fn is_held_notice_event(ev: &ChatEvent) -> bool { ev.kind == ChatKind::UserMsg && ev.id.starts_with("local-notice-") }
+
 /// `_entry_event` (pqueue.py:210).
 pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
     let id = entry.get("id").map_or_else(|| "None".to_string(), py::py_str);
@@ -1178,8 +1181,8 @@ fn merge_queue(path: &Path, p: &mut Parsed) -> io::Result<()> {
         }
         let cap = strip(&strip_attach(text)).to_string();
         let committed = |k: &str| p.committed.get(k).copied().unwrap_or(-1.0);
-        let shown = strip(hangar_core::handoff::strip_notices(text));
-        let committed_at = committed(text).max(committed(shown)).max(if cap.is_empty() { -1.0 } else { committed(&cap) });
+        let shown = hangar_core::handoff::strip_notices(text);
+        let committed_at = committed(text).max(committed(strip(&shown))).max(if cap.is_empty() { -1.0 } else { committed(&cap) });
         if committed_at >= ts {
             continue;
         }
@@ -1354,6 +1357,7 @@ mod tests {
             "notice_meta":{"kind":super::HELD_NOTICE}});
         let event = super::entry_event(row.as_object().unwrap());
         assert_eq!((&event.kind, event.id.as_str(), event.text.as_deref()), (&hangar_api::chat::ChatKind::UserMsg, "local-notice-1", Some("[grupo: api] terminei")));
+        assert!(super::is_held_notice_event(&event));
         assert!(event.notice_meta.is_none(), "com o mapa, os apps o tomam por linha de aviso");
     }
 

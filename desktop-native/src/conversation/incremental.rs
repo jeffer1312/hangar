@@ -170,7 +170,7 @@ impl Incremental {
             self.segments.push(self.frontier);
             let hidden = super::hidden_message(event, view, &self.known_children) || self.is_mid_turn(i);
             self.hidden.push(hidden);
-            if event.kind == "assistant_msg" || event.kind == "user_msg" && !event.queued() { self.last_spoken = Some(i); }
+            if event.kind == "assistant_msg" || crate::interaction::closes_question(event) { self.last_spoken = Some(i); }
             // Mensagem escondida não fecha a sequência: o grupo passa por cima dela.
             if closes_run(event) && !hidden {
                 self.frontier = i + 1;

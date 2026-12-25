@@ -447,7 +447,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#filhas-ligadas-pergunta-ao-pai-parar-só-na-sessão-e-pai-que-fecha-27112026).
 - **Recado que não pede ação não acorda a sessão** (`groups/notice_hold.rs`). São avisos: o `[grupo: …]` que não pergunta nem conta falha; o `send` com
   `notice: true` (`hangar-send --notice`, cabeçalho `x-hangar-notice` entre máquinas); e o retorno automático da filha que não é a
-  resposta final, por repetir o recado que ela mandou à mãe há menos de 2 min ou por ela dizer que espera **e** ter comando ou
+  resposta final, por repetir o resultado que ela mandou à mãe há menos de 2 min ou por ela dizer que espera **e** ter comando ou
   tarefa rodando, conferido no processo ou no motor. Ficam em `~/.hangar/child-holds.json`, aparecem na conversa na hora (nota
   da fila, `held_notice`) e vão no fim da próxima mensagem que entrar, com a hora, num bloco que só o modelo vê
   (`hangar_core::handoff::notices_block`). Turno aberto por outro caminho os recebe no meio (Claude e Codex). **Ninguém espera
@@ -10917,29 +10917,36 @@ ferramenta. Um turno relê a conversa inteira, em média 268 mil tokens por pedi
 | `[painel: …]`, quase todo de um vigia de plugin | 163 | 32 |
 | `[grupo: …]` | 0 | 0 |
 
-- **O peso está no retorno da filha, não no grupo.** Dos 829, 489 não eram a resposta final: 180 repetiam o recado mandado no mesmo
-  turno e 309 vinham com trabalho ainda rodando ("compilando", "aguardo os revisores"). 420 desses 489 não geraram ação.
+- **O peso está no retorno da filha, não no grupo.** Dos 829, a regra reconhece 469 que não eram a resposta final: 193 repetiam o
+  recado recém-mandado e 276 vinham com trabalho ainda rodando ("compilando", "aguardo os revisores"). 410 deles não geraram ação.
 - **Dois sinais juntos para "ainda trabalha".** Só o texto erra em "aguardo o PUBLICAR", que é resposta final. Só o processo erra em
-  servidor de desenvolvimento deixado de pé. Pergunta no fim ou "bloqueada" acorda sempre.
-- **O retorno repetido tem prazo de 2 min e cai se alguém escreveu à filha no meio**: aí a resposta é nova. A marca fica na memória
-  da máquina da mãe; perdida no reinício, o retorno acorda.
-- **Aplicada aos três dias, a regra segura 501 turnos: 439 sem ação e 62 com.** Espera até o turno seguinte da mãe: mediana de
-  1,5 min, 5,5 min em nove de cada dez. Nos 62 a mãe adiantou a conferência de trabalho ainda em curso; nenhum era pedido ou falha
+  servidor de desenvolvimento deixado de pé. Espera pela decisão da mãe, pergunta em qualquer frase ou "bloqueada" acorda sempre.
+- **Repetido é o resultado, não qualquer recado recente.** "Comecei, vou testar" seguido do resultado em 90 s não é repetição: o
+  recado tem de trazer resultado ("PRONTO", "publicado"), ou a resposta tem de dizer que já avisou ("mandei à coordenadora"). Prazo
+  de 2 min, e cai se alguém escreveu à filha no meio. A marca fica na memória da máquina da mãe; perdida no reinício, o retorno
+  acorda. Recado que o `hangar-send` manda direto a uma filha de outra máquina não passa pelo servidor daqui e não a atualiza.
+- **Aplicada aos três dias, a regra segura 469 turnos: 410 sem ação e 59 com.** Espera até o turno seguinte da mãe: mediana de
+  1,5 min, 5,6 min em nove de cada dez. Nos 59 a mãe adiantou a conferência de trabalho ainda em curso; nenhum era pedido ou falha
   que só chegasse por ali. No pior caso útil ela liberaria outra sessão 6,5 min depois.
-- **O ganho é em turnos, mais do que em tokens.** Turno sem ação é um pedido só ao modelo: os 501 leram 188 milhões de tokens,
-  1,8% do período.
-- **Resposta final sem ação continua acordando**, por decisão do dono: são 208 dos 648, quase todas "o MR está em revisão", que
-  espera algo de fora do computador e não deixa processo para conferir.
-- **15 min:** nesses dados o prazo abriria 7 turnos; com 10 min seriam 14, e com 30, 2. Quem espera um marco não pode ficar mais do
+- **O ganho é em turnos, mais do que em tokens.** Turno sem ação é um pedido só ao modelo: os 469 leram 178 milhões de tokens,
+  1,7% do período.
+- **Resposta final sem ação continua acordando**, por decisão do dono: são 238 dos 648, como "o MR está em revisão", que espera algo
+  de fora do computador e não deixa processo para conferir.
+- **15 min:** nesses dados o prazo abriria 6 turnos; com 10 min seriam 13, e com 30, 1. Quem espera um marco não pode ficar mais do
   que isso parado, e quem sabe que o outro espera manda 1:1 sem `notice`.
+- **O turno só dos avisos não é pedido de ninguém** para o retorno da filha: não reabre o que o pai já teve respondido nem esconde o
+  que segue em aberto.
 - **`[painel: …]` não entrou.** Os avisos do app pedem ação ou são protocolo de grupo, e os do vigia tiveram ação em 80%.
 - **O aviso vai depois da mensagem, não antes.** O começo do texto diz de quem ela é, e disso dependem o envelope entre sessões, a
   origem do dono e a conferência da coordenadora.
-- **O bloco não aparece na tela**, porque o aviso já apareceu quando chegou.
+- **O bloco não aparece na tela**, porque o aviso já apareceu quando chegou. Sai de qualquer ponto do texto: a fila junta mensagens num
+  lote, e a regra do modo noite entra depois dele. O recibo da fila aceita o texto sem o bloco, que é o que o transcript do Codex dá.
+- **O aviso na conversa não encerra pergunta.** Ele é `user_msg` de id `local-notice-`, e a lista, o plano à espera e as letras
+  clicáveis passam por cima dele (`closesQuestion` nos apps, `is_held_notice_event` no servidor): a sessão segue esperando o dono.
 - **Turno aberto se confere no ator, não na linha da lista**: com subagente em segundo plano ela diz `working` sem turno nenhum, e o
   aviso abriria um.
 - **Sessão fechada:** o aviso espera sete dias pela reabertura da mesma conversa e vai ao agente na primeira mensagem. A linha que o
-  dono viu na chegada não volta à tela, como as outras notas da fila. Os outros recados guardados continuam caindo.
+  dono viu na chegada não volta à tela, como as outras notas da fila. O prazo recomeça na reabertura. Os outros recados guardados continuam caindo.
 - **Marco de grupo com pergunta ou falha acorda.** Nos três dias não houve `[grupo: …]` para medir, então na dúvida ele entra na hora.
 - **Limites:** apagada da fila a mensagem que levava avisos, o agente não os lê; eles seguem na conversa. No Pi, omp,
   Kimi, Antigravity e OpenCode não há entrega no meio do turno, só com a próxima mensagem ou no prazo. A transferência de conversa

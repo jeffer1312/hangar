@@ -487,7 +487,7 @@ async fn a_notice_waits_and_goes_with_the_next_message() {
     assert!(!failed(&mcp.call("send", json!({"alvo": "s0", "texto": "pode revisar"})).await));
     let sent = s.sink.last("s0").unwrap();
     assert_eq!(hangar_core::handoff::strip_notices(&sent), "[de: beta] pode revisar");
-    let block = hangar_core::handoff::trailing_notices(&sent);
+    let block = hangar_core::handoff::notices_of(&sent);
     let place = |text: &str| block.find(&format!("[de: beta] {text}")).unwrap_or_else(|| panic!("falta {text}: {block}"));
     assert!(place("mesclei") < place("build verde"));
     assert!(!failed(&mcp.call("send", json!({"alvo": "s0", "texto": "outra"})).await));

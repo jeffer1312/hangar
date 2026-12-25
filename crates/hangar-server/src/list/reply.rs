@@ -36,10 +36,17 @@ fn shown_reply(events: &[(f64, ChatEvent)]) -> (usize, Option<usize>) {
 
 /// A cauda da conversa com o que `shown_reply` acha nela.
 fn shown_tail(provider: Provider, jsonl: &Path, queue: Option<PathBuf>) -> io::Result<(Vec<(f64, ChatEvent)>, usize, Option<usize>)> {
-    let events = tail_events(provider, jsonl, queue.clone(), HISTORY_LIMIT)?;
+    // O aviso guardado não é resposta a nada: a pergunta da sessão segue de pé.
+    let read = |queue, limit| -> io::Result<(Vec<(f64, ChatEvent)>, bool)> {
+        let mut events = tail_events(provider, jsonl, queue, limit)?;
+        let full = events.len() >= limit;
+        events.retain(|(_, ev)| !crate::transcript::history::is_held_notice_event(ev));
+        Ok((events, full))
+    };
+    let (events, full) = read(queue.clone(), HISTORY_LIMIT)?;
     let (end, found) = shown_reply(&events);
-    if found.is_none_or(|i| events[i].1.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)) && events.len() >= HISTORY_LIMIT {
-        let longer = tail_events(provider, jsonl, queue, CHECK_LIMIT)?;
+    if found.is_none_or(|i| events[i].1.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)) && full {
+        let (longer, _) = read(queue, CHECK_LIMIT)?;
         // Só a conferência pede a leitura longa: sem ela, a linha segue com a cauda curta.
         if crate::owner_ask::before_check(&longer) < longer.len() {
             let (end, found) = shown_reply(&longer);

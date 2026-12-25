@@ -90,11 +90,17 @@ export function proposedPlan(text: string): string | null {
   return text.slice(open?.end ?? 0, close.start).trim() || null;
 }
 
-// Plano que ainda espera decisão: só vale até a próxima mensagem real da pessoa (a da fila não conta).
+// Mensagem que encerra o que a sessão perguntou. A da fila ainda não chegou ao agente, e o aviso guardado
+// (`local-notice-`) só aparece na conversa: a sessão segue parada, com a pergunta de pé.
+export function closesQuestion(event: Pick<ChatEvent, 'kind' | 'id'>): boolean {
+  return event.kind === 'user_msg' && !event.id.startsWith('queued-') && !event.id.startsWith('local-notice-');
+}
+
+// Plano que ainda espera decisão: só vale até a próxima mensagem real da pessoa.
 export function pendingProposedPlan(events: ChatEvent[]): { id: string; plan: string } | null {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
-    if (event.kind === 'user_msg' && !event.id.startsWith('queued-')) return null;
+    if (closesQuestion(event)) return null;
     if (event.kind === 'assistant_msg' && event.text) {
       const plan = proposedPlan(event.text);
       if (plan) return { id: event.id, plan };
@@ -108,7 +114,7 @@ export function pendingProposedPlan(events: ChatEvent[]): { id: string; plan: st
 export function pendingReplyPlan(events: ChatEvent[], anchorId: string | null = null): { id: string; plan: string } | null {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
-    if (event.kind === 'user_msg' && !event.id.startsWith('queued-')) return null;
+    if (closesQuestion(event)) return null;
     if (event.kind === 'assistant_msg' && event.text && !event.id.startsWith('local-')
         && (!anchorId || event.id === anchorId)) {
       return { id: event.id, plan: event.text };

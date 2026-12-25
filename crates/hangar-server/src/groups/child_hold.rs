@@ -56,6 +56,9 @@ pub(super) struct Held {
     /// Hora de chegada, do servidor.
     #[serde(default)]
     pub(super) at: f64,
+    /// De quando o prazo conta, se não da chegada: a conversa foi reaberta.
+    #[serde(default)]
+    pub(super) since: f64,
     /// Saindo agora: não dá mais para cancelar.
     #[serde(skip)]
     pub(super) leaving: bool,
@@ -63,7 +66,7 @@ pub(super) struct Held {
 
 impl Held {
     pub(super) fn notice(text: &str, automatic: bool, counted: bool, row: &SessionRow, at: f64) -> Self {
-        Self { id: random_hex(16), text: text.to_owned(), automatic, parent: Parent::of(row), counted, notice: true, at, leaving: false }
+        Self { id: random_hex(16), text: text.to_owned(), automatic, parent: Parent::of(row), counted, notice: true, at, since: 0.0, leaving: false }
     }
 }
 
@@ -197,7 +200,7 @@ pub(crate) async fn hold(st: &AppState, parent: &str, text: &str, automatic: boo
         }
     }
     if !from_child(st, parent, text, sender).await { return None; }
-    let held = Held { id: random_hex(16), text: text.to_owned(), automatic, parent: identity, counted, notice: false, at: wall_now(), leaving: false };
+    let held = Held { id: random_hex(16), text: text.to_owned(), automatic, parent: identity, counted, notice: false, at: wall_now(), since: 0.0, leaving: false };
     match blocking(move || park(&dir, &name, held, waits)).await {
         Ok(id) => id.map(|id| ((StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false, "held": true})), id)),
         Err(error) => { lost(&error); None }
@@ -266,8 +269,7 @@ pub(crate) async fn reused(st: &AppState, name: &str, conversation: Option<Strin
         let same = |item: &Held| conversation.is_some() && item.parent.conversation == conversation;
         drop_held(&dir, &owned, &diag, "child_hold_name_reused", same);
         let Some(key) = conversation.as_deref().map(closed_key) else { return };
-        let back = update(&dir, |store| { let held = store.remove(&key)?; store.entry(owned.clone()).or_default().extend(held); Some(()) });
-        if back.is_err() { diag.report(EVENT, &owned, "child_hold_store_failed", "avisos da conversa reaberta não voltaram"); }
+        if take_back(&dir, &owned, &key, wall_now()).is_err() { diag.report(EVENT, &owned, "child_hold_store_failed", "avisos da conversa reaberta não voltaram"); }
     };
     if tokio::task::spawn_blocking(reopen).await.is_err() {
         failed(st, name, "child_hold_store_failed", "recados guardados da sessão antiga podem entrar na nova", "");
@@ -281,6 +283,15 @@ fn drop_all(dir: &Path, parent: &str, diag: &crate::diag::DiagClient, code: &'st
         return;
     }
     drop_held(dir, parent, diag, code, |_| false);
+}
+
+/// Os avisos da conversa reaberta esperam a primeira mensagem, com o prazo contado de agora.
+fn take_back(dir: &Path, name: &str, key: &str, now: f64) -> io::Result<()> {
+    update(dir, |store| {
+        let held = store.remove(key)?.into_iter().filter(|item| now - item.at < CLOSED_KEEP).map(|item| Held { since: now, ..item });
+        store.entry(name.to_owned()).or_default().extend(held);
+        Some(())
+    }).map(|_| ())
 }
 
 fn set_aside(dir: &Path, name: &str, now: f64) -> io::Result<bool> {
@@ -596,7 +607,7 @@ fn with_machine(text: &str, server: &str) -> String {
 mod tests {
     use super::*;
 
-    fn held(id: &str) -> Held { Held { id: id.into(), text: format!("[de: filha] {id}"), automatic: true, counted: true, notice: false, at: 0.0, leaving: false,
+    fn held(id: &str) -> Held { Held { id: id.into(), text: format!("[de: filha] {id}"), automatic: true, counted: true, notice: false, at: 0.0, since: 0.0, leaving: false,
         parent: Parent { provider: "claude".into(), conversation: Some("c1".into()), life: Some("k:1".into()) } } }
     fn ids(dir: &Path, parent: &str) -> Vec<String> { read(dir).unwrap().get(parent).into_iter().flatten().map(|item| item.id.clone()).collect() }
 
@@ -637,6 +648,9 @@ mod tests {
         drop_all(dir.path(), "mae", &diag, "child_hold_parent_closed");
         assert!(ids(dir.path(), "mae").is_empty());
         assert_eq!(ids(dir.path(), "closed:c1"), ["n"]);
+        let now = wall_now();
+        take_back(dir.path(), "reaberta", "closed:c1", now).unwrap();
+        assert_eq!(read(dir.path()).unwrap()["reaberta"].iter().map(|item| (item.id.as_str(), item.since)).collect::<Vec<_>>(), [("n", now)]);
         keep(dir.path(), "velha", Held { notice: true, ..held("velho") }).unwrap();
         set_aside(dir.path(), "velha", CLOSED_KEEP + 1.0).unwrap();
         assert!(!ids(dir.path(), "closed:c1").contains(&"velho".to_owned()), "passado o prazo, some");

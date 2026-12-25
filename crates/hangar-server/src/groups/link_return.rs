@@ -1124,7 +1124,7 @@ pub(crate) fn user_request(e: &ChatEvent) -> bool {
     }
     let stripped = hangar_conversation_transfer::strip_inline_dossier(e.text.as_deref().unwrap_or_default());
     !hangar_auto_continue::text::is_auto_continue(&stripped) && !hangar_night::is_answer(&stripped) && !plugin_notice(e)
-        && !stripped.starts_with(notice_hold::PREFIX)
+        && !notice_hold::is_flush(&stripped)
 }
 
 fn plugin_notice(e: &ChatEvent) -> bool {
@@ -1215,21 +1215,19 @@ fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool, 
     }
     // Na coordenação aninhada, um recado ou retorno de neta que chega depois que o pedido do pai
     // já teve resposta final real (não narração pré-ferramenta, não `api_error`, não `[coord-*]`)
-    // não reabre aquele pedido nem pode devolver resposta nova ao pai.
-    if beta {
-        for (offset, ev) in turn.events[last_idx + 1..].iter().enumerate() {
-            if ev.kind == ChatKind::UserMsg
-                && ev.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_child_peer_message)
+    // não reabre aquele pedido nem pode devolver resposta nova ao pai. O turno só dos avisos guardados também não.
+    for (offset, ev) in turn.events[last_idx + 1..].iter().enumerate() {
+        if ev.kind == ChatKind::UserMsg
+            && ev.text.as_deref().is_some_and(|text| notice_hold::opens_turn(text) || beta && hangar_delegation::coord_marker::is_child_peer_message(text))
+        {
+            let child_idx = last_idx + 1 + offset;
+            if let Some((prev_answer, _)) = final_answer(&turn.events[last_idx..child_idx])
+                && !api_error(prev_answer)
+                && !hangar_delegation::coord_marker::is_coord_only_reply(
+                    prev_answer.text.as_deref().unwrap_or_default(),
+                )
             {
-                let child_idx = last_idx + 1 + offset;
-                if let Some((prev_answer, _)) = final_answer(&turn.events[last_idx..child_idx])
-                    && !api_error(prev_answer)
-                    && !hangar_delegation::coord_marker::is_coord_only_reply(
-                        prev_answer.text.as_deref().unwrap_or_default(),
-                    )
-                {
-                    return false;
-                }
+                return false;
             }
         }
     }
@@ -1678,10 +1676,14 @@ pub(super) enum Sent {
 }
 
 /// A resposta diz que falta algo que segue andando. Sozinha não prova nada: quem chama confere o processo ou o motor.
-fn says_it_continues(text: &str) -> bool {
+/// Espera pela decisão de quem a abriu não conta: essa resposta é a final.
+fn says_it_continues(reply: &str) -> bool {
     static CONTINUES: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
-        r"(?i)\b(aguard\w*|esper\w*|faltam?|em andamento|rodando|rodam?|na fila|ainda não|em segundo plano|compilando|seguem?|sigo|wait\w*|await\w*|running|in progress)\b").unwrap());
-    CONTINUES.is_match(text)
+        r"(?i)\b(aguard(o|ando|amos|a|am)|esper(o|ando|amos|a|am)|em andamento|em execução|rodando|na fila|ainda não|em segundo plano|compilando|faltam? (só|apenas|o|a|os|as|mais)|(trabalham?|rodam?|revisam?) agora|sigo (quando|assim que|com)|quando (a|o|os|as|ele|ela|eles|elas) [^.\n]{0,40}(terminar|acabar|voltar|sair|avisar)\w*|waiting|awaiting|running|in progress)\b").unwrap());
+    static WAITS_PARENT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
+        r#"(?i)\b(aguard|esper)\w*\s+(?:(?:o|a|os|as|por|pelo|pela|seu|sua|de)\s+){0,2}[`*"]*(publicar|ok\b|aval|aprova\w*|resposta|decis\w*|orienta\w*|instru\w*|libera\w*|coordenador\w*|você|autoriza\w*)"#).unwrap());
+    let text = hangar_delegation::coord_marker::parse_peer_header(reply).map_or(reply, |(_, body)| body);
+    CONTINUES.is_match(text) && !WAITS_PARENT.is_match(text)
 }
 
 /// O pai de outra máquina recebe pela API de lá, como o recado `servidor::sessao`. Lá fora do ar (a conexão
@@ -1855,6 +1857,34 @@ mod tests {
         assert_eq!(follow(true, true), FollowedTurn::Answered);
         assert_eq!(follow(false, true), FollowedTurn::Unknown);
         assert_eq!(follow(false, false), FollowedTurn::NotAsked);
+    }
+
+    #[test]
+    fn a_turn_only_for_held_notices_neither_reopens_nor_hides_the_parents_request() {
+        let flush = || ev(ChatKind::UserMsg, "[painel: avisos guardados] Nada mais chegou em 15 min.");
+        let mut answered = asked("[de: pai] faz isso");
+        answered.extend([flush(), ev(ChatKind::AssistantMsg, "Nada a fazer.")]);
+        assert_eq!(decide(&check(), &turn(answered, false)), Err(Refusal::NotAsked), "o pedido já tinha resposta");
+        let mut waiting = asked("[de: pai] faz isso");
+        *waiting.last_mut().unwrap() = ev(ChatKind::AssistantMsg, "[coord-interno] espero a neta");
+        waiting.extend([flush(), ev(ChatKind::AssistantMsg, "pronto")]);
+        assert_eq!(decide(&check(), &turn(waiting, false)).map(|(a, _)| a), Ok("pronto"), "o pedido seguia em aberto");
+        let mut middle = asked("[de: pai] faz isso");
+        middle.insert(3, ev(ChatKind::UserMsg, "[painel: avisos guardados] Chegaram durante o trabalho."));
+        assert!(decide(&check(), &turn(middle, false)).is_ok(), "no meio do turno, ele segue do pai");
+    }
+
+    #[test]
+    fn only_a_child_still_at_work_says_it_continues() {
+        for (reply, continues) in [
+            ("[de: f] [filha] Compilando em segundo plano; aguardo terminar.", true),
+            ("[de: f] [filha] Falta só o revisor de testes.", true),
+            ("[de: f] [filha] Quando a build terminar, confiro a imagem.", true),
+            ("[de: f] [filha] Pronto. Segue o resumo: comportamento esperado confirmado, não falta nada.", false),
+            ("[de: f] [filha] Commit local pronto. Aguardo o `PUBLICAR`.", false),
+            ("[de: f] [filha] Dois caminhos prontos; espero a sua decisão.", false),
+            ("[de: em andamento] [filha] Pronto.", false),
+        ] { assert_eq!(says_it_continues(reply), continues, "{reply}"); }
     }
 
     #[test]

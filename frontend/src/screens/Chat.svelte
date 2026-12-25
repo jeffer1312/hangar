@@ -32,7 +32,7 @@
   import TerminalMobile from '../components/TerminalMobile.svelte';
   import AskQuestionCard from '../components/AskQuestionCard.svelte';
   import AskQuestionSheet from '../components/AskQuestionSheet.svelte';
-  import { isAgentSpeech, proposedPlan, recordsPreview } from '@hangar/core';
+  import { closesQuestion, isAgentSpeech, proposedPlan, recordsPreview } from '@hangar/core';
   import { implementCodexPlan as requestCodexPlanImplementation } from '@hangar/core';
   import RunSheet from '../components/RunSheet.svelte';
   import MoreSheet from '../components/MoreSheet.svelte';
@@ -745,7 +745,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     if (sessionProvider !== 'codex') return null;
     for (let i = events.length - 1; i >= 0; i--) {
       const event = events[i];
-      if (event.kind === 'user_msg' && !event.id.startsWith('queued-')) return null;
+      if (closesQuestion(event)) return null;
       if (event.kind === 'assistant_msg' && event.text) {
         const plan = proposedPlan(event.text);
         if (plan) return { id: event.id, plan };
@@ -1457,7 +1457,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     if (pendente) {
       for (let i = events.length - 1; i >= 0; i--) {
         const event = events[i];
-        if (event.kind === 'user_msg' && !event.id.startsWith('queued-')) return null;
+        if (closesQuestion(event)) return null;
         if (event.kind === 'tool_use' && event.tool_name === 'ExitPlanMode'
             && (!pendente.tool_use_id || event.tool_use_id === pendente.tool_use_id)) {
           const doEvento = event.tool_input?.plan;
@@ -1470,7 +1470,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     const anchor = claudePlanDiscovery?.anchor_id ?? null;
     for (let i = events.length - 1; i >= 0; i--) {
       const event = events[i];
-      if (event.kind === 'user_msg' && !event.id.startsWith('queued-')) return null;
+      if (closesQuestion(event)) return null;
       if (event.kind === 'assistant_msg' && event.text && !event.id.startsWith('local-')
           && (!anchor || event.id === anchor)) {
         return { id: event.id, plan: event.text };
@@ -1499,7 +1499,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     if (!id) return null;
     for (let i = events.length - 1; i >= 0; i--) {
       const event = events[i];
-      if (event.kind === 'user_msg' && !event.id.startsWith('queued-')) return null;
+      if (closesQuestion(event)) return null;
       if (event.id === id) return id;
     }
     return null;

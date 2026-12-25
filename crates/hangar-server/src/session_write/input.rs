@@ -792,6 +792,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         InputCount::new(ctx.message, &ctx.target, steer)
     };
     let (mut result, _) = send_with_entry(&ctx.st, &ctx.name, &ctx.target, &text, steer, conversation, expected_turn, false, count, None).await;
+    if !result.0.is_success() { crate::groups::notice_hold::refused(&ctx.name, &text); }
     if counted && !result.0.is_success() { crate::telemetry_hooks::speed_untouch(&ctx.name, &text); }
     if let Some(at) = noted.filter(|_| !result.0.is_success()) { forget_origin(&st, &ctx.name, at).await; }
     // `false`: o pedido foi para a fila comum (Claude com terminal, Pi, omp, Kimi, Antigravity, comando de barra).

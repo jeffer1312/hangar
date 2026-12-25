@@ -165,7 +165,7 @@ pub(crate) fn text(prompt: &str, me: impl FnOnce() -> Option<String>, home: &Pat
         return Some(line(format!("[hangar] Recado de sessão, não do dono. O dono falou por último {how}, há {minutes} min."), advice));
     }
     // Os avisos guardados foram no fim da mensagem depois de ela ser registrada.
-    let wanted = start(hangar_core::handoff::strip_notices(prompt));
+    let wanted = start(&hangar_core::handoff::strip_notices(prompt));
     if wanted.is_empty() { return None; }
     let entries = read(&file(home));
     let matches = |entry: &Value| now - ts(entry) < MATCH_SECS

@@ -2,6 +2,7 @@
 //! que chega e vai junto da próxima mensagem que abrir um turno. Quem espera justamente por ele não dorme para sempre:
 //! passado `MAX_HELD`, os guardados abrem um turno, todos juntos.
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -19,40 +20,68 @@ use crate::state::monitor::wall_now;
 pub(super) const MAX_HELD: f64 = 900.0;
 /// A resposta que chega à mãe até isto depois de um recado da própria filha, sem nada novo para ela no meio, conta o mesmo.
 const REPEAT: f64 = 120.0;
-/// Os apps levam `[painel: …]` à aba Avisos; o `link_return` não toma este turno por pedido de alguém.
-pub(crate) const PREFIX: &str = "[painel: avisos guardados]";
+/// Os apps levam `[painel: …]` à aba Avisos; o `link_return` não o toma por pedido de alguém.
+const PREFIX: &str = "[painel: avisos guardados]";
+/// Entregue no meio de um turno, que segue sendo de quem o pediu.
+const IN_TURN: &str = "[painel: avisos guardados] Chegaram durante o trabalho.";
 
-/// O último recado que cada sessão recebeu por fora (`None`) e de cada remetente, na hora do servidor. Some no reinício:
-/// sem ele, a resposta acorda a mãe, como antes.
-static HEARD: LazyLock<Mutex<HashMap<(String, Option<String>), f64>>> = LazyLock::new(Default::default);
+pub(super) fn is_flush(text: &str) -> bool { text.trim_start().starts_with(PREFIX) }
 
-/// Texto que uma sessão ou pessoa mandou pela rota. Retorno automático e pergunta repassada não passam aqui.
+/// Abriu um turno só para os avisos.
+pub(super) fn opens_turn(text: &str) -> bool { is_flush(text) && !text.trim_start().starts_with(IN_TURN) }
+
+/// O último recado que cada sessão recebeu por fora (`None`) e de cada remetente, na hora do servidor, e se ele contava um
+/// resultado. Some no reinício: sem ele, a resposta acorda a mãe, como antes.
+type Heard = HashMap<(String, Option<String>), (f64, bool)>;
+static HEARD: LazyLock<Mutex<Heard>> = LazyLock::new(Default::default);
+
+fn regex(pattern: &str) -> regex::Regex { regex::Regex::new(pattern).unwrap() }
+
+/// Texto que uma sessão ou pessoa mandou pela rota, ou a sessão daqui a outra máquina (`servidor::sessao`). Retorno
+/// automático e pergunta repassada não passam aqui.
 pub(crate) fn heard(name: &str, text: &str) {
     let now = wall_now();
     let mut heard = HEARD.lock().unwrap_or_else(PoisonError::into_inner);
-    heard.retain(|_, at| now - *at < REPEAT);
-    heard.insert((name.to_owned(), None), now);
-    if let Some((sender, _)) = parse_peer_header(text) { heard.insert((name.to_owned(), Some(sender.to_owned())), now); }
+    heard.retain(|_, (at, _)| now - *at < REPEAT);
+    heard.insert((name.to_owned(), None), (now, false));
+    if let Some((sender, body)) = parse_peer_header(text) { heard.insert((name.to_owned(), Some(sender.to_owned())), (now, tells_result(body))); }
 }
 
-/// A filha acabou de contar isto à mãe por recado, e nada chegou a ela depois.
-fn repeats(heard: &HashMap<(String, Option<String>), f64>, parent: &str, child: &str, now: f64) -> bool {
-    let Some(told) = heard.get(&(parent.to_owned(), Some(child.to_owned()))).filter(|at| now - **at < REPEAT) else { return false };
-    heard.get(&(child.to_owned(), None)).is_none_or(|asked| asked < told)
+/// O recado não entrou: o que a filha contou não chegou à mãe, e a resposta dela não repete nada.
+pub(crate) fn refused(name: &str, text: &str) {
+    if let Some((sender, _)) = parse_peer_header(text) {
+        HEARD.lock().unwrap_or_else(PoisonError::into_inner).remove(&(name.to_owned(), Some(sender.to_owned())));
+    }
 }
 
-/// Termina em pergunta ou diz que travou: quem recebe tem o que fazer.
+/// O recado já traz o resultado, em vez de avisar que o trabalho começou ou segue.
+fn tells_result(text: &str) -> bool {
+    static DONE: LazyLock<regex::Regex> = LazyLock::new(|| regex(
+        r"(?i)\b(pront[oa]s?|termin(ei|ou|ad[oa]s?)|conclu[ií]\w*|feit[oa]s?|aprovad[oa]s?|publicad[oa]s?|publiquei|mesclad[oa]s?|mesclei|corrigi\w*|aplicad[oa]s?|entregue|review|resolvid[oa]s?|resultados?|relat[oó]rio|done|finished|merged)\b"));
+    static GOING: LazyLock<regex::Regex> = LazyLock::new(|| regex(r"(?i)\b(comecei|iniciei|começando|iniciando|vou|sigo|seguindo|faço agora)\b"));
+    DONE.is_match(text) && !GOING.is_match(text) && !needs_answer(text)
+}
+
+/// A filha acabou de contar isto à mãe por recado, e nada chegou a ela depois: o recado trazia o resultado, ou é a própria
+/// resposta que diz que já avisou.
+fn repeats(heard: &Heard, parent: &str, child: &str, reply: &str, now: f64) -> bool {
+    static SAID: LazyLock<regex::Regex> = LazyLock::new(|| regex(r"(?i)\b(avisei|mandei|enviei|reportei|repassei|entreguei|informei)\b"));
+    let Some((told, result)) = heard.get(&(parent.to_owned(), Some(child.to_owned()))).filter(|(at, _)| now - at < REPEAT) else { return false };
+    (*result || SAID.is_match(reply)) && heard.get(&(child.to_owned(), None)).is_none_or(|(asked, _)| asked < told)
+}
+
+/// Faz uma pergunta ou diz que travou: quem recebe tem o que fazer.
 pub(super) fn needs_answer(text: &str) -> bool {
-    static STUCK: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
-        r"(?i)\b(não consegui|bloquead[oa]s?|travad[oa]s?|impedid[oa]s?|sem acesso|blocked|stuck)\b").unwrap());
-    let last = text.trim_end().rsplit('\n').next().unwrap_or_default().trim_end_matches(['*', '_', '`', '"', ')', ' ']);
-    last.ends_with('?') || STUCK.is_match(text) || !hangar_api::lettered::parse(text).is_empty()
+    static ASKS: LazyLock<regex::Regex> = LazyLock::new(|| regex(r#"\?["')*_`\]]*(\s|$)"#));
+    static STUCK: LazyLock<regex::Regex> = LazyLock::new(|| regex(
+        r"(?i)\b(não consegui|bloquead[oa]s?|travad[oa]s?|impedid[oa]s?|sem acesso|blocked|stuck)\b"));
+    ASKS.is_match(text) || STUCK.is_match(text) || !hangar_api::lettered::parse(text).is_empty()
 }
 
 /// O marco de grupo que conta uma falha. Só nele: no retorno da filha, "0 falharam" é o resultado dos testes.
 fn tells_failure(text: &str) -> bool {
-    static FAILED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
-        r"(?i)\b(falhou|falharam|quebrou|quebrad[oa]s?|vermelh[oa]s?|urgente|failed|broken)\b").unwrap());
+    static FAILED: LazyLock<regex::Regex> = LazyLock::new(|| regex(
+        r"(?i)\b(falhou|falharam|quebrou|quebrad[oa]s?|vermelh[oa]s?|urgente|failed|broken)\b"));
     FAILED.is_match(text)
 }
 
@@ -61,8 +90,8 @@ fn is_notice(name: &str, text: &str, automatic: bool, declared: bool) -> bool {
     if declared { return true; }
     if needs_answer(text) { return false; }
     if parse_group_header(text).is_some() { return !tells_failure(text); }
-    automatic && parse_peer_header(text).is_some_and(|(child, _)|
-        repeats(&HEARD.lock().unwrap_or_else(PoisonError::into_inner), name, child, wall_now()))
+    automatic && parse_peer_header(text).is_some_and(|(child, reply)|
+        repeats(&HEARD.lock().unwrap_or_else(PoisonError::into_inner), name, child, reply, wall_now()))
 }
 
 /// Guarda o aviso e o mostra na conversa; `None` = não é aviso, ou não deu para guardar e mostrar: segue o caminho comum.
@@ -93,19 +122,29 @@ fn answer() -> (StatusCode, Value) {
     (StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false, "held": true, "notice": true}))
 }
 
-/// Os avisos que foram no fim de uma mensagem ainda sem resposta do envio.
-pub(crate) struct Carried(Vec<String>);
+/// Os avisos que foram no fim de uma mensagem ainda sem resposta do envio. Largado no meio (o cliente desligou), voltam a
+/// esperar: repetir um aviso é melhor que o prender até o servidor reiniciar.
+pub(crate) struct Carried { dir: PathBuf, ids: Vec<String> }
+
+impl Drop for Carried {
+    fn drop(&mut self) {
+        if self.ids.is_empty() { return; }
+        if let Err(error) = child_hold::settle_notices(&self.dir, &self.ids, false) { tracing::warn!(%error, "avisos guardados não voltaram à espera"); }
+    }
+}
 
 /// Junta à mensagem os avisos guardados da sessão. Comando de barra e de shell (`!`) não levam nada.
 pub(crate) async fn attach(st: &AppState, name: &str, text: &str) -> (String, Option<Carried>) {
     let alone = || (text.to_owned(), None);
-    if text.trim().is_empty() || text.trim_start().starts_with(['/', '!']) || !hangar_core::handoff::trailing_notices(text).is_empty() { return alone(); }
+    if text.trim().is_empty() || text.trim_start().starts_with(['/', '!']) || !hangar_core::handoff::notices_of(text).is_empty() { return alone(); }
     let (dir, to) = (st.hangar_dir.clone(), name.to_owned());
-    match blocking(move || child_hold::take_notices(&dir, &to)).await {
-        Ok(held) if held.is_empty() => alone(),
-        Ok(held) => {
+    let taken = blocking(move || child_hold::take_notices(&dir, &to).map(|held|
+        (Carried { dir, ids: held.iter().map(|item| item.id.clone()).collect() }, held))).await;
+    match taken {
+        Ok((_, held)) if held.is_empty() => alone(),
+        Ok((carried, held)) => {
             let lines: Vec<String> = held.iter().map(|item| format!("[{}] {}", clock(item.at), item.text)).collect();
-            (format!("{text}{}", hangar_core::handoff::notices_block(&lines)), Some(Carried(held.into_iter().map(|item| item.id).collect())))
+            (format!("{text}{}", hangar_core::handoff::notices_block(&lines)), Some(carried))
         }
         Err(error) => {
             child_hold::failed(st, name, "child_hold_unreadable", "avisos guardados ilegíveis; a mensagem foi sem eles", &child_hold::kind(&error));
@@ -120,8 +159,8 @@ fn clock(at: f64) -> String {
 
 /// `sent`: a mensagem entrou, ou pode ter entrado. Recusada, os avisos voltam a esperar.
 pub(crate) async fn settle(st: &AppState, name: &str, carried: Option<Carried>, sent: bool) {
-    let Some(Carried(ids)) = carried else { return };
-    let dir = st.hangar_dir.clone();
+    let Some(mut carried) = carried else { return };
+    let (dir, ids) = (st.hangar_dir.clone(), std::mem::take(&mut carried.ids));
     if let Err(error) = blocking(move || child_hold::settle_notices(&dir, &ids, sent)).await {
         child_hold::failed(st, name, "child_hold_store_failed", "avisos entregues não saíram do arquivo e podem repetir", &child_hold::kind(&error));
     }
@@ -133,7 +172,7 @@ pub(super) enum Flush { Working, Overdue }
 
 /// `turn`: há um turno aberto que aceita mensagem no meio.
 pub(super) fn flush_for(notices: &[Held], turn: bool, now: f64) -> Option<Flush> {
-    let oldest = notices.iter().filter(|item| !item.leaving).map(|item| item.at).min_by(f64::total_cmp)?;
+    let oldest = notices.iter().filter(|item| !item.leaving).map(|item| item.at.max(item.since)).min_by(f64::total_cmp)?;
     if turn { return Some(Flush::Working); }
     (now - oldest >= MAX_HELD).then_some(Flush::Overdue)
 }
@@ -151,7 +190,7 @@ pub(super) async fn in_turn(st: &AppState, row: &SessionRow) -> bool {
 /// Entrega os guardados numa mensagem só; `false` = não entrou, e a próxima volta tenta de novo.
 pub(super) async fn flush(st: &AppState, name: &str, why: Flush) -> bool {
     let text = match why {
-        Flush::Working => format!("{PREFIX} Chegaram durante o trabalho. Siga com o que está fazendo."),
+        Flush::Working => format!("{IN_TURN} Siga com o que está fazendo."),
         Flush::Overdue => format!("{PREFIX} Nada mais chegou em {} min. Se você esperava por algum deles, siga o trabalho; senão, encerre em uma linha.",
             (MAX_HELD / 60.0) as u32),
     };
@@ -169,20 +208,31 @@ pub(super) async fn flush(st: &AppState, name: &str, why: Flush) -> bool {
 mod tests {
     use super::*;
 
-    fn at(entries: &[(&str, Option<&str>, f64)]) -> HashMap<(String, Option<String>), f64> {
-        entries.iter().map(|(to, from, at)| (((*to).to_owned(), from.map(str::to_owned)), *at)).collect()
+    fn at(entries: &[(&str, Option<&str>, f64, bool)]) -> Heard {
+        entries.iter().map(|(to, from, at, result)| (((*to).to_owned(), from.map(str::to_owned)), (*at, *result))).collect()
     }
 
     #[test]
     fn the_return_right_after_the_childs_own_message_is_a_repeat() {
-        let told = at(&[("mae", Some("filha"), 100.0), ("mae", None, 100.0)]);
-        assert!(repeats(&told, "mae", "filha", 150.0));
-        assert!(!repeats(&told, "mae", "outra", 150.0));
-        assert!(!repeats(&told, "mae", "filha", 100.0 + REPEAT), "passou tempo: pode ser outro resultado");
-        let answered = at(&[("mae", Some("filha"), 100.0), ("filha", None, 110.0)]);
-        assert!(!repeats(&answered, "mae", "filha", 150.0), "a mãe respondeu no meio: a resposta é nova");
-        let before = at(&[("mae", Some("filha"), 100.0), ("filha", None, 90.0)]);
-        assert!(repeats(&before, "mae", "filha", 150.0));
+        let told = at(&[("mae", Some("filha"), 100.0, true), ("mae", None, 100.0, false)]);
+        assert!(repeats(&told, "mae", "filha", "o relatório está pronto", 150.0));
+        assert!(!repeats(&told, "mae", "outra", "x", 150.0));
+        assert!(!repeats(&told, "mae", "filha", "x", 100.0 + REPEAT), "passou tempo: pode ser outro resultado");
+        let answered = at(&[("mae", Some("filha"), 100.0, true), ("filha", None, 110.0, false)]);
+        assert!(!repeats(&answered, "mae", "filha", "x", 150.0), "a mãe respondeu no meio: a resposta é nova");
+        let before = at(&[("mae", Some("filha"), 100.0, true), ("filha", None, 90.0, false)]);
+        assert!(repeats(&before, "mae", "filha", "x", 150.0));
+        let started = at(&[("mae", Some("filha"), 100.0, false)]);
+        assert!(!repeats(&started, "mae", "filha", "90 testes passaram", 150.0), "o recado só dizia que começou");
+        assert!(repeats(&started, "mae", "filha", "Mandei o relatório à coordenadora", 150.0));
+    }
+
+    #[test]
+    fn a_start_or_a_question_is_not_a_result() {
+        for (text, result) in [("PRONTO relatorio.md", true), ("REVIEW api aprovado", true), ("comecei, vou rodar os testes", false),
+            ("parte A pronta, vou para a B", false), ("achei dois caminhos prontos, qual uso?", false), ("ANDAMENTO T1 e T2 em paralelo", false)] {
+            assert_eq!(tells_result(text), result, "{text}");
+        }
     }
 
     #[test]
@@ -190,7 +240,8 @@ mod tests {
         for (text, automatic, declared, notice) in [
             ("[grupo: api] terminei minha parte", false, false, true),
             ("[grupo: vps::api] contrato atualizado", false, false, true),
-            ("[grupo: api] alguém sabe a porta do proxy?", false, false, false),
+            ("[grupo: api] alguém sabe a porta do proxy? preciso dela para subir o web", false, false, false),
+            ("[grupo: api] publiquei em https://x.dev/p?id=1", false, false, true),
             ("[grupo: api] a develop quebrou no meu merge", false, false, false),
             ("[de: api] build verde", false, true, true),
             ("[de: api] qual porta você usa", false, false, false),
@@ -204,8 +255,11 @@ mod tests {
     #[test]
     fn a_question_or_a_block_always_wakes() {
         heard("mae-pergunta", "[de: filha] PRONTO relatorio.md");
+        refused("mae-pergunta", "[de: filha] PRONTO relatorio.md");
+        assert!(!is_notice("mae-pergunta", "[de: filha] [filha] Mandei o relatório.", true, false), "o recado não entrou");
+        heard("mae-pergunta", "[de: filha] PRONTO relatorio.md");
         assert!(is_notice("mae-pergunta", "[de: filha] [filha] Mandei o relatório.", true, false));
-        for text in ["[de: filha] [filha] Feito.\n\nPosso publicar?", "[de: filha] [filha] Feito. **Posso publicar?**",
+        for text in ["[de: filha] [filha] Feito.\n\nPosso publicar?", "[de: filha] [filha] Feito. **Posso publicar?** O diff está na branch.",
             "[de: filha] [filha] Estou bloqueada: falta a senha."] {
             assert!(!is_notice("mae-pergunta", text, true, false), "{text}");
         }
@@ -219,6 +273,10 @@ mod tests {
         assert_eq!(flush_for(&held, false, 600.0), None, "parada, espera a próxima mensagem");
         assert_eq!(flush_for(&held, true, 600.0), Some(Flush::Working));
         assert_eq!(flush_for(&held, false, 100.0 + MAX_HELD), Some(Flush::Overdue), "o prazo é o do mais antigo");
+        let mut reopened = [item(100.0)];
+        reopened[0].since = 5_000.0;
+        assert_eq!(flush_for(&reopened, false, 5_001.0), None, "a conversa reaberta espera a primeira mensagem");
+        assert_eq!(flush_for(&reopened, false, 5_000.0 + MAX_HELD), Some(Flush::Overdue));
         assert_eq!(flush_for(&[], true, 600.0), None);
     }
 }

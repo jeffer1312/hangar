@@ -1662,7 +1662,7 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
                 Ok(index)=>{
                     // A tela mostra a linha sem o envelope da troca: a edição dela não pode apagá-lo.
                     let before=state.rows[index]["text"].as_str().unwrap_or_default();
-                    let text=if hangar_core::handoff::trailing_notices(&text).is_empty() { text+hangar_core::handoff::trailing_notices(before) } else { text };
+                    let text=if hangar_core::handoff::notices_of(&text).is_empty() { text+&hangar_core::handoff::notices_of(before) } else { text };
                     let kept=hangar_core::handoff::leading_envelopes(before);
                     let text=if !kept.is_empty() && hangar_core::handoff::leading_envelopes(&text).is_empty() { format!("{kept}{text}") } else { text };
                     state.rows[index]["text"]=json!(text);
@@ -1991,7 +1991,10 @@ pub fn legacy_rows(state: &State) -> Vec<Value> {
 
 pub(crate) fn entry_lines(row: &Value) -> BTreeSet<String> {
     let raw = row["text"].as_str().unwrap_or("").trim();
-    let stripped = hangar_transcript::history::strip_attach(raw);
+    // O transcript do Codex e do Antigravity chega aqui já sem os avisos guardados, e o do Claude com eles.
+    let shown = hangar_core::handoff::strip_notices(raw);
+    let shown = shown.trim();
+    let stripped = hangar_transcript::history::strip_attach(shown);
     let mut lines: BTreeSet<_> = if row["batch_entries"].is_array() && row["batch_image_receipt"].is_string() {
         // Lote do terminal (nunca guarda `batch_prompt`): a TUI pode deixar o path como texto, sem anexar a imagem,
         // e aí só o texto inteiro aparece. Sem terminal, a imagem enviada pelo próprio servidor tem de constar.
@@ -2000,10 +2003,11 @@ pub(crate) fn entry_lines(row: &Value) -> BTreeSet<String> {
             .filter_map(|key|row[key].as_str().map(str::to_owned)).chain(text).collect()
     } else if row["batch_entries"].is_array() {
         // Só o pedido completo confirma o lote, mesmo se uma parte isolada já apareceu antes.
-        std::iter::once(raw.to_owned()).filter(|text|!text.is_empty()).collect()
+        [raw,shown].into_iter().filter(|text|!text.is_empty()).map(str::to_owned).collect()
     } else {
-        [raw,stripped.trim()].into_iter().flat_map(|text|std::iter::once(text).chain(text.split('\n')))
-            .map(str::trim).filter(|text|!text.is_empty()).map(str::to_owned).collect()
+        // As linhas do bloco são iguais em toda mensagem que leva avisos: nenhuma delas prova a entrega.
+        [shown,stripped.trim()].into_iter().flat_map(|text|std::iter::once(text).chain(text.split('\n')))
+            .chain(std::iter::once(raw)).map(str::trim).filter(|text|!text.is_empty()).map(str::to_owned).collect()
     };
     let shrunk: Vec<_> = lines.iter().map(|text| {
         let mut out = String::new();
@@ -2718,6 +2722,17 @@ mod panel_tests {
         assert_eq!(store.state().rows[0]["text"],format!("{note}texto a"));
         exec(&mut store,"edit",Action::Edit { entry_id:"a".into(),text:"texto novo".into() });
         assert_eq!(store.state().rows[0]["text"],format!("{note}texto novo"));
+    }
+
+    /// O transcript do Codex chega ao recibo sem os avisos: o lote se confirma pelo texto que a tela mostra.
+    #[test]
+    fn a_row_with_held_notices_is_proven_by_the_text_the_screen_shows() {
+        let block=hangar_core::handoff::notices_block(&["[24/12 14:03] [grupo: api] terminei".into()]);
+        for row in [json!({"text":format!("um{block}\ndois"),"batch_entries":[{"id":"a"},{"id":"b"}]}),json!({"text":format!("um\ndois{block}")})] {
+            let lines=entry_lines(&row);
+            assert!(lines.contains("um\ndois"),"{lines:?}");
+            assert!(!lines.contains("</hangar-notices>"),"linha comum a todo bloco não prova nada: {lines:?}");
+        }
     }
 
     #[test]
