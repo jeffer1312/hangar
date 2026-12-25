@@ -204,7 +204,8 @@ fn add_models(out: &mut Value, found: AgentModels, query: &str, provider: Option
         if !pending.is_empty() { out[key] = json!(pending); }
     }
     for account in found.agents.into_iter().filter(|a| wanted(&a.provider)) {
-        let mut models: Vec<AgentModel> = account.models.into_iter().filter(|model| matches(model)).collect();
+        // A oferta é do seletor dos apps: aqui só gastaria contexto do agente.
+        let mut models: Vec<AgentModel> = account.models.into_iter().filter(|model| matches(model)).map(|model| AgentModel { offer: None, ..model }).collect();
         if models.is_empty() { continue; }
         let omitted = models.len().saturating_sub(MODELS_PER_ROW);
         models.truncate(MODELS_PER_ROW);

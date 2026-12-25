@@ -19,6 +19,7 @@ import type { GroupTag, PairLevel, SessionHandoff } from './types';
 import type { CotaContaResumo } from './cotaResumo';
 import type { Shortcut, ProjectShortcut, ProjectShortcuts } from './shortcuts';
 import type { UsoFiltros, UsoReport } from './uso';
+import type { ModelOffer } from './openCodeOffers';
 import { isMissingRoute, type PluginControl } from './pluginUi';
 import type { ConfigSyncItem, ConfigSyncManifest, ConfigSyncProgress, ConfigSyncReport } from './configSync';
 import type {
@@ -1688,6 +1689,7 @@ export interface ModelOption {
   // OpenCode: o nome do provedor do modelo, e se o próprio OpenCode o dá de graça.
   provider_name?: string;
   free?: boolean;
+  offer?: ModelOffer;
 }
 
 export type ServiceTier = 'default' | 'priority' | 'ultrafast';
@@ -4931,7 +4933,7 @@ export function setAntigravityModel(name: string, model: string, server?: Server
 // ── Modelo e esforço de uma sessão OpenCode ──────────────────────────────────────────────────
 // `id` é `provedor/modelo`; `efforts` são as variantes daquele modelo. Sem cache: a escolha também muda no terminal.
 
-export interface OpenCodeModel { id: string; name: string; efforts: string[]; provider_name?: string; free?: boolean }
+export interface OpenCodeModel { id: string; name: string; efforts: string[]; provider_name?: string; free?: boolean; offer?: ModelOffer }
 
 export function getOpenCodeModels(name: string, server?: Server | null): Promise<{ models: OpenCodeModel[]; current: string | null; effort: string | null }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/opencode/models`);

@@ -4,7 +4,7 @@ import { LegendList } from '@legendapp/list/react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { modelFavoriteKey, PICKER_FAVORITES, pickerEntries, providerName, type PickerEntry, type PickerRow, type Provider } from '@hangar/core';
+import { hasOffers, modelFavoriteKey, PICKER_FAVORITES, pickerEntries, providerName, type PickerEntry, type PickerRow, type Provider } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Empty, Failure, Notice, Skeleton } from '../../chat/SessionSettingsParts';
 import { useModelFavorites } from '../../stores/modelFavorites';
@@ -12,6 +12,7 @@ import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import { EASE_OUT } from '../../ui/motion';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
+import { OfferRoutes, OpenCodeOffers } from './OpenCodeOffers';
 import type { PillMenuItem } from './PillMenu';
 import { modelItemKey } from './pills';
 
@@ -25,7 +26,7 @@ export interface PickerTab { id: string; blocked?: string | null }
 export function pickerRow(agent: string, item: PillMenuItem): PickerRow {
   const id = modelItemKey(item);
   const group = item.provider ?? (agent === 'pi' || agent === 'omp' || agent === 'kimi' ? id.slice(0, Math.max(0, id.indexOf('/'))) || undefined : undefined);
-  return { agent, id, label: item.label, hint: item.hint === id ? undefined : item.hint, group, free: item.free, selected: !!item.selected, disabled: !!item.unavailable };
+  return { agent, id, label: item.label, hint: item.hint === id ? undefined : item.hint, group, free: item.free, offer: item.offer, selected: !!item.selected, disabled: !!item.unavailable };
 }
 
 const tabName = (id: string) => id === PICKER_FAVORITES ? m.native_picker_favorites()
@@ -62,13 +63,19 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
     if (box && content) setFooterScrolls(content > box + 1);
   };
   const { ids: favorites, toggle } = useModelFavorites();
-  const entries = useMemo(() => pickerEntries(rows, favorites, tab, query), [rows, favorites, tab, query]);
   const searching = !!query.trim();
+  const onOpenCode = tab === 'opencode';
+  const offered = useMemo(() => { const own = rows.filter((row) => row.agent === 'opencode' && !!row.id); return hasOffers(own) ? own : null; }, [rows]);
+  const offers = onOpenCode || searching ? offered : null;
+  const entries = useMemo(() => pickerEntries(offers ? rows.filter((row) => row.agent !== 'opencode' || !row.id) : rows, favorites, tab, query), [rows, offers, favorites, tab, query]);
   const locked = disabled || !!busyKey;
   // A lista só redesenha a linha que muda: o toque passa pela ref para nunca usar o `onPick` de um desenho antigo.
   const latestPick = useRef(onPick);
   latestPick.current = onPick;
   const pick = (row: PickerRow) => { input.current?.blur(); if (!row.selected) haptic.selection(); latestPick.current(row); };
+
+  const inUse = (row: PickerRow) => (selectedKey ? selectedKey === modelFavoriteKey(row.agent, row.id) : !!row.selected);
+  const chosen = onOpenCode && !searching ? offered?.find(inUse) : undefined;
 
   const renderEntry = ({ item: entry }: { item: PickerEntry }) => {
     const { key, row, favorite, first, last, place } = entry;
@@ -97,6 +104,8 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
   const partial = tab === PICKER_FAVORITES && !!entries.length;
   const list = loading && !searching && !partial ? <Skeleton rows={5} />
     : error && !searching && !partial ? <Failure text={error} onRetry={() => onRetry?.()} />
+      : offers ? <OpenCodeOffers rows={offers} query={query} filtered={onOpenCode} isOn={inUse} busyId={busyKey} locked={locked} onPick={pick}
+          head={searching ? undefined : entries} tail={searching ? entries : undefined} renderExtra={(entry) => renderEntry({ item: entry })} />
       : entries.length ? <LegendList style={styles.list} contentContainerStyle={styles.listContent} data={entries} keyExtractor={(entry) => entry.key} renderItem={renderEntry}
         extraData={`${selectedKey ?? ''}|${busyKey ?? ''}|${locked}`}
         estimatedItemSize={54} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" />
@@ -139,7 +148,8 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
     </View>
     {footer && !typing ? <ScrollView style={[styles.footer, !footerScrolls && styles.footerOpen]} contentContainerStyle={styles.footerContent} scrollEnabled={footerScrolls}
       onLayout={(e) => measureFooter({ box: e.nativeEvent.layout.height })} onContentSizeChange={(_w, content) => measureFooter({ content })}
-      nestedScrollEnabled keyboardShouldPersistTaps="handled">{footer}</ScrollView> : null}
+      nestedScrollEnabled keyboardShouldPersistTaps="handled">
+      {offered && chosen ? <OfferRoutes rows={offered} id={chosen.id} locked={locked} onPick={pick} /> : null}{footer}</ScrollView> : null}
   </>;
   return avoidKeyboard ? <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.root}>{body}</KeyboardAvoidingView> : <View style={styles.root}>{body}</View>;
 }

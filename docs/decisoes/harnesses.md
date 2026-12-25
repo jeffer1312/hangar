@@ -183,7 +183,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   responderia por ele. "Permitir sempre" grava a regra no projeto inteiro do OpenCode, e o cartão diz isso; ao marcado, o
   servidor recusa. O texto que vem do OpenCode (recusa, saída do serviço) vai à tela, nunca ao registro.
   `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome, variantes, o nome do provedor
-  e se o modelo é de graça (custo zero só vale no provedor `opencode`: num login por assinatura ele também vem zerado).
+  e se o modelo é de graça (custo zero só vale no provedor `opencode`: num login por assinatura ele também vem zerado), mais o
+  `offer`: família, lançamento, preço de tabela e a chave que reconhece o mesmo modelo em outro provedor. O servidor calcula, os
+  apps só agrupam. Ver [Modelos do OpenCode por família](frontend.md#modelos-do-opencode-por-família-25122026).
   **O contexto da linha** é a soma dos tokens da última resposta com consumo sobre o `limit.context` do modelo, como na
   tela dele, e não a rota `/api/experimental/.../context/usage`, que falta nas versões mais antigas que o Hangar aceita.
   Leitura que falha vai ao registro, só com a causa. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).

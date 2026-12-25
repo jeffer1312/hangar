@@ -4,6 +4,7 @@ import type { CodexModelsResponse } from '@hangar/core';
 import { chatStore } from '../../stores/chat';
 import { useSessions } from '../../stores/sessions';
 import { useServers } from '../../stores/servers';
+import { recordOpenCodeModel } from '../../stores/openCodePicker';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { PillMenuItem } from './PillMenu';
 import { modelItemKey, pillLabels, type Chosen } from './pills';
@@ -170,6 +171,7 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
         } else if (isOpenCode) {
           // Trocar só o modelo volta o esforço ao padrão dele: o escolhido antes não vale mais.
           const res = await setOpenCodeModel(name, { model: id }, server);
+          recordOpenCodeModel(provider, res.current || id);
           applyChoice({ model: res.current || id, effort: res.effort });
         } else if (cat.kind === 'engine') {
           // Sessão de motor: o id do provedor é o rótulo, e a troca vale só nesta sessão.
@@ -200,7 +202,7 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
         }
       }
     },
-    [name, server, isCodex, isPi, isKimi, isAntigravity, isOpenCode, chosen, onChosen, statusFields?.model, statusFields?.effort, flash, close],
+    [name, server, provider, isCodex, isPi, isKimi, isAntigravity, isOpenCode, chosen, onChosen, statusFields?.model, statusFields?.effort, flash, close],
   );
 
   const refresh = useCallback(() => load(true), [load]);

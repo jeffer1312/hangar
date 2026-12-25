@@ -400,7 +400,7 @@ mod tests {
 
     fn account(provider: &str, account: Option<&str>, label: &str, models: &[(&str, &str)]) -> AgentAccount {
         AgentAccount { provider: provider.into(), account: account.map(str::to_owned), label: label.into(), used_pct: Some(11.),
-            models: models.iter().map(|(id, name)| AgentModel { id: (*id).into(), name: (*name).into(), efforts: Vec::new() }).collect(), ..Default::default() }
+            models: models.iter().map(|(id, name)| AgentModel { id: (*id).into(), name: (*name).into(), ..Default::default() }).collect(), ..Default::default() }
     }
 
     fn agents() -> AgentModels {

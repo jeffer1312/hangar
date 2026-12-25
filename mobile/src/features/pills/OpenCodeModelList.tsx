@@ -2,11 +2,12 @@ import { useMemo, useState } from 'react';
 import { Pressable, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
 import { LegendList } from '@legendapp/list/react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { openCodeModelEntries, type OpenCodeModelEntry, type OpenCodeModelRow } from '@hangar/core';
+import { hasOffers, openCodeModelEntries, type OpenCodeModelEntry, type OpenCodeModelRow } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useModelFavorites } from '../../stores/modelFavorites';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
+import { OfferRoutes, OpenCodeOffers } from './OpenCodeOffers';
 
 /** `style` dá a altura: a lista é virtual e pode ter centenas de modelos. `items` precisa ser estável entre os desenhos. */
 export function OpenCodeModelList({ items, onPick, style }: {
@@ -16,6 +17,9 @@ export function OpenCodeModelList({ items, onPick, style }: {
   const [query, setQuery] = useState('');
   const { ids: favorites, toggle } = useModelFavorites();
   const entries = useMemo(() => openCodeModelEntries(items, favorites, query, m.native_picker_favorites()), [items, favorites, query]);
+  const offered = useMemo(() => { const models = items.filter((row) => !!row.id); return hasOffers(models) ? models : null; }, [items]);
+  const defaults = useMemo(() => entries.filter((entry) => entry.kind === 'model' && !entry.row.id), [entries]);
+  const chosen = offered?.find((row) => row.selected);
   const renderEntry = ({ item: entry }: { item: OpenCodeModelEntry }) => {
     if (entry.kind === 'title') return <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{entry.title}</Text>;
     const { row, favorite, inFavorites } = entry;
@@ -42,7 +46,10 @@ export function OpenCodeModelList({ items, onPick, style }: {
         accessibilityLabel={m.model_picker_search()} placeholderTextColor={theme.tokens.text.muted}
         autoCorrect={false} autoCapitalize="none" returnKeyType="search" style={styles.searchInput} />
     </View>
-    {entries.length ? <LegendList style={styles.list} data={entries} keyExtractor={(entry) => entry.key} renderItem={renderEntry}
+    {offered ? <>
+      <OpenCodeOffers rows={offered} query={query} filtered isOn={(row) => !!row.selected} onPick={(row) => onPick(row.id)} head={defaults} renderExtra={(entry) => renderEntry({ item: entry })} />
+      {chosen ? <OfferRoutes rows={offered} id={chosen.id} onPick={(row) => onPick(row.id)} /> : null}
+    </> : entries.length ? <LegendList style={styles.list} data={entries} keyExtractor={(entry) => entry.key} renderItem={renderEntry}
       getItemType={(entry) => entry.kind} estimatedItemSize={48} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" />
       : <Text style={styles.empty}>{query.trim() ? m.native_ctl_no_results() : m.comum_nenhum_modelo()}</Text>}
   </View>;

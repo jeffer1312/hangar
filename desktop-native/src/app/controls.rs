@@ -3,6 +3,7 @@
 use super::*;
 use gpui_kit::component::switch::Switch;
 
+pub(in crate::app) mod offers;
 pub(crate) mod picker;
 pub(crate) mod providers;
 pub(in crate::app) use picker::HandoffAccount;
@@ -25,11 +26,11 @@ impl Ctl {
     }
 }
 
-// `provider` e `key` (`provider:id`) só nas linhas de modelo: a estrela de favorito e o trilho do seletor usam. `origin` só
-// nas do OpenCode, que junta modelos de vários provedores.
+// `provider` e `key` (`provider:id`) só nas linhas de modelo: a estrela de favorito e o trilho do seletor usam. `origin`
+// e `offer` só nas do OpenCode, que junta modelos de vários provedores; `line` é o lugar da linha na lista agrupada dele.
 #[derive(Clone)]
 struct Choice { label: String, detail: String, path: Vec<&'static str>, body: Value, current: bool, enabled: bool,
-    provider: String, key: String, origin: Option<picker::Origin>, pick: picker::Pick }
+    provider: String, key: String, origin: Option<picker::Origin>, offer: Option<hangar_api::agent_models::ModelOffer>, line: Option<Box<picker::OfferLine>>, pick: picker::Pick }
 
 #[derive(Debug, PartialEq)]
 pub(super) enum PlanOutcome {
@@ -95,6 +96,7 @@ pub(super) struct Controls {
     // outros harnesses que podem receber a conversa na troca.
     picker_tab: Option<String>,
     picker_more: bool,
+    offers: offers::State,
     providers: providers::ProviderPicker,
     favorites: Option<Vec<String>>,
     handoffs: std::collections::BTreeMap<String, picker::HandoffCatalog>,
@@ -446,7 +448,7 @@ fn codex_efforts(catalog: &Value, model: &str) -> Vec<Choice> {
             let value = text(e, "value");
             (!value.is_empty()).then(|| Choice { label: value.clone(), detail: text(e, "description"), path: vec!["model"],
                 body: json!({"model": model, "effort": value}), current: on(&value), enabled: true,
-                provider: "codex".into(), key: String::new(), origin: None, pick: picker::Pick::Apply })
+                provider: "codex".into(), key: String::new(), origin: None, offer: None, line: None, pick: picker::Pick::Apply })
         }).collect()
 }
 
@@ -710,7 +712,7 @@ impl Hangar {
         let (provider, _) = self.provider();
         let current = self.ctl_label(ctl).unwrap_or_default();
         let choice = |label: String, detail: String, path: Vec<&'static str>, body: Value, on: bool| Choice { label, detail, path, body, current: on, enabled: true,
-            provider: provider.to_owned(), key: String::new(), origin: None, pick: picker::Pick::Apply };
+            provider: provider.to_owned(), key: String::new(), origin: None, offer: None, line: None, pick: picker::Pick::Apply };
         // Linha de modelo: a chave de favorito é `provider:id`.
         let keyed = |mut c: Choice, id: &str| { c.key = format!("{provider}:{id}"); c };
         let list = |v: &Value, k: &str| v.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -823,6 +825,7 @@ impl Hangar {
                     // Provedores diferentes repetem nome de modelo: o id inteiro fica na dica.
                     let mut row = choice(name, id.clone(), vec!["opencode", "model"], json!({"model": id}), id == now);
                     row.origin = Some(picker::Origin::of(&id, &text(m, "provider_name"), m.get("free").and_then(Value::as_bool) == Some(true)));
+                    row.offer = picker::offer_of(m);
                     Some(keyed(row, &id))
                 }).collect()
             }
@@ -853,6 +856,7 @@ impl Hangar {
             self.controls.model_reads.remove(&key);
             self.controls.model_actions.insert(key.clone(), Some(ModelIdentity::of(&session)));
         }
+        if path.first() == Some(&"opencode") && let Some(model) = body["model"].as_str() { offers::remember(model, &self.runtime); }
         self.controls.busy.insert(key.clone(), ctl);
         self.action_feedback.remove(&key);
         let before = self.ctl_live(ctl);
@@ -1188,6 +1192,7 @@ impl Hangar {
                 self.controls.highlight = Some(n);
                 cx.notify();
             }
+            picker::Pick::List(step) => self.offer_step(step, n, &choice.key, cx),
             picker::Pick::Handoff { credential, model, effort } => {
                 self.composer.update(cx, |input, cx| input.focus(window, cx));
                 self.request_handoff(credential, model, effort, cx);
@@ -2000,7 +2005,7 @@ mod tests {
     #[test]
     fn search_matches_name_origin_or_id_ignoring_case() {
         let row = |label: &str, detail: &str, id: &str| Choice { label: label.into(), detail: detail.into(), path: Vec::new(),
-            body: serde_json::json!({"model": id}), current: false, enabled: true, provider: String::new(), key: String::new(), origin: None, pick: super::picker::Pick::Apply };
+            body: serde_json::json!({"model": id}), current: false, enabled: true, provider: String::new(), key: String::new(), origin: None, offer: None, line: None, pick: super::picker::Pick::Apply };
         let rows = || vec![row("GPT-5", "openai", "gpt-5"), row("Sonnet", "anthropic", "claude-sonnet"),
             row("gpt-oss", "groq", "oss-120b"), row("Modelo sintético 05", "google", "sint-05")];
         let labels = |q: &str| keep(rows(), q).into_iter().map(|c| c.label).collect::<Vec<_>>();

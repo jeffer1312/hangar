@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useModelFavorites } from '../../stores/modelFavorites';
+import { useOpenCodePicker } from '../../stores/openCodePicker';
 import { ModelPicker, pickerRow } from './ModelPicker';
 import { modelItemKey } from './pills';
 
@@ -32,7 +33,7 @@ const labels = (container: HTMLElement, role: string) =>
   [...container.querySelectorAll(`[role="${role}"]`)].map((node) => node.getAttribute('aria-label') ?? node.textContent);
 const action = (container: HTMLElement, label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
 
-beforeEach(() => useModelFavorites.setState({ ids: new Set() }));
+beforeEach(() => { useModelFavorites.setState({ ids: new Set() }); useOpenCodePicker.setState({ filter: 'all', recents: [] }); });
 afterEach(async () => { await act(async () => roots.splice(0).forEach((root) => root.unmount())); });
 
 it('separa o mesmo modelo por provedor, sem mostrar o id cru', async () => {
@@ -60,6 +61,40 @@ it('a estrela guarda o modelo e a aba de favoritos o mostra com o agente', async
   await act(async () => action(container, `${m.native_picker_favorite()}: Sol`).click());
   await render({ tab: 'favorites' });
   expect(labels(container, 'radio')).toEqual(['Sol, Codex']);
+});
+
+const offer = (provider: string, provider_name: string, more: object = {}) => ({ provider, provider_name, same: 'luna', family: 'Luna', released: 1, price: [4, 20] as [number, number], ...more });
+const offers = [
+  { agent: 'opencode', id: 'venice/luna', label: 'Luna', group: 'Venice AI', offer: offer('venice', 'Venice AI') },
+  { agent: 'opencode', id: 'opencode-go/luna', label: 'Luna', group: 'OpenCode Go', offer: offer('opencode-go', 'OpenCode Go') },
+  { agent: 'opencode', id: 'venice/arlen', label: 'Arlen', group: 'Venice AI', offer: offer('venice', 'Venice AI', { same: 'arlen', family: 'Arlen' }) },
+  { agent: 'codex', id: 'sol', label: 'Sol' },
+];
+
+it('o modelo de dois provedores aparece uma vez, sai pelo plano e troca no "Usar por"', async () => {
+  const { container, onPick, render } = await mount({ rows: offers, footer: 'pe' });
+  const luna = `Luna, OpenCode Go, ${m.model_picker_go_plan()}`;
+  expect(labels(container, 'radio')).toEqual(expect.arrayContaining([luna]));
+  expect(labels(container, 'radio')).toHaveLength(2);
+  await act(async () => action(container, luna).click());
+  expect(onPick).toHaveBeenLastCalledWith(offers[1]);
+  await render({ selectedKey: 'opencode-go/luna' });
+  await act(async () => action(container, 'Venice AI, US$ 4 / 20').click());
+  expect(onPick).toHaveBeenLastCalledWith(offers[0]);
+});
+
+it('o filtro de um provedor esconde os outros, também na busca', async () => {
+  const { container } = await mount({ rows: offers });
+  await act(async () => action(container, 'Go, 1').click());
+  expect(labels(container, 'radio')).toHaveLength(1);
+  await act(async () => {
+    const field = action(container, m.model_picker_search()) as unknown as HTMLTextAreaElement;
+    field.value = 'arlen';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(labels(container, 'radio')).toEqual([]);
+  await act(async () => [...container.querySelectorAll('button')].find((b) => b.textContent === m.model_picker_search_all({ n: 1 }))!.click());
+  expect(labels(container, 'radio')).toEqual(['Arlen, Venice AI, US$ 4 / 20']);
 });
 
 it('leitura que falhou mostra a causa e tenta de novo', async () => {

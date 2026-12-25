@@ -563,6 +563,7 @@ pub(in crate::app) struct NewSession {
     menu_query: Entity<InputState>,
     /// Os favoritos do seletor de modelos, relidos quando o menu do OpenCode abre.
     favorites: Option<Vec<String>>,
+    offers: super::controls::offers::State,
     servers: Remote<Vec<ServerChoice>>,
     /// Raízes, busca e lista de pastas da máquina de destino.
     pub(in crate::app) picker: Entity<FolderPicker>,
@@ -804,7 +805,7 @@ impl NewSession {
         ];
         let prewarm = prewarm::Reserve::new(link.runtime.clone());
         let mut dialog = Self {
-            link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, pair: false, pair_name: String::new(), scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, favorites: None, servers: Remote::default(),
+            link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, pair: false, pair_name: String::new(), scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, favorites: None, offers: Default::default(), servers: Remote::default(),
             picker, picked: None, enter_repeat: false, create_when_ready: false, account_mode: Default::default(), send_after_agy: false, send_waiting: false, agy_send_ready: false,
             checkout: Remote::default(), branch: String::new(), worktrees: Remote::default(), existing: None, picking: false, agents_open: false, base_open: false,
             preset: None, new_branch: false, base: String::new(), new_branch_name,
@@ -1760,6 +1761,7 @@ impl NewSession {
         let branch_is_name = self.compact && self.new_branch && typed_empty && self.baton.is_none();
         let text = |s: &str| if s.is_empty() { Value::Null } else { json!(s) };
         let mut body = self.open_body(&name, &cwd, &wanted, cx);
+        if provider == "opencode" { super::controls::offers::remember(&self.model, &self.link.runtime); }
         if let Some(task) = &self.assistant {
             body["initial_prompt"] = json!(task.prompt);
             if provider == "antigravity" && let Some(effort) = &task.agy_effort { body["effort"] = json!(effort); }
