@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 const opcao = (nome) => {
@@ -33,6 +34,8 @@ function entrada() {
     // próprio diretório; com os argumentos crus um invalidaria o carimbo do outro a cada rodada.
     const chave = args.map((a, i) => (args[i - 1] === "--project" || args[i - 1] === "--outdir" ? path.resolve(a) : a));
     const h = createHash("sha256").update(version).update("\0").update(JSON.stringify(chave)).update("\0");
+    // Este script também: ele escreve parte da saída, e um carimbo de antes dele não a cobre.
+    h.update(fs.readFileSync(fileURLToPath(import.meta.url)));
     const settings = fs.readFileSync(path.join(projeto, "settings.json"));
     h.update(settings);
     // As mensagens moram onde o pathPattern do settings aponta (./messages/{locale}.json).
@@ -56,6 +59,34 @@ function arvore() {
     return h.digest("hex");
 }
 
+// O TypeScript prefere o .d.ts ao .js vizinho: lê aqui uma assinatura por conjunto de parâmetros, em
+// vez de tirar vários tipos por mensagem do JSDoc do _index.js e dos idiomas que ele importa.
+function writeCompactTypes() {
+    const index = fs.readFileSync(path.join(saida, "messages/_index.js"), "utf8");
+    const inputs = new Map(Array.from(index.matchAll(/^\/\*\* @typedef \{(\{.*\})\} (\S+) \*\/$/gm), ([, body, name]) => [name, body]));
+    const signatures = new Map();
+    const exported = [];
+    for (const [, prefix, name, type, input] of index.matchAll(/^(export )?const (\S+) = \/\*\* @type \{(.+?) & import\('\.\.\/runtime\.js'\)\.MessageMetadata<(\S+),/gm)) {
+        if (!inputs.has(input)) continue;
+        const signature = type.replaceAll(input, () => inputs.get(input));
+        if (!signatures.has(signature)) signatures.set(signature, `Message${signatures.size}`);
+        exported.push(`${prefix ?? "declare "}const ${name}: ${signatures.get(signature)};`);
+    }
+    for (const [alias] of index.matchAll(/^export \{ \S+ as ".*" \}$/gm)) exported.push(alias);
+    // Formato que as expressões acima não conhecem (Paraglide novo) para aqui, e não num erro de
+    // "mensagem não existe" em cada tela.
+    const expected = index.match(/^(?:export|const) /gm)?.length ?? 0;
+    if (!expected || exported.length !== expected) {
+        throw new Error(`i18n-compile: _index.d.ts com ${exported.length} de ${expected} declarações do _index.js`);
+    }
+    fs.writeFileSync(path.join(saida, "messages/_index.d.ts"), [
+        'type LocalizedString = import("../runtime.js").LocalizedString;',
+        ...Array.from(signatures, ([signature, name]) => `type ${name} = ${signature};`),
+        ...exported,
+        "export {};", // sem ele, um arquivo sem apelido exporta também os tipos
+    ].join("\n") + "\n");
+}
+
 const atual = entrada();
 let gravado = null;
 try { gravado = JSON.parse(fs.readFileSync(carimbo, "utf8")); } catch {}
@@ -65,4 +96,5 @@ if (gravado?.entrada === atual && gravado.saida === arvore()) {
 }
 fs.rmSync(carimbo, { force: true });
 execFileSync(process.execPath, [path.resolve(path.dirname(pacote), bin["paraglide-js"]), ...args], { stdio: "inherit" });
+writeCompactTypes();
 fs.writeFileSync(carimbo, JSON.stringify({ entrada: atual, saida: arvore() }) + "\n");

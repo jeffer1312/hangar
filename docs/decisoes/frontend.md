@@ -331,6 +331,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Preserve as duas ao tocar código compartilhado. Lógica da lista vai
   no `lib/sessionListModel.svelte.ts`, e a agregação SSE no `lib/sessionsStore.svelte.ts` — uma
   por servidor, nunca uma por card.
+- **As mensagens geradas ficam fora do `tsconfig` (`exclude`, também no core) e os tipos delas vêm do
+  `_index.d.ts` do `scripts/i18n-compile.mjs`.** O `disableSizeLimit` do `tsconfig.app.json` fica: sem ele o
+  `svelte-check`, com muito `.js` no projeto, não confere nada e sai com 0 erros.
+  [Motivo](#tipos-das-mensagens-num-arquivo-compacto-25122026).
 - **Config e opção moram em MODAL, não em painel docado.** Só o `DesktopSessionContext` fica
   docado. Tela de config usa **container query**, nunca media query — quem aperta a linha é a
   largura do painel.
@@ -693,12 +697,35 @@ todas, e o bundle não mudou. O custo estava nos testes: cada arquivo de teste i
 `m.*()`, e o vitest, que isola cada arquivo, transformava e carregava os ~8 mil módulos de novo.
 O build do Expo com o core nesse formato não foi conferido.
 
-**Sem `.d.ts` (24/12/2026).** Regra: nenhuma compilação do Paraglide liga `emitTsDeclarations`. O plugin
+**Sem `emitTsDeclarations` (24/12/2026).** Regra: nenhuma compilação do Paraglide liga essa opção. O plugin
 do `vite.config.ts` ligava, e o job `dist` do CI gastava 8 min 12 s nele, dentro do `vite build`. O
 mesmo `compile()`, isolado: 5,5 s sem a opção; com ela, passou de 3 min 31 s sem terminar, usando
-mais de 2 GB. Ninguém lia esses arquivos: o `check` do front roda antes o `i18n:compile`, que limpa a
-pasta e não os emite, e o `svelte-check` tira os tipos do JSDoc dos `.js`. O tempo do job `dist` sem a
-opção não foi medido.
+mais de 2 GB, porque roda o TypeScript sobre os `.js` gerados. O tempo do job `dist` sem a opção não foi
+medido. O `.d.ts` que existe é outro, escrito sem o TypeScript:
+[Tipos das mensagens num arquivo compacto](#tipos-das-mensagens-num-arquivo-compacto-25122026).
+
+## Tipos das mensagens num arquivo compacto (25/12/2026)
+
+O `scripts/i18n-compile.mjs` escreve `messages/_index.d.ts` a partir do `_index.js` já compilado: uma
+assinatura por conjunto de parâmetros, dividida por todas as mensagens que a usam. O TypeScript prefere o
+`.d.ts` ao `.js` vizinho e deixa de abrir `_index.js`, `en.js` e `pt.js`; Vite, Vitest e Metro seguem no
+`.js`. O `exclude` de `src/paraglide/messages` no `tsconfig` do core e no do front tira os três da lista
+do projeto, que os puxava mesmo sem import. Perde-se a prévia do texto em inglês ao passar o mouse na mensagem.
+O plugin do Vite escreve na mesma pasta sem conhecer o arquivo: `vite dev` e `vite build` o apagam ao abrir, e
+chave nova com o `vite dev` aberto só aparece para o editor depois de `npm run i18n:compile`, que o `check` já roda.
+
+- **Tamanho**, na cópia gerada de 16.412 mensagens: 20,98 MB de `.js` contra 0,91 MB de `.d.ts`, com 626
+  assinaturas, escrito em 0,2 s. Hoje são 18.837 chaves (~1,05 MB, pela proporção).
+- **Custo do JSDoc**, medido em 06 e 07/12: um arquivo que só importa as mensagens criava 287.650 tipos e
+  usava 1.220 MB (sem o import, 87 tipos e 107 MB); o `tsc` do app, 3,31 GB e 29 s. O depois sai do CI.
+- **O `svelte-check` não conferia nada.** Ele desliga a análise do projeto quando os arquivos que não são
+  TypeScript passam de 20 MiB somados (`maxProgramSizeForNonTsFiles`, 4.7.1) e sai com "0 errors", sem aviso.
+  No CI, o `check` do front caiu de 58 s em 23/11 para 8 s em 29/11; em 25/12 sobrava 1,2 s para ele depois
+  da compilação das mensagens. Com o `exclude` ficam ~4,3 MB (os `.svelte` e o runtime), e o
+  `disableSizeLimit` tira o limite: excesso novo aparece como lentidão, não como verde falso.
+- **Diferença para o que já foi recusado:** em 23/10 os `.js` perderam o JSDoc e continuaram na lista do
+  projeto, daí os 14.257 erros neles; aqui ficam como o Paraglide os escreve e saem da lista. O
+  `emitTsDeclarations` roda o TypeScript; aqui é leitura de texto, e formato que ela não conhece derruba a compilação.
 
 ## Lista da conversa no nativo sem folga no fim (02/12/2026)
 
