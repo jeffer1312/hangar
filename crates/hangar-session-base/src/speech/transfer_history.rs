@@ -1315,15 +1315,7 @@ pub fn archive_record(home: &Path, codex_home: &Path, thread: &str) -> io::Resul
 
 fn indexed_record(home: &Path, codex_home: &Path, thread: &str, require_records: bool) -> io::Result<Option<Value>> {
     let key = thread_key(codex_home, thread);
-    let name = format!(
-        "thread-{}.json",
-        hex_digest(ring::digest::digest(&ring::digest::SHA256, key.as_bytes()))
-    );
-    let raw = match hangar_conversation_transfer::read_index(&store(home).join("indexes").join(name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        other => other?,
-    };
-    let ids: Vec<String> = serde_json::from_slice(&raw)
+    let ids = hangar_conversation_transfer::Store::new(store(home)).thread_ids(&key)
         .map_err(|_| invalid("O índice de transferência está inválido."))?;
     for id in ids.iter().rev() {
         let Some(record) = load_record(home, id)? else {

@@ -331,10 +331,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Claude é gravado só pelo Rust, sob a trava `<nome>.lock`; leitura de sidecar passa por
   `hangar_core::fs::read_replaced`, que no Windows espera a troca em andamento. Evidência em
   [plataforma.md](#o-python-fora-do-arquivo-de-estado-da-fila).
-- **Índice de transferência se lê por `hangar_conversation_transfer::read_index`, não por `read_replaced`.** Quase
-  nenhuma conversa tem um, e o `read_replaced` espera 50 ms por arquivo ausente no Windows. Só o `Store` troca os
-  índices `native`, `thread` e `life`, sob a trava que essa leitura respeita; o `session` também muda ao renomear a
-  sessão e segue no `read_replaced`. [Medição](#arquivo-sem-espera-por-índice-ausente-no-windows-25122026).
+- **Consulta por conversa a índice de transferência passa pelo `Store`, nunca por `read_replaced` direto.** Só ele
+  grava `native`, `thread` e `life`, sob a trava que a leitura respeita, então o índice ausente não espera; o
+  `session` também muda ao renomear a sessão e segue com a espera.
+  [Medição](#arquivo-sem-espera-por-índice-ausente-no-windows-25122026).
 - **O lote de preparo e despacho da fila grava sem fsync.** `Prepare`, `BindDispatch` e `BeginDispatch`
   saem numa transação SQLite em `synchronous = NORMAL` antes dos bytes irem ao agente; `FULL` fica para
   `flush_slot`, o fechamento do WAL e a migração (barreira antes de apagar os arquivos legados). Risco aceito:
