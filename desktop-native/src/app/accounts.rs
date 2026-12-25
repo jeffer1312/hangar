@@ -358,7 +358,7 @@ pub(crate) fn reset_text(at: Option<f64>, now: f64) -> String {
     }
 }
 
-fn reset_days_text(at: Option<f64>, now: f64) -> String {
+pub(super) fn reset_days_text(at: Option<f64>, now: f64) -> String {
     let Some(at) = at.filter(|at| at.is_finite() && *at > now) else { return "—".into() };
     let days = ((at - now) / 86_400.).floor() as u64;
     match days {

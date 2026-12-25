@@ -303,10 +303,15 @@ impl QuotaLine {
         if self.state != "lida" { return None; }
         self.windows().find(|(w, _)| w.label == "7d").map(|(w, pct)| if w.reset_ts.is_some_and(|r| r <= now) { (0., None) } else { (pct, w.reset_ts) })
     }
-    /// "5h 42% · 7d 18%", vazio sem leitura (`resumoCota`).
-    fn summary(&self) -> String {
+    /// "5h 42% · 7d 18%, renova em 5 dias", vazio sem leitura (`resumoCota`). Só a semana leva os dias até a renovação.
+    fn summary(&self, now: f64) -> String {
         if self.state != "lida" { return String::new(); }
-        self.windows().map(|(w, p)| format!("{} {}%", w.label, p.round())).collect::<Vec<_>>().join(" · ")
+        self.windows().map(|(w, p)| {
+            let usage = format!("{} {}%", w.label, p.round());
+            if w.label != "7d" || w.reset_ts.is_none_or(|r| !r.is_finite() || r <= now) { return usage; }
+            let days = super::super::accounts::reset_days_text(w.reset_ts, now);
+            format!("{usage}, {}", tr_shared("cota_reset_em", &[("quando", &days)]))
+        }).collect::<Vec<_>>().join(" · ")
     }
 }
 
@@ -487,9 +492,10 @@ impl NewSession {
         }
         let selected = choose_engine_account(accounts, &self.engine_account).unwrap_or_default().to_owned();
         self.engine_account = selected;
+        let now = chrono::Local::now().timestamp() as f64;
         let choices: Vec<ModelChoice> = self.proxy_accounts().unwrap_or_default().iter().filter(|a| eligible_engine_account(a)).map(|a| ModelChoice {
             id: a.account.clone(), label: if a.label.is_empty() { a.email.clone() } else { a.label.clone() },
-            hint: [Some(a.email.clone()), self.quota_of(&a.credential_id).map(QuotaLine::summary)]
+            hint: [Some(a.email.clone()), self.quota_of(&a.credential_id).map(|q| q.summary(now))]
                 .into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
         }).collect();
         let at = choices.iter().position(|a| a.id == self.engine_account);
@@ -920,10 +926,10 @@ impl NewSession {
         self.permission_pick = Some(picker(choices, at, false, |this, id, _, _| { this.scheduled_touch(&["permission_mode"]); (this.permission, this.permission_touched) = (id, true); }, window, cx));
     }
 
-    /// A conta Claude com a cota de cada uma na dica ("atual · 5h 42% · 7d 18%").
-    /// A dica da conta Claude: "atual · 5h 42% · 7d 18%".
+    /// A dica da conta Claude: "atual · 5h 42% · 7d 18%, renova em 5 dias".
     pub(super) fn config_hint(&self, c: &ConfigDir) -> String {
-        let quota = self.quota_of(&format!("claude:{}", c.path)).map(QuotaLine::summary).unwrap_or_default();
+        let now = chrono::Local::now().timestamp() as f64;
+        let quota = self.quota_of(&format!("claude:{}", c.path)).map(|q| q.summary(now)).unwrap_or_default();
         [c.active.then(|| tr("create_current")), Some(quota).filter(|q| !q.is_empty())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 
@@ -1769,7 +1775,7 @@ impl NewSession {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModelOption, QuotaLine, exhausted, quota_switch, until};
+    use super::{ModelOption, QuotaLine, exhausted, quota_switch, tr, tr_shared, until};
 
     #[test]
     fn transfer_models_resolve_a_concrete_default_without_replacing_an_explicit_choice() {
@@ -1992,7 +1998,15 @@ mod tests {
         assert_eq!(until(Some(50.), 100.), "");
         let q: QuotaLine = serde_json::from_value(serde_json::json!({"id": "claude:/x", "estado": "lida",
             "janelas": [{"rotulo": "5h", "pct": 42.4}, {"rotulo": "7d", "pct": 18.0}, {"rotulo": "x", "pct": null}]})).unwrap();
-        assert_eq!(q.summary(), "5h 42% · 7d 18%");
+        assert_eq!(q.summary(1000.), "5h 42% · 7d 18%");
+        let summary = |reset: f64| serde_json::from_value::<QuotaLine>(serde_json::json!({"id": "claude:/x", "estado": "lida",
+            "janelas": [{"rotulo": "5h", "pct": 3.0, "reset_ts": 9000.0}, {"rotulo": "7d", "pct": 2.0, "reset_ts": reset}]})).unwrap().summary(1000.);
+        let week = |key: &str, n: &str| format!("5h 3% · 7d 2%, {}",
+            tr_shared("cota_reset_em", &[("quando", &tr(key).replace("{n}", n))]));
+        assert_eq!(summary(1000. + 5.5 * 86_400.), week("accounts_summary_days", "5"));
+        assert_eq!(summary(1000. + 86_400.), week("accounts_reset_one_day", ""));
+        assert_eq!(summary(1000. + 3600.), week("accounts_reset_less_day", ""));
+        assert_eq!(summary(900.), "5h 3% · 7d 2%", "janela que já virou não mostra dias");
         let m: ModelOption = serde_json::from_value(serde_json::json!({"id": "k3", "name": "Kimi K3", "provider": "kimi-coding",
             "context_length": 256000, "images": true})).unwrap();
         assert_eq!((m.value(), m.hint()), ("kimi-coding/k3".to_owned(), "k3 · kimi-coding · 256K · 👁".to_owned()));
