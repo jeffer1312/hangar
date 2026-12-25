@@ -263,6 +263,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   versão do Expo) não vai por OTA: sobe `runtimeVersion` (`native-N`) no `mobile/app.json` e gera
   binário novo (iOS: `ios-dev.yml` Release + SideStore; Android: `eas build --profile preview`).
   Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`.
+- **O app Expo tem o TypeScript 7 instalado; o front e o core ficam no 6.** O `svelte-check` precisa da API JS que o 7 tirou. A
+  checagem de tipos dos três é do `tsrs`, não do `tsc`. No lock da
+  raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
+  [Motivo](#typescript-7-no-app-expo-25122026).
 
 ### Navegador embutido
 
@@ -859,6 +863,9 @@ não foi executada em um aparelho Android físico.
     46–48 s e 4,8 GB (`tsc` 6) para 4–6 s e 1,2 GB; core de 8–9 s e 1,65 GB para 1,7 s e 0,43 GB. Com erros plantados nos
     três, as mensagens saíram iguais às do `tsc`. O `typescript` continua instalado: o `svelte-check` usa a API dele, e
     os `.svelte` seguem por ele. Ao subir a versão do `tsrs`, repita a comparação com erros plantados.
+    **Não volte a checagem para o `tsc`, nem para o do TypeScript 7 (Go) que o app tem instalado:** medido no mesmo dia, três
+    rodadas intercaladas, o 7 levou 5,6–7,1 s e 2,6 GB no app (`tsrs`: 3,8–4,6 s e 1,2 GB) e 2,5–3,2 s e 0,84 GB no core
+    (`tsrs`: 1,7–1,8 s e 0,5 GB). Trocar pede uma medição nova que mostre o contrário.
   Dentro do front web, a divisão continua sendo esta:
 
 ## Two views: mobile & desktop (820px breakpoint).
@@ -2755,3 +2762,16 @@ Decisão:
 - **Pendente:** o desktop nativo passa a pedir a página resumida, com a mesma aparência de hoje.
 - **Sem prova ainda.** Em aparelho: quantas páginas a conversa do Bun pede agora, a posição ao esconder e ao mostrar, o deslizar
   nas marcas dentro da lista e o TalkBack.
+
+## TypeScript 7 no app Expo (25/12/2026)
+
+- **Por quê.** O typecheck do app levava 43 s em média no TypeScript 6.0.3 (62 rodadas desde 07/12/2026). O 7 é o compilador nativo.
+  No mesmo dia a checagem passou para o `tsrs` (regra na divisão entre front, core e app); o 7 segue como o pacote `typescript` do
+  app, que o Expo e o editor usam.
+- **Quem usa a API JS do pacote no app.** Só dois. O `@expo/require-utils` 57.0.7, que lê o `app.config.ts`, já trata a API nova
+  (`typescript/sync`, do 7.1 em diante). O Paraglide só a usa com `emitTsDeclarations`, que fica desligado.
+- **EAS, OTA e IPA.** Instalam pelo lock da raiz, onde o `@expo/require-utils` fica ao lado do TypeScript 6: a leitura do
+  `app.config.ts` não muda ali. Com o lock de `mobile/`, ela passa pelo 7.
+- **Saíram** o `ignoreDeprecations` (nenhuma opção antiga em uso) e o `--max-old-space-size` do script, que não vale para o binário nativo.
+- **`expo.install.exclude`.** A lista de versões do SDK 57 pede `~6.0.3`.
+- **Provado com o lock de `mobile/`.** O `expo config` lê o `app.config.ts` com o 7.1.2, e a suíte do app passa. Sem prova: um build do EAS.
