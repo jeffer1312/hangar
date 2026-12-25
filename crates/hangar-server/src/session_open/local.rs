@@ -65,10 +65,10 @@ impl OpenHost for LocalHost {
     fn server_projects(&self) -> PathBuf {
         crate::accounts::environment::AccountEnvironment::from_map(self.env.clone()).claude_base.join("projects")
     }
-    /// A `backend/` da cópia do Hangar (`cli::backend_dir`).
-    fn backend_dir(&self) -> Option<PathBuf> { super::cli::backend_dir() }
+    /// A `backend/` da cópia do Hangar (`install_root::backend_dir`).
+    fn backend_dir(&self) -> Option<PathBuf> { hangar_core::install_root::backend_dir() }
     fn run(&self, argv: Vec<String>, timeout: Duration) -> BoxFuture<'_, MuxOutput> {
-        Box::pin(super::server::run_program(&self.env, argv, timeout))
+        Box::pin(hangar_terminal_launch::run_program(&self.env, argv, timeout))
     }
     fn customizations(&self, _args: Value) -> BoxFuture<'_, Result<Value, OpenError>> {
         Box::pin(async { Err(OpenError::new(503, "claude_customizations_unavailable", "plugins e skills por sessão precisam do servidor no ar")) })
@@ -117,9 +117,9 @@ impl OpenHost for LocalHost {
 
 /// O primeiro arquivo que a sessão antiga deixou no nome; ilegível conta como presente.
 pub(super) fn leftover(claude: &Path, name: &str) -> Option<PathBuf> {
-    let stem = crate::groups::store::file_stem(name);
+    let stem = hangar_group_store::file_stem(name);
     [claude.join(".hangar-pair").join(format!("{stem}.json")), claude.join(".hangar-chain").join(format!("{stem}.json")),
-        crate::locate::queue_path(claude, name)]
+        hangar_transcript::location::queue_path(claude, name)]
         .into_iter().find(|path| probe(path).unwrap_or(true))
 }
 

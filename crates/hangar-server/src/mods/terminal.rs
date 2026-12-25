@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use super::click::{self, Limits, Pane, Parts, Undo};
 use super::model::{ModsCall, no_answer};
 use super::state::{CallFuture, Mods, ShownFuture, SurfaceLink, TerminalProbe};
-use crate::runtime::terminal::ModsAnchor;
+use hangar_mods::ModsAnchor;
 
 /// Prazo da reposição do mínimo pelo vigia: redimensionar e assentar (até 1 s) com o piso das ações.
 const FLOOR_BUDGET: Duration = Duration::from_secs(5);

@@ -21,28 +21,8 @@ use std::{
 mod contract_tests;
 
 pub use hangar_codex_instructions::Error;
+pub use hangar_codex_instructions::files::{object, read};
 pub(super) use hangar_codex_instructions::projects::matches_json_record;
-pub fn read(path: &Path) -> Result<Option<Vec<u8>>, Error> {
-    match fs::read(path) {
-        Ok(b) => Ok(Some(b)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            if path.is_symlink() {Err(Error::Invalid(format!("Link sem destino: {}",path.display())))}
-            else {Ok(None)}
-        },
-        Err(e) => Err(e.into()),
-    }
-}
-pub fn object(path: &Path) -> Result<Value, Error> {
-    match read(path)? {
-        None => Ok(json!({})),
-        Some(raw) => {
-            let invalid = || Error::Invalid(format!("Objeto JSON esperado em {}", path.display()));
-            let value = crate::orchestration::body::parse(&raw).map_err(|_| invalid())?;
-            if value.is_object() { Ok(value) }
-            else { crate::orchestration::codec::discard(value); Err(invalid()) }
-        },
-    }
-}
 pub fn bytes(data: &Value) -> Result<Vec<u8>, Error> {
     let text = crate::orchestration::codec::dumps_indented_utf8(data,2).map_err(|error|Error::Invalid(error.into()))?;
     Ok(format!("{text}\n").into_bytes())

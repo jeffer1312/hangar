@@ -1,6 +1,6 @@
 //! Executor terminal serial; diário, posse e confirmação são os mesmos da fila.
 use super::{actor::PolicyClient,protocol::{ClockSample,Disposition,RuntimeCommand,RuntimeError,RuntimeEvent,RuntimeReply},queue::{Action,QueueActor,Status},receipt::{DispatchCursor,ReceiptIndex}};
-use crate::terminal_input::{self as input,TerminalBinding,TerminalDriver,TerminalIo,TerminalServices,InputFacts,InputLimits,PluginRequest,PluginReply,ServiceFuture,ServiceError,DeliveryResult,QuestionAnswer,AnswerKind};
+use crate::terminal_input::{self as input,NoFacts,TerminalBinding,TerminalDriver,TerminalIo,TerminalServices,InputFacts,InputLimits,PluginRequest,PluginReply,ServiceFuture,ServiceError,DeliveryResult,QuestionAnswer,AnswerKind};
 use crate::mods::click::{Pane,PaneFuture,PaneOp,PaneReply};
 use crate::interactions::{ExpectedInteraction,InteractionBinding,InteractionError,InteractionStore,runtime_error};
 use serde_json::{Value,json};
@@ -8,17 +8,9 @@ use std::{collections::VecDeque,path::{Path,PathBuf},sync::{Arc,atomic::{AtomicB
 use tokio::sync::{Mutex,mpsc,oneshot,broadcast};
 use super::terminal_status::{self, StatusSender};
 
-#[derive(Clone)]
-pub struct TerminalTarget {
-    pub key:String,pub generation:u64,pub name:String,pub binding:TerminalBinding,
-    pub lease_path:PathBuf,pub state_path:PathBuf,pub projection_dir:PathBuf,pub transcript:PathBuf,pub created:f64,
-    /// A chave do token da ponte que o processo recebeu no lançamento (`plugin_key` do vínculo).
-    pub plugin_key:Option<String>,
-    pub metadata:crate::terminal_facts::TerminalMetadata,
-}
-/// A âncora da faixa dos mods (`mods::tree::anchor`, o começo do primeiro texto dela): o elo do `Mods` a
-/// escreve a cada `/ui` do plugin, e o executor a lê para reconhecer na tela a faixa inteira focada.
-pub type ModsAnchor=Arc<std::sync::Mutex<Option<String>>>;
+pub use crate::terminal_facts::TerminalTarget;
+pub use hangar_mods::ModsAnchor;
+
 /// `stall_notice`: entrega adiada sem escrita por mais que isso aparece na vista e no log. `focus_return`:
 /// com uma entrada esperando e o foco num painel ou na faixa de um mod há mais que isso, sem clique em curso,
 /// o executor devolve o teclado ao prompt e escreve. `clear_wait`: quanto a trava do `/clear` espera a
@@ -142,14 +134,6 @@ impl Pane for TerminalHandle {
         let handle=self.clone();
         Box::pin(async move {handle.pane(op,start_by).await.map_err(|failure|crate::mods::model::pane_failed(&failure.code))})
     }
-}
-
-/// O clique de mod não lê os fatos do Python: confere só a identidade do pane.
-pub(crate) struct NoFacts;
-impl TerminalServices for NoFacts {
-    fn permission_guard<'a>(&'a self,_:&'a TerminalBinding)->ServiceFuture<'a,()> {Box::pin(async {Err(ServiceError("terminal_permission_guard_unavailable"))})}
-    fn facts<'a>(&'a self,_:&'a TerminalBinding)->ServiceFuture<'a,InputFacts> {Box::pin(async {Err(ServiceError("mods_no_facts"))})}
-    fn publish<'a>(&'a self,_:&'a TerminalBinding,_:PluginRequest)->ServiceFuture<'a,PluginReply> {Box::pin(async {Err(ServiceError("mods_no_publish"))})}
 }
 
 struct Services {

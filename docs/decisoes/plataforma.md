@@ -8481,9 +8481,23 @@ criá-lo. O módulo antigo continua valendo por reexportação. O nome do crate 
 | `hangar-memory-service` | 30.225 | memória, Sonho e chaves de API |
 | `hangar-integrations-service` | 7.186 | integrações e as chamadas conferidas do MCP |
 | `hangar-search` | 6.923 | busca, Perguntar e Arquivo |
+| `hangar-central` | 5.636 | widgets da Central; sem `Host`, os repositórios recentes entram por `RepoPathsFn` |
 | `hangar-assistant-service` | 4.971 | rodada, liga-sozinho, acompanhamento e zap do Assistente |
 | `hangar-vault` | 4.642 | cofre de senhas |
 | `hangar-claude-p` | 526 | `claude -p` avulso e a trava de renovação do token |
+
+**Marcas que o núcleo usa (24/12/2026).** Duas partes sem `AppState` desceram para o `runtime`, a lista e as contas poderem
+sair depois:
+
+- `hangar-telemetry-marks`: o motor desta vida (`installed`), o relógio de velocidade, as falhas de saúde e as entradas do
+  terminal. O estado global existe só nele; o servidor o liga uma vez em `telemetry_hooks::spawn` e responde pelo `Host`.
+  `telemetry_hooks` segue reexportando tudo.
+- `hangar-limit-switch`: as contas gastas do `limit-spent.json`, a leitura do aviso no fim do transcript e o alias do Kimi.
+  O vigia da troca e as rotas ficaram no servidor.
+
+O crate de um recurso inteiro (`hangar-central`, `hangar-vault`) escreve com o próprio nome: `warn_module` tira o prefixo, e a
+contagem segue no mesmo módulo. O aviso que foi para um crate de outro nome (`hangar-limit-switch`,
+`hangar-telemetry-marks`) mantém o `target` antigo, escrito na chamada, porque ali o módulo mudaria.
 
 `crates/hangar-server/src` foi de 374.799 para 321.965 linhas. O `cargo check -p hangar-server`, uma rodada de cada
 lado na mesma máquina, foi de 1 min 26 s e 6,55 GB de pico para 1 min 2 s e 5,71 GB; a primeira rodada compilou também

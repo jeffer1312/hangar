@@ -322,7 +322,7 @@ pub(crate) fn rollout_mode(path:&Path) -> Result<Option<(&'static str,Option<f64
             let Ok(record) = serde_json::from_slice::<Value>(line) else { continue };
             if record["type"] != "turn_context" { continue; }
             let policy = &record["payload"];
-            let found = super::codex_launch::mode_of(policy["approval_policy"].as_str().unwrap_or(""),policy["sandbox_policy"]["type"].as_str().unwrap_or(""));
+            let found = hangar_codex::permission::mode_of(policy["approval_policy"].as_str().unwrap_or(""),policy["sandbox_policy"]["type"].as_str().unwrap_or(""));
             let at = record["timestamp"].as_str().and_then(|at|chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at|at.timestamp_millis() as f64 / 1000.0);
             return found.map(|mode|Some((mode,at))).ok_or(());
         }
@@ -602,7 +602,7 @@ impl Watcher {
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64());
         asleep.insert("asleep".into(),json!({"wake_surface":"terminal","since":since,"mode":mode}));
         // Fora da fotografia antes de fechar: depois de um reboot ela acorda pela mensagem, não pelo restore.
-        { let (home,owned) = (self.cfg.home.clone(),name.to_owned()); let _ = tokio::task::spawn_blocking(move||crate::session_open::restore::forget(&home,&owned)).await; }
+        { let (home,owned) = (self.cfg.home.clone(),name.to_owned()); let _ = tokio::task::spawn_blocking(move||crate::session_open::restore_snapshot::forget(&home,&owned)).await; }
         // Antes do kill tudo é recusa e nada mudou; depois dele, falha a registrar.
         match self.stop_terminal(registry,name,&target,&meta,turns).await {
             Ok(())=>{},
@@ -844,7 +844,7 @@ impl Watcher {
             tool_output_token_limit:meta.get("tool_output_token_limit").and_then(Value::as_u64),prompt:None, launcher };
         let read_only = if self.read_only(key).await? {
             let run = |argv:Vec<String>,timeout:Duration|->futures_util::future::BoxFuture<'_,crate::session_open::terminal::MuxOutput> {
-                Box::pin(crate::session_open::server::run_program(&base.base,argv,timeout)) };
+                Box::pin(hangar_terminal_launch::run_program(&base.base,argv,timeout)) };
             Some(crate::session_open::open::read_only_envelope(&base.base,&base.home,&cwd,Some(&launch.codex_home),&run).await.map_err(refused)?)
         } else { None };
         let config = super::codex_launch::runtime_config(&base);

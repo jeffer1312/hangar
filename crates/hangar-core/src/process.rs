@@ -27,6 +27,19 @@ fn in_cargo_build_dir(exe: &Path) -> bool {
     dir(1).is_some_and(|name| name == "deps") || (dir(1).is_some_and(|name| name == "out") && dir(4).is_some_and(|name| name == "build"))
 }
 
+/// A casa onde o servidor grava por conta própria. Binário de teste só grava numa casa que o próprio teste criou
+/// na pasta temporária; com qualquer outra recebe uma pasta do processo, porque a suíte rodada na máquina de uso
+/// não pode deixar sessão-fantasma. Vale em qualquer crate, ao contrário do `cfg!(test)`.
+pub fn own_home() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| if cargo_test_binary() { test_home(home, &std::env::temp_dir()) } else { home })
+}
+
+fn test_home(home: PathBuf, temp: &Path) -> PathBuf {
+    // O temporário do macOS é um link; sem resolver os dois lados, a casa do teste pareceria de fora.
+    let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    if resolved(&home).starts_with(resolved(temp)) { home } else { temp.join(format!("hangar-unit-{}", std::process::id())) }
+}
+
 /// O executável pelo PATH do ambiente da sessão (PATHEXT no Windows: o `hangar-engine` é `.CMD`).
 /// No Windows, sem achar ali, procura também no PATH atual do registro: o instalador de um CLI grava a
 /// pasta dele lá, e o ambiente capturado na subida do servidor não a vê até reiniciar.
@@ -147,6 +160,16 @@ mod tests {
     #[test]
     fn this_test_binary_is_recognized_in_the_layout_cargo_gave_it() {
         assert!(cargo_test_binary(), "{}", std::env::current_exe().unwrap().display());
+    }
+
+    #[test]
+    fn a_test_binary_only_owns_a_home_inside_the_temp_folder() {
+        let (temp, machine) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let swapped = temp.path().join("home");
+        std::fs::create_dir(&swapped).unwrap();
+        assert_eq!(test_home(swapped.clone(), temp.path()), swapped, "o teste que troca o HOME segue nele");
+        let own = test_home(machine.path().to_owned(), temp.path());
+        assert!(own.starts_with(temp.path()), "a casa da máquina nunca: {}", own.display());
     }
 
     #[test]

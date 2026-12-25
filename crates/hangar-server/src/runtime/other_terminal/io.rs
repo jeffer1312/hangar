@@ -25,7 +25,7 @@ impl ProcessOtherIo {
     }
     fn driver(&self,target:&OtherTarget,guard:Option<&OtherWriteGuard>)->TerminalDriver {
         let mut binding=target.binding.clone();binding.pane=target.pane_address.clone();
-        TerminalDriver::new(binding,Arc::new(super::super::terminal::NoFacts),Arc::new(GuardedIo {source:self.clone(),target:target.clone(),guard:guard.cloned()}),InputLimits::default()).controls()
+        TerminalDriver::new(binding,Arc::new(crate::terminal_input::NoFacts),Arc::new(GuardedIo {source:self.clone(),target:target.clone(),guard:guard.cloned()}),InputLimits::default()).controls()
     }
     async fn raw(&self,target:&OtherTarget,args:&[&str])->Result<Vec<u8>,RuntimeError> {
         let (program,prefix)=target.binding.mux_argv.split_first().ok_or_else(||failed("other_terminal_mux_missing"))?;

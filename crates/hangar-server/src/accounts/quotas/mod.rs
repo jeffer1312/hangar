@@ -59,7 +59,7 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
     // Contas desligadas da troca automática: a sugestão as pula e a lista as marca (`limit_switch_off`), para as
     // telas não as escolherem no lugar de uma conta cheia. Configuração ilegível: sem sugestão e nada marcado.
     let off = state.accounts.switched_off_accounts().await;
-    let is_off = |row: &Value, off: &[String]| row["id"].as_str().is_some_and(|id| off.contains(&crate::session_write::limit_switch::spent_key(id)));
+    let is_off = |row: &Value, off: &[String]| row["id"].as_str().is_some_and(|id| off.contains(&hangar_limit_switch::spent_key(id)));
     if suggestion_only {
         let Some(off) = off else {
             return (StatusCode::NOT_FOUND, Json(json!({"detail":"troca-automatica-ilegivel"}))).into_response();
@@ -667,7 +667,7 @@ impl AccountService {
             if let Some(plan) = plan {
                 value["plano"] = json!(plan);
             }
-            if !pins.is_empty() && let Some(pin) = pins.get(&crate::session_write::limit_switch::spent_key(id)) {
+            if !pins.is_empty() && let Some(pin) = pins.get(&hangar_limit_switch::spent_key(id)) {
                 value["pin"] = json!(pin);
             }
             output.push(value);
@@ -684,7 +684,7 @@ impl AccountService {
         // A lista é relida a cada poucos segundos: só a mudança do problema vai ao diário.
         let changed = problem_changed(&LAST, store.path(), loaded.is_err().then_some("account_order_unreadable"));
         match loaded {
-            Ok(order) => order.positions().map(|(id, position)| (crate::session_write::limit_switch::spent_key(id), position)).collect(),
+            Ok(order) => order.positions().map(|(id, position)| (hangar_limit_switch::spent_key(id), position)).collect(),
             Err(error) => {
                 if changed {
                     tracing::warn!(code = "account_order_unreadable", error = &error as &dyn std::error::Error,
@@ -702,7 +702,7 @@ impl AccountService {
     async fn switched_off_accounts(&self) -> Option<Vec<String>> {
         let home = self.env.home.clone();
         match tokio::task::spawn_blocking(move || hangar_limit_switch::Store::for_home(&home).load()).await {
-            Ok(Ok(config)) => Some(config.disabled_accounts.iter().map(|id| crate::session_write::limit_switch::spent_key(id)).collect()),
+            Ok(Ok(config)) => Some(config.disabled_accounts.iter().map(|id| hangar_limit_switch::spent_key(id)).collect()),
             Ok(Err(error)) => {
                 tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
                     "configuração da troca automática ilegível; sem sugestão de conta");
@@ -719,7 +719,7 @@ impl AccountService {
     /// Marca com `suggested` a linha (id em `id_field`) da conta que a abertura escolheria pela ordem do dono, para a
     /// tela de criar já mostrá-la. Só o cache de cota; sem conta posicionada nada muda.
     pub(crate) async fn mark_suggested(&self, provider: &str, id_field: &str, rows: &mut [Value]) {
-        use crate::session_write::limit_switch::spent_key;
+        use hangar_limit_switch::spent_key;
         let prefix = format!("{provider}:");
         if !self.account_pins().keys().any(|id| id.starts_with(&prefix)) { return; }
         let Some(off) = self.switched_off_accounts().await else { return };

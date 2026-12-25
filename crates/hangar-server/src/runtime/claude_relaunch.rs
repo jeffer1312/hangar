@@ -65,7 +65,7 @@ impl Drop for Recipe {
                 runtime.spawn(async move {
                     let procs=crate::list::procs::SystemProcs::default();
                     loop {
-                        match super::lifecycle::process_absent(&procs,pid,birth) {
+                        match super::process::process_absent(&procs,pid,birth) {
                             Ok(true)=>break,
                             Ok(false)=>{},
                             Err(error)=>if crate::warn_limit::allow(None,&error.code) {tracing::warn!(code=%error.code,"não consegui conferir a saída do dono dos settings privados");},

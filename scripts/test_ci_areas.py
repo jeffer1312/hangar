@@ -124,6 +124,11 @@ class WorkflowAreas(unittest.TestCase):
         self.assertIn("hangar-search", selected)
         self.assertIn("hangar-server", selected)
 
+    def test_usage_limit_fixtures_run_the_crate_that_also_reads_them(self):
+        selected = areas("crates/hangar-server/tests/it/fixtures/usage_limit/claude_old_cli.jsonl").get("rust_packages", "").split()
+        self.assertIn("hangar-limit-switch", selected)
+        self.assertIn("hangar-server", selected)
+
     def test_mobile_shards_only_full_suite(self):
         self.assertEqual(areas("mobile/src/app/index.tsx").get("mobile_full"), "false")
         self.assertEqual(areas("messages/en.json").get("mobile_full"), "true")

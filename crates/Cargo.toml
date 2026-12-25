@@ -17,6 +17,7 @@ members = [
     "hangar-boot",
     "hangar-browser-host",
     "hangar-cano",
+    "hangar-central",
     "hangar-claude-engine",
     "hangar-claude-p",
     "hangar-claude-statusline",
@@ -109,6 +110,7 @@ members = [
     "hangar-speech",
     "hangar-status",
     "hangar-telemetry",
+    "hangar-telemetry-marks",
     "hangar-terminal-drive",
     "hangar-terminal-launch",
     "hangar-terminal-monitor",
@@ -186,6 +188,7 @@ hangar-dream = { path = "hangar-dream" }
 hangar-memory = { path = "hangar-memory" }
 hangar-memory-service = { path = "hangar-memory-service" }
 hangar-computer-control-setup = { path = "hangar-computer-control-setup" }
+hangar-central = { path = "hangar-central" }
 hangar-connectors = { path = "hangar-connectors" }
 hangar-mission = { path = "hangar-mission" }
 hangar-delegation = { path = "hangar-delegation" }
@@ -221,6 +224,7 @@ hangar-integrations = { path = "hangar-integrations" }
 hangar-integrations-service = { path = "hangar-integrations-service" }
 hangar-orq = { path = "hangar-orq" }
 hangar-telemetry = { path = "hangar-telemetry" }
+hangar-telemetry-marks = { path = "hangar-telemetry-marks" }
 hangar-placement = { path = "hangar-placement" }
 hangar-nav-client = { path = "hangar-nav-client" }
 hangar-preview = { path = "hangar-preview" }

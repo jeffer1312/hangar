@@ -4,11 +4,10 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use hangar_core::line_reader::{Line, next_line};
 use hangar_runtime_queue::{DispatchCursor, ReceiptIndex};
 use hangar_transcript::Provider;
 use hangar_transcript::terminal_input::{TerminalInput, terminal_input};
-
-use crate::search::{Line, next_line};
 
 #[derive(Default)]
 pub(super) struct Reader {

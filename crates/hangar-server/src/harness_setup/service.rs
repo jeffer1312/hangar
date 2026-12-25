@@ -145,7 +145,7 @@ impl Service {
         .ok()?;
         output
             .success
-            .then(|| crate::accounts::quotas::other::py_strip(&output.stdout).to_owned())
+            .then(|| hangar_core::pycompat::py::strip(&output.stdout).to_owned())
     }
     async fn tmux(&self) -> Result<Value, String> {
         let env = &self.accounts.env;

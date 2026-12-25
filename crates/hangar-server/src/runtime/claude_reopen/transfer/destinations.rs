@@ -48,7 +48,7 @@ impl RuntimeRegistry {
         let surface = target_surface(current.spec.surface, AgentProvider::Antigravity);
         let desired_mode = map_to_antigravity_permission(canonical);
         let gemini_dir = account.gemini_dir(&env.home);
-        let id = crate::session_open::open::uuid4(&crate::mods::state::random_hex(16));
+        let id = hangar_core::ids::uuid4(&crate::mods::state::random_hex(16));
 
         let mut next = current.spec.clone();
         next.provider = AgentProvider::Antigravity;
@@ -213,7 +213,7 @@ impl RuntimeRegistry {
                     .ok_or_else(|| error("session_transfer_native_unavailable"))?;
                 let mut terminal = TerminalEnv::local(&env.home, &env.base);
                 terminal.program = watcher.mux_program();
-                let runtime_cfg = crate::runtime::codex_launch::runtime_config(&env);
+                let runtime_cfg = hangar_core::account_env::runtime_config(&env);
                 let ctx = crate::session_open::agents::AgentContext {
                     home: &env.home,
                     server_env: &env.base,
@@ -374,7 +374,7 @@ impl RuntimeRegistry {
 
         let surface = target_surface(current.spec.surface, AgentProvider::Kimi);
         let desired_mode = map_to_kimi_permission(canonical);
-        let id = crate::session_open::open::uuid4(&crate::mods::state::random_hex(16));
+        let id = hangar_core::ids::uuid4(&crate::mods::state::random_hex(16));
 
         let mut next = current.spec.clone();
         next.provider = AgentProvider::Kimi;
@@ -481,7 +481,7 @@ impl RuntimeRegistry {
                 .ok_or_else(|| error("session_transfer_native_unavailable"))?;
             let mut terminal = TerminalEnv::local(&env.home, &env.base);
             terminal.program = watcher.mux_program();
-            let runtime_cfg = crate::runtime::codex_launch::runtime_config(&env);
+            let runtime_cfg = hangar_core::account_env::runtime_config(&env);
             let ctx = crate::session_open::agents::AgentContext {
                 home: &env.home,
                 server_env: &env.base,
@@ -626,7 +626,7 @@ impl RuntimeRegistry {
         let surface = target_surface(current.spec.surface, AgentProvider::OpenCode);
         // Os modos do OpenCode têm os mesmos nomes e níveis dos do Antigravity.
         let mode = map_to_antigravity_permission(canonical);
-        let id = crate::session_open::open::uuid4(&crate::mods::state::random_hex(16));
+        let id = hangar_core::ids::uuid4(&crate::mods::state::random_hex(16));
         let conversation = crate::runtime::opencode_launch::new_conversation();
         let mirror = crate::runtime::opencode_launch::mirror_path(&env.home, &conversation);
 
@@ -1009,7 +1009,7 @@ impl RuntimeRegistry {
             .ok_or_else(|| error("session_transfer_restore_failed"))?;
         let mut terminal = TerminalEnv::local(&env.home, &env.base);
         terminal.program = watcher.mux_program();
-        let runtime_cfg = crate::runtime::codex_launch::runtime_config(&env);
+        let runtime_cfg = hangar_core::account_env::runtime_config(&env);
         let ctx = crate::session_open::agents::AgentContext {
             home: &env.home,
             server_env: &env.base,
@@ -1065,7 +1065,7 @@ impl RuntimeRegistry {
         key: &str,
         envelope: String,
     ) -> Result<String, TransferError> {
-        let id = crate::session_open::open::uuid4(&crate::mods::state::random_hex(16));
+        let id = hangar_core::ids::uuid4(&crate::mods::state::random_hex(16));
         let meta = json!({"name": name, "provider": provider.name(), "key": key});
         super::store(&self.codex_environment().home).save(&TransferRecord {
             id: id.clone(),
@@ -1216,7 +1216,7 @@ async fn kimi_transfer_model(
     }
     let (env, credential) = (service.env.clone(), credential_id.to_owned());
     tokio::task::spawn_blocking(move || {
-        crate::session_write::limit_switch::kimi_alias_for(&env, &credential, None)
+        crate::accounts::quotas::other::kimi_alias_for(&env, &credential, None)
     })
     .await
     .map_err(|_| error("session_transfer_account_unavailable"))?

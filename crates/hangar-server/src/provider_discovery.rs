@@ -1,5 +1,6 @@
 //! Descoberta dos CLIs no PATH do shell de login, sem executar os agentes.
-use crate::accounts::{environment::AccountEnvironment, quotas::other::py_strip};
+use crate::accounts::environment::AccountEnvironment;
+use hangar_core::pycompat::py::strip as py_strip;
 use std::{
     collections::BTreeMap,
     sync::{Arc, LazyLock, Mutex},

@@ -19,6 +19,7 @@ use super::terminal::{Mux, MuxOutput, ProcessMux, TerminalEnv};
 use super::{OpenCaller, OpenError, SessionOpenRequest};
 use crate::accounts::environment::AccountEnvironment;
 use crate::routes::AppState;
+pub use crate::runtime::close_name::forget_queue;
 use crate::session_write::message_source::MessageContext;
 
 /// Marca do bastão que o Rust repassa ao Python (`rust`): a sucessora com terminal (Claude, Pi, omp, Kimi, Antigravity) volta como
@@ -103,22 +104,6 @@ pub(crate) fn session_guest(raw: &Value, session: &str, life: Option<&str>) -> O
     let stored = entry["life"].as_str();
     if stored.is_some() && life.is_some() && stored != life { return None; }
     entry["guest"].as_str().map(str::to_owned)
-}
-
-/// A fila que a sessão morta deixou no nome (a projeção `.hangar-queue/<nome>.jsonl`, que o Rust lê
-/// no histórico), o vínculo `then` dela (`.hangar-chain/<nome>.json`) e o loop: a nova não os herda.
-pub fn forget_queue(claude_base: &Path, name: &str) -> std::io::Result<()> {
-    // O loop que não saiu não segura a limpeza da fila e do `then`; o erro dele volta no fim.
-    let looped = crate::loops::store::Store::new(claude_base).forget(name);
-    let projection = crate::locate::queue_path(claude_base, name);
-    let chain = claude_base.join(".hangar-chain").join(projection.file_name().unwrap_or_default()).with_extension("json");
-    for path in [projection.with_extension("jsonl.tmp"), projection, chain.with_extension("json.tmp"), chain] {
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-    }
-    looped
 }
 
 /// Prazo do cache de `TerminalEnv::local`: evita rodar `systemctl --user` a cada abertura de sessão.
@@ -294,21 +279,7 @@ impl ServerHost {
     }
 }
 
-/// Programa da abertura, pelo PATH do servidor e sem os segredos dele no ambiente.
-pub async fn run_program(env: &BTreeMap<String, String>, argv: Vec<String>, timeout: Duration) -> MuxOutput {
-    let failed = |stderr: String| MuxOutput { code: None, stdout: String::new(), stderr };
-    let Some((program, args)) = argv.split_first() else { return failed("comando vazio".into()) };
-    let Some(exe) = crate::runtime::process::resolve_program(program, env) else { return failed(format!("{program} não está no PATH")) };
-    let mut command = tokio::process::Command::new(exe);
-    command.args(args).env_clear().stdin(std::process::Stdio::null()).kill_on_drop(true)
-        .envs(env.iter().filter(|(k, _)| !matches!(k.as_str(), "CP_AUTH_TOKEN" | "HANGAR_INTERNAL_SECRET" | "HANGAR_RUNTIME_INSTANCE" | "HANGAR_AUTH_CONTEXT")));
-    match tokio::time::timeout(timeout, command.output()).await {
-        Ok(Ok(out)) => MuxOutput { code: out.status.code(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned() },
-        Ok(Err(e)) => failed(e.to_string()),
-        Err(_) => failed(format!("{program} não respondeu no prazo")),
-    }
-}
+pub use hangar_terminal_launch::run_program;
 
 impl OpenHost for ServerHost {
     fn home(&self) -> &Path { &self.env.home }
