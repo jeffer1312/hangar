@@ -1536,42 +1536,39 @@ mod tests {
         assert_eq!(renamed, json!({"reviews": {}}));
     }
 
-    #[tokio::test]
-    async fn the_work_reviews_event_reaches_the_owner_list_and_never_a_guest() {
+    /// O que o dono e o convidado recebem ao abrir a lista deste hub.
+    async fn owner_and_guest_frames(hub: Arc<ListHub>) -> (Vec<Bytes>, Vec<Bytes>) {
         let tmp = tempfile::tempdir().unwrap();
         let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
             codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
             omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
         let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
-        let hub = Arc::new(ListHub::default());
-        with_rows(&hub.tx, &[("a", "l1")]);
-        publish_work_reviews(&hub.tx, &mut Last::default(), 0, summaries(&[("a", "l1", "waiting")]));
         let (owner_tx, owner_rx) = mpsc::channel(16);
         tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
         let (guest_tx, guest_rx) = mpsc::channel(16);
         let rx = hub.tx.subscribe();
         tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
-        assert!(work_reviews_body(&drain(owner_rx).await).is_some());
-        assert!(work_reviews_body(&drain(guest_rx).await).is_none());
+        (drain(owner_rx).await, drain(guest_rx).await)
+    }
+
+    #[tokio::test]
+    async fn the_work_reviews_event_reaches_the_owner_list_and_never_a_guest() {
+        let hub = Arc::new(ListHub::default());
+        with_rows(&hub.tx, &[("a", "l1")]);
+        publish_work_reviews(&hub.tx, &mut Last::default(), 0, summaries(&[("a", "l1", "waiting")]));
+        let (owner, guest) = owner_and_guest_frames(hub).await;
+        assert!(work_reviews_body(&owner).is_some());
+        assert!(work_reviews_body(&guest).is_none());
     }
 
     #[tokio::test]
     async fn the_hide_children_event_reaches_the_owner_list_and_never_a_guest() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
-            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
-            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
-        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
         let hub = Arc::new(ListHub::default());
         publish_hide_children(&hub.tx, &mut Last::default(), Some(r#"{"enabled":true,"stamp":5}"#.into()));
-        let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
-        let (guest_tx, guest_rx) = mpsc::channel(16);
-        let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let (owner, guest) = owner_and_guest_frames(hub).await;
         let sent = |frames: Vec<Bytes>| frames.iter().any(|f| f.starts_with(b"event: hide_children\r\n"));
-        assert!(sent(drain(owner_rx).await));
-        assert!(!sent(drain(guest_rx).await));
+        assert!(sent(owner));
+        assert!(!sent(guest));
     }
 
     #[test]
@@ -1682,23 +1679,14 @@ mod tests {
     #[tokio::test]
     async fn the_vault_event_reaches_the_owner_list_and_never_a_guest() {
         assert!(crate::side::owner_only(b"event: vault\r\ndata: {}\r\n\r\n"), "no chat também é só do dono");
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
-            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
-            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
-        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
         let requests = crate::vault::requests::Requests::default();
         let hub = Arc::new(ListHub::with_vault(requests.feed()));
         requests.note_state(crate::vault::State::Open);
         publish_vault(&hub.tx, &mut Last::default(), hub.vault.clone().borrow_and_update().clone());
-        let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
-        let (guest_tx, guest_rx) = mpsc::channel(16);
-        let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let (owner, guest) = owner_and_guest_frames(hub).await;
         let is_vault = |f: &Bytes| f.starts_with(b"event: vault\r\n");
-        assert!(drain(owner_rx).await.iter().any(is_vault));
-        assert!(!drain(guest_rx).await.iter().any(is_vault));
+        assert!(owner.iter().any(is_vault));
+        assert!(!guest.iter().any(is_vault));
     }
 
     #[test]
@@ -1727,17 +1715,6 @@ mod tests {
             crate::side::owner_only(b"event: integrations_approvals\r\ndata: {}\r\n\r\n"),
             "no chat também é só do dono"
         );
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = crate::list::discover_other::Dirs {
-            home: tmp.path().into(),
-            claude: tmp.path().join(".claude"),
-            codex_home: tmp.path().join(".codex"),
-            pi_sessions: tmp.path().join("pi"),
-            omp_config: tmp.path().join("omp"),
-            omp_agent: tmp.path().join("omp/agent"),
-            kimi_home: tmp.path().join("kimi"),
-        };
-        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
         let approvals = hangar_integrations::ApprovalStore::new();
         let hub = Arc::new(ListHub::with_feeds(watch::channel(Arc::default()).1, approvals.feed()));
         let _waiter = approvals.open_request(hangar_integrations::OpenApprovalRequest {
@@ -1750,14 +1727,10 @@ mod tests {
             reason: "criar issue".into(),
         }).unwrap();
         publish_integrations_approvals(&hub.tx, &mut Last::default(), hub.integrations_approvals.clone().borrow_and_update().clone());
-        let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
-        let (guest_tx, guest_rx) = mpsc::channel(16);
-        let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let (owner, guest) = owner_and_guest_frames(hub).await;
         let is_approvals = |f: &Bytes| f.starts_with(b"event: integrations_approvals\r\n");
-        assert!(drain(owner_rx).await.iter().any(is_approvals));
-        assert!(!drain(guest_rx).await.iter().any(is_approvals));
+        assert!(owner.iter().any(is_approvals));
+        assert!(!guest.iter().any(is_approvals));
     }
 
     fn outbox_feed(ids: &[&str]) -> Arc<hangar_whatsapp::outbox::Feed> {
@@ -1813,25 +1786,16 @@ mod tests {
     #[tokio::test]
     async fn the_whatsapp_outbox_event_reaches_the_owner_list_and_never_a_guest() {
         assert!(crate::side::owner_only(b"event: whatsapp_outbox\r\ndata: {}\r\n\r\n"), "no chat também é só do dono");
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
-            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
-            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
-        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
         let (feed_tx, feed_rx) = watch::channel(Some(outbox_feed(&[])));
         let hub = Arc::new(ListHub::default());
         hub.bind_whatsapp(feed_rx);
         feed_tx.send_replace(Some(outbox_feed(&["d1"])));
         let mut outbox = hub.whatsapp.get().cloned();
         publish_whatsapp_outbox(&hub.tx, &mut Last::default(), current_outbox(&mut outbox));
-        let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
-        let (guest_tx, guest_rx) = mpsc::channel(16);
-        let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let (owner, guest) = owner_and_guest_frames(hub).await;
         let is_outbox = |f: &Bytes| f.starts_with(b"event: whatsapp_outbox\r\n");
-        assert!(drain(owner_rx).await.iter().any(is_outbox));
-        assert!(!drain(guest_rx).await.iter().any(is_outbox));
+        assert!(owner.iter().any(is_outbox));
+        assert!(!guest.iter().any(is_outbox));
     }
 
     /// Os hosts dos quadros `connect`, em ordem.
@@ -1903,22 +1867,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_assistant_event_reaches_the_owner_list_and_never_a_guest() {
         let tmp = tempfile::tempdir().unwrap();
-        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
-            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
-            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
-        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
         let hub = Arc::new(ListHub::default());
         let feed = assistant_feed(&tmp.path().join("hangar"));
         let paused = tokio::time::Instant::now();
         publish_assistant(&hub.tx, &mut Last::default(), Some(&feed), false, paused, &DiagClient::new()).await;
-        let (owner_tx, owner_rx) = mpsc::channel(16);
-        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
-        let (guest_tx, guest_rx) = mpsc::channel(16);
-        let rx = hub.tx.subscribe();
-        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let (owner, guest) = owner_and_guest_frames(hub).await;
         let is_assistant = |f: &Bytes| f.starts_with(b"event: assistant\r\n");
-        assert!(drain(owner_rx).await.iter().any(is_assistant));
-        assert!(!drain(guest_rx).await.iter().any(is_assistant));
+        assert!(owner.iter().any(is_assistant));
+        assert!(!guest.iter().any(is_assistant));
     }
 
     /// Sem banco a lista publica zero e não o cria. Banco que existe e não abre: a lista só tenta de novo passado o

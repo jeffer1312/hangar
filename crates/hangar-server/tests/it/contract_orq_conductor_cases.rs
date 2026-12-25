@@ -128,6 +128,34 @@ fn looped() -> Vec<Case> {
     ));
     // Um dígito além do limite de conversão: recusa.
     out.push(built("integer-limit4301", format!("- {TS} · aviso: T{digits}9\n"), String::new(), String::new(), None));
+    for field in ["mode", "choice", "error", "would_drop"] {
+        out.push(built(
+            &format!("nonfinite-output-{field}"),
+            NOTIFY.into(),
+            format!("{{\"ts\": \"{TS}\", \"text\": \"x\", \"{field}\": NaN}}\n"),
+            String::new(),
+            None,
+        ));
+    }
+    let skipped = |items: &str| Some(format!(r#"{{"feed":[{items}],"truncated":false,"skipped":1}}"#));
+    for token in ["NaN", "Infinity", "-Infinity", "1e400", "-1e400", "18446744073709551616", "-9223372036854775809"] {
+        for (spacing, gap) in [("tight", ""), ("spaced", " \t ")] {
+            out.push(built(
+                &format!("invalid-unquoted-event-key-{token}-{spacing}"),
+                String::new(),
+                String::new(),
+                format!("{{\"tipo\":\"entrega\",\"ts\":\"{TS}\",{token}{gap}:0}}\n"),
+                skipped(""),
+            ));
+            out.push(built(
+                &format!("invalid-unquoted-shadow-key-{token}-{spacing}"),
+                NOTIFY.into(),
+                format!("{{\"ts\":\"{TS}\",\"text\":\"x\",{token}{gap}:0}}\n"),
+                String::new(),
+                skipped(&woke(1, "x", "null")),
+            ));
+        }
+    }
     out
 }
 
@@ -364,34 +392,6 @@ true
 "#,
         expected: Some(r#"{"feed":[{"id":"e2","ts":"9998-12-31T23:59:59.000002Z","kind":"event","text":"entrega r2","task":null,"jev":null},{"id":"e1","ts":"9998-12-31T23:59:59.000001Z","kind":"event","text":"entrega r1","task":null,"jev":null}],"truncated":false,"skipped":0}"#),
         ..EMPTY },
-    Row { name: "nonfinite-output-mode",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: r#"{"ts": "2026-09-25T13:00:00+00:00", "text": "x", "mode": NaN}
-"#,
-        expected: None,
-        ..EMPTY },
-    Row { name: "nonfinite-output-choice",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: r#"{"ts": "2026-09-25T13:00:00+00:00", "text": "x", "choice": NaN}
-"#,
-        expected: None,
-        ..EMPTY },
-    Row { name: "nonfinite-output-error",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: r#"{"ts": "2026-09-25T13:00:00+00:00", "text": "x", "error": NaN}
-"#,
-        expected: None,
-        ..EMPTY },
-    Row { name: "nonfinite-output-would_drop",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: r#"{"ts": "2026-09-25T13:00:00+00:00", "text": "x", "would_drop": NaN}
-"#,
-        expected: None,
-        ..EMPTY },
     Row { name: "lone-surrogate-output",
         events: r#"{"ts":"2026-09-25T13:00:00+00:00","tipo":"entrega","resultado":"\ud800"}
 "#,
@@ -476,160 +476,6 @@ true
     Row { name: "journal-whitespace-class",
         journal: "- 2026-09-25\u{1f}13:00:00Z · aviso: x\n",
         expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key-NaN-tight",
-        events: r#"{"tipo":"entrega","ts":"2026-09-25T13:00:00+00:00",NaN:0}
-"#,
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key-NaN-tight",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: r#"{"ts":"2026-09-25T13:00:00+00:00","text":"x",NaN:0}
-"#,
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key-NaN-spaced",
-        events: "{\"tipo\":\"entrega\",\"ts\":\"2026-09-25T13:00:00+00:00\",NaN \t :0}\n",
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key-NaN-spaced",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: "{\"ts\":\"2026-09-25T13:00:00+00:00\",\"text\":\"x\",NaN \t :0}\n",
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key-Infinity-tight",
-        events: r#"{"tipo":"entrega","ts":"2026-09-25T13:00:00+00:00",Infinity:0}
-"#,
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key-Infinity-tight",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: r#"{"ts":"2026-09-25T13:00:00+00:00","text":"x",Infinity:0}
-"#,
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key-Infinity-spaced",
-        events: "{\"tipo\":\"entrega\",\"ts\":\"2026-09-25T13:00:00+00:00\",Infinity \t :0}\n",
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key-Infinity-spaced",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: "{\"ts\":\"2026-09-25T13:00:00+00:00\",\"text\":\"x\",Infinity \t :0}\n",
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key--Infinity-tight",
-        events: r#"{"tipo":"entrega","ts":"2026-09-25T13:00:00+00:00",-Infinity:0}
-"#,
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key--Infinity-tight",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: r#"{"ts":"2026-09-25T13:00:00+00:00","text":"x",-Infinity:0}
-"#,
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key--Infinity-spaced",
-        events: "{\"tipo\":\"entrega\",\"ts\":\"2026-09-25T13:00:00+00:00\",-Infinity \t :0}\n",
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key--Infinity-spaced",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: "{\"ts\":\"2026-09-25T13:00:00+00:00\",\"text\":\"x\",-Infinity \t :0}\n",
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key-1e400-tight",
-        events: r#"{"tipo":"entrega","ts":"2026-09-25T13:00:00+00:00",1e400:0}
-"#,
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key-1e400-tight",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: r#"{"ts":"2026-09-25T13:00:00+00:00","text":"x",1e400:0}
-"#,
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key-1e400-spaced",
-        events: "{\"tipo\":\"entrega\",\"ts\":\"2026-09-25T13:00:00+00:00\",1e400 \t :0}\n",
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key-1e400-spaced",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: "{\"ts\":\"2026-09-25T13:00:00+00:00\",\"text\":\"x\",1e400 \t :0}\n",
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key--1e400-tight",
-        events: r#"{"tipo":"entrega","ts":"2026-09-25T13:00:00+00:00",-1e400:0}
-"#,
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key--1e400-tight",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: r#"{"ts":"2026-09-25T13:00:00+00:00","text":"x",-1e400:0}
-"#,
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key--1e400-spaced",
-        events: "{\"tipo\":\"entrega\",\"ts\":\"2026-09-25T13:00:00+00:00\",-1e400 \t :0}\n",
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key--1e400-spaced",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: "{\"ts\":\"2026-09-25T13:00:00+00:00\",\"text\":\"x\",-1e400 \t :0}\n",
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key-18446744073709551616-tight",
-        events: r#"{"tipo":"entrega","ts":"2026-09-25T13:00:00+00:00",18446744073709551616:0}
-"#,
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key-18446744073709551616-tight",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: r#"{"ts":"2026-09-25T13:00:00+00:00","text":"x",18446744073709551616:0}
-"#,
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key-18446744073709551616-spaced",
-        events: "{\"tipo\":\"entrega\",\"ts\":\"2026-09-25T13:00:00+00:00\",18446744073709551616 \t :0}\n",
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key-18446744073709551616-spaced",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: "{\"ts\":\"2026-09-25T13:00:00+00:00\",\"text\":\"x\",18446744073709551616 \t :0}\n",
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key--9223372036854775809-tight",
-        events: r#"{"tipo":"entrega","ts":"2026-09-25T13:00:00+00:00",-9223372036854775809:0}
-"#,
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key--9223372036854775809-tight",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: r#"{"ts":"2026-09-25T13:00:00+00:00","text":"x",-9223372036854775809:0}
-"#,
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-event-key--9223372036854775809-spaced",
-        events: "{\"tipo\":\"entrega\",\"ts\":\"2026-09-25T13:00:00+00:00\",-9223372036854775809 \t :0}\n",
-        expected: Some(r#"{"feed":[],"truncated":false,"skipped":1}"#),
-        ..EMPTY },
-    Row { name: "invalid-unquoted-shadow-key--9223372036854775809-spaced",
-        journal: r"- 2026-09-25T13:00:00+00:00 · notify → arbiter: x
-",
-        shadow: "{\"ts\":\"2026-09-25T13:00:00+00:00\",\"text\":\"x\",-9223372036854775809 \t :0}\n",
-        expected: Some(r#"{"feed":[{"id":"r1","ts":"2026-09-25T13:00:00+00:00","kind":"woke","text":"x","task":null,"jev":null}],"truncated":false,"skipped":1}"#),
         ..EMPTY },
     Row { name: "invalid-nested-unquoted-keys",
         events: r#"{"tipo":"entrega","ts":"2026-09-25T13:00:00+00:00","resultado":[{NaN : 0}]}

@@ -86,19 +86,7 @@ async fn servers(root: &std::path::Path) -> Servers {
     let mut expected_watchdog = watchdog();
     let ts = chrono::Local::now().to_rfc3339();
     expected_watchdog["last_cycle"] = json!(ts);
-    for id in [
-        "empty",
-        "fixture",
-        "large-watchdog",
-        "broken",
-        "invalid",
-        "incomplete",
-        "array",
-        "null",
-        "malformed",
-        "oversized",
-        "slow",
-    ] {
+    for id in ["empty", "fixture", "large-watchdog"] {
         let dir = runs.join(id);
         std::fs::create_dir(&dir).unwrap();
         for file in std::fs::read_dir(root).unwrap().flatten() {
@@ -211,34 +199,6 @@ async fn conductor_http_owner_auth_and_readonly() {
     );
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
 }
-#[tokio::test]
-async fn conductor_http_factual_errors_are_visible() {
-    let root = tempfile::tempdir().unwrap();
-    let servers = servers(root.path()).await;
-    let client = reqwest::Client::new();
-    // Os oito retornos da ponte antiga não podem influenciar o leitor local.
-    for id in [
-        "broken",
-        "invalid",
-        "incomplete",
-        "array",
-        "null",
-        "malformed",
-        "oversized",
-        "slow",
-    ] {
-        let response = client
-            .get(format!("http://{}/api/orq/{id}/conductor", servers.public))
-            .bearer_auth("fixture-owner")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK, "{id}");
-        let body = decoded(response).await;
-        assert_eq!(body["watchdog"], servers.expected_watchdog, "{id}");
-        assert!(body["feed"].as_array().unwrap().is_empty());
-    }
-}
 
 async fn decoded(response: reqwest::Response) -> Value {
     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
@@ -249,6 +209,18 @@ async fn conductor_http_python_errors_remain_visible() {
     let root = tempfile::tempdir().unwrap();
     let servers = servers(root.path()).await;
     let client = reqwest::Client::new();
+    let conductor = || {
+        client
+            .get(format!("http://{}/api/orq/fixture/conductor", servers.public))
+            .bearer_auth("fixture-owner")
+            .send()
+    };
+    // Só o vigia na pasta, sem registro, sombra nem eventos: responde com o feed vazio.
+    let response = conductor().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = decoded(response).await;
+    assert_eq!(body["watchdog"], servers.expected_watchdog);
+    assert!(body["feed"].as_array().unwrap().is_empty());
     let journal = "- 2026-09-25T13:00:00Z · notify → arbiter: x\n";
     for (events, shadow, code) in [
         (
@@ -278,15 +250,7 @@ async fn conductor_http_python_errors_remain_visible() {
         std::fs::write(servers.fixture.join("registro.md"), journal).unwrap();
         std::fs::write(servers.fixture.join("eventos.jsonl"), events).unwrap();
         std::fs::write(servers.fixture.join("jev-shadow.jsonl"), shadow).unwrap();
-        let response = client
-            .get(format!(
-                "http://{}/api/orq/fixture/conductor",
-                servers.public
-            ))
-            .bearer_auth("fixture-owner")
-            .send()
-            .await
-            .unwrap();
+        let response = conductor().await.unwrap();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(decoded(response).await["detail"]["code"], code);
     }
