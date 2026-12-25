@@ -99,7 +99,7 @@ proprio="$(realpath -m "$raiz/crates/target")"
 
 args=("$@")
 # Pacotes e alvos pedidos, em todas as formas do cargo; o que vem depois de `--` é do executável de teste.
-server=0; auth_pkg=0; whole=0; lib_only=0; with_bin=0; sem_parar=0; manifest=
+server=0; auth_pkg=0; whole=0; lib_only=0; with_bin=0; sem_parar=0; manifest=; test_profile=0
 for ((i=1; i<${#args[@]}; i++)); do
     package=
     case "${args[i]}" in
@@ -107,6 +107,8 @@ for ((i=1; i<${#args[@]}; i++)); do
         -p|--package) package="${args[i+1]-}"; i=$((i+1)) ;;
         --package=*) package="${args[i]#*=}" ;;
         -p?*) package="${args[i]#-p}" ;;
+        --profile=test) test_profile=1 ;;
+        --profile) [[ "${args[i+1]-}" != test ]] || test_profile=1; i=$((i+1)) ;;
         --manifest-path) manifest="${args[i+1]-}"; i=$((i+1)) ;;
         --manifest-path=*) manifest="${args[i]#*=}" ;;
         --workspace|--all) whole=1 ;;
@@ -220,16 +222,16 @@ fi
 # Cada job paralelo precisa caber na memória livre: os rustc do hangar_server e do hangar_runtime são os maiores do workspace.
 gib=$((1024 * 1024))
 folga=$((2 * gib))
-por_job_padrao=9
+default_job_gb=9
 # O desktop-native não compila o hangar_server, e no check os crates maiores dele saem um depois do outro.
-if [[ -n "$manifest" && "${1:-}" =~ ^(check|clippy)$ ]] && (( ! with_bin )) &&
+if [[ -n "$manifest" && "${1:-}" =~ ^(check|clippy)$ ]] && (( ! with_bin && ! test_profile )) &&
     [[ "$(realpath -m "$manifest")" == "$(realpath -m "$raiz/desktop-native/Cargo.toml")" ]]; then
-    por_job_padrao=2
+    default_job_gb=2
 fi
-por_job="${HANGAR_BUILD_GB_POR_JOB:-$por_job_padrao}"
+por_job="${HANGAR_BUILD_GB_POR_JOB:-$default_job_gb}"
 if [[ ! "$por_job" =~ ^[1-9][0-9]*$ ]]; then
-    echo "cargo-pinned: HANGAR_BUILD_GB_POR_JOB=$por_job não é um inteiro positivo; usando $por_job_padrao" >&2
-    por_job=$por_job_padrao
+    echo "cargo-pinned: HANGAR_BUILD_GB_POR_JOB=$por_job não é um inteiro positivo; usando $default_job_gb" >&2
+    por_job=$default_job_gb
 fi
 livre="$(awk '/^MemAvailable:/ {print $2}' "${HANGAR_MEMINFO:-/proc/meminfo}" 2>/dev/null || true)"
 if [[ -n "${CARGO_BUILD_JOBS:-}" ]]; then

@@ -303,6 +303,7 @@ class CargoPinnedTests(unittest.TestCase):
                 (("check", *native), available, 4), (("check", f"{native[0]}={native[1]}"), available, 4),
                 (("check", *native, "--tests"), available, 1), (("check", *native, "--bins"), available, 1),
                 (("clippy", *native, "--all-targets"), available, 1), (("build", *native), available, 1),
+                (("check", *native, "--profile", "test"), available, 1),
                 (("build", "-p", "hangar-server"), available, 1), (("check", *native), "", 2),
             ):
                 with self.subTest(args=args, memory=memory):

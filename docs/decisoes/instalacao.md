@@ -360,7 +360,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `check` do `hangar-server` da mesma entrega e o `check` dele com os testes; repete se falhou ou depois do push, e
   `HANGAR_CHECK_AUTORIZADO=<motivo>` libera, só com pedido do dono. Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
   de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos; no `check` e no `clippy` do
-  `desktop-native` sem `--bin`, `--bins`, `--tests` nem `--all-targets`, 2 GB por job ([motivo](#jobs-do-nativo-e-cache-do-servidor-preservado-25122026)). O `MemoryHigh` fica num
+  `desktop-native` sem `--bin`, `--bins`, `--tests`, `--all-targets` nem `--profile test`, 2 GB por job ([motivo](#jobs-do-nativo-e-cache-do-servidor-preservado-25122026)). O `MemoryHigh` fica num
   escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
   `CARGO_BUILD_JOBS` explícito vence; sem `systemd-run --user` o build roda sem teto. No `test`, a
