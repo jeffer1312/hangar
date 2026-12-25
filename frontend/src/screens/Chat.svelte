@@ -741,7 +741,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   let limitsOpen = $state(false);  // Task B: sheet de limites de uso Codex (badge da NavBar)
   let askPayload = $state<AskQuestionPayload | null>(null);
   let askOpen = $state(false);
-  const codexPlanEvent = $derived(sessionProvider === 'codex' ? pendingProposedPlan(events) : null);
+  const codexPlanEvent = $derived.by(() => sessionProvider === 'codex' ? pendingProposedPlan(events) : null);
   const codexPlan = $derived(codexPlanEvent?.plan ?? null);
 
   async function implementCodexPlan(plan: string) {
