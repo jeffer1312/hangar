@@ -726,6 +726,26 @@ mod tests {
         }
     }
 
+    fn register(token: &str, plugin_id: &str, subscribe: &[&str], last_seq: Option<u64>, absence: Option<AbsenceNotice>) -> ClientMessage {
+        ClientMessage::Register {
+            protocol: PROTOCOL_VERSION,
+            token: token.into(),
+            client_id: "c1".into(),
+            plugin_id: plugin_id.into(),
+            subscribe: subscribe.iter().map(|event| (*event).into()).collect(),
+            capabilities: vec!["ui.float.v1".into()],
+            ui_policy: UiPolicy::FallbackWhenNoNative,
+            last_seq,
+            absence,
+        }
+    }
+
+    fn connect(hub: &ChannelHub) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<()>) {
+        let (cli, srv) = tokio::io::duplex(16 * 1024);
+        let hub = hub.clone();
+        (cli, tokio::spawn(async move { hub.serve_stream(srv).await }))
+    }
+
     #[tokio::test]
     async fn register_rejects_bad_token_and_accepts_valid_flow_with_eof_cleanup() {
         let sink = Arc::new(FakeSink::default());
@@ -743,43 +763,15 @@ mod tests {
         let hub = ChannelHub::new("secret-token", sink.clone(), FloatBoard::default());
 
         // Token errado é recusado.
-        let (mut bad_cli, bad_srv) = tokio::io::duplex(4096);
-        let h_bad = {
-            let hub = hub.clone();
-            tokio::spawn(async move { hub.serve_stream(bad_srv).await })
-        };
-        write_frame(&mut bad_cli, &ClientMessage::Register {
-            protocol: PROTOCOL_VERSION,
-            token: "wrong".into(),
-            client_id: "c1".into(),
-            plugin_id: "demo".into(),
-            subscribe: vec!["session.updated".into()],
-            capabilities: vec![],
-            ui_policy: UiPolicy::FallbackWhenNoNative,
-            last_seq: None,
-            absence: None,
-        }).await.unwrap();
+        let (mut bad_cli, h_bad) = connect(&hub);
+        write_frame(&mut bad_cli, &register("wrong", "demo", &["session.updated"], None, None)).await.unwrap();
         let err_reply: ServerMessage = read_frame(&mut bad_cli).await.unwrap().unwrap();
         assert!(matches!(err_reply, ServerMessage::Error { code, .. } if code == "unauthorized"));
         let _ = h_bad.await;
 
         // Conexão válida recebe snapshot, publica UI, recebe evento filtrado e limpa ao fechar.
-        let (mut cli, srv) = tokio::io::duplex(8192);
-        let h_ok = {
-            let hub = hub.clone();
-            tokio::spawn(async move { hub.serve_stream(srv).await })
-        };
-        write_frame(&mut cli, &ClientMessage::Register {
-            protocol: PROTOCOL_VERSION,
-            token: "secret-token".into(),
-            client_id: "c1".into(),
-            plugin_id: "demo".into(),
-            subscribe: vec!["session.updated".into()],
-            capabilities: vec!["ui.context_card.v1".into()],
-            ui_policy: UiPolicy::FallbackWhenNoNative,
-            last_seq: None,
-            absence: None,
-        }).await.unwrap();
+        let (mut cli, h_ok) = connect(&hub);
+        write_frame(&mut cli, &register("secret-token", "demo", &["session.updated"], None, None)).await.unwrap();
         let reg: ServerMessage = read_frame(&mut cli).await.unwrap().unwrap();
         match reg {
             ServerMessage::Registered { sessions, resync, .. } => {
@@ -832,17 +824,7 @@ mod tests {
         let discovery = crate::discovery::read_discovery(home.path()).unwrap().expect("discovery");
         assert_eq!(discovery.transport, "unix");
         let mut stream = crate::transport::connect_unix(Path::new(&discovery.address)).await.unwrap();
-        write_frame(&mut stream, &ClientMessage::Register {
-            protocol: PROTOCOL_VERSION,
-            token: "tok".into(),
-            client_id: "u1".into(),
-            plugin_id: "plug".into(),
-            subscribe: vec![],
-            capabilities: vec![],
-            ui_policy: UiPolicy::FallbackWhenNoNative,
-            last_seq: None,
-            absence: None,
-        }).await.unwrap();
+        write_frame(&mut stream, &register("tok", "plug", &[], None, None)).await.unwrap();
         let reply: ServerMessage = read_frame(&mut stream).await.unwrap().unwrap();
         assert!(matches!(reply, ServerMessage::Registered { .. }));
         drop(stream);
@@ -879,23 +861,9 @@ mod tests {
         *sink.hub_slot.lock().unwrap() = Some(hub.clone());
         let base = hub.inner.lock().unwrap().seq;
 
-        let (mut cli, srv) = tokio::io::duplex(8192);
-        let task = {
-            let hub = hub.clone();
-            tokio::spawn(async move { hub.serve_stream(srv).await })
-        };
+        let (mut cli, task) = connect(&hub);
         // Cliente traz `last_seq = 300` de antes de um reinício: não pode ser aceito como `resync: false`.
-        write_frame(&mut cli, &ClientMessage::Register {
-            protocol: PROTOCOL_VERSION,
-            token: "tok".into(),
-            client_id: "c1".into(),
-            plugin_id: "demo".into(),
-            subscribe: vec![],
-            capabilities: vec![],
-            ui_policy: UiPolicy::FallbackWhenNoNative,
-            last_seq: Some(300),
-            absence: None,
-        }).await.unwrap();
+        write_frame(&mut cli, &register("tok", "demo", &[], Some(300), None)).await.unwrap();
         let reply: ServerMessage = read_frame(&mut cli).await.unwrap().unwrap();
         match reply {
             ServerMessage::Registered { resync, seq, .. } => {
@@ -913,24 +881,9 @@ mod tests {
     async fn reconnect_after_idle_gap_forces_resync() {
         let sink = Arc::new(FakeSink::default());
         let hub = ChannelHub::new("tok", sink, FloatBoard::default());
-        let register = |last_seq| ClientMessage::Register {
-            protocol: PROTOCOL_VERSION,
-            token: "tok".into(),
-            client_id: "c1".into(),
-            plugin_id: "demo".into(),
-            subscribe: vec![],
-            capabilities: vec![],
-            ui_policy: UiPolicy::FallbackWhenNoNative,
-            last_seq,
-            absence: None,
-        };
 
-        let (mut cli, srv) = tokio::io::duplex(8192);
-        let task = {
-            let hub = hub.clone();
-            tokio::spawn(async move { hub.serve_stream(srv).await })
-        };
-        write_frame(&mut cli, &register(None)).await.unwrap();
+        let (mut cli, task) = connect(&hub);
+        write_frame(&mut cli, &register("tok", "demo", &[], None, None)).await.unwrap();
         let _: ServerMessage = read_frame(&mut cli).await.unwrap().unwrap();
         let seq = hub.broadcast_event("session.updated", json!({"name": "s1"}));
         let _: ServerMessage = read_frame(&mut cli).await.unwrap().unwrap();
@@ -938,12 +891,8 @@ mod tests {
         task.await.unwrap();
 
         // Sem assinante nada foi emitido: o cliente que volta com o último seq visto não pode receber `resync: false`.
-        let (mut cli, srv) = tokio::io::duplex(8192);
-        let task = {
-            let hub = hub.clone();
-            tokio::spawn(async move { hub.serve_stream(srv).await })
-        };
-        write_frame(&mut cli, &register(Some(seq))).await.unwrap();
+        let (mut cli, task) = connect(&hub);
+        write_frame(&mut cli, &register("tok", "demo", &[], Some(seq), None)).await.unwrap();
         match read_frame::<_, ServerMessage>(&mut cli).await.unwrap().unwrap() {
             ServerMessage::Registered { resync, .. } => assert!(resync, "volta depois de período ocioso exige resync"),
             other => panic!("esperava Registered, veio {other:?}"),
@@ -986,22 +935,6 @@ mod tests {
         use crate::protocol::FloatSeverity;
         let board = FloatBoard::default();
         let hub = ChannelHub::new("tok", Arc::new(FakeSink::default()), board.clone());
-        let register = |plugin: &str, absence| ClientMessage::Register {
-            protocol: PROTOCOL_VERSION,
-            token: "tok".into(),
-            client_id: format!("{plugin}-1"),
-            plugin_id: plugin.into(),
-            subscribe: vec!["session.updated".into()],
-            capabilities: vec!["ui.float.v1".into()],
-            ui_policy: UiPolicy::FallbackWhenNoNative,
-            last_seq: None,
-            absence,
-        };
-        let connect = |hub: &ChannelHub| {
-            let (cli, srv) = tokio::io::duplex(16 * 1024);
-            let hub = hub.clone();
-            (cli, tokio::spawn(async move { hub.serve_stream(srv).await }))
-        };
         let notice = AbsenceNotice {
             title: "PPC parado".into(),
             detail: None,
@@ -1011,10 +944,10 @@ mod tests {
         };
 
         let (mut ppc, ppc_task) = connect(&hub);
-        write_frame(&mut ppc, &register("ppc", Some(notice))).await.unwrap();
+        write_frame(&mut ppc, &register("tok", "ppc", &["session.updated"], None, Some(notice))).await.unwrap();
         assert!(matches!(read_frame::<_, ServerMessage>(&mut ppc).await.unwrap().unwrap(), ServerMessage::Registered { .. }));
         let (mut other, other_task) = connect(&hub);
-        write_frame(&mut other, &register("other", None)).await.unwrap();
+        write_frame(&mut other, &register("tok", "other", &["session.updated"], None, None)).await.unwrap();
         assert!(matches!(read_frame::<_, ServerMessage>(&mut other).await.unwrap().unwrap(), ServerMessage::Registered { .. }));
 
         write_frame(&mut ppc, &ClientMessage::UiFloat(health_alert(FloatSeverity::Warn))).await.unwrap();
@@ -1078,7 +1011,7 @@ mod tests {
 
         // Ele volta: o aviso sai.
         let (mut ppc, ppc_task) = connect(&hub);
-        write_frame(&mut ppc, &register("ppc", None)).await.unwrap();
+        write_frame(&mut ppc, &register("tok", "ppc", &["session.updated"], None, None)).await.unwrap();
         assert!(matches!(read_frame::<_, ServerMessage>(&mut ppc).await.unwrap().unwrap(), ServerMessage::Registered { .. }));
         assert_eq!(float_view(&board)["absent"], json!([]));
 
@@ -1091,28 +1024,14 @@ mod tests {
     #[tokio::test]
     async fn register_refuses_restart_without_an_absolute_program() {
         let hub = ChannelHub::new("tok", Arc::new(FakeSink::default()), FloatBoard::default());
-        let (mut cli, srv) = tokio::io::duplex(8192);
-        let task = {
-            let hub = hub.clone();
-            tokio::spawn(async move { hub.serve_stream(srv).await })
-        };
-        write_frame(&mut cli, &ClientMessage::Register {
-            protocol: PROTOCOL_VERSION,
-            token: "tok".into(),
-            client_id: "c1".into(),
-            plugin_id: "ppc".into(),
-            subscribe: vec![],
-            capabilities: vec![],
-            ui_policy: UiPolicy::FallbackWhenNoNative,
-            last_seq: None,
-            absence: Some(AbsenceNotice {
-                title: "PPC parado".into(),
-                detail: None,
-                label: None,
-                restart: vec!["ppc".into(), "start".into()],
-                restart_label: None,
-            }),
-        }).await.unwrap();
+        let (mut cli, task) = connect(&hub);
+        write_frame(&mut cli, &register("tok", "ppc", &[], None, Some(AbsenceNotice {
+            title: "PPC parado".into(),
+            detail: None,
+            label: None,
+            restart: vec!["ppc".into(), "start".into()],
+            restart_label: None,
+        }))).await.unwrap();
         match read_frame::<_, ServerMessage>(&mut cli).await.unwrap().unwrap() {
             ServerMessage::Error { code, .. } => assert_eq!(code, "invalid_absence"),
             other => panic!("esperava Error, veio {other:?}"),
