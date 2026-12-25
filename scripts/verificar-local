@@ -345,7 +345,7 @@ passo_wrappers() {
 }
 
 # ── passos rápidos: só o ligado aos arquivos mudados (ARQUIVOS, um por linha); o resto é do CI ──
-# Chamam vitest/tsc direto, fora do flock global dos scripts npm: a fila daquele é a das suítes
+# Chamam vitest/tsrs direto, fora do flock global dos scripts npm: a fila daquele é a das suítes
 # inteiras de todas as sessões, e o rápido roda poucos arquivos.
 mudados() { grep -E "$1" <<< "$ARQUIVOS" || true; }
 
@@ -406,12 +406,12 @@ passo_front_rapido() {
     npm run i18n:compile -w frontend > /dev/null || return 1
     # Dependência ou configuração mudou: não há "relacionado", vale tudo (menos o build, que é do CI).
     if [[ -n "$(mudados '^(package(-lock)?\.json|(frontend|packages/core)/(package\.json|tsconfig[^/]*\.json|vite[^/]*\.ts|vitest[^/]*\.ts|svelte\.config\.js))$')" ]]; then
-        (cd packages/core && npx tsc --noEmit -p tsconfig.json && npx vitest run) || return 1
+        (cd packages/core && npx tsrs --noEmit -p tsconfig.json && npx vitest run) || return 1
         (cd frontend && npx svelte-check --tsconfig ./tsconfig.app.json --threshold error && npx vitest run)
         return
     fi
     if (( tipos || msgs )); then
-        (cd packages/core && npx tsc --noEmit -p tsconfig.json) || return 1
+        (cd packages/core && npx tsrs --noEmit -p tsconfig.json) || return 1
         (cd frontend && npx svelte-check --tsconfig ./tsconfig.app.json --threshold error) || return 1
     fi
     while IFS= read -r f; do [[ -n "$f" && -f "$f" ]] && rel+=("$PWD/$f"); done <<< "$web"
@@ -450,10 +450,10 @@ passo_mobile_rapido() {
     npm run i18n:compile --prefix mobile > /dev/null || return 1
     # Dependência ou configuração do app mudou: não há "relacionado", vale tudo.
     if [[ -n "$(mudados '^mobile/(package(-lock)?\.json|tsconfig[^/]*\.json|vitest[^/]*\.ts|babel\.config\.js|metro\.config\.js|app\.json|eas\.json|plugins/.*)$')" ]]; then
-        (cd mobile && npx tsc --noEmit && npx vitest run)
+        (cd mobile && npx tsrs --noEmit && npx vitest run)
         return
     fi
-    if grep -qE '\.(ts|tsx)$' <<< "$app"; then (cd mobile && npx tsc --noEmit) || return 1; fi
+    if grep -qE '\.(ts|tsx)$' <<< "$app"; then (cd mobile && npx tsrs --noEmit) || return 1; fi
     while IFS= read -r f; do [[ -n "$f" && -f "$f" ]] && rel+=("$PWD/$f"); done <<< "$app"
     (( ${#rel[@]} )) || return 0
     (cd mobile && npx vitest related --run --passWithNoTests "${rel[@]}")
