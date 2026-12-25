@@ -68,7 +68,7 @@
  },
  {
   "name": "send",
-  "description": "Envia recado 1:1 para outra sessão (`alvo` aceita `servidor::sessao`). O texto vira prompt pago no destino: envie apenas a informação ou pedido, direto e sem saudação.",
+  "description": "Envia recado 1:1 para outra sessão (`alvo` aceita `servidor::sessao`). O texto vira prompt pago no destino: envie apenas a informação ou pedido, direto e sem saudação. `notice: true` = só aviso, sem nada a fazer (\"mesclei\", \"build verde\"): não acorda a sessão, chega junto da próxima mensagem dela. Pergunta, pedido, falha ou marco que ela espera: sem `notice`.",
   "inputSchema": {
    "properties": {
     "alvo": {
@@ -82,6 +82,11 @@
     "tmux": {
      "default": false,
      "title": "Tmux",
+     "type": "boolean"
+    },
+    "notice": {
+     "default": false,
+     "title": "Notice",
      "type": "boolean"
     }
    },
@@ -100,7 +105,7 @@
  },
  {
   "name": "group",
-  "description": "Envia aviso unidirecional de marco para todas as sessões do grupo de pareamento (inclusive em outras máquinas). Envie uma frase direta sem saudação; responda `[grupo: …]` apenas em 1:1 com `send`, nunca com `group`.",
+  "description": "Envia aviso unidirecional de marco para todas as sessões do grupo de pareamento (inclusive em outras máquinas). Envie uma frase direta sem saudação; responda `[grupo: …]` apenas em 1:1 com `send`, nunca com `group`. Marco do que já foi feito (\"terminei\", \"build verde\") não acorda ninguém: chega junto da próxima mensagem de cada uma, ou em até 15 min; pedido, pergunta, falha ou texto que não se reconheça como marco entra na hora. Quem está parado esperando por isso: `send`.",
   "inputSchema": {
    "properties": {
     "texto": {

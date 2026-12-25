@@ -39,6 +39,13 @@ pub struct Batch {
     frames: Vec<Frame>,
 }
 
+impl Batch {
+    /// Em dia, o remetente manda o lote vazio a cada volta, só para confirmar a posição.
+    pub fn has_changes(&self) -> bool {
+        !self.frames.is_empty() || self.replaces.is_some()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Stats {
     pub head: Cursor,

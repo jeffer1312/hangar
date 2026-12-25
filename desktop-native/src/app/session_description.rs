@@ -204,7 +204,7 @@ impl Hangar {
         ))?;
         let life = self.rename_life(&target);
         life.1.as_ref()?;
-        let asked = self.chat.events.iter().filter(|event| event.kind == "user_msg" && !event.queued()).count();
+        let asked = self.chat.events.iter().filter(|event| event.reached_agent()).count();
         let has_description = self.current_description(&target, row_desc.as_deref()).and_then(|d| normalize(&d)).is_some();
         let previous = self.session_description.auto_asked.get(&life).copied();
         if !should_request_auto(can_edit, read_only, has_description, asked, previous) { return None; }

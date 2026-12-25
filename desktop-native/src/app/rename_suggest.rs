@@ -61,7 +61,7 @@ impl Hangar {
         let Some(session) = self.target_session(&target) else { return describe };
         if session.read_only() || (session.rename_suggestion.is_some() && !session.rename_weak)
             || !looks_generic(&session.name, session.cwd.as_deref().unwrap_or_default()) { return describe; }
-        let asked = self.chat.events.iter().filter(|event| event.kind == "user_msg" && !event.queued()).count();
+        let asked = self.chat.events.iter().filter(|event| event.reached_agent()).count();
         if asked == 0 { return describe; }
         let life = self.rename_life(&target);
         if life.1.is_none() { return describe; }

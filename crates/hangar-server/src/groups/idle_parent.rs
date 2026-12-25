@@ -97,7 +97,7 @@ async fn round(st: &Arc<AppState>, boot: f64, told: &mut HashMap<String, Option<
         if !same { continue; }
         told.insert(parent.name.clone(), parent.last_reply_at);
         let text = notice(&own, &replies);
-        let (status, _) = MessageContext::automation(st, true).scope(input::deliver_conversation(st, &parent.name, &text)).await;
+        let (status, _) = MessageContext::automation(st, true).scope(input::deliver_conversation(st, &parent.name, &text, false)).await;
         if status.is_success() {
             st.diag.record_line(json!({"evento": "rust.idle_parent_told", "nivel": "ok", "sessao": parent.name, "codigo": "idle_parent_told"}));
         } else {
@@ -209,20 +209,25 @@ fn stuck(own: &Stop, children: &[(&str, Stop)]) -> bool {
 }
 
 /// Provado agora que nada roda na sessão; na dúvida, `false`.
-async fn nothing_runs(st: &AppState, row: &SessionRow) -> bool {
+async fn nothing_runs(st: &AppState, row: &SessionRow) -> bool { running(st, row).await == Some(false) }
+
+/// Comando, subagente ou tarefa ainda rodando na sessão parada, pelo processo ou pelo motor; `None` = não dá para saber.
+pub(super) async fn running(st: &AppState, row: &SessionRow) -> Option<bool> {
     if row.headless {
         // Só o motor do Claude diz o que segue em segundo plano.
-        let Some(registry) = st.side.runtime.get().filter(|_| row.provider == "claude") else { return false };
-        return registry.headless_quiet(&row.name).await == Some(true);
+        let Some(registry) = st.side.runtime.get().filter(|_| row.provider == "claude") else { return None };
+        return registry.headless_quiet(&row.name).await.map(|quiet| !quiet);
     }
-    let Some(pid) = st.list.discovered_agent_pids().await.ok().and_then(|pids| pids.get(&row.name).copied()) else { return false };
+    // No Windows os comandos da sessão não são reconhecidos (`shells_of`), e tudo pareceria parado.
+    if cfg!(windows) { return None; }
+    let pid = st.list.discovered_agent_pids().await.ok().and_then(|pids| pids.get(&row.name).copied())?;
     tokio::task::spawn_blocking(move || {
         let procs = SystemProcs::default();
-        let Ok(children) = procs.children(Duration::ZERO) else { return false };
+        let Ok(children) = procs.children(Duration::ZERO) else { return None };
         // O Claude pode se relançar como filho, e aí os comandos são filhos desse filho.
         let agent = crate::list::discover::reexec_leaf(&procs, i64::from(pid), &children);
-        crate::state::shells::shells_of(agent, &procs).is_empty()
-    }).await.unwrap_or(false)
+        Some(!crate::state::shells::shells_of(agent, &procs).is_empty())
+    }).await.ok().flatten()
 }
 
 fn notice(own: &Stop, children: &[(&str, Stop)]) -> String {

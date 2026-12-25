@@ -56,7 +56,7 @@
       {:else if ref.kind === 'code'}
         <p class="cr-el">{codeLabel(ref)}</p>
         <pre class="cr-code">{ref.text}</pre>
-      {:else}
+      {:else if ref.kind === 'element'}
         <p class="cr-el">{elementLabel(ref)}</p>
         {#if ref.url}<p class="cr-url">{ref.url}</p>{/if}
       {/if}
