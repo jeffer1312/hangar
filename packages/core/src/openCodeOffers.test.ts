@@ -25,7 +25,7 @@ describe('ofertas do OpenCode', () => {
 
   it('a família aberta mostra os mais novos e guarda os antigos', () => {
     const open = offerEntries(rows, { ...look, family: 'Claude' });
-    expect(text(open).slice(1, 9)).toEqual(['> Claude 9', 'Claude 8', 'Claude 7', 'Claude 6', 'Claude 5', 'Claude 4', 'Claude 3', 'older 3', '> GLM 2']);
+    expect(text(open).slice(1, 10)).toEqual(['> Claude 9', 'Claude 8', 'Claude 7', 'Claude 6', 'Claude 5', 'Claude 4', 'Claude 3', 'older 3', '> GLM 2']);
     expect(text(offerEntries(rows, { ...look, family: 'Claude', older: true }))).toContain('Claude 0');
   });
 

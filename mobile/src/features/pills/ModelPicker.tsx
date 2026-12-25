@@ -78,7 +78,7 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
   const inUse = (row: PickerRow) => (selectedKey ? selectedKey === modelFavoriteKey(row.agent, row.id) : !!row.selected);
   const chosen = offers?.find(inUse);
   // O agente da conversa vem antes na busca.
-  const openCodeFirst = onOpenCode || !!offered?.some((row) => row.selected);
+  const openCodeFirst = onOpenCode || rows.some((row) => row.agent === 'opencode' && !!row.selected);
 
   const renderEntry = ({ item: entry }: { item: PickerEntry }) => {
     const { key, row, favorite, first, last, place } = entry;

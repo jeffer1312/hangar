@@ -159,7 +159,8 @@ fn merge(rows: &[Offered]) -> Vec<Merged> {
         if sizes[&model.family] == 1 { model.family.clear(); }
         if model.family.is_empty() { model.order = u32::MAX; }
     }
-    models.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.family.cmp(&b.family)).then_with(|| b.released.cmp(&a.released)));
+    models.sort_by(|a, b| a.order.cmp(&b.order)
+        .then_with(|| a.family.to_lowercase().cmp(&b.family.to_lowercase())).then_with(|| a.family.cmp(&b.family)).then_with(|| b.released.cmp(&a.released)));
     models
 }
 
