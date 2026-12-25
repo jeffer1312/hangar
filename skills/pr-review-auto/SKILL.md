@@ -48,7 +48,8 @@ Arm **Monitor** (`timeout_ms: 1800000`; keep exactly one per PR):
 python3 -u "SKILL_DIR/scripts/pr_watch.py" <N>
 ```
 
-Polls GitHub every 60 s, prints actionable events only, and persists state in
+Polls GitHub every 20 s, prints actionable events only (your own push, CodeRabbit still pending or a fixed
+check stay silent), and persists state in
 `~/.cache/hangar-pr-watch/` (`--once` prints snapshot + `ready` for one-off checks, never loops).
 Your own notes never wake the watch — including notes the user wrote by hand under the same GitHub
 account. Re-arm the same command silently (no `--reset`) on `{"control":"window_ended"}` or Monitor
@@ -62,6 +63,7 @@ sleeps, crons, or periodic updates).
 |---|---|
 | `change` | Process new items below in order, then end turn. |
 | `ready` | Go to §5. |
+| `checks_missing` | All else is ready, but `missing` never showed up on this head in 10 min. See `gh run list --commit <head>`: `[skip ci]` in the commit → push an empty commit without it; `CodeRabbit` → comment `@coderabbitai review`; run waiting for approval, or a repo without these workflows (a fork) → tell the user, do not merge. |
 | `taken_over` | Tell user `by` took over the PR, stop (the script already exited; do not re-arm). |
 | `closed` | Report merged/closed PR, stop. |
 | `query_failed` | Warn once (script retries). |
@@ -69,12 +71,13 @@ sleeps, crons, or periodic updates).
 | `crashed` | Report `error`, stop. |
 | `state_reset` | Replay follows — skip items already done in log. |
 
-Order inside `change` (full snapshot):
+`change` is one short line: failed checks, `mergeable`, CodeRabbit status, count of open threads and ids (`threads` =
+`root_comment_id`, the others = comment/review id; `truncated` = lists cut). Run `--once` for the detail, then in order:
 1. **`threads`** (`last_by` ≠ you): read full thread (`gh api repos/<repo>/pulls/<N>/comments` or
    `url`) against current code. Fix every valid point (small ones included). Reject only factually
    wrong or out-of-scope points with **one** reply (`@coderabbitai` + evidence), then resolve
    (unresolved threads block `ready`).
-2. **`replies_in_resolved_threads`**: ignore agreements; handle new objections like open threads.
+2. **`replies_in_resolved_threads`** (event only; read with `gh api repos/<repo>/pulls/comments/<id>`): ignore agreements; handle new objections like open threads.
 3. **`reviews_on_head` (`nitpicks: true`)**: read `gh api repos/<repo>/pulls/<N>/reviews/<id>` and
    handle each nitpick identically; if any nitpick was skipped, post one top-level `@coderabbitai`
    comment listing which and why.
@@ -116,7 +119,8 @@ commit, reply); read after compaction so you never reply twice to the same item.
 
 The script computes `ready` (open, non-draft, mergeable, CodeRabbit `SUCCESS` on the head or
 `NEUTRAL`/`SKIPPED` marked for that head as in §3 step 5, zero unresolved threads, every check terminal with
-none failed, unchanged 90 s), except it does not track nitpicks.
+none failed, `merge-gate` and `ci-gate` in `SUCCESS`); the event also waits for 90 s without a new thread, review,
+comment, failure or head. Nitpicks are not tracked.
 
 1. Confirm every nitpick in your log is handled, and verify
    `python3 SKILL_DIR/scripts/pr_watch.py <N> --once` returns `ready: true` on the same `head`, which includes `taken_over_by: null`
