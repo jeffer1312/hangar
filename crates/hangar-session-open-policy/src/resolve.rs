@@ -607,6 +607,16 @@ pub fn choose_provider(catalog: &ProviderCatalog) -> AgentProvider {
         .unwrap_or(AgentProvider::Claude)
 }
 
+/// O agente da tarefa agendada que não diz qual. O último usado fica de fora: qualquer sessão aberta no app o troca. Login
+/// ilegível não tira o Claude, para uma falha de leitura não gravar outro; sem Claude nem conta conectada, não há escolha.
+pub fn task_provider(catalog: &ProviderCatalog) -> Option<AgentProvider> {
+    let claude = AgentProvider::Claude;
+    if catalog.available.is_empty() || (catalog.available.contains(&claude) && !catalog.disconnected.contains(&claude)) {
+        return Some(claude);
+    }
+    catalog.available.iter().copied().find(|p| catalog.connected.contains(p))
+}
+
 /// `_creator_permission_mode` / `_codex_as_claude_mode`: o modo da criadora no nome do `--permission-mode`.
 pub fn creator_mode(info: &CreatorFacts) -> Option<PermissionMode> {
     let raw = info.permission_mode.as_deref()?;

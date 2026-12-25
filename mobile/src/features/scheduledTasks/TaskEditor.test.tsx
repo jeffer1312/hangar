@@ -21,7 +21,7 @@ let host: HTMLDivElement;
 let fetchMock: MockInstance<typeof globalThis.fetch>;
 let writes: ScheduledTaskInput[];
 let write: (input: ScheduledTaskInput) => Promise<Response>;
-let providers: Record<string, { disponivel: boolean; default?: boolean }>;
+let providers: Record<string, { disponivel: boolean; default?: boolean; task_default?: boolean }>;
 const originalServers = useServers.getState();
 const close = vi.fn();
 const reload = vi.fn();
@@ -32,7 +32,7 @@ beforeEach(() => {
   useServers.setState({ servers: [server], activeId: server.id });
   configureApi({ getBaseUrl: () => server.baseUrl, getToken: () => server.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   close.mockReset(); reload.mockReset(); writes = [];
-  providers = { codex: { default: true, disponivel: true }, claude: { disponivel: true } };
+  providers = { codex: { default: true, disponivel: true }, claude: { disponivel: true, task_default: true } };
   write = async (input) => json({ ...task, ...input, revision: 4 });
   fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     const path = new URL(String(url)).pathname;
@@ -92,8 +92,15 @@ it('sem escolha mostra e grava o Claude, mesmo com outro agente como último usa
   expect(writes[0]).toMatchObject({ target: { kind: 'new', launch: { cwd: '/projeto', provider: 'claude' }, worktree: false } });
 });
 
-it('com o Claude indisponível mostra e grava o primeiro agente disponível', async () => {
-  providers = { claude: { disponivel: false }, pi: { disponivel: false }, codex: { disponivel: true }, kimi: { disponivel: true } };
+it('editar tarefa antiga sem agente conserva o dono da opção gravada', async () => {
+  await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto', codex_account: 'trabalho' }, worktree: false } });
+  expect(host.textContent).toContain('Codex');
+  await act(async () => save().click());
+  expect((writes[0].target as { launch: object }).launch).toEqual({ cwd: '/projeto', codex_account: 'trabalho', provider: 'codex' });
+});
+
+it('com o Claude deslogado mostra e grava o agente que o servidor indica para tarefas', async () => {
+  providers = { claude: { disponivel: true }, opencode: { disponivel: true, default: true }, codex: { disponivel: true, task_default: true } };
   await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false } });
   expect(host.textContent).toContain('Codex');
   await act(async () => save().click());

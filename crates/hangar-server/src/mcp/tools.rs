@@ -457,6 +457,8 @@ struct WebhooksArgs {
 /// A rota de cada ação, sem efeito: criar sem destino agenda na própria sessão de quem chama.
 fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method, String, Option<Value>), String> {
     const ROOT: &str = "/api/scheduled-tasks";
+    // Nulo: quem pede não tem conversa de onde herdar o agente.
+    let creator = if voice { Value::Null } else { json!(me) };
     let action = a.action.as_str();
     let id = || a.id.as_deref().filter(|id| !id.is_empty()).map(segment)
         .ok_or_else(|| format!("scheduled_tasks {action}: informe `id` (o `id` da tarefa no `list`)"));
@@ -471,14 +473,14 @@ fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method
                 task.insert("target".into(), json!({"kind": "session", "name": me}));
             }
             task.entry("enabled").or_insert(json!(true));
-            task.insert("creator".into(), json!(me));
+            task.insert("creator".into(), creator);
             if let Some(request_id) = &a.request_id { task.insert("request_id".into(), json!(request_id)); }
             (Method::POST, ROOT.to_owned(), Some(Value::Object(task)))
         }
         "update" => {
             let mut task = a.task.clone().ok_or("scheduled_tasks update: informe em `task` os campos que mudam")?;
             task.insert("revision".into(), json!(revision()?));
-            task.insert("creator".into(), json!(me));
+            task.insert("creator".into(), creator);
             (Method::PUT, format!("{ROOT}/{}", id()?), Some(Value::Object(task)))
         }
         "enable" | "disable" => (Method::PATCH, format!("{ROOT}/{}/enabled", id()?),

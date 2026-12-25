@@ -679,7 +679,8 @@ fn validate_launch(launch: &Value) -> Result<SessionOpenRequest, Error> {
 }
 /// Quem pede pela sessão (tool ou `hangar-send`), e não pela tela do app.
 struct AskedBy {
-    session: String,
+    /// `None`: a voz ou o Assistente, que não têm conversa de onde herdar o agente.
+    session: Option<String>,
     /// O dono já disse sim ao agente cobrado por chave de API.
     confirmed: bool,
 }
@@ -693,28 +694,39 @@ fn asked_by(body: &mut Value) -> Result<Option<AskedBy>, Error> {
     };
     match body.remove("creator") {
         None => Ok(None),
-        Some(Value::String(session)) => Ok(Some(AskedBy { session, confirmed })),
+        Some(Value::String(session)) => Ok(Some(AskedBy { session: Some(session), confirmed })),
+        Some(Value::Null) => Ok(Some(AskedBy { session: None, confirmed })),
         Some(_) => Err(Error::invalid("creator deve ser o nome da sessão.")),
     }
 }
-/// O agente de quem não disse qual, sem o último usado: qualquer sessão aberta no app troca aquele.
+/// O agente de quem não disse qual (`task_provider`). O cobrado por chave nunca é escolhido sozinho.
 async fn default_provider(state: &AppState) -> Result<AgentProvider, Error> {
-    let mut selection = crate::engines::providers::read(&state.accounts)
+    let selection = crate::engines::providers::read(&state.accounts)
         .await
         .map_err(|error| Error { status: error.status, code: "scheduled_providers_unavailable", message: error.msg })?
         .selection;
-    selection.remembered = None;
-    Ok(hangar_session_open_policy::choose_provider(&selection))
-}
-/// A sessão como a lista a mostra; quem falta no retrato é procurado de novo.
-async fn session_row(state: &AppState, name: &str) -> Result<Option<SessionRow>, Error> {
-    let find = |rows: &[SessionRow]| rows.iter().find(|row| row.name == name).cloned();
-    let kept = state.list.snapshot().await.map_err(|_| Error::unavailable())?;
-    if let Some(row) = find(&kept.rows) {
-        return Ok(Some(row));
+    match hangar_session_open_policy::task_provider(&selection) {
+        // O motor só entra quando a tarefa o pede: aqui o Claude é o da assinatura.
+        Some(provider) if !charged_by_key(state, provider, None, None).await? => Ok(provider),
+        _ => Err(Error {
+            status: 409,
+            code: "scheduled_agent_required",
+            message: "A tarefa não diz o agente, e nenhum de assinatura está conectado nesta máquina. Escolha o agente da tarefa.".into(),
+        }),
     }
-    let fresh = state.list.discover(Some(crate::state::monitor::wall_now())).await.map_err(|_| Error::unavailable())?;
-    Ok(find(&fresh))
+}
+/// A sessão de quem pede, ao alcance do convidado; lista que não se leu é erro, e não ausência.
+async fn session_row(state: &AppState, name: &str, guest: Option<&Guest>) -> Result<Option<SessionRow>, Error> {
+    if let Some(guest) = guest
+        && !guest_reaches(state, guest, name).await?
+    {
+        return Ok(None);
+    }
+    state.list.find_row(name).await.map_err(|error| Error {
+        status: 503,
+        code: error.code,
+        message: "A lista de sessões não respondeu. Tente de novo em instantes.".into(),
+    })
 }
 /// Agente que pode cobrar por chave de API. O Hangar não sabe se a chave é de um plano: na dúvida, pergunta.
 async fn charged_by_key(state: &AppState, provider: AgentProvider, engine: Option<&str>, codex_account: Option<&str>) -> Result<bool, Error> {
@@ -724,7 +736,8 @@ async fn charged_by_key(state: &AppState, provider: AgentProvider, engine: Optio
         AgentProvider::Codex => {
             let accounts = state.accounts.visible_codex_accounts().map_err(|_| Error::unavailable())?;
             for account in accounts.iter().filter(|account| codex_account.is_none_or(|id| account.id == id)) {
-                if state.accounts.read_codex_auth_fast(account).await["method"] == "api_key" {
+                // Login que não se leu também pergunta.
+                if !matches!(state.accounts.read_codex_auth_fast(account).await["method"].as_str(), Some("oauth" | "none")) {
                     return Ok(true);
                 }
             }
@@ -738,35 +751,34 @@ async fn charged_by_key(state: &AppState, provider: AgentProvider, engine: Optio
 async fn settle_agent(state: &AppState, target: &mut Target, asked: Option<&AskedBy>, guest: Option<&Guest>) -> Result<(), Error> {
     let (provider, engine, codex_account) = match target {
         Target::New { launch, .. } => {
-            let request = validate_launch(launch)?;
+            let mut request = validate_launch(launch)?;
             let provider = match hangar_session_open_policy::requested_provider(&request).map_err(|error| Error::invalid(error.msg))? {
                 Some(provider) => provider,
-                None => {
-                    let inherited = match asked {
-                        Some(asked) => session_row(state, &asked.session).await?.and_then(|row| AgentProvider::parse(&row.provider)),
-                        None => None,
-                    };
-                    let provider = match inherited {
-                        Some(provider) => provider,
-                        None => default_provider(state).await?,
-                    };
-                    launch["provider"] = json!(provider.name());
-                    provider
-                }
+                None => match asked.and_then(|asked| asked.session.as_deref()) {
+                    Some(name) => {
+                        let row = session_row(state, name, guest).await?.ok_or_else(unknown_caller)?;
+                        // Sem o motor, a conversa do Claude que roda por ele agendaria noutra conta sem avisar.
+                        if let Some(engine) = row.engine.filter(|engine| !engine.is_empty()) {
+                            launch["engine"] = json!(engine);
+                            if let Some(account) = row.engine_account.filter(|account| !account.is_empty()) {
+                                launch["engine_account"] = json!(account);
+                            }
+                            request.engine = Some(engine);
+                        }
+                        AgentProvider::parse(&row.provider).ok_or_else(unknown_caller)?
+                    }
+                    None => default_provider(state).await?,
+                },
             };
+            launch["provider"] = json!(provider.name());
             (provider, request.engine, request.codex_account)
         }
         Target::Session { name, .. } => {
             if asked.is_none() {
                 return Ok(());
             }
-            // Sessão que o convidado não alcança: quem recusa é a conferência do destino, sem dizer que ela existe.
-            if let Some(guest) = guest
-                && !guest_reaches(state, guest, name).await?
-            {
-                return Ok(());
-            }
-            let Some(row) = session_row(state, name).await? else { return Ok(()) };
+            // Sem linha (não existe ou o convidado não alcança), quem recusa é a conferência do destino.
+            let Some(row) = session_row(state, name, guest).await? else { return Ok(()) };
             let Some(provider) = AgentProvider::parse(&row.provider) else { return Ok(()) };
             (provider, row.engine, None)
         }
@@ -777,6 +789,13 @@ async fn settle_agent(state: &AppState, target: &mut Target, asked: Option<&Aske
         return Err(unconfirmed_paid_agent(provider, engine.as_deref()));
     }
     Ok(())
+}
+fn unknown_caller() -> Error {
+    Error {
+        status: 409,
+        code: "scheduled_caller_unknown",
+        message: "Não achei a sessão que pede para herdar o agente dela. Informe `target.launch.provider`.".into(),
+    }
 }
 fn unconfirmed_paid_agent(provider: AgentProvider, engine: Option<&str>) -> Error {
     let agent = match engine.filter(|engine| !engine.is_empty()) {

@@ -21,8 +21,10 @@ impl Snapshot {
     }
     pub fn response(&self) -> Value {
         let chosen = hangar_session_open_policy::choose_provider(&self.selection);
+        let task = hangar_session_open_policy::task_provider(&self.selection).map(|provider| provider.name());
         Value::Object(self.probes.iter().map(|(name,probe)| (name.clone(),json!({
             "disponivel":probe.available,"motivo":probe.reason,"default":name==chosen.name(),
+            "task_default":Some(name.as_str())==task,
         }))).collect())
     }
 }

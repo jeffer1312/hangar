@@ -1287,6 +1287,19 @@ fn the_provider_catalog_marks_disconnected_like_python() {
     assert_eq!(resolve::choose_provider(&c), Codex);
 }
 
+/// O agente da tarefa sem escolha: nunca o último usado nem um cobrável por chave que só está instalado.
+#[test]
+fn the_task_agent_ignores_the_last_used_one() {
+    use AgentProvider::{Claude, Codex, OpenCode, Pi};
+    let codex = |state: &str| vec![state.to_string()];
+    let pick = |available: Vec<AgentProvider>, login: Option<bool>, codex_state: &str|
+        hangar_session_open_policy::task_provider(&hangar_session_open_policy::provider_catalog(available, &[login], false, &codex(codex_state), Some("opencode".into())));
+    assert_eq!(pick(AgentProvider::ALL.to_vec(), Some(true), "connected"), Some(Claude));
+    assert_eq!(pick(AgentProvider::ALL.to_vec(), None, "connected"), Some(Claude), "login ilegível não troca o agente");
+    assert_eq!(pick(AgentProvider::ALL.to_vec(), Some(false), "connected"), Some(Codex));
+    assert_eq!(pick(vec![Pi, OpenCode], None, "disconnected"), None);
+}
+
 /// Criadora sem terminal sem modo no sidecar: vale o do transcript dela (api.py `_creator_permission_mode`).
 #[test]
 fn a_headless_creator_without_a_mode_falls_back_to_its_transcript() {

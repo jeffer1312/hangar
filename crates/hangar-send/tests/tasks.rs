@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{FakeServer, Home, Route, plain_host};
+use common::{FakeServer, Home, Route, as_session, plain_host};
 use serde_json::{Value, json};
 
 fn body(server: &FakeServer) -> Value {
@@ -58,7 +58,7 @@ fn a_task_from_a_session_says_who_asks() {
     let home = Home::new(server.port, "");
     let task = r#"{"name": "Lembrete", "prompt": "Confira o CI.", "schedule": {"kind": "interval", "minutes": 60}}"#;
     for args in [["--tasks", "create", task].as_slice(), &["--tasks", "update", "t1", "2", r#"{"prompt": "Outro."}"#]] {
-        assert_eq!(home.run(args, &[("CP_SESSION_NAME", "eu")], &plain_host()).code, 0);
+        assert_eq!(as_session(&home, args).code, 0);
     }
     let creators: Vec<Value> = server.requests().iter().map(|r| serde_json::from_slice::<Value>(&r.body).unwrap()["creator"].clone()).collect();
     assert_eq!(creators, [json!("eu"), json!("eu")]);

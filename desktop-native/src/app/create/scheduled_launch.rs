@@ -39,6 +39,9 @@ pub(super) fn merge(
                     }
                 }
             }
+            // Tarefa antiga sem agente guarda o mostrado, a não ser que uma opção exclusiva já o decida.
+            let decided = ["provider", "config_dir", "engine", "subagent_model", "codex_account", "omp_profile"].iter().any(|key| result.get(*key).is_some_and(|value| !value.is_null()));
+            if !decided && let Some(provider) = current.get("provider") { result.insert("provider".to_owned(), provider.clone()); }
             Value::Object(result)
         }
         // Tarefa nova: a pasta, o agente mostrado e o que a pessoa escolheu.
@@ -128,6 +131,16 @@ mod tests {
         assert_eq!(merge(None, current.clone(), &HashSet::new()), json!({"cwd":"/workspace/app", "provider":"codex"}));
         assert_eq!(merge(None, current.clone(), &HashSet::from(["model"])), json!({"cwd":"/workspace/app", "provider":"codex", "model":"gpt"}));
         assert_eq!(merge(None, current, &HashSet::from(["headless"])), json!({"cwd":"/workspace/app", "provider":"codex", "headless":true}));
+    }
+
+    /// A tarefa antiga sem agente ganha o mostrado; a que tem opção exclusiva de um agente já o decide.
+    #[test]
+    fn an_old_task_without_an_agent_keeps_the_shown_one() {
+        let current = json!({"cwd":"/workspace/app", "provider":"claude", "model":"opus"});
+        assert_eq!(merge(Some(&json!({"cwd":"/workspace/app"})), current.clone(), &HashSet::from(["model"])),
+            json!({"cwd":"/workspace/app", "provider":"claude", "model":"opus"}));
+        let codex = json!({"cwd":"/workspace/app", "codex_account":"work"});
+        assert_eq!(merge(Some(&codex), current, &HashSet::new()), codex);
     }
 
     /// Na tarefa nova, o que a tela preencheu no provedor novo e o que a pessoa escolheu no anterior não viram escolha.

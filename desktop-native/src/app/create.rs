@@ -90,7 +90,9 @@ pub(crate) fn has_surfaces(provider: &str) -> bool { matches!(provider, "claude"
 
 
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct Probe { pub(super) disponivel: bool, #[serde(default)] default: bool }
+pub(super) struct Probe { pub(super) disponivel: bool, #[serde(default)] default: bool,
+    /// O agente da tarefa agendada sem escolha; servidor antigo não manda.
+    #[serde(default)] task_default: bool }
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Checkout { current: Option<String>, branches: Vec<String>, remotes: Vec<String>, dirty: bool,
@@ -1988,13 +1990,12 @@ impl NewSession {
                 if !self.providers.finish(seq, probes) { return None; }
                 if !self.provider_touched && !self.model_choice_touched && !self.creating && !self.is_transfer()
                     && self.providers.ok().is_some() {
-                    // O padrão marcado é o último usado: a tarefa agendada não o segue e começa no Claude.
+                    // O `default` é o último usado: a tarefa agendada não o segue.
                     let task = self.scheduled && !matches!(self.purpose, SessionDialogPurpose::Tickets);
                     // Sem padrão marcado, volta ao Claude: o provedor do servidor anterior não vale aqui.
                     let provider = self.providers.ok().and_then(|probes| {
-                        let open = |provider: &&'static str| probes.get(*provider).is_some_and(|probe| probe.disponivel);
-                        if task { return PROVIDERS.into_iter().find(|p| *p == "claude" && open(p)).or_else(|| PROVIDERS.into_iter().find(open)); }
-                        PROVIDERS.into_iter().find(|provider| probes.get(*provider).is_some_and(|probe| probe.default && probe.disponivel))
+                        PROVIDERS.into_iter().find(|provider| probes.get(*provider)
+                            .is_some_and(|probe| probe.disponivel && if task { probe.task_default } else { probe.default }))
                     }).unwrap_or("claude");
                     if provider != self.provider {
                         self.set_provider(provider, window, cx);

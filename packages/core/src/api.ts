@@ -3465,7 +3465,8 @@ export function getProviders(): Promise<Record<string, { disponivel: boolean; mo
   return apiFetch('/api/providers', { signal: AbortSignal.timeout(30_000) });
 }
 
-export function getProvidersForServer(s: Server, signal?: AbortSignal): Promise<Record<string, { disponivel: boolean; motivo: string | null; default?: boolean }>> {
+/** `task_default`: o agente da tarefa agendada sem escolha, que não segue o último usado; servidor antigo não manda. */
+export function getProvidersForServer(s: Server, signal?: AbortSignal): Promise<Record<string, { disponivel: boolean; motivo: string | null; default?: boolean; task_default?: boolean }>> {
   // A sonda inclui leitura de login, que pode iniciar o CLI.
   return apiFetchForServer(s, '/api/providers', { signal: comTeto(signal, 30_000) }, 30_000);
 }

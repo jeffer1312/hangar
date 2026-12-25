@@ -4,7 +4,7 @@ import { Stack, useNavigation } from 'expo-router';
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { fetchSessionsForServer, getCodexAccountsForServer, getProvidersForServer, listClaudeConfigsForServer,
-  getSessionDefaultsForServer, modelOptionsForServer, providerName, CREATE_SESSION_PROVIDERS, taskDateParts, taskDateToInstant, validateScheduledTask,
+  getSessionDefaultsForServer, modelOptionsForServer, launchProvider, providerName, CREATE_SESSION_PROVIDERS, taskDateParts, taskDateToInstant, validateScheduledTask,
   type ConfigDirInfo, type CodexAccount, type ModelOption, type Provider, type ScheduledTask, type ScheduledTaskInput,
   type Server, type SessionInfo, type TaskLaunch, type TaskTarget, type TaskValidation, type TaskVisibility } from '@hangar/core';
 import { isUnlisted } from '../bench/listedSessions';
@@ -63,7 +63,8 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
   const [retry, setRetry] = useState(0);
   // O `default` da máquina é o último agente usado: numa tarefa ele poderia ser um cobrado por chave que ninguém escolheu.
   const [serverProvider, setServerProvider] = useState<Provider | null>(null);
-  const provider = launch.provider ?? serverProvider ?? 'claude';
+  const taskProvider = launchProvider(launch);
+  const provider = taskProvider ?? serverProvider ?? 'claude';
   const change = <T,>(set: (value: T) => void) => (value: T) => { set(value); setDirty(true); setError(''); };
   const patchLaunch = (patch: Partial<TaskLaunch>) => { setLaunch((old) => ({ ...old, ...patch })); setDirty(true); setError(''); };
   const discard = (done: () => void) => Alert.alert(m.scheduled_discard_title(), m.scheduled_discard_body(), [
@@ -86,8 +87,8 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
         const providers = await read(m.scheduled_agent(), getProvidersForServer(server));
         if (!alive) return;
         if (providers) setProbe(providers);
-        if (!launch.provider && !serverProvider) {
-          if (providers) setServerProvider(providers.claude?.disponivel ? 'claude' : CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.disponivel) ?? 'claude');
+        if (!taskProvider && !serverProvider) {
+          if (providers) setServerProvider(CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.task_default) ?? 'claude');
           return;
         }
         const [defaults, modelList, accountList] = await Promise.all([
@@ -104,9 +105,9 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     };
     void load().catch((e) => { failures.add(scheduledError(e)); }).finally(() => { if (alive) { setCatalogError([...failures].join('\n')); setCatalogLoading(false); } });
     return () => { alive = false; };
-  }, [server, target.kind, provider, launch.provider, serverProvider, launch.engine, launch.config_dir, launch.codex_account, retry]);
+  }, [server, target.kind, provider, taskProvider, serverProvider, launch.engine, launch.config_dir, launch.codex_account, retry]);
 
-  const providerKnown = !!launch.provider || !!serverProvider;
+  const providerKnown = !!taskProvider || !!serverProvider;
   // Lista que falhou não segura a gravação: sem agente no pedido, o servidor decide ao gravar.
   const waitingCatalog = catalogLoading || (target.kind === 'new' && !providerKnown && !catalogError);
   const save = async () => {
