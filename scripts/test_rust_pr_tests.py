@@ -42,7 +42,7 @@ class IntegrationParts(unittest.TestCase):
             executed = [call for call in calls if "--no-run" not in call]
             self.assertEqual(len(executed), 1)
             targets = [value for flag, value in zip(executed[0], executed[0][1:]) if flag == "--test"]
-            ran += [target for target in targets if target in names]
+            ran += targets
         self.assertEqual(sorted(ran), sorted(names))
 
     def test_a_failed_cargo_or_an_empty_part_fails_the_job(self):

@@ -35,12 +35,14 @@ def integration(part: int, total: int) -> int:
         print(f"::error::a parte {part}/{total} ficou sem teste")
         return 1
     print(f"parte {part}/{total}: {', '.join(mine)} (de {', '.join(names)})", flush=True)
-    # Os testes executam o hangar-cano e o hangar-fixture-mcp: `cano_v2` e `catalog_live` fazem o cargo gerar os dois
-    # na mesma invocação, com as mesmas features.
     selection = ["--locked", "-p", SERVER, "-p", "hangar-cano", "-p", "hangar-integrations",
-                 *(arg for name in (*mine, "cano_v2", "catalog_live") for arg in ("--test", name))]
+                 *(arg for name in mine for arg in ("--test", name))]
+    # Os testes executam o hangar-cano e o hangar-fixture-mcp: `cano_v2` e `catalog_live` só entram na compilação, para
+    # o cargo gerar os dois na mesma invocação, com as mesmas features.
+    helpers = ["--test", "cano_v2", "--test", "catalog_live"]
     prefix = ["mold", "-run"] if shutil.which("mold") else []
-    for command in ([*prefix, "cargo", "test", *selection, "--no-run"], ["cargo", "test", "--no-fail-fast", *selection]):
+    for command in ([*prefix, "cargo", "test", *selection, *helpers, "--no-run"],
+                    ["cargo", "test", "--no-fail-fast", *selection]):
         print("+", " ".join(command), flush=True)
         if code := subprocess.run(command, cwd=CRATES).returncode:
             return code

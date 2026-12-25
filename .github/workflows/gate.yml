@@ -320,7 +320,7 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
         run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" --read-only
-      - run: python3 -I scripts/rust-pr-tests.py integration ${{ matrix.parte }} 3
+      - run: python3 -I scripts/rust-pr-tests.py integration ${{ strategy.job-index }} ${{ strategy.job-total }}
       - name: Estatísticas do sccache
         if: always() && env.RUSTC_WRAPPER != ''
         run: '"$RUSTC_WRAPPER" --show-stats || true'
