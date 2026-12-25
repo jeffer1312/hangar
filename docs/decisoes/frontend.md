@@ -322,7 +322,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Web
 
-- **A web (`frontend/`, PWA incluído) não recebe recurso novo: fica com o que já tem.** Desktop
+- **A web (`frontend/`, PWA incluído) está depreciada: vem desligada e não recebe recurso novo.** Desktop
   evolui no Rust (`desktop-native/`) e celular no app `mobile/`. No Svelte entra só conserto do que
   já existe e o necessário para ele continuar funcionando com o servidor. O Electron e o desktop
   web estão em descontinuação: preserve o que existe; remoção exige pedido explícito. A paridade
@@ -330,7 +330,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   O nativo não importa `packages/core`; compartilha a API do backend e `messages/*.json`.
   Decisão e alcance em [frontend.md](#a-web-fica-com-o-que-já-tem-30102026).
   O nativo é o único app de desktop do instalador: ele o baixa da release `native-latest` no
-  pacote da máquina (`scripts/install-native.sh`/`.ps1`); sem o nativo, a reserva é o navegador.
+  pacote da máquina (`scripts/install-native.sh`/`.ps1`); sem o nativo, a reserva é o app do celular.
   O instalador não instala mais o Electron. No Windows e no Linux o nativo atende o
   `hangar-preview` e a tela remota do navegador no celular (um navegador por sessão, até 8 abas,
   repasse em `/cdp`): no Windows por CDP dentro do WebView2; no Linux por um Chromium sem janela

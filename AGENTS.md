@@ -3,10 +3,10 @@
 Drive live Claude Code, Codex, Pi, omp, Kimi, Antigravity, and OpenCode sessions from your phone over LAN/VPN. Terminal
 sessions run in `tmux`; Claude and Codex can instead run as Hangar-managed headless processes.
 Single-user, LAN/VPN-only by design. Server: Rust `hangar-server` (`crates/`); `backend/` keeps only test
-fixtures (`backend/tests/fixtures/`) and `peers.json.example`; no Python runs in the server. Frontend: Svelte 5 PWA (`frontend/`).
+fixtures (`backend/tests/fixtures/`) and `peers.json.example`; no Python runs in the server. Clients: Rust desktop (`desktop-native/`) and Expo phone app (`mobile/`); the Svelte web screen (`frontend/`) is deprecated and off by default.
 
 - **Architecture + full API table + run guide:** [`README.md`](README.md).
-- **End-user / setup guide** (pairing, Tailscale, install as PWA, every feature): [`docs/USAGE.md`](docs/USAGE.md).
+- **End-user / setup guide** (pairing, Tailscale, every feature): [`docs/USAGE.md`](docs/USAGE.md).
 - Other docs in `docs/`: design brief, onboarding/network, polish backlog, tmux setup, future features.
 
 ## Architecture at a glance
@@ -140,10 +140,10 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 
 ### Frontend — telas, CSS, i18n → [`docs/decisoes/frontend.md`](docs/decisoes/frontend.md)
 
-- **Duas interfaces, não uma: front web (`frontend/`, Svelte) e app nativo (`mobile/`, Expo).**
-  Lógica (API, formatação, parser, tipos) entra em `packages/core` e serve as duas. Tela é por
-  interface, escrita duas vezes. O check completo é `npm run check` **na raiz**,
-  que cobre as três.
+- **Duas interfaces: desktop nativo (`desktop-native/`, Rust) e app do celular (`mobile/`, Expo).**
+  Tela é por interface, escrita duas vezes; a lógica TypeScript mora em `packages/core`. A web (`frontend/`,
+  Svelte) está depreciada e vem desligada: só conserto, e nenhum texto manda usá-la. O check
+  completo do TypeScript é `npm run check` **na raiz**.
 - **Melhoria visual ou recurso que o usuário vê entra no desktop nativo (`desktop-native/`) e no
   app Expo (`mobile/`), quando faz sentido nos dois.** O nativo costuma estar à frente e é a
   referência de comportamento. Quem implementa num cliente leva ao outro no mesmo trabalho ou deixa

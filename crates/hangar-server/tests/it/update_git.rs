@@ -271,3 +271,16 @@ fn prepare_restarts_the_windows_front_when_npm_does_not_start() {
     let calls = std::fs::read_to_string(&calls).unwrap_or_default();
     assert!(calls.contains("Start-ScheduledTask -TaskName hangar-frontend"), "{error}\n{calls}");
 }
+
+/// Sem escolha gravada a tela web está desligada: o motor git não lê o repositório nem baixa nada por ela.
+#[test]
+fn update_dist_does_nothing_with_the_web_ui_off() {
+    use hangar_server::update::git_engine::{Service, releases::{DownloadError, Source}};
+    struct Unused;
+    impl Source for Unused {
+        fn get(&self, url: &str, _: std::time::Duration) -> Result<Vec<u8>, DownloadError> { panic!("baixou {url}"); }
+    }
+    let temp = crate::physical_tempdir();
+    let service = Service::new(temp.path().join("home"), temp.path().join("sem-repo"), temp.path().join(".claude"), Default::default());
+    assert_eq!(service.update_dist(&Unused), Ok(None));
+}
