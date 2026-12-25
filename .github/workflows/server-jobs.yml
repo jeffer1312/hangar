@@ -209,12 +209,12 @@ jobs:
         run: |
           set -f
           cargo test --locked --no-fail-fast $TESTES
-        timeout-minutes: ${{ runner.os == 'macOS' && 120 || 60 }}
+        timeout-minutes: ${{ runner.os == 'macOS' && 120 || 45 }}
         env:
           RUST_MIN_STACK: ${{ runner.os == 'Windows' && '8388608' || '' }}
       # O cargo não aceita --doc junto com os outros alvos.
       - name: Exemplos da documentação
-        if: ${{ !cancelled() && matrix.parte == 'it' }}
+        if: matrix.parte == 'it'
         run: cargo test --locked $DOC
         timeout-minutes: 15
       - name: Pilha dos testes travados no Windows
