@@ -42,13 +42,13 @@ jobs:
       # ele não vê (versão dos plugins do Babel, configuração) está no hash daqui, que o restore-keys também exige. A
       # semana regrava o cache, senão cada arquivo editado depois da primeira gravação seria refeito em toda OTA.
       - if: ${{ env.EXPO_TOKEN != '' }}
-        id: semana
-        run: echo "valor=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+        id: week
+        run: echo "value=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
       - if: ${{ env.EXPO_TOKEN != '' }}
         uses: actions/cache@v4
         with:
           path: /tmp/metro-cache
-          key: metro-v1-${{ runner.os }}-${{ hashFiles('.node-version', 'package-lock.json', 'mobile/app.json', 'mobile/babel.config.js', 'mobile/metro.config.js') }}-${{ steps.semana.outputs.valor }}
+          key: metro-v1-${{ runner.os }}-${{ hashFiles('.node-version', 'package-lock.json', 'mobile/app.json', 'mobile/babel.config.js', 'mobile/metro.config.js') }}-${{ steps.week.outputs.value }}
           restore-keys: metro-v1-${{ runner.os }}-${{ hashFiles('.node-version', 'package-lock.json', 'mobile/app.json', 'mobile/babel.config.js', 'mobile/metro.config.js') }}-
       - if: ${{ env.EXPO_TOKEN != '' }}
         working-directory: mobile

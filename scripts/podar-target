@@ -56,9 +56,9 @@ membros() {
 }
 
 podar_cache() {
-    local t="$1" p n d pacotes alvos
-    pacotes="$(membros "$t" '.packages[].name')" || return 1
-    alvos="$(membros "$t" '.packages[].targets[].name')" || return 1
+    local t="$1" p n d packages targets
+    packages="$(membros "$t" '.packages[].name')" || return 1
+    targets="$(membros "$t" '.packages[].targets[].name')" || return 1
     rm -rf "$t"/flycheck*
     while IFS= read -r p; do
         rm -rf "$p/incremental" "$p/examples"
@@ -72,11 +72,11 @@ podar_cache() {
             done
             rm -rf "$p/build/$n"
             rm -f "$p/deps/lib${n//-/_}"-*
-        done <<< "$pacotes"
+        done <<< "$packages"
         # Alvo só nos executáveis: há teste daqui com o nome de crate de terceiros (`http`, `notify`, `windows`).
         while IFS= read -r n; do
             [[ -z "$n" ]] || rm -f "$p/deps/${n//-/_}"-*
-        done <<< "$alvos"
+        done <<< "$targets"
     done < <(perfis "$t")
 }
 
