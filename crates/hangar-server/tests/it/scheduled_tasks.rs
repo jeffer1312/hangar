@@ -24,13 +24,17 @@ impl Fixture {
         Self::surface(false).await
     }
     async fn surface(connect: bool) -> Self {
-        Self::build(connect, None).await
+        Self::build(connect, None, false).await
+    }
+    /// Com a lista de sessões vazia, sem consultar o multiplexador da máquina.
+    async fn without_sessions() -> Self {
+        Self::build(false, None, true).await
     }
     /// Com sessões vivas no runtime e a conversa atual de cada uma dita pela descoberta.
     async fn with_runtime(runtime: Arc<hangar_server::runtime::gateway::RuntimeRegistry>, conversation: &'static str) -> Self {
-        Self::build(false, Some((runtime, conversation))).await
+        Self::build(false, Some((runtime, conversation)), false).await
     }
-    async fn build(connect: bool, runtime: Option<(Arc<hangar_server::runtime::gateway::RuntimeRegistry>, &'static str)>) -> Self {
+    async fn build(connect: bool, runtime: Option<(Arc<hangar_server::runtime::gateway::RuntimeRegistry>, &'static str)>, empty_list: bool) -> Self {
         let home = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -54,6 +58,9 @@ impl Fixture {
             ]
             .into(),
         ));
+        if empty_list {
+            state.list = crate::fake::empty_list(home.path());
+        }
         if let Some((runtime, conversation)) = runtime {
             state.side.locate = Arc::new(CurrentConversation(conversation));
             assert!(state.state.runtime.set(runtime).is_ok());
@@ -422,21 +429,22 @@ async fn scheduled_routes_bind_the_current_life_instead_of_refusing_a_changed_on
 /// A sessão de destino renomeada some da lista pelo nome antigo, mas a execução a segue pela chave: o agente vem do registro.
 #[tokio::test]
 async fn scheduled_routes_ask_the_owner_when_the_paid_session_was_renamed() {
-    let directory = tempfile::tempdir().unwrap();
-    let registry = crate::session_write_input::registry().await;
-    crate::session_write_input::open_headless(&registry, directory.path(), "old-name", "written").await;
-    let fixture = Fixture::with_runtime(registry, "conversation").await;
-    let mut input = fixture.input();
-    input["target"] = json!({"kind":"session","name":"old-name"});
-    let response = fixture.request(reqwest::Method::POST, "", Some(input)).await;
+    let fixture = Fixture::without_sessions().await;
+    let home = fixture._home.path();
+    let response = fixture.request(reqwest::Method::POST, "", Some(fixture.input())).await;
     assert_eq!(response.status(), 201);
     let task: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-    let spec: hangar_server::session_open::SessionSpec = serde_json::from_value(json!({"version":1,"key":task["target"]["session_key"],"name":"new-name",
-        "cwd":fixture._home.path(),"provider":"opencode","surface":"terminal","account":{"kind":"default"},"account_source":"default","jev":false,
+    let id = task["id"].as_str().unwrap();
+    let key = "0123456789abcdef0123456789abcdef";
+    rusqlite::Connection::open(home.join(".hangar/scheduled-tasks.sqlite3")).unwrap()
+        .execute("UPDATE scheduled_tasks SET body = json_set(body, '$.target', json(?2)) WHERE id = ?1",
+            [id, json!({"kind":"session","name":"old-name","session_key":key}).to_string().as_str()]).unwrap();
+    let spec: hangar_server::session_open::SessionSpec = serde_json::from_value(json!({"version":1,"key":key,"name":"new-name",
+        "cwd":home,"provider":"opencode","surface":"terminal","account":{"kind":"default"},"account_source":"default","jev":false,
         "read_only":false,"created_at":100.0})).unwrap();
-    hangar_server::session_open::record::write(fixture._home.path(), &spec).unwrap();
+    hangar_server::session_open::record::write(home, &spec).unwrap();
     let body = json!({"enabled":true,"revision":task["revision"],"creator":"sessao"});
-    let response = fixture.request(reqwest::Method::PATCH, &format!("/{}/enabled", task["id"].as_str().unwrap()), Some(body)).await;
+    let response = fixture.request(reqwest::Method::PATCH, &format!("/{id}/enabled"), Some(body)).await;
     let status = response.status().as_u16();
     let refused: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
     assert_eq!((status, refused["detail"]["code"].as_str()), (409, Some("scheduled_paid_agent_unconfirmed")), "{refused}");
