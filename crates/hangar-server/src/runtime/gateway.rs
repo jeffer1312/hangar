@@ -1484,7 +1484,7 @@ impl RuntimeRegistry {
         if candidates.is_empty() {return;}
         let home=self.policy.codex_environment().home;
         static SETTINGS_UNREADABLE:std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let Ok(Some(settings))=tokio::task::spawn_blocking(move||crate::config_sync::runtime::main_claude_settings(&home)).await else {
+        let Ok(Some(settings))=tokio::task::spawn_blocking(move||super::claude_settings::main_claude_settings(&home)).await else {
             if !SETTINGS_UNREADABLE.swap(true,std::sync::atomic::Ordering::Relaxed) {
                 tracing::warn!("~/.claude/settings.json ilegível: a compactação da sessão parada espera ele voltar");
             }

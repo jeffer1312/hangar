@@ -1,6 +1,6 @@
 //! Runtime exclusivo do Claude terminal/sem terminal, do Codex sem terminal e do Codex com terminal adotado.
 pub use hangar_session_base::runtime::{
-    antigravity_sidecar, cano, claude_relaunch, claude_sidecar, codex_sidecar, forget_queue, launch_cwd, local_policy, moved_transcript,
+    antigravity_sidecar, cano, claude_relaunch, claude_settings, claude_sidecar, codex_sidecar, forget_queue, launch_cwd, local_policy, moved_transcript,
     opencode_sidecar, pool_records, process, protocol,
 };
 pub mod cano_reconnect;
