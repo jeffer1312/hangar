@@ -263,6 +263,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   versão do Expo) não vai por OTA: sobe `runtimeVersion` (`native-N`) no `mobile/app.json` e gera
   binário novo (iOS: `ios-dev.yml` Release + SideStore; Android: `eas build --profile preview`).
   Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`.
+- **O app Expo usa o TypeScript 7; o front e o core ficam no 6.** O `svelte-check` precisa da API JS que o 7 tirou. No lock da
+  raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
+  [Motivo](#typescript-7-no-app-expo-25122026).
 
 ### Navegador embutido
 
@@ -2750,3 +2753,14 @@ Decisão:
 - **Pendente:** o desktop nativo passa a pedir a página resumida, com a mesma aparência de hoje.
 - **Sem prova ainda.** Em aparelho: quantas páginas a conversa do Bun pede agora, a posição ao esconder e ao mostrar, o deslizar
   nas marcas dentro da lista e o TalkBack.
+
+## TypeScript 7 no app Expo (25/12/2026)
+
+- **Por quê.** O typecheck do app levava 43 s em média no TypeScript 6.0.3 (62 rodadas desde 07/12/2026). O 7 é o compilador nativo.
+- **Quem usa a API JS do pacote no app.** Só dois. O `@expo/require-utils` 57.0.7, que lê o `app.config.ts`, já trata a API nova
+  (`typescript/sync`, do 7.1 em diante). O Paraglide só a usa com `emitTsDeclarations`, que fica desligado.
+- **EAS, OTA e IPA.** Instalam pelo lock da raiz, onde o `@expo/require-utils` fica ao lado do TypeScript 6: a leitura do
+  `app.config.ts` não muda ali. Com o lock de `mobile/`, ela passa pelo 7.
+- **Saíram** o `ignoreDeprecations` (nenhuma opção antiga em uso) e o `--max-old-space-size` do script, que não vale para o binário nativo.
+- **`expo.install.exclude`.** A lista de versões do SDK 57 pede `~6.0.3`.
+- **Sem prova ainda.** O tempo e a memória do typecheck no 7.
