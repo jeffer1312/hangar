@@ -39,23 +39,42 @@ jobs:
         working-directory: mobile
         run: npm run i18n:compile
       # O Metro guarda cada módulo já transformado, com o conteúdo do arquivo na chave: só o que mudou é refeito. O que
-      # ele não vê (versão dos plugins do Babel, configuração) está no hash daqui, que o restore-keys também exige. A
-      # semana regrava o cache, senão cada arquivo editado depois da primeira gravação seria refeito em toda OTA.
+      # ele não vê está na chave daqui, que o restore-keys também exige: versão dos plugins do Babel, configuração e os
+      # `EXPO_PUBLIC_*` do EAS, que ficam gravados nos módulos. A semana regrava o cache, senão cada arquivo editado
+      # depois da primeira gravação seria refeito em toda OTA.
       - if: ${{ env.EXPO_TOKEN != '' }}
-        id: week
-        run: echo "value=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+        id: metro
+        working-directory: mobile
+        run: |
+          public=$(npx --yes eas-cli@latest env:exec preview "env | sed -n '/^EXPO_PUBLIC_/p' | sort | sha256sum | cut -c1-16" --non-interactive)
+          [[ "$public" =~ ^[0-9a-f]{16}$ ]] || { echo "::error::não consegui ler as variáveis do EAS para a chave do cache"; exit 1; }
+          echo "key=metro-v1-$RUNNER_OS-$FILES-$public-" >> "$GITHUB_OUTPUT"
+          echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+        env:
+          FILES: ${{ hashFiles('.node-version', 'package-lock.json', 'mobile/app.json', 'mobile/babel.config.js', 'mobile/metro.config.js') }}
       - if: ${{ env.EXPO_TOKEN != '' }}
         uses: actions/cache@v4
         with:
           path: /tmp/metro-cache
-          key: metro-v1-${{ runner.os }}-${{ hashFiles('.node-version', 'package-lock.json', 'mobile/app.json', 'mobile/babel.config.js', 'mobile/metro.config.js') }}-${{ steps.week.outputs.value }}
-          restore-keys: metro-v1-${{ runner.os }}-${{ hashFiles('.node-version', 'package-lock.json', 'mobile/app.json', 'mobile/babel.config.js', 'mobile/metro.config.js') }}-
-      - if: ${{ env.EXPO_TOKEN != '' }}
+          key: ${{ steps.metro.outputs.key }}${{ steps.metro.outputs.week }}
+          restore-keys: ${{ steps.metro.outputs.key }}
+      # Passo próprio porque o `eas update --environment` empacota sempre com `--clear`, que joga o cache fora. Os argumentos
+      # e o EXPO_NO_DOTENV são os que ele usaria.
+      - name: Empacotar
+        if: ${{ env.EXPO_TOKEN != '' }}
+        working-directory: mobile
+        env:
+          EXPO_NO_DOTENV: "1"
+        run: >-
+          npx --yes eas-cli@latest env:exec preview
+          "npx expo export --output-dir dist --source-maps --dump-assetmap --platform ios --platform android" --non-interactive
+      - name: Publicar
+        if: ${{ env.EXPO_TOKEN != '' }}
         working-directory: mobile
         env:
           MESSAGE: ${{ github.event.head_commit.message || 'manual' }}
         run: |
-          npx --yes eas-cli@latest update --channel preview --environment preview --platform all \
+          npx --yes eas-cli@latest update --channel preview --environment preview --platform all --skip-bundler --input-dir dist \
             --message "$(printf '%s' "$MESSAGE" | head -1 | cut -c1-80) (${GITHUB_SHA::9})" --non-interactive
       # Os .map do bundle são o que traduz a pilha do "Último erro" (Ajustes > Sobre).
       - if: ${{ env.EXPO_TOKEN != '' }}
