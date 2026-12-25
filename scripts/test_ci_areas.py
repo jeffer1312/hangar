@@ -134,6 +134,10 @@ class WorkflowAreas(unittest.TestCase):
         self.assertIn("hangar-accounts-service", selected)
         self.assertIn("hangar-server", selected)
 
+    def test_engine_environment_runs_the_launcher_that_reads_it(self):
+        selected = areas("crates/hangar-accounts-service/src/engines/environment.rs").get("rust_packages", "").split()
+        self.assertIn("hangar-terminal-launch", selected)
+
     def test_mobile_shards_only_full_suite(self):
         self.assertEqual(areas("mobile/src/app/index.tsx").get("mobile_full"), "false")
         self.assertEqual(areas("messages/en.json").get("mobile_full"), "true")

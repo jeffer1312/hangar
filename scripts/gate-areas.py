@@ -113,6 +113,7 @@ RUN_DEPENDENTS = {
 
 # Fixtures que os testes de outro crate também leem: a pasta e o crate que a lê além do dono.
 SHARED_FIXTURES = {
+    "crates/hangar-accounts-service/src/engines/environment.rs": "hangar-terminal-launch",
     "crates/hangar-server/src/orchestration/fixtures/": "hangar-accounts-service",
     "crates/hangar-server/tests/fixtures/search/": "hangar-search",
     "crates/hangar-server/tests/it/fixtures/usage_limit/": "hangar-limit-switch",
