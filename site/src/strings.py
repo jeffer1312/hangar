@@ -9,7 +9,7 @@ RELEASE_PAGE = "https://github.com/jeffer1312/hangar/releases/tag/native-latest"
 T = {
  'lang': ('pt-BR', 'en'),
  'new_badge': ('Novo', 'New'),
- 'new_phone': ('Hangar chegou na App Store e na Google Play', 'Hangar is on the App Store and Google Play'),
+ 'new_phone': ('Hangar na App Store e na Google Play', 'Now on the App Store and Google Play'),
  'dec_feat_p': ('Responda o agente, aprove comandos e acompanhe as sessões pelo iPhone.', 'Answer the agent, approve commands and follow your sessions from your iPhone.'),
  'cta_appstore': ('Baixar na App Store', 'Download on the App Store'),
  'cta_play': ('Baixar no Google Play', 'Get it on Google Play'),
