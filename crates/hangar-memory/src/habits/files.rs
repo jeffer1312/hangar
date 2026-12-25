@@ -61,6 +61,9 @@ pub struct Cursor {
     pub ts: f64,
     /// Eventos já lidos com a mesma hora de `ts`.
     pub ids: Vec<String>,
+    /// Na sessão filha, a conversa que a abriu: fica a mesma quando o pai fecha ou limpa a dele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -2081,6 +2081,22 @@ describe('CreateSessionSheet Codex', () => {
     } finally { await act(async () => root.unmount()); }
   });
 
+  it('nível que o modelo deixa de ter na atualização não vai no pedido', async () => {
+    calls.models.mockResolvedValueOnce({ kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus', efforts: ['low', 'xhigh'] }] })
+      .mockResolvedValue({ kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus', efforts: ['low', 'high'] }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await act(async () => button(container, 'Opus')!.click());
+      await openSettings(container);
+      await setReasoning(container, 'mobile_reasoning_extra');
+      await act(async () => button(container, 'native_voice_models_refresh')!.click());
+      await settle();
+      await send(container);
+      expect(calls.create.mock.calls[0][1]).toMatchObject({ model: 'opus', effort: null });
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it('modelo que some na atualização deixa de ir no pedido, com aviso', async () => {
     calls.models.mockResolvedValueOnce({ kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus' }, { id: 'sonnet', name: 'Sonnet' }] })
       .mockResolvedValue({ kind: 'claude', reduced: false, models: [{ id: 'sonnet', name: 'Sonnet' }] });

@@ -1,5 +1,5 @@
 import * as m from '@hangar/core/src/paraglide/messages';
-import type { StatusFields } from '@hangar/core';
+import { EFFORT_LEVELS, effortLevels, type ModelOption, type StatusFields } from '@hangar/core';
 
 // Escolha otimista da linha do composer: vale até a statusline confirmar (modelo) ou para sempre
 // (nível, que não tem leitura de volta confiável).
@@ -31,20 +31,21 @@ export function reconcileChosen(
   return chosen;
 }
 
-// haiku não usa esforço (picker responde "Effort not supported")
+// Palpite pelo nome, para quando o servidor não diz os níveis do modelo.
 export function semEsforco(model: string | null | undefined): boolean {
   return !!model && model.toLowerCase().includes('haiku');
 }
 
-const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'];
+/** Níveis do Claude numa sessão aberta: `levels` são os que o catálogo dá ao modelo; sem eles, o palpite pelo nome.
+ *  `ultracode` só existe no `/effort` do terminal, nos modelos que chegam ao xhigh. */
+export function claudeEfforts(model: string | null | undefined, levels?: readonly string[], headless = false): string[] {
+  const known = levels ?? (semEsforco(model) ? [] : model?.toLowerCase().includes('sonnet') ? ['low', 'medium', 'high', 'max'] : EFFORT_LEVELS.claude);
+  return known.includes('xhigh') && !headless ? [...known, 'ultracode'] : [...known];
+}
 
-// Níveis que o picker do Claude oferece por modelo (medição em backend/app/model_picker.py):
-// Sonnet tem só quatro, Haiku nenhum. Modelo desconhecido recebe a lista inteira, como antes.
-// ponytail: casa pelo nome; trocar pela lista lida do picker quando o backend expuser uma.
-export function claudeEfforts(model: string | null | undefined): string[] {
-  if (semEsforco(model)) return [];
-  if (model?.toLowerCase().includes('sonnet')) return ['low', 'medium', 'high', 'max'];
-  return CLAUDE_EFFORTS;
+/** Níveis do modelo escolhido fora de uma sessão aberta: conversa nova e troca de agente. */
+export function modelEfforts(provider: string, models: readonly ModelOption[], model: string): readonly string[] {
+  return provider === 'claude' && semEsforco(model) && !models.find((it) => it.id === model)?.efforts ? [] : effortLevels(provider, models, model);
 }
 
 export function effortLabel(level: string): string {

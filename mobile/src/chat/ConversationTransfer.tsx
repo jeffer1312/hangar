@@ -3,7 +3,6 @@ import { ActivityIndicator, Alert, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   credentialLimitSwitchHarness,
-  effortLevels,
   fetchSessionsForServer,
   getCredentialsForServer,
   getProvidersForServer,
@@ -19,7 +18,7 @@ import {
   type TransferHarness,
 } from '@hangar/core';
 import { SettingsList } from '../ui/SettingsList';
-import { effortLabel, semEsforco } from '../features/pills/pills';
+import { effortLabel, modelEfforts } from '../features/pills/pills';
 import { OpenCodeModelList } from '../features/pills/OpenCodeModelList';
 import { toast } from '../ui/Toast';
 import { SessionAccountCard } from './SessionAccountCard';
@@ -195,11 +194,7 @@ export function ConversationTransfer({
   const models = catalog.account === chosen?.credential.id ? catalog.models : [];
   const openCodeRows = useMemo(() => catalog.models.map(row => openCodeModelRow(row, row.id === model)), [catalog.models, model]);
   const selectedModel = chosen ? models.find(row => modelKey(chosen.harness, row) === model) : undefined;
-  const efforts = chosen?.harness === 'claude' && semEsforco(model)
-    ? []
-    : chosen
-      ? effortLevels(chosen.harness, models, model)
-      : [];
+  const efforts = chosen ? modelEfforts(chosen.harness, models, model) : [];
   const scheduleWhenIdle = !idle;
   const ready = !!chosen
     && isEligibleLogin(chosen)

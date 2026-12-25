@@ -165,7 +165,7 @@ pub fn valid_model_of(provider: AgentProvider, model: &str) -> bool {
     opencode_name(model) && model.split_once('/').is_some_and(|(owner, id)| !owner.is_empty() && !id.is_empty())
 }
 static CODEX_EFFORT_OK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[a-z]{2,32}\z").unwrap());
-const EFFORT_CLAUDE: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+pub(crate) const EFFORT_CLAUDE: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_PI: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /// `tmux` troca `.` por `_`, e o Rust já recusa nome maior que isso ao reabrir.
 const NAME_MAX: usize = 64;

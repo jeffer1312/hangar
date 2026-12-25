@@ -1066,7 +1066,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   por máquina, em `memory/habits/` (fora da réplica, do Sonho e do export). Só sai o corte: mensagem do dono, começo do
   comando e do erro, mascarados; resultado que deu certo, conteúdo gravado (patch, heredoc, `python -c`), recado de outra sessão e texto de
   tarefa agendada nunca saem. Hábito com 0,7 ou
-  mais entra na abertura com o gatilho, até seis, no mesmo teto dela. Skill só é gravada depois de o dono ver o rascunho,
+  mais entra na abertura com o gatilho, até seis, no mesmo teto dela. Só chega a 0,7 com três conversas distintas (duas, se a
+  pessoa disse nas duas; nenhuma, se ela mandou valer); as filhas contam com a conversa
+  que as abriu, guardada na posição de leitura; padrão com ticket ou caminho temporário de verdade não é gravado. Skill só é gravada depois de o dono ver o rascunho,
   e nunca troca uma existente. [Motivo](#hábitos-aprendidos-com-o-que-se-repete-24122026).
 - **O sonho da memória é do Rust (`hangar-dream` + `dream/` no `hangar-memory-service`); uma máquina sonha por
   todas.** Ela é a `machine` de `~/.hangar/dream/config.json`, que guarda a chave e nunca entra na
@@ -10864,6 +10866,9 @@ confiança 0,7 e até seis por conversa. O código do Hangar é próprio. O que 
   para cerca de 9 milhões. O que se perde: hábito que só aparece no conteúdo do código.
 - **O modelo cita linhas em vez de dar a confiança.** No ECC é ele quem escreve a contagem e a nota no arquivo.
 - **A confiança cai.** A queda por discordância e por semana sem uso está na documentação do ECC, mas não no código dele.
+- **Vale com conversas distintas, não só com repetição.** A regra do ECC é só a contagem (o exemplo dele é "observado 8 vezes numa
+  sessão"). Em 53 minutos de uso real, 3 dos 8 hábitos que valiam vinham de uma conversa só, um deles um script temporário
+  repetido 12 vezes, e quase nenhum vinha do que a pessoa disse.
 - **O gatilho vai junto na entrega.** O ECC manda só a ação, que sem a situação vale para qualquer hora.
 - **Leitura do transcript, sem hook por ferramenta.** Serve aos outros agentes e não custa um processo a cada chamada.
 

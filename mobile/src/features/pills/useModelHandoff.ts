@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { effortLevels, handoffAccount, providerName, transferConversation, type AgentAccount, type AgentPending, type PickerRow, type Provider, type Server } from '@hangar/core';
+import { handoffAccount, providerName, transferConversation, type AgentAccount, type AgentPending, type PickerRow, type Provider, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { AccountSession } from '../../chat/sessionAccountOptions';
 import { toast } from '../../ui/Toast';
-import { semEsforco } from './pills';
+import { modelEfforts } from './pills';
 
 /** Levar a conversa para um modelo de outro agente: a escolha espera a confirmação, e o servidor troca quando o turno acaba. */
 export function useModelHandoff({ server, session, accounts, failed, onDone }: {
@@ -26,8 +26,9 @@ export function useModelHandoff({ server, session, accounts, failed, onDone }: {
 
   const account = pending ? handoffAccount(accounts, pending.agent, pending.id, failed) : null;
   const model = pending && account?.models.find((it) => it.id === pending.id);
-  const levels = !pending || !model || (pending.agent === 'claude' && semEsforco(model.id)) ? []
-    : effortLevels(pending.agent, [{ id: model.id, efforts: model.efforts }], model.id);
+  // A lista vazia não vem na resposta: se outro modelo da conta traz níveis, o que não traz é modelo sem eles.
+  const silent = !account?.models.some((it) => it.efforts?.length);
+  const levels = !pending || !model ? [] : modelEfforts(pending.agent, [silent ? model : { ...model, efforts: model.efforts ?? [] }], model.id);
 
   // A conta de destino pode mudar entre uma leitura e outra, e com ela os níveis.
   const effort = levels.includes(chosenEffort) ? chosenEffort : '';

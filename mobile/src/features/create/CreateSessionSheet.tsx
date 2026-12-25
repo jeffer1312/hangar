@@ -12,8 +12,8 @@ import { getArchivePorCwd, getCodexAccountsForServer, defaultCodexAccount, getAn
   PrewarmReserve, prewarmSessionForServer, releasePrewarmForServer, getHistory, getRootsForServer, pickFolderRoot,
   isOwnMachine, ownUpdatableServers, placementSuggestionFor, placementRuleOfferFor, placementElsewhereBody,
   type PlacementRuleOffer, type PlacementSuggestion } from '@hangar/core';
-import { basename, ctxWindow, providerName, contaComFolga, cotaDaConta, cotaParada, janelaEsgotada, motivoCotaAntiga, resumoCota, CLAUDE_PERMISSION_MODES, EFFORT_LEVELS,
-  CREATE_SESSION_PROVIDERS, KIMI_OPEN_PERMISSION_MODES, canChooseSurface, permissionModes, effortLevels, contextRefsPlainText, machineLabel, serverColor, tagHex } from '@hangar/core';
+import { basename, ctxWindow, providerName, contaComFolga, cotaDaConta, cotaParada, janelaEsgotada, motivoCotaAntiga, resumoCota, CLAUDE_PERMISSION_MODES,
+  CREATE_SESSION_PROVIDERS, KIMI_OPEN_PERMISSION_MODES, canChooseSurface, permissionModes, contextRefsPlainText, machineLabel, serverColor, tagHex } from '@hangar/core';
 import type { AccountBadge } from '@hangar/core';
 import { useShallow } from 'zustand/react/shallow';
 import { useSessions } from '../../stores/sessions';
@@ -29,7 +29,7 @@ import { antigravityAccountLabel } from '../accounts/antigravity';
 import { AgyExtraHint, antigravityAccountActions } from './AgyAccountChoice';
 import { TourAnchor, useTourAnchor } from '../tour/TourAnchor';
 import { FirstChatTutorial } from '../tutorials/FirstChatTutorial';
-import { semEsforco } from '../pills/pills';
+import { modelEfforts } from '../pills/pills';
 import { SettingsList } from '../../ui/SettingsList';
 import { OpenCodeModelList } from '../pills/OpenCodeModelList';
 import { ensureAgentModels, useAgentModels } from '../../stores/agentModels';
@@ -354,7 +354,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const agyExtra = provider === 'antigravity' && contaAgy?.padrao === false;
   // A sugerida sai se a pessoa pedir o terminal; só a escolhida à mão prende o modo.
   const agyLocked = agyExtra && agyPick === agyAccount;
-  const esforcosDoModelo = (value: string) => effortLevels('codex', modelos, value);
+  const esforcosDoModelo = (value: string) => modelEfforts(provider, modelos, value);
   const effortByModel = provider === 'codex' || provider === 'opencode';
   const selectedModel = modelos.find((model) => valorModelo(model) === modelo || model.id === modelo);
   const defaultModel = modelos.find((md) => md.id === catalogDefault || valorModelo(md) === catalogDefault)
@@ -362,8 +362,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const displayModel = modelo ? selectedModel : defaultModel;
   // Os níveis são do modelo: no "Padrão", os do modelo que ele abre, e escolher um fixa esse modelo.
   const effortModel = modelo || (defaultModel && defaultModel.id !== 'default' ? valorModelo(defaultModel) : '');
-  const niveisEsforco = effortByModel ? esforcosDoModelo(effortModel)
-    : provider === 'claude' && semEsforco(modelo) ? [] : (EFFORT_LEVELS[provider] ?? []);
+  const niveisEsforco = esforcosDoModelo(effortByModel ? effortModel : modelo);
   const codexFastModel = selectedModel ?? displayModel;
   const fastVisible = provider === 'codex' || (provider === 'claude' && !!engine && catalogFast);
   const fastOffered = provider === 'codex'
@@ -689,9 +688,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       if (found) setModelo(found.alias === model ? valorModelo(found) : model);
       setMissingModel(found ? '' : awaitedModel.current);
       if (found) awaitedModel.current = '';
-      const levels = provider === 'codex' || provider === 'opencode' ? found?.efforts ?? []
-        : provider === 'claude' && semEsforco(model) ? [] : EFFORT_LEVELS[provider] ?? [];
-      if (effort && levels.includes(effort)) setEsforco(effort);
+      // O nível salvo é do modelo salvo: sem o modelo, sai com ele.
+      const levels = model && !found ? [] : modelEfforts(provider, models, found ? valorModelo(found) : '');
+      setEsforco(levels.includes(effort) ? effort : '');
     };
     const query = [active, provider, catalogEngine, catalogConfig, catalogAccount, controller.signal] as const;
     // Vale até a lista chegar ou o destino mudar: a repetição automática ainda é a atualização pedida.
@@ -974,7 +973,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     providerTouched.current = true;
     setProvidersError('');
     let effort = esforco;
-    if ((effortByModel && !esforcosDoModelo(v).includes(esforco)) || (provider === 'claude' && semEsforco(v))) effort = '';
+    if (!esforcosDoModelo(v).includes(esforco)) effort = '';
     desired.current = { model: v, effort };
     setModelo(v);
     setEsforco(effort);
