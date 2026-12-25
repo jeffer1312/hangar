@@ -1114,7 +1114,7 @@ impl RuntimeRegistry {
         if let Some(sid)=resume.filter(|sid|*sid!=current.sid) {
             let (home,sid)=(self.codex_environment().home,sid.to_owned());
             let (settings, archived)=tokio::task::spawn_blocking(move||(
-                crate::claude_customizations::stored(&home,&sid),
+                crate::claude_customizations::saved::stored(&home,&sid),
                 crate::session_open::record::archived_claude(&home,&sid),
             )).await.map_err(|_|ReopenFailure::refused(refused("claude_customizations_read_failed","as escolhas da conversa não puderam ser lidas")))?;
             current.settings=settings.map_err(|(code,detail)|ReopenFailure::refused(refused(code,detail)))?;

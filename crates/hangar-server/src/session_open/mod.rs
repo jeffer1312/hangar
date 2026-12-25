@@ -21,19 +21,7 @@ pub mod local;
 pub mod open;
 pub mod opencode;
 pub mod orphans;
-/// Reúne as regras que o servidor usa na abertura e em seus demais fluxos.
-pub mod resolve {
-    pub use hangar_session_open_policy::{
-        CodexCatalogError, CodexLogin, CreatorFacts, OpenCaller, OpenFacts, ProviderCatalog, Resolved,
-        ServerDefaults, choose_provider, resolve_open,
-    };
-
-    pub(crate) use hangar_session_open_policy::{
-        creator_codex_mode, creator_mode, fit_name, folder_pattern, valid_model,
-    };
-    #[cfg(test)]
-    pub(crate) use hangar_session_open_policy::folder_base;
-}
+pub mod resolve;
 pub mod restore;
 pub mod restore_snapshot;
 pub mod server;

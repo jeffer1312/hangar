@@ -106,7 +106,7 @@ impl OpenHost for LocalHost {
     // O comando local só abre sessão com terminal.
     fn wake(&self, _spec: &super::SessionSpec) {}
     /// As reservas são do servidor; fora dele não há nenhuma.
-    fn prewarm(&self) -> Option<&crate::prewarm::Store> { None }
+    fn prewarm(&self) -> Option<&crate::prewarm::store::Store> { None }
     // Com o servidor parado a abertura não conta.
     fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry> { None }
     // Sem o servidor não há lista: o comando local não retoma conversa.

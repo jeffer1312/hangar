@@ -77,7 +77,7 @@ pub trait OpenHost: Send + Sync {
     /// O terminal da sessão do OpenCode recém-criada; o erro é a frase para os avisos da criação.
     fn opencode_terminal<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
     /// As reservas pré-aquecidas deste servidor; `None` onde não há (comando de terminal, harness).
-    fn prewarm(&self) -> Option<&crate::prewarm::Store>;
+    fn prewarm(&self) -> Option<&crate::prewarm::store::Store>;
     /// A telemetria do servidor, só quando conta; `None` no comando de terminal e no harness.
     fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry>;
     /// Vida da sessão recém-aberta capturada antes de soltar o `NameClaim`.

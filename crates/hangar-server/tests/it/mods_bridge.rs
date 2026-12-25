@@ -3,9 +3,10 @@ use crate::fake;
 use std::sync::Arc;
 
 use fake::*;
-use hangar_server::mods::bridge::{mint, mint_keyed, note_unknown_key};
+use hangar_server::mods::bridge::note_unknown_key;
 use hangar_server::mods::model::*;
 use hangar_server::mods::state::*;
+use hangar_server::mods::token::{mint, mint_keyed};
 use serde_json::{Value, json};
 
 #[test]

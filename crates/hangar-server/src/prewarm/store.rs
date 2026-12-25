@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Launcher, Planned, Processes};
+use super::plan::{Launcher, Planned, Processes};
 use crate::accounts::AccountKey;
 use crate::runtime::process::Cano;
 use crate::session_open::open::NameClaim;
@@ -186,7 +186,7 @@ impl Store {
     /// O do servidor: recibos em `<hangar>/prewarm`, cano em `<hangar>/claude-headless`, diário exportável.
     pub fn server(hangar_dir: &Path) -> Self {
         let diary: Diary = Arc::new(|event| { crate::diag::record(crate::diag::diary_dir(), vec![event], "prewarm"); });
-        Self::new(hangar_dir.join("prewarm"), hangar_dir.join("claude-headless"), Arc::new(super::RealProcesses), diary)
+        Self::new(hangar_dir.join("prewarm"), hangar_dir.join("claude-headless"), Arc::new(super::plan::RealProcesses), diary)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> { self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
@@ -234,9 +234,9 @@ impl Store {
         // O SessionStart da reserva acontece antes do sidecar, sem identidade para ler o índice.
         if self.memory_beta() {
             self.release_client(client_id, "memoria").await;
-            return Err(super::unsupported("memória privada"));
+            return Err(super::plan::unsupported("memória privada"));
         }
-        if let Err(error) = super::scope(request) {
+        if let Err(error) = super::plan::scope(request) {
             // A tela saiu do escopo: a reserva que ela tinha não serve mais.
             self.release_client(client_id, "fora_do_escopo").await;
             return Err(error);
@@ -293,7 +293,7 @@ impl Store {
                         reserve.renewed = (self.clock)();
                         reserve.asked = request.clone();
                         // O mesmo processo com o pedido novo: a adoção compara com o spec e as escolhas deste plano.
-                        reserve.spec = super::adoption_spec(&planned.spec);
+                        reserve.spec = super::plan::adoption_spec(&planned.spec);
                         reserve.previous_non_plan = planned.previous_non_plan;
                         reserve.settings = planned.settings;
                         return Ok(Ticket { id, fingerprint, name });
@@ -318,7 +318,7 @@ impl Store {
         let result = self.start(launcher, planned, request, client_id, claim).await;
         self.lock().pending.remove(&name);
         if let Err(error) = &result {
-            (self.diary)(super::diary_event(&name, "descartada", error.code.unwrap_or("falhou")));
+            (self.diary)(super::plan::diary_event(&name, "descartada", error.code.unwrap_or("falhou")));
             return result;
         }
         self.enforce_limit().await;
@@ -328,11 +328,11 @@ impl Store {
     async fn start(&self, launcher: &dyn Launcher, planned: Planned, request: &SessionOpenRequest, client_id: &str, claim: NameClaim)
         -> Result<Ticket, OpenError> {
         if planned.launch.env.contains_key(hangar_terminal_launch::MEMORY_BETA_ENV) {
-            return Err(super::unsupported("memória privada"));
+            return Err(super::plan::unsupported("memória privada"));
         }
         let spawned = launcher.spawn(&planned, &self.sidecar_dir).await?;
         let Planned { spec, session_id, fingerprint, config_dir, account, previous_non_plan, settings, .. } = planned;
-        let adoption = super::adoption_spec(&spec);
+        let adoption = super::plan::adoption_spec(&spec);
         let mut kept = spawned.cano.clone();
         kept.token.clear();
         let receipt = Receipt { key: spec.key.clone(), session_id: session_id.clone(), name: spec.name.clone(), cwd: spec.cwd.clone(),
@@ -356,7 +356,7 @@ impl Store {
         self.lock().reserves.insert(ticket.id.clone(), reserve);
         // Só agora: a exclusão da conta, que espera esta guarda, acha a reserva no `Store`.
         drop(spawned.guard);
-        (self.diary)(super::diary_event(&spec.name, "reservada", "nova"));
+        (self.diary)(super::plan::diary_event(&spec.name, "reservada", "nova"));
         Ok(ticket)
     }
 
@@ -439,7 +439,7 @@ impl Store {
         if let Ok(Err(error)) = tokio::task::spawn_blocking(move || remove(&path)).await {
             tracing::warn!(kind = ?error.kind(), "recibo da reserva adotada ficou");
         }
-        (self.diary)(super::diary_event(name, "adotada", "abertura"));
+        (self.diary)(super::plan::diary_event(name, "adotada", "abertura"));
     }
 
     /// A reserva tirada que a adoção recusou (impressão, login, configuração, processo morto).
@@ -514,7 +514,7 @@ impl Store {
                     if let Err(error) = tokio::task::spawn_blocking(move || remove_traces(&config_dir, &cwd, &session_id, &path, &customizations)).await {
                         tracing::warn!(%error, "prewarm: limpeza dos rastros caiu");
                     }
-                    (self.diary)(super::diary_event(&name, "descartada", "sobra_da_subida"));
+                    (self.diary)(super::plan::diary_event(&name, "descartada", "sobra_da_subida"));
                     cleaned += 1;
                 }
                 Err(code) => tracing::warn!(code, "processo de reserva que sobrou não foi encerrado; recibo conservado"),
@@ -544,7 +544,7 @@ impl Cleaner {
                 format!("{motivo}; processo_vivo:{code}")
             }
         };
-        (self.diary)(super::diary_event(&name, etapa, &motivo));
+        (self.diary)(super::plan::diary_event(&name, etapa, &motivo));
     }
 }
 
@@ -573,7 +573,7 @@ pub(crate) fn remove_traces(config_dir: &Path, cwd: &str, session_id: &str, rece
     // A conversa que fica guarda as escolhas dela (a retomada as lê).
     if !keep {
         paths.push(jsonl);
-        paths.extend(crate::claude_customizations::record_path(customizations, session_id));
+        paths.extend(crate::claude_customizations::saved::record_path(customizations, session_id));
     }
     paths.push(receipt.to_owned());
     for path in paths {

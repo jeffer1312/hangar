@@ -92,7 +92,7 @@ pub fn jev_pairs(on: bool, runtime: &Value, proxy: Option<&hangar_jev_aux_usage:
     for key in ["TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL"] {
         if let Some(value) = destination.get(key) { out.push((key.into(), value.clone())); }
     }
-    out.extend(crate::jev_aux::session_env(runtime, proxy));
+    out.extend(crate::jev_aux::session::session_env(runtime, proxy));
     if let Some(command) = text("jev_texto_cmd") { out.push(("JEV_TEXTO_CMD".into(), command)); }
     out
 }
@@ -212,7 +212,7 @@ pub fn pane(spec: &SessionSpec, sid: &str, ctx: &ClaudeContext) -> PaneSpec {
     env.extend(hangar_terminal_launch::memory_pairs(ctx.memory_beta, |name| ctx.server_env.get(name).map(String::as_str)));
     if let Some(bridge) = ctx.bridge.filter(|_| hooks && !ctx.plugin_roots.is_empty()) {
         env.push(("HANGAR_PLUGIN_URL".into(), format!("http://127.0.0.1:{}/api/plugin", bridge.port)));
-        env.push(("HANGAR_PLUGIN_TOKEN".into(), crate::mods::bridge::mint_keyed(&bridge.secret, &spec.name, ctx.bridge_key)));
+        env.push(("HANGAR_PLUGIN_TOKEN".into(), crate::mods::token::mint_keyed(&bridge.secret, &spec.name, ctx.bridge_key)));
     }
     if let Some(model) = &spec.subagent_model { env.push(("CLAUDE_CODE_SUBAGENT_MODEL".into(), model.clone())); }
     if spec.code_mode { env.push((CODE_MODE_ENV.into(), "1".into())); }

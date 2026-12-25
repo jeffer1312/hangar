@@ -487,7 +487,7 @@ pub(super) fn sidecar_service(provider:&str,dir:&std::path::Path,name:&str,key:&
     if provider == "opencode" { return super::opencode_sidecar::patch(dir,name,key,payload,view); }
     match (provider == "claude",kind == "session.clear_cano") {
         (true,true)=>super::claude_sidecar::clear_cano(dir,name,key,payload),
-        (true,false)=>super::claude_sidecar::patch(dir,name,key,payload,view,crate::claude_customizations::remember),
+        (true,false)=>super::claude_sidecar::patch(dir,name,key,payload,view,crate::claude_customizations::saved::remember),
         (false,true)=>super::codex_sidecar::clear_cano(dir,name,key,payload),
         (false,false)=>super::codex_sidecar::patch_headless(dir,name,key,payload,view),
     }
@@ -3100,7 +3100,7 @@ impl RuntimeRegistry {
         next.metadata=saved["metadata"].clone();next.metadata["lifecycle_pending"]=json!(false);
         // Plugins e skills escolhidos seguem a conversa nova; sem isso, reabri-la viria com tudo ligado.
         let (sid,settings)=(next_sid.to_owned(),next.metadata["claude_settings"].clone());
-        if let Err(code)=tokio::task::spawn_blocking(move||crate::claude_customizations::remember(&sid,&settings).map_err(|(code,_)|code)).await.map_err(|_|"claude_customizations_failed").and_then(|r|r) {
+        if let Err(code)=tokio::task::spawn_blocking(move||crate::claude_customizations::saved::remember(&sid,&settings).map_err(|(code,_)|code)).await.map_err(|_|"claude_customizations_failed").and_then(|r|r) {
             tracing::warn!(key=%target.key,session=%target.name,code,"escolhas da conversa não passaram à conversa nova do /clear");
         }
         next.transcript=target.transcript.with_file_name(format!("{next_sid}.jsonl"));

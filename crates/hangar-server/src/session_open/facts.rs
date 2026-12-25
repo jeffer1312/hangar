@@ -399,11 +399,11 @@ impl OpenFacts for LocalFacts {
     }
 
     fn saved_defaults(&self, provider: AgentProvider, engine: &str, engine_account: &str) -> Result<Option<crate::session_defaults::Defaults>, String> {
-        crate::session_defaults::saved(&self.env().home, provider.name(), engine, engine_account).map_err(|error| error.to_string())
+        crate::session_defaults::store::saved(&self.env().home, provider.name(), engine, engine_account).map_err(|error| error.to_string())
     }
 
     fn session_options(&self) -> Result<Option<crate::session_defaults::SessionOptions>, String> {
-        crate::session_defaults::options(&self.env().home).map_err(|error| error.to_string())
+        crate::session_defaults::store::options(&self.env().home).map_err(|error| error.to_string())
     }
 
     fn codex_logins(&self) -> Result<Vec<CodexLogin>, OpenError> {

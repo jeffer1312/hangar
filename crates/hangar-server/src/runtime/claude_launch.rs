@@ -198,7 +198,7 @@ pub fn plan(spec: &SessionSpec, meta: &Value, ctx: &Context) -> Result<Launch, R
     // A chave da sessão vai no token: é por ela que a ponte acha a sessão, também depois de renomear.
     if let Some(bridge) = ctx.bridge.filter(|_| hooks && !plugin_roots.is_empty()) {
         env.insert("HANGAR_PLUGIN_URL".into(), format!("http://127.0.0.1:{}/api/plugin", bridge.port));
-        env.insert("HANGAR_PLUGIN_TOKEN".into(), crate::mods::bridge::mint_keyed(&bridge.secret, &spec.name, key));
+        env.insert("HANGAR_PLUGIN_TOKEN".into(), crate::mods::token::mint_keyed(&bridge.secret, &spec.name, key));
     }
     env.insert("CP_SESSION_KEY".into(), key.clone());
     env.insert("HANGAR_CANO_KEY".into(), key.clone());

@@ -5,3 +5,4 @@ pub mod bridge;
 pub(crate) mod http;
 pub mod routes;
 pub mod terminal;
+pub mod token;

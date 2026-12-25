@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::open::NameClaim;
 use super::{OpenError, SessionOpenRequest, SessionSpec};
-use crate::prewarm::{Reserve, Store};
+use crate::prewarm::store::{Reserve, Store};
 
 /// A reserva tirada para uma abertura e o resultado dela (`adotada` ou `descartada:<motivo>`).
 pub struct Adopting {
@@ -28,10 +28,10 @@ impl Adopting {
     /// a pedir o nome da reserva.
     pub async fn take(store: Arc<Store>, id: &str, request: &mut SessionOpenRequest) -> Self {
         let started = Instant::now();
-        let reserve = match id.strip_prefix(crate::prewarm::CLIENT_PREFIX) {
+        let reserve = match id.strip_prefix(crate::prewarm::plan::CLIENT_PREFIX) {
             Some(client_id) => {
                 // Worktree, terminal, motor etc.: não espera subida em voo que nunca serviria para este pedido.
-                if crate::prewarm::adoptable(request).is_err() {
+                if crate::prewarm::plan::adoptable(request).is_err() {
                     return Self { reserve: None, store, claim: None, outcome: Some("descartada:fora_do_escopo".into()), started };
                 }
                 store.take_client(client_id).await
@@ -44,7 +44,7 @@ impl Adopting {
             return adopting;
         };
         // Worktree, terminal, motor etc.: a reserva nunca é o processo dessa abertura.
-        if crate::prewarm::adoptable(request).is_err() {
+        if crate::prewarm::plan::adoptable(request).is_err() {
             adopting.discard("fora_do_escopo").await;
             return adopting;
         }
@@ -70,7 +70,7 @@ impl Adopting {
     /// diferente descarta. O resto do lançamento (ambiente do servidor, conta) fica com o `confirm`.
     pub async fn compare(&mut self, resolved: &super::Resolved) {
         let Some(reserve) = &self.reserve else { return };
-        if crate::prewarm::adoption_spec(&resolved.spec) != reserve.spec || resolved.previous_non_plan != reserve.previous_non_plan {
+        if crate::prewarm::plan::adoption_spec(&resolved.spec) != reserve.spec || resolved.previous_non_plan != reserve.previous_non_plan {
             self.discard("impressao").await;
         }
     }

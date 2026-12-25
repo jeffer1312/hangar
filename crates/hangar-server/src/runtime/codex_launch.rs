@@ -92,7 +92,7 @@ pub fn jev_env(on:bool,config:&Value,proxy:Option<&hangar_jev_aux_usage::ProxyAc
         let (endpoint,model) = jev_destination(&key,&text("jev_endpoint").unwrap_or_default(),&text("jev_model").unwrap_or_default());
         env.extend([("TYPESAFE_API_KEY".to_owned(),key),("JEV_ENDPOINT".to_owned(),endpoint),("JEV_MODEL".to_owned(),model)]);
     }
-    env.extend(crate::jev_aux::session_env(config,proxy));
+    env.extend(crate::jev_aux::session::session_env(config,proxy));
     if let Some(command) = text("jev_texto_cmd") { env.insert("JEV_TEXTO_CMD".to_owned(),command); }
     env
 }
