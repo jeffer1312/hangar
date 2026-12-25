@@ -2603,7 +2603,9 @@ impl Hangar {
         let remove = div().flex().flex_col().items_end().gap(px(6.))
             .when_some(remove_error, |el, error| el.child(div().id("machines-remove-error").role(Role::Alert)
                 .text_size(px(12.5)).text_color(theme::danger_text()).child(error)))
+            // Antes de cada endereço dizer de quem é, o segundo endereço desta máquina passaria por outra e ficaria salvo.
             .child(Button::new("machines-remove").ghost().small().label(tr("machines_remove_here")).text_color(theme::danger())
+                .disabled(m.ids_pending > 0)
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_leave(Leave::Remove, window, cx))));
 
         let (summary, light) = self.reach_summary();
