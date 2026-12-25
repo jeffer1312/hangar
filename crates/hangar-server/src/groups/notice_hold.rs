@@ -121,7 +121,7 @@ pub(crate) async fn hold(st: &AppState, name: &str, text: &str, automatic: bool,
     if text.trim_start().starts_with('/') || !is_notice(name, text, automatic, declared) { return None; }
     let Ok(Ok(Some(row))) = tokio::time::timeout(crate::locate::LOCATE_TIMEOUT, st.list.find_row(name)).await else { return None };
     // Na orquestração cada papel anda pelo recado que recebe.
-    if crate::list::reply::orq_role(&row, &crate::list::reply::current_orq_groups(st)) { return None; }
+    if crate::list::reply::orq_role(&row, &crate::list::hub::current_orq_groups(st)) { return None; }
     let held = Held::notice(text, automatic, counted, &row, wall_now());
     let (dir, to, id) = (st.hangar_dir.clone(), name.to_owned(), held.id.clone());
     if let Err(error) = blocking(move || child_hold::park(&dir, &to, held, true)).await {

@@ -20,9 +20,7 @@ use crate::routes::AppState;
 mod host;
 pub(crate) mod terminal;
 pub(crate) use hangar_telemetry_marks::{
-    count_message_accepted, installed, message_epoch, report_health, speed_attached, speed_awaits_ready, speed_delivered, speed_forget,
-    speed_knows, speed_launched, speed_needs_profile, speed_opened, speed_ready, speed_ready_seen, speed_replied, speed_replied_seen,
-    speed_steps, speed_touch, speed_untouch, speed_unwatch, speed_watch, update_check, uptime,
+    count_message_accepted, installed, message_epoch, report_health, speed_knows, speed_needs_profile, speed_touch, speed_untouch, update_check, uptime,
 };
 #[cfg(test)]
 pub(crate) use hangar_telemetry_marks::{counted, installed_for_test, test_telemetry};
@@ -482,9 +480,9 @@ fn known_warn(code: &str) -> Option<&'static str> { hangar_telemetry::events::WA
 
 /// O módulo de topo do servidor (`hangar_server::plugin::routes` → `plugin`) ou o crate sem o prefixo.
 fn warn_module(target: &str) -> Code {
-    // Crate que leva vários módulos do servidor (memória com o Sonho e as chaves, base da sessão, contas, preparo dos agentes): vale o de dentro.
+    // Crate que leva vários módulos do servidor (memória com o Sonho e as chaves, base da sessão, contas, preparo dos agentes, runtime): vale o de dentro.
     let module = ["hangar_server::", "hangar_memory_service::", "hangar_session_base::", "hangar_accounts_service::",
-        "hangar_harness_setup::"].iter().find_map(|root| target.strip_prefix(root)).map_or_else(
+        "hangar_harness_setup::", "hangar_runtime::"].iter().find_map(|root| target.strip_prefix(root)).map_or_else(
         || target.split("::").next().unwrap_or(target).strip_prefix("hangar_").unwrap_or(target),
         |rest| rest.split("::").next().unwrap_or(rest));
     // Recurso que saiu do servidor (`memory_service`, `vault_host`) continua contado com o nome de antes.
@@ -584,8 +582,8 @@ mod tests {
                 if lead && rest[code.len()..].starts_with('"') && code.len() <= 64 && !WARN_CODES.contains(&code) { missing.insert(format!("WARN_CODES {code}")); }
             }
         }
-        // Os quatro crates em que o aviso conta pelo módulo de dentro.
-        for entry in ["hangar-server/src", "hangar-session-base/src", "hangar-accounts-service/src", "hangar-harness-setup/src"].iter().flat_map(|dir| std::fs::read_dir(crates.join(dir)).unwrap()) {
+        // Os cinco crates em que o aviso conta pelo módulo de dentro.
+        for entry in ["hangar-server/src", "hangar-session-base/src", "hangar-accounts-service/src", "hangar-harness-setup/src", "hangar-runtime/src"].iter().flat_map(|dir| std::fs::read_dir(crates.join(dir)).unwrap()) {
             let entry = entry.unwrap();
             let name = entry.file_name().to_string_lossy().trim_end_matches(".rs").to_owned();
             if !name.contains("test") && !matches!(name.as_str(), "lib" | "main" | "bin") && !WARN_MODULES.contains(&name.as_str()) {
@@ -670,6 +668,11 @@ mod tests {
         assert_eq!(warn_module("hangar_harness_setup::codex_setup::maintenance").as_str(), "codex_setup");
         assert_eq!(warn_module("hangar_harness_setup::harness_setup").as_str(), "harness_setup");
         assert_eq!(warn_module("hangar_harness_setup::ardia").as_str(), "ardia");
+        assert_eq!(warn_module("hangar_runtime::runtime::gateway").as_str(), "runtime");
+        assert_eq!(warn_module("hangar_runtime::list::bridge").as_str(), "list");
+        assert_eq!(warn_module("hangar_runtime::side").as_str(), "side");
+        assert_eq!(warn_module("hangar_runtime::session_open::open").as_str(), "session_open");
+        assert_eq!(warn_module("hangar_runtime_queue::store").as_str(), "runtime_queue");
         assert_eq!(warn_module("hangar_server::vault_host").as_str(), "vault");
         assert_eq!(warn_module("hangar_server::browser_host").as_str(), "browser_host");
         assert_eq!(warn_module("tokio::runtime").as_str(), "other");

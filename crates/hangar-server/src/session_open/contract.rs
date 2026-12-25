@@ -224,6 +224,7 @@ impl OpenHost for Host {
     fn mux(&self) -> &dyn Mux { &self.mux }
     fn bridge(&self) -> Option<PluginBridge> { Some(PluginBridge { port: 8765, secret: self.env.get("CP_AUTH_TOKEN").cloned().unwrap_or_default() }) }
     fn server_projects(&self) -> PathBuf { self.home.join(".claude/projects") }
+    fn agent_prep(&self) -> std::sync::Arc<dyn super::prep::AgentPrep> { crate::runtime_host::agent_prep() }
     fn backend_dir(&self) -> Option<PathBuf> { self.home.parent().map(fake_backend) }
 
     fn run(&self, argv: Vec<String>, timeout: Duration) -> BoxFuture<'_, MuxOutput> {

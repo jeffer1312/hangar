@@ -99,7 +99,7 @@ pub async fn mode(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
             return response;
         }
     }
-    let panels = Some(st.term.clone());
+    let panels: Option<Arc<dyn crate::runtime::terminal::OpenPanels>> = Some(st.term.clone());
     let asks_approval = guest.as_ref().is_some_and(|guest| guest.asks_approval);
     let (st2, owned) = (st.clone(), name.clone());
     let outcome = detached_relaunch(async move {
@@ -299,7 +299,7 @@ async fn opencode_switch(st: &Arc<AppState>, runtime: &Arc<crate::runtime::gatew
     match runtime.opencode_meta(name).await { Ok(Some(_)) => {}, Ok(None) => return None, Err(error) => return Some(Err(error)) }
     // Quem está no terminal responde às permissões e roda comando por conta própria.
     if terminal && asks_approval { return Some(Err(RuntimeError::new("erro_troca_modo", "o convidado que pede aprovação usa o OpenCode só pelo chat"))); }
-    let changed = if terminal { crate::session_open::opencode::open_terminal(st, runtime, name).await } else { crate::session_open::opencode::close_terminal(st, name).await };
+    let changed = if terminal { crate::session_open::opencode_terminal::open_terminal(st, runtime, name).await } else { crate::session_open::opencode_terminal::close_terminal(st, name).await };
     Some(changed.map(|()| json!({"ok": true, "terminal": terminal})))
 }
 

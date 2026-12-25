@@ -212,12 +212,12 @@ pub(super) async fn slash_sent(
 pub(super) const CLEAR_UNCONFIRMED: &str = "codex_clear_unconfirmed";
 
 /// A conversa nova não pode levar nem descartar uma mensagem que ainda espera na fila.
-pub(super) async fn clear(target: &crate::runtime::gateway::WriteTarget, text: &str, panels: Option<Arc<crate::term::Terms>>) -> Answer {
+pub(super) async fn clear(target: &crate::runtime::gateway::WriteTarget, text: &str, panels: Option<Arc<dyn crate::runtime::terminal::OpenPanels>>) -> Answer {
     let sent = clear_conversation(target, text, panels).await;
     compact_answer(&sent)
 }
 
-pub(super) async fn clear_conversation(target: &crate::runtime::gateway::WriteTarget, text: &str, panels: Option<Arc<crate::term::Terms>>) -> Result<RuntimeReply, RuntimeError> {
+pub(super) async fn clear_conversation(target: &crate::runtime::gateway::WriteTarget, text: &str, panels: Option<Arc<dyn crate::runtime::terminal::OpenPanels>>) -> Result<RuntimeReply, RuntimeError> {
     let failed = |message:&str|RuntimeError::new("codex_clear", message);
     if text.trim() != "/clear" { return Err(failed("O /clear do Codex não aceita argumentos.")); }
     let handle = match &target.handle {

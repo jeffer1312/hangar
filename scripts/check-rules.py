@@ -81,7 +81,7 @@ LINE_RULES = (
         "LANCADOR", "Sessão aberta fora do lançador",
         "A abertura de sessão passa por hangar-terminal-launch e session_open. Os outros módulos mandam um SessionOpenRequest. O tmux privado (-L) da ligação do agy não é sessão do usuário e fica em hangar-antigravity/src/call.rs.",
         ("crates/*.rs",), re.compile(r"['\"]([^'\"\n]*\s)?new-session(?![\w-])"),
-        re.compile(r"^crates/(?:hangar-(?:server|session-base)/src/session_open/|hangar-terminal-launch/src/lib\.rs$|hangar-antigravity/src/call\.rs$)")),
+        re.compile(r"^crates/(?:hangar-(?:server|session-base|runtime)/src/session_open/|hangar-terminal-launch/src/lib\.rs$|hangar-antigravity/src/call\.rs$)")),
 )
 
 TEST_RULES = (

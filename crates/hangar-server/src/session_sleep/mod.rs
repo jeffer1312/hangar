@@ -7,7 +7,7 @@ use hangar_api::session::SessionRow;
 use tokio::task::JoinHandle;
 
 use crate::routes::AppState;
-use crate::session_visibility::auto::{self, Sleep};
+use crate::session_visibility::config::{self, Sleep};
 
 const ROUND: Duration = Duration::from_secs(300);
 /// Espera pela primeira produção boa da lista antes de desistir da rodada.
@@ -63,7 +63,7 @@ pub async fn watch(st: Arc<AppState>) {
 
 async fn round(st: &Arc<AppState>) {
     let Some(home) = st.list.env().dirs.as_ref().map(|d| d.home.clone()) else { return };
-    let cfg = match tokio::task::spawn_blocking(move || auto::load(&home)).await {
+    let cfg = match tokio::task::spawn_blocking(move || config::load(&home)).await {
         Ok(Ok(auto)) => auto.sleep,
         _ => { st.diag.report("rust.session_sleep_failed", "", "session_sleep_config", "configuração de adormecer ilegível"); return }
     };
