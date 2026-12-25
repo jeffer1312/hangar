@@ -187,7 +187,6 @@ expect_line "sem-hostname-i: endereço pela rota" "$S/out" 'http://192\.168\.0\.
 new_sandbox sem-endereco
 fake hostname 'case "$*" in *-I*) exit 64 ;; esac; echo maquina'
 fake ip 'exit 1'
-fake ipconfig 'exit 1'
 run_install "$S/out" "${APP_ARGS[@]}"; rc=$?
 expect_eq "sem-endereco: sai 0" "$rc" 0
 expect_line "sem-endereco: diz o que trocar no endereço" "$S/out" 'http://IP-DESTE-PC:'
