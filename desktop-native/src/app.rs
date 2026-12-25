@@ -1933,20 +1933,6 @@ impl Hangar {
                 if this.update_in(cx, |this, window, cx| this.receive(envelope, window, cx)).is_err() { break; }
             }
         }).detach();
-        // Só para medir sem mouse: HANGAR_NATIVE_CYCLE_SECS seleciona as sessões em rodízio. Sem a variável, nada roda.
-        if let Some(every) = std::env::var("HANGAR_NATIVE_CYCLE_SECS").ok().and_then(|s| s.parse::<f64>().ok()).filter(|s| s.is_finite() && *s > 0.) {
-            cx.spawn_in(window, async move |this, cx| {
-                for turn in 0usize.. {
-                    cx.background_executor().timer(Duration::from_secs_f64(every)).await;
-                    let alive = this.update_in(cx, |this, window, cx| {
-                        let Some(next) = (!this.sessions.is_empty()).then(|| this.sessions[turn % this.sessions.len()].clone()) else { return };
-                        eprintln!("cycle {turn} {}", next.name);
-                        this.select(next, window, cx);
-                    });
-                    if alive.is_err() { break; }
-                }
-            }).detach();
-        }
         // A lista que um app anterior guardou no "Atualizar?"; daqui em diante quem mostra é o `Updater`.
         cx.defer_in(window, |_, window, cx| crate::update::confirm::show_legacy_pending(window, cx));
         #[cfg(debug_assertions)]

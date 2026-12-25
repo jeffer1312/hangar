@@ -5841,10 +5841,9 @@ coleção inteira. No Linux/glibc, `tune_allocator` fixa o limite de devolução
 da coleta; o exemplo usa o mesmo ajuste do servidor. Não houve mudança de tarifa, corte de
 dados ou normalização de saída para atingir as metas.
 
-Reprodução, da raiz: `cd backend && uv run python ../scripts/comparar-custos.py --snapshot
---profile --incremental --diagnose`. O build release precede a captura; `--binary` permite um
-executável previamente congelado, com conferência opcional por `--binary-sha256`. O modo de
-snapshot depende de `bwrap` no Linux e não altera serviços ou configuração da máquina.
+A comparação não se reproduz mais: `scripts/comparar-custos.py` saiu com o leitor Python em
+`0626ed24c`, e o exemplo `crates/hangar-server/examples/custos.rs` saiu depois. O último commit com
+os dois é o pai de `0626ed24c`.
 
 ### Visão resumida da tela inicial (`?view=summary`)
 

@@ -292,7 +292,7 @@ async fn contract_case(selected: &str) {
                     .join("templates/carregar-claude-md-do-projeto.md");
                 fs::create_dir_all(template.parent().unwrap()).unwrap();
                 fs::write(&template, c["template"].as_str().unwrap()).unwrap();
-                context::configure(&sync, &template, c["enabled"].as_bool().unwrap()).await
+                context::configure(&sync, &template).await
             }
             Some("marketplaces") => {
                 sync.import_marketplaces(name == "marketplace-dry-run", &|| false)
@@ -604,7 +604,6 @@ python_contract!(
     "fail-install:no-effect"
 );
 python_contract!(python_contract_context_normal, "context-normal");
-python_contract!(python_contract_context_disabled, "context-disabled");
 python_contract!(python_contract_context_append_file, "context-append-file");
 python_contract!(python_contract_context_append_link, "context-append-link");
 python_contract!(python_contract_context_equivalent, "context-equivalent");
@@ -733,7 +732,7 @@ async fn native_omp_context_and_marketplaces_in_isolated_home() {
     );
     let template = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/omp/carregar-claude-md-do-projeto.md");
-    let result = configure_claude_context(&sync, &template, true).await;
+    let result = configure_claude_context(&sync, &template).await;
     assert_eq!(result["errors"], json!([]), "{result}");
     assert_eq!(
         fs::canonicalize(home.join(".omp/agent/APPEND_SYSTEM.md")).unwrap(),
@@ -741,7 +740,7 @@ async fn native_omp_context_and_marketplaces_in_isolated_home() {
     );
     let before = fs::read(home.join(".omp/agent/config.yml")).unwrap();
     assert_eq!(
-        configure_claude_context(&sync, &template, true).await["errors"],
+        configure_claude_context(&sync, &template).await["errors"],
         json!([])
     );
     assert_eq!(
@@ -1544,7 +1543,7 @@ async fn op080_context_rule_targets_current_without_resolving_version() {
     let sync = Synchronizer::new(home.clone(), home.join(".claude"), env, runner.clone());
     // A pasta `current` vem do `install_root` do servidor, conferido lá.
     let template = service::context_template(&current);
-    let report = configure_claude_context(&sync, &template, true).await;
+    let report = configure_claude_context(&sync, &template).await;
     assert_eq!(report["errors"], json!([]));
     let stored =
         fs::read_link(home.join(".omp/agent/rules/carregar-claude-md-do-projeto.md")).unwrap();

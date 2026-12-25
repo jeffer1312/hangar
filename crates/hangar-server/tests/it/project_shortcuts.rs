@@ -964,7 +964,6 @@ else printf '%s' "$3" > '{}'; printf 'ok\n'; fi
     assert_ne!(first_id, code_id);
     assert_ne!(global_id, code_id);
 
-    let mut observed = serde_json::Map::new();
     for (path, id, label, key, ask) in [
         ("/api/sessions/fixture-main/shortcut-terminals", first_id, "Primeiro", "owned:proof", true),
         ("/api/hangar-terminals", global_id, command.as_str(), "global:proof", false),
@@ -985,7 +984,6 @@ else printf '%s' "$3" > '{}'; printf 'ok\n'; fi
             assert_eq!(row["owner"], "");
             assert_eq!(row["origin"], "fixture-main");
         }
-        observed.insert(path.into(), body);
     }
     let other = value(client().get(format!("http://{upstream}/api/sessions/fixture-wt/shortcut-terminals"))
         .bearer_auth(OWNER).send().await.unwrap(), 200).await;
@@ -1182,7 +1180,6 @@ wait"#;
         .bearer_auth(OWNER).send().await.unwrap(), 200).await;
     assert_eq!(value(client().get(format!("http://{upstream}/api/hangar-terminals"))
         .bearer_auth(OWNER).send().await.unwrap(), 200).await, json!({"terminals":[]}));
-    println!("{}", json!({"rust_created":[first,global,code],"rust_get":observed,"other_owner":other}));
 }
 
 #[cfg(unix)]

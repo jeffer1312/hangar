@@ -1856,14 +1856,6 @@
   },
   {
    "files": {
-    "package.json": "{\"scripts\": [\"check\"]}"
-   },
-   "suggestions": [
-    "npm run check"
-   ]
-  },
-  {
-   "files": {
     "package.json": "[1]"
    },
    "suggestions": {

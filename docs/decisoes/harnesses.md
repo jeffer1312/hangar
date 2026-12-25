@@ -7163,9 +7163,10 @@ Prova descartável no Claude Code 2.1.294, sessão `cx-btw-probe` com um mod de 
 ## Organização mínima do ditado
 
 Prova da issue 146 em 10/10/2026: Claude Code 2.1.296 e Codex CLI 0.162.1 executados pelo construtor
-Rust do organizador, contra provedor HTTP de captura local e autenticação sintética. O exemplo
-`crates/hangar-server/examples/dictation-context-probe.rs` reutiliza esse construtor; não mantém
-uma segunda lista de flags. Iscas de projeto, hook, plugin e skill ficaram fora do pedido.
+Rust do organizador, contra provedor HTTP de captura local e autenticação sintética. O exemplo que
+fazia a captura, `crates/hangar-server/examples/dictation-context-probe.rs`, reutilizava esse
+construtor, sem uma segunda lista de flags; saiu do repositório e a última versão está no commit
+`2b7be29cc`. Iscas de projeto, hook, plugin e skill ficaram fora do pedido.
 
 Na prova anterior com autenticação API, Claude enviou `tools=[]`, prompt de estilo e transcrição,
 com payload de 3.465 caracteres. Na prova OAuth com Claude 2.1.296 em 10/10/2026, a captura teve

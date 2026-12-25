@@ -414,9 +414,6 @@ macro_rules! replay_all {
             let cases = names($prefix);
             assert!(!cases.is_empty());
             for name in cases {
-                if name.starts_with("preview__concurrent") {
-                    continue;
-                }
                 replay(&name);
             }
         }

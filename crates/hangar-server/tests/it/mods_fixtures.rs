@@ -4,7 +4,7 @@ use crate::mods_support;
 use mods_support::fixtures;
 use serde_json::Value;
 
-const FILES: [&str; 3] = ["vitrine.jsonl", "sem-plugins.jsonl", "sem-vitrine.jsonl"];
+const FILES: [&str; 2] = ["vitrine.jsonl", "sem-plugins.jsonl"];
 
 /// `@` solto (e-mail). O `@@` de cabeçalho de diff (caso V21 da vitrine) é conteúdo do mod.
 fn lone_at(raw: &str) -> usize {
@@ -42,5 +42,5 @@ fn fixtures_folder_holds_only_the_cleaned_files() {
     let mut names: Vec<String> = std::fs::read_dir(fixtures()).unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
     names.sort();
-    assert_eq!(names, ["limpar_sonda.py", "sem-plugins.jsonl", "sem-vitrine.jsonl", "vitrine.jsonl"]);
+    assert_eq!(names, ["limpar_sonda.py", "sem-plugins.jsonl", "vitrine.jsonl"]);
 }

@@ -766,33 +766,9 @@ pub fn headless_rows(dirs: &Dirs, procs: &dyn ProcessView, problems: &mut Proble
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::list::facts_files::{self, HookStates};
     use std::io::Write;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
-
-    /// Árvore pane → `claude --session-id`, contando as leituras por pid (no `sysinfo` cada uma
-    /// era um retrato de todos os processos).
-    struct Tree { sids: Vec<String>, config: String, reads: AtomicUsize }
-
-    impl ProcessView for Tree {
-        fn children(&self, _: Duration) -> std::io::Result<Arc<ChildrenMap>> { unreachable!() }
-        fn argv(&self, pid: i64) -> Vec<String> {
-            self.reads.fetch_add(1, Ordering::Relaxed);
-            match pid {
-                2000.. => vec!["claude".into(), "--session-id".into(), self.sids[(pid - 2000) as usize].clone()],
-                _ => vec!["fish".into()],
-            }
-        }
-        fn cwd(&self, _: i64) -> Option<PathBuf> { None }
-        fn env_var(&self, _: i64, name: &str) -> std::io::Result<Option<OsString>> {
-            self.reads.fetch_add(1, Ordering::Relaxed);
-            Ok((name == "CLAUDE_CONFIG_DIR").then(|| OsString::from(&self.config)))
-        }
-        fn start_time(&self, _: i64) -> Option<f64> { self.reads.fetch_add(1, Ordering::Relaxed); Some(1.0) }
-        fn fds(&self, _: i64) -> Vec<PathBuf> { Vec::new() }
-    }
 
     #[test]
     fn expired_transcript_hit_can_find_a_newer_copy() {
@@ -882,98 +858,6 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
-    /// Custo de um tique da descoberta + decoração com 20 sessões Claude num repositório com 5
-    /// worktrees, transcripts de 2 MB (5 crescem por tique), 220 marcadores, pergunta e statusline.
-    /// `cargo test --release -p hangar-session-base --lib list::discover_other::tests::tick_cost -- --ignored --nocapture`
-    #[cfg(target_os = "linux")]
-    #[test]
-    #[ignore]
-    fn tick_cost() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().canonicalize().unwrap();
-        let claude = home.join(".claude");
-        let dirs = Dirs { home: home.clone(), claude: claude.clone(), codex_home: home.join(".codex"),
-            pi_sessions: home.join(".pi"), omp_config: home.join(".omp"), omp_agent: home.join(".omp/agent"),
-            kimi_home: home.join(".kimi-code") };
-        let repo = home.join("repo");
-        write(&repo.join(".git/HEAD"), "ref: refs/heads/main\n");
-        for k in 0..5 {
-            let wt = home.join(format!("repo-wt{k}"));
-            write(&repo.join(format!(".git/worktrees/wt{k}/gitdir")), &format!("{}/.git\n", wt.display()));
-            write(&wt.join(".git"), &format!("gitdir: {}/.git/worktrees/wt{k}\n", repo.display()));
-        }
-        let projects = claude.join("projects").join(hangar_workspace::worktrees::sanitize_cwd(repo.to_str().unwrap()));
-        let sids: Vec<String> = (0..20).map(|i| format!("00000000-0000-0000-0000-0000000000{i:02}")).collect();
-        let filler = format!(r#"{{"type":"assistant","cwd":"{}","message":{{"content":[{{"type":"text","text":"{}"}}]}}}}"#,
-            repo.display(), "x".repeat(1000));
-        let tool = |k: usize| format!(r#"{{"type":"assistant","cwd":"{}","message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":"cd {}/repo-wt{} && ls"}}}}]}}}}"#,
-            repo.display(), home.display(), k % 5);
-        for (i, sid) in sids.iter().enumerate() {
-            let jsonl = projects.join(format!("{sid}.jsonl"));
-            let body: String = (0..2000).map(|n| if n % 100 == 99 { tool(n) } else { filler.clone() } + "\n").collect();
-            write(&jsonl, &body);
-            write(&claude.join(format!(".hangar-state/{sid}.json")), r#"{"state":"working","ts":1.0}"#);
-            write(&claude.join(format!("sessions/{}.json", 2000 + i)),
-                  &format!(r#"{{"sessionId":"{sid}","pid":{},"status":"busy","updatedAt":1000}}"#, 2000 + i));
-            write(&claude.join(format!(".hangar-askq/{sid}.json")), &format!(
-                r#"{{"tool_input":{{"questions":[{{"question":"Q?","header":"h","options":[{{"label":"A"}}]}}]}},"transcript_path":{:?}}}"#,
-                jsonl.to_str().unwrap()));
-            write(&claude.join(format!(".hangar-status/{sid}.json")), r#"{"line":"🤖 Haiku","ts":1e12}"#);
-            write(&claude.join(format!(".hangar-pair/s{i}.json")), r#"{"peers":["peer::x"],"gid":"g"}"#);
-        }
-        for i in 0..200 {
-            write(&claude.join(format!(".hangar-state/old{i}.json")), r#"{"state":"idle","ts":1.0}"#);
-        }
-        let ext: Vec<Value> = (0..20).map(|i| serde_json::json!({"share_id": "a", "local_session": format!("s{i}"),
-            "alias": "peer", "peer_owner": "o", "peer_session": "x", "peer_address": "h", "peer_token": "t", "created_at": 1})).collect();
-        write(&claude.join(".hangar-pair/external_pairs.json"), &Value::Array(ext).to_string());
-        let panes: Vec<Pane> = (0..20).map(|i| Pane { session: format!("s{i}"), active: true, pid: Some(1000 + i),
-            cwd: repo.to_string_lossy().into_owned(), pane_id: format!("%{i}"), ..Pane::default() }).collect();
-        let children: ChildrenMap = (0..20).map(|i| (1000 + i, vec![2000 + i])).collect();
-        let procs = Tree { sids: sids.clone(), config: claude.to_string_lossy().into_owned(), reads: AtomicUsize::new(0) };
-        let config_dirs = vec![claude.clone()];
-        let mut resolver = Resolver::default();
-        let mut hooks = HookStates::default();
-        let mut tick = |n: usize| {
-            for k in 0..5 {
-                let jsonl = projects.join(format!("{}.jsonl", sids[(n * 5 + k) % 20]));
-                let mut f = std::fs::OpenOptions::new().append(true).open(jsonl).unwrap();
-                writeln!(f, "{filler}").unwrap();
-            }
-            let found = discover_rows(&panes, &procs, &children, &mut resolver, &dirs);
-            let rows = found.rows;
-            assert_eq!(found.agent_pids.len(), 20);
-            hooks.refresh(&config_dirs);
-            for row in &rows {
-                let sid = row.jsonl.as_deref().and_then(|j| Path::new(j).file_stem()).map(|s| s.to_string_lossy().into_owned());
-                std::hint::black_box((hooks.get_state(sid.as_deref(), |_| true),
-                    facts_files::open_question(sid.as_deref(), &config_dirs),
-                    facts_files::published_status(sid.as_deref(), &config_dirs, 1e12)));
-            }
-            assert_eq!(rows.len(), 20);
-            assert!(rows.iter().all(|r| r.worktree), "a worktree vem do transcript");
-        };
-        // CPU da thread (ns) e pico de RSS (kB), zerado antes de cada fase.
-        let cpu = || std::fs::read_to_string("/proc/thread-self/schedstat").unwrap().split_whitespace().next().unwrap().parse::<u64>().unwrap();
-        let hwm = || std::fs::read_to_string("/proc/self/status").unwrap().lines()
-            .find_map(|l| l.strip_prefix("VmHWM:")).unwrap().trim().trim_end_matches("kB").trim().parse::<u64>().unwrap();
-        let reset = || std::fs::write("/proc/self/clear_refs", "5").unwrap();
-        let mut phase = |label: &str, ticks: std::ops::Range<usize>| {
-            reset();
-            let (n, c, t) = (ticks.len(), cpu(), std::time::Instant::now());
-            procs.reads.store(0, Ordering::Relaxed);
-            for i in ticks { tick(i); }
-            println!("{label}: {:.0} µs/tique, CPU {:.0} µs/tique, pico RSS {} kB, {:.0} leituras de processo/tique",
-                t.elapsed().as_micros() as f64 / n as f64, (cpu() - c) as f64 / 1000.0 / n as f64, hwm(),
-                procs.reads.load(Ordering::Relaxed) as f64 / n as f64);
-        };
-        phase("tique frio", 0..1);
-        phase("tiques seguintes", 1..51);
-        // Passado o teto de 10 s, cada transcript que cresceu é relido.
-        std::thread::sleep(std::time::Duration::from_millis(10_500));
-        phase("tique depois de 10 s", 51..52);
-    }
-
     fn dirs_at(home: &Path) -> Dirs {
         Dirs { home: home.to_path_buf(), claude: home.join(".claude"), codex_home: home.join(".codex"),
             pi_sessions: home.join(".pi"), omp_config: home.join(".omp"), omp_agent: home.join(".omp/agent"),
@@ -1000,7 +884,7 @@ mod tests {
         for (name, body) in sidecars {
             write(&home.join(format!(".hangar/claude-headless/{name}.json")), body);
         }
-        let procs = Tree { sids: Vec::new(), config: String::new(), reads: AtomicUsize::new(0) };
+        let procs = RealTree { sids: Vec::new(), config: String::new() };
         let mut rows = headless_rows(&dirs_at(&home), &procs, &mut Problems::default());
         rows.sort_by(|a, b| a.name.cmp(&b.name));
         rows
@@ -1164,50 +1048,5 @@ mod tests {
         }
         fn start_time(&self, _: i64) -> Option<f64> { Some(1.0) }
         fn fds(&self, _: i64) -> Vec<PathBuf> { Vec::new() }
-    }
-
-    /// Descoberta de 20 sessões sobre as pastas REAIS desta máquina (só leitura): os 20 projetos
-    /// com mais transcripts, metade com `--session-id` (o mais novo do projeto), metade sem (cai
-    /// nos marcadores), e os sidecars reais de `~/.hangar`.
-    /// `cargo test --release -p hangar-session-base --lib list::discover_other::tests::tick_cost_real -- --ignored --nocapture`
-    #[cfg(target_os = "linux")]
-    #[test]
-    #[ignore]
-    fn tick_cost_real() {
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-        let claude = home.join(".claude");
-        let dirs = Dirs { home: home.clone(), claude: claude.clone(), codex_home: home.join(".codex"),
-            pi_sessions: home.join(".pi/agent/sessions"), omp_config: home.join(".omp"),
-            omp_agent: home.join(".omp/agent"), kimi_home: home.join(".kimi-code") };
-        let mut projects: Vec<(usize, PathBuf)> = std::fs::read_dir(claude.join("projects")).unwrap().flatten()
-            .map(|d| (std::fs::read_dir(d.path()).map(|r| r.count()).unwrap_or(0), d.path())).collect();
-        projects.sort_by(|a, b| b.0.cmp(&a.0));
-        let mut sessions: Vec<(String, Option<String>)> = Vec::new();
-        for (_, dir) in &projects {
-            let Some(newest) = newest(dir, &|n| n.ends_with(".jsonl")) else { continue };
-            // O cwd de verdade sai do transcript: o nome da pasta é o sanitizado.
-            let head = std::fs::read(&newest).unwrap_or_default();
-            let Some(cwd) = head.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Value>(l).ok())
-                .find_map(|v| v.get("cwd").and_then(Value::as_str).map(str::to_owned)) else { continue };
-            if sessions.iter().any(|(c, _)| *c == cwd) { continue; }
-            let sid = Path::new(&newest).file_stem().unwrap().to_string_lossy().into_owned();
-            let with_sid = sessions.len() % 2 == 0;
-            sessions.push((cwd, with_sid.then_some(sid)));
-            if sessions.len() == 20 { break; }
-        }
-        let panes: Vec<Pane> = sessions.iter().enumerate().map(|(i, (cwd, _))| Pane { session: format!("s{i}"),
-            active: true, pid: Some(1000 + i as u32), cwd: cwd.clone(), pane_id: format!("%{i}"), ..Pane::default() }).collect();
-        let children: ChildrenMap = (0..sessions.len() as i64).map(|i| (1000 + i, vec![2000 + i])).collect();
-        let procs = RealTree { sids: sessions.iter().map(|(_, s)| s.clone()).collect(), config: claude.to_string_lossy().into_owned() };
-        let mut resolver = Resolver::default();
-        let cpu = || std::fs::read_to_string("/proc/thread-self/schedstat").unwrap().split_whitespace().next().unwrap().parse::<u64>().unwrap();
-        let mut phase = |label: &str, n: usize| {
-            let (c, t) = (cpu(), std::time::Instant::now());
-            for _ in 0..n { std::hint::black_box(discover_rows(&panes, &procs, &children, &mut resolver, &dirs)); }
-            println!("{label} ({} sessões): {:.0} µs/tique, CPU {:.0} µs/tique", panes.len(),
-                t.elapsed().as_micros() as f64 / n as f64, (cpu() - c) as f64 / 1000.0 / n as f64);
-        };
-        phase("pasta real, tique frio", 1);
-        phase("pasta real, tiques seguintes", 50);
     }
 }

@@ -87,18 +87,9 @@ fn hint_prompt(prompt: &str, context: &Context, panes: &Panes<'_>) -> Result<Opt
     Ok(Some(text(url.as_deref(), context.var("HANGAR_JEV") == Some("on"))))
 }
 
-/// `isinstance(pid, int) and pid > 0` e vivo; `true` é o pid 1, como o `bool` do Python.
 fn pid_alive(pid: &Value) -> bool {
-    let pid = match pid {
-        Value::Bool(flag) => i128::from(*flag),
-        Value::Number(number) if !number.to_string().contains(['.', 'e', 'E']) => {
-            let Some(pid) = number.as_i64() else { return false };
-            i128::from(pid)
-        }
-        _ => return false,
-    };
     // Nunca `kill` no Windows: lá ele é TerminateProcess e mataria o app a cada prompt.
-    u32::try_from(pid).ok().filter(|pid| *pid > 0)
+    pid.as_u64().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid > 0)
         .is_some_and(|pid| hangar_core::terminal_process::pid_alive(pid).unwrap_or(false))
 }
 
