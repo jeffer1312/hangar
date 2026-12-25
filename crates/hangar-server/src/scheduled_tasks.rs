@@ -536,7 +536,7 @@ impl Host for SessionHost {
                     request.scheduled_task = Some(attempt.task.id.clone());
                     // Tarefa gravada antes de o agente ser decidido na criação.
                     if let Ok(None) = hangar_session_open_policy::decided_provider(&request) {
-                        match default_provider(&state).await {
+                        match default_provider(&state, attempt.task.guest.is_some()).await {
                             Ok(provider) => request.provider = Some(provider.name().to_owned()),
                             Err(error) => return failed(&error.message, false, None),
                         }
@@ -698,12 +698,22 @@ fn asked_by(body: &mut Value) -> Result<Option<AskedBy>, Error> {
     }
 }
 /// O agente de quem não disse qual. O cobrado por chave nunca é escolhido sozinho.
-async fn default_provider(state: &AppState) -> Result<AgentProvider, Error> {
-    crate::engines::providers::read(&state.accounts)
+async fn default_provider(state: &AppState, guest: bool) -> Result<AgentProvider, Error> {
+    use crate::engines::providers::{codex_login, read};
+    let mut task = read(&state.accounts)
         .await
         .map_err(|error| Error { status: error.status, code: "scheduled_providers_unavailable", message: error.msg })?
-        .task
-        .ok_or_else(|| Error {
+        .task;
+    // O convidado só abre o Codex na conta padrão; as outras são do dono.
+    if guest && task == Some(AgentProvider::Codex) {
+        let accounts = state.accounts.visible_codex_accounts().map_err(|_| Error::unavailable())?;
+        let login = match accounts.iter().find(|account| account.is_default) {
+            Some(account) => Some(codex_login(&state.accounts.read_codex_auth_fast(account).await)),
+            None => None,
+        };
+        task = task.filter(|_| login == Some(hangar_session_open_policy::Login::Subscription));
+    }
+    task.ok_or_else(|| Error {
             status: 409,
             code: "scheduled_agent_required",
             message: "A tarefa não diz o agente, e nesta máquina só há os que podem cobrar por chave de API ou estão desconectados. Escolha o agente da tarefa.".into(),
@@ -725,7 +735,7 @@ async fn session_row(state: &AppState, name: &str, guest: Option<&Guest>) -> Res
 /// Agente que pode cobrar por chave de API. O Hangar não sabe se a chave é de um plano: na dúvida, pergunta.
 /// `account`: pasta ou nome da conta; sem ela, ou sem achá-la, valem todas as que a abertura pode escolher.
 async fn charged_by_key(state: &AppState, provider: AgentProvider, engine: Option<&str>, account: Option<&str>) -> Result<bool, Error> {
-    use crate::engines::providers::{claude_login, codex_login};
+    use crate::engines::providers::{codex_login, read_claude_login};
     let accounts = match provider {
         AgentProvider::OpenCode | AgentProvider::Pi | AgentProvider::Omp => return Ok(true),
         AgentProvider::Kimi | AgentProvider::Antigravity => return Ok(false),
@@ -744,7 +754,7 @@ async fn charged_by_key(state: &AppState, provider: AgentProvider, engine: Optio
     }
     let logins = futures_util::future::join_all(accounts.iter().map(|account| async move {
         match provider {
-            AgentProvider::Claude => claude_login(&state.accounts.read_claude_auth(account).await),
+            AgentProvider::Claude => read_claude_login(&state.accounts, account).await.1,
             _ => codex_login(&state.accounts.read_codex_auth_fast(account).await),
         }
     }))
@@ -777,7 +787,7 @@ async fn settle_agent(state: &AppState, target: &mut Target, asked: Option<&Aske
                 }
                 AgentProvider::parse(&row.provider).ok_or_else(unknown_caller)?
             }
-            None => default_provider(state).await?,
+            None => default_provider(state, guest.is_some()).await?,
         },
     };
     launch["provider"] = json!(provider.name());
@@ -1162,7 +1172,7 @@ fn task_value(task: Task) -> Value {
         }
     }
     // Tarefa antiga que só tem a opção exclusiva de um agente: as telas recebem o agente dito.
-    if let Some(launch) = value.pointer_mut("/target/launch").filter(|launch| launch.get("provider").is_none())
+    if let Some(launch) = value.pointer_mut("/target/launch").filter(|launch| launch["provider"].is_null())
         && let Some(provider) = validate_launch(launch).ok().and_then(|request| hangar_session_open_policy::decided_provider(&request).ok().flatten())
     {
         launch["provider"] = json!(provider.name());

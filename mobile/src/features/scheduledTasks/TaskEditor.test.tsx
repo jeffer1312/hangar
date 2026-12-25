@@ -108,6 +108,14 @@ it('sem agente de assinatura no servidor, pede a escolha em vez de gravar o Clau
   expect((writes[0].target as { launch: object }).launch).toEqual({ cwd: '/projeto' });
 });
 
+it('com servidor antigo e o Claude ausente, não grava o Claude', async () => {
+  providers = { claude: { disponivel: false }, codex: { disponivel: true, default: true } };
+  await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false } });
+  expect(host.textContent).toContain(m.scheduled_agent_choose());
+  await act(async () => save().click());
+  expect((writes[0].target as { launch: object }).launch).toEqual({ cwd: '/projeto' });
+});
+
 it('grava o provedor quando a pessoa o escolhe', async () => {
   await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false } });
   const row = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith(`${m.scheduled_agent()}:`))!;

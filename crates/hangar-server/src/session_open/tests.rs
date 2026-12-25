@@ -1290,8 +1290,8 @@ fn the_provider_catalog_marks_disconnected_like_python() {
 /// O agente da tarefa sem escolha: nunca um que cobre por chave.
 #[test]
 fn the_task_agent_never_charges_by_key() {
-    use AgentProvider::{Claude, Codex, OpenCode, Pi};
-    use hangar_session_open_policy::{Login::{ApiKey, SignedOut, Subscription, Unknown}, task_provider};
+    use AgentProvider::{Claude, Codex, Kimi, OpenCode, Pi};
+    use hangar_session_open_policy::{Login::{ApiKey, SignedOut, Subscription, Unknown}, charged_by_key, task_provider};
     let all = AgentProvider::ALL;
     assert_eq!(task_provider(&all, &[Subscription], &[Subscription]), Some(Claude));
     assert_eq!(task_provider(&all, &[Unknown], &[Subscription]), Some(Claude), "login ilegível não troca o agente");
@@ -1303,6 +1303,10 @@ fn the_task_agent_never_charges_by_key() {
     assert_eq!(task_provider(&all, &[SignedOut], &[ApiKey]), None);
     assert_eq!(task_provider(&[Pi, OpenCode], &[], &[]), None);
     assert_eq!(task_provider(&[], &[], &[]), None);
+    assert_eq!(task_provider(&[Pi, Kimi], &[], &[]), Some(Kimi), "máquina sem Claude nem Codex");
+    assert_eq!(task_provider(&[Claude, Kimi], &[SignedOut], &[]), None);
+    assert!(charged_by_key(&[Unknown]) && charged_by_key(&[SignedOut, ApiKey, Subscription]), "na dúvida, pergunta");
+    assert!(!charged_by_key(&[Subscription, ApiKey]) && !charged_by_key(&[SignedOut]));
 }
 
 /// Criadora sem terminal sem modo no sidecar: vale o do transcript dela (api.py `_creator_permission_mode`).

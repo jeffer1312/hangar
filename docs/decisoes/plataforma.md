@@ -1559,7 +1559,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Tarefa cujo corpo esta versão não lê não para as outras: fica intocada no arquivo (uma versão mais nova
   pode lê-la), sai em `unreadable` (`id`, `reason`, `name`) no `GET` para o dono dela e só aceita
   `DELETE` sem `revision`; a legível continua exigindo a revisão. O agente é decidido e gravado na criação, nunca o último usado:
-  o do pedido, senão o da sessão que pede (`creator`), senão o `task_provider` (Claude, ou o Codex de assinatura se ele estiver deslogado); sessão que cria, religa ou muda o horário de tarefa com agente cobrável por chave de API
+  o do pedido, senão o da sessão que pede (`creator`), senão o `task_provider` (Claude, ou o Codex de assinatura se ele faltar, estiver deslogado ou logado por chave); sessão que cria, religa ou muda o horário de tarefa com agente cobrável por chave de API
   leva 409 `scheduled_paid_agent_unconfirmed` até repetir com `confirm_paid`, depois do sim do dono. Sem ler `CP_AUTOMACOES`, nada roda
   sozinho e a leitura insiste em segundo plano, sem esperar reinício.
   [Regras](#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026),
@@ -10165,6 +10165,7 @@ cada execução perguntava o padrão do servidor, que é o `last_session_provide
   o do pedido, senão o da sessão que pede (com o motor dela), senão o `task_provider`: o Claude, e só com ele comprovadamente
   deslogado, ausente ou logado só por chave, o Codex com conta de assinatura. Login ilegível não tira o Claude, e motor configurado
   não conta como login. Nunca o último usado nem um cobrável por chave: sem opção de assinatura, 409 `scheduled_agent_required`.
+  Só na máquina sem Claude nem Codex o padrão é o Kimi ou o Antigravity instalado; o convidado só conta com a conta Codex padrão.
   Sessão que pede e não é achada também é recusada, não cai no padrão. A conta (Claude ou Codex) da sessão não é herdada: a
   abertura escolhe a que tem cota. Pedido de sessão com `model` ou `effort` sem agente volta 400
   `scheduled_model_without_agent`, porque o modelo é de um agente só.
@@ -10177,8 +10178,11 @@ cada execução perguntava o padrão do servidor, que é o `last_session_provide
   para religar ou mudar o horário de uma tarefa já gravada. O login por chave do Claude é o `authMethod` do `claude auth status`
   (2.1.358: `api_key`, `api_key_helper` e `third_party`; `claude.ai` e `oauth_token` são assinatura). Sem conta escolhida, decide a
   conta de partida da abertura (a padrão ou, com ela deslogada, a primeira conectada): ela só sai dali para uma de cota lida, que a
-  conta por chave não tem. Destino Sessão renomeado ou encerrado é conferido pelo registro da chave que a execução segue. O servidor não sabe se a chave é de
-  um plano, então pergunta na dúvida, inclusive com o login do Codex ilegível. O Kimi fica de fora: o uso medido aqui é o do
+  conta por chave não tem. Destino Sessão renomeado ou encerrado é conferido pelo registro da chave que a execução segue. A sessão herda a `ANTHROPIC_API_KEY` do servidor, que a
+  consulta do login não vê: com ela definida, o Claude conta como por chave. O Codex com provedor próprio no `config.toml` responde
+  sem conta e com `requiresOpenaiAuth: false`, e também conta. O servidor não sabe se a chave é de um plano, então pergunta na
+  dúvida, inclusive com o login ilegível, salvo o Claude com token de assinatura gravado. O `hangar-send` sem identidade certa
+  manda `creator` nulo, que cobra a confirmação do mesmo jeito. O Kimi fica de fora: o uso medido aqui é o do
   plano Kimi Code, e a chave avulsa no `config.toml` dele não é detectada. Pelo app não há pergunta: a pessoa escolheu o agente.
 
 ## Tarefas agendadas do convidado com login (30/11/2026)

@@ -90,7 +90,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
         if (!known) {
           // Servidor antigo não manda `task_default`; o novo que não marca nenhum não tem agente de assinatura.
           if (providers) setServerProvider(CREATE_SESSION_PROVIDERS.find((p) => providers[p]?.task_default)
-            ?? (Object.values(providers).some((p) => p.task_default !== undefined) ? null : 'claude'));
+            ?? (Object.values(providers).some((p) => p.task_default !== undefined) || !providers.claude?.disponivel ? null : 'claude'));
           return;
         }
         const [defaults, modelList, accountList] = await Promise.all([

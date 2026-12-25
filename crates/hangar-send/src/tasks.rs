@@ -70,11 +70,10 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
 }
 
 /// A sessão que pede: dela o servidor herda o agente e cobra o sim do dono para o pago por chave.
-/// O cliente anexado é palpite: pede o sim do dono, mas não empresta o agente de outra conversa.
+/// Sem identidade certa (cliente anexado, OpenCode, fora de sessão), o pedido vai como de ninguém: cobra o sim do dono e
+/// não empresta o agente de outra conversa.
 fn sign(task: &mut Map<String, Value>, me: &str, attached: bool) {
-    if me != "cli" {
-        task.insert("creator".into(), if attached { Value::Null } else { json!(me) });
-    }
+    task.insert("creator".into(), if attached || me == "cli" { Value::Null } else { json!(me) });
 }
 
 fn object(raw: &str) -> Result<Map<String, Value>, String> {

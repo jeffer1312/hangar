@@ -613,7 +613,8 @@ pub enum Login { Subscription, ApiKey, SignedOut, Unknown }
 
 /// Sem conta escolhida, a abertura parte da padrão ou, com ela deslogada, da primeira conectada, e só sai dela para uma
 /// de cota lida, que a conta por chave não tem: decide a conta de partida. `logins` vem com a padrão na frente.
-pub fn charged_by_key(logins: &[Login]) -> bool { first_login(logins) == Some(Login::ApiKey) }
+/// Login que não se leu conta como chave: na dúvida, o dono decide.
+pub fn charged_by_key(logins: &[Login]) -> bool { matches!(first_login(logins), Some(Login::ApiKey | Login::Unknown)) }
 
 fn first_login(logins: &[Login]) -> Option<Login> { logins.iter().copied().find(|login| *login != Login::SignedOut) }
 
@@ -621,10 +622,17 @@ fn first_login(logins: &[Login]) -> Option<Login> { logins.iter().copied().find(
 /// ilegível não tira o Claude, para uma falha de leitura não gravar outro; sem assinatura nenhuma, não há escolha.
 pub fn task_provider(available: &[AgentProvider], claude: &[Login], codex: &[Login]) -> Option<AgentProvider> {
     let signed_out = !claude.is_empty() && claude.iter().all(|login| *login == Login::SignedOut);
-    if available.contains(&AgentProvider::Claude) && !signed_out && !charged_by_key(claude) {
+    if available.contains(&AgentProvider::Claude) && !signed_out && first_login(claude) != Some(Login::ApiKey) {
         return Some(AgentProvider::Claude);
     }
-    (available.contains(&AgentProvider::Codex) && first_login(codex) == Some(Login::Subscription)).then_some(AgentProvider::Codex)
+    if available.contains(&AgentProvider::Codex) && first_login(codex) == Some(Login::Subscription) {
+        return Some(AgentProvider::Codex);
+    }
+    // Máquina que nunca teve Claude nem Codex continua rodando as tarefas dela.
+    if available.contains(&AgentProvider::Claude) || available.contains(&AgentProvider::Codex) {
+        return None;
+    }
+    [AgentProvider::Kimi, AgentProvider::Antigravity].into_iter().find(|provider| available.contains(provider))
 }
 
 /// `_creator_permission_mode` / `_codex_as_claude_mode`: o modo da criadora no nome do `--permission-mode`.

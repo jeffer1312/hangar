@@ -243,6 +243,10 @@ async fn scheduled_routes_ask_the_owner_before_a_session_schedules_a_paid_agent(
     assert_eq!((status, &confirmed["target"]["launch"]["provider"]), (201, &json!("opencode")), "{confirmed}");
     assert!(confirmed.get("creator").is_none() && confirmed.get("confirm_paid").is_none(), "{confirmed}");
     assert_eq!(send(input).await.0, 201, "pelo app, a escolha é da pessoa");
+    // Sem a CLI para responder, o token gravado diz que a conta é de assinatura.
+    let account = fixture._home.path().join(".claude");
+    std::fs::create_dir_all(&account).unwrap();
+    std::fs::write(account.join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#).unwrap();
     let (status, _) = send({
         let mut task = fixture.input();
         task["target"]["launch"]["provider"] = json!("claude");

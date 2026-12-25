@@ -23,7 +23,7 @@ fn an_update_sends_only_the_changed_fields_with_the_revision() {
     let done = Home::new(server.port, "").run(&["--tasks", "update", "ab c", "7", r#"{"prompt": "Revise de novo."}"#], &[], &plain_host());
     assert_eq!(done.code, 0, "{}", done.stderr);
     assert_eq!(server.requests()[0].path, "/api/scheduled-tasks/ab%20c");
-    assert_eq!(body(&server), json!({"prompt": "Revise de novo.", "revision": 7}));
+    assert_eq!(body(&server), json!({"prompt": "Revise de novo.", "revision": 7, "creator": null}), "sem sessão conhecida, o servidor ainda cobra o sim do dono");
 }
 
 #[test]
