@@ -117,10 +117,6 @@ impl Store {
     pub fn session_ids(&self, name: &str) -> Result<Vec<String>> {
         self.index_ids("session", name)
     }
-    /// Os ids gravados para a conta e a thread de destino, na chave que `for_thread` monta.
-    pub fn thread_ids(&self, key: &str) -> Result<Vec<String>> {
-        self.index_ids("thread", key)
-    }
     /// Sobe a cada gravação deste processo na pasta das transferências, de qualquer `Store`: uma ausência lida
     /// com a geração de antes da leitura continua valendo enquanto ela não mudar.
     pub fn generation() -> u64 {
@@ -808,9 +804,12 @@ fn private_dir(path: &Path) -> Result<()> {
 static WRITES: AtomicU64 = AtomicU64::new(0);
 static INDEX_SWAP: RwLock<()> = RwLock::new(());
 
-/// Lê um índice que só o `Store` troca. A trava afasta a leitura do meio da troca, então a ausência vale na
-/// hora: o `read_replaced` esperaria por ela no Windows, e o Arquivo consulta um índice por conversa.
-fn read_index(path: &Path) -> std::io::Result<Vec<u8>> {
+/// Lê um índice que só o `Store` troca, nunca o `session`. A trava afasta a leitura do meio da troca, então a
+/// ausência vale na hora: o `read_replaced` esperaria por ela no Windows, e o Arquivo consulta um por conversa.
+///
+/// # Errors
+/// Devolve o erro de leitura, inclusive `NotFound`.
+pub fn read_index(path: &Path) -> std::io::Result<Vec<u8>> {
     let read = {
         let _still = INDEX_SWAP.read().unwrap_or_else(PoisonError::into_inner);
         std::fs::read(path)
