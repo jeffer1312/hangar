@@ -23,7 +23,10 @@
     "production": {
       "channel": "preview",
       "environment": "preview",
-      "autoIncrement": true
+      "autoIncrement": true,
+      "env": {
+        "HANGAR_IOS_PUSH": "1"
+      }
     }
   },
   "submit": {
