@@ -361,7 +361,7 @@ O que fica, e por quê:
 - **O `frontend-dist.sha` e a tag `dist-latest`.** A atualização automática do motor `git` só anda quando esse sha é o do
   topo da `main`, e a tag é a base do número de versão. O CI os publica a cada push, sem compilar tela.
 - **A porta do front (`CP_FRONT_PORT`).** O serviço antigo `hangar-frontend` também repassava a `/api`, e há celular
-  pareado por ele. O `hangar-server` atende a porta, só com a API, e aposenta o serviço 3 min depois de pronto: antes disso,
+  pareado por ele. O `hangar-server` atende a porta, só com a API, e aposenta o serviço 10 min depois de pronto: antes disso,
   uma volta de versão deixaria a porta sem ninguém.
 - **Web push, as chaves dele e o que só a web usava em `packages/core` e `messages/`** saem num trabalho próprio.
 

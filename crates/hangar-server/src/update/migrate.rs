@@ -954,7 +954,7 @@ pub fn retire_front_command(windows: bool, checkout: &Path) -> String {
 /// precisa dela.
 pub fn retire_front(home: PathBuf) {
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(180));
+        std::thread::sleep(Duration::from_secs(600));
         let Some(root) = crate::install_root::root(&home) else { return };
         let run = super::ShellRunner { timeout: Duration::from_secs(120) }.run(&retire_front_command(cfg!(windows), &root), &home);
         if run.code != Some(0) { tracing::warn!("o serviço do front (vite) não saiu e segue na porta dele: {}", run.output.trim()); }

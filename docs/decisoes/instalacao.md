@@ -23,7 +23,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   da versão: tirar um dos dois para a atualização de quem está no git. Os arquivos da tela que já estão nas releases
   ficam, para servidor antigo. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
 - **A porta do front (`CP_FRONT_PORT`) é do `hangar-server`, na máquina migrada e no checkout, só com a API.** Há celular pareado
-  por ela. O servidor aposenta o serviço `hangar-frontend` 3 min depois de pronto, fora da prova do Atualizar e do `deploy.sh`; o instalador não cria o serviço, não grava a chave nova
+  por ela. O servidor aposenta o serviço `hangar-frontend` 10 min depois de pronto, fora da prova do Atualizar e do `deploy.sh`; o instalador não cria o serviço, não grava a chave nova
   nem apaga a que existe. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
 - **Instalador com portão de prova por etapa**: essencial que falha para na hora; extra opcional
   que falha entra na lista e o fim nunca diz "Pronto". Nada é dado como feito sem prova.
