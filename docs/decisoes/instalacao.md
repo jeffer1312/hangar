@@ -280,10 +280,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   mais baixo que tem o que ele confere, não no `hangar-server`, e escreve o caminho inteiro num texto só**
   (`"../../messages/pt.json"`): caminho montado em pedaços o Portão não acha. Evidência em
   [Mudança só nos clientes não compila o servidor](#mudança-só-nos-clientes-não-compila-o-servidor-24122026).
-  O job `server` roda os testes de unidade do `hangar-server`. Ao lado dele, `server-prepare` compila
-  a integração uma vez e envia os executáveis para cinco fatias (`scripts/rust-pr-tests.py`).
-  As fatias dividem o executável `it` pelo CRC32 do nome de cada teste e distribuem os outros
-  executáveis inteiros. As suítes inteiras do servidor (Linux e
+  O job `server` roda os testes de unidade do `hangar-server`. Ao lado dele, três jobs `server-tests`
+  dividem os executáveis de integração (`scripts/rust-pr-tests.py integration`), e cada um compila e roda os
+  seus; `[[test]]` novo entra sozinho na divisão. Evidência em
+  [Integração do servidor compilada em cada parte](#integração-do-servidor-compilada-em-cada-parte-25122026).
+  As suítes inteiras do servidor (Linux e
   Windows) e do Expo rodam no push da main e do canal. Mudança no próprio Portão também exercita
   na `beta` os jobs usados pelo PR. Evidência em
   [Portão do PR compila e testa o que mudou](#portão-do-pr-compila-e-testa-o-que-mudou-24112026). Linha nova em `backend/app` com autorização do dono leva
@@ -2005,6 +2006,20 @@ O Windows segue com o sccache direto: o Cargo não executa script de shell como 
 intermediário não executar ou perder variáveis, o script avisa e usa o sccache direto. A primeira execução da
 `main` depois do merge recompila tudo uma vez, e só depois dela o PR passa a acertar. A taxa no CI ainda não foi
 medida.
+
+## Integração do servidor compilada em cada parte (25/12/2026)
+
+No Portão, o `server-prepare` compilava os três executáveis de integração e mandava o arquivo para quatro fatias, que
+só começavam depois dele. No run 51711603175 foram 536 s de preparo e até 215 s de fatia, 12 min 38 s do começo do
+preparo ao fim da última, de um Portão de 13 min 57 s. Nos sete PRs anteriores o preparo levou de 430 a 617 s.
+
+O arquivo servia para compilar uma vez só, quando o PR errava quase todo o sccache. Com a chave igual à da `main`, um PR
+que só muda o `hangar-server` acerta 97% (runs 51692660819 e 51689853292), e cada parte pode compilar o que é dela. Medido
+com o código da `main` (run 51718197288), compilação e execução: `it` 63 + 220 s, `it_domain` 64 + 152 s e `it_surface`
+71 + 111 s, com o job inteiro em 339, 265 e 232 s. Num PR soma-se a compilação da biblioteca do servidor, que o
+sccache não tem. PR que mexe em crate de base continua recompilando quase tudo, agora em cada parte.
+
+A biblioteca compila três vezes por PR, então o tempo de máquina sobe, mas ninguém mais espera o preparo.
 
 ## LTO leve no app nativo (22/12/2026)
 
