@@ -111,7 +111,7 @@ describe('resumoCota', () => {
   it('com a hora, só a semana leva os dias até a renovação', () => {
     const summary = (reset_ts: number | null) => resumoCota({ ...lida, janelas: [
       { rotulo: '5h', pct: 3, reset_ts: 9000 }, { rotulo: '7d', pct: 2, reset_ts }] }, 1000);
-    const week = (when: string) => `5h 3% · 7d 2%, ${m.quota_renews_in({ when })}`;
+    const week = (when: string) => `5h 3% · 7d 2%, ${m.ctx_renova_em({ tempo: when })}`;
     expect(summary(1000 + 5.5 * 86400)).toBe(week(m.native_accounts_summary_days({ n: 5 })));
     expect(summary(1000 + 86400)).toBe(week(m.native_accounts_reset_one_day()));
     expect(summary(1000 + 3600)).toBe(week(m.native_accounts_reset_less_day()));

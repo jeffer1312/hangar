@@ -151,7 +151,7 @@ export function resumoCota(c: CotaContaResumo | undefined, now?: number): string
     .map((j) => {
       const usage = `${j.rotulo} ${Math.round(j.pct)}%`;
       const days = now !== undefined && j.rotulo === '7d' ? daysUntilReset(j.reset_ts, now) : '';
-      return days ? `${usage}, ${m.quota_renews_in({ when: days })}` : usage;
+      return days ? `${usage}, ${m.ctx_renova_em({ tempo: days })}` : usage;
     })
     .join(' · ');
 }
