@@ -1233,19 +1233,17 @@ fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool, 
             }
         }
     }
-    !idle_notices_reply(&turn.events[last_idx..])
+    true
 }
 
-/// A última fala só encerra o turno que os avisos guardados abriram, depois de o pedido já ter resposta final. Com ferramenta
-/// no turno, ou se a resposta de antes dizia que faltava algo, a filha retomou o trabalho: essa fala é do pedido.
+/// A última fala só encerra o turno que os avisos guardados abriram, depois de o pedido já ter resposta final. Com ferramenta no
+/// turno, a filha retomou o trabalho, e essa fala é do pedido.
 fn idle_notices_reply(events: &[ChatEvent]) -> bool {
     let Some(at) = events.iter().rposition(|e| e.kind == ChatKind::UserMsg) else { return false };
     events[at].text.as_deref().is_some_and(notice_hold::opens_turn)
         && !events[at..].iter().any(|e| matches!(e.kind, ChatKind::ToolUse | ChatKind::ToolResult))
-        && final_answer(&events[..at]).is_some_and(|(before, _)| {
-            let text = before.text.as_deref().unwrap_or_default();
-            !api_error(before) && !hangar_delegation::coord_marker::is_coord_only_reply(text) && !says_it_continues(text)
-        })
+        && final_answer(&events[..at]).is_some_and(|(before, _)|
+            !api_error(before) && !hangar_delegation::coord_marker::is_coord_only_reply(before.text.as_deref().unwrap_or_default()))
 }
 
 /// Por que a resposta não volta.
@@ -1267,7 +1265,9 @@ enum Refusal {
 /// Critérios 4 em diante, sobre o turno lido: devolve o texto e a identidade da resposta.
 fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
     let strict = c.link.as_ref().is_some_and(|l| l.adopted);
+    let unfinished = c.link.as_ref().is_some_and(|l| l.returned_partial);
     if !asked_by_parent(turn, c.parent, c.server, !strict, c.coordination_beta)
+        || (!unfinished && idle_notices_reply(&turn.events))
         || (before_link(c) && (strict || !first_turn(turn)))
     {
         return Err(Refusal::NotAsked);
@@ -1522,8 +1522,9 @@ pub(crate) fn child_turn(child: &str, provider: Provider, jsonl: &Path, reply_at
     })
 }
 
-fn followed(turn: &Turn, asker: &str, server: &str, first_counts: bool, beta: bool) -> FollowedTurn {
+fn followed(turn: &Turn, asker: &str, server: &str, first_counts: bool, beta: bool, unfinished: bool) -> FollowedTurn {
     let Some(last) = turn.events.iter().rfind(|e| user_request(e)) else { return FollowedTurn::Unknown };
+    if !unfinished && idle_notices_reply(&turn.events) { return FollowedTurn::NotAsked; }
     if !asked_by_parent(turn, asker, server, first_counts, beta) {
         let relay = crate::session_write::input::is_relay(last.text.as_deref().unwrap_or_default());
         // Um pedido só, sem o começo da conversa: pode ser o inicial, que não leva prefixo.
@@ -1538,20 +1539,21 @@ fn followed(turn: &Turn, asker: &str, server: &str, first_counts: bool, beta: bo
     }
 }
 
-/// `FollowedTurn` pelo transcript desta máquina. Lê o disco.
-pub(crate) fn followed_turn(row: &SessionRow, asker: &str, server: &str, first_counts: bool, beta: bool) -> io::Result<FollowedTurn> {
+/// `FollowedTurn` pelo transcript desta máquina. Lê o disco. `unfinished`: o que voltou por último a quem pediu foi só um aviso
+/// de que a sessão ainda trabalha.
+pub(crate) fn followed_turn(row: &SessionRow, asker: &str, server: &str, first_counts: bool, beta: bool, unfinished: bool) -> io::Result<FollowedTurn> {
     let (Some(provider), Some(jsonl)) = (Provider::parse(&row.provider), row.jsonl.as_deref().filter(|path| !path.is_empty())) else {
         return Ok(FollowedTurn::Unknown);
     };
     Ok(match read_child(&row.name, provider, Path::new(jsonl), row.last_reply_at, MAX_READ, beta)? {
-        TurnRead::Found(turn) => followed(&turn, asker, server, first_counts, beta),
+        TurnRead::Found(turn) => followed(&turn, asker, server, first_counts, beta, unfinished),
         TurnRead::Unchecked(_) | TurnRead::Unknown(_) => FollowedTurn::Unknown,
     })
 }
 
 /// `FollowedTurn` pelo fim da conversa lido noutra máquina; `whole` = os eventos vêm desde o começo.
 pub(crate) fn followed_events(events: Vec<ChatEvent>, whole: bool, asker: &str, server: &str, first_counts: bool, beta: bool) -> FollowedTurn {
-    followed(&Turn { events, whole }, asker, server, first_counts, beta)
+    followed(&Turn { events, whole }, asker, server, first_counts, beta, false)
 }
 
 /// Lê o turno, decide e entrega; `returned_at` só depois da entrega: perder um retorno é pior que
@@ -1633,9 +1635,14 @@ async fn give_back(st: &Arc<AppState>, row: &SessionRow, check: &Check<'_>, repl
     }
     // O aviso não acorda o pai, então não faz laço: contado, ele barraria a resposta final que vem depois.
     if (dropped.is_none() && !notice) || dropped == Some(UNCHECKED) { rate.record(child, Instant::now()); }
-    let (dir, name, notice, key) = (st.hangar_dir.clone(), child.to_owned(), dropped.is_some(), reply.key);
+    let (dir, name, instead, key) = (st.hangar_dir.clone(), child.to_owned(), dropped.is_some(), reply.key);
     let written = blocking(move || link_state::update(&dir, |all| {
-        if let Some(entry) = all.get_mut(&name) { entry.returned_at = Some(reply_at); entry.returned_key = Some(key); entry.returned_notice = notice; }
+        if let Some(entry) = all.get_mut(&name) {
+            entry.returned_at = Some(reply_at);
+            entry.returned_key = Some(key);
+            entry.returned_notice = instead;
+            entry.returned_partial = notice;
+        }
     })).await;
     if let Err(e) = written {
         report(st, child, "link_returns_write_failed", "returned_at da filha não gravado", &io_kind(&e));
@@ -1691,26 +1698,43 @@ pub(super) enum Sent {
 
 /// A resposta diz que espera algo que termina sozinho (build, testes, revisão). Sozinha não prova nada: quem chama confere o
 /// processo ou o motor. Na dúvida, `false`, e a resposta acorda o pai: servidor de pé, comportamento descrito no relatório e
-/// espera pela decisão de quem a abriu são resposta final.
+/// espera por quem a abriu são resposta final.
 fn says_it_continues(reply: &str) -> bool {
-    const WORK: &str = r"(?:builds?|compila\w*|testes?|su[ií]tes?|rodadas?|pipelines?|CI|revis(?:ão|ões|or\w*)|reviews?|juiz|juízes|(?:sub)?agentes?|provas?|cargas?|cópias?|gravação|instalação|migraç\w*|scripts?|comandos?|frentes?|tarefas?|tests?)";
-    static CONTINUES: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(&[
-        r"(?im)\b(?:compilando|sigo (?:aguardando|esperando)|(?:trabalham?|rodam?|revisam?) agora",
-        r"|(?:está|estão|seguem?|continuam?|ainda|já) em andamento",
-        r"|(?:quando|assim que) (?:(?:elas?|eles?|isso|tudo) )?(?:terminar|acabar)(?:em)?",
-        r"|ainda (?:roda|rodam|compila|não (?:terminou|terminaram|acabou|acabaram|voltou|voltaram))",
-        r"|WORK\b[^.\n]{0,25}\b(?:rodando|em execução|em segundo plano|na fila|(?:still )?running|in progress)",
-        r"|(?:rodando|em execução|running)\b[^.\n]{0,20}\bWORK",
-        r"|(?:aguard|esper)(?:o|ando|amos|a|am)\b[^.,;\n]{0,30}\b(?:WORK|terminar\w*|acabar\w*|o fim)",
-        r"|faltam?\b[^.,;\n]{0,25}\bWORK|faltam?\b[^.,;\n]{0,40}\bterminar",
-        r"|(?:quando|assim que)\b[^.,;\n]{0,20}\bWORK\b[^.,;\n]{0,25}\b(?:terminar|acabar|voltar|sair|fechar|passar)\w*",
-        r"|(?:waiting|awaiting)\b[^.,;\n]{0,20}\bWORK)\b",
-        r"|(?:^|\])\W*em andamento\b",
-    ].concat().replace("WORK", WORK)).unwrap());
-    static WAITS_PARENT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
-        r#"(?i)\b(?:(?:aguard|esper)\w*|waiting for)\s+(?:(?:só|apenas|agora|o|a|os|as|por|pelo|pela|seu|sua|the|your)\s+){0,3}[`*"]*(?:publicar|ok\b|aval|aprova\w*|resposta|decis\w*|orienta\w*|instru\w*|libera\w*|coordenador\w*|você|autoriza\w*|confirma\w*|retorno|próxim\w*|sinal|escolha|ordem|pedido|approval|decision|answer|go-ahead)|\bno aguardo\b"#).unwrap());
+    static WAITS_PARENT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(concat!(
+        r"(?i)\b(?:(?:aguard|esper)\w*|waiting for|awaiting)\s+(?:(?:só|apenas|agora|o|a|os|as|por|pelo|pela|the)\s+){0,3}[`*\x22]*(?:seus?\b|suas?\b|your\b",
+        r"|publicar|ok\b|aval|aprova\w*|resposta|decis\w*|orienta\w*|instru\w*|libera\w*|coordenador\w*|você|autoriza\w*|confirma\w*|retorno|próxim\w*",
+        r"|sinal|escolha|ordem|pedido|approval|decision|answer|go-ahead)",
+        r"|\b(?:aguard|esper)\w*[^.,;\n]{0,30}\b(?:da|do|pela) (?:coordenador\w*|mãe)|\bno aguardo\b")).unwrap());
     let text = hangar_delegation::coord_marker::parse_peer_header(reply).map_or(reply, |(_, body)| body);
-    CONTINUES.is_match(text) && !WAITS_PARENT.is_match(text)
+    !WAITS_PARENT.is_match(text) && text.split(['.', '!', ';', '\n']).any(still_running)
+}
+
+/// Uma frase que conta um trabalho em andamento, ou o que a filha fará quando ele acabar.
+fn still_running(sentence: &str) -> bool {
+    const WORK: &str = concat!(r"(?:builds?|compila\w*|testes?|su[ií]tes?|rodadas?|pipelines?|CI|revis(?:ão|ões|or\w*)|reviews?|juiz|juízes|(?:sub)?agentes?",
+        r"|provas?|cargas?|cópias?|gravação|instalação|migraç\w*|scripts?|comandos?|frentes?|tarefas?|tests?)");
+    fn of_work(pattern: &str) -> regex::Regex { regex::Regex::new(&pattern.replace("WORK", WORK)).unwrap() }
+    static NOW: LazyLock<regex::Regex> = LazyLock::new(|| of_work(concat!(
+        r"(?i)\b(?:compilando|sigo (?:aguardando|esperando)|(?:está|estão|seguem?|continuam?|ainda|já) em andamento",
+        r"|ainda não (?:terminou|terminaram|acabou|acabaram|voltou|voltaram)",
+        r"|WORK\b(?P<gap>[^,]{0,25})\b(?:rodando|ainda rodam?|trabalham? agora|revisam? agora|em execução|em segundo plano|na fila|(?:still )?running|in progress)",
+        r"|(?:rodando|em execução|running)\b[^,]{0,20}\bWORK",
+        r"|(?:aguard|esper)(?:o|ando|amos|a|am)\b[^,]{0,30}\b(?:WORK|terminar\w*|acabar\w*|o fim)",
+        r"|faltam? (?:\w+ )?(?:o|a|os|as|\d+|duas|dois)\b[^,]{0,25}\bWORK|faltam?\b[^,]{0,40}\bterminar",
+        r"|(?:waiting|awaiting)\b[^,]{0,20}\bWORK)\b|(?:^|\])\W*em andamento\b")));
+    static LATER: LazyLock<regex::Regex> = LazyLock::new(|| of_work(concat!(
+        r"(?i)\b(?:quando|assim que|depois que) (?:(?:(?:elas?|eles?|isso|tudo) )?(?:terminar|acabar)(?:em)?",
+        r"|[^,]{0,20}\bWORK\b[^,]{0,25}\b(?:terminar|acabar|voltar|sair|fechar|passar)\w*)\b")));
+    static MINE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(concat!(
+        r"(?i)\b(?:vou|sigo|publico|confiro|mando|faço|rodo|commito|escrevo|continuo|retomo|volto|abro|subo|reviso|entrego|respondo|corrijo|fecho|gero",
+        r"|gravo|provo|meço|mesclo|te aviso|I'll|I will)\b")).unwrap());
+    // Entre o trabalho e o verbo: aí o verbo já é de outra coisa ("os testes passaram e o app ficou rodando").
+    static OTHER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)\b(?:e|passou|passaram|verdes?)\b").unwrap());
+    static SETTLED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
+        r"(?i)\b(?:não falt\w+|nada|nenhum\w*|servidor\w*|server|ambiente|porta|localhost|watch\w*|dev|espero que)\b").unwrap());
+    !SETTLED.is_match(sentence)
+        && (NOW.captures_iter(sentence).any(|found| found.name("gap").is_none_or(|gap| !OTHER.is_match(gap.as_str())))
+            || LATER.is_match(sentence) && MINE.is_match(sentence))
 }
 
 /// O pai de outra máquina recebe pela API de lá, como o recado `servidor::sessao`. Lá fora do ar (a conexão
@@ -1866,11 +1890,11 @@ mod tests {
 
     #[test]
     fn a_followed_session_is_only_taken_over_by_a_person() {
-        let follow = |text: &str| followed(&turn(asked(text), true), "assistente", "casa", false, false);
+        let follow = |text: &str| followed(&turn(asked(text), true), "assistente", "casa", false, false, false);
         assert_eq!(follow("[de: assistente] faz isso"), FollowedTurn::Answered);
         assert_eq!(follow("agora é comigo"), FollowedTurn::NotAsked);
         let failed = turn(vec![ev(ChatKind::UserMsg, "[de: assistente] faz isso"), ev(ChatKind::AssistantMsg, "API Error: 400 prompt is too long")], true);
-        assert_eq!(followed(&failed, "assistente", "casa", false, false), FollowedTurn::Failed);
+        assert_eq!(followed(&failed, "assistente", "casa", false, false, false), FollowedTurn::Failed);
         assert_eq!(follow("[de: neta] pronto"), FollowedTurn::Unknown, "o retorno da filha dela não é o dono");
         assert_eq!(follow("[de fora: ana::rev] olha isto"), FollowedTurn::Unknown, "nem o par de outra pessoa");
     }
@@ -1878,7 +1902,7 @@ mod tests {
     #[test]
     fn a_cut_first_turn_of_an_opened_session_is_not_taken_over() {
         let first = || vec![ev(ChatKind::UserMsg, "faz isso"), ev(ChatKind::AssistantMsg, "feito")];
-        let follow = |whole, opened| followed(&turn(first(), whole), "assistente", "casa", opened, false);
+        let follow = |whole, opened| followed(&turn(first(), whole), "assistente", "casa", opened, false, false);
         assert_eq!(follow(true, true), FollowedTurn::Answered);
         assert_eq!(follow(false, true), FollowedTurn::Unknown);
         assert_eq!(follow(false, false), FollowedTurn::NotAsked);
@@ -1897,7 +1921,9 @@ mod tests {
         let mut building = asked("[de: pai] faz isso");
         *building.last_mut().unwrap() = ev(ChatKind::AssistantMsg, "Compilando; aguardo terminar.");
         building.extend([flush(), ev(ChatKind::AssistantMsg, "Build pronta")]);
-        assert!(decide(&check(), &turn(building, false)).is_ok(), "o que o pai teve até ali não era o final");
+        let partial = Check { link: Some(LinkReturn { returned_partial: true, ..check().link.unwrap() }), ..check() };
+        assert!(decide(&partial, &turn(building.clone(), false)).is_ok(), "o que o pai teve até ali não era o final");
+        assert_eq!(decide(&check(), &turn(building, false)), Err(Refusal::NotAsked), "sem nada rodando, aquela fala foi a final");
         let mut resumed = asked("[de: pai] faz isso");
         resumed.extend([flush(), ev(ChatKind::ToolUse, ""), ev(ChatKind::ToolResult, ""), ev(ChatKind::AssistantMsg, "o marco liberou, terminei")]);
         assert!(decide(&check(), &turn(resumed, false)).is_ok(), "retomou o trabalho");
@@ -1925,6 +1951,20 @@ mod tests {
             ("[de: f] [filha] Pronto. O servidor está rodando na porta 3000.", false),
             ("[de: f] [filha] Os 90 testes passaram e o servidor ficou rodando em segundo plano.", false),
             ("[de: f] [filha] Feito, nada em andamento.", false),
+            ("[de: f] [filha] A build #804 da `master` está rodando.", true),
+            ("[de: f] [filha] Dois agentes trabalham agora no Faturamento, em arquivos separados.", true),
+            ("[de: f] [filha] Waiting for the build.", true),
+            ("[de: f] [filha] Build verde, servidor rodando na porta 3000.", false),
+            ("[de: f] [filha] O servidor de testes está rodando na porta 3000.", false),
+            ("[de: f] [filha] 90 testes passaram e o app ficou rodando.", false),
+            ("[de: f] [filha] Commit pronto. Aguardo sua revisão.", false),
+            ("[de: f] [filha] Pronto. Aguardo a revisão da coordenadora.", false),
+            ("[de: f] [filha] Done. Waiting for your review.", false),
+            ("[de: f] [filha] Pronto. Não falta nenhum teste.", false),
+            ("[de: f] [filha] Pronto, nenhum teste rodando.", false),
+            ("[de: f] [filha] Implementei o aviso exibido quando tudo terminar.", false),
+            ("[de: f] [filha] Pronto. Corrigi o texto que aparece quando a tarefa terminar.", false),
+            ("[de: f] [filha] Pronto. Os testes rodam agora em 5 s.", false),
         ] { assert_eq!(says_it_continues(reply), continues, "{reply}"); }
     }
 

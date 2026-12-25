@@ -61,7 +61,7 @@ pub(crate) async fn speaks_through_parent(st: &AppState, session: &str, notice: 
         let Some(link) = link_state::read(&dir)?.remove(&row.name) else { return Ok(false) };
         if question { return Ok(!hangar_group_store::is_remote(&parent)); }
         if before_recovery(&link, row.last_reply_at) { return Ok(false); }
-        link_return::followed_turn(&row, &parent, &server, !link.adopted, true).map(returns)
+        link_return::followed_turn(&row, &parent, &server, !link.adopted, true, link.returned_partial).map(returns)
     }).await;
     match speaks {
         Ok(Ok(speaks)) => speaks,

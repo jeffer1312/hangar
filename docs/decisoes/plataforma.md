@@ -10917,30 +10917,31 @@ ferramenta. Um turno relê a conversa inteira, em média 268 mil tokens por pedi
 | `[painel: …]`, quase todo de um vigia de plugin | 163 | 32 |
 | `[grupo: …]` | 0 | 0 |
 
-- **O peso está no retorno da filha, não no grupo.** Dos 829, a regra reconhece 364 que não eram a resposta final: 142 repetiam o
-  recado recém-mandado e 222 vinham com trabalho ainda rodando ("compilando", "aguardo os revisores"). 314 deles não geraram ação.
+- **O peso está no retorno da filha, não no grupo.** Dos 829, a regra reconhece 343 que não eram a resposta final: 140 repetiam o
+  recado recém-mandado e 203 vinham com trabalho ainda rodando ("compilando", "aguardo os revisores"). 298 deles não geraram ação.
 - **Dois sinais juntos para "ainda trabalha".** Só o texto erra em "aguardo o PUBLICAR", que é resposta final. Só o processo erra em
   servidor de desenvolvimento deixado de pé. Espera pela decisão da mãe, pergunta em qualquer frase ou "bloqueada" acorda sempre.
-- **A lista do que "termina sozinho" é fechada.** Com qualquer "aguardo", "rodando" ou "quando o…", a regra segurava 469, e
-  prenderia respostas finais como "aguardo sua confirmação", "o servidor está rodando na porta 3000", "quando o usuário sair da
-  tela, o rascunho é salvo". Resposta final presa por 15 min custa mais do que um turno à toa.
+- **"Ainda trabalha" se lê frase por frase, com lista fechada do que termina sozinho.** Com qualquer "aguardo", "rodando" ou "quando
+  o…", a regra segurava 469 e prenderia respostas finais como "aguardo sua confirmação", "o servidor de testes está rodando na porta
+  3000" e "corrigi o texto que aparece quando a tarefa terminar". Por isso negação e servidor na frase a descartam, e "quando
+  terminar" só vale com o que a própria filha fará depois. Resposta final presa por 15 min custa mais do que um turno à toa.
 - **Repetido é o resultado, não qualquer recado recente.** "Comecei, vou testar" seguido do resultado em 90 s não é repetição: o
   recado tem de trazer resultado ("PRONTO", "publicado"), ou a resposta tem de dizer a quem já avisou ("mandei à coordenadora", não
   "enviei o commit"). Prazo de 2 min, e cai se alguém escreveu à filha no meio. A marca fica na memória da máquina da mãe; perdida
   no reinício, o retorno acorda. Recado que o `hangar-send` manda direto a uma filha de outra máquina não passa pelo servidor daqui
   e não a atualiza.
-- **Aplicada aos três dias, a regra segura 364 turnos: 314 sem ação e 50 com.** Espera até o turno seguinte da mãe: mediana de
-  1,3 min, 5,5 min em nove de cada dez. Nos 50 a mãe adiantou a conferência de trabalho ainda em curso; nenhum era pedido ou falha
+- **Aplicada aos três dias, a regra segura 343 turnos: 298 sem ação e 45 com.** Espera até o turno seguinte da mãe: mediana de
+  1,2 min, 5,5 min em nove de cada dez. Nos 45 a mãe adiantou a conferência de trabalho ainda em curso; nenhum era pedido ou falha
   que só chegasse por ali. No pior caso útil ela liberaria outra sessão 6,5 min depois.
-- **O ganho é em turnos, mais do que em tokens.** Turno sem ação é um pedido só ao modelo: os 364 leram 138 milhões de tokens,
-  1,3% do período.
-- **Resposta final sem ação continua acordando**, por decisão do dono: são 334 dos 648, como "o MR está em revisão", que espera algo
+- **O ganho é em turnos, mais do que em tokens.** Turno sem ação é um pedido só ao modelo: os 343 leram 129 milhões de tokens,
+  1,2% do período.
+- **Resposta final sem ação continua acordando**, por decisão do dono: são 350 dos 648, como "o MR está em revisão", que espera algo
   de fora do computador e não deixa processo para conferir, e o que a regra não reconhece com certeza.
-- **15 min:** nesses dados o prazo abriria 5 turnos; com 10 min seriam 9, e com 30, 1. Quem espera um marco não pode ficar mais do
+- **15 min:** nesses dados o prazo abriria 4 turnos; com 10 min seriam 8, e com 30, 1. Quem espera um marco não pode ficar mais do
   que isso parado, e quem sabe que o outro espera manda 1:1 sem `notice`.
 - **O turno só dos avisos não é pedido de ninguém** para o retorno da filha: não reabre o que o pai já teve respondido nem esconde o
-  que segue em aberto. Se a filha usou ferramenta nele, ou se a resposta anterior dizia que faltava algo, a fala volta ao pai: é o
-  resultado do pedido.
+  que segue em aberto. Se a filha usou ferramenta nele, ou se a resposta anterior foi ao pai só como aviso de
+  que ela ainda trabalhava (`returned_partial` em `link-returns.json`), a fala volta a ele: é o resultado do pedido.
 - **`[painel: …]` não entrou.** Os avisos do app pedem ação ou são protocolo de grupo, e os do vigia tiveram ação em 80%.
 - **O aviso vai depois da mensagem, não antes.** O começo do texto diz de quem ela é, e disso dependem o envelope entre sessões, a
   origem do dono e a conferência da coordenadora.

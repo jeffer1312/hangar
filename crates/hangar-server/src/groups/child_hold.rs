@@ -441,8 +441,10 @@ impl Releaser {
         let live = st.hub.observe().rows();
         let watched = live.is_some();
         if !watched {
-            // Ninguém mantém a lista viva: produzi-la a cada volta só para um aviso que ainda espera sairia caro.
-            let names: Vec<String> = store.iter().filter(|(_, held)| held.iter().all(|item| item.notice)).map(|(name, _)| name.clone()).collect();
+            // Ninguém mantém a lista viva: produzi-la a cada volta só para um aviso que ainda espera sairia caro. O da mãe que
+            // mudou de máquina segue já, e lá espera a mensagem dela.
+            let names: Vec<String> = store.iter().filter(|(name, held)| held.iter().all(|item| item.notice) && moved_to(st, name).is_none())
+                .map(|(name, _)| name.clone()).collect();
             for name in names {
                 let turn = notice_hold::in_turn(st, &name).await;
                 if notice_hold::flush_for(&store[&name], turn, wall_now()).is_none() { store.remove(&name); }

@@ -20,6 +20,9 @@ pub struct LinkReturn {
     /// segura o aviso repetido, mas o texto não chegou ao pai.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub returned_notice: bool,
+    /// O que voltou com `returned_key` foi só um aviso de que a filha ainda trabalha: o pedido segue em aberto.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub returned_partial: bool,
     /// Última interação avisada ao pai: a pergunta pelo `interaction_id`, menu e permissão pelo texto do aviso
     /// (`notice:<hash>`). O ID nasce outro depois de reiniciar: só a pergunta vai de novo, com o novo.
     #[serde(default, skip_serializing_if = "Option::is_none")]

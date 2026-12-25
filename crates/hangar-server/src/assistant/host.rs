@@ -88,7 +88,7 @@ impl Host for AppState {
                 if event == FollowUpEvent::Finished && crate::scheduled_tasks::watch::background_open(&row, wall_now()).unwrap_or(false) {
                     return None;
                 }
-                Some(link_return::followed_turn(&row, ASSISTANT, &server, opened, beta))
+                Some(link_return::followed_turn(&row, ASSISTANT, &server, opened, beta, false))
             })
             .await
             .ok()

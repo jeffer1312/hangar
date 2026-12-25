@@ -70,8 +70,10 @@ pub(crate) fn refused(name: &str, text: &str) {
 
 /// O recado já traz o resultado, em vez de avisar que o trabalho começou ou segue. Na dúvida, não traz.
 fn tells_result(text: &str) -> bool {
-    static DONE: LazyLock<regex::Regex> = LazyLock::new(|| regex(
-        r"(?i)\b(pront[oa]s?|termin(ei|ou|ad[oa]s?)|conclu[ií]\w*|feit[oa]s?|aprovad[oa]s?|publicad[oa]s?|publiquei|mesclad[oa]s?|mesclei|corrigi\w*|aplicad[oa]s?|entregue|review|resolvid[oa]s?|resultados?|relat[oó]rio|done|finished|merged)\b"));
+    // Em minúsculas, "review" é o pedido de revisão, e não o marcador do recado.
+    static DONE: LazyLock<regex::Regex> = LazyLock::new(|| regex(concat!(
+        r"\b(?:(?i:pront[oa]s?|termin(?:ei|ou|ad[oa]s?)|conclu[ií]\w*|feit[oa]s?|aprovad[oa]s?|publicad[oa]s?|publiquei|mesclad[oa]s?|mesclei|corrigi\w*",
+        r"|aplicad[oa]s?|entregue|resolvid[oa]s?|resultados?|relat[oó]rio|done|finished|merged)|REVIEW)\b")));
     static GOING: LazyLock<regex::Regex> = LazyLock::new(|| regex(
         r"(?i)\b(comecei|começou|começando|iniciei|iniciando|vou|sigo|seguindo|faço agora|ainda|faltam?|em andamento|aguard\w*|esper(o|a|ando|amos)|não (terminei|terminou|acabei|acabou|conclu\w+)|not (done|finished))\b"));
     DONE.is_match(text) && !GOING.is_match(text) && !needs_answer(text)
@@ -80,8 +82,11 @@ fn tells_result(text: &str) -> bool {
 /// A filha acabou de contar isto à mãe por recado, e nada chegou a ela depois: o recado trazia o resultado, ou é a própria
 /// resposta que diz que já avisou a mãe.
 fn repeats(heard: &Heard, parent: &str, child: &str, reply: &str, now: f64) -> bool {
-    static SAID: LazyLock<regex::Regex> = LazyLock::new(|| regex(
-        r"(?i)\b(avisei|mandei|enviei|reportei|repassei|entreguei|informei)\b[^.\n]{0,60}\b(coordenador\w*|mãe|você|recado|aviso|relatório|PRONTO|REVIEW|PUBLICADO|ANDAMENTO)\b"));
+    // O recado ou a mãe têm de ser o objeto do verbo: "enviei o commit e está pronto" é o resultado.
+    static SAID: LazyLock<regex::Regex> = LazyLock::new(|| regex(concat!(
+        r"\b(?:(?i:avisei|informei)\s+(?i:(?:a|à|o|ao)\s+)?(?i:coordenador\w*|mãe|você)",
+        r"|(?i:mandei|enviei|repassei|reportei|entreguei)\s+(?i:(?:o|a|um|uma|esse|este|esta|seu)\s+){0,2}[`*\x22]*(?:(?i:recado|aviso|relatório)|PRONTO|REVIEW|PUBLICADO|ANDAMENTO|DECISAO|BLOQUEIO)",
+        r"|(?i:mandei|enviei|repassei|reportei|entreguei|avisei)\b[^.,;\n]{0,50}\s(?i:à|ao|para a|para o)\s+(?i:coordenador\w*|mãe))\b")));
     let Some((told, result)) = heard.told.get(&(parent.to_owned(), child.to_owned())).filter(|(at, _)| now - at < REPEAT) else { return false };
     (*result || SAID.is_match(reply)) && heard.wrote.get(child).is_none_or(|asked| asked < told)
 }
@@ -241,13 +246,18 @@ mod tests {
         let started = told(false, None);
         assert!(!repeats(&started, "mae", "filha", "90 testes passaram", 150.0), "o recado só dizia que começou");
         assert!(!repeats(&started, "mae", "filha", "90 testes passaram e enviei o commit para a branch", 150.0), "enviou outra coisa");
-        assert!(repeats(&started, "mae", "filha", "Mandei o relatório à coordenadora", 150.0));
+        for reply in ["90 testes passaram, enviei o commit e está tudo pronto", "Corrigi o erro e enviei o PR para review", "enviei o commit que você pediu"] {
+            assert!(!repeats(&started, "mae", "filha", reply, 150.0), "{reply}");
+        }
+        for reply in ["Mandei o relatório à coordenadora", "Já mandei o `PRONTO`.", "Avisei a coordenadora, que faz o merge."] {
+            assert!(repeats(&started, "mae", "filha", reply, 150.0), "{reply}");
+        }
     }
 
     #[test]
     fn a_start_or_a_question_is_not_a_result() {
         for (text, result) in [("PRONTO relatorio.md", true), ("REVIEW api aprovado", true), ("comecei, vou rodar os testes", false),
-            ("parte A pronta, vou para a B", false), ("ainda não terminei, faltam 2 testes", false), ("review começou", false), ("achei dois caminhos prontos, qual uso?", false), ("ANDAMENTO T1 e T2 em paralelo", false)] {
+            ("parte A pronta, vou para a B", false), ("ainda não terminei, faltam 2 testes", false), ("review começou", false), ("abri o PR para review", false), ("achei dois caminhos prontos, qual uso?", false), ("ANDAMENTO T1 e T2 em paralelo", false)] {
             assert_eq!(tells_result(text), result, "{text}");
         }
     }
