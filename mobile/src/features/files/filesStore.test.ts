@@ -224,6 +224,39 @@ describe('filesStore', () => {
       expect(api.use.getState().drafts.has('a.txt')).toBe(false);
     });
 
+    it('releitura que saiu antes da gravação é refeita quando ela termina', async () => {
+      vi.mocked(core.readFile).mockResolvedValue(read('a.txt', 'old', 'd1'));
+      const write = Promise.withResolvers<{ path: string; size: number; digest: string }>();
+      vi.mocked(core.writeFile).mockReturnValue(write.promise);
+      const api = apis();
+      await api.abrir('a.txt');
+      api.setDraft('a.txt', 'new');
+      const pending = api.salvar('a.txt', 'new');
+      const stale = Promise.withResolvers<ReturnType<typeof read>>();
+      vi.mocked(core.readFile).mockReturnValueOnce(stale.promise).mockResolvedValue(read('a.txt', 'new', 'd2'));
+      const reopening = api.abrir('a.txt');
+      write.resolve({ path: 'a.txt', size: 3, digest: 'd2' });
+      await pending;
+      stale.resolve(read('a.txt', 'old', 'd1'));
+      await reopening;
+      await vi.waitFor(() => expect(api.use.getState().conteudo).toMatchObject({ text: 'new', digest: 'd2' }));
+    });
+
+    it('resposta perdida com o arquivo já reaberto não deixa conflito falso', async () => {
+      vi.mocked(core.readFile).mockResolvedValue(read('a.txt', 'old', 'd1'));
+      const write = Promise.withResolvers<never>();
+      vi.mocked(core.writeFile).mockReturnValue(write.promise);
+      const api = apis();
+      await api.abrir('a.txt');
+      api.setDraft('a.txt', 'new');
+      const pending = api.salvar('a.txt', 'new');
+      vi.mocked(core.readFile).mockResolvedValue(read('a.txt', 'new', 'd2'));
+      await api.abrir('a.txt');
+      write.reject(new Error('tempo esgotado'));
+      await pending;
+      expect(api.use.getState().drafts.has('a.txt')).toBe(false);
+    });
+
     it('texto que já está no disco deixa de ser rascunho ao reabrir', async () => {
       vi.mocked(core.readFile).mockResolvedValue(read('a.txt', 'old', 'd1'));
       vi.mocked(core.writeFile).mockRejectedValue(new Error('rede caiu'));

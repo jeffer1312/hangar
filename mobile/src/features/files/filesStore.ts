@@ -332,6 +332,9 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
     const fail = (error: string) => {
       const kept = getS().drafts.get(path);
       if (kept) putDraft(path, { ...kept, saving: false, error });
+      // Reaberto antes do prazo da resposta perdida: o disco já pode ter este texto.
+      const reopened = getS().conteudo;
+      if (reopened?.path === path) dropSavedDraft(reopened);
       return error;
     };
     if (!atual || atual.path !== path) return fail(m.erro_arq_inexistente());
@@ -348,6 +351,9 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
       if (openFile?.path === path && (g === gArquivo || openFile.digest === digest)) {
         setS({ conteudo: { ...openFile, text: texto, size: r.size, digest: r.digest } });
         if (citedPath === null) void recarregarDiff(path);
+      } else if (!openFile && getS().selecionado === path) {
+        // A releitura em curso pode ter saído antes da gravação.
+        void (citedPath === null ? abrir(path) : abrirCitado(citedPath));
       }
       // O que foi digitado durante a gravação continua por salvar, agora sobre a versão gravada.
       const typed = getS().drafts.get(path);
