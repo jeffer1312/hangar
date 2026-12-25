@@ -3967,6 +3967,7 @@ where
     let mut answered = link_return::answered(links.get(alvo), &events);
     // A página seguinte da que voltou de baixo de um turno interno: a última fala já é outra.
     if let Some(asked) = answer_key.filter(|k| !k.is_empty() && *k != link_return::reply_key(answered))
+        && crate::coordination_beta::enabled(st)
         && let Some(before) = link_return::covered(links.get(alvo), answered).filter(|before| link_return::reply_key(before) == asked)
     {
         answered = before;

@@ -10872,8 +10872,9 @@ Uma coordenadora ficou parada das 06:10 às 08:58, uma hora depois de a filha en
   - **Só conta o aviso que achou a filha parada.** O histórico também traz o aviso na hora em que ele entra na fila (`queued-…`), que cai
     entre a fala e a ferramenta da mesma mensagem: contado, 9 de 16 textos devolvidos numa simulação eram narração.
     Com a regra, a mesma simulação devolveu 5 respostas finais e nenhuma narração.
-  - **Não volta** a fala que abre ou fecha contando andamento, nem a de antes quando um turno interno conta falha ou pergunta: a mãe
-    receberia algo que a filha já sabe que mudou.
+  - **Não volta** a fala que só conta andamento (basta uma frase com outra coisa para voltar), nem a de antes quando a filha contou falha
+    ou pergunta depois dela, mesmo no meio de um turno: a mãe receberia algo que a filha já sabe que mudou. Em 453 turnos internos de
+    filha, 9 traziam a falha só no meio.
 - **A vigia só olhava quem escreve `[coord-interno]`.** Nesses dias o dono cobrou 16 vezes uma sessão parada há 15 min ou mais, e
   várias eram mães que tinham terminado com uma mensagem comum a ele ("quando passar, eu fecho", "faltam as da v4024 e da master").
   O texto não pega todas; por isso, na mãe com filha aberta basta estar tudo parado, sem pergunta ao dono.
@@ -10885,6 +10886,8 @@ Uma coordenadora ficou parada das 06:10 às 08:58, uma hora depois de a filha en
 - **O aviso ensina a espera certa:** deixar um comando em segundo plano que acabe junto com o que se espera. Quando esse comando acaba,
   a parada seguinte é outra, e a vigia pode avisar de novo, só depois de 30 min.
 - **A mãe espera pelas netas também**: com qualquer descendente trabalhando, ou fora da lista, ela não é avisada.
+- **"Aguardo a aprovação", sem "sua", não conta como pedido ao dono**: nas conversas é quase sempre a do revisor do PR, justamente a
+  espera que pode ter perdido a notícia.
 - **Sessão sem filha ficou de fora**, medida: nesses dias, fora as filhas ligadas, só 3 paradas de 30 min falavam de build ou revisão, e
   em 1 o aviso serviria. Vigiá-las exigiria manter a lista ligada com o app fechado.
 

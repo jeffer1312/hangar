@@ -76,11 +76,11 @@ async fn round(st: &Arc<AppState>, boot: f64, told: &mut HashMap<String, Option<
         if children.is_empty() || !children.iter().all(|child| free(child)) { continue; }
         let idle = std::iter::once(&parent).chain(&children).map(|row| idle_for(row, now)).fold(f64::MAX, f64::min);
         later.insert(parent.name.clone(), now + LOOK_AGAIN);
-        // Filha de outra máquina, ou fora da lista: daqui não se sabe se ela trabalha.
+        // Filha de outra máquina, fora da lista ou com o vínculo ilegível: daqui não se sabe se ela trabalha.
         let mut seen = true;
         for row in std::iter::once(&parent).chain(&children) {
-            let linked = super::coord_parent::linked_children(st, &row.name).await;
-            seen &= linked.iter().all(|name| children.iter().any(|child| &child.name == name));
+            let linked = super::coord_parent::linked_children_read(st, &row.name).await;
+            seen &= linked.is_some_and(|linked| linked.iter().all(|name| children.iter().any(|child| &child.name == name)));
         }
         if !seen { continue; }
         let Some(mut own) = last_stop(parent).await else { continue };
@@ -240,10 +240,11 @@ fn already_told(own: &Stop, idle: f64) -> bool { own.told && !(own.woken && idle
 /// depende do dono.
 fn waits(reply: &str, idle: f64) -> bool { is_coord_only_reply(reply) || idle >= LONG && !needs_answer(reply) && !waits_for_owner(reply) }
 
-/// "Aguardo a sua aprovação", "depende de você": pedido ao dono sem pergunta nem `notify_owner`. "Não preciso de nada seu" não é.
+/// "Aguardo a sua aprovação", "preciso que você": pedido ao dono sem pergunta nem `notify_owner`. "Não preciso de nada seu" não é, nem
+/// "aguardo a aprovação", que nas conversas é quase sempre a do revisor do PR.
 fn waits_for_owner(reply: &str) -> bool {
     static OWNER: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
-        r"(?i)^(?P<before>.*?)\b(?:aguard|esper|depend|falt|precis|wait|need)\w*\s+(?:(?:só|apenas|a|o|as|os|de|da|do|por|pela|pelo|for)\s+){0,3}",
+        r"(?i)^(?P<before>.*?)\b(?:aguard|esper|depend|falt|precis|wait|need)\w*\s+(?:(?:só|apenas|que|a|o|as|os|de|da|do|por|pela|pelo|for)\s+){0,3}",
         r"(?:seus?|suas?|você|ok|escolha|decis\w*|autoriza\w*|your?)\b")).unwrap());
     static NO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:não|nada|sem|nenhum\w*|no|not|nothing)\b").unwrap());
     reply.split(['.', ';', '\n']).any(|part| OWNER.captures(part).is_some_and(|found| !NO.is_match(&found["before"])))
@@ -316,12 +317,12 @@ mod tests {
         let child = [("f", stop(20.0, "[coord-interno] O PR entrou. Aguardo o pacote."))];
         let own = |reply: &str| stop(10.0, reply);
         for reply in ["Só falta o PR da filha. Quando passar, eu fecho a sessão.", "A build da develop passou. Faltam as da v4024 e da master.",
-            "Não preciso de nada seu; aviso quando o web ficar verde.", "Aguardo a filha terminar sua parte."] {
+            "Não preciso de nada seu; aviso quando o web ficar verde.", "Aguardo a filha terminar sua parte.", "Aguardo a aprovação para mesclar."] {
             assert!(stuck(&own(reply), &child, LONG), "{reply}");
             assert!(!stuck(&own(reply), &child, STILL), "{reply}");
         }
         assert!(stuck(&Stop { review: Review::Open, ..own("Aguardo a revisão.") }, &child, LONG), "a notícia de fora pode ter se perdido");
-        for asks in ["As duas passaram.\n- **A) Mesclar**\n- **B) Esperar**", "Aguardo a sua aprovação para mesclar.", "O merge depende de você."] {
+        for asks in ["As duas passaram.\n- **A) Mesclar**\n- **B) Esperar**", "Aguardo a sua aprovação para mesclar.", "O merge depende de você.", "Preciso que você aprove o merge."] {
             assert!(!stuck(&own(asks), &child, LONG), "{asks}");
         }
         assert!(notice(&own("Falta a build."), &child, LONG).contains("30 min"));

@@ -176,10 +176,15 @@ pub(crate) fn enrich_with_rows(
 
 /// As filhas que o arquivo de grupo da mãe guarda, inclusive as de outra máquina, que não estão na lista daqui.
 pub(super) async fn linked_children(st: &AppState, parent_name: &str) -> Vec<String> {
-    let Some(groups) = &st.groups else { return Vec::new() };
+    linked_children_read(st, parent_name).await.unwrap_or_default()
+}
+
+/// `None`: o arquivo não foi lido, e não se sabe quem está ligado.
+pub(super) async fn linked_children_read(st: &AppState, parent_name: &str) -> Option<Vec<String>> {
+    let Some(groups) = &st.groups else { return Some(Vec::new()) };
     match groups.link(parent_name).await {
-        Ok(Some(sidecar)) => sidecar.linked_children,
-        Ok(None) => Vec::new(),
+        Ok(Some(sidecar)) => Some(sidecar.linked_children),
+        Ok(None) => Some(Vec::new()),
         Err(err) => {
             tracing::warn!(
                 code = "coord_parent_sidecar_read_failed",
@@ -187,7 +192,7 @@ pub(super) async fn linked_children(st: &AppState, parent_name: &str) -> Vec<Str
                 error = %err,
                 "falha ao ler linked_children do pai"
             );
-            Vec::new()
+            None
         }
     }
 }

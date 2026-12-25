@@ -1283,19 +1283,19 @@ fn coord_only(e: &ChatEvent) -> bool { hangar_delegation::coord_marker::is_coord
 /// acaba em `[coord-*]` só a fala dele é vista: a resposta final de antes nunca chegaria ao pai. `None`: a última fala não é
 /// interna, ou não há resposta encoberta neste pedido. A que já voltou é devolvida, e quem chama a reconhece pela chave.
 pub(crate) fn covered<'a>(link: Option<&LinkReturn>, events: &'a [ChatEvent]) -> Option<&'a [ChatEvent]> {
-    let (last, _) = final_answer(events).filter(|(answer, _)| coord_only(answer))?;
-    // Depois de uma nota que conta falha ou pergunta, a de antes, sozinha, diria ao pai o contrário do que a filha já viu.
-    let upsets = |note: &ChatEvent| note.text.as_deref().is_some_and(|text| notice_hold::tells_failure(text) || notice_hold::needs_answer(text));
-    let mut outdated = upsets(last);
+    final_answer(events).filter(|(answer, _)| coord_only(answer))?;
+    // Depois de uma fala que conta falha ou pergunta, a de antes, sozinha, diria ao pai o contrário do que a filha já viu.
+    let upsets = |e: &ChatEvent| e.kind == ChatKind::AssistantMsg && !api_error(e)
+        && e.text.as_deref().is_some_and(|text| notice_hold::tells_failure(text) || notice_hold::needs_answer(text));
     let start = events.iter().rposition(user_request).map_or(0, |i| i + 1);
     for at in (start..events.len()).rev() {
         let Some(before) = rested_before(events, at).map(|before| answered(link, before)) else { continue };
         let Some((answer, asked)) = final_answer(before) else { continue };
-        if coord_only(answer) { outdated |= upsets(answer); }
         if coord_only(answer) || api_error(answer) { continue; }
         if link.is_some_and(|link| link.returned_key.as_deref() == Some(answer_key(answer, asked).as_str())) { return Some(before); }
         // Entregue a resposta de depois, as de antes dela já não interessam.
-        if outdated || link.and_then(|link| link.returned_at).zip(answer.ts).is_some_and(|(returned, at)| at <= returned) { return None; }
+        let newer = link.and_then(|link| link.returned_at).zip(answer.ts).is_some_and(|(returned, at)| at <= returned);
+        if newer || events[before.len()..].iter().any(upsets) { return None; }
         if !is_progress(answer.text.as_deref().unwrap_or_default()) { return Some(before); }
     }
     None
@@ -1773,15 +1773,18 @@ fn says_it_continues(reply: &str) -> bool {
     !WAITS_PARENT.is_match(text) && text.split(['.', '!', ';', '\n']).any(still_running)
 }
 
-/// A resposta é só notícia de andamento: abre ou fecha com ela, sem pergunta nem falha. No meio, a frase é detalhe de uma entrega.
+/// A resposta é só notícia de andamento: nenhuma frase traz resultado, pergunta ou falha. Na dúvida, `false`, como em `says_it_continues`.
 fn is_progress(text: &str) -> bool {
-    let mut parts = text.split(['.', '!', ';', '\n']).filter(|part| part.chars().any(char::is_alphanumeric));
-    (parts.next().is_some_and(still_running) || parts.next_back().is_some_and(still_running))
+    let mut parts = text.split(['.', '!', ';', '\n']).filter(|part| part.chars().any(char::is_alphanumeric)).peekable();
+    parts.peek().is_some() && parts.all(|part| tells_progress(part, true))
         && !notice_hold::needs_answer(text) && !notice_hold::tells_failure(text)
 }
 
 /// Uma frase que conta um trabalho em andamento, ou o que a filha fará quando ele acabar.
-fn still_running(sentence: &str) -> bool {
+fn still_running(sentence: &str) -> bool { tells_progress(sentence, false) }
+
+/// `plans`: vale também a frase que só diz o que vem depois.
+fn tells_progress(sentence: &str, plans: bool) -> bool {
     const WORK: &str = concat!(r"(?:builds?|compila\w*|testes?|su[ií]tes?|rodadas?|pipelines?|CI|revis(?:ão|ões|or\w*)|reviews?|juiz|juízes|(?:sub)?agentes?",
         r"|provas?|cargas?|cópias?|gravação|instalação|migraç\w*|scripts?|comandos?|frentes?|tarefas?|tests?)");
     fn of_work(pattern: &str) -> regex::Regex { regex::Regex::new(&pattern.replace("WORK", WORK)).unwrap() }
@@ -1805,7 +1808,8 @@ fn still_running(sentence: &str) -> bool {
         r"(?i)\b(?:não (?:falt\w+|est\w+|há|tem|tenho|fic\w+|rod\w+)|nada|nenhum\w*|servidor\w*|server|ambiente|porta|localhost|watch\w*|dev|espero que)\b").unwrap());
     !SETTLED.is_match(sentence)
         && (NOW.captures_iter(sentence).any(|found| found.name("gap").is_none_or(|gap| !OTHER.is_match(gap.as_str())))
-            || LATER.is_match(sentence) && MINE.is_match(sentence))
+            || LATER.is_match(sentence) && MINE.is_match(sentence)
+            || plans && (LATER.is_match(sentence) || MINE.is_match(sentence)))
 }
 
 /// O pai de outra máquina recebe pela API de lá, como o recado `servidor::sessao`. Lá fora do ar (a conexão
@@ -3306,12 +3310,16 @@ mod tests {
         for (first, last, why) in [
             ("[coord-interno] Ainda não acabou.", internal, "nenhuma encoberta"),
             ("Os testes estão rodando; aviso quando acabarem.", internal, "era só andamento"),
+            ("Rodada disparada pelo CI ainda não terminou. Confiro o log e publico.", internal, "era andamento e o passo seguinte"),
             ("Tudo pronto.", "[coord-interno] A build falhou, corrijo.", "a filha viu o contrário"),
         ] {
             assert_eq!(decide(&beta(fresh()), &turn(overrun(first, last), true)), Err(Refusal::InternalTurn), "{why}");
         }
         // Andamento que também pergunta precisa chegar, e a entrega que só cita um andamento no meio também.
-        for kept in ["A build está em andamento. Posso abrir o PR do teste?", "O plugin está no ar.\nCorreção com o review rodando: um push só.\nFaltou provar no Codex."] {
+        for kept in [
+            "A build está em andamento. Posso abrir o PR do teste?", "O plugin está no ar.\nCorreção com o review rodando: um push só.\nFaltou provar no Codex.",
+            "PR aberto e testes passaram. O CI está rodando.", "Os testes passaram. Ainda rodando o CI.", "A rota devolve as duas escalas. Falta o juiz para publicar.",
+        ] {
             assert_eq!(decide(&beta(fresh()), &turn(overrun(kept, internal), true)).map(|(text, _)| text), Ok(kept));
         }
         // A falha contada numa nota do meio vale, mesmo com a última já tranquila; a que já voltou segue paginável.
@@ -3320,6 +3328,13 @@ mod tests {
         let returned = LinkReturn { returned_key: Some("Tudo pronto.@400".into()), returned_at: Some(NOW - 400.0), ..fresh() };
         assert!(covered(Some(&returned), &events).is_some());
         assert_eq!(decide(&beta(fresh()), &turn(events, true)), Err(Refusal::InternalTurn));
+
+        // Também vale a contada entre ferramentas, com ou sem a marca, e o turno acabando tranquilo.
+        for middle in ["[coord-interno] A build falhou, corrijo.", "O teste falhou no CI. Leio o log."] {
+            let mut events = overrun("Tudo pronto.", "[coord-interno] Em revisão.");
+            events[4] = at(ChatKind::AssistantMsg, middle, 391.0);
+            assert_eq!(decide(&beta(fresh()), &turn(events, true)), Err(Refusal::InternalTurn), "{middle}");
+        }
 
         // O erro de API não esconde a de antes dele.
         let mut events = overrun("O PR entrou na main.", "API Error: 529");
