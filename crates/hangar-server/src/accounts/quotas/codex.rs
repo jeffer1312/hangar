@@ -150,7 +150,7 @@ async fn proxy_usage(env: &crate::accounts::environment::AccountEnvironment, bin
                 std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
                 std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)),
             ];
-            crate::http_client()
+            hangar_core::net::http_client()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .resolve_to_addrs("localhost", &loopback)

@@ -1,5 +1,4 @@
 //! Linha da extensão Pi/omp. Pergunta de editor e confirmação de entrega nunca compartilham future.
-use crate::routes::AppState;
 use axum::{
     extract::{
         FromRequestParts, Request,
@@ -14,7 +13,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{Arc, LazyLock, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -26,7 +25,7 @@ pub(super) fn message_id_from(hex: &str) -> String {
     hangar_core::ids::uuid4(hex).replace('-', "")
 }
 fn message_id() -> String {
-    message_id_from(&crate::mods::state::random_hex(16))
+    message_id_from(&hangar_core::ids::random_hex(16))
 }
 
 pub const QUESTION_TIMEOUT: Duration = Duration::from_secs(1);
@@ -337,12 +336,14 @@ fn refuse_once(host: IpAddr, cause: &'static str) {
 }
 
 /// A borda pública mantém a mesma restrição de self-connect da extensão, além do bearer.
-pub async fn websocket(st: &Arc<AppState>, peer: SocketAddr, request: Request) -> Response {
-    websocket_with(st, peer, request, INBOX.clone(), HEARTBEAT).await
+/// `listen` e `auth_token` são os do servidor desta máquina.
+pub async fn websocket(listen: SocketAddr, auth_token: &str, peer: SocketAddr, request: Request) -> Response {
+    websocket_with(listen, auth_token, peer, request, INBOX.clone(), HEARTBEAT).await
 }
 
 pub(super) async fn websocket_with(
-    st: &Arc<AppState>,
+    listen: SocketAddr,
+    auth_token: &str,
     peer: SocketAddr,
     request: Request,
     store: Arc<Store>,
@@ -354,18 +355,18 @@ pub(super) async fn websocket_with(
             .into_owned()
             .collect();
     let local = peer.ip().is_loopback()
-        || (!st.cfg.listen.ip().is_unspecified() && peer.ip() == st.cfg.listen.ip());
+        || (!listen.ip().is_unspecified() && peer.ip() == listen.ip());
     if !local {
         refuse_once(peer.ip(), "origin");
         return StatusCode::FORBIDDEN.into_response();
     }
-    if st.cfg.auth_token.is_empty()
+    if auth_token.is_empty()
         || !bool::from(
             params
                 .get("token")
                 .map(String::as_bytes)
                 .unwrap_or_default()
-                .ct_eq(st.cfg.auth_token.as_bytes()),
+                .ct_eq(auth_token.as_bytes()),
         )
     {
         refuse_once(peer.ip(), "token");
@@ -408,7 +409,7 @@ async fn connection(store: Arc<Store>, mut socket: WebSocket, interval: Duration
             return;
         }
     };
-    let first: Value = match crate::transcript::pyjson::loads_lossless(&first) {
+    let first: Value = match hangar_transcript::pyjson::loads_lossless(&first) {
         Some(v) => v,
         None => {
             close(&mut socket, 1008).await;
@@ -436,7 +437,7 @@ async fn connection(store: Arc<Store>, mut socket: WebSocket, interval: Duration
           inbound=tokio::time::timeout_at(heartbeat,socket.recv())=>{
             match inbound{
               Err(_)=>{heartbeat=tokio::time::Instant::now()+interval;unanswered+=1;if unanswered>2{close(&mut socket,1000).await;break;}if socket.send(Message::Text(json!({"ping":true}).to_string().into())).await.is_err(){break;}}
-              Ok(Some(Ok(Message::Text(text))))=>{heartbeat=tokio::time::Instant::now()+interval;unanswered=0;if !message_fits(&text){close(&mut socket,1009).await;break;}let Some(value)=crate::transcript::pyjson::loads_lossless(&text)else{break};if !super::pure::truthy(&value["ping"])&&!super::pure::truthy(&value["pong"]){Store::respond_registered(&line,&value);}}
+              Ok(Some(Ok(Message::Text(text))))=>{heartbeat=tokio::time::Instant::now()+interval;unanswered=0;if !message_fits(&text){close(&mut socket,1009).await;break;}let Some(value)=hangar_transcript::pyjson::loads_lossless(&text)else{break};if !super::pure::truthy(&value["ping"])&&!super::pure::truthy(&value["pong"]){Store::respond_registered(&line,&value);}}
               Ok(Some(Ok(Message::Ping(data))))=>{heartbeat=tokio::time::Instant::now()+interval;unanswered=0;if socket.send(Message::Pong(data)).await.is_err(){break;}}
               Ok(Some(Ok(Message::Pong(_))))=>{heartbeat=tokio::time::Instant::now()+interval;unanswered=0;}
               _=>break,
@@ -470,7 +471,7 @@ pub fn write_endpoint(
         let result = (|| -> std::io::Result<PathBuf> {
             std::fs::create_dir_all(dir)?;
             let target = dir.join(".hangar-conn.json");
-            crate::runtime::queue::atomic_write(&target, value.to_string().as_bytes())?;
+            hangar_core::fs::atomic_write(&target, value.to_string().as_bytes())?;
             Ok(target)
         })();
         match result {
@@ -482,7 +483,7 @@ pub fn write_endpoint(
     }
     written
 }
-pub(super) fn prepare_endpoint(
+pub fn prepare_endpoint(
     dirs: Result<Vec<PathBuf>, &str>,
     address: SocketAddr,
     token: &str,
@@ -498,32 +499,5 @@ pub(super) fn prepare_endpoint(
             );
             vec![]
         }
-    }
-}
-pub async fn install_endpoint(st: Arc<AppState>) {
-    let address = st.cfg.listen;
-    let token = st.cfg.auth_token.clone();
-    let list = st.list.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let dirs = list
-            .state_dirs_blocking()
-            .map(|(v, _)| v.as_ref().clone())
-            .map_err(|error| error.code);
-        prepare_endpoint(
-            dirs,
-            address,
-            &token,
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|v| v.as_secs_f64())
-                .unwrap_or(0.),
-        );
-    })
-    .await;
-    if result.is_err() {
-        tracing::warn!(
-            code = "pi_inbox_endpoint_failed",
-            "não consegui preparar o endpoint da extensão; tarefa interrompida"
-        );
     }
 }

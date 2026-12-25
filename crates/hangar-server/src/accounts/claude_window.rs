@@ -204,7 +204,7 @@ impl ClaudeWindows {
         Self::require(&table, key, operation)?;
         let name = format!("{PREFIX}{operation}");
         if !self.screen(&name).await?.to_lowercase().contains(PROMPT) { return Err("window_cli_not_waiting"); }
-        let buffer = format!("hangar-login-{}", crate::mods::state::random_hex(16));
+        let buffer = format!("hangar-login-{}", hangar_core::ids::random_hex(16));
         // O buffer do psmux é da sessão: sem `-t` ele iria para a última criada. O tmux recusa o `-t`.
         let of_session = |verb: &str, tail: &[&str]| -> Vec<String> {
             let session: &[&str] = if self.env.windows { &["-t", &name] } else { &[] };
@@ -280,13 +280,13 @@ const BROWSER: Option<&str> = Some(if cfg!(windows) { "hostname.exe" } else { "t
 /// `TerminalEnv::local`: o shell do login não as usa, e achá-las pode consultar o systemd.
 pub fn local(accounts: &super::environment::AccountEnvironment) -> ClaudeWindows {
     let env = terminal_env(accounts);
-    let diary = crate::diag::diary_dir_in(accounts);
+    let diary = hangar_core::diag::diary_dir_in(accounts);
     let mux = ProcessWindowMux::new(&env, diary.clone());
     ClaudeWindows::new(Box::new(mux), env, BROWSER.map(str::to_owned), diary)
 }
 
 /// O multiplexador da máquina no ambiente das contas, também o das janelas dos Termos do `agy`.
-pub(super) fn terminal_env(accounts: &super::environment::AccountEnvironment) -> TerminalEnv {
+pub fn terminal_env(accounts: &super::environment::AccountEnvironment) -> TerminalEnv {
     // Na forma da chave da conta: a pasta padrão escrita de outro jeito ganharia o `-e` no psmux.
     let default = accounts.home.join(".claude");
     let default_config_dir = AccountKey::new(super::Provider::Claude, &default).map_or(default, |key| key.canonical_home);

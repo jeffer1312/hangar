@@ -1,7 +1,7 @@
 //! Fatos de uso de uma conta lidos aqui: processos da máquina, nascimentos de terminal publicados
 //! e sidecars de sessão. Não adquirem a proteção de existência (o chamador pode já ter
 //! exclusividade), e leitura parcial nunca prova que a conta está livre.
-use super::{AccountKey, AccountService, Provider, UsageFacts, environment::expand};
+use super::{AccountKey, AccountService, Provider, UsageFacts, environment::expand, runtime::AccountRuntime};
 use crate::list::procs::{ProcessView, vanished};
 use serde_json::Value;
 use std::{
@@ -19,7 +19,7 @@ fn clients_for(provider: Provider) -> &'static [&'static str] {
 }
 
 /// Nome da sessão do multiplexador → `pid:$id:criação` do servidor que a hospeda.
-pub(crate) type Instances = BTreeMap<String, String>;
+pub type Instances = BTreeMap<String, String>;
 
 /// Erro que deixa os fatos incompletos.
 struct Unknown;
@@ -308,7 +308,7 @@ fn parse_instances(stdout: &str) -> Result<Instances, ()> {
 /// `publish_terminal_birth`: o terminal que acabou de nascer na conta conta como uso dela até o
 /// lançador gravar o sidecar. Publicar leva junto os nascimentos cuja instância não vive mais.
 /// Chamar sob a guarda compartilhada da conta.
-pub(crate) fn publish_birth(home: &Path, name: &str, key: &AccountKey, instance: &str, live: &Instances) -> io::Result<()> {
+pub fn publish_birth(home: &Path, name: &str, key: &AccountKey, instance: &str, live: &Instances) -> io::Result<()> {
     let directory = home.join(".hangar/account-locks/births");
     std::fs::create_dir_all(&directory)?;
     for entry in std::fs::read_dir(&directory)?.flatten() {
@@ -319,13 +319,13 @@ pub(crate) fn publish_birth(home: &Path, name: &str, key: &AccountKey, instance:
         if gone == Some(true) { let _ = std::fs::remove_file(&path); }
     }
     let row = serde_json::json!({"name": name, "provider": key.provider, "canonical_home": key.canonical_home, "instance": instance});
-    let token = crate::mods::state::random_hex(16);
-    crate::runtime::queue::atomic_write(&directory.join(format!("{token}.json")), row.to_string().as_bytes())
+    let token = hangar_core::ids::random_hex(16);
+    hangar_core::fs::atomic_write(&directory.join(format!("{token}.json")), row.to_string().as_bytes())
 }
 
 /// Identidade das sessões vivas do multiplexador (tmux ou psmux).
-pub(crate) async fn terminal_instances() -> Result<Instances, ()> {
-    let mut command = crate::terminal_input::child_command("tmux");
+pub async fn terminal_instances() -> Result<Instances, ()> {
+    let mut command = hangar_core::terminal_process::child_command("tmux");
     command.args(["list-sessions", "-F", "#{session_name}\t#{pid}:#{session_id}:#{session_created}"])
         .stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(5), command.output()).await.map_err(|_| ())?.map_err(|_| ())?;
@@ -360,9 +360,9 @@ where
 impl AccountService {
     /// Fatos desta máquina somados aos do runtime Rust. Runtime ausente deixa os fatos
     /// incompletos: nunca prova que a conta está livre.
-    pub(crate) async fn usage(
+    pub async fn usage(
         &self,
-        runtime: Option<&crate::runtime::gateway::RuntimeRegistry>,
+        runtime: Option<&dyn AccountRuntime>,
         key: &AccountKey,
     ) -> UsageFacts {
         let mut facts = reread_incomplete(|| {

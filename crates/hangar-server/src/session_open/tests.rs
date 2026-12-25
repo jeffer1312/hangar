@@ -366,7 +366,7 @@ impl resolve::OpenFacts for FixtureFacts {
     /// de contas não há estado do Codex.
     fn providers(&self) -> Result<resolve::ProviderCatalog, OpenError> {
         let logins = vec![None; self.config_dirs()?.len()];
-        Ok(facts::provider_catalog(AgentProvider::ALL.to_vec(), &logins, !self.engines().is_empty(), &[],
+        Ok(hangar_session_open_policy::provider_catalog(AgentProvider::ALL.to_vec(), &logins, !self.engines().is_empty(), &[],
             self.runtime()["last_session_provider"].as_str().map(str::to_owned)))
     }
 
@@ -1274,16 +1274,16 @@ fn the_provider_catalog_marks_disconnected_like_python() {
     use AgentProvider::{Claude, Codex, Pi};
     let all = AgentProvider::ALL.to_vec();
     let states = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let c = facts::provider_catalog(all.clone(), &[Some(false), Some(false)], false, &states(&["disconnected"]), None);
+    let c = hangar_session_open_policy::provider_catalog(all.clone(), &[Some(false), Some(false)], false, &states(&["disconnected"]), None);
     assert_eq!((c.connected, c.disconnected), (vec![], vec![Claude, Codex]));
-    let c = facts::provider_catalog(all.clone(), &[Some(false), None], false, &states(&["disconnected", "unavailable"]), None);
+    let c = hangar_session_open_policy::provider_catalog(all.clone(), &[Some(false), None], false, &states(&["disconnected", "unavailable"]), None);
     assert_eq!((c.connected, c.disconnected), (vec![], vec![]));
-    let c = facts::provider_catalog(all.clone(), &[Some(false)], true, &[], None);
+    let c = hangar_session_open_policy::provider_catalog(all.clone(), &[Some(false)], true, &[], None);
     assert_eq!((c.connected, c.disconnected), (vec![Claude], vec![]), "motor configurado conta como Claude conectado");
-    let c = facts::provider_catalog(vec![Pi], &[Some(false)], false, &states(&["disconnected"]), None);
+    let c = hangar_session_open_policy::provider_catalog(vec![Pi], &[Some(false)], false, &states(&["disconnected"]), None);
     assert_eq!((c.connected, c.disconnected), (vec![], vec![]), "só o disponível é lido");
     // O lembrado desconectado perde para o conectado.
-    let c = facts::provider_catalog(all, &[Some(false)], false, &states(&["connected"]), Some("claude".into()));
+    let c = hangar_session_open_policy::provider_catalog(all, &[Some(false)], false, &states(&["connected"]), Some("claude".into()));
     assert_eq!(resolve::choose_provider(&c), Codex);
 }
 

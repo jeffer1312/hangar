@@ -3,14 +3,13 @@ pub mod driver;
 pub mod inbox;
 mod opencode;
 pub(crate) use opencode::{catalog as opencode_catalog, hangar_folder as opencode_folder, offers as opencode_offers, settled as opencode_settled};
-mod pure;
+pub mod pure;
 mod routes;
-pub(crate) use routes::{antigravity_catalog, kimi_working};
+pub(crate) use routes::{antigravity_catalog, install_endpoint, kimi_working};
 pub use routes::{allowed_method, catalog_request, inbox_http_request, matches, serve};
 pub mod catalog;
 pub use catalog::{catalog, warm};
-pub(crate) use pure::kimi_unreadable;
-pub use pure::{kimi_catalog, pi_catalog, pi_provider};
+pub use pure::{kimi_catalog, kimi_unreadable, pi_catalog, pi_provider};
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,7 +35,7 @@ impl ModelError {
             use axum::response::IntoResponse;
             return (axum::http::StatusCode::INTERNAL_SERVER_ERROR,"Internal Server Error").into_response();
         }
-        crate::session_write::json_response(
+        hangar_core::http::json_response(
             axum::http::StatusCode::from_u16(self.status)
                 .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
             json!({"detail":self.detail}),
@@ -85,3 +84,6 @@ mod tests;
 
 #[cfg(test)]
 mod tests_extra;
+
+#[cfg(test)]
+mod route_tests;

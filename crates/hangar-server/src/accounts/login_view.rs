@@ -178,7 +178,7 @@ mod hyprland {
         if !["hyprctl", "grim", "wtype", "ydotool", "timeout"].into_iter().all(on_path) {
             return None;
         }
-        let mut env = crate::display_env::for_launch(|key| std::env::var(key).ok());
+        let mut env = hangar_core::display_env::for_launch(|key| std::env::var(key).ok());
         let value = |env: &[(String, String)], key: &str| {
             env.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone()).or_else(|| std::env::var(key).ok())
         };

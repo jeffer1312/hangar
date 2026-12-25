@@ -33,7 +33,7 @@ fn modified(path: &Path) -> Option<f64> {
 }
 
 fn json(path: &Path) -> Value {
-    std::fs::read(path).ok().and_then(|raw| crate::transcript::pyjson::loads_lossless(&String::from_utf8(raw).ok()?)).unwrap_or(Value::Null)
+    std::fs::read(path).ok().and_then(|raw| hangar_transcript::pyjson::loads_lossless(&String::from_utf8(raw).ok()?)).unwrap_or(Value::Null)
 }
 
 pub fn pi_account(env: &AccountEnvironment, provider: Option<&str>) -> Option<String> {

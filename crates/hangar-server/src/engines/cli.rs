@@ -35,7 +35,7 @@ fn execute(args: &[String], accounts: &AccountService) -> Result<u8,(u8,String)>
             "--account-home" => selected.account_home = Some(value), "--account-base-url" => selected.account_base = Some(value),
             "--account-binding" => selected.binding = Some(value),
             "--context" => selected.context = Some(serde_json::from_str::<serde_json::Value>(value).ok().filter(|v|v.is_i64() || v.is_u64()).ok_or((2,"--context precisa de um número".into()))?),
-            "--service-tier" => { if !crate::session_open::ServiceTier::NAMES.contains(&value.as_str()) { return Err((2,"--service-tier precisa de default, priority ou ultrafast".into())); } tier = Some(value); },
+            "--service-tier" => { if !hangar_session_open_policy::ServiceTier::NAMES.contains(&value.as_str()) { return Err((2,"--service-tier precisa de default, priority ou ultrafast".into())); } tier = Some(value); },
             _ => unreachable!(),
         }
         i += 2;

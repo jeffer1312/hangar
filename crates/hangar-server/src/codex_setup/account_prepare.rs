@@ -1,8 +1,8 @@
 //! Liga a herança entre contas aos escritores e processos administrativos já usados pelo servidor.
 use crate::{
-    accounts::{AccountService, Provider, catalog::Account, environment::AccountEnvironment},
+    accounts::{AccountService, Provider, catalog::Account, environment::AccountEnvironment, preparation::CodexSetup},
     codex_setup::{
-        files, instructions_toml, native::Native as Admin, native_cli::AdminCli, plugins, trust,
+        files, instructions_toml, native::Native as Admin, native_cli::AdminCli, plugins, service::Service, trust,
     },
 };
 use futures_util::future::BoxFuture;
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, SystemTime},
 };
 
@@ -22,12 +22,40 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(60);
 const INHERIT_ATTEMPTS: usize = 3;
 
+impl CodexSetup for Service {
+    fn update(self: Arc<Self>, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>> {
+        Box::pin(async move {
+            match self.update_and_wait("account_prepare", force).await {
+                Ok(source) => Ok(source),
+                Err(error) => match self.status() {
+                    Ok(source) if matches!(source["estado"].as_str(), Some("erro" | "parcial" | "indisponivel")) => Ok(source),
+                    _ => Err(error),
+                },
+            }
+        })
+    }
+    fn repair(self: Arc<Self>, account: Account) -> futures_util::future::BoxFuture<'static, Result<Option<bool>, String>> {
+        Box::pin(async move { self.repair_account(account, false).await })
+    }
+    fn project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
+        Box::pin(async move { self.prepare_project(&account.home, Path::new(&cwd)).await })
+    }
+    fn status(&self) -> Result<Value, String> { Service::status(self) }
+    fn inherit(self: Arc<Self>, account: Account, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>> {
+        Box::pin(async move { Ok(inherit(&self.accounts, &account, force).await) })
+    }
+    fn trust_project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
+        Box::pin(async move { pretrust(&self.accounts, &account, &cwd).await })
+    }
+    fn wake(&self) { self.wake.notify_one(); }
+}
+
 struct Adapter {
     env: AccountEnvironment,
     destination: PathBuf,
 }
 
-pub(super) async fn inherit(service: &AccountService, account: &Account, force: bool) -> Value {
+async fn inherit(service: &AccountService, account: &Account, force: bool) -> Value {
     let source = match service.resolve(Provider::Codex, "default") {
         Ok(account) => account.home,
         Err(_) => {
@@ -56,7 +84,7 @@ pub(super) async fn inherit(service: &AccountService, account: &Account, force: 
     result
 }
 
-pub(super) async fn pretrust(
+async fn pretrust(
     service: &AccountService,
     account: &Account,
     cwd: &str,

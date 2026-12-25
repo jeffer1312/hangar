@@ -43,6 +43,7 @@ pub mod status;
 pub mod fragments;
 pub mod messages;
 pub mod service;
+mod account_prepare;
 mod service_binding;
 pub mod hook_wrappers;
 pub mod hook_command;

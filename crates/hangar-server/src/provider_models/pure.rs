@@ -33,10 +33,10 @@ pub fn sidecar_path(jsonl: &str, config: &Path) -> PathBuf {
     ))
 }
 pub fn pi_catalog(jsonl: &str, config: &Path) -> Option<Value> {
-    parse_pi_catalog(&crate::runtime::queue::read_replaced(&sidecar_path(jsonl, config)).ok()?)
+    parse_pi_catalog(&hangar_core::fs::read_replaced(&sidecar_path(jsonl, config)).ok()?)
 }
 pub fn parse_pi_catalog(bytes: &[u8]) -> Option<Value> {
-    let data = crate::transcript::pyjson::loads_lossless(std::str::from_utf8(bytes).ok()?)?;
+    let data = hangar_transcript::pyjson::loads_lossless(std::str::from_utf8(bytes).ok()?)?;
     (data.is_object() && data.get("models").is_some_and(Value::is_array)).then_some(data)
 }
 type CurrentProvider = (f64, Option<String>);
@@ -74,7 +74,7 @@ pub fn parse_pi(output: &str) -> Vec<Value> {
     }).collect()
 }
 fn integer(value: &Value) -> BigInt {
-    crate::orchestration::coerced_integer(value).map(|n|n.0).unwrap_or_default()
+    hangar_core::orq_codec::integers::coerced_integer(value).map(|n|n.0).unwrap_or_default()
 }
 fn label(value: &Value) -> String {
     let n = integer(value);
@@ -89,7 +89,7 @@ fn label(value: &Value) -> String {
     }
 }
 pub fn parse_omp(output: &str) -> Result<Vec<Value>, ModelError> {
-    let Some(value) = crate::orchestration::codec::loads(output) else {
+    let Some(value) = hangar_core::orq_codec::codec::loads(output) else {
         return Ok(vec![]);
     };
     let entries: Vec<&Value> = match value.get("models") {
@@ -98,7 +98,7 @@ pub fn parse_omp(output: &str) -> Result<Vec<Value>, ModelError> {
     };
     let mut out = Vec::new();
     for m in entries.into_iter().filter(|m|m.is_object()&&truthy(&m["provider"])&&truthy(&m["id"])) {
-        if ["contextWindow","maxTokens"].iter().any(|key|crate::orchestration::codec::infinite(&m[*key])) {
+        if ["contextWindow","maxTokens"].iter().any(|key|hangar_core::orq_codec::codec::infinite(&m[*key])) {
             return Err(ModelError::text(500,"cannot convert float infinity to integer"));
         }
         let image=match m.get("input"){Some(Value::String(s))=>s.contains("image"),Some(Value::Array(v))=>v.contains(&json!("image")),Some(Value::Object(m))=>m.contains_key("image"),_=>false};
@@ -112,13 +112,13 @@ pub fn kimi_catalog(home: &Path) -> Option<Value> {
 }
 /// O `kimi_catalog` vazio foi falha de leitura ou de formato; sem arquivo ou sem modelo configurado não há falha.
 pub fn kimi_unreadable(home: &Path) -> bool {
-    match crate::runtime::queue::read_replaced_to_string(&home.join(".kimi-code/config.toml")) {
+    match hangar_core::fs::read_replaced_to_string(&home.join(".kimi-code/config.toml")) {
         Ok(text) => toml::from_str::<toml::Value>(&text).is_err(),
         Err(error) => error.kind() != std::io::ErrorKind::NotFound,
     }
 }
 pub fn read_kimi(path: &Path) -> Option<Value> {
-    parse_kimi(&crate::runtime::queue::read_replaced_to_string(path).ok()?)
+    parse_kimi(&hangar_core::fs::read_replaced_to_string(path).ok()?)
 }
 pub fn parse_kimi(text: &str) -> Option<Value> {
     let value: toml::Value = toml::from_str(text).ok()?;

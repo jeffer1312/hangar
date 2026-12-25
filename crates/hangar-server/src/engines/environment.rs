@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use crate::accounts::AccountService;
 use super::{store, proxy};
-use crate::orchestration::truthy;
+use hangar_core::pycompat::truthy;
 
 #[derive(Default)]
 pub struct Selection<'a> { pub model: Option<&'a str>, pub context: Option<Value>, pub account: Option<&'a str>, pub account_home: Option<&'a str>, pub account_base: Option<&'a str>, pub binding: Option<&'a str> }
@@ -83,7 +83,7 @@ pub fn derive(accounts: &AccountService, name: &str, selection: Selection<'_>) -
 
 pub fn service_tier(tier: &str, extra: Option<&str>, headers: Option<&str>) -> Result<BTreeMap<String,String>,String> {
     use hangar_cliproxy_setup::config::{SPEED_HEADER, ULTRAFAST};
-    if !crate::session_open::ServiceTier::NAMES.contains(&tier) { return Err("service_tier: use default, priority ou ultrafast".into()); }
+    if !hangar_session_open_policy::ServiceTier::NAMES.contains(&tier) { return Err("service_tier: use default, priority ou ultrafast".into()); }
     let value: Value = serde_json::from_str(extra.unwrap_or("{}")).map_err(|_|"CLAUDE_CODE_EXTRA_BODY: JSON inválido")?;
     let mut body = value.as_object().ok_or("CLAUDE_CODE_EXTRA_BODY: esperado um objeto JSON")?.clone();
     // O tradutor Claude → Codex do proxy só repassa `priority`; o Ultra Fast vem do cabeçalho, que a regra do

@@ -98,6 +98,7 @@ pub mod ingress;
 pub mod terminal;
 pub mod other_terminal;
 pub use hangar_core::terminal_status;
+mod account_runtime;
 mod pane_runtime;
 pub mod claude_terminal;
 pub mod claude_reopen;
