@@ -10962,4 +10962,17 @@ renasceu 724 vezes em 30 s. Eram duas causas:
 A conexão guardada só é usada se o arquivo do índice for o mesmo de quando ela abriu e o esquema for o desta versão. Senão
 ela fecha, e a operação abre o arquivo que estiver no caminho, sem apagar nada: outro processo pode ter acabado de recriar o
 índice. Com o arquivo trocado ou esvaziado, ela fecha sem checkpoint, para não gravar nele o WAL antigo. No Windows, a pasta
-do índice não pode mais ser apagada com o servidor ligado. O ganho no servidor em uso não foi medido.
+do índice não pode mais ser apagada com o servidor ligado.
+
+**Medido com o código do `hangar-costs` em release**, sobre cópia do índice e de quatro transcripts reais (26 a 64 MB, 129
+subagentes): 60 s simulados, com uma linha por segundo em cada um e a lista a cada 1,5 s. São três rodadas; a tabela traz a
+mediana.
+
+| Versão | Contas | CPU | Gravado |
+|---|---:|---:|---:|
+| Antes | 160 | 2.480 ms | 447,2 MB |
+| Só a conexão mantida | 160 | 490 ms | 25,9 MB |
+| Conexão mantida e espera de 15 s | 16 | 50 ms | 2,8 MB |
+
+Os custos no começo e no fim saíram idênticos nas nove rodadas. A espera de 15 s entrou como intervalo do programa de medição,
+não pela thread da lista. O ganho no servidor em uso não foi medido.
