@@ -513,6 +513,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`); com a rota no
   Connect e o salvo ainda não perguntado, ele é perguntado na hora, uma vez por decisão (`route::reach_owner`). Entre servidores a
   ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo.
+  No Expo, a procura do Tailscale de máquina sem `remote` espera 30 s, 1, 2, 5, 10 e 30 min a cada "não achei"
+  seguido (`discoverRemoteRoute`); `esquecerRota` (queda da conexão, volta ao app) traz a espera de volta a 30 s.
   Prova do Connect sem resposta (rede ou prazo de 4 s) é repetida uma vez, 1 s depois, antes de a decisão
   desistir: o celular voltando do fundo perde a primeira com a rede ainda acordando (`routeWaitMs`).
   Connect que liga vira rota sem reiniciar: com o `stage` em `ready` (conferido de fora), a lista manda o
@@ -5261,6 +5263,16 @@ rede local nova (IP trocado por DHCP, primeira vez) é aprendida e provada ali, 
 responde. No nativo, o que o Connect recusa (bilhete de página, pareamento, token de peers, `/api/connect/link`)
 pergunta ao salvo na hora quando a decisão não o perguntou, uma vez por decisão; o botão "Abrir no
 navegador" aparece enquanto essa pergunta não foi feita, e sem resposta a recusa aparece como antes.
+
+**A procura do Tailscale recua (25/12/2026).** O app pergunta pelo Tailscale a cada ping da lista (8 s), com o "não achei"
+guardado por 30 s fixos: iPhone sem Tailscale sondava as quatro máquinas o dia inteiro. No diário do servidor de 24/12/2026,
+3.765 das 6.858 linhas (45%, 1,18 de 2,65 MB) eram `machines.request_failed`, e 3.296 delas sondas a `*.ts.net`; cada volta
+pede também um `/api/alcance`, que roda o `tailscale status` no servidor. A mesma sequência de horários com a espera
+crescente, zerada a cada silêncio de mais de 45 s, dá cerca de 1.180 sondas (64% a menos). A espera volta a 30 s em
+`esquecerRota`, que já roda na queda da conexão e na ida ao segundo plano: quem sai do app para ligar o Tailscale não espera
+os 30 min. Ela volta a 30 s, e não a zero, para a conexão que cai e volta não sondar a cada queda. Todo "não achei"
+conta, inclusive servidor sem Tailscale e `/api/alcance` que falhou, porque a pergunta também custa ao servidor. Custo:
+Tailscale ligado no aparelho ou no servidor com o app aberto e a conexão de pé só é achado na sonda seguinte, em até 30 min.
 
 `baseUrl` segue sendo a identidade (dedupe, sincronização, agrupamento, diário, endereço mandado
 ao par). Chamada nova sai por `baseOf(s)` ou pelo `getBaseUrl` do `ApiEnv`; `s.baseUrl` cru numa
