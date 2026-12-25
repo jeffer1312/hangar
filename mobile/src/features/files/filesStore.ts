@@ -33,6 +33,8 @@ export function listaCortadaOf(cortePorPasta: Map<string, boolean>, abertos: Set
 export interface FileDraft {
   text: string;
   digest: string | null;
+  saving: boolean;
+  error: string | null;
 }
 
 export interface FilesState {
@@ -227,6 +229,7 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
       return;
     }
     setS({ conteudo: c.value });
+    dropSavedDraft(c.value);
     if (d.status === 'fulfilled') setS({ diff: d.value });
     else setS({ diff: null });
   }
@@ -260,7 +263,9 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
     }
     try {
       const c = await readCitedFile(sessao, cru, srv);
-      if (g === gArquivo) setS({ loading: false, conteudo: c, citedPath: cru });
+      if (g !== gArquivo) return;
+      setS({ loading: false, conteudo: c, citedPath: cru });
+      dropSavedDraft(c);
     } catch (e) {
       if (g !== gArquivo) return;
       const status = (e as Error & { status?: number }).status;
@@ -304,35 +309,52 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
     setS({ drafts });
   }
 
+  // Gravou e a resposta se perdeu: o texto já está no disco, e o digest antigo daria um conflito falso.
+  function dropSavedDraft(content: FileContent) {
+    const draft = getS().drafts.get(content.path);
+    if (draft && !draft.saving && draft.text === content.text) putDraft(content.path, null);
+  }
+
   function setDraft(path: string, text: string | null) {
     const { conteudo, drafts } = getS();
-    const aberto = conteudo?.path === path ? conteudo : null;
-    const digest = drafts.get(path)?.digest ?? aberto?.digest ?? null;
-    const semMudanca = text === null || (text === aberto?.text && digest === aberto.digest);
-    putDraft(path, semMudanca ? null : { text, digest });
+    const openFile = conteudo?.path === path ? conteudo : null;
+    const previous = drafts.get(path);
+    const digest = previous?.digest ?? openFile?.digest ?? null;
+    // Durante a gravação o texto aberto é o de antes dela: voltar a ele ainda é uma mudança por salvar.
+    const unchanged = !previous?.saving && text === openFile?.text && digest === openFile?.digest;
+    putDraft(path, text === null || unchanged ? null : { saving: false, error: null, ...previous, text, digest });
   }
 
   async function salvar(path: string, texto: string): Promise<string | null> {
-    const { conteudo: atual, citedPath } = getS();
+    const { conteudo: atual, citedPath, drafts } = getS();
     const g = gArquivo;
-    if (!atual || atual.path !== path) return m.erro_arq_inexistente();
+    const draft = drafts.get(path);
+    const fail = (error: string) => {
+      const kept = getS().drafts.get(path);
+      if (kept) putDraft(path, { ...kept, saving: false, error });
+      return error;
+    };
+    if (!atual || atual.path !== path) return fail(m.erro_arq_inexistente());
     const srv = destino();
-    if (!srv) return m.chat_servidor_removido();
-    const digest = getS().drafts.get(path)?.digest ?? atual.digest;
+    if (!srv) return fail(m.chat_servidor_removido());
+    const digest = draft ? draft.digest : atual.digest;
+    if (draft) putDraft(path, { ...draft, saving: true, error: null });
     try {
       const r = citedPath !== null
         ? await writeCitedFile(sessao, citedPath, texto, digest, srv)
         : await writeFile(sessao, path, texto, digest, srv);
-      // O que foi digitado durante a gravação continua por salvar, agora sobre a versão gravada.
-      const draft = getS().drafts.get(path);
-      if (draft) putDraft(path, draft.text === texto ? null : { text: draft.text, digest: r.digest });
-      if (g === gArquivo && getS().conteudo?.path === path) {
-        setS({ conteudo: { ...getS().conteudo!, text: texto, size: r.size, digest: r.digest } });
+      // O arquivo reaberto no meio da gravação voltou com a versão de antes dela.
+      const openFile = getS().conteudo;
+      if (openFile?.path === path && (g === gArquivo || openFile.digest === digest)) {
+        setS({ conteudo: { ...openFile, text: texto, size: r.size, digest: r.digest } });
         if (citedPath === null) void recarregarDiff(path);
       }
+      // O que foi digitado durante a gravação continua por salvar, agora sobre a versão gravada.
+      const typed = getS().drafts.get(path);
+      if (typed) putDraft(path, typed.text === texto ? null : { text: typed.text, digest: r.digest, saving: false, error: null });
       return null;
     } catch (e) {
-      return (e instanceof Error && e.message ? cleanErr(e) : '') || m.erro_arq_salvar_falhou();
+      return fail((e instanceof Error && e.message ? cleanErr(e) : '') || m.erro_arq_salvar_falhou());
     }
   }
 

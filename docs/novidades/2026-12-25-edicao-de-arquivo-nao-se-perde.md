@@ -1,5 +1,5 @@
 ---
-titulo: O que você edita num arquivo não se perde mais
+titulo: Trocar de aba não apaga mais a edição do arquivo
 tipo: correcao
 onde: celular
 ---

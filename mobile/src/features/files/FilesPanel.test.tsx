@@ -20,6 +20,7 @@ vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: () => n
 vi.mock('../../chat/tools/EditDiff', () => ({ EditDiff: () => null }));
 vi.mock('../attachments/DocumentViewer', () => ({ PdfReader: () => null }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
+vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 
 import { FilesPanel } from './FilesPanel';
 import { _resetFilesForTests } from './filesStore';
@@ -71,8 +72,7 @@ it('trocar de aba não perde o texto não salvo', async () => {
 it('escolher outro arquivo não perde nem mistura o texto não salvo', async () => {
   await click(m.arq_aba());
   await click('b.txt');
-  expect(container.textContent).not.toContain('meu texto');
-  expect(editor()?.value ?? '').not.toBe('meu texto');
+  expect(editor()).toBeNull();
   await click(m.arq_aba());
   await click('a.txt');
   expect(editor()?.value).toBe('meu texto');
@@ -87,4 +87,35 @@ it('reabrir a folha volta ao editor com o texto, e descartar o apaga', async () 
   expect(editor()).toBeNull();
   await click(m.arq_editar());
   expect(editor()?.value).toBe('texto de a.txt');
+});
+
+it('mostra que está salvando, segura o botão ao trocar de aba e avisa que salvou por 2 segundos', async () => {
+  const write = Promise.withResolvers<{ path: string; size: number; digest: string }>();
+  vi.mocked(core.writeFile).mockReturnValue(write.promise);
+  await click(m.arq_salvar());
+  await click(m.arq_buscar());
+  await click('a.txt');
+  expect(button(m.arq_salvando()).disabled).toBe(true);
+  await act(async () => write.resolve({ path: 'a.txt', size: 9, digest: 'd2' }));
+  expect(editor()?.value).toBe('meu texto');
+  expect(container.textContent).not.toContain(m.arq_nao_salvo());
+
+  vi.useFakeTimers();
+  try {
+    await type('mais texto');
+    await click(m.arq_salvar());
+    expect(container.textContent).toContain(`✓ ${m.arq_salvo()}`);
+    await act(async () => { vi.advanceTimersByTime(2000); });
+    expect(container.textContent).not.toContain(`✓ ${m.arq_salvo()}`);
+    expect(editor()).not.toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
+it('a falha ao salvar continua à vista depois de trocar de aba', async () => {
+  vi.mocked(core.writeFile).mockRejectedValue(new Error('409: mudou no disco'));
+  await click(m.arq_salvar());
+  await click(m.arq_buscar());
+  await click('a.txt');
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('mudou no disco');
+  expect(editor()?.value).toBe('meu texto');
 });
