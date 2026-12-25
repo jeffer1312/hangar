@@ -143,22 +143,22 @@ export function contaComFolga(
 }
 
 /** "5h 42% · 7d 18%"; string vazia sem leitura ou sem janela (quem chama decide o texto).
- *  Com `agora` (epoch em segundos), a semana leva também os dias até a renovação: "7d 18%, renova em 5 dias". */
-export function resumoCota(c: CotaContaResumo | undefined, agora?: number): string {
+ *  Com `now` (epoch em segundos), a semana leva também os dias até a renovação: "7d 18%, renova em 5 dias". */
+export function resumoCota(c: CotaContaResumo | undefined, now?: number): string {
   if (!c || c.estado !== 'lida') return '';
   return c.janelas
     .filter((j) => typeof j.pct === 'number' && isFinite(j.pct))
     .map((j) => {
-      const uso = `${j.rotulo} ${Math.round(j.pct)}%`;
-      const dias = agora !== undefined && j.rotulo === '7d' ? diasAteReset(j.reset_ts, agora) : '';
-      return dias ? `${uso}, ${m.cota_reset_em({ quando: dias })}` : uso;
+      const usage = `${j.rotulo} ${Math.round(j.pct)}%`;
+      const days = now !== undefined && j.rotulo === '7d' ? daysUntilReset(j.reset_ts, now) : '';
+      return days ? `${usage}, ${m.quota_renews_in({ when: days })}` : usage;
     })
     .join(' · ');
 }
 
-function diasAteReset(ts: number | null | undefined, agora: number): string {
-  if (typeof ts !== 'number' || !isFinite(ts) || ts <= agora) return '';
-  const n = Math.floor((ts - agora) / 86400);
+function daysUntilReset(ts: number | null | undefined, now: number): string {
+  if (typeof ts !== 'number' || !isFinite(ts) || ts <= now) return '';
+  const n = Math.floor((ts - now) / 86400);
   return n === 0 ? m.native_accounts_reset_less_day() : n === 1 ? m.native_accounts_reset_one_day() : m.native_accounts_summary_days({ n });
 }
 

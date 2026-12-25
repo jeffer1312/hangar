@@ -1252,7 +1252,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const cotaAntiga = layout === 'pair' ? '' : motivoCotaAntiga(cotaSelecionada);
   // Conta com a janela em 100% não responde: o aviso diz isso em cor de alerta, além dos números.
   const quotaNotice = proxyEngine ? (boundAccount ? <Text style={styles.hint}>
-    {[resumoCota(proxyQuota) || m.conta_cota_sem_leitura(), layout === 'pair' ? '' : motivoCotaAntiga(proxyQuota)].filter(Boolean).join(' · ')}
+    {[resumoCota(proxyQuota, Date.now() / 1000) || m.conta_cota_sem_leitura(), layout === 'pair' ? '' : motivoCotaAntiga(proxyQuota)].filter(Boolean).join(' · ')}
   </Text> : null)
     : provider === 'claude' && cotaSelecionada ? (
     <Text style={[styles.hint, janelaCheia ? styles.hintAlerta : null]} accessibilityRole={janelaCheia ? 'alert' : undefined}>

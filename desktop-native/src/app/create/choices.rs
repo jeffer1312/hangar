@@ -310,7 +310,7 @@ impl QuotaLine {
             let usage = format!("{} {}%", w.label, p.round());
             if w.label != "7d" || w.reset_ts.is_none_or(|r| !r.is_finite() || r <= now) { return usage; }
             let days = super::super::accounts::reset_days_text(w.reset_ts, now);
-            format!("{usage}, {}", tr_shared("cota_reset_em", &[("quando", &days)]))
+            format!("{usage}, {}", tr_shared("quota_renews_in", &[("when", &days)]))
         }).collect::<Vec<_>>().join(" · ")
     }
 }
@@ -2002,7 +2002,7 @@ mod tests {
         let summary = |reset: f64| serde_json::from_value::<QuotaLine>(serde_json::json!({"id": "claude:/x", "estado": "lida",
             "janelas": [{"rotulo": "5h", "pct": 3.0, "reset_ts": 9000.0}, {"rotulo": "7d", "pct": 2.0, "reset_ts": reset}]})).unwrap().summary(1000.);
         let week = |key: &str, n: &str| format!("5h 3% · 7d 2%, {}",
-            tr_shared("cota_reset_em", &[("quando", &tr(key).replace("{n}", n))]));
+            tr_shared("quota_renews_in", &[("when", &tr(key).replace("{n}", n))]));
         assert_eq!(summary(1000. + 5.5 * 86_400.), week("accounts_summary_days", "5"));
         assert_eq!(summary(1000. + 86_400.), week("accounts_reset_one_day", ""));
         assert_eq!(summary(1000. + 3600.), week("accounts_reset_less_day", ""));
