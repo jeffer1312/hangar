@@ -302,7 +302,8 @@ tailscale serve status         # mostra a URL exata
 
 ### Instalar o app do celular
 - **iPhone:** [App Store](https://apps.apple.com/app/id6843352272).
-- **Android:** no app do computador, abra **Configurações › Instalar no celular** e leia o QR.
+- **Android:** [Google Play](https://play.google.com/store/apps/details?id=br.dev.hangar). O .apk fora da loja continua no app do computador, em
+  **Configurações › Instalar no celular**.
 
 ## 4. Operar o chat
 
