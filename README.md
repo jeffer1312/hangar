@@ -85,8 +85,8 @@ question, some on another machine, one of them on your phone while you're out fo
 **Left your desk? The session comes along.** Answer the question that blocked the agent, approve a
 permission, interrupt, queue the next prompt or dictate it, on your home Wi-Fi or anywhere over
 Tailscale. iPhone has the app on the
-[App Store](https://apps.apple.com/app/id6843352272); it shows alerts only while the app is open. Android has one outside the stores
-for now: in the desktop app, open Settings, Install on phone.
+[App Store](https://apps.apple.com/app/id6843352272); it shows alerts only while the app is open. Android has it on
+[Google Play](https://play.google.com/store/apps/details?id=br.dev.hangar).
 
 ### And also
 

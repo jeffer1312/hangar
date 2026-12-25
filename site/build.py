@@ -169,12 +169,12 @@ def render_downloads(i):
             '<span class="dl-head">'
             f'<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="{OS_ICONS[OS_ICON[platform]]}"></path></svg>'
             '<span class="dl-info">'
-            f'<span class="dl-name">{os_[i]}<span class="badge-mine" hidden>{S.T["your_os"][i]}</span>{f"""<span class="chip-new">{S.T["new_badge"][i]}</span>""" if platform == "iphone" else ""}</span>'
+            f'<span class="dl-name">{os_[i]}<span class="badge-mine" hidden>{S.T["your_os"][i]}</span>{f"""<span class="chip-new">{S.T["new_badge"][i]}</span>""" if platform in ("iphone", "android") else ""}</span>'
             f'<span class="dl-arch">{arch[i]}</span>'
             '</span></span>'
             '<span class="dl-foot">'
             f'<span class="dl-file mono">{file_[i]}</span>'
-            f'<svg class="dl-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{GO_ARROW if href.startswith(("#", "https://apps.apple.com/")) else DOWNLOAD_ARROW}</svg>'
+            f'<svg class="dl-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{GO_ARROW if href.startswith(("#", "https://apps.apple.com/", "https://play.google.com/")) else DOWNLOAD_ARROW}</svg>'
             '</span></a>'
         )
     return "\n".join(out)
@@ -206,7 +206,7 @@ def render_page(i):
         "og_image": S.BASE_URL + media(f"og-card-{lang}-v3.png"),
         "APPSTORE_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "iphone"),
         **{f"LUCIDE:{name}": lucide(name) for name in LUCIDE},
-        "APK_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "android"),
+        "PLAY_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "android"),
         "APPLE_PATH": OS_ICONS[OS_ICON["iphone"]],
         **{k: heading(S.T[k][i]) for k in ("f_h2", "p_h2", "b_h", "m_h2", "t_h2", "n_h2", "h_h2", "close_h2", "pv_h3", "cli_h")},
         "lang_switch": lang_switch(lang),
