@@ -24,6 +24,12 @@ pub const WATCH_FROM: u32 = 3;
 /// Confiança a partir da qual o hábito entra na abertura das conversas, e quantos cabem nela.
 pub const ACTIVE_FROM: f64 = 0.7;
 pub const SHOWN_MAX: usize = 6;
+/// Conversas distintas para valer. Numa tarefa só, o agente repete o mesmo comando dezenas de vezes, e isso não é hábito.
+/// Duas bastam quando a própria pessoa o disse nas duas.
+const ACTIVE_SESSIONS: usize = 3;
+const ACTIVE_SESSIONS_SAID: usize = 2;
+/// Até onde sobe a confiança de quem ainda não apareceu em conversas bastantes.
+const NARROW_MAX: f64 = 0.65;
 pub const ACTION_CHARS: usize = 200;
 pub const TRIGGER_CHARS: usize = 100;
 const QUOTE_CHARS: usize = 120;
@@ -59,6 +65,9 @@ pub struct Habit {
     /// O que o dono disse, quando o padrão veio de uma mensagem dele.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
+    /// Conversas em que foi a pessoa que disse.
+    #[serde(default)]
+    pub said: BTreeSet<String>,
     pub last_seen: i64,
     /// Quantas aberturas de conversa o receberam.
     #[serde(default)]
@@ -75,7 +84,7 @@ pub struct Habit {
 }
 
 impl Habit {
-    /// Sobe com as repetições; cai quando o dono contraria e a cada semana sem aparecer.
+    /// Sobe com as repetições, e só passa a valer com conversas distintas; cai quando o dono contraria e a cada semana sem aparecer.
     pub fn confidence(&self, now: i64) -> f64 {
         let n = f64::from(self.count);
         let base = match self.count {
@@ -88,7 +97,11 @@ impl Habit {
         let value = (base - 0.1 * f64::from(self.against) - 0.02 * weeks).max(0.);
         // Arredondado para 0,7 não virar 0,6999 na comparação.
         let value = (value * 100.).round() / 100.;
-        if self.approved { value.max(ACTIVE_FROM) } else { value }
+        if self.approved { return value.max(ACTIVE_FROM); }
+        // Até 24/12/2026 a conversa era outra coisa, com 12 letras: somada à de agora, a mesma contaria duas vezes.
+        let distinct = |of: &BTreeSet<String>| of.iter().filter(|s| s.len() != 12).count();
+        let spread = distinct(&self.sessions) >= ACTIVE_SESSIONS || distinct(&self.said) >= ACTIVE_SESSIONS_SAID;
+        if spread { value } else { value.min(NARROW_MAX) }
     }
 
     pub fn state(&self, now: i64) -> State {
@@ -124,7 +137,9 @@ impl Book {
     /// Tira o que envelheceu sem se confirmar e segura o tamanho do arquivo.
     fn trim(&mut self, now: i64) {
         self.habits.retain(|h| {
-            h.dismissed || h.state(now) != State::Candidate || now - h.last_seen < CANDIDATE_TTL_S
+            if h.dismissed || h.approved { return true; }
+            let one_off = h.said.is_empty() && h.quote.is_none() && reply::one_off(&format!("{} {}", h.trigger, h.action));
+            !one_off && (h.state(now) != State::Candidate || now - h.last_seen < CANDIDATE_TTL_S)
         });
         self.habits.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then_with(|| a.id.cmp(&b.id)));
         let mut candidates = 0;

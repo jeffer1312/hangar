@@ -11,8 +11,10 @@ const DAY: i64 = 86_400;
 const NOW: i64 = 1_800_000_000;
 
 fn habit(id: &str, trigger: &str, action: &str, count: u32) -> Habit {
-    Habit { id: id.into(), trigger: trigger.into(), action: action.into(), count, last_seen: NOW, ..Default::default() }
+    Habit { id: id.into(), trigger: trigger.into(), action: action.into(), count, last_seen: NOW, sessions: conversations(3), ..Default::default() }
 }
+
+fn conversations(n: usize) -> BTreeSet<String> { (0..n).map(|i| format!("s{i}")).collect() }
 
 fn tool(id: &str, name: &str, input: serde_json::Value) -> ChatEvent {
     ChatEvent { kind: ChatKind::ToolUse, id: format!("u{id}"), tool_use_id: Some(id.into()), tool_name: Some(name.into()),
@@ -104,6 +106,42 @@ fn repetition_raises_the_confidence_and_time_or_opposition_lowers_it() {
     assert_eq!(strong.state(NOW), State::Watching);
     strong.approved = true;
     assert_eq!(strong.state(NOW + 365 * DAY), State::Active);
+}
+
+#[test]
+fn one_long_conversation_is_not_a_habit() {
+    let seen_in = |n, said| Habit { sessions: conversations(n), said: conversations(said), ..habit("a", "ao testar", "rodar x", 40) };
+    assert_eq!([1, 2, 3].map(|n| seen_in(n, 0).state(NOW)), [State::Watching, State::Watching, State::Active]);
+    assert_eq!([1, 2].map(|said| seen_in(2, said).state(NOW)), [State::Watching, State::Active], "a pessoa precisa ter dito nas duas");
+    let approved = Habit { approved: true, ..seen_in(1, 0) };
+    assert_eq!(approved.state(NOW), State::Active, "o dono mandou valer");
+}
+
+#[test]
+fn conversations_counted_the_old_way_do_not_add_to_the_new_ones() {
+    let old: std::collections::BTreeSet<_> = ["0123456789ab", "ba9876543210", "abcdef012345"].map(String::from).into();
+    let mut own = Book { habits: vec![Habit { sessions: old.clone(), said: old, ..habit("a", "ao testar", "rodar x", 6) }] };
+    assert_eq!(own.habits[0].state(NOW), State::Watching, "já na abertura, antes da próxima análise");
+    let seen = r#"{"seen":[{"id":"a","lines":[1]}]}"#;
+    reply::apply(&mut own, &mut Book::default(), reply::parse(seen).unwrap(), &lines(1, What::Tool), NOW);
+    assert_eq!(own.get("a").unwrap().state(NOW), State::Watching);
+}
+
+#[test]
+fn a_ticket_or_a_temporary_file_never_becomes_a_habit() {
+    let learned = |action: &str, what| {
+        let mut own = Book::default();
+        let reply = json!({"new": [{"id": "a", "trigger": "ao testar", "action": action, "lines": [1]}]}).to_string();
+        reply::apply(&mut own, &mut Book::default(), reply::parse(&reply).unwrap(), &lines(1, what), NOW);
+        !own.habits.is_empty()
+    };
+    for action in ["usar bash /mnt/deposito/tmp/pm-21373-helm/ritmo.sh", "gravar o log em `/tmp/vw`", "seguir a PM-21373", "seguir a PM-123", r"executar C:\Users\ana\AppData\Local\Temp\passo.ps1"] { assert!(!learned(action, What::Tool), "{action}"); }
+    for action in ["criar a worktree em /mnt/deposito/tmp/<PM>", "gravar a saída em /tmp", "usar datas ISO-8601", "conferir o SHA-256", "seguir ECMA-262 e IEEE-754", "editar /work/loja/tmp/cache.rs", r"gravar em C:\Temp\%USERNAME%", "gravar em /tmp/.", "limpar /tmp/$USER", "salvar em windows-1252",
+        "limpar src/tmp/cache"] { assert!(learned(action, What::Tool), "{action}"); }
+    assert!(learned("usar a trava /tmp/build.lock", What::User), "a pessoa pediu");
+    let mut own = Book { habits: vec![habit("velho", "ao esperar", "rodar /tmp/x/ritmo.sh", 12), habit("bom", "ao testar", "rodar x", 6)] };
+    reply::apply(&mut own, &mut Book::default(), reply::Reply::default(), &[], NOW);
+    assert!(own.get("velho").is_none() && own.get("bom").is_some(), "o que já estava guardado também sai");
 }
 
 #[test]

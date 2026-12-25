@@ -110,7 +110,24 @@ struct Seen { read: (String, u64), last: (String, u64), read_at: Duration, sourc
 
 /// Conversa já conferida: basta para ler o fim do arquivo depois de um `/clear` ou de ela fechar.
 #[derive(Clone)]
-struct Source { row: SessionRow, key: String, project: String }
+struct Source {
+    row: SessionRow,
+    key: String,
+    project: String,
+    /// O arquivo da conversa, ou o de quem a abriu: as filhas de uma tarefa contam como uma conversa só.
+    thread: String,
+}
+
+fn thread(row: &SessionRow, rows: &[SessionRow]) -> String {
+    let mut top = row;
+    // Um passo por sessão, no máximo: um laço de ligações não prende a volta.
+    for _ in rows {
+        let Some(parent) = top.linked_by.as_deref().or(top.orphaned_from.as_deref()) else { break };
+        let Some(found) = rows.iter().find(|r| r.name == parent) else { return parent.to_owned() };
+        top = found;
+    }
+    top.jsonl.clone().unwrap_or_else(|| top.name.clone())
+}
 
 impl Seen {
     /// Ler custa uma busca completa das sessões: conversa em andamento é lida a cada intervalo, e a que parou de
@@ -162,7 +179,7 @@ async fn collect_all(st: &Arc<MemoryState>, memory: &settings::Settings, choice:
         let old = file.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .is_some_and(|at| (at.as_secs() as i64) < reader.since as i64);
         if old { state.read = stamp; continue; }
-        let read = match authorize(st, row, memory).await {
+        let read = match authorize(st, row, &rows, memory).await {
             Ok(source) => { state.source = Some(source.clone()); reader.read(st, source).await }
             Err(error) => { state.source = None; Err(error) }
         };
@@ -178,14 +195,14 @@ async fn collect_all(st: &Arc<MemoryState>, memory: &settings::Settings, choice:
 }
 
 /// A conversa é do dono, de um projeto conhecido, e o arquivo é mesmo o dela.
-async fn authorize(st: &MemoryState, row: &SessionRow, memory: &settings::Settings) -> Result<Source, Error> {
+async fn authorize(st: &MemoryState, row: &SessionRow, rows: &[SessionRow], memory: &settings::Settings) -> Result<Source, Error> {
     if unread(row) {
         return Err(Error::UnknownProject);
     }
     let authorized = scope(st, &row.name).await?;
     if authorized.generation != memory.generation || row.jsonl != authorized.transcript
         || Some(&authorized.life) != row.lifecycle_id.as_ref() { return Err(Error::UnknownProject); }
-    Ok(Source { row: row.clone(), key: authorized.key.ok_or(Error::UnknownProject)?, project: authorized.project })
+    Ok(Source { row: row.clone(), key: authorized.key.ok_or(Error::UnknownProject)?, project: authorized.project, thread: thread(row, rows) })
 }
 
 /// O que vale para todas as conversas da mesma volta.
@@ -205,7 +222,7 @@ impl Reader {
 
     /// Põe na fila do projeto o que a conversa tem de novo.
     async fn read(&self, st: &MemoryState, source: Source) -> Result<(), Error> {
-        let Source { row, key, project } = source;
+        let Source { row, key, project, thread } = source;
         if st.list_home.is_none() { return Err(Error::UnknownProject); }
         let (dir, enabled_at, since, generation) = (st.hangar_dir.clone(), self.enabled_at, self.since, self.generation);
         let (prompts, prefixes) = (self.prompts.clone(), self.prefixes.clone());
@@ -215,8 +232,11 @@ impl Reader {
             if resumed == u64::MAX || hangar_memory::summary::excluded(&dir, &format!("k:{key}")) { return Err(Error::UnknownProject); }
             let from = since.max(resumed as f64);
             let known = files::cursor(&root, &key)?;
+            let child = row.linked_by.is_some() || row.orphaned_from.is_some();
+            let thread = known.thread.clone().filter(|_| child).unwrap_or(thread);
             let request = transcript_info(&row).history_request(None).ok_or(Error::NotFound)?;
-            let mut reading = Reading::new(&known, from, request.jsonl.to_string_lossy().into_owned(), &key, prompts, prefixes);
+            let mut reading = Reading::new(&known, from, request.jsonl.to_string_lossy().into_owned(), &thread, prompts, prefixes);
+            reading.cursor.thread = child.then_some(thread);
             // Arquivo trocado ou regravado menor: relê do começo, e a hora do que já foi lido separa o novo.
             let size = std::fs::metadata(&request.jsonl)?.len();
             let start = if known.path == reading.cursor.path && known.offset <= size { known.offset } else { 0 };
@@ -250,9 +270,9 @@ struct Reading {
 }
 
 impl Reading {
-    fn new(known: &Cursor, from: f64, path: String, key: &str, prompts: Arc<Vec<String>>, prefixes: Vec<String>) -> Self {
+    fn new(known: &Cursor, from: f64, path: String, thread: &str, prompts: Arc<Vec<String>>, prefixes: Vec<String>) -> Self {
         Self {
-            digest: Digest::new(hangar_core::ids::sha256_hex(key.as_bytes())[..12].to_owned()),
+            digest: Digest::new(hangar_core::ids::sha256_hex(thread.as_bytes())[..16].to_owned()),
             cursor: Cursor { path, ..known.clone() },
             known: (known.ts, known.ids.clone()),
             from,
@@ -281,10 +301,11 @@ impl Reading {
         if ts == self.cursor.ts { self.cursor.ids.push(event.id.clone()); }
         if event.kind == ChatKind::UserMsg && let Some(text) = event.text.as_deref() {
             if self.prefixes.iter().any(|p| text.trim_start().starts_with(p)) { self.internal = true; }
-            // Recado de outra sessão, aviso do app, volta de loop e tarefa agendada não são a pessoa falando.
+            // Recado de outra sessão, pedido de quem abriu a filha, aviso do app, volta de loop e tarefa agendada não são a pessoa falando.
             let scheduled = |p: &String| text.trim_start().strip_prefix(p.as_str())
                 .is_some_and(|rest| rest.trim().is_empty() || rest.trim_start().starts_with("[Hangar — execução oculta"));
-            if hangar_delegation::coord_marker::is_automatic_message(text) || text.starts_with("[loop ") || self.prompts.iter().any(scheduled) { return; }
+            let child = hangar_delegation::guidance::without_child_prefix(text) != text;
+            if child || hangar_delegation::coord_marker::is_automatic_message(text) || text.starts_with("[loop ") || self.prompts.iter().any(scheduled) { return; }
         }
         self.digest.observe(event);
     }

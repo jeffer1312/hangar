@@ -3,7 +3,7 @@ use hangar_memory::habits::digest::What;
 use hangar_memory::habits::files::{self, Choice, Cursor, Engine, GLOBAL};
 use hangar_memory::habits::{Book, Habit};
 
-use super::{Action, Reading, Seen, capped, change};
+use super::{Action, Reading, Seen, capped, change, thread};
 
 fn event(kind: ChatKind, id: &str, text: &str, offset: u64) -> ChatEvent {
     ChatEvent { kind, id: id.into(), text: Some(text.into()), offset: Some(offset), ..Default::default() }
@@ -43,10 +43,22 @@ fn a_message_from_another_session_is_not_the_person() {
     let mut reading = Reading::new(&Cursor::default(), 0., "/t.jsonl".into(), "k", prompts, Vec::new());
     reading.see(0.5, &event(ChatKind::UserMsg, "t", "Rode com npm.\n\n[Hangar — execução oculta: x]", 0));
     reading.see(0.6, &event(ChatKind::UserMsg, "l", "[loop 1/3] Objetivo: usar npm", 0));
+    reading.see(0.7, &event(ChatKind::UserMsg, "f", &hangar_delegation::guidance::with_child_prefix_for("mãe", "use npm", true), 0));
     reading.see(1., &event(ChatKind::UserMsg, "a", "[de: outra] usa npm", 1));
     reading.see(2., &event(ChatKind::UserMsg, "b", "usa pnpm", 2));
     assert_eq!(texts(&reading), ["usa pnpm"]);
     assert_eq!(reading.digest.lines[0].what, What::User);
+}
+
+#[test]
+fn children_of_one_task_are_the_same_conversation() {
+    let row = |name: &str, parent: Option<&str>| serde_json::from_value::<hangar_api::session::SessionRow>(
+        serde_json::json!({"name": name, "jsonl": format!("/{name}.jsonl"), "linked_by": parent})).unwrap();
+    let rows = [row("mae", None), row("f1", Some("mae")), row("f2", Some("mae")), row("neta", Some("f1")), row("outra", None), row("longe", Some("pc::x"))];
+    assert_eq!([0, 1, 2, 3].map(|i| thread(&rows[i], &rows)), ["/mae.jsonl"; 4]);
+    assert_eq!([4, 5].map(|i| thread(&rows[i], &rows)), ["/outra.jsonl", "pc::x"]);
+    let looped = [row("a", Some("b")), row("b", Some("a"))];
+    assert!(!thread(&looped[0], &looped).is_empty());
 }
 
 #[test]
@@ -90,7 +102,7 @@ async fn an_agent_receives_the_habit_when_the_conversation_opens_and_only_the_ow
     let project = post(&api, json!({"action":"search"}), None, StatusCode::OK).await["scope_id"].as_str().unwrap().to_owned();
     let root = st.hangar_dir.join("memory");
     let habit = |id: &str, count| Habit { id: id.into(), trigger: "ao testar".into(), action: format!("rodar {id}"), count,
-        last_seen: super::now(), ..Default::default() };
+        last_seen: super::now(), sessions: ["a", "b", "c"].map(String::from).into(), ..Default::default() };
     files::set_book(&root, &project, &Book { habits: vec![habit("forte", 6), habit("fraco", 3)] }).unwrap();
     let open = || post(&api, json!({"action":"brief"}), Some(SID), StatusCode::OK);
     assert!(!open().await["context"].as_str().unwrap().contains("rodar"), "desligado, nada é entregue");
