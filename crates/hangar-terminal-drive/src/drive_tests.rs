@@ -813,6 +813,8 @@ async fn drive_prompt_waits_for_a_tui_that_draws_the_text_seconds_after_typing()
     let dir = tempfile::tempdir().unwrap();
     let mut target = target(dir.path());
     target.provider = hangar_transcript::Provider::Omp;
+    // Nascimento à frente de qualquer relógio: sempre recém-aberta.
+    target.agent_birth = 1e12;
     std::fs::write(&target.transcript, "").unwrap();
     let text = "primeira mensagem na sessão recém-aberta";
     // Uma leitura a cada 25 ms: a caixa segue vazia por 4 s do relógio falso.
@@ -824,6 +826,12 @@ async fn drive_prompt_waits_for_a_tui_that_draws_the_text_seconds_after_typing()
     assert!(started.elapsed() > std::time::Duration::from_secs(3), "o texto precisa demorar a aparecer");
     assert_eq!(result.disposition, terminal_delivery::Disposition::Accepted);
     assert_eq!(io.writes(), vec![(text.into(), true), ("Enter".into(), false)]);
+}
+#[test]
+fn drive_waits_longer_for_the_typed_text_only_while_the_agent_is_opening() {
+    use std::time::Duration;
+    assert_eq!(drive::input_proof_wait(1000.0, 1005.0), Duration::from_secs(8));
+    assert_eq!(drive::input_proof_wait(1000.0, 1060.0), Duration::from_secs(2));
 }
 #[derive(Clone)]
 struct Trace(Arc<Mutex<Vec<u8>>>);

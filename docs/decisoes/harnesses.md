@@ -3740,7 +3740,8 @@ C-u e a leitura seguinte via o composer vazio porque o Enter atrasado tinha sido
 Em 25/12/2026 o omp 18.1.10 tinha o mesmo defeito: Pi, omp, Kimi e Antigravity passam pelo `drive.rs`, que ainda
 esperava 2 s pelo texto na caixa. Em 23 aberturas com `initial_prompt`, as 18 em que o texto apareceu em 1,44 a
 1,90 s enviaram, e as 5 em 2,16 a 3,76 s ficaram com o texto parado, sem Enter e com `input_unproved`. O prazo
-passou a 8 s (≈2× o pico). Quem já mostrou o texto não espera nada a mais.
+passou a 8 s (≈2× o pico) no primeiro minuto de vida do agente; depois dele seguem os 2 s, porque o ator só atende
+Parar e fechar quando o envio termina.
 
 ## /history de transcript grande: anexos sem bolha
 
