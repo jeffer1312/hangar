@@ -191,18 +191,26 @@ pub(crate) fn scores(
     let _lock = store.lock()?;
     let db = storage::open(store, false)?;
     storage::active(&db, &Source::read(store)?.stamp)?.ok_or(Error::Conflict)?;
+    let mut ranked = scan(&db, &[query])?.remove(0);
+    ranked.truncate(limit);
+    Ok(ranked)
+}
+
+/// Para cada consulta já normalizada, as notas da geração publicada pelo maior cosseno entre os
+/// trechos dela e a consulta. O índice é lido uma vez só, sejam quantas forem as consultas.
+fn scan(db: &rusqlite::Connection, queries: &[Vec<f32>]) -> Result<Vec<Vec<(String, f64)>>, Error> {
     let mut statement = db.prepare(
         "SELECT p.id,v.value,p.hash FROM parts p JOIN vectors v
          ON v.hash=p.hash AND v.profile=? WHERE p.active=1",
     )?;
     let mut rows = statement.query([PROFILE])?;
-    let mut scores = std::collections::BTreeMap::<String, f64>::new();
+    let mut scores = vec![std::collections::BTreeMap::<String, f64>::new(); queries.len()];
     while let Some(row) = rows.next()? {
-        let Ok(score) = row
+        let Ok(found) = row
             .get_ref(1)?
             .as_blob()
             .map_err(|_| Error::Unavailable)
-            .and_then(|blob| cosine(&query, blob))
+            .and_then(|blob| queries.iter().map(|query| cosine(query, blob)).collect::<Result<Vec<_>, _>>())
         else {
             // A busca cai no FTS. O próximo lote recompõe só a unidade avariada.
             let hash: String = row.get(2)?;
@@ -214,15 +222,42 @@ pub(crate) fn scores(
             return Err(Error::Unavailable);
         };
         let id: String = row.get(0)?;
-        scores
-            .entry(id)
-            .and_modify(|best| *best = best.max(score))
-            .or_insert(score);
+        for (scores, score) in scores.iter_mut().zip(found) {
+            scores
+                .entry(id.clone())
+                .and_modify(|best| *best = best.max(score))
+                .or_insert(score);
+        }
     }
-    let mut ranked: Vec<_> = scores.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-    ranked.truncate(limit);
-    Ok(ranked)
+    Ok(scores
+        .into_iter()
+        .map(|scores| {
+            let mut ranked: Vec<_> = scores.into_iter().collect();
+            ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+            ranked
+        })
+        .collect())
+}
+
+/// O texto de uma nota ainda não gravada, no formato em que as gravadas entram no índice.
+pub fn draft_text(title: &str, body: &str) -> String {
+    source::segments(title, body).next().unwrap_or_default()
+}
+
+/// As notas parecidas com cada vetor, da mais próxima para a menos, com cosseno de ao menos `min_score`.
+/// Ao contrário de [rank], aceita a última publicação do índice mesmo atrasada: serve para achar
+/// candidatas, e quem chama relê cada nota.
+///
+/// # Errors
+/// Recusa um vetor inválido e um índice ausente ou avariado.
+pub fn nearest(store: &Store, queries: Vec<Vec<f32>>, min_score: f64) -> Result<Vec<Vec<String>>, Error> {
+    let queries = queries.into_iter().map(normalize).collect::<Result<Vec<_>, _>>()?;
+    let _lock = store.lock()?;
+    let db = storage::open(store, false)?;
+    Ok(scan(&db, &queries)?
+        .into_iter()
+        .map(|ranked| ranked.into_iter().take_while(|(_, score)| *score >= min_score).map(|(id, _)| id).collect())
+        .collect())
 }
 
 /// As notas mais parecidas com cada uma de `ids`, pelos vetores já gravados: não chama o provedor.
@@ -236,20 +271,12 @@ pub fn neighbors(
     limit: usize,
     min_score: f64,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>, Error> {
-    let _lock = store.lock()?;
-    let db = storage::open(store, false)?;
-    storage::active(&db, &Source::read(store)?.stamp)?.ok_or(Error::Conflict)?;
-    let mut statement = db.prepare(
-        "SELECT p.id,v.value FROM parts p JOIN vectors v
-         ON v.hash=p.hash AND v.profile=? WHERE p.active=1",
-    )?;
-    let mut rows = statement.query([PROFILE])?;
-    let mut parts: Vec<(String, Vec<f32>)> = Vec::new();
-    while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        let blob = row.get_ref(1)?.as_blob().map_err(|_| Error::Unavailable)?;
-        parts.push((id, decode(blob)?));
+    if ids.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
     }
+    // A trava do projeto cobre só a leitura: a comparação leva segundos num acervo grande, e quem
+    // espera por ela pode estar segurando a memória inteira.
+    let parts = published(store)?;
     let mut found = std::collections::BTreeMap::new();
     for id in ids {
         let mut best = std::collections::BTreeMap::<&str, f64>::new();
@@ -270,6 +297,25 @@ pub fn neighbors(
         );
     }
     Ok(found)
+}
+
+/// Os vetores da última publicação, se ela corresponde às notas de agora.
+fn published(store: &Store) -> Result<Vec<(String, Vec<f32>)>, Error> {
+    let _lock = store.lock()?;
+    let db = storage::open(store, false)?;
+    storage::active(&db, &Source::read(store)?.stamp)?.ok_or(Error::Conflict)?;
+    let mut statement = db.prepare(
+        "SELECT p.id,v.value FROM parts p JOIN vectors v
+         ON v.hash=p.hash AND v.profile=? WHERE p.active=1",
+    )?;
+    let mut rows = statement.query([PROFILE])?;
+    let mut parts = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let blob = row.get_ref(1)?.as_blob().map_err(|_| Error::Unavailable)?;
+        parts.push((id, decode(blob)?));
+    }
+    Ok(parts)
 }
 
 fn decode(blob: &[u8]) -> Result<Vec<f32>, Error> {

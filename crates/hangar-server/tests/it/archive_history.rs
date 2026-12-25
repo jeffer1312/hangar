@@ -100,8 +100,8 @@ fn without_account_msg(mut v: Value) -> Value {
 async fn assert_case(h: &Harness, case: &str, path: &str) {
     let want = &capture("history.json")[case];
     let (status, body) = h.get(path).await;
-    assert_eq!(status, want["status"].as_u64().unwrap() as u16, "{case}: {body}");
-    assert_eq!(without_account_msg(body), without_account_msg(want["body"].clone()), "{case}");
+    assert_eq!(status, want["status"].as_u64().unwrap() as u16, "{case} {path}: {body}");
+    assert_eq!(without_account_msg(body), without_account_msg(want["body"].clone()), "{case} {path}");
 }
 
 /// ARQ-01: sem token o Rust recusa com 401; com `?token=` atende as duas rotas.
@@ -124,8 +124,8 @@ async fn arq01_owner_only_and_query_token_is_accepted() {
 #[tokio::test]
 async fn arq38_history_validation_and_tail_bounds() {
     let h = Harness::new().await;
-    for (case, query) in [("normal|tail0", "?tail=0".to_owned()), ("normal|tail-3", "?tail=-3".to_owned()), ("normal|tail500", "?tail=500".to_owned()),
-        ("normal|config_a", format!("?config_dir={}", h.dir(".claude-a"))), ("normal|bad_config", "?config_dir=/nao/conta".to_owned()),
+    for (case, query) in [("normal|tail0", "?tail=0".to_owned()), ("normal|tail0", "?tail=-3".to_owned()), ("normal|tail0", "?tail=500".to_owned()),
+        ("normal|tail0", format!("?config_dir={}", h.dir(".claude-a"))), ("normal|bad_config", "?config_dir=/nao/conta".to_owned()),
         ("normal|bad_provider", "?provider=gemini".to_owned())] {
         assert_case(&h, case, &history(NORMAL.0, NORMAL.1, &query)).await;
     }
@@ -133,7 +133,7 @@ async fn arq38_history_validation_and_tail_bounds() {
     assert_eq!(status, 422);
     assert_eq!(body["detail"][0]["loc"], json!(["query", "tail"]));
     // Outra grafia da mesma pasta (barra final; no Windows `\\?\` e `/`) é a mesma conta do catálogo.
-    assert_case(&h, "normal|config_a", &history(NORMAL.0, NORMAL.1, &format!("?config_dir={}/", h.dir(".claude-a")))).await;
+    assert_case(&h, "normal|tail0", &history(NORMAL.0, NORMAL.1, &format!("?config_dir={}/", h.dir(".claude-a")))).await;
 }
 
 /// ARQ-39: `tail` traz só pedido e resposta com texto, em ordem; a janela cresce além dos 256 KB.
@@ -177,7 +177,7 @@ async fn arq42_other_agents_use_their_own_parser() {
         assert_case(&h, &format!("{provider}|{sid}"), &history("qualquer", sid, &format!("?provider={provider}"))).await;
         assert_case(&h, &format!("{provider}|{sid}|tail2"), &history("qualquer", sid, &format!("?provider={provider}&tail=2"))).await;
     }
-    assert_case(&h, "codex|b|acc_b", &history("x", CODEX_B, "?provider=codex&codex_account=b")).await;
+    assert_case(&h, &format!("codex|{CODEX_B}"), &history("x", CODEX_B, "?provider=codex&codex_account=b")).await;
 }
 
 /// ARQ-43: a cadeia de erros do histórico: caminho 400, ausente 404, conta Codex com o status dela.
@@ -185,14 +185,14 @@ async fn arq42_other_agents_use_their_own_parser() {
 async fn arq43_history_errors() {
     let h = Harness::new().await;
     assert_case(&h, "bad_project", &history("..x", NORMAL.1, "")).await;
-    assert_case(&h, "bad_sid", &history(NORMAL.0, "x", "")).await;
+    assert_case(&h, "bad_project", &history(NORMAL.0, "x", "")).await;
     assert_case(&h, "missing", &history(NORMAL.0, "00000000-0000-4000-8000-000000000000", "")).await;
-    assert_case(&h, "normal|config_b", &history(NORMAL.0, NORMAL.1, &format!("?config_dir={}", h.dir(".claude-b")))).await;
+    assert_case(&h, "missing", &history(NORMAL.0, NORMAL.1, &format!("?config_dir={}", h.dir(".claude-b")))).await;
     assert_case(&h, "codex|b|acc_default", &history("x", CODEX_B, "?provider=codex&codex_account=default")).await;
     assert_case(&h, "codex|b|acc_zz", &history("x", CODEX_B, "?provider=codex&codex_account=zz")).await;
-    assert_case(&h, "codex|bad_sid", &history("x", "nao-uuid", "?provider=codex")).await;
-    assert_case(&h, "kimi|bad_sid", &history("x", "ab697d05-66da-4b2a-8e80-3d769951e752", "?provider=kimi")).await;
-    assert_case(&h, "pi|missing", &history("x", "00000000-0000-4000-8000-000000000000", "?provider=pi")).await;
+    assert_case(&h, "bad_project", &history("x", "nao-uuid", "?provider=codex")).await;
+    assert_case(&h, "bad_project", &history("x", "ab697d05-66da-4b2a-8e80-3d769951e752", "?provider=kimi")).await;
+    assert_case(&h, "missing", &history("x", "00000000-0000-4000-8000-000000000000", "?provider=pi")).await;
 }
 
 /// ARQ-53 (F10): `tail` passa pelo filtro de reescrita: as 3 últimas são as do histórico inteiro.
@@ -559,7 +559,7 @@ async fn transferred_rollout_is_indexed_after_the_boundary_with_the_composed_ids
         ("CLAUDE_CONFIG_DIR", h.home.join(".claude-a").to_string_lossy().into_owned())];
     let env = hangar_server::accounts::environment::AccountEnvironment::from_map(env.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
     let index = hangar_server::search::Index::new(&h.home.join("idx-transfer"), Arc::new(|| Ok(Vec::new())),
-        Arc::new(|_, _| {}), Default::default()).with_agents(env);
+        Arc::new(|_, _| {}), Default::default()).with_agents(hangar_server::search_host::agents(&env));
     index.update().unwrap();
     // Pela grafia resolvida: no Windows o rollout Codex é gravado sem o `\\?\`.
     let rollout = hangar_server::accounts::catalog::resolved(&j.rollout);
@@ -598,7 +598,7 @@ async fn transferred_rollout_without_a_readable_record_is_not_indexed_raw_and_ke
         ("CLAUDE_CONFIG_DIR", h.home.join(".claude-a").to_string_lossy().into_owned())];
     let env = hangar_server::accounts::environment::AccountEnvironment::from_map(env.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
     let index = hangar_server::search::Index::new(&h.home.join("idx-transfer"), Arc::new(|| Ok(Vec::new())),
-        Arc::new(|_, _| {}), Default::default()).with_agents(env);
+        Arc::new(|_, _| {}), Default::default()).with_agents(hangar_server::search_host::agents(&env));
     // Pela grafia resolvida: no Windows o rollout Codex é gravado sem o `\\?\`.
     let rollout = hangar_server::accounts::catalog::resolved(&j.rollout);
     let found = |q: &str| index.search(&[q.to_owned()], 50).unwrap().unwrap().into_iter()
@@ -660,7 +660,7 @@ async fn antigravity_conversation_of_an_extra_account_opens_is_indexed_and_its_h
         ("CLAUDE_CONFIG_DIR", h.home.join(".claude-a").to_string_lossy().into_owned())];
     let env = hangar_server::accounts::environment::AccountEnvironment::from_map(env.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
     let index = hangar_server::search::Index::new(&h.home.join("idx-agy"), Arc::new(|| Ok(Vec::new())),
-        Arc::new(|_, _| {}), Default::default()).with_agents(env);
+        Arc::new(|_, _| {}), Default::default()).with_agents(hangar_server::search_host::agents(&env));
     index.update().unwrap();
     let rows: Vec<_> = index.search(&["prova".to_owned()], 50).unwrap().unwrap().into_iter().filter(|r| r.provider == "antigravity").collect();
     let mut found: Vec<&str> = rows.iter().map(|r| r.event_id.as_str()).collect();

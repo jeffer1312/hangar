@@ -4,6 +4,7 @@ import { useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useShallow } from 'zustand/react/shallow';
 import { MenuView } from '@react-native-menu/menu';
 import {
   deleteSession,
@@ -42,9 +43,11 @@ import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
-import { SessionRow, type PairAction } from './SessionRow';
+import { SessionRow } from './SessionRow';
+import { SessionMenu } from './SessionMenu';
+import type { PairAction, SessionMenuHandlers } from './sessionActions';
 import { autoContinueCappedLabel } from '../../chat/SessionProblem';
-import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, WAITING_SECTION_ID, withoutHiddenChildren, type SessionSection } from './sessionSections';
+import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, withoutHiddenChildren, type SessionSection } from './sessionSections';
 import { movedOrder, orderRanks, seededOrder } from './manualOrder';
 import { isMachineSection, movedMachine, orderMachineSections } from './machineOrder';
 import { haptic } from '../../ui/haptics';
@@ -93,6 +96,8 @@ interface Props {
   onNewConversation?: () => void;
   variant?: 'drawer' | 'home';
 }
+
+const autoContinueWrites = new Map<string, Promise<unknown>>();
 
 export function SessionList({ onClose, onOpenServers, onNewConversation = onClose, variant = 'drawer' }: Props) {
   const home = variant === 'home';
@@ -154,6 +159,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     return counts;
   }, [rows]);
   const [filtro, setFiltro] = useState('');
+  const [menu, setMenu] = useState<{ session: AggSession; open: boolean } | null>(null);
   const insets = useSafeAreaInsets();
   // chave `modo:id`: trocar o Agrupar por não herda o recolhido de um grupo de outro tipo
   const [recolhidos, setRecolhidos] = useState<ReadonlySet<string>>(() => home ? homeView.collapsedGroups : new Set());
@@ -166,7 +172,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const [tagTarget, setTagTarget] = useState<GroupTagTarget | null>(null);
   const [chip, setChip] = useState<string | null>(null);
   const rowOptions = useRowOptions((s) => s.options);
-  const waitingOnTop = rowOptions.waiting_on_top;
+  const waitingOnTop = rowOptions.waiting_group_on_top;
   const rowView = useRowView('list');
   const deleting = useRef(new Map<string, { confirmed: boolean }>());
 
@@ -242,7 +248,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   }, []);
 
   const excluir = useCallback(
-    (s: AggSession) => {
+    (s: AggSession, confirmed?: AggSession[]) => {
       const server = useServers.getState().servers.find((server) => server.id === s.serverId);
       if (server?.invite) {
         useServers.getState().remove(server.id);
@@ -286,6 +292,10 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
             .finally(release);
         })) release();
       };
+      if (confirmed) {
+        close(confirmed);
+        return;
+      }
       // Pai com filhas ligadas abertas: fechar só ele (elas param e ficam, sem pai) ou junto com elas.
       const kids = linkedChildren(useSessions.getState().rows, s);
       const cancelAction = { text: m.comum_cancelar(), style: 'cancel' as const, onPress: cancel };
@@ -363,9 +373,16 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // A linha muda quando a lista seguinte trouxer o `auto_continue_off` novo; só a falha avisa.
   const toggleAutoContinue = useCallback((s: AggSession, enabled: boolean) => {
     const server = useServers.getState().servers.find((x) => x.id === s.serverId && !x.invite);
-    if (!server) { toast.erro(m.servidor_nao_existe()); return; }
-    setSessionAutoContinue(s.name, enabled, server)
-      .catch((e: unknown) => toast.erro(m.auto_continue_toggle_failed({ why: mensagemDe(e) })));
+    if (!server) { toast.erro(m.servidor_nao_existe()); return Promise.resolve(false); }
+    // Uma gravação por vez em cada sessão, na ordem dos toques: fora de ordem, a escolha antiga gravaria por último.
+    const key = pickKey(s.serverId, s.name);
+    const write = (autoContinueWrites.get(key) ?? Promise.resolve()).then(() => setSessionAutoContinue(s.name, enabled, server)).then(() => true, (e: unknown) => {
+      toast.erro(m.auto_continue_toggle_failed({ why: mensagemDe(e) }));
+      return false;
+    });
+    autoContinueWrites.set(key, write);
+    void write.then(() => { if (autoContinueWrites.get(key) === write) autoContinueWrites.delete(key); });
+    return write;
   }, []);
 
   // A rota própria só dispensa a vida indicada pela linha, não a sessão já reaberta com o mesmo nome.
@@ -492,13 +509,14 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     ap.setMachineOrder(next);
     haptic.selection();
   }, []);
-  // Na ordem manual, quem pode subir ou descer na seção; na automática as duas ações ligam a manual.
-  const moveEdges = useMemo(() => {
-    const edges = new Map<string, readonly [boolean, boolean]>();
+  // O lugar de cada sessão na seção, contando grupo como um. Na ordem manual, quem pode subir ou descer; na automática as duas ações ligam a manual.
+  const places = useMemo(() => {
+    const map = new Map<string, { index: number; total: number; up: boolean; down: boolean }>();
     for (const blocks of sectionBlocks(sections)) blocks.forEach((block, i) => {
-      for (const key of block) edges.set(key, ranks ? [i > 0, i < blocks.length - 1] : [true, true]);
+      const place = { index: i + 1, total: blocks.length, up: !ranks || i > 0, down: !ranks || i < blocks.length - 1 };
+      for (const key of block) map.set(key, place);
     });
-    return edges;
+    return map;
   }, [sections, ranks]);
   // Em ref: a função fica a mesma entre rodadas da lista e não redesenha as linhas.
   const moveView = useRef({ sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks, waitingOnTop });
@@ -508,12 +526,11 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     const ap = useAparencia.getState();
     const manual = ap.sessionOrder === 'manual';
     // A ordem parte da lista inteira como ela aparece (sem busca, chip nem grupo recolhido): quem ainda não tem lugar
-    // ganha o que já tem na tela. Quem subiu por esperar você entra no lugar para onde volta, não no topo.
-    // Passando para a manual, o passo vale na lista já sem "Trabalhando".
-    const full = buildSessionSections(withoutHiddenChildren(rows), 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined, false);
+    // ganha o que já tem na tela. Passando para a manual, o passo vale na lista já sem as seções do topo.
+    const full = buildSessionSections(withoutHiddenChildren(rows), 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined, waitingOnTop);
     const order = seededOrder(ap.manualOrder, sectionBlocks(full).flat(2));
     const view = manual ? sections
-      : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order), waitingOnTop);
+      : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order));
     const next = movedOrder(order, sectionBlocks(view), pickKey(s.serverId, s.name), step);
     // Nada andou: a lista fica como estava, sem trocar de modo.
     if (!next) return;
@@ -521,6 +538,38 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     if (!manual) ap.setSessionOrder('manual');
     haptic.selection();
   }, []);
+  // O que a linha e o menu dela sabem fazer com a sessão, com as mesmas funções para o memo da linha segurar.
+  const handlersOf = (item: AggSession): SessionMenuHandlers => {
+    const place = places.get(pickKey(item.serverId, item.name));
+    const own = proprios.has(item.serverId);
+    const mine = own && !item.outside;
+    return {
+      onGit: abrirGit,
+      onMachineMove: temOutraMaquina && mine ? abrirMudanca : undefined,
+      onWorkReview: mine ? openReview : undefined,
+      onExcluir: excluir,
+      onRenomear: setRenomeando,
+      onMove: place ? mover : undefined,
+      canMoveUp: place?.up,
+      canMoveDown: place?.down,
+      onWorktree: own ? abrirWorktree : undefined,
+      onPair: own || item.outside ? fazerPar : undefined,
+      onHidden: mine ? toggleHidden : undefined,
+      onAutoContinue: mine ? toggleAutoContinue : undefined,
+      onScheduled: mine ? openScheduled : undefined,
+    };
+  };
+  const openMenu = useCallback((session: AggSession) => setMenu({ session, open: true }), []);
+  // Pela lista inteira, como a exclusão conta: a mostrada não traz os subagentes.
+  const menuKids = useSessions(useShallow((st) => (menu ? linkedChildren(st.rows, menu.session) : [])));
+  const closeMenu = useCallback(() => setMenu((x) => x && { ...x, open: false }), []);
+  // A sessão do menu como está agora: a da seção traz o dono da de fora, que a lista crua não tem. Sumiu, o menu fecha.
+  const menuNow = useMemo(() => {
+    if (!menu) return null;
+    const same = (r: AggSession) => r.serverId === menu.session.serverId && r.name === menu.session.name;
+    for (const section of sections) { const hit = section.data.find(same); if (hit) return hit; }
+    return menu.session.outside ? null : rows.find(same) ?? null;
+  }, [menu, sections, rows]);
   const groupKeys = useMemo(() => (rowOptions.collapse_all && !conversas ? collapseAllKeys(sections, modo) : new Set<string>()), [rowOptions.collapse_all, conversas, sections, modo]);
   const allCollapsed = groupKeys.size > 0 && [...groupKeys].every((k) => recolhidos.has(k));
   // O balão da etiqueta aponta só o primeiro cabeçalho desenhado que abre a etiqueta (grupo `orq` ou só de leitura não abre).
@@ -820,29 +869,16 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               // No topo as linhas vêm de máquinas diferentes, então dizem de qual são; no bloco do grupo, a de outra máquina também.
               mostrarServidor={todos.length > 1 && (modo !== 'server' || section.id.startsWith('state:') || item.serverId !== section.id)}
               onPress={abrir}
-              onGit={abrirGit}
-              onMachineMove={temOutraMaquina && proprios.has(item.serverId) && !item.outside ? abrirMudanca : undefined}
-              onWorkReview={proprios.has(item.serverId) && !item.outside ? openReview : undefined}
-              onExcluir={excluir}
-              onRenomear={setRenomeando}
-              // Quem está no topo por esperar você não tem lugar a mudar ali: a posição dela é a de quando volta.
-              onMove={moveEdges.has(key) && section.id !== WAITING_SECTION_ID ? mover : undefined}
-              canMoveUp={moveEdges.get(key)?.[0]}
-              canMoveDown={moveEdges.get(key)?.[1]}
+              {...handlersOf(item)}
+              onMenu={openMenu}
               onResume={retomar}
               onReopen={proprios.has(item.serverId) ? reopen : undefined}
               onDismiss={proprios.has(item.serverId) ? dismiss : undefined}
-              onWorktree={proprios.has(item.serverId) ? abrirWorktree : undefined}
-              onPair={proprios.has(item.serverId) || item.outside ? fazerPar : undefined}
-              onHidden={proprios.has(item.serverId) && !item.outside ? toggleHidden : undefined}
-              onAutoContinue={proprios.has(item.serverId) && !item.outside ? toggleAutoContinue : undefined}
-              onScheduled={proprios.has(item.serverId) && !item.outside ? openScheduled : undefined}
               scheduledAnchor={home && key === firstScheduled}
               crossBadgeText={crossBadges.get(pickKey(item.serverId, item.name))?.text}
               crossBadgeMachines={crossBadges.get(pickKey(item.serverId, item.name))?.machines}
               inGroup={!!inGroup}
               groupCode={inGroup?.code ?? null}
-              liftedCode={section.liftedCodes.get(key) ?? null}
               hereServerId={activeId ?? undefined}
               childrenCount={childCounts.get(pickKey(item.serverId, item.name)) ?? 0}
             /></TourAnchor></GroupLineRow>}
@@ -883,6 +919,8 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         <View style={styles.corpo}>{corpo}</View>
         {home ? null : rodape}
       </View>
+      {menu ? <SessionMenu {...handlersOf(menuNow ?? menu.session)} session={menuNow ?? menu.session} open={menu.open && !!menuNow} place={places.get(pickKey(menu.session.serverId, menu.session.name))}
+        kids={menuKids} onClose={closeMenu} onDismissed={() => setMenu(null)} /> : null}
       <RenameSheet nome={renomeando?.name ?? null} onConfirmar={renomear} onFechar={() => setRenomeando(null)} />
       <WorktreeSheet server={wt?.server ?? null} path={wt?.path ?? null} onClose={() => setWt(null)} />
       <PairInviteSheet target={convite} onClose={() => setConvite(null)} />

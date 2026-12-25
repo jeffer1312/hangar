@@ -14,8 +14,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `SessionList` do PWA entra só para conserto, pela regra acima. Cada uma recebe a mudança ou
   fica fora com o motivo dito no plano.
   [Motivo](#mudança-numa-lista-de-sessões-vale-para-todas-31102026).
-- **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas; "Quem espera sobe para o topo" e as linhas
-  do grupo em árvore nascem ligadas.** As opções moram em `row_layout::ViewLayout.options` no nativo (barra lateral e
+- **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas; as linhas do grupo em árvore
+  nascem ligadas.** As opções moram em `row_layout::ViewLayout.options` no nativo (barra lateral e
   Conversas todas, cada uma com as dela; abas quatro mais `hide_child_tags` e `hide_child_count`, só delas) e em
   `stores/rowOptions.ts` no Expo; opção nova entra desligada, salvo mock aprovado que a traga ligada, com chave própria e
   na telemetria. [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026) ·
@@ -33,6 +33,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   não tem a página da bancada, continua a mostrá-la, senão a sessão ficaria sem lugar onde ser vista. Na tela, a
   bancada fala em agente, tarefa, conjunto de tarefas e comparação, nunca em harness, caso, suíte ou rodada.
   [Motivo](#sessão-da-bancada-fica-na-página-da-bancada-21122026).
+- **No duelo de layout, a página do agente só abre isolada e sem rede, nenhum nome aparece antes da revelação e começar é
+  só no desktop.** No nativo ela abre num contexto próprio do motor de páginas, sem as cores do app e sem atender pedido
+  dela (abrir link, copiar); no celular, numa WebView anônima que não navega, sem token e sem canal com o app. Onde não há
+  motor (macOS) ela é a imagem que o servidor tira, e a tela diz. Votar pede as duas páginas à vista. No celular dá para
+  votar, revelar, votar de novo e ver o ranking. [Motivo](#duelo-de-layout-a-página-é-código-de-agente-23122026).
+- **No pedido livre, o celular também começa.** A escolha dos agentes é a mesma nos dois, com a última já pronta; a resposta
+  em texto passa pelo desenho de texto da conversa e a em página, pelas travas do duelo. Escolher revela os nomes na hora.
+  [Motivo](#pedido-livre-começa-também-pelo-celular-23122026).
 - **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
   resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
   numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
@@ -91,6 +99,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Subagente aparece na conversa do pai como linha fechada e abre com um toque, nunca sozinho.** Ao lado no nativo, em tela
   cheia no celular, com campo próprio. Os encerrados ficam na aba Contexto, em "Anteriores".
   [Motivo](plataforma.md#modelo-chamado-na-frase-vira-subagente-23122026).
+- **Sessão com filha ativa não parece parada.** Trabalhando ou esperando resposta, a filha ligada e o subagente do Hangar,
+  inclusive de outra máquina, põem no selo da marca do pai o logo do agente dela, com o anel tracejado girando quando o pai
+  está quieto. O robô fica para os subagentes do próprio agente, para filha do Claude e para agentes diferentes juntos. Não
+  depende da Nova coordenação; o estado escrito no fim da linha segue sendo o da própria sessão. A conta mora em `activeChildrenByParent` (core) e `Hangar::active_children` (nativo).
+  [Motivo](#logo-do-agente-da-filha-no-selo-24122026).
 - **No fim da conversa, uma linha só diz o que acontece agora.** Com um trecho de trabalho no fim, ela é o cabeçalho dele
   (ação, tempo, o que já foi feito, pensamento embaixo) e vira o resumo quando termina; sem esse trecho, fica sozinha no
   rodapé. A ação sai da chamada ainda sem resultado na conversa, não do `current_tool` da lista. A regra que lê a chamada
@@ -102,6 +115,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   avisam em âmbar a partir de 90% dele e nunca chegam ao vermelho. Sem limite, com motor ou com o autocompact desligado o
   campo não vem, e valem as faixas de 70% e 90% da janela.
   [Medição](#ponto-do-autocompact-no-anel-de-contexto-23122026).
+- **O limite do autocompact se muda no cartão do anel, no aviso de compactação e em Configurações › Avançado**, com o mesmo
+  slider. É o campo `auto_compact_thousands` do `/api/config` (`null` = o Claude escolhe), só para a sessão Claude do dono sem
+  motor. O servidor grava no `settings.json` principal e leva na hora a todas as contas da máquina: as criadas pelo Hangar
+  recebem a cópia do principal, e as de `CP_CLAUDE_CONFIG_DIRS` ou sem marcador, só o limite. Conta que não recebeu vira
+  erro na resposta. Sem limite escolhido vem `context.compact_auto`, e só então a tela diz que o Claude escolhe. O aviso só traz o tamanho (`compacted_tokens`) na compactação automática: a pedida e a da conversa
+  parada não têm a ver com o limite. [Motivo](#escolher-o-limite-do-autocompact-24122026).
 
 ### Desktop nativo
 
@@ -190,8 +209,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     ([motivo](#balão-do-tour-no-expo-só-com-a-peça-à-vista-22122026)).
 - **Folha de escolha no Expo é `auto` sem `scrollable`, com `SheetScroll` para lista longa, e nunca abre outra folha por cima.**
   [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
+- **Escolher modelo no Expo é uma peça só (`ModelPicker`), na conversa nova e na aberta:** agentes ao lado, lista em cartões por
+  provedor, raciocínio no pé, favoritos e busca entre todos. Modelo de outro agente leva a conversa, sempre com confirmação. Folha
+  com rodapé fixo tem altura calculada (`tallSheetHeight`), nunca `scrollable`.
+  [Motivo](#seletor-de-modelos-do-celular-igual-ao-do-computador-24122026).
+- **Modelo do OpenCode é uma linha só, por família, com os provedores em "Usar por".** Vale nos dois apps; as regras moram em
+  `openCodeOffers.ts` (core) e `controls/offers.rs` (nativo) e mudam juntas.
+  [Motivo](#modelos-do-opencode-por-família-25122026).
 - **Folha do Expo fecha com `open={false}` e só desmonta no `onDismiss`.** `{open && <Sheet open>}` deixa no iPhone uma foto parada
   dela por cima da tela. [Motivo](#folha-do-app-só-desmonta-depois-de-sair-22122026).
+- **Menu de ações da sessão no Expo é a `ActionTray` (`mobile/src/features/tray/`), nunca `ActionSheetIOS` nem o `MenuView` nativo.** Quem monta é a
+  lista ou a tela, não a linha; o que troca de conteúdo (Parear, Fechar) troca na mesma folha; ação que abre outra tela espera a folha sair;
+  mover e ligar não fecham. [Motivo](#menus-da-sessão-no-celular-em-folha-própria-24122026).
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
   - A borda esquerda (0–20 pt) é o voltar do iOS: gaveta e arrasto próprio começam mais para dentro (`SessionsDrawer` `edgeStart`).
@@ -200,6 +229,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
   - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat e rota em `formSheet` usam cabeçalho local.
+    Se a rolagem é filha direta da folha, o cabeçalho é um único `View collapsable={false}` logo antes dela; senão, no
+    iPhone, ela cobre o cabeçalho e fica com o toque dele.
   - Em `/config` toda página tem título na barra (vem do `settingsCatalog`), voltar só com a seta e a ação à direita
     (`SettingsHeaderAction`); o corpo não repete o título. Raiz e grupos levam o servidor embaixo do título (`SettingsHeaderTitle`).
   - Conteúdo que abre e fecha usa altura natural e anima só a opacidade: altura medida pode ficar em zero.
@@ -215,7 +246,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
     `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
     [Medição](#parte-antiga-da-conversa-em-páginas-no-celular-09122026).
+  - A página antiga é pedida com `work=summary`: cada trecho de raciocínios e chamadas chega num evento `work` já contado, e
+    o detalhe vem por `work_from`/`work_to`, 40 chamadas por vez, quando a pessoa abre a linha. O que a conversa desenha fora do trecho
+    (subagente, página, arquivo enviado, tarefa, pergunta) continua inteiro: ferramenta nova com cartão próprio entra em
+    `SHOWN_WHOLE` (`work_summary.rs`) e, se deve sobrar com as ferramentas escondidas, em `toolFilter`.
+    [Motivo](#ferramentas-em-resumo-e-marcas-das-próprias-mensagens-no-celular-24122026).
+  - "Ferramentas na conversa" (⋯ e Aparência) tira os resumos na hora, sem mexer no ponto de leitura; a linha ao vivo fica.
+  - As marcas das mensagens da pessoa aparecem só com a rolagem dela e somem 2 s depois; a conversa que anda sozinha não as mostra.
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
+- **Atividade do Expo: a lista fica montada e o detalhe entra por cima dela.** Coberta, a lista sai do leitor de tela
+  (`aria-hidden`) e para as animações; o tempo que corre mora num componente próprio (`Elapsed`), para o segundo não
+  redesenhar a lista. Na coluna do tablet o detalhe só troca de lugar.
+  [Motivo](#atividade-do-celular-diz-o-que-cada-subagente-faz-24122026).
 - **App mobile chega por OTA (expo-updates), canal `preview`, iOS e Android.** Mudança só de
   JavaScript/assets em `mobile/`, `packages/core` ou `messages/` vai por OTA, sem build: o workflow
   `Mobile OTA` publica sozinho quando entra na main (`[skip ota]` no commit pula). À mão, de
@@ -223,7 +265,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   --platform all --message "…"`. Mudança nativa (pacote com código nativo, permissão, plugin,
   versão do Expo) não vai por OTA: sobe `runtimeVersion` (`native-N`) no `mobile/app.json` e gera
   binário novo (iOS: `ios-dev.yml` Release + SideStore; Android: `eas build --profile preview`).
-  Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`.
+  Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`. O workflow guarda o cache do Metro
+  entre publicações, com os `EXPO_PUBLIC_*` do EAS na chave, porque o valor fica gravado nos módulos transformados. Por
+  isso ele empacota num passo próprio e publica com `--skip-bundler`: o `eas update --environment` sozinho apaga o cache.
+  [Medição](#cache-do-metro-na-ota-25122026).
+- **Push no iOS só existe no build da App Store.** O perfil `production` do `eas.json` define `HANGAR_IOS_PUSH=1`, e o
+  `withoutApsEnvironment` tira o `aps-environment` de todo o resto, inclusive do IPA do SideStore. O JS não olha perfil, versão nem
+  `extra`: pergunta à Apple antes de pedir permissão, e a recusa que cita `aps-environment` vira "indisponíveis" em Notificações. Por
+  isso ligar o entitlement não subiu o `native-N`. [Motivo](#push-no-iphone-só-no-build-da-app-store-25122026).
+- **O app Expo tem o TypeScript 7 instalado; o front e o core ficam no 6.** O `svelte-check` precisa da API JS que o 7 tirou. A
+  checagem de tipos dos três é do `tsrs`, não do `tsc`. No lock da
+  raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
+  [Motivo](#typescript-7-no-app-expo-25122026).
 
 ### Navegador embutido
 
@@ -273,7 +326,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Web
 
-- **A web (`frontend/`, PWA incluído) não recebe recurso novo: fica com o que já tem.** Desktop
+- **A web (`frontend/`, PWA incluído) está depreciada: vem desligada e não recebe recurso novo.** Desktop
   evolui no Rust (`desktop-native/`) e celular no app `mobile/`. No Svelte entra só conserto do que
   já existe e o necessário para ele continuar funcionando com o servidor. O Electron e o desktop
   web estão em descontinuação: preserve o que existe; remoção exige pedido explícito. A paridade
@@ -281,7 +334,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   O nativo não importa `packages/core`; compartilha a API do backend e `messages/*.json`.
   Decisão e alcance em [frontend.md](#a-web-fica-com-o-que-já-tem-30102026).
   O nativo é o único app de desktop do instalador: ele o baixa da release `native-latest` no
-  pacote da máquina (`scripts/install-native.sh`/`.ps1`); sem o nativo, a reserva é o navegador.
+  pacote da máquina (`scripts/install-native.sh`/`.ps1`); sem o nativo, a reserva é o app do celular.
   O instalador não instala mais o Electron. No Windows e no Linux o nativo atende o
   `hangar-preview` e a tela remota do navegador no celular (um navegador por sessão, até 8 abas,
   repasse em `/cdp`): no Windows por CDP dentro do WebView2; no Linux por um Chromium sem janela
@@ -292,6 +345,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Preserve as duas ao tocar código compartilhado. Lógica da lista vai
   no `lib/sessionListModel.svelte.ts`, e a agregação SSE no `lib/sessionsStore.svelte.ts` — uma
   por servidor, nunca uma por card.
+- **As mensagens geradas ficam fora do `tsconfig` (`exclude`, também no core) e os tipos delas vêm do
+  `_index.d.ts` do `scripts/i18n-compile.mjs`.** O `disableSizeLimit` do `tsconfig.app.json` fica: sem ele o
+  `svelte-check`, com muito `.js` no projeto, não confere nada e sai com 0 erros.
+  [Motivo](#tipos-das-mensagens-num-arquivo-compacto-25122026).
 - **Config e opção moram em MODAL, não em painel docado.** Só o `DesktopSessionContext` fica
   docado. Tela de config usa **container query**, nunca media query — quem aperta a linha é a
   largura do painel.
@@ -367,6 +424,17 @@ editar, rodar, escrever). A mesma luz de 2,6 s atravessa o ícone e a palavra; n
 - **Fora daqui:** listas, abas, agentes e a barra do rodapé do desktop seguem com a marca de arcos; em 12 a 14 px os
   pontos se juntam. O consumo de CPU não foi medido.
 
+## Logo do agente da filha no selo (24/12/2026)
+
+O robô com o anel tracejado só aparecia para os subagentes do próprio agente. Uma sessão que abriu uma filha no Antigravity
+e parou para esperar ficava com o "certo" verde na lista e no cabeçalho, como se tivesse terminado.
+
+- **Logo na cor do agente.** O dono pediu para ver qual agente está rodando e escolheu, entre três desenhos, o logo colorido
+  sobre fundo escuro com contorno no destaque; o logo escuro sobre o roxo do robô e o robô para todos ficaram de fora.
+- **O anel entrou também na marca das listas do nativo**, que com subagente só trocava o selo.
+- **O subtítulo "Aguardando N filhas" passou a contar as de outra máquina**, porque sai da mesma conta do selo.
+- **Pendente:** um desenho próprio do Hangar para o robô.
+
 ## Uma linha só no fim da conversa (23/12/2026)
 
 O resumo do trabalho em curso dizia "Pensando…" e, logo abaixo, a linha de trabalho dizia o mesmo. O dono recusou o conserto
@@ -400,6 +468,26 @@ parte. A conversa abre num painel ao lado da comparação, sem caixa de mensagem
 Terminada a tarefa, a conversa fica no Arquivo, como qualquer outra. O filtro é do cliente, na entrada da lista, e não do servidor: a página da bancada precisa das mesmas linhas para mostrar
 o que cada agente está fazendo. Na mesma leitura da tela, os termos do formato (harness, caso, suíte, rodada,
 competidor) foram o que mais confundiu: eles ficam no comando e em `docs/bench/formato.md`.
+
+## Duelo de layout: a página é código de agente (23/12/2026)
+
+A página do duelo foi escrita por um agente e ninguém a leu antes de abrir. Ela precisa rodar de verdade, porque botão e campo
+que respondem fazem parte do que se julga, mas não pode chegar ao app, à conta nem à rede. O cartão de página da conversa tem
+uma ponte (tamanho, link, cópia, tema) que aqui não existe: as cores do app mudariam o que está sendo julgado, e um pedido da
+página viraria ação do app.
+
+- **Nome só depois da revelação.** O servidor não manda os nomes antes, e as telas ainda ignoram `results` fora da etapa
+  `revealed`: ver o autor muda o voto. Depois de "Votar de novo" a pessoa já viu os nomes, e a tela avisa.
+- **As duas páginas à vista para votar.** Uma que não abriu perderia por não ter aparecido.
+- **Começar só no desktop**, como nas comparações: escolher quatro agentes com conta, modelo e esforço não cabe bem no celular, e
+  é o passo que gasta. O celular fica com o que se faz de qualquer lugar: acompanhar, votar e ver o resultado.
+- **A animação da novidade desenha as peças da votação e do resultado** com duas páginas de exemplo de cores próprias.
+
+## Pedido livre começa também pelo celular (23/12/2026)
+
+O duelo só começa no desktop porque pede quatro agentes montados do zero. O pedido livre nasce de uma frase, muitas vezes falada,
+e quem está com o celular na mão é quem mais a usa: os agentes da última vez já vêm escolhidos, e trocar um é uma folha.
+A escolha revela na hora, sem botão separado, porque é uma só: não há voto seguinte que o nome pudesse mudar.
 
 ## Mock de tela nativa é a folha da galeria (19/12/2026)
 
@@ -554,6 +642,12 @@ que não pode voltar; abaixo, o porquê de cada uma.
   e fechamento com e sem histórico. Eles não executam UIKit: não houve reprodução nem
   conferência desta correção no iPhone ou emulador, e a ligação entre essa limitação nativa e o
   travamento relatado permanece uma hipótese. As outras folhas não foram alteradas.
+- **O mesmo defeito na folha do modo noite (23/12/2026).** Print do dono no iPhone: os horários por cima do título, e o
+  botão Ligar/Desligar sem toque. O `RNSScreenContentWrapper` da 4.26.2 só desconta o cabeçalho quando a rolagem é o
+  segundo filho nativo. Sem `collapsable={false}`, o cabeçalho e o `GestureHandlerRootView` (uma `View` comum no iOS)
+  se desfaziam em botão, título e botão, e a biblioteca esticava a rolagem pela folha inteira. O recuo do topo também saiu
+  da raiz para o cabeçalho, que é a altura descontada. A busca de sessões entra no mesmo cabeçalho pelo mesmo motivo.
+  O teste confere só a hierarquia; a correção não foi conferida num iPhone.
 - **Escala de texto.** Eram ~230 `fontSize` numéricos, três deles abaixo de 11 pt. Todos foram para
   `theme.base.text.*` pelo mais próximo, empate para baixo (14 → 13, 16 → 15), para nenhum layout
   crescer; a trava é `mobile/src/theme/fontScaleGuard.test.ts`.
@@ -616,6 +710,36 @@ O padrão `message-modules` existe para descartar mensagens não usadas no bundl
 todas, e o bundle não mudou. O custo estava nos testes: cada arquivo de teste importa algum módulo com
 `m.*()`, e o vitest, que isola cada arquivo, transformava e carregava os ~8 mil módulos de novo.
 O build do Expo com o core nesse formato não foi conferido.
+
+**Sem `emitTsDeclarations` (24/12/2026).** Regra: nenhuma compilação do Paraglide liga essa opção. O plugin
+do `vite.config.ts` ligava, e o job `dist` do CI gastava 8 min 12 s nele, dentro do `vite build`. O
+mesmo `compile()`, isolado: 5,5 s sem a opção; com ela, passou de 3 min 31 s sem terminar, usando
+mais de 2 GB, porque roda o TypeScript sobre os `.js` gerados. O tempo do job `dist` sem a opção não foi
+medido. O `.d.ts` que existe é outro, escrito sem o TypeScript:
+[Tipos das mensagens num arquivo compacto](#tipos-das-mensagens-num-arquivo-compacto-25122026).
+
+## Tipos das mensagens num arquivo compacto (25/12/2026)
+
+O `scripts/i18n-compile.mjs` escreve `messages/_index.d.ts` a partir do `_index.js` já compilado: uma
+assinatura por conjunto de parâmetros, dividida por todas as mensagens que a usam. O TypeScript prefere o
+`.d.ts` ao `.js` vizinho e deixa de abrir `_index.js`, `en.js` e `pt.js`; Vite, Vitest e Metro seguem no
+`.js`. O `exclude` de `src/paraglide/messages` no `tsconfig` do core e no do front tira os três da lista
+do projeto, que os puxava mesmo sem import. Perde-se a prévia do texto em inglês ao passar o mouse na mensagem.
+O plugin do Vite escreve na mesma pasta sem conhecer o arquivo: `vite dev` e `vite build` o apagam ao abrir, e
+chave nova com o `vite dev` aberto só aparece para o editor depois de `npm run i18n:compile`, que o `check` já roda.
+
+- **Tamanho**, na cópia gerada de 16.412 mensagens: 20,98 MB de `.js` contra 0,91 MB de `.d.ts`, com 626
+  assinaturas, escrito em 0,2 s. Hoje são 18.837 chaves (~1,05 MB, pela proporção).
+- **Custo do JSDoc**, medido em 06 e 07/12: um arquivo que só importa as mensagens criava 287.650 tipos e
+  usava 1.220 MB (sem o import, 87 tipos e 107 MB); o `tsc` do app, 3,31 GB e 29 s. O depois sai do CI.
+- **O `svelte-check` não conferia nada.** Ele desliga a análise do projeto quando os arquivos que não são
+  TypeScript passam de 20 MiB somados (`maxProgramSizeForNonTsFiles`, 4.7.1) e sai com "0 errors", sem aviso.
+  No CI, o `check` do front caiu de 58 s em 23/11 para 8 s em 29/11; em 25/12 sobrava 1,2 s para ele depois
+  da compilação das mensagens. Com o `exclude` ficam ~4,3 MB (os `.svelte` e o runtime), e o
+  `disableSizeLimit` tira o limite: excesso novo aparece como lentidão, não como verde falso.
+- **Diferença para o que já foi recusado:** em 23/10 os `.js` perderam o JSDoc e continuaram na lista do
+  projeto, daí os 14.257 erros neles; aqui ficam como o Paraglide os escreve e saem da lista. O
+  `emitTsDeclarations` roda o TypeScript; aqui é leitura de texto, e formato que ela não conhece derruba a compilação.
 
 ## Lista da conversa no nativo sem folga no fim (02/12/2026)
 
@@ -771,6 +895,14 @@ não foi executada em um aparelho Android físico.
     pasta do core. Com duas cópias o `tsc` do app lia as duas e passava do heap padrão do Node
     (medido em 06/12/2026 com `tsc --extendedDiagnostics`: 4,27 GB e 140 s com as duas, 3,29 GB e
     30 s com uma).
+  - **Tipos do core, do app Expo e da configuração do Vite são conferidos pelo `tsrs`** (port do TypeScript 7 em
+    Rust, do projeto Oxc), com versão fixa nos três `package.json`. Medido em 25/12/2026, na mesma máquina: app de
+    46–48 s e 4,8 GB (`tsc` 6) para 4–6 s e 1,2 GB; core de 8–9 s e 1,65 GB para 1,7 s e 0,43 GB. Com erros plantados nos
+    três, as mensagens saíram iguais às do `tsc`. O `typescript` continua instalado: o `svelte-check` usa a API dele, e
+    os `.svelte` seguem por ele. Ao subir a versão do `tsrs`, repita a comparação com erros plantados.
+    **Não volte a checagem para o `tsc`, nem para o do TypeScript 7 (Go) que o app tem instalado:** medido no mesmo dia, três
+    rodadas intercaladas, o 7 levou 5,6–7,1 s e 2,6 GB no app (`tsrs`: 3,8–4,6 s e 1,2 GB) e 2,5–3,2 s e 0,84 GB no core
+    (`tsrs`: 1,7–1,8 s e 0,5 GB). Trocar pede uma medição nova que mostre o contrário.
   Dentro do front web, a divisão continua sendo esta:
 
 ## Two views: mobile & desktop (820px breakpoint).
@@ -942,7 +1074,7 @@ Configurações › Assistente deixa o teto centralizado de 1040 px e ocupa o pa
 
 ## Melhorias da lista de sessões nascem desligadas (30/11/2026)
 
-> "Quem espera sobe para o topo" e as linhas do grupo em árvore nascem ligadas, e o modo Conversas ganhou vista própria:
+> As linhas do grupo em árvore nascem ligadas, e o modo Conversas ganhou vista própria:
 > [barra em árvore](#barra-lateral-em-árvore-e-conversas-com-vista-própria-23122026).
 
 Decisão do dono na conversa de 30/11 (sessão `melhorar-barra-grupos-etiquetas`), sobre os mocks aprovados
@@ -951,16 +1083,16 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 
 | Chave | O que faz | Barra lateral | Abas | Conversas | Expo |
 |---|---|---|---|---|---|
+| `waiting_group_on_top` | quem aguarda resposta sobe para "Esperando você" com o grupo inteiro; só na ordem automática | sim | — | sim | sim |
 | `group_colors` | cor do grupo (automática pelo `gid` ou a da etiqueta) no ícone, no código e nas linhas do grupo | sim | sim | sim | sim |
 | `machine_remote_only` | etiqueta da máquina na linha só quando a sessão roda em outra máquina | sim | — (já é assim) | sim | sim |
 | `group_rows_trim` | dentro do bloco: nome sem o código do grupo, branch igual ao código, conta padrão e o selo do próprio grupo saem | sim | sim | sim | sim |
-| `row_ask_fill` | fundo de quem aguarda resposta, na cor de `theme::ask_highlight()` | sim | sim | sim | sim |
+| `row_ask_fill` | fundo de quem aguarda resposta: na linha da lista, o azul-petróleo da pergunta (`theme::waiting()`); nas abas, no trilho e na bandeja, `theme::ask_highlight()` | sim | sim | sim | sim |
 | `collapsed_summary` | grupo recolhido mostra uma bolinha por membro, com o estado | sim | — | sim | sim |
 | `filter_chips` | chips de etiqueta de grupo e de máquina embaixo da busca | sim | — | sim | sim |
 | `row_compact` | uma linha por sessão, e a pergunta de quem espera; detalhes só na selecionada | sim | — | sim | sim |
 | `collapse_all` | botão que recolhe ou abre todos os grupos | sim | — | sim | sim |
 | `current_tool` | "Editando app.rs" (o `current_tool` da linha) no lugar do texto de trabalho | sim | sim | sim | sim |
-| `waiting_on_top` | quem espera resposta vai para "Esperando você" no topo; nasce ligada | sim | — | sim | sim |
 | `hide_child_tags` | aba do grupo sem os nomes das filhas na borda de baixo | — | sim | — | — |
 | `hide_child_count` | aba do grupo sem o contador de filhas; o "+N" da borda também abre a janela delas | — | sim | — | — |
 
@@ -996,8 +1128,8 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 
 ## Barra lateral em árvore e Conversas com vista própria (23/12/2026)
 
-Pedido do dono sobre o mock `barra-abas/lateral-arvore.html`, aprovado em 23/12. A árvore e "Quem espera sobe para o topo"
-nascem ligadas, contra a regra de 30/11, porque o mock aprovado as traz assim; as opções antigas ficam no padrão delas.
+Pedido do dono sobre o mock `barra-abas/lateral-arvore.html`, aprovado em 23/12. A árvore nasce ligada, contra a
+regra de 30/11, porque o mock aprovado a traz assim; as opções antigas ficam no padrão delas.
 
 - **Três vistas no editor.** `View::Conversations` guarda faixas, aparência e opções próprias. `row-layout.json` de antes
   dela: as Conversas começam copiando a barra lateral. Sem arquivo, começam no modelo Equilibrado.
@@ -1005,9 +1137,11 @@ nascem ligadas, contra a regra de 30/11, porque o mock aprovado as traz assim; a
   estado do envio no anel, chip que abre a worktree, hora da última atividade, renomear no diálogo e a lupa do filtro.
 - **Linhas do grupo** (`ViewLayout.group_lines`): árvore, faixa ou nada. Cada linha desenha só o seu trecho
   (`grouping::group_edge`); a cor é translúcida, então os trechos se encontram sem se sobrepor.
-- **Quem sobe deixa o lugar marcado** (`Group::seats`): sem isso o bloco do grupo ia para onde o segundo membro estaria,
-  e o resto da lista mudava de ordem. A ordem manual não é reescrita, e mover pelo teclado usa o lugar de verdade. Com
-  todos do grupo esperando, o cabeçalho some, menos quando há sessão de outra pessoa para mostrar.
+- **Quem espera resposta não sai do grupo.** Uma opção que a levava sozinha para o topo entrou no mesmo dia e saiu: o dono não a
+  pediu, e ela separava a sessão do grupo dela. A seção "Esperando você" é uma opção da lista (`waiting_group_on_top`),
+  desligada de fábrica por pedido dele: ligada, sobe o grupo inteiro, só na ordem automática. A chave é nova para quem tinha
+  ligado a anterior (`waiting_on_top`) não a receber ligada. Nas abas ela não vale. Desligada, quem pergunta no meio do turno segue em "Trabalhando" (celular e agrupar
+  por máquina), senão a linha desceria; o cabeçalho recolhido da máquina e da seção conta quantas aguardam.
 - **O nome tem largura mínima** (`row_pieces::name_box`): ele encolhe primeiro até o mínimo, e daí em diante são as outras
   peças da faixa que encolhem e cortam (`Parts::yield_to_name`).
 - **Animação da lista abaixo de 300 ms**: deslize em qualquer agrupamento, linha nova, "certo" ao terminar e troca do texto,
@@ -2505,6 +2639,13 @@ Decisão:
   `about:blank` do navegador recém-aberto não é página pronta.
   Teto de 10 s depois da carga no `goto` e de 12 s no `open`. O `Network` liga no nascimento do navegador, porque a espera só conta a
   requisição que viu sair, e com os tamanhos de buffer em 0, para o Chromium não guardar corpos que ninguém lê.
+- **Iframe em outro processo (25/12/2026).** Em 9 aberturas medidas depois do PR #1190, 5 voltaram com a nota da consulta longa, entre elas
+  as 3 de `html_render`, cujo HTML vai num iframe isolado. O Chromium anuncia o documento do iframe na sessão da página e o fim
+  dele só na sessão do iframe, que o app não ouve (Puppeteer e Playwright tratam o mesmo caso). As requisições do quadro
+  deixam de contar no `Page.frameDetached` (`swap` ou `remove`): até ali o iframe segura a espera, e os 500 ms de rede calada
+  recomeçam. Depois da troca, o que o iframe ainda carrega não conta: o que a página cria depois da própria carga pode
+  sair em branco na resposta, sem nota. Só vale para o Chrome completo e o Ardia: o `chrome-headless-shell` não isola o iframe e
+  já respondia em 0,7 s. Nos outros dois, a regra de espera repetida num script contra o navegador real caiu de 5,1 s para 0,6 a 0,8 s.
 - **Diferença.** Compara o que se aciona mais títulos e avisos (`alert`, `status`, `dialog`), pelo id do nó na árvore de
   acessibilidade. Avisos vêm primeiro, com teto de 8 por papel e 30 no total. Nó trocado por um igual só é casado
   com a ref antiga quando o par é único: com dois "Excluir" iguais, dizer qual virou qual poderia apagar a linha errada.
@@ -2533,7 +2674,8 @@ Decisão:
 ## Ponto do autocompact no anel de contexto (23/12/2026)
 
 - **O Claude compacta 33 mil tokens antes do limite configurado.** Medido com o limite em 400 mil: a compactação saiu com
-  367 mil. Com 550 mil o ponto esperado é 517 mil, ainda não observado.
+  367 mil. Com 550 mil, 25 compactações automáticas de 23 e 24/12 saíram entre 513 e 526 mil, perto dos 517 mil esperados
+  (`compactMetadata.preTokens` das linhas `compact_boundary` dos transcripts).
 - **De onde sai o limite**, nesta ordem, no `settings.json` da conta com o `.claude/settings.json` e o
   `.claude/settings.local.json` da pasta da sessão por cima: `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
   `modelSettings.<modelo>.autoCompactWindow`, `autoCompactWindow`. Desligam: `autoCompactEnabled: false`,
@@ -2548,6 +2690,20 @@ Decisão:
 - **Por que nunca vermelho:** chegar ao ponto só faz o Claude resumir a conversa. Vermelho dizia que a janela ia acabar.
 - A web não mostra o risco: ela só recebe conserto.
 
+## Escolher o limite do autocompact (24/12/2026)
+
+- **Por que três lugares.** O limite só existia no `settings.json`. Num campo de Configurações ninguém o acharia: o cartão do
+  anel é onde a pessoa vê o ponto, e o aviso de compactação é a hora em que ela quer mudá-lo. Nada recomenda um valor: não há
+  medição que diga qual é melhor.
+- **Por que copiar na hora.** O espelho das contas só rodava ao abrir sessão, e uma conta parada ficou com 400 mil depois de o
+  principal passar a 550 mil. Ele copia chave presente e não apaga a ausente: por isso o `env` que esvazia fica como `{}`.
+- **Por que a variável e não `autoCompactWindow`.** `CLAUDE_CODE_AUTO_COMPACT_WINDOW` vence o limite por modelo; a chave geral
+  perde para ele. Sem ela, "o Claude escolhe" devolve a vez ao `modelSettings` e ao automático.
+- **Conversa aberta:** a documentação do Claude Code diz que ele relê o `settings.json` com a sessão viva e não lista `env` entre
+  as exceções. Não foi medido isoladamente, e a tela não promete nem uma coisa nem outra.
+- **"Compactar a partir de" acima do ponto nunca vale:** a conversa é compactada antes de chegar lá. A linha avisa e não muda o
+  valor.
+
 ## O nome da aba não divide a linha com o estado (23/12/2026)
 
 - "Esperando você" e a data do agendamento ficavam na linha do nome e não encolhiam. Juntos, deixavam o nome em poucas
@@ -2559,3 +2715,170 @@ Decisão:
 - **Pendente:** as duas posições são fixas no desenho da aba. O editor de layout não mostra nem move o agendamento sozinho,
   porque ele ainda faz parte dos selos.
 - No Automático a aba mostrava dois sinais de trabalho, um no avatar e outro no fim da linha. Ficou o do avatar.
+
+## Atividade do celular diz o que cada subagente faz (24/12/2026)
+
+- **O que não se entendia.** As linhas repetiam o começo do pedido, muitas vezes um caminho de pasta, e o detalhe era a
+  conversa inteira, sem dizer em que ponto o subagente estava. Agora a linha traz a ação de agora no gerúndio, e o detalhe
+  abre pelo estado, pela resposta e pelo pedido, com as etapas embaixo.
+- **Título.** É a descrição que o Claude grava no lançamento (`description` no `.meta.json`, que o servidor passou a mandar).
+  Sem ela, a primeira linha do pedido que diz o que fazer (`subagentRunTitle`, no core), sem o lugar nem "só leitura"; é
+  leitura de texto livre, e pedido fora desse formato cai na primeira linha como está. Irmãos pedidos juntos viram um lote
+  com o começo comum (`groupByTitle`).
+- **Por cima, e não no lugar.** Trocar uma pela outra perdia a rolagem da lista ao voltar. O arrasto da borda é da própria
+  tela: dentro da folha o iOS não tem o voltar dele, e no Android o gesto do sistema chega pelo `hardwareBackPress`.
+- **Mensagem de quem.** O transcript do subagente não diz se quem escreveu foi a pessoa ou o agente que o abriu. A mandada
+  daquela tela aparece como "Você" enquanto ela está aberta; as outras, como "Mensagem".
+- **Sem prova ainda.** Em aparelho: o arrasto, a folha do iPhone com a lista e o detalhe montados juntos e o TalkBack.
+- **Pendente:** o nativo segue com o desenho anterior.
+
+## Menus da sessão no celular em folha própria (24/12/2026)
+
+- **Caso.** Segurar uma sessão no iPhone abria a folha padrão do sistema com 11 botões empilhados, sem ícone nem grupo: a
+  `ActionSheetIOS` não aceita nenhum dos dois. O "⋯" da conversa era outra lista comprida, sem rolagem: em tela baixa os últimos itens
+  ficavam cortados.
+- **Por que não o menu nativo.** O `MenuView` no toque longo engolia o toque simples da linha dentro da gaveta.
+- **Desenho.** Quatro atalhos no topo, linhas agrupadas, e o que é raro ou pede confirmação numa tela de dentro da mesma folha. Grupo
+  com um item só aparece direto. "Só com a sessão parada" é dito uma vez para os itens que dependem disso.
+- **Quem monta.** A lista, com a sessão relida a cada rodada. Montada pela linha, a folha saía da árvore quando a sessão mudava de
+  seção com o menu aberto. Sessão que sumiu fecha o menu.
+- **Leitor de tela.** As ações continuam também na própria linha, pela mesma regra (`useSessionActions`).
+- **Sem prova ainda.** Em aparelho: a altura da folha mudando entre as telas, o giro do × e a rolagem com texto ampliado.
+- **Só no celular.** O nativo e a web seguem com o menu deles.
+
+## Seletor de modelos do celular igual ao do computador (24/12/2026)
+
+- **Caso.** A conversa nova e a aberta tinham telas diferentes, e as duas piores que a do computador: três modelos "em destaque" e
+  um toque a mais para ver o resto, o raciocínio em outra página, modelos repetidos com o id cru do lado e um "Concluir" que não
+  concluía nada. Na aberta, o rodapé passava por cima de "Trocar a conta" e "Provedores do Claude".
+- **Causa do rodapé.** Com `scrollable`, a true-sheet 3.11 no iOS estica a primeira rolagem que acha até o fim da folha
+  (`updateScrollViewHeight`), sem contar o que vem depois dela. Sem `scrollable`, com detent `auto` e altura calculada, a rolagem
+  fica entre o cabeçalho e o rodapé.
+- **Uma peça.** O dono escolheu, entre duas propostas, a barra de agentes ao lado, como no computador. A lista, os favoritos e a
+  busca moram no core (`modelPicker.ts`); o rodapé é de quem abre: raciocínio na aberta, e mais velocidade, padrão e "Mais opções"
+  na nova.
+- **Outro agente na conversa aberta.** O toque só marca; quem leva é o botão do pé, para a conta com menos uso entre as que têm o
+  modelo, e o servidor espera o turno acabar. A escolha manual da conta continua em "Trocar a conta", na aba Sessão.
+- **Favoritos.** A chave guardada é a de antes, `models.favorites.opencode`, para não perder os já marcados; os dos outros agentes
+  entram nela com o agente na frente.
+- **No aceite de par** a tela já é uma folha, então o mesmo conteúdo abre preso à pílula.
+- **Conta que não recebe.** Fica de fora a cheia, a que falhou na leitura e a adicional do Antigravity, que a troca recusa. No Kimi, a
+  conta é o provedor do `config.toml`, e não o começo do alias: `/api/agent-models` mandava o segundo, e a troca não achava a conta.
+- **OpenCode na barra.** Só aparece quando `/api/agent-models` diz que a máquina o tem, e recebe a conversa por `opencode:default`.
+  Essa rota é a mesma do `@` e lê o catálogo dele ao abrir o seletor, porque a busca e os favoritos juntam todos os agentes; no
+  computador a leitura espera a aba do OpenCode.
+- **O pé da conversa nova é curto.** A primeira versão publicada fugiu da proposta aprovada: provedor do Claude e motivo de cada agente
+  ausente em cima da lista, raciocínio em duas linhas, duas caixas de padrão e "Mais opções" em linha própria. Sobravam menos de duas
+  linhas de modelo. Provedores do Claude têm aba própria; o motivo só aparece na aba do agente ausente; "Em todas as minhas máquinas"
+  fica em "Mais opções", mas a falha dela aparece no pé.
+- **Raciocínio é uma barra com paradas** (`ui/StopSlider.tsx`), a mesma na conversa nova e na aberta. Os pontos dizem onde ela para, o
+  cérebro da bolinha enche com o nível e cada nível tem a sua comemoração, da menor à maior; a força sai da posição, então o último
+  nível é sempre o mais forte, com três ou com seis. A escolha só sobe ao soltar, e a bolinha volta se a gravação falhar. Só o arraste de
+  lado é da barra: rolar a tela por cima dela não troca nada. Na conversa nova a primeira parada é "Padrão"; no Codex e no OpenCode ela
+  mostra os níveis do modelo padrão, e escolher um fixa esse modelo. Os níveis são os do modelo, nunca palpite pelo nome: o servidor repassa
+  os `supportedEffortLevels` do CLI do Claude como `efforts` (o Haiku 5.5 tem os cinco e o Opus 4.6 não tem `xhigh`), e o palpite só vale em
+  servidor antigo. `ultracode` é do `/effort` do terminal. Na aba de outro agente a barra só aparece depois de escolher um modelo dele. A folha nativa fica fora da raiz de gestos do app: a barra traz a própria `GestureHandlerRootView`.
+- **Permissão fora de "Mais opções".** Na conversa nova é um bloco no pé, que abre uma página da mesma folha com o que cada modo faz;
+  na aberta os modos ficam direto na aba Sessão. A velocidade foi para "Mais opções" na conversa nova. As frases são só dos modos do Claude: em outro agente o mesmo nome pode agir diferente.
+- **Uso.** O contexto vem primeiro, com o que ele quer dizer, e os números raros ficam atrás de "Ver tudo". O limite de compactação usa
+  ali uma barra de seis paradas; a de passo fino continua nos ajustes do servidor e no aviso de conversa compactada.
+- **Linha da lista.** A `LegendList` só redesenha a linha que muda: sem `extraData`, o toque usava funções de um desenho antigo.
+- **Sem prova ainda.** Em aparelho: a altura da folha com o teclado aberto, o TalkBack e o arraste da barra dentro do pé que rola.
+
+## Modelos do OpenCode por família (25/12/2026)
+
+- **Caso.** Com chave de vários provedores a lista passa de 250 linhas, em blocos por provedor, e o mesmo modelo aparece em três ou
+  quatro. Numa máquina real, 259 linhas eram 173 modelos.
+- **Uma linha por modelo.** O servidor manda em cada um o `offer` (`ModelOffer`): a chave que junta o mesmo modelo, a família, o
+  lançamento e o preço. Quem o oferece vem em "Usar por", na ordem grátis, plano Go e menor preço; o provedor em uso continua marcado.
+- **Ordem.** Favoritos, os três últimos usados e as famílias, fechadas, com três nomes de amostra. Aberta, a família mostra os seis
+  mais novos e o resto atrás de "Mostrar mais". Família de um modelo só vai para "Outros"; até doze modelos a lista é corrida.
+- **Filtros.** Todos, Grátis, Go, OpenCode e um por provedor conectado, com a contagem. O grátis do OpenCode sai do filtro OpenCode,
+  porque tem o próprio. O filtro fica guardado por aparelho; o de um provedor que saiu volta a "Todos". A busca obedece a ele e, sem
+  resultado, oferece procurar em todos, contando também os outros agentes. Na busca que junta agentes, o da conversa vem antes, para
+  o Enter não levá-la embora, e a linha diz o provedor.
+- **O provedor da pessoa vence o preferido.** Buscar pelo nome dele, a estrela e o recente usam o provedor pedido, marcado ou usado.
+- **Preço zerado fora do provedor `opencode` não é grátis:** num login por assinatura ele vem zerado, então a linha fica sem rótulo,
+  mas vem antes do que é cobrado por uso.
+- **Onde moram as regras.** `packages/core/src/openCodeOffers.ts` e `desktop-native/src/app/controls/offers.rs`, com os mesmos casos de
+  teste. Valem na conversa aberta e na nova, nos dois apps, e no celular também no formulário de Nova sessão.
+- **Servidor antigo** não manda o `offer`, e a lista por provedor continua.
+- **Sem prova ainda.** Em aparelho: a altura do pé com "Usar por" e o raciocínio juntos.
+
+## Cache do Metro na OTA (25/12/2026)
+
+Cada OTA transformava de novo os cerca de 5.400 módulos de cada sistema: no run 51697170209 e no 51699404707, quase
+todo o tempo do job (864 s de 913 s no segundo) era o empacotamento. O Metro já guarda cada módulo pronto em
+`/tmp/metro-cache`, com o conteúdo do arquivo na chave, e o runner começava sempre vazio.
+
+Guardar a pasta não bastava: com `--environment`, o `eas update` empacota sempre com `--clear`, e o Metro começa apagando o
+cache ("Bundler cache is empty" no log da OTA). Ele faz isso porque o valor das `EXPO_PUBLIC_*` fica gravado nos módulos. O
+workflow empacota num passo próprio, com o mesmo ambiente e os mesmos argumentos (`eas env:exec` e `expo export`), põe essas
+variáveis na chave do cache e publica com `--skip-bundler`.
+
+Medido no run 51739436440, com os passos do workflow menos a publicação: 968 s sem cache, 170 s com ele e 171 s com um
+arquivo do core mudado. O cache tem 280 MB, 83 MB compactado. O pacote sem cache saiu com o mesmo sha256 do `expo export`
+direto (run 51718679618). Com cache, um sistema por vez, o resultado é byte a byte o mesmo. Com os dois juntos o sha256 pode
+variar, com ou sem cache: eles dividem a numeração dos módulos, e ela segue a ordem em que terminam; o conteúdo e as
+dependências dos 5.312 módulos do iOS e dos 5.401 do Android saíram iguais.
+
+A chave do Actions leva o que o Metro não vê: lock, `app.json`, configuração do Babel e do Metro e as `EXPO_PUBLIC_*`. O
+`restore-keys` exige o mesmo hash: cache de outra versão dos plugins daria módulo velho. A semana no fim da chave regrava o
+cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam refeitos em toda OTA.
+
+## Ferramentas em resumo e marcas das próprias mensagens no celular (24/12/2026)
+
+- **Caso.** Na sessão da migração para o Bun, subir a conversa no celular só trazia chamadas de ferramenta. O transcript tinha
+  27.903 eventos: 37 mensagens do dono, 428 textos do agente, 1.492 raciocínios e 25.946 chamadas e resultados. Em páginas de
+  400 eventos são 70 páginas, 58 delas sem mensagem do dono e 6 sem texto nenhum.
+- **Esconder só na tela não resolve.** A página que só tem ferramentas não muda a altura da lista, e a lista não pede a
+  seguinte: a pessoa continuaria presa no topo. Por isso o resumo é do servidor, e cada página traz conversa.
+- **Cursor.** O evento `work` leva o id do primeiro item do trecho, que é um cursor válido. O resultado de ferramenta mantida que
+  cai no meio de um trecho sai depois do resumo, e a página nunca começa por resultado: o corte ali contaria o trecho duas vezes.
+  Os resultados são lidos da conversa inteira, porque o de uma chamada pode estar depois do cursor.
+- **Resumo, e não sumiço.** Esconder tudo sem deixar rastro foi recusado: a pessoa quer saber que o agente pensou, leu e editou. A
+  linha fica sempre, e esconder é opção, para todas as conversas do aparelho. Começa em mostrar.
+- **Outros estilos.** Clássico, Chips, Terminal e Claude Desktop desenham as chamadas recentes como antes; a parte antiga vem em
+  resumo em todos.
+- **Onde ficam as próprias mensagens.** Foram recusadas a pílula com texto, as setas sobre a conversa e uma faixa. As marcas na
+  margem não cobrem o texto, porque só existem durante a rolagem.
+- **Máquina com Hangar antigo** ignora o parâmetro e manda as chamadas, como antes.
+- **Pendente:** o desktop nativo passa a pedir a página resumida, com a mesma aparência de hoje.
+- **Sem prova ainda.** Em aparelho: quantas páginas a conversa do Bun pede agora, a posição ao esconder e ao mostrar, o deslizar
+  nas marcas dentro da lista e o TalkBack.
+
+## TypeScript 7 no app Expo (25/12/2026)
+
+- **Por quê.** O typecheck do app levava 43 s em média no TypeScript 6.0.3 (62 rodadas desde 07/12/2026). O 7 é o compilador nativo.
+  No mesmo dia a checagem passou para o `tsrs` (regra na divisão entre front, core e app); o 7 segue como o pacote `typescript` do
+  app, que o Expo e o editor usam.
+- **Quem usa a API JS do pacote no app.** Só dois. O `@expo/require-utils` 57.0.7, que lê o `app.config.ts`, já trata a API nova
+  (`typescript/sync`, do 7.1 em diante). O Paraglide só a usa com `emitTsDeclarations`, que fica desligado.
+- **EAS, OTA e IPA.** Instalam pelo lock da raiz, onde o `@expo/require-utils` fica ao lado do TypeScript 6: a leitura do
+  `app.config.ts` não muda ali. Com o lock de `mobile/`, ela passa pelo 7.
+- **Saíram** o `ignoreDeprecations` (nenhuma opção antiga em uso) e o `--max-old-space-size` do script, que não vale para o binário nativo.
+- **`expo.install.exclude`.** A lista de versões do SDK 57 pede `~6.0.3`.
+- **Provado com o lock de `mobile/`.** O `expo config` lê o `app.config.ts` com o 7.1.2, e a suíte do app passa. Sem prova: um build do EAS.
+
+## Push no iPhone só no build da App Store (25/12/2026)
+
+- **Caso.** O app nasceu sem push no iOS porque o IPA também é reassinado pelo SideStore com Apple ID gratuito, que não tem essa
+  capacidade. Com o app na App Store, a assinatura paga permite push, e o servidor já manda pela Expo para as duas plataformas.
+- **Variável própria, e não `EAS_BUILD_PROFILE`.** A `eas-cli` lê os entitlements na máquina de quem dispara o build, com o `env` do
+  perfil, para ligar a capacidade no App ID e gerar o perfil de provisionamento. A variável do worker não existe nessa hora, e a
+  capacidade sairia desligada. Conferido no código da `eas-cli` 23.2.0 e com `expo config --type introspect`: com a variável sai
+  `aps-environment`; sem ela, nada. Com `--non-interactive` a `eas-cli` não liga capacidade: no App ID ela foi ligada pelo portal. O valor `development` é o do `expo-notifications`; a assinatura de loja o troca por `production`.
+- **Quem diz se há push é a Apple.** A OTA é a mesma para a App Store e o SideStore, e o `Constants.expoConfig` vem dela, não do
+  binário. O perfil embutido (`expo-application`) também não serve: a App Store o retira, e a 0.1.1, sem push, ficaria igual à 0.1.2.
+  O registro na Apple não depende da permissão, então vem primeiro, e quem não pode receber não vê a pergunta do sistema. Outra falha
+  (rede) é reportada e tentada de novo na volta ao app. Sem alcançar a Apple o iOS não chama nem o erro, então o pedido tem prazo de
+  15 s; sem ele a rodada ficava presa e nada era tentado de novo.
+- **Som.** No Android o som é do canal; no iOS o aviso sem `sound` chega mudo. Por isso o servidor manda `sound: default` a todos.
+- **Outros perfis desligariam o push da loja.** O App ID é um só, e a `eas-cli` desliga a capacidade que não vê nos entitlements:
+  `eas build` e `eas credentials` do iOS em `preview` ou `development` levam `EXPO_NO_CAPABILITY_SYNC=1`.
+- **`native-9` mantido.** O JS novo roda no binário antigo e só mostra "indisponíveis". Subir o runtime cortaria a OTA de quem já
+  tem o app, nas duas plataformas. A versão visível foi a 0.1.2 porque a 0.1.1 já está publicada e a Apple fecha a versão aprovada.
+- **Chave APNs.** `3UAGTDY78J` ("Hangar Push"), só de produção e só para `com.hangar.mobile`, ligada ao projeto no EAS. O time já
+  tinha duas chaves de time inteiro, que outros apps da empresa podem estar usando: não revogar para abrir vaga. Chave restrita a um app não
+  aceita "Sandbox & Production": push em build de desenvolvimento pediria outra chave.
+- **Sem prova ainda.** Em aparelho: o aviso chegando pela App Store, a recusa no SideStore e o texto dela em português.

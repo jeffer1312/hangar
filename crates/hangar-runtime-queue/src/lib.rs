@@ -25,3 +25,10 @@ pub fn queue_problem(state: &mut hangar_api::state::StateEvent, detail: Option<S
     state.problema_detalhe = detail;
     true
 }
+
+/// Fila com entrada não entregue (`_has_undelivered_queue`): sem ela o drain não tem o que fazer.
+pub fn undelivered(claude: &std::path::Path, name: &str) -> bool {
+    std::fs::read(hangar_transcript::location::queue_path(claude, name)).is_ok_and(|raw| raw.split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .any(|e| e.get("delivered") == Some(&serde_json::Value::Bool(false))))
+}

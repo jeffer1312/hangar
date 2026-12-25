@@ -58,6 +58,14 @@ print(json.dumps({"reason": "compiler-artifact", "manifest_path": str(root / "cr
     "target": {"name": "hangar-server", "crate_types": ["bin"]}, "profile": profile,
     "filenames": [str(server)], "executable": str(server)}), flush=True)
 print("saída do teste de ensaio", flush=True)
+if os.environ.get("FAKE_DEPENDENCY_LIBRARY"):
+    # Com build-dir separado, a biblioteca que é só dependência não vai para o target.
+    dependency = initial.parent / "build-dir/debug/build/hangar-auth/abc/out/libhangar_auth-abc.so"
+    dependency.parent.mkdir(parents=True, exist_ok=True)
+    dependency.write_bytes(b"dependency-library")
+    print(json.dumps({"reason": "compiler-artifact", "manifest_path": str(root / "crates/hangar-auth/Cargo.toml"),
+        "target": {"name": "hangar_auth", "crate_types": ["rlib", "cdylib"]},
+        "profile": profile, "filenames": [str(dependency)], "executable": None}), flush=True)
 if sys.argv[1] == "test" and "--no-run" not in sys.argv and os.environ.get("FAKE_TEST"):
     # Como o Cargo: o executável de teste roda pelo runner configurado, na pasta do pacote.
     runner = []
@@ -75,6 +83,7 @@ FAKE_TEST = r'''#!/usr/bin/env bash
 printf '%s\n' "$PWD" "$@" > "$FAKE_TEST_LOG"
 if flock -n "$HANGAR_BUILD_LOCK" true; then echo livre; else echo presa; fi >> "$FAKE_TEST_LOG"
 if { : >&9; } 2>/dev/null; then echo herdada; else echo fechada; fi > "$FAKE_TEST_LOG.fd"
+printf %s "${TMPDIR:-}" > "$FAKE_TEST_LOG.tmpdir"
 [[ -z ${FAKE_TEST_HANG:-} ]] || exec tail -f /dev/null
 exit "${FAKE_TEST_EXIT:-0}"
 '''
@@ -208,6 +217,35 @@ class CargoPinnedTests(unittest.TestCase):
                              [str(root / "crates/hangar-server"), "--exact", "filtro", "livre"])
             self.assertEqual(server.read_bytes(), b"new-server-from-cargo")
 
+    def test_tests_leave_a_tmpfs_tmp_unless_tmpdir_is_set(self):
+        for filesystem, own, expected in (
+            ("tmpfs", {}, "/var/tmp"), ("btrfs", {}, ""), ("tmpfs", {"TMPDIR": "/tmp"}, "/tmp"),
+        ):
+            with self.subTest(filesystem=filesystem, own=own), tempfile.TemporaryDirectory() as tmp:
+                root, _, _, environment = self._checkout(Path(tmp))
+                log = self._fake_test(Path(tmp), environment)
+                stat = Path(tmp) / "tools" / "stat"
+                stat.write_text(f"#!/bin/sh\necho {filesystem}\n")
+                stat.chmod(0o755)
+                result = subprocess.run(
+                    ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
+                    cwd=root, env={**environment, **own}, capture_output=True, text=True, timeout=120,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(Path(f"{log}.tmpdir").read_text(), expected)
+
+    def test_auth_library_built_only_as_a_dependency_does_not_stop_the_tests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, server, _, environment = self._checkout(Path(tmp))
+            log = self._fake_test(Path(tmp), environment)
+            result = subprocess.run(
+                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server", "--lib"],
+                cwd=root, env={**environment, "FAKE_DEPENDENCY_LIBRARY": "1"}, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(log.exists(), "o executável de teste não rodou")
+            self.assertEqual(_pair(server)[0].read_bytes(), b"new-library-from-cargo")
+
     def test_failing_test_executable_fails_the_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, _, _, environment = self._checkout(Path(tmp))
@@ -269,6 +307,47 @@ class CargoPinnedTests(unittest.TestCase):
                     self.assertEqual(run("check", "-p", "hangar-server", *args).returncode, 2)
             self.assertEqual(run("check", "-p", "hangar-auth", "--tests").returncode, 0)
 
+    def test_native_check_reserves_less_memory_per_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _, _, environment = self._checkout(Path(tmp))
+            del environment["CARGO_BUILD_JOBS"]
+            meminfo = Path(tmp) / "meminfo"
+            available = f"MemAvailable: {10 * 1024 * 1024} kB\n"
+            nproc = Path(tmp) / "tools" / "nproc"
+            nproc.write_text("#!/bin/sh\necho 8\n")
+            nproc.chmod(0o755)
+            native = ("--manifest-path", "../desktop-native/Cargo.toml")
+            for args, memory, jobs in (
+                (("check", *native), available, 4), (("check", f"{native[0]}={native[1]}"), available, 4),
+                (("check", *native, "--tests"), available, 1), (("check", *native, "--bins"), available, 1),
+                (("clippy", *native, "--all-targets"), available, 1), (("build", *native), available, 1),
+                (("check", *native, "--profile", "test"), available, 1),
+                (("build", "-p", "hangar-server"), available, 1), (("check", *native), "", 2),
+            ):
+                with self.subTest(args=args, memory=memory):
+                    meminfo.write_text(memory)
+                    result = subprocess.run(
+                        ["bash", str(root / "scripts/cargo-pinned"), *args], cwd=root,
+                        env={**environment, "HANGAR_MEMINFO": str(meminfo)}, capture_output=True, text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(f"cargo-pinned: -j {jobs},", result.stderr)
+
+    def test_switching_workspace_keeps_units_owned_by_a_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "build"
+            owned, shared = (build / "debug/build/hangar-core" / unit for unit in ("0" * 16, "1" * 16))
+            for unit in (owned, shared):
+                (unit / "fingerprint").mkdir(parents=True)
+            (owned / ".hangar-worktree").write_text("/outra/worktree")
+            metadata = Path(tmp) / "metadata.json"
+            metadata.write_text(json.dumps({
+                "workspace_root": tmp, "target_directory": str(build),
+                "packages": [{"name": "hangar-core", "source": None, "dependencies": []}]}))
+            subprocess.run(["bash", str(ROOT / "scripts/cargo-freshness.sh"), str(metadata), str(build)],
+                           check=True, capture_output=True, timeout=120)
+            self.assertTrue((owned / "fingerprint").is_dir())
+            self.assertFalse((shared / "fingerprint").exists())
+
     def test_failed_cargo_after_artifact_output_preserves_the_whole_pair(self):
         for target in ("shared", "local", "explicit-local"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
@@ -320,7 +399,7 @@ class CargoPinnedTests(unittest.TestCase):
                 result = subprocess.run(
                     ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
                     cwd=root,
-                    env={**environment, "FAKE_WRONG": wrong},
+                    env={**environment, "FAKE_WRONG": wrong, "FAKE_DEPENDENCY_LIBRARY": "1"},
                     capture_output=True,
                     text=True,
                 )

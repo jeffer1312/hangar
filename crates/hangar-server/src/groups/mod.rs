@@ -1,6 +1,7 @@
 //! Grupos de sessões (pareamento): arquivos em `.hangar-pair` e as regras sobre eles.
 pub mod bridge;
 pub mod child_hold;
+pub(crate) mod notice_hold;
 pub mod context_cmd;
 pub mod convert;
 pub mod coord_parent;
@@ -12,7 +13,7 @@ pub mod idle_parent;
 pub mod legacy;
 pub mod link_orphans;
 pub mod link_return;
-pub mod link_state;
+pub use hangar_runtime::groups::link_state;
 pub mod local;
 pub mod model;
 pub mod orq;

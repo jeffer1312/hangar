@@ -197,7 +197,10 @@ mod tests {
         fn awaiting(&self, name: &str, body: Option<String>) { self.notices.lock().unwrap().push(json!({"awaiting": name, "body": body})); }
     }
     impl FinishSources for Fake {
-        fn marker(&self, _: &str) -> Option<(String,f64)> { Some((if self.scenario=="working" {"working"} else {"idle"}.into(), if self.scenario=="short" {1010.0} else if self.scenario=="new_idle" {1101.0} else {1100.0 + if self.advance_marker {self.sleeps.lock().unwrap().iter().filter(|duration|**duration==5.0).count() as f64} else {0.0}})) }
+        fn marker(&self, _: &str) -> Option<(String,f64)> {
+            if self.scenario=="subagent_woke" && self.sleeps.lock().unwrap().len()>1 { return Some(("working".into(),1120.0)); }
+            Some((if self.scenario=="working" {"working"} else {"idle"}.into(), if self.scenario=="short" {1010.0} else if self.scenario=="new_idle" {1101.0} else {1100.0 + if self.advance_marker {self.sleeps.lock().unwrap().iter().filter(|duration|**duration==5.0).count() as f64} else {0.0}}))
+        }
         fn same_series(&self, sid: &str, started:f64) -> bool {self.series.lock().unwrap().get(sid)==Some(&started)}
         fn consume(&self,sid:&str,started:f64)->bool {let mut series=self.series.lock().unwrap();if series.get(sid)!=Some(&started){return false;}series.remove(sid);true}
         fn row<'a>(&'a self,_:&'a str)->BoxFuture<'a,Result<Option<SessionRow>,String>> {Box::pin(async move {
@@ -207,6 +210,7 @@ mod tests {
             if self.scenario=="gone_before_send"&&read>1 || self.scenario=="appeared_before_send"&&read==1 {return Ok(None);}
             let mut row = json!({"name":"session","provider":self.provider,"jsonl":"fixture.jsonl"});
             if let (Some(row), Some(extra)) = (row.as_object_mut(), self.extra.as_object()) { row.extend(extra.clone()); }
+            if self.scenario=="subagent_fell" && read>2 {row["subagents_running"]=json!(0);}
             Ok(Some(serde_json::from_value(row).unwrap()))
         })}
         fn kimi_working(&self,_:&SessionRow)->bool {self.sleeps.lock().unwrap().iter().filter(|duration|**duration==5.0).count()<self.rechecks}
@@ -301,6 +305,19 @@ mod tests {
             watch_with(source.clone(), home.path()).finished("sid".into(), 1000.0, 1100.0).await;
             let sent = source.notices.lock().unwrap().clone();
             assert_eq!(sent.iter().any(|notice| notice["awaiting"] == "session"), awaiting, "{sent:?}");
+        }
+    }
+
+    /// OpenCode parado com subagente rodando: a série espera o fim dele, que acorda a conversa ou, na queda, não.
+    #[tokio::test]
+    async fn an_opencode_turn_is_finished_only_without_running_subagents() {
+        for (scenario, running, kept, waits) in [("idle", 0, false, 1), ("subagent_woke", 1, true, 2), ("subagent_fell", 1, false, 3)] {
+            let home = tempfile::tempdir().unwrap();
+            let source = fake("opencode", json!({"subagents_running": running}), scenario);
+            let watch = watch_with(source.clone(), home.path());
+            watch.clone().finished("sid".into(), 1000.0, 1100.0).await;
+            assert_eq!(watch.memory.lock().unwrap().started.contains_key("sid"), kept, "{scenario}");
+            assert_eq!(source.sleeps.lock().unwrap().len(), waits, "{scenario}");
         }
     }
 

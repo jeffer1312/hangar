@@ -171,7 +171,7 @@ impl Controller {
 mod tests {
     use super::*;
     use hangar_peer_store::client::{PeerBook, PeerClient};
-    use crate::machines::{HERE, SelfApi};
+    use crate::machines::SelfApi;
     use axum::{Router, routing::get};
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -217,6 +217,5 @@ mod tests {
         backoff.lock().unwrap().remove("morto");
         read_rows(&machines, &backoff, true).await;
         assert!(!backoff.lock().unwrap().contains_key("volta"), "a vigia viu responder: volta às buscas");
-        let _ = HERE;
     }
 }

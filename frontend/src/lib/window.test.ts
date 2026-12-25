@@ -1,5 +1,29 @@
 import { describe, it, expect } from 'vitest';
-import { precisaPreencher, mostrarIrPraoFim, nextAtBottom, renovarGesto } from './window';
+import { windowStartFor, nextWindowEnd, precisaPreencher, mostrarIrPraoFim, nextAtBottom, renovarGesto } from './window';
+
+describe('windowStartFor', () => {
+  it('conta a partir do fim e nunca fica negativo', () => {
+    expect(windowStartFor(5000, 120)).toBe(4880);
+    expect(windowStartFor(80, 120)).toBe(0);
+    expect(windowStartFor(0, 120)).toBe(0);
+  });
+});
+
+describe('nextWindowEnd', () => {
+  it('transcript encolheu (reset ou /clear): vai pro fim novo, colado ou não', () => {
+    expect(nextWindowEnd(false, 30, 5000)).toBe(30);
+    expect(nextWindowEnd(true, 30, 5000)).toBe(30);
+  });
+
+  it('colado no fim acompanha a cauda, e em dia não muda', () => {
+    expect(nextWindowEnd(true, 5001, 5000)).toBe(5001);
+    expect(nextWindowEnd(true, 5000, 5000)).toBe(5000);
+  });
+
+  it('rolado pra cima congela', () => {
+    expect(nextWindowEnd(false, 5001, 5000)).toBe(5000);
+  });
+});
 
 describe('nextAtBottom', () => {
   it('subir 20px durante o streaming solta do fim, mesmo dentro da folga de 64px', () => {

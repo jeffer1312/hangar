@@ -28,6 +28,8 @@ pub(crate) struct Exec {
     pub env_removed: Vec<String>,
     pub status: String,
     pub invalid_reason: Option<String>,
+    /// O arquivo que a execução entregou (a página do duelo); nulo na rodada de testes.
+    pub artifact: Option<String>,
     /// `(pct, regressões)`; nulo quando o registro não tem `score`.
     pub score: Option<(f64, u64)>,
     pub failed: Vec<String>,
@@ -139,6 +141,7 @@ pub(crate) fn parse_record(record: &Value) -> Option<Exec> {
         env_removed: strings(&record["env_removed"]),
         status: text_of(&record["status"]).unwrap_or_else(|| "?".to_owned()),
         invalid_reason: text_of(&record["invalid_reason"]),
+        artifact: text_of(&record["artifact"]["file"]),
         score: score["pct"].as_f64().map(|pct| (pct, score["regressions"].as_u64().unwrap_or(0))),
         failed: strings(&record["failed"]),
         grade_note: text_of(&record["grade_note"]),
@@ -267,6 +270,7 @@ pub(crate) fn price(model: &str, [input, cache_read, cache_write, output]: [i64;
         fast: false,
         regravado: 0,
         regravado_1h: 0,
+        reported_usd: None,
     };
     session_cost::estimate_rows(vec![row], pricing)
 }

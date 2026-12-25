@@ -519,6 +519,25 @@ fn seed_agy(path: &Path, agy: &mut super::AgyStream, from: u64, to: u64) {
     }
 }
 
+/// O fim do trecho antes da janela: o tamanho da compactação pode estar nele, com o resumo já dentro da janela.
+fn seed_compact(path: &Path, compact: &mut claude::CompactSize, offset: u64) -> io::Result<()> {
+    // A linha do tamanho lista as mensagens mantidas e chega a dezenas de KB; sobra para as que a CLI grava até o resumo.
+    const REACH: u64 = 256 * 1024;
+    let from = offset.saturating_sub(REACH);
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(from))?;
+    let mut raw = Vec::new();
+    file.take(offset - from).read_to_end(&mut raw)?;
+    for line in raw.split(|byte| *byte == b'\n') {
+        let line = String::from_utf8_lossy(line);
+        if !line.contains("compact_boundary") && !line.contains("isCompactSummary") { continue; }
+        if let Some(Value::Object(obj)) = pyjson::loads_lossless(&line) {
+            compact.apply(&obj, &mut []);
+        }
+    }
+    Ok(())
+}
+
 /// Passa `[from, to)` só pelo fold das notas: a janela do `/history` que começa no meio do turno conta as falhas
 /// desde o começo dele, como a cauda ao vivo. O filtro de reescrita é à parte: não muda o que a janela mostra.
 fn seed_notices(path: &Path, fold: &mut claude::NoticeFold, from: u64, to: u64) {
@@ -878,6 +897,10 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         }
     }
     let mut repl = super::code_mode::ReplLinks::default();
+    let mut compact = claude::CompactSize::default();
+    if offset > 0 && req.provider.claude_lines() {
+        seed_compact(&req.jsonl, &mut compact, offset)?;
+    }
     let mut raw = Vec::new();
     let mut next_at = offset;
     let mut prev_ts = 0.0f64;
@@ -939,6 +962,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
                     Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => {
                         let mut evs = claude::parse_obj(obj, peer::name_of_pid);
                         repl.apply(&mut evs, Some(&req.jsonl), line_at);
+                        compact.apply(obj, &mut evs);
                         evs
                     }
                     Provider::Codex => codex::parse_rollout_obj(&value),
@@ -1090,6 +1114,11 @@ fn is_conversation(entry: &Map<String, Value>) -> bool {
     entry.get("conversation") == Some(&Value::Bool(true))
 }
 
+/// O aviso guardado é recado de outra sessão: na conversa ele aparece como os outros, e não como fala do agente.
+fn is_held_notice(entry: &Map<String, Value>) -> bool {
+    is_local_output(entry) && entry.get("id").and_then(Value::as_str).is_some_and(|id| id.starts_with(hangar_api::chat::HELD_NOTICE))
+}
+
 /// `_entry_event` (pqueue.py:210).
 pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
     let id = entry.get("id").map_or_else(|| "None".to_string(), py::py_str);
@@ -1098,6 +1127,8 @@ pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
     let mut ev = if let Some(hook_error) = hook_error {
         let notice = entry.get("notice").and_then(Value::as_str).unwrap_or("hook_failed");
         ChatEvent { text: Some(notice.into()), hook_error: Some(hook_error.into()), ..event(ChatKind::Notice, format!("local-{id}")) }
+    } else if is_held_notice(entry) {
+        ChatEvent { text, queued_ts: entry.get("ts").and_then(py::number), ..event(ChatKind::UserMsg, format!("local-{id}")) }
     } else if is_local_output(entry) {
         ChatEvent { text, ..event(ChatKind::AssistantMsg, format!("local-{id}")) }
     } else {
@@ -1143,7 +1174,8 @@ fn merge_queue(path: &Path, p: &mut Parsed) -> io::Result<()> {
         }
         let cap = strip(&strip_attach(text)).to_string();
         let committed = |k: &str| p.committed.get(k).copied().unwrap_or(-1.0);
-        let committed_at = committed(text).max(if cap.is_empty() { -1.0 } else { committed(&cap) });
+        let shown = hangar_core::handoff::strip_notices(text);
+        let committed_at = committed(text).max(committed(strip(&shown))).max(if cap.is_empty() { -1.0 } else { committed(&cap) });
         if committed_at >= ts {
             continue;
         }
@@ -1232,6 +1264,21 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_opens_at_the_summary_keeps_the_compaction_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("s.jsonl");
+        let before = format!("{}\n{}\n", serde_json::json!({"type":"system","subtype":"compact_boundary","uuid":"b","compactMetadata":{"trigger":"auto","preTokens":518590}}),
+            serde_json::json!({"type":"progress","uuid":"p"}));
+        std::fs::write(&jsonl, &before).unwrap();
+        let mut compact = super::claude::CompactSize::default();
+        super::seed_compact(&jsonl, &mut compact, before.len() as u64).unwrap();
+        let summary = serde_json::json!({"type":"user","uuid":"s","isCompactSummary":true,"message":{"role":"user","content":"resumo"}});
+        let mut events = super::claude::parse_obj(summary.as_object().unwrap(), |_| None);
+        compact.apply(summary.as_object().unwrap(), &mut events);
+        assert_eq!(events[0].compacted_tokens, Some(518_590));
+    }
+
+    #[test]
     fn trailing_coordination_marker_follows_who_opened_the_turn() {
         use crate::{LineParser, Provider};
         let user = |id: &str, text: &str| serde_json::json!({"type":"user","uuid":id,"timestamp":"2026-12-22T23:00:00Z","message":{"role":"user","content":text}});
@@ -1295,6 +1342,15 @@ mod tests {
         // Entrada da pessoa com o campo forjado não vira aviso.
         let user = serde_json::json!({"id":"q1","text":"oi","delivered":false,"notice_meta":{"key":"x"}});
         assert!(super::entry_event(user.as_object().unwrap()).notice_meta.is_none());
+    }
+
+    #[test]
+    fn a_held_notice_shows_as_the_message_of_who_sent_it() {
+        let row = serde_json::json!({"id":"notice-1","text":"[grupo: api] terminei","ts":7.0,"papel":"assistant","confirmed":true,"notice_meta":null});
+        let event = super::entry_event(row.as_object().unwrap());
+        assert_eq!((&event.kind, event.id.as_str(), event.text.as_deref()), (&hangar_api::chat::ChatKind::UserMsg, "local-notice-1", Some("[grupo: api] terminei")));
+        assert!(event.is_held_notice() && !event.reached_agent());
+        assert!(event.notice_meta.is_none(), "com o mapa, os apps o desenhariam como linha de aviso, sem quem o mandou");
     }
 
     /// "Na conversa": a bolha leva a marca; a entrada comum fica como era, sem o campo no JSON.

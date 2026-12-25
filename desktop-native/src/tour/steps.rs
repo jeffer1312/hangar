@@ -150,13 +150,14 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 80] = [
+pub const TIPS: [Tip; 84] = [
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
     sighted(step("my-messages", anchors::MY_MESSAGES, "tour_tip_my_messages_title", "tour_tip_my_messages_body")),
     sighted(step("resource-catalog", anchors::RESOURCE_CATALOG, "tour_tip_catalog_title", "tour_tip_catalog_body")),
     sighted(step("limit-switch", anchors::LIMIT_SWITCH, "tour_tip_limit_switch_title", "tour_tip_limit_switch_body")),
     sighted(step("assistant-engines", anchors::ASSISTANT_ENGINES, "tour_tip_assistant_engines_title", "tour_tip_assistant_engines_body")),
+    sighted(step("memory-habits", anchors::MEMORY_HABITS, "tour_tip_memory_habits_title", "tour_tip_memory_habits_body")),
     sighted(step("memory-team", anchors::MEMORY_TEAM, "tour_tip_memory_team_title", "tour_tip_memory_team_body")),
     sighted(step("memory-first-prompt", anchors::MEMORY_FIRST_PROMPT, "tour_tip_first_prompt_title", "tour_tip_first_prompt_body")),
     sighted(step("memory-sync", anchors::MEMORY_SYNC, "tour_tip_memory_sync_title", "tour_tip_memory_sync_body")),
@@ -201,6 +202,7 @@ pub const TIPS: [Tip; 80] = [
     sighted(step("costs-limit-compare", anchors::COSTS_LIMIT_COMPARE, "tour_tip_costs_limit_title", "tour_tip_costs_limit_body")),
     sighted(step("health-icon", anchors::HEALTH_ICON, "tour_tip_health_icon_title", "tour_tip_health_icon_body")),
     sighted(step("account-order", anchors::ACCOUNT_ORDER, "tour_tip_account_order_title", "tour_tip_account_order_body")),
+    sighted(step("compact-limit", anchors::COMPACT_LIMIT, "tour_tip_compact_limit_title", "tour_tip_compact_limit_body")),
     sighted(step("health-machines", anchors::HEALTH_MACHINES, "tour_tip_health_machines_title", "tour_tip_health_machines_body")),
     sighted(step("status-tabs", anchors::STATUS_TABS, "tour_tip_status_tabs_title", "tour_tip_status_tabs_body")),
     sighted(step("company", anchors::COMPANY, "tour_tip_company_title", "tour_tip_company_body")),
@@ -227,6 +229,8 @@ pub const TIPS: [Tip; 80] = [
     sighted(step("api-keys", anchors::API_KEYS, "tour_tip_api_keys_title", "tour_tip_api_keys_body")),
     sighted(step("whatsapp-numbers", anchors::WHATSAPP_NUMBERS, "tour_tip_whatsapp_numbers_title", "tour_tip_whatsapp_numbers_body")),
     sighted(step("bench", anchors::BENCH, "tour_tip_bench_title", "tour_tip_bench_body")),
+    sighted(step("bench-duel", anchors::BENCH_DUEL, "tour_tip_bench_duel_title", "tour_tip_bench_duel_body")),
+    sighted(step("bench-request", anchors::BENCH_REQUEST, "tour_tip_bench_request_title", "tour_tip_bench_request_body")),
     sighted(step("topbar-bench", anchors::TOPBAR_BENCH, "tour_tip_topbar_bench_title", "tour_tip_topbar_bench_body")),
     sighted(step("topbar-night", anchors::TOPBAR_NIGHT, "tour_tip_topbar_night_title", "tour_tip_topbar_night_body")),
     sighted(step("coord-float", anchors::COORD_FLOAT, "tour_tip_coord_float_title", "tour_tip_coord_float_body")),

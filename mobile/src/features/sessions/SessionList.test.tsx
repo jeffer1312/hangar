@@ -11,11 +11,13 @@ const calls = vi.hoisted(() => ({
   deleteSession: vi.fn(),
   deleteSessionForServer: vi.fn(),
   hideSession: vi.fn(),
+  autoContinue: vi.fn(),
   error: vi.fn(),
   ok: vi.fn(),
   push: vi.fn(),
   realRow: false,
   reduced: false,
+  dismissSheet: null as (() => void) | null,
   layoutAnimation: vi.fn(),
   listHeight: 4000,
   listContentSize: null as ((height: number) => void) | null,
@@ -31,6 +33,7 @@ vi.mock('@hangar/core', async (original) => ({
   deleteSession: calls.deleteSession,
   deleteSessionForServer: calls.deleteSessionForServer,
   hideSession: calls.hideSession,
+  setSessionAutoContinue: calls.autoContinue,
   rotaDecidida: () => true,
   probeServerResponse: async (server: Server) => ({ ok: true, status: 200,
     json: async () => calls.sessions.map((s) => ({ ...s,
@@ -71,6 +74,11 @@ vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, set
 vi.mock('../../ui/HangarMark', () => ({ HangarMark: () => null }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: calls.error, ok: calls.ok } }));
+// A folha some ao fechar e só avisa quando o teste diz que a saída terminou, como no aparelho.
+vi.mock('../../ui/Sheet', () => ({ Sheet: ({ open, onDismiss, children }: { open?: boolean; onDismiss?: () => void; children: React.ReactNode }) => {
+  if (open) calls.dismissSheet = () => onDismiss?.();
+  return open ? React.createElement('div', { 'data-sheet': true }, children) : null;
+} }));
 vi.mock('./SessionRow', async (original) => {
   const actual = await original<typeof import('./SessionRow')>();
   return { SessionRow: (props: React.ComponentProps<typeof actual.SessionRow>) => {
@@ -128,8 +136,11 @@ vi.mock('react-native', async (original) => {
   return {
   ...actual,
   // Toque longo vira o menu de contexto do DOM, onde o teste consegue dispará-lo.
-  Pressable: ({ accessibilityState, accessibilityHint: _hint, onLongPress, ...props }: React.ComponentProps<typeof actual.Pressable>) =>
-    React.createElement(actual.Pressable, { ...props, ...{ onContextMenu: onLongPress ?? undefined }, 'aria-expanded': accessibilityState?.expanded, 'aria-checked': accessibilityState?.checked, 'aria-selected': accessibilityState?.selected }),
+  // As ações do menu da linha saem ao lado dela, como o leitor de tela as recebe.
+  Pressable: ({ accessibilityState, accessibilityHint: _hint, onLongPress, accessibilityActions, onAccessibilityAction, ...props }: React.ComponentProps<typeof actual.Pressable>) =>
+    React.createElement(React.Fragment, null, React.createElement(actual.Pressable, { ...props, ...{ onContextMenu: onLongPress ?? undefined }, 'aria-expanded': accessibilityState?.expanded, 'aria-checked': accessibilityState?.checked, 'aria-selected': accessibilityState?.selected }),
+      ...(calls.realRow ? accessibilityActions ?? [] : []).map((a) => React.createElement('button', { key: a.name, 'data-action': a.name,
+        onClick: () => onAccessibilityAction?.({ nativeEvent: { actionName: a.name } } as never) }, a.label))),
   View: ({ testID, ...props }: React.ComponentProps<typeof actual.View>) => React.createElement(actual.View, { ...props, ...{ 'data-testid': testID } }),
   Alert: { alert: calls.alert },
   LayoutAnimation: { configureNext: calls.layoutAnimation, create: (duration: number) => ({ duration }), Types: {}, Properties: {} },
@@ -207,6 +218,8 @@ async function mount(props: Partial<React.ComponentProps<typeof SessionList>> = 
   });
 }
 
+const waitingOnTop = () => useRowOptions.setState({ options: { ...useRowOptions.getState().options, waiting_group_on_top: true } });
+
 function emit(sessions: SessionInfo[]) {
   calls.listeners.get('sessions')!({ data: JSON.stringify(sessions) });
 }
@@ -223,6 +236,7 @@ beforeEach(() => {
   useAparencia.setState({ agrupar: 'server', organizar: 'sessions' });
   calls.realRow = false;
   calls.reduced = false;
+  calls.dismissSheet = null;
   calls.listHeight = 4000;
   calls.listContentSize = null;
   calls.listLayout = null;
@@ -230,7 +244,7 @@ beforeEach(() => {
   calls.listeners.clear();
   calls.stream.addEventListener.mockImplementation((event: string, listener: (event: { data: string }) => void) => calls.listeners.set(event, listener));
   useServers.setState({ servers: [server], ready: true, activeId: server.id });
-  useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, o === 'waiting_on_top'])) as never });
+  useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, false])) as never });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -321,6 +335,7 @@ describe('SessionList', () => {
   it.each([
     ['home', 'server'], ['drawer', 'server'], ['home', 'none'], ['drawer', 'none'],
   ] as const)('%s sobe esperando e trabalhando para o topo e deixa o resto por servidor (preferência %s)', async (variant, agrupar) => {
+    waitingOnTop();
     useAparencia.setState({ agrupar });
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-server', baseUrl: 'https://another.test' },
       { ...server, id: 'outside', invite: true, ephemeral: true, baseUrl: 'https://outside.test' }] });
@@ -359,6 +374,7 @@ describe('SessionList', () => {
   });
 
   it('anima só quando uma sessão muda de seção, e nunca com Reduzir movimento', async () => {
+    waitingOnTop();
     await mount({ variant: 'home' });
     const row = useSessions.getState().rows[0];
     await act(async () => useSessions.setState({ loading: false, rows: [{ ...row, name: 'a', state: 'working', label: 'lendo' }, { ...row, name: 'b', state: 'idle' }] }));
@@ -379,32 +395,6 @@ describe('SessionList', () => {
     expect(calls.layoutAnimation).toHaveBeenCalledTimes(2);
   });
 
-  it('na ordem manual quem espera sobe com o código do grupo, sem Mover, e mover outra não reescreve o lugar dela', async () => {
-    calls.realRow = true;
-    const setManualOrder = vi.fn();
-    useAparencia.setState({ sessionOrder: 'manual', manualOrder: ['srv1::a', 'srv1::ABC-7-x', 'srv1::ABC-7-y', 'srv1::espera', 'srv1::b'], setManualOrder } as never);
-    try {
-      await mount();
-      const row = useSessions.getState().rows[0];
-      const pair = { pair_gid: 'g7', pair_task: 'ABC-7 tela' };
-      await act(async () => useSessions.setState({ loading: false, rows: [
-        { ...row, name: 'a', state: 'idle' }, { ...row, name: 'ABC-7-x', state: 'awaiting_input', ...pair }, { ...row, name: 'ABC-7-y', state: 'working', ...pair },
-        { ...row, name: 'espera', state: 'awaiting_input' }, { ...row, name: 'b', state: 'idle' },
-      ] }));
-      const names = (id: string) => [...container.querySelectorAll(`[data-section="${id}"] button[aria-label]`)]
-        .flatMap((el) => /^(a|b|espera|ABC-7-[xy]),/.exec(el.getAttribute('aria-label')!)?.[1] ?? []);
-      expect(names('state:awaiting_input')).toEqual(['ABC-7-x', 'espera']);
-      expect(names('todas')).toEqual(['a', 'ABC-7-y', 'b']);
-      expect(container.querySelector('button[aria-label^="ABC-7-x,"]')?.textContent).toContain('ABC-7 · x');
-      const up = (name: string) => [...container.querySelectorAll<HTMLButtonElement>('[data-action="move-up"]')]
-        .find((b) => b.parentElement!.querySelector(`button[aria-label^="${name},"]`));
-      expect(up('espera')).toBeUndefined();
-      expect(up('ABC-7-x')).toBeUndefined();
-      await act(async () => up('b')!.click());
-      expect(setManualOrder).toHaveBeenCalledExactlyOnceWith(['srv1::a', 'srv1::b', 'srv1::ABC-7-x', 'srv1::espera', 'srv1::ABC-7-y']);
-    } finally { await act(async () => useAparencia.setState({ sessionOrder: 'auto', manualOrder: [] } as never)); }
-  });
-
   it.each(['home', 'drawer'] as const)('%s com uma máquina rotula as paradas só quando há sessão no topo', async (variant) => {
     await mount({ variant });
     const row = useSessions.getState().rows[0];
@@ -416,6 +406,7 @@ describe('SessionList', () => {
   });
 
   it.each(['home', 'drawer'] as const)('%s alterna Servidor/Projeto no menu ao lado da busca e identifica servidor fora do grupo de servidor', async (variant) => {
+    waitingOnTop();
     calls.realRow = true;
     useAparencia.setState({ agrupar: 'none' });
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-server', baseUrl: 'https://another.test' }] });
@@ -610,6 +601,7 @@ describe('SessionList', () => {
   });
 
   it('home mantém grupos e filtro ao organizar por conversas sem perder ações', async () => {
+    waitingOnTop();
     useAparencia.setState({ organizar: 'conversations' });
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-machine', baseUrl: 'https://another.test' }] });
     const onClose = vi.fn();
@@ -1154,6 +1146,56 @@ describe('melhorias opcionais da lista', () => {
     expect(container.querySelector(`[aria-label="${summary}"]`)).toBeNull();
     const dots = container.querySelector('[importantforaccessibility]');
     expect(dots?.getAttribute('importantforaccessibility')).toBe('no-hide-descendants');
+  });
+});
+
+describe('SessionList · menu da sessão', () => {
+  const sheet = () => container.querySelector('[data-sheet]');
+  const pick = (label: string) => act(async () => sheet()!.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  async function openMenu() {
+    calls.realRow = true;
+    await mount();
+    await act(async () => container.querySelector('button[aria-label^="fixture,"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })));
+    expect(sheet()).not.toBeNull();
+  }
+
+  it('fechar confirma dentro do menu e só apaga depois que a folha sai, sem outro diálogo', async () => {
+    calls.deleteSession.mockResolvedValueOnce({ ok: true, warning: null });
+    await openMenu();
+    await pick(msg.native_keyboard_close_session());
+    expect(calls.deleteSession).not.toHaveBeenCalled();
+    await pick('sessao_excluir_curto');
+    expect(sheet()).toBeNull();
+    expect(calls.deleteSession).not.toHaveBeenCalled();
+    await act(async () => calls.dismissSheet!());
+    expect(calls.deleteSession).toHaveBeenCalledExactlyOnceWith('fixture');
+    expect(calls.alert).not.toHaveBeenCalled();
+  });
+
+  it('fechar conta também os subagentes, que a lista não mostra', async () => {
+    await openMenu();
+    const row = useSessions.getState().rows[0];
+    await act(async () => useSessions.setState({ rows: [row, { ...row, name: 'sub', subagent: true, linked_by: 'fixture' }] }));
+    await pick(msg.native_keyboard_close_session());
+    expect(sheet()!.textContent).toContain('session_close_with_children:1');
+  });
+
+  it('ligar e logo desligar o Continuar sozinho grava na ordem dos toques', async () => {
+    let finish!: () => void;
+    calls.autoContinue.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; })).mockResolvedValueOnce(undefined);
+    calls.sessions = [{ ...calls.sessions[0], provider: 'claude', auto_continue_off: true }];
+    await openMenu();
+    await pick(msg.auto_continue_toggle());
+    await pick(msg.auto_continue_toggle());
+    expect(calls.autoContinue.mock.calls.map((c) => c[1])).toEqual([true]);
+    await act(async () => finish());
+    expect(calls.autoContinue.mock.calls.map((c) => c[1])).toEqual([true, false]);
+  });
+
+  it('a sessão some da lista: o menu fecha sozinho', async () => {
+    await openMenu();
+    await act(async () => useSessions.setState({ rows: [] }));
+    expect(sheet()).toBeNull();
   });
 });
 

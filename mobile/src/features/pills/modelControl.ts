@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { parseStatusLine, rotuloModelo, getModelOptions, getPiModels, getKimiModels, getCodexModels, getAntigravityModels, getOpenCodeModels, setModelEffort, setEngineModel, setPiModel, setKimiModel, setCodexModel, setAntigravityModel, setOpenCodeModel } from '@hangar/core';
+import { openCodeModelRow, parseStatusLine, rotuloModelo, getModelOptions, getPiModels, getKimiModels, getCodexModels, getAntigravityModels, getOpenCodeModels, setModelEffort, setEngineModel, setPiModel, setKimiModel, setCodexModel, setAntigravityModel, setOpenCodeModel } from '@hangar/core';
 import type { CodexModelsResponse } from '@hangar/core';
 import { chatStore } from '../../stores/chat';
 import { useSessions } from '../../stores/sessions';
 import { useServers } from '../../stores/servers';
+import { recordOpenCodeModel } from '../../stores/openCodePicker';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { PillMenuItem } from './PillMenu';
-import { pillLabels, type Chosen } from './pills';
+import { modelItemKey, pillLabels, type Chosen } from './pills';
 import { spacedModel } from '../../chat/usage';
 
 interface Args {
@@ -78,6 +79,10 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
     if (!exact) return items;
     return items.map(item => ({ ...item, selected: item === exact }));
   }, [items, model]);
+  // Pelo modelo em uso, não pela linha marcada: com nomes repetidos na lista, a marca fica na anterior.
+  // Sem diferença de maiúsculas: antes da primeira resposta o modelo é o apelido da abertura já como rótulo ("Haiku").
+  const efforts = useMemo(() => model ? (items.find((it) => it.id?.toLowerCase() === model.toLowerCase()) ?? items.find((it) => fullModelName(it.label) === fullModelName(model))
+    ?? items.find((it) => mesmoModelo(it.label, rotuloModelo(model))))?.efforts : undefined, [items, model]);
   // No OpenCode o modelo é `provedor/modelo`: a pílula fica com o modelo, e a lista mostra os dois.
   const display = tempError ?? (model ? (isAntigravity ? rotuloModelo(model) : isOpenCode ? model.slice(model.indexOf('/') + 1) : spacedModel(model)) : m.composer_modelo());
 
@@ -97,7 +102,7 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
       } else if (isOpenCode) {
         const res = await getOpenCodeModels(name, server);
         const active = chosen.model ?? res.current;
-        setItems(res.models.map((mo) => ({ id: mo.id, label: mo.name || mo.id, hint: mo.id, selected: mo.id === active })));
+        setItems(res.models.map((mo) => openCodeModelRow(mo, mo.id === active)));
       } else if (isCodex) {
         const res = await getCodexModels(name, server);
         catalog.current = { kind: 'codex', data: res };
@@ -120,7 +125,7 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
         const models = res.models;
         catalog.current = { kind: res.kind, names: new Map(models.map((mo) => [mo.id, mo.name ?? mo.id])) };
         setItems(models.map((mo) => ({
-          id: mo.id, label: mo.name ?? mo.id, hint: mo.desc ?? undefined, selected: isSelected(mo),
+          id: mo.id, label: mo.name ?? mo.id, hint: mo.desc ?? undefined, selected: isSelected(mo), efforts: mo.efforts,
         })));
       }
     } catch (e) {
@@ -135,8 +140,8 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
       if (!server) { setNotice(m.chat_servidor_removido()); return; }
       const id = it.id ?? it.label;
       const applyChoice = (next: Chosen) => {
-        const key = it.id ?? it.hint ?? it.label;
-        setItems(current => current.map(item => ({ ...item, selected: (item.id ?? item.hint ?? item.label) === key })));
+        const key = modelItemKey(it);
+        setItems(current => current.map(item => ({ ...item, selected: modelItemKey(item) === key })));
         onChosen(next);
       };
       setNotice(null);
@@ -166,6 +171,7 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
         } else if (isOpenCode) {
           // Trocar só o modelo volta o esforço ao padrão dele: o escolhido antes não vale mais.
           const res = await setOpenCodeModel(name, { model: id }, server);
+          recordOpenCodeModel('opencode', res.current || id);
           applyChoice({ model: res.current || id, effort: res.effort });
         } else if (cat.kind === 'engine') {
           // Sessão de motor: o id do provedor é o rótulo, e a troca vale só nesta sessão.
@@ -200,6 +206,6 @@ export function useModelControl({ serverId, name, provider, chosen, onChosen, cl
   );
 
   const refresh = useCallback(() => load(true), [load]);
-  return { model, display, failed: tempError !== null, items: selectedItems, loading, error, notice, load, select,
+  return { model, efforts, display, failed: tempError !== null, items: selectedItems, loading, error, notice, load, select,
     refresh: !isCodex && !isPi && !isKimi && !isAntigravity && !isOpenCode ? refresh : undefined };
 }

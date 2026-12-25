@@ -69,9 +69,9 @@ pub async fn usable(launch: &Launch) -> Result<PathBuf, Failure> {
     }
 }
 
-fn dotted(version: [u64; 3]) -> String { version.map(|part| part.to_string()).join(".") }
+pub fn dotted(version: [u64; 3]) -> String { version.map(|part| part.to_string()).join(".") }
 
-fn parse_version(text: &str) -> Option<[u64; 3]> {
+pub fn parse_version(text: &str) -> Option<[u64; 3]> {
     text.split_whitespace().find_map(|word| {
         let mut parts = word.trim_start_matches('v').split(['.', '-', '+']).map(|part| part.parse().ok());
         Some([parts.next()??, parts.next()??, parts.next()??])
@@ -102,7 +102,7 @@ async fn running(launch: &Launch) -> Result<Option<Client>, Failure> {
     let refused = |detail: String| Failure::new("opencode_service_refused", detail);
     let Some(found) = descriptor(launch)? else { return Ok(None) };
     if !belongs(found.pid, &launch.home)? { return Ok(None); }
-    let client = Client::new(&found.url, &found.password).map_err(refused)?;
+    let client = Client::new(&found.url, &found.password).map_err(refused)?.of(found.pid);
     let info = match client.call_within(Duration::from_secs(5), "GET", "/api/info", None).await {
         Ok(info) => info,
         Err(CallError::NotSent(_)) => return Ok(None),

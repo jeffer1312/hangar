@@ -123,7 +123,7 @@ impl Part {
     }
 }
 
-fn segments<'a>(title: &'a str, body: &'a str) -> impl Iterator<Item = String> + 'a {
+pub(super) fn segments<'a>(title: &'a str, body: &'a str) -> impl Iterator<Item = String> + 'a {
     let header = format!("# {title}\n");
     let limit = MAX_BYTES - header.len();
     sections(body)

@@ -25,7 +25,7 @@ vi.mock('react-native', async importOriginal => {
     onKeyDown: (event: KeyboardEvent) => { if (event.key === 'Enter') onSubmitEditing(); },
   }) };
 });
-vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {} }) }));
+vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, getNumber: () => undefined, getBoolean: () => undefined, set: () => {}, remove: () => {} }) }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => {}) }));
 const servers = vi.hoisted(() => [{ id: 'srv2', label: 'two', baseUrl: 'http://10.0.0.2:8765', token: 'two-token' }]);
 vi.mock('../stores/servers', () => ({ useServers: Object.assign((select: (s: unknown) => unknown) => select({ servers }), { getState: () => ({ servers }) }) }));
@@ -117,7 +117,7 @@ function renderUi(readOnly = false) {
 }
 const labeled = (container: HTMLElement, label: string) => container.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
 
-test('mods começam ocultos, menu mostra e oculta sem fechar painel do agente', async () => {
+test('mods começam ocultos, o interruptor do menu mostra e oculta na hora, sem fechar o menu', async () => {
   const container = renderUi();
   expect(container.textContent).toBe('');
   const menu = document.createElement('div');
@@ -126,15 +126,13 @@ test('mods começam ocultos, menu mostra e oculta sem fechar painel do agente', 
   const renderMenu = (open: boolean): ReactNode => createElement(MoreSheet, { open,
     onClose: () => root.render(renderMenu(false)), serverId: 'srv2', name: 'sess' });
   await act(async () => root.render(renderMenu(true)));
-  await act(async () => labeled(menu, m.mods_celular_mostrar_paineis({ n: '2' })).click());
-  expect(container.textContent).toBe('');
-  await act(async () => nativeSheet.finishDismiss!());
+  const mods = () => labeled(menu, m.chat_menu_mods());
+  expect(mods().getAttribute('aria-checked')).toBe('false');
+  await act(async () => mods().click());
+  expect(mods().getAttribute('aria-checked')).toBe('true');
   expect(container.textContent).toContain('band-live');
   expect(container.textContent!.indexOf('run-mod')).toBeLessThan(container.textContent!.indexOf('band-live'));
-  await act(async () => root.render(renderMenu(true)));
-  await act(async () => labeled(menu, m.mods_celular_ocultar()).click());
-  expect(container.textContent).toContain('band-live');
-  await act(async () => nativeSheet.finishDismiss!());
+  await act(async () => mods().click());
   expect(container.textContent).toBe('');
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -239,9 +237,9 @@ test('sessão morta não oferece interface de mods guardada no menu', () => {
   const root = createRoot(container);
   roots.push(root);
   act(() => root.render(createElement(MoreSheet, { open: true, onClose: () => {}, serverId: 'srv2', name: 'sess' })));
-  expect(labeled(container, m.mods_celular_mostrar_paineis({ n: '2' }))).not.toBeNull();
+  expect(labeled(container, m.chat_menu_mods())).not.toBeNull();
   act(() => chatStore('srv2', 'sess').use.setState({ stateEvent: { session: 'sess', state: 'dead' } }));
-  expect(labeled(container, m.mods_celular_mostrar_paineis({ n: '2' }))).toBeNull();
+  expect(labeled(container, m.chat_menu_mods())).toBeNull();
 });
 
 test('campo que perde edição preserva o texto local e avisa sem enviar mudanças pendentes', async () => {

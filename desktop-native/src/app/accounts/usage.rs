@@ -131,6 +131,23 @@ fn proxy_windows(credential: &Credential) -> Option<&[QuotaWindow]> {
     (quota.state == "lida" && !quota.windows.is_empty()).then_some(quota.windows.as_slice())
 }
 
+/// O número grande, a barra com o risco e a linha de onde o Claude compacta.
+pub(crate) fn context_gauge(level: Option<chrome::ContextLevel>, window: Option<String>, line: Option<String>, change: Option<AnyElement>) -> Div {
+    let number = div().px(px(8.)).flex().items_baseline().gap(px(8.))
+        .child(div().flex_shrink_0().text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD)
+            .text_color(chrome::level_text(level, theme::text()))
+            .child(level.map(|l| format!("{}%", l.pct.round())).unwrap_or_else(|| "—".into())))
+        .child(div().min_w_0().truncate().text_xs().text_color(theme::faint())
+            .child(window.map_or_else(|| tr("side_ctx_label"), |w| format!("{} · {w}", tr("side_ctx_label")))));
+    let gauge = match level {
+        Some(level) => div().px(px(8.)).pt(px(8.)).pb(px(6.)).child(chrome::context_meter(level))
+            .when(line.is_some() || change.is_some(), |el| el.child(div().pt(px(6.)).flex().items_center().justify_between().gap(px(8.))
+                .child(div().flex_1().min_w_0().text_xs().text_color(theme::muted()).whitespace_normal().children(line)).children(change))),
+        None => div().px(px(8.)).pt(px(4.)).pb(px(6.)).text_xs().text_color(theme::muted()).whitespace_normal().child(tr("side_ctx_unknown")),
+    };
+    div().w_full().flex().flex_col().gap(px(2.)).child(number).child(gauge)
+}
+
 struct UsageActionCtx<'a> {
     session: Option<&'a SessionInfo>,
     proxy: bool,
@@ -163,27 +180,25 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Cartão do anel de contexto, no padrão do de contas: o número grande com a barra, como o bloco do painel, e o uso da
-    /// sessão numa grade rotulada de duas colunas.
-    pub(in crate::app) fn render_context_card(&self) -> AnyElement {
-        let status = self.status();
+    /// Cartão do anel de contexto, no padrão do de contas: o número grande com a barra, como o bloco do painel, o limite do
+    /// autocompact e o uso da sessão numa grade rotulada de duas colunas.
+    pub(in crate::app) fn render_context_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut status = self.status();
+        // O risco acompanha o slider antes de salvar.
+        if let (Some(status), Some(at)) = (status.as_mut(), self.picked_compact_point()) { (status.ctx_compact_at, status.ctx_compact_auto) = (at, at.is_none()); }
         let level = status.as_ref().and_then(chrome::ContextLevel::of);
         let window = match (status.as_ref().and_then(|s| s.ctx_used), status.as_ref().and_then(|s| s.ctx_total)) {
             (Some(used), Some(total)) => Some(tr("side_ctx_of").replace("{used}", &side::tokens(used)).replace("{total}", &side::tokens(total))),
             (None, Some(total)) => Some(side::tokens(total)),
             _ => None,
         };
-        let number = div().px(px(8.)).flex().items_baseline().gap(px(8.))
-            .child(div().flex_shrink_0().text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD)
-                .text_color(chrome::level_text(level, theme::text()))
-                .child(level.map(|l| format!("{}%", l.pct.round())).unwrap_or_else(|| "—".into())))
-            .child(div().min_w_0().truncate().text_xs().text_color(theme::faint())
-                .child(window.map_or_else(|| tr("side_ctx_label"), |w| format!("{} · {w}", tr("side_ctx_label")))));
-        let gauge = match level {
-            Some(level) => div().px(px(8.)).pt(px(8.)).pb(px(6.)).child(chrome::context_meter(level))
-                .children(side::compact_line(status.as_ref()).map(|text| div().pt(px(6.)).text_xs().text_color(theme::muted()).whitespace_normal().child(text))),
-            None => div().px(px(8.)).pt(px(4.)).pb(px(6.)).text_xs().text_color(theme::muted()).whitespace_normal().child(tr("side_ctx_unknown")),
-        };
+        let open = self.compact_limit.open_at(&compact_limit::Place::Card);
+        let change = (level.is_some() && self.compact_limit_editable()).then(|| popup::anchor(div().flex_shrink_0(), crate::tour::anchors::COMPACT_LIMIT)
+            .child(compact_limit::change_button("compact-limit-open", if open { "compact_limit_close" } else { "compact_limit_change" })
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_compact_limit(compact_limit::Place::Card, window, cx)))).into_any_element());
+        let line = side::compact_line(status.as_ref()).or_else(|| (change.is_some() && status.as_ref().is_some_and(|s| s.ctx_compact_auto)).then(|| tr_shared("ctx_compacts_auto", &[])));
+        let limit = (open && change.is_some()).then(|| div().mx(px(8.)).mb(px(6.)).pt(px(10.)).border_t_1().border_color(theme::border())
+            .child(self.render_compact_limit(cx)));
         let cells = self.stats.as_ref().map(side::stats_cells).unwrap_or_default();
         let grid = (!cells.is_empty()).then(|| div().px(px(8.)).pb(px(4.)).flex().flex_wrap().gap_y(px(6.))
             .children(cells.into_iter().map(|(label, value)| div().w(relative(0.5)).pr(px(12.)).flex().items_baseline().justify_between().gap(px(8.))
@@ -192,8 +207,8 @@ impl Hangar {
                 .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(value)))));
         div().p(px(popup::INSET)).rounded_md().bg(theme::popup_content_fill()).flex().flex_col().gap(px(2.))
             .child(popup::title(tr("ring_context"), None))
-            .child(number)
-            .child(gauge)
+            .child(context_gauge(level, window, line, change))
+            .children(limit)
             .when_some(grid, |el, grid| el.child(popup::separator()).child(popup::title(tr("ctx_card_usage"), None)).child(grid))
             .into_any_element()
     }
@@ -474,10 +489,14 @@ impl Hangar {
             .child(popup::title(tr(if proxy { "usage_card_proxy_title" } else { "usage_card_title" }), None))
             .children(filter_bar);
 
+        // Com um filtro de agente escolhido, só as contas dele.
+        let opencode = session.filter(|_| self.accounts.card_filter.is_none()).and_then(|s| opencode_usage_row(s, now())).map(|row| div().pb(px(8.)).flex().flex_col().gap(px(3.))
+            .child(usage_group_header("opencode", side::agent_label("opencode"), 0, 0, None)).child(usage_account_row_view(&row, fill, stacked)));
+
         let show_footer = self.open_api.is_none() || footer_summary.is_some();
         div().p(px(popup::INSET)).rounded_md().bg(theme::popup_content_fill()).flex().flex_col().gap(px(4.))
             .child(header)
-            .child(div().id("usage-card-scroll").max_h((window.viewport_size().height - px(200.)).max(px(140.))).overflow_y_scroll().child(body))
+            .child(div().id("usage-card-scroll").max_h((window.viewport_size().height - px(200.)).max(px(140.))).overflow_y_scroll().children(opencode).child(body))
             // Rodapé: atalho para a tela de contas (apenas no servidor ativo) e resumo de contas com folga.
             .when(show_footer, |el| el.child(div().px(px(4.)).pt(px(6.)).mt(px(2.)).border_t_1().border_color(theme::border())
                 .flex().items_center().justify_between().gap(px(8.))
@@ -505,12 +524,7 @@ fn build_usage_row_view(c: &Credential, icon_provider: &str, in_use: bool, max_p
     });
     let quota_view = match quota {
         QuotaView::Bars { bars, stale, cause } => UsageQuotaView::Bars {
-            bars: bars.iter().take(2).map(|bar| UsageBarView {
-                label: if bar.label == "5h" { tr("usage_card_session") } else { window_label(&bar.label) },
-                pct: bar.pct,
-                short_reset: short_reset_text(bar, current_ts),
-                tooltip: full_reset_tooltip(bar),
-            }).collect(),
+            bars: bars.iter().take(2).map(|bar| usage_bar_view(bar, current_ts)).collect(),
             stale,
             cause,
         },
@@ -528,6 +542,31 @@ fn build_usage_row_view(c: &Credential, icon_provider: &str, in_use: bool, max_p
         position: None,
         quota: quota_view,
     }
+}
+
+fn card_window_label(label: &str) -> String {
+    match label { "5h" => tr("usage_card_session"), "30d" => tr("usage_card_month"), other => window_label(other) }
+}
+
+fn usage_bar_view(bar: &Bar, current_ts: f64) -> UsageBarView {
+    UsageBarView { label: card_window_label(&bar.label), pct: bar.pct, short_reset: short_reset_text(bar, current_ts), tooltip: full_reset_tooltip(bar) }
+}
+
+/// A linha da sessão OpenCode: a cota é da sessão, não de uma conta da lista. `None` quando ela não informa nenhuma.
+fn opencode_usage_row(session: &SessionInfo, current_ts: f64) -> Option<UsageRowView> {
+    let windows = &session.usage_windows;
+    if windows.is_empty() { return None; }
+    // Fora do Go só existe o limite do mês. Sem modelo (sessão no padrão do OpenCode), o mês sozinho não diz de quem é.
+    let title = match session.model.as_deref() {
+        Some(m) if m.starts_with("opencode-go/") => "OpenCode Go",
+        _ if windows.iter().any(|w| w.label != "30d") => "OpenCode Go",
+        Some(_) => "OpenCode Console",
+        None => "OpenCode",
+    };
+    let bars = windows.iter().map(|w| usage_bar_view(&Bar { label: w.label.clone(), reset: reset_text(w.reset_ts, current_ts),
+        reset_days: reset_days_text(w.reset_ts, current_ts), pct: w.pct, reset_at: w.reset_ts, per_model: false }, current_ts)).collect();
+    Some(UsageRowView { id: "opencode".into(), provider: "opencode".into(), title: title.into(),
+        email: None, plan: None, in_use: true, exhausted: false, position: None, quota: UsageQuotaView::Bars { bars, stale: None, cause: None } })
 }
 
 pub(crate) fn usage_footer_summary(free: usize, total: usize) -> String {
@@ -548,7 +587,7 @@ pub(crate) fn usage_filter_chip(provider: Option<&str>, label: String, count: us
         .child(div().text_size(px(10.5)).opacity(0.78).child(count.to_string()))
 }
 
-/// Cabeçalho de seção de um harness: ícone da marca + nome em caixa alta e quantas contas ainda têm folga.
+/// Cabeçalho de seção de um harness: ícone da marca + nome em caixa alta e quantas contas ainda têm folga (`total` 0: não há contas a contar).
 pub(crate) fn usage_group_header(provider: &str, label: String, free: usize, total: usize, action: Option<AnyElement>) -> Div {
     let icon = chrome::provider_logo(provider, 13., theme::provider(provider).0);
     let availability = tr("usage_card_group_available")
@@ -560,7 +599,7 @@ pub(crate) fn usage_group_header(provider: &str, label: String, free: usize, tot
             .children(icon)
             .child(label.to_uppercase()))
         .child(div().flex().items_center().gap(px(8.)).children(action)
-            .child(div().text_size(px(11.)).text_color(theme::faint()).child(availability)))
+            .when(total > 0, |el| el.child(div().text_size(px(11.)).text_color(theme::faint()).child(availability))))
 }
 
 fn pill_badge(label: String, bg: Hsla, fg: Hsla, bold: bool) -> Div {
@@ -662,7 +701,7 @@ fn full_reset_tooltip(bar: &Bar) -> String {
     if bar.reset.is_empty() {
         return String::new();
     }
-    let label = if bar.label == "5h" { tr("usage_card_session") } else { window_label(&bar.label) };
+    let label = card_window_label(&bar.label);
     if bar.label == "7d" && !bar.reset_days.is_empty() && bar.reset_days != "—" {
         format!("{label} · ↺ {} · {}", bar.reset, bar.reset_days)
     } else {
@@ -841,6 +880,24 @@ mod tests {
         let view = super::build_usage_row_view(&cred, "codex", false, None, QuotaView::Nothing, 1_700_000_000.);
         assert_eq!(view.title, "ChatGPT Work");
         assert_eq!(view.email, None);
+    }
+
+    #[test]
+    fn opencode_row_names_the_plan_and_keeps_every_window() {
+        let window = |label: &str, pct: f64| hangar_api::session::UsageWindow { label: label.into(), pct, reset_ts: None };
+        let row = |model: Option<&str>, windows: Vec<hangar_api::session::UsageWindow>| super::opencode_usage_row(
+            &SessionInfo { provider: "opencode".into(), model: model.map(str::to_owned), usage_windows: windows, ..Default::default() }, 1_700_000_000.);
+        let pcts = |view: &super::UsageRowView| match &view.quota {
+            super::UsageQuotaView::Bars { bars, .. } => bars.iter().map(|b| b.pct).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        let go = row(None, vec![window("5h", 42.), window("7d", 18.), window("30d", 86.)]).unwrap();
+        assert_eq!((go.title.as_str(), pcts(&go)), ("OpenCode Go", vec![42., 18., 86.]));
+        assert_eq!(row(Some("opencode-go/qwen"), vec![window("30d", 86.)]).unwrap().title, "OpenCode Go", "as curtas já viraram");
+        assert_eq!(row(None, vec![window("30d", 86.)]).unwrap().title, "OpenCode", "sem modelo, o mês sozinho não diz de quem é");
+        let limit = row(Some("opencode/astra"), vec![window("30d", 75.)]).unwrap();
+        assert_eq!((limit.title.as_str(), pcts(&limit)), ("OpenCode Console", vec![75.]));
+        assert!(row(Some("venice/x"), vec![]).is_none(), "sem cota informada o cartão não muda");
     }
 }
 

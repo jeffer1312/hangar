@@ -19,6 +19,9 @@ use serde_json::Value;
 use subtle::ConstantTimeEq;
 
 use crate::list::mux::Mux;
+use crate::session_open::open::sidecar_exists;
+use hangar_core::agent_headers::header;
+pub use hangar_core::agent_headers::presented;
 
 pub const VOICE: &str = "voz";
 pub const ASSISTANT: &str = "assistente";
@@ -47,15 +50,6 @@ impl Origin {
 
 /// Onde as sessões desta máquina estão: os sidecars em `home` e os panes do multiplexador.
 pub struct Local<'a> { pub home: &'a Path, pub mux: &'a Mux }
-
-fn header<'h>(headers: &'h HeaderMap, name: &str) -> Option<&'h [u8]> {
-    headers.get(name).map(|v| v.as_bytes().trim_ascii()).filter(|v| !v.is_empty())
-}
-
-/// Quem chama mandou algum cabeçalho de identidade; sem nenhum é cliente com o bearer do dono.
-pub fn presented(headers: &HeaderMap) -> bool {
-    ["x-hangar-voice", "x-hangar-key", "x-hangar-pane", "x-hangar-session"].iter().any(|name| header(headers, name).is_some())
-}
 
 /// `(nome, origem)`; o erro é a frase de por que nada resolveu. Nunca um chamador padrão.
 pub async fn resolve(headers: &HeaderMap, local: &Local<'_>, secret: &str) -> Result<(String, Origin), String> {
@@ -187,11 +181,6 @@ fn by_key(home: &Path, key: &str) -> Option<String> {
 /// `~/.hangar/session-specs/<chave>.json`, que o Rust grava ao abrir (32 hex).
 fn record_exists(home: &Path, key: &str) -> bool {
     crate::session_open::record::path(home, key).is_ok_and(|path| path.is_file())
-}
-
-pub(crate) fn sidecar_exists(home: &Path, name: &str) -> bool {
-    let file = format!("{}.json", crate::list::discover_other::sanitize_session_name(name));
-    ["claude-headless", "codex-sessions", "antigravity-sessions", "opencode-sessions"].iter().any(|dir| home.join(".hangar").join(dir).join(&file).exists())
 }
 
 #[cfg(test)]

@@ -829,7 +829,7 @@ impl Hangar {
             // O avatar animado é o mesmo da aba: pintado fora da faixa guardada, o giro não a redesenha.
             let mark = match &outside {
                 Some(_) => chrome::small_icon(IconName::Link, 9., theme::accent()).into_any_element(),
-                None => self.avatar_slot(panes::Area::Nav, format!("tab-kid-mark-{}", target.id()), sidebar::session_look(kid).subagents(self.subagents_of(target, kid).0 > 0), 10.),
+                None => self.avatar_slot(panes::Area::Nav, format!("tab-kid-mark-{}", target.id()), sidebar::session_look(kid).helper(self.helper_of(target, kid)), 10.),
             };
             let text = outside.as_ref().map_or_else(|| text.clone(), |owner| format!("{} · {text}", owner.split_whitespace().next().unwrap_or(owner)));
             chip().id(SharedString::from(format!("tab-kid-{}", target.id()))).min_w_0().max_w(px(if outside.is_some() { 120. } else { 76. })).cursor_pointer()
@@ -858,7 +858,7 @@ impl Hangar {
                 .border_color(group_color).text_color(group_color).font_weight(FontWeight::SEMIBOLD)
                 .child(div().min_w_0().truncate().child(tag)).into_any_element());
         }
-        let runs = |target: &Target, kid: &SessionInfo| sidebar::working(kid) || self.subagents_of(target, kid).0 > 0;
+        let runs = |target: &Target, kid: &SessionInfo| sidebar::working(kid) || self.subagents_of(target, kid).0 > 0 || self.active_children(target).any(sidebar::working);
         let busy: Vec<bool> = kids.iter().map(|(t, s, _)| runs(t, s)).collect();
         let running = busy.iter().filter(|b| **b).count();
         // A filha com etiqueta na borda já anima nela; a que não aparece ali, ou é de outra pessoa (na etiqueta, um ícone de
@@ -910,7 +910,7 @@ impl Hangar {
         let aria = self.session_number_label(mother, spoken);
         let side = layout.mark.side(20., 16.);
         let mark = side.map(|side| {
-            let look = row_pieces::look_for(layout.state, session).subagents(self.subagents_of(mother, session).0 > 0);
+            let look = row_pieces::look_for(layout.state, session).helper(self.helper_of(mother, session));
             let mark = self.avatar_slot(panes::Area::Nav, format!("tab-mark-{}", mother.id()), look, side);
             if layout.ring { with_context_ring(mark, ctx, side) } else { mark }
         });
@@ -1062,6 +1062,7 @@ impl Hangar {
         if let Some((text, _)) = &review { label.push_str(&format!(" · {text}")); }
         let (subagents, _) = self.subagents_of(target, session);
         if subagents > 0 { label.push_str(&format!(" · {}", chrome::subagents_label(subagents))); }
+        if let Some(text) = self.waiting_children_label(target) { label.push_str(&format!(" · {text}")); }
         let beta = appearance::conversation_beta() && slot.is_none();
         let frame = &machines.frame;
         let layout = frame.view_layout();
@@ -1094,7 +1095,7 @@ impl Hangar {
         let narrow = !grouped && size.narrow() || on_plate;
         let tab_end = row_pieces::state_end(state_show, session, narrow, (state_show == StateShow::IconAtEnd).then(working_mark).flatten());
         let mark = side.map(|side| {
-            let (key, look) = (format!("tab-mark-{}", target.id()), row_pieces::look_for(state_show, session).subagents(subagents > 0));
+            let (key, look) = (format!("tab-mark-{}", target.id()), row_pieces::look_for(state_show, session).helper(self.helper_of(target, session)));
             let mark = if in_window && look.animated() { chrome::LiveAvatar::new(SharedString::from(key), look, side).into_any_element() }
                 else { self.avatar_slot(panes::Area::Nav, key, look, side) };
             if compact || layout.ring { with_context_ring(mark, ctx, side) } else { mark }

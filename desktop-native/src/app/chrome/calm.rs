@@ -21,22 +21,24 @@ pub(super) fn avatar(look: &AvatarLook, calm: Calm, side: f32, motion: Option<(f
     let inner = agent_mark(glyph, logo);
     let (ready, waiting) = (look.state == AvatarState::Ready, look.state == AvatarState::Waiting);
     let (ring, spins, badge) = (look.ring, look.spins(), look.working() && calm.badge);
-    let (limited, subagents) = (look.limited && ready, look.subagents);
-    let corner = |bg: Hsla| div().absolute().right(px(-4.)).bottom(px(-3.)).size(px(11.)).rounded_full().bg(bg).flex().items_center().justify_center();
+    let (limited, helped, orbit) = (look.limited && ready, look.helper.is_some(), look.orbits());
+    let orbit_turn = motion.map_or(0., |_| pulse_phase(SUBAGENT_ORBIT));
+    let corner = || div().absolute().right(px(-4.)).bottom(px(-3.)).size(px(11.));
     div().relative().size(px(side)).flex_shrink_0().flex().items_center().justify_center()
         .child(canvas(|_, _, _| {}, move |bounds, _, window, _| {
             let d = side + 4.;
             match (spins, motion, ring) {
                 // Trabalhando com aviso (fila, falha), o arco gira por cima da cor do aviso.
-                (true, Some((_, turn)), _) => paint_ring_on(bounds, d, 1.5, ring.unwrap_or(theme::text().opacity(0.08)), &[(turn / 360., 0.25, theme::accent())], window),
+                (true, Some((_, turn)), _) => paint_ring_on(bounds, d, 1.5, ring.unwrap_or(theme::text().opacity(0.12)), &[(turn / 360., 0.25, theme::accent())], window),
                 (_, _, Some(color)) => paint_ring_on(bounds, d, 1.5, color, &[], window),
                 // Movimento reduzido: o anel inteiro na cor do trabalho.
                 (true, None, None) => paint_ring_on(bounds, d, 1.5, theme::accent(), &[], window),
                 (false, _, None) => {}
             }
-            // O robô toma o canto do ponto: quem espera ganha o anel.
-            if waiting && subagents && ring.is_none() { paint_ring_on(bounds, d, 1.5, theme::waiting(), &[], window); }
-            if limited || subagents { return; }
+            if orbit { paint_ring_on(bounds, d, 1.5, transparent_black(), &orbit_dashes(orbit_turn), window); }
+            // O selo de quem trabalha por ela toma o canto do ponto: o ponto vira o anel.
+            if (waiting || badge) && helped && ring.is_none() { paint_ring_on(bounds, d, 1.5, if waiting { theme::waiting() } else { theme::accent() }, &[], window); }
+            if limited || helped { return; }
             let disc = |center: Point<Pixels>, d: f32, color: Hsla, window: &mut Window|
                 window.paint_quad(fill(Bounds::centered_at(center, size(px(d), px(d))), color).corner_radii(px(d / 2.)));
             let at = |dx: f32, dy: f32| point(bounds.origin.x + px(side + dx), bounds.origin.y + px(side + dy));
@@ -49,7 +51,7 @@ pub(super) fn avatar(look: &AvatarLook, calm: Calm, side: f32, motion: Option<(f
             }
         }).absolute().inset_0())
         .child(inner)
-        .when(limited, |el| el.child(corner(theme::warning()).child(small_icon(IconName::Hourglass, 8., theme::surface()))))
-        .when(subagents && !limited, |el| el.child(corner(theme::accent())
-            .child(bot_glyph(8., theme::surface(), motion.map_or(0., |_| antenna_angle(pulse_phase(ANTENNA_SWING)))))))
+        .when(limited, |el| el.child(corner().rounded_full().bg(theme::warning()).flex().items_center().justify_center().child(small_icon(IconName::Hourglass, 8., theme::surface()))))
+        .children(look.helper.as_ref().filter(|_| !limited).map(|helper| helper_badge(corner(), helper, 11., calm.back,
+            motion.map_or(0., |_| antenna_angle(pulse_phase(ANTENNA_SWING))))))
 }

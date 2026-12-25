@@ -1,21 +1,23 @@
 //! Respostas da Bancada de agentes (`/api/bench`, só do dono) e o evento `bench` da lista ao vivo. Tudo tolerante:
 //! campo ausente, nulo ou de outro tipo vira o padrão, e item de lista que não se lê fica de fora, para a página
 //! seguir de pé enquanto o contrato do servidor se ajusta.
+use super::bench_duel::{DuelChoice, DuelMark, DuelSummary, duel_list};
+use super::bench_request::{RequestChoice, RequestSummary, request_list};
 use serde::de::{DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+pub(super) fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
 }
 
-fn list<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+pub(super) fn list<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
     let value = Value::deserialize(d)?;
     Ok(value.as_array().map(|items| items.iter().filter_map(|item| serde_json::from_value(item.clone()).ok()).collect()).unwrap_or_default())
 }
 
 /// Número ou lista: a lista conta pelo tamanho.
-fn count<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+pub(super) fn count<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     Ok(match Value::deserialize(d)? {
         Value::Number(n) => n.as_f64().map_or(0, |n| n.max(0.).round() as u32),
         Value::Array(items) => items.len() as u32,
@@ -41,7 +43,7 @@ fn paths<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     })
 }
 
-fn truthy<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+pub(super) fn truthy<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(match Value::deserialize(d)? {
         Value::Bool(b) => b,
         Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.),
@@ -79,6 +81,11 @@ impl RunState {
     pub fn active(self) -> bool { matches!(self, RunState::Running | RunState::Stopping) }
 }
 
+/// O que a rodada faz; a comparação por testes vem sem o campo.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind { Duel, Request, #[default] #[serde(other)] Run }
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Competitor {
@@ -114,6 +121,7 @@ pub struct RunningExec {
 #[serde(default)]
 pub struct RunSummary {
     #[serde(deserialize_with = "lenient")] pub run_id: String,
+    #[serde(deserialize_with = "lenient")] pub kind: Kind,
     #[serde(deserialize_with = "lenient")] pub created_ts: f64,
     #[serde(deserialize_with = "lenient")] pub suite_name: String,
     #[serde(deserialize_with = "lenient")] pub suite_path: String,
@@ -159,6 +167,10 @@ pub struct Overview {
     #[serde(deserialize_with = "lenient")] pub interrupted: Option<RunSummary>,
     #[serde(deserialize_with = "list")] pub runs: Vec<RunSummary>,
     #[serde(deserialize_with = "list")] pub suites: Vec<Suite>,
+    /// Os duelos de layout; nulo quando o servidor é de antes deles, que não tem as rotas.
+    #[serde(deserialize_with = "duel_list")] pub duels: Option<Vec<DuelSummary>>,
+    /// Os pedidos livres; nulo quando o servidor é de antes deles.
+    #[serde(deserialize_with = "request_list")] pub requests: Option<Vec<RequestSummary>>,
     /// A bancada já tem uso no servidor: a página, a busca e a dica aparecem.
     #[serde(deserialize_with = "lenient")] pub available: bool,
 }
@@ -417,6 +429,12 @@ pub struct Draft {
     #[serde(deserialize_with = "lenient")] pub request_id: String,
     #[serde(deserialize_with = "lenient")] pub new_run: Option<NewRunChoice>,
     #[serde(deserialize_with = "lenient")] pub case: Option<CaseForm>,
+    #[serde(deserialize_with = "lenient")] pub new_duel: Option<DuelChoice>,
+    /// O `request_id` do próximo duelo: o da comparação é outro.
+    #[serde(deserialize_with = "lenient")] pub duel_request_id: String,
+    #[serde(deserialize_with = "lenient")] pub new_request: Option<RequestChoice>,
+    /// O `request_id` do próximo pedido livre.
+    #[serde(deserialize_with = "lenient")] pub ask_request_id: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -565,6 +583,7 @@ pub struct ExecDetail {
 #[serde(default)]
 pub struct Finished {
     #[serde(deserialize_with = "lenient")] pub run_id: String,
+    #[serde(deserialize_with = "lenient")] pub kind: Kind,
     #[serde(deserialize_with = "lenient")] pub state: RunState,
 }
 
@@ -576,6 +595,8 @@ pub struct Event {
     #[serde(deserialize_with = "lenient")] pub finished: Option<Finished>,
     /// O mesmo `available` do overview; servidor sem o campo não tem a bancada.
     #[serde(deserialize_with = "lenient")] pub available: bool,
+    /// O duelo cujos votos mudaram, aqui ou noutro aparelho.
+    #[serde(deserialize_with = "lenient")] pub duel: Option<DuelMark>,
 }
 
 #[cfg(test)]
@@ -632,6 +653,6 @@ mod tests {
     fn the_list_event_carries_active_and_finished() {
         let event: Event = serde_json::from_value(json!({"active": null, "finished": {"run_id": "r9", "state": "done"}})).unwrap();
         assert_eq!(event.active, None);
-        assert_eq!(event.finished, Some(Finished { run_id: "r9".into(), state: RunState::Done }));
+        assert_eq!(event.finished, Some(Finished { run_id: "r9".into(), state: RunState::Done, ..Default::default() }));
     }
 }

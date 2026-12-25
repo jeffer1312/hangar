@@ -54,6 +54,7 @@ type SectionKey = 'theme' | 'color' | 'background' | 'reading' | 'text' | 'conve
 
 // Mapa explícito, nunca `m[key]`: o acesso dinâmico perde o tipo gerado pelo Paraglide.
 const ROW_OPTION_TEXT: Record<RowOption, () => { title: string; hint: string }> = {
+  waiting_group_on_top: () => ({ title: m.row_option_waiting_group_on_top(), hint: m.row_option_waiting_group_on_top_hint() }),
   group_colors: () => ({ title: m.row_option_group_colors(), hint: m.row_option_group_colors_hint() }),
   machine_remote_only: () => ({ title: m.row_option_machine_remote_only(), hint: m.row_option_machine_remote_only_hint() }),
   group_rows_trim: () => ({ title: m.row_option_group_rows_trim(), hint: m.row_option_group_rows_trim_hint() }),
@@ -63,7 +64,6 @@ const ROW_OPTION_TEXT: Record<RowOption, () => { title: string; hint: string }> 
   row_compact: () => ({ title: m.row_option_row_compact(), hint: m.row_option_row_compact_hint() }),
   collapse_all: () => ({ title: m.row_option_collapse_all(), hint: m.row_option_collapse_all_hint() }),
   current_tool: () => ({ title: m.row_option_current_tool(), hint: m.row_option_current_tool_hint() }),
-  waiting_on_top: () => ({ title: m.row_option_waiting_on_top(), hint: m.row_option_waiting_on_top_hint() }),
 };
 // Altura do trilho de abas preso no topo: a seção rolada para no pé dele, não embaixo.
 const TABS_HEIGHT = 56;
@@ -89,6 +89,7 @@ export default function Aparencia() {
   const contraste = useAparencia((s) => s.contraste);
   const conversa = useAparencia((s) => s.conversa);
   const ferramentas = useAparencia((s) => s.ferramentas);
+  const hideTools = useAparencia((s) => s.hideTools);
   const tarefas = useAparencia((s) => s.tarefas);
   const graficoTabela = useAparencia((s) => s.graficoTabela);
   const destaquePergunta = useAparencia((s) => s.destaquePergunta);
@@ -161,6 +162,10 @@ export default function Aparencia() {
     { v: 'tree', label: m.native_settings_tool_calls_tree() },
     { v: 'terminal', label: m.native_settings_tool_calls_terminal(), aria: m.config_aparencia_terminal_aria() },
     { v: 'claudeDesktop', label: m.native_settings_tool_calls_claude_desktop() },
+  ];
+  const TOOLS_IN_CONVERSATION: ReadonlyArray<Option<'show' | 'hide'>> = [
+    { v: 'show', label: m.mobile_tools_setting_show() },
+    { v: 'hide', label: m.mobile_tools_setting_hide() },
   ];
   const TAREFAS: ReadonlyArray<Option<'off' | 'on'>> = [
     { v: 'off', label: m.native_settings_task_list_hide() },
@@ -479,6 +484,14 @@ export default function Aparencia() {
             art={(v) => <ToolsArt look={v} />}
           />
         </View>
+        <SettingsRow title={m.mobile_tools_setting()} description={m.mobile_tools_setting_desc()}>
+          <Segmented
+            options={TOOLS_IN_CONVERSATION}
+            value={hideTools ? 'hide' : 'show'}
+            onChange={(v) => ap().setHideTools(v === 'hide')}
+            label={m.mobile_tools_setting()}
+          />
+        </SettingsRow>
         {/* Na Árvore o raciocínio já entra no grupo com todas as chamadas: a escolha fica sem efeito. */}
         <SettingsRow
           title={m.config_aparencia_pensamento_tools()}
@@ -534,7 +547,7 @@ export default function Aparencia() {
         </SettingsRow>
         <IgnoredNotices />
       </SectionCard>
-      {/* Valem na lista, na barra do tablet e no seletor de sessões. */}
+      {/* Todas nascem desligadas; valem na lista, na barra do tablet e no seletor de sessões. */}
       <SectionCard
         icon="ListChecks"
         title={m.row_options_title()}

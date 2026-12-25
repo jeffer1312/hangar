@@ -99,7 +99,7 @@ pub async fn mode(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
             return response;
         }
     }
-    let panels = Some(st.term.clone());
+    let panels: Option<Arc<dyn crate::runtime::terminal::OpenPanels>> = Some(st.term.clone());
     let asks_approval = guest.as_ref().is_some_and(|guest| guest.asks_approval);
     let (st2, owned) = (st.clone(), name.clone());
     let outcome = detached_relaunch(async move {
@@ -299,7 +299,7 @@ async fn opencode_switch(st: &Arc<AppState>, runtime: &Arc<crate::runtime::gatew
     match runtime.opencode_meta(name).await { Ok(Some(_)) => {}, Ok(None) => return None, Err(error) => return Some(Err(error)) }
     // Quem está no terminal responde às permissões e roda comando por conta própria.
     if terminal && asks_approval { return Some(Err(RuntimeError::new("erro_troca_modo", "o convidado que pede aprovação usa o OpenCode só pelo chat"))); }
-    let changed = if terminal { crate::session_open::opencode::open_terminal(st, runtime, name).await } else { crate::session_open::opencode::close_terminal(st, name).await };
+    let changed = if terminal { crate::session_open::opencode_terminal::open_terminal(st, runtime, name).await } else { crate::session_open::opencode_terminal::close_terminal(st, name).await };
     Some(changed.map(|()| json!({"ok": true, "terminal": terminal})))
 }
 
@@ -549,11 +549,7 @@ fn reload_ended_without_terminal(failure: &ReopenFailure) -> (StatusCode, Value)
     (StatusCode::BAD_GATEWAY, super::detail_body("erro_recarregar_sem_terminal", &shown, json!({"erro": shown, "code": error.code})))
 }
 
-/// Código do aviso e a frase dele, por ação recusada.
-pub type ClaudeAction = (&'static str, &'static str);
-pub const CLAUDE_MODE: ClaudeAction = ("erro_troca_modo", "não troquei de modo");
-pub const CLAUDE_RELOAD: ClaudeAction = ("erro_recarregar", "não recarreguei");
-pub const CLAUDE_RESUME: ClaudeAction = ("erro_retomar", "não retomei a conversa");
+pub use hangar_core::runtime_reply::{CLAUDE_MODE, CLAUDE_RELOAD, CLAUDE_RESUME, ClaudeAction};
 
 /// O `HTTPException` do `_trocar_modo`/`_reload_terminal` do Claude: ocupada é o motivo com a frase do app;
 /// o resto é 409 com o código da ação e o código de origem em `params.code`.
@@ -682,18 +678,16 @@ mod tests {
         assert!(!mode_refusal(&RuntimeError::new("erro_troca_modo", "frase")).1["detail"]["msg"].as_str().unwrap().contains("(erro_troca_modo)"));
     }
 
-    /// Recarregar e retomar dizem o que falhou com a frase deles, que o app traduz pelo código.
+    /// Recarregar e retomar dizem o que falhou com a frase deles, que o app traduz pelo código (a frase nos
+    /// idiomas é conferida em `hangar-core/tests/messages.rs`).
     #[test]
     fn reload_and_resume_refusals_name_their_own_action() {
         let failure = ReopenFailure { error: RuntimeError::new("relaunch_confirmation", "o Claude não voltou"), stopped: false, landed: None };
-        let pt = include_str!("../../../../messages/pt.json");
-        let en = include_str!("../../../../messages/en.json");
         for (action, code, verb) in [(CLAUDE_RELOAD, "erro_recarregar", "não recarreguei: "), (CLAUDE_RESUME, "erro_retomar", "não retomei a conversa: ")] {
             let body = claude_refusal(action, &failure).1;
             assert_eq!(body["detail"]["code"], code);
             assert!(body["detail"]["msg"].as_str().unwrap().starts_with(verb), "{body}");
             assert_eq!(body["detail"]["params"]["code"], "relaunch_confirmation");
-            for messages in [pt, en] { assert!(messages.contains(&format!("\"{code}\": ")), "{code} sem frase nos idiomas"); }
         }
     }
 

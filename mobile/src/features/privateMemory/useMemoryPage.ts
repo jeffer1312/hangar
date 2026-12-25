@@ -13,7 +13,7 @@ export type Load<T> = { kind: 'loading' } | { kind: 'off' } | { kind: 'error'; t
 
 const statusOf = (e: unknown) => (e as { status?: number } | null)?.status;
 // Servidor de antes da página nova não tem as rotas: o texto diz para atualizar, não "falhou".
-const failure = (e: unknown) => (statusOf(e) === 404 || statusOf(e) === 405 ? m.memory_beta_old() : errorText(e));
+export const failure = (e: unknown) => (statusOf(e) === 404 || statusOf(e) === 405 ? m.memory_beta_old() : errorText(e));
 
 const owned = (server: Server | null) => (server && !server.invite && !server.disabled && !server.removed && !server.ephemeral ? server : null);
 

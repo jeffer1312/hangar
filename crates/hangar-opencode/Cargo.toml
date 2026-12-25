@@ -16,5 +16,9 @@ reqwest = { workspace = true, features = ["rustls", "multipart"] }
 tracing.workspace = true
 percent-encoding.workspace = true
 
+[features]
+# Só testes ligam: serviço de mentira para o crate e o servidor (como no hangar-zap).
+test-support = []
+
 [dev-dependencies]
 tempfile.workspace = true

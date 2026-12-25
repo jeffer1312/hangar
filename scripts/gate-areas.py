@@ -11,9 +11,11 @@ testes o PR roda) e `rust_server=` (se o hangar-server está entre eles). `--rus
 só essa lista, um por linha, para o scripts/verificar-local.
 `--ci` seleciona as partes do ci.yml no PR. `--all` nesse modo liga todas.
 """
+import re
 import sys
 import tomllib
 from fnmatch import fnmatchcase
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,14 +28,16 @@ GATE = ("scripts/gate-areas.py", "scripts/rule-tests.py", "scripts/rust-pr-tests
 CRATES = ROOT / "crates"
 # Fora do crates/ e lido pelo código ou pelos testes de Rust (include_str!, CARGO_MANIFEST_DIR/../..):
 # mudança aqui vale para os crates cujo código cita o caminho, e para todos quando nenhum o cita.
-RUST_READS = ("backend/tests/fixtures/", "resources/", "messages/", "packages/core/src/installCode.fixtures.json",
-              "docs/atualizacoes/", "scripts/shell/", "scripts/omp/", "scripts/hangar-codex", "scripts/tests/",
+RUST_READS = ("backend/tests/fixtures/", "resources/", "docs/atualizacoes/", "scripts/shell/",
+              "scripts/omp/", "scripts/hangar-codex", "scripts/tests/",
               "scripts/test-wrappers.sh", "scripts/hangar-send", "scripts/hangar-preview",
               "scripts/install-skills-bridge.sh", "scripts/install-claude-wrapper.sh", "scripts/test-statusline.sh",
               "scripts/statusline.js", "scripts/test-install-hangar-send.sh", "scripts/hangar-engine",
-              "skills/orquestrar/", "examples/connectors/", "scripts/install-hangar-send.sh", "mobile/src/",
-              "mobile/app/", "packages/core/src/", "desktop-native/src/")
-SERVER = ("crates/",) + RUST_READS
+              "skills/orquestrar/", "examples/connectors/", "scripts/install-hangar-send.sh")
+# O código dos clientes: aqui vale o arquivo citado, não a pasta inteira, e leitura feita só por teste roda o crate que
+# lê sem os que dependem dele (o teste de um crate não entra em quem o usa).
+CLIENT_READS = ("messages/", "mobile/src/", "mobile/app/", "packages/core/src/", "desktop-native/src/")
+SERVER = ("crates/",) + RUST_READS + CLIENT_READS
 NATIVE = ("desktop-native/", "crates/Cargo.toml", "scripts/third-party-notices.sh", "packages/core/src/contextRefs.fixtures.json",
           "packages/core/src/whatsappInvisible.fixtures.json")
 NODE = (".node-version", "package.json", "package-lock.json")
@@ -45,14 +49,20 @@ CI_ALL = (".github/workflows/ci.yml", "scripts/gate-areas.py", "scripts/test_ci_
 CI_OMP = ("plugins/hangar/", "scripts/omp/", "scripts/pi/", "scripts/tests/", "scripts/test-omp-extensions.mjs") + NODE
 CI_FRONTEND = ("frontend/", "packages/", "assets/", "VERSION", "tsconfig.json",
                "crates/hangar-api/tests/fixtures/status.json",
-               "plugins/hangar/hooks/contextRefs.ts", "plugins/hangar/hooks/contextRefs.fixtures.ts") + NODE + INLANG
+               "plugins/hangar/hooks/contextRefs.ts", "plugins/hangar/hooks/contextRefs.fixtures.ts",
+               "scripts/test-i18n-compile.mjs") + NODE + INLANG
 CI_STATUSLINE = (".node-version", "scripts/configure-statusline.cjs", "scripts/test-configure-statusline.cjs")
+
+
+@cache
+def load(manifest: Path) -> dict:
+    return tomllib.loads(manifest.read_text())
 
 
 def workspace_root(manifest: Path) -> Path | None:
     for folder in manifest.parent.parents:
         candidate = folder / "Cargo.toml"
-        if candidate.is_file() and "workspace" in tomllib.loads(candidate.read_text()):
+        if candidate.is_file() and "workspace" in load(candidate):
             return candidate
         if folder == ROOT:
             return None
@@ -60,7 +70,7 @@ def workspace_root(manifest: Path) -> Path | None:
 
 
 def path_deps(manifest: Path) -> list[Path]:
-    data = tomllib.loads(manifest.read_text())
+    data = load(manifest)
     tables = [data.get(k, {}) for k in ("dependencies", "dev-dependencies", "build-dependencies")]
     for target in data.get("target", {}).values():
         tables += [target.get(k, {}) for k in ("dependencies", "dev-dependencies", "build-dependencies")]
@@ -76,7 +86,7 @@ def path_deps(manifest: Path) -> list[Path]:
                 workspace = workspace or workspace_root(manifest)
                 if workspace is None:
                     raise SystemExit(f"{manifest}: {name} vem do workspace, mas não achei o workspace")
-                shared = tomllib.loads(workspace.read_text())["workspace"].get("dependencies", {}).get(name)
+                shared = load(workspace)["workspace"].get("dependencies", {}).get(name)
                 if isinstance(shared, dict) and "path" in shared:
                     found.append((workspace.parent / shared["path"]).resolve())
     return found
@@ -102,14 +112,24 @@ RUN_DEPENDENTS = {
     "hangar-integrations": ("hangar-server",),
 }
 
+# Fixtures que os testes de outro crate também leem: a pasta e o crate que a lê além do dono.
+SHARED_FIXTURES = {
+    "crates/hangar-accounts-service/src/engines/environment.rs": "hangar-terminal-launch",
+    "crates/hangar-server/src/orchestration/fixtures/": "hangar-accounts-service",
+    # Os cenários da abertura: o hangar-runtime também os lê, e entra por depender do lançador.
+    "crates/hangar-server/src/session_open/cases.rs": "hangar-terminal-launch",
+    "crates/hangar-server/tests/fixtures/search/": "hangar-search",
+    "crates/hangar-server/tests/it/fixtures/usage_limit/": "hangar-limit-switch",
+}
+
 
 def rust_members() -> dict[Path, str]:
     """Pasta de cada crate do workspace → nome do pacote."""
-    members = tomllib.loads((CRATES / "Cargo.toml").read_text())["workspace"]["members"]
+    members = load(CRATES / "Cargo.toml")["workspace"]["members"]
     found = {}
     for member in members:
         folder = (CRATES / member).resolve()
-        found[folder] = tomllib.loads((folder / "Cargo.toml").read_text())["package"]["name"]
+        found[folder] = load(folder / "Cargo.toml")["package"]["name"]
     return found
 
 
@@ -124,9 +144,31 @@ def readers(members: dict[Path, str], prefix: str) -> set[Path]:
     return {m for m in members if any(quoted in f.read_text(errors="replace") for f in m.rglob("*.rs"))}
 
 
+# Módulo de teste que fecha na coluna zero. O que não casar (`mod tests;`, `cfg(any(test, …))`) conta como produção.
+TEST_MODULE = re.compile(r"^#\[cfg\(test\)\]\n(?:#\[[^\n]*\]\n)*mod \w+ \{\n.*?^\}", re.MULTILINE | re.DOTALL)
+# `../<pasta>…` a partir do crate, ou o caminho a partir da raiz (`{root}/<pasta>…`, `"<pasta>…`). `"messages/…` fica
+# de fora: é o repositório de mentira dos testes de merge do orq.
+CLIENT_DIR = r"(?:mobile/(?:src|app)|packages/core/src|desktop-native/src)\b"
+CITATION = re.compile(r"(?:\.\./(?=(?:messages|mobile|packages|desktop-native)\b)"
+                      rf"|\}}/(?=messages/|{CLIENT_DIR})|\"(?={CLIENT_DIR}))([\w./-]+)")
+
+
+def client_citations(members: dict[Path, str]) -> list[tuple[Path, str, bool]]:
+    """Cada caminho que o código Rust cita: o crate, o caminho e se quem cita é código de produção."""
+    found = set()
+    for member in members:
+        for source in member.rglob("*.rs"):
+            text = source.read_text(errors="replace")
+            production = "" if source.relative_to(member).parts[0] == "tests" else TEST_MODULE.sub("", text)
+            shipped = set(CITATION.findall(production))
+            found |= {(member, cited, cited in shipped) for cited in CITATION.findall(text)}
+    return list(found)
+
+
 def rust_packages(files: list[str] | None) -> list[str]:
     """Os crates mudados e os que dependem deles, direta ou indiretamente (dependência de teste inclusa).
-    Arquivo do crates/ fora de qualquer crate (Cargo.toml, Cargo.lock, toolchain) e `None` valem todos."""
+    Crate que só lê o arquivo de um cliente num teste entra sem os que dependem dele. Arquivo do crates/ fora
+    de qualquer crate (Cargo.toml, Cargo.lock, toolchain), leitura que ninguém cita e `None` valem todos."""
     members = rust_members()
     if files is None:
         return sorted(members.values())
@@ -136,6 +178,17 @@ def rust_packages(files: list[str] | None) -> list[str]:
         if not found:
             return sorted(members.values())
         changed |= found
+    changed |= {CRATES / reader for folder, reader in SHARED_FIXTURES.items() if touches(files, (folder,))}
+    tested: set[Path] = set()
+    clients = [f for f in files if touches([f], CLIENT_READS)]
+    citations = client_citations(members) if clients else []
+    for path in clients:
+        # Prefixo: vale a pasta citada e o nome montado depois (`../messages/{locale}.json`).
+        found = {(member, production) for member, cited, production in citations if path.startswith(cited)}
+        if not found:
+            return sorted(members.values())
+        tested |= {member for member, _ in found}
+        changed |= {member for member, production in found if production}
     for name in (f for f in files if f.startswith("crates/")):
         path = (ROOT / name).resolve()
         owner = next((m for m in members if m == path.parent or m in path.parents), None)
@@ -156,7 +209,7 @@ def rust_packages(files: list[str] | None) -> list[str]:
             if user not in changed:
                 changed.add(user)
                 pending.append(user)
-    return sorted(members[m] for m in changed)
+    return sorted(members[m] for m in changed | tested)
 
 
 def touches(files: list[str], prefixes: tuple[str, ...]) -> bool:

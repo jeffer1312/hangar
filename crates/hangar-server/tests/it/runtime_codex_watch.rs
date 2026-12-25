@@ -595,11 +595,20 @@ async fn waiting_for_the_rollout_does_not_rewrite_the_queue_on_each_attempt() {
             .await.unwrap_or_else(|_|panic!("menos de {n} tentativas de assinar"));
         tokio::time::sleep(Duration::from_millis(300)).await;
     };
+    let seq = || fx.queue_json(&key)["next_seq"].as_u64().unwrap();
     wait_resumes(1).await;
-    let before = fx.queue_json(&key)["next_seq"].as_u64().unwrap();
-    wait_resumes(3).await;
-    // Cada `thread/resume` recusado por `no rollout found` é só "ainda não": nada durável mudou.
-    assert_eq!(fx.queue_json(&key)["next_seq"].as_u64().unwrap(),before,"tentativa recusada gravou a fila");
+    // Cada `thread/resume` recusado por `no rollout found` é só "ainda não": nada durável mudou em duas tentativas
+    // seguidas. No macOS o disco é lento e a própria adoção ainda grava depois da 1ª.
+    let mut late_writes = if cfg!(target_os = "macos") { 2 } else { 0 };
+    let (mut before,mut attempts,mut still) = (seq(),1,0);
+    while still < 2 {
+        attempts += 1;
+        wait_resumes(attempts).await;
+        let now = seq();
+        if now == before { still += 1; continue; }
+        assert!(late_writes > 0,"tentativa recusada gravou a fila");
+        (late_writes,before,still) = (late_writes - 1,now,0);
+    }
     assert!(registry.owns_codex_terminal("cx-proof"));
     finish(&mut [&mut app,&mut tui]);
 }
@@ -1771,9 +1780,6 @@ async fn sleep_until(watcher:&Watcher,registry:&RuntimeRegistry,name:&str) -> bo
     }
 }
 
-/// Processo que saiu (ou só espera ser colhido): sem `cmdline`.
-fn exited_pid(pid:u64) -> bool { std::fs::read(format!("/proc/{pid}/cmdline")).map_or(true,|argv|argv.is_empty()) }
-
 #[tokio::test]
 async fn codex_headless_sleeps_and_open_parked_wakes() {
     use hangar_server::runtime::gateway::ASLEEP_WAKING;
@@ -1806,8 +1812,8 @@ async fn codex_headless_sleeps_and_open_parked_wakes() {
     assert!(asleep.get("cano").is_none(),"sem cano: {asleep}");
     assert_eq!(asleep["key"],"k-sleep","a mesma fila");
     assert!(!registry.owns_codex_headless("cx-h").await,"a entrada saiu");
-    let gone_until = Instant::now() + Duration::from_secs(5);
-    while !exited_pid(cano) { assert!(Instant::now() < gone_until,"o cano morreu"); tokio::time::sleep(Duration::from_millis(50)).await; }
+    let cano = cano.to_string();
+    tokio::time::timeout(Duration::from_secs(30),async { while !crate::gone(&cano) { tokio::task::yield_now().await; } }).await.expect("o cano morreu");
     assert!(registry.ingress().enter("cx-h",Duration::ZERO).await.is_ok(),"a porta reabriu");
     assert!(!registry.sleep_codex("cx-h",Duration::ZERO).await.unwrap(),"já adormecida: nada a fazer");
 
@@ -1961,6 +1967,40 @@ async fn codex_terminal_lowered_by_the_app_wakes_in_ask() {
     assert_eq!(spawns(&fx),1);
     kill_spawned(&fx);
     reaper.join().unwrap();
+}
+
+/// O terminal fechou e o processo antigo resistiu: ela segue fora da fotografia, senão o restore abriria outro
+/// Codex na mesma conversa.
+#[tokio::test]
+async fn codex_sleep_with_a_surviving_process_stays_out_of_the_restore_snapshot() {
+    let fx = fixture();
+    let server = fake_app_server(true).await;
+    let (mut app,tui) = (stubborn_app_server(&server.endpoint),tui());
+    let tui_pid = tui.id();
+    fx.put_sidecar("cx-proof",sleepy_meta(&fx,&server.endpoint,&app,&tui));
+    std::fs::write(&fx.panes,format!("cx-proof\t1\t{tui_pid}\t/w\t%7\t\tcodex\t1700000000\t0\t0\n")).unwrap();
+    std::fs::write(fx.panes.with_extension("pids"),tui_pid.to_string()).unwrap();
+    let reaper = reap(vec![tui]);
+    let registry = sleep_registry(&fx).await;
+    let watcher = relaunch_watcher(&fx,&waking_tmux(&fx,&server.endpoint,"Approve for me"));
+    registry.bind_watcher(watcher.clone());
+    watcher.round(&registry).await;
+    let key = key_of(&fx.sidecar("cx-proof").unwrap());
+    let sessions = json!({key:{"name":"cx-proof","provider":"codex","conversation":RESUMABLE}});
+    std::fs::write(fx.home.join(".hangar/session-restore.json"),json!({"mux_started":1,"sessions":sessions}).to_string()).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(60),async { loop {
+        match watcher.sleep(&registry,"cx-proof",Duration::ZERO).await {
+            Err(error)=>break error,
+            Ok(slept)=>assert!(!slept,"o processo antigo resiste: não adormece"),
+        }
+        tokio::task::yield_now().await;
+    } }).await.expect("a parada respondeu");
+    let left = hangar_server::session_open::restore::read(&fx.home);
+    let _ = app.kill();
+    let _ = app.wait();
+    reaper.join().unwrap();
+    assert_eq!(error.code,"relaunch_process_alive");
+    assert!(left.sessions.is_empty(),"{left:?}");
 }
 
 #[tokio::test]

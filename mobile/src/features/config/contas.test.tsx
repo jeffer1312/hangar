@@ -30,6 +30,7 @@ vi.mock('@hangar/core', async (original) => ({
   getCredentialsForServer: calls.credentials,
   getEnginesForServer: calls.engines,
   getAntigravityAccountsForServer: calls.agy,
+  getOpenCodeProviders: async () => ({ installed: false, providers: [] }),
   createSessionForServer: calls.createSession,
   saveAccountOrderForServer: calls.saveOrder,
 }));

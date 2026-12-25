@@ -199,8 +199,10 @@ fn adjust(group: &str, case: &mut Case, block: Option<&str>) {
             }
         }
         ("instalar-agentes", "existing-dest-dir") => {
-            step.stderr = "erro: $T/home/.claude/agents/a.md: agente a não instalado: [Errno 21] Is a directory: \
-                           '$T/home/.claude/agents/a.md'\nerro: algum agente das skills ficou sem instalar (veja acima)\n".into();
+            // O `unlink` de uma pasta é EPERM no macOS.
+            let cause = if cfg!(target_os = "macos") { "[Errno 1] Operation not permitted" } else { "[Errno 21] Is a directory" };
+            step.stderr = format!("erro: $T/home/.claude/agents/a.md: agente a não instalado: {cause}: \
+                           '$T/home/.claude/agents/a.md'\nerro: algum agente das skills ficou sem instalar (veja acima)\n");
         }
         _ => {}
     }

@@ -167,7 +167,7 @@ impl OpenFacts for Facts {
         }
         self.quotas.iter().filter(|row| matches!(row["provedor"].as_str(), Some("claude" | "codex"))).cloned().collect()
     }
-    fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts { BTreeMap::new() }
+    fn spent_accounts(&self) -> hangar_session_open_policy::SpentAccounts { BTreeMap::new() }
     fn limit_switch_off(&self) -> Option<Vec<String>> { Some(Vec::new()) }
     // O Python não registrava cota desconhecida; o diário do harness segue o dele.
     fn quota_unknown(&self, _name: &str, _account: &str) {}
@@ -224,6 +224,7 @@ impl OpenHost for Host {
     fn mux(&self) -> &dyn Mux { &self.mux }
     fn bridge(&self) -> Option<PluginBridge> { Some(PluginBridge { port: 8765, secret: self.env.get("CP_AUTH_TOKEN").cloned().unwrap_or_default() }) }
     fn server_projects(&self) -> PathBuf { self.home.join(".claude/projects") }
+    fn agent_prep(&self) -> std::sync::Arc<dyn super::prep::AgentPrep> { crate::runtime_host::agent_prep() }
     fn backend_dir(&self) -> Option<PathBuf> { self.home.parent().map(fake_backend) }
 
     fn run(&self, argv: Vec<String>, timeout: Duration) -> BoxFuture<'_, MuxOutput> {

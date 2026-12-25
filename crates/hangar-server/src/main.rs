@@ -15,7 +15,10 @@ fn main() -> std::process::ExitCode {
     }
     let hook_args: Vec<_> = std::env::args_os().skip(1).collect();
     if hook_args.first().and_then(|arg| arg.to_str()) == Some(hangar_server::runtime::codex_launch::recall::MODE) {
-        return hangar_server::runtime::codex_launch::recall::run(hook_args.get(1).and_then(|arg| arg.to_str()));
+        return hangar_server::runtime::codex_launch::recall::run(
+            hook_args.get(1).and_then(|arg| arg.to_str()),
+            hangar_server::connectors_cli::local_server,
+        );
     }
     if let Some(mode) = hook_args.first().and_then(|arg| arg.to_str())
         && matches!(mode, "codex-hook-allow" | "codex-hook-json")
@@ -173,6 +176,8 @@ fn main() -> std::process::ExitCode {
     // Ainda sem threads: mexer no ambiente aqui é seguro, e as sessões não herdam o canal do systemd.
     let notifier = hangar_boot::notify::Notifier::from_lookup(|key| std::env::var(key).ok(), std::process::id());
     for key in ["NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID"] { unsafe { std::env::remove_var(key) } }
+    #[cfg(unix)]
+    if let Some((key, value)) = hangar_boot::locale::utf8_fix(|key| std::env::var(key).ok()) { unsafe { std::env::set_var(key, value) } }
     if args.is_empty() && let Err(code) = standalone() {
         return code;
     }

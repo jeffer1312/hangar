@@ -123,15 +123,14 @@ it.each(['pt', 'en'] as const)('Aparência oferece três posições em Tablet de
   }
 });
 
-it('Aparência traz as melhorias da lista, grava cada uma e liga todas de uma vez', async () => {
+it('Aparência traz as melhorias da lista desligadas, grava cada uma e liga todas de uma vez', async () => {
   await act(async () => root.render(createElement(Aparencia)));
   expect(container.textContent).toContain(m.row_options_title());
-  const titles = [m.row_option_group_colors(), m.row_option_machine_remote_only(), m.row_option_group_rows_trim(),
+  const titles = [m.row_option_waiting_group_on_top(), m.row_option_group_colors(), m.row_option_machine_remote_only(), m.row_option_group_rows_trim(),
     m.row_option_row_ask_fill(), m.row_option_collapsed_summary(), m.row_option_filter_chips(), m.row_option_row_compact(),
-    m.row_option_collapse_all(), m.row_option_current_tool(), m.row_option_waiting_on_top()];
+    m.row_option_collapse_all(), m.row_option_current_tool()];
   for (const title of titles) expect(container.querySelector(`[role="checkbox"][aria-label="${title}"]`)).not.toBeNull();
   expect(container.textContent).toContain(m.row_option_current_tool_hint());
-  expect(container.textContent).toContain(m.row_option_waiting_on_top_hint());
   await act(async () => container.querySelector<HTMLButtonElement>(`[role="checkbox"][aria-label="${m.row_option_current_tool()}"]`)!.click());
   expect(useRowOptions.getState().options).toMatchObject({ current_tool: true, group_colors: false });
   expect(memory.get('lista.rowOption.current_tool')).toBe(true);

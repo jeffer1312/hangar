@@ -41,7 +41,8 @@ const MSG_CODEX_NO_TURN: &str = "Não há turno Codex ativo para interromper.";
 const MSG_NOT_IN_QUEUE: &str = "entrada não está na fila";
 const GIVE_UP_COMPOSER_BUSY_CODE: &str = "erro_fila_campo_ocupado";
 const MSG_COMPOSER_BUSY: &str = "Há texto no campo do terminal: apague ou envie para a fila andar";
-const MSG_STOP_ONLY_CLAUDE: &str = "Só tarefas do Claude podem ser paradas por aqui.";
+const MSG_STOP_ONLY_CLAUDE: &str = "Só tarefas do Claude e do OpenCode podem ser paradas por aqui.";
+const MSG_STOP_IDLE: &str = "Este subagente não está rodando agora.";
 const MSG_STOP_OLD_PLUGIN: &str = "O plugin desta sessão é anterior ao Parar; reabra a sessão.";
 const MSG_STOP_NO_PLUGIN: &str = "O plugin desta sessão não está ligado ao Hangar agora.";
 const MSG_STOP_LATE: &str = "O pedido de parar esperou demais para sair e não foi entregue; tente de novo.";
@@ -464,13 +465,17 @@ pub async fn stop_task(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conne
     // Passado o prazo, a tela já desfez o "parando": entregar agora pararia a tarefa depois de dizer que não parou.
     let late = arrived.elapsed() > crate::plugin::STOP_TASK_FRESH;
     let result = match &ctx.target.handle {
-        EntryHandle::Headless(_) | EntryHandle::Terminal { .. } if ctx.target.provider == "claude" && late => {
+        EntryHandle::Headless(_) | EntryHandle::Terminal { .. } if matches!(ctx.target.provider.as_str(), "claude" | "opencode") && late => {
             tracing::warn!(session = %ctx.name, task_id, "stop_task chegou depois do prazo e não foi entregue");
             failure("erro_parar_atrasado", MSG_STOP_LATE, json!({}))
         },
         EntryHandle::Headless(_) if ctx.target.provider == "claude" => stop_headless_answer(&ctx.target.handle.command(RuntimeCommand {
             operation_id: random_hex(16), kind: OperationKind::StopTask, payload: json!({"task_id": task_id}) }).await),
         EntryHandle::Terminal { .. } if ctx.target.provider == "claude" => stop_via_plugin(&ctx, &task_id, arrived).await,
+        EntryHandle::Headless(_) if ctx.target.provider == "opencode" => match ctx.st.state.runtime.get() {
+            Some(runtime) => stop_subagent_answer(&runtime.stop_opencode_subagent(&ctx.name, &task_id).await),
+            None => interaction_failure(InteractionError::Unavailable),
+        },
         _ => failure("erro_parar_so_claude", MSG_STOP_ONLY_CLAUDE, json!({})),
     };
     answer(&ctx, result)
@@ -511,6 +516,17 @@ fn stop_headless_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer {
     match sent {
         Ok(reply) if reply.disposition == Disposition::Accepted => stop_pending(),
         Ok(_) => runtime_failed(&RuntimeError::new("stop_task_unconfirmed", MSG_CONTROL_UNCONFIRMED)),
+        Err(error) => runtime_failed(error),
+    }
+}
+
+fn stop_subagent_answer(stopped: &Result<bool, RuntimeError>) -> Answer {
+    match stopped {
+        Ok(true) => stop_pending(),
+        // Quem só espera o próprio trabalho de fundo não tem execução: dizer "pedido aceito" seria mentira.
+        Ok(false) => sem_turno(MSG_STOP_IDLE),
+        // Com frase própria nos clientes.
+        Err(error) if error.code == "erro_subagente_inexistente" || error.code.starts_with("opencode_") => failure(&error.code, &error.message, json!({})),
         Err(error) => runtime_failed(error),
     }
 }
@@ -827,6 +843,17 @@ mod tests {
         let (status, body) = steer_written_answer(&refused("steer_in_flight"));
         assert_eq!((status, body["steered"].clone()), (StatusCode::OK, json!(false)));
         assert_eq!(steer_written_answer(&refused("outro")).1["detail"]["code"], "queue_steer_not_delivered");
+    }
+
+    #[test]
+    fn stopping_a_subagent_says_when_nothing_was_running() {
+        assert_eq!(stop_subagent_answer(&Ok(true)).0, StatusCode::ACCEPTED);
+        let refused = |stopped: Result<bool, RuntimeError>| { let (status, body) = stop_subagent_answer(&stopped); (status, body["detail"]["code"].clone()) };
+        assert_eq!(refused(Ok(false)), (StatusCode::CONFLICT, json!("erro_sem_turno")));
+        for code in ["erro_subagente_inexistente", "opencode_stop_failed"] {
+            assert_eq!(refused(Err(RuntimeError::new(code, "x"))), (StatusCode::CONFLICT, json!(code)));
+        }
+        assert_eq!(refused(Err(RuntimeError::new("runtime_binding", "x"))).0, StatusCode::BAD_GATEWAY);
     }
 
     /// Só o "sem turno" de fato conta como parada; o ator que falhou, recusou ou ficou incerto é falha da cascata.

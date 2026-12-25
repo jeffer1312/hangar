@@ -1,4 +1,4 @@
-import { FirstPromptAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
+import { FirstPromptAnimation, MemoryHabitsAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
 import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { AssistantEnginesAnimation } from './AssistantEnginesAnimation';
 import { VisualPageAnimation } from './VisualPageAnimation';
@@ -26,8 +26,10 @@ import { AntigravityExtraAccountAnimation } from './AntigravityExtraAccountAnima
 import { NoticeActionsAnimation } from './NoticeActionsAnimation';
 import { CodexActivityAnimation } from './CodexActivityAnimation';
 import { CompactIdleAnimation } from './CompactIdleAnimation';
+import { CompactLimitAnimation } from './CompactLimitAnimation';
 import { WorkingOrbAnimation } from './WorkingOrbAnimation';
 import { LiveLineAnimation } from './LiveLineAnimation';
+import { ToolSummaryAnimation } from './ToolSummaryAnimation';
 import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
 import { ConnectAnimation } from './ConnectAnimation';
 import { DrawerRedoAnimation } from './DrawerRedoAnimation';
@@ -71,6 +73,7 @@ import { GroupTagsAnimation } from './GroupTagsAnimation';
 import { SessionDescriptionAnimation } from './SessionDescriptionAnimation';
 import { LimitSwitchAnimation } from './LimitSwitchAnimation';
 import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
+import { SessionMenuAnimation } from './SessionMenuAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
 import { SessionTreeAnimation } from './SessionTreeAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
@@ -93,7 +96,10 @@ import { NightModeAnimation } from './NightModeAnimation';
 import { AssistantAnimation } from './AssistantAnimation';
 import { AgentCallAnimation, AgentNumberAnimation } from './AgentNumberAnimation';
 import { BenchAnimation } from './BenchAnimation';
+import { BenchDuelAnimation } from './BenchDuelAnimation';
+import { BenchRequestAnimation } from './BenchRequestAnimation';
 import { ModelMentionAnimation } from './ModelMentionAnimation';
+import { ActivityScreenAnimation } from './ActivityScreenAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -130,8 +136,10 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'cofre-de-senhas': VaultAnimation,
   'codex-atividade': CodexActivityAnimation,
   'compactar-parada': CompactIdleAnimation,
+  'limite-do-autocompact': CompactLimitAnimation,
   'bolinha-do-trabalho': WorkingOrbAnimation,
   'linha-ao-vivo': LiveLineAnimation,
+  'resumo-das-ferramentas': ToolSummaryAnimation,
   'estilo-claude-desktop': DesktopToolLookAnimation,
   'etiquetas-maquina-conta': TagsPlateAnimation,
   'galeria-da-conversa': ConversationGalleryAnimation,
@@ -153,6 +161,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'private-memory': PrivateMemoryAnimation,
   'memory-team': TeamDecisionAnimation,
   'memory-first-prompt': FirstPromptAnimation,
+  'memory-habits': MemoryHabitsAnimation,
   'memory-sync': MemorySyncAnimation,
   'memory-semantic': SemanticSearchAnimation,
   'sugestao-de-nome': RenameSuggestionAnimation,
@@ -175,6 +184,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'descricao-da-sessao': SessionDescriptionAnimation,
   'troca-automatica-agentes': LimitSwitchAnimation,
   'letras-clicaveis': LetteredAnswersAnimation,
+  'menus-do-celular': SessionMenuAnimation,
   'ordem-manual': SessionOrderAnimation,
   'arvore-das-sessoes': SessionTreeAnimation,
   'ordem-das-contas': AccountOrderAnimation,
@@ -195,9 +205,12 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'pergunta-na-pilula': PendingQuestionPillAnimation,
   'aviso-login-vencendo': LoginExpiringAnimation,
   'bancada-de-agentes': BenchAnimation,
+  'duelo-de-layout': BenchDuelAnimation,
+  'fazer-um-pedido': BenchRequestAnimation,
   'nova-coordenacao': NewCoordinationAnimation,
   'modo-noite': NightModeAnimation,
   'modelo-com-arroba': ModelMentionAnimation,
+  'atividade-do-celular': ActivityScreenAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

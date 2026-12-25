@@ -110,7 +110,7 @@ fn the_pane_does_not_inherit_what_belongs_to_another_session() {
 /// não herda de um servidor tmux subido de dentro dela.
 #[test]
 fn the_pane_does_not_inherit_what_an_engine_exports() {
-    let source = include_str!("../../hangar-server/src/engines/environment.rs");
+    let source = include_str!("../../hangar-accounts-service/src/engines/environment.rs");
     let exported: std::collections::BTreeSet<&str> = regex::Regex::new(r#""((?:ANTHROPIC|CLAUDE_CODE|CP_ENGINE|ENABLE|DISABLE)_[A-Z0-9_]+|CP_ENGINE)""#)
         .unwrap().captures_iter(source).map(|c| c.get(1).unwrap().as_str()).collect();
     assert!(exported.len() >= 20, "o padrão não achou as variáveis do motor: {exported:?}");

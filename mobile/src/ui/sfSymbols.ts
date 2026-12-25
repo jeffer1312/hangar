@@ -12,6 +12,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   ArrowRight: 'arrow.right',
   ArrowRightToLine: 'arrow.right.to.line',
   ArrowUp: 'arrow.up',
+  ArrowUpDown: 'arrow.up.arrow.down',
   AtSign: 'at',
   AudioLines: 'waveform',
   BadgeCheck: 'checkmark.seal',
@@ -91,6 +92,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   House: 'house',
   IdCard: 'person.text.rectangle',
   Image: 'photo',
+  Images: 'photo.on.rectangle',
   Info: 'info.circle',
   Key: 'key',
   KeyRound: 'key',
@@ -186,6 +188,9 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   Zap: 'bolt',
 };
 
-export function sfSymbol(name: IconName, os: string): SFSymbol | undefined {
-  return os === 'ios' ? SF_SYMBOLS[name] : undefined;
+/** A versão cheia de cada símbolo; sem ela aqui, o ícone cheio fica no Lucide. */
+const SF_FILLED: Partial<Record<IconName, SFSymbol>> = { Star: 'star.fill' };
+
+export function sfSymbol(name: IconName, os: string, filled = false): SFSymbol | undefined {
+  return os === 'ios' ? (filled ? SF_FILLED : SF_SYMBOLS)[name] : undefined;
 }

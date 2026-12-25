@@ -2,6 +2,7 @@
 
 Uso: python3 -I scripts/test_check_rules.py
 """
+import hashlib
 import os
 import subprocess
 import sys
@@ -216,7 +217,9 @@ class CheckRules(unittest.TestCase):
         self.refused("crates/hangar-terminal-launch/src/other.rs", 'args = vec!["new-session", "-d"];\n', "LANCADOR")
 
     def test_the_launcher_and_its_tests_pass(self):
-        self.passes("crates/hangar-server/src/session_open/terminal.rs", 'args = vec!["new-session", "-d"];\n')
+        self.passes("crates/hangar-server/src/session_open/tests.rs", 'args = vec!["new-session", "-d"];\n')
+        self.passes("crates/hangar-session-base/src/session_open/terminal.rs", 'args = vec!["new-session", "-d"];\n')
+        self.passes("crates/hangar-runtime/src/session_open/open.rs", 'args = vec!["new-session", "-d"];\n')
         self.passes("crates/hangar-terminal-launch/src/lib.rs", 'args = vec!["new-session", "-d"];\n')
         self.passes("crates/hangar-antigravity/src/call.rs", 'args(["new-session", "-d"])\n')
         self.refused("crates/hangar-antigravity/src/other.rs", 'args(["new-session", "-d"])\n', "LANCADOR")
@@ -487,6 +490,28 @@ class CheckRules(unittest.TestCase):
             + "}\n",
             "TESTE_SLEEP",
         )
+
+    def test_a_comment_in_the_middle_of_a_call_does_not_hide_it(self):
+        self.refused("frontend/src/split.test.ts", "const t = new Date( // agora\n);\n", "TESTE_RELOGIO")
+        self.refused("frontend/src/split2.test.ts", "setTimeout // espera\n(done, 50);\n", "TESTE_SLEEP")
+        self.refused("crates/hangar-core/tests/split.rs",
+                     "assert!(started.elapsed // parede\n    () < Duration::from_secs(1));\n", "TESTE_WALL_CLOCK")
+
+    def test_binary_crlf_and_odd_names_are_read_like_any_other_file(self):
+        self.passes("mobile/src/bin.ts", "\0void Haptics.selectionAsync();\n")
+        self.refused("mobile/src/com espaço é.ts", "// a\r\nvoid Haptics.selectionAsync();\r\n", "VIBRACAO")
+        self.refused("mobile/src/quebra\nde linha.ts", "void Haptics.selectionAsync();\n", "VIBRACAO")
+
+    def test_a_damaged_file_is_unreadable_not_clean(self):
+        filler = "".join(f"// {hashlib.sha256(str(i).encode()).hexdigest()}\n" for i in range(4000))
+        self.put("mobile/src/x.ts", filler + "void Haptics.selectionAsync();\n")
+        self.commit("add")
+        oid = self.git("rev-parse", "HEAD:mobile/src/x.ts").strip()
+        blob = self.repo / ".git/objects" / oid[:2] / oid[2:]
+        data = blob.read_bytes()
+        blob.unlink()
+        blob.write_bytes(data[:len(data) // 2])
+        self.assertEqual(self.check()[0], 2)
 
 
 if __name__ == "__main__":

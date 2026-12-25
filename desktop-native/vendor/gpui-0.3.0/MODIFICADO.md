@@ -60,10 +60,19 @@ soma esse valor ao tamanho da fonte e à entrelinha fixa de todo texto da janela
 
 - `src/window.rs`: `without_text_offset` tira o deslocamento de um tamanho lido de `text_style()` antes de ele voltar a um estilo, para quem mede e depois repassa o tamanho (o fluxo de texto do `gpui-base`).
 
+View em cache com faixa velha: painel em cache reusado inteiro leva adiante o estado das views de dentro sem mover as
+faixas delas, e a que está num `deferred` é preparada fora do `refreshing` do painel; ela reusava faixas de um quadro que já
+não existia e estourava em `reuse_layouts`. `ViewElementState::painted_in` (`src/view.rs`) guarda o `Window::draw_count`
+(`src/window.rs`) em que a view pintou, e ela só é reusada se foi no quadro anterior. Teste: `app/panes.rs`.
+
 Lugar da leitura proibida: `EntityMap::read`, `Entity::read`, `Entity::read_with`, `WeakEntity::read_with` e
 `AppContext::read_entity` (`src/app/entity_map.rs`, `src/gpui.rs`) levam `#[track_caller]`. O pânico "cannot read X
 while it is already being updated" passa a apontar a linha do app que leu, e não `entity_map.rs`; no binário publicado,
 sem símbolos, era a única pista.
+
+Fim da lista com espaço interno: `StateInner::max_scroll_offset` (`src/elements/list.rs`) soma o `padding` de cima e de
+baixo, como o layout, a roda e a barra de rolagem já faziam. Sem ele, quem rola até `max_offset_for_scrollbar` parava
+antes do fim, com a última linha dentro do espaço reservado.
 
 ## Passagem para o gpui 0.3.0 (gpui-pre 0.3.12 → gpui 0.3.0)
 

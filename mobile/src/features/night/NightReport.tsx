@@ -6,7 +6,7 @@ import { nightWaitingOpen, type NightJoined } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
-import { NightCard, NightChoiceCard, NightFinishedCard, NightWaitingCard } from './NightItems';
+import { NightCard, NightChoiceCard, NightFinishedCard, NightWaitingGroups } from './NightItems';
 import { NightPage, useNights } from './NightPage';
 import { NightLink } from './NightParts';
 import { NightRing, useNightTones } from './NightRing';
@@ -70,7 +70,7 @@ export function NightReport({ id }: { id: string | null }) {
         </NightCard>
         {waiting.length ? <>
           <Text style={[styles.section, { color: c.text }]} accessibilityRole="header">{m.night_start_here()}</Text>
-          {waiting.map((item) => <NightWaitingCard key={nightActKey(item.serverId, night.id, item.id)} night={night.id} item={item} many={night.serverIds.length > 1} />)}
+          <NightWaitingGroups night={night.id} items={waiting} many={night.serverIds.length > 1} />
         </> : <Text style={[styles.quiet, { color: c.muted }]}>{m.night_nothing_waiting()}</Text>}
         {night.working.length ? <Text style={[styles.quiet, { color: c.faint }]}>{m.night_still_working({ names: night.working.map((item) => item.session).join(', ') })}</Text> : null}
         <NightLink label={m.night_history()} onPress={() => router.push('/night-history' as never)} />
@@ -88,7 +88,7 @@ export function NightList({ id, kind }: { id: string; kind: NightListKind }) {
   return (
     <NightPage title={LIST_TITLE[kind]()} ready={!!night} loading={loading} empty={m.night_history_empty()}>
       {!night ? null : kind === 'waiting'
-        ? waiting.length ? waiting.map((item) => <NightWaitingCard key={nightActKey(item.serverId, night.id, item.id)} night={night.id} item={item} many={many} />)
+        ? waiting.length ? <NightWaitingGroups night={night.id} items={waiting} many={many} />
           : <Nothing text={m.night_nothing_waiting()} />
         : kind === 'choices' ? night.choices.map((item) => <NightChoiceCard key={nightActKey(item.serverId, night.id, item.id)} night={night.id} item={item} many={many} />)
           : night.finished.map((item, index) => <NightFinishedCard key={`${item.serverId}:${index}`} item={item} many={many} />)}

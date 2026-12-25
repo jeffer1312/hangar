@@ -13,78 +13,17 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use hangar_auto_continue::{Facts, Ledger, Source, StopKind};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{AgentProvider, OpenCaller, Surface};
 use crate::auto_continue::EVENT as CONTINUE_EVENT;
+pub use super::restore_snapshot::{Entry, FILE, Snapshot, Stranded, forget, read};
+pub use super::restore_spec::{resolve_orphan, resolved_for, spec_for_restore};
+use super::restore_snapshot::{closed, write};
 
-pub const FILE: &str = "session-restore.json";
 /// Ausente por mais que isto com o servidor de pé: fechada de propósito.
 pub const ABSENT: f64 = 120.0;
 const EVERY: Duration = Duration::from_secs(30);
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Snapshot {
-    /// Quando o servidor do multiplexador subiu (segundos desde a época), na última vez que o Rust olhou.
-    #[serde(default)]
-    pub mux_started: Option<u64>,
-    /// O pid desse servidor: acha o antigo vivo sem confundir com o de agora nem depender do relógio.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mux_pid: Option<u32>,
-    /// Pela chave do spec.
-    pub sessions: BTreeMap<String, Entry>,
-    /// Servidores antigos vivos fora do alcance, com outro já no socket: as sessões deles ficam à parte, fora
-    /// da contagem de ausência, e voltam a ser restauradas quando ele acabar (`unstrand`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stranded: Vec<Stranded>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Stranded {
-    pub mux_started: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mux_pid: Option<u32>,
-    pub sessions: BTreeMap<String, Entry>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Entry {
-    pub name: String,
-    pub provider: AgentProvider,
-    pub conversation: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transcript: Option<String>,
-    /// O modo de permissão que o Rust viu por último (o Claude troca de modo por teclas, sem regravar o spec).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub missing_since: Option<f64>,
-    /// A unidade do systemd do pane (`tmux-spawn-….scope`): depois que ele morre, o journal dela diz se o
-    /// systemd o derrubou (`fallen`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unit: Option<String>,
-    /// Trabalhando na última fotografia: o reboot pegou o turno no meio.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub turn_open: bool,
-    /// No Claude, a última linha da conversa principal vista com o turno aberto.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_line: Option<String>,
-    /// O convidado com login dono da sessão nesta vida: ela volta com ele, nunca com o dono.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guest: Option<String>,
-}
-
-/// O spec com que a sessão volta: o gravado, com o modo da hora em que caiu. No Codex o modo
-/// é o que a TUI gravou no sidecar (`record::live`); no Claude, o que a fotografia viu.
-pub fn spec_for_restore(home: &Path, key: &str, entry: &Entry) -> Result<super::SessionSpec, &'static str> {
-    let read = if entry.provider == AgentProvider::Codex { super::record::live(home, &entry.name) } else { super::record::read(home, key) };
-    let mut spec = read.map_err(|_| "restore_spec_unreadable")?.filter(|s| s.key == key).ok_or("restore_no_spec")?;
-    if spec.provider == AgentProvider::Claude && let Some(mode) = entry.permission_mode.as_deref().and_then(super::PermissionMode::claude) {
-        spec.permission_mode = Some(mode);
-    }
-    Ok(spec)
-}
 
 /// A conversa que o transcript da lista prova: o id no nome do arquivo (Claude), depois do `_` (Pi, omp),
 /// ou a pasta da sessão (Kimi, `…/<session_id>/agents/main/wire.jsonl`).
@@ -321,48 +260,6 @@ async fn mux_now(program: &std::ffi::OsStr) -> (MuxStart, Option<u64>) {
     (MuxStart::Started(born.unwrap_or_else(sysinfo::System::boot_time)), sessions)
 }
 
-fn path(home: &Path) -> PathBuf { home.join(".hangar").join(FILE) }
-
-/// Ausente = vazia; ilegível também, com aviso: a próxima fotografia a refaz.
-pub fn read(home: &Path) -> Snapshot {
-    match std::fs::read(path(home)) {
-        Ok(raw) => serde_json::from_slice(&raw).unwrap_or_else(|error| {
-            tracing::warn!(code = "session_restore_unreadable", error = &error as &dyn std::error::Error, "fotografia das sessões ilegível; o restore desta subida não tem o que reabrir");
-            Snapshot::default()
-        }),
-        Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(code = "session_restore_unreadable", kind = ?error.kind(), "fotografia das sessões ilegível");
-            }
-            Snapshot::default()
-        }
-    }
-}
-
-fn write(home: &Path, snap: &Snapshot) -> std::io::Result<()> {
-    std::fs::create_dir_all(home.join(".hangar"))?;
-    crate::runtime::queue::atomic_write(&path(home), &serde_json::to_vec_pretty(snap)?)
-}
-
-/// Os nomes fechados de propósito desde a última fotografia: o laço os tira da que ele tem na memória antes
-/// de gravar, sob esta mesma trava, para não regravar a entrada que `forget` acabou de tirar.
-static CLOSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// A sessão fechada de propósito (o `DELETE`) sai da fotografia na hora: não volta no próximo reboot.
-pub fn forget(home: &Path, name: &str) {
-    let mut closed = CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    closed.push(name.to_owned());
-    let mut snap = read(home);
-    let before = snap.clone();
-    drop_names(&mut snap, &[name.to_owned()]);
-    if snap != before && let Err(error) = write(home, &snap) {
-        tracing::warn!(code = "session_restore_unwritten", kind = ?error.kind(), "a sessão fechada ficou na fotografia até o próximo tique");
-    }
-    drop(closed);
-    super::fallen::mark_forgotten(name);
-    super::fallen::remove(home, name);
-}
-
 /// As que ficaram ausentes nesta fotografia sem terem sido fechadas pelo dono: chave e entrada.
 fn vanished(prev: &Snapshot, next: &Snapshot, closed: &[String]) -> Vec<(String, Entry)> {
     next.sessions.iter()
@@ -412,16 +309,21 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
     }
 }
 
-/// Tira da fotografia os nomes fechados desde a última; chamar com `CLOSED` travada.
-fn drop_closed(snap: &mut Snapshot, closed: &mut Vec<String>) {
-    drop_names(snap, closed);
-    closed.clear();
-}
-
-fn drop_names(snap: &mut Snapshot, names: &[String]) {
-    snap.sessions.retain(|_, entry| !names.contains(&entry.name));
-    for old in &mut snap.stranded { old.sessions.retain(|_, entry| !names.contains(&entry.name)); }
-    snap.stranded.retain(|old| !old.sessions.is_empty());
+/// Se o servidor de agora é o da fotografia (no Windows, se a subida já restaurou). Quando não é, as fechadas de
+/// propósito saem dela, na memória e no arquivo, antes de decidir o que reabrir: fechar as últimas sessões acaba
+/// com o servidor do tmux, e elas voltariam como se ele tivesse caído.
+fn same_server(home: &Path, snap: &mut Snapshot, current: MuxStart, windows: Option<bool>) -> bool {
+    let same = if cfg!(windows) { windows == Some(false) } else { matches!(current, MuxStart::Started(at) if snap.mux_started == Some(at)) };
+    if same { return true; }
+    let mut all = closed();
+    let Some(changed) = all.get(home) else { return false };
+    changed.apply(snap);
+    // Sem gravar, as marcas ficam para a próxima passada: o arquivo velho as reabriria depois de um reinício.
+    match write(home, snap) {
+        Ok(()) => { all.remove(home); }
+        Err(error) => tracing::warn!(code = "session_restore_unwritten", kind = ?error.kind(), "fotografia das sessões não gravada"),
+    }
+    false
 }
 
 /// Os nomes que o restore ainda pode reabrir: a varredura de grupos os conta como vivos, senão tiraria os
@@ -555,96 +457,6 @@ fn recorded(home: &Path, key: &str, name: &str) -> (Option<super::SessionSpec>, 
     }
 }
 
-/// A conversa em que a sessão volta: a do Codex mora no sidecar dele (o lançador a atualiza).
-fn restore_conversation(home: &Path, entry: &Entry) -> Option<String> {
-    if entry.provider != AgentProvider::Codex { return entry.conversation.clone(); }
-    let meta = crate::runtime::codex_sidecar::read(&crate::runtime::codex_sidecar::path(&crate::runtime::codex_sidecar::dir(home), &entry.name)).ok()??;
-    meta.get("thread_id").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(str::to_owned).or_else(|| entry.conversation.clone())
-}
-
-/// A abertura que traz a sessão de volta: o spec dela, na conversa em que estava, como a mesma sessão
-/// (grupo, fila e par do nome ficam).
-pub fn resolved_for(home: &Path, server_projects: &Path, key: &str, entry: &Entry) -> Result<super::Resolved, String> {
-    let mut spec = spec_for_restore(home, key, entry)?;
-    if spec.surface != Surface::Terminal { return Err("restore_no_spec".into()); }
-    spec.name = entry.name.clone();
-    let conversation = restore_conversation(home, entry).ok_or("restore_no_conversation")?;
-    if spec.provider == AgentProvider::Claude && !super::claude::transcript(&spec, &conversation, server_projects).is_file() {
-        return Err("restore_transcript_missing".into());
-    }
-    Ok(super::Resolved { spec, warnings: Vec::new(), provider_source: None, initial_prompt: None, remember_provider: false, previous_non_plan: None,
-        resume: Some(conversation), fork: None, restore: true })
-}
-
-pub(super) fn resolve_orphan(home: &Path, projects: &Path, key: &str, entry: &Entry) -> Result<super::Resolved, String> {
-    let mut resolved = resolved_for(home, projects, key, entry)?;
-    // A fotografia de antes da atualização não tem o caminho: no Claude ele sai do spec e da conversa, que o
-    // `resolved_for` já conferiu existir.
-    let derived = (resolved.spec.provider == AgentProvider::Claude).then(|| resolved.resume.as_deref()
-        .map(|conversation| super::claude::transcript(&resolved.spec, conversation, projects).to_string_lossy().into_owned())).flatten();
-    let transcript = entry.transcript.clone().filter(|path| Path::new(path).is_file())
-        .or(derived.filter(|path| Path::new(path).is_file())).ok_or("restore_transcript_missing")?;
-    let transcript = transcript.as_str();
-    match resolved.spec.provider {
-        // O modo da fotografia pode ser velho: vale o último que a própria conversa gravou.
-        AgentProvider::Claude => {
-            let found = last_claude_mode(Path::new(transcript)).unwrap_or_else(|error| {
-                tracing::warn!(code = "restore_mode_unreadable", kind = ?error.kind(), session = %entry.name, "o modo da conversa não foi lido");
-                None
-            });
-            let mode = found.as_deref().and_then(super::PermissionMode::claude).ok_or("restore_permission_unconfirmed")?;
-            resolved.spec.permission_mode = Some(mode);
-        }
-        AgentProvider::Codex => {
-            let path = crate::runtime::codex_sidecar::path(&crate::runtime::codex_sidecar::dir(home), &entry.name);
-            let meta = crate::runtime::codex_sidecar::read(&path).ok().flatten()
-                .filter(|meta| meta.get("key").and_then(serde_json::Value::as_str) == Some(key)
-                    && meta.get(crate::runtime::codex_sidecar::PERMISSION_UNKNOWN).is_none_or(serde_json::Value::is_null)
-                    && meta.get("thread_id").and_then(serde_json::Value::as_str) == resolved.resume.as_deref()
-                    && meta.get("rollout_path").and_then(serde_json::Value::as_str) == Some(transcript))
-                .ok_or("restore_permission_unconfirmed")?;
-            let stored = meta.get("permission_mode").and_then(serde_json::Value::as_str).ok_or("restore_permission_unconfirmed")?;
-            let (turn, _) = crate::runtime::codex_relaunch::rollout_mode(Path::new(transcript)).ok().flatten()
-                .ok_or("restore_permission_unconfirmed")?;
-            if crate::runtime::codex_launch::least(turn, stored) != Some("Ask for approval") {
-                return Err("restore_permission_unconfirmed".into());
-            }
-            resolved.spec.permission_mode = Some(super::PermissionMode::AskForApproval);
-        }
-        AgentProvider::Antigravity | AgentProvider::OpenCode => return Err("restore_permission_unconfirmed".into()),
-        _ => {}
-    }
-    Ok(resolved)
-}
-
-/// O último `permission-mode` que o Claude Code gravou na conversa.
-/// Lido de trás para a frente em blocos: a conversa pode ter centenas de MB e o registro costuma estar no fim.
-fn last_claude_mode(transcript: &Path) -> std::io::Result<Option<String>> {
-    use std::io::{Read, Seek, SeekFrom};
-    const CHUNK: u64 = 256 * 1024;
-    let mut file = std::fs::File::open(transcript)?;
-    let mut end = file.metadata()?.len();
-    let mut tail: Vec<u8> = Vec::new();
-    while end > 0 {
-        let start = end.saturating_sub(CHUNK);
-        let mut chunk = vec![0; (end - start) as usize];
-        file.seek(SeekFrom::Start(start))?;
-        file.read_exact(&mut chunk)?;
-        chunk.extend_from_slice(&tail);
-        // A primeira linha do bloco pode estar cortada: só é lida quando o bloco seguinte a completar.
-        let cut = if start == 0 { 0 } else { chunk.iter().position(|b| *b == b'\n').map_or(chunk.len(), |i| i + 1) };
-        let found = chunk[cut..].split(|b| *b == b'\n').rev().filter(|line| line.windows(17).any(|w| w == b"\"permission-mode\""))
-            .find_map(|line| {
-                let value: serde_json::Value = serde_json::from_slice(line).ok()?;
-                (value["type"] == "permission-mode").then(|| value["permissionMode"].as_str().map(str::to_owned)).flatten()
-            });
-        if found.is_some() { return Ok(found); }
-        tail = chunk[..cut].to_vec();
-        end = start;
-    }
-    Ok(None)
-}
-
 /// Reabre uma sessão pelo spec gravado, na conversa dela; devolve o código da falha.
 async fn reopen(host: &super::server::ServerHost, st: &crate::routes::AppState, key: &str, entry: &Entry, orphan: Option<&super::fallen::Fallen>) -> Result<(), String> {
     let (home, projects) = (super::open::OpenHost::home(host), super::open::OpenHost::server_projects(host));
@@ -759,8 +571,8 @@ pub fn rebooted(mux_started: Option<u64>, boot: u64) -> Option<u64> {
 fn turn_mark(provider: AgentProvider, state: &str, jsonl: Option<&str>) -> (bool, Option<String>) {
     if state != "working" { return (false, None); }
     let last = jsonl.filter(|_| provider == AgentProvider::Claude)
-        .and_then(|j| crate::session_write::limit_switch::file_tail(Path::new(j)))
-        .and_then(|tail| crate::session_write::limit_switch::last_main_line(&tail))
+        .and_then(|j| hangar_limit_switch::file_tail(Path::new(j)))
+        .and_then(|tail| hangar_limit_switch::last_main_line(&tail))
         .and_then(|line| line["uuid"].as_str().map(str::to_owned));
     (true, last)
 }
@@ -783,7 +595,7 @@ fn closes_turn(line: &Value) -> bool {
 /// fim lido (o turno escreveu muito depois dela), decide a última linha da conversa principal.
 fn claude_turn_open(tail: &str, last_line: Option<&str>) -> bool {
     let main: Vec<Value> = tail.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(crate::session_write::limit_switch::is_main_line).collect();
+        .filter(hangar_limit_switch::is_main_line).collect();
     if main.is_empty() { return false; }
     let after = match last_line.and_then(|id| main.iter().rposition(|line| line["uuid"] == id)) {
         Some(at) => &main[at + 1..],
@@ -908,7 +720,7 @@ fn reboot_skip(home: &Path, server_projects: &Path, key: &str, entry: &Entry) ->
     if spec.auto_continue_off { return Some("off"); }
     if entry.provider == AgentProvider::Claude {
         let Some(conversation) = entry.conversation.as_deref() else { return Some("no_conversation") };
-        let tail = crate::session_write::limit_switch::file_tail(&super::claude::transcript(&spec, conversation, server_projects));
+        let tail = hangar_limit_switch::file_tail(&super::claude::transcript(&spec, conversation, server_projects));
         if !tail.is_some_and(|tail| claude_turn_open(&tail, entry.last_line.as_deref())) { return Some("turn_ended"); }
     }
     None
@@ -1079,7 +891,8 @@ pub(crate) async fn restore_one(host: &super::server::ServerHost, st: &crate::ro
         Err(code) => Err(code),
     };
     // Restaurada é o agente de pé: o `new-session` volta antes de o shell soltar o comando.
-    if result.is_ok() && entry.provider != AgentProvider::Codex {
+    // A conversa do OpenCode não mora no pane.
+    if result.is_ok() && !matches!(entry.provider, AgentProvider::Codex | AgentProvider::OpenCode) {
         match agent_up(program, &entry.name, AGENT_WAIT).await {
             Some(true) => {}
             Some(false) => { agent_problem(st, &entry.name, true); result = Err(AGENT_MISSING.into()); }
@@ -1172,7 +985,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
             }
         }
         let discovered=live.is_some();
-        let same = if cfg!(windows) { windows == Some(false) } else { matches!(current, MuxStart::Started(at) if snap.mux_started == Some(at)) };
+        let same = same_server(&home, &mut snap, current, windows);
         // Restaurando no Windows: volta tudo o que não está vivo, como na subida sem servidor.
         let current = if cfg!(windows) && windows == Some(true) { MuxStart::NoServer } else { current };
         hold(&snap, same);
@@ -1208,8 +1021,9 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
                     // O psmux não decide o restore pela hora do servidor; ela fica para dizer depois se a máquina reiniciou.
                     let started = match current { MuxStart::Started(at) if cfg!(windows) => Some(at), _ => snap.mux_started };
                     let mut next = observe(&snap, &alive, now(), started);
-                    let mut closed = CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let fell = vanished(&snap, &next, &closed);
+                    let mut all = closed();
+                    let changed = all.remove(&home).unwrap_or_default();
+                    let fell = vanished(&snap, &next, &changed.names);
                     let gone: Vec<serde_json::Value> = fell.iter().map(|(_, entry)| json!({
                         "evento": "sessao.sumiu", "nivel": "aviso", "sessao": entry.name, "codigo": "session_gone_without_close",
                         "conversa": entry.conversation, "detalhe": "a sessão saiu do multiplexador sem o fechamento pelo Hangar"})).collect();
@@ -1217,7 +1031,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
                     for (key, entry) in fell {
                         tokio::spawn(confirm_fallen(home.clone(), program.clone(), key, entry, vanish_seen()));
                     }
-                    drop_closed(&mut next, &mut closed);
+                    changed.apply(&mut next);
                     if next != snap {
                         if let Err(error) = write(&home, &next) {
                             tracing::warn!(code = "session_restore_unwritten", kind = ?error.kind(), "fotografia das sessões não gravada");
@@ -1312,7 +1126,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
 }
 
 /// A restauração da subida decidiu: libera quem espera e conta a etapa uma vez por vida.
-fn finish(readiness: &crate::startup::Readiness, restored: u64) {
+fn finish(readiness: &hangar_core::startup::Readiness, restored: u64) {
     readiness.finish();
     crate::diag::count_restored(restored);
 }
@@ -1399,6 +1213,22 @@ mod tests {
             name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
             auto_continue_off: false, scheduled_task: None, bench_env: None, bench_isolation: None };
         super::super::record::write(home, &spec).unwrap();
+    }
+
+    /// A mudança de máquina que falhou deixa a do OpenCode sem sidecar: a linha caída a reabre também sem terminal.
+    #[test]
+    fn only_an_opencode_session_comes_back_without_a_terminal() {
+        let home = tempfile::tempdir().unwrap();
+        let resolve = |provider: AgentProvider, key: &str| {
+            recorded(home.path(), key, provider, super::super::PermissionMode::Manual);
+            let mut spec = super::super::record::read(home.path(), key).unwrap().unwrap();
+            spec.surface = Surface::Headless;
+            super::super::record::write(home.path(), &spec).unwrap();
+            resolved_for(home.path(), home.path(), key, &Entry { provider, ..entry("s1", Some("ses_a1")) })
+        };
+        let back = resolve(AgentProvider::OpenCode, &"a".repeat(32)).unwrap();
+        assert_eq!((back.resume.as_deref(), back.restore), (Some("ses_a1"), true));
+        assert_eq!(resolve(AgentProvider::Pi, &"b".repeat(32)).err().as_deref(), Some("restore_no_spec"));
     }
 
     /// Servidor da fotografia vivo: nunca outro por cima. Sem servidor no socket, ele recria o socket; com
@@ -1863,6 +1693,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("tmux");
         crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        let _global = super::super::orphans::GLOBAL.lock().await;
         super::super::orphans::hold_for_test("orfa-sem-vinculo");
         confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("orfa-sem-vinculo", None), vanish_seen()).await;
         assert_eq!(super::super::fallen::get(dir.path(), "orfa-sem-vinculo"), None);
@@ -1898,20 +1729,98 @@ mod tests {
         assert!(first_skip("sk-a", Some("session_restore_no_spec")), "depois de entrar na fotografia");
     }
 
+    use super::super::restore_snapshot::forget_before_stop;
+
+    /// O que o laço faz numa passada com o mesmo servidor.
+    fn drop_closed(home: &Path, memory: &mut Snapshot) { closed().remove(home).unwrap_or_default().apply(memory); }
+
+    /// O fechamento numa home não mexe na fotografia de outra.
+    #[test]
+    fn a_session_closed_in_another_home_leaves_this_snapshot_alone() {
+        let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        forget(other.path(), "mesmo-nome");
+        let saved = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(),
+            sessions: [("k1".into(), entry("mesmo-nome", Some("c1")))].into() };
+        write(dir.path(), &saved).unwrap();
+        same_server(dir.path(), &mut Snapshot::default(), MuxStart::NoServer, Some(true));
+        assert_eq!(read(dir.path()), saved, "nada gravado por cima");
+        let mut memory = saved.clone();
+        drop_closed(dir.path(), &mut memory);
+        assert_eq!(memory, saved);
+        assert!(closed().contains_key(other.path()), "a marca espera o laço da home dela");
+    }
+
+    /// Fechar as últimas sessões acaba com o servidor: elas não voltam, e a que caiu com ele volta.
+    #[test]
+    fn sessions_closed_before_the_server_ended_are_not_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut memory = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(), sessions: [
+            ("k1".into(), entry("fechada-com-o-servidor-1", Some("c1"))), ("k2".into(), entry("fechada-com-o-servidor-2", Some("c2"))),
+            ("k3".into(), entry("caiu-com-o-servidor", Some("c3")))].into() };
+        write(dir.path(), &memory).unwrap();
+        forget(dir.path(), "fechada-com-o-servidor-1");
+        forget(dir.path(), "fechada-com-o-servidor-2");
+        // O laço regravou a cópia dele por cima do `forget`.
+        write(dir.path(), &memory).unwrap();
+        assert!(!same_server(dir.path(), &mut memory, MuxStart::NoServer, Some(true)));
+        let pending = to_restore(&memory, MuxStart::NoServer, &HashSet::new()).unwrap();
+        assert_eq!(pending.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["k3"]);
+        assert_eq!(read(dir.path()), memory, "o arquivo também, para um reinício não as reabrir");
+    }
+
+    /// A parada recusada devolve a sessão à fotografia, a do arquivo e a do laço, que um tique no meio já tinha
+    /// mudado: se o servidor cair logo depois, ela volta. Fechada depois disso, não volta.
+    #[test]
+    fn a_session_that_refused_to_stop_is_still_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut memory = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(),
+            sessions: [("k1".into(), entry("seguiu-viva", Some("c1")))].into() };
+        write(dir.path(), &memory).unwrap();
+        let before = memory.clone();
+        let parting = forget_before_stop(dir.path(), "seguiu-viva");
+        assert!(read(dir.path()).sessions.is_empty(), "marcada, sai do arquivo na hora");
+        drop_closed(dir.path(), &mut memory);
+        assert!(memory.sessions.is_empty(), "o tique a tirou da memória");
+        parting.undo();
+        assert_eq!(read(dir.path()), before);
+        let restored = |memory: &mut Snapshot| {
+            same_server(dir.path(), memory, MuxStart::NoServer, Some(true));
+            to_restore(memory, MuxStart::NoServer, &HashSet::new()).unwrap().len()
+        };
+        assert_eq!(restored(&mut memory), 1);
+        forget_before_stop(dir.path(), "seguiu-viva").undo();
+        forget(dir.path(), "seguiu-viva");
+        assert_eq!(restored(&mut memory), 0);
+    }
+
+    /// Sem ler o arquivo, a devolvida não o regrava: ele ficaria só com ela.
+    #[test]
+    fn a_refused_stop_leaves_an_unreadable_snapshot_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut memory = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(),
+            sessions: [("k1".into(), entry("ficou-1", Some("c1"))), ("k2".into(), entry("ficou-2", Some("c2")))].into() };
+        write(dir.path(), &memory).unwrap();
+        let parting = forget_before_stop(dir.path(), "ficou-1");
+        let file = dir.path().join(".hangar").join(FILE);
+        std::fs::write(&file, "{").unwrap();
+        parting.undo();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+        let before = memory.clone();
+        drop_closed(dir.path(), &mut memory);
+        assert_eq!(memory, before, "o laço a tem, e regrava o arquivo inteiro");
+    }
+
     #[test]
     fn a_session_closed_on_purpose_leaves_the_snapshot_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        // Nomes só deste teste: `CLOSED` é do processo, e o `forget` de outro teste com o mesmo nome a tiraria daqui.
         let snap = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(),
             sessions: [("k1".into(), entry("fechada-agora", Some("c1"))), ("k2".into(), entry("segue-aberta", Some("c2")))].into() };
         write(dir.path(), &snap).unwrap();
         forget(dir.path(), "fechada-agora");
         assert_eq!(read(dir.path()).sessions.keys().collect::<Vec<_>>(), ["k2"], "o arquivo, já");
         let mut memory = snap.clone();
-        let mut closed = CLOSED.lock().unwrap();
-        drop_closed(&mut memory, &mut closed);
+        drop_closed(dir.path(), &mut memory);
         assert!(!memory.sessions.contains_key("k1") && memory.sessions.contains_key("k2"), "a do laço também, antes de gravar");
-        assert!(closed.is_empty());
     }
 
     #[test]

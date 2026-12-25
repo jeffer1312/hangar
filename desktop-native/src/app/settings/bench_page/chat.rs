@@ -89,8 +89,9 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Esc com a conversa ou a tarefa aberta ao lado: fecha só ela, a página fica.
+    /// Esc ditando o pedido cancela a gravação; com a conversa ou a tarefa aberta ao lado, fecha só ela. A página fica.
     pub(in crate::app) fn bench_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(field) = self.bench_ask_field() && self.cancel_field_dictation(&field, cx) { return true; }
         let server = self.active_key();
         if !self.bench_page_open() || !self.settings_ui.bench.close_side(&server) { return false; }
         cx.notify();
@@ -185,35 +186,44 @@ impl Hangar {
             body = body.child(note(error.clone())).child(div().flex().child(press("bench-chat-retry", Look::Plain).child(tr("retry"))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_bench_chat(agent.clone(), cx)))));
         } else {
-            let prompt = chat.events.iter().find(|e| e.kind == "user_msg").and_then(|e| e.text.clone());
-            if let Some(prompt) = prompt {
-                let open = chat.prompt_open;
-                body = body.child(div().flex().flex_col()
-                    .child(fold_row("bench-chat-prompt", tr("bench_chat_prompt"), None, open).on_click(cx.listener(|this, _, _, cx| {
-                        let chat = &mut this.settings_ui.bench.chat;
-                        chat.prompt_open = !chat.prompt_open;
-                        cx.notify();
-                    })))
-                    .when(open, |el| el.child(div().px(px(12.)).py(px(10.)).rounded(px(10.)).bg(theme::inset()).text_size(px(13.)).flex().flex_col().gap(px(8.))
-                        .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(tr("bench_chat_prompt_note"))).child(markdown_block("bench-chat-prompt-text".into(), prompt)))));
-            }
-            for piece in &chat.pieces[chat.pieces.len().saturating_sub(SHOWN)..] {
-                body = body.child(match piece {
-                    Piece::Said(ix) => div().text_size(px(13.5)).child(markdown_block(format!("bench-chat-{}-{ix}", chat.session.as_deref().unwrap_or_default()), chat.events[*ix].text.clone().unwrap_or_default())),
-                    Piece::Tools(tools) => tools_line(&chat.events, tools),
-                });
-            }
+            let prefix = format!("bench-chat-{}", chat.session.as_deref().unwrap_or_default());
             // A releitura que falha com a conversa na tela tenta de novo sozinha: a falha fica no log.
-            body = body.child(div().flex().items_center().gap(px(8.)).text_size(px(12.5)).text_color(theme::muted())
+            body = body.children(prompt_fold("bench-chat-prompt", &chat.events, Some("bench_chat_prompt_note"), chat.prompt_open, |this| {
+                let chat = &mut this.settings_ui.bench.chat;
+                chat.prompt_open = !chat.prompt_open;
+            }, cx)).children(chat.pieces[chat.pieces.len().saturating_sub(SHOWN)..].iter().map(|piece| piece_view(&prefix, &chat.events, piece))).child(div().flex().items_center().gap(px(8.)).text_size(px(12.5)).text_color(theme::muted())
                 .child(chrome::Spinner::new("bench-chat-working", IconName::LoaderCircle, px(14.), theme::muted())).child(tr("bench_chat_working")));
         }
-        let panel = div().relative().occlude().w(px(ASIDE_WIDTH)).max_w_full().flex_shrink_0().h_full().flex().flex_col().border_l_1().border_color(theme::border()).bg(theme::settings_panel())
-            .child(head)
-            .child(div().id("bench-chat").flex_1().min_h_0().overflow_y_scroll().track_scroll(&chat.scroll).child(body))
-            .child(div().px(px(20.)).py(px(12.)).border_t_1().border_color(theme::border()).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(tr("bench_chat_read_only")));
-        let dim = div().id("bench-chat-dim").absolute().top_0().left_0().size_full().occlude().bg(gpui::black().opacity(0.45))
-            .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.chat.close(); cx.notify(); }));
-        Some(div().absolute().top_0().left_0().size_full().flex().justify_end().child(dim).child(panel).into_any_element())
+        Some(chat_panel("bench-chat", head, body, tr("bench_chat_read_only"), &chat.scroll, |this| this.settings_ui.bench.chat.close(), cx))
+    }
+}
+
+/// O painel de uma conversa só de leitura, por cima da página; o clique fora dele fecha.
+pub(super) fn chat_panel(id: &'static str, head: Div, body: Div, foot: String, scroll: &ScrollHandle, close: fn(&mut Hangar), cx: &mut Context<Hangar>) -> AnyElement {
+    let panel = div().relative().occlude().w(px(ASIDE_WIDTH)).max_w_full().flex_shrink_0().h_full().flex().flex_col().border_l_1().border_color(theme::border()).bg(theme::settings_panel())
+        .child(head)
+        .child(div().id(id).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).child(body))
+        .child(div().px(px(20.)).py(px(12.)).border_t_1().border_color(theme::border()).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(foot));
+    let dim = div().id(SharedString::from(format!("{id}-dim"))).absolute().top_0().left_0().size_full().occlude().bg(gpui::black().opacity(0.45))
+        .on_click(cx.listener(move |this, _, _, cx| { close(this); cx.notify(); }));
+    div().absolute().top_0().left_0().size_full().flex().justify_end().child(dim).child(panel).into_any_element()
+}
+
+/// O pedido que abriu a conversa, recolhido; o texto só se copia aberto. `note`: a chave da frase em cima dele.
+pub(super) fn prompt_fold(id: &'static str, events: &[ChatEvent], note: Option<&str>, open: bool, toggle: fn(&mut Hangar), cx: &mut Context<Hangar>) -> Option<Div> {
+    let prompt = events.iter().find(|event| event.kind == "user_msg")?.text.as_deref()?;
+    Some(div().flex().flex_col()
+        .child(fold_row(id, tr("bench_chat_prompt"), None, open).on_click(cx.listener(move |this, _, _, cx| { toggle(this); cx.notify(); })))
+        .when(open, |el| el.child(div().px(px(12.)).py(px(10.)).rounded(px(10.)).bg(theme::inset()).text_size(px(13.))
+            .when_some(note, |el, note| el.flex().flex_col().gap(px(8.)).child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(tr(note))))
+            .child(markdown_block(format!("{id}-text"), prompt.to_owned())))))
+}
+
+/// Um trecho da conversa: a mensagem ou a linha das ferramentas. `prefix` separa os de uma conversa dos de outra.
+pub(super) fn piece_view(prefix: &str, events: &[ChatEvent], piece: &Piece) -> Div {
+    match piece {
+        Piece::Said(ix) => div().text_size(px(13.5)).child(markdown_block(format!("{prefix}-{ix}"), events[*ix].text.clone().unwrap_or_default())),
+        Piece::Tools(tools) => tools_line(events, tools),
     }
 }
 

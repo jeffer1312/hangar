@@ -6,4 +6,9 @@ publish = false
 
 [dependencies]
 hangar-core.workspace = true
+hangar-package = { path = "../hangar-package" }
 serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

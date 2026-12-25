@@ -18,6 +18,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use base64::Engine;
+#[cfg(test)]
+use hangar_harness_hooks::program::replace_aside;
+pub(super) use hangar_harness_hooks::program::{launcher_path, write_launcher};
 use hangar_package::Manifest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -432,47 +435,6 @@ fn rewrite(m: &Machine<'_>, record: &mut Record, path: &Path, new: &[u8]) -> Res
     // Registrado antes: se a escrita cair no meio, a volta repõe o original.
     push(m, record, Done::File { path: path.to_path_buf(), original: original.as_deref().map(b64) })?;
     crate::runtime::queue::atomic_write(path, new).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// `~/.hangar/bin/hangar-launcher`: o lançador estável que a unit e as tarefas chamam.
-pub(crate) fn launcher_path(home: &Path, windows: bool) -> PathBuf {
-    home.join(".hangar").join("bin").join(if windows { "hangar-launcher.exe" } else { "hangar-launcher" })
-}
-
-/// Nome temporário próprio de cada escrita, ao lado do alvo: duas escritas ao mesmo tempo (a subida e
-/// o instalador) não gravam no mesmo arquivo nem renomeiam o pela metade da outra.
-pub(crate) fn temp_path(target: &Path) -> PathBuf {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    target.with_file_name(format!(".{name}.{}-{nanos}-{seq}.new", std::process::id()))
-}
-
-/// Copia o lançador com nome temporário e `rename`: um lançador pela metade nunca tem o nome final.
-pub(crate) fn write_launcher(source: &Path, launcher: &Path) -> Result<(), String> {
-    let bytes = std::fs::read(source).map_err(|e| format!("não consegui ler o lançador {}: {e}", source.display()))?;
-    let tmp = temp_path(launcher);
-    std::fs::write(&tmp, &bytes).and_then(|()| {
-        #[cfg(unix)]
-        { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?; }
-        std::fs::rename(&tmp, launcher).or_else(|error| {
-            if !cfg!(windows) || !launcher.exists() { return Err(error); }
-            replace_aside(&tmp, launcher, &mut |from, to| std::fs::rename(from, to))
-        })
-    }).map_err(|e| { let _ = std::fs::remove_file(&tmp); format!("não consegui gravar o lançador {}: {e}", launcher.display()) })
-}
-
-/// No Windows o lançador em execução não pode ser substituído, mas pode mudar de nome: ele vai para
-/// `.old` e o novo entra. Se o novo não entra, o de antes volta ao nome: a tarefa nunca fica sem lançador.
-pub(super) fn replace_aside(tmp: &Path, target: &Path, rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
-    let aside = target.with_extension("old");
-    let _ = std::fs::remove_file(&aside);
-    rename(target, &aside)?;
-    rename(tmp, target).map_err(|error| match rename(&aside, target) {
-        Ok(()) => error,
-        Err(back) => std::io::Error::other(format!("{error}; e o lançador anterior não voltou de {}: {back}", aside.display())),
-    })
 }
 
 /// Renova o lançador estável com o `hangar-server` da versão `version`. Máquina sem o lançador
@@ -1026,11 +988,11 @@ impl Fetcher for ReleaseFetcher {
             let manifest = Manifest::parse(&std::fs::read(dir.join(hangar_package::MANIFEST_FILE)).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
             let mut notes = Vec::new();
-            // Escolha ilegível: a tela fica ligada (o padrão), e a leitura que falhou fica na nota.
+            // Escolha ilegível: a tela fica desligada (o padrão), e a leitura que falhou fica na nota.
             let web_ui = crate::ui::enabled(&self.home).unwrap_or_else(|e| {
-                tracing::warn!(code = "update_web_ui_unreadable", "migrate: escolha da tela web ilegível, segue ligada: {e}");
-                notes.push(format!("a escolha da tela web (~/.hangar/web-ui.json) está ilegível ({e}); a tela segue ligada"));
-                true
+                tracing::warn!(code = "update_web_ui_unreadable", "migrate: escolha da tela web ilegível, fica desligada: {e}");
+                notes.push(format!("a escolha da tela web (~/.hangar/web-ui.json) está ilegível ({e}); a tela fica desligada"));
+                false
             });
             if let Some(key) = manifest.dist_key.as_deref() && web_ui
                 && let Err(e) = crate::ui::fetch(key, &layout.hangar.join("ui")).await {

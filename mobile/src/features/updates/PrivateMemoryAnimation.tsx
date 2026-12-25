@@ -30,7 +30,11 @@ export function TeamDecisionAnimation({ width }: { width: number }) {
   return <MemoryPreview width={width} semantic={false} team />;
 }
 
-function MemoryPreview({ width, semantic, firstPrompt, sync, team }: { width: number; semantic: boolean; firstPrompt?: boolean; sync?: boolean; team?: boolean }) {
+export function MemoryHabitsAnimation({ width }: { width: number }) {
+  return <MemoryPreview width={width} semantic={false} habits />;
+}
+
+function MemoryPreview({ width, semantic, firstPrompt, sync, team, habits }: { width: number; semantic: boolean; habits?: boolean; firstPrompt?: boolean; sync?: boolean; team?: boolean }) {
   const stage = useRef<View>(null);
   const { height } = useWindowDimensions();
   const paused = useContext(WorkingMarkPaused);
@@ -53,7 +57,12 @@ function MemoryPreview({ width, semantic, firstPrompt, sync, team }: { width: nu
   const enabled = useScriptStep(steps, 6, 5, still) >= steps[0];
   return (
     <View ref={stage} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ width, minHeight: 175 }}>
-      {team ? <MachineGroup>
+      {habits ? <MachineGroup>
+        <Animated.View key={String(enabled)} entering={still ? undefined : FadeIn.duration(220)}>
+          <PlainRow title={m.memory_habits_example()} description={enabled ? m.mobile_memory_habits_active() : m.mobile_memory_habits_watching()} />
+          <MachineRow title={m.mobile_memory_habits_confidence({ n: enabled ? '70%' : '50%' })} />
+        </Animated.View>
+      </MachineGroup> : team ? <MachineGroup>
         <Animated.View key={String(enabled)} entering={still ? undefined : FadeIn.duration(220)}>
           <PlainRow title={enabled ? m.memory_team_review() : m.memory_team_draft()} description={m.memory_team_example()} />
           <MachineRow title={enabled ? m.memory_team_publish() : m.memory_team_preview()} action />

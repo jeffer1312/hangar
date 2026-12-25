@@ -1,7 +1,7 @@
 # Como usar o hangar
 
-Guia de uso ponta-a-ponta: instalar, conectar o celular (LAN, Hangar Connect ou Tailscale), instalar
-como PWA e operar o chat. Site: [hangar.dev.br](https://hangar.dev.br). Pra arquitetura ver o
+Guia de uso ponta-a-ponta: instalar, conectar o celular (LAN, Hangar Connect ou Tailscale) e operar
+o chat, pelo app do computador e pelo do celular. Site: [hangar.dev.br](https://hangar.dev.br). Pra arquitetura ver o
 [README](../README.md).
 
 > **Modelo:** ferramenta pessoal, single-user, **LAN/VPN-only**. Roda o `claude` **como
@@ -55,7 +55,7 @@ Outra pasta de destino, ou flags do `install.sh`, vão **depois de `-s --`** (so
 esse separador que impede o próprio bash de comê-las):
 
 ```bash
-curl -fsSL …/bootstrap.sh | bash -s -- --dev ~/apps/hangar --no-frontend
+curl -fsSL …/bootstrap.sh | bash -s -- --dev ~/apps/hangar --no-services
 curl -fsSL …/bootstrap.sh | bash -s -- --check      # só confere uma instalação existente e sai
 ```
 
@@ -105,7 +105,7 @@ segue; no fim, a lista diz o que ficou e como resolver.
 O instalador baixa também o app de desktop nativo da sua plataforma (release `native-latest`);
 no Windows ele cria o atalho **Hangar** (para o `Hangar.exe`) no Menu Iniciar e na Área de
 Trabalho, e no Linux o lançador "Hangar". Sem app para a máquina, ou se o download falhar, a
-instalação segue e o Hangar abre no navegador.
+instalação segue: o servidor fica de pé, e você entra nele pelo app do celular ou pelo de outro computador.
 No Windows, pode usar PowerShell comum ou **Executar como administrador**. A instalação elevada
 configura backend e atualização para usar administrador. A comum pede UAC só para o que
 precisar (firewall, Modo Desenvolvedor). Uma instalação elevada também exige PowerShell elevado
@@ -206,9 +206,9 @@ fora da `main` ou serve a tela pelo `vite`. Depois, para editar o código de uma
 Para voltar tudo ao checkout: `hangar-server migrate-package --undo` (o checkout nunca é apagado).
 
 **Tela web neste servidor** (nas configurações do servidor, no app nativo e no app do celular)
-liga ou desliga a página do Hangar no navegador por esta máquina. Vem ligada. Desligada, o
-navegador e o PWA deixam de abrir por ela e a atualização não baixa os arquivos da tela; o app
-nativo e o do celular continuam funcionando.
+liga a página antiga do Hangar no navegador por esta máquina. Vem desligada, e a atualização não
+baixa os arquivos dela: o uso é pelo app do computador e pelo do celular. Ligar baixa os arquivos na
+hora; sem rede, a tela continua desligada e o app mostra o motivo.
 
 ## 2. Subir na mão
 
@@ -226,20 +226,13 @@ ao tmux dela; a conversa aparece imediatamente no app. `command codex` ignora o 
 Cores erradas (teal/pink) no tmux? Fix em [tmux-truecolor-setup.md](tmux-truecolor-setup.md).
 Sobreviver a reboot/OOM? `./scripts/tmux-persist-setup.sh` ([doc](tmux-persistence-setup.md)).
 
-**b) Tela do app** (PWA), buildada uma vez, na raiz do repositório:
-```bash
-npm ci --workspace=@hangar/core --workspace=frontend
-npm run build -w frontend          # gera frontend/dist, servido pelo próprio backend
-```
-
-**c) Backend** (porta 8765):
+**b) Backend** (porta 8765):
 ```bash
 cd backend
 CP_AUTH_TOKEN=$(openssl rand -hex 24) CP_LAN_BIND_IP=auto ../scripts/hangar-server-command
 ```
 A porta 8765 é do `hangar-server` (Rust), que lê o `backend/.env` sozinho. Sem o binário (o
-instalador baixa da release `server-latest`; no checkout, `crates/target/release`), nada sobe. A tela vem do `frontend/dist`; quem
-mexe no front pode usar `npm --prefix frontend run dev` (Vite) no lugar do build.
+instalador baixa da release `server-latest`; no checkout, `crates/target/release`), nada sobe.
 
 No boot ele imprime um **QR** (URL + token) pra parear o celular. Variáveis (prefixo `CP_`,
 ou em `backend/.env`):
@@ -249,7 +242,6 @@ ou em `backend/.env`):
 | `CP_AUTH_TOKEN` | `change-me` | senha que protege TODA rota. Gere um forte. |
 | `CP_LAN_BIND_IP` | `127.0.0.1` | `auto` = detecta o IP da LAN (pro celular alcançar). IP fixo também vale. |
 | `CP_PORT` | `8765` | porta do backend |
-| `CP_FRONT_PORT` | — | porta onde o PWA é servido (entra no QR). Vazio = o próprio backend, que serve o `frontend/dist` na raiz. Só quem mantém um `vite preview` separado grava `5173` aqui. |
 | `CP_PUBLIC_URL` | — | sobrescreve a URL base do QR (ex: hostname Tailscale) |
 | `CP_TERM_ORIGINS` | — | origens EXTRAS de onde o convidado com login pode abrir o terminal (csv). O dono não precisa: o acesso dele (`?token=`) abre o terminal de qualquer endereço. Vale quando o convidado usa um app servido de um host que não é este backend, nem a `CP_PUBLIC_URL`, nem um peer. |
 | `CP_SCAN_ROOTS` | — | pastas que o seletor "Nova sessão" pode listar (csv) |
@@ -261,7 +253,7 @@ ou em `backend/.env`):
 
 ### Opção A — LAN (mesma Wi-Fi)
 1. `CP_LAN_BIND_IP=auto` no backend.
-2. Escaneie o **QR** do terminal (ou abra `http://<ip-da-lan>:8765`).
+2. No app do celular, toque em **Escanear QR** e leia o **QR** do terminal (ou digite `http://<ip-da-lan>:8765` e o token).
 3. URL + token preenchem sozinhos → conectado.
 
 ### Opção B — Hangar Connect (de qualquer lugar, pela conta)
@@ -290,13 +282,13 @@ e entre com Google/GitHub/Microsoft/e-mail. Cria seu **tailnet** (sua rede priva
   DNS do tailnet vão pra um *ledger público* (Let's Encrypt). Cada máquina ganha um nome
   `<maquina>.<tailnet>.ts.net`.
 
-**4. Expor o PWA** (rode no PC, na pasta do projeto):
+**4. Publicar o servidor no tailnet** (rode no PC, na pasta do projeto):
 ```bash
-tailscale serve --bg 8765      # publica o backend (tela + API) em https://<maquina>.<tailnet>.ts.net
+tailscale serve --bg 8765      # publica o servidor em https://<maquina>.<tailnet>.ts.net
 tailscale serve status         # mostra a URL exata
 ```
-**5. No celular** (com Tailscale ligado) abra `https://<maquina>.<tailnet>.ts.net` → cadeado
-válido (Let's Encrypt) → escaneie o QR / preencha o token → **Adicionar à Tela de Início** (PWA).
+**5. No celular** (com Tailscale ligado) abra o app do Hangar e escaneie o QR, ou digite
+`https://<maquina>.<tailnet>.ts.net` e o token.
 
 > Fonte: [Tailscale — Set up HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates)
 > · [tailscale serve](https://tailscale.com/docs/reference/tailscale-cli/serve). NÃO publique a
@@ -308,9 +300,9 @@ válido (Let's Encrypt) → escaneie o QR / preencha o token → **Adicionar à 
 > header **e** via `?token=` (porque `EventSource`/`<img>` não mandam header). CORS já liberado
 > (token-gated, sem cookies cross-site).
 
-### Instalar como PWA (tela cheia)
-- **iOS (Safari):** Compartilhar → **Adicionar à Tela de Início**. Abre standalone (sem barra do Safari).
-- **Android (Chrome):** menu → **Instalar app**.
+### Instalar o app do celular
+- **iPhone:** [App Store](https://apps.apple.com/app/id6843352272).
+- **Android:** no app do computador, abra **Configurações › Instalar no celular** e leia o QR.
 
 ## 4. Operar o chat
 
@@ -396,7 +388,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   um arquivo de áudio. O texto aparece ao final, sem transcrição em tempo real. **Enviar encerra
   a gravação**, espera a transcrição e a organização do texto e envia uma mensagem com o texto
   digitado e os anexos. Isso vale para texto, imagem, arquivo ou apenas ditado, no desktop nativo
-  e no PWA do celular. Se a transcrição falhar, o rascunho e os anexos continuam disponíveis.
+  e no app do celular. Se a transcrição falhar, o rascunho e os anexos continuam disponíveis.
   Configure em
   **Configurações → Voz → Transcrição**: a **Chave da transcrição** e, em **Usar outro serviço de
   transcrição**, endpoint e modelo. Endpoint e modelo vazios usam Groq e `whisper-large-v3`;
@@ -430,7 +422,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   invenção e perda de conteúdo. Frase com menos de cinco palavras ou começando com `/` é preservada.
   Falha de serviço, modelo indisponível ou saída recusada conserva o cru com aviso, sem recorrer a
   outra conta. Os botões de versão permitem recuperar **Cru** e mudar o estilo sem repetir o STT.
-  Áudio anexado como arquivo continua sem organização. No celular (PWA e app), a escolha de estilo
+  Áudio anexado como arquivo continua sem organização. No celular, a escolha de estilo
   só aparece com a organização ligada no servidor; desligada, o campo avisa que o texto vai cru.
 - **Referência de grafia opcional:** com organização ligada, **Usar as três últimas mensagens**
   envia somente texto de usuário e assistente da conversa de destino, em ordem, limitado a 2.000
@@ -444,7 +436,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   desse servidor.
   - **No PC (app nativo):** a pílula da voz fica na barra de cima. Ela atende também os pedidos de
     tela (trocar de sessão, ler a tela, clicar, abrir telas do Hangar).
-  - **No celular (PWA):** o botão de microfone **Voz ao vivo** aparece no topo da lista de sessões e
+  - **No celular (app):** o botão de microfone **Voz ao vivo** aparece no topo da lista de sessões e
     da conversa quando o servidor ativo tem a voz disponível. Um toque começa a conversa nesse servidor;
     com ela aberta, outro toque abre o painel (silenciar, modo **Direto**/**Planejar**, ajustes,
     **Servidor da voz**, **Encerrar**). No celular a voz só troca de sessão; ler a tela e clicar
@@ -516,7 +508,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   mostra **⏳ N na fila · mandar agora**; tocar manda o `ctrl-s` do Kimi e a fila **inteira** entra no
   turno em curso, sem esperar. Não tocar = espera, como sempre.
 - **Painel "Na fila" (Claude e Codex):** mensagem mandada com a sessão trabalhando espera no
-  Hangar, num painel acima do campo de mensagem (app nativo, PWA no celular e app), na ordem de entrega; ela
+  Hangar, num painel acima do campo de mensagem (app nativo e app do celular), na ordem de entrega; ela
   sai sozinha quando o agente para. Em Claude e Codex, com ou sem terminal, as mensagens comuns
   que já esperam são reunidas num único prompt, com uma quebra de linha entre elas. Mensagens
   que chegarem depois da reserva esperam o próximo turno. Recados de sessões, comandos e respostas
@@ -545,7 +537,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   ocupa a primeira linha existente, tanto no Claude quanto no Codex.
 - **Citar trecho da resposta:** selecione um trecho de uma resposta já terminada do agente e
   toque em **Citar** (no app nativo, o botão aparece junto da seleção e também no menu de contexto
-  da mensagem; no PWA do celular, rente ao campo de mensagem; no app do celular, no menu da
+  da mensagem; no app do celular, no menu da
   seleção). Abre **Responder ao trecho**, com o trecho e um campo para a sua resposta ou
   comentário. **Comentar e continuar** (Enter) guarda a citação acima do campo de mensagem e deixa
   a conversa onde estava, para citar o próximo trecho; **Finalizar** (Ctrl+Enter) guarda, leva ao
@@ -563,23 +555,25 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   marcado com hairline). Vira a mensagem final (markdown limpo: tabelas, listas, código) quando fecha.
 - **Estado:** spinner com o label do Claude (`Forging…`), firme (com debounce anti-flicker).
 - **Diagramas Mermaid:** um bloco ` ```mermaid ` de resposta terminada aparece desenhado, no tema
-  do app (no app nativo, no PWA do celular e no app do celular). Enquanto a resposta chega, fica como
+  do app (no app nativo e no do celular). Enquanto a resposta chega, fica como
   código. Diagrama com erro mostra a mensagem do Mermaid e o código. Tocar abre em tela cheia com
   zoom; copiar a mensagem e a busca continuam usando o texto do diagrama. O desenho é feito pelo
   servidor do Hangar, com o Chromium que ele já usa para as páginas da conversa e sem acesso à rede;
   sem Chromium no servidor, o diagrama fica como código com o aviso e **Tentar de novo**.
 - **Atividade / Workflows:** ícone de atividade no topo (pulsa quando há workflow/agente rodando) →
   abre o painel: tarefas + workflows → fases/agentes → prompt+resultado de cada agente (3 níveis).
+  No app do celular, cada subagente mostra a ação de agora e há quanto tempo trabalha; quem termina passa para
+  **Terminados** com o começo da resposta. Tocar abre a resposta, o pedido e as etapas numa linha do tempo, com filtro
+  por ferramenta; arrastar da borda esquerda volta para a lista.
 - **Interromper:** botão **⏹ stop** (manda `Esc`).
-- **Pele Terminal** (no nativo, **Aparência → Chamadas de ferramenta → Terminal**; no web, a pele
-  Terminal): fica parecida com o Claude Code. O texto do agente abre com uma bolinha e cada chamada
+- **Pele Terminal** (no nativo, **Aparência → Chamadas de ferramenta → Terminal**): fica parecida com o Claude Code. O texto do agente abre com uma bolinha e cada chamada
   com a bolinha do estado dela (cor de destaque rodando, verde concluída, vermelha com erro); edição
   aparece como **Update** e ferramenta de MCP como `servidor - ferramenta (MCP)`, e as chamadas dos
   servidores criados por plugin ficam à vista, fora da dobra. Enquanto o modelo pensa, a linha
   mostra o cérebro e **Pensando** com um brilho que percorre o texto (parado com movimento
   reduzido); o raciocínio terminado também abre com o cérebro, em todas as peles.
 - **Página em tela cheia:** a página HTML que o agente mostra na conversa tem o botão de tela cheia
-  (no nativo e na PWA do celular; no app, abre numa tela própria). O diálogo tem zoom de 50% a 200%
+  (no app do celular, abre numa tela própria). O diálogo tem zoom de 50% a 200%
   pelos botões, **Ctrl+roda** ou **Ctrl+=/-/0** (no app, pinça); a página continua viva e
   clicável no zoom escolhido. **Esc** fecha.
 
@@ -654,7 +648,7 @@ um servidor "Convite · <você>", e pode tudo ali: conversar, trocar modelo e pe
 - **Pré-requisitos, uma vez só:** `sudo tailscale set --operator=$USER` (só no Linux; o `install.sh`
   já roda) e o Funnel liberado na política da tailnet. Quando falta algo, o diálogo mostra dois botões:
   **"Autorizar"** (app nativo no Linux, com o servidor desta máquina) pede a sua senha e libera o
-  operador; no web o comando aparece com "Copiar". **"Liberar no Tailscale"** abre a página do
+  operador; nos outros casos o comando aparece com "Copiar". **"Liberar no Tailscale"** abre a página do
   Tailscale que libera o Funnel e fica conferindo por 5 min: liberou, o aviso some e o "Gerar link de
   convite" volta.
 - **Compartilhar:** menu da sessão → "Compartilhar sessão" → "Gerar link de convite". Enquanto o
@@ -664,10 +658,9 @@ um servidor "Convite · <você>", e pode tudo ali: conversar, trocar modelo e pe
   Compartilhar precisa do servidor Rust do Hangar rodando na máquina: sem ele a porta do convite
   fica fechada e o diálogo avisa.
   Na mesma rede, sem Tailscale: "Gerar link local" dá `http://<ip-da-rede>:8766/convite/<código>`,
-  que só abre de quem está naquela rede (a máquina precisa de `CP_LAN_BIND_IP=0.0.0.0`). No PWA
-  aberto por `https` o navegador bloqueia o link `http`; use o app nativo ou o desktop.
+  que só abre de quem está naquela rede (a máquina precisa de `CP_LAN_BIND_IP=0.0.0.0`).
 - **Receber:** no app nativo, clique no link (ou "Entrar em sessão compartilhada" na página
-  Servidores e cole). No web/PWA, Configurações → Servidores → "Colar convite". No Linux, abrir o app pelo `hangar://`
+  Servidores e cole). No Linux, abrir o app pelo `hangar://`
   depende da versão nativa nova (o `install-linux.sh` do pacote registra o esquema); no Windows o
   registro vem do `.ps1` do repositório.
 - **Encerrar:** "Revogar" num aparelho, "Encerrar todos", ou fechar a sessão. Conexões abertas caem
@@ -688,7 +681,7 @@ sessão do outro dentro do próprio grupo. Usa os mesmos pré-requisitos do comp
   **"Ver e mandar recado"** (lê a conversa e manda recados) ou **"Acesso completo"** (escreve nas
   sessões do grupo, inclusive o terminal desta máquina). O link
   `…ts.net:8443/par/…` só aparece depois de conferido pela internet, como no compartilhamento.
-- **Aceitar:** "Parear por convite…" no menu da sessão (ou em Máquinas, no PWA e no app; no nativo,
+- **Aceitar:** "Parear por convite…" no menu da sessão (ou em Máquinas, no app do celular; no nativo,
   basta clicar no link), cole o link, escolha a sua sessão e o acesso que VOCÊ dá. O aviso diz o que a outra pessoa te
   deu. Nos dois lados, a sessão de fora aparece dentro do grupo, marcada "de <dono>", com o
   cabeçalho `sua-sessão ↔ apelido::sessão (dono)`.
@@ -787,23 +780,55 @@ O Hangar não lê o login do Google, não consulta cota e não troca de conta so
 
 ### OpenCode
 
-Com o OpenCode 2 instalado (`opencode --version`), escolha **OpenCode** ao criar a sessão, a pasta e, se quiser, o
-modelo e o esforço. Sem modelo, vale o padrão do próprio OpenCode. O Hangar não instala nem atualiza o OpenCode, e a
-versão 1 não serve. Os provedores e as chaves continuam os que você configurou nele.
+O Hangar usa o OpenCode 2; a versão 1 não serve. Se ele não está no computador, **Configurações → Agentes** tem o botão
+**Instalar**, que roda `npm install -g @opencode/cli`. A versão 2 converte as conversas da 1, então o Hangar guarda antes uma
+cópia dos dados numa pasta `opencode-hangar-backup-N` ao lado da original, em `~/.local/share` ou no `XDG_DATA_HOME` que
+você definiu (a saída do instalador diz qual; ele nunca a apaga). Com a versão 1 instalada, remova-a primeiro (`npm uninstall -g opencode-ai`, se veio do npm) e recarregue a tela.
+O Hangar não atualiza o OpenCode sozinho.
+
+Com ele instalado, escolha **OpenCode** ao criar a sessão, a pasta e, se quiser, o modelo e o esforço. Sem modelo, vale o
+padrão do próprio OpenCode. A lista agrupa os modelos pelo provedor, a busca acha pelos dois, e a estrela põe o modelo em
+**Favoritos**, no topo. Os favoritos ficam no aparelho em que você os marcou. **Grátis** é o modelo que o próprio OpenCode
+oferece sem custo.
+
+Para ligar um provedor, abra **Configurações → Contas**: no computador, **Adicionar conta… → Provedor para o OpenCode**; no
+celular, **+ Provedor do OpenCode**. A lista e as formas de entrar (chave ou login) vêm do OpenCode instalado no servidor. A
+chave fica guardada nele, e o Hangar não guarda cópia. O que já está ligado aparece na lista de contas, em **Outros**, com
+**Trocar chave** e **Desconectar**; o que vem de variável de ambiente do servidor só se tira de lá. O OpenCode Go só entra na
+lista com uma chave própria dele guardada no OpenCode; ligado só pela variável de ambiente, ele não aparece. Quem prefere o
+terminal continua podendo usar `/connect` no próprio OpenCode.
 
 A conversa abre no chat, com as ferramentas, os pedidos de permissão e as perguntas em cartão. Abra **com terminal** para
 ter também a tela do OpenCode; abrir ou fechar o terminal depois não interrompe a conversa, e o que você digita num lado
 aparece no outro. **Permitir sempre** vale para o projeto inteiro no OpenCode, não só para aquela conversa.
 
+Os subagentes que a conversa abre aparecem na Atividade, com a conversa de cada um, e dá para parar um deles ou mandar
+mensagem direto. Parar um subagente para também os que ele abriu, e fechar a sessão para todos.
+
 Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escolher, valem as regras do próprio OpenCode.
 Uma conversa fechada volta pelo **Arquivo**. No terminal, `/new` abre outra conversa que o chat não acompanha: para
-começar do zero, abra outra sessão. Custo, cota e troca de agente ou de máquina ainda não valem para o OpenCode.
+começar do zero, abra outra sessão. O custo aparece na conversa e na lista de
+sessões: é o valor que o próprio OpenCode calcula, somado ao dos subagentes, e some quando é zero (modelo grátis ou por
+assinatura). A tela **Custos** soma as conversas que você abriu pelo Hangar, inclusive o que elas gastaram antes, e usa esse
+mesmo valor. Onde o OpenCode não o calcula (login por assinatura), ela estima pelas tarifas, como nos outros agentes. Conversa
+usada só no terminal, fora do Hangar, não entra.
+
+Quem entrou no OpenCode Console pelo OpenCode vê a cota na conversa: com um modelo do **OpenCode Go**, quanto já usou das
+5 horas, da semana e do mês; com outro modelo do Console que tenha limite de gasto, quanto já usou do limite do mês. Ela é
+lida ao abrir a sessão, no fim de cada resposta e ao trocar de modelo. No computador, o anel **Conta** mostra a mais
+cheia, e o cartão que ele abre, todas. Com chave de API (inclusive a do Go) ou login de outro provedor, o OpenCode não
+informa limite e o anel **Conta** fica sem dado; versão antiga do OpenCode também não informa.
+
+A conversa pode sair do OpenCode para outro agente, ou vir de outro agente para ele, como nas outras trocas. No computador, abra o
+seletor de modelos e escolha a aba do agente; no celular, use **Trocar de agente** nas opções da sessão do OpenCode, ou escolha
+**OpenCode** na tela de troca das outras. O OpenCode começa uma conversa nova com o contexto da anterior, no modelo que você escolher.
+**Continuar em outra máquina** leva um resumo da conversa, e a máquina de destino precisa ter o OpenCode instalado.
 
 ### Continuar uma sessão Claude no Codex (em validação)
 
 O código já está na versão principal, mas o recurso segue em validação: ainda não foi aceito no
 uso completo (ver a prova abaixo). A seleção existe só no desktop nativo; estes passos descrevem
-esse fluxo, sem seletor no PWA ou no app móvel.
+esse fluxo, sem seletor no app móvel.
 
 1. Abra o **anel de contas** da sessão Claude e escolha uma conta **Codex**.
 2. Confira **conta, modelo e esforço**, nos mesmos controles da Nova sessão. **Padrão** deixa o
@@ -867,21 +892,11 @@ navegador por baixo). O instalador já o baixa; para baixar à mão, use a
 ele continua aberto e avisando. Clique no ícone para mostrar ou esconder a janela; o menu dele
 tem **Abrir Hangar** e **Sair**. Sem bandeja no sistema, fechar encerra como sempre.
 
-**Vista de desktop do navegador (congelada):** abrindo a URL do Hangar num navegador largo
-(≥820px), ainda aparece o shell de duas colunas (sidebar + chat), com board e canvas. Ele continua
-funcionando, mas não ganha recurso novo: o desktop evolui no app nativo e a web, no celular (PWA).
-O Electron antigo saiu do instalador. Os ajustes de **Aparência** dessa vista:
-
-- **Barra lateral aberta** — mantém a lista aberta o tempo todo. Desligada (padrão), ela fica no
-  trilho de iniciais e só abre enquanto o mouse está por cima.
-- **Altura da barra** — aparece quando a de cima está ligada: **altura total** (de ponta a ponta) ou
-  **só o conteúdo** (a barra encolhe até onde as sessões terminam e fica flutuando, centralizada).
-
 ### Busca e custos
 
 - **Buscar em todas as conversas:** no app nativo, **Ctrl+K** (⌘K no macOS) busca por sessões e
   pelo texto das conversas, vivas e fechadas, em todas as suas máquinas (convites ficam de fora);
-  **Retomar a conversa** abre uma sessão nova com ela. No PWA, a busca fica no seletor de sessões.
+  **Retomar a conversa** abre uma sessão nova com ela.
 - **Custos e uso:** a tela **Custos** (no nativo também **Ctrl+Alt+C**) mostra tokens e custo
   estimado por dia, por conta/provedor, por CLI e por projeto. É estimativa com tarifa de API,
   não a fatura do Claude ou do ChatGPT. A cota de cada conta fica em **Contas e provedores**.
@@ -1093,7 +1108,7 @@ agir sobre uma nota histórica.
 
 A sincronização privada é para máquinas do mesmo dono.
 O registro da equipe compartilha apenas decisões publicadas de forma explícita.
-O app nativo de desktop e o app do celular oferecem os controles de memória. A PWA não tem essa página.
+O app nativo de desktop e o app do celular oferecem os controles de memória.
 
 ### Tarefas agendadas
 
@@ -1102,7 +1117,11 @@ servidor e use **Nova tarefa** para deixar um pedido ao agente. Você pode execu
 numa data e horário, nos dias da semana escolhidos ou em intervalos. O formulário mostra o fuso
 da máquina em que a tarefa vai rodar.
 
-Escolha **Nova conversa a cada execução** para definir pasta, agente, conta e modelo. A opção
+Escolha **Nova conversa a cada execução** para definir pasta, agente, conta e modelo. O agente fica
+gravado na tarefa: ela começa no Claude (ou no Codex com assinatura, se o Claude faltar, estiver
+deslogado ou logado por chave de API; em máquina sem Claude nem Codex instalados, no Kimi ou no
+Antigravity; fora isso, você escolhe), e a que um agente cria a seu pedido usa o agente daquela
+conversa. Se ele puder cobrar por chave de API, o agente pede a sua confirmação antes. A opção
 de worktree cria uma cópia própria do projeto para cada execução. Em **Uma conversa existente**,
 o pedido usa o agente e a conta daquela conversa e entra na fila se ela estiver ocupada. Se a
 sessão for encerrada ou começar outra conversa (`/clear`), a tarefa não envia e pede um novo destino.
@@ -1124,7 +1143,10 @@ da barra de cima; no celular, abra o menu **…** da lista e toque em **Modo noi
 de voltar (até 12 horas) e use **Ligar**. Dá para desligar antes, a qualquer hora.
 
 - **Sessões:** todas entram, menos as que você desmarcar. Sessão aberta depois entra sozinha; a de convidado, nunca.
-- **Podem mesclar:** nenhuma sessão faz merge sem esta chave ligada para ela.
+- **Podem mesclar:** nenhuma sessão faz merge sem esta chave ligada para ela. **Liberar merge de todas**, na primeira tela,
+  vale também para as que abrirem durante a noite; desligar devolve a escolha de cada uma.
+- **A lista:** em cada máquina, as mais recentes vêm primeiro. A sessão oculta entra no modo, mas só aparece ali se você
+  tiver liberado o merge dela ou a desmarcado; **Liberar merge de todas** vale para ela sem trazê-la à lista.
 - **Máquinas:** o modo liga em todas as suas que estiverem ligadas na hora.
 
 Com o modo ligado, a pergunta que tem opção recomendada espera 2 minutos e segue por ela (15 se você escreveu naquela
@@ -1133,8 +1155,9 @@ assim: reiniciar ou atualizar o Hangar, abrir janela, apagar o que não volta, p
 nome, produção, senha, mudança de escopo e tela sem mock aprovado. Kimi, Pi e omp podem parar numa pergunta se o terminal
 delas estiver aberto na tela.
 
-Na volta, o relatório **Bom dia** abre uma vez com o que espera por você, as escolhas feitas e o que terminou. **Autorizar**
-libera um item, e **Trocar** manda outra escolha à sessão; o que já foi mesclado não é desfeito. Depois ele fica em
+Na volta, o relatório **Bom dia** abre uma vez com o que espera por você, as escolhas feitas e o que terminou. O que espera
+vem num cartão por sessão, com o que ela faz e os pedidos dela; toque no pedido para ver o comando inteiro. Sessão que já
+fechou fica no fim e abre a conversa guardada. **Autorizar** libera um item, e **Trocar** manda outra escolha à sessão; o que já foi mesclado não é desfeito. Depois ele fica em
 **Noites anteriores**.
 
 ### Terminal de verdade
@@ -1182,15 +1205,13 @@ cancelam. Cada elemento entra na bandeja das citações, com comentário editáv
 dele vai como anexo. O agente recebe a página, o endereço, o papel e o nome acessível (os mesmos do
 snapshot do `hangar-preview`), a tag, um seletor CSS e o HTML do elemento, marcados como referência.
 
-**Pelo celular:** o mesmo navegador da sessão pode ser visto e mexido do PWA — o toque chega no
-mesmo lugar que o clique do agente, e arrastar rola a página.
+**Pelo celular:** o app do celular ainda não mostra o navegador da sessão.
 
 **Abas:** a faixa de abas fica acima da barra de endereço, até 8 por sessão. Ctrl+T abre uma aba,
 Ctrl+W fecha a atual e Ctrl+Tab passa para a próxima. Link que abre em janela nova vira uma aba nova
 no fim; com 8 abertas, ele abre na aba atual. A aba ativa é uma só, sua e do agente ao mesmo tempo:
 quando ele precisa mexer numa página sem tirar da sua frente a que você está olhando, age numa aba
-escondida, e a faixa marca a aba onde ele mexeu por último. A tela remota no celular segue a aba
-ativa.
+escondida, e a faixa marca a aba onde ele mexeu por último.
 
 **Downloads:** o que a página baixa vai para a sua pasta Downloads; nome repetido ganha `(1)`. Uma
 linha embaixo da barra mostra o andamento, com Cancelar, e no fim **Abrir** e **Mostrar na pasta**.
@@ -1537,8 +1558,7 @@ comando configurado, a leitura usa o motor local automaticamente.
 
 ## 5. Sessões-irmãs, pareamento e orquestração (hangar-send)
 
-**Histórico de orquestrações:** no Rust, abra o relógio da barra superior; no PWA, abra
-**Orquestração**. As execuções continuam disponíveis depois que a sessão sai da lista, com nome
+**Histórico de orquestrações:** no app nativo, abra o relógio da barra superior. As execuções continuam disponíveis depois que a sessão sai da lista, com nome
 do plano, projeto, duração e tarefas. O detalhe reaproveita o painel da execução e indica quando
 o consumo é parcial. O resumo de uso da tela inicial é uma visão separada, por período e modelo.
 
@@ -1629,12 +1649,10 @@ com Hangar; escolha um que costume ficar ligado e acessível pelos outros aparel
 2. Preencha usuário, senha e confirmação. Clique em **Ativar sincronização**.
 3. O Hangar cria o acesso e salva sua lista atual criptografada nessa máquina.
    Não é preciso editar arquivos, usar um token de ativação ou reiniciar o servidor.
-4. Use **Abrir Hangar sincronizado**. Nos outros aparelhos, abra o endereço mostrado
+4. No celular, abra o app, informe o endereço mostrado
    na tela e entre com o mesmo usuário e senha. Existe um único cadastro por servidor principal.
 
-Abra por HTTPS para o navegador poder proteger a senha; HTTP só permite essa
-criptografia em `localhost`/loopback. A senha não é enviada ao servidor, e a lista
-de acessos é cifrada no navegador. Guarde a senha: não há recuperação pelo Hangar.
+A senha não é enviada ao servidor, e a lista de acessos é cifrada no aparelho. Guarde a senha: não há recuperação pelo Hangar.
 
 **Desativar e reativar:**
 
@@ -1643,7 +1661,7 @@ serviço de sincronização dessa máquina imediatamente, preservando a conta, a
 cifrada e as sessões. Os acessos já salvos em cada aparelho continuam disponíveis.
 Ao reativar, o Hangar reutiliza o mesmo cadastro e senha; não cria outra conta.
 
-**Sem sincronização:** cada navegador/PWA mantém sua lista local. A abertura lembra
+**Sem sincronização:** cada aparelho mantém sua lista local. A abertura lembra
 o modo conhecido desse endereço e verifica alterações em segundo plano. No primeiro
 acesso, a verificação tem prazo e mostra uma opção de tentar novamente se a conexão
 falhar, em vez de deixar apenas o papel de parede.
@@ -1665,7 +1683,7 @@ status, plugins, MCPs, variáveis de ambiente, motores, preferências do Hangar 
 - **Aparência do app nativo**: tema, cores, fundo (com a imagem), fontes e o jeito da conversa. O
   app aberto no destino aplica sozinho em poucos segundos. Ficam em cada máquina os tamanhos
   arrastados de painel, idioma, moeda, bandeja, preenchimento de senha e o aviso antes de comando
-  destrutivo. A aparência do web/PWA mora em cada navegador e não viaja.
+  destrutivo.
 
 1. Escolha a **origem** (qualquer máquina cadastrada), os **destinos** e o que levar.
 2. **Comparar** mostra, por destino, o que é novo, o que mudou, o que já é igual e o que só
@@ -1701,8 +1719,7 @@ o instalador ajusta também os logs dos lançadores e da vigia para essa pasta.
 |---|---|
 | Recusa subir ("Refusing to start") | token ainda é `change-me` + bind não-loopback. Gere `CP_AUTH_TOKEN`. |
 | 401 / "lost input" no celular | token velho/rotacionado. Re-pareie (QR) ou limpe credenciais e logue de novo. |
-| App "congelou" no último estado | conexão SSE morreu calada (mobile/background). O watchdog reconecta; senão recarregue (pull-to-refresh). |
-| Não vejo código novo após mudar | PWA com service worker servindo JS velho → **hard reload** / limpar dados do site / re-adicionar o PWA. |
+| App "congelou" no último estado | conexão SSE morreu calada (mobile/background). O watchdog reconecta; senão feche e abra o app. |
 | Backend reiniciar | `systemctl --user restart hangar-backend.service` (no Windows, a tarefa `hangar-backend`). |
 | Pane de sessão de motor morre na hora, sem chat nenhum | `hangar-engine` não está no PATH do **servidor tmux** (a sessão nasce via `hangar-engine --exec`). Garanta que o PATH usado pelo tmux enxerga `hangar-engine` (mesmo instalado pelo `install-claude-wrapper.sh`). |
 | Contas e provedores avisa que não conseguiu ler o `engines.json` | `~/.claude/engines.json` foi editado à mão e ficou com JSON inválido — corrija-o (ou restaure um backup) antes de adicionar um motor novo; o app se recusa a gravar por cima de um arquivo que não conseguiu ler, pra não apagar os motores que já estavam lá. |

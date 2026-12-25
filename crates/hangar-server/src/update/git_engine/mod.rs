@@ -31,6 +31,8 @@ pub struct Service {
     pub environment: BTreeMap<String, String>,
     pub writing: bool,
     ordered_keys: Vec<String>,
+    /// O teste o encurta para ver o prazo estourar.
+    windows_restart_seconds: u64,
     settings: Result<std::sync::Arc<crate::machine_peers::dotenv::SettingsSnapshot>,String>,
 }
 impl Service {
@@ -45,6 +47,7 @@ impl Service {
         let settings=crate::machine_peers::dotenv::SettingsSnapshot::capture(&home,Some(&root.join("backend")),captured).map(std::sync::Arc::new);
         Self {
             ordered_keys,
+            windows_restart_seconds: system::WINDOWS_RESTART_SECONDS,
             settings,
             home,
             root,

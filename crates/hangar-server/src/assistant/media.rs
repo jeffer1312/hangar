@@ -16,6 +16,8 @@ use crate::mcp::tools::dict;
 use crate::runtime::local_policy::{IMAGE_CAP, ImageSkip, image_bytes, image_mime, shrunk};
 use crate::transcription::model::{ERROR_CODES, Transcription, TranscriptionError};
 
+/// A fonte que a mídia que não abriu deixa sem ler, como o fim da rodada a nomeia.
+const MEDIA_SOURCE: &str = "whatsapp";
 /// O áudio do WhatsApp passa folgado; mais que isso não é mensagem de voz.
 pub(crate) const MEDIA_MAX: u64 = 25 * 1024 * 1024;
 
@@ -68,9 +70,9 @@ impl MediaError {
 /// arquivo (`file_key`) abrir depois; a recusa por extensão ou pasta é pedido errado do modelo, que a resposta já corrige.
 pub(crate) fn note_read(assistant: &super::Assistant, round_id: &str, file: &str, outcome: Result<(), &MediaError>) {
     match outcome {
-        Err(error) if unread(error.code()) => assistant.media_failed(round_id, super::MEDIA_SOURCE, file, &error.owner_reason()),
+        Err(error) if unread(error.code()) => assistant.media_failed(round_id, MEDIA_SOURCE, file, &error.owner_reason()),
         Err(_) => {}
-        Ok(()) => assistant.media_read(round_id, super::MEDIA_SOURCE, file),
+        Ok(()) => assistant.media_read(round_id, MEDIA_SOURCE, file),
     }
 }
 

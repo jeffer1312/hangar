@@ -7,7 +7,7 @@
 #   ./install.sh --avancado   # pergunta cada extra (o padrão instala o recomendado sem perguntar)
 #   ./install.sh --agentes=codex,pi   # agentes de código a instalar (claude, codex, pi, omp, kimi, antigravity)
 #   ./install.sh --update        # re-aplica só o que um `git pull` não atualiza sozinho
-#   ./install.sh --no-frontend   # só o backend (o PWA já roda noutro lugar)
+#   ./install.sh --no-frontend   # sem a tela web, mesmo ligada em ~/.hangar/web-ui.json
 #   ./install.sh --no-wrapper --no-services --no-hangar-send   # pula partes
 #   ./install.sh --app --tailscale=sim|nao --sem-nativo   # assistente do app nativo: sem perguntas, marcas ##HANGAR-*
 #
@@ -756,9 +756,7 @@ elif [ -n "$ACHADOS" ]; then
 else
   precisa_home "Claude Code" claude "$CLAUDE_INSTALL" 'nenhum agente de código encontrado; o Claude Code é o padrão' || true
 fi
-# No pacote a tela vem pronta; o Node segue servindo à statusline do Claude e ao hangar-preview.
-PRA_QUE_NODE='o frontend é Svelte'
-[ "$PACOTE" = 1 ] && PRA_QUE_NODE='statusline do Claude e hangar-preview'
+PRA_QUE_NODE='statusline do Claude e hangar-preview'
 if [ "$FRONTEND" = 0 ]; then
   ok "Node: dispensado (--no-frontend)"
 elif ! command -v npm >/dev/null; then
@@ -882,7 +880,7 @@ else com_vivo rust $PRAZO 900 ./scripts/install-server-binaries.sh </dev/null ||
 case "$RUST_RC" in
   pacote) ok "hangar-server e hangar-cano: vieram no pacote"; mark_item rust ok "servidor rápido" ;;
   0) ok "hangar-server e hangar-cano em ~/.hangar/bin"; mark_item rust ok "servidor rápido" ;;
-  2) anota_problema "sem binários Rust para esta máquina — sem eles a tela web e o ditado não funcionam"; mark_item rust pendente "servidor rápido (não há para esta máquina)" ;;
+  2) anota_problema "sem binários Rust para esta máquina — sem eles o Hangar não sobe"; mark_item rust pendente "servidor rápido (não há para esta máquina)" ;;
   *) if prazo_estourou "$RUST_RC" 900; then
        anota_problema "binários Rust não baixaram (o download passou de 15 min e foi parado) — sem eles o Hangar não sobe (tente: ./scripts/install-server-binaries.sh)" download-parado
      else
@@ -976,13 +974,14 @@ baixar_dist() { # 0 = frontend/dist agora tem o build publicado pelo CI
   nota "dist do CI não usado: o frontend-dist.tar.gz não baixou ou veio incompleto"
   return 1
 }
+web_ui_on() { grep -q '"web_ui"[[:space:]]*:[[:space:]]*true' "$HOME/.hangar/web-ui.json" 2>/dev/null; }
 say "4/8 Frontend"
 if [ "$PACOTE" = 1 ]; then
   # O install-package baixa a tela da chave do pacote (~/.hangar/ui/<dist_key>), e o backend a serve;
   # a falha do download lá é só nota, então a prova é a pasta.
   DIST_KEY=$(sed -n 's/.*"dist_key"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' manifest.json | head -1)
-  if grep -q '"web_ui"[[:space:]]*:[[:space:]]*false' "$HOME/.hangar/web-ui.json" 2>/dev/null; then
-    ok "tela web desligada nesta máquina (~/.hangar/web-ui.json)"
+  if ! web_ui_on; then
+    ok "tela web desligada (o padrão): use o app do computador e o do celular"
   elif [ -n "$DIST_KEY" ] && [ -f "$HOME/.hangar/ui/$DIST_KEY/index.html" ]; then
     ok "a tela vem pronta com o pacote (nada a compilar)"
   else
@@ -990,12 +989,8 @@ if [ "$PACOTE" = 1 ]; then
   fi
 elif [ "$FRONTEND" = 0 ]; then
   ok "pulado (--no-frontend)"
-  nota "UM frontend atende VÁRIOS backends: ele guarda a lista de servidores no próprio"
-  nota "navegador (chave cp_servers) e você adiciona cada máquina pelo menu de conta."
-  nota "Então dá pra ter o PWA numa VPS e só o backend em cada máquina de trabalho —"
-  nota "menos porta aberta e nenhum processo node de graça por aqui."
-  nota "Pra ligar este backend ao front que você já usa: abra o PWA, adicione o servidor"
-  nota "com a URL que o backend imprime no QR, e cole o token de $ENV_FILE."
+elif ! web_ui_on; then
+  ok "tela web desligada (o padrão): use o app do computador e o do celular"
 else
 # Só rebuilda se houver motivo: dist ausente, ou alguma fonte/lockfile mais novo que ele. Num
 # re-run logo após um `git pull` sem mudança de front, isso economiza o `npm ci` inteiro.
@@ -1029,10 +1024,10 @@ else
     || fail "o build do frontend falhou — corrige o erro acima e re-roda (ele continua de onde parou)"
 fi
 fi
-[ "$FRONTEND" = 1 ] && mark_item frontend ok "tela do Hangar"
+[ "$FRONTEND" = 1 ] && web_ui_on && mark_item frontend ok "tela web do Hangar"
 
 # ── App nativo (desktop-native, release native-latest) ───────────────────────
-# É a única janela de desktop instalada. Falhar aqui não derruba a instalação: o Hangar segue no navegador.
+# É a única janela de desktop instalada. Falhar aqui não derruba a instalação: o servidor segue, e o app do celular entra nele.
 say "App nativo"
 # A libmpv do player de vídeo vem do gerenciador de pacotes, com root: pelo app_sudo, para o --app pedir a senha
 # na janela dele. Falhar só avisa: o vídeo abre no player do sistema. Depois disso o install-libmpv.sh só confere.
@@ -1067,7 +1062,7 @@ case "$(uname -s)-$(uname -m)" in
 esac
 if [ -z "$NATIVO_APP" ]; then
   ./scripts/install-native.sh || true
-  falta "sem app nativo para esta máquina — use o Hangar pelo navegador"
+  falta "sem app nativo para esta máquina — use o app do celular ou o de outro computador"
 else
   NATIVO_RC=0
   com_vivo nativo $PRAZO 900 ./scripts/install-native.sh </dev/null || NATIVO_RC=$?
@@ -1083,10 +1078,10 @@ else
     mark_item nativo ok "app do Hangar (versão anterior)"
     echo "##HANGAR-AVISO## a release ainda nao tem o app nativo deste sistema; o instalado continua na versao de antes"
   elif prazo_estourou "$NATIVO_RC" 900; then
-    anota_problema "o app nativo não instalou (o download passou de 15 min e foi parado) — use o Hangar pelo navegador (tente: ./scripts/install-native.sh)" download-parado
+    anota_problema "o app nativo não instalou (o download passou de 15 min e foi parado) — tente de novo: ./scripts/install-native.sh" download-parado
     mark_item nativo pendente "app do Hangar"
   else
-    anota_problema "o app nativo não instalou — use o Hangar pelo navegador (tente: ./scripts/install-native.sh)"
+    anota_problema "o app nativo não instalou — tente de novo: ./scripts/install-native.sh"
     mark_item nativo pendente "app do Hangar"
   fi
 fi
@@ -1303,7 +1298,7 @@ if [ "$(uname -s)" = Darwin ]; then
     nota "pulado — rodando na mão, fechar o terminal derruba o backend"
   fi
 elif ! command -v systemctl >/dev/null; then
-  nota "serviços: sem systemd nesta máquina — rode backend e frontend na mão"
+  nota "serviços: sem systemd nesta máquina — rode o backend na mão"
 elif systemctl --user list-unit-files hangar-backend.service >/dev/null 2>&1 &&
      systemctl --user cat hangar-backend.service >/dev/null 2>&1; then
   # O caminho do node e o WorkingDirectory ficam CRAVADOS dentro da unit — git pull não os
@@ -1317,7 +1312,7 @@ elif systemctl --user list-unit-files hangar-backend.service >/dev/null 2>&1 &&
     || anota_problema "serviços atualizados mas o hangar-backend não está active"
 elif [ "$UPDATE" = 1 ]; then
   :   # não instala coisa nova num --update; isso é decisão, não atualização
-elif [ "$SERVICES" = 1 ] && ask "Rodar backend+frontend como serviços de usuário (sobrevivem a fechar o terminal)?"; then
+elif [ "$SERVICES" = 1 ] && ask "Rodar o Hangar como serviço de usuário (sobrevive a fechar o terminal)?"; then
   run_services_setup
   [ "$(systemctl --user is-active hangar-backend.service 2>/dev/null)" = active ] \
     || anota_problema "serviços instalados mas o hangar-backend não está active"
@@ -1563,7 +1558,7 @@ if [ "${ABRIR_NATIVO:-0}" = 1 ]; then
   if kill -0 "$PID_NATIVO" 2>/dev/null || pgrep -x hangar-native >/dev/null 2>&1; then
     ok "janela do Hangar aberta"
   else
-    falta "o app Hangar fechou logo ao abrir — use o Hangar pelo navegador (endereço no resumo abaixo)"
+    falta "o app Hangar fechou logo ao abrir — abra de novo pelo lançador \"Hangar\" ou use o app do celular"
   fi
 fi
 URL_FIM=$(grep '^CP_PUBLIC_URL=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true)
@@ -1581,7 +1576,16 @@ echo "   local   : http://127.0.0.1:$PORTA_FIM"
 if [ -n "$URL_FIM" ]; then echo "   celular : $URL_FIM"
 else echo "   celular : não publicado no Tailscale"; fi
 echo "  +---------------------------------------------------------------"
-[ -n "$URL_FIM" ] || URL_FIM="http://$(hostname -I 2>/dev/null | awk '{print $1}'):$PORTA_FIM"
+if [ -z "$URL_FIM" ]; then
+  # O `-I` só existe no hostname do Debian: no Arch e no macOS ele falha, e o pipefail derrubaria o fim.
+  IP_FIM=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+  [ -n "$IP_FIM" ] || IP_FIM=$(ip route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}' || true)
+  if [ -z "$IP_FIM" ] && [ "$(uname -s)" = Darwin ]; then
+    REDE_FIM=$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}' || true)
+    IP_FIM=$(ipconfig getifaddr "${REDE_FIM:-en0}" 2>/dev/null || true)
+  fi
+  URL_FIM="http://${IP_FIM:-IP-DESTE-PC}:$PORTA_FIM"
+fi
 QR_MOSTRADO=0
 if [ "$TEM_TTY" = 1 ] && [ "$UPDATE" = 0 ]; then
   echo
@@ -1600,10 +1604,11 @@ PRIMEIRO_AGENTE=''
 for a in $TODOS_AGENTES; do p=$(programa_agente "$a"); command -v "$p" >/dev/null && { PRIMEIRO_AGENTE=$p; break; }; done
 echo "   1. No PC: abra um terminal, digite  ${PRIMEIRO_AGENTE:-claude}  e faça o login (só na primeira vez)."
 if [ "$QR_MOSTRADO" = 1 ]; then
-  echo "   2. No celular: leia o QR acima (ou abra $URL_FIM e digite o token)."
+  echo "   2. No celular: abra o app Hangar e leia o QR acima (ou digite $URL_FIM e o token)."
 else
-  echo "   2. No celular: abra $URL_FIM e digite o token."
+  echo "   2. No celular: abra o app Hangar e digite $URL_FIM e o token."
 fi
+echo "      O app: iPhone na App Store; Android em Configurações > Instalar no celular, no app do computador."
 ITEM=3
 [ "$QUER_TAILSCALE" = 1 ] && { echo "   $ITEM. No celular: instale o app Tailscale e entre com a MESMA conta do PC."; ITEM=$((ITEM + 1)); }
 if [ "$ACESSO" = connect ]; then

@@ -11,6 +11,8 @@ pub struct StatusFields {
     pub ctx_pct: Option<f64>,
     /// Tokens em que o Claude compacta sozinho.
     pub ctx_compact_at: Option<f64>,
+    /// Sem limite escolhido: o ponto é do Claude.
+    pub ctx_compact_auto: bool,
     pub turn_in: Option<f64>,
     pub turn_out: Option<f64>,
     pub cost_usd: Option<f64>,
@@ -149,7 +151,9 @@ pub fn parse(raw: Option<&str>, session: Option<&SessionInfo>) -> Option<StatusF
     let model = session.and_then(|s| s.model.as_deref()).map(str::trim).filter(|m| !m.is_empty());
     let listed_effort = session.and_then(|s| s.effort.as_deref()).map(str::trim).filter(|e| !e.is_empty());
     let listed_cost = session.and_then(|s| s.cost_usd).filter(|c| c.is_finite());
-    if raw.is_empty() && git.is_none() && context.is_none() && model.is_none() && listed_effort.is_none() && listed_cost.is_none() { return None; }
+    let listed_windows = session.map(|s| s.usage_windows.as_slice()).unwrap_or_default();
+    if raw.is_empty() && git.is_none() && context.is_none() && model.is_none() && listed_effort.is_none() && listed_cost.is_none()
+        && listed_windows.is_empty() { return None; }
     let mut out = StatusFields::default();
 
     if let Some(i) = raw.find('🤖') {
@@ -210,6 +214,16 @@ pub fn parse(raw: Option<&str>, session: Option<&SessionInfo>) -> Option<StatusF
     if let Some((value, reset)) = window(raw, '📅', &['🕐', '🗓', '⚡']) { out.weekly_pct = Some(value); out.weekly_reset = reset; }
     if let Some((value, reset)) = window(raw, '🗓', &['🕐', '⚡', '📅']) { out.monthly_pct = Some(value); out.monthly_reset = reset; }
 
+    for w in listed_windows {
+        let reset = Some(crate::app::reset_text(w.reset_ts, crate::app::wall_now())).filter(|text| !text.is_empty());
+        match w.label.as_str() {
+            "5h" => (out.five_hour_pct, out.five_hour_reset) = (pct(w.pct), reset),
+            "7d" => (out.weekly_pct, out.weekly_reset) = (pct(w.pct), reset),
+            "30d" => (out.monthly_pct, out.monthly_reset) = (pct(w.pct), reset),
+            _ => {}
+        }
+    }
+
     if let Some(i) = raw.find('⏱') {
         let rest = raw[i + '⏱'.len_utf8()..].trim_start();
         let end = rest.find(|c: char| !(c.is_ascii_digit() || "hms:".contains(c))).unwrap_or(rest.len());
@@ -241,6 +255,7 @@ pub fn parse(raw: Option<&str>, session: Option<&SessionInfo>) -> Option<StatusF
         out.ctx_pct = pct(c.used / c.window * 100.0);
     }
     out.ctx_compact_at = context.and_then(|c| c.compact_at);
+    out.ctx_compact_auto = context.is_some_and(|c| c.compact_auto);
     Some(out)
 }
 
@@ -256,9 +271,17 @@ mod tests {
     }
 
     #[test]
+    fn usage_windows_of_the_list_fill_the_rings_without_a_line() {
+        let window = |label: &str, pct: f64| hangar_api::session::UsageWindow { label: label.into(), pct, reset_ts: None };
+        let session = SessionInfo { name: "s".into(), provider: "opencode".into(), usage_windows: vec![window("5h", 42.0), window("30d", 120.0)], ..Default::default() };
+        let f = parse(None, Some(&session)).unwrap();
+        assert_eq!((f.five_hour_pct, f.weekly_pct, f.monthly_pct, f.monthly_reset), (Some(42.0), None, Some(100.0), None));
+    }
+
+    #[test]
     fn context_from_the_transcript_fills_a_line_without_it() {
         let session = SessionInfo { name: "s".into(), provider: "claude".into(),
-            context: Some(crate::api::dto::ContextUse { used: 250_000.0, window: 1_000_000.0, compact_at: Some(517_000.0) }), ..Default::default() };
+            context: Some(crate::api::dto::ContextUse { used: 250_000.0, window: 1_000_000.0, compact_at: Some(517_000.0), compact_auto: false }), ..Default::default() };
         let f = parse(Some(".../hangar | [main*] | Opus | 7d:99%"), Some(&session)).unwrap();
         assert_eq!((f.ctx_used, f.ctx_total, f.ctx_pct), (Some(250_000.0), Some(1_000_000.0), Some(25.0)));
         // A linha do Hangar, quando traz o contexto, vence.

@@ -13,6 +13,9 @@ pub(crate) struct Paused {
     pub competitor: String,
     pub reason: String,
     pub since_ts: f64,
+    /// Ele iniciou e parou depois (conta no limite, página sem guardar): o motivo não diz que ele não iniciou.
+    #[serde(default)]
+    pub started: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -64,13 +67,13 @@ impl Control {
         self.board.subscribe()
     }
 
-    pub(crate) fn pause(&self, competitor: &str, reason: &str) {
+    pub(crate) fn pause(&self, competitor: &str, reason: &str, started: bool) {
         let since_ts = (self.clock)();
         self.board.send_if_modified(|board| {
             if board.is_paused(competitor) || board.is_dropped(competitor) {
                 return false;
             }
-            board.paused.push(Paused { competitor: competitor.to_owned(), reason: reason.to_owned(), since_ts });
+            board.paused.push(Paused { competitor: competitor.to_owned(), reason: reason.to_owned(), since_ts, started });
             true
         });
     }
@@ -121,18 +124,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pause_saved_before_the_started_field_is_a_start_failure() {
+        let paused: Paused = serde_json::from_str(r#"{"competitor": "a", "reason": "sem login", "since_ts": 1.0}"#).unwrap();
+        assert!(!paused.started);
+    }
+
+    #[test]
     fn a_pause_keeps_the_first_reason_and_time_and_is_lifted_once() {
         let control = Control::with_clock(Vec::new(), Vec::new(), || 42.0);
-        control.pause("a", "sem login");
-        control.pause("a", "outro motivo");
-        assert_eq!(control.board().paused, [Paused { competitor: "a".into(), reason: "sem login".into(), since_ts: 42.0 }]);
+        control.pause("a", "sem login", false);
+        control.pause("a", "outro motivo", true);
+        assert_eq!(control.board().paused, [Paused { competitor: "a".into(), reason: "sem login".into(), since_ts: 42.0, started: false }]);
         assert_eq!(control.retry("b"), Lifted::NotPaused);
         assert_eq!(control.retry("a"), Lifted::Done);
         assert_eq!(control.retry("a"), Lifted::NotPaused);
-        control.pause("a", "sem login");
+        control.pause("a", "sem login", false);
         assert_eq!(control.drop_out("a"), Lifted::Done);
         assert_eq!((control.board().paused.len(), control.board().dropped), (0, vec!["a".to_owned()]));
-        control.pause("a", "tarde demais");
+        control.pause("a", "tarde demais", false);
         assert!(!control.board().is_paused("a"), "quem saiu não volta a esperar");
     }
 
@@ -140,8 +149,8 @@ mod tests {
     #[test]
     fn closing_loses_to_a_request_that_came_first_and_wins_over_a_later_one() {
         let control = Control::with_clock(Vec::new(), Vec::new(), || 1.0);
-        control.pause("a", "x");
-        control.pause("b", "x");
+        control.pause("a", "x", false);
+        control.pause("b", "x", false);
         control.retry("a");
         assert!(!control.close(&BTreeSet::from(["a", "b"])), "a foi solto: a fila anda");
         assert!(control.close(&BTreeSet::from(["b"])));

@@ -17,6 +17,8 @@ mod antigravity;
 mod auto_continue;
 mod auto_report;
 mod bench;
+mod bench_duel;
+mod bench_request;
 mod browser_downloads;
 mod browser_popout;
 mod visual_page;
@@ -33,6 +35,7 @@ mod new_coordination;
 mod codex_activity;
 mod code_comments;
 mod compact_idle;
+mod compact_limit;
 mod context_chips;
 mod expanded_top_actions;
 mod assistant_engines;
@@ -182,6 +185,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "hangar-connect" => Some(connect_approval::render),
         "worktree-atualizada" => Some(worktree_fresh::render),
         "compactar-parada" => Some(compact_idle::render),
+        "limite-do-autocompact" => Some(compact_limit::render),
         "plugins-do-claude" => Some(plugins::render),
         "revisoes-pr-mr" => Some(reviews::render),
         "tickets-board" => Some(tickets::render),
@@ -194,6 +198,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "tutorial-gallery" => Some(tutorial_gallery::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
         "sonho-da-memoria" => Some(memory_dream::render),
+        "memory-habits" => Some(private_memory::habits),
         "memory-team" => Some(private_memory::team),
         "memory-first-prompt" => Some(private_memory::first_prompt),
         "memory-sync" => Some(private_memory::sync),
@@ -272,6 +277,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "ordem-das-contas" => Some(account_order::render),
         "usage-card-by-harness" => Some(usage_card_harnesses::render),
         "bancada-de-agentes" => Some(bench::render),
+        "duelo-de-layout" => Some(bench_duel::render),
+        "fazer-um-pedido" => Some(bench_request::render),
         "nova-coordenacao" => Some(new_coordination::render),
         "modo-noite" => Some(night_mode::render),
         "bolinha-do-trabalho" => Some(working_orb::render),

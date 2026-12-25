@@ -270,10 +270,11 @@ impl Hangar {
         });
         let account = (h.instalado && h.id != "tmux").then(|| {
             let with_account = WITH_ACCOUNT.contains(&h.id.as_str());
-            panel_section(tr(if with_account { "agents_account" } else { "agents_keys" }))
+            let own_text = with_account || h.id == "opencode";
+            panel_section(tr(if own_text { "agents_account" } else { "agents_keys" }))
                 .child(div().flex().items_center().gap_3()
                     .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(theme::text()).whitespace_normal()
-                        .child(tr(&format!("agents_account_{}", if with_account { h.id.as_str() } else { "keys" }))))
+                        .child(tr(&format!("agents_account_{}", if own_text { h.id.as_str() } else { "keys" }))))
                     .when(with_account, |el| el.child(Button::new(SharedString::from(format!("agents-{}-accounts", h.id))).outline().small()
                         .flex_shrink_0().label(tr("agents_manage_accounts"))
                         .on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Accounts, window, cx))))))

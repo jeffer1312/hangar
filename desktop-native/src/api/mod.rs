@@ -1,6 +1,8 @@
 mod agent_models;
 pub mod dto;
 pub mod bench;
+pub mod bench_duel;
+pub mod bench_request;
 pub mod download;
 pub mod diary;
 pub mod orgs;
@@ -429,7 +431,7 @@ fn failure_detail(body: Option<Value>, status: u16) -> String {
             // OpenCode: a frase do código e, na falha do serviço dele, o motivo que ele deu atrás dela.
             if let Some(code) = fields.get("code").and_then(Value::as_str).filter(|code| code.starts_with("opencode_") || *code == "erro_rota_so_opencode")
                 && let Some(message) = crate::i18n::tr_web(code, &std::collections::HashMap::new()) {
-                let reason = msg.filter(|_| matches!(code, "opencode_service_failed" | "opencode_service_refused" | "opencode_conversation_failed"));
+                let reason = msg.filter(|_| matches!(code, "opencode_service_failed" | "opencode_service_refused" | "opencode_conversation_failed" | "opencode_provider_refused"));
                 return Some(match reason { Some(reason) => format!("{message} — {reason}"), None => message });
             }
             // Par externo, botões dos mods, modo noite, abertura de sessão e conta presa: a frase do web pelo código; o `detalhe`
@@ -1259,8 +1261,11 @@ impl Api {
     }
 
     /// Arquivo inteiro do servidor (o diário), com o mesmo teto dos anexos.
-    pub async fn server_bytes(&self, path: &[&str], seconds: u64) -> Result<Vec<u8>, Failure> {
-        let r = self.client.get(self.server_target(&Method::GET, path, &[]).await).timeout(Duration::from_secs(seconds)).send_by(self).await
+    pub async fn server_bytes(&self, path: &[&str], seconds: u64) -> Result<Vec<u8>, Failure> { self.server_bytes_query(path, &[], seconds).await }
+
+    /// Como `server_bytes`, com parâmetros na URL.
+    pub async fn server_bytes_query(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Vec<u8>, Failure> {
+        let r = self.client.get(self.server_target(&Method::GET, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(false))?;
         Self::capped_bytes(self.checked(r, false).await?).await
     }
@@ -2082,7 +2087,7 @@ mod tests {
             "opencode_sidecar_unreadable", "opencode_entry_conflict", "opencode_not_ready", "erro_rota_so_opencode"] {
             assert!(!detail(code).contains("texto-do-servidor") && detail(code) != code, "{code}");
         }
-        for code in ["opencode_service_failed", "opencode_service_refused", "opencode_conversation_failed"] {
+        for code in ["opencode_service_failed", "opencode_service_refused", "opencode_conversation_failed", "opencode_provider_refused"] {
             assert!(detail(code).ends_with("texto-do-servidor") && detail(code) != "texto-do-servidor", "{code}");
         }
     }

@@ -10,6 +10,11 @@ pub struct QueueRefusal(pub &'static str);
 impl std::fmt::Display for QueueRefusal { fn fmt(&self, f:&mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.0) } }
 impl std::error::Error for QueueRefusal {}
 
+/// `realpath` quando o arquivo existe; senão o próprio caminho.
+pub fn real_text(path: &str) -> String {
+    std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
+}
+
 /// Os dois caminhos levam ao mesmo arquivo existente (links e grafias resolvidos).
 pub fn same_file(left: &Path, right: &Path) -> bool {
     matches!((left.canonicalize(), right.canonicalize()), (Ok(left), Ok(right)) if left == right)
@@ -80,6 +85,13 @@ fn held(error: &io::Error) -> bool {
 }
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic_write_inner(path,bytes, |_| Ok(()))
+}
+/// `atomic_write` que mantém o modo do arquivo de antes.
+pub fn write_preserving(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mode = fs::metadata(path).ok().map(|m| m.permissions());
+    atomic_write(path, bytes)?;
+    if let Some(mode) = mode { fs::set_permissions(path, mode)?; }
+    Ok(())
 }
 #[cfg(any(test, feature = "test-support"))]
 pub fn atomic_write_inspected(path:&Path,bytes:&[u8],before:impl FnOnce(&File)->io::Result<()>)->io::Result<()> {atomic_write_inner(path,bytes,before)}

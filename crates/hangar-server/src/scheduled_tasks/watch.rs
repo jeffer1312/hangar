@@ -19,6 +19,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use super::jev::{self, Triage};
+use crate::owner_ask::store::{REPLY_MAX_CHARS, clean_replies, one_line};
 use crate::routes::{AppState, cors, gate};
 use crate::session_write::{detail_body, json_response, session_name};
 use crate::state::monitor::wall_now;
@@ -36,7 +37,6 @@ const HISTORY_LIMIT: usize = 120;
 const MAX_HISTORY_BYTES: u64 = 8 * 1024 * 1024;
 /// O modo noite devolve o pedido à sessão: cortado, ele perdia as últimas opções. O push tem o corte dele.
 const REASON_MAX_CHARS: usize = 1_500;
-const REPLY_MAX_CHARS: usize = 120;
 /// Não manda repetir: o dono pode já ter respondido ou dispensado, e a repetição reabriria o pedido.
 const REPLIES_HINT: &str = "o dono só vê a marca de que você espera por ele: a pergunta precisa estar no texto da sua resposta. Não repita o pedido. No próximo que uma frase curta responda, mande essa frase como sugestão (`replies`, ou `--reply` no hangar-send); com opções A/B/C na conversa, não precisa";
 
@@ -416,10 +416,6 @@ fn settle_duration() -> Duration {
         .unwrap_or(DEFAULT_SETTLE)
 }
 
-pub(crate) fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 fn clean_reason(raw: Option<&str>) -> Option<String> {
     // As quebras ficam: as opções do pedido vêm uma por linha.
     let lines: Vec<String> = raw?.lines().map(one_line).filter(|line| !line.is_empty()).collect();
@@ -488,7 +484,7 @@ pub(crate) async fn reveal_session(
         let now = wall_now();
         let (home_write, key_write) = (home.clone(), key_ref.clone());
         let write_result = tokio::task::spawn_blocking(move || {
-            if crate::session_visibility::registered(&home_write, &key_write)? {
+            if crate::session_visibility::store::registered(&home_write, &key_write)? {
                 let was_hidden = is_still_hidden(&home_write, &key_write)?;
                 crate::session_visibility::store::set_hidden(&home_write, &key_write, false, now)?;
                 Ok::<_, io::Error>((true, was_hidden))
@@ -567,21 +563,6 @@ struct NotifyOwnerBody {
     kind: Option<crate::owner_ask::Kind>,
     #[serde(default)]
     replies: Vec<String>,
-}
-
-/// Só a letra das opções (`A`, `1A 2B`): a conversa já tem os botões delas, e sozinha ela não diz o que será enviado.
-fn only_letters(reply: &str) -> bool {
-    reply.split_whitespace().all(|word| matches!(word.trim_start_matches(|c: char| c.is_ascii_digit()).trim_end_matches(')'), "A" | "B" | "C" | "D" | "E" | "F"))
-}
-
-/// A última, que é a recomendada: a tela mostra uma só. `None` quando ela passa do limite, porque cortada diria outra coisa.
-pub(crate) fn clean_replies(raw: &[String]) -> Option<Vec<String>> {
-    let last = raw.iter().map(|reply| reply.split_whitespace().collect::<Vec<_>>().join(" ")).rfind(|reply| !reply.is_empty());
-    match last {
-        Some(reply) if reply.chars().count() > REPLY_MAX_CHARS => None,
-        Some(reply) if !only_letters(&reply) => Some(vec![reply]),
-        _ => Some(Vec::new()),
-    }
 }
 
 fn replies_hint(kind: crate::owner_ask::Kind, replies: &[String]) -> Option<&'static str> {
@@ -823,9 +804,9 @@ fn reveal_after_triage(triage: Option<Triage>, prompt_seen: bool, reply: &str) -
     }
 }
 
-pub(crate) fn claude_background_open(row: &SessionRow, now: f64) -> io::Result<bool> {
+pub(crate) fn background_open(row: &SessionRow, now: f64) -> io::Result<bool> {
     if row.provider != "claude" {
-        return Ok(false);
+        return Ok(crate::push::watch::opencode_working(row));
     }
     let Some(jsonl) = row.jsonl.as_deref().filter(|p| !p.is_empty()) else {
         return Ok(false);
@@ -1248,7 +1229,7 @@ async fn step_run(
         close_retries.remove(&run.run_id);
     }
     let row_bg = row.clone();
-    match tokio::task::spawn_blocking(move || claude_background_open(&row_bg, now)).await {
+    match tokio::task::spawn_blocking(move || background_open(&row_bg, now)).await {
         Ok(Ok(true)) => {
             idle_since.remove(&run.run_id);
             return;
@@ -1290,6 +1271,16 @@ async fn step_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opencode_background_is_its_running_subagents() {
+        let row = |provider: &str, running: u32| -> SessionRow {
+            serde_json::from_value(serde_json::json!({"name": "s", "provider": provider, "subagents_running": running})).unwrap()
+        };
+        assert!(background_open(&row("opencode", 1), 0.0).unwrap());
+        assert!(!background_open(&row("opencode", 0), 0.0).unwrap());
+        assert!(!background_open(&row("codex", 1), 0.0).unwrap());
+    }
 
     #[test]
     fn turn_reply_ignores_older_turns_and_reads_the_end_of_a_long_one() {
@@ -1372,7 +1363,7 @@ mod tests {
     #[tokio::test]
     async fn reveal_records_the_trigger_only_for_a_tracked_run() {
         let home = tempfile::tempdir().unwrap();
-        let (diag, reports) = crate::runtime::gateway::tests::diag_sink().await;
+        let (diag, reports) = crate::diag::test_support::diag_sink().await;
         let st = isolated_state(home.path(), diag);
         assert_eq!(list_home(&st), home.path());
         let key = "b".repeat(32);

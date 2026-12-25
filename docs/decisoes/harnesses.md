@@ -7,9 +7,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 
 - **Reconhecimento e reconciliação de entradas de hooks são do `hangar-harness-hooks`.**
   O crate recebe JSON, caminhos, seleção e plataforma; contas concretas, descoberta,
-  trava e gravação ficam na composição de `harness_setup/hooks.rs` do servidor.
+  trava e gravação ficam na composição de `harness_setup/hooks.rs`, do `hangar-harness-setup`.
   A fachada conserva os consumidores e os formatos existentes. Os testes da lógica
-  acompanham o crate; os testes de instalação permanecem no servidor.
+  acompanham o crate; os testes de instalação ficam no `hangar-harness-setup`.
 
 - **O condutor dos agentes com terminal é do `hangar-terminal-drive`.** Pi, omp, Kimi e
   Antigravity usam o mesmo condutor de envio e controle. O Codex aberto diretamente no terminal
@@ -156,14 +156,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [MCP, hooks e sandbox do Antigravity](#antigravity-mcp-hooks-e-sandbox-24112026).
 
 - **OpenCode é uma conversa no serviço local dele, e o terminal é mais um cliente dela.** Só o OpenCode 2
-  (`service::MIN_VERSION`): a linha 1 não tem a API, e o Hangar nunca o instala nem atualiza, porque a versão nova
-  converte o banco da antiga. O crate `hangar-opencode` acha o serviço pelo arquivo que ele publica (só da própria
-  pessoa, só loopback, pid conferido), fala HTTP e escuta um fluxo de eventos para todas as sessões
+  (`service::MIN_VERSION`): a linha 1 não tem a API. A versão nova converte o banco da antiga: o Hangar só o instala
+  a pedido (tela Agentes ou `harness-setup install`), depois de copiar os dados (`opencode_data.rs`), e nunca o atualiza. Ele não tem wrapper, e o card conta
+  só o programa, não a pasta de dados, que pode ser a da linha 1. O crate `hangar-opencode` acha o serviço pelo
+  arquivo que ele publica (só da própria pessoa, só loopback, pid conferido), fala HTTP e escuta um fluxo de eventos para todas as sessões
   (`events::Hub`); o ator (`runtime/opencode.rs`, `runtime/opencode_link.rs`) é o mesmo com o pane aberto ou fechado,
   sem processo próprio nem cano. Por isso o vínculo é sempre sem terminal (`locate.rs`), abrir ou fechar o terminal
   não toca na conversa, e o `headless` da linha só diz se há pane. O pane roda `opencode --session <id>` e só abre
   depois da conversa pronta: com id desconhecido o OpenCode criaria outra.
-  O serviço sobe só por quem precisa (abrir a sessão, mensagem na fila, troca de modelo ou de modo, lista de modelos),
+  O serviço sobe só por quem precisa (abrir a sessão, mensagem na fila, troca de modelo ou de modo, lista de modelos, conectar provedor),
   fora do cgroup do servidor, sem variável de sessão e sem os segredos do servidor, que chegariam às ferramentas; o que nasceu dentro de uma sessão é recusado
   (`opencode_service_in_session`). O chat lê um espelho no formato do Claude
   (`~/.hangar/opencode-transcripts/<ses_…>.jsonl`), que também alimenta o Arquivo e a busca, nunca o banco do OpenCode.
@@ -181,11 +182,36 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   O convidado abre como o dono; o marcado para pedir aprovação abre no modo que pergunta e fica só no chat, porque a TUI
   responderia por ele. "Permitir sempre" grava a regra no projeto inteiro do OpenCode, e o cartão diz isso; ao marcado, o
   servidor recusa. O texto que vem do OpenCode (recusa, saída do serviço) vai à tela, nunca ao registro.
-  `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome
-  e variantes. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
+  `GET /api/model` traz a chave do provedor em `settings`: do servidor saem só id, nome, variantes, o nome do provedor
+  e se o modelo é de graça (custo zero só vale no provedor `opencode`: num login por assinatura ele também vem zerado), mais o
+  `offer`: família, lançamento, preço de tabela e a chave que reconhece o mesmo modelo em outro provedor. O servidor calcula, os
+  apps só agrupam. Ver [Modelos do OpenCode por família](frontend.md#modelos-do-opencode-por-família-25122026).
+  **O contexto da linha** é a soma dos tokens da última resposta com consumo sobre o `limit.context` do modelo, como na
+  tela dele, e não a rota `/api/experimental/.../context/usage`, que falta nas versões mais antigas que o Hangar aceita.
+  Leitura que falha vai ao registro, só com a causa. Ver [OpenCode com chat e terminal](#opencode-com-chat-e-terminal-23122026).
+  **A cota da linha** (`usage_windows`) é só a que vale para o modelo em uso, e só se pergunta ao Console quando o provedor
+  do modelo é do login dele. Ver [Cota do OpenCode](#cota-do-opencode-24122026).
+  **Provedor, chave e login são do OpenCode** (`opencode_providers.rs`): a lista e as formas de entrar vêm de
+  `/api/integration`, a chave passa direto para ele e não é gravada nem devolvida, nem no texto de uma recusa. Só o app do
+  dono usa essas rotas; sessão com o MCP do Hangar é recusada. `GET /api/credential` devolve o segredo e não é chamado. A
+  tela de Contas não sobe o serviço: parado, mostra os conectados da última leitura
+  (`~/.hangar/opencode-providers.json`, sem segredo). Ver [Provedores do OpenCode em Contas](#provedores-do-opencode-em-contas-24122026).
+  **Subagente é outra conversa dele, com `parentID`.** Quem diz se ele roda é o ator (`opencode_link/children.rs`), nunca o
+  arquivo; sem resposta do OpenCode ninguém fica rodando por palpite. Da filha sobem só começo e fim de execução, ferramenta e
+  passo, e o custo, nunca o texto aos pedaços. O `cost_usd` da linha é o `cost` da conversa mais o de cada filha, porque o OpenCode
+  os guarda separados; zero não vai à tela. Parar vai da mais funda para cima e confere de novo no fim, porque a filha parada acorda a
+  de cima. Ver [Subagentes do OpenCode](#subagentes-do-opencode-24122026).
+  **Na troca de agente ele não tem conta:** o destino é sempre `opencode:default`, com o modelo `provedor/modelo` e a variante
+  conferidos na lista dele antes de parar a origem, numa conversa nova. De OpenCode para OpenCode é recusado, e a troca
+  automática por limite não o inclui. A saída lê o espelho, só depois de ele alcançar a conversa, e o serviço parado não é subido para sair.
+  A parada apaga o sidecar da própria chave, senão a volta da troca de máquina acharia a sessão ainda aberta. Ver
+  [Troca de agente e de máquina no OpenCode](#troca-de-agente-e-de-máquina-no-opencode-24122026).
+  **A tela Custos lê o espelho** (`hangar-costs/simple.rs`), que leva o `cost` de cada resposta e de cada compactação. Ele vale
+  no lugar da tabela quando é maior que zero, ou zero no provedor `opencode`; nos outros casos o custo sai dos tokens.
+  Ver [Custos do OpenCode](#custos-do-opencode-24122026).
 
-- **Troca entre agentes usa contexto portável nos quatro harnesses; trocar só a conta no mesmo agente mantém a conversa nativa.**
-  As origens dos quatro harnesses (`Claude`, `Antigravity`, `Codex` e `Kimi`) são normalizadas pelo
+- **Troca entre agentes usa contexto portável nos cinco harnesses; trocar só a conta no mesmo agente mantém a conversa nativa.**
+  As origens dos cinco harnesses (`Claude`, `Antigravity`, `Codex`, `Kimi` e `OpenCode`) são normalizadas pelo
   `hangar-conversation-transfer`, com o mesmo leitor do chat; a seleção segue o T3 Code: itens inteiros,
   pedido original e mensagens recentes primeiro, ordem e papéis preservados, com referência à fonte
   completa. A seleção comum estima quatro bytes por token para os 16.000 tokens de referência e
@@ -203,7 +229,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (mesma chave), ele retoma a conversa original (`origin_meta.session_id`, com o arquivo copiado para a
   conta de destino quando ela muda) e só os turnos do outro agente depois do corte entram, encadeados no fim
   dela, pela mesma seleção por orçamento do dossiê (o cabeçalho anexado diz quantos itens ficaram de fora e aponta
-  a fonte completa) ([volta à conversa original](#volta-ao-claude-retoma-a-conversa-original-15122026)); Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
+  a fonte completa) ([volta à conversa original](#volta-ao-claude-retoma-a-conversa-original-15122026)); Antigravity, Kimi e OpenCode recebem a entrega inline no primeiro turno envolvida
   por `<hangar-handoff-context>` (desduplicada em trocas encadeadas e retirada do histórico publicado
   para o chat e para o `auto_continue`). Nenhuma inferência começa na troca. O histórico publicado
   combina a fonte integral com os turnos novos, sem a cópia injetada. O agendamento `when_idle` vale
@@ -378,7 +404,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Provedor omitido usa a última abertura humana do servidor.** A memória só muda após a
   criação confirmada; convidado e criação automatizada não a escrevem. Sem preferência válida,
   conta conectada vence CLI apenas instalado. A seleção inicial respeita a escolha feita à
-  mão enquanto carrega; conta Codex padrão deslogada cede a uma adicional conectada.
+  mão enquanto carrega; conta Codex padrão deslogada cede a uma adicional conectada. Tarefa agendada não segue a última
+  abertura: [agente decidido na criação](plataforma.md#tarefas-agendadas-o-agente-é-decidido-na-criação-25122026).
   Ver [provedor padrão da abertura](#provedor-padrão-da-abertura).
 
 - **O plugin do Hangar entra só por `--plugin-dir`, nunca pela pasta de skills.** Na cadeia
@@ -879,7 +906,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   da renovação dividida deixa duas renovações do mesmo login correrem juntas (relatório `szuy5pse`,
   11/12/2026: as duas contas da máquina perderam o login no mesmo dia).
 - **Antes de matar um Claude, o Hangar espera a trava de renovação do token sumir**
-  (`accounts/refresh_guard.rs`: `settle` olha `.oauth_refresh.lock` em toda pasta `.claude*` da home e no
+  (`hangar-claude-p/src/refresh_guard.rs`: `settle` olha `.oauth_refresh.lock` em toda pasta `.claude*` da home e no
   `CLAUDE_CONFIG_DIR` do servidor, ignora trava de dono morto e para em 10 s). Vale para cano, pane,
   janela de renovação e auxiliar; auxiliar cancelado ou no prazo usa `SettlingChild` ou o `finish` dela, nunca
   `terminate`/`start_kill` síncrono no `Drop`. Matar no meio da renovação apaga o login da conta. A varredura de órfãos da subida também espera.
@@ -1697,6 +1724,132 @@ banco dele.
 - **Sem prova:** Windows e macOS, e o caminho inteiro com o servidor do Hangar no ar. As provas acima são da API, com o
   provedor falso.
 
+## Provedores do OpenCode em Contas (24/12/2026)
+
+Lido no código do OpenCode 2.6.7 (`core/integration`, `core/credential` e a tela de integrações dele), sem prova contra um
+OpenCode rodando.
+
+- **A lista é a dele.** `GET /api/integration` traz cada provedor com as formas de entrar (`key`, `oauth`, `external`,
+  `command`, `env`) e as conexões. Uma lista fixa no Hangar envelheceria a cada provedor novo. A API não diz quais são os
+  populares: a ordem é a da tela dele, fixa no servidor (`POPULAR`).
+- **Campos extras.** Uma forma de entrar pode pedir um formulário. Os apps desenham texto, número, sim ou não, opção e
+  link; a que exige seleção múltipla sai da lista em vez de falhar no envio. As regras são as de `core/form.ts`: todo link
+  precisa ter sido aberto, o campo escondido vai com o padrão dele, e condição sobre campo sem resposta nunca vale.
+- **O serviço recém-aberto lista os provedores aos poucos.** Lista vazia não apaga os conectados guardados.
+- **Um login pode ser de vários provedores** (`experimental.identity`): desconectar tira todos, e a confirmação diz isso.
+- **Servidor MCP também é integração** (`metadata.source: "mcp"`): fica fora, como na tela dele. O OpenCode Go só aparece
+  para quem já tem chave própria dele, porque se liga pelo OpenCode.
+- **Trocar a chave** grava a nova, que ganha outro id, e só depois tira a antiga. Antes de gravar, a antiga precisa ainda estar
+  neste provedor: trocada em outro aparelho, a troca é recusada, porque deixaria duas sem ninguém saber. Login refeito não precisa disso: desde o 2.6.7 o OpenCode tira sozinho a conta vencida; antes, ela fica na lista e se desconecta.
+- **O serviço ocupa cerca de 417 MB**, por isso a tela de Contas não o sobe; abrir a lista para conectar, sim.
+- **Os textos do sync de chave diziam "Kimi"**, que não recebe chave desde
+  [Kimi só com os provedores dele](#kimi-só-com-os-provedores-dele-24112026); agora dizem Pi e Codex.
+
+## Subagentes do OpenCode (24/12/2026)
+
+As sessões do OpenCode mostravam o subagente como uma ferramenta comum: sem lista, sem conversa dele e sem parar. O contrato
+saiu do código do OpenCode 2.0.18 e 2.6.7; nenhuma das duas versões foi exercitada.
+
+- **Na conversa principal**, a ferramenta `subagent` vira o cartão `Agent` em segundo plano que o leitor do Claude já conhece,
+  e a mensagem `synthetic` com `metadata.source: "subagent"` vira o aviso de fim, falha ou espera. A retomada vira
+  `SendMessage` só quando o lançamento em segundo plano já está no espelho: sem ele não há cartão para reabrir.
+- **A conversa de cada filha** fica em `<espelho sem .jsonl>/subagents/agent-<ses_…>.jsonl`, com `.meta.json` ao lado, em
+  qualquer profundidade. Uma tarefa por sessão as lê, uma por vez: cada filha no máximo a cada 2 s, e uma vez no fim, antes de
+  o fim ser dito. O `.meta.json` é gravado depois dessa leitura, e a hora dele diz se a cópia parou antes do fim.
+- **Depois de uma queda**, a lista vem de `GET /api/session?parentID=`, que só traz as diretas e pagina: é preciso descer nível a
+  nível. Filha rodando na queda faz o serviço voltar; se ele não volta, ela sai de "rodando". Quem esperava o próprio trabalho de
+  fundo só é dado como perdido quando outro processo do serviço responde: queda da ligação e reinício do Hangar não o param. O
+  aviso de espera guarda o processo de onde foi lido, e a filha encerrada que ainda tem alguém esperando é conferida a cada volta.
+- **Parar** interrompe a de cima, depois as mais fundas, nível a nível, e repete até três conferências seguidas sem ninguém
+  rodando, com teto de 10 s e erro na tela. A mesma rotina fecha a sessão. Os 100 ms entre conferências são dedução do código:
+  se a 2.0.18 demorar mais para avisar, a de cima ainda pode acordar depois. O ■ vale para qualquer subagente rodando: a trava
+  de "só o de segundo plano" é do Claude.
+- **Os três avisos de "terminou"** (celular, tarefa agendada, Assistente) olham quantos subagentes rodam, como no Claude: o
+  turno da conversa principal acaba no lançamento, não na volta. O subagente que caiu com o serviço não acorda a conversa: o
+  aviso do celular confere de novo enquanto houver um rodando.
+
+## Troca de agente e de máquina no OpenCode (24/12/2026)
+
+- **Entrada inline, como no Antigravity e no Kimi.** O dossiê vai na primeira mensagem da conversa nova. Não há
+  importação de histórico: a conversa nasce vazia no OpenCode, e o divisor e o histórico publicado saem do registro da troca.
+- **`opencode:default` no lugar da conta.** O login é de cada provedor, guardado pelo OpenCode, e o modelo escolhido já
+  diz qual será usado. Uma credencial por provedor faria a pessoa escolher duas vezes a mesma coisa.
+- **O esforço é nome livre.** A variante é definida por modelo no OpenCode, então a lista fixa dos outros agentes não
+  serve: o servidor confere modelo e variante na lista do próprio OpenCode antes de parar a origem.
+- **A saída usa o espelho normalizado.** Ele tem o formato do Claude sem o encadeamento entre as linhas, que a
+  montagem do contexto exige; mandado cru, era recusado (`session_transfer_unsupported_source_topology`), também no resumo da
+  mudança de máquina.
+- **Parar é interromper a conversa e os subagentes e soltar o vínculo.** A conversa continua no OpenCode. O
+  sidecar sai só se ainda for da mesma chave; com ele no lugar, abrir de novo com o mesmo nome era recusado.
+- **Desfazer também interrompe.** O turno roda no serviço, não no pane: fechar só o ator e o terminal deixaria a conversa
+  que acabou de nascer mexendo na mesma pasta em que a origem reabre.
+- **Mudança de máquina que falha não perde a sessão.** Sem o sidecar, a do OpenCode que não reabre vira linha caída com
+  Reabrir mesmo sem terminal, e a que reabre fica com o grupo. Conversa ainda sem mensagem é recusada antes da parada.
+- **O catálogo só é lido com a aba ou o cartão dele aberto**, porque a leitura sobe o serviço. Quem diz se o OpenCode está
+  instalado é `/api/providers`, que não o sobe.
+- **Troca por limite fica de fora.** Ela escolhe pela cota de cada conta, e o OpenCode só informa a do login em uso.
+
+Os testes cobrem conversão, encadeamento, captura, parada e escolha do destino. Nenhuma troca real, entre agentes ou
+entre máquinas, foi feita com o OpenCode nesta entrega.
+
+## Contexto e lista de modelos do OpenCode (24/12/2026)
+
+O rodapé de uma sessão OpenCode dizia "Contexto sem dado" enquanto a tela do próprio OpenCode mostrava 26.482 de 1.000.000
+na mesma conversa. O Hangar lia só `/api/experimental/session/{id}/context/usage`, com 5 s de prazo, e a falha sumia sem
+registro. Lido no código dele: essa rota só existe desde o 2.5.0, e o Hangar aceita desde o 2.0.18, que já traz os tokens em
+cada resposta e `limit.context` em `/api/model`. Qual das duas causas valeu naquela máquina não foi provado; a troca
+cobre as duas. Compactação concluída zera o medidor até a resposta seguinte.
+
+- **O anel "Conta" fica sem dado** fora do OpenCode Go e do Console: `/api/experimental/usage/limits` só responde por eles.
+  O que ele mostra nesses dois está em [Cota do OpenCode](#cota-do-opencode-24122026).
+- **Lista de modelos por provedor, com favoritos.** Um OpenCode com dois ou três provedores passa de cem modelos, e o mesmo
+  modelo pode vir de dois. Os favoritos são de cada aparelho (`favorite-models.json` no computador, `modelFavorites` no
+  celular), por decisão do dono. Na busca, o grupo Favoritos sai para não repetir o modelo.
+
+## Cota do OpenCode (24/12/2026)
+
+Lido no código do OpenCode 2.6.7 (`core/usage-limits` e `tui/util/usage-limits`), sem prova contra uma conta do Go ou do
+Console. A rota `/api/experimental/usage/limits` não existe na 2.0.18: o 404 é tratado como "sem limite informado".
+
+- **Quem decide o que mostrar é o modelo da sessão**, como na tela dele: `opencode-go` usa a franquia do Go (5 h, 7 dias e
+  mês); outro modelo do Console usa o limite de gasto que o cobre; modelo grátis não tem limite. Vários limites viram um só
+  no mês, o de maior uso, porque a tela tem um lugar para o mês.
+- **Só o provedor com `integrationID: "opencode"` pergunta.** Cada leitura faz o OpenCode chamar o Console duas vezes, e com
+  chave própria (inclusive a do Go) a resposta seria de outra conta ou nula.
+- **A leitura é da sessão, não da tela de Contas:** ao ligar, no fim do turno e na troca de modelo. Em Contas ela obrigaria
+  a manter o serviço do OpenCode no ar só para isso. Duas sessões paradas podem mostrar leituras de horas diferentes.
+- **No nativo o anel "Conta" mostra a janela mais cheia, e o cartão dele, todas,** num bloco OpenCode no topo. Com a de 5 h
+  no anel, um mês esgotado passaria despercebido. O OpenCode não é conta da lista: fica fora dos filtros e da contagem.
+- **Falha mantém a leitura anterior** e vai ao registro só com a causa. Troca de modelo a apaga, e janela que já virou sai da
+  linha, porque a sessão parada não relê.
+- O leitor por cookie de `accounts/quotas/other.rs` continua só dos motores do `engines.json`: lê a página do site com
+  outra credencial.
+
+## Custos do OpenCode (24/12/2026)
+
+A tela Custos não lia nada do OpenCode. Lido no código dele, 2.0.18 e 2.6.7; nenhuma das duas versões foi exercitada.
+
+- **O valor vem pronto por resposta** (`cost` em `session-message.ts`), já com faixa de contexto e, no 2.6.7, com o que o
+  provedor disse que cobrou. A tabela do Hangar só tem provedores de primeira mão, e refazer a conta divergiria do que a
+  conversa mostra. A linha do índice ganhou `reported_usd` (esquema 3). O índice do esquema 2 só recebe a coluna: refazê-lo releria todos os
+  transcripts da máquina para chegar às mesmas linhas.
+- **Zero não diz o motivo.** `calculateCost` devolve zero para modelo grátis, login por assinatura e modelo sem preço no
+  catálogo dele. Só no provedor `opencode` zero é preço; nos outros vale a estimativa por tokens, como a assinatura do Claude e
+  do Codex. `cost` falta quando a resposta acabou sem o provedor informar consumo, e aí os tokens também faltam.
+- **O raciocínio é cobrado à parte da saída** nos tokens dele, na mesma tarifa: a linha soma os dois.
+- **O valor não vem dividido por tipo de token.** A tabela dá a proporção; sem o modelo nela, vale 1 : 5 : 0,1 : 1,25 (entrada,
+  saída, cache lido, cache escrito). O total é exato, a divisão é estimada.
+- **Conversa duplicada (`fork`) copia as respostas com valor e tudo**, com id novo terminado em `_<posição>`. Elas não contam na
+  cópia, como nas estatísticas do próprio OpenCode.
+- **Espelho gravado antes disto** não tem `cost` e não é refeito: as respostas contam pelos tokens, e as
+  compactações antigas não contam. Conversa que nunca abriu no Hangar não tem
+  espelho e não conta; a que foi aberta fora e depois retomada nele entra inteira, porque o espelho traz o histórico.
+- **Ficam de fora** os gastos que o OpenCode soma na conversa sem mensagem: o título gerado e a compactação que falhou. Por isso
+  a tela pode mostrar um pouco menos que a linha da sessão.
+- **Grátis se reconhece por `free_tokens`**, os tokens de custo conhecido e igual a zero que o servidor manda em cada grupo, combinação e
+  sessão. A tarifa zero por nome de modelo não servia: o mesmo nome pode ser grátis no `opencode` e pago ou sem preço noutro provedor, e
+  provedor, projeto e dia não têm modelo. Custo zero com token além desses é "sem preço" e aparece como traço.
+
 ## Hooks da memória do Codex no PowerShell (23/12/2026)
 
 No Windows o Codex roda o hook por `powershell.exe -Command`. Os cinco hooks da memória saíam como
@@ -1772,7 +1925,7 @@ Assistente liga para ele) e conversa com o Assistente por voz.
   `call_voice` passou a valer só para a ligação com o dono. Sem o `agy`, não há voz para o recado: a ligação desliga com
   a frase fixa por mensagem a quem ligou e o aviso ao dono.
 
-Feito depois (ainda sem uso real): a ponte do `/agente/chamada` sobe com o ouvinte do zap (`assistant/zap.rs`) e o
+Feito depois (ainda sem uso real): a ponte do `/agente/chamada` sobe com o ouvinte do zap (`hangar-assistant-service/src/zap.rs`) e o
 motor do Assistente (`assistant/call/`) atende as duas vozes, com conversa nova a cada ligação, o `/voice live` na
 `chamada` e o fim no `fim`; o `start` grava a pasta da ligação em `trustedWorkspaces`; o texto do agente nos dois
 modos, com o recado virando pendência e aviso ao dono; o MCP da ligação no Codex; e a transcrição dos dois
@@ -3927,7 +4080,7 @@ quando o GET diz `partial`, e quem decide entre reaproveitar e tentar de novo é
   `pop` em memória entregue ao PRIMEIRO stream da sessão que passasse: o celular lendo a mesma
   sessão comia o evento (medido: 7 conexões da VPS contra 2 locais) e o desktop nunca via; e
   reiniciar o backend perdia o pedido. Hoje é um marcador `{url, ts}` por sessão em
-  `~/.hangar/nav/_pendentes.json` (do Rust, `nav_requests.rs`, desde 23/10/2026; o Python só o
+  `~/.hangar/nav/_pendentes.json` (do Rust, `nav_requests/store.rs`, desde 23/10/2026; o Python só o
   relê para a 8768 e o modo `python`), entregue **uma vez por conexão** nos dois streams — o da sessão
   e o da **lista**, que é o único que o desktop mantém aberto o tempo todo — e apagado quando o
   shell confirma que criou o view (`DELETE /nav`) ou em 10 min. Do lado do shell, o view nasce
@@ -4501,7 +4654,7 @@ lines]`, sem o conteúdo. O Claude tem guardado próprio no Ctrl+S, medido no me
   novo e perde o A.
 
 Daí as regras do escritor (`stash_draft`/`settle_draft`/`submit` em
-`crates/hangar-server/src/terminal_input.rs`): rascunho com marca de guardado já presente adia
+`crates/hangar-session-base/src/terminal_input.rs`): rascunho com marca de guardado já presente adia
 com `composer_busy` sem tecla nenhuma; Ctrl+S sem efeito (CLI sem guardado) também adia, com o
 rascunho intacto. Depois do Enter o composer não fica vazio (o rascunho volta na hora): prova o
 envio a marca sumir com o composer igual ao rascunho guardado; com guardado alheio, de conteúdo
@@ -4640,7 +4793,7 @@ subida tira a entrada antiga com o comentário do Hangar acima dela.
   Depois entraram `sessions/` (08/10) e, em 24/10, `.claude.json.lock` (pasta de trava do CLI) e
   `mcp-needs-auth-cache.json` (cache do CLI por conta): no uso real o primeiro foi para a gaveta e
   o segundo subiu para o `~/.claude`. A lista hoje é `ACCOUNT_RUNTIME` em
-  `crates/hangar-server/src/accounts/claude_config.rs` (a reconciliação é do Rust desde 24/10).
+  `crates/hangar-accounts-service/src/accounts/claude_config.rs` (a reconciliação é do Rust desde 24/10).
 
 ## Statusline por sidecar, não pelo pane
 
@@ -6155,7 +6308,7 @@ Descartados: ferramentas de leitura restritas à pasta e desligar a pesquisa com
   `crates/hangar-server/src/voice/jev.rs` `destination` (voz no servidor),
   `desktop-native/src/app/server_config.rs` `jev::destination` (tela do nativo),
   `destinoDoJev` do `shell/jev_objetivo.cjs` (CLI fora de sessão) e
-  `crates/hangar-server/src/runtime/codex_launch.rs` `jev_destination` (ambiente do Codex que o Rust lança).
+  `crates/hangar-runtime/src/runtime/codex_launch.rs` `jev_destination` (ambiente do Codex que o Rust lança).
 - Vai ao OpenRouter quando o endereço é dele ou, sem endereço, quando a chave é dele (`sk-or-`).
   - Modelo vazio vira `typesafe/jev-1.13-20260917`, porque o OpenRouter recusa o nome da TypeSafe.
   - `typesafe/jev-latest` ganha o `~`: só `~typesafe/jev-latest` existe lá, e sem o til ele responde
@@ -7010,9 +7163,10 @@ Prova descartável no Claude Code 2.1.294, sessão `cx-btw-probe` com um mod de 
 ## Organização mínima do ditado
 
 Prova da issue 146 em 10/10/2026: Claude Code 2.1.296 e Codex CLI 0.162.1 executados pelo construtor
-Rust do organizador, contra provedor HTTP de captura local e autenticação sintética. O exemplo
-`crates/hangar-server/examples/dictation-context-probe.rs` reutiliza esse construtor; não mantém
-uma segunda lista de flags. Iscas de projeto, hook, plugin e skill ficaram fora do pedido.
+Rust do organizador, contra provedor HTTP de captura local e autenticação sintética. O exemplo que
+fazia a captura, `crates/hangar-server/examples/dictation-context-probe.rs`, reutilizava esse
+construtor, sem uma segunda lista de flags; saiu do repositório e a última versão está no commit
+`2b7be29cc`. Iscas de projeto, hook, plugin e skill ficaram fora do pedido.
 
 Na prova anterior com autenticação API, Claude enviou `tools=[]`, prompt de estilo e transcrição,
 com payload de 3.465 caracteres. Na prova OAuth com Claude 2.1.296 em 10/10/2026, a captura teve

@@ -7,6 +7,7 @@ import type { ChatEvent } from '@hangar/core';
 import { projectConversation, type ProjectionInput } from '../conversationProjection';
 import { ToolGroup } from './ToolGroup';
 import { ToolCard } from './ToolCard';
+import { WorkDetailContext, workKey, type WorkDetail } from './workDetail';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 vi.mock('react-native', async (original) => {
@@ -382,6 +383,44 @@ it('grupo fechado não ganha linha da chamada em voo, na Árvore, nos Chips e no
       expect(container.textContent?.length).toBeGreaterThan(0);
       expect(inFlight?.length).toBeGreaterThan(0);
     }
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it.each(['tree', 'chips', 'terminal', 'claudeDesktop'] as const)('trecho resumido é uma linha e busca as chamadas ao abrir, estilo %s', (look) => {
+  const summary: ChatEvent = { id: 'w', kind: 'work', work: {
+    to: 'w9', thoughts: 1, read: 0, searched: 0, edited: 0, created: 0, ran: 60, other: 0, failures: 1, memories: 0 } };
+  const load = vi.fn(), onExpand = vi.fn();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const draw = (detail?: WorkDetail) => act(() => root.render(createElement(WorkDetailContext.Provider,
+    { value: { details: detail ? { [workKey(summary)]: detail } : {}, load } },
+    createElement(ToolGroup, { parts: [summary], resultOf: () => null, onAbrir: () => {}, onExpand, look }))));
+  try {
+    draw();
+    expect(container.textContent).toContain(`${m.native_capsule_thought_times_1()} · ${m.native_capsule_commands({ n: 60 })}`);
+    expect(container.textContent).toContain(m.native_tools_failed_1());
+    expect(load).not.toHaveBeenCalled();
+    act(() => container.querySelector('button')!.click());
+    expect(load).toHaveBeenCalledExactlyOnceWith(summary);
+
+    draw({ state: 'failed', events: [] });
+    act(() => [...container.querySelectorAll('button')].find((button) => button.textContent === m.mobile_work_failed())!.click());
+    expect(load).toHaveBeenCalledTimes(2);
+
+    onExpand.mockClear();
+    draw({ state: 'ready', events: [
+      { id: 'c', kind: 'tool_use', tool_use_id: 'c', tool_name: 'Bash', tool_input: { command: 'cargo check' } },
+      { id: 'r', kind: 'tool_result', tool_use_id: 'c', result: 'ok' },
+    ] });
+    expect(container.textContent).toContain('cargo check');
+    // As linhas que chegam não levam a conversa ao fim.
+    expect(onExpand).toHaveBeenCalled();
+    act(() => [...container.querySelectorAll('button')].find((button) => button.textContent === m.native_show_more())!.click());
+    expect(load).toHaveBeenLastCalledWith(summary, true);
+    act(() => container.querySelector('button')!.click());
+    expect(container.textContent).not.toContain('cargo check');
   } finally {
     act(() => root.unmount());
   }

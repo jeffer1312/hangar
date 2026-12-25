@@ -96,7 +96,7 @@ async fn context(st: &Arc<AppState>, name: Option<&str>, transfer: bool) -> Resu
         .map_err(|_| Some("relogio"))?.as_secs_f64();
     let found = st.list.discover(Some(now)).await.map_err(|_| Some("sessoes"))?;
     if transfer && let Some(name) = name
-        && crate::list::local_transfers::transfer_active(st.list.env(), name, found.to_vec()).await.map_err(|_| Some("transferencia"))? {
+        && crate::list::transfer_check::transfer_active(st.list.env(), name, found.to_vec()).await.map_err(|_| Some("transferencia"))? {
         return Ok(json!({"transfer_busy": true}));
     }
     let source = st.clone();

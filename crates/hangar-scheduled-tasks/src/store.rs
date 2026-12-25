@@ -572,7 +572,11 @@ pub(crate) fn repeated(task: Task, input: &TaskInput, guest: Option<&str>) -> Re
                 ..
             },
         ) => a == b && (key_b.is_none() || key_a == key_b),
-        (a, b) => a == b,
+        (
+            Target::New { launch: a, worktree: worktree_a, base: base_a },
+            Target::New { launch: b, worktree: worktree_b, base: base_b },
+        ) => worktree_a == worktree_b && base_a == base_b && same_launch(a, b),
+        _ => false,
     };
     if target
         && stored.name == input.name
@@ -585,6 +589,22 @@ pub(crate) fn repeated(task: Task, input: &TaskInput, guest: Option<&str>) -> Re
     } else {
         Err(Error::request_conflict())
     }
+}
+/// O pedido sem agente repete igual depois de o servidor gravar o agente decidido.
+fn same_launch(stored: &serde_json::Value, input: &serde_json::Value) -> bool {
+    // Nulo e texto vazio são ausência, como na abertura.
+    let said = |key: &str| input.get(key).is_some_and(|value| !value.is_null() && value != "");
+    if said("provider") {
+        return stored == input;
+    }
+    let undecided = |launch: &serde_json::Value| {
+        let mut launch = launch.clone();
+        if let Some(fields) = launch.as_object_mut() {
+            fields.retain(|key, _| !matches!(key.as_str(), "provider" | "engine" | "engine_account") || said(key));
+        }
+        launch
+    };
+    undecided(stored) == undecided(input)
 }
 fn read(connection: &Connection, id: &str) -> Result<Task, Error> {
     let parts = connection

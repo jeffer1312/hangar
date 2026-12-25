@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useKeyboardState } from 'react-native-keyboard-controller';
@@ -14,6 +14,7 @@ import { VaultRequestsButton } from '../vault/VaultRequests';
 import { IntegrationRequestsButton } from '../integrations/IntegrationRequests';
 import { OutboxRequestsButton } from '../whatsapp/OutboxRequests';
 import { SessionRow } from '../sessions/SessionRow';
+import { SessionMenu } from '../sessions/SessionMenu';
 import { SessionAvatar } from '../sessions/SessionAvatar';
 import { SessionSubagents } from '../sessions/SessionSubagents';
 import { useNoticeClock } from '../sessions/useNoticeClock';
@@ -55,9 +56,10 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   const currentName = selected?.name;
   const manualOrder = useAparencia(s => s.sessionOrder === 'manual' ? s.manualOrder : null);
   const ranks = useMemo(() => manualOrder && orderRanks(manualOrder), [manualOrder]);
-  const waitingOnTop = useRowOptions(s => s.options.waiting_on_top);
+  // Nas abas a opção não vale, como no nativo.
+  const waitingOnTop = useRowOptions(s => s.options.waiting_group_on_top);
   const items = useMemo(() => barRows(rows, identities, horizontal, { tabsWorkingFirst, tabsRecentFirst },
-    currentServer && currentName ? { serverId: currentServer, name: currentName } : undefined, ranks, horizontal ? undefined : waitingOnTop),
+    currentServer && currentName ? { serverId: currentServer, name: currentName } : undefined, ranks, horizontal || waitingOnTop),
     [rows, identities, horizontal, tabsWorkingFirst, tabsRecentFirst, currentServer, currentName, ranks, waitingOnTop]);
   const tabsDetail = useTabletPrefs(s => s.tabsDetail);
   // Filhas ligadas por pai, contadas uma vez por lista: a peça "Filhas" das linhas e abas lê daqui.
@@ -66,6 +68,9 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
     for (const r of rows) if (r.linked_by) counts.set(`${r.serverId}::${r.linked_by}`, (counts.get(`${r.serverId}::${r.linked_by}`) ?? 0) + 1);
     return counts;
   }, [rows]);
+  const [menu, setMenu] = useState<{ session: AggSession; open: boolean } | null>(null);
+  const menuNow = menu && rows.find(r => keyOf(r) === keyOf(menu.session));
+  const openMenu = useCallback((session: AggSession) => setMenu({ session, open: true }), []);
   const collapsed = useTabletPrefs(s => s.collapsed);
   const toggleCollapsed = useTabletPrefs(s => s.toggleCollapsed);
   const keyboardVisible = useKeyboardState(s => s.isVisible);
@@ -80,9 +85,9 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   const isSelected = (s: AggSession) => s.serverId === selected?.serverId && s.name === selected?.name;
   // Mesma regra da lista do celular: convite e sessão de fora não abrem revisão.
   const reviewOf = (s: AggSession) => !s.outside && servers.some(x => x.id === s.serverId && !x.invite) ? onWorkReview : undefined;
-  const sessionItem = (s: AggSession, code?: string | null, liftedCode?: string) => {
+  const sessionItem = (s: AggSession, code?: string | null) => {
     if (placement === 'left' && !rail) return <SessionRow key={keyOf(s)} session={s} mostrarServidor compact selected={isSelected(s)} onPress={onPick} onWorkReview={reviewOf(s)}
-      childrenCount={childCounts.get(keyOf(s)) ?? 0} inGroup={code !== undefined} groupCode={code ?? null} liftedCode={liftedCode ?? null} hereServerId={activeId ?? undefined} />;
+      onMenu={openMenu} childrenCount={childCounts.get(keyOf(s)) ?? 0} inGroup={code !== undefined} groupCode={code ?? null} hereServerId={activeId ?? undefined} />;
     if (rail) return (
       <SessionSubagents key={keyOf(s)} session={s}>{(shown, subagentsText) =>
         <Pressable onPress={() => onPick(s)} accessibilityRole="button"
@@ -94,7 +99,7 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
     );
     return <SessionChip key={keyOf(s)} session={s} selected={selected} full={tabsDetail === 'full'} onPick={onPick} onWorkReview={reviewOf(s)} childrenCount={childCounts.get(keyOf(s)) ?? 0} />;
   };
-  const renderItem = ({ item }: { item: BarItem }) => item.kind === 'single' ? sessionItem(item.session, undefined, item.liftedCode) : horizontal ? (
+  const renderItem = ({ item }: { item: BarItem }) => item.kind === 'single' ? sessionItem(item.session) : horizontal ? (
     <SessionChip session={item.members[0]} members={item.members.slice(1)} label={item.label} look={item.look}
       selected={selected} full={tabsDetail === 'full'} onPick={onPick} onWorkReview={reviewOf(item.members[0])}
       childrenCount={childCounts.get(keyOf(item.members[0])) ?? 0} />
@@ -143,6 +148,8 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
           <Icon name="Plus" size={22} color={theme.tokens.accent.base} />
         </Pressable>
       </View>
+      {menu ? <SessionMenu session={menuNow ?? menu.session} onWorkReview={reviewOf(menu.session)} open={menu.open && !!menuNow}
+        onClose={() => setMenu(x => x && { ...x, open: false })} onDismissed={() => setMenu(null)} /> : null}
     </Glass>
   );
 }

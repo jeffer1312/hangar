@@ -1,32 +1,36 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
-import { parseStatusLine, providerName, type ClaudeProviderSource, type Provider } from '@hangar/core';
+import { agentPickerRows, CREATE_SESSION_PROVIDERS, modelFavoriteKey, parseStatusLine, PICKER_FAVORITES, providerName, type AgentAccount, type ClaudeProviderSource, type PickerRow, type Provider } from '@hangar/core';
 import { chatStore } from '../stores/chat';
 import { useSessions } from '../stores/sessions';
 import { useServers } from '../stores/servers';
+import { ensureAgentModels, useAgentModels } from '../stores/agentModels';
 import { sessionAccountLabel } from './sessionAccountLabel';
 import { SessionAccountSummary } from './SessionAccountSummary';
 import { ClaudeProviderSettings, useClaudeProviderEngines } from './ClaudeProviderSettings';
-import { ConversationTransfer, canTransferSession } from './ConversationTransfer';
-import { AnchoredPanel } from '../ui/AnchoredPanel';
+import { canTransferSession } from './ConversationTransfer';
 import { Sheet } from '../ui/Sheet';
+import { tallSheetHeight } from '../ui/sheetHeight';
 import { UsagePanel } from './UsagePanel';
-import { SessionSettingsContent, SessionSettingsFrame, SessionSettingsLink } from './SessionSettingsFrame';
-import { SettingsList } from '../ui/SettingsList';
+import { SessionSettingsContent, SessionSettingsFrame, SettingsCard } from './SessionSettingsFrame';
+import { EffortHint, EffortSection, Empty, Failure, Notice, Probe, Skeleton, type EffortView } from './SessionSettingsParts';
+import { ModeTiles } from './ModeTiles';
+import { SegmentedPill } from '../ui/SegmentedPill';
 import { Icon, type IconName } from '../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { reportTourAction } from '../features/tour/anchors';
 import { useTourAnchor } from '../features/tour/TourAnchor';
 import { useModelControl } from '../features/pills/modelControl';
+import { ModelPicker, pickerRow, PICKER_PROVIDERS, type PickerTab } from '../features/pills/ModelPicker';
+import { useModelHandoff } from '../features/pills/useModelHandoff';
 import { useEffortControl } from '../features/pills/effortControl';
-import { SPEED_TIERS, speedHint, speedLabel, useServiceTierControl } from '../features/pills/serviceTierControl';
-import { haptic } from '../ui/haptics';
+import { SPEED_TIERS, speedHint, speedLabel, useServiceTierControl, type Tier } from '../features/pills/serviceTierControl';
 import { usePermissionControl } from '../features/pills/permissionControl';
 import { approvalShortLabel, useCodexApproval } from '../features/pills/codexApproval';
-import { permissionLabel } from '../features/pills/permissionLabel';
-import { effortLabel, reconcileChosen, type Chosen } from '../features/pills/pills';
+import { permissionIcon, permissionLabel, permissionTiles } from '../features/pills/permissionLabel';
+import { modelItemKey, reconcileChosen, type Chosen } from '../features/pills/pills';
 
 interface Props {
   serverId: string;
@@ -38,32 +42,37 @@ interface Props {
   tourAnchor?: string;
 }
 
-const MODE_ICON: Record<string, IconName> = {
-  yolo: 'ShieldCheck', manual: 'Hand', auto: 'Sparkles', acceptEdits: 'Pencil', plan: 'Diamond', bypassPermissions: 'Zap', dontAsk: 'ShieldOff',
-};
 const APPROVAL_ICON: Record<string, IconName> = { 'Ask for approval': 'Hand', 'Approve for me': 'Sparkles', 'Full Access': 'Zap' };
-const SWITCHABLE_HARNESSES = new Set(['claude', 'antigravity', 'codex', 'kimi']);
+// A descrição do Codex vem em inglês; a de um modo novo dele segue como veio.
+const APPROVAL_HINT: Record<string, () => string> = { 'Ask for approval': m.codex_approval_ask_hint, 'Approve for me': m.codex_approval_auto_hint, 'Full Access': m.codex_approval_full_hint };
+// O nível vem no id do modelo (Antigravity) ou não vai na troca (Kimi).
+const NO_HANDOFF_EFFORT = ['antigravity', 'kimi'];
+const SWITCHABLE_HARNESSES = ['claude', 'codex', 'kimi', 'antigravity'];
+const NO_ACCOUNTS: AgentAccount[] = [];
 
-
-export function SessionSettingsButton({ serverId, name, provider, headless, openRequest, tourAnchor }: Props) {
+// Mora no composer, que se redesenha a cada letra.
+export const SessionSettingsButton = memo(function SessionSettingsButton({ serverId, name, provider, headless, openRequest, tourAnchor }: Props) {
+  const { theme } = useUnistyles();
   const router = useRouter();
   const server = useServers((s) => s.servers.find((row) => row.id === serverId) ?? null);
   const session = useSessions((s) => s.rows.find((row) => row.serverId === serverId && row.name === name) ?? null);
-  const isSwitchableHarness = !!provider && SWITCHABLE_HARNESSES.has(provider);
-  const canSwitchAccount = isSwitchableHarness && session?.guest_kind !== 'pair' && !!server && !server.removed && !server.invite && !server.inviteEnded;
-  const canTransferHarness = canSwitchAccount && !session?.engine && session?.state !== 'dead' && session?.handoff?.state !== 'running' && canTransferSession(session);
+  const isSwitchableHarness = !!provider && SWITCHABLE_HARNESSES.includes(provider);
+  const ownSession = session?.guest_kind !== 'pair' && !!server && !server.removed && !server.invite && !server.inviteEnded;
+  const canSwitchAccount = isSwitchableHarness && ownSession;
+  // O OpenCode não tem conta para trocar, mas a conversa dele vai para outro agente.
+  const canTransferHarness = (isSwitchableHarness || provider === 'opencode') && ownSession && !session?.engine && session?.state !== 'dead' && session?.handoff?.state !== 'running' && canTransferSession(session);
   const account = session ? sessionAccountLabel(session) : null;
   const displayedAccount = account ?? (canSwitchAccount && provider ? providerName(provider as Provider) : null);
   const chat = chatStore(serverId, name);
   const statusLine = chat.use((s) => s.statusLine);
-  const stateEvent = chat.use((s) => s.stateEvent);
-  const idle = (stateEvent?.state ?? session?.state) === 'idle';
   // A sessão leva o esforço que a lista resolveu, que vale também sem a barra do Hangar.
   const statusModel = useMemo(() => parseStatusLine(statusLine, session), [statusLine, session]);
   const [chosen, setChosen] = useState<Chosen>({});
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<'model' | 'session' | 'usage'>('model');
-  const [detail, setDetail] = useState<'models' | 'effort' | 'mode' | 'approval' | 'providers' | 'transfer' | null>(null);
+  const own = provider ?? 'claude';
+  const [pickerTab, setPickerTab] = useState(own);
+  const [applyingModel, setApplyingModel] = useState<string | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
   const providerInventory = useClaudeProviderEngines(server, open && provider === 'claude' && canSwitchAccount && !!session?.lifecycle_id);
   const source = provider === 'claude' && session?.lifecycle_id && session.jsonl && !session.guest_kind && canSwitchAccount
@@ -75,7 +84,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
     const connected = useServers.getState().servers.find(row => row.id === serverId);
     if (current?.jsonl !== origin.jsonl || current.lifecycle_id !== origin.lifecycle_id || current.provider !== 'claude'
       || connected?.baseUrl !== server?.baseUrl || connected?.token !== server?.token) return;
-    setChosen({}); setDetail(null); setOpen(false);
+    setChosen({}); setPickerTab(own); setOpen(false);
   };
   const afterDismiss = useRef<(() => void) | null>(null);
   const { height } = useWindowDimensions();
@@ -96,18 +105,14 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
     provider: isCodex ? 'codex' : isClaude ? 'claude' : provider === 'antigravity' ? 'antigravity' : provider === 'kimi' ? 'kimi'
       : provider === 'opencode' ? 'opencode' : null });
   const approval = useCodexApproval({ serverId, name, headless, enabled: isCodex });
-  const choose = useCallback((next: Chosen) => { setChosen(next); setTab('model'); setDetail(null); }, []);
+  const choose = useCallback((next: Chosen) => { setChosen(next); setTab('model'); }, []);
   const model = useModelControl({ serverId, name, provider, chosen, onChosen: choose, close });
-  const effort = useEffortControl({ serverId, name, provider, model: model.model, chosen, onChosen: choose, close });
+  const effort = useEffortControl({ serverId, name, provider, model: model.model, levels: model.efforts, headless, chosen, onChosen: choose, close });
   const fast = useServiceTierControl({ serverId, name, provider, model: model.model, open });
   useEffect(() => {
-    if (effort.hidden) setDetail(current => current === 'effort' ? null : current);
-  }, [effort.hidden]);
-  useEffect(() => {
-    if (!openRequest?.n || (openRequest.which === 'effort' && effort.hidden)) return;
-    setTab(openRequest.which === 'usage' ? 'usage' : openRequest.which === 'mode' || openRequest.which === 'account' ? 'session' : 'model');
-    setDetail(openRequest.which === 'effort' ? 'effort' : null);
-    setOpen(true);
+    // Antes de a lista chegar, "sem níveis" é palpite: a folha abre e a barra decide depois da leitura.
+    if (!openRequest?.n || (openRequest.which === 'effort' && own === 'antigravity')) return;
+    openAt(openRequest.which === 'usage' ? 'usage' : openRequest.which === 'mode' || openRequest.which === 'account' ? 'session' : 'model');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest?.n]);
   useEffect(() => {
@@ -124,138 +129,144 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   }, [open, model.model]);
   const plan = permission.current === 'plan';
   const icon = permission.current
-    ? (isCodex && !plan ? (approval.current ? APPROVAL_ICON[approval.current] : undefined) : MODE_ICON[permission.current])
+    ? (isCodex && !plan ? (approval.current ? APPROVAL_ICON[approval.current] : undefined) : permissionIcon(permission.current))
     : undefined;
   const modeText = permission.current
     ? (isCodex ? (plan ? m.chat_mode_plan() : m.chat_mode_normal()) : permissionLabel(permission.current, provider ?? undefined)) : null;
-  const pickMode = async (mo: string) => {
-    if (mo === permission.current || await permission.select(mo)) setDetail(null);
-  };
-  const pickApproval = async (mo: string) => {
-    if (mo === approval.current || await approval.select(mo)) setDetail(null);
-  };
-  const accountHeader = <>
-      <Title text={m.cota_conta_ativa()} />
-      {open && displayedAccount && session && server && !server.removed && !server.invite && !server.inviteEnded ? <SessionAccountSummary
+  const accountCard = displayedAccount ? <SettingsCard>
+      {open && session && server && !server.removed && !server.invite && !server.inviteEnded ? <SessionAccountSummary
         key={JSON.stringify([serverId, name, server.baseUrl, server.token, session.conta, session.engine, session.jsonl])}
         server={server} session={session} label={displayedAccount}
         onPress={canSwitchAccount ? () => navigateAfterClose(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}/account`) : undefined} />
-        : displayedAccount ? <Text style={styles.note}>{displayedAccount}</Text> : null}
-      <Separator />
-    </>;
-  const modeControls = permission.enabled ? <>
-      {permission.options.length ? <SettingsList comfortable searchable={false}
-        items={permission.options.map((mo) => ({ id: mo, label: isCodex ? (mo === 'plan' ? m.chat_mode_plan() : m.chat_mode_normal()) : permissionLabel(mo, provider ?? undefined), selected: mo === permission.current, disabled: permission.applying }))}
-        onPick={(mo) => void pickMode(mo)} /> : null}
+        : <Text style={styles.settingText}>{displayedAccount}</Text>}
+    </SettingsCard> : null;
+  const modes = permissionTiles(permission.options, own);
+  const modeCard = permission.enabled ? <SettingsCard order={1} title={isCodex ? m.native_ctl_mode() : m.criar_permissao()}>
+      {!permission.options.length ? modeText ? <Text style={styles.settingText}>{modeText}</Text> : null
+        : isCodex ? <SegmentedPill label={m.native_ctl_mode()} disabled={permission.applying} onPick={(mo) => void permission.select(mo)}
+          items={modes.map(({ id }) => ({ id, label: id === 'plan' ? m.chat_mode_plan() : m.chat_mode_normal(), selected: id === permission.current }))} />
+        : <ModeTiles label={m.criar_permissao()} value={permission.current} disabled={permission.applying} onPick={permission.select} modes={modes} />}
       {permission.probing ? <Skeleton rows={1} /> : permission.canProbe ? <Probe hint={m.native_mode_probe_hint()} onPress={() => void permission.probe()} />
         : permission.noCycle ? <Empty text={m.permissao_sem_ciclo()} /> : null}
       <Notice text={permission.notice} />
-    </> : null;
-  const approvalControls = permission.enabled && isCodex ? <>
-      {approval.loading ? <Skeleton rows={3} /> : approval.error ? <Failure text={approval.error} onRetry={() => void approval.load()} />
-        : approval.modes ? (approval.modes.length ? <SettingsList comfortable searchable={false}
-          items={approval.modes.map((mo) => ({ id: mo.name, label: approvalShortLabel(mo.name), hint: mo.desc, selected: mo.name === approval.current, disabled: approval.applying }))}
-          onPick={(mo) => void pickApproval(mo)} /> : <Empty text={headless ? m.permissao_codex_headless_sem_lista() : m.permissao_codex_sem_lista()} />)
+    </SettingsCard> : null;
+  const approvalCard = permission.enabled && isCodex ? <SettingsCard order={2} title={m.composer_codex_approval()}>
+      {approval.loading ? <Skeleton rows={2} /> : approval.error ? <Failure text={approval.error} onRetry={() => void approval.load()} />
+        : approval.modes ? (approval.modes.length ? <ModeTiles label={m.composer_codex_approval()} value={approval.current} disabled={approval.applying}
+          onPick={approval.select}
+          modes={approval.modes.map((mo) => ({ id: mo.name, label: approvalShortLabel(mo.name), icon: APPROVAL_ICON[mo.name], hint: APPROVAL_HINT[mo.name]?.() ?? mo.desc, risky: mo.name === 'Full Access' }))} />
+          : <Empty text={headless ? m.permissao_codex_headless_sem_lista() : m.permissao_codex_sem_lista()} />)
           : <Probe hint={m.native_codex_permission_probe_hint()} onPress={() => void approval.load()} />}
       <Notice text={approval.notice} />
-    </> : null;
-  const featured = model.items.slice(0, 3);
-  const selected = model.items.find(it => it.selected);
-  if (selected && !featured.includes(selected)) featured.splice(2, 1, selected);
-  return <SessionSettingsControl tourAnchor={tourAnchor} open={open} onOpen={() => { reportTourAction('model'); setTab('model'); setDetail(null); setOpen(true); }} onClose={close}
+    </SettingsCard> : null;
+  // Os modelos dos outros agentes, para levar a conversa a um deles. `null` é servidor sem a rota: ali fica só a tela da conta.
+  const agentModels = useAgentModels(server, open && tab === 'model' && canTransferHarness);
+  const accounts = (open && agentModels?.data?.agents) || NO_ACCOUNTS;
+  // O OpenCode só entra na barra quando a máquina o tem: ele não traz conta, e a aba vazia não diria isso.
+  const openCode = !!agentModels?.data && [...agentModels.data.agents, ...agentModels.data.loading, ...agentModels.data.failed].some((it) => it.provider === 'opencode');
+  const others = useMemo(() => canTransferHarness && agentModels?.data !== null
+    ? [...SWITCHABLE_HARNESSES, ...(openCode ? ['opencode'] : [])].filter((it) => it !== own) : [],
+    [canTransferHarness, agentModels?.data === null, openCode, own]);
+  const handoff = useModelHandoff({ server, session, accounts, failed: agentModels?.data?.failed, onDone: close });
+  const pendingKey = handoff.pending ? modelFavoriteKey(handoff.pending.agent, handoff.pending.id) : null;
+  const pickerRows = useMemo(() => [...model.items.map((item) => pickerRow(own, item)), ...agentPickerRows(accounts, others)],
+    [model.items, accounts, others, own]);
+  const providersFailed = !!source && !!providerInventory.result?.failed;
+  // "Tentar de novo" esvazia o resultado: a aba aberta espera a releitura no lugar.
+  const providersReading = !!source && pickerTab === PICKER_PROVIDERS && !providerInventory.result;
+  const rail = CREATE_SESSION_PROVIDERS.filter((id) => id === own || others.includes(id));
+  const tabs: PickerTab[] = [{ id: PICKER_FAVORITES }, ...rail.map((id) => ({ id })),
+    ...(providerCatalog || providersFailed || providersReading ? [{ id: PICKER_PROVIDERS }] : [])];
+  // A aba pode sumir com a folha aberta: outra conversa, provedor que saiu, servidor sem a rota.
+  const shownTab = tabs.some((it) => it.id === pickerTab) ? pickerTab : own;
+  const openTab = (id: string) => { handoff.choose(null); setPickerTab(id); };
+  const openAt = (next: typeof tab) => { setTab(next); openTab(own); setOpen(true); };
+  const pickRow = async (row: PickerRow) => {
+    if (row.agent !== own) {
+      // A aba dos provedores não tem pé, e é nele que a troca se confirma.
+      if (shownTab === PICKER_PROVIDERS) openTab(own);
+      handoff.choose(row);
+      return;
+    }
+    // O aviso da troca aparece na aba do próprio agente ou nos favoritos.
+    if (shownTab === PICKER_FAVORITES) handoff.choose(null); else openTab(own);
+    const item = model.items.find((it) => modelItemKey(it) === row.id);
+    if (!item || item.selected || applyingModel) return;
+    setApplyingModel(modelFavoriteKey(row.agent, row.id));
+    try { await model.select(item); } finally { setApplyingModel(null); }
+  };
+  const elsewhere = others.includes(shownTab);
+  const read = !!agentModels?.data && !agentModels.data.loading.some((it) => it.provider === shownTab);
+  const found = accounts.some((it) => it.provider === shownTab);
+  const failed = !!agentModels?.error || !!agentModels?.data?.failed.some((it) => it.provider === shownTab);
+  const retryOthers = () => { if (server) void ensureAgentModels(server, true); };
+  const status = shownTab === own ? { loading: model.loading, error: model.error, onRetry: () => void (model.refresh ?? model.load)() }
+    : shownTab === PICKER_FAVORITES ? { loading: model.loading || (!!others.length && !agentModels?.data && !agentModels?.error),
+      error: model.error, onRetry: () => void (model.refresh ?? model.load)() }
+    : !elsewhere || found ? {}
+      : failed ? { error: m.criar_modelos_erro(), onRetry: retryOthers }
+        : { loading: !read, emptyText: m.mobile_picker_no_account({ agent: providerName(shownTab as Provider) }) };
+  const pendingAgent = handoff.pending ? providerName(handoff.pending.agent as Provider) : '';
+  const footer = handoff.pending ? <>
+      <EffortSection effort={{ hidden: !handoff.levels.length, applying: handoff.busy,
+        items: handoff.levels.map((level) => ({ label: level, selected: level === handoff.effort })),
+        select: async (level) => handoff.setEffort(level), clear: () => handoff.setEffort('') }} />
+      {handoff.account && handoff.pending.agent === 'opencode' ? null
+        : <Text style={styles.note}>{handoff.account ? m.mobile_picker_handoff_account({ account: handoff.account.label }) : m.mobile_picker_no_account({ agent: pendingAgent })}</Text>}
+      {(handoff.account?.used_pct ?? 0) >= 95 ? <Text style={[styles.note, styles.warning]}>{m.native_session_transfer_quota_low({ pct: Math.round(handoff.account!.used_pct!) })}</Text> : null}
+      <Notice text={handoff.error} />
+      <Pressable onPress={() => void handoff.start()} disabled={handoff.busy || !handoff.account} accessibilityRole="button"
+        accessibilityLabel={m.mobile_picker_handoff_go({ agent: pendingAgent })} accessibilityState={{ disabled: handoff.busy || !handoff.account, busy: handoff.busy }}
+        style={({ pressed }) => [styles.go, (pressed || handoff.busy || !handoff.account) && styles.busy]}>
+        {handoff.busy ? <ActivityIndicator size="small" color={theme.ink.onAccent} /> : <Text style={styles.goText}>{m.mobile_picker_handoff_go({ agent: pendingAgent })}</Text>}
+      </Pressable>
+    </> : !elsewhere ? <EffortSection effort={{ ...effort, hidden: own === 'antigravity' }} />
+      // Na aba de outro agente a barra seria a do modelo desta conversa.
+      : found && !NO_HANDOFF_EFFORT.includes(shownTab) ? <EffortHint text={m.mobile_picker_effort_pick_model()} /> : null;
+  const providersPane = !source || shownTab !== PICKER_PROVIDERS ? null
+    : providersReading ? <Skeleton rows={3} />
+    : providersFailed ? <Failure text={m.native_claude_provider_read_failed()} onRetry={providerInventory.reload} />
+    : server && providerCatalog ? <ClaudeProviderSettings key={JSON.stringify([serverId, name])} server={server} name={name} source={source}
+        ready={session?.state === 'idle'} inventory={providerCatalog} onBusy={setProviderBusy}
+        onApplied={applyProviderModel} onCancel={() => setPickerTab(own)} reloadProviders={providerInventory.reload} /> : null;
+  return <SessionSettingsControl tourAnchor={tourAnchor} onOpen={() => { reportTourAction('model'); openAt('model'); }}
     model={model} effort={effort} fast={fast} plan={plan} icon={icon} modeText={modeText}
     panel={<Sheet open={open} onDismiss={() => {
       const action = afterDismiss.current;
       afterDismiss.current = null;
       close();
       action?.();
-    }} sizes={['auto']} scrollable dismissible={!providerBusy}>
-      <SessionSettingsFrame height={Math.min(600, height * 0.78) - 16}
-        title={detail === 'models' ? m.native_ctl_all_models() : detail === 'effort' ? m.native_new_chat_reasoning()
-          : detail === 'mode' ? m.native_ctl_mode_title() : detail === 'approval' ? m.composer_codex_approval()
-          : detail === 'providers' ? m.native_claude_provider_picker()
-          : detail === 'transfer' ? m.accounts_switch_title() : m.native_session_settings_title()}
-        subtitle={`${model.display}${effort.value ? ` · ${effortLabel(effort.value)}` : ''}`}
-        tab={detail ? undefined : tab} onTab={next => { setTab(next); setDetail(null); }}
-        onBack={detail && (detail !== 'providers' || !providerCatalog) && !providerBusy ? () => setDetail(null) : undefined} onClose={close}
-        footer={tab === 'model' && !detail && !effort.hidden ? <SessionSettingsLink label={m.native_new_chat_reasoning()}
-          value={effort.value ? effortLabel(effort.value) : '—'} disabled={effort.loading || model.loading} onPress={() => setDetail('effort')} /> : undefined}>
-          {tab === 'model' ? <SessionSettingsContent title={!detail ? m.native_ctl_featured_models() : undefined}>
-            {detail === 'transfer' ? server && session
-              ? <ConversationTransfer
-                  server={server}
-                  source={session}
-                  idle={idle}
-                  excludeSameHarness={provider === 'claude'}
-                  onDone={() => { setDetail(null); close(); }}
-                />
-              : <Empty text={m.chat_sessao_encerrada()} />
-            : detail === 'providers' ? source && server && providerCatalog
-              ? <ClaudeProviderSettings key={JSON.stringify([serverId, name])} server={server} name={name} source={source}
-                  ready={session?.state === 'idle'} inventory={providerCatalog} onBusy={setProviderBusy}
-                  onApplied={applyProviderModel} onCancel={() => setDetail(null)}
-                  reloadProviders={providerInventory.reload} />
-              : source && !providerInventory.result ? <Skeleton rows={2} />
-              : providerInventory.result?.failed ? <Failure text={m.native_claude_provider_read_failed()} onRetry={providerInventory.reload} />
-              : <Empty text={m.native_claude_provider_changed()} />
-            : detail === 'effort' ? <>
-              <Notice text={effort.notice} />
-              {effort.loading ? <Skeleton rows={3} /> : effort.error ? <Failure text={effort.error} onRetry={() => void effort.load()} /> : !effort.items.length ? <Empty text={m.modelo_sem_niveis()} />
-                : <SettingsList comfortable searchable={false} items={effort.items.map(it => ({ id: it.id ?? it.label, label: effortLabel(it.label), hint: it.hint, selected: it.selected, disabled: effort.applying }))}
-                  onPick={id => { const item = effort.items.find(it => (it.id ?? it.label) === id); if (item?.selected) setDetail(null); else void effort.select(id); }} />}
-            </> : <>
-              <Notice text={model.notice} />
-              {model.loading ? <Skeleton rows={3} /> : model.error ? <Failure text={model.error} onRetry={() => void (model.refresh ?? model.load)()} />
-                : <SettingsList comfortable searchable={detail === 'models' ? 'always' : false} items={(detail === 'models' ? model.items : featured).map(it => ({ id: modelItemKey(it), label: it.label, hint: it.hint, selected: it.selected, disabled: !!it.unavailable }))}
-                  onPick={id => pickModel(model, id, () => setDetail(null))} />}
-              {detail ? model.refresh ? <SmallButton label={m.native_voice_models_refresh()} onPress={() => void model.refresh?.()} /> : null
-                : <>
-                  <SessionSettingsLink label={m.native_ctl_all_models()} onPress={() => setDetail('models')} />
-                  {canTransferHarness ?
-                    <SessionSettingsLink label={m.accounts_switch_title()} icon="ArrowLeftRight" onPress={() => setDetail('transfer')} /> : null}
-                  {source && open && !providerInventory.result ?
-                    <SessionSettingsLink label={m.native_claude_provider_picker()} value={m.comum_carregando()} icon="Cpu" disabled onPress={() => setDetail('providers')} /> : null}
-                  {source && providerInventory.result?.inventory?.claude_provider_switch ?
-                    <SessionSettingsLink label={m.native_claude_provider_picker()} icon="Cpu" onPress={() => setDetail('providers')} /> : null}
-                  {source && providerInventory.result?.failed ?
-                    <Failure text={m.native_claude_provider_read_failed()} onRetry={providerInventory.reload} /> : null}
-                </>}
-            </>}
-          </SessionSettingsContent> : tab === 'session' ? <SessionSettingsContent>
-            {detail === 'mode' ? modeControls : detail === 'approval' ? approvalControls : <>
-              {accountHeader}
-              {permission.enabled ? <SessionSettingsLink label={m.native_ctl_mode_title()} value={modeText ?? '—'} onPress={() => setDetail('mode')} /> : null}
-              <FastControl fast={fast} comfortable />
-              {permission.enabled && isCodex ? <SessionSettingsLink label={m.composer_codex_approval()} value={approval.current ? approvalShortLabel(approval.current) : m.native_ctl_probe()} onPress={() => setDetail('approval')} /> : null}
-            </>}
+    }} sizes={['auto']} dismissible={!providerBusy && !handoff.busy}>
+      <SessionSettingsFrame height={tallSheetHeight(height)}
+        tab={tab} onTab={setTab} locked={providerBusy || handoff.busy} onClose={() => { if (!handoff.busy) close(); }}>
+          {tab === 'model' ? <ModelPicker tabs={tabs} tab={shownTab} onTab={openTab} rows={pickerRows} onPick={(row) => void pickRow(row)}
+            selectedKey={pendingKey} busyKey={applyingModel} disabled={providerBusy || handoff.busy} notice={shownTab === own || shownTab === PICKER_FAVORITES ? model.notice : null} {...status}
+            othersError={others.length && agentModels?.error ? m.criar_modelos_erro() : null} onRetryOthers={retryOthers}
+            onRefresh={shownTab === own && model.refresh ? () => void model.refresh?.() : undefined} pane={providersPane}
+            header={elsewhere && found ? <Text style={styles.handoffNote}>{m.mobile_picker_handoff_note({ agent: providerName(shownTab as Provider) })}</Text> : null}
+            footer={shownTab === PICKER_PROVIDERS ? null : footer} /> : tab === 'session' ? <SessionSettingsContent cards>
+            {accountCard}{modeCard}{approvalCard}<FastControl fast={fast} order={3} />
           </SessionSettingsContent>
             : <UsagePanel serverId={serverId} name={name} showTitle={false}
               onOpenLimits={() => navigateAfterClose(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}/codex-limits`)} />}
       </SessionSettingsFrame>
     </Sheet>} />;
-}
+});
 
 type ModelView = Pick<ReturnType<typeof useModelControl>, 'display' | 'items' | 'select'> &
   Partial<Pick<ReturnType<typeof useModelControl>, 'failed' | 'loading' | 'error' | 'notice' | 'load' | 'refresh'>>;
-const modelItemKey = (item: ModelView['items'][number]) => item.id ?? item.hint ?? item.label;
-function pickModel(model: ModelView, id: string, onSelected: () => void) {
-  const item = model.items.find(it => modelItemKey(it) === id);
-  if (!item) return;
-  if (item.selected) onSelected();
-  else void model.select(item);
-}
-type EffortView = Pick<ReturnType<typeof useEffortControl>, 'items' | 'select'> &
-  Partial<Pick<ReturnType<typeof useEffortControl>, 'hidden' | 'value' | 'loading' | 'applying' | 'error' | 'notice' | 'load'>>;
 export type FastView = Pick<ReturnType<typeof useServiceTierControl>, 'tier' | 'available' | 'choose'> &
   Partial<Pick<ReturnType<typeof useServiceTierControl>, 'hidden' | 'fast' | 'ultrafast' | 'loading' | 'applying' | 'error' | 'notice' | 'load'>>;
 
 // A criação entrega escolhas locais; só o controlador do chat conhece uma sessão viva.
-export function SessionSettingsControl({ open, onOpen, onClose, model, effort, fast, plan = false, icon, glyph, leading, modeText, header, children, panel, tourAnchor }: {
-  open: boolean; onOpen: () => void; onClose: () => void;
-  model: ModelView; effort: EffortView; fast: FastView;
+export function SessionSettingsControl({ onOpen, model, effort, fast, plan = false, icon, glyph, leading, modeText, panel, tourAnchor }: {
+  onOpen: () => void;
+  model: Pick<ModelView, 'display' | 'failed'>; effort: Pick<EffortView, 'hidden' | 'value'>; fast: Pick<FastView, 'tier'>;
   // `glyph`: o chip mostra só ele e a seta; modelo e esforço seguem no valor lido e no painel.
   // `leading`: vem antes do modelo e do esforço, como o logo do agente na pílula do PC.
-  plan?: boolean; icon?: IconName; glyph?: ReactNode; leading?: ReactNode; modeText?: string | null; header?: ReactNode; children?: ReactNode; panel?: ReactNode;
+  plan?: boolean; icon?: IconName; glyph?: ReactNode; leading?: ReactNode; modeText?: string | null;
+  // Em função quando o painel se prende à pílula; `null` na miniatura, que só mostra.
+  panel: ReactNode | ((anchor: View | null) => ReactNode);
   tourAnchor?: string;
 }) {
   const { theme } = useUnistyles();
@@ -280,113 +291,37 @@ export function SessionSettingsControl({ open, onOpen, onClose, model, effort, f
       </Text>}
       <Icon name="ChevronDown" size={13} color={tint} />
     </Pressable>
-    {panel ?? <AnchoredPanel open={open} anchor={anchor.current} onClose={onClose} label={m.composer_session_settings()}
-      closeLabel={m.native_close()} radius={12} padding={4} maxHeightRatio={1}>
-      <ScrollView style={styles.panel} contentContainerStyle={styles.panelContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
-        {header}
-        <Notice text={model.notice} />
-        {model.refresh ? <Pressable accessibilityRole="button" disabled={model.loading}
-          onPress={() => void model.refresh?.()} style={{ minHeight: 44, justifyContent: 'center' }}>
-          <Text style={[styles.note, { color: theme.tokens.accent.base }]}>{m.native_voice_models_refresh()}</Text>
-        </Pressable> : null}
-        {model.loading ? <Skeleton rows={5} /> : model.error ? <Failure text={model.error} onRetry={() => void (model.refresh ?? model.load)?.()} /> :
-          <SettingsList searchable="always" split items={model.items.map((it) => ({ id: modelItemKey(it), label: it.label, hint: it.hint, selected: it.selected, disabled: !!it.unavailable }))}
-            onPick={id => pickModel(model, id, onClose)} />}
-        {effort.hidden ? null : <>
-          <Separator /><Title text={m.native_new_chat_reasoning()} />
-          {effort.loading ? <Skeleton rows={1} /> : effort.error ? <Failure text={effort.error} onRetry={() => void effort.load?.()} />
-            : effort.items.length === 0 ? <Empty text={m.modelo_sem_niveis()} /> :
-              <View style={[styles.efforts, effort.items.length > 5 && styles.wrap]} accessibilityRole="radiogroup">
-                {effort.items.map((it) => <Pressable key={it.label} onPress={() => { if (!it.selected) void effort.select(it.id ?? it.label); }}
-                  disabled={effort.applying} hitSlop={{ top: 7, bottom: 7 }}
-                  style={({ pressed }) => [styles.effort, effort.items.length <= 5 && styles.share,
-                    { backgroundColor: it.selected ? theme.tokens.accent.dim : pressed ? theme.tokens.fillSubtle : 'transparent' }, effort.applying && styles.busy]}
-                  accessibilityRole="radio" accessibilityLabel={effortLabel(it.label)} accessibilityState={{ selected: !!it.selected, checked: !!it.selected, disabled: effort.applying }}>
-                  <Text style={[styles.effortText, it.selected && styles.effortOn]} numberOfLines={1}>{effortLabel(it.label)}</Text>
-                </Pressable>)}
-              </View>}
-          <Notice text={effort.notice} />
-        </>}
-        <FastControl fast={fast} />
-        {children ? <><Separator />{children}</> : null}
-      </ScrollView>
-    </AnchoredPanel>}
+    {typeof panel === 'function' ? panel(anchor.current) : panel}
   </>;
 }
 
-export function FastControl({ fast, comfortable = false }: { fast: FastView; comfortable?: boolean }) {
-  const { theme } = useUnistyles();
+/** O cartão da velocidade, com a frase do que a escolhida faz. */
+export function FastControl({ fast, order }: { fast: FastView; order?: number }) {
   if (fast.hidden) return null;
   const hint = !fast.available ? m.native_ctl_fast_unavailable()
     : [speedHint(fast.tier), fast.ultrafast ? null : m.native_ctl_speed_ultrafast_unavailable()].filter(Boolean).join(' ');
-  return <>
-    {comfortable ? <Text style={styles.settingText}>{m.native_ctl_speed()}</Text> : <><Separator /><Title text={m.native_ctl_speed()} /></>}
+  const tiers = SPEED_TIERS.map((tier) => ({ id: tier, label: speedLabel(tier), selected: fast.tier === tier,
+    hint: !fast.available ? m.native_ctl_fast_unavailable() : tier === 'ultrafast' && !fast.ultrafast ? m.native_ctl_speed_ultrafast_unavailable() : speedHint(tier),
+    disabled: !fast.available || !!fast.applying || (tier === 'ultrafast' && !fast.ultrafast) || (tier === 'priority' && fast.fast === false) }));
+  return <SettingsCard order={order} title={m.native_ctl_speed()}>
     {fast.loading ? <Skeleton rows={1} /> : fast.error ? <Failure text={fast.error} onRetry={() => void fast.load?.()} /> : <>
-      <View style={styles.efforts} accessibilityRole="radiogroup" accessibilityLabel={m.native_ctl_speed()}>
-        {SPEED_TIERS.map((tier) => {
-          const selected = fast.tier === tier;
-          const disabled = !fast.available || !!fast.applying || (tier === 'ultrafast' && !fast.ultrafast)
-            || (tier === 'priority' && fast.fast === false);
-          return <Pressable key={tier} disabled={disabled} hitSlop={{ top: 4, bottom: 4 }}
-            onPress={() => { if (selected) return; haptic.selection(); void fast.choose(tier); }}
-            style={({ pressed }) => [styles.effort, styles.share,
-              { backgroundColor: selected ? theme.tokens.accent.dim : pressed ? theme.tokens.fillSubtle : 'transparent' }, disabled && styles.busy]}
-            accessibilityRole="radio" accessibilityLabel={speedLabel(tier)}
-            accessibilityState={{ selected, checked: selected, disabled, busy: selected && !!fast.applying }}>
-            <Text style={[styles.effortText, selected && styles.effortOn]} numberOfLines={1}>{speedLabel(tier)}</Text>
-          </Pressable>;
-        })}
-      </View>
-      <Text style={styles.note}>{hint}</Text>
+      <SegmentedPill items={tiers} label={m.native_ctl_speed()} onPick={(id) => void fast.choose(id as Tier)} />
+      <Text style={styles.speedHint}>{hint}</Text>
     </>}
     {fast.applying ? <Skeleton rows={1} /> : null}<Notice text={fast.notice} />
-  </>;
-}
-function Title({ text }: { text: string }) { return <Text style={styles.title} numberOfLines={1} accessibilityRole="header">{text}</Text>; }
-function Separator() { return <View style={styles.separator} />; }
-function Skeleton({ rows }: { rows: number }) {
-  return <View style={styles.skeleton} accessibilityLabel={m.native_ctl_loading()} accessibilityRole="progressbar">
-    {Array.from({ length: rows }, (_, i) => <View key={i} style={styles.bone} />)}
-  </View>;
-}
-function Empty({ text }: { text: string }) { return <Text style={styles.empty}>{text}</Text>; }
-function Notice({ text }: { text?: string | null }) { return text ? <Text style={[styles.note, styles.danger]} accessibilityRole="alert">{text}</Text> : null; }
-function Failure({ text, onRetry }: { text: string; onRetry: () => void }) {
-  return <View style={styles.failure}><Text style={[styles.note, styles.danger]}>{m.native_ctl_failed({ reason: text })}</Text>
-    <SmallButton label={m.native_ctl_retry()} onPress={onRetry} /></View>;
-}
-function Probe({ hint, onPress }: { hint: string; onPress: () => void }) {
-  return <View style={styles.probe}><Text style={[styles.note, styles.grow]}>{hint}</Text><SmallButton label={m.native_ctl_probe()} onPress={onPress} /></View>;
-}
-function SmallButton({ label, onPress }: { label: string; onPress: () => void }) {
-  const { theme } = useUnistyles();
-  return <Pressable onPress={onPress} hitSlop={{ top: 6, bottom: 6 }} accessibilityRole="button"
-    style={({ pressed }) => [styles.small, pressed && { backgroundColor: theme.tokens.fillSubtle }]}><Text style={styles.smallText}>{label}</Text></Pressable>;
+  </SettingsCard>;
 }
 const styles = StyleSheet.create((theme) => ({
-  settingText: { flex: 1, fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
+  settingText: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
   chip: { flexShrink: 1, minWidth: 0, height: 30, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[2] },
   chipText: { flexShrink: 1, fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   chipStrong: { fontWeight: theme.base.weight.semibold },
-  panel: { flexShrink: 1 },
-  panelContent: { gap: theme.base.space[0.5] },
-  title: { paddingHorizontal: theme.base.space[2], paddingTop: theme.base.space[1.5], paddingBottom: theme.base.space[1], fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.medium, letterSpacing: 0.4, textTransform: 'uppercase', color: theme.tokens.text.muted },
-  separator: { height: 1, marginHorizontal: -4, marginVertical: theme.base.space[0.5], backgroundColor: theme.tokens.border.default },
-  efforts: { flexDirection: 'row', gap: theme.base.space[0.5], paddingHorizontal: theme.base.space[1], paddingBottom: theme.base.space[0.5] },
-  wrap: { flexWrap: 'wrap' },
-  effort: { minHeight: 30, justifyContent: 'center', alignItems: 'center', paddingHorizontal: theme.base.space[2], borderRadius: theme.base.radius.sm },
-  share: { flex: 1, minWidth: 0, paddingHorizontal: theme.base.space[0.5] },
-  effortText: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
-  effortOn: { color: theme.tokens.text.primary, fontWeight: theme.base.weight.semibold },
   busy: { opacity: 0.6 },
-  skeleton: { gap: theme.base.space[1.5], paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[1] },
-  bone: { height: 22, borderRadius: theme.base.radius.sm, backgroundColor: theme.tokens.fillSubtle },
-  empty: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[4], fontSize: theme.base.text.xxs, textAlign: 'center', color: theme.tokens.text.muted },
   note: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5], fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
-  danger: { color: theme.tokens.status.error },
-  failure: { alignItems: 'flex-start', gap: theme.base.space[1.5], paddingVertical: theme.base.space[1] },
-  probe: { flexDirection: 'row', alignItems: 'center', paddingVertical: theme.base.space[0.5] },
-  grow: { flex: 1 },
-  small: { minHeight: 28, justifyContent: 'center', marginHorizontal: theme.base.space[2], paddingHorizontal: theme.base.space[2], borderRadius: theme.base.radius.sm, borderWidth: 1, borderColor: theme.tokens.border.default },
-  smallText: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.medium, color: theme.tokens.accent.base },
+  warning: { color: theme.tokens.status.warning },
+  speedHint: { marginTop: theme.base.space[3], fontSize: theme.base.text.xs, lineHeight: 19, color: theme.tokens.text.secondary },
+  handoffNote: { marginBottom: theme.base.space[1.5], padding: theme.base.space[3], fontSize: theme.base.text.xs, color: theme.tokens.text.secondary,
+    borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.fillSubtle },
+  go: { minHeight: 50, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.md, backgroundColor: theme.tokens.accent.base },
+  goText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.ink.onAccent },
 }));

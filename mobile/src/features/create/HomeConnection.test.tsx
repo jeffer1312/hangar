@@ -51,7 +51,14 @@ vi.mock('react-native-gesture-handler/ReanimatedDrawerLayout', () => ({
   default: ({ children }: { children: (progress: { value: number }) => ReactNode }) => children({ value: 0 }),
 }));
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
-vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
+vi.mock('@lodev09/react-native-true-sheet', async () => {
+  const { createElement, forwardRef, useImperativeHandle, useState } = await import('react');
+  return { TrueSheet: forwardRef(function NativeSheet({ children, onDidDismiss }: { children?: ReactNode; onDidDismiss?: () => void }, ref) {
+    const [visible, setVisible] = useState(false);
+    useImperativeHandle(ref, () => ({ present: async () => { setVisible(true); }, dismiss: async () => { setVisible(false); onDidDismiss?.(); } }));
+    return visible ? createElement('div', null, children) : null;
+  }) };
+});
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '0.1.0' } } }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => {
@@ -158,6 +165,7 @@ beforeEach(() => {
       '/api/session-defaults': { configured: false, defaults: null },
       '/api/me': { role: 'owner', name: null },
       '/api/coordination/beta': { enabled: false },
+      '/api/agent-models': { agents: [], loading: [], failed: [] },
       // Balanceamento desligado: a conversa nova não pergunta a máquina a ninguém além do ativo.
       '/api/placement/config': { ui_mode: 'off' },
       '/api/placement/suggest': { server: 'healthy', reason: { code: 'not_balanced', why: 'mode_off' }, clone: null, warnings: [] },
@@ -197,7 +205,6 @@ it('Home real abre sessão com outro servidor pendente sem carregar criação oc
   expect(navigation.push).toHaveBeenCalledExactlyOnceWith(`/s/${healthy.id}/healthy-before`);
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); await flush(); });
   const calls = creationCalls();
-  console.info('arranque-sessoes', { count: calls.length, endpoints: calls });
   expect(calls).toEqual([]);
   expect(names()).toEqual(['healthy-before']);
   expect(unexpected).toEqual([]);
@@ -256,7 +263,6 @@ it('Home real carrega criação na primeira abertura e conserva escolhas ao alte
     '/api/claude-configs', '/api/cotas', '/api/engines', '/api/fs/roots', '/api/model-options', '/api/model-options', '/api/providers', '/api/session-defaults', '/api/worktrees',
   ];
   expect(creationCalls()).toEqual(loaded);
-  console.info('criacao-aberta', { count: creationCalls().length, endpoints: creationCalls() });
   await click('Sessões');
   expect(input.readOnly).toBe(true);
   expect(container.textContent).toContain('healthy-before');
@@ -270,7 +276,6 @@ it('Home real carrega criação na primeira abertura e conserva escolhas ao alte
   expect(button('Conta Claude: Conta fixture')).toBeTruthy();
   expect(button('Modelo, nível e permissão')?.getAttribute('aria-valuetext')).toBe('Modelo fixture B');
   expect(button('Enviar')?.disabled).toBe(false);
-  console.info('criacao-reaberta', { count: creationCalls().length, endpoints: creationCalls() });
   expect(creationCalls()).toEqual(loaded);
   expect(unexpected).toEqual([]);
   expect(diagnostics).toEqual([]);
@@ -293,7 +298,6 @@ it('Home real conserva caminho manual não confirmado ao alternar Sessões sem r
   await click('Sessões');
   await click('Nova conversa…');
   const rootsAfter = creationCalls().filter((path) => path === '/api/fs/roots').length;
-  console.info('pasta-nao-confirmada', { endpoint: '/api/fs/roots', before: rootsBefore, after: rootsAfter });
   const reopened = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Caminho do diretório"]');
   expect(reopened).toBe(manual);
   expect(reopened?.value).toBe('/fixture/unfinished');

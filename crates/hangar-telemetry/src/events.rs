@@ -255,7 +255,7 @@ pub const MOBILE_SCREENS: &[&str] = &[
     "archive", "assistant", "assistant-start", "config", "config.advanced", "config.aparencia", "config.api-keys", "config.assistant", "config.attachments", "config.atualizacoes",
     "config.bench", "config.beta", "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.group", "config.harnesses", "config.integrations",
     "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call", "config.memoria-note", "config.memoria-place", "config.memoria-team-access",
-    "config.memoria-calls", "config.memoria-folders", "config.memoria-how", "config.memoria-machines", "config.memoria-outside", "config.memoria-project", "config.memoria-run", "config.memoria-search", "config.memoria-writer",
+    "config.memoria-calls", "config.memoria-folders", "config.memoria-habits", "config.memoria-how", "config.memoria-machines", "config.memoria-outside", "config.memoria-project", "config.memoria-run", "config.memoria-search", "config.memoria-writer",
     "config.memoria.ajustes", "config.memoria.gasto", "config.memoria.projetos", "config.memoria.sonho", "config.notifications",
     "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins",
     "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",
@@ -730,7 +730,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_list_folder", ROW_SIDEBAR_SLOTS),
     ("row_list_branch", ROW_SIDEBAR_SLOTS),
     // Melhorias opcionais da lista (`RowOption` do nativo, `ROW_OPTIONS` do core): ligada ou não, por vista.
-    ("row_sidebar_waiting_on_top", ON_OFF),
+    ("row_sidebar_waiting_group_on_top", ON_OFF),
     ("row_sidebar_group_colors", ON_OFF),
     ("row_sidebar_machine_remote_only", ON_OFF),
     ("row_sidebar_group_rows_trim", ON_OFF),
@@ -740,7 +740,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_sidebar_row_compact", ON_OFF),
     ("row_sidebar_collapse_all", ON_OFF),
     ("row_sidebar_current_tool", ON_OFF),
-    ("row_conversations_waiting_on_top", ON_OFF),
+    ("row_conversations_waiting_group_on_top", ON_OFF),
     ("row_conversations_group_colors", ON_OFF),
     ("row_conversations_machine_remote_only", ON_OFF),
     ("row_conversations_group_rows_trim", ON_OFF),
@@ -756,7 +756,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_tabs_current_tool", ON_OFF),
     ("row_tabs_hide_child_tags", ON_OFF),
     ("row_tabs_hide_child_count", ON_OFF),
-    ("list_waiting_on_top", ON_OFF),
+    ("list_waiting_group_on_top", ON_OFF),
     ("list_group_colors", ON_OFF),
     ("list_machine_remote_only", ON_OFF),
     ("list_group_rows_trim", ON_OFF),
@@ -1158,6 +1158,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
     "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception", "company_inbox_poll_failed", "campo_ilegivel",
     "ai_consent_host_missing", "ai_consent_present_timeout", "ai_consent_save_failed", "camera_permission_request_failed", "night_seen_failed",
+    "expo_push_register_failed",
 ];
 
 /// A família de um evento de tela pelo prefixo do nome (`tour.sync_failed` → `tour`). Servidor mais velho que o
@@ -1165,7 +1166,7 @@ pub const CLIENT_CODES: &[&str] = &[
 pub const FAMILIES: &[&str] = &[
     "acao", "leitura", "activity", "ai_consent", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
     "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
-    "lista", "login", "machines", "night", "orientation", "page", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
+    "lista", "login", "machines", "night", "orientation", "page", "push", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
     "tour", "update", "update_all", "voice", "voz", "work_review",
 ];
 
@@ -1566,7 +1567,7 @@ mod tests {
         assert_eq!(pair("row_sidebar_model", "line4"), Some(("row_sidebar_model", "line4")));
         assert_eq!(pair("row_tabs_cost", "line1"), Some(("row_tabs_cost", "other")), "faixa da barra lateral não vale na aba");
         assert_eq!(pair("row_conversations_model", "line4"), Some(("row_conversations_model", "line4")), "a vista Conversas conta como a barra lateral");
-        assert_eq!(pair("row_conversations_waiting_on_top", "on"), Some(("row_conversations_waiting_on_top", "on")));
+        assert_eq!(pair("row_conversations_group_colors", "on"), Some(("row_conversations_group_colors", "on")));
         assert_eq!(pair("row_sidebar_group_lines", "tree"), Some(("row_sidebar_group_lines", "tree")));
         assert_eq!(pair("row_list_group_lines", "none"), Some(("row_list_group_lines", "none")));
         assert_eq!(pair("row_list_cost", "line5"), Some(("row_list_cost", "line5")));

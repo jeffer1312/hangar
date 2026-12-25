@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { agruparConversa, toolGroupTitulo, type ChatEvent } from '@hangar/core';
+import { agruparConversa, type ChatEvent, type WorkSummary } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { appendFoldSummary, callTarget, failedLabel, foldConversation, foldTitle, memoriesLabel, summaryTitle, updateFoldSummary } from './fold';
+import { appendFoldSummary, callTarget, failedLabel, foldConversation, memoriesLabel, summaryTitle, updateFoldSummary } from './fold';
 
 const ev = (id: string, kind: ChatEvent['kind'], extra: Partial<ChatEvent> = {}): ChatEvent => ({ id, kind, ...extra });
 const bash = (id: string) => ev(id, 'tool_use', { tool_name: 'Bash', tool_input: { command: 'ls' } });
@@ -58,24 +58,41 @@ describe('foldConversation', () => {
   });
 });
 
-describe('foldTitle', () => {
-  it('raciocínio primeiro, depois a contagem em minúscula', () => {
-    const parts = [ev('t1', 'thinking'), ev('t2', 'thinking'), bash('b1'), bash('b2')];
-    const counts = toolGroupTitulo([{ tool_name: 'Bash' }, { tool_name: 'Bash' }]);
-    expect(foldTitle(parts)).toBe(`${m.native_tree_thoughts({ n: 2 })} · ${counts.charAt(0).toLowerCase()}${counts.slice(1)}`);
+const work = (id: string, counts: Partial<WorkSummary> = {}): ChatEvent => ev(id, 'work', { work: {
+  to: `${id}-end`, thoughts: 0, read: 0, searched: 0, edited: 0, created: 0, ran: 0, other: 0, failures: 0, memories: 0, ...counts } });
+
+describe('summaryTitle', () => {
+  const title = (parts: ChatEvent[]) => summaryTitle(appendFoldSummary(undefined, parts, () => null));
+
+  it('raciocínio primeiro, depois a contagem por família', () => {
+    expect(title([ev('t1', 'thinking'), ev('t2', 'thinking'), bash('b1'), bash('b2')]))
+      .toBe(`${m.native_capsule_thought_times({ n: 2 })} · ${m.native_capsule_commands({ n: 2 })}`);
+    expect(title([ev('t1', 'thinking')])).toBe(m.native_capsule_thought_times_1());
   });
 
   it('o description do Bash não vira título e o ToolSearch não conta', () => {
-    const parts = [
+    expect(title([
       ev('s', 'tool_use', { tool_name: 'ToolSearch' }),
       ev('b', 'tool_use', { tool_name: 'Bash', tool_input: { command: 'ls', description: 'Lista' } }),
-    ];
-    expect(foldTitle(parts)).toBe(toolGroupTitulo([{ tool_name: 'Bash' }]));
+    ])).toBe(m.native_capsule_commands_1());
   });
 
-  it('só raciocínio', () => {
-    expect(foldTitle([ev('t1', 'thinking')])).toBe(m.native_thinking());
+  it('o trecho resumido no servidor soma com as chamadas que a conversa já tinha', () => {
+    const parts = [work('w', { thoughts: 4, read: 12, edited: 3, created: 2, ran: 33, failures: 1, memories: 2 }), ev('t', 'thinking'), bash('b')];
+    const summary = appendFoldSummary(undefined, parts, () => null);
+    expect(summaryTitle(summary)).toBe([m.native_capsule_thought_times({ n: 5 }), m.native_capsule_files({ n: 12 }),
+      m.native_capsule_edits({ n: 5 }), m.native_capsule_commands({ n: 34 })].join(' · '));
+    expect([summary.failures, summary.memories, summary.summarized]).toEqual([1, 2, true]);
   });
+});
+
+it('o trecho resumido entra no trabalho entre as mensagens, sem virar mensagem', () => {
+  const items = agruparConversa([ev('u', 'user_msg', { text: 'oi' }), work('w'), bash('b'), ev('a', 'assistant_msg', { text: 'feito' })],
+    { entraNoPensamento: () => false });
+  const rows = foldConversation(items);
+  expect(rows.map((row) => row.type)).toEqual(['event', 'fold', 'event']);
+  expect(rows[1].type === 'fold' && rows[1].parts.map((part) => part.id)).toEqual(['w', 'b']);
+  expect(foldConversation(items, false).map((row) => row.type)).toEqual(['event', 'fold', 'fold', 'event']);
 });
 
 describe('memórias guardadas no resumo', () => {

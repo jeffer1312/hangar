@@ -35,7 +35,7 @@ pub async fn delete(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         crate::routes::cors(headers, response.headers_mut());
         return response;
     }
-    if owner { crate::memory::summary::before_close(&st, &name).await; }
+    if owner { crate::memory::summary::before_close(&st.memory_state(), &name).await; }
     let mut response = match close_session(&st, &name, owner, Some(close_line_by(&name, owner, headers, peer))).await {
         Ok(closed) => super::json_response(StatusCode::OK, closed.body),
         Err(error) => close_refusal(&error),
@@ -70,7 +70,7 @@ pub(crate) async fn close_session_guarded(st: &Arc<AppState>, name: &str, owner:
     // Lidas antes do fechamento: o do Pi/omp/Kimi sai do grupo por dentro, e a saída apaga o `linked_by` delas.
     let (children, unchecked) = children_to_stop(st, name, owner).await;
     // A chave antes do kill (depois dele o pane não a diz mais); os arquivos do cofre saem só no sucesso.
-    let vault_files = crate::vault::files::before_close(st, name).await;
+    let vault_files = crate::vault::files::before_close(name, st.list.env().mux.session_env(name, "CP_SESSION_KEY")).await;
     // Pi/omp/Kimi fecham pelo ator, sem a reserva do nome: a conferência fica colada nele.
     if let Some(guard) = guard && !guard().await { return Err(refused()); }
     if let Some(closed) = runtime.close_other(name).await {
@@ -189,11 +189,11 @@ async fn listed_transcript(st: &AppState, name: &str) -> Option<std::path::PathB
     st.list.discovered_session(name).await.ok().flatten().and_then(|(row, _)| row.jsonl).map(std::path::PathBuf::from)
 }
 
-/// O spec da sessão fechada fica no disco (retomada): descrição e sugestão saem só com ele, em `record::remove`.
+/// O spec da sessão fechada fica no disco (retomada): descrição e sugestão saem só com ele, em `session_open::remove_record`.
 fn forget_session_indexes(st: &AppState, name: &str) {
     st.side.hubs.forget_pages(name);
     crate::visual::forget(st, name);
-    crate::dictation::rename_suggestion::forget_pane_key(name);
+    crate::dictation::rename_suggestion::index::forget_pane_key(name);
 }
 
 /// As descendentes ligadas que o fechamento para: só no fechamento do dono, porque o convidado alcança a

@@ -66,15 +66,7 @@ pub async fn prepare(clone: &Path, case: &Case, dest: &Path) -> Result<PreparedC
     let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else {
         return Err(ExecError::Copy { step: "cópia".to_owned(), detail: format!("{} não serve de pasta", dest.display()) });
     };
-    match std::fs::read_dir(&dest).map(|mut entries| entries.next().is_some()) {
-        Ok(true) => {
-            return Err(ExecError::Copy { step: "cópia".to_owned(), detail: format!("{} já existe e não está vazia", dest.display()) });
-        }
-        Ok(false) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_error(&dest, source)),
-    }
-    std::fs::create_dir_all(&dest).map_err(|source| io_error(&dest, source))?;
+    new_dir(&dest)?;
     let commit = format!("{}^{{commit}}", case.commit);
     git(clone, ["cat-file", "-e", commit.as_str()]).await.map_err(|_| ExecError::Copy {
         step: "partida".to_owned(),
@@ -96,6 +88,35 @@ pub async fn prepare(clone: &Path, case: &Case, dest: &Path) -> Result<PreparedC
     remove_entry(&index)?;
     extracted?;
     overlay(&case.dir.join("helpers"), &case.helpers, &dest)?;
+    committed(dest).await
+}
+
+/// Uma partida sem nada: só o repositório novo com o commit base vazio, para quem cria do zero.
+///
+/// # Errors
+///
+/// `dest` com conteúdo, ou um passo de `git` que falhou.
+pub(crate) async fn prepare_empty(dest: &Path) -> Result<PreparedCopy, ExecError> {
+    let dest = std::path::absolute(dest).map_err(|source| io_error(dest, source))?;
+    new_dir(&dest)?;
+    committed(dest).await
+}
+
+/// Cria `dest`, que não pode ter nada dentro.
+fn new_dir(dest: &Path) -> Result<(), ExecError> {
+    match std::fs::read_dir(dest).map(|mut entries| entries.next().is_some()) {
+        Ok(true) => {
+            return Err(ExecError::Copy { step: "cópia".to_owned(), detail: format!("{} já existe e não está vazia", dest.display()) });
+        }
+        Ok(false) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_error(dest, source)),
+    }
+    std::fs::create_dir_all(dest).map_err(|source| io_error(dest, source))
+}
+
+/// O repositório novo em `dest`, com o que houver nele no commit base.
+async fn committed(dest: PathBuf) -> Result<PreparedCopy, ExecError> {
     git(&dest, ["init", "-q"]).await?;
     // `-f`: arquivo versionado que casa com o `.gitignore` também é da partida.
     git(&dest, ["add", "-A", "-f"]).await?;
@@ -381,7 +402,7 @@ async fn captured(mut command: Command, step: &str) -> Result<Vec<u8>, ExecError
 }
 
 /// Pastas de `relative` sob `root`, trocando link ou arquivo no caminho por pasta.
-fn real_dirs(root: &Path, relative: &Path) -> Result<(), ExecError> {
+pub(crate) fn real_dirs(root: &Path, relative: &Path) -> Result<(), ExecError> {
     let mut current = root.to_owned();
     for part in relative.components() {
         current.push(part);

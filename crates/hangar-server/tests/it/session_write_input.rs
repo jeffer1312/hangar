@@ -550,7 +550,6 @@ async fn conversation_and_steer_during_turn_preserve_order_and_cut_sqlite_commit
     assert_eq!((st1, b1["delivered"].as_bool()), (200, Some(true)));
 
     let rev_before = sqlite_revision(dir.path());
-    let seq_before = hangar_server::runtime::queue::load_state(&state_path).unwrap().unwrap().next_seq;
 
     let mut expected_texts = Vec::new();
     for i in 0..5 {
@@ -579,12 +578,6 @@ async fn conversation_and_steer_during_turn_preserve_order_and_cut_sqlite_commit
     let rev_after = sqlite_revision(dir.path());
     let state_after = hangar_server::runtime::queue::load_state(&state_path).unwrap().unwrap();
     let commits_total = rev_after - rev_before;
-    let seq_delta = state_after.next_seq - seq_before;
-    eprintln!(
-        "[bench:2A] 10 msgs (5 conversation + 5 steer): commits_sqlite={commits_total} ({:.1}/msg), next_seq_delta={seq_delta} ({:.1}/msg)",
-        commits_total as f64 / 10.0,
-        seq_delta as f64 / 10.0
-    );
 
     // Ordem exata e entrega única no cano (sem `priority: "now"`).
     let user_frames: Vec<Value> = frames.lock().unwrap().iter().filter(|f| f["type"] == "user").cloned().collect();

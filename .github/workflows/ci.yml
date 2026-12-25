@@ -113,6 +113,7 @@ jobs:
       - run: npm ci --workspace=@hangar/core --workspace=frontend
       - run: npm run check -w @hangar/core
       - run: npm run check -w frontend
+      - run: node scripts/test-i18n-compile.mjs
       - run: npm run test -w @hangar/core -- --maxWorkers=4
 
   frontend:

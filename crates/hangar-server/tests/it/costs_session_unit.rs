@@ -26,7 +26,7 @@ fn row(model: &str) -> UsageRow {
         project: "projeto".into(), session_id: "sessão".into(), input: 1_000_000,
         output: 0, cache_write: 0, cache_read: 0, subagente: false, account_id: None,
         codex_long_context: false, cache_write_1h: 0, fast: false, regravado: 0,
-        regravado_1h: 0,
+        regravado_1h: 0, reported_usd: None,
     }
 }
 
@@ -214,6 +214,8 @@ fn checked_single_rollout_keeps_row_order_generation_and_existing_scope() {
     assert!(index.read_costs(Some("codex:avulso"), None, None).unwrap().is_empty());
 }
 
+// No Windows a pasta não sai com a conexão do índice aberta.
+#[cfg(unix)]
 #[test]
 fn checked_single_rollout_returns_disk_error_when_index_directory_disappears() {
     let dir = tempfile::tempdir().unwrap();

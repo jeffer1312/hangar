@@ -1,20 +1,9 @@
 //! Barreira da preparação inicial; a saúde permanece disponível enquanto os passos executam.
-use axum::{extract::{Request, State}, middleware::Next, response::{IntoResponse, Response}};
+use axum::{extract::{Request, State}, middleware::Next, response::Response};
 use std::sync::Arc;
 
-#[derive(Clone, Debug)]
-pub struct Readiness(tokio::sync::watch::Sender<bool>, bool);
-impl Default for Readiness { fn default() -> Self { Self(tokio::sync::watch::channel(true).0, false) } }
-impl Readiness {
-    pub fn pending() -> Self { Self(tokio::sync::watch::channel(false).0, true) }
-    pub fn prepares(&self) -> bool { self.1 }
-    pub fn is_ready(&self) -> bool { *self.0.borrow() }
-    pub fn finish(&self) { self.0.send_replace(true); }
-    pub async fn wait(&self) {
-        let mut receiver = self.0.subscribe();
-        let _ = receiver.wait_for(|ready| *ready).await;
-    }
-}
+pub use hangar_core::startup::{Readiness, unavailable};
+
 /// Quanto um serviço espera as sessões voltarem na subida antes de seguir sem elas.
 const RESTORATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -51,9 +40,6 @@ impl Producers {
 pub(crate) struct ProducerScope(Arc<Producers>);
 impl Drop for ProducerScope { fn drop(&mut self) { self.0.cancel(); } }
 
-pub fn unavailable() -> Response {
-    (axum::http::StatusCode::SERVICE_UNAVAILABLE, [(axum::http::header::CONTENT_TYPE, "application/json")], "{\"detail\":\"server_starting\"}").into_response()
-}
 pub async fn guard(State(state): State<Arc<crate::routes::AppState>>, request: Request, next: Next) -> Response {
     if !state.startup.is_ready() && !(request.uri().path() == "/__hangar_server/health" && matches!(*request.method(), axum::http::Method::GET | axum::http::Method::HEAD)) { return unavailable(); }
     next.run(request).await
@@ -82,7 +68,7 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
         Err(error) => tracing::warn!(code = "pairing_config_failed", %error, "pareamento sem configuração válida"),
     }
     // `~/.hangar/plugin.json` e `plugin-dir`: a sessão aberta fora do Hangar e o lançador acham a ponte por eles.
-    tokio::spawn(crate::config_sync::plugin_publish::publish_for_state(state.clone()));
+    tokio::spawn(crate::config_sync::state::publish_plugin(state.clone()));
     crate::plugins::spawn_repair(state.clone());
     // Migração do Jev, depois o hcu (instala se faltar, atualiza de hora em hora) e o registro do MCP,
     // nessa ordem, numa tarefa só que não segura a subida; falha vai ao diário.
@@ -102,7 +88,7 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
     // tarefa: parar a manutenção para a poda junto.
     // Servidor de ensaio não grava nas contas da máquina.
     let _codex_maintenance = std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1")
-        .then(|| crate::AbortOnDrop(tokio::spawn(crate::codex_setup::maintenance::run(state.clone()))));
+        .then(|| crate::AbortOnDrop(tokio::spawn(crate::codex_setup::service_binding::maintain(state.clone()))));
     let _sidecar_prune = crate::AbortOnDrop(tokio::spawn(crate::sidecar_prune::run(state.clone())));
     if std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1") && let Some(home) = std::env::home_dir() {
         tokio::task::spawn_blocking(move || {

@@ -2,12 +2,16 @@
 //! runtime, lê os fatos da sessão pela lista interna e pela fila, manda o "continue" pelo `/input` e escreve
 //! a nota pela fila. O registro é o mesmo da troca de conta no limite. O interruptor da sessão mora no spec
 //! (`PUT`/`DELETE /api/sessions/{name}/auto-continue`, só do dono) e chega à linha da lista.
-use std::collections::{HashMap, HashSet};
+pub use hangar_runtime::auto_continue::switch;
+use switch::{SWITCH_UNREADABLE, off_keys, with_off};
+pub(crate) use switch::EVENT;
+
+use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request, State};
@@ -22,20 +26,16 @@ use tokio::task::JoinHandle;
 
 use crate::diag::DiagClient;
 use crate::list::hub::InternalSubscription;
-use crate::list::mux::Mux;
 use crate::routes::{AppState, cors};
 use crate::runtime::gateway::RuntimeRegistry;
-use crate::session_open::{SessionSpec, record};
+use crate::session_open::record;
 use crate::session_write::{BODY_LIMIT, detail_body, json_response, session_name};
 
-pub(crate) const EVENT: &str = "session.auto_continue";
 /// De quanto em quanto se confere se alguém ainda precisa da lista produzindo sem cliente aberto.
 const HOLD_CHECK: Duration = Duration::from_secs(60);
 /// Espera pela primeira produção da lista quando a assinatura acabou de nascer.
 const FIRST_LIST: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(250);
-/// O índice do interruptor não se leu: a agenda não decide sem saber se a pessoa desligou.
-const SWITCH_UNREADABLE: &str = "auto_continue_switch_unreadable";
 
 /// Hora e agente da última parada de cada sessão: a fila diz se a pessoa escreveu depois dela.
 type Stops = Arc<Mutex<HashMap<String, (f64, String)>>>;
@@ -109,9 +109,10 @@ pub(crate) async fn owner_wrote(st: &Arc<AppState>, name: &str, text: &str, sent
     if let Some(auto) = st.auto_continue.get() { person_wrote(&auto.ledger, name, text); }
 }
 
-/// Recado de outra sessão (`[de: …]`, `[painel: …]`), o próprio "continue" e a regra do modo noite não são a pessoa.
+/// Recado de outra sessão (`[de: …]`, `[painel: …]`), o próprio "continue", a regra do modo noite e a resposta dele não são a pessoa.
 pub(crate) fn is_person(text: &str) -> bool {
     !crate::session_write::input::is_relay(text) && !text::is_auto_continue(text) && !hangar_night::is_rule(text)
+        && !hangar_night::is_answer(text)
 }
 
 fn person_wrote(ledger: &Mutex<Ledger>, name: &str, text: &str) {
@@ -247,7 +248,7 @@ impl Native {
         let Some(home) = env.dirs.as_ref().map(|dirs| dirs.home.clone()) else { return Err("list_dirs_missing".to_owned()) };
         let off = off_keys(&home).await.map_err(|_| SWITCH_UNREADABLE.to_owned())?;
         if off.is_empty() { return Ok(false) }
-        Ok(crate::session_description::row_key(&env.mux, row).await.is_some_and(|key| off.contains(&key)))
+        Ok(crate::session_description::index::row_key(&env.mux, row).await.is_some_and(|key| off.contains(&key)))
     }
 
     async fn queue(&self, name: &str) -> Result<Vec<Value>, String> {
@@ -361,79 +362,6 @@ fn utc_hhmm(secs: i64) -> String {
     format!("{:02}:{:02} UTC", day / 3600, day % 3600 / 60)
 }
 
-/// As chaves de registro com o interruptor desligado, por casa: a lista não relê os registros a cada rodada.
-/// Lidas uma vez, na primeira consulta da casa que deu certo; a rota mantém o índice.
-static OFF: LazyLock<Mutex<HashMap<PathBuf, HashSet<String>>>> = LazyLock::new(Mutex::default);
-const OFF_MARK: &[u8] = b"auto_continue_off";
-
-/// Leitura que falhou não fica guardada: a consulta seguinte lê de novo.
-fn with_off<R>(home: &Path, change: impl FnOnce(&mut HashSet<String>) -> R) -> io::Result<R> {
-    let mut all = lock(&OFF);
-    let keys = match all.entry(home.to_owned()) {
-        std::collections::hash_map::Entry::Occupied(found) => found.into_mut(),
-        std::collections::hash_map::Entry::Vacant(slot) => slot.insert(scan_off(&record::dir(home))?),
-    };
-    Ok(change(keys))
-}
-
-/// Pasta ausente: nenhuma desligada. Pasta ou registro que não se lê é erro. Registro estragado fica de fora
-/// com aviso: reler não o conserta, e travar o índice pararia o continuar de todas as sessões.
-fn scan_off(dir: &Path) -> io::Result<HashSet<String>> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashSet::new()),
-        Err(error) => return Err(error),
-    };
-    let mut off = HashSet::new();
-    for entry in entries {
-        let path = entry?.path();
-        if path.extension().is_none_or(|x| x != "json") { continue; }
-        let bytes = match crate::runtime::queue::read_replaced(&path) {
-            Ok(bytes) => bytes,
-            // Apagado entre a listagem e a leitura.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        if !bytes.windows(OFF_MARK.len()).any(|w| w == OFF_MARK) { continue; }
-        match serde_json::from_slice::<SessionSpec>(&bytes) {
-            Ok(spec) => { if spec.auto_continue_off { off.insert(spec.key); } }
-            Err(error) => tracing::warn!(path = %path.display(), %error, "continuar sozinho: registro ilegível fica fora do índice do interruptor"),
-        }
-    }
-    Ok(off)
-}
-
-async fn off_keys(home: &Path) -> io::Result<HashSet<String>> {
-    let at = home.to_owned();
-    let read = crate::groups::link_state::blocking(move || with_off(&at, |off| off.clone())).await;
-    if let Err(error) = &read && crate::warn_limit::allow(None, SWITCH_UNREADABLE) {
-        tracing::warn!(code = SWITCH_UNREADABLE, %error, "continuar sozinho: o índice do interruptor não se leu");
-    }
-    read
-}
-
-/// O interruptor de cada linha, pelo spec. A chave vem da vida `k:`; a sessão com terminal sem ela pergunta
-/// a `CP_SESSION_KEY` ao pane só quando alguma sessão está desligada. Índice que não se lê deixa a linha
-/// ligada e vai ao diário; quem decide continuar relê o índice (`switch_off`) e espera.
-pub async fn fill_rows(home: &Path, mux: &Mux, rows: &mut [SessionRow], diag: &DiagClient) {
-    for row in rows.iter_mut() { row.auto_continue_off = false; }
-    let off = match off_keys(home).await {
-        Ok(off) => off,
-        // A lista roda a cada 1,5 s: o diário recebe uma por minuto, como o log.
-        Err(_) => {
-            if crate::warn_limit::allow(Some(EVENT), SWITCH_UNREADABLE) {
-                diag.report(EVENT, "", SWITCH_UNREADABLE, "continuar sozinho: o indice do interruptor nao se leu");
-            }
-            return;
-        }
-    };
-    if off.is_empty() { return; }
-    for row in rows.iter_mut() {
-        let switched_off = crate::session_description::row_key(mux, row).await.is_some_and(|key| off.contains(&key));
-        row.auto_continue_off = switched_off;
-    }
-}
-
 fn refuse(status: StatusCode, code: &str, msg: &str) -> Response { json_response(status, detail_body(code, msg, json!({}))) }
 
 const OWNER_ONLY: (&str, &str) = ("erro_so_dono", "só o dono liga, desliga ou cancela o continuar sozinho");
@@ -520,6 +448,9 @@ fn store_off(home: &Path, key: &str, off: bool) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::switch::fill_rows;
+    use crate::list::mux::Mux;
+    use crate::session_open::SessionSpec;
     use serde_json::json;
 
     fn row(fields: Value) -> SessionRow { serde_json::from_value(fields).unwrap() }

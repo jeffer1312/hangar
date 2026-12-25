@@ -44,18 +44,22 @@ export function SessionSectionHeader({ section, onToggle, move = null, onMove, m
       disabledButtonIndices: actions.flatMap((a, i) => (a.attributes?.disabled ? [i] : [])),
     }, (i) => { if (i < actions.length) act(actions[i].id); });
   };
+  const awaiting = section.awaiting > 0 ? `, ${section.awaiting} ${m.estado_aguardando()}` : '';
   const toggleHint = section.collapsed ? m.sessao_expandir() : m.sessao_recolher();
   const header = (
     <Pressable onPress={() => onToggle(section.id)} style={styles.group}
       // no-op no Android: soltar o dedo depois do toque longo que abriu o menu não recolhe a seção
       onLongPress={actions.length ? (Platform.OS === 'ios' ? openIOS : () => {}) : undefined}
-      accessibilityRole="button" accessibilityLabel={`${section.label}, ${section.total} ${m.lista_sessoes_plural()}`}
+      accessibilityRole="button" accessibilityLabel={`${section.label}, ${section.total} ${m.lista_sessoes_plural()}${awaiting}`}
       accessibilityState={{ expanded: !section.collapsed }}
       accessibilityHint={actions.length ? `${toggleHint}. ${m.mobile_machine_order_hint()}` : toggleHint}
       accessibilityActions={actions.length ? actions.filter((a) => !a.attributes?.disabled).map((a) => ({ name: a.id, label: a.title })) : undefined}
       onAccessibilityAction={actions.length ? ({ nativeEvent }) => act(nativeEvent.actionName) : undefined}>
       <View style={[styles.dot, { backgroundColor: color }]} />
       <Text accessibilityRole="header" style={[styles.label, { color: theme.tokens.text.primary }]} numberOfLines={1}>{section.label}</Text>
+      {awaiting ? <View style={[styles.badge, { backgroundColor: superficie(theme, 0.5) }]}>
+        <Text style={[styles.count, { color: theme.tokens.pill.input.fg }]}>{section.awaiting}</Text>
+      </View> : null}
       {/* "Ocultas (N)" já traz a contagem no nome. */}
       {section.id === HIDDEN_SECTION_ID ? null : <View style={[styles.badge, { backgroundColor: superficie(theme, 0.5) }]}>
         <Text style={[styles.count, { color: theme.tokens.text.muted }]}>{section.total}</Text>

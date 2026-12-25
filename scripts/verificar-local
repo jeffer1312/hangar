@@ -23,7 +23,7 @@
 # a segunda faixa: ela espera a primeira terminar, com os mesmos passos.
 #
 # Rust no rápido: só confere se o workspace compila (`cargo check`) e roda os testes dos crates
-# mudados e dos que dependem deles, menos o hangar-server, cujos testes ficam no CI e no --completo. Antes de conferir, e antes do build de
+# mudados e dos que dependem deles, menos o hangar-server e o hangar-runtime, cujos testes ficam no CI e no --completo. Antes de conferir, e antes do build de
 # Rust do --completo, espera a memória disponível (HANGAR_VERIFY_CHECK_GB e HANGAR_VERIFY_BUILD_GB)
 # por até HANGAR_VERIFY_WAIT segundos (padrão 300) e, sem ela, falha dizendo quanto falta.
 #
@@ -345,7 +345,7 @@ passo_wrappers() {
 }
 
 # ── passos rápidos: só o ligado aos arquivos mudados (ARQUIVOS, um por linha); o resto é do CI ──
-# Chamam vitest/tsc direto, fora do flock global dos scripts npm: a fila daquele é a das suítes
+# Chamam vitest/tsrs direto, fora do flock global dos scripts npm: a fila daquele é a das suítes
 # inteiras de todas as sessões, e o rápido roda poucos arquivos.
 mudados() { grep -E "$1" <<< "$ARQUIVOS" || true; }
 
@@ -362,8 +362,8 @@ passo_rust_rapido() {
     # bibliotecas em modo de teste (`--profile test`), depois o resto, com o mesmo grafo de features.
     (cd crates && cargo check --locked --workspace --lib --profile test && \
         cargo check --locked --workspace --all-targets) || return 1
-    # Os testes do hangar-server, com os dois rustc grandes dele, são do CI e do --completo.
-    for p in "${pacotes[@]}"; do [[ "$p" == hangar-server ]] || args+=(-p "$p"); done
+    # Os testes do hangar-server e do hangar-runtime, com os rustc grandes deles, são do CI e do --completo.
+    for p in "${pacotes[@]}"; do [[ "$p" == hangar-server || "$p" == hangar-runtime ]] || args+=(-p "$p"); done
     (( ${#args[@]} )) || return 0
     (cd crates && cargo test --locked --no-fail-fast "${args[@]}")
 }
@@ -406,12 +406,12 @@ passo_front_rapido() {
     npm run i18n:compile -w frontend > /dev/null || return 1
     # Dependência ou configuração mudou: não há "relacionado", vale tudo (menos o build, que é do CI).
     if [[ -n "$(mudados '^(package(-lock)?\.json|(frontend|packages/core)/(package\.json|tsconfig[^/]*\.json|vite[^/]*\.ts|vitest[^/]*\.ts|svelte\.config\.js))$')" ]]; then
-        (cd packages/core && npx tsc --noEmit -p tsconfig.json && npx vitest run) || return 1
+        (cd packages/core && npx tsrs --noEmit -p tsconfig.json && npx vitest run) || return 1
         (cd frontend && npx svelte-check --tsconfig ./tsconfig.app.json --threshold error && npx vitest run)
         return
     fi
     if (( tipos || msgs )); then
-        (cd packages/core && npx tsc --noEmit -p tsconfig.json) || return 1
+        (cd packages/core && npx tsrs --noEmit -p tsconfig.json) || return 1
         (cd frontend && npx svelte-check --tsconfig ./tsconfig.app.json --threshold error) || return 1
     fi
     while IFS= read -r f; do [[ -n "$f" && -f "$f" ]] && rel+=("$PWD/$f"); done <<< "$web"
@@ -450,10 +450,10 @@ passo_mobile_rapido() {
     npm run i18n:compile --prefix mobile > /dev/null || return 1
     # Dependência ou configuração do app mudou: não há "relacionado", vale tudo.
     if [[ -n "$(mudados '^mobile/(package(-lock)?\.json|tsconfig[^/]*\.json|vitest[^/]*\.ts|babel\.config\.js|metro\.config\.js|app\.json|eas\.json|plugins/.*)$')" ]]; then
-        (cd mobile && npx tsc --noEmit && npx vitest run)
+        (cd mobile && npx tsrs --noEmit && npx vitest run)
         return
     fi
-    if grep -qE '\.(ts|tsx)$' <<< "$app"; then (cd mobile && npx tsc --noEmit) || return 1; fi
+    if grep -qE '\.(ts|tsx)$' <<< "$app"; then (cd mobile && npx tsrs --noEmit) || return 1; fi
     while IFS= read -r f; do [[ -n "$f" && -f "$f" ]] && rel+=("$PWD/$f"); done <<< "$app"
     (( ${#rel[@]} )) || return 0
     (cd mobile && npx vitest related --run --passWithNoTests "${rel[@]}")

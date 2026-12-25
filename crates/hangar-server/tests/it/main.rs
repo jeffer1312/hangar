@@ -83,7 +83,6 @@ mod runtime_claude_reopen;
 mod runtime_claude_terminal;
 #[cfg(unix)]
 mod runtime_codex_watch;
-mod runtime_contract;
 mod runtime_diagnostics;
 mod runtime_gateway;
 mod runtime_ingress;
@@ -92,7 +91,6 @@ mod runtime_open;
 mod runtime_process;
 mod runtime_protocol;
 mod runtime_queue;
-mod runtime_quota;
 mod runtime_recovery;
 mod runtime_side_events;
 mod scheduled_tasks;

@@ -11,7 +11,7 @@ function overwriteGetLocale(fn: () => 'en' | 'pt') {
 }
 import { configureApi } from './apiEnv';
 // `getHistoryDesde` veio da main junto com o histórico condicional (304 + ETag).
-import { getConfig, getConfigForServer, patchConfig, patchConfigForServer, createSession, getHistory, getHistoryDesde, isAbortError, transcribeFile, transcribeFileForServer, transcribeUploaded, transcribeUploadedForServer, uploadFile, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
+import { getConfig, getConfigForServer, patchConfig, patchConfigForServer, createSession, getHistory, getHistoryDesde, getHistoryPage, getWorkDetail, isAbortError, transcribeFile, transcribeFileForServer, transcribeUploaded, transcribeUploadedForServer, uploadFile, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
 import { createLoopForServer, createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
 import { mensagemDeErro, formataErro } from './errosApi';
@@ -286,6 +286,9 @@ describe('padrões de criação do servidor', () => {
 describe('rotaGenerica — o que pode ir pro diário de uso', () => {
   it('apaga o nome da sessão (agrupa, e não interessa: o campo `sessao` existe pra isso)', () => {
     expect(rotaGenerica('/api/sessions/api-front/select')).toBe('/api/sessions/*/select');
+    expect(rotaGenerica('/api/opencode/providers/openai/login/oauth/atm_1/code')).toBe('/api/opencode/providers/openai/login/oauth/*/code');
+    expect(rotaGenerica('/api/opencode/credentials/crd_1')).toBe('/api/opencode/credentials/*');
+    expect(rotaGenerica('/api/integrations/x/oauth/start')).toBe('/api/integrations/x/oauth/start');
     expect(rotaGenerica('/api/sessions/api-front/history?limit=40')).toBe('/api/sessions/*/history');
   });
 
@@ -448,6 +451,23 @@ describe('getHistory', () => {
     await getHistory('sessao', 0);
 
     expect(fetchMock.mock.calls[0][0]).toBe('https://a.test/api/sessions/sessao/history?limit=0');
+  });
+
+  it('a página antiga vem resumida, e o trecho é buscado pelas duas pontas', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+      new Response('[]', { status: 200, headers: { 'x-hangar-history-page': String(url).includes('work_from') ? 'work' : 'before' } }));
+
+    await getHistoryPage('sessao', 'a:1', 400);
+    expect(await getWorkDetail('sessao', 'a:1', 'a:9', 40)).toEqual([]);
+
+    const [page, detail] = fetchMock.mock.calls.map(([url]) => new URL(String(url)).searchParams);
+    expect([page.get('before'), page.get('work')]).toEqual(['a:1', 'summary']);
+    expect([detail.get('work_from'), detail.get('work_to'), detail.get('limit')]).toEqual(['a:1', 'a:9', '40']);
+  });
+
+  it('servidor que não conhece o trecho devolve a conversa inteira, e isso é falha', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('[{"id":"a:1","kind":"user_msg"}]', { status: 200 }));
+    await expect(getWorkDetail('sessao', 'a:1', 'a:9', 40)).rejects.toThrow('work_detail_unavailable');
   });
 });
 

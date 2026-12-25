@@ -1,0 +1,50 @@
+[package]
+name = "hangar-memory-service"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+# `api_keys::semantic_key`: a prova do servidor lê a chave da busca por significado.
+test-support = []
+
+# Mesmas features do hangar-server: sem elas o target guarda outra cópia de cada dependência.
+[dependencies]
+hangar-account-catalog.workspace = true
+hangar-api.workspace = true
+hangar-claude-engine.workspace = true
+hangar-claude-p.workspace = true
+hangar-connect.workspace = true
+hangar-connect-client.workspace = true
+hangar-core.workspace = true
+hangar-delegation.workspace = true
+hangar-dream.workspace = true
+hangar-machine-move.workspace = true
+hangar-memory.workspace = true
+hangar-org.workspace = true
+hangar-peer-store.workspace = true
+hangar-quota-priority.workspace = true
+hangar-scheduled-tasks.workspace = true
+hangar-transcript.workspace = true
+axum = { workspace = true, features = ["matched-path"] }
+base64.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+form_urlencoded.workspace = true
+futures-util.workspace = true
+iana-time-zone.workspace = true
+regex.workspace = true
+reqwest = { workspace = true, features = ["rustls", "multipart"] }
+rusqlite = { workspace = true, features = ["backup"] }
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+sha1_smol.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tower = { version = "=0.5.3", default-features = false, features = ["util"] }
+# Relógio pausado: os prazos da memória e do Sonho sem esperar o tempo real.
+tokio = { workspace = true, features = ["test-util"] }

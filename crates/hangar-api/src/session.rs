@@ -10,6 +10,13 @@ pub fn runtime_key(lifecycle: Option<&str>) -> Option<&str> {
 }
 use serde_json::{Map, Value};
 
+/// As duas linhas são a mesma vida da sessão, na mesma conta.
+pub fn same_life(before: &SessionRow, now: &SessionRow) -> bool {
+    let generation = |r: &SessionRow| r.lifecycle_id.clone().or_else(|| r.jsonl.clone());
+    generation(before) == generation(now) && before.provider == now.provider && before.conta == now.conta
+        && before.codex_home == now.codex_home
+}
+
 fn is_zero(n: &u32) -> bool { *n == 0 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +40,18 @@ pub struct ClaudeProviderSource {
     pub engine_binding: Option<String>,
 }
 
+/// Campo de `/api/config` com o limite do autocompact do Claude, em milhares de tokens; `null` = o Claude escolhe.
+pub const AUTO_COMPACT_KEY: &str = "auto_compact_thousands";
+/// Abaixo disto o Claude ignora o limite.
+pub const AUTO_COMPACT_FLOOR: u64 = 100_000;
+/// O Claude compacta esse tanto antes do limite configurado: o espaço do resumo e a folga dele.
+const COMPACT_RESERVE: u64 = 33_000;
+
+/// Onde o Claude compacta com esse limite, que a janela do modelo corta. Em tokens.
+pub fn compact_point(limit: u64, window: Option<u64>) -> u64 {
+    window.map_or(limit, |window| limit.min(window)).saturating_sub(COMPACT_RESERVE)
+}
+
 /// Contexto da sessão Claude lido do transcript, em tokens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextUse {
@@ -41,6 +60,19 @@ pub struct ContextUse {
     /// Onde o Claude compacta sozinho; ausente sem limite configurado ou com o autocompact desligado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_at: Option<u64>,
+    /// Sem limite escolhido e com o autocompact ligado: o ponto é do Claude, que não o publica.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compact_auto: bool,
+}
+
+/// Janela de uso que vale para o modelo da sessão, dita pelo próprio agente.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UsageWindow {
+    /// `5h`, `7d` ou `30d`.
+    pub label: String,
+    pub pct: f64,
+    #[serde(default)]
+    pub reset_ts: Option<f64>,
 }
 
 /// Troca de agente pedida pelo seletor de modelos (`POST /conta` com `when_idle`): espera a sessão
@@ -258,6 +290,9 @@ pub struct SessionRow {
     /// no Rust; `false` não vai ao JSON.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_reply: bool,
+    /// O mesmo na filha ligada, que o pai responde antes do dono: o modo noite a segue quando ninguém responde. Só o servidor usa.
+    #[serde(skip)]
+    pub awaiting_parent: bool,
     /// A última resposta tem opções em letras, que a conversa mostra com botões, mesmo sem terminar nelas; só o servidor usa.
     #[serde(skip)]
     pub lettered_options: bool,
@@ -307,10 +342,15 @@ pub struct SessionRow {
     /// Esforço em uso (Claude), pela ordem de `list::choices`; os clientes só leem a statusline sem ele.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// Custo da sessão Claude em US$ pelo servidor (transcript × tarifas); ausente em sessão de motor.
+    /// Custo da sessão em US$ pelo servidor: Claude (transcript × tarifas; ausente em sessão de motor) e OpenCode (o que ele
+    /// calcula, com o dos subagentes; ausente quando é zero).
     /// Os clientes só leem o 💵 da statusline sem ele.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// Franquia do OpenCode Go e limite de gasto do Console (o mensal sai como `30d`); vazio em quem publica a cota na
+    /// statusline ou não a informa.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_windows: Vec<UsageWindow>,
     #[serde(default)]
     pub pair_peers: Option<Vec<String>>,
     #[serde(default)]

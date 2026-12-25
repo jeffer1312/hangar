@@ -19,6 +19,7 @@ import type { GroupTag, PairLevel, SessionHandoff } from './types';
 import type { CotaContaResumo } from './cotaResumo';
 import type { Shortcut, ProjectShortcut, ProjectShortcuts } from './shortcuts';
 import type { UsoFiltros, UsoReport } from './uso';
+import type { ModelOffer } from './openCodeOffers';
 import { isMissingRoute, type PluginControl } from './pluginUi';
 import type { ConfigSyncItem, ConfigSyncManifest, ConfigSyncProgress, ConfigSyncReport } from './configSync';
 import type {
@@ -245,7 +246,7 @@ async function ensureOk(res: Response, server?: Server | null): Promise<void> {
 //    `/api/claude-configs/<nome>` é o rótulo da conta. O diário promete, no topo do lib/diag.ts,
 //    não guardar caminho de arquivo do projeto — e sem `archive` nesta lista ele guardava, em toda
 //    retomada de conversa arquivada (é POST, então entra mesmo dando certo).
-const SEGMENTOS_OPACOS = /\/(sessions|servers|agents|archive|claude-configs|projects|codex-contas|antigravity-contas|conta-estado)\/[^/]+/g;
+const SEGMENTOS_OPACOS = /\/(sessions|servers|agents|archive|claude-configs|projects|codex-contas|antigravity-contas|conta-estado|credentials|login\/(?:oauth|command))\/[^/]+/g;
 
 // Id de entrada da fila; `reorder` é rota fixa e fica.
 const ID_DA_FILA = /\/queue\/(?!reorder(?:\/|$))[^/]+/g;
@@ -1685,6 +1686,10 @@ export interface ModelOption {
   service_tiers?: { id: string; hidden?: boolean }[];
   supports_fast?: boolean;
   supports_ultrafast?: boolean;
+  // OpenCode: o nome do provedor do modelo, e se o próprio OpenCode o dá de graça.
+  provider_name?: string;
+  free?: boolean;
+  offer?: ModelOffer;
 }
 
 export type ServiceTier = 'default' | 'priority' | 'ultrafast';
@@ -1744,8 +1749,9 @@ export async function modelOptions(
 
 // `account`: a conta Codex, ou no Antigravity o id de `/api/antigravity-contas` (`default` ou o nome da pasta).
 function modelOptionsPath(provider: string, engine?: string | null, configDir?: string | null, account?: string | null,
-  engineAccount?: string | null): string {
+  engineAccount?: string | null, refresh = false): string {
   const q = new URLSearchParams({ provider });
+  if (refresh) q.set('refresh', '1');
   if (engine) q.set('engine', engine);
   if (configDir) q.set('config_dir', configDir);
   if (provider === 'codex' && account) q.set('codex_account', account);
@@ -1756,10 +1762,10 @@ function modelOptionsPath(provider: string, engine?: string | null, configDir?: 
 }
 
 export function modelOptionsForServer(server: Server, provider: string, engine?: string | null,
-  configDir?: string | null, account?: string | null, signal?: AbortSignal, engineAccount?: string | null): ReturnType<typeof modelOptions> {
+  configDir?: string | null, account?: string | null, signal?: AbortSignal, engineAccount?: string | null, refresh = false): ReturnType<typeof modelOptions> {
   // O `agy models` da conta demora a desistir no servidor; o OpenCode pode precisar subir o serviço dele antes.
-  const timeout = provider === 'opencode' ? 60_000 : provider === 'antigravity' ? 30_000 : 8000;
-  return apiFetchForServer(server, modelOptionsPath(provider, engine, configDir, account, engineAccount), { signal: comTeto(signal, timeout) }, timeout);
+  const timeout = provider === 'opencode' ? 60_000 : provider === 'antigravity' || refresh ? 30_000 : 8000;
+  return apiFetchForServer(server, modelOptionsPath(provider, engine, configDir, account, engineAccount, refresh), { signal: comTeto(signal, timeout) }, timeout);
 }
 
 export interface ClaudeProviderTarget {
@@ -2499,11 +2505,12 @@ async function fetchHistory(
 }
 
 /** Os `limit` eventos logo antes do evento `before`. `null`: servidor antigo, que ignora o cursor e
- *  devolveria a cauda (o chamador cai no histórico inteiro). `'cursor-missing'`: o evento saiu do transcript. */
+ *  devolveria a cauda (o chamador cai no histórico inteiro). `'cursor-missing'`: o evento saiu do transcript.
+ *  Cada trecho de ferramentas vem num evento `work`; servidor que não conhece o pedido manda as chamadas. */
 export async function getHistoryPage(
   name: string, before: string, limit: number, signal?: AbortSignal, server?: Server,
 ): Promise<ChatEvent[] | null | 'cursor-missing'> {
-  const q = new URLSearchParams({ before, limit: String(limit) });
+  const q = new URLSearchParams({ before, limit: String(limit), work: 'summary' });
   const res = await fetchHistory(name, `?${q}`, signal, 45_000, server, { pass: 409 });
   if (res.status === 409) {
     // Só o 409 do cursor é queda para o histórico inteiro; outro conflito é erro de verdade.
@@ -2512,6 +2519,14 @@ export async function getHistoryPage(
     if (server) await throwForServer(res, server); else await ensureOk(res);
   }
   if (res.headers.get('x-hangar-history-page') !== 'before') return null;
+  return res.json() as Promise<ChatEvent[]>;
+}
+
+/** Os primeiros `limit` raciocínios e chamadas de um trecho resumido, a partir de `from`, com os resultados no fim. */
+export async function getWorkDetail(name: string, from: string, to: string, limit: number, signal?: AbortSignal, server?: Server): Promise<ChatEvent[]> {
+  const res = await fetchHistory(name, `?${new URLSearchParams({ work_from: from, work_to: to, limit: String(limit) })}`, signal, 45_000, server);
+  // Servidor que voltou de versão ignora o pedido e devolve a conversa inteira.
+  if (res.headers.get('x-hangar-history-page') !== 'work') throw new Error('work_detail_unavailable');
   return res.json() as Promise<ChatEvent[]>;
 }
 
@@ -3116,7 +3131,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 18;
+export const NEWS_APP_LEVEL = 24;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */
@@ -3452,7 +3467,8 @@ export function getProviders(): Promise<Record<string, { disponivel: boolean; mo
   return apiFetch('/api/providers', { signal: AbortSignal.timeout(30_000) });
 }
 
-export function getProvidersForServer(s: Server, signal?: AbortSignal): Promise<Record<string, { disponivel: boolean; motivo: string | null; default?: boolean }>> {
+/** `task_default`: o agente da tarefa agendada sem escolha, que não segue o último usado; servidor antigo não manda. */
+export function getProvidersForServer(s: Server, signal?: AbortSignal): Promise<Record<string, { disponivel: boolean; motivo: string | null; default?: boolean; task_default?: boolean }>> {
   // A sonda inclui leitura de login, que pode iniciar o CLI.
   return apiFetchForServer(s, '/api/providers', { signal: comTeto(signal, 30_000) }, 30_000);
 }
@@ -4917,7 +4933,7 @@ export function setAntigravityModel(name: string, model: string, server?: Server
 // ── Modelo e esforço de uma sessão OpenCode ──────────────────────────────────────────────────
 // `id` é `provedor/modelo`; `efforts` são as variantes daquele modelo. Sem cache: a escolha também muda no terminal.
 
-export interface OpenCodeModel { id: string; name: string; efforts: string[] }
+export interface OpenCodeModel { id: string; name: string; efforts: string[]; provider_name?: string; free?: boolean; offer?: ModelOffer }
 
 export function getOpenCodeModels(name: string, server?: Server | null): Promise<{ models: OpenCodeModel[]; current: string | null; effort: string | null }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/opencode/models`);
@@ -5515,6 +5531,12 @@ export function uninstallWhatsApp(s: Server, logout: boolean): Promise<unknown> 
 
 export type LimitSwitchHarness = 'claude' | 'antigravity' | 'codex' | 'kimi';
 
+/** Agentes que recebem uma conversa. O OpenCode entra só aqui: sem conta nem cota, ele fica fora da troca por limite. */
+export type TransferHarness = LimitSwitchHarness | 'opencode';
+
+/** O `credential_id` do OpenCode na troca: o login é de cada provedor dele, e não há conta a escolher. */
+export const OPENCODE_CREDENTIAL = 'opencode:default';
+
 /** Classifica uma credencial da listagem no harness elegível para troca/transferência. */
 export function credentialLimitSwitchHarness(row: Pick<Credencial, 'id' | 'tipo'>): LimitSwitchHarness | null {
   if (row.id.startsWith('kimi:')) return 'kimi';
@@ -5588,7 +5610,7 @@ export type TransferConversationResult =
   | {
       ok: true;
       pending?: false;
-      provider: LimitSwitchHarness;
+      provider: TransferHarness;
       conta: string;
       model: string;
       effort: string | null;

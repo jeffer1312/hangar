@@ -241,6 +241,8 @@ mod unix {
         fixture.env.insert("DISPLAY".into(), ":72".into());
         fs::write(fixture.root.path().join("wayland-2"), "").unwrap();
         fs::write(fixture.root.path().join("wayland-1.lock"), "").unwrap();
+        // O APFS recusa nome fora do UTF-8.
+        #[cfg(not(target_os = "macos"))]
         fs::write(
             fixture.root.path().join(std::ffi::OsStr::from_bytes(b"a\xff")),
             "",
@@ -287,20 +289,13 @@ mod unix {
     #[tokio::test]
     async fn emulator_starts_in_its_own_unix_session() {
         let fixture = Fixture::new();
-        fixture.program(
-            "kitty",
-            "printf '%s\\n' \"$$\" > \"$RESULT\"; /bin/ps -o sid= -p $$ >> \"$RESULT\"",
-        );
+        // O `s` do estado marca o líder de sessão; o `ps` do macOS não tem a coluna `sid`.
+        fixture.program("kitty", "/bin/ps -o stat= -p $$ > \"$RESULT\"");
         external::open("session", &fixture.env, vec![])
             .await
             .unwrap();
-        let result = fixture.result().await;
-        let ids: Vec<u32> = result
-            .split_whitespace()
-            .map(|part| part.parse().unwrap())
-            .collect();
-        assert_eq!(ids.len(), 2);
-        assert_eq!(ids[0], ids[1]);
+        let state = fixture.result().await;
+        assert!(state.contains('s'), "o emulador não lidera a própria sessão: {state:?}");
     }
 
     #[tokio::test]

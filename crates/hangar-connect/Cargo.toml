@@ -55,7 +55,8 @@ frps-interop = []
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 # Certificado de teste do servidor TLS do túnel (`tunnel/transport.rs`); a versão que o lock já tem.
-rcgen = "=0.14.10"
+# Só as features que o `dimpl` pede: outras valeriam para o str0m inteiro no `--workspace` e não no `-p hangar-server`.
+rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs"] }
 tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]

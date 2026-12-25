@@ -5,20 +5,23 @@ import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { PillMenuItem } from './PillMenu';
-import { claudeEfforts, pillLabels, semEsforco, type Chosen } from './pills';
+import { claudeEfforts, pillLabels, type Chosen } from './pills';
 
 interface Args {
   serverId: string;
   name: string;
   provider: string | null;
   model: string | null;
+  /** Claude: os níveis que o catálogo dá ao modelo em uso. */
+  levels?: readonly string[];
+  headless?: boolean;
   chosen: Chosen;
   onChosen: (next: Chosen) => void;
   // Fecha a folha quando a troca abre uma confirmação na conversa, que ela taparia.
   close: () => void;
 }
 
-export function useEffortControl({ serverId, name, provider, model, chosen, onChosen, close }: Args) {
+export function useEffortControl({ serverId, name, provider, model, levels, headless, chosen, onChosen, close }: Args) {
   const chat = chatStore(serverId, name);
   const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
   const statusLine = chat.use((s) => s.statusLine);
@@ -46,14 +49,18 @@ export function useEffortControl({ serverId, name, provider, model, chosen, onCh
 
   const labels = pillLabels(statusFields, chosen);
   const currentModel = labels.model ?? model;
-  // Haiku não usa esforço (o picker responde "Effort not supported"): seção ausente, não inútil.
-  const hidden = isAntigravity || (isClaude && semEsforco(currentModel));
+  const claudeItems = useMemo(() => (isClaude ? claudeEfforts(currentModel, levels, headless).map((lv): PillMenuItem => ({ label: lv, selected: lv === labels.effort })) : null),
+    [isClaude, currentModel, levels, headless, labels.effort]);
+  // Modelo sem esforço (o picker responde "Effort not supported"): seção ausente, não inútil.
+  const hidden = isAntigravity || (isClaude && !claudeItems?.length);
 
   const load = useCallback(async () => {
     const read = ++readSequence.current;
     codexModel.current = null;
     if (hidden) { setItems([]); setLoading(false); return; }
     if (!server) { setItems([]); setError(m.chat_servidor_removido()); setLoading(false); return; }
+    // Os níveis do Claude vêm com a lista de modelos.
+    if (isClaude) { setItems([]); setError(null); setNotice(null); setLoading(false); return; }
     setLoading(true);
     setError(null);
     setNotice(null);
@@ -79,21 +86,19 @@ export function useEffortControl({ serverId, name, provider, model, chosen, onCh
         const line = res.models.find((mo) => mo.model === codexModel.current);
         const active = chosen.effort ?? res.current.effort ?? line?.defaultEffort ?? null;
         setItems((line?.efforts ?? []).map((e) => ({ label: e.value, hint: e.description ?? undefined, selected: e.value === active })));
-      } else if (isOpenCode) {
-        // Os níveis também são do modelo atual; vazio é modelo sem esforço.
+      } else {
+        // OpenCode: os níveis também são do modelo atual; vazio é modelo sem esforço.
         const res = await getOpenCodeModels(name, server);
         if (read !== readSequence.current) return;
         const active = chosen.effort ?? res.effort;
         setItems((res.models.find((mo) => mo.id === res.current)?.efforts ?? []).map((lv) => ({ label: lv, selected: lv === active })));
-      } else {
-        setItems(claudeEfforts(currentModel).map(mark));
       }
     } catch (e) {
       if (read === readSequence.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
       if (read === readSequence.current) setLoading(false);
     }
-  }, [hidden, name, server, isPi, isKimi, isCodex, isOpenCode, labels.effort, currentModel, chosen.effort]);
+  }, [hidden, name, server, isPi, isKimi, isCodex, isClaude, labels.effort, currentModel, chosen.effort]);
 
   const select = useCallback(
     async (level: string) => {
@@ -142,5 +147,5 @@ export function useEffortControl({ serverId, name, provider, model, chosen, onCh
     [applying, name, server, isPi, isKimi, isCodex, isOpenCode, chosen, onChosen, close],
   );
 
-  return { hidden, value: labels.effort, items, loading, applying, error, notice, load, select };
+  return { hidden, value: labels.effort, items: claudeItems ?? items, loading, applying, error, notice, load, select };
 }

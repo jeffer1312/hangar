@@ -12,6 +12,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if path == "/api/memory/places" { return *method == Method::GET; }
     if path == "/api/memory/place" { return *method == Method::POST; }
     if path == "/api/memory/stats" || path == "/api/memory/activity" { return *method == Method::GET; }
+    if path == "/api/memory/habits" { return matches!(*method, Method::GET | Method::POST); }
     if path == "/api/memory/team" { return *method == Method::POST; }
     if path == "/api/memory/forget" { return *method == Method::POST; }
     if path == "/api/memory" { return *method == Method::POST; }
@@ -211,6 +212,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::computer_control::matches(method, path)
         || crate::webhooks::matches(method, path)
         || crate::api_keys::routes::matches(method, path)
+        || crate::opencode_providers::matches(method, path)
         || crate::machine_move::matches(method, path)
 }
 
@@ -320,6 +322,9 @@ mod tests {
             (Method::PATCH, "/api/api-keys/ak_1"),
             (Method::DELETE, "/api/api-keys/ak_1"),
             (Method::PUT, "/api/api-keys/bindings/memory_semantic"),
+            (Method::GET, "/api/opencode/providers"),
+            (Method::POST, "/api/opencode/providers/openai/key"),
+            (Method::DELETE, "/api/opencode/credentials/crd_1"),
         ] {
             assert!(rust_route(&method, path), "{method} {path}");
         }

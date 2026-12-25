@@ -18,6 +18,7 @@ vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}) }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => React.createElement('article', null, markdown) }));
 // As animações das novidades usam linhas, bolhas e cartões reais, que puxam módulos nativos; aqui não importam.
 vi.mock('./TagsPlateAnimation', () => ({ TagsPlateAnimation: () => null }));
+vi.mock('./ToolSummaryAnimation', () => ({ ToolSummaryAnimation: () => null }));
 vi.mock('./LetteredAnswersAnimation', () => ({ LetteredAnswersAnimation: () => null }));
 vi.mock('./AccountOrderAnimation', () => ({ AccountOrderAnimation: () => null }));
 vi.mock('./SessionOrderAnimation', () => ({ SessionOrderAnimation: () => null }));
@@ -43,11 +44,14 @@ vi.mock('./SessionDescriptionAnimation', () => ({ SessionDescriptionAnimation: (
 vi.mock('./PendingQuestionPillAnimation', () => ({ PendingQuestionPillAnimation: () => null }));
 vi.mock('./LimitSwitchAnimation', () => ({ LimitSwitchAnimation: () => null }));
 vi.mock('./AntigravityExtraAccountAnimation', () => ({ AntigravityExtraAccountAnimation: () => null }));
+vi.mock('./BenchDuelAnimation', () => ({ BenchDuelAnimation: () => null }));
+vi.mock('./BenchRequestAnimation', () => ({ BenchRequestAnimation: () => null }));
 vi.mock('./AssistantAnimation', () => ({ AssistantAnimation: () => null }));
 vi.mock('./AgentNumberAnimation', () => ({ AgentNumberAnimation: () => null, AgentCallAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
 vi.mock('./CodexActivityAnimation', () => ({ CodexActivityAnimation: () => null }));
 vi.mock('./CompactIdleAnimation', () => ({ CompactIdleAnimation: () => null }));
+vi.mock('./CompactLimitAnimation', () => ({ CompactLimitAnimation: () => null }));
 vi.mock('./WorkingOrbAnimation', () => ({ WorkingOrbAnimation: () => null }));
 vi.mock('./AutoReportAnimation', () => ({ AutoReportAnimation: () => null }));
 vi.mock('./HideFromListAnimation', () => ({ HideFromListAnimation: () => null }));

@@ -27,7 +27,7 @@ impl Fold for Sum {
             source: "t".into(), provider: "".into(), model: "m".into(), project: "".into(),
             session_id: "s".into(), input: self.n, output: self.lines, cache_write: 0,
             cache_read: 0, subagente: false, account_id: None, codex_long_context: false,
-            cache_write_1h: 0, fast: false, regravado: 0, regravado_1h: 0,
+            cache_write_1h: 0, fast: false, regravado: 0, regravado_1h: 0, reported_usd: None,
         };
         // Fechar pode consumir o acumulador: esse valor não deve entrar na retomada.
         self.n = -999;
@@ -460,6 +460,25 @@ fn single_file_preserves_owner_and_forget_only_removes_missing_inactive_files() 
 
 fn database(dir: &Path) -> rusqlite::Connection {
     rusqlite::Connection::open(dir.join(hangar_server::costs::index::FILE_NAME)).unwrap()
+}
+
+#[test]
+fn the_previous_schema_gains_the_new_column_without_reading_the_files_again() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("idx");
+    let f = d.path().join("a.jsonl");
+    std::fs::write(&f, "2\n").unwrap();
+    let ix = Index::open(&dir).unwrap();
+    sync(&ix, &[f.clone()]);
+    let rows = ix.read_costs(None, None, None).unwrap();
+    database(&dir).execute_batch("ALTER TABLE custo DROP COLUMN reported_usd;
+        UPDATE files SET versao='2:' || substr(versao, 3); UPDATE meta SET v='2' WHERE k='esquema';").unwrap();
+    let ix = Index::open(&dir).unwrap();
+    assert_eq!(ix.read_costs(None, None, None).unwrap(), rows);
+    assert!(!sync(&ix, &[f.clone()]), "o arquivo conhecido continua em dia");
+    std::fs::write(&f, "2\n3\n").unwrap();
+    assert!(sync(&ix, &[f]));
+    assert_eq!(sum(&ix), (5, 2));
 }
 
 #[test]

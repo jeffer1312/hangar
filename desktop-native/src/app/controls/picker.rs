@@ -1,6 +1,7 @@
 //! Seletor de modelos no estilo do T3 Code, no lugar do menu simples de modelo: trilho com os favoritos, o agente
 //! da sessão e o Codex que pode receber a conversa; busca sempre à vista; estrela de favorito e Ctrl+1…9 por linha;
-//! "Mostrar mais" quando a lista é longa; ao lado, o raciocínio do modelo em foco; embaixo, a velocidade.
+//! "Mostrar mais" quando a lista é longa, menos no OpenCode, que agrupa por família (`offers.rs`); ao lado, o raciocínio do
+//! modelo em foco; embaixo, a velocidade.
 //! Escolher um modelo do Codex numa sessão Claude pede a troca de agente (`POST /conta` com `when_idle`): com a
 //! sessão trabalhando, o servidor espera o turno acabar, e o que for enviado no meio vai ao modelo novo.
 use super::*;
@@ -14,7 +15,42 @@ const RAIL: f32 = 50.;
 const REASONING: f32 = 240.;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) enum Pick { Apply, Handoff { credential: String, model: String, effort: Option<String> }, More }
+pub(in crate::app) enum Pick { Apply, Handoff { credential: String, model: String, effort: Option<String> }, More, List(offers::Step) }
+
+impl Pick {
+    fn is_model(&self) -> bool { !matches!(self, Self::More | Self::List(_)) }
+}
+
+/// Uma linha da lista agrupada do OpenCode. `routes` são todos os provedores do modelo, vazio nas linhas que não são modelo.
+#[derive(Clone)]
+pub(super) struct OfferLine { title: Option<offers::Block>, row: offers::Row, routes: Vec<Choice> }
+
+pub(super) fn offer_of(model: &Value) -> Option<hangar_api::agent_models::ModelOffer> {
+    <hangar_api::agent_models::ModelOffer as serde::Deserialize>::deserialize(model.get("offer")?).ok()
+}
+
+/// As ofertas das linhas do OpenCode; `None` com servidor antigo, que não as manda: ali a lista segue por provedor.
+fn offered<'a>(rows: impl IntoIterator<Item = &'a Choice>) -> Option<Vec<offers::Offered>> {
+    let found: Option<Vec<_>> = rows.into_iter()
+        .map(|c| Some(offers::Offered { id: c.key.strip_prefix("opencode:")?.to_owned(), label: c.label.clone(), offer: c.offer.clone()? })).collect();
+    found.filter(|list| !list.is_empty())
+}
+
+/// A lista agrupada como linhas do seletor: a de um modelo é a do provedor em uso ou a do preferido.
+fn offer_choices(rows: &[Choice], found: &[offers::Offered], state: &offers::State, filtered: bool, query: &str, favorites: &[String], elsewhere: usize) -> Vec<Choice> {
+    offers::lines(found, state, filtered, query, &offers::starred(favorites), elsewhere).into_iter().filter_map(|offers::Line { title, row }| {
+        let (mut choice, routes) = if let offers::Row::Model { label, routes, all, .. } = &row {
+            let at = routes.iter().copied().find(|&n| rows[n].current).unwrap_or(routes[0]);
+            (Choice { label: label.clone(), ..rows[at].clone() }, all.iter().map(|&n| rows[n].clone()).collect())
+        } else {
+            let step = row.step()?;
+            (Choice { label: String::new(), detail: String::new(), path: Vec::new(), body: Value::Null, current: false, enabled: true,
+                provider: "opencode".into(), key: format!("list:{step:?}"), origin: None, offer: None, line: None, pick: Pick::List(step) }, Vec::new())
+        };
+        choice.line = Some(Box::new(OfferLine { title, row, routes }));
+        Some(choice)
+    }).collect()
+}
 
 /// Conta que recebe a conversa na troca: `credential` vai no pedido, `account`/`config_dir` leem o catálogo.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,7 +62,14 @@ pub(in crate::app) struct HandoffAccount {
     pub(in crate::app) label: String,
 }
 
-pub(super) const HANDOFF_PROVIDERS: [&str; 4] = ["claude", "antigravity", "codex", "kimi"];
+pub(super) const HANDOFF_PROVIDERS: [&str; 5] = ["claude", "antigravity", "codex", "kimi", "opencode"];
+
+impl HandoffAccount {
+    /// O OpenCode não tem conta: o login é de cada provedor dele, e o modelo escolhido já diz qual.
+    pub(in crate::app) fn opencode() -> Self {
+        Self { provider: "opencode".into(), credential: "opencode:default".into(), account: String::new(), config_dir: None, label: String::new() }
+    }
+}
 
 pub(super) fn handoff_query(account: &HandoffAccount) -> Vec<(&'static str, String)> {
     match account.provider.as_str() {
@@ -87,6 +130,9 @@ fn parse_handoff_models(provider: &str, credential: &str, catalog: &Value) -> Ve
                 enabled: true,
                 provider: provider.to_owned(),
                 key: format!("{provider}:{id}"),
+                origin: (provider == "opencode").then(|| Origin::of(&id, &text(m, "provider_name"), m.get("free").and_then(Value::as_bool) == Some(true))),
+                offer: offer_of(m),
+                line: None,
                 pick: Pick::Handoff { credential: credential.to_owned(), model: id, effort },
             })
         }).collect()
@@ -101,7 +147,8 @@ fn picker_providers_for(own: &str, can_handoff: bool, accounts: Option<&[Handoff
             if provider == own { continue; }
             if list.iter().any(|a| a.provider == provider) {
                 tabs.push((provider.to_owned(), true));
-                added += 1;
+                // O OpenCode não vem das contas: só com ele, a falha da leitura delas ainda precisa de uma aba.
+                if provider != "opencode" { added += 1; }
             }
         }
     }
@@ -123,6 +170,11 @@ fn accounts_failure_blocks(provider: Option<&str>, accounts: Option<&[HandoffAcc
 /// abertura da de uma abertura anterior que ainda volta.
 pub(in crate::app) struct HandoffCatalog { key: SessionKey, account: HandoffAccount, read: u64, catalog: Option<Result<Value, String>> }
 
+fn handoff_hint(agent: &str, account: &str) -> String {
+    let hint = if account.is_empty() { tr("picker_handoff_hint_no_account") } else { tr("picker_handoff_hint").replace("{account}", account) };
+    hint.replace("{agent}", &provider_label(agent))
+}
+
 fn provider_label(provider: &str) -> String { super::super::orchestration::provider_name(provider).to_owned() }
 
 /// Nome curto do modelo para o divisor e a faixa da troca: `claude-opus-5-5` vira "Opus 5.5", `gpt-6.2-sol` vira
@@ -132,6 +184,8 @@ pub(crate) fn model_display(provider: &str, model: &str) -> String {
     if model.is_empty() { return provider_label(provider); }
     // O Claude já tem o rótulo da linha de status; o resto ganha maiúscula por palavra, com "GPT" inteiro.
     if provider == "claude" { return crate::status::model_label(model); }
+    // No OpenCode o id começa pelo provedor.
+    let model = if provider == "opencode" { model.split_once('/').map_or(model, |(_, name)| name) } else { model };
     let (base, wide) = match model.strip_suffix("[1m]") { Some(base) => (base, true), None => (model, false) };
     let shown = base.split('-').map(|p| if p.eq_ignore_ascii_case("gpt") { "GPT".to_owned() } else { capitalized(p) }).collect::<Vec<_>>().join("-");
     if wide { format!("{shown} 1M") } else { shown }
@@ -144,6 +198,103 @@ fn jump_label(n: usize) -> String { if cfg!(target_os = "macos") { format!("⌘{
 fn jump_key(n: usize) -> Div {
     div().flex_shrink_0().h(px(20.)).min_w(px(20.)).px(px(4.)).flex().items_center().justify_center().rounded(px(4.))
         .bg(theme::text().opacity(0.07)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(jump_label(n))
+}
+
+/// De quem é um modelo do OpenCode, que junta vários provedores num catálogo só, e se ele é de graça.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) struct Origin { pub(in crate::app) name: String, pub(in crate::app) free: bool }
+
+impl Origin {
+    /// Servidor antigo não manda o nome do provedor: vale o que vem antes da primeira barra do id.
+    pub(in crate::app) fn of(id: &str, name: &str, free: bool) -> Self {
+        let name = if name.is_empty() { id.split_once('/').map_or(id, |(owner, _)| owner) } else { name };
+        Self { name: name.to_owned(), free }
+    }
+}
+
+/// Um bloco por provedor, na ordem em que cada um aparece: o catálogo pode vir com dois intercalados.
+pub(in crate::app) fn by_provider<T>(rows: Vec<T>, name: impl Fn(&T) -> String) -> Vec<(String, Vec<T>)> {
+    let mut groups: Vec<(String, Vec<T>)> = Vec::new();
+    for row in rows {
+        let owner = name(&row);
+        match groups.iter_mut().find(|(title, _)| *title == owner) {
+            Some((_, list)) => list.push(row),
+            None => groups.push((owner, vec![row])),
+        }
+    }
+    groups
+}
+
+/// O título do provedor na primeira linha de cada bloco.
+fn group_titles(rows: &[Choice]) -> Vec<Option<String>> {
+    let mut last: Option<&str> = None;
+    rows.iter().map(|c| {
+        let name = c.origin.as_ref().map(|o| o.name.as_str());
+        let first = name != last;
+        last = name;
+        name.filter(|_| first).map(str::to_owned)
+    }).collect()
+}
+
+/// O que a busca do seletor acha: no OpenCode, também o provedor.
+pub(in crate::app) fn search_label(provider: &str) -> String {
+    if provider == "opencode" { tr_shared("model_picker_search", &[]) } else { tr("picker_search") }
+}
+
+/// Título de um bloco da lista de modelos.
+pub(in crate::app) fn group_title(name: String) -> Div {
+    chrome::section_label(name).flex_none().px(px(8.)).pt(px(12.)).pb(px(4.)).font_weight(FontWeight::SEMIBOLD).truncate()
+}
+
+/// O nome do modelo com o selo de grátis ao lado.
+pub(in crate::app) fn with_free(name: AnyElement, free: bool) -> AnyElement {
+    if !free { return name; }
+    div().min_w_0().flex().items_center().gap(px(8.)).child(name)
+        .child(div().flex_none().px(px(6.)).rounded(px(5.)).border_1().border_color(theme::border()).text_size(px(11.)).text_color(theme::muted())
+            .child(tr_shared("model_picker_free", &[])))
+        .into_any_element()
+}
+
+/// A ponta da linha: o provedor, onde ele não é o título do bloco, e a estrela.
+pub(in crate::app) fn row_end(owner: Option<String>, star: AnyElement) -> AnyElement {
+    div().flex_none().flex().items_center().gap(px(8.))
+        .children(owner.map(|name| div().max_w(px(170.)).truncate().text_size(px(12.5)).text_color(theme::faint()).child(name)))
+        .child(star).into_any_element()
+}
+
+/// O botão da estrela de um modelo; quem desenha a linha liga o clique.
+pub(in crate::app) fn star_button(key: &str, favorite: bool) -> Button {
+    Button::new(SharedString::from(format!("picker-fav-{key}"))).ghost().xsmall()
+        .accessibility_label(tr(if favorite { "picker_unfavorite" } else { "picker_favorite" }))
+        .child(star_icon(favorite))
+}
+
+/// A última lista marcada nesta execução. O seletor da conversa e a sessão nova marcam a mesma lista: quem abre logo
+/// depois não pode ler do disco a que ainda está sendo gravada.
+static MARKED: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+fn marked() -> std::sync::MutexGuard<'static, Option<Vec<String>>> { MARKED.lock().unwrap_or_else(|e| e.into_inner()) }
+
+/// Os favoritos de agora; `None` quando o disco não leu.
+pub(in crate::app) fn read_favorites() -> Option<Vec<String>> {
+    let last = marked().clone();
+    last.or_else(crate::appearance::favorite_models)
+}
+
+/// Marca ou desmarca `key`, grava e devolve a lista nova. `None`: os favoritos não leram, e gravar só esta estrela
+/// apagaria os do disco.
+pub(in crate::app) fn toggle_star(key: String, runtime: &tokio::runtime::Runtime) -> Option<Vec<String>> {
+    let mut list = read_favorites()?;
+    match list.iter().position(|f| *f == key) { Some(at) => { list.remove(at); } None => list.push(key) }
+    *marked() = Some(list.clone());
+    // Estrelas rápidas gravam uma por vez, e cada gravação leva a lista mais nova.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    runtime.spawn_blocking(|| {
+        let _turn = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let list = marked().clone();
+        if let Some(list) = list { crate::appearance::save_favorite_models(&list); }
+    });
+    Some(list)
 }
 
 /// O que um desenho do seletor monta uma vez só.
@@ -191,13 +342,22 @@ pub(crate) fn effort_row(label: &str, on: bool) -> Button {
             .when(on, |el| el.child(chrome::small_icon(IconName::Check, 15., theme::muted()))))
 }
 
-pub(crate) fn reasoning_view(header: String, rows: Vec<AnyElement>) -> Div {
-    let empty = rows.is_empty();
+/// Cabeçalho do T3 na coluna ao lado: o título à esquerda, o modelo em foco à direita, com a linha embaixo.
+fn side_head(title: String, focus: String) -> Div {
+    div().mx(px(4.)).px(px(4.)).pt(px(8.)).pb(px(8.)).mb(px(4.)).flex().items_center().gap_2().border_b_1().border_color(theme::border())
+        .child(div().flex_none().text_size(px(15.)).font_weight(FontWeight::NORMAL).text_color(theme::muted()).child(title))
+        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(theme::faint()).text_right().child(focus))
+}
+
+pub(crate) fn reasoning_view(header: String, rows: Vec<AnyElement>) -> Div { side_view(header, Vec::new(), false, rows) }
+
+/// A coluna ao lado: por onde usar o modelo do OpenCode, quando há `routes`, e o raciocínio. `priced`: algum é cobrado por uso.
+pub(in crate::app) fn side_view(header: String, routes: Vec<AnyElement>, priced: bool, rows: Vec<AnyElement>) -> Div {
+    let (empty, via) = (rows.is_empty(), !routes.is_empty());
     div().w(px(REASONING)).flex_none().flex().flex_col().gap(px(2.)).pl(px(6.)).border_l_1().border_color(theme::border())
-        // Cabeçalho do T3: "Raciocínio" à esquerda, o modelo em foco à direita, com a linha embaixo.
-        .child(div().mx(px(4.)).px(px(4.)).pt(px(8.)).pb(px(8.)).mb(px(4.)).flex().items_center().gap_2().border_b_1().border_color(theme::border())
-            .child(div().flex_none().text_size(px(15.)).font_weight(FontWeight::NORMAL).text_color(theme::muted()).child(tr("new_chat_reasoning")))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(theme::faint()).text_right().child(header)))
+        .when(via, |el| el.child(side_head(tr_shared("model_picker_via", &[]), header.clone())).children(routes)
+            .when(priced, |el| el.child(div().px(px(8.)).pt(px(2.)).text_xs().text_color(theme::faint()).whitespace_normal().child(tr_shared("model_picker_price_note", &[])))))
+        .child(side_head(tr("new_chat_reasoning"), if via { String::new() } else { header }))
         .when(empty, |el| el.child(div().px(px(8.)).py(px(6.)).text_xs().text_color(theme::muted()).child(tr("picker_no_reasoning"))))
         .children(rows)
 }
@@ -245,7 +405,7 @@ fn shortened(rows: Vec<Choice>, more: bool) -> Vec<Choice> {
     }
     if hidden > 0 {
         kept.push(Choice { label: tr("picker_show_more"), detail: String::new(), path: Vec::new(), body: json!({"more": true}),
-            current: false, enabled: true, provider: String::new(), key: String::new(), pick: Pick::More });
+            current: false, enabled: true, provider: String::new(), key: String::new(), origin: None, offer: None, line: None, pick: Pick::More });
     }
     kept
 }
@@ -257,18 +417,45 @@ impl Hangar {
 
     fn favorite_list(&self) -> &[String] { self.controls.favorites.as_deref().unwrap_or_default() }
 
-    /// O seletor abriu: aba e lista curta voltam ao começo, os favoritos saem do disco na primeira vez e as contas dos
-    /// outros harnesses são lidas quando a sessão pode levar a conversa para outro agente.
+    /// O seletor abriu: aba e lista curta voltam ao começo, os favoritos são os de agora e as contas dos outros
+    /// harnesses são lidas quando a sessão pode levar a conversa para outro agente.
     pub(super) fn picker_opened(&mut self, cx: &mut Context<Self>) {
         self.controls.picker_tab = None;
         self.controls.picker_more = false;
+        let current = if self.provider().0 == "opencode" { self.ctl_live(Ctl::Model) } else { None };
+        self.controls.offers = offers::State::opened(&current.unwrap_or_default());
         // Cada abertura relê as contas e os catálogos de handoff: uma falha não fica presa, e a conta de mais folga é a de agora.
         self.controls.handoffs.clear();
         // Leitura que falhou não marca carregado: a próxima abertura relê, e nenhuma estrela grava por cima.
-        if self.controls.favorites.is_none() { self.controls.favorites = crate::appearance::favorite_models(); }
+        self.controls.favorites = read_favorites();
         self.controls.providers.reset();
         if self.provider().0 == "claude" { self.load_session_engines(cx); }
-        if self.handoff_source_now().is_some() { self.ensure_session_accounts(cx); }
+        if self.handoff_source_now().is_some() {
+            self.ensure_session_accounts(cx);
+            self.look_for_opencode();
+        }
+    }
+
+    /// O OpenCode não aparece nas contas: quem diz se ele está instalado na máquina da sessão é a lista de agentes.
+    fn look_for_opencode(&mut self) {
+        let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return };
+        if self.provider().0 == "opencode" { return; }
+        let (connection, tx) = (self.connection, self.tx.clone());
+        self.runtime.spawn(async move {
+            let result = api.server_read(&["providers"], &[], 30).await;
+            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::HandoffAgents, result) }).await;
+        });
+    }
+
+    pub(super) fn receive_handoff_agents(&mut self, key: SessionKey, result: Result<Value, Failure>) {
+        // Sem a resposta a aba aparece assim mesmo: a leitura dos modelos é que diz por que não dá.
+        let installed = result.map_or(true, |agents| agents["opencode"]["disponivel"] == true);
+        self.controls.opencode_at = installed.then_some(key);
+    }
+
+    /// A máquina da sessão tem o OpenCode para receber a conversa.
+    pub(in crate::app) fn opencode_receives(&self) -> bool {
+        self.controls.opencode_at.is_some() && self.controls.opencode_at == self.selected_key()
     }
 
     /// Lê os catálogos dos demais harnesses elegíveis quando faltam: as contas chegam depois da abertura, e quem as
@@ -290,6 +477,9 @@ impl Hangar {
         let mut spawned = false;
         for account in accounts {
             if account.provider == own || self.controls.handoffs.contains_key(&account.provider) { continue; }
+            // Ler os modelos do OpenCode sobe o serviço dele: só com a aba dele à vista.
+            let opencode = account.provider == "opencode";
+            if opencode && self.controls.picker_tab.as_deref() != Some("opencode") { continue; }
             let read = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let query = handoff_query(&account);
             let provider = account.provider.clone();
@@ -297,7 +487,7 @@ impl Hangar {
             let (connection, tx, api, key) = (self.connection, self.tx.clone(), api.clone(), key.clone());
             self.runtime.spawn(async move {
                 let pairs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                let result = api.server_read(&["model-options"], &pairs, 30).await;
+                let result = api.server_read(&["model-options"], &pairs, if opencode { 60 } else { 30 }).await;
                 let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::HandoffCatalog(read), result) }).await;
             });
             spawned = true;
@@ -360,7 +550,8 @@ impl Hangar {
         PickerView { own, handoff, tab, has_favorites }
     }
 
-    /// As linhas do seletor: busca em todos os agentes; senão a aba, favoritos primeiro, e o "Mostrar mais".
+    /// As linhas do seletor: busca em todos os agentes; senão a aba, favoritos primeiro, e o "Mostrar mais". O OpenCode vem
+    /// agrupado por família; com servidor antigo, inteiro em blocos por provedor.
     pub(super) fn picker_rows(&self, catalog: &Value, cx: &App) -> Vec<Choice> { self.picker_rows_of(self.picker_view(catalog), cx) }
 
     fn picker_rows_of(&self, view: PickerView, cx: &App) -> Vec<Choice> {
@@ -368,7 +559,17 @@ impl Hangar {
         let query = self.ctl_search.read(cx).value().trim().to_owned();
         let favorites = self.favorite_list();
         if !query.is_empty() {
-            keep(own.into_iter().chain(handoff).collect(), &query)
+            let all: Vec<Choice> = own.into_iter().chain(handoff).collect();
+            let Some(found) = offered(all.iter().filter(|c| c.provider == "opencode")) else { return keep(all, &query) };
+            let (opencode, others): (Vec<Choice>, Vec<Choice>) = all.into_iter().partition(|c| c.provider == "opencode");
+            let others = keep(others, &query);
+            // Na aba dele a busca obedece ao filtro; os outros agentes só entram com todos à vista.
+            let here = tab == "opencode";
+            let narrowed = here && offers::narrowed(&found, &self.controls.offers);
+            let list = offer_choices(&opencode, &found, &self.controls.offers, here, &query, favorites, if narrowed { others.len() } else { 0 });
+            if narrowed { return list; }
+            // O agente da conversa vem antes: o Enter na primeira linha não pode levá-la para outro.
+            if here || self.provider().0 == "opencode" { list.into_iter().chain(others).collect() } else { others.into_iter().chain(list).collect() }
         } else if tab == FAVORITES {
             let mut rows: Vec<Choice> = own.into_iter().chain(handoff).filter(|c| favorites.contains(&c.key)).collect();
             rows.sort_by_key(|c| favorites.iter().position(|f| *f == c.key));
@@ -377,6 +578,12 @@ impl Hangar {
             let mut rows = if tab != self.provider().0 {
                 handoff.into_iter().filter(|c| c.provider == tab).collect()
             } else { own };
+            if tab == "opencode" && let Some(found) = offered(&rows) {
+                return offer_choices(&rows, &found, &self.controls.offers, true, "", favorites, 0);
+            }
+            if rows.iter().any(|c| c.origin.is_some()) {
+                return by_provider(rows, |c| c.origin.as_ref().map(|o| o.name.clone()).unwrap_or_default()).into_iter().flat_map(|(_, rows)| rows).collect();
+            }
             favorites_first(&mut rows, favorites);
             shortened(rows, self.controls.picker_more)
         }
@@ -385,32 +592,28 @@ impl Hangar {
     /// Ctrl+N: a linha `n` da lista à vista.
     pub(super) fn picker_jump(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, choices, _)) = self.open_choices(cx) else { return };
-        if choices.get(n - 1).is_none_or(|c| c.pick == Pick::More) { return; }
+        if choices.get(n - 1).is_none_or(|c| !c.pick.is_model()) { return; }
         self.pick_ctl(Some(n - 1), window, cx);
     }
 
     fn toggle_favorite(&mut self, key: String, cx: &mut Context<Self>) {
-        // Favoritos que não leram: gravar a lista desta estrela apagaria os do disco.
-        if self.controls.favorites.is_none() { self.controls.favorites = crate::appearance::favorite_models(); }
-        if self.controls.favorites.is_none() { return; }
         // A aba à vista fica: a primeira estrela não leva a pessoa para os Favoritos.
         if self.controls.picker_tab.is_none() {
             let tab = self.controls.open.as_ref().and_then(|o| o.catalog.as_ref()).and_then(|c| c.as_ref().ok())
                 .map(|catalog| self.picker_view(catalog).tab);
             self.controls.picker_tab = tab;
         }
-        let Some(list) = self.controls.favorites.as_mut() else { return };
-        match list.iter().position(|f| *f == key) { Some(at) => { list.remove(at); } None => list.push(key) }
-        let saved = list.clone();
-        // Estrelas rápidas gravam em ordem: só a lista mais nova chega ao disco.
-        static LATEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let version = LATEST.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        self.runtime.spawn_blocking(move || {
-            let _turn = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-            if LATEST.load(std::sync::atomic::Ordering::SeqCst) == version { crate::appearance::save_favorite_models(&saved); }
-        });
+        self.controls.favorites = toggle_star(key, &self.runtime);
         cx.notify();
+    }
+
+    /// A estrela do modelo põe ou tira uma linha no topo: o destaque segue no modelo clicado, e não na posição.
+    fn star_model(&mut self, keys: &[String], shown: &str, nested: bool, cx: &mut Context<Self>) {
+        for key in keys { self.toggle_favorite(key.clone(), cx); }
+        let Some((_, rows, _)) = self.open_choices(cx) else { return };
+        let same = |c: &Choice| c.key == shown || c.line.as_ref().is_some_and(|line| line.routes.iter().any(|r| r.key == shown));
+        self.controls.highlight = rows.iter().position(|c| same(c) && c.line.as_ref().is_some_and(|line| line.row.nested() == nested))
+            .or_else(|| rows.iter().position(same));
     }
 
     /// Pede a troca de agente: o servidor responde na hora e a linha da lista acompanha a espera.
@@ -422,6 +625,7 @@ impl Hangar {
             cx.notify();
             return;
         };
+        let used = (credential == HandoffAccount::opencode().credential).then(|| model.clone());
         let body = json!({"credential_id": credential, "source_life": life, "source_jsonl": jsonl, "model": model, "effort": effort, "when_idle": true});
         self.close_controls();
         self.controls.busy.insert(key.clone(), Ctl::Model);
@@ -429,6 +633,7 @@ impl Hangar {
         let (connection, tx) = (self.connection, self.tx.clone());
         self.runtime.spawn(async move {
             let result = api.act(&key.name, &["conta"], Some(body), false, 30).await;
+            if result.is_ok() && let Some(model) = used { offers::remember(&model, &tokio::runtime::Handle::current()); }
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::Handoff, result) }).await;
         });
         cx.notify();
@@ -487,20 +692,73 @@ impl Hangar {
         divider_view(route, handoff.images_omitted).into_any_element()
     }
 
-    fn picker_row(&self, n: usize, c: Choice, lit: bool, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Abre uma família, mostra os antigos ou troca o filtro. O teclado segue na linha clicada.
+    pub(super) fn offer_step(&mut self, step: offers::Step, at: usize, key: &str, cx: &mut Context<Self>) {
+        let family = matches!(step, offers::Step::Family(_));
+        let filter = matches!(step, offers::Step::Filter(_));
+        self.controls.offers.apply(step, &self.runtime);
+        // A família que fecha acima muda a posição da que abriu; ela sobe ao topo para os modelos dela aparecerem.
+        let found = if family { self.open_choices(cx).and_then(|(_, rows, _)| rows.iter().position(|c| c.key == key)) } else { None };
+        if let Some(row) = found { self.controls.scroll.scroll_to_top_of_item(row); }
+        self.controls.highlight = if filter { None } else { found.or(Some(at)) };
+        if filter { self.controls.revealed.set(false); }
+        cx.notify();
+    }
+
+    /// Os filtros da lista do OpenCode.
+    fn offer_filters(&self, view: &PickerView, cx: &mut Context<Self>) -> Option<Div> {
+        if view.tab != "opencode" { return None; }
+        let filters = offers::filters(&offered(view.own.iter().chain(&view.handoff).filter(|c| c.provider == "opencode"))?, &self.controls.offers);
+        Some(offers::filters_view(filters.into_iter().map(|filter| offers::filter_button("picker", &filter, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.offer_step(offers::Step::Filter(filter.id.clone()), 0, "", cx)))).collect()))
+    }
+
+    /// Linha da lista agrupada do OpenCode: um modelo, com o custo e a estrela, uma família ou um "mostrar mais".
+    fn offer_row(&self, n: usize, c: Choice, line: &OfferLine, lit: bool, busy: bool, named: bool, cx: &mut Context<Self>) -> AnyElement {
+        let picked = c.key.clone();
+        let hover = cx.listener(move |this, hovered: &bool, _, cx| {
+            if *hovered && this.controls.highlight != Some(n) { this.controls.highlight = Some(n); cx.notify(); }
+        });
+        let click = cx.listener(move |this, _: &ClickEvent, window, cx| this.pick_picker_row(&picked, window, cx));
+        let nested = line.row.nested();
+        let row = offers::step_row("picker", &line.row, lit).unwrap_or_else(|| {
+            let (favorite, keys) = offers::star_keys(line.routes.iter().map(|r| r.key.clone()), c.key.clone(), self.favorite_list());
+            let slot = if nested { "nested-" } else { "" };
+            let shown = c.key.clone();
+            let star = div().opacity(if favorite || lit { 1. } else { 0. }).child(star_button(&format!("{slot}{}", c.key), favorite)
+                .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.star_model(&keys, &shown, nested, cx); })));
+            let end = c.offer.as_ref().map(|offer| offers::model_end(offer, named, star.into_any_element()));
+            let name = div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::NORMAL).child(c.label).into_any_element();
+            row_view(SharedString::from(format!("ctl-choice-{slot}{}", c.key)), &c.provider, name, c.current, lit, end, None).disabled(busy)
+        });
+        offers::nested_row(row.on_hover(hover).on_click(click), nested).into_any_element()
+    }
+
+    /// Outro provedor para o modelo em foco: troca o modelo da sessão, ou leva a conversa por ele.
+    fn pick_route(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        if choice.current { return; }
+        self.composer.update(cx, |input, cx| input.focus(window, cx));
+        match choice.pick {
+            Pick::Handoff { credential, model, effort } => self.request_handoff(credential, model, effort, cx),
+            _ => { self.apply_ctl(Ctl::Model, choice.path, choice.body, choice.label, cx); }
+        }
+    }
+
+    /// `named`: a linha diz o provedor do modelo, que na aba do agente é o título do bloco.
+    fn picker_row(&self, n: usize, mut c: Choice, lit: bool, busy: bool, named: bool, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(line) = c.line.take() { return self.offer_row(n, c, &line, lit, busy, named, cx); }
         let (current, enabled, more) = (c.current, c.enabled, c.pick == Pick::More);
         let id = SharedString::from(format!("ctl-choice-{}", if more { "more" } else { c.key.as_str() }));
         // O clique leva a chave da linha desenhada: a lista pode ter mudado (favorito chegando muda a aba) até ele.
         let picked = c.key.clone();
         let favorite = !c.key.is_empty() && self.favorite_list().contains(&c.key);
-        // Como no T3: a estrela só aparece acesa ou na linha em foco.
-        let star = (!c.key.is_empty() && (favorite || lit)).then(|| {
+        let owner = c.origin.as_ref().filter(|_| named).map(|o| o.name.clone());
+        // Como no T3: a estrela só aparece acesa ou na linha em foco. Ao lado do provedor ela guarda o lugar, para o nome não andar.
+        let star = (!c.key.is_empty() && (favorite || lit || owner.is_some())).then(|| {
             let key = c.key.clone();
-            Button::new(SharedString::from(format!("picker-fav-{}", c.key))).ghost().xsmall()
-                .accessibility_label(tr(if favorite { "picker_unfavorite" } else { "picker_favorite" }))
-                .child(star_icon(favorite))
-                .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.toggle_favorite(key.clone(), cx); }))
-                .into_any_element()
+            row_end(owner, div().opacity(if favorite || lit { 1. } else { 0. }).child(star_button(&c.key, favorite)
+                .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.toggle_favorite(key.clone(), cx); })))
+                .into_any_element())
         });
         // Só o nome na linha, como no T3; a descrição fica na dica do nome e na busca. A dica mora no nome: a linha já
         // ouve o hover para o destaque, e o GPUI não aceita dois no mesmo elemento.
@@ -509,7 +767,8 @@ impl Hangar {
             .text_color(if more { theme::muted() } else { theme::text() }).child(c.label)
             .when(!detail.is_empty(), |el| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx)));
         let provider = if more { String::new() } else { c.provider.clone() };
-        row_view(id, &provider, name.into_any_element(), current, lit, star, (!more && n < 9).then_some(n + 1))
+        let name = with_free(name.into_any_element(), c.origin.is_some_and(|o| o.free));
+        row_view(id, &provider, name, current, lit, star, (!more && n < 9).then_some(n + 1))
             .disabled(busy || !enabled)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered && enabled && this.controls.highlight != Some(n) { this.controls.highlight = Some(n); cx.notify(); }
@@ -573,7 +832,7 @@ impl Hangar {
     /// Coluna de raciocínio do modelo em foco (o destacado; sem destaque, o atual).
     fn picker_reasoning(&self, catalog: &Value, rows: &[Choice], busy: bool, cx: &mut Context<Self>) -> Div {
         let pick = self.ctl_highlight(rows);
-        let focus = rows.get(pick).filter(|c| c.pick != Pick::More).or_else(|| rows.iter().find(|c| c.current));
+        let focus = rows.get(pick).filter(|c| c.pick.is_model()).or_else(|| rows.iter().find(|c| c.current));
         let provider = self.provider().0;
         // (rótulo, ligado, ação): a ação aplica o esforço no agente da sessão ou pede a troca com ele.
         let mut levels: Vec<(String, bool, Pick, Vec<&'static str>, Value)> = Vec::new();
@@ -659,7 +918,16 @@ impl Hangar {
                 }))
                 .into_any_element()
         }).collect::<Vec<_>>();
-        reasoning_view(header, list)
+        let line = focus.and_then(|f| f.line.as_ref().map(|line| (f, line)));
+        let priced = line.is_some_and(|(_, line)| line.routes.iter().filter_map(|r| r.offer.as_ref()).any(offers::priced));
+        let shown: Vec<(&Choice, &hangar_api::agent_models::ModelOffer)> = line.into_iter().flat_map(|(_, line)| &line.routes).filter_map(|r| Some((r, r.offer.as_ref()?))).collect();
+        let names = offers::route_names(&shown.iter().map(|(r, offer)| (r.key.strip_prefix("opencode:").unwrap_or(&r.key), *offer)).collect::<Vec<_>>());
+        let routes = shown.into_iter().zip(names).map(|((route, offer), name)| {
+            let choice = route.clone();
+            offers::route_row("picker", &route.key, name, offer, line.is_some_and(|(focus, _)| focus.key == route.key)).disabled(busy || !self.chat_online)
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_route(choice.clone(), window, cx))).into_any_element()
+        }).collect();
+        side_view(header, routes, priced, list)
     }
 
     /// O acesso da sessão no canto do rodapé, como o "Full access" do T3: a permissão do Codex ou o modo do Claude.
@@ -729,6 +997,7 @@ impl Hangar {
             return div().flex().child(rail).child(self.render_claude_provider_picker(busy, cx)).into_any_element();
         }
         let rail = (!searching).then(|| self.picker_rail(&view, cx));
+        let filters = self.offer_filters(&view, cx);
         let rows = self.picker_rows_of(view, cx);
         let pick = self.ctl_highlight(&rows);
         if !rows.is_empty() && !self.controls.revealed.get() {
@@ -743,9 +1012,9 @@ impl Hangar {
         let handoff_state = active_handoff_provider.and_then(|p| self.handoff_catalog(p)).map(|h| (&h.catalog, h.account.label.clone()));
         let focus_handoff = focus_handoff_row.is_some();
         let hint = (handoff_tab || focus_handoff)
-            .then(|| handoff_state.as_ref().map(|(_, label)| label.clone())).flatten()
-            .map(|label| div().px(px(8.)).pb(px(4.)).text_xs().text_color(theme::muted()).whitespace_normal()
-                .child(tr("picker_handoff_hint").replace("{account}", &label)));
+            .then(|| handoff_state.as_ref().map(|(_, label)| label.clone())).flatten().zip(active_handoff_provider)
+            .map(|(label, agent)| div().px(px(8.)).pb(px(4.)).text_xs().text_color(theme::muted()).whitespace_normal()
+                .child(handoff_hint(agent, &label)));
         // A releitura das contas que falhou deixa a lista anterior valendo para a troca; o aviso só vem quando não sobra destino.
         let blocked = (handoff_tab || focus_handoff)
             && accounts_failure_blocks(active_handoff_provider, self.handoff_accounts().as_deref(), self.session_accounts().loading);
@@ -755,6 +1024,11 @@ impl Hangar {
         // Linha de troca em foco com o catálogo do Codex lido: os níveis dela aparecem mesmo com o do agente em erro.
         let handoff_levels = focus_handoff && matches!(handoff_state, Some((Some(Ok(_)), _)));
         let reasoning = (matches!(catalog, Some(Ok(_))) || handoff_tab || handoff_levels).then(|| self.picker_reasoning(own, &rows, busy, cx));
+        // O provedor é título na aba do agente; nos favoritos e na busca, vem na linha.
+        let grouped = !searching && tab != FAVORITES;
+        let titles = if rows.iter().any(|c| c.line.is_some()) {
+            rows.iter().map(|c| c.line.as_ref().and_then(|line| line.title).map(offers::block_title)).collect()
+        } else if grouped { group_titles(&rows) } else { Vec::new() };
         // Carga ou erro do catálogo do agente: acima das linhas que chegaram, nunca no lugar delas; a lista à vista é a
         // mesma que o teclado e o clique percorrem.
         let own_state = (!handoff_tab && !matches!(catalog, Some(Ok(_)))).then(|| self.ctl_load_state(Ctl::Model, catalog, cx)).flatten();
@@ -771,16 +1045,25 @@ impl Hangar {
             _ if rows.is_empty() => div().px(px(8.)).py(px(24.)).text_size(px(12.)).text_color(theme::muted()).text_center()
                 .child(tr(if searching { "ctl_no_results" } else if tab == FAVORITES { "picker_no_favorites" } else { "ctl_empty" })).into_any_element(),
             _ => div().id("ctl-list").flex_1().max_h(px(320.)).overflow_y_scroll().track_scroll(&self.controls.scroll).flex().flex_col()
-                .children(rows.into_iter().enumerate().map(|(n, c)| self.picker_row(n, c, n == pick, busy, cx)))
+                .children(rows.into_iter().enumerate().map(|(n, mut c)| {
+                    // Com todas as linhas do OpenCode, a marca dele em cada uma não diz nada.
+                    if c.origin.is_some() && (grouped || self.provider().0 == "opencode") { c.provider.clear(); }
+                    let row = self.picker_row(n, c, n == pick, busy, !grouped, cx);
+                    // O título mora junto da linha: a rolagem até a destacada conta um filho por modelo.
+                    match titles.get(n).cloned().flatten() {
+                        Some(title) => div().flex_none().flex().flex_col().child(group_title(title)).child(row).into_any_element(),
+                        None => row,
+                    }
+                }))
                 .into_any_element(),
         };
         // Busca do T3: sem caixa, com um traço fino na cor de destaque.
         let search = div().mx(px(4.)).mb(px(6.)).border_b_1().border_color(theme::accent())
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_ctl(-1, false, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_ctl(1, false, cx)))
-            .child(Input::new(&self.ctl_search).appearance(false).h(px(40.)).text_size(px(16.)).aria_label(tr("picker_search"))
+            .child(Input::new(&self.ctl_search).appearance(false).h(px(40.)).text_size(px(16.)).aria_label(search_label(self.provider().0))
                 .prefix(chrome::small_icon(IconName::Search, 16., theme::faint())));
-        let center = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).px(px(4.)).child(search).children(hint).children(accounts_problem).children(own_state).child(list);
+        let center = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).px(px(4.)).child(search).children(filters).children(hint).children(accounts_problem).children(own_state).child(list);
         let (speed, context) = match catalog {
             Some(Ok(catalog)) => (self.picker_speed(catalog, busy, cx), self.render_context_footer(catalog, busy, cx)),
             _ => (None, None),
@@ -821,7 +1104,38 @@ mod tests {
 
     fn row(key: &str, current: bool) -> Choice {
         Choice { label: key.into(), detail: String::new(), path: Vec::new(), body: json!({"model": key}), current, enabled: true,
-            provider: "codex".into(), key: format!("codex:{key}"), pick: Pick::Apply }
+            provider: "codex".into(), key: format!("codex:{key}"), origin: None, offer: None, line: None, pick: Pick::Apply }
+    }
+
+    fn opencode_row(id: &str, label: &str, owner: &str) -> Choice {
+        Choice { label: label.into(), detail: id.into(), body: json!({"model": id}), provider: "opencode".into(), key: format!("opencode:{id}"),
+            origin: Some(Origin::of(id, owner, false)), ..row(id, false) }
+    }
+
+    #[test]
+    fn a_model_without_the_provider_name_is_owned_by_the_front_of_its_id() {
+        assert_eq!(Origin::of("openai/gpt-x", "OpenAI", true), Origin { name: "OpenAI".into(), free: true });
+        assert_eq!(Origin::of("router/meta/llama", "", false).name, "router");
+    }
+
+    #[test]
+    fn interleaved_providers_become_one_titled_block_each_in_catalog_order() {
+        let rows = vec![opencode_row("go/a", "A", "OpenCode Go"), opencode_row("kimi/b", "B", "Kimi"), opencode_row("go/c", "C", "OpenCode Go")];
+        let blocks = by_provider(rows, |c| c.origin.as_ref().map(|o| o.name.clone()).unwrap_or_default());
+        assert_eq!(blocks.iter().map(|(title, _)| title.as_str()).collect::<Vec<_>>(), ["OpenCode Go", "Kimi"]);
+        let rows: Vec<Choice> = blocks.into_iter().flat_map(|(_, rows)| rows).collect();
+        assert_eq!(rows.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["A", "C", "B"]);
+        assert_eq!(group_titles(&rows), [Some("OpenCode Go".to_owned()), None, Some("Kimi".to_owned())]);
+        assert_eq!(group_titles(&[row("m", false)]), [None], "os outros agentes seguem sem título");
+    }
+
+    #[test]
+    fn search_finds_an_opencode_model_by_provider_name() {
+        let rows = || vec![opencode_row("kimi-for-coding/k3", "K3", "Kimi For Coding"), opencode_row("opencode/pickle", "Big Pickle", "OpenCode")];
+        let labels = |q: &str| keep(rows(), q).into_iter().map(|c| c.label).collect::<Vec<_>>();
+        assert_eq!(labels("for coding"), ["K3"]);
+        assert_eq!(labels("opencode big"), ["Big Pickle"]);
+        assert_eq!(labels("pickle"), ["Big Pickle"]);
     }
 
     #[test]
@@ -879,6 +1193,7 @@ mod tests {
             account: String::new(), config_dir: None, label: "Kimi".into(),
         };
         assert_eq!(handoff_query(&kimi), vec![("provider", "kimi".into())]);
+        assert_eq!(handoff_query(&HandoffAccount::opencode()), vec![("provider", "opencode".into())]);
     }
 
     #[test]
@@ -922,6 +1237,21 @@ mod tests {
         assert_eq!(rows[0].key, "kimi:kimi-code/k2.5");
         assert_eq!(rows[0].label, "Kimi K2.5");
         assert_eq!(rows[0].pick, Pick::Handoff { credential: "kimi:managed:kimi-code".into(), model: "kimi-code/k2.5".into(), effort: None });
+        assert_eq!(rows[0].origin, None);
+    }
+
+    #[test]
+    fn opencode_rows_carry_the_whole_id_and_the_provider_of_each_model() {
+        let catalog = json!({"kind": "opencode", "models": [
+            {"id": "openai/gpt-6.2", "name": "GPT-6.2", "efforts": ["low", "high"], "provider_name": "OpenAI", "free": false},
+            {"id": "opencode/big-pickle", "name": "Big Pickle", "efforts": [], "provider_name": "OpenCode Zen", "free": true}
+        ]});
+        let rows = parse_handoff_models("opencode", "opencode:default", &catalog);
+        assert_eq!(rows[0].pick, Pick::Handoff { credential: "opencode:default".into(), model: "openai/gpt-6.2".into(), effort: None });
+        assert_eq!(rows.iter().map(|r| r.origin.clone().unwrap()).collect::<Vec<_>>(),
+            [Origin { name: "OpenAI".into(), free: false }, Origin { name: "OpenCode Zen".into(), free: true }]);
+        assert_eq!(rows[0].key, "opencode:openai/gpt-6.2", "a mesma chave da linha própria: a estrela vale nos dois lugares");
+        assert_eq!(model_display("opencode", "openai/gpt-6.2-sol"), "GPT-6.2-Sol");
     }
 
     #[test]
@@ -929,10 +1259,15 @@ mod tests {
         let acc = |provider: &str, id: &str| HandoffAccount {
             provider: provider.into(), credential: id.into(), account: "default".into(), config_dir: None, label: provider.into(),
         };
-        let available = vec![acc("claude", "claude:/c"), acc("antigravity", "antigravity:/g"), acc("codex", "codex:/x"), acc("kimi", "kimi:k")];
+        let available = vec![acc("claude", "claude:/c"), acc("antigravity", "antigravity:/g"), acc("codex", "codex:/x"), acc("kimi", "kimi:k"), HandoffAccount::opencode()];
         assert_eq!(
             picker_providers_for("codex", true, Some(&available), false),
-            vec![("codex".into(), true), ("claude".into(), true), ("antigravity".into(), true), ("kimi".into(), true)]
+            vec![("codex".into(), true), ("claude".into(), true), ("antigravity".into(), true), ("kimi".into(), true), ("opencode".into(), true)]
+        );
+        assert_eq!(
+            picker_providers_for("claude", true, Some(&available[4..]), true),
+            vec![("claude".into(), true), ("opencode".into(), true), ("antigravity".into(), true)],
+            "a falha das contas segue com aba mesmo com o OpenCode à mão"
         );
         assert_eq!(
             picker_providers_for("claude", true, Some(&available[..2]), false),

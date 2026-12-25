@@ -77,7 +77,7 @@ async fn cli_probe_account_capture_preserves_account_and_filters_private_keys() 
         "-c".into(),
         "printf '%s|%s' \"$CLAUDE_CONFIG_DIR\" \"$CP_AUTH_TOKEN\"".into(),
     ];
-    let budget = std::time::Duration::from_secs(2);
+    let budget = std::time::Duration::from_secs(30);
     assert_eq!(
         capture_with_account_env(args.clone(), env.clone(), budget)
             .await
@@ -105,6 +105,8 @@ async fn cli_probe_retries_failed_capture_and_nonzero_exit_without_invalidation(
         probe.version_text(&env, "claude").await.as_deref(),
         Some("")
     );
+    // Só a primeira sonda deve vencer o prazo; as seguintes precisam terminar também em máquina carregada.
+    probe.timeout = std::time::Duration::from_secs(30);
     crate::write_executable(
         &script,
         "#!/bin/sh\nprintf '2.1.999 --plugin-dir'\nprintf 'falha de configuração' >&2\nexit 1\n",
@@ -267,7 +269,8 @@ async fn plugin_dir_is_removed_when_the_claude_probe_hangs() {
     let writer = log.clone();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish());
     let mut probe = Probe::default();
-    probe.timeout = std::time::Duration::from_millis(300);
+    // O roteiro precisa anotar os pids antes do prazo.
+    probe.timeout = std::time::Duration::from_secs(3);
     publish_in_turn(case.machine(probe), || true).await.unwrap();
     assert_eq!(case.probes(), ["--version", "--help"]);
     assert_eq!(case.file("plugin-dir"), None);

@@ -1,4 +1,4 @@
-import { useContext, useRef, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { useContext, useRef, type ComponentType, type ReactElement, type ReactNode, type Ref, type RefObject } from 'react';
 import { FlatList, Platform, ScrollView, View, type FlatListProps, type RefreshControlProps, type ScrollViewProps } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
@@ -27,6 +27,7 @@ export function Pagina<T>({
   list,
   onScroll,
   footer,
+  Scroll = ScrollView,
 }: {
   children: ReactNode;
   scrollRef?: RefObject<ScrollView | null>;
@@ -38,6 +39,8 @@ export function Pagina<T>({
   onScroll?: ScrollViewProps['onScroll'];
   /** Com `list`: o que vem depois da lista (Mostrar mais, ajustes do fim). */
   footer?: ReactElement;
+  /** Sem `list`: a rolagem da tela que precisa subir com o teclado. */
+  Scroll?: ComponentType<ScrollViewProps & { ref?: Ref<ScrollView> }>;
 }) {
   const cabecalho = useHeaderHeight();
   // Aba já visitada continua montada: sem o foco, as peças dela saem do tour.
@@ -67,7 +70,7 @@ export function Pagina<T>({
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
-      /> : <ScrollView
+      /> : <Scroll
         ref={scroll}
         stickyHeaderIndices={stickyHeaderIndices}
         refreshControl={refreshControl}
@@ -82,7 +85,7 @@ export function Pagina<T>({
         keyboardShouldPersistTaps="handled"
       >
         {children}
-      </ScrollView>}
+      </Scroll>}
     </Screen>
     </TourHidden.Provider>
   );

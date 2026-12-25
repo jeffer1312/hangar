@@ -1312,6 +1312,7 @@ test('loadOlder pede a página antes do primeiro evento e para no começo da con
   await tick();
   expect(pages[0].searchParams.get('before')).toBe('t:5');
   expect(pages[0].searchParams.get('limit')).toBe('400');
+  expect(pages[0].searchParams.get('work')).toBe('summary');
   expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:3', 't:4', 't:5', 't:6']);
   expect(chat.use.getState().olderLoading).toBe(false);
 
@@ -1319,6 +1320,49 @@ test('loadOlder pede a página antes do primeiro evento e para no começo da con
   chat.loadOlder();
   await tick();
   expect(pages).toHaveLength(1);
+});
+
+test('trecho resumido busca as chamadas uma vez, e a falha pode ser tentada de novo', async () => {
+  historyResponses = [[ev({ id: 't:5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  const summary: ChatEvent = { id: 't:1', kind: 'work', work: {
+    to: 't:3', thoughts: 0, read: 0, searched: 0, edited: 0, created: 0, ran: 2, other: 0, failures: 0, memories: 0 } };
+  const asked: URLSearchParams[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const query = new URL(historyUrl(input)).searchParams;
+    if (!query.has('work_from')) return new Response(null, { status: 204 });
+    asked.push(query);
+    if (asked.length === 1) return new Response('{}', { status: 500 });
+    const ids = asked.length === 2 ? ['t:1', 't:2'] : ['t:2', 't:3'];
+    return new Response(JSON.stringify(ids.map((id) => ev({ id }))), { status: 200, headers: { 'x-hangar-history-page': 'work' } });
+  }));
+  const detail = () => Object.values(chat.use.getState().workDetails)[0];
+
+  chat.loadWork(summary);
+  chat.loadWork(summary);
+  expect(detail().state).toBe('loading');
+  await vi.waitFor(() => expect(detail().state).toBe('failed'), { timeout: 5_000 });
+  expect(asked).toHaveLength(1);
+
+  chat.loadWork(summary);
+  await vi.waitFor(() => expect(detail().state).toBe('ready'), { timeout: 5_000 });
+  expect([asked[1].get('work_from'), asked[1].get('work_to')]).toEqual(['t:1', 't:3']);
+  chat.loadWork(summary);
+  expect(detail().state).toBe('ready');
+  expect(asked).toHaveLength(2);
+
+  // A parte seguinte começa no último item recebido e não o repete.
+  chat.loadWork(summary, true);
+  await vi.waitFor(() => expect(detail().state).toBe('ready'), { timeout: 5_000 });
+  expect(asked[2].get('work_from')).toBe('t:2');
+  expect(detail().events.map((e) => e.id)).toEqual(['t:1', 't:2', 't:3']);
+  // A conversa não muda: o detalhe é só da linha aberta.
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:5']);
+
+  chat.resetConversation();
+  expect(chat.use.getState().workDetails).toEqual({});
 });
 
 test('evento que saiu do transcript (409) cai no histórico inteiro', async () => {

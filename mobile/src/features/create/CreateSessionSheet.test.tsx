@@ -18,6 +18,7 @@ const calls = vi.hoisted(() => ({
   mutate: vi.fn(),
   contextFetch: vi.fn(),
   models: vi.fn(),
+  agentModels: vi.fn(),
   prepare: vi.fn(),
   preparation: vi.fn(),
   create: vi.fn(),
@@ -162,7 +163,8 @@ vi.mock('../../stores/prefs', () => ({ prefs: {
 } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/HangarMark', () => ({ HangarMark: () => null }));
-vi.mock('../../ui/Glass', () => ({ Glass: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
+vi.mock('../../ui/Glass', () => ({ Glass: ({ children }: { children: ReactNode }) => createElement('div', null, children),
+  alphaDoVidro: () => 1, useReduceTransparency: () => false }));
 vi.mock('@react-native-menu/menu', () => ({
   MenuView: () => { throw new Error('creation-must-use-anchored-panel'); },
 }));
@@ -176,6 +178,7 @@ vi.mock('@hangar/core', async (original) => ({
     ? new Response(JSON.stringify(calls.suggestion ?? { detail: 'sem-conta-legivel' }), { status: calls.suggestion ? 200 : 404 })
     : new Response(JSON.stringify(calls.cotas))),
   getEnginesForServer: calls.engines,
+  getAgentModels: calls.agentModels,
   // Sonda de providers da folha nova: sem ela o teste fazia fetch de verdade para b.local.
   getProvidersForServer: calls.providers,
   getSessionDefaultsForServer: calls.defaults,
@@ -304,8 +307,9 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
     'native_new_chat_machine_menu_title native_new_chat_machine_demo native_new_chat_machine_demo_hint native_new_chat_machine_offline native_new_chat_machine_more ' +
     'native_new_chat_machine_suggested native_placement_rule_offer native_placement_rule_open ' +
     'native_create_copies_1 native_create_copies native_create_use_named native_where_new native_where_existing ' +
-    'composer_session_settings composer_session_settings_hint native_ctl_model_title native_ctl_search native_ctl_no_results ' +
-    'comum_nenhum_modelo native_new_chat_reasoning modelo_sem_niveis native_ctl_loading native_ctl_retry native_ctl_failed ' +
+    'composer_session_settings composer_session_settings_hint native_ctl_model_title native_ctl_no_results ' +
+    'model_picker_search native_picker_favorites native_picker_favorite native_picker_unfavorite native_picker_no_favorites native_picker_no_reasoning ' +
+    'comum_nenhum_modelo native_new_chat_reasoning native_ctl_loading native_ctl_retry native_ctl_failed ' +
     'native_ctl_fast native_ctl_fast_on native_ctl_fast_off native_ctl_fast_hint native_ctl_fast_unavailable ' +
     'native_ctl_speed native_ctl_speed_normal native_ctl_speed_ultrafast native_ctl_speed_normal_hint native_ctl_speed_fast_hint ' +
     'native_ctl_speed_ultrafast_hint native_ctl_speed_ultrafast_unavailable cliproxy_bound_account cliproxy_no_bound_account ' +
@@ -314,7 +318,8 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
     'native_kimi_mode_manual native_kimi_mode_yolo native_kimi_mode_auto native_mode_plan native_mode_manual native_mode_auto native_mode_acceptEdits native_mode_bypassPermissions native_mode_dontAsk chat_mode_plan config_motores_modelo_padrao ' +
     'codex_contexto_titulo codex_contexto_padrao codex_contexto_salvando comum_falha_aplicar config_server_tentar_de_novo home_new_conversation ' +
     'tags_apply_all tags_apply_ok tags_apply_offline tags_apply_old tags_apply_absent tags_apply_failed tags_apply_retry tags_saving tags_apply_needs_default ' +
-    'native_create_provider_aria native_create_default_for_harness ' +
+    'native_create_provider_aria native_create_default_for_harness native_claude_provider_picker native_voice_models_refresh ' +
+    'mobile_picker_use_default mobile_picker_default_saved mobile_picker_model_missing mobile_reasoning_extra permission_account_default subagent_section ' +
     'criar_criar criar_agente comum_voltar comum_cancelar criar_escolher_pasta native_create_worktrees native_create_worktrees_merged native_create_worktree_session ' +
     'mobile_create_antigravity_account mobile_antigravity_default_account mobile_antigravity_signed_in mobile_antigravity_login_unknown ' +
     'mobile_antigravity_accounts_error mobile_antigravity_sign_in_first mobile_antigravity_signed_out mobile_antigravity_terms_create_hint erro_agy_ausente ' +
@@ -326,6 +331,7 @@ import { CreateSessionSheet } from './CreateSessionSheet';
 import { _resetNewConversationForTests } from '../../stores/newConversation';
 import { _resetCarriedForTests } from './NewConversation';
 import { retainDraftAttachment } from '../../chat/draftAttachments';
+import { useAgentModelsStore } from '../../stores/agentModels';
 import { useSessions } from '../../stores/sessions';
 import { announceAntigravitySignedIn } from '../accounts/antigravitySignal';
 
@@ -410,6 +416,8 @@ describe('CreateSessionSheet Codex', () => {
     calls.config.mockReset().mockResolvedValue({ campos: { headless_default: { valor: true, definido: true, origem: 'app' } }, somente_leitura: {} });
     calls.me.mockReset().mockResolvedValue({ role: 'owner', name: null });
     calls.models.mockReset().mockResolvedValue({ models: [], reduced: false });
+    calls.agentModels.mockReset().mockResolvedValue(null);
+    useAgentModelsStore.setState({ byServer: {} });
     calls.prepare.mockReset().mockResolvedValue({ status: 'ready', trust_pending: false, issues: [] });
     calls.preparation.mockReset();
     calls.create.mockReset().mockResolvedValue({ name: 'nova', state: 'idle' });
@@ -441,6 +449,17 @@ describe('CreateSessionSheet Codex', () => {
   // Escolha de velocidade do painel: Normal, Fast e Ultra Fast.
   const speedRadio = (container: HTMLElement, label: string) => container.querySelector<HTMLButtonElement>(`[role="radio"][aria-label="${label}"]`);
 
+  // A barra anda uma parada por vez, como o leitor de tela a move.
+  const reasoning = (container: HTMLElement) => container.querySelector<HTMLElement>('[role="adjustable"][aria-label="native_new_chat_reasoning"]');
+  async function setReasoning(container: HTMLElement, label: string) {
+    for (const key of ['ArrowRight', 'ArrowLeft']) {
+      for (let i = 0; i < 8 && reasoning(container)!.getAttribute('aria-valuetext') !== label; i++) {
+        await act(async () => reasoning(container)!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+      }
+    }
+    expect(reasoning(container)!.getAttribute('aria-valuetext')).toBe(label);
+  }
+
   function type(container: HTMLElement, text: string) {
     const input = container.querySelector('textarea[aria-label="nova_conversa_placeholder"]') as HTMLTextAreaElement;
     input.value = text;
@@ -451,27 +470,35 @@ describe('CreateSessionSheet Codex', () => {
     for (const panel of container.querySelectorAll<HTMLElement>('[data-testid="folder-panel"][data-open="true"]')) {
       await act(async () => button(panel, 'close-panel')!.click());
     }
+    if (picker(container)) await closePanel(container, 'composer_session_settings');
     if (calls.dismiss) await flushDismiss();
     await act(async () => type(container, text));
     await act(async () => button(container, 'nova_conversa_enviar')!.click());
     for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
   }
 
+  const picker = (container: HTMLElement) => container.querySelector<HTMLElement>('[testid="model-picker"]');
+
+  // A primeira página do seletor; "Mais opções" é a segunda, com o voltar.
   async function openSettings(container: HTMLElement) {
-    if (!container.querySelector('[data-testid="folder-panel"][aria-label="composer_session_settings"]')) {
-      await act(async () => button(container, 'composer_session_settings')!.click());
-    }
+    if (!picker(container)) await act(async () => button(container, 'composer_session_settings')!.click());
+    const back = button(picker(container)!, 'comum_voltar');
+    if (back) await act(async () => back.click());
   }
 
   async function closePanel(container: HTMLElement, label?: string) {
+    if (label === 'composer_session_settings') {
+      await act(async () => button(picker(container)!, 'native_close')!.click());
+      return;
+    }
     const panel = label ? container.querySelector(`[data-testid="folder-panel"][aria-label="${label}"]`) : container;
     await act(async () => button(panel as HTMLElement, 'close-panel')!.click());
   }
 
   async function openOptions(container: HTMLElement) {
-    await openSettings(container);
-    const more = button(container, 'criar_mais_opcoes')!;
-    if (more.getAttribute('aria-expanded') !== 'true') await act(async () => more.click());
+    if (!picker(container)) await openSettings(container);
+    const more = button(picker(container)!, 'criar_mais_opcoes');
+    if (more) await act(async () => more.click());
   }
 
   async function openFolder(container: HTMLElement) {
@@ -775,9 +802,10 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     try {
       expect(button(container, 'composer_session_settings')?.getAttribute('aria-valuetext')).toContain('Opus');
-      await openOptions(container);
-      await act(async () => button(container, 'bypassPermissions')!.click());
-      await act(async () => button(container, 'manual')!.click());
+      await openSettings(container);
+      expect(button(container, 'criar_permissao')!.getAttribute('aria-valuetext')).toBe('native_mode_bypassPermissions');
+      await act(async () => button(container, 'criar_permissao')!.click());
+      await act(async () => button(container, 'native_mode_manual')!.click());
       await send(container);
       expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ model: 'opus', effort: 'high', permission_mode: 'manual' }));
     } finally { act(() => root.unmount()); }
@@ -931,8 +959,8 @@ describe('CreateSessionSheet Codex', () => {
     });
     const { container, root } = await renderSheet(false, false);
     try {
-      await openOptions(container);
-      await act(async () => button(container, 'criar_claude_sua_conta')!.click());
+      await openSettings(container);
+      await act(async () => button(container, 'native_claude_provider_picker')!.click());
       await act(async () => button(container, 'Proxy')!.click());
       await act(async () => button(container, 'Pi')!.click());
       await send(container);
@@ -1140,7 +1168,7 @@ describe('CreateSessionSheet Codex', () => {
     try {
       await openSettings(container);
       await act(async () => button(container, 'Sol')!.click());
-      await act(async () => button(container, 'reasoning_level_high')!.click());
+      await setReasoning(container, 'reasoning_level_high');
       expect(button(container, 'composer_session_settings')!.getAttribute('aria-valuetext')).toContain('Sol, high');
       await appState('background');
       await appState('active');
@@ -1160,7 +1188,7 @@ describe('CreateSessionSheet Codex', () => {
     try {
       await openSettings(container);
       await act(async () => button(container, 'Opus')!.click());
-      await act(async () => button(container, 'reasoning_level_high')!.click());
+      await setReasoning(container, 'reasoning_level_high');
       await openOptions(container);
       await act(async () => {
         const field = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="comum_nome"]')!;
@@ -1655,6 +1683,7 @@ describe('CreateSessionSheet Codex', () => {
     ] });
     const { container, root } = await renderSheet(false, false);
     await openSettings(container);
+    await openOptions(container);
     const fast = speedRadio(container, 'native_ctl_fast')!;
     expect(fast.disabled).toBe(!available);
     await act(async () => fast.click());
@@ -1679,7 +1708,8 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     await openSettings(container);
     await act(async () => button(container, 'Sol')!.click());
-    await act(async () => button(container, 'reasoning_level_high')!.click());
+    await setReasoning(container, 'reasoning_level_high');
+    await openOptions(container);
     await act(async () => speedRadio(container, 'native_ctl_fast')!.click());
     const codexReads = calls.models.mock.calls.filter((call) => call[1] === 'codex').length;
     await act(async () => configs.resolve([{ path: '/late-claude', label: 'Conta tardia', active: true }]));
@@ -1709,7 +1739,7 @@ describe('CreateSessionSheet Codex', () => {
       const write = calls.contextFetch.mock.calls.find((call) => call[1]?.method === 'POST')!;
       expect(write[0]).toBe('https://b.local/api/harness/codex/opcoes');
       expect(write[1].body).toBe('{"contexto_estendido":false}');
-      if (closing === 'recolher') await act(async () => button(container, 'criar_mais_opcoes')!.click());
+      if (closing === 'recolher') await act(async () => button(container, 'comum_voltar')!.click());
       else await closePanel(container, 'composer_session_settings');
       expect((write[1].signal as AbortSignal).aborted).toBe(false);
       await act(async () => type(container, 'mensagem aguardando contexto'));
@@ -1750,8 +1780,9 @@ describe('CreateSessionSheet Codex', () => {
       { id: 'sol', name: 'Sol', efforts: ['high'], service_tiers: [{ id: 'priority' }] },
     ] });
     const { container, root } = await renderSheet(false, false);
-    await openSettings(container);
+    await openOptions(container);
     await act(async () => speedRadio(container, 'native_ctl_fast')!.click());
+    await openSettings(container);
     await act(async () => button(container, 'criar_padrao')!.click());
     await send(container);
     expect(calls.create.mock.calls[0][1].model).toBeNull();
@@ -1769,6 +1800,7 @@ describe('CreateSessionSheet Codex', () => {
     await act(async () => button(container, 'Sol')!.click());
     const fast = () => speedRadio(container, 'native_ctl_fast')!;
     const normal = () => speedRadio(container, 'native_ctl_speed_normal')!;
+    await openOptions(container);
     await act(async () => fast().click());
     expect(fast().getAttribute('aria-checked')).toBe('true');
     await act(async () => normal().click());
@@ -1791,7 +1823,8 @@ describe('CreateSessionSheet Codex', () => {
     await act(async () => chip!.click());
     await act(async () => button(container, 'Codex')!.click());
     await act(async () => button(container, 'Sol')!.click());
-    await act(async () => button(container, 'reasoning_level_high')!.click());
+    await setReasoning(container, 'reasoning_level_high');
+    await openOptions(container);
     const fast = speedRadio(container, 'native_ctl_fast');
     expect(fast).not.toBeNull();
     await act(async () => fast!.click());
@@ -1799,7 +1832,7 @@ describe('CreateSessionSheet Codex', () => {
     expect(calls.create).not.toHaveBeenCalled();
     expect(calls.send).not.toHaveBeenCalled();
     expect(calls.mutate).not.toHaveBeenCalled();
-    await act(async () => button(container, 'close-panel')!.click());
+    await closePanel(container, 'composer_session_settings');
     expect(button(container, 'Sol')).toBeUndefined();
     await send(container);
     expect(calls.create).toHaveBeenCalledExactlyOnceWith(server, expect.objectContaining({
@@ -1822,6 +1855,7 @@ describe('CreateSessionSheet Codex', () => {
     expect(button(container, 'composer_session_settings')).toBeTruthy();
     await act(async () => button(container, 'composer_session_settings')!.click());
     await act(async () => button(container, 'Sol')!.click());
+    await openOptions(container);
     const fast = speedRadio(container, 'native_ctl_fast');
     expect(fast).not.toBeNull();
     expect(fast!.disabled).toBe(!available);
@@ -1844,18 +1878,19 @@ describe('CreateSessionSheet Codex', () => {
     root.unmount();
   });
 
-  it('Mais opções expande no mesmo painel ancorado, sem trocar o modal do modelo', async () => {
+  it('Mais opções abre como página do mesmo seletor e volta para a lista', async () => {
     const { container, root } = await renderSheet(false, false);
     await openSettings(container);
-    const panel = container.querySelector('[data-testid="folder-panel"][aria-label="composer_session_settings"]');
+    const panel = picker(container);
+    expect(container.querySelector('[data-testid="folder-panel"]')).toBeNull();
     await act(async () => button(container, 'criar_mais_opcoes')!.click());
-    expect(container.querySelector('[data-testid="folder-panel"][aria-label="composer_session_settings"]')).toBe(panel);
-    expect(container.querySelectorAll('[data-testid="folder-panel"]')).toHaveLength(1);
-    expect(container.querySelector('[data-testid="options-sheet"]')).toBeNull();
+    expect(picker(container)).toBe(panel);
+    expect(container.querySelector('textarea[aria-label="model_picker_search"]')).toBeNull();
     expect(container.querySelector('textarea[aria-label="comum_nome"]')).not.toBeNull();
-    await act(async () => button(container, 'criar_mais_opcoes')!.click());
+    await act(async () => button(container, 'comum_voltar')!.click());
     expect(container.querySelector('textarea[aria-label="comum_nome"]')).toBeNull();
-    expect(container.querySelector('[data-testid="folder-panel"][aria-label="composer_session_settings"]')).toBe(panel);
+    expect(container.querySelector('textarea[aria-label="model_picker_search"]')).not.toBeNull();
+    expect(picker(container)).toBe(panel);
     expect(calls.create).not.toHaveBeenCalled();
     expect(calls.mutate).not.toHaveBeenCalled();
     root.unmount();
@@ -1868,17 +1903,20 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     await openSettings(container);
     await act(async () => button(container, 'criar_mais_opcoes')!.click());
-    expect(container.querySelector('[data-testid="folder-panel"][aria-label="composer_session_settings"]')).not.toBeNull();
+    expect(picker(container)).not.toBeNull();
     await act(async () => {
       const field = container.querySelector('textarea[aria-label="comum_nome"]') as HTMLTextAreaElement;
       field.value = 'conversa-local';
       field.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await act(async () => button(container, 'criar_permissao_padrao')!.click());
-    await act(async () => button(container, 'bypassPermissions')!.click());
+    expect(button(container, 'criar_permissao')).toBeUndefined();
     await act(async () => button(container, 'criar_subagente_padrao')!.click());
     const subagents = container.querySelector<HTMLElement>('[data-testid="folder-panel"][aria-label="criar_subagente_padrao"]')!;
     await act(async () => button(subagents, 'Sonnet')!.click());
+    await openSettings(container);
+    await act(async () => button(container, 'criar_permissao')!.click());
+    expect(button(container, 'permission_account_default')!.getAttribute('aria-checked')).toBe('true');
+    await act(async () => button(container, 'native_mode_bypassPermissions')!.click());
     expect(calls.create).not.toHaveBeenCalled();
     expect(calls.mutate).not.toHaveBeenCalled();
     await send(container);
@@ -1912,12 +1950,11 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     try {
       await openSettings(container);
+      expect(container.textContent).not.toContain(reason);
+      await act(async () => button(container, 'OMP')!.click());
       expect(container.textContent).toContain(reason);
       expect(container.textContent).not.toContain('nao_encontrado');
       expect(container.textContent).not.toContain('sem_permissao');
-      expect(button(container, 'OMP')!.disabled).toBe(true);
-      expect(button(container, provider === 'claude' ? 'Claude' : 'Codex')!.disabled).toBe(false);
-      await act(async () => button(container, 'OMP')!.click());
       await send(container);
       expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ provider }));
     } finally { await act(async () => root.unmount()); }
@@ -1927,31 +1964,51 @@ describe('CreateSessionSheet Codex', () => {
     calls.providers.mockResolvedValue({ claude: { disponivel: true }, kimi: { disponivel: false, motivo: 'Kimi não instalado nesta máquina' } });
     const { container, root } = await renderSheet(false, false);
     await openSettings(container);
-    expect(button(container, 'Kimi')!.disabled).toBe(true);
-    expect(container.textContent).toContain('Kimi não instalado nesta máquina');
+    expect(container.textContent).not.toContain('Kimi não instalado nesta máquina');
     await act(async () => button(container, 'Kimi')!.click());
+    expect(container.textContent).toContain('Kimi não instalado nesta máquina');
     await send(container);
     expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ provider: 'claude' }));
     root.unmount();
   });
 
-  it('menu de modelo mostra os agentes como abas de logo e a aba escolhe o agente', async () => {
+  it('seletor mostra os agentes ao lado e a aba escolhe o agente', async () => {
     calls.providers.mockResolvedValue({ claude: { disponivel: true, default: true }, omp: { disponivel: false, motivo: 'nao_encontrado' } });
     const { container, root } = await renderSheet(false, false);
     try {
       await openSettings(container);
-      const tabs = container.querySelector('[role="radiogroup"][aria-label="native_create_provider_aria"]')!;
-      expect([...tabs.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')))
-        .toEqual(['Claude', 'Codex', 'Pi', 'Kimi', 'OMP', 'Antigravity', 'OpenCode']);
-      expect(button(tabs as HTMLElement, 'Claude')!.getAttribute('aria-checked')).toBe('true');
-      expect(button(tabs as HTMLElement, 'OMP')!.disabled).toBe(true);
-      expect(container.textContent).toContain('native_create_provider_missing:OMP');
+      const agents = ['native_picker_favorites', 'Claude', 'Codex', 'Pi', 'Kimi', 'OMP', 'Antigravity', 'OpenCode'];
+      expect([...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? '').filter((label) => agents.includes(label))).toEqual(agents);
+      expect(container.textContent).not.toContain('native_create_provider_missing:OMP');
       // Busca sempre à vista, mesmo com poucos modelos.
-      expect(container.querySelector('[aria-label="native_ctl_search"]')).not.toBeNull();
-      await act(async () => button(tabs as HTMLElement, 'Pi')!.click());
-      expect(button(container, 'Pi')!.getAttribute('aria-checked')).toBe('true');
+      expect(container.querySelector('[aria-label="model_picker_search"]')).not.toBeNull();
+      await act(async () => button(container, 'Pi')!.click());
       await send(container);
       expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ provider: 'pi' }));
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('modelo de outro agente achado na busca troca o agente e vai no pedido', async () => {
+    calls.providers.mockResolvedValue({ claude: { disponivel: true, default: true }, codex: { disponivel: true } });
+    calls.models.mockImplementation(async (_server, provider) => provider === 'codex'
+      ? { kind: 'codex', reduced: false, models: [{ id: 'sol', name: 'Sol', efforts: ['low', 'high'] }] }
+      : { kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus' }] });
+    calls.agentModels.mockResolvedValue({ loading: [], failed: [], agents: [
+      { provider: 'codex', account: 'work', label: 'Work', credential: 'codex:work', models: [{ id: 'sol', name: 'Sol' }] },
+    ] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      expect(button(container, 'Sol, Codex')).toBeUndefined();
+      await act(async () => {
+        const field = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="model_picker_search"]')!;
+        field.value = 'sol';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => button(container, 'Sol, Codex')!.click());
+      await settle();
+      await send(container);
+      expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ provider: 'codex', model: 'sol' }));
     } finally { await act(async () => root.unmount()); }
   });
 
@@ -1966,17 +2023,164 @@ describe('CreateSessionSheet Codex', () => {
     } finally { await act(async () => root.unmount()); }
   });
 
-  it('o motor do Claude fica no topo do menu, não em Mais opções', async () => {
+  it('os provedores do Claude ficam na aba deles, fora da lista e de Mais opções', async () => {
     calls.engines.mockResolvedValue({ motores: { proxy: { label: 'Proxy', model: 'sol' } } });
     const { container, root } = await renderSheet(false, false);
     try {
       await openSettings(container);
-      expect(button(container, 'criar_mais_opcoes')!.getAttribute('aria-expanded')).not.toBe('true');
-      expect(button(container, 'criar_claude_sua_conta')).toBeDefined();
-      await act(async () => button(container, 'criar_mais_opcoes')!.click());
-      expect([...container.querySelectorAll('button')].filter((b) => b.getAttribute('aria-label') === 'criar_claude_sua_conta')).toHaveLength(1);
-      await act(async () => button(container, 'Codex')!.click());
       expect(button(container, 'criar_claude_sua_conta')).toBeUndefined();
+      await openOptions(container);
+      expect(button(container, 'criar_claude_sua_conta')).toBeUndefined();
+      await openSettings(container);
+      await act(async () => button(container, 'native_claude_provider_picker')!.click());
+      expect(button(container, 'criar_claude_sua_conta')!.getAttribute('aria-checked')).toBe('true');
+      await act(async () => button(container, 'Codex')!.click());
+      expect(button(container, 'native_claude_provider_picker')).toBeUndefined();
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('atualização que falha avisa e mantém a lista que já estava na tela', async () => {
+    calls.models.mockResolvedValueOnce({ kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus' }] }).mockRejectedValue(new Error('catalog-offline'));
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await act(async () => button(container, 'native_voice_models_refresh')!.click());
+      await settle();
+      expect(picker(container)!.textContent).toContain('catalog-offline');
+      expect(button(container, 'Opus')).toBeTruthy();
+      expect(button(container, 'native_create_default_for_harness')!.disabled).toBe(false);
+      expect(container.textContent).not.toContain('criar_abre_padrao');
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('atualização cancelada pelo sistema mantém lista e velocidade, também quando a repetição falha', async () => {
+    calls.engines.mockResolvedValue({ motores: { local: { label: 'Motor local', model: 'sol' } } });
+    calls.models.mockResolvedValue({ kind: 'engine', reduced: false, supports_fast: true, models: [{ id: 'sol', name: 'Sol', supports_fast: true }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await act(async () => button(container, 'native_claude_provider_picker')!.click());
+      await act(async () => button(container, 'Motor local')!.click());
+      await closePanel(container, 'composer_session_settings');
+      await openSettings(container);
+      await act(async () => button(container, 'Sol, Motor local')!.click());
+      await openOptions(container);
+      await act(async () => speedRadio(container, 'native_ctl_fast')!.click());
+      await openSettings(container);
+      calls.models.mockRejectedValueOnce(nativeCanceled()).mockRejectedValue(new Error('catalog-offline'));
+      const reads = calls.models.mock.calls.length;
+      await act(async () => button(container, 'native_voice_models_refresh')!.click());
+      await appState('background');
+      await appState('active');
+      await settle();
+      expect(calls.models).toHaveBeenCalledTimes(reads + 2);
+      expect(picker(container)!.textContent).toContain('catalog-offline');
+      expect(button(container, 'Sol, Motor local')).toBeTruthy();
+      await send(container);
+      expect(calls.create.mock.calls[0][1]).toMatchObject({ model: 'sol', service_tier: 'priority' });
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('nível que o modelo deixa de ter na atualização não vai no pedido', async () => {
+    calls.models.mockResolvedValueOnce({ kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus', efforts: ['low', 'xhigh'] }] })
+      .mockResolvedValue({ kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus', efforts: ['low', 'high'] }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await act(async () => button(container, 'Opus')!.click());
+      await openSettings(container);
+      await setReasoning(container, 'mobile_reasoning_extra');
+      await act(async () => button(container, 'native_voice_models_refresh')!.click());
+      await settle();
+      await send(container);
+      expect(calls.create.mock.calls[0][1]).toMatchObject({ model: 'opus', effort: null });
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('modelo que some na atualização deixa de ir no pedido, com aviso', async () => {
+    calls.models.mockResolvedValueOnce({ kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus' }, { id: 'sonnet', name: 'Sonnet' }] })
+      .mockResolvedValue({ kind: 'claude', reduced: false, models: [{ id: 'sonnet', name: 'Sonnet' }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await act(async () => button(container, 'Opus')!.click());
+      await openSettings(container);
+      await act(async () => button(container, 'native_voice_models_refresh')!.click());
+      await settle();
+      expect(picker(container)!.textContent).toContain('mobile_picker_model_missing');
+      await send(container);
+      expect(calls.create.mock.calls[0][1].model).toBeNull();
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('a barra do raciocínio começa no padrão, e voltar a ele não manda nível', async () => {
+    calls.models.mockResolvedValue({ kind: 'claude', reduced: false, models: [{ id: 'opus', name: 'Opus' }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      expect(reasoning(container)!.getAttribute('aria-valuetext')).toBe('criar_padrao');
+      await setReasoning(container, 'mobile_reasoning_extra');
+      await setReasoning(container, 'criar_padrao');
+      await send(container);
+      expect(calls.create.mock.calls[0][1].effort).toBeNull();
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('no Padrão do Codex a barra traz os níveis do modelo que ele abre, e escolher um fixa esse modelo', async () => {
+    calls.providers.mockResolvedValue({ codex: { disponivel: true, default: true } });
+    calls.models.mockResolvedValue({ kind: 'codex', reduced: false, default: 'sol', models: [{ id: 'sol', name: 'Sol', efforts: ['low', 'high'] }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await setReasoning(container, 'reasoning_level_high');
+      await send(container);
+      expect(calls.create.mock.calls[0][1]).toMatchObject({ model: 'sol', effort: 'high' });
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('Permissão abre na mesma folha, marca o modo escolhido e volta sozinha para a lista', async () => {
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      const panel = picker(container);
+      await act(async () => button(container, 'criar_permissao')!.click());
+      expect(container.querySelector('textarea[aria-label="model_picker_search"]')).toBeNull();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      await act(async () => button(container, 'native_mode_plan')!.click());
+      expect(button(container, 'native_mode_plan')!.getAttribute('aria-checked')).toBe('true');
+      await act(async () => { vi.runOnlyPendingTimers(); });
+      expect(picker(container)).toBe(panel);
+      expect(container.querySelector('textarea[aria-label="model_picker_search"]')).not.toBeNull();
+      expect(button(container, 'criar_permissao')!.getAttribute('aria-valuetext')).toBe('native_mode_plan');
+      expect(calls.create).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); await act(async () => root.unmount()); }
+  });
+
+  it('agente que não abre com um modo escolhido não mostra Permissão', async () => {
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await act(async () => button(container, 'Codex')!.click());
+      expect(button(container, 'criar_permissao')).toBeUndefined();
+      expect(button(container, 'criar_mais_opcoes')).toBeTruthy();
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('as linhas trazem a descrição do catálogo, e o botão ao lado do Claude relê a lista', async () => {
+    calls.models.mockResolvedValue({ kind: 'claude', reduced: false, models: [
+      { id: 'default', name: 'Default (recommended)', desc: 'account-default' }, { id: 'opus', name: 'Opus', desc: 'complex-work' },
+    ] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      expect(button(container, 'criar_padrao')!.textContent).toContain('mobile_picker_default_saved');
+      expect(button(container, 'Default (recommended)')!.textContent).toContain('account-default');
+      expect(button(container, 'Opus')!.textContent).toContain('complex-work');
+      await act(async () => button(container, 'native_voice_models_refresh')!.click());
+      await settle();
+      expect(calls.models.mock.calls.at(-1)!.slice(-2)).toEqual([undefined, true]);
+      await act(async () => button(container, 'Codex')!.click());
+      expect(button(container, 'native_voice_models_refresh')).toBeUndefined();
     } finally { await act(async () => root.unmount()); }
   });
 
@@ -2025,7 +2229,7 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     try {
       await openSettings(container);
-      await act(async () => button(container, 'criar_claude_sua_conta')!.click());
+      await act(async () => button(container, 'native_claude_provider_picker')!.click());
       await act(async () => button(container, 'Proxy')!.click());
       await settle();
       await act(async () => button(container, 'native_create_default_for_harness')!.click());
@@ -2041,14 +2245,18 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     try {
       await openSettings(container);
+      expect(button(container, 'tags_apply_all')).toBeUndefined();
+      await openOptions(container);
       await act(async () => button(container, 'tags_apply_all')!.click());
       expect(container.textContent).toContain('tags_apply_needs_default');
       expect(calls.applyDefault).not.toHaveBeenCalled();
+      await openSettings(container);
       await act(async () => button(container, 'native_create_default_for_harness')!.click());
       await settle();
       expect(calls.applyDefault).toHaveBeenCalledExactlyOnceWith(calls.target, { provider: 'claude', engine: null, engineAccount: null,
         value: { model: '', effort: '', permission: '' }, mirror: true });
       expect(calls.saveDefaults).toHaveBeenCalledWith(server, 'claude', { model: '', effort: '', permission: '' }, null, null);
+      await openOptions(container);
       expect(container.textContent).toContain('Servidor C: tags_apply_ok');
     } finally { await act(async () => root.unmount()); }
   });
@@ -2087,12 +2295,13 @@ describe('CreateSessionSheet Codex', () => {
     calls.engines.mockResolvedValue({ motores: { local: { label: 'Motor local', model: 'sol' } } });
     calls.models.mockResolvedValue({ kind, reduced: false, supports_fast: global, models: [{ id: 'sol', name: 'Sol', supports_fast: model }] });
     const { container, root } = await renderSheet(false, false);
-    await openOptions(container);
-    await act(async () => button(container, 'criar_claude_sua_conta')!.click());
+    await openSettings(container);
+    await act(async () => button(container, 'native_claude_provider_picker')!.click());
     await act(async () => button(container, 'Motor local')!.click());
     await closePanel(container, 'composer_session_settings');
     await openSettings(container);
-    await act(async () => button(container, 'Sol')!.click());
+    await act(async () => button(container, 'Sol, Motor local')!.click());
+    await openOptions(container);
     const fast = speedRadio(container, 'native_ctl_fast');
     expect(!!fast).toBe(visible);
     if (fast) { expect(fast.disabled).toBe(!available); await act(async () => fast.click()); }
@@ -2115,9 +2324,10 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     await openSettings(container);
     await act(async () => button(container, 'Sol')!.click());
+    await openOptions(container);
     const ultra = speedRadio(container, 'native_ctl_speed_ultrafast')!;
     expect(ultra.disabled).toBe(!available);
-    expect(container.textContent?.includes('native_ctl_speed_ultrafast_unavailable')).toBe(!available);
+    expect(ultra.getAttribute('aria-description') === 'native_ctl_speed_ultrafast_unavailable').toBe(!available);
     await act(async () => ultra.click());
     expect(calls.mutate).not.toHaveBeenCalled();
     await send(container);
@@ -2136,12 +2346,13 @@ describe('CreateSessionSheet Codex', () => {
     calls.models.mockResolvedValue({ kind: 'engine', reduced: false, supports_fast: true, supports_ultrafast: ultrafast,
       models: [{ id: 'sol', name: 'Sol', supports_fast: true, supports_ultrafast: ultrafast }] });
     const { container, root } = await renderSheet(false, false);
-    await openOptions(container);
-    await act(async () => button(container, 'criar_claude_sua_conta')!.click());
+    await openSettings(container);
+    await act(async () => button(container, 'native_claude_provider_picker')!.click());
     await act(async () => button(container, 'Motor local')!.click());
     await closePanel(container, 'composer_session_settings');
     await openSettings(container);
-    await act(async () => button(container, 'Sol')!.click());
+    await act(async () => button(container, 'Sol, Motor local')!.click());
+    await openOptions(container);
     const ultra = speedRadio(container, 'native_ctl_speed_ultrafast')!;
     expect(ultra.disabled).toBe(!ultrafast);
     await act(async () => ultra.click());
@@ -2162,8 +2373,8 @@ describe('CreateSessionSheet Codex', () => {
     } } });
     calls.models.mockResolvedValue({ kind: 'engine', reduced: false, models: [{ id: 'sol', name: 'Sol' }] });
     const { container, root } = await renderSheet(false, false);
-    await openOptions(container);
-    await act(async () => button(container, 'criar_claude_sua_conta')!.click());
+    await openSettings(container);
+    await act(async () => button(container, 'native_claude_provider_picker')!.click());
     await act(async () => button(container, 'Motor local')!.click());
     expect(container.textContent).toContain('credential-unread');
     await closePanel(container, 'composer_session_settings');
@@ -2182,12 +2393,17 @@ describe('CreateSessionSheet Codex', () => {
     await openSettings(container);
     await act(async () => button(container, 'Sol')!.click());
     const fast = () => speedRadio(container, 'native_ctl_fast')!;
+    await openOptions(container);
     await act(async () => fast().click());
     if (tier === 'default') await act(async () => speedRadio(container, 'native_ctl_speed_normal')!.click());
+    await openSettings(container);
     await act(async () => button(container, 'Mini')!.click());
+    await openOptions(container);
     expect(fast().disabled).toBe(true);
     expect(fast().getAttribute('aria-checked')).toBe('false');
+    await openSettings(container);
     await act(async () => button(container, 'Claude')!.click());
+    await openOptions(container);
     expect(fast()).toBeNull();
     await send(container);
     expect(calls.create.mock.calls[0][1]).not.toHaveProperty('service_tier');
@@ -2382,8 +2598,7 @@ describe('CreateSessionSheet Codex', () => {
     try {
       for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
       await openSettings(container);
-      await act(async () => button(container, 'criar_mais_opcoes')!.click());
-      expect(container.textContent).toContain('criar_padrao_modo:native_mode_bypassPermissions');
+      expect(button(container, 'criar_permissao')!.getAttribute('aria-valuetext')).toBe('criar_padrao_modo:native_mode_bypassPermissions');
       await send(container);
       expect(calls.create.mock.calls[0][1]).toEqual(expect.objectContaining({ provider: 'antigravity', permission_mode: null }));
     } finally { act(() => root.unmount()); }
@@ -2469,7 +2684,7 @@ describe('CreateSessionSheet Codex', () => {
     await pickAccount(container, 'Trabalho');
     await openSettings(container);
     await act(async () => button(container, 'Sol')!.click());
-    await act(async () => button(container, 'reasoning_level_high')!.click());
+    await setReasoning(container, 'reasoning_level_high');
     await closePanel(container, 'composer_session_settings');
     expect(button(container, 'native_new_chat_folder: child')).toBeTruthy();
     expect(button(container, 'composer_session_settings')!.getAttribute('aria-valuetext')).toBe('Sol, high');
@@ -3010,7 +3225,7 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet();
     await openSettings(container);
     await act(async () => button(container, 'Sol')!.click());
-    await act(async () => button(container, 'reasoning_level_high')!.click());
+    await setReasoning(container, 'reasoning_level_high');
     await send(container);
     expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ model: 'sol', effort: 'high', codex_account: 'work' }));
     calls.create.mockClear();
@@ -3213,6 +3428,23 @@ describe('CreateSessionSheet Codex', () => {
         expect(body.name).toBe('hangar');
         expect(calls.send).not.toHaveBeenCalled();
         expect(calls.replace).toHaveBeenCalledWith('/s/server-b/nova');
+      } finally { act(() => root.unmount()); }
+    });
+
+    it('OpenCode: a linha do modelo abre a lista por provedor e a escolha vai na criação', async () => {
+      calls.scan.mockResolvedValue({ entries: [folder] });
+      calls.providers.mockResolvedValue({ opencode: { disponivel: true, default: true } });
+      calls.models.mockResolvedValue({ kind: 'opencode', reduced: false, default: null,
+        models: [{ id: 'kimi/k3', name: 'Kimi K3', efforts: [], provider_name: 'Kimi' }] });
+      const { container, root } = await renderForm();
+      try {
+        for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+        await pickFolder(container);
+        await act(async () => container.querySelector<HTMLButtonElement>('[aria-label^="composer_modelo: "]')!.click());
+        await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Kimi K3, Kimi"]')!.click());
+        await act(async () => button(container, 'criar_criar')!.click());
+        await act(async () => Promise.resolve());
+        expect(calls.create.mock.calls[0][1]).toMatchObject({ provider: 'opencode', model: 'kimi/k3' });
       } finally { act(() => root.unmount()); }
     });
 

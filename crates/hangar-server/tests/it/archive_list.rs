@@ -1,6 +1,6 @@
 //! R6+R7: o Arquivo (`GET /api/archive`, `/api/archive/{project}`, `/api/archive/recent` e
 //! `/api/archive-por-cwd`) no Rust, comparado com a captura do Python
-//! (`tests/fixtures/search/contract/archive/archive_{index,noindex}.json`) sobre o HOME de
+//! (`tests/fixtures/search/contract/archive/archive_index.json`) sobre o HOME de
 //! `tests/fixtures/search/home/`, com o índice pronto e sem ele. O esperado é a captura com as
 //! diferenças aceitas aplicadas: F7 (reserva sem usuário não ocupa vaga), F8 (conversa interna fora,
 //! só a que o índice já marcou) e F9 (conversa que mudou de pasta só na pasta do caminho mais novo).
@@ -41,9 +41,8 @@ const TRANSFER: &str = "a563a017-af37-42e8-a8e5-2bd837584f8e";
 
 fn fixtures() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search") }
 
-fn capture(mode: Mode) -> Value {
-    let name = match mode { Mode::Index => "archive_index.json", Mode::NoIndex => "archive_noindex.json" };
-    let raw = std::fs::read_to_string(fixtures().join("contract/archive").join(name)).unwrap();
+fn capture() -> Value {
+    let raw = std::fs::read_to_string(fixtures().join("contract/archive/archive_index.json")).unwrap();
     serde_json::from_str::<Value>(&raw).unwrap()["data"].clone()
 }
 
@@ -128,7 +127,7 @@ impl Harness {
         let diary = reports.clone();
         let search = hangar_server::search::Index::new(&dir.path().join("idx"), accounts,
             Arc::new(move |code, detail| diary.lock().unwrap().push((code, detail))), Default::default())
-            .with_agents(state.accounts.env.clone());
+            .with_agents(hangar_server::search_host::agents(&state.accounts.env));
         if mode == Mode::Index { search.update().unwrap(); }
         state.search = search.clone();
         let list = Arc::new(live_list(dir.path(), &home));
@@ -275,7 +274,7 @@ async fn arq01_owner_only() {
 /// O esperado da lista de pastas: F8 (com o índice) tira `a5a5a5a5` da contagem e F9 tira a pasta
 /// que só tinha a cópia velha de `db401d8f`.
 fn folders_expected(mode: Mode) -> Value {
-    let mut folders = capture(mode)["folders"].as_array().unwrap().clone();
+    let mut folders = capture()["folders"].as_array().unwrap().clone();
     folders.retain(|f| f["project"] != MOVED_OLD_PROJECT);
     let internal = u64::from(mode == Mode::Index);
     for f in folders.iter_mut().filter(|f| f["project"] == HANGAR) { f["count"] = json!(f["count"].as_u64().unwrap() - internal); }
@@ -300,7 +299,7 @@ async fn arq02_folders_match_the_python() {
 async fn arq22_folder_conversations_match_the_python() {
     for mode in [Mode::Index, Mode::NoIndex] {
         let h = Harness::new(mode).await;
-        for (project, want) in capture(mode)["folder"].as_object().unwrap() {
+        for (project, want) in capture()["folder"].as_object().unwrap() {
             let (status, body) = h.get(&format!("/api/archive/{}", enc(project))).await;
             assert_eq!(status, want["status"].as_u64().unwrap() as u16, "{project}: {body}");
             let want = if want["body"].is_array() { accepted(&want["body"], mode) } else { want["body"].clone() };
@@ -314,7 +313,7 @@ async fn arq22_folder_conversations_match_the_python() {
 #[tokio::test]
 async fn arq29_folder_codex_account() {
     let h = Harness::new(Mode::Index).await;
-    for (case, want) in capture(Mode::Index)["folder_codex_account"].as_object().unwrap() {
+    for (case, want) in capture()["folder_codex_account"].as_object().unwrap() {
         let (project, account) = case.split_once('|').unwrap();
         let (status, body) = h.get(&format!("/api/archive/{project}?codex_account={}", enc(account))).await;
         assert_eq!(status, want["status"].as_u64().unwrap() as u16, "{case}: {body}");
@@ -333,7 +332,7 @@ async fn arq29_folder_codex_account() {
 async fn arq34_recent() {
     for mode in [Mode::Index, Mode::NoIndex] {
         let h = Harness::new(mode).await;
-        let all = accepted(&capture(mode)["recent"]["500"], mode);
+        let all = accepted(&capture()["recent"]["500"], mode);
         let first = |n: usize| Value::Array(all.as_array().unwrap()[..n].to_vec());
         for (query, want) in [("?cap=1", first(1)), ("?cap=3", first(3)), ("", all.clone()), ("?cap=0", first(1)),
             ("?cap=500", all.clone()), ("?cap=-4", first(1))] {
@@ -343,7 +342,6 @@ async fn arq34_recent() {
         }
         let third = if mode == Mode::Index { "db401d8f" } else { "a5a5a5a5" };
         assert_eq!(sids(&first(3)), ["0cc60e6c", "75fea57d", third]);
-        assert_eq!(capture(mode)["recent"]["40"], capture(mode)["recent"]["500"]);
         let (status, body) = h.get("/api/archive/recent?cap=abc").await;
         assert_eq!(status, 422, "{body}");
         assert_eq!(body["detail"][0]["loc"], json!(["query", "cap"]));
@@ -359,7 +357,7 @@ async fn arq31_by_cwd() {
         let (a, b) = (h.dir(".claude-a"), h.dir(".claude-b"));
         let hangar = "/home/jefferson/Projetos/hangar";
         let fixture = "/tmp/hangar-native-task4-fixture-jf";
-        for (case, want) in capture(mode)["por_cwd"].as_object().unwrap() {
+        for (case, want) in capture()["por_cwd"].as_object().unwrap() {
             let query = match case.as_str() {
                 "hangar|claude|a" => format!("cwd={hangar}&config_dir={}", enc(&a)),
                 "hangar|claude|b" => format!("cwd={hangar}&config_dir={}", enc(&b)),
@@ -397,7 +395,7 @@ async fn m4_index_listing_does_not_read_the_transcript() {
     set_mtime(&path, modified);
     let (status, body) = h.get(&format!("/api/archive/{HANGAR}")).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body, accepted(&capture(Mode::Index)["folder"][HANGAR]["body"], Mode::Index));
+    assert_eq!(body, accepted(&capture()["folder"][HANGAR]["body"], Mode::Index));
 }
 
 /// F8 sem custo de leitura: com o índice não pronto, a lista de pastas abre só os transcripts que o
@@ -482,7 +480,7 @@ async fn arq15_unreadable_index_falls_back_to_disk() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body, folders_expected(Mode::NoIndex));
     let (_, body) = h.get(&format!("/api/archive/{HANGAR}")).await;
-    assert_eq!(body, accepted(&capture(Mode::NoIndex)["folder"][HANGAR]["body"], Mode::NoIndex));
+    assert_eq!(body, accepted(&capture()["folder"][HANGAR]["body"], Mode::NoIndex));
 }
 
 /// ARQ-10, 11: arquivo parado há mais de 15 min conta como conversa (a reserva velha aparece, como no
@@ -513,7 +511,7 @@ async fn f12_index_keeps_the_last_message_beyond_one_megabyte() {
         std::fs::write(&path, raw).unwrap();
         set_mtime(&path, UNIX_EPOCH + Duration::from_secs(T0 + 700));
     };
-    let want = capture(Mode::Index)["folder"]["-home-jefferson"]["body"][0]["ultima"].clone();
+    let want = capture()["folder"]["-home-jefferson"]["body"][0]["ultima"].clone();
     assert_ne!(want, "");
     let h = Harness::with(Mode::Index, big).await;
     let (_, body) = h.get("/api/archive/-home-jefferson").await;

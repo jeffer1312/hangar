@@ -4,13 +4,14 @@
 //! Renomear escreve daqui; entrar, sair, remover e adicionar conta Claude moram em `actions`; o formulário do modelo, a
 //! chave de outro agente e o cookie do OpenCode, em `keys`; entrar no Codex, importar ou herdar e usar a redefinição, em `codex`;
 //! instalar o CLIProxyAPI, conectar a conta e criar o modelo dele, em `cliproxy`; as contas Google do Antigravity, em
-//! `antigravity`.
+//! `antigravity`; os provedores do OpenCode, em `opencode`.
 mod actions;
 mod agy_terms;
 mod antigravity;
 mod cliproxy;
 mod codex;
 mod keys;
+mod opencode;
 mod proxy_update;
 mod order;
 mod usage;
@@ -25,6 +26,7 @@ use cliproxy::{CliproxyReply, CliproxyWizard};
 use codex::{CodexFlow, CodexReply, ResetOffer, ResetTry};
 use keys::{CookieForm, EngineForm, KeysReply};
 pub(super) use keys::ModelChoice;
+use opencode::{OpenCodeAccounts, OpenCodeReply};
 pub(crate) use order::auto_button as usage_order_auto_button;
 pub(crate) use actions::{login_heading, target_row};
 pub(crate) use cliproxy::{Brand as CliproxyBrand, INSTALL_ITEMS as CLIPROXY_INSTALL_ITEMS, ItemState as CliproxyItem,
@@ -39,7 +41,7 @@ pub(crate) use proxy_update::{update_available_banner as cliproxy_update_availab
     CardView as CliproxyCardView, adopt_button as cliproxy_adopt_button, adopt_done_banner as cliproxy_adopt_done_banner,
     adopt_running_banner as cliproxy_adopt_running_banner, card_note as cliproxy_card_note, connect_button as cliproxy_connect_button,
     proxy_card_view as cliproxy_card_view};
-pub(crate) use usage::{UsageBarView, UsageQuotaView, UsageRowView, usage_account_row_view, usage_filter_chip,
+pub(crate) use usage::{UsageBarView, UsageQuotaView, UsageRowView, context_gauge, usage_account_row_view, usage_filter_chip,
     usage_footer_summary, usage_group_header};
 use super::settings::{Page, PageHeader, SettingsPage, segments, settings_alert_banner, settings_box, settings_toolbar};
 use chrono::{Datelike, Local, TimeZone, Timelike};
@@ -226,6 +228,8 @@ struct Row {
     sign_out: Option<Vec<String>>,
     /// Rota do DELETE conforme o tipo, o prazo dele e o texto da confirmação.
     remove: Option<(Vec<String>, u64, &'static str)>,
+    /// Conta que mora no OpenCode: troca o menu da linha pelas ações dela.
+    opencode: Option<opencode::Linked>,
 }
 
 /// Linhas de um grupo, na ordem em que a lista única as mostra sem ordem escolhida.
@@ -272,6 +276,8 @@ pub(super) struct Accounts {
     antigravity: Option<AgyFlow>,
     /// Login e Termos das contas Antigravity, lidos só com a página aberta.
     agy: Remote<antigravity::AgyList>,
+    /// Contas dos provedores do OpenCode, lidas do serviço dele.
+    opencode: OpenCodeAccounts,
     /// Painel dos Termos do Google do agy, no lugar da lista.
     terms: Option<AgyTermsFlow>,
     /// Login da conta padrão concluído: a próxima lista do agy com os Termos pendentes abre o painel deles.
@@ -318,11 +324,12 @@ pub(super) enum AccountsReply {
     Codex(CodexReply),
     Antigravity(AgyReply),
     AgyTerms(TermsReply),
+    OpenCode(OpenCodeReply),
     Cliproxy(CliproxyReply),
     ProxyUpdate(proxy_update::UpdateReply),
 }
 
-pub(super) fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.) }
+pub(crate) fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.) }
 
 /// "1 min", "12 min", "3 h", "2 d": um minuto é o piso, como no web.
 fn age(seconds: f64) -> String {
@@ -334,7 +341,7 @@ fn age(seconds: f64) -> String {
 }
 
 /// Até o reinício: na janela curta, quanto falta ("1h20", "35m"); passando de um dia, o dia ("sáb 27/09 15h").
-pub(super) fn reset_text(at: Option<f64>, now: f64) -> String {
+pub(crate) fn reset_text(at: Option<f64>, now: f64) -> String {
     let Some(at) = at.filter(|at| at.is_finite() && *at > now) else { return String::new() };
     let left = at - now;
     if left > 86_400. {
@@ -666,6 +673,7 @@ fn build_row_with(c: &Credential, engines: &HashMap<String, Engine>, has_kimi_co
             _ => None,
         },
         remove,
+        opencode: None,
     }
 }
 
@@ -964,6 +972,7 @@ impl Hangar {
         if !self.accounts.list.loading { self.load_accounts(false, cx); }
         if !self.accounts.agy.loading { self.load_agy_accounts(cx); }
         if !self.accounts.engines.loading { self.load_engines(cx); }
+        if !self.accounts.opencode.list.loading { self.load_opencode(cx); }
         self.load_proxy_install(cx);
         if self.accounts.clock { return; }
         self.accounts.clock = true;
@@ -1049,11 +1058,13 @@ impl Hangar {
         if !self.session_accounts().loading { self.load_session_accounts(cx); }
     }
 
-    /// Melhor conta elegível por harness destino (`claude`, `antigravity`, `codex`, `kimi`): quem recebe a conversa na
-    /// troca de agente do seletor de modelos. `None` enquanto a lista não chegou; a leitura que falhou é lista vazia.
+    /// Melhor conta elegível por harness destino (`claude`, `antigravity`, `codex`, `kimi`), mais o OpenCode instalado: quem
+    /// recebe a conversa na troca de agente do seletor de modelos. `None` enquanto a lista não chegou; a leitura que falhou é lista vazia.
     pub(super) fn handoff_accounts(&self) -> Option<Vec<controls::HandoffAccount>> {
         let list = match self.session_accounts().value.as_ref()? { Ok(list) => list.as_slice(), Err(_) => &[][..] };
-        Some(select_handoff_accounts(list))
+        let mut accounts = select_handoff_accounts(list);
+        if self.opencode_receives() { accounts.push(controls::HandoffAccount::opencode()); }
+        Some(accounts)
     }
 
     /// Contas Claude e se há uma Codex, na lista do anel: o que o anel oferece para levar a conversa. `None` enquanto a lista
@@ -1129,6 +1140,10 @@ impl Hangar {
             self.accounts.engines_notice = None;
             self.load_engines(cx);
         }
+        if !self.accounts.opencode.list.loading {
+            self.accounts.opencode.notice = None;
+            self.load_opencode(cx);
+        }
         self.load_proxy_install(cx);
     }
 
@@ -1145,6 +1160,8 @@ impl Hangar {
         let proxy_version = accounts.proxy.install.as_ref().and_then(|i| i.managed_version());
         let agy = accounts.agy.ok().map(|l| l.accounts.as_slice()).unwrap_or_default();
         accounts.sections = accounts.list.ok().map(|list| build_sections(&antigravity::merge(list, agy), engines, proxy_version, now())).unwrap_or_default();
+        // Outros é o último grupo.
+        if let Some((others, list)) = accounts.sections.last_mut().zip(accounts.opencode.list.ok()) { others.rows.extend(opencode::rows(list)); }
         let at = Instant::now();
         accounts.bar_moves.retain(|_, (_, start)| *start + motion::FADE_IN.total() > at);
         for (key, pct) in bars(&accounts.sections) {
@@ -1285,6 +1302,7 @@ impl Hangar {
             AccountsReply::Antigravity(reply) => self.receive_agy(reply, window, cx),
             // Nem a lista muda: só o painel, e só quando a etapa mudou.
             AccountsReply::AgyTerms(reply) => { if self.receive_agy_terms(reply, window, cx) { cx.notify(); } return; }
+            AccountsReply::OpenCode(reply) => self.receive_opencode(reply, cx),
             AccountsReply::Cliproxy(reply) => self.receive_cliproxy(reply, window, cx),
             AccountsReply::ProxyUpdate(reply) => self.receive_proxy_update(reply, window, cx),
         }
@@ -1360,7 +1378,9 @@ impl Hangar {
             // Releitura que falhou com os modelos anteriores na tela.
             _ => accounts.engines_notice.as_ref().map(|error| tr("accounts_refresh_failed").replace("{reason}", error)),
         };
-        let problems = [accounts.notice.as_ref().map(|notice| tr("accounts_refresh_failed").replace("{reason}", notice)), engines_problem];
+        let problems = [accounts.notice.as_ref().map(|notice| tr("accounts_refresh_failed").replace("{reason}", notice)), engines_problem,
+            accounts.opencode.notice.as_ref().filter(|_| accounts.opencode.list.ok().is_none_or(Vec::is_empty))
+                .map(|reason| tr_shared("opencode_providers_list_failed", &[("reason", reason)]))];
         let body = page.child(self.accounts_summary(&build_summary(&accounts.sections)))
             .children(problems.into_iter().flatten().map(|text| settings_alert_banner(theme::Alert::Danger, text)))
             .child(self.render_accounts_list(wide, compact, window, cx))
@@ -1656,7 +1676,7 @@ impl Hangar {
         let (id, sign_out, remove, cookie_set) = (row.id.clone(), row.sign_out.is_some(), row.remove.is_some(), row.cookie == Some(true));
         // Uma escrita em voo (nome, saída, remoção, login) segura as outras em toda linha.
         let busy = self.accounts_busy();
-        let menu_title = row.name.clone();
+        let (menu_title, linked_key) = (row.name.clone(), row.opencode.as_ref().map(|linked| linked.change_key));
         // A etiqueta da conta mora na máquina dela, a desta lista.
         let tag_item = {
             let (this, subject, title) = (this.clone(), super::tags::Subject::Account { id: row.id.clone(), provider: row.glyph.0.to_owned() },
@@ -1674,25 +1694,37 @@ impl Hangar {
         let menu = Button::new(SharedString::from(format!("accounts-menu-{}", row.id))).ghost().small().icon(IconName::Ellipsis)
             .accessibility_label(tr("accounts_more").replace("{name}", &row.name))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let item = |key: &str, action: fn(&mut Hangar, String, &mut Window, &mut Context<Hangar>)| {
+                let item = |label: String, action: fn(&mut Hangar, String, &mut Window, &mut Context<Hangar>)| {
                     let (this, id) = (this.clone(), id.clone());
-                    PopupMenuItem::new(tr(key)).disabled(busy).on_click(move |_, window, cx| {
+                    PopupMenuItem::new(label).disabled(busy).on_click(move |_, window, cx| {
                         let _ = this.update(cx, |this, cx| {
                             this.root_focus.focus(window, cx);
                             action(this, id.clone(), window, cx);
                         });
                     })
                 };
-                sidebar::menu_style(menu).min_w(px(220.)).label(menu_title.clone()).item(item("accounts_rename", |this, id, window, cx| this.start_rename(id, window, cx)))
+                let menu = sidebar::menu_style(menu).min_w(px(220.)).label(menu_title.clone());
+                // A conta que mora no OpenCode só tem o que ele deixa mudar.
+                if let Some(change_key) = linked_key {
+                    return menu.when(change_key, |m| m.item(item(tr_shared("opencode_providers_change_key", &[]), |this, id, window, cx| this.open_opencode_row(id, window, cx))).separator())
+                        .item(item(tr_shared("opencode_providers_disconnect", &[]), |this, id, window, cx| this.confirm_opencode_disconnect(id, window, cx)).danger());
+                }
+                menu.item(item(tr("accounts_rename"), |this, id, window, cx| this.start_rename(id, window, cx)))
                     .item(tag_item())
                     .when(sign_out || cookie_set || remove, |m| m.separator())
-                    .when(sign_out, |m| m.item(item("accounts_sign_out", |this, id, window, cx| this.confirm_change(id, ChangeKind::SignOut, window, cx))))
-                    .when(cookie_set, |m| m.item(item("accounts_cookie_clear", |this, id, window, cx| this.confirm_clear_cookie(id, window, cx))))
-                    .when(remove, |m| m.item(item("accounts_remove", |this, id, window, cx| this.confirm_change(id, ChangeKind::Remove, window, cx))))
+                    .when(sign_out, |m| m.item(item(tr("accounts_sign_out"), |this, id, window, cx| this.confirm_change(id, ChangeKind::SignOut, window, cx))))
+                    .when(cookie_set, |m| m.item(item(tr("accounts_cookie_clear"), |this, id, window, cx| this.confirm_clear_cookie(id, window, cx))))
+                    .when(remove, |m| m.item(item(tr("accounts_remove"), |this, id, window, cx| this.confirm_change(id, ChangeKind::Remove, window, cx))))
             });
         let changing = self.accounts.change.as_ref().filter(|c| c.id == row.id)
             .map(|c| tr(if c.kind == ChangeKind::SignOut { "accounts_signing_out" } else { "accounts_removing" }))
-            .or_else(|| (self.accounts.cookie_clearing.as_deref() == Some(row.id.as_str())).then(|| tr("accounts_cookie_clearing")));
+            .or_else(|| (self.accounts.cookie_clearing.as_deref() == Some(row.id.as_str())).then(|| tr("accounts_cookie_clearing")))
+            .or_else(|| (self.accounts.opencode.removing.as_deref() == Some(row.id.as_str())).then(|| tr_shared("opencode_providers_disconnecting", &[])));
+        let opencode = row.opencode.as_ref().filter(|linked| linked.sign_in && changing.is_none()).map(|_| {
+            let id = row.id.clone();
+            Button::new(SharedString::from(format!("accounts-opencode-in-{}", row.id))).outline().small().label(tr_shared("opencode_providers_sign_in", &[])).disabled(busy)
+                .on_click(cx.listener(move |this, _, window, cx| this.sign_in_opencode_row(id.clone(), window, cx)))
+        });
         let edit = row.edit.filter(|_| changing.is_none()).map(|ready| {
             let id = row.id.clone();
             Button::new(SharedString::from(format!("accounts-edit-{}", row.id))).outline().small().label(tr("accounts_edit")).disabled(busy || !ready)
@@ -1742,7 +1774,9 @@ impl Hangar {
             .children(agy)
             .children(edit)
             .children(cookie)
-            .child(menu);
+            .children(opencode)
+            // A chave lida do ambiente do servidor não se muda daqui.
+            .when(row.opencode.as_ref().is_none_or(|linked| linked.credential.is_some()), |el| el.child(menu));
         let line = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_center().gap(px(12.)).px_4()
             .py(px(if compact { 8. } else { 14. }))
             .when(row.active, |el| el.bg(theme::success().alpha(0.035)))

@@ -17,7 +17,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 fn query(raw: Option<&str>) -> HashMap<String, String> {
@@ -334,7 +334,7 @@ pub(super) async fn serve_with_catalogs(
             )
             .response();
         };
-        return super::inbox::websocket(st, peer, request).await;
+        return super::inbox::websocket(st.cfg.listen, &st.cfg.auth_token, peer, request).await;
     }
     let result = if request.uri().path() == "/api/model-options" {
         global_catalog(st, request.uri().query().map(str::to_owned), &catalogs).await
@@ -762,5 +762,34 @@ pub fn kimi_working(config_dirs: &[PathBuf], jsonl: Option<&str>) -> bool {
             }
             latest.is_some_and(|mtime| mtime > marker.ts + 2.)
         }
+    }
+}
+
+/// Publica o endereço da linha da extensão nas contas que a lista conhece.
+pub async fn install_endpoint(st: Arc<AppState>) {
+    let address = st.cfg.listen;
+    let token = st.cfg.auth_token.clone();
+    let list = st.list.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let dirs = list
+            .state_dirs_blocking()
+            .map(|(v, _)| v.as_ref().clone())
+            .map_err(|error| error.code);
+        super::inbox::prepare_endpoint(
+            dirs,
+            address,
+            &token,
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|v| v.as_secs_f64())
+                .unwrap_or(0.),
+        );
+    })
+    .await;
+    if result.is_err() {
+        tracing::warn!(
+            code = "pi_inbox_endpoint_failed",
+            "não consegui preparar o endpoint da extensão; tarefa interrompida"
+        );
     }
 }

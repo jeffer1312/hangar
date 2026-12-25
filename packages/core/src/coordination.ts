@@ -226,6 +226,14 @@ export function isHiddenCoordinationEvent(
 const QUESTION_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode', 'request_user_input', 'question', 'ask']);
 const OWNER_HANGAR_TOOLS = new Set(['notify_owner', 'html_render', 'request_secret']);
 
+/** Pergunta ou plano posto diante da pessoa: a resposta dela volta como resultado da chamada, e não como mensagem. */
+export const asksOwner = (ev: ChatEvent) => ev.kind === 'tool_use' && (QUESTION_TOOLS.has(ev.tool_name ?? '') || ev.tool_name === 'ask_question');
+
+/** Resumo da página antiga com alguma chamada dentro; o que só tem raciocínio não separa as falas. */
+function summarizesCalls({ kind, work: w }: ChatEvent): boolean {
+  return kind === 'work' && !!w && w.read + w.searched + w.edited + w.created + w.ran + w.other > 0;
+}
+
 export interface MidTurn {
   /** Falas do meio de turnos automáticos: vão para o painel, como o `[coord-interno]`. */
   texts: ReadonlySet<ChatEvent>;
@@ -256,7 +264,7 @@ export function midTurn(events: readonly ChatEvent[], knownChildren: ReadonlySet
       automatic = notice && (automatic || closed);
       closed = false;
       if (!sameTurn) release();
-    } else if (ev.kind === 'tool_use') {
+    } else if (ev.kind === 'tool_use' || summarizesCalls(ev)) {
       const name = ev.tool_name ?? '';
       closed = false;
       followed = open.length;

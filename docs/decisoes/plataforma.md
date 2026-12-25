@@ -76,6 +76,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   pausado (`paused`, com o motivo) enquanto os outros seguem. `POST …/competitors/{id}/retry` o devolve à fila e
   `…/drop` segue sem ele (`dropped`): quem saiu não entra no par do veredito enquanto sobrarem dois que ficaram.
   [Motivo](#a-rodada-da-bancada-é-do-servidor-20122026).
+- **O duelo de layout é uma rodada da bancada, sem nota, e nada liga uma página ao agente antes da revelação.** Ele usa a
+  mesma fila, pausa, Parar e retomada, e a mesma trava de uma por vez; não entra em placar, veredito nem estimativa, e o
+  resultado sai dos votos. Até o `reveal`, nenhuma resposta, evento ou aviso traz algo que diga de quem é a página: nem
+  sessão, tempo, custo ou falha, nem apelido que se repita de um pedido para o outro. Campo novo em `RunSummary`, no
+  evento `bench` ou no `GET runs/{id}` passa por `view.rs::blind`. O HTML do agente sai como texto, com política sem
+  rede na frente. Contrato: [formato da bancada](../bench/formato.md#duelo-de-layout-apibenchduels).
+  [Motivo](#duelo-de-layout-é-rodada-às-cegas-e-sem-nota-23122026).
+- **O pedido livre é um duelo de um pedido só, e a resposta dele também não diz de quem é.** O resumo sai com
+  `kind: "request"`, sem `running` nem `execs`, e a resposta só chega com todas prontas. O projeto escolhido entra por uma
+  cópia do último commit: nada do que o agente muda volta para a pasta original. Contrato:
+  [formato da bancada](../bench/formato.md#pedido-livre-apibenchrequests).
+  [Motivo](#pedido-livre-é-um-duelo-de-um-pedido-só-23122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
@@ -272,6 +284,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Fim de turno do loop e do `then`, e a retomada na subida, releem a lista que falhou (2 s dobrando até
   60 s) enquanto houver loop ativo ou vínculo; transição nova da sessão cancela, para não dar duas voltas.
   Medidas em [plataforma.md](#lista-do-dono-no-hangar-server).
+- **O custo do Claude na linha da lista é refeito no máximo a cada 15 s enquanto o transcript cresce, e o índice de
+  custos reaproveita a conexão SQLite.** Quem pede a conta final é o tique da lista, sem temporizador próprio. A conexão
+  guardada sai antes de apagar os arquivos do índice e não volta de operação com erro.
+  [Medição](#custo-na-linha-da-lista-sem-reabrir-o-índice-25122026).
 - **Ajuste do servidor que não se leu é lido de novo.** `AppState::settings_snapshot` guarda só a leitura
   boa (a da vida do servidor); a subida insiste até 3 s antes dos serviços que nascem dela uma vez só.
 - **A porta privada de loopback do Rust mora no mesmo processo**, anunciada na saúde somente como
@@ -433,6 +449,22 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   adormece. Os clientes calculam a linha "N subagentes" da lista. Motivo em
   [plataforma.md](#sessão-filha-ligada-a-quem-a-abriu) e
   [plataforma.md](#filhas-ligadas-pergunta-ao-pai-parar-só-na-sessão-e-pai-que-fecha-27112026).
+- **Recado que não pede ação não acorda a sessão** (`groups/notice_hold.rs`). São avisos: o `[grupo: …]` em que cada trecho
+  conta algo já feito, sem pedido, pergunta nem falha; o `send` com `notice: true` (`hangar-send --notice`, cabeçalho `x-hangar-notice` entre máquinas); e o retorno automático da
+  filha que não é a resposta final, por repetir o resultado que ela mandou à mãe há menos de 2 min ou por ela dizer que espera algo
+  que termina sozinho (build, testes, revisão) **e** ter comando ou tarefa rodando, conferido no processo ou no motor. Na dúvida,
+  acorda. Ficam em `~/.hangar/child-holds.json`, aparecem na conversa na hora (nota da fila de id `notice-…`) e vão no fim da
+  próxima mensagem que entrar, com a hora, num bloco que só o modelo vê (`hangar_core::handoff::notices_block`). Turno aberto por
+  outro caminho os recebe no meio (Claude e Codex). **Ninguém espera para sempre: com 15 min do mais antigo, saem todos num turno
+  só** (`[painel: avisos guardados]`), salvo se a sessão espera o dono: aí saem depois que ele responder. Continuam acordando na
+  hora: `[de: …]` sem a marca, resposta final da filha, retorno ou marco de grupo que termina em pergunta, conta falha ou diz que
+  travou, `[painel: …]`, `[de fora: …]` e tudo em grupo `orq`. Sem conseguir guardar ou mostrar, entrega na hora. Evidência em
+  [plataforma.md](#aviso-que-não-pede-ação-não-acorda-a-sessão-25122026).
+- **Mãe que ficou à espera com tudo parado recebe um `[painel: espera]`** (`groups/idle_parent.rs`, só com a "Nova coordenação"), uma
+  vez por parada: em 5 min quando disse `[coord-interno]`, ou em 30 min quando espera algo de fora (revisão, build) ou não pôs a marca.
+  Pergunta ou opção ao dono não é espera. Quem diz que nada roda é o processo ou o motor. **Resposta final da filha encoberta por um
+  turno interno volta do mesmo jeito** (`link_return::covered`). Evidência em
+  [plataforma.md](#espera-que-ninguém-acordava-25122026).
 - **Subagente em outra sessão é uma filha ligada com a marca `subagent`, e não entra em lista de sessões do nativo nem do
   Expo.** `subagent` no `POST /api/sessions` (`new_session`, `--como-subagente`) exige a ligação (`link: true`; com `false`,
   400 `erro_subagente_sem_link`) e fica na máquina da criadora. A marca mora em `~/.hangar/link-subagents.json`, vai na
@@ -501,6 +533,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`); com a rota no
   Connect e o salvo ainda não perguntado, ele é perguntado na hora, uma vez por decisão (`route::reach_owner`). Entre servidores a
   ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo.
+  No Expo, a procura do Tailscale de máquina sem `remote` espera 30 s, 1, 2, 5, 10 e 30 min a cada "não achei"
+  seguido (`discoverRemoteRoute`); `esquecerRota` (queda da conexão, volta ao app) traz a espera de volta a 30 s.
   Prova do Connect sem resposta (rede ou prazo de 4 s) é repetida uma vez, 1 s depois, antes de a decisão
   desistir: o celular voltando do fundo perde a primeira com a rede ainda acordando (`routeWaitMs`).
   Connect que liga vira rota sem reiniciar: com o `stage` em `ready` (conferido de fora), a lista manda o
@@ -658,7 +692,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `jev_endpoint` e `jev_model` no `runtime_config`; no ambiente `TYPESAFE_API_KEY`, `JEV_ENDPOINT`
   e `JEV_MODEL`, já resolvidos. Não existe chave do Jev só para o Computer Use. A regra do destino
   (chave `sk-or-` ou endereço do OpenRouter) tem cinco cópias que mudam juntas: `destination` em
-  `crates/hangar-voice/src/jev.rs`, `jev::destination` em
+  `crates/hangar-core/src/llm_url.rs`, `jev::destination` em
   `desktop-native/src/app/server_config.rs`, `destinoDoJev` em `shell/jev_objetivo.cjs` (só o CLI
   fora de sessão), `jev_destination` de `runtime/codex_launch.rs` (ambiente do Codex que o Rust
   lança) e `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração
@@ -1005,6 +1039,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
 - **A busca automática pelo primeiro pedido é local por padrão.** O envio de termos
   depende de uma escolha própria, junto da busca por significado, que vale para todos os projetos.
+  O pedido pode ter várias linhas e até 64 KB (maior, fica sem busca): os termos saem dos primeiros 1024 bytes. Segredo ou
+  texto injetado em qualquer ponto recusa o pedido inteiro; endereço, atribuição, código longo e valor com
+  rótulo de credencial saem da busca. O pedido com comando, caminho, código ou algum desses pedaços busca só na
+  máquina: ao provedor vai apenas prosa.
   [Critérios e proteção](#consulta-automática-da-memória-13122026).
 - **A memória privada se replica sozinha entre as máquinas do dono.** Cada máquina da frota
   liga todos os projetos e as camadas Pessoal e Conhecimento, sem cartão nem aprovação. Edições
@@ -1045,7 +1083,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   com quem quiser e ela segue igual ([motivo](#compartilhar-conversa-que-recebeu-memória-15122026)). A revisão do Sonho na beta usa somente o acervo
   local de projetos habilitados, em vez do destino Claude descrito a seguir.
   [Contrato e provas](#memória-privada-do-hangar-13122026).
-- **O sonho da memória é do Rust (`hangar-dream` + `dream/` no servidor); uma máquina sonha por
+- **Os hábitos contam repetição, e quem conta é o Hangar, não o modelo.** `hangar-memory/src/habits*` e `hangar-memory-service/src/memory/habits.rs`:
+  o modelo só cita os números das linhas do lote, e a contagem, a confiança e a gravação são daqui. Nascem desligados,
+  por máquina, em `memory/habits/` (fora da réplica, do Sonho e do export). Só sai o corte: mensagem do dono, começo do
+  comando e do erro, mascarados; resultado que deu certo, conteúdo gravado (patch, heredoc, `python -c`), recado de outra sessão e texto de
+  tarefa agendada nunca saem. Hábito com 0,7 ou
+  mais entra na abertura com o gatilho, até seis, no mesmo teto dela. Só chega a 0,7 com três conversas distintas (duas, se a
+  pessoa disse nas duas; nenhuma, se ela mandou valer); as filhas contam com a conversa
+  que as abriu, guardada na posição de leitura; padrão com ticket ou caminho temporário de verdade não é gravado. Skill só é gravada depois de o dono ver o rascunho,
+  e nunca troca uma existente. [Motivo](#hábitos-aprendidos-com-o-que-se-repete-24122026).
+- **O sonho da memória é do Rust (`hangar-dream` + `dream/` no `hangar-memory-service`); uma máquina sonha por
   todas.** Ela é a `machine` de `~/.hangar/dream/config.json`, que guarda a chave e nunca entra na
   configuração compartilhada. O `claude -p` do sonho não herda `ANTHROPIC_*`/`CLAUDE_*` e só tem
   ferramentas de arquivo presas à pasta de trabalho. A memória é gravada arquivo a arquivo,
@@ -1088,6 +1135,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `settings.json`: a versão anterior recusa campo desconhecido nele e a memória pararia ao voltar de versão. Entre as máquinas ele vai fora das
   escolhas (`settings-sync-effort.json`); a máquina que recusa o campo (400) recebe as demais sem ele e
   segue pendente até aceitar o esforço, e escolha que chega sem o campo mantém o esforço daqui.
+- **Abrir, trocar de conta e enviar mensagem não esperam o trabalho da memória.** As marcas de privacidade
+  (`privacy::bind`, `disclose`, `exclude_guest_session`) têm trava própria, `memory/privacy.lock`. Quem tem o
+  `access.lock` pode pegá-la por dentro; o contrário nunca, senão as duas se esperam. Conta demorada (comparar
+  vetores, ler o acervo para o Sonho) roda fora do `access.lock`, e só a leitura do índice fica sob o `store.lock`
+  do projeto; a gravação confere a revisão.
+  As referências do Git de uma nota saem de `read_packed_refs`, que só relê o arquivo quando o Git o troca.
+  [Medição](#trava-da-memória-e-troca-de-conta-24122026).
 - **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
   varre o acervo antigo.** O lote da pausa (10 min sem escrita no transcript, 16 KB ou 96 eventos)
   só atualiza o resumo da sessão. O conhecimento durável sai de uma revisão à parte, no fim da conversa
@@ -1096,7 +1150,17 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   chama o modelo com 8 eventos e 120 s de conversa desde a anterior e recebe o resumo, os eventos do
   lote que acabou de ser resumido (o texto dos lotes anteriores não fica guardado: chega pelo resumo) e
   até 20 notas ligadas ao assunto (busca de texto pelos termos, completada por recentes), com o começo
-  do corpo (até 1200 bytes). Sem entradas é o normal (até 6; com mais, ficam as de maior confiança); cada
+  do corpo (até 1200 bytes). A entrada que criaria nota no projeto é comparada pelo sentido com as que já
+  existem: o servidor pede o vetor dela, procura as de cosseno a partir de 0,80 nos vetores gravados e, se
+  achar alguma que o modelo não viu (até 3 por entrada), pergunta de novo uma única vez, com as duas à
+  mostra. O corte só escolhe o que mostrar; quem junta é o modelo, porque nessa faixa há notas de assuntos
+  diferentes. Sem a busca por significado, sem chave ou sem uma segunda resposta que sirva, vale a primeira.
+  Regra do dono que vale em todo projeto (`layer: pessoal`, só `decision`) é gravada direto na Pessoal quando cita uma
+  fala dele no lote; sem a fala, a nova fica no projeto, para o Sonho avaliar, e a que já está na Pessoal não muda. O
+  modelo recebe as notas dela (8 com o corpo, até 150 só com o título, que ele completa mas não reescreve), e
+  sem a camada aberta, ou se a gravação nela falhar, a regra fica no projeto, de onde o Sonho a eleva.
+  [Motivo](#nota-repetida-e-preferência-na-captura-24122026).
+  Sem entradas é o normal (até 6; com mais, ficam as de maior confiança); cada
   uma traz `confidence`, em número ou texto numérico, e fora de 0,75 a 1 o código a descarta. Entrada
   malformada ou recusada pelo acervo sai sozinha, e o servidor registra só o motivo e a contagem.
   Resposta recusada inteira tem mais uma tentativa sobre a mesma atividade; na segunda a atividade é
@@ -1233,7 +1297,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O Assistente acompanha até o desfecho a sessão que abriu ou acionou.** O `send` e o `new_session` com `initial_prompt`, por
   ação direta, cartão aprovado ou Iniciar/Mandar do cartão de tarefa, gravam uma linha em `session_followups`
   (`assistant.sqlite3`), uma por sessão; a ordem nova do dono para a mesma sessão recomeça prazo e conta. O observador
-  (`assistant/followup.rs`) lê a lista daqui por evento e a das outras máquinas a cada 60 s (20 s com uma parada em
+  (`hangar-assistant-service`, `followup.rs`) lê a lista daqui por evento e a das outras máquinas a cada 60 s (20 s com uma parada em
   observação), só enquanto houver sessão acompanhada nelas, e segue a vida da sessão, não só o nome. O desfecho vale
   depois de 20 s parada (60 s no limite, na queda e no erro de turno, que se recuperam sozinhos), só quando o último turno foi pedido pelo
   Assistente (`link_return::followed_turn`): se o dono assumiu, ele para sem avisar; se o último recado veio de outra
@@ -1466,7 +1530,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   valendo e a tela deixa desligar. Ligar só responde certo depois de instalar a guarda no
   Claude, no Codex, no Kimi e no Antigravity desta máquina, também onde ela não existia.
 - **Com o modo ligado, pergunta de rotina segue a opção marcada como recomendada depois de 2 minutos**, ou 15 quando o
-  dono escreveu naquela sessão durante a noite, ela é filha ligada ou tem papel de orquestração. Sem recomendada, a
+  dono escreveu naquela sessão durante a noite, ela é filha ligada ou tem papel de orquestração. As letras da filha
+  ainda esperam o pai parar. Sem recomendada, a
   sessão recebe "decida você", no máximo 5 vezes por noite. O pedido declarado pelo `notify_owner` segue a mesma regra
   e se encerra com a resposta; responder a um formulário não o encerra, e o que sobrar aberto vai ao relatório. Senha, token e pedido de permissão nunca são respondidos.
 - **O que espera o dono é barrado no servidor e no hook, não só pedido em texto:** merge sem a chave da sessão, EAS,
@@ -1498,11 +1563,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (que, se configurada e falhar, revela por segurança).
   Tarefa cujo corpo esta versão não lê não para as outras: fica intocada no arquivo (uma versão mais nova
   pode lê-la), sai em `unreadable` (`id`, `reason`, `name`) no `GET` para o dono dela e só aceita
-  `DELETE` sem `revision`; a legível continua exigindo a revisão. Sem ler `CP_AUTOMACOES`, nada roda
+  `DELETE` sem `revision`; a legível continua exigindo a revisão. O agente é decidido e gravado na criação, nunca o último usado:
+  o do pedido, senão o da sessão que pede (`creator`), senão o `task_provider` (Claude, ou o Codex de assinatura se ele faltar, estiver deslogado ou logado por chave); sessão que cria, religa ou muda o horário de tarefa com agente cobrável por chave de API
+  leva 409 `scheduled_paid_agent_unconfirmed` até repetir com `confirm_paid`, depois do sim do dono. Sem ler `CP_AUTOMACOES`, nada roda
   sozinho e a leitura insiste em segundo plano, sem esperar reinício.
   [Regras](#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026),
   [destino e marca](#tarefas-agendadas-nome-da-conversa-marca-na-lista-e-destino-que-segue-a-sessão-06122026),
-  [execução oculta](#tarefas-agendadas-ocultas-e-aviso-sob-demanda-18122026).
+  [execução oculta](#tarefas-agendadas-ocultas-e-aviso-sob-demanda-18122026),
+  [agente](#tarefas-agendadas-o-agente-é-decidido-na-criação-25122026).
 - **Paleta e papel de parede da máquina são do Rust (`hangar-desktop-theme`).** O SCSS Material
   You e o ponteiro do wallpaper são relidos a cada pedido; no Windows, o ponteiro vem do registro
   do usuário. As duas rotas `/api/desktop/*` exigem o dono e cliente efetivo local. A imagem
@@ -1602,6 +1670,47 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
 
+## Duelo de layout é rodada às cegas e sem nota (23/12/2026)
+
+A nota da bancada vem de teste, e teste não diz se uma página ficou bonita. O dono pediu para comparar isso pelo gosto dele:
+quatro agentes criam a mesma página e ele vota em duplas, sem saber quem fez cada uma.
+
+- **É uma rodada**, com `kind: "duel"`, porque criar páginas gasta conta e demora como qualquer comparação: a fila, a pausa
+  do agente, o Parar e a retomada na subida já existiam e já tinham custado os próprios defeitos. Uma segunda fila dividiria
+  as contas e a máquina com a primeira.
+- **Não dá nota.** Preferência e acerto são medidas diferentes: somadas, uma página bonita compensaria um teste que falhou.
+  Por isso o duelo tem lista e ranking próprios, e o gasto dele não entra na previsão das comparações.
+- **Às cegas de ponta a ponta.** O nome da sessão leva a tarefa e o agente; o tempo, o custo e a falha também entregam o autor
+  a quem viu a criação. A cegueira fica no servidor, e não em cada tela, para um cliente novo não furá-la. Um apelido fixo por
+  agente ("Agente 2") ligaria a página de um pedido à do seguinte, então o id é por página. A criação ainda mostra quais agentes
+  trabalham: sem isso não dá para decidir sobre o que pausou.
+- **Uma votação só, no servidor.** O voto dado no celular e o dado no computador caem na mesma cédula, sob trava, com
+  `revision`; o segundo aparelho recebe a votação de agora no 409 em vez de sobrescrever.
+- **O HTML é código de agente.** Aberto como página no endereço do servidor, ele rodaria na mesma origem da API. Sai como
+  texto e com `sandbox`, e a política sem rede impede que a página carregue ou mande algo para fora ao ser vista.
+- **Sem envelope de leitura o duelo roda assim mesmo** (Windows, Linux sem `bwrap`): um agente pode ler a página dos outros
+  enquanto cria a dele. O `run.json` grava `isolation: "none"`, como na rodada de testes.
+- **Conta no limite pausa o agente na primeira vez.** Na rodada de testes o limite vira execução sem nota; aqui tiraria a página
+  de um dos quatro e metade dos duelos dele, e tentar de novo sozinho na mesma conta não resolve.
+
+## Pedido livre é um duelo de um pedido só (23/12/2026)
+
+O dono pediu para escrever um pedido qualquer, como numa conversa, e receber a resposta de vários agentes, uma vez de cada,
+para escolher por gosto.
+
+- **Reusa o duelo**, e não uma terceira fila: cegueira, pausa, Parar, retomada, política da página e ranking são os mesmos.
+  Muda o que é a resposta (texto ou página) e a escolha (uma entre todas, em vez de duplas).
+- **A escolha vira uma vitória sobre cada uma das outras** no Meu ranking, que já conta por dupla. "Nenhuma serviu" não conta:
+  ela não diz quem foi melhor.
+- **A lista de quem ainda trabalha some do resumo.** No duelo há várias páginas por agente; aqui é uma só, e o nome que sai da
+  lista no instante em que uma letra fica pronta entrega o autor.
+- **As letras da escolha não são as da criação.** O aviso de agente pausado tem o nome dele, e a única letra parada seria a
+  dele: com as mesmas letras, quem tenta de novo já escolhe sabendo de quem é.
+- **A última mensagem só vale de quem terminou.** A de quem parou no limite ou no prazo é o aviso do próprio agente, que
+  apareceria como resposta e ainda diria qual agente é.
+- **Cópia do último commit, e não da pasta como está:** é o que a rodada de testes já sabe copiar e o que isola o projeto. A
+  tela diz que mudança não commitada fica de fora.
+
 ## Ordem de contas escolhida pelo dono (23/12/2026)
 
 A conta que acabou de renovar ia para o fim da escolha automática (reset semanal distante), mas tinha um reset extra que
@@ -1653,6 +1762,27 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
   cobrem uma noite longa.
 - **2 e 15 minutos:** dois dão tempo a quem ainda está com o celular na mão. Quinze valem onde alguém está mesmo
   acompanhando: o dono escreveu ali durante a noite, ou a sessão responde a um pai ou orquestrador, que tem a vez dele.
+- **Letras da filha ligada:** a lista apaga nela a marca "Esperando você", porque quem responde é o pai, e o modo só olhava
+  essa marca. Na noite de 23/12/2026 uma filha repetiu "1A, 1B ou 1C" das 00:36 às 05:37 sem resposta, com o pai parado.
+  A linha leva agora `awaiting_parent`, só no servidor, e a pergunta segue a regra dos 15 minutos. Na filha, `user_request`
+  ignora a resposta do modo: contada como do dono, ela impediria o resultado de voltar ao pai. O modo não responde essas letras enquanto o pai trabalha ou tem recado na fila, que ele ainda vai ler (o pai noutra máquina não se vê daqui, e valem só os 15 minutos), nem
+  segue pergunta de filha feita mais de uma hora antes da noite. Fica de fora a filha que acorda sozinha antes dos 15
+  minutos e troca a pergunta por um "sigo esperando": as opções saem da última resposta.
+- **A resposta do modo diz que não é do dono:** ela sai com a marca `[hangar] Resposta do modo noite` (`hangar_night::answer`). Em
+  24/12/2026 o "1A 2A" do modo chegou igual a uma mensagem do dono, e a sessão o leu como autorização para mesclar três PRs
+  quando a trava acabou. A opção escolhida num formulário não tem onde levar a marca; o aviso do fim do modo diz que ela pode
+  ter vindo dele.
+- **Liberar merge de todas (`merge_all`):** vale também para as ocultas e as que abrirem durante a noite. A escolha de cada
+  sessão fica guardada à parte, e desligar a chave a devolve. A máquina que não conhece a chave fica de fora, e a tela diz
+  qual: mandar todas pelo nome gravaria isso como a escolha de cada uma, e desligar não revogaria. Um ajuste que não é da
+  chave vai sem ela, e a noite fica como estava: reenviar a última leitura religaria o que outro aparelho desligou. O app
+  antigo também não a manda, e mostra só a escolha de cada sessão.
+- **Um cartão por sessão no "Comece por aqui":** com um cartão por pedido, a mesma sessão aparecia duas vezes em 24/12/2026,
+  sem dizer do que tratava, e a fechada oferecia Autorizar, que o servidor recusa. O alvo do pedido (`target`: arquivo ou
+  branch) sai do hook, porque o comando do relatório já perdeu as aspas e um caminho com espaço viraria vários. Quem
+  diz que a sessão fechou é o servidor, pela chave (`closed`): pelo nome, outra que nasceu com ele passaria por ela. A
+  fechada abre a conversa que a noite anotou dela (`conversation`), porque o nome pode ser de outra; relatório sem esse
+  campo só abre pelo nome quando uma única conversa o tem.
 - **Teto de 5 "decida você":** sem ele, a sessão que pergunta de novo a cada resposta gastaria a noite num laço.
 - **Guarda no hook:** a regra só em texto depende de o modelo obedecer. O hook lê o arquivo do disco, então continua
   barrando se o servidor cair no meio da noite. Falha de leitura barra em vez de liberar pelo mesmo motivo.
@@ -1673,6 +1803,64 @@ Reconhecer o processo do próprio Hangar pelo PID só existe no Linux. No Window
 só no Git Bash (Claude e Kimi); no PowerShell, no Codex e no `cmd` é `C:\tmp`, e continua barrado. Aviso guardado fica na memória: reiniciar o servidor
 no meio da noite o perde. A dona de uma integração em versão anterior a esta não conhece o modo e executa a escrita pedida
 por sessão de outra máquina. `git switch -c x && git push origin HEAD` saindo da `main` é barrado, porque a branch é lida antes. Falta medir o hook com cada agente em permissão total.
+
+## Nota repetida e preferência na captura (24/12/2026)
+
+Medido no acervo do dono: cerca de 11% das notas duráveis dos seis maiores projetos tinham outra com cosseno de 0,85
+ou mais, e 142 títulos em projetos citavam preferência dele, parte repetida em vários. A captura só achava
+candidatas por texto.
+
+- **Compara a entrada, não o resumo.** Das 106 repetições medidas em quatro projetos, o vetor do resumo da sessão
+  trazia a nota antiga entre as 20 primeiras em 33%, e entre as 40 em 42%. O vetor da entrada já escrita acha por
+  construção, ao custo de um envio pequeno e, só quando aparece parecida, de uma segunda chamada ao modelo.
+- **A ordem da busca ficou como estava.** A proposta era pôr as duráveis antes e no máximo 2 resumos em 10. Nas 202
+  buscas registradas, 21 leituras vieram logo depois de uma busca que trazia a nota, 8 delas de resumo. O teto
+  esconderia 5 dessas 8, e a posição média recíproca iria de 0,402 para 0,390; só reordenar, sem teto, daria 0,420,
+  diferença que 21 leituras não sustentam. Pelos títulos de 24 buscas sorteadas, as duráveis que entrariam pareciam
+  melhores em cerca de metade, mas parte delas é mais nova que a busca. Remedir com mais leituras antes de mudar.
+
+## Abertura da memória depois do /clear (24/12/2026)
+
+Nas 9 conversas dos quatro dias anteriores que recomeçaram com `/clear`, todas sem terminal, nenhuma recebeu a
+abertura, contra 224 de 264 nas que nasceram do zero. Com a CLI 2.1.358 em `stream-json` e um hook de 1,5 s, o
+`hook_started` de `SessionStart:clear` já traz o ID novo, e o `init` só sai depois que os hooks terminam. O servidor
+aprendia a conversa pelo `init`: o hook pedia com o ID novo, o servidor respondia com o antigo e recusava, sempre.
+Agora o motor segue o ID já no `hook_started` do `/clear`, e só nessa origem (`x-hangar-cleared`) a abertura espera até
+2 s a troca ser gravada, dentro do prazo de 3 s do hook. O ID anterior fica em `cleared_from`: religado antes do `init`
+novo, o motor ignora o `init` antigo do retrato. A conferência de chave, vida e conversa continua a mesma.
+
+Num dos casos o hook levou 3 s: é o prazo dele, compatível com a espera pela [trava da
+memória](#trava-da-memória-e-troca-de-conta-24122026).
+
+## Lote vazio da memória não acorda o índice (25/12/2026)
+
+Com ninguém usando a máquina, a sincronização da memória gastava de 13 a 22 pontos percentuais de um núcleo (três
+janelas de 150 a 420 s, CPU do `hangar-server` com e sem acesso a `~/.hangar/memory`). A outra máquina manda um lote
+por vínculo a cada volta, com ou sem mudança, e todo lote recebido acordava o índice por significado, que relê todos os
+projetos: 85 passes por 49 projetos em 200 s, quando a volta normal de 30 s daria uns 7. Cada passe toma o
+`access.lock`. Agora só acorda o lote que traz mudança (`Batch::has_changes`); o que mudar sem vir no
+lote (nota editada à mão, conflito que o lote vazio resolve) espera a volta de 30 s ou, em projeto com envio em espera
+depois de falha, o fim dessa espera (5 min a 6 h); até lá a busca dele segue por texto. Ganho estimado, não medido: 10 a 20 pontos de um núcleo e ~90% menos passes.
+
+## Trava da memória e troca de conta (24/12/2026)
+
+Uma sessão que bateu no limite levou 2 min 24 s para trocar de conta, com o Claude novo de pé em 3 s; três trocas
+manuais levaram 34, 51 e 92 s, e uma busca na memória, 114 s. O `lslocks` mostrava até 11 threads à espera do
+`access.lock`, com o `store.lock` de um projeto de 11,7 mil notas tomado e uma thread em 95% de CPU, lendo 540 MB/s.
+
+Causa: cada nota lida consulta três vezes as referências dela, e cada consulta relia e interpretava o
+`.git/packed-refs` inteiro (1,46 MB naquele projeto, criado pelo `git gc` automático na véspera). A cada nota
+gravada, o índice por significado relê o projeto todo: 51 GB por passada, com as duas travas tomadas. A réplica
+fazia o mesmo na primeira abertura depois de cada partida. A reabertura da sessão termina em `privacy::bind`, que
+usava a mesma trava global.
+
+Num acervo sintético de 12 mil notas e 1,5 MB de `packed-refs` (compilação otimizada), antes e depois de guardar o
+arquivo interpretado: primeira indexação 61,8 s e 0,68 s; indexação depois de uma gravação 71,5 s e 0,42 s; primeira
+réplica depois de abrir 117,4 s e 0,52 s. Gravar uma nota ficou igual (0,31 e 0,34 s): o catálogo da pasta é refeito
+lendo todas.
+
+Limites: a gravação das ações do Sonho ainda segura o `access.lock` pela soma das notas alteradas, e a busca de um
+agente continua esperando a gravação em curso de outro projeto.
 
 ## Captura enxuta e faxina do Sonho (21/12/2026)
 
@@ -1861,7 +2049,7 @@ testes ficam com o CI do PR, por ordem do dono.
 ## Crates do número de agente (20/12/2026)
 
 - `hangar-zap` (cliente, ouvinte, instalação, rotas `/api/zap*` e ponte de áudio) nasce sobre o `hangar-core` e o
-  `hangar-managed-binary`; o servidor só liga as rotas e o ouvinte ao despachante (`assistant/zap.rs`,
+  `hangar-managed-binary`; o servidor só liga as rotas e o ouvinte ao despachante (`hangar-assistant-service`,
   `zap_update.rs`).
 - `hangar-agy-mic` é folha só com `tokio`: o protocolo `JETSKI-AUDIO/1` do microfone falso do `agy`, que a Google não
   documenta, testado com os quadros gravados no piloto (`tests/fixtures/`).
@@ -4269,7 +4457,7 @@ tinha a TypeSafe fixa.
   do Jev no nativo), `destinoDoJev` do `shell/jev_objetivo.cjs` (só o CLI fora de sessão),
   `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração
   vermelha do `orq advance`, ver 01/12 abaixo; a cópia do `orq.py` saiu com ele) e `jev_destination` de
-  `crates/hangar-server/src/runtime/codex_launch.rs`, chamada pelo `jev_env` (11/10/2026: o Rust monta o ambiente do Codex
+  `crates/hangar-runtime/src/runtime/codex_launch.rs`, chamada pelo `jev_env` (11/10/2026: o Rust monta o ambiente do Codex
   que ele lança e relança, e o `hangar-server` não tinha leitor do Jev; o `env_jev` do Python foi
   portado, nunca copiado do processo que morre). OpenRouter quando o
   endereço é dele ou, sem endereço, quando a chave começa com `sk-or-`. Padrões: TypeSafe
@@ -5109,6 +5297,16 @@ responde. No nativo, o que o Connect recusa (bilhete de página, pareamento, tok
 pergunta ao salvo na hora quando a decisão não o perguntou, uma vez por decisão; o botão "Abrir no
 navegador" aparece enquanto essa pergunta não foi feita, e sem resposta a recusa aparece como antes.
 
+**A procura do Tailscale recua (25/12/2026).** O app pergunta pelo Tailscale a cada ping da lista (8 s), com o "não achei"
+guardado por 30 s fixos: iPhone sem Tailscale sondava as quatro máquinas o dia inteiro. No diário do servidor de 24/12/2026,
+3.765 das 6.858 linhas (45%, 1,18 de 2,65 MB) eram `machines.request_failed`, e 3.296 delas sondas a `*.ts.net`; cada volta
+pede também um `/api/alcance`, que roda o `tailscale status` no servidor. A mesma sequência de horários com a espera
+crescente, zerada a cada silêncio de mais de 45 s, dá cerca de 1.180 sondas (64% a menos). A espera volta a 30 s em
+`esquecerRota`, que já roda na queda da conexão e na ida ao segundo plano: quem sai do app para ligar o Tailscale não espera
+os 30 min. Ela volta a 30 s, e não a zero, para a conexão que cai e volta não sondar a cada queda. Todo "não achei"
+conta, inclusive servidor sem Tailscale e `/api/alcance` que falhou, porque a pergunta também custa ao servidor. Custo:
+Tailscale ligado no aparelho ou no servidor com o app aberto e a conexão de pé só é achado na sonda seguinte, em até 30 min.
+
 `baseUrl` segue sendo a identidade (dedupe, sincronização, agrupamento, diário, endereço mandado
 ao par). Chamada nova sai por `baseOf(s)` ou pelo `getBaseUrl` do `ApiEnv`; `s.baseUrl` cru numa
 URL de chamada ignora a rede local sem erro nenhum.
@@ -5643,10 +5841,9 @@ coleção inteira. No Linux/glibc, `tune_allocator` fixa o limite de devolução
 da coleta; o exemplo usa o mesmo ajuste do servidor. Não houve mudança de tarifa, corte de
 dados ou normalização de saída para atingir as metas.
 
-Reprodução, da raiz: `cd backend && uv run python ../scripts/comparar-custos.py --snapshot
---profile --incremental --diagnose`. O build release precede a captura; `--binary` permite um
-executável previamente congelado, com conferência opcional por `--binary-sha256`. O modo de
-snapshot depende de `bwrap` no Linux e não altera serviços ou configuração da máquina.
+A comparação não se reproduz mais: `scripts/comparar-custos.py` saiu com o leitor Python em
+`0626ed24c`, e o exemplo `crates/hangar-server/examples/custos.rs` saiu depois. O último commit com
+os dois é o pai de `0626ed24c`.
 
 ### Visão resumida da tela inicial (`?view=summary`)
 
@@ -6351,8 +6548,8 @@ credenciais antigas de LLM. `harness` usa a conta da conversa de destino, com mo
 separado para Claude e Codex; `external_api` usa somente endpoint, chave e modelo próprios.
 Transcrição, narração e organização continuam capacidades separadas.
 
-O organizador, os prompts, as travas de conteúdo e os produtores de catálogo Claude/Codex moram em
-`crates/hangar-server/src/dictation/`. A porta privada recebe JSON autenticado, com limite de corpo;
+O organizador, os prompts e as travas de conteúdo moram em `crates/hangar-server/src/dictation/`, e os
+produtores de catálogo Claude/Codex em `crates/hangar-accounts-service/src/dictation/`. A porta privada recebe JSON autenticado, com limite de corpo;
 o protocolo interno passou a 52 nos dois lados. Python conserva autenticação, upload, configuração
 e transporte. Saíram o motor de ditado de `narrar.py` e a reserva `_via_claude`, inclusive do cliente
 externo compartilhado; narração, sugestão e tradução continuam usando esse cliente sem reserva.
@@ -7428,7 +7625,7 @@ repete os hooks de SessionStart da conta.
 Antes, cada conversa aberta de Claude ou Codex tinha no Python um `stats_pump` relendo o transcript
 a cada 1 s pela conexão interna, e a medida exata ia e voltava: o ator do Rust a publicava em
 `/runtime/events`, o `live_rate` do Python a guardava por nome, e o hub sobrepunha a do plugin. Agora
-o `crates/hangar-server/src/stats.rs` dobra o mesmo arquivo (porte das contas de Claude e Codex do
+o `crates/hangar-runtime/src/stats.rs` dobra o mesmo arquivo (porte das contas de Claude e Codex do
 `stats.py`), um produtor por ligação do hub, acordado pelo observador do arquivo e por um tique de
 1 s (a medida exata chega fora do arquivo). Os acumuladores são compartilhados por (provider,
 caminho), com os 16 soltos mais recentes guardados para a reabertura. A medida exata (plugin e canal
@@ -8062,6 +8259,12 @@ HTTP, autorização, estado do cofre e formato do `vault.bin` continuam no servi
 foi movido sem alterações: atributos Linux, nomes de credenciais Windows, prazos e fila preservados.
 Os testes do Credential Manager acompanham a implementação; os testes do cofre continuam no consumidor.
 
+**Extração do cofre (24/12/2026).** O resto do cofre (rotas, autorização, pedidos, cópia diária, formato do
+`vault.bin` e uso pelo agente) saiu do servidor para o crate `hangar-vault`, sobre o `hangar-vault-keys`, sem
+mudança de comportamento. O servidor o reexporta em `vault`, monta o `Service` na hora (`AppState::vault_service`) e
+implementa o `Host` em `vault_host.rs`: lista de sessões, ambiente refeito pelo lançador e aviso no celular. O
+`OPTIONS` das rotas continua sendo do servidor.
+
 **`vault_fill`: o que a árvore de acessibilidade mostra. Medição (30/10/2026, Chromium 149.0.7827.55
 do Playwright, sem janela, perfil temporário):** página com um `input type=text` e dois
 `type=password` (um vazio, um com `value` no HTML); `Input.insertText` em cada um com o foco nele;
@@ -8105,6 +8308,10 @@ contas, com duas tabelas FTS5: trigram (pedaço de palavra, acento e caixa ignor
 (palavra inteira). A passada é disparada pelo observador de arquivos (500 ms de calma), não por
 relógio; a primeira roda 90 s depois da subida. O id de cada trecho sai do mesmo filtro de reescrita
 do histórico, então todo trecho abre no contexto.
+
+O índice, a varredura e as rotas moram no crate `hangar-search`; o que é do servidor (registros de transferência,
+convidado, lista de sessões, `claude -p`) entra pelos traits de `hangar-search/src/host.rs`, implementados em
+`hangar-server/src/search_host.rs`.
 
 Ordem: conversas com todos os termos como palavra inteira primeiro, por recência, depois as só de
 pedaço (`whole` no trecho). Sem isso, buscar "tour" listava dez conversas com "estoura" à frente da
@@ -8307,6 +8514,128 @@ um crate sozinho guarda outra cópia das dependências no `target`). A divisão 
 `runtime`/`accounts`/`list` pode exigir descer bastante coisa antes, ou uma trait no core; o plano
 da divisão mostra como cada caso foi resolvido. A estimativa de memória depois da divisão está no
 plano; o pico medido do `hangar-server` é de 8,54 GB.
+
+### Recursos que saíram do servidor (24/12/2026)
+
+**Regra.** O recurso fala com o servidor por um trait `Host` dele (`src/host.rs`), que o servidor implementa num arquivo
+`<recurso>_host.rs`. O estado é montado na hora a partir do `AppState`, porque os testes trocam os campos depois de
+criá-lo. O módulo antigo continua valendo por reexportação. O nome do crate ou do `_host` entra em `WARN_MODULES`; o
+`warn_module` tira `_service` e `_host`, e o aviso segue contado com o nome de antes.
+
+| Crate | Linhas, com testes | O que levou |
+|---|---|---|
+| `hangar-memory-service` | 30.225 | memória, Sonho e chaves de API |
+| `hangar-integrations-service` | 7.186 | integrações e as chamadas conferidas do MCP |
+| `hangar-search` | 6.923 | busca, Perguntar e Arquivo |
+| `hangar-central` | 5.636 | widgets da Central; sem `Host`, os repositórios recentes entram por `RepoPathsFn` |
+| `hangar-assistant-service` | 4.971 | rodada, liga-sozinho, acompanhamento e zap do Assistente |
+| `hangar-vault` | 4.642 | cofre de senhas |
+| `hangar-claude-p` | 526 | `claude -p` avulso e a trava de renovação do token |
+
+**Marcas que o núcleo usa (24/12/2026).** Duas partes sem `AppState` desceram para o `runtime`, a lista e as contas poderem
+sair depois:
+
+- `hangar-telemetry-marks`: o motor desta vida (`installed`), o relógio de velocidade, as falhas de saúde e as entradas do
+  terminal. O estado global existe só nele; o servidor o liga uma vez em `telemetry_hooks::spawn` e responde pelo `Host`.
+  `telemetry_hooks` segue reexportando tudo.
+- `hangar-limit-switch`: as contas gastas do `limit-spent.json`, a leitura do aviso no fim do transcript e o alias do Kimi.
+  O vigia da troca e as rotas ficaram no servidor.
+
+O crate de um recurso inteiro (`hangar-central`, `hangar-vault`) escreve com o próprio nome: `warn_module` tira o prefixo, e a
+contagem segue no mesmo módulo. O aviso que foi para um crate de outro nome (`hangar-limit-switch`,
+`hangar-telemetry-marks`) mantém o `target` antigo, escrito na chamada, porque ali o módulo mudaria.
+
+`crates/hangar-server/src` foi de 374.799 para 321.965 linhas. O `cargo check -p hangar-server`, uma rodada de cada
+lado na mesma máquina, foi de 1 min 26 s e 6,55 GB de pico para 1 min 2 s e 5,71 GB; a primeira rodada compilou também
+parte dos crates de baixo, então a diferença de tempo não é só da divisão.
+
+**Colunas do tmux pedem idioma UTF-8 (24/12/2026).** Sem `UTF-8` em `LC_ALL`, `LC_CTYPE` ou `LANG`, o tmux (visto no 3.4 e no
+3.8a) escreve `_` no lugar da tabulação, e quem separa as colunas por ela não acha nada. `hangar-terminal-pty` chama o tmux com
+`-u`, como o controle do terminal já fazia. Para os outros leitores (lista de sessões, envio, religação), o servidor garante o
+idioma ao subir: `hangar_boot::locale` põe `LC_CTYPE` (ou `LC_ALL`, se for ela que vence) quando nenhuma das três traz UTF-8.
+Teste que fala com o tmux de verdade usa `-u`, porque não passa pela partida.
+
+**A base da sessão (24/12/2026).** `hangar-session-base` (30.007 linhas, com testes) leva o que a lista, as contas e o
+`runtime` usam em comum: processos e panes, a descoberta e os fatos da lista, os sidecars, o registro da abertura, o cano, a
+captura da tela e a entrada do terminal. Os módulos mantêm o nome, e o servidor os reexporta no mesmo caminho.
+
+- O único trait é o `PaneRuntime` (`list/classify.rs`), os cinco pontos em que a classificação dos panes pergunta ao
+  `RuntimeRegistry`. O `hangar-runtime` o implementa em `runtime/pane_runtime.rs`.
+- Apagar o registro de uma sessão é `session_open::remove_record`, no `hangar-runtime`: além do arquivo, ele esquece a descrição e
+  a sugestão de nome. O `record::remove` do crate só apaga o arquivo.
+- O `warn_module` conta o aviso pelo módulo de dentro (`hangar_session_base::list::procs` → `list`), como no servidor.
+- Ficaram fora dela `state/facts.rs`, que recebe o `RuntimeRegistry`, e o resto de `runtime/close_name.rs`, que fala com o
+  gateway e o terminal do Codex: os dois estão no `hangar-runtime`.
+
+**As contas (24/12/2026).** `hangar-accounts-service` (26.674 linhas de Rust, com testes) leva `accounts/` (login, renovação,
+cota, travas, uso e a janela do login), `engines/`, os catálogos e a troca de modelo de `provider_models/`, a descoberta dos
+agentes e, do ditado, o catálogo, o contexto e o processo da CLI, que as contas também usam. Os módulos mantêm o nome, e o
+servidor os reexporta no mesmo caminho.
+
+- O que as contas perguntam às sessões vivas passa pelo trait `AccountRuntime` (`accounts/runtime.rs`), que o `hangar-runtime`
+  implementa em `runtime/account_runtime.rs`. Sem quem responda, os fatos de uso saem incompletos: nunca provam que a conta
+  está livre.
+- Ficaram no servidor as rotas (`accounts/*_routes.rs`, `accounts/http.rs`, `engines/routes.rs`, `engines/model_http.rs`,
+  `provider_models/routes.rs`), `accounts/release.rs`, que encerra sessões, a instalação do CLIProxy, o OpenCode de
+  `provider_models/`. A implementação de `CodexSetup` foi depois para o `hangar-harness-setup`.
+- As travas, os caches e as recusas em memória (`static`) existem só nesse crate. Módulo de conta novo entra nele, nunca numa
+  cópia no servidor.
+- O `warn_module` conta o aviso pelo módulo de dentro (`hangar_accounts_service::engines::store` → `engines`).
+
+**O preparo dos agentes (24/12/2026).** `hangar-harness-setup` (18.670 linhas de Rust, com testes) leva `harness_setup/`
+(hooks, skills, instruções, barra, saúde, conserto e instalação dos harnesses), `codex_setup/` (a integração do Codex e o preparo das
+contas dele), `config_sync/` (o `RuntimeConfig` e a configuração compartilhada), a chave do CLIProxy e a escolha do Ardia. Os módulos
+mantêm o nome, e o servidor os reexporta no mesmo caminho.
+
+- As sessões vivas respondem pelo `AccountRuntime` das contas. O `RuntimeConfig` lê o servidor pelo trait `SettingsSource`
+  (`config_sync/runtime.rs`), com o ambiente das contas e os ajustes da subida; `RuntimeConfig::from_state(&st)` continua valendo.
+- Ficaram no servidor as rotas (`harness_setup/{http,routing}.rs`, `codex_setup/{options_http,personal_hooks_http}.rs`,
+  `config_sync/{http,apply_http,runtime_http}.rs`), o serviço único do Codex preso ao `AppState` (`codex_setup/service_binding.rs`) e o
+  pós-aplicar com a publicação do plugin (`config_sync/state.rs`).
+- As travas, os caches e a vez das escritas (`static`) existem só nesse crate: escritor novo de `settings.json`, `hooks.json` ou
+  `runtime-config.json` entra nele, nunca numa cópia no servidor.
+- Desceram junto o executor de comandos com prazo (`hangar_session_base::update::process`), o limpador do relatório
+  (`hangar_core::scrub`), a divisão da linha de comando (`hangar_core::command_line`) e o destino do Jev (`hangar_core::llm_url`), que o
+  `hangar-voice` reexporta: depender dele traria o WebRTC para o preparo.
+- O `warn_module` conta o aviso pelo módulo de dentro (`hangar_harness_setup::config_sync::jev_startup` → `config_sync`).
+
+**O corte do runtime (24/12/2026).** Antes de sair do servidor, `runtime/`, `state/`, `list/`, a abertura (`session_open/open.rs` e
+os planos de cada agente), `side.rs`, a fila e os custos ao vivo passaram a citar só crates já extraídos e uns aos outros.
+
+- O que só o servidor tem chega por quatro traits, implementados em `runtime_host.rs`: `OpenPanels` (painel de terminal
+  aberto), `ListShares` (convites e pares), `ScheduledRows` (marca de tarefa agendada) e `AgentPrep` (hooks, regras e skills
+  dos agentes). Sem quem responda, a lista não marca nada, a tecla de permissão é recusada e a troca para o
+  Antigravity pula o preparo com aviso.
+- Os convidados não viraram trait: `login_guests/store.rs` desceu inteiro. Um trait sem ligação mostraria a sessão escondida.
+- Leitura de disco que a lista ou o runtime usa fica num arquivo sem `AppState` dentro do módulo dela
+  (`session_description/index.rs`, `owner_ask/store.rs`, `subagents/read.rs`), com o `static` dela; as rotas ficam no pai, no
+  servidor. O aviso segue contado no mesmo módulo.
+- Chaveiro, etiquetas, avisos ignorados e filhas escondidas são do `ListHub`, que os publica; o `ListBridge` não os guarda.
+
+**O runtime (25/12/2026).** `hangar-runtime` (cerca de 81 mil linhas de Rust, com testes) leva os atores e a posse da escrita do terminal
+(`runtime/`), o estado ao vivo (`state/`), a lista (`list/`), o hub do SSE do chat (`side.rs`), a fila na tela, o acompanhamento e os
+custos dos transcripts, a abertura até o cano ou o terminal (`session_open/`) e os arquivos sem `AppState` que eles leem. Os
+módulos mantêm o nome, e o servidor os reexporta no mesmo caminho. `crates/hangar-server/src` ficou com cerca de 169 mil linhas.
+
+- Ficaram no servidor `list/hub.rs`, `list/pair_levels.rs` e `state/pane.rs`, que dependem das rotas e dos convites, as
+  implementações dos quatro traits em `runtime_host.rs` e, da abertura, a rota, a CLI, o vínculo com a criadora, a volta
+  depois de reinício (`restore.rs`, `legacy_restore.rs`, `fallen.rs`), o Arquivo, o bastão e o terminal do OpenCode. O spec, a
+  conversa e o modo de permissão com que a caída reabre são de `session_open/restore_spec.rs`, no crate.
+- A decisão de quem atende uma escrita é `session_write/route.rs`, no crate: porta, entrada no registro e tabela, sem
+  responder HTTP. A medida de contexto do plugin é `plugin/context.rs`. As rotas dos dois ficam no servidor.
+- Os índices, os caches e as travas em memória (`static`) existem só nesse crate. Módulo de sessão novo que não usa o
+  `AppState` entra nele, nunca numa cópia no servidor.
+- A feature `test-support`, ligada só nos testes do servidor, abre o diário lido no teste (`diag::test_support`), a época da
+  lista, o localizador fixo, o relógio e a contagem das reservas, o prazo da reconciliação e o registro que falha.
+- `session_open/cases.rs` fica no servidor e é incluído pelo caminho nos testes do `hangar-runtime` e do
+  `hangar-terminal-launch`; o `SHARED_FIXTURES` do `gate-areas.py` roda os dois quando ele muda.
+- O `rustc` dele entra na mesma fila do `hangar_server` em `scripts/cargo-worktree-rustc`: dois desses juntos esgotam a memória.
+- O `warn_module` conta o aviso pelo módulo de dentro (`hangar_runtime::list::bridge` → `list`).
+
+No Assistente ficou no servidor a ponte com as tools (`mcp.rs`, `http.rs`) e a ligação por voz (`call/`). Do nó que todos os
+recursos usavam, ainda moram no servidor as rotas de `session_write/` e de `session_open/`.
+
+`members` do `crates/Cargo.toml` tem um crate por linha: numa linha só, dois PRs com crate novo sempre conflitavam.
 
 ## Prévia de porta pelo Connect: a 8769 é um listener próprio, fora de `hangar_auth` (07/11/2026)
 
@@ -9529,7 +9858,8 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   falharam a do valor explícito, a do MCP, a do CLI e a do desktop; a da tabela pega o campo novo
   que entrar no pedido sem entrar nela.
 - **Mesma regra nos outros clientes.** O desktop deixou de lembrar o último modelo, e o Expo o
-  provedor, modelo, esforço, modo e contas; tarefa agendada nova guarda só o que a pessoa escolheu.
+  provedor, modelo, esforço, modo e contas; tarefa agendada nova guarda o agente mostrado e, do resto, só o que a pessoa escolheu
+  ([agente da tarefa](#tarefas-agendadas-o-agente-é-decidido-na-criação-25122026)).
   O `hangar-send --new` não escolhe mais o provedor omitido. O `--jev` do `orq` fica: é escolha do
   fluxo para os papéis dele.
 
@@ -9829,6 +10159,36 @@ recriar a sessão. As regras de agora:
   sessão inexistente continua 404 `scheduled_session_missing`. O `write_bound_input` segue estrito
   (`scheduled_session_changed`) para quem o usa com vínculo fixo, como o aviso da missão.
 
+## Tarefas agendadas: o agente é decidido na criação (25/12/2026)
+
+Uma tarefa diária criada por uma sessão Claude em 02/12 só com `cwd` rodou no OpenCode em 25/12 às 04:00, com modelo
+pago por chave: US$ 24,89 em 446 chamadas, até o limite de gasto da chave. A tarefa não tinha mudado. Sem agente gravado,
+cada execução perguntava o padrão do servidor, que é o `last_session_provider`, trocado por qualquer sessão aberta no app.
+
+- **Quem grava decide.** `settle_agent` (`scheduled_tasks.rs`) preenche `launch.provider` na criação e na troca de destino:
+  o do pedido, senão o da sessão que pede (com o motor dela), senão o `task_provider`: o Claude, e só com ele comprovadamente
+  deslogado, ausente ou logado só por chave, o Codex com conta de assinatura. Login ilegível não tira o Claude, e motor configurado
+  não conta como login. Nunca o último usado nem um cobrável por chave: sem opção de assinatura, 409 `scheduled_agent_required`.
+  Só na máquina sem Claude nem Codex o padrão é o Kimi ou o Antigravity instalado; o convidado só conta com a conta Codex padrão.
+  Sessão que pede e não é achada também é recusada, não cai no padrão. A conta (Claude ou Codex) da sessão não é herdada: a
+  abertura escolhe a que tem cota. Pedido de sessão com `model` ou `effort` sem agente volta 400
+  `scheduled_model_without_agent`, porque o modelo é de um agente só.
+- **As telas mostram e gravam o mesmo agente**: `task_default` do `GET /api/providers`. Servidor antigo não manda o campo, e vale o
+  Claude; servidor novo sem nenhum marcado, ou lista que falhou, não grava agente: o servidor decide ou manda escolher.
+- **Tarefa antiga sem agente** usa o `task_provider` na execução, sem regravar, porque a execução nunca muda a tarefa; na edição,
+  ganha o agente. A que só tem opção exclusiva (`codex_account`, `engine`…) já sai do `GET` com o agente dito.
+- **Sessão não agenda gasto por chave sozinha.** A tool e o `hangar-send --tasks` mandam `creator`; com ele, OpenCode, Pi, omp,
+  Claude com motor e Claude ou Codex logado por chave voltam 409 até vir `confirm_paid: true`. Vale também para destino Sessão, e
+  para religar ou mudar o horário de uma tarefa já gravada. O login por chave do Claude é o `authMethod` do `claude auth status`
+  (2.1.358: `api_key`, `api_key_helper` e `third_party`; `claude.ai` e `oauth_token` são assinatura). Sem conta escolhida, decide a
+  conta de partida da abertura (a padrão ou, com ela deslogada, a primeira conectada): ela só sai dali para uma de cota lida, que a
+  conta por chave não tem. Destino Sessão renomeado ou encerrado é conferido pelo registro da chave que a execução segue. A sessão herda a `ANTHROPIC_API_KEY` do servidor, que a
+  consulta do login não vê: com ela definida, o Claude conta como por chave. O Codex com provedor próprio no `config.toml` responde
+  sem conta e com `requiresOpenaiAuth: false`, e também conta. O servidor não sabe se a chave é de um plano, então pergunta na
+  dúvida, inclusive com o login ilegível, salvo o Claude com token de assinatura gravado. O `hangar-send` sem identidade certa
+  manda `creator` nulo, que cobra a confirmação do mesmo jeito. O Kimi fica de fora: o uso medido aqui é o do
+  plano Kimi Code, e a chave avulsa no `config.toml` dele não é detectada. Pelo app não há pergunta: a pessoa escolheu o agente.
+
 ## Tarefas agendadas do convidado com login (30/11/2026)
 
 O convidado com login (`login_guests`) usa as tarefas agendadas, mas só as dele.
@@ -9948,6 +10308,12 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   branch em andamento pode ainda não ter a novidade, o `CLIENT_API` ou a marca de escape que um commit seguinte
   traz, e a descrição nem existe no push. **Por quê:** as travas só rodavam juntas no CI, e o autor descobria a
   falha depois do PR aberto; no Codex, no Antigravity ou à mão nada as rodava antes.
+- **O hook só abre o Node em comando do `gh` (25/12/2026).** Ele rodava em todo Bash: 116.005 vezes num mês,
+  32 ms cada, com 5% dos comandos citando o `gh`. O `"if": "Bash(gh *)"` do `.claude/settings.json` olha cada
+  parte do comando composto e tira o `VAR=valor` da frente, então `cd x && gh pr create` continua passando pelo
+  hook; comando que o Claude Code não consegue separar roda o hook. Não use `Bash(gh pr create *)`: padrão com mais
+  que o nome do comando dispara em todo `$()` e `$VAR`. Escapam `env … gh`, `sudo gh` e o comando composto nas
+  versões 2.1.85 a 2.1.88; antes da 2.1.85 o campo é ignorado e o hook roda em tudo. Quem barra segue sendo o portão.
 - **Seção acrescentada depois.** O `pr-description.yml` roda quando a descrição muda e reexecuta só o job
   `description` do último run do Portão no mesmo commit, só quando o resultado dele não bate mais com a descrição
   atual (o CodeRabbit regrava o resumo na descrição a cada revisão); o `merge-gate` reexecuta junto, por depender dele, e os
@@ -9960,8 +10326,8 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   não tem o job no run e precisa de um push.
 - **Quem mescla corrige (06/12/2026).** A rodada do dono corrige na branch do PR o que achar com razão
   (conversa do CodeRabbit, CI que falha por causa do PR, conflito com a `main`), publica e mescla. Só decisão
-  de produto ou de rumo vira comentário para o autor; mudança de regra listada em `## Regras alteradas` continua
-  subindo ao dono. A regra anterior está em [superado.md](superado.md#quem-mescla-não-muda-código-0412-a-06122026).
+  de produto ou de rumo vira comentário para o autor; mudança de regra listada em `## Regras alteradas` vai
+  no relato final, sem segurar o merge (24/12/2026). A regra anterior está em [superado.md](superado.md#quem-mescla-não-muda-código-0412-a-06122026).
 - **Por quê (revisão local do autor):** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
   sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
   frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
@@ -9969,10 +10335,21 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
 - **Mescla quem tem escrita (23/12/2026).** A `main` não exige aprovação (`required_approving_review_count: 0`), então
   a `pr-review-auto` mescla com permissão `WRITE`, `MAINTAIN` ou `ADMIN`, sem `--admin`. Antes ela só mesclava com
   `ADMIN` e, nas outras contas, dizia que o PR pronto esperava um administrador.
-  PR com regra em `## Regras alteradas` espera o OK da pessoa antes do merge, em qualquer permissão.
+  PR com regra em `## Regras alteradas` também mescla sem perguntar (24/12/2026, pedido do dono): o relato final diz
+  qual regra mudou. A espera anterior está em [superado.md](superado.md#ok-da-pessoa-para-pr-que-muda-regra-06-a-24122026).
 - **CodeRabbit sem cota (06/12/2026).** Check NEUTRAL por falta de cota não segura o merge: a revisão local do head
   vale no lugar dele, sem esperar a cota voltar. A espera anterior está em
   [superado.md](superado.md#espera-pela-cota-do-coderabbit-05-a-06122026).
+- **CodeRabbit que pula PR grande (24/12/2026).** Acima de 100 arquivos ele conclui em SKIPPED e não volta: vale a revisão
+  local do head, como no filtro de caminho. O #1207 nunca ficou `ready`, mesmo verde e revisado, porque a `pr_watch.py` só
+  conhecia o filtro. O motivo é lido no título do check ("N files exceed the limit of 100", "No files to review"): o aviso
+  no comentário some quando o CodeRabbit o reescreve, quatro minutos depois no #1207.
+- **A vigia libera na consulta em que o PR fica verde (25/12/2026).** Os 90 s sem novidade contam da última thread, revisão,
+  comentário, falha ou commit, não do último check verde: em 128 casos o `ready` saía com mediana de 127 s de atraso. A
+  consulta é a cada 20 s (2 pontos GraphQL cada, 360 por hora por PR, de 5.000). `ready` exige `merge-gate` e `ci-gate`
+  em SUCCESS: eles só nascem quando os jobs anteriores acabam, e a proteção da `main` não os exige. Os dois rodam em todo
+  PR, inclusive só de documentação; onde não nascem (`[skip ci]`, run de fork esperando aprovação, repositório sem os
+  workflows), a vigia avisa `checks_missing` em 10 min, em vez de esperar calada.
 - **Por quê (quem mescla corrige):** com o achado virando comentário, PRs prontos ficavam parados de madrugada
   esperando o autor responder a achado que o revisor podia corrigir.
 
@@ -10410,7 +10787,7 @@ Antes, a sessão coordenadora recebia retornos das filhas ligadas como mensagens
 
 Decisão aprovada pelo dono (revisada em 2 rodadas adversariais):
 - **Flag de Beta em arquivo próprio (`~/.hangar/coordination-beta.json`, `GET`/`PUT /api/coordination/beta`):** fora do `session-options.json` (que usa `deny_unknown_fields`), mantendo compatibilidade de rollback com versões anteriores do servidor; desligado por padrão.
-- **Protocolo e enriquecimento na máquina do pai (`hangar-delegation::coord_marker`, `groups::coord_parent`, atualizado em 21/12/2026):** retornos automáticos da filha levam canal `[filha]` (`[de: <filha>] [filha]`) e recados diretos via `send`/`hangar-send` de filha ligada (local via `rows` ou local/remota via `linked_children` do sidecar do pai em `st.groups`) são promovidos ao canal `[filha-recado]` na máquina do pai (regido pelo Beta do pai, cobrindo MCP e CLI sem depender do Beta da filha); ambos recebem a injeção única das regras (fora de grupos `orq`, ensinando `[coord-interno]` e `[coord-update]`) e o rodapé honesto das filhas ainda ativas localmente (`ativas aqui`). `hangar-send::same_message` normaliza `[filha]`/`[filha-recado]` e o rodapé final para preservar `check_arrival`. Coordenadora aninhada devolve `Refusal::InternalTurn` sem gravar `returned_key` quando o turno termina em `[coord-interno]` ou `[coord-update]`.
+- **Protocolo e enriquecimento na máquina do pai (`hangar-delegation::coord_marker`, `groups::coord_parent`, atualizado em 21/12/2026):** retornos automáticos da filha levam canal `[filha]` (`[de: <filha>] [filha]`) e recados diretos via `send`/`hangar-send` de filha ligada (local via `rows` ou local/remota via `linked_children` do sidecar do pai em `st.groups`) são promovidos ao canal `[filha-recado]` na máquina do pai (regido pelo Beta do pai, cobrindo MCP e CLI sem depender do Beta da filha); ambos recebem a injeção única das regras (fora de grupos `orq`, ensinando `[coord-interno]` e `[coord-update]`) e o rodapé honesto das filhas ainda ativas localmente (`ativas aqui`). `hangar-send::same_message` normaliza `[filha]`/`[filha-recado]` e o rodapé final para preservar `check_arrival`. Coordenadora aninhada devolve `Refusal::InternalTurn` sem gravar `returned_key` quando o turno termina em `[coord-interno]` ou `[coord-update]` e não encobre resposta que falte voltar ([desde 25/12/2026](#espera-que-ninguém-acordava-25122026)).
 - **Supressão de push sem matar o "Terminou" final (`push/watch.rs` e `push/watch/finished.rs`):** suprime apenas quando a última resposta começa com `[coord-interno]` ou `[coord-update]` (nunca só porque há filhas ativas, preservando respostas diretas ao dono), **antes** de consumir a série, e grava `coord_suppressed` em `push-watch.json` para liberar o piso de 45 s na entrega final seguinte mesmo após `SERIES_GAP` ou reinício.
 - **Gate mecânico no hook `Stop` (`hangar-delegation::verification`):** cobre Claude Code (`state-hook`), Codex (`coord-stop-hook` em `codex_hooks.rs`) e Antigravity (`agy-state-hook`). Só bloqueia uma vez por turno (com trava anti-loop + `stop_hook_active`) quando há afirmação técnica no retorno `[filha]` ou recado `[filha-recado]` e a coordenadora encerra sem `[coord-interno]`, sem corrigir a filha, sem perguntar ao dono e sem nenhuma verificação local real (excluindo `session_read`, `child_status`, `sessions` e `Bash` rodando `hangar-send`).
 - **Só a coordenadora avisa o dono (22/12/2026):** com o Beta ligado, a filha ligada cuja resposta volta sozinha (`link_return::returnable`)
@@ -10469,6 +10846,7 @@ por pedido de outra pessoa. A resposta ficou na filha, sem aviso nem linha no di
 - **Resposta que não volta vai ao diário** (`rust.link_return_kept`, com o motivo).
 - **Vigia da mãe parada** (`groups/idle_parent.rs`, só com a "Nova coordenação"): um `[painel: espera]` quando a última resposta dela é
   `[coord-interno]` ou `[coord-update]` e ela e todas as filhas estão paradas há 5 min. Uma vez por parada, até chegar outra mensagem.
+  Desde 25/12/2026 vale também sem a marca, em 30 min ([motivo](#espera-que-ninguém-acordava-25122026)).
 - **Quem diz que nada roda é o processo ou o motor, nunca o texto da sessão.** Com terminal, os comandos vivos do agente
   (`shells_of`); sem terminal, `park_idle_s`. Em 109 avisos de um vigia que olhava só o estado, a maioria dos conferidos era filha esperando
   subagente ou comando em segundo plano. Sem prova, não avisa: ficam de fora filha de outra máquina, Codex, Windows e
@@ -10476,9 +10854,42 @@ por pedido de outra pessoa. A resposta ficou na filha, sem aviso nem linha no di
 - **MR ou PR vem do provedor** (`hangar_reviews::latest`, pela branch da pasta de cada sessão): aberto, a espera é legítima; com conflito
   ou pipeline vermelha, avisa e diz qual; mesclado, "aguardo a revisão" só vale se a frase citar outro
   número ou outra branch. Sem revisão na branch, sem login ou build de serviço
-  que o Hangar não lê, vale o que a sessão escreveu. É a última conferência, e com espera legítima só se repete em 5 min.
+  que o Hangar não lê, vale o que a sessão escreveu. É a última conferência, e com espera legítima só se repete em 5 min. Isso vale até
+  os 30 min; depois, a vigia avisa mesmo assim.
 - **Não avisa** com pergunta ou pedido ao dono aberto, nem com pedido que ele dispensou no X, limite de uso ou loop em curso.
 - **Não notifica o dono.** Se a mãe concluir que depende dele, chama `notify_owner`, que só marca a lista.
+
+## Espera que ninguém acordava (25/12/2026)
+
+Uma coordenadora ficou parada das 06:10 às 08:58, uma hora depois de a filha entregar, até o dono cobrar. Houve dois furos.
+
+- **A entrega se perdeu atrás de um turno interno.** A filha deu a resposta final às 07:55:16. Às 07:55:24, antes dos 20 s do `SETTLE`,
+  a vigia de build dela abriu outro turno, que acabou em `[coord-interno]`. O retorno só olhava a última fala e registrou
+  `link_return_internal_turn`. Agora, com a última fala interna, `link_return::covered` volta até o aviso de tarefa ou de plugin que
+  acordou a filha e devolve a resposta final de antes, se for do mesmo pedido e ainda não tiver voltado. De 22 a 25/12, 3 de 1.041
+  respostas finais longas foram encobertas assim nesta máquina.
+  - **Só conta o aviso que achou a filha parada.** O histórico também traz o aviso na hora em que ele entra na fila (`queued-…`), que cai
+    entre a fala e a ferramenta da mesma mensagem: contado, 9 de 16 textos devolvidos numa simulação eram narração.
+    Com a regra, a mesma simulação devolveu 5 respostas finais e nenhuma narração.
+  - **Não volta** a fala que só conta andamento (basta uma frase com outra coisa para voltar), nem a de antes quando a filha contou
+    falha depois dela, mesmo no meio de um turno, ou acabou um turno em pergunta: a mãe receberia algo que a filha já sabe que mudou.
+    Em 453 turnos internos de filha, 9 traziam a falha só no meio.
+- **A vigia só olhava quem escreve `[coord-interno]`.** Nesses dias o dono cobrou 16 vezes uma sessão parada há 15 min ou mais, e
+  várias eram mães que tinham terminado com uma mensagem comum a ele ("quando passar, eu fecho", "faltam as da v4024 e da master").
+  O texto não pega todas; por isso, na mãe com filha aberta basta estar tudo parado, sem pergunta ao dono.
+- **Por que 30 min sem a marca.** Nas conversas do Claude de 22 a 25/12, sem nada rodando, houve 69 paradas de 5 min ou mais de mãe sem
+  a marca, e em 56 o que ela esperava chegou sozinho. De 30 min ou mais foram 13, e 7 só acabaram porque o dono mexeu na sessão. O
+  limite também fica dentro da 1 h do cache do modelo.
+- **Passados os 30 min, a revisão aberta e a build de fora deixam de calar a vigia**: sem nada rodando, a notícia pode já ter saído. Com a
+  marca foram 27 paradas assim, 9 delas acabadas só pelo dono.
+- **O aviso ensina a espera certa:** deixar um comando em segundo plano que acabe junto com o que se espera. Quando esse comando acaba,
+  a parada seguinte é outra, e a vigia pode avisar de novo, só depois de 30 min.
+- **A mãe espera pelas netas também**: com qualquer descendente trabalhando, ou fora da lista, ela não é avisada. Arquivo de grupo
+  ilegível conta como filha desconhecida, e por isso a leitura é a estrita (`link_strict`).
+- **"Aguardo a aprovação", sem "sua", não conta como pedido ao dono**: nas conversas é quase sempre a do revisor do PR, justamente a
+  espera que pode ter perdido a notícia.
+- **Sessão sem filha ficou de fora**, medida: nesses dias, fora as filhas ligadas, só 3 paradas de 30 min falavam de build ou revisão, e
+  em 1 o aviso serviria. Vigiá-las exigiria manter a lista ligada com o app fechado.
 
 ## A sessão chama o dono, e o Hangar sabe qual conversa está à vista (22/12/2026)
 
@@ -10613,3 +11024,130 @@ máquina onde a sessão roda: com as filhas escondidas, a coordenadora leva a de
   aberto, se ninguém tiver escolhido depois dela. App fechado antes disso segue o que os servidores têm. Outra falha
   tenta a próxima máquina; falhando todas, a chave volta ao que os servidores têm e mostra o erro.
 - **Arquivo ilegível é erro**, não "ninguém escolheu": gravar por cima apagaria a escolha.
+
+## Hábitos aprendidos com o que se repete (24/12/2026)
+
+O procedimento vem do ECC (`affaan-m/ECC`, licença MIT, © 2026 Affaan Mustafa), skill `continuous-learning-v2` lida no
+commit `88e768f`: observar, juntar 20 linhas, analisar no máximo a cada 5 minutos, criar com 3 repetições, entregar com
+confiança 0,7 e até seis por conversa. O código do Hangar é próprio. O que mudou de propósito, e por quê:
+
+- **As mensagens do dono entram.** No ECC só os eventos de ferramenta gravam (`observe-runner.js` ignora os demais), embora
+  a documentação dele fale em prompts: a correção "usa X" nunca chega à análise.
+- **O corte é maior.** Nos seis dias de 18 a 23/12/2026 a máquina do dono teve cerca de 13 mil usos de ferramenta e 43
+  milhões de caracteres por dia com o corte do ECC (5.000 por entrada e saída). Com 300 do comando e 200 do erro, o teto cai
+  para cerca de 9 milhões. O que se perde: hábito que só aparece no conteúdo do código.
+- **O modelo cita linhas em vez de dar a confiança.** No ECC é ele quem escreve a contagem e a nota no arquivo.
+- **A confiança cai.** A queda por discordância e por semana sem uso está na documentação do ECC, mas não no código dele.
+- **Vale com conversas distintas, não só com repetição.** A regra do ECC é só a contagem (o exemplo dele é "observado 8 vezes numa
+  sessão"). Em 53 minutos de uso real, 3 dos 8 hábitos que valiam vinham de uma conversa só, um deles um script temporário
+  repetido 12 vezes, e quase nenhum vinha do que a pessoa disse.
+- **O gatilho vai junto na entrega.** O ECC manda só a ação, que sem a situação vale para qualquer hora.
+- **Leitura do transcript, sem hook por ferramenta.** Serve aos outros agentes e não custa um processo a cada chamada.
+
+Padrão: DeepSeek Flash pela OpenRouter, com provedor pelo menor preço e raciocínio desligado, e teto de US$ 5 por mês. O teto
+só existe na OpenRouter: conta de assinatura não tem custo em dólar. Por isso "O mesmo de Quem anota" só vale com conta: na API
+paga o gasto não chegaria ao teto.
+
+## Custo na linha da lista sem reabrir o índice (25/12/2026)
+
+Com cerca de 4 sessões Claude trabalhando, a thread `lista-custo` gastou 10,4% e 7,3% de um núcleo e gravou 6,9 e 5,4 MB/s,
+em duas janelas de 60 s (`/proc/<pid>/task/*/{stat,io}` da thread, diferença entre o começo e o fim). O `-wal` do índice
+renasceu 724 vezes em 30 s. Eram duas causas:
+
+- **A conta era pedida de novo a cada crescimento** do transcript ou de um subagente, e ela passa por todos os arquivos da
+  sessão. Agora espera 15 s desde a última conta pronta, salvo quando ela ainda não deu valor. O transcript que para antes
+  do prazo continua diferente da versão contada, e o tique de 1,5 s da lista pede a conta final na primeira volta depois dele.
+- **Cada operação do índice abria e fechava uma conexão**, e fechar a última faz checkpoint e apaga o WAL. Num script Python
+  que repete o ciclo sobre uma cópia do índice, manter a conexão levou de cerca de 545 para 40 KB gravados e de 10–12 para
+  1 ms por arquivo. O `Index` guarda uma conexão entre operações; a operação simultânea abre a própria. Descartado: fechar
+  sem checkpoint (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`), porque cada abertura relê o WAL inteiro. Noutra rodada do mesmo ciclo
+  (300 gravações sobre 60 transcripts recentes), abrir e fechar deu 455 KB e 19,7 ms por arquivo, sem checkpoint 972 KB e
+  30,9 ms, e a conexão mantida 69 KB e 1,3 ms.
+
+A conexão guardada só é usada se o arquivo do índice for o mesmo visto antes de ela abrir e o esquema for o desta versão. Senão
+ela fecha, e a operação abre o arquivo que estiver no caminho, sem apagar nada: outro processo pode ter acabado de recriar o
+índice. Com o arquivo trocado ou esvaziado, ela fecha sem checkpoint, para não gravar nele o WAL antigo. No Windows, a pasta
+do índice não pode mais ser apagada com o servidor ligado.
+
+**Medido com o código do `hangar-costs` em release**, sobre cópia do índice e de quatro transcripts reais (26 a 64 MB, 129
+subagentes): 60 s simulados, com uma linha por segundo em cada um e a lista a cada 1,5 s. São três rodadas; a tabela traz a
+mediana.
+
+| Versão | Contas | CPU | Gravado |
+|---|---:|---:|---:|
+| Antes | 160 | 2.480 ms | 447,2 MB |
+| Só a conexão mantida | 160 | 490 ms | 25,9 MB |
+| Conexão mantida e espera de 15 s | 16 | 50 ms | 2,8 MB |
+
+Os custos no começo e no fim saíram idênticos nas nove rodadas. A espera de 15 s entrou como intervalo do programa de medição,
+não pela thread da lista. O ganho no servidor em uso não foi medido.
+
+## Aviso que não pede ação não acorda a sessão (25/12/2026)
+
+Medido nas conversas do Claude desta máquina de 22 a 24/12/2026: 2.727 turnos abertos por recado, 869 deles sem nenhuma
+ferramenta. Um turno relê a conversa inteira, em média 268 mil tokens por pedido ao modelo.
+
+| O que abriu o turno | Turnos | Sem ação |
+|---|---|---|
+| Retorno automático da filha (`[de: X] [filha]`) | 829 | 648 |
+| Recado que a filha mandou (`[filha-recado]`) | 879 | 133 |
+| Recado 1:1 comum (`[de: X]`) | 842 | 52 |
+| `[painel: …]`, quase todo de um vigia de plugin | 163 | 32 |
+| `[grupo: …]` | 0 | 0 |
+
+- **O peso está no retorno da filha, não no grupo.** Dos 829, a regra reconhece 316 que não eram a resposta final: 124 repetiam o
+  recado recém-mandado e 192 vinham com trabalho ainda rodando ("compilando", "aguardo os revisores"). 276 deles não geraram ação.
+- **Dois sinais juntos para "ainda trabalha".** Só o texto erra em "aguardo o PUBLICAR", que é resposta final. Só o processo erra em
+  servidor de desenvolvimento deixado de pé. Espera pela decisão da mãe, pergunta em qualquer frase ou "bloqueada" acorda sempre.
+- **"Ainda trabalha" se lê frase por frase, com lista fechada do que termina sozinho.** Com qualquer "aguardo", "rodando" ou "quando
+  o…", a regra segurava 469 e prenderia respostas finais como "aguardo sua confirmação", "o servidor de testes está rodando na porta
+  3000" e "corrigi o texto que aparece quando a tarefa terminar". Por isso negação e servidor na frase a descartam, e "quando
+  terminar" só vale com o que a própria filha fará depois. Falha contada na resposta acorda, mesmo com outro trabalho rodando; "0
+  falharam" e "corrigi o erro" não são falha. A palavra "erro" ou "falha" sozinha também não: ela soltaria 59 respostas, quase
+  todas descrição do trabalho ("o revisor de erros engolidos"). Vale "terminou com erro", "41 falhas" e "Falha na compilação". Resposta final presa por 15 min custa mais do que um turno à toa.
+- **Repetido é o resultado, não qualquer recado recente.** "Comecei, vou testar" seguido do resultado em 90 s não é repetição: o
+  recado tem de trazer resultado ("PRONTO", "publicado"), ou a resposta tem de dizer a quem já avisou ("mandei à coordenadora", não
+  "enviei o commit"). Prazo de 2 min, e cai se alguém escreveu à filha no meio. A marca fica na memória da máquina da mãe; perdida
+  no reinício, o retorno acorda. Recado que o `hangar-send` manda direto a uma filha de outra máquina não passa pelo servidor daqui
+  e não a atualiza.
+- **Aplicada aos três dias, a regra segura 316 turnos: 276 sem ação e 40 com.** Espera até o turno seguinte da mãe: mediana de
+  1,2 min, 5,3 min em nove de cada dez. Nos 40 a mãe adiantou a conferência de trabalho ainda em curso; nenhum era pedido ou falha
+  que só chegasse por ali. No pior caso útil ela liberaria outra sessão 6,5 min depois.
+- **O ganho é em turnos, mais do que em tokens.** Turno sem ação é um pedido só ao modelo: os 316 leram 113 milhões de tokens,
+  1,1% do período.
+- **Resposta final sem ação continua acordando**, por decisão do dono: são 372 dos 648, como "o MR está em revisão", que espera algo
+  de fora do computador e não deixa processo para conferir, e o que a regra não reconhece com certeza.
+- **15 min:** nesses dados o prazo abriria 2 turnos; com 10 min seriam 6, e com 30, 1. Quem espera um marco não pode ficar mais do
+  que isso parado, e quem sabe que o outro espera manda 1:1 sem `notice`.
+- **O turno só dos avisos não é pedido de ninguém** para o retorno da filha: ele sai da conta, e vale a resposta de antes, que volta
+  se ainda não tinha voltado. Com ferramenta, pergunta ou falha nele, ou se do pedido só tinha voltado que a filha ainda trabalhava
+  (`returned_partial` em `link-returns.json`), a fala vai ao pai: é o resultado do pedido. O erro de API nele também vai, depois que a
+  resposta do pedido voltou: antes, ela se perderia atrás do erro.
+- **`[painel: …]` não entrou.** Os avisos do app pedem ação ou são protocolo de grupo, e os do vigia tiveram ação em 80%.
+- **O aviso vai depois da mensagem, não antes.** O começo do texto diz de quem ela é, e disso dependem o envelope entre sessões, a
+  origem do dono e a conferência da coordenadora.
+- **O bloco não aparece na tela**, porque o aviso já apareceu quando chegou. Sai de qualquer ponto do texto: a fila junta mensagens
+  num lote, e a regra do modo noite entra depois dele. O recibo da fila aceita o texto sem o bloco, que é o que o transcript do
+  Codex dá. Só o servidor o põe: um bloco que já venha no texto, citado ou forjado para esconder algo do dono, perde as marcas e
+  aparece inteiro.
+- **O aviso na conversa não encerra pergunta nem começa turno.** Ele é `user_msg` de id `local-notice-`, e a lista, o plano à espera,
+  as letras clicáveis e a hora do turno passam por cima dele: a sessão segue esperando o dono. A pergunta "esta mensagem chegou ao
+  agente?" tem uma resposta só, `ChatEvent::reached_agent` no Rust (servidor e desktop) e `reachedAgent` no core (web e celular), e
+  vale também para a da fila e a que um hook barrou.
+- **Turno aberto se confere no ator, não na linha da lista**: com subagente em segundo plano ela diz `working` sem turno nenhum, e o
+  aviso abriria um.
+- **Aviso esperando não produz a lista de sessões.** Sem app aberto ninguém a mantém viva, e refazê-la a cada volta por um aviso sem
+  entrega devida custaria mais do que o turno poupado.
+- **Sessão fechada:** o aviso espera sete dias pela reabertura da mesma conversa e vai ao agente na primeira mensagem. A linha que o
+  dono viu na chegada não volta à tela, como as outras notas da fila. O prazo recomeça na reabertura. Os outros recados guardados
+  continuam caindo. Outra sessão que nasça com o mesmo nome não os leva: a identidade se confere no envio.
+- **Marco de grupo só espera quando se reconhece como marco.** Cada trecho dele tem de contar algo feito ("mesclei", "build verde"), sem
+  palavra de pedido, espera ou erro: "revise o arquivo X e me devolva" não tem "?" e é pedido. Nos três dias não houve `[grupo: …]`
+  para medir, então na dúvida ele entra na hora.
+- **Aviso entregue que não saiu do arquivo não volta.** Se a retirada não grava, ele fica fora de toda mensagem e só ela se repete, a
+  cada volta, até o disco voltar. Reiniciar o servidor antes disso o entrega de novo.
+- **Limites:** apagada da fila a mensagem que levava avisos, o agente não os lê; eles seguem na conversa. No Pi, omp, Kimi,
+  Antigravity e OpenCode não há entrega no meio do turno, só com a próxima mensagem ou no prazo. A transferência de conversa para
+  outro agente leva o texto das mensagens sem o bloco. Par externo recebe o `send` com `notice` como recado comum. Turno só com
+  texto pode acabar antes de ler o aviso entregue no meio, e ele abre outro, como já era. Voltar a uma versão anterior com avisos de
+  conversa fechada guardados os descarta.

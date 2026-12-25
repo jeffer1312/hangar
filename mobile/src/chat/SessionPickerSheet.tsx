@@ -63,7 +63,7 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const hiddenOpen = useHiddenSectionOpen();
   const rowOptions = useRowOptions((s) => s.options);
-  const waitingOnTop = rowOptions.waiting_on_top;
+  const waitingOnTop = rowOptions.waiting_group_on_top;
   const rowView = useRowView('list');
   const search = query.trim().toLowerCase();
   const liveRows = useMemo(() => rows.filter((s) => s.state !== 'dead'), [rows]);
@@ -142,7 +142,6 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
               hiddenBadge
               inGroup={!!inGroup}
               groupCode={inGroup?.code ?? null}
-              liftedCode={group.liftedCodes.get(key) ?? null}
               hereServerId={serverId}
               mostrarServidor={!!session.outside || (multipleServers && (group.id.startsWith('state:') || session.serverId !== group.id))}
               childrenCount={childCounts.get(`${session.serverId}::${session.name}`) ?? 0}

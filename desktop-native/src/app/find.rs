@@ -195,6 +195,7 @@ impl Hangar {
         Some(div().id("find-bar").absolute().top(px(8.)).right(px(24.)).w(px(360.)).p(px(4.)).flex().items_center().gap_1()
             .rounded(px(10.)).border_1().border_color(theme::glass_border()).bg(theme::popup_fill(theme::raised())).shadow(theme::popover_shadow())
             .occlude()
+            .child(self.mark_cover(super::panes::Area::Conversation))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.find_step(-1, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.find_step(1, cx)))

@@ -62,15 +62,16 @@ export function Summary({ label, text }: { label: string; text: string }) {
   );
 }
 
-/** Texto corrido em markdown, maior e mais espaçado que o da conversa: a folha é para ler. */
-export function Prose({ markdown }: { markdown: string }) {
+/** Texto corrido em markdown, maior e mais espaçado que o da conversa: a folha é para ler. `compact`: dentro de uma
+ *  tela que tem mais do que ele, menor que o da conversa. */
+export function Prose({ markdown, compact = false, color }: { markdown: string; compact?: boolean; color?: string }) {
   const { theme } = useUnistyles();
   const style = useMemo(() => {
     const base = mkMarkdownStyle(theme);
-    const size = theme.base.text.base;
-    const line = Math.round(size * 1.65);
-    return { ...base, paragraph: { ...base.paragraph, fontSize: size, lineHeight: line }, list: { ...base.list, fontSize: size, lineHeight: line } };
-  }, [theme]);
+    const size = compact ? theme.base.text.sm : theme.base.text.base;
+    const text = { fontSize: size, lineHeight: Math.round(size * (compact ? 1.45 : 1.65)), ...(color ? { color } : {}) };
+    return { ...base, paragraph: { ...base.paragraph, ...text }, list: { ...base.list, ...text } };
+  }, [theme, compact, color]);
   return <EnrichedMarkdownText markdown={clipLongLines(markdown, DETAIL_LINE_MAX_CHARS)} markdownStyle={style} flavor="github" onLinkPress={onMarkdownLinkPress} />;
 }
 

@@ -98,7 +98,7 @@ pub fn run(args: &[String]) -> ExitCode {
         // valer quando ele voltar.
         let bridge = server.get("CP_AUTH_TOKEN").filter(|t| !t.is_empty())
             .map(|token| PluginBridge { port: server.get("CP_PORT").and_then(|p| p.parse().ok()).unwrap_or(8765), secret: token.clone() });
-        let host = LocalHost::new(server_env(std::env::vars(), &server), bridge);
+        let host = LocalHost::new(server_env(std::env::vars(), &server), bridge, crate::runtime_host::agent_prep());
         return match runtime.block_on(open_session(&host, resolved, &OpenCaller::Owner)) {
             Ok(opened) => {
                 println!("{}", opened.body);
@@ -114,37 +114,8 @@ pub fn run(args: &[String]) -> ExitCode {
 /// O `.env` do servidor: `~/.hangar/config/.env` ou, sem ele, o da `backend/` da cópia do Hangar.
 fn env_file() -> std::io::Result<Option<PathBuf>> { crate::user_data::env_file(backend_dir().as_deref()) }
 
+pub use hangar_core::install_root::{backend_dir, backend_dir_for_home, backend_for, server_backend, server_root};
 pub use hangar_core::paths::is_backend;
-
-/// A `backend/` da raiz da instalação (`install_root::root`): o `~/.hangar/current` do pacote, ou a
-/// cópia acima do binário (checkout), ou a que o servidor anotou ao subir (binário em `~/.hangar/bin`).
-pub fn backend_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)?;
-    backend_dir_for_home(&home)
-}
-
-/// Resolve a instalação com o ambiente do serviço, inclusive nas execuções isoladas.
-pub fn backend_dir_for_home(home: &std::path::Path) -> Option<PathBuf> {
-    Some(crate::install_root::root(home)?.join("backend")).filter(|dir| is_backend(dir))
-}
-
-/// A `backend/` do servidor em execução, pela pasta onde ele roda: a da raiz da versão (onde o
-/// lançador o põe) ou a própria `backend/` de um lançamento antigo; fora de uma cópia do Hangar, a
-/// pasta mesma, como antes. Serve para achar o `.env`/`peers.json` da máquina ainda não migrada e,
-/// pela pai, a raiz da cópia.
-pub fn server_backend() -> Option<PathBuf> {
-    Some(backend_for(&std::env::current_dir().ok()?))
-}
-
-/// A `server_backend` para uma pasta de trabalho dada.
-pub fn backend_for(cwd: &std::path::Path) -> PathBuf {
-    hangar_core::paths::backend_of(cwd).unwrap_or_else(|| cwd.to_path_buf())
-}
-
-/// A raiz da cópia do Hangar do servidor em execução (a pai da `server_backend`).
-pub fn server_root() -> Option<PathBuf> {
-    server_backend().and_then(|backend| backend.parent().map(std::path::Path::to_path_buf))
-}
 
 /// O ambiente que o servidor teria: a conta e as opções `CP_*` de quem chama não valem (uma sessão
 /// dentro da conta B leria a configuração da B); as `CP_*` vêm do `.env` do servidor.

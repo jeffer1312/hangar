@@ -1,5 +1,5 @@
 //! Raiz da instalação do Hangar e o Python dela. A mesma regra de `backend/app/install_root.py`.
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub use crate::paths::current;
 
@@ -192,9 +192,74 @@ fn runnable(path: &Path) -> bool {
     { path.is_file() }
 }
 
+/// Este `hangar-server` por um caminho que sobrevive à troca de versão, para gravar em config de fora.
+pub fn persistent_server() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    Ok(persistent_executable(&executable, std::env::home_dir().as_deref()))
+}
+
+fn persistent_executable(executable: &Path, home: Option<&Path>) -> PathBuf {
+    let Some(home) = home else { return executable.to_owned(); };
+    let executable = crate::fs::without_verbatim(executable.canonicalize().unwrap_or_else(|_| executable.to_owned()));
+    let home = crate::fs::without_verbatim(home.canonicalize().unwrap_or_else(|_| home.to_owned()));
+    let current = current(&home);
+    let stable = || if cfg!(windows) { current.join("bin/hangar-server.exe") }
+        else { current.join("scripts/hangar-server-command") };
+    let versions = home.join(".hangar/versions");
+    if let Ok(relative) = executable.strip_prefix(&versions) {
+        let mut components = relative.components();
+        if matches!(components.next(), Some(Component::Normal(_))) {
+            let binary = components.as_path();
+            if binary.parent() == Some(Path::new("bin"))
+                && binary.file_name().is_some_and(|name| name == "hangar-server" || name == "hangar-server.exe")
+            {
+                return stable();
+            }
+        }
+    }
+    if let Ok(real) = current.canonicalize().map(crate::fs::without_verbatim)
+        && let Ok(relative) = executable.strip_prefix(real)
+    { let _ = relative; return stable(); }
+    if executable.parent() == Some(home.join(".hangar/bin").as_path()) && current.exists() {
+        return stable();
+    }
+    executable.to_owned()
+}
+
+/// A `backend/` da raiz da instalação (`root`): o `~/.hangar/current` do pacote, ou a
+/// cópia acima do binário (checkout), ou a que o servidor anotou ao subir (binário em `~/.hangar/bin`).
+pub fn backend_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)?;
+    backend_dir_for_home(&home)
+}
+
+/// Resolve a instalação com o ambiente do serviço, inclusive nas execuções isoladas.
+pub fn backend_dir_for_home(home: &Path) -> Option<PathBuf> {
+    Some(root(home)?.join("backend")).filter(|dir| crate::paths::is_backend(dir))
+}
+
+/// A `backend/` do servidor em execução, pela pasta onde ele roda: a da raiz da versão (onde o
+/// lançador o põe) ou a própria `backend/` de um lançamento antigo; fora de uma cópia do Hangar, a
+/// pasta mesma, como antes. Serve para achar o `.env`/`peers.json` da máquina ainda não migrada e,
+/// pela pai, a raiz da cópia.
+pub fn server_backend() -> Option<PathBuf> {
+    Some(backend_for(&std::env::current_dir().ok()?))
+}
+
+/// A `server_backend` para uma pasta de trabalho dada.
+pub fn backend_for(cwd: &Path) -> PathBuf {
+    crate::paths::backend_of(cwd).unwrap_or_else(|| cwd.to_path_buf())
+}
+
+/// A raiz da cópia do Hangar do servidor em execução (a pai da `server_backend`).
+pub fn server_root() -> Option<PathBuf> {
+    server_backend().and_then(|backend| backend.parent().map(Path::to_path_buf))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{checkout_from, current, python_exe};
+    use super::{checkout_from, current, persistent_executable, python_exe};
+    use std::path::{Path, PathBuf};
 
     /// Binário de uma worktree sem `.env` (máquina não migrada): vale a cópia que o servidor anotou,
     /// que tem o token, e não a worktree.
@@ -423,5 +488,32 @@ mod tests {
             std::fs::write(&embedded, "").unwrap();
             assert_eq!(python_exe(root, windows), embedded, "windows={windows}");
         }
+    }
+
+    #[test]
+    fn recorded_hooks_follow_current_even_while_the_link_is_absent() {
+        let home = Path::new("fixture-home");
+        for name in ["hangar-server", "hangar-server.exe"] {
+            let executable = home.join(".hangar/versions/v1/bin").join(name);
+            let expected = if cfg!(windows) { home.join(".hangar/current/bin/hangar-server.exe") }
+                else { home.join(".hangar/current/scripts/hangar-server-command") };
+            assert_eq!(persistent_executable(&executable, Some(home)), expected);
+        }
+        for executable in [home.join(".hangar/bin/hangar-server"), home.join(".hangar/current/bin/hangar-server"), PathBuf::from("other-checkout/crates/target/debug/hangar-server")] {
+            assert_eq!(persistent_executable(&executable, Some(home)), executable);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recorded_checkout_hook_keeps_the_current_link_unresolved() {
+        let temp = tempfile::tempdir_in(crate::fs::without_verbatim(std::env::temp_dir().canonicalize().unwrap())).unwrap();
+        let home = temp.path().join("home");
+        let checkout = temp.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::create_dir_all(home.join(".hangar")).unwrap();
+        std::os::unix::fs::symlink(&checkout, current(&home)).unwrap();
+        let binary = Path::new("crates/target/release/hangar-server");
+        assert_eq!(persistent_executable(&checkout.join(binary), Some(&home)), current(&home).join("scripts/hangar-server-command"));
     }
 }

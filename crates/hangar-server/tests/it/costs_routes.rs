@@ -94,7 +94,7 @@ impl Harness {
             codex: vec![CodexScope { home: base.join("codex"), account: format!("codex:{}", base.join("codex").display()), label: "Codex · default".into() }],
             pi: vec![PiScope { root: base.join("pi"), source: "pi".into() }],
             kimi: Some(KimiScope { root: base.join("kimi/sessions"), index: base.join("kimi/session_index.jsonl") }),
-            repo: base.clone(), antigravity: vec![],
+            repo: base.clone(), antigravity: vec![], opencode: None,
         };
         let upstream = Arc::new(Upstream { scopes: Mutex::new(has_scopes.then_some(scopes)), scope_reads: AtomicUsize::new(0), infos: Mutex::new(indexmap::IndexMap::new()), hits: Mutex::new(Vec::new()),
             info_failures: Mutex::new(Default::default()), journal: tempfile::tempdir().unwrap() });
@@ -972,6 +972,8 @@ async fn session_cost_unavailable_index_fails_with_code() {
     assert_eq!(h.upstream.scope_reads.load(Ordering::SeqCst), 0);
 }
 
+// No Windows a pasta não sai com a conexão do índice aberta.
+#[cfg(unix)]
 #[tokio::test]
 async fn session_cost_index_disk_loss_after_open_fails_with_code() {
     let h = Harness::new(false, false).await;

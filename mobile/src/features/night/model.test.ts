@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { NightSession, NightView } from '@hangar/core';
+import type { AggSession, NightSession, NightView } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { nextSkew, nightClosing, nightClosingFailed, nightDates, nightDayLabel, nightDeadline, nightLeftOut, nightMergeLabel, nightOn, nightOtherOptions, nightRowKey, nightRows, nightSessionsLabel,
+import { nextSkew, nightClosing, nightClosingFailed, nightDates, nightDayLabel, nightDeadline, nightKept, nightLeftOut, nightListed, nightMergeAll, nightMergeLabel, nightOn, nightOtherOptions, nightPlaces, nightRowKey, nightRows, nightSessionsLabel,
   nightStarts, nightStops, nightTonight, reportToOpen, ringArcs, type NightMachine } from './model';
 
 const NOW = 1_800_000_000;
@@ -94,16 +94,64 @@ describe('o que vai no pedido', () => {
     const rows = nightRows(machine('a', { view: view({ sessions }) }), edits);
     expect(rows).toEqual([{ name: 'um', included: true, canMerge: true }, { name: 'dois', included: false, canMerge: false }, { name: 'tres', included: false, canMerge: false }]);
     expect(nightSessionsLabel(rows)).toBe(m.night_sessions_but({ count: 2 }));
-    expect(nightMergeLabel(rows)).toBe('1');
+    expect(nightMergeLabel(rows, false)).toBe('1');
     expect(nightSessionsLabel([])).toBe(m.night_sessions_none());
   });
 
   it('só máquina que responde recebe, as já ligadas primeiro, todas com a mesma noite', () => {
     const starts = nightStarts([machine('a', { view: view({ sessions }) }), machine('b', { status: 'old', view: null }), machine('c', { view: lit() }),
-      machine('d', { status: 'offline' })], edits, 'n-9', NOW + 600);
+      machine('d', { status: 'offline' })], edits, 'n-9', NOW + 600, null);
     expect(starts.map((item) => item.serverId)).toEqual(['c', 'a']);
     for (const { start } of starts) expect(start).toMatchObject({ id: 'n-9', ends_at: NOW + 600, notify: false });
     expect(starts[1].start).toMatchObject({ excluded: ['dois', 'tres'], can_merge: ['um'] });
+  });
+
+  it('a chave de todas vai à parte da escolha de cada uma e não vale no servidor que não a conhece', () => {
+    const sessions = [session('um', { can_merge: true }), session('dois'), session('fora', { included: false })];
+    const starts = nightStarts([machine('nova', { view: view({ sessions, merge_all: false }) }), machine('antiga', { view: view({ sessions }) })], {}, 'n-9', NOW + 600, true);
+    expect(starts.map(({ start }) => [start.merge_all, start.can_merge])).toEqual([[true, ['um']], [null, ['um']]]);
+  });
+
+  it('um ajuste que não é da chave deixa cada máquina com a que tem', () => {
+    const starts = nightStarts([machine('a', { view: lit({ merge_all: true }) }), machine('b', { view: lit({ merge_all: false }) })], {}, 'n-1', NOW + 600, null);
+    expect(starts.map(({ start }) => start.merge_all)).toEqual([null, null]);
+  });
+
+  it('sem mexer aqui, a chave de todas é a da noite em curso', () => {
+    const night = [machine('a', { view: lit({ merge_all: true }) }), machine('b')];
+    expect(nightMergeAll([...night.slice(1), machine('c', { view: lit({ merge_all: false }) }), machine('caiu', { status: 'offline', view: lit({ merge_all: true }) })], null, MS)).toBe(false);
+    expect([nightMergeAll(night, null, MS), nightMergeAll(night, false, MS), nightMergeAll([machine('b', { view: view({ merge_all: true }) })], null, MS)]).toEqual([true, false, false]);
+  });
+});
+
+describe('a lista de sessões', () => {
+  const listed = (name: string, last_activity: number | null, more: Partial<AggSession> = {}) =>
+    ({ serverId: 'a', name, state: 'idle', last_activity, ...more }) as AggSession;
+  const row = (name: string, more: object = {}) => ({ name, included: true, canMerge: false, ...more });
+  const names = (rows: { name: string }[]) => rows.map((item) => item.name);
+
+  it('as mais recentes vêm primeiro, sem as ocultas nem as que a lista não mostra', () => {
+    const shown = [listed('velha', 10), listed('nova', 30), listed('oculta', 40, { hidden_from_list: true })];
+    const places = nightPlaces([...shown, listed('sub', 50)], shown);
+    expect(names(nightListed('a', ['velha', 'oculta', 'sub', 'nova'].map((name) => row(name)), places))).toEqual(['nova', 'velha']);
+  });
+
+  it('a oculta com merge liberado ou fora do modo continua à vista, no fim', () => {
+    const all = [listed('nova', 30), ...['merge', 'fora', 'nada'].map((name) => listed(name, 90, { hidden_from_list: true }))];
+    const places = nightPlaces(all, all);
+    const rows = [row('merge', { canMerge: true }), row('fora', { included: false }), row('nada'), row('nova')];
+    expect(names(nightListed('a', rows, places))).toEqual(['nova', 'merge', 'fora']);
+  });
+
+  it('desfazer o ajuste de uma oculta não a tira da tela aberta', () => {
+    const all = [listed('nova', 30), listed('oculta', 90, { hidden_from_list: true })];
+    const places = nightKept(nightPlaces(all, all), nightRowKey('a', 'oculta'));
+    expect(names(nightListed('a', [row('oculta'), row('nova')], places))).toEqual(['nova', 'oculta']);
+  });
+
+  it('a sessão que a lista ainda não conhece aparece', () => {
+    const other = [listed('nova', 1, { hidden_from_list: true })];
+    expect(names(nightListed('b', [row('nova')], nightPlaces(other, other)))).toEqual(['nova']);
   });
 });
 

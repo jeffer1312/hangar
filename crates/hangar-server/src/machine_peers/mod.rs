@@ -3,7 +3,7 @@ pub mod cli;
 pub mod connect_route;
 pub mod doctor;
 pub mod pairing;
-pub mod dotenv;
+pub use hangar_session_base::machine_peers::dotenv;
 pub mod network;
 pub mod live_config;
 pub mod store;

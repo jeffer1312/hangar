@@ -74,10 +74,12 @@ vi.mock('react-native', async (original) => {
 });
 
 import { SessionPickerSheet } from './SessionPickerSheet';
+import { useRowOptions } from '../stores/rowOptions';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 describe('SessionPickerSheet', () => {
   beforeEach(() => {
+    useRowOptions.setState({ options: { ...useRowOptions.getState().options, waiting_group_on_top: false } });
     calls.loading = false;
     calls.byServer = [];
     calls.keyboard = {};
@@ -89,6 +91,7 @@ describe('SessionPickerSheet', () => {
   });
 
   it.each([false, true])('reúne o topo como a home e prioriza o servidor atual (atual externa=%s)', async (outsideCurrent) => {
+    useRowOptions.setState({ options: { ...useRowOptions.getState().options, waiting_group_on_top: true } });
     const row = (name: string, serverId: string, serverLabel: string, state: AggSession['state'] = 'idle'): AggSession =>
       ({ name, serverId, serverLabel, state, serverColor: '#000' });
     calls.rows = [

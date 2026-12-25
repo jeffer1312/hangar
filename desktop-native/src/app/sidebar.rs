@@ -65,10 +65,10 @@ impl Target {
     pub(super) fn id(&self) -> String { format!("{}::{}", self.server, self.name) }
 }
 
-/// Sessão em um dos quatro harnesses suportados, legível e sem troca em curso: o que a transferência e a troca de
+/// Sessão em um dos harnesses suportados, legível e sem troca em curso: o que a transferência e a troca de
 /// agente exigem da origem, e a identidade dela (vida e transcript) que vai no pedido.
 fn transfer_identity<'a>(session: &'a SessionInfo, phases_ok: &[&str]) -> Option<(&'a str, &'a str)> {
-    if !matches!(session.provider.as_str(), "claude" | "antigravity" | "codex" | "kimi")
+    if !matches!(session.provider.as_str(), "claude" | "antigravity" | "codex" | "kimi" | "opencode")
         || session.engine.as_deref().is_some_and(|e| !e.is_empty())
         || session.uses_engine_account()
         || session.read_only()
@@ -466,16 +466,15 @@ impl Sidebar {
     pub(super) fn is_collapsed(&self, key: &str) -> bool { self.collapsed.contains(key) }
 }
 
-/// `seats`: as sessões com o lugar de quem subiu para "Esperando você", para o bloco do grupo dela não sair de onde está.
-pub(super) struct Group<'a> { pub(super) key: String, pub(super) label: String, pub(super) sessions: Vec<&'a SessionInfo>, seats: Vec<&'a SessionInfo> }
+pub(super) struct Group<'a> { pub(super) key: String, pub(super) label: String, pub(super) sessions: Vec<&'a SessionInfo> }
 
-/// O que a barra mostra, na ordem: "Esperando você" no topo, com a opção ligada, e depois um grupo só ("Sessões") ou um por
-/// projeto. Nenhuma sessão aparece duas vezes.
+/// O que a barra mostra, na ordem: "Esperando você" no topo, com `waiting_on_top`, e depois um grupo só
+/// ("Sessões") ou um por projeto. Nenhuma sessão aparece duas vezes.
 pub(super) struct Layout<'a> {
     pub(super) waiting: Vec<&'a SessionInfo>,
     pub(super) groups: Vec<Group<'a>>,
     pub(super) by_project: bool,
-    /// Ordem manual: sem "Trabalhando" à parte.
+    /// Ordem manual: sem "Aguardando você" nem "Trabalhando" à parte.
     pub(super) manual: bool,
     /// Sessões antes do filtro: é o que decide se o filtro aparece.
     pub(super) total: usize,
@@ -490,8 +489,8 @@ impl Layout<'_> {
     /// Só as sessões que `keep` aceita; grupo de projeto que fica vazio sai.
     pub(super) fn keep(&mut self, keep: impl Fn(&SessionInfo) -> bool) {
         self.waiting.retain(|s| keep(s));
-        for group in &mut self.groups { group.sessions.retain(|s| keep(s)); group.seats.retain(|s| keep(s)); }
-        self.groups.retain(|g| !g.seats.is_empty());
+        for group in &mut self.groups { group.sessions.retain(|s| keep(s)); }
+        self.groups.retain(|g| !g.sessions.is_empty());
     }
 }
 
@@ -532,8 +531,12 @@ fn filter_matches(s: &SessionInfo, q: &str, by_project: bool) -> bool {
         || (by_project && project_label(s.cwd.as_deref()).to_lowercase().contains(q))
 }
 
-/// `lift`: quem espera resposta sai do lugar e vai para o topo ("Quem espera sobe para o topo").
-pub(super) fn layout<'a>(sessions: &'a [SessionInfo], query: &str, by_project: bool, hidden: &HashSet<String>, rank: Option<&HashMap<String, usize>>, lift: bool) -> Layout<'a> {
+/// "Quem espera sobe para o topo" ligada na vista de agora.
+pub(super) fn waiting_on_top() -> bool {
+    super::grouping::list_options(appearance::get().navigation, &crate::row_layout::shared()).1.waiting_group_on_top
+}
+
+pub(super) fn layout<'a>(sessions: &'a [SessionInfo], query: &str, by_project: bool, hidden: &HashSet<String>, rank: Option<&HashMap<String, usize>>, waiting_on_top: bool) -> Layout<'a> {
     // As ocultas da lista vão para o grupo do fim, que junta as máquinas (`hidden_group`).
     let live: Vec<&SessionInfo> = sessions.iter().filter(|s| !hidden.contains(&s.name) && !s.hidden_from_list).collect();
     let total = live.len();
@@ -541,21 +544,28 @@ pub(super) fn layout<'a>(sessions: &'a [SessionInfo], query: &str, by_project: b
     let mut shown: Vec<&SessionInfo> = live.into_iter().filter(|s| filter_matches(s, &q, by_project)).collect();
     // Chave de ordem montada uma vez por sessão, não duas por comparação.
     // Na ordem manual, quem ainda não tem lugar vai para o fim, por nome.
-    match rank {
-        Some(rank) => shown.sort_by_cached_key(|s| (rank.get(&s.name).copied().unwrap_or(usize::MAX), text_key(&s.name))),
-        None => shown.sort_by_cached_key(|s| text_key(&s.name)),
-    }
-    let mut groups: Vec<Group> = Vec::new();
-    for s in &shown {
-        let key = if by_project { project_key(s.cwd.as_deref()) } else { "*".into() };
-        match groups.iter_mut().find(|g| g.key == key) {
-            Some(g) => g.seats.push(s),
-            None => groups.push(Group { label: if by_project { project_label(s.cwd.as_deref()) } else { tr("sessions") }, key, sessions: Vec::new(), seats: vec![s] }),
+    let (waiting, rest): (Vec<&SessionInfo>, Vec<&SessionInfo>) = match rank {
+        Some(rank) => {
+            shown.sort_by_cached_key(|s| (rank.get(&s.name).copied().unwrap_or(usize::MAX), text_key(&s.name)));
+            (Vec::new(), shown)
         }
-    }
-    for g in &mut groups { g.sessions = g.seats.iter().copied().filter(|s| !(lift && s.shown_state() == "awaiting_input")).collect(); }
-    if by_project { groups.sort_by_cached_key(|g| text_key(&g.label)); }
-    let waiting: Vec<&SessionInfo> = shown.into_iter().filter(|s| lift && s.shown_state() == "awaiting_input").collect();
+        None => {
+            shown.sort_by_cached_key(|s| text_key(&s.name));
+            shown.into_iter().partition(|s| waiting_on_top && s.shown_state() == "awaiting_input")
+        }
+    };
+    let groups = if by_project {
+        let mut by_key: Vec<Group> = Vec::new();
+        for s in rest {
+            let key = project_key(s.cwd.as_deref());
+            match by_key.iter_mut().find(|g| g.key == key) {
+                Some(g) => g.sessions.push(s),
+                None => by_key.push(Group { label: project_label(s.cwd.as_deref()), key, sessions: vec![s] }),
+            }
+        }
+        by_key.sort_by_cached_key(|g| text_key(&g.label));
+        by_key
+    } else if rest.is_empty() { Vec::new() } else { vec![Group { key: "*".into(), label: tr("sessions"), sessions: rest }] };
     Layout { waiting, groups, by_project, manual: rank.is_some(), total, filtering: !q.is_empty() }
 }
 
@@ -712,7 +722,8 @@ pub(super) struct MachineList<'a> {
 }
 
 /// A lista de uma máquina repartida como no app do celular: "Aguardando você", "Trabalhando" e o resto, que fica no bloco
-/// da máquina. Trabalhando é o mesmo da linha: no limite de uso a sessão não está trabalhando.
+/// da máquina. Trabalhando é o mesmo da linha: no limite de uso a sessão não está trabalhando. Quem pergunta no meio do turno
+/// e não subiu para "Aguardando você" segue em "Trabalhando": o turno não acabou, e a linha não troca de lugar.
 pub(super) struct MachineSplit<'a> {
     pub(super) waiting: Vec<&'a SessionInfo>,
     pub(super) working: Vec<&'a SessionInfo>,
@@ -722,7 +733,7 @@ pub(super) struct MachineSplit<'a> {
 pub(super) fn working(s: &SessionInfo) -> bool { s.state == "working" && s.limited != Some(true) }
 
 pub(super) fn machine_split<'a>(layout: &Layout<'a>) -> MachineSplit<'a> {
-    let (working, rest) = layout.groups.iter().flat_map(|g| g.sessions.iter().copied()).partition(|s| !layout.manual && working(s));
+    let (working, rest) = layout.groups.iter().flat_map(|g| g.sessions.iter().copied()).partition(|s| !layout.manual && (working(s) || s.state == "awaiting_input"));
     MachineSplit { waiting: layout.waiting.clone(), working, rest }
 }
 
@@ -733,7 +744,7 @@ pub(super) enum Head<'b> {
     Top(&'static str),
     /// O bloco da máquina: no agrupar por máquina, com as linhas dela; nos outros modos vazio, e as seções seguintes são dela.
     Machine(usize),
-    /// "Esperando você" de todas as máquinas.
+    /// "Aguardando você" de uma máquina, ou de todas quando a lista não agrupa.
     Waiting,
     /// Grupo de projeto, ou "Sessões", de uma máquina.
     Group(usize, &'b Group<'b>),
@@ -741,16 +752,17 @@ pub(super) enum Head<'b> {
     Sessions,
 }
 
-/// `seats`: `rows` mais o lugar de quem subiu (`Group::seats`).
-pub(super) struct Section<'b> { pub(super) head: Head<'b>, pub(super) rows: Vec<super::grouping::Row<'b>>, seats: Vec<super::grouping::Row<'b>> }
+pub(super) struct Section<'b> { pub(super) head: Head<'b>, pub(super) rows: Vec<super::grouping::Row<'b>> }
 
-impl<'b> Section<'b> {
-    fn new(head: Head<'b>, rows: Vec<super::grouping::Row<'b>>) -> Self { Self { head, seats: rows.clone(), rows } }
-}
-
-/// As seções com os grupos juntados; `lift` como em `layout`.
-pub(super) fn clustered<'b>(parts: &[Section<'b>], ids: &HashMap<String, String>, lift: bool) -> Vec<Vec<super::grouping::ListRow<'b>>> {
-    super::grouping::cluster_lifted(&parts.iter().map(|p| p.seats.clone()).collect::<Vec<_>>(), ids, lift)
+/// As seções com os grupos juntados.
+pub(super) fn clustered<'b>(parts: &[Section<'b>], ids: &HashMap<String, String>) -> Vec<Vec<super::grouping::ListRow<'b>>> {
+    // "Esperando você" escolhe primeiro: o grupo sobe inteiro mesmo com outro membro na seção de uma máquina anterior.
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    order.sort_by_key(|&i| !matches!(parts[i].head, Head::Waiting | Head::Top("waiting")));
+    let rows = super::grouping::cluster(&order.iter().map(|&i| parts[i].rows.clone()).collect::<Vec<_>>(), ids);
+    let mut out: Vec<(usize, Vec<super::grouping::ListRow<'b>>)> = order.into_iter().zip(rows).collect();
+    out.sort_by_key(|(i, _)| *i);
+    out.into_iter().map(|(_, rows)| rows).collect()
 }
 
 /// O que o cabeçalho de uma máquina mostra dela: o id da cor, o nome e se é de convite. Sem entrada salva (servidor só), o
@@ -775,39 +787,42 @@ pub(super) fn sections<'b>(machines: &'b [MachineList<'_>], by_machine: bool, mu
     let mut out = Vec::new();
     if by_machine {
         let split: Vec<MachineSplit> = machines.iter().map(|m| machine_split(&m.layout)).collect();
-        out.push(Section::new(Head::Top("waiting"), split.iter().enumerate().flat_map(|(i, p)| rows(i, &p.waiting)).collect()));
-        out.push(Section::new(Head::Top("working"), split.iter().enumerate().flat_map(|(i, p)| rows(i, &p.working)).collect()));
-        out.extend(split.iter().enumerate().map(|(i, p)| {
-            let seats: Vec<&SessionInfo> = machines[i].layout.groups.iter().flat_map(|g| g.seats.iter().copied())
-                .filter(|s| !p.working.iter().any(|w| std::ptr::eq(*w, *s))).collect();
-            Section { head: Head::Machine(i), rows: rows(i, &p.rest), seats: rows(i, &seats) }
-        }));
+        out.push(Section { head: Head::Top("waiting"), rows: split.iter().enumerate().flat_map(|(i, p)| rows(i, &p.waiting)).collect() });
+        out.push(Section { head: Head::Top("working"), rows: split.iter().enumerate().flat_map(|(i, p)| rows(i, &p.working)).collect() });
+        out.extend(split.iter().enumerate().map(|(i, p)| Section { head: Head::Machine(i), rows: rows(i, &p.rest) }));
         return out;
     }
     if multi && !machines.iter().any(|m| m.layout.by_project) {
         // Sem agrupar, as máquinas viram uma lista só, na ordem que uma máquina sozinha teria; o empate de nome fica na
         // ordem das máquinas.
         let row = |(i, session): (usize, &'b SessionInfo)| super::grouping::Row { server: &machines[i].key, session, invite: machines[i].entry.is_some_and(|e| e.invite) };
-        let mut seats: Vec<(usize, &'b SessionInfo)> = machines.iter().enumerate()
-            .flat_map(|(i, m)| m.layout.groups.iter().flat_map(|g| &g.seats).map(move |s| (i, *s))).collect();
-        seats.sort_by_cached_key(|(i, s)| (ranks.map_or(0, |r| r.get(&Target::new(&machines[*i].key, &s.name)).copied().unwrap_or(usize::MAX)), text_key(&s.name)));
-        let (waiting, rows): (Vec<_>, Vec<_>) = seats.iter().copied().partition(|(i, s)| machines[*i].layout.waiting.iter().any(|w| std::ptr::eq(*w, *s)));
-        out.push(Section::new(Head::Waiting, waiting.into_iter().map(row).collect()));
-        out.push(Section { head: Head::Sessions, rows: rows.into_iter().map(row).collect(), seats: seats.into_iter().map(row).collect() });
+        let mut waiting: Vec<(usize, &'b SessionInfo)> = machines.iter().enumerate().flat_map(|(i, m)| m.layout.waiting.iter().map(move |s| (i, *s))).collect();
+        let mut rest: Vec<(usize, &'b SessionInfo)> = machines.iter().enumerate()
+            .flat_map(|(i, m)| m.layout.groups.iter().flat_map(|g| g.sessions.iter()).map(move |s| (i, *s))).collect();
+        waiting.sort_by_cached_key(|(_, s)| text_key(&s.name));
+        rest.sort_by_cached_key(|(i, s)| (ranks.map_or(0, |r| r.get(&Target::new(&machines[*i].key, &s.name)).copied().unwrap_or(usize::MAX)), text_key(&s.name)));
+        out.push(Section { head: Head::Waiting, rows: waiting.into_iter().map(row).collect() });
+        out.push(Section { head: Head::Sessions, rows: rest.into_iter().map(row).collect() });
         return out;
     }
-    // Acima das máquinas: quem espera aparece mesmo com o bloco da máquina recolhido.
-    out.push(Section::new(Head::Waiting, machines.iter().enumerate().flat_map(|(i, m)| rows(i, &m.layout.waiting)).collect()));
     for (i, m) in machines.iter().enumerate() {
-        if multi { out.push(Section::new(Head::Machine(i), Vec::new())); }
-        out.extend(m.layout.groups.iter().map(|g| Section { head: Head::Group(i, g), rows: rows(i, &g.sessions), seats: rows(i, &g.seats) }));
+        if multi { out.push(Section { head: Head::Machine(i), rows: Vec::new() }); }
+        out.push(Section { head: Head::Waiting, rows: rows(i, &m.layout.waiting) });
+        out.extend(m.layout.groups.iter().map(|g| Section { head: Head::Group(i, g), rows: rows(i, &g.sessions) }));
     }
     out
 }
 
 /// Quantas sessões cada seção mostra depois de juntar os grupos; a da máquina soma as seções dela até a próxima máquina.
-pub(super) fn section_counts(parts: &[Section], clustered: &[Vec<super::grouping::ListRow>]) -> Vec<usize> {
-    let own: Vec<usize> = clustered.iter().map(|rows| rows.iter().filter(|r| matches!(r, super::grouping::ListRow::Session { .. })).count()).collect();
+pub(super) fn section_counts(parts: &[Section], clustered: &[Vec<super::grouping::ListRow>]) -> Vec<usize> { count_rows(parts, clustered, |_| true) }
+
+/// O mesmo só de quem aguarda a pessoa: a máquina recolhida mostra este número.
+pub(super) fn section_awaiting(parts: &[Section], clustered: &[Vec<super::grouping::ListRow>]) -> Vec<usize> {
+    count_rows(parts, clustered, |s| s.shown_state() == "awaiting_input")
+}
+
+fn count_rows(parts: &[Section], clustered: &[Vec<super::grouping::ListRow>], keep: impl Fn(&SessionInfo) -> bool) -> Vec<usize> {
+    let own: Vec<usize> = clustered.iter().map(|rows| rows.iter().filter(|r| matches!(r, super::grouping::ListRow::Session { row, .. } if keep(row.session))).count()).collect();
     parts.iter().enumerate().map(|(i, part)| match part.head {
         Head::Machine(_) => own[i] + (i + 1..parts.len()).take_while(|&j| !matches!(parts[j].head, Head::Machine(_) | Head::Top(_))).map(|j| own[j]).sum::<usize>(),
         _ => own[i],
@@ -846,11 +861,6 @@ impl Hangar {
             let list = self.remote.get(&key)?;
             Some(MachineList { entry: Some(entry), layout: self.remote_layout(&key, &list.sessions, cx), remote: Some(key.clone()), key })
         }).collect()
-    }
-
-    /// "Quem espera sobe para o topo" na navegação ativa.
-    pub(super) fn lifts_waiting() -> bool {
-        super::grouping::list_options(appearance::get().navigation, &crate::row_layout::shared()).1.waiting_on_top
     }
 
     /// A falha que o cabeçalho da máquina mostra: a da lista dela, se é de fora; na ativa, o convite encerrado ou a falha da
@@ -921,7 +931,7 @@ impl Hangar {
 
     pub(super) fn sidebar_layout(&self, cx: &App) -> Layout<'_> {
         let key = self.active_key();
-        layout(&self.sessions, &self.sidebar.filter.read(cx).value(), Self::by_project(), &self.sidebar.hidden_on(&key), self.machine_ranks(&key).as_ref(), Self::lifts_waiting())
+        layout(&self.sessions, &self.sidebar.filter.read(cx).value(), Self::by_project(), &self.sidebar.hidden_on(&key), self.machine_ranks(&key).as_ref(), waiting_on_top())
     }
 
     /// A lista de outra máquina como a barra a mostra: grupos de projeto com a chave dela, para recolher um não recolher o
@@ -930,7 +940,7 @@ impl Hangar {
         // A sessão de fora já aparece dentro do grupo; na seção do convite da mesma máquina ela sairia duas vezes.
         let mut hidden = self.sidebar.hidden_on(key);
         hidden.extend(self.outside_names_on(key).into_iter().flatten().cloned());
-        let mut l = layout(sessions, &self.sidebar.filter.read(cx).value(), Self::by_project(), &hidden, self.machine_ranks(key).as_ref(), Self::lifts_waiting());
+        let mut l = layout(sessions, &self.sidebar.filter.read(cx).value(), Self::by_project(), &hidden, self.machine_ranks(key).as_ref(), waiting_on_top());
         for group in &mut l.groups { group.key = format!("{key}::{}", group.key); }
         l
     }
@@ -1023,7 +1033,7 @@ impl Hangar {
         self.group_key_stale();
         let SidebarLists { machines, hidden: hidden_rows, .. } = self.sidebar_lists(cx);
         let parts = sections(&machines, Self::by_machine(), self.multi_server(), self.order_ranks().as_ref());
-        let clustered = clustered(&parts, &self.identities(), Self::lifts_waiting());
+        let clustered = clustered(&parts, &self.identities());
         let mut order = Vec::new();
         let mut hidden = false;
         for (part, list) in parts.iter().zip(&clustered) {
@@ -2061,14 +2071,13 @@ impl Hangar {
     /// `count`: as sessões que a seção mostra, com os grupos juntados.
     pub(super) fn render_group_header(&self, key: &str, label: String, count: usize, awaiting: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let open = !self.sidebar.collapsed.contains(key);
-        self.group_trigger(key, key, label, open, Some(count), awaiting, window, cx)
+        self.group_trigger(key, key, label, open, count, awaiting, window, cx)
     }
 
     /// "Ocultas (N)": o mesmo cabeçalho, aberto quando a chave está no arquivo. `place` separa o id de foco
     /// de cada lugar (barra, cada coluna da bandeja); abrir e fechar segue um interruptor só.
     pub(super) fn render_hidden_header(&self, place: &str, count: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let label = tr("sidebar_hidden_group").replace("{n}", &count.to_string());
-        self.group_trigger(HIDDEN_GROUP, &format!("{HIDDEN_GROUP}/{place}"), label, self.hidden_open(), None, 0, window, cx)
+        self.group_trigger(HIDDEN_GROUP, &format!("{HIDDEN_GROUP}/{place}"), tr("sidebar_hidden_group"), self.hidden_open(), count, 0, window, cx)
     }
 
     /// Alça de foco compartilhada entre o gatilho do grupo e o `splice_focusable` da lista virtualizada.
@@ -2076,15 +2085,16 @@ impl Hangar {
         window.use_keyed_state(SharedString::from(format!("group-{id_key}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone()
     }
 
-    /// `count` ausente: o rótulo já leva a contagem. `id_key` é o id do elemento; `key`, o interruptor.
+    /// `id_key` é o id do elemento; `key`, o interruptor.
     #[allow(clippy::too_many_arguments)]
-    fn group_trigger(&self, key: &str, id_key: &str, label: String, open: bool, count: Option<usize>, awaiting: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn group_trigger(&self, key: &str, id_key: &str, label: String, open: bool, count: usize, awaiting: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = SharedString::from(format!("group-{id_key}"));
         let focus = Self::group_focus_handle(id_key, window, cx);
         let (key, weak) = (key.to_owned(), cx.entity().downgrade());
-        let trigger = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(count.map_or_else(|| label.clone(), |n| format!("{label} · {n}")));
-        group_header_look(trigger, label, open, count, awaiting)
-            .cursor_pointer().hover(|el| el.bg(theme::hover())).focus_visible(|el| el.border_color(theme::accent_focus()))
+        let trigger = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(format!("{label} · {count}"));
+        let turn = motion::turn(SharedString::from(format!("group-{id_key}-turn")), open, motion::FADE_QUICK, window, cx);
+        group_header_look(trigger, label, turn, count, awaiting)
+            .cursor_pointer().hover(|el| el.text_color(theme::text())).focus_visible(|el| el.border_color(theme::accent_focus()))
             .on_change(move |_, _, _, cx| { let _ = weak.update(cx, |this, cx| this.toggle_group(key.clone(), cx)); })
             .into_any_element()
     }
@@ -2164,15 +2174,20 @@ pub(crate) fn menu_item_height() -> Pixels { px(28.25) }
 
 pub(crate) fn menu_label(label: String) -> Div { popup::title(label, Some("esc")).w_full() }
 
+/// A moldura e a seta que os cabeçalhos de grupo dividem.
+pub(super) fn group_header_frame<E: Styled + ParentElement>(el: E, turn: f32) -> E {
+    el.flex_shrink_0().px(px(7.)).pt(px(11.)).pb(px(4.)).rounded(px(8.)).border_1().border_color(transparent_black())
+        .flex().items_center().gap(px(9.)).text_size(px(13.)).line_height(px(20.)).text_color(theme::muted())
+        .child(chrome::fold_triangle(turn))
+}
+
 /// O cabeçalho de grupo da barra sem foco nem clique: ▾, rótulo, contagem e quantos aguardam. A tela o veste num
 /// `AccordionTrigger`; a miniatura da novidade, num `div`.
-pub(crate) fn group_header_look<E: Styled + ParentElement + IntoElement>(el: E, label: String, open: bool, count: Option<usize>, awaiting: usize) -> E {
-    el.flex_shrink_0().mt(px(8.)).h(px(28.)).px(px(8.)).rounded(px(8.)).border_1().border_color(transparent_black())
-        .flex().items_center().gap(px(6.))
-        .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::faint()))
-        .child(div().min_w_0().truncate().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(label))
-        .when_some(count, |el, n| el.child(div().flex_shrink_0().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(n.to_string())))
-        .when(awaiting > 0, |el| el.child(div().flex_shrink_0().font_family(theme::MONO).text_size(px(11.)).text_color(theme::warning())
+pub(crate) fn group_header_look<E: Styled + ParentElement + IntoElement>(el: E, label: String, turn: f32, count: usize, awaiting: usize) -> E {
+    group_header_frame(el, turn)
+        .child(div().min_w_0().truncate().child(label))
+        .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child(count.to_string()))
+        .when(awaiting > 0, |el| el.child(div().ml_auto().flex_shrink_0().text_size(px(12.)).text_color(theme::warning())
             .child(format!("{awaiting} {}", tr("sidebar_awaiting_short")))))
 }
 
@@ -2194,7 +2209,7 @@ pub(super) fn session_menu(hangar: WeakEntity<Hangar>, server: String, session: 
         // da lista também servem, depois das outras, na ordem do grupo "Ocultas".
         let others = |hangar: &Hangar, target: &Target| -> Vec<String> {
             let sessions = hangar.sessions_of(&target.server);
-            let l = layout(sessions, "", Hangar::by_project(), &hangar.sidebar.hidden_on(&target.server), hangar.machine_ranks(&target.server).as_ref(), false);
+            let l = layout(sessions, "", Hangar::by_project(), &hangar.sidebar.hidden_on(&target.server), hangar.machine_ranks(&target.server).as_ref(), waiting_on_top());
             let hidden = hidden_group(&[(target.server.as_str(), sessions, "")], &hangar.sidebar.deleting, false);
             l.waiting.iter().copied().chain(l.groups.iter().flat_map(|g| g.sessions.iter().copied())).chain(hidden.into_iter().map(|(_, s)| s))
                 .filter(|s| s.name != target.name).map(|s| s.name.clone()).collect()
@@ -2791,7 +2806,8 @@ impl Hangar {
         if let Some(phase) = self.move_phase(&session) { tip.push_str(&format!(" · {}", phase.text)); }
         let (subagents, _) = self.subagents_of(&target, &session);
         if subagents > 0 { tip.push_str(&format!(" · {}", chrome::subagents_label(subagents))); }
-        let status = self.nav_avatar(format!("rail-mark-{row_key}"), session_look(&session).subagents(subagents > 0), 24.);
+        if let Some(text) = self.waiting_children_label(&target) { tip.push_str(&format!(" · {text}")); }
+        let status = self.nav_avatar(format!("rail-mark-{row_key}"), session_look(&session).helper(self.helper_of(&target, &session)), 24.);
         let tip_text = tip.clone();
         let el = div().id(SharedString::from(format!("rail-{row_key}"))).relative().flex_shrink_0().w_full().min_h(px(44.)).pt(px(3.))
             .flex().flex_col().items_center().gap(px(2.)).rounded(px(8.)).cursor_pointer()
@@ -3088,12 +3104,13 @@ mod tests {
     }
 
     #[test]
-    fn handoff_source_accepts_all_four_harnesses_and_keeps_guards() {
+    fn handoff_source_accepts_every_supported_harness_and_keeps_guards() {
         for (provider, conta) in [
             ("claude", Some("claude:/home/u/.claude")),
             ("antigravity", Some("antigravity:/home/u/.gemini")),
             ("codex", Some("codex:/home/u/.codex")),
             ("kimi", Some("kimi:managed:kimi-code")),
+            ("opencode", None),
         ] {
             let mut session = SessionInfo {
                 provider: provider.into(),
@@ -3194,6 +3211,26 @@ mod tests {
     }
 
     #[test]
+    fn nobody_leaves_the_place_with_waiting_on_top_off() {
+        let all = [s("zeta", "awaiting_input", Some("/p/b")), s("alfa", "idle", Some("/p/a")), s("beta", "awaiting_input", Some("/p/a"))];
+        let l = layout(&all, "", false, &HashSet::new(), None, false);
+        assert!(l.waiting.is_empty());
+        assert_eq!(names(&l.groups[0].sessions), ["alfa", "beta", "zeta"]);
+        let p = layout(&all, "", true, &HashSet::new(), None, false);
+        assert!(p.waiting.is_empty());
+        assert_eq!(p.groups.iter().map(|g| names(&g.sessions)).collect::<Vec<_>>(), [vec!["alfa", "beta"], vec!["zeta"]]);
+    }
+
+    #[test]
+    fn a_question_in_the_middle_of_the_turn_keeps_the_place() {
+        let list = |state: &str| [s("alfa", "working", None), s("beta", state, None), SessionInfo { awaiting_reply: true, ..s("opcoes", "idle", None) }];
+        let (before, after) = (list("working"), list("awaiting_input"));
+        let none = HashSet::new();
+        let (before, after) = (layout(&before, "", false, &none, None, false), layout(&after, "", false, &none, None, false));
+        assert_eq!(names(&machine_split(&before).working), ["alfa", "beta"]);
+        assert_eq!(names(&machine_split(&after).working), ["alfa", "beta"]);    }
+
+    #[test]
     fn waiting_on_top_then_by_name_and_never_twice() {
         let all = [s("zeta", "idle", Some("/p/a")), s("Beta", "awaiting_input", Some("/p/b")), s("alfa", "working", Some("/p/a/")),
             s("api", "idle", None), s("ação", "idle", None)];
@@ -3203,8 +3240,8 @@ mod tests {
         let p = layout(&all, "", true, &HashSet::new(), None, true);
         // Sem pasta é o grupo "sem projeto", não some.
         let groups: Vec<(&str, Vec<String>)> = p.groups.iter().map(|g| (g.key.as_str(), names(&g.sessions))).collect();
-        assert_eq!(groups, [("/p/a", vec!["alfa".to_owned(), "zeta".into()]), ("/p/b", vec![]), (super::NO_CWD, vec!["ação".into(), "api".into()])],
-            "/p/a e /p/a/ são o mesmo projeto; Beta fica só em Aguardando, e o projeto dela guarda o lugar");
+        assert_eq!(groups, [("/p/a", vec!["alfa".to_owned(), "zeta".into()]), (super::NO_CWD, vec!["ação".into(), "api".into()])],
+            "/p/a e /p/a/ são o mesmo projeto; Beta fica só em Aguardando");
         assert_eq!(p.groups[0].label, "a");
     }
 
@@ -3277,16 +3314,6 @@ mod tests {
         assert!(chip_keeps(Some("tag:tela"), "dp", Some(" Tela ")), "a etiqueta vale em qualquer máquina, sem diferenciar maiúscula");
         assert!(!chip_keeps(Some("tag:tela"), "nb", Some("api")));
         assert!(!chip_keeps(Some("tag:tela"), "nb", None));
-    }
-
-    #[test]
-    fn manual_order_also_lifts_who_waits_and_keeps_the_rest_in_place() {
-        let all = [s("a", "idle", None), s("b", "awaiting_input", None), s("c", "idle", None)];
-        let ranks = std::collections::HashMap::from([("c".to_owned(), 0), ("b".to_owned(), 1), ("a".to_owned(), 2)]);
-        let l = layout(&all, "", false, &HashSet::new(), Some(&ranks), true);
-        assert_eq!((names(&l.waiting), names(&l.groups[0].sessions), names(&l.groups[0].seats)), (strings(&["b"]), strings(&["c", "a"]), strings(&["c", "b", "a"])));
-        let off = layout(&all, "", false, &HashSet::new(), None, false);
-        assert_eq!((names(&off.waiting), names(&off.groups[0].sessions)), (Vec::new(), strings(&["a", "b", "c"])), "desligada, ninguém sai do lugar");
     }
 
     #[test]
@@ -3394,18 +3421,12 @@ mod tests {
         // A posição de cada máquina é a da ordem inteira, como `machine_ranks`.
         let of = |key: &str| -> HashMap<String, usize> { order.iter().enumerate().filter(|(_, t)| t.server == key).map(|(at, t)| (t.name.clone(), at)).collect() };
         let (on_nb, on_dp, none) = (of("nb"), of("dp"), HashSet::new());
-        let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, Some(&on_nb), false) },
-            MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", false, &none, Some(&on_dp), false) }];
+        let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, Some(&on_nb), true) },
+            MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", false, &none, Some(&on_dp), true) }];
         assert_eq!(shown(&sections(&machines, false, true, Some(&ranks))), vec![
             ("waiting".to_owned(), Vec::new()),
             ("sessions".to_owned(), strings(&["dp:delta", "nb:zeta", "nb:api", "dp:api", "nb:beta", "dp:gama"])),
         ], "a ordem guardada entre as máquinas; quem não tem lugar vai para o fim, por nome");
-        // Quem sobe também segue a ordem guardada, e não o nome.
-        let asked = HashMap::from([(Target::new("dp", "gama"), 0), (Target::new("nb", "beta"), 1)]);
-        let (on_nb, on_dp) = (HashMap::from([("beta".to_owned(), 1)]), HashMap::from([("gama".to_owned(), 0)]));
-        let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, Some(&on_nb), true) },
-            MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", false, &none, Some(&on_dp), true) }];
-        assert_eq!(shown(&sections(&machines, false, true, Some(&asked)))[0], ("waiting".to_owned(), strings(&["dp:gama", "nb:beta"])));
     }
 
     #[test]
@@ -3415,7 +3436,7 @@ mod tests {
         let lists = |by_project: bool| [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None, true) },
             MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None, true) }];
         assert_eq!(heads(&sections(&lists(true), false, true, None)),
-            strings(&["waiting", "machine:0", "group:0:no-cwd", "machine:1", "group:1:no-cwd"]), "quem espera fica acima das máquinas");
+            strings(&["machine:0", "waiting", "group:0:no-cwd", "machine:1", "waiting", "group:1:no-cwd"]));
         assert_eq!(heads(&sections(&lists(false), true, true, None)), strings(&["top:waiting", "top:working", "machine:0", "machine:1"]));
     }
 

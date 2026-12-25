@@ -90,7 +90,9 @@ pub(crate) fn has_surfaces(provider: &str) -> bool { matches!(provider, "claude"
 
 
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct Probe { pub(super) disponivel: bool, #[serde(default)] default: bool }
+pub(super) struct Probe { pub(super) disponivel: bool, #[serde(default)] default: bool,
+    /// O agente da tarefa agendada sem escolha; servidor antigo não manda.
+    #[serde(default)] task_default: Option<bool> }
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Checkout { current: Option<String>, branches: Vec<String>, remotes: Vec<String>, dirty: bool,
@@ -559,6 +561,9 @@ pub(in crate::app) struct NewSession {
     access_open: bool,
     /// A busca dos menus de lista (máquina, modelo, conta, branch); a pasta usa a `query` da lista de pastas.
     menu_query: Entity<InputState>,
+    /// Os favoritos do seletor de modelos, relidos quando o menu do OpenCode abre.
+    favorites: Option<Vec<String>>,
+    offers: super::controls::offers::State,
     servers: Remote<Vec<ServerChoice>>,
     /// Raízes, busca e lista de pastas da máquina de destino.
     pub(in crate::app) picker: Entity<FolderPicker>,
@@ -800,7 +805,7 @@ impl NewSession {
         ];
         let prewarm = prewarm::Reserve::new(link.runtime.clone());
         let mut dialog = Self {
-            link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, pair: false, pair_name: String::new(), scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, servers: Remote::default(),
+            link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, pair: false, pair_name: String::new(), scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, favorites: None, offers: Default::default(), servers: Remote::default(),
             picker, picked: None, enter_repeat: false, create_when_ready: false, account_mode: Default::default(), send_after_agy: false, send_waiting: false, agy_send_ready: false,
             checkout: Remote::default(), branch: String::new(), worktrees: Remote::default(), existing: None, picking: false, agents_open: false, base_open: false,
             preset: None, new_branch: false, base: String::new(), new_branch_name,
@@ -1339,6 +1344,7 @@ impl NewSession {
             self.scheduled_touch(&["provider"]);
         }
         self.set_provider(provider, window, cx);
+        self.prepare_menu_query(window, cx);
     }
 
     fn set_provider(&mut self, provider: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1663,6 +1669,14 @@ impl NewSession {
         body
     }
 
+    /// O agente mostrado na tarefa nova é o que o servidor indicou (ou o Claude, num servidor antigo). Sem indicação, ou com
+    /// a lista que falhou, ele não vai no pedido: o servidor decide ou manda escolher.
+    fn task_agent_known(&self) -> bool {
+        !matches!(self.purpose, SessionDialogPurpose::Tickets) && self.providers.ok().is_some_and(|probes| {
+            probes.values().any(|probe| probe.task_default == Some(true)) || probes.values().all(|probe| probe.task_default.is_none())
+        })
+    }
+
     pub(super) fn scheduled_touch(&mut self, fields: &[&'static str]) {
         if self.scheduled {
             self.scheduled_changed.extend(fields.iter().copied());
@@ -1688,6 +1702,10 @@ impl NewSession {
             }
             // Plugins e skills mexidos nesta tela também são escolha: a tarefa nova os guarda.
             if self.scheduled_original.is_none() && self.customization_payload().is_some() { changed.insert("claude_customizations"); }
+            let agentless = self.scheduled_original.as_ref().is_none_or(|value| value["provider"].is_null());
+            if agentless && (self.provider_touched || (self.scheduled_original.is_none() && self.task_agent_known())) {
+                changed.insert("provider");
+            }
             let launch = scheduled_launch::merge(self.scheduled_original.as_ref(), self.open_body("", &cwd, "", cx), &changed);
             if matches!(self.purpose,SessionDialogPurpose::Tickets) {
                 self.creating=true;
@@ -1985,10 +2003,13 @@ impl NewSession {
                 if !self.providers.finish(seq, probes) { return None; }
                 if !self.provider_touched && !self.model_choice_touched && !self.creating && !self.is_transfer()
                     && self.providers.ok().is_some() {
+                    // O `default` é o último usado: a tarefa agendada não o segue.
+                    let task = self.scheduled && !matches!(self.purpose, SessionDialogPurpose::Tickets);
                     // Sem padrão marcado, volta ao Claude: o provedor do servidor anterior não vale aqui.
-                    let provider = self.providers.ok().and_then(|probes| PROVIDERS.into_iter()
-                        .find(|provider| probes.get(*provider).is_some_and(|probe| probe.default && probe.disponivel)))
-                        .unwrap_or("claude");
+                    let provider = self.providers.ok().and_then(|probes| {
+                        PROVIDERS.into_iter().find(|provider| probes.get(*provider)
+                            .is_some_and(|probe| probe.disponivel && if task { probe.task_default == Some(true) } else { probe.default }))
+                    }).unwrap_or("claude");
                     if provider != self.provider {
                         self.set_provider(provider, window, cx);
                         self.provider_touched = false;
@@ -2121,9 +2142,11 @@ impl NewSession {
             }
             CreateReply::Created(seq, result) | CreateReply::CreatedWithInput(seq, _, _, _, _, result) => {
                 if seq != self.create_seq || !self.creating { return None; }
+                let resumed = self.resuming;
                 (self.creating, self.resuming, self.started, self.clock) = (false, false, None, None);
                 match result {
                     Ok(opened) => {
+                        if self.provider == "opencode" && !resumed { super::controls::offers::remember(&self.model, self.link.runtime.handle()); }
                         // A branch nova já existe: a próxima criação não pode repetir o nome.
                         (self.new_branch, self.base, self.existing) = (false, String::new(), None);
                         self.branch.clear();
@@ -2661,7 +2684,10 @@ impl NewSession {
         if leaving_account && self.leave_exhausted_account() { self.build_config_pick(window, cx); self.load_models(window, cx); }
         if open && menu == Menu::Folder { self.picker.update(cx, |picker, cx| picker.focus_search(window, cx)); }
         // No menu de branch a busca só aparece nas listas internas; quem as abre põe o foco nela.
-        else if open { self.menu_query.update(cx, |input, cx| { input.set_value("", window, cx); if !matches!(menu, Menu::Branch | Menu::Mode) { input.focus(window, cx); } }); }
+        else if open {
+            self.prepare_menu_query(window, cx);
+            self.menu_query.update(cx, |input, cx| { input.set_value("", window, cx); if !matches!(menu, Menu::Branch | Menu::Mode) { input.focus(window, cx); } });
+        }
         // O menu da máquina traz também onde o agente trabalha: abre com o mesmo começo do de branch.
         if open && (menu == Menu::Branch || menu == Menu::Machine && !self.no_project()) { (self.picking, self.base_open) = (false, false); self.git_opened(cx); }
         cx.notify();

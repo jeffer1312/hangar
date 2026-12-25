@@ -35,8 +35,8 @@ vi.mock('../stores/servers', () => ({
     { getState: () => servers },
   ),
 }));
-const appearance = vi.hoisted(() => ({ ferramentas: undefined as string | undefined, tarefas: undefined as boolean | undefined }));
-vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => unknown) => select({ pensamentoTools: 'busca', ferramentas: appearance.ferramentas, tarefas: appearance.tarefas }) }));
+const appearance = vi.hoisted(() => ({ ferramentas: undefined as string | undefined, tarefas: undefined as boolean | undefined, hideTools: undefined as boolean | undefined }));
+vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => unknown) => select({ pensamentoTools: 'busca', ferramentas: appearance.ferramentas, tarefas: appearance.tarefas, hideTools: appearance.hideTools }) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 // Só a casca visual é substituída; lista, notas, ação, store e API da fila são os reais.
 vi.mock('./UserBubble', () => ({ UserBubble: ({ text }: { text: string }) => createElement('span', { 'data-user': true }, text) }));
@@ -140,6 +140,7 @@ beforeEach(() => {
   onWindow.y = 700;
   appearance.ferramentas = undefined;
   appearance.tarefas = undefined;
+  appearance.hideTools = undefined;
   list.memoRows = false;
   list.render.mockClear();
   list.data.mockClear();
@@ -440,16 +441,11 @@ it('defaults preservam acompanhamento e virtualização; nested scroll é opt-in
   const { container, root } = mount(createElement(MessageList, initial));
   expandGroup(container);
   expect(latestList().maintainScrollAtEnd).toBe(true);
-  expect(latestList().nestedScrollEnabled).toBeUndefined();
   expect(latestList().onContentSizeChange).toBeUndefined();
   expect(latestList().initialScrollAtEnd).toBe(true);
   expect(latestList().maintainVisibleContentPosition).toBe(true);
   expect(latestList().recycleItems).toBe(false);
   expect(latestList().onStartReached).toBe(onLoadOlder);
-  act(() => root.render(createElement(MessageList, { ...initial, nestedScrollEnabled: true })));
-  expect(latestList().nestedScrollEnabled).toBe(true);
-  act(() => root.render(createElement(MessageList, { ...initial, nestedScrollEnabled: false })));
-  expect(latestList().nestedScrollEnabled).toBe(false);
 });
 
 it('alinhamento da conversa mantém fim por padrão e permite topo explícito', () => {
@@ -896,5 +892,63 @@ it('uma linha só diz o que acontece: no trecho do fim enquanto trabalha, o resu
 
   draw(events, { stateEvent: { session: 'sess', state: 'idle' } });
   expect(lines()).toHaveLength(0);
-  expect(container.querySelector('[data-row="f-c1"]')?.textContent).toContain(m.tool_titulo_leu_1().slice(1));
+  expect(container.querySelector('[data-row="f-c1"]')?.textContent).toContain(m.native_capsule_files_1());
+});
+
+it('esconder as ferramentas tira os resumos na hora, com o agente trabalhando, e mostrar os devolve', () => {
+  appearance.ferramentas = 'tree';
+  list.geometry = { scroll: 0, scrollLength: 500, positionAtIndex: () => 0, sizeAtIndex: () => 40 };
+  const events: ChatEvent[] = [
+    { id: 'u1', kind: 'user_msg', text: 'vai' },
+    { id: 'c1', kind: 'tool_use', tool_use_id: 'c1', tool_name: 'Read', tool_input: { file_path: '/src/app.ts' } },
+    { id: 'a1', kind: 'assistant_msg', text: 'achei' },
+    { id: 'c2', kind: 'tool_use', tool_use_id: 'c2', tool_name: 'Bash', tool_input: { command: 'cargo check -p x' } },
+  ];
+  const { container, root } = mount(createElement(MessageList, props(events, { eventsRevision: 0 })));
+  const rows = () => [...container.querySelectorAll('[data-row]')].map((row) => row.getAttribute('data-row'));
+  const live = () => [...container.querySelectorAll('u')].map((line) => line.textContent);
+  const draw = (hide: boolean) => { appearance.hideTools = hide; act(() => root.render(createElement(MessageList, props(events, { eventsRevision: 0 })))); };
+  const action = m.current_tool_run({ target: 'cargo check' });
+  expect(rows()).toEqual(['u1', 'f-c1', 'a1', 'f-c2']);
+
+  draw(true);
+  expect(rows()).toEqual(['u1', 'a1']);
+  // O que ele faz agora continua à vista, no fim da conversa.
+  expect(live()).toEqual([action]);
+
+  draw(false);
+  expect(rows()).toEqual(['u1', 'f-c1', 'a1', 'f-c2']);
+});
+
+it('página antiga só com ferramentas escondidas pede a seguinte até chegar conversa', () => {
+  vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => { run(0); return 0; });
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  appearance.hideTools = true;
+  list.geometry = { contentLength: 2000, scroll: 0, scrollLength: 400 };
+  const onLoadOlder = vi.fn();
+  const talk = [event({ id: 'u2' })];
+  const tools: ChatEvent[] = [{ id: 'c1', kind: 'tool_use', tool_use_id: 'c1', tool_name: 'Bash', tool_input: { command: 'ls' } }];
+  const extra = { onLoadOlder, hasOlder: true };
+  const { root } = mount(createElement(MessageList, props(talk, extra)));
+  const draw = (events: ChatEvent[], olderLoading: boolean) => act(() => root.render(createElement(MessageList, props(events, { ...extra, olderLoading }))));
+  expect(onLoadOlder).not.toHaveBeenCalled();
+  draw(talk, true);
+  draw([...tools, ...talk], false);
+  expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  draw([...tools, ...talk], true);
+  draw([event({ id: 'u1' }), ...tools, ...talk], false);
+  expect(onLoadOlder).toHaveBeenCalledTimes(1);
+});
+
+it('com as ferramentas escondidas, só mensagem à vista vira novidade no botão de ir ao fim', () => {
+  appearance.hideTools = true;
+  const talk = [event({ id: 'u1' })];
+  const tools: ChatEvent[] = [{ id: 'c1', kind: 'tool_use', tool_use_id: 'c1', tool_name: 'Bash', tool_input: { command: 'ls' } }];
+  const { container, root } = mount(createElement(MessageList, props(talk)));
+  const news = () => container.querySelector(`[aria-label="${m.msg_novas_abaixo()}"]`);
+  scrollList(0, 3000, 500);
+  act(() => root.render(createElement(MessageList, props([...talk, ...tools]))));
+  expect(news()).toBeNull();
+  act(() => root.render(createElement(MessageList, props([...talk, ...tools, event({ id: 'a1', kind: 'assistant_msg', text: 'feito' })]))));
+  expect(news()).not.toBeNull();
 });

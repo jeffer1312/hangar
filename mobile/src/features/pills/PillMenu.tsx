@@ -1,5 +1,6 @@
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { ModelOffer } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../theme/superficie';
@@ -10,6 +11,12 @@ export interface PillMenuItem {
   id?: string;
   hint?: string;
   selected?: boolean;
+  /** Níveis de raciocínio do modelo, quando o servidor os diz. */
+  efforts?: string[];
+  /** OpenCode: o provedor do modelo, que vira o grupo dele na lista, e se é de graça. */
+  provider?: string;
+  free?: boolean;
+  offer?: ModelOffer | null;
   /** Motivo de não poder escolher (modo só da criação); a linha aparece apagada e sem toque. */
   unavailable?: string;
 }

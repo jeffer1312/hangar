@@ -48,14 +48,10 @@ export type ToolFamily = 'read' | 'edit' | 'create' | 'search' | 'run' | 'agent'
 /** O que a sessão faz agora (`current_tool` da linha): família, nome da ferramenta e um alvo curto, nunca o argumento. */
 export interface CurrentTool { family: ToolFamily; name: string; target: string | null }
 
-/** Melhorias opcionais da lista de sessões. Os nomes valem no nativo, no Expo e na telemetria. */
-export const ROW_OPTIONS = ['group_colors', 'machine_remote_only', 'group_rows_trim', 'row_ask_fill', 'collapsed_summary',
-  'filter_chips', 'row_compact', 'collapse_all', 'current_tool', 'waiting_on_top'] as const;
+/** Melhorias opcionais da lista de sessões; todas nascem desligadas. Os nomes valem no nativo, no Expo e na telemetria. */
+export const ROW_OPTIONS = ['waiting_group_on_top', 'group_colors', 'machine_remote_only', 'group_rows_trim', 'row_ask_fill', 'collapsed_summary',
+  'filter_chips', 'row_compact', 'collapse_all', 'current_tool'] as const;
 export type RowOption = typeof ROW_OPTIONS[number];
-/** Só estas nascem ligadas; opção fora daqui nasce desligada. */
-export const ROW_OPTIONS_ON_BY_DEFAULT: readonly RowOption[] = ['waiting_on_top'];
-/** As que as abas oferecem; a máquina nas abas já aparece só quando é de fora. */
-export const TABS_ROW_OPTIONS = ['group_colors', 'group_rows_trim', 'row_ask_fill', 'current_tool'] as const satisfies readonly RowOption[];
 
 export interface SessionInfo {
   /** Ambiente da comparação que abriu a sessão; preenchido, ela é da Bancada e fica fora das listas. */
@@ -175,14 +171,16 @@ export interface SessionInfo {
   // parseStatusLine (modelo/contexto no composer; ⚡5h/📅7d na RateStrip). Chat usa a versão ao vivo.
   status_line?: string | null;
   // Contexto lido do transcript pela lista do Rust (Claude e Antigravity); vence a statusline no anel.
-  context?: { used: number; 'window': number; compact_at?: number } | null;
+  context?: { used: number; 'window': number; compact_at?: number; compact_auto?: boolean } | null;
   // Id do modelo em uso na sessão Claude (`claude-opus-5-5[1m]`) ou Antigravity (`gemini-4-neon-low`): dá nome à
   // pílula quando a statusline não é a do Hangar ou ainda não chegou.
   model?: string | null;
   // Esforço em uso na sessão Claude, resolvido pela lista do Rust; vence o da statusline.
   effort?: string | null;
-  // Custo da sessão Claude em US$ calculado pelo servidor (transcript × tarifas); vence o 💵 da statusline.
+  // Custo da sessão Claude ou OpenCode em US$ dito pelo servidor; vence o 💵 da statusline.
   cost_usd?: number | null;
+  // Janelas de uso que valem para o modelo da sessão OpenCode (Go ou limite de gasto do Console); vencem as da statusline.
+  usage_windows?: { label: string; pct: number; reset_ts?: number | null }[];
   // Feature loop runner (Task 9+): estado de um loop autônomo por sessão
   loop_status?: LoopState['status'] | null;
   loop_iter?: number | null;    // iteração atual dentro do loop
@@ -289,7 +287,8 @@ export interface ChatEvent {
   // `notice` = aviso de sistema (turno interrompido e afins): o `text` traz um CÓDIGO
   // (`interrupted`, `turn_aborted`), e a frase é da interface — o servidor não manda texto de tela.
   // `handoff` = divisor da troca de agente: a conversa seguiu noutro modelo a partir daqui (campos em `handoff`).
-  kind: 'user_msg' | 'assistant_msg' | 'tool_use' | 'tool_result' | 'thinking' | 'notice' | 'handoff';
+  // `work` = resumo de um trecho de ferramentas, só na página antiga pedida com resumo (campos em `work`).
+  kind: 'user_msg' | 'assistant_msg' | 'tool_use' | 'tool_result' | 'thinking' | 'notice' | 'handoff' | 'work';
   id: string;
   /** Só na sessão do orquestrador sem LLM: a linha do tempo enriquecida (recado, avanço, descarte). */
   orq?: OrqEntry | null;
@@ -328,8 +327,27 @@ export interface ChatEvent {
   skill?: { name: string; path?: string | null; body: string } | null;
   /** Só em `thinking` do Claude: frase de andamento, que a tela mostra como fala (ver `isProgressUpdate`). */
   progress_update?: boolean | null;
+  /** Só no aviso `compacted` de compactação automática do Claude: os tokens da conversa quando ela compactou. */
+  compacted_tokens?: number | null;
   /** Só no divisor da troca de agente: de qual agente e modelo para qual. */
   handoff?: HandoffDivider | null;
+  /** Só em `work`: o que o trecho fez. O `id` do evento é o do primeiro item dele. */
+  work?: WorkSummary | null;
+}
+
+/** Raciocínios e chamadas de um trecho, contados pelo servidor; o detalhe vem por `getWorkDetail`. */
+export interface WorkSummary {
+  /** Id do último item do trecho. */
+  to: string;
+  thoughts: number;
+  read: number;
+  searched: number;
+  edited: number;
+  created: number;
+  ran: number;
+  other: number;
+  failures: number;
+  memories: number;
 }
 
 /** Os dois lados do divisor da troca de agente. */
@@ -500,6 +518,8 @@ export interface SubagentRun {
   agentPath?: string | null;
   nickname?: string | null;
   agentType: string | null;
+  // A frase curta dada no lançamento (Claude). Servidor antigo não manda.
+  description?: string;
   prompt: string | null;
   startedAt: string;
   updatedAt: string;
@@ -657,6 +677,8 @@ export interface DimBucket {
   regravado?: number;
   // O que esses tokens custaram A MAIS do que se tivessem sido lidos do cache.
   custo_regravado?: number;
+  // Tokens de custo conhecido e igual a zero: distingue o grátis do que está sem preço.
+  free_tokens?: number;
 }
 
 // Uma linha por combinação que REALMENTE aconteceu (dia × provedor × fonte × projeto × modelo ×
@@ -687,6 +709,7 @@ export interface ComboRow {
   cache_write_1h?: number;
   regravado?: number;
   custo_regravado?: number;
+  free_tokens?: number;
 }
 
 // A MESMA linha, depois de carimbada com a máquina de onde veio. O carimbo é do CLIENTE: nenhum
@@ -720,6 +743,7 @@ export interface SessaoCusto {
   cost_cache_write?: number;
   cost_cache_read?: number;
   custo_regravado: number;
+  free_tokens?: number;
 }
 
 // Limite semanal (`/api/costs/week`): o uso de cada conta desde a renovação, somado entre as máquinas do dono.

@@ -10,19 +10,10 @@ vi.mock('./prefs', () => ({ prefs: {
 describe('melhorias da lista', () => {
   beforeEach(() => { mem.clear(); vi.resetModules(); });
 
-  it('nascem desligadas, menos quem espera sobe para o topo', async () => {
+  it('todas nascem desligadas', async () => {
     const { useRowOptions } = await import('./rowOptions');
-    const { options } = useRowOptions.getState();
-    expect(Object.keys(options).sort()).toEqual([...ROW_OPTIONS].sort());
-    expect(ROW_OPTIONS.filter((o) => options[o])).toEqual(['waiting_on_top']);
-  });
-
-  it('desligar a que nasce ligada vale na próxima abertura', async () => {
-    const { useRowOptions } = await import('./rowOptions');
-    useRowOptions.getState().setOption('waiting_on_top', false);
-    vi.resetModules();
-    const { useRowOptions: again } = await import('./rowOptions');
-    expect(again.getState().options.waiting_on_top).toBe(false);
+    expect(Object.keys(useRowOptions.getState().options).sort()).toEqual([...ROW_OPTIONS].sort());
+    expect(Object.values(useRowOptions.getState().options).every((on) => on === false)).toBe(true);
   });
 
   it('a escolha fica gravada no aparelho e volta na próxima abertura', async () => {

@@ -19,6 +19,7 @@ use super::terminal::{Mux, MuxOutput, ProcessMux, TerminalEnv};
 use super::{OpenCaller, OpenError, SessionOpenRequest};
 use crate::accounts::environment::AccountEnvironment;
 use crate::routes::AppState;
+pub use crate::runtime::close_name::forget_queue;
 use crate::session_write::message_source::MessageContext;
 
 /// Marca do bastão que o Rust repassa ao Python (`rust`): a sucessora com terminal (Claude, Pi, omp, Kimi, Antigravity) volta como
@@ -103,22 +104,6 @@ pub(crate) fn session_guest(raw: &Value, session: &str, life: Option<&str>) -> O
     let stored = entry["life"].as_str();
     if stored.is_some() && life.is_some() && stored != life { return None; }
     entry["guest"].as_str().map(str::to_owned)
-}
-
-/// A fila que a sessão morta deixou no nome (a projeção `.hangar-queue/<nome>.jsonl`, que o Rust lê
-/// no histórico), o vínculo `then` dela (`.hangar-chain/<nome>.json`) e o loop: a nova não os herda.
-pub fn forget_queue(claude_base: &Path, name: &str) -> std::io::Result<()> {
-    // O loop que não saiu não segura a limpeza da fila e do `then`; o erro dele volta no fim.
-    let looped = crate::loops::store::Store::new(claude_base).forget(name);
-    let projection = crate::locate::queue_path(claude_base, name);
-    let chain = claude_base.join(".hangar-chain").join(projection.file_name().unwrap_or_default()).with_extension("json");
-    for path in [projection.with_extension("jsonl.tmp"), projection, chain.with_extension("json.tmp"), chain] {
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-    }
-    looped
 }
 
 /// Prazo do cache de `TerminalEnv::local`: evita rodar `systemctl --user` a cada abertura de sessão.
@@ -256,7 +241,7 @@ impl ServerHost {
         if !closed {
             tracing::warn!(code = "guest_unclaimed_session_alive", "a sessão do convidado sem dono não foi encerrada");
         }
-        if let Err(error) = super::record::remove(&self.env.home, &opened.key) {
+        if let Err(error) = super::remove_record(&self.env.home, &opened.key) {
             tracing::warn!(kind = ?error.kind(), "registro da sessão do convidado ficou para trás");
         }
         // Sem o spec ela não reabre: não fica na lista como caída.
@@ -294,21 +279,7 @@ impl ServerHost {
     }
 }
 
-/// Programa da abertura, pelo PATH do servidor e sem os segredos dele no ambiente.
-pub async fn run_program(env: &BTreeMap<String, String>, argv: Vec<String>, timeout: Duration) -> MuxOutput {
-    let failed = |stderr: String| MuxOutput { code: None, stdout: String::new(), stderr };
-    let Some((program, args)) = argv.split_first() else { return failed("comando vazio".into()) };
-    let Some(exe) = crate::runtime::process::resolve_program(program, env) else { return failed(format!("{program} não está no PATH")) };
-    let mut command = tokio::process::Command::new(exe);
-    command.args(args).env_clear().stdin(std::process::Stdio::null()).kill_on_drop(true)
-        .envs(env.iter().filter(|(k, _)| !matches!(k.as_str(), "CP_AUTH_TOKEN" | "HANGAR_INTERNAL_SECRET" | "HANGAR_RUNTIME_INSTANCE" | "HANGAR_AUTH_CONTEXT")));
-    match tokio::time::timeout(timeout, command.output()).await {
-        Ok(Ok(out)) => MuxOutput { code: out.status.code(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned() },
-        Ok(Err(e)) => failed(e.to_string()),
-        Err(_) => failed(format!("{program} não respondeu no prazo")),
-    }
-}
+pub use hangar_terminal_launch::run_program;
 
 impl OpenHost for ServerHost {
     fn home(&self) -> &Path { &self.env.home }
@@ -317,6 +288,7 @@ impl OpenHost for ServerHost {
     fn mux(&self) -> &dyn Mux { &self.mux }
     fn bridge(&self) -> Option<PluginBridge> { Some(PluginBridge { port: self.st.cfg.listen.port(), secret: self.st.cfg.auth_token.clone() }) }
     fn server_projects(&self) -> PathBuf { self.env.claude_base.join("projects") }
+    fn agent_prep(&self) -> std::sync::Arc<dyn super::prep::AgentPrep> { crate::runtime_host::agent_prep() }
     /// A `backend/` da cópia onde o servidor roda (a raiz da versão; lançamento antigo, a própria).
     fn backend_dir(&self) -> Option<PathBuf> { super::cli::server_backend() }
 
@@ -477,7 +449,7 @@ impl OpenHost for ServerHost {
     fn opencode_terminal<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let Some(runtime) = self.st.state.runtime.get() else { return Err("o servidor ainda está subindo".into()) };
-            super::opencode::open_terminal(&self.st, runtime, name).await.map_err(|error| error.message)
+            super::opencode_terminal::open_terminal(&self.st, runtime, name).await.map_err(|error| error.message)
         })
     }
 
@@ -773,12 +745,7 @@ pub(crate) fn exit_warnings(errs: &[Value]) -> Vec<String> {
 }
 
 pub(crate) fn reply(error: &OpenError) -> Response {
-    let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let response = crate::session_write::json_response(status, error.body());
-    match error.code {
-        Some(code) => crate::diag::coded(response, code),
-        None => response,
-    }
+    crate::diag::coded_json(error.status, error.code, error.body())
 }
 
 /// A criadora como ela é lida aqui (`None`: não achada), para a abertura noutra máquina, onde ela não existe.
@@ -1064,10 +1031,10 @@ async fn resume_archived_as(st: &Arc<AppState>, project: &str, sid: &str, mut bo
     if guest.is_some() { (body.config_dir, body.codex_account) = (None, None); }
     let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
     let copy = if let OpenCaller::Guest { root, .. } = &caller {
-        let (worker, root, p, s) = (st.clone(), hangar_workspace::real(root), project.to_owned(), sid.to_owned());
+        let (machine, root, p, s) = (st.archive_machine(), hangar_workspace::real(root), project.to_owned(), sid.to_owned());
         let provider = super::AgentProvider::parse(&body.provider)
             .ok_or_else(|| OpenError::new(400, "erro_provider_invalido", "provider invalido"))?;
-        let copy = tokio::task::spawn_blocking(move || crate::archive_list::guest_copy(&worker, &root, &p, &s, provider)).await
+        let copy = tokio::task::spawn_blocking(move || crate::archive_list::guest_copy(&machine, &root, &p, &s, provider)).await
             .unwrap_or_else(|_| Err(OpenError::unfinished("a conferência da conversa não terminou")))?;
         if copy.is_none() { return Err(OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found")); }
         copy

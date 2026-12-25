@@ -300,17 +300,10 @@ impl ListRow<'_> {
 /// vira um bloco só, com o cabeçalho no lugar do primeiro membro seguido de todos os membros (de qualquer máquina e seção),
 /// que saem de onde estariam. O rótulo é a tarefa ou os nomes; só membro de máquina sem conexão aqui entra depois da seta.
 // ponytail: busca dos membros quadrática no número de linhas; a lista de sessões é curta.
-pub(super) fn cluster<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String, String>) -> Vec<Vec<ListRow<'a>>> { cluster_lifted(sections, ids, false) }
-
-/// `cluster` com quem espera resposta fora do bloco quando `lift`: a primeira vez que ela aparece é a linha dela, na seção do
-/// topo; a segunda, só o lugar que ela tinha, onde o bloco do grupo continua. O cabeçalho segue contando todos.
-pub(super) fn cluster_lifted<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String, String>, lift: bool) -> Vec<Vec<ListRow<'a>>> {
-    let lifted = |row: &Row| lift && row.session.shown_state() == "awaiting_input";
-    let mut up: HashSet<(&str, &str)> = HashSet::new();
-    let seats: Vec<bool> = sections.iter().flatten().map(|r| lifted(r) && !up.insert((r.server, r.session.name.as_str()))).collect();
-    let all: Vec<Row<'a>> = sections.iter().flatten().zip(&seats).filter(|(_, seat)| !**seat).map(|(r, _)| *r).collect();
+pub(super) fn cluster<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String, String>) -> Vec<Vec<ListRow<'a>>> {
+    let all: Vec<Row<'a>> = sections.iter().flatten().copied().collect();
     let groups = global_groups(&all, ids);
-    let of: Vec<Option<usize>> = sections.iter().flatten().map(|r| groups.iter().position(|g| g.members.iter()
+    let of: Vec<Option<usize>> = all.iter().map(|r| groups.iter().position(|g| g.members.iter()
         .any(|m| matches!(m, Member::Here { server, name } if server == r.server && *name == r.session.name)))).collect();
     let mut done = vec![false; groups.len()];
     let mut at = 0;
@@ -318,16 +311,11 @@ pub(super) fn cluster_lifted<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String
         let mut out = Vec::new();
         for row in section {
             at += 1;
-            let seat = seats[at - 1];
-            if lifted(row) && !seat { out.push(ListRow::Session { row: *row, block: None }); continue; }
-            let Some(g) = of[at - 1] else {
-                if !seat { out.push(ListRow::Session { row: *row, block: None }); }
-                continue;
-            };
-            if done[g] { continue; }
+            let Some(g) = of[at - 1] else { out.push(ListRow::Session { row: *row, block: None }); continue };
+            if std::mem::replace(&mut done[g], true) { continue; }
             let group = &groups[g];
             let block = format!("pair:{}", group.key);
-            let members: Vec<Row<'a>> = sections.iter().flatten().zip(&of).zip(&seats).filter(|((_, of), seat)| **of == Some(g) && !**seat).map(|((r, _), _)| *r).collect();
+            let members: Vec<Row<'a>> = all.iter().zip(&of).filter(|(_, o)| **o == Some(g)).map(|(r, _)| *r).collect();
             let gid = members.iter().find_map(|m| m.session.pair_gid.clone().filter(|g| !g.is_empty())).unwrap_or_else(|| group.key.clone());
             let mut outside: Vec<(&'a str, PairExternalEntry)> = Vec::new();
             for m in &members {
@@ -335,14 +323,11 @@ pub(super) fn cluster_lifted<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String
                     if !outside.iter().any(|(_, o)| o.alias == p.alias && o.session == p.session) { outside.push((m.server, p.clone())); }
                 }
             }
-            // Todos subiram e não há par de fora: não sobra linha para o cabeçalho encabeçar.
-            if members.iter().all(lifted) && outside.is_empty() { continue; }
-            done[g] = true;
             let missing: Vec<String> = group.members.iter().filter_map(|m| match m {
                 Member::Missing { server_id, name } => Some(format!("{server_id}::{name}")), _ => None }).collect();
             let pairs: Vec<PairExternalEntry> = outside.iter().map(|(_, p)| p.clone()).collect();
             out.push(ListRow::Header { key: block.clone(), gid: gid.clone(), label: pair_header_label(&group.label, &missing, &pairs), members: members.clone() });
-            out.extend(members.into_iter().filter(|row| !lifted(row)).map(|row| ListRow::Session { row, block: Some(block.clone()) }));
+            out.extend(members.into_iter().map(|row| ListRow::Session { row, block: Some(block.clone()) }));
             out.extend(outside.into_iter().map(|(own, pair)| ListRow::External { block: block.clone(), gid: gid.clone(), own, pair }));
         }
         out
@@ -433,16 +418,14 @@ pub(super) fn list_options(navigation: Navigation, layout: &RowLayout) -> (View,
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum RowPlace {
     Loose,
-    /// Levada para "Esperando você".
-    Lifted,
     /// Dentro do bloco do grupo; `last` fecha a árvore, e `color` só vem com "Cor por grupo".
     Member { last: bool, color: Option<Hsla> },
 }
 
 /// A linha da árvore: a posição dela a partir da borda da lista, embaixo da seta do cabeçalho, e a espessura.
-const TREE_X: f32 = 15.;
+const TREE_X: f32 = 12.;
 const TREE_LINE: f32 = 1.5;
-const TREE_INDENT: f32 = 26.;
+const TREE_INDENT: f32 = 24.;
 const TREE_RADIUS: f32 = 7.;
 
 /// Quem espera, por cima da faixa na cor do grupo.
@@ -966,7 +949,7 @@ impl Hangar {
         let target = Target::new(&remote.map(str::to_owned).unwrap_or_else(|| self.active_key()), &session.name);
         let el = match place {
             RowPlace::Member { last, color } => group_edge(el, frame.view_layout().group_lines, last, color, session.shown_state() == "awaiting_input"),
-            RowPlace::Loose | RowPlace::Lifted => el,
+            RowPlace::Loose => el,
         };
         self.draggable_row(el, target, radius, cx)
     }
@@ -1010,7 +993,7 @@ impl Hangar {
             .map(|m| Target::new(m.server, &m.session.name));
         // A âncora da dica vai no ⋯ do primeiro cabeçalho editável que este quadro desenha.
         let anchor = options.group_colors && editable.is_some() && self.tour.tip_pending("group-tag") && frame.take_tag_anchor();
-        let look = options.group_colors.then(|| (group_look, anchor));
+        let colored = options.group_colors;
         // Recolhido, uma bolinha por membro com o estado dele.
         let summary = (!open && options.collapsed_summary).then(|| member_states(members));
         let summary_text = summary.as_ref().map(|states| {
@@ -1023,9 +1006,8 @@ impl Hangar {
         let spoken = tip.clone();
         // Sem membro o cabeçalho não é alvo de soltar: um `Target` de nome vazio não é sessão nenhuma.
         let spot = members.first().map(|rep| DropSpot::Pair { gid: gid.to_owned(), rep: Target::new(rep.server, &rep.session.name) });
-        let pill = |text: String, color: Hsla, bg: Hsla| div().flex_shrink_0().min_w(px(18.)).px(px(6.)).rounded_full().bg(bg)
-            .flex().justify_center().font_family(theme::MONO).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(text);
-        let (tint, code_color) = look.as_ref().map_or((theme::accent(), theme::accent_text()), |(l, _)| (l.hsla(), l.hsla()));
+        let turn = crate::motion::turn(SharedString::from(format!("{id}-turn")), open, crate::motion::FADE_QUICK, window, cx);
+        let (tint, code_color) = if colored { (tag_color, tag_color) } else { (theme::accent(), theme::accent_text()) };
         // O ⋯ e o clique direito abrem o mesmo editor.
         let open_editor = editable.clone().map(|target| {
             let weak = cx.entity().downgrade();
@@ -1034,37 +1016,41 @@ impl Hangar {
                 let _ = weak.update(cx, |this, cx| this.open_group_tag_editor(target.clone(), window, cx));
             })
         });
-        let edit = look.as_ref().zip(open_editor.clone()).map(|((_, anchor), open)| {
+        // O ⋯ toma o lugar da contagem com o ponteiro ou o foco no cabeçalho; com a dica apontando para ele, fica à vista.
+        let hover_group = SharedString::from(format!("{id}-hover"));
+        let shown_menu = anchor || (window.last_input_was_keyboard() && focus.contains_focused(window, cx));
+        let edit = open_editor.clone().filter(|_| colored).map(|open| {
             let more = Button::new(SharedString::from(format!("{id}-tag"))).ghost().xsmall()
                 .icon(chrome::small_icon(IconName::Ellipsis, 13., theme::muted())).h(px(18.)).px(px(4.)).rounded(px(5.))
                 .accessibility_label(tr_shared("group_tag_menu", &[])).tooltip(tr_shared("group_tag_menu", &[]))
                 .on_click(move |_, window, cx| open(window, cx));
-            let more = div().flex_shrink_0().child(more);
-            if *anchor { popup::anchor(more, crate::tour::anchors::GROUP_TAG).into_any_element() }
+            let more = div().absolute().right(px(4.)).bottom(px(5.)).rounded(px(5.)).when(!shown_menu, |el| el.opacity(0.).group_hover(hover_group.clone(), |s| s.opacity(1.))).child(more);
+            if anchor { popup::anchor(more, crate::tour::anchors::GROUP_TAG).into_any_element() }
             else { more.into_any_element() }
         });
         let weak = cx.entity().downgrade();
-        let header = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(format!("{spoken} · {}", members.len()))
-            .relative().flex_shrink_0().mt(px(4.)).min_h(px(26.)).px(px(8.)).rounded(px(8.)).border_1().border_color(transparent_black())
-            .flex().items_center().gap(px(6.)).cursor_pointer().hover(|el| el.bg(theme::hover())).focus_visible(|el| el.border_color(theme::accent_focus()))
+        let trigger = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(format!("{spoken} · {}", members.len()));
+        let header = super::sidebar::group_header_frame(trigger, turn)
+            .group(hover_group.clone()).relative().cursor_pointer().hover(|el| el.text_color(theme::text())).focus_visible(|el| el.border_color(theme::accent_focus()))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-            .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::faint()))
-            .child(glyph(13., tint))
-            .child(div().flex_1().min_w_0().flex().items_center().gap(px(4.)).text_xs()
-                .child(div().flex_shrink_0().max_w_full().truncate().font_weight(FontWeight::SEMIBOLD).text_color(code_color).child(code.to_owned()))
-                .when(!rest.is_empty(), |el| el.child(div().min_w_0().truncate().text_color(theme::muted()).child(rest.to_owned())))
+            .child(div().flex_1().min_w_0().flex().items_center().gap(px(7.))
+                .child(div().flex_shrink_0().max_w_full().truncate().font_weight(FontWeight::MEDIUM).text_color(code_color).child(code.to_owned()))
+                .when(!rest.is_empty(), |el| el.child(div().min_w_0().truncate().child(rest.to_owned())))
                 .when_some(tag_label, |el, tag| el.child(super::row_pieces::tag_pill(tag, tag_color, 96.))))
             .when_some(summary, |el, states| el.child(div().flex_shrink_0().flex().items_center().gap(px(3.))
                 .children(states.into_iter().map(|state| div().size(px(6.)).flex_shrink_0().rounded_full().bg(match state {
                     MemberState::Working => theme::accent(), MemberState::Waiting => theme::warning(), MemberState::Idle => theme::faint(),
                 })))))
-            .when(awaiting > 0, |el| el.child(pill(awaiting.to_string(), theme::warning(), theme::warning().opacity(0.14))))
-            .child(pill(members.len().to_string(), theme::muted(), theme::inset()))
+            // Aberto, a própria linha de quem espera já se destaca.
+            .when(awaiting > 0 && !open, |el| el.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::warning())
+                .child(format!("{awaiting} {}", tr("sidebar_awaiting_short")))))
+            .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).when(edit.is_some(), |el| if shown_menu { el.opacity(0.) } else { el.group_hover(hover_group, |s| s.opacity(0.)) })
+                .child(members.len().to_string()))
             .children(edit)
             // A linha do grupo começa embaixo da seta e emenda com a da primeira linha (`group_edge`), só na barra lateral.
             .when(open && frame.view.is_list(), |el| match frame.view_layout().group_lines {
-                GroupLines::Tree => el.child(div().absolute().left(px(TREE_X - 1.)).top(px(20.)).bottom(px(-2.)).w(px(TREE_LINE)).bg(tree_color(look.as_ref().map(|_| tint)))),
-                GroupLines::Strip if look.is_some() => el.child(div().absolute().left(px(8.)).top(px(20.)).bottom(px(-3.)).w(px(2.)).bg(tint)),
+                GroupLines::Tree => el.child(div().absolute().left(px(TREE_X - 1.)).top(px(29.)).bottom(px(-2.)).w(px(TREE_LINE)).bg(tree_color(colored.then_some(tint)))),
+                GroupLines::Strip if colored => el.child(div().absolute().left(px(8.)).top(px(29.)).bottom(px(-3.)).w(px(2.)).bg(tint)),
                 _ => el,
             })
             .when_some(open_editor, |el, open| el.on_mouse_down(MouseButton::Right, move |_, window, cx| open(window, cx)))
@@ -1343,7 +1329,7 @@ pub(super) fn fill_group(menu: PopupMenu, hangar: &WeakEntity<Hangar>, origin: &
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` do gpui_kit, que o `super::*` traz, esconderia o `#[test]` da linguagem.
-    use super::{GlobalGroup, Grant, IdSlot, ListRow, Member, Refusal, Row, SessionInfo, can_leave, can_pair, candidates, cluster, cluster_lifted, existing_group, full_grants,
+    use super::{GlobalGroup, Grant, IdSlot, ListRow, Member, Refusal, Row, SessionInfo, can_leave, can_pair, candidates, cluster, existing_group, full_grants,
         global_groups, group_hide_targets, group_show_targets, header_tag, id_slot, identity_settled, memo, pair_header_label, qualified, seal_text, split_code};
     use crate::api::dto::{OutsideMark, PairExternal, PairExternalEntry, PairResult};
     use serde_json::Value;
@@ -1471,30 +1457,6 @@ mod tests {
         assert!(matches!(&cluster(&[on("h", &tasked)], &ids)[0][0], ListRow::Header { label, .. } if label == "ABC-1 tela"));
     }
 
-    fn asking(name: &str, gid: Option<&str>, peers: &[&str]) -> SessionInfo { SessionInfo { state: "awaiting_input".into(), ..s(name, gid, peers) } }
-
-    #[test]
-    fn a_waiting_member_goes_up_and_the_block_stays_where_it_was() {
-        let ids = HashMap::new();
-        let all = [asking("a", Some("g"), &["z"]), s("m", None, &[]), s("z", Some("g"), &["a"])];
-        // A primeira seção é a do topo; a segunda guarda o lugar de quem subiu.
-        let sections = [on("h", &all[..1]), on("h", &all)];
-        assert_eq!(shape(&cluster_lifted(&sections, &ids, true)), [vec!["h:a"], vec!["[a, z 2]", "h:z", "h:m"]], "o bloco fica no lugar de `a`, e o cabeçalho conta os dois");
-        let rows = cluster_lifted(&sections, &ids, true);
-        assert_eq!((rows[0][0].block(), rows[1][1].block()), (None, Some("pair:local:h/g")));
-    }
-
-    #[test]
-    fn a_group_with_everyone_waiting_keeps_the_header_only_for_an_outside_session() {
-        let ids = HashMap::new();
-        let alone = [asking("a", Some("g"), &["b"]), asking("b", Some("g"), &["a"])];
-        assert_eq!(shape(&cluster_lifted(&[on("h", &alone), on("h", &alone)], &ids, true)), [vec!["h:a", "h:b"], vec![]]);
-        let shared = [SessionInfo { pair_external: Some(PairExternal { alias: "pc-ana".into(), owner: "pc-ana".into(), session: "Y".into() }),
-            ..asking("X", Some("g"), &["pc-ana::Y"]) }];
-        let got = shape(&cluster_lifted(&[on("h", &shared), on("h", &shared)], &ids, true));
-        assert_eq!((got[0].clone(), got[1].last().cloned(), got[1].len()), (vec!["h:X".to_owned()], Some("ext Y".to_owned()), 2));
-    }
-
     // O grupo g1 do relato: duas sessões em cada máquina, dono lab.
     fn fed(name: &str, peers: &[&str]) -> SessionInfo {
         SessionInfo { pair_owner: Some("lab".into()), ..s(name, Some("g1"), peers) }
@@ -1540,9 +1502,9 @@ mod tests {
         for by_project in [false, true] {
             let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None, true) },
                 MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None, true) }];
-            // Por máquina: Aguardando, Trabalhando, nb, dp. Por projeto: Aguardando de todas, nb e o grupo dela, dp e o grupo dela.
+            // Por máquina: Aguardando, Trabalhando, nb, dp. Por projeto: nb, Aguardando dela, o grupo dela; o mesmo para dp.
             // Sem agrupar: Aguardando e Sessões de todas as máquinas, com o bloco do grupo uma vez só.
-            for (by_machine, want) in [(true, vec![0, 0, 5, 1]), (false, if by_project { vec![0, 5, 5, 1, 1] } else { vec![0, 6] })] {
+            for (by_machine, want) in [(true, vec![0, 0, 5, 1]), (false, if by_project { vec![5, 0, 5, 1, 0, 1] } else { vec![0, 6] })] {
                 let parts = sections(&machines, by_machine, true, None);
                 let got = cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &ids);
                 let mode = format!("por máquina {by_machine}, por projeto {by_project}");
@@ -1554,6 +1516,24 @@ mod tests {
                 assert_eq!(section_counts(&parts, &got), want, "{mode}");
             }
         }
+    }
+
+    #[test]
+    fn a_waiting_member_lifts_the_whole_group_and_a_folded_machine_counts_it() {
+        use super::super::sidebar::{MachineList, clustered, layout, section_awaiting, sections};
+        let (nb, mut dp, ids) = two_machines();
+        dp[0].state = "awaiting_input".into();
+        let none = std::collections::HashSet::new();
+        let shown = |waiting_on_top: bool| {
+            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", true, &none, None, waiting_on_top) },
+                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", true, &none, None, waiting_on_top) }];
+            let parts = sections(&machines, false, true, None);
+            let got = clustered(&parts, &ids);
+            (shape(&got).iter().position(|rows| rows.iter().any(|r| r.ends_with(" 4]"))), section_awaiting(&parts, &got))
+        };
+        // Por projeto: nb, Esperando dela, o projeto dela; o mesmo para dp.
+        assert_eq!(shown(true), (Some(4), vec![0, 0, 0, 1, 1, 0]), "ligada, o bloco vai para a seção de quem espera");
+        assert_eq!(shown(false), (Some(2), vec![1, 0, 1, 0, 0, 0]), "desligada, fica no lugar, e a máquina onde ele está o conta");
     }
 
     #[test]

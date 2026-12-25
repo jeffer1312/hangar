@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useCallback, useRef, type ComponentProps, type ReactNode } from 'react';
 import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { AccessibilityInfo, ActivityIndicator, AppState, BackHandler, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
@@ -7,31 +7,35 @@ import { useRouter } from 'expo-router';
 import { resetCreatedChat } from '../../stores/chat';
 import { getArchivePorCwd, getCodexAccountsForServer, defaultCodexAccount, getAntigravityAccountsForServer,
   getEnginesForServer, readSessionDefaultsForServer, getConfigForServer, getMeForServer, fetchSessionsForServer, listClaudeConfigsForServer, probeServerResponse,
-  modelOptionsForServer, resumeArchivedConversation, getProvidersForServer, createSessionForServer, sanitizeSessionName, getWorktreesForServer,
+  modelOptionsForServer, openCodeModelRow, resumeArchivedConversation, getProvidersForServer, createSessionForServer, sanitizeSessionName, getWorktreesForServer,
   commitsLeftOut, folderGitActionForServer, freshBase, getFolderBranchesForServer,
   PrewarmReserve, prewarmSessionForServer, releasePrewarmForServer, getHistory, getRootsForServer, pickFolderRoot,
   isOwnMachine, ownUpdatableServers, placementSuggestionFor, placementRuleOfferFor, placementElsewhereBody,
   type PlacementRuleOffer, type PlacementSuggestion } from '@hangar/core';
-import { basename, ctxWindow, providerName, contaComFolga, cotaDaConta, cotaParada, janelaEsgotada, motivoCotaAntiga, resumoCota, CLAUDE_PERMISSION_MODES, EFFORT_LEVELS,
-  CREATE_SESSION_PROVIDERS, KIMI_OPEN_PERMISSION_MODES, canChooseSurface, permissionModes, effortLevels, contextRefsPlainText, machineLabel, serverColor, tagHex } from '@hangar/core';
+import { basename, ctxWindow, providerName, contaComFolga, cotaDaConta, cotaParada, janelaEsgotada, motivoCotaAntiga, resumoCota, CLAUDE_PERMISSION_MODES,
+  CREATE_SESSION_PROVIDERS, KIMI_OPEN_PERMISSION_MODES, canChooseSurface, permissionModes, contextRefsPlainText, machineLabel, serverColor, tagHex } from '@hangar/core';
 import type { AccountBadge } from '@hangar/core';
 import { useShallow } from 'zustand/react/shallow';
 import { useSessions } from '../../stores/sessions';
 import { listedRows } from '../bench/listedSessions';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { AccountGlyph } from '../sessions/SessionPlate';
-import type { AntigravityAccount, ArchiveEntry, CodexAccount, ConfigDirInfo, Provider, ModelOption, CotaContaResumo, Server, SessionDefaults, WorktreeChoice, WorktreeRepo } from '@hangar/core';
-import { SessionSettingsControl } from '../../chat/SessionSettings';
-import { permissionLabel } from '../pills/permissionLabel';
+import type { AgentAccount, AntigravityAccount, ArchiveEntry, CodexAccount, ConfigDirInfo, Provider, ModelOption, CotaContaResumo, PickerRow, Server, SessionDefaults, WorktreeChoice, WorktreeRepo } from '@hangar/core';
+import { SessionSettingsControl, type FastView } from '../../chat/SessionSettings';
+import type { ModeTile } from '../../chat/ModeTiles';
+import { permissionLabel, permissionTiles } from '../pills/permissionLabel';
 import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
 import { antigravityAccountLabel } from '../accounts/antigravity';
 import { AgyExtraHint, antigravityAccountActions } from './AgyAccountChoice';
 import { TourAnchor, useTourAnchor } from '../tour/TourAnchor';
 import { FirstChatTutorial } from '../tutorials/FirstChatTutorial';
-import { semEsforco } from '../pills/pills';
+import { modelEfforts } from '../pills/pills';
 import { SettingsList } from '../../ui/SettingsList';
+import { OpenCodeModelList } from '../pills/OpenCodeModelList';
+import { ensureAgentModels, useAgentModels } from '../../stores/agentModels';
 import { useServers } from '../../stores/servers';
 import { readProject, rememberProject } from '../../stores/createPreferences';
+import { recordOpenCodeModel } from '../../stores/openCodePicker';
 import { autoSessionName, NO_PROJECT_CWD, type NewConversationInput } from '../../stores/newConversation';
 import { CwdPicker } from './CwdPicker';
 import { MachineMenu, MachineTile } from './MachineMenu';
@@ -39,8 +43,9 @@ import { isDemoUrl } from '../../net/demo';
 import { recentCwds, recentProjects, recentWorktreeCwds, samePath } from './folderGroups';
 import { loadErrorText } from './loadError';
 import { useCanceledLoadRetry } from './useCanceledLoadRetry';
-import { ProviderLogoTabs, ProviderTrack } from './ProviderChoice';
-import { DefaultChecks, useDefaultChecks } from './DefaultChecks';
+import { ProviderTrack } from './ProviderChoice';
+import { CreateModelPanel, type PermissionChoice } from './CreateModelPanel';
+import { DefaultCheck, DefaultProblems, SpreadDefaults, useDefaultChecks } from './DefaultChecks';
 import { BranchPicker } from './BranchPicker';
 import { CodexContextControl, useCodexContextControl } from './CodexContextControl';
 import { AttachmentSlotContext, createAttachmentSlot, NewConversation, type AttachmentSlot, type HomePresentation } from './NewConversation';
@@ -62,6 +67,11 @@ type CreateLayout = 'conversation' | 'form' | 'pair';
 export type PairOpenBody = Omit<NewConversationInput['body'], 'cwd'> & { cwd?: string };
 // Em cima só o vão até a pílula da máquina: mais que isso roubaria o toque dela.
 const LINK_SLOP = { top: 4, bottom: 12, left: 12, right: 12 };
+
+const NO_AGENTS: AgentAccount[] = [];
+
+/** O id do seletor é o que os favoritos guardam: no Kimi é o alias, como nas outras telas. */
+const pickerId = (md: ModelOption) => md.alias ?? valorModelo(md);
 
 function valorModelo(mm: ModelOption): string {
   return mm.provider ? `${mm.provider}/${mm.id}` : mm.id;
@@ -202,7 +212,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const basePicked = useRef<string | null>(null);
   const [branchTaken, setBranchTaken] = useState(false);
   const [branchOpen, setBranchOpen] = useState(false);
-  const [folderOpen, setFolderOpen] = useState(false);
+  const [subscreen, setSubscreen] = useState<'folder' | 'model' | null>(null);
+  const folderOpen = subscreen === 'folder';
+  const setFolderOpen = (open: boolean) => setSubscreen(open ? 'folder' : null);
   const [creating, setCreating] = useState(false);
   const [repos, setRepos] = useState<WorktreeRepo[]>([]);
   const [hasSameFolder, setHasSameFolder] = useState(false);
@@ -214,6 +226,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const [enginesTry, setEnginesTry] = useState(0);
   const [providersTry, setProvidersTry] = useState(0);
   const [modelsTry, setModelsTry] = useState(0);
+  const refreshCatalog = useRef(false);
   const [codexTry, setCodexTry] = useState(0);
   const startConfigsRetry = useCanceledLoadRetry(useCallback(() => setConfigsTry((n) => n + 1), []));
   const startEnginesRetry = useCanceledLoadRetry(useCallback(() => setEnginesTry((n) => n + 1), []));
@@ -324,6 +337,11 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const defaultsReady = loadedDefaultsKey === defaultsKey;
   const previousDefaults = useRef<{ key: string; engine: string | null } | null>(null);
   const choiceTouched = useRef(false);
+  // O modelo pedido veio de outro agente: a troca de escopo não pode apagá-lo.
+  const pickedElsewhere = useRef(false);
+  // O nome desse modelo até a lista da conta escolhida confirmar que o tem.
+  const awaitedModel = useRef('');
+  const [missingModel, setMissingModel] = useState('');
   const permissionTouched = useRef(false);
   const [listaReduzida, setListaReduzida] = useState(false);
   const [erroModelos, setErroModelos] = useState('');
@@ -337,25 +355,30 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const agyExtra = provider === 'antigravity' && contaAgy?.padrao === false;
   // A sugerida sai se a pessoa pedir o terminal; só a escolhida à mão prende o modo.
   const agyLocked = agyExtra && agyPick === agyAccount;
-  const esforcosDoModelo = (value: string) => effortLevels('codex', modelos, value);
+  const esforcosDoModelo = (value: string) => modelEfforts(provider, modelos, value);
   const effortByModel = provider === 'codex' || provider === 'opencode';
-  const niveisEsforco = effortByModel ? esforcosDoModelo(modelo)
-    : provider === 'claude' && semEsforco(modelo) ? [] : (EFFORT_LEVELS[provider] ?? []);
   const selectedModel = modelos.find((model) => valorModelo(model) === modelo || model.id === modelo);
-  const displayModel = modelo ? selectedModel : modelos.find((md) => md.id === catalogDefault || valorModelo(md) === catalogDefault)
+  const defaultModel = modelos.find((md) => md.id === catalogDefault || valorModelo(md) === catalogDefault)
     ?? modelos.find((md) => md.id === 'default');
+  const displayModel = modelo ? selectedModel : defaultModel;
+  // Os níveis são do modelo: no "Padrão", os do modelo que ele abre, e escolher um fixa esse modelo.
+  const effortModel = modelo || (defaultModel && defaultModel.id !== 'default' ? valorModelo(defaultModel) : '');
+  const niveisEsforco = esforcosDoModelo(effortByModel ? effortModel : modelo);
   const codexFastModel = selectedModel ?? displayModel;
   const fastVisible = provider === 'codex' || (provider === 'claude' && !!engine && catalogFast);
-  const fastAvailable = !modelsLoading && (provider === 'codex'
+  const fastOffered = provider === 'codex'
     ? codexFastModel?.id !== 'default' && codexFastModel?.service_tiers?.some((tier) => tier.id === 'priority' && tier.hidden !== true) === true
-    : fastVisible && (selectedModel ?? displayModel)?.supports_fast === true);
+    : fastVisible && (selectedModel ?? displayModel)?.supports_fast === true;
+  const fastAvailable = !modelsLoading && fastOffered;
   // Ultra Fast: tier do modelo no Codex (contas Pro); no motor, a conta fixa escolhida precisa ser Pro.
-  const ultrafastAvailable = fastAvailable && (provider === 'codex'
+  const ultrafastOffered = fastOffered && (provider === 'codex'
     ? codexFastModel?.service_tiers?.some((tier) => tier.id === 'ultrafast' && tier.hidden !== true) === true
     : (selectedModel ?? displayModel)?.supports_ultrafast === true);
-  useEffect(() => { if (!fastAvailable) setServiceTier(undefined); }, [fastAvailable]);
-  useEffect(() => { if (!ultrafastAvailable) setServiceTier((cur) => cur === 'ultrafast' ? undefined : cur); }, [ultrafastAvailable]);
-  const speed = fastAvailable && serviceTier ? serviceTier : 'default';
+  const ultrafastAvailable = !modelsLoading && ultrafastOffered;
+  // Lista em leitura não diz que a velocidade saiu: a escolha só cai com o catálogo na mão.
+  useEffect(() => { if (!modelsLoading && !fastOffered) setServiceTier(undefined); }, [modelsLoading, fastOffered]);
+  useEffect(() => { if (!modelsLoading && !ultrafastOffered) setServiceTier((cur) => cur === 'ultrafast' ? undefined : cur); }, [modelsLoading, ultrafastOffered]);
+  const speed = fastOffered && serviceTier ? serviceTier : 'default';
 
   useEffect(() => {
     mounted.current = true;
@@ -598,7 +621,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     let alive = true;
     const previous = previousDefaults.current;
     previousDefaults.current = { key: defaultsKey, engine: catalogEngine };
-    if (previous && previous.key !== defaultsKey && (previous.engine || catalogEngine)) {
+    const elsewhere = pickedElsewhere.current;
+    pickedElsewhere.current = false;
+    if (!elsewhere && previous && previous.key !== defaultsKey && (previous.engine || catalogEngine)) {
       desired.current = { model: '', effort: '' };
       choiceTouched.current = false;
     }
@@ -633,6 +658,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     setServiceTier(undefined);
     setEsforco('');
     setSubagente('');
+    refreshCatalog.current = false;
   }, [provider, catalogEngine, catalogConfig, catalogAccount, engineAccount, active]);
 
   useEffect(() => {
@@ -659,14 +685,20 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     // Só volta o que a lista nova ainda oferece; o resto abre no padrão.
     const restore = (models: ModelOption[]) => {
       const { model, effort } = desired.current;
-      const found = model ? models.find((md) => valorModelo(md) === model || md.id === model) : undefined;
-      if (found) setModelo(model);
-      const levels = provider === 'codex' || provider === 'opencode' ? found?.efforts ?? []
-        : provider === 'claude' && semEsforco(model) ? [] : EFFORT_LEVELS[provider] ?? [];
-      if (effort && levels.includes(effort)) setEsforco(effort);
+      const found = model ? models.find((md) => valorModelo(md) === model || md.id === model || md.alias === model) : undefined;
+      if (found) setModelo(found.alias === model ? valorModelo(found) : model);
+      setMissingModel(found ? '' : awaitedModel.current);
+      if (found) awaitedModel.current = '';
+      // O nível salvo é do modelo salvo: sem o modelo, sai com ele.
+      const levels = model && !found ? [] : modelEfforts(provider, models, found ? valorModelo(found) : '');
+      setEsforco(levels.includes(effort) ? effort : '');
     };
     const query = [active, provider, catalogEngine, catalogConfig, catalogAccount, controller.signal] as const;
-    const request = engineAccount ? modelOptionsForServer(...query, engineAccount) : modelOptionsForServer(...query);
+    // Vale até a lista chegar ou o destino mudar: a repetição automática ainda é a atualização pedida.
+    const refresh = refreshCatalog.current;
+    const chosen = selectedModel;
+    const request = refresh ? modelOptionsForServer(...query, engineAccount, true)
+      : engineAccount ? modelOptionsForServer(...query, engineAccount) : modelOptionsForServer(...query);
     void request
       .then((r) => {
         if (!alive) return;
@@ -674,13 +706,19 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         setCatalogFast(r.kind === 'engine' && r.supports_fast === true);
         setCatalogDefault(r.default ?? '');
         setListaReduzida(r.reduced);
+        if (refresh) {
+          refreshCatalog.current = false;
+          const offers = (value: string) => r.models.some((md) => valorModelo(md) === value || md.id === value);
+          setSubagente((cur) => (offers(cur) ? cur : ''));
+          if (chosen && !offers(valorModelo(chosen))) { awaitedModel.current = chosen.name ?? chosen.id; setModelo(''); }
+        }
         restore(r.models);
       })
       .catch((e) => {
         if (!alive) return;
-        setModelos([]);
         setErroModelos(loadErrorText(e, m.criar_modelos_erro()));
-        restore([]);
+        // Atualização pedida pela pessoa: a lista que já estava na tela continua valendo.
+        if (!refresh) { setModelos([]); restore([]); }
         retry.failed(e);
       })
       .finally(() => { if (alive) setModelsLoading(false); });
@@ -788,7 +826,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const clearPick = useCallback(() => {
     resetPick();
     setPicked(null);
-    setFolderOpen(false);
+    setSubscreen(null);
   }, [resetPick]);
 
   // O formulário abre na última pasta usada nesta máquina, como a conversa nova. Uma vez por montagem:
@@ -812,12 +850,12 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     return () => controller.abort();
   }, [enabled, active.id]);
 
-  // Android: o voltar do aparelho sai da subtela de pasta antes de fechar o formulário.
+  // Android: o voltar do aparelho sai da subtela de pasta ou de modelo antes de fechar o formulário.
   useEffect(() => {
-    if (!folderOpen || Platform.OS !== 'android') return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => { setFolderOpen(false); return true; });
+    if (!subscreen || Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { setSubscreen(null); return true; });
     return () => sub.remove();
-  }, [folderOpen]);
+  }, [subscreen]);
 
   // Nome em branco: o store gera projeto + sufixo da tentativa.
   const canHeadless = canChooseSurface(provider);
@@ -909,7 +947,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     choice: { model: modelo, effort: esforco, permission: defaultPermission },
     saved: savedDefault?.key === defaultsKey ? savedDefault.value : null, onSaved: onDefaultSaved });
   // Como no PC: só com a lista de modelos lida e o padrão do servidor conhecido.
-  const defaultChecksShown = !retomavel && defaultsReady && !modelsLoading && !erroModelos && !bindingBlocked;
+  const defaultsUsable = !retomavel && defaultsReady && !modelsLoading && (!erroModelos || !!modelos.length) && !bindingBlocked;
+  // No pé a caixa fica no lugar, apagada, para a lista não mudar de altura enquanto carrega.
+  const defaultCheckShown = !retomavel && !bindingBlocked;
 
   // Nada daqui é guardado no aparelho: o padrão da próxima abertura é o do servidor.
   const chooseProvider = (p: Provider) => {
@@ -919,23 +959,28 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     setSeedPending(false);
     setProvidersError('');
     if (p === provider) return;
+    awaitedModel.current = '';
+    setMissingModel('');
     choiceTouched.current = false;
     desired.current = { model: '', effort: '' };
     setProvider(p);
   };
   const chooseModel = (v: string) => {
+    awaitedModel.current = '';
+    setMissingModel('');
     onTouched();
     choiceTouched.current = true;
     if (!v) setServiceTier(undefined);
     providerTouched.current = true;
     setProvidersError('');
     let effort = esforco;
-    if ((effortByModel && !esforcosDoModelo(v).includes(esforco)) || (provider === 'claude' && semEsforco(v))) effort = '';
+    if (!esforcosDoModelo(v).includes(esforco)) effort = '';
     desired.current = { model: v, effort };
     setModelo(v);
     setEsforco(effort);
   };
   const chooseEffort = (v: string) => {
+    if (v && effortByModel && !modelo && effortModel) chooseModel(effortModel);
     onTouched();
     choiceTouched.current = true;
     providerTouched.current = true;
@@ -1032,7 +1077,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     </View>
   ) : null;
 
-  const modelLabel = displayModel?.id === 'default' ? m.criar_padrao() : displayModel?.name ?? (modelo || displayModel?.id || m.config_motores_modelo_padrao());
+  const modelLabel = displayModel?.id === 'default' && !modelo ? m.criar_padrao() : displayModel?.name ?? (modelo || displayModel?.id || m.config_motores_modelo_padrao());
   const modelContext = displayModel?.context ?? (displayModel?.context_length ? ctxWindow(displayModel.context_length).toUpperCase() : '');
   const chipLabel = retomavel ? m.criar_retomar() : [modelLabel, modelContext].filter(Boolean).join(' · ');
   const noProject = picked === NO_PROJECT_CWD;
@@ -1264,8 +1309,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         {engineConfig?.cliproxy_binding_error || engineConfig?.cliproxy_error || m.cliproxy_choose_connected_account()}
       </Text> : null}
       {!retomavel && !bindingBlocked && engineConfig?.cliproxy_warning ? <Text style={styles.hint} accessibilityRole="alert">{engineConfig.cliproxy_warning}</Text> : null}
+      {!retomavel && !bindingBlocked && missingModel && !erroModelos ? <Text style={styles.hint} accessibilityRole="alert">{m.mobile_picker_model_missing({ model: missingModel })}</Text> : null}
       {!retomavel && !bindingBlocked && erroModelos ? <Text style={styles.hint} accessibilityRole="alert">
-        {boundAccount ? erroModelos : m.criar_abre_padrao({ erro: erroModelos } as any)}
+        {boundAccount || modelos.length ? erroModelos : m.criar_abre_padrao({ erro: erroModelos } as any)}
       </Text> : null}
       {contextBusy ? <Text style={styles.hint} accessibilityLiveRegion="polite">{m.comum_carregando()}</Text> : null}
       {!contextOpen && context.error ? <Text style={styles.error} accessibilityRole="alert">{context.error}</Text> : null}
@@ -1291,42 +1337,26 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     </View>
   ) : null;
   const codexContextField = provider === 'codex' ? <CodexContextControl control={context} /> : null;
-  const engineField = provider === 'claude' && Object.keys(motores).length ? (
+  const engineOptions = provider === 'claude' && Object.keys(motores).length
+    ? [{ value: '', label: m.criar_claude_sua_conta() }, ...Object.entries(motores).map(([k, v]) => ({ value: k, label: (v as any).label ?? k, hint: (v as any).model }))] : [];
+  const chooseEngine = (v: string) => { onTouched(); choiceTouched.current = false; awaitedModel.current = ''; setMissingModel(''); seededEngine.current = ''; setSeedPending(false); setEngine(v); };
+  const engineField = engineOptions.length ? (
     <View style={styles.field}>
       <Text style={styles.label}>{m.comum_motor()}</Text>
       <PanelSelect
         value={engine}
-        options={[{ value: '', label: m.criar_claude_sua_conta() }, ...Object.entries(motores).map(([k, v]) => ({ value: k, label: (v as any).label ?? k, hint: (v as any).model }))]}
-        onChange={(v) => { onTouched(); choiceTouched.current = false; seededEngine.current = ''; setSeedPending(false); setEngine(v); }}
+        options={engineOptions}
+        onChange={chooseEngine}
       />
     </View>
   ) : null;
-  const permissionField = provider === 'claude' ? (
-    <View style={styles.field}>
-      <Text style={styles.label}>{m.criar_permissao()}</Text>
-      <PanelSelect
-        value={permissao}
-        options={[{ value: '', label: m.criar_permissao_padrao() }, ...CLAUDE_PERMISSION_MODES.map((n) => ({ value: n, label: n }))]}
-        onChange={choosePermission}
-      />
-    </View>
-  ) : provider === 'kimi' ? (
-    <View style={styles.field}>
-      <Text style={styles.label}>{m.criar_permissao()}</Text>
-      <PanelSelect value={permissao}
-        options={[{ value: '', label: m.criar_padrao() }, ...KIMI_OPEN_PERMISSION_MODES.map((n) => ({ value: n, label: permissionLabel(n, 'kimi') }))]}
-        onChange={choosePermission} />
-    </View>
-  ) : provider === 'antigravity' || provider === 'opencode' ? (
-    <View style={styles.field}>
-      <Text style={styles.label}>{m.criar_permissao()}</Text>
-      <PanelSelect
-        value={agyPermission}
-        options={[{ value: '', label: agyDefaultLabel }, ...agyModes.map((n) => ({ value: n, label: permissionLabel(n) }))]}
-        onChange={choosePermission}
-      />
-    </View>
-  ) : null;
+  const permissionModesOf = provider === 'claude' ? CLAUDE_PERMISSION_MODES : provider === 'kimi' ? KIMI_OPEN_PERMISSION_MODES : provider === 'antigravity' || provider === 'opencode' ? agyModes : null;
+  const permissionValue = permissionModesOf === agyModes ? agyPermission : permissao;
+  const noMode: ModeTile = { id: '', label: permissionModesOf === agyModes ? agyDefaultLabel : m.criar_padrao(), icon: 'CircleUser' };
+  const permissionChoice: PermissionChoice | null = permissionModesOf && {
+    value: permissionValue, current: permissionValue ? permissionLabel(permissionValue, provider) : noMode.label, onPick: choosePermission,
+    modes: [provider === 'claude' ? { ...noMode, label: m.permission_account_default(), hint: m.permission_account_default_hint() } : noMode, ...permissionTiles(permissionModesOf, provider)],
+  };
   const subagentField = provider === 'claude' && !engine && modelos.length > 0 && (
     <View style={styles.field}>
       <Text style={styles.label}>{m.criar_subagente()}</Text>
@@ -1374,9 +1404,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       {/* No aceite o nome é o do pedido e retomar não aceitaria o par: os dois ficam de fora. */}
       {layout !== 'pair' ? nameField : null}
       {codexContextField}
-      {permissionField}
       {subagentField}
       {layout !== 'pair' ? resumeField : null}
+      {defaultsUsable ? <SpreadDefaults control={defaultChecks} disabled={creating} /> : null}
     </>
   );
 
@@ -1522,6 +1552,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
             ...(ticket && ticket.name === chosen.name ? { prewarm: ticket.id } : {}),
             ...(body.new_branch && !body.branch?.trim() ? { branch: sanitizeSessionName(chosen.name) } : {}) };
           const session = await createSessionForServer(active, elsewhere ? placementElsewhereBody(asked, elsewhere.server) : asked);
+          recordOpenCodeModel(body.provider, body.model);
           open(session.name);
           return;
         } catch (cause: unknown) {
@@ -1557,33 +1588,54 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     }
   };
 
+  const openCodeModels = useMemo(() => provider !== 'opencode' ? [] : [{ id: '', label: m.criar_padrao(), selected: !modelo },
+    ...modelos.map((md) => openCodeModelRow(md, md.id === modelo))], [provider, modelos, modelo]);
+  const otherAgents = useAgentModels(active, settingsOpen);
+  const defaultModelName = defaultModel && defaultModel.id !== 'default' ? defaultModel.name ?? defaultModel.id : '';
+  const engineName = catalogEngine ? engineConfig?.label ?? catalogEngine : undefined;
+  const pickerRows = useMemo((): PickerRow[] => retomavel ? [] : [
+    { agent: provider, id: '', label: m.criar_padrao(), hint: defaultModelName ? m.mobile_picker_default_now({ model: defaultModelName }) : m.mobile_picker_default_saved(), selected: !modelo },
+    // No Claude, "default" é o recomendado da conta, e o "Padrão" de cima é o que está salvo na máquina.
+    ...modelos.filter((md) => md.id !== 'default' || (provider === 'claude' && !catalogEngine)).map((md) => ({ agent: provider, id: pickerId(md), label: md.name || md.id, group: engineName ?? (md.provider_name || md.provider || (provider === 'opencode' ? md.id.split('/')[0] : undefined)),
+      free: md.free, offer: md.offer, hint: md.desc || md.context || (md.context_length ? ctxWindow(md.context_length).toUpperCase() : undefined), selected: valorModelo(md) === modelo })),
+  ], [retomavel, provider, modelos, modelo, defaultModelName, catalogEngine, engineName]);
+  const pickModel = (row: PickerRow) => {
+    if (row.agent === provider) {
+      const own = modelos.find((md) => pickerId(md) === row.id);
+      chooseModel(own ? valorModelo(own) : '');
+      return;
+    }
+    // Modelo de outro agente, dos favoritos ou da busca: troca o agente, e a lista nova traz o modelo marcado.
+    chooseProvider(row.agent as Provider);
+    // O provedor escolhido no Claude não tem o catálogo da conta, de onde este modelo veio.
+    if (row.agent === 'claude') setEngine('');
+    choiceTouched.current = true;
+    pickedElsewhere.current = true;
+    awaitedModel.current = row.label;
+    desired.current = { model: row.id, effort: '' };
+  };
+  const settingsEffort = { value: esforco, hidden: !!retomavel || provider === 'antigravity' || provider === 'kimi' || modelsLoading
+      // Sem modelo escolhido, ou sem a lista, não dá para dizer que ele não tem níveis.
+      || (!niveisEsforco.length && (!modelo || !!erroModelos)),
+    items: niveisEsforco.map((lv) => ({ label: lv, selected: lv === esforco })),
+    select: async (value: string) => chooseEffort(value), clear: () => chooseEffort('') };
+  const settingsFast: FastView = { hidden: !!retomavel || !fastVisible, tier: speed, available: fastAvailable, ultrafast: ultrafastAvailable, choose: chooseSpeed };
   // Agente e modelo, esforço e o resto do menu da conversa nova, também no aceite de par.
   const providerChip = (
-    <SessionSettingsControl leading={retomavel ? undefined : <ProviderGlyph provider={provider} size={16} inline />} open={settingsOpen} onOpen={() => setSettingsOpen(true)} onClose={() => setSettingsOpen(false)}
-      header={<View style={styles.menuHeader}>
-        <ProviderLogoTabs value={provider} onChange={chooseProvider} probe={providerProbe} disabled={creating} />
-        {engineField ? <View style={styles.menuEngine}>{engineField}</View> : null}
-      </View>}
-      model={{ display: chipLabel, loading: modelsLoading, notice: erroModelos,
-        items: retomavel ? [] : [{ id: '', label: m.criar_padrao(), selected: !modelo },
-          // A dica do PC: o id quando o nome é outro, o provedor e a janela.
-          ...modelos.filter((md) => md.id !== 'default').map((md) => ({ id: valorModelo(md), label: md.name ?? md.id,
-            hint: [md.name && md.name !== md.id ? md.id : '', md.provider, md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : '')]
-              .filter(Boolean).join(' · '), selected: valorModelo(md) === modelo }))],
-        select: async (it) => chooseModel(it.id ?? '') }}
-      effort={{ value: esforco, hidden: !!retomavel || !niveisEsforco.length,
-        items: [{ id: '', label: m.criar_padrao(), selected: !esforco }, ...niveisEsforco.map((lv) => ({ label: lv, selected: lv === esforco }))],
-        select: async (value) => chooseEffort(value) }}
-      fast={{ hidden: !!retomavel || !fastVisible, tier: speed, available: fastAvailable, ultrafast: ultrafastAvailable,
-        choose: chooseSpeed }}>
-      {defaultChecksShown ? <DefaultChecks control={defaultChecks} providerLabel={providerName(provider)} ready={defaultsReady}
-        disabled={creating} /> : null}
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: extrasOpen }}
-        onPress={() => setExtrasOpen((value) => !value)} style={styles.more}>
-        <Text style={styles.hint}>{m.criar_mais_opcoes()}</Text>
-      </Pressable>
-      {extrasOpen ? <View style={styles.extras}>{options}</View> : null}
-    </SessionSettingsControl>
+    <SessionSettingsControl leading={retomavel ? undefined : <ProviderGlyph provider={provider} size={16} inline />} onOpen={() => setSettingsOpen(true)}
+      model={{ display: chipLabel }} effort={settingsEffort} fast={settingsFast}
+      panel={(anchor) => <CreateModelPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} anchor={layout === 'pair' ? anchor : undefined}
+        provider={provider} onProvider={chooseProvider} probe={providerProbe} disabled={creating}
+        rows={pickerRows} accounts={(settingsOpen && otherAgents?.data?.agents) || NO_AGENTS} othersLoading={!!active && !active.invite && otherAgents?.data === undefined && !otherAgents?.error} onPick={pickModel} loading={modelsLoading} othersError={otherAgents?.error ? m.criar_modelos_erro() : null} onRetryOthers={() => { if (active) void ensureAgentModels(active, true); }}
+        error={erroModelos || (missingModel && m.mobile_picker_model_missing({ model: missingModel }))}
+        effort={settingsEffort} fast={settingsFast}
+        onRefresh={provider === 'claude' ? () => { refreshCatalog.current = true; setModelsTry((n) => n + 1); } : undefined}
+        engines={engineOptions.map(({ value, label, ...it }) => ({ ...it, id: value, label, selected: value === engine, disabled: creating }))} onEngine={chooseEngine}
+        defaults={defaultCheckShown ? <>
+          <DefaultProblems control={defaultChecks} disabled={creating} />
+          <DefaultCheck control={defaultChecks} providerLabel={providerName(provider)} disabled={creating || !defaultsUsable} />
+        </> : null}
+        permission={permissionChoice} extras={options} extrasNote={subagentField ? m.subagent_section() : undefined} extrasOpen={extrasOpen} onExtras={setExtrasOpen} />} />
   );
 
   if (layout === 'pair') {
@@ -1592,7 +1644,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         <Text style={styles.label}>{m.company_inbox_new_folder()}</Text>
         {recentLine}
         <View style={styles.pairFolder}>
-          <Pressable onPress={() => setFolderOpen((open) => !open)} style={styles.pairFolderMain} accessibilityRole="button"
+          <Pressable onPress={() => setFolderOpen(!folderOpen)} style={styles.pairFolderMain} accessibilityRole="button"
             accessibilityLabel={`${m.native_new_chat_folder()}: ${picked ? folderLabel : m.company_inbox_new_no_folder()}`}
             accessibilityState={{ expanded: folderOpen }}>
             <Icon name="Folder" size={18} color={theme.tokens.accent.base} />
@@ -1603,7 +1655,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
               <Icon name="X" size={16} color={theme.tokens.text.muted} />
             </Pressable>
           ) : null}
-          <Pressable onPress={() => setFolderOpen((open) => !open)} hitSlop={8} style={styles.pairFolderIcon} accessibilityRole="button"
+          <Pressable onPress={() => setFolderOpen(!folderOpen)} hitSlop={8} style={styles.pairFolderIcon} accessibilityRole="button"
             accessible={false} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
             <Icon name={folderOpen ? 'ChevronUp' : 'ChevronDown'} size={16} color={theme.tokens.text.muted} />
           </Pressable>
@@ -1632,19 +1684,19 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   if (layout === 'form') {
     const modelActions = [{ id: '', title: m.criar_padrao(), state: on(!modelo) },
       ...modelos.filter((md) => md.id !== 'default').map((md) => ({ id: valorModelo(md), title: md.name ?? md.id, state: on(valorModelo(md) === modelo),
-        subtitle: [provider === 'opencode' ? md.id : md.provider, md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : '')].filter(Boolean).join(' · ') || undefined }))];
+        subtitle: [md.provider, md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : '')].filter(Boolean).join(' · ') || undefined }))];
     const accountLabel = provider === 'claude' ? m.comum_conta_claude()
       : provider === 'antigravity' ? m.mobile_create_antigravity_account() : m.native_create_codex_account();
     return (
       <View style={styles.form}>
         <View style={styles.navbar}>
-          <Pressable onPress={folderOpen ? () => setFolderOpen(false) : onClose} hitSlop={8} style={[styles.navSide, creating && styles.primaryDis]}
+          <Pressable onPress={subscreen ? () => setSubscreen(null) : onClose} hitSlop={8} style={[styles.navSide, creating && styles.primaryDis]}
             disabled={creating} accessibilityState={{ disabled: creating }}
-            accessibilityRole="button" accessibilityLabel={folderOpen ? m.comum_voltar() : m.comum_cancelar()}>
-            {folderOpen ? <Icon name="ChevronLeft" size={22} color={theme.tokens.accent.base} /> : <Text style={styles.navAction}>{m.comum_cancelar()}</Text>}
+            accessibilityRole="button" accessibilityLabel={subscreen ? m.comum_voltar() : m.comum_cancelar()}>
+            {subscreen ? <Icon name="ChevronLeft" size={22} color={theme.tokens.accent.base} /> : <Text style={styles.navAction}>{m.comum_cancelar()}</Text>}
           </Pressable>
-          <Text style={styles.navTitle} accessibilityRole="header" numberOfLines={1}>{folderOpen ? m.native_new_chat_folder() : m.sessao_nova()}</Text>
-          {folderOpen ? <View style={styles.navSide} /> : (
+          <Text style={styles.navTitle} accessibilityRole="header" numberOfLines={1}>{folderOpen ? m.native_new_chat_folder() : subscreen ? m.composer_modelo() : m.sessao_nova()}</Text>
+          {subscreen ? <View style={styles.navSide} /> : (
             <Pressable onPress={() => void createSession()} disabled={!canCreate} hitSlop={8} style={[styles.navSide, styles.navRight]}
               accessibilityRole="button" accessibilityLabel={m.criar_criar()} accessibilityState={{ disabled: !canCreate, busy: creating }}>
               {creating ? <ActivityIndicator /> : <Text style={[styles.navAction, styles.navStrong, !canCreate && styles.primaryDis]}>{m.criar_criar()}</Text>}
@@ -1654,6 +1706,10 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         {folderOpen ? (
           <View style={styles.folderScreen}>
             <CwdPicker server={active} onPick={pickByHand} selected={picked} autoSelect={false} onDone={() => setFolderOpen(false)} repos={repos} />
+          </View>
+        ) : subscreen ? (
+          <View style={styles.folderScreen}>
+            <OpenCodeModelList style={styles.form} items={openCodeModels} onPick={(id, settled) => { chooseModel(id); if (settled) setSubscreen(null); }} />
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.formScroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
@@ -1684,7 +1740,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
                   menuTitle={accountChoice.menuTitle} onAction={accountChoice.onAction} />
               </TourAnchor> : null}
               {!retomavel ? <SettingRow icon="Sparkles" label={m.composer_modelo()} disabled={modelsLoading}
-                value={modelsLoading ? m.comum_carregando() : chipLabel} actions={modelActions} onAction={chooseModel} /> : null}
+                value={modelsLoading ? m.comum_carregando() : chipLabel} actions={provider === 'opencode' ? undefined : modelActions} onAction={chooseModel}
+                onPress={() => setSubscreen('model')} /> : null}
               {!retomavel && niveisEsforco.length ? <SettingRow icon="Gauge" label={m.composer_esforco()} value={esforco || m.criar_padrao()}
                 actions={[{ id: '', title: m.criar_padrao(), state: on(!esforco) }, ...niveisEsforco.map((lv) => ({ id: lv, title: lv, state: on(lv === esforco) }))]}
                 onAction={chooseEffort} /> : null}
@@ -1847,8 +1904,6 @@ const styles = StyleSheet.create((theme) => ({
   pillAnchor: { flexShrink: 1, minWidth: 0 },
   pickerWrap: { minHeight: 380, flex: 1 },
   more: { minHeight: 36, paddingHorizontal: theme.base.space[2], justifyContent: 'center' },
-  menuHeader: { gap: theme.base.space[2], paddingBottom: theme.base.space[1] },
-  menuEngine: { paddingHorizontal: theme.base.space[1] },
   extras: { gap: theme.base.space[3], padding: theme.base.space[2] },
   input: {
     flex: 1,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { canAuthorize, defaultNightEnd, joinNights, newNightId, nightCountdown, nightEnd, type NightKind, type NightReport, type NightWaiting } from './night';
+import { canAuthorize, defaultNightEnd, joinNights, newNightId, nightConversation, nightCountdown, nightEnd, nightGroups, nightKindLabel, type NightKind, type NightReport, type NightWaiting } from './night';
 
 const at = (h: number, min: number) => new Date(2026, 0, 15, h, min);
 const hours = (from: Date, to: Date) => (to.getTime() - from.getTime()) / 3_600_000;
@@ -36,6 +36,31 @@ test('o relatório junta as máquinas da mesma noite e guarda de onde veio cada 
   expect(nights.map((n) => n.id)).toEqual(['n-1', 'n-0']);
   expect(nights[0]).toMatchObject({ started_at: 8, seen: false, serverIds: ['a', 'b'], working: [{ session: 'x', serverId: 'b' }] });
   expect(nights[0].waiting.map((w) => w.serverId)).toEqual(['b', 'a']);
+});
+
+test('cada sessão aparece uma vez, com todos os pedidos dela, e a fechada vai para o fim', () => {
+  const on = (serverId: string, id: string, closed?: boolean) => ({ ...waiting({ id, session: 'voz', closed }), serverId });
+  expect(nightGroups([on('a', '1', true), on('a', '2'), on('b', '3', false), on('a', '4')]).map((g) => [g.serverId, g.closed, g.items.map((i) => i.id)]))
+    .toEqual([['a', false, ['2', '4']], ['b', false, ['3']], ['a', true, ['1']]]);
+});
+
+test('duas sessões fechadas com o mesmo nome não se misturam', () => {
+  const on = (key: string, closed: boolean, id: string) => ({ ...waiting({ id, key, session: 'voz', closed }), serverId: 'a' });
+  expect(nightGroups([on('k1', true, '1'), on('k2', true, '2'), on('k1', true, '3'), on('k3', false, '4'), on('k4', false, '5')]).map((g) => g.items.map((i) => i.id)))
+    .toEqual([['4', '5'], ['1', '3'], ['2']]);
+});
+
+test('o nome usado de novo abre a conversa que fez o pedido', () => {
+  const found = (file: string | null, ...ids: string[]) => nightConversation(ids.map((session_id) => ({ session_id, name: 'voz' })), 'voz', file)?.session_id;
+  expect([found('rollout-c1', 'c2', 'c1'), found('c1', 'c2')]).toEqual(['c1', undefined]);
+  // Relatório antigo: sem saber qual, não abre a errada.
+  expect([found(null, 'c2'), found(null, 'c2', 'c1')]).toEqual(['c2', undefined]);
+});
+
+test('o pedido diz o alvo quando ele é um só', () => {
+  expect(nightKindLabel(waiting({ kind: 'delete', target: 'AGENTS.md' }))).toContain('AGENTS.md');
+  expect(nightKindLabel(waiting({ kind: 'merge', target: 'main' }))).toContain('main');
+  expect(nightKindLabel(waiting({ kind: 'delete' }))).not.toContain('undefined');
 });
 
 test('só o que o servidor barrou se autoriza pelo relatório', () => {

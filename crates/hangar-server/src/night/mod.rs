@@ -63,7 +63,7 @@ fn mine(row: &SessionRow) -> bool {
 }
 
 async fn key_of(st: &AppState, row: &SessionRow) -> String {
-    crate::session_description::row_key(&st.list.env().mux, row).await.unwrap_or_else(|| format!("n:{}", row.name))
+    crate::session_description::index::row_key(&st.list.env().mux, row).await.unwrap_or_else(|| format!("n:{}", row.name))
 }
 
 async fn keyed(st: &AppState, night: Option<&Night>, rows: &[SessionRow]) -> Vec<(String, SessionRow)> {
@@ -150,7 +150,7 @@ pub(crate) async fn told(home: &Path, key: &str) {
 
 /// O dono escreveu nesta sessão com o modo ligado: a pergunta dela passa a esperar mais.
 pub(crate) fn owner_wrote(st: &AppState, name: &str, text: &str) {
-    if !crate::session_write::input::is_relay(text) { lock(&st.night.wrote).insert(name.to_owned()); }
+    if !crate::session_write::input::is_relay(text) && !hangar_night::is_answer(text) { lock(&st.night.wrote).insert(name.to_owned()); }
 }
 
 /// Recusa da ação que só o dono libera, com a linha no diário da noite. `None`: a sessão não está no modo.
@@ -164,7 +164,7 @@ pub(crate) async fn refuse(st: &AppState, session: &str, what: &'static str, det
         };
         let now = wall_now();
         let Some(who) = hangar_night::member(&night, None, Some(&name), now) else { return Ok(None) };
-        Ok(Some(hangar_night::block(&home, &night, who, what, &detail, now)))
+        Ok(Some(hangar_night::block(&home, &night, who, what, &detail, None, now)))
     }).await.unwrap_or(Some(false))?;
     Some(hangar_night::refusal("night_mode: o dono está dormindo e isto espera por ele", noted))
 }
@@ -223,13 +223,13 @@ pub(crate) async fn view(st: &AppState) -> std::io::Result<NightView> {
     };
     let mut sessions = Vec::new();
     for (key, row) in keyed(st, night, &rows).await.into_iter().filter(|(_, row)| mine(row)) {
-        let member = night.map(|night| night.of(&key, &row.name)).unwrap_or_default();
+        let member = night.map(|night| night.chosen(&key, &row.name)).unwrap_or_default();
         let ask = lock(&st.night.asks).get(&key).filter(|ask| on && !member.excluded && ask.counts_down()).map(|ask| (ask.deadline(), ask.recommended));
         sessions.push(NightSession { name: row.name, included: !member.excluded, can_merge: member.can_merge,
             deadline: ask.map(|(deadline, _)| deadline), recommended: ask.is_some_and(|(_, recommended)| recommended) });
     }
     Ok(NightView { on, id: night.map(|n| n.id.clone()), started_at: night.map(|n| n.started_at), ends_at: night.map(|n| n.ends_at),
-        now, sessions, unseen, closing, closing_failed })
+        now, sessions, unseen, closing, closing_failed, merge_all: Some(night.is_some_and(|night| night.merge_all)) })
 }
 
 fn failure(status: StatusCode, code: &str, message: &str) -> Response { json_response(status, detail_body(code, message, json!({}))) }
@@ -282,13 +282,15 @@ fn members(rows: &[(String, SessionRow)], wanted: &NightStart, previous: Option<
     rows.iter().map(|(key, row)| {
         let unseen = wanted.known.as_ref().is_some_and(|known| !known.contains(&row.name));
         let (excluded, can_merge) = if unseen {
-            let before = previous.map(|night| night.of(key, &row.name)).unwrap_or_default();
+            let before = previous.map(|night| night.chosen(key, &row.name)).unwrap_or_default();
             (before.excluded, before.can_merge)
         } else { (wanted.excluded.contains(&row.name), wanted.can_merge.contains(&row.name)) };
         let excluded = excluded || !mine(row);
-        (key.clone(), Member { name: row.name.clone(), excluded, can_merge: !excluded && can_merge })
+        (key.clone(), Member { name: row.name.clone(), excluded, can_merge: !excluded && can_merge, conversation: conversation(row) })
     }).collect()
 }
+
+fn conversation(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().map(crate::locate::session_key).filter(|id| !id.is_empty()) }
 
 /// Sem a trava instalada o modo não protege nada.
 async fn install_guard(st: &AppState) -> Result<(), Response> {
@@ -328,6 +330,7 @@ async fn start(st: &Arc<AppState>, wanted: NightStart) -> Response {
         id: previous.as_ref().map_or_else(|| wanted.id.clone(), |night| night.id.clone()),
         started_at: previous.as_ref().map_or(now, |night| night.started_at),
         ends_at: wanted.ends_at, notify: wanted.notify, sessions: members(&rows, &wanted, previous.as_ref()),
+        merge_all: wanted.merge_all.unwrap_or_else(|| previous.as_ref().is_some_and(|night| night.merge_all)),
     };
     let saved = night.clone();
     if let Err(error) = blocking(move || saved.save(&at)).await { return unreadable(&error); }
@@ -337,7 +340,8 @@ async fn start(st: &Arc<AppState>, wanted: NightStart) -> Response {
         lock(&st.night.decided).clear();
         *lock(&st.night.following) = Some(night.id.clone());
         let busy: Vec<(String, String, bool)> = rows.iter().filter(|(_, row)| row.state == "working" && row.linked_by.is_none() && row.orq_arbiter.is_none())
-            .filter_map(|(key, row)| night.sessions.get(key).filter(|m| !m.excluded).map(|m| (key.clone(), row.name.clone(), m.can_merge))).collect();
+            .map(|(key, row)| (key, row, night.of(key, &row.name))).filter(|(_, _, m)| !m.excluded)
+            .map(|(key, row, m)| (key.clone(), row.name.clone(), m.can_merge)).collect();
         let st = st.clone();
         tokio::spawn(async move { engine::tell(&st, busy).await });
     }
@@ -471,20 +475,31 @@ async fn saved(st: &AppState, report: NightReport) -> std::io::Result<Value> {
     Ok(json!(renamed(st, vec![report]).await.pop()))
 }
 
-/// O relatório guarda o nome da hora em que fechou; quem o abre precisa do de agora. Sem a lista, ficam os guardados.
+/// O relatório guarda as sessões da hora em que fechou; quem o abre precisa das de agora. Sem a lista, ficam as guardadas.
 async fn renamed(st: &AppState, mut reports: Vec<NightReport>) -> Vec<NightReport> {
     if reports.is_empty() { return reports; }
     let Ok(produced) = st.list.snapshot().await else { return reports };
-    let names: HashMap<String, String> = keyed(st, None, &produced.rows).await.into_iter().map(|(key, row)| (key, row.name)).collect();
-    reports.iter_mut().for_each(|report| rename(report, &names));
+    let live: Vec<(String, String)> = keyed(st, None, &produced.rows).await.into_iter().filter(|(_, row)| mine(row)).map(|(key, row)| (key, row.name)).collect();
+    // Logo depois de o servidor subir, a falta na lista não prova que a sessão fechou.
+    reports.iter_mut().for_each(|report| refresh(report, &live, !produced.facts.unknown));
     reports
 }
 
-fn rename(report: &mut NightReport, names: &HashMap<String, String>) {
-    let sessions = report.waiting.iter_mut().map(|w| (&w.key, &mut w.session))
-        .chain(report.choices.iter_mut().map(|c| (&c.key, &mut c.session)))
-        .chain(report.finished.iter_mut().map(|f| (&f.key, &mut f.session)));
-    for (key, session) in sessions { if let Some(name) = names.get(key) { session.clone_from(name); } }
+/// O nome de agora de cada sessão e, com a lista completa (`whole`), quais já fecharam.
+fn refresh(report: &mut NightReport, live: &[(String, String)], whole: bool) {
+    let now = |key: &str, session: &mut String| {
+        let found = live.iter().find(|(k, name)| same_session((k.as_str(), name.as_str()), (key, session.as_str())));
+        if let Some((_, name)) = found { session.clone_from(name); }
+        whole.then_some(found.is_none())
+    };
+    for w in &mut report.waiting { w.closed = now(&w.key, &mut w.session); }
+    for f in &mut report.finished { f.closed = now(&f.key, &mut f.session); }
+    for c in &mut report.choices { now(&c.key, &mut c.session); }
+}
+
+/// A sessão viva é a do relatório. O nome só vale quando uma das duas ficou sem a chave: outra pode ter nascido com ele.
+fn same_session((live_key, live_name): (&str, &str), (key, name): (&str, &str)) -> bool {
+    live_key == key || (key.is_empty() || key.starts_with("n:") || live_key.starts_with("n:")) && live_name == name
 }
 
 /// Manda à sessão pela chave, que segue o rename; devolve o nome de agora.
@@ -493,7 +508,7 @@ async fn deliver(st: &AppState, key: &str, name: &str, text: &str) -> Result<Str
         .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE, "erro_lista_indisponivel", "a lista de sessões não respondeu"))?.rows;
     let own: Vec<SessionRow> = rows.iter().filter(|row| mine(row)).cloned().collect();
     let current = keyed(st, None, &own).await.into_iter()
-        .find(|(k, row)| k == key || (key.is_empty() || key.starts_with("n:") || k.starts_with("n:")) && row.name == name)
+        .find(|(k, row)| same_session((k.as_str(), row.name.as_str()), (key, name)))
         .map(|(_, row)| row.name)
         .ok_or_else(|| failure(StatusCode::NOT_FOUND, "erro_night_session_gone", "a sessão foi fechada; abra outra para continuar"))?;
     crate::session_write::input::send_text(st, &current, text).await.map_err(|code| {
@@ -503,17 +518,20 @@ async fn deliver(st: &AppState, key: &str, name: &str, text: &str) -> Result<Str
     Ok(current)
 }
 
-/// Os nomes que a noite guarda acompanham o rename, e a sessão de convidado aberta depois sai do modo.
+/// O nome e a conversa que a noite guarda acompanham a sessão, e a sessão de convidado aberta depois sai do modo.
 fn refreshed(night: &Night, rows: &[(String, SessionRow)]) -> Option<Night> {
     let mut next = night.clone();
     for (key, row) in rows {
         match next.sessions.get_mut(key) {
-            Some(member) => member.name.clone_from(&row.name),
+            Some(member) => {
+                member.name.clone_from(&row.name);
+                if let Some(now) = conversation(row) { member.conversation = Some(now); }
+            }
             None => {
                 // Entrou pelo nome, quando a chave não se leu.
                 let before = next.sessions.remove(&format!("n:{}", row.name)).unwrap_or_default();
                 let excluded = before.excluded || !mine(row);
-                next.sessions.insert(key.clone(), Member { name: row.name.clone(), excluded, can_merge: !excluded && before.can_merge });
+                next.sessions.insert(key.clone(), Member { name: row.name.clone(), excluded, can_merge: !excluded && before.can_merge, conversation: conversation(row) });
             }
         }
     }
@@ -547,11 +565,13 @@ mod tests {
 
     #[test]
     fn a_rename_and_a_new_session_reach_the_saved_night() {
-        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 10.0, notify: false,
-            sessions: [("a".to_owned(), Member { name: "velho".into(), excluded: true, can_merge: false })].into() };
+        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 10.0, notify: false, merge_all: false,
+            sessions: [("a".to_owned(), Member { name: "velho".into(), excluded: true, ..Default::default() })].into() };
         let next = refreshed(&night, &[("a".to_owned(), row(json!({"name": "novo"}))), ("b".to_owned(), row(json!({"name": "b"})))]).unwrap();
         assert_eq!((next.of("a", "").name.as_str(), next.of("a", "").excluded, next.of("b", "").excluded), ("novo", true, false));
         assert!(refreshed(&next, &[("a".to_owned(), row(json!({"name": "novo"})))]).is_none());
+        let talked = refreshed(&next, &[("a".to_owned(), row(json!({"name": "novo", "jsonl": "/k/sessions/wd/c-1/agents/main/wire.jsonl"})))]).unwrap();
+        assert_eq!(talked.sessions["a"].conversation.as_deref(), Some("c-1"));
     }
 
     #[test]
@@ -569,7 +589,7 @@ mod tests {
         let mut before = night(10.0);
         let unread = vec![("n:b".to_owned(), row(json!({"name": "b"}))), ("n:c".to_owned(), row(json!({"name": "c"})))];
         assert_eq!(settled(&before, unread).into_iter().map(|(key, _)| key).collect::<Vec<_>>(), ["b", "n:c"]);
-        before.sessions.insert("n:c".into(), Member { name: "c".into(), excluded: true, can_merge: false });
+        before.sessions.insert("n:c".into(), Member { name: "c".into(), excluded: true, ..Default::default() });
         let next = refreshed(&before, &[("k".to_owned(), row(json!({"name": "c"})))]).unwrap();
         assert!(next.sessions["k"].excluded && !next.sessions.contains_key("n:c"));
     }
@@ -585,16 +605,21 @@ mod tests {
     }
 
     #[test]
-    fn the_report_shows_the_current_name_of_each_session() {
+    fn the_report_shows_the_current_name_of_each_session_and_which_closed() {
         let mut report = NightReport { waiting: vec![NightWaiting { key: "a".into(), session: "velho".into(), ..Default::default() }],
             finished: vec![hangar_api::night::NightFinished { key: "z".into(), session: "fechada".into(), ..Default::default() }], ..Default::default() };
-        rename(&mut report, &[("a".to_owned(), "novo".to_owned())].into());
-        assert_eq!((report.waiting[0].session.as_str(), report.finished[0].session.as_str()), ("novo", "fechada"));
+        // Outra sessão nasceu com o nome da que fechou.
+        let live = [("a".to_owned(), "novo".to_owned()), ("b".to_owned(), "fechada".to_owned())];
+        refresh(&mut report, &live, false);
+        assert_eq!((report.waiting[0].closed, report.finished[0].closed), (None, None), "lista incompleta não diz quem fechou");
+        refresh(&mut report, &live, true);
+        assert_eq!((report.waiting[0].session.as_str(), report.waiting[0].closed), ("novo", Some(false)));
+        assert_eq!((report.finished[0].session.as_str(), report.finished[0].closed), ("fechada", Some(true)));
     }
 
     fn night(ends_at: f64) -> Night {
-        let member = |name: &str, excluded| Member { name: name.into(), excluded, can_merge: false };
-        Night { id: "noite-0001".into(), started_at: 0.0, ends_at, notify: true,
+        let member = |name: &str, excluded| Member { name: name.into(), excluded, ..Default::default() };
+        Night { id: "noite-0001".into(), started_at: 0.0, ends_at, notify: true, merge_all: false,
             sessions: [("a".to_owned(), member("a", false)), ("b".to_owned(), member("b", true))].into() }
     }
 

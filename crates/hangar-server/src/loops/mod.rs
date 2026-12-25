@@ -1,10 +1,10 @@
 //! Loop runner (objetivo → conferência → re-prompt até passar) e vínculo `then` (quando a sessão
 //! termina o turno, um texto vai para outra), servidos e acionados pelo Rust. Os sidecars ficam no
 //! formato do Python, lidos no lugar; o fim de turno vem das transições do vigia de avisos.
+pub use hangar_session_base::loops::store;
 pub mod check;
 pub mod http;
 pub mod refine;
-pub mod store;
 pub mod tick;
 pub mod watch;
 

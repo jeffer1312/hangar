@@ -99,7 +99,7 @@ vi.mock('@hangar/core', async (original) => ({
   setModoExecucao: vi.fn(async (_name: string, terminal: boolean) => ({ ok: true, terminal })),
   implementCodexPlan: vi.fn(async () => {}),
   setPermissionMode: vi.fn(async () => ({ mode: 'acceptEdits', current: 'acceptEdits', previous_non_plan: 'acceptEdits' })),
-  getCredentialsForServer: vi.fn(async () => []),
+  getCredentialsForServer: vi.fn(async () => []), getAgentModels: vi.fn(async () => null),
   getCodexModels: vi.fn(async () => ({ current: { model: 'gpt-test', effort: 'high' }, models: [] })),
   getModelOptions: realSettings.models, getPermissionModes: realSettings.permissions, getCommands: realSettings.commands,
   sendInputForServer: realFirstInput.send,
@@ -181,7 +181,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({
   ...Object.fromEntries(
   ('arq_aba askq_sua_resposta bastao_dossie_sub bastao_dossie_titulo chat_ir_inicio chat_voltar_sessoes codex_limites_titulo compartilhar_menu media_title ctx_atividade ctx_grupo ctx_limites ctx_repositorio ctx_terminal modo_so_ociosa more_fotos_videos_arquivos more_tarefas_agentes mods_celular_mostrar mods_celular_mostrar_um mods_celular_mostrar_paineis mods_celular_ocultar mods_celular_sub plugin_band_label navbar_mais_acoes par_titulo recarregar_sessao recarregar_sessao_detalhe sessao_trocar_de switcher_buscar_conversas term_titulo '
     + 'askq_enviando board_arquivo board_imagem board_remover_anexo codex_orientar composer_anexar_arquivo composer_desfazer_limpeza composer_ditado_limpo composer_enviando_cancelar composer_enviar_mensagem composer_fila_acao composer_fila_aria composer_fila_contagem composer_gravando_audio composer_gravar_audio composer_mandando_grupo composer_mandar_grupo composer_mandar_tambem composer_mensagem composer_parar composer_parar_gravacao composer_pro_grupo composer_pros_dois composer_sessao_trabalhando composer_transcrevendo_audio composer_transcrever_de_novo')
-    .concat(' sessao_git chat_acao_git_detalhe cota_conta_ativa accounts_switch_title native_ctl_model_title native_new_chat_reasoning native_mode_bypassPermissions chat_mode_label native_usage_card_session live_voice_action_usage_label native_ctl_all_models native_ctl_featured_models')
+    .concat(' sessao_git chat_acao_git_detalhe cota_conta_ativa accounts_switch_title native_ctl_model_title native_new_chat_reasoning native_mode_bypassPermissions chat_mode_label native_usage_card_session live_voice_action_usage_label')
     .concat(' live_voice_open composer_mic_style_hint composer_dictation_style composer_session_settings composer_session_settings_hint composer_steer_current_text ditado_estilo_titulo uso_aria codex_orientar_ajuda composer_fila_titulo composer_submission_recover_first queue_steer_uncertain')
     .concat(' composer_interromper_claude composer_interromper_msg composer_interromper comum_cancelar')
     .concat(' orq_tab_title orq_row_badge orq_talk_to_arbiter')
@@ -192,11 +192,12 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({
     .concat(' composer_ditado_cru composer_ditado_versao composer_ditado_trocando native_dictation_draft_changed composer_voice_send_cancelled composer_voice_starting native_queue_discard_message')
     .concat(' sessao_nova nova_conversa_placeholder nova_conversa_sem_destino nova_conversa_opcoes nova_conversa_opcoes_fechar nova_conversa_destino_hint nova_conversa_config_hint nova_conversa_enviar criar_criando')
     .concat(' composer_mensagem_para comandos_titulo native_new_chat_title native_empty_chat_hint criar_mais_opcoes')
-    .concat(' uso_titulo uso_vazio uso_secao_cota uso_secao_conversa uso_secao_numeros uso_statusline uso_custo uso_tempo_sessao uso_linha_projeto uso_reset composer_modelo ctx_contexto stats_faixa_aria')
+    .concat(' uso_titulo uso_vazio uso_secao_cota uso_secao_conversa uso_secao_numeros uso_statusline uso_custo uso_tempo_sessao uso_linha_projeto uso_reset composer_modelo ctx_contexto stats_faixa_aria usage_room_calm')
+    .concat(' ctx_compacts_auto ctx_compacts_at ctx_compacts_soon compact_limit_change compact_limit_close')
     // Telas do redesign (Nova conversa, folha de anexo, lista de tarefas, uso na inicial).
     .concat(' ask_perguntas chat_abrir_terminal_codex chat_carregando_historico chat_codex_buffering chat_historico_antigo chat_sem_historico_anterior chat_sem_thread_codex chat_sem_thread_codex_hint chat_sessao_encerrada chat_sse_recusado chat_sse_tentar composer_adicionar_ao_chat composer_adicionar_arquivos composer_camera composer_fotos composer_sem_acesso_camera comum_falha_envio_opcao comum_voltar criar_retomar ctx_anexos_da_sessao')
     .concat(' home_usage_30d home_usage_7d home_usage_active_days home_usage_activity home_usage_show_activity home_usage_hide_activity home_usage_all home_usage_cost home_usage_day home_usage_empty home_usage_load_failed home_usage_method home_usage_model_count home_usage_models home_usage_overview home_usage_partial home_usage_partial_short home_usage_period_unsupported home_usage_sessions home_usage_today home_usage_tokens home_usage_top_model home_usage_warming home_usage_warming_timeout lista_tentar_novamente')
-    .concat(' native_action_uncertain native_ask_fallback native_close native_dictation_active native_dictation_cancel native_dictation_level native_loading native_new_chat_folder native_tasks_all_done native_tasks_completed native_tasks_expand native_tasks_in_progress native_tasks_left native_tasks_left_1 native_tasks_minimize native_tasks_pending native_tasks_untitled native_thinking native_tools_failed native_tools_failed_1 native_tree_thoughts')
+    .concat(' native_action_uncertain native_ask_fallback native_close native_dictation_active native_dictation_cancel native_dictation_level native_loading native_new_chat_folder native_tasks_all_done native_tasks_completed native_tasks_expand native_tasks_in_progress native_tasks_left native_tasks_left_1 native_tasks_minimize native_tasks_pending native_tasks_untitled native_thinking native_tools_failed native_tools_failed_1')
     .concat(' new_conversation_no_received_messages new_conversation_received_messages notice_compacted notice_hook_prompt notice_interrupted notice_skill_loaded nova_conversa_abrir nova_conversa_adotar nova_conversa_conferir nova_conversa_descartar nova_conversa_guardada nova_conversa_reenviar')
     .concat(' native_working_line pensamento_vivo tool_executando_ha estado_em_execucao atividade_subagente tool_abrir_agente tool_fase_escrevendo')
     .concat(' native_par_so_leitura chat_plan_implementar chat_plan_iniciando chat_plan_continuar chat_plan_erro chat_plan_indisponivel chat_plan_pedido native_plan_send_failed_stuck')
@@ -233,7 +234,7 @@ beforeEach(() => {
 });
 afterEach(() => { _limparEsfriamentoParaTestes(); _resetRotasForTests(); });
 
-const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless' | 'subagent' | 'linked_by'> & { serverId: string })[], byServerRecord: {},
+const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless' | 'subagent' | 'linked_by'> & { serverId: string; state?: SessionInfo['state'] })[], byServerRecord: {},
   holders: 0, retain: () => { sessionsState.holders++; return () => { sessionsState.holders--; }; } }));
 
 // Composer isolado: sem picker, pills, ditado nem store real — só o que decide o botão Parar.
@@ -536,7 +537,6 @@ describe('ações e atualização da conversa na rota', () => {
         for (const label of ['native_mode_bypassPermissions', 'native_mode_bypassPermissions']) {
           await openFooter(container, label);
           expect(container.querySelectorAll('[data-testid="session-settings-sheet"]')).toHaveLength(1);
-          expect(panel(container)!.textContent).toContain('cota_conta_ativa');
           expect(panel(container)!.textContent).toContain('route-account');
           expect(panel(container)!.textContent).not.toContain('active-server');
           expect(panel(container)!.textContent).not.toContain('other-session');
@@ -579,7 +579,7 @@ describe('ações e atualização da conversa na rota', () => {
         expect(context).toBeDefined();
         await act(async () => context!.click());
         expect(button(panel(container)! as HTMLElement, 'live_voice_action_usage_label')?.getAttribute('aria-selected')).toBe('true');
-        expect(panel(container)!.textContent).toContain('uso_secao_conversa');
+        expect(panel(container)!.textContent).toContain('usage_room_calm');
         await act(async () => button(panel(container)! as HTMLElement, 'native_usage_card_session')!.click());
         expect(container.querySelector('textarea')?.value).toBe('rascunho preservado');
         await closePanel(container);
@@ -627,7 +627,7 @@ describe('ações e atualização da conversa na rota', () => {
           expect(suggestion).toBeDefined();
           await act(async () => suggestion!.click());
           expect(panel(container)).not.toBeNull();
-          expect(panel(container)!.textContent).toContain(command === '/effort' ? 'native_new_chat_reasoning' : 'native_ctl_featured_models');
+          expect(panel(container)!.textContent).toContain('native_new_chat_reasoning');
           expect(field.value).toBe('');
           await closePanel(container);
         }
@@ -917,6 +917,7 @@ describe('ações e atualização da conversa na rota', () => {
     }, events: [{ id: 'plan:1', kind: 'assistant_msg', text: action === 'codex' ? '<proposed_plan>\n# Plano\n</proposed_plan>' : '# Plano' }] }));
     if (action === 'recarregar') {
       await act(async () => button(container, 'navbar_mais_acoes')!.click());
+      await act(async () => button(container, m.chat_menu_session())!.click());
       await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="recarregar_sessao"]')!.click());
       await act(async () => sheetEvents.dismissed?.());
       expect(recarregarSessao).toHaveBeenCalledExactlyOnceWith('sess', target);
@@ -938,7 +939,7 @@ describe('ações e atualização da conversa na rota', () => {
 
   it('OpenCode: quem diz se há terminal é a linha da lista, e fechá-lo não pergunta nem espera o turno', async () => {
     chatRow.extra = { provider: 'opencode', headless: false };
-    const row: (typeof sessionsState.rows)[number] = { serverId: 's1', name: 'sess', provider: 'opencode', headless: false };
+    const row: (typeof sessionsState.rows)[number] = { serverId: 's1', name: 'sess', provider: 'opencode', headless: false, state: 'working' };
     sessionsState.rows = [row];
     vi.mocked(setModoExecucao).mockClear();
     const alert = vi.spyOn(Alert, 'alert');
@@ -948,6 +949,7 @@ describe('ações e atualização da conversa na rota', () => {
       act(() => chatStore('s1', 'sess').use.setState({ stateEvent: { session: 'sess', state: 'working', headless: true } }));
       await act(async () => button(container, 'navbar_mais_acoes')!.click());
       expect(button(container, 'term_titulo')).toBeTruthy();
+      await act(async () => button(container, m.chat_menu_session())!.click());
       await act(async () => button(container, m.modo_continuar_sem_terminal())!.click());
       await act(async () => sheetEvents.dismissed?.());
       expect(alert).not.toHaveBeenCalled();
@@ -957,6 +959,7 @@ describe('ações e atualização da conversa na rota', () => {
       await act(async () => root.render(createElement(ChatScreen)));
       await act(async () => button(container, 'navbar_mais_acoes')!.click());
       expect(button(container, 'term_titulo')).toBeUndefined();
+      await act(async () => button(container, m.chat_menu_session())!.click());
       expect(button(container, m.modo_abrir_no_terminal())).toBeTruthy();
     } finally {
       act(() => root.unmount());
@@ -1022,6 +1025,7 @@ describe('terminal escondido', () => {
   it('"⋯" do orquestrador não lista Terminal, resposta, anexos nem grupo', async () => {
     const { container, root } = await render(createElement(MoreSheet, { ...sheet, orq: true }));
     expect(container.querySelector('[aria-label="term_titulo"]')).toBeNull();
+    expect(button(container, m.chat_menu_team())).toBeUndefined();
     expect(container.querySelector('[aria-label="par_titulo"]')).toBeNull();
     expect(container.querySelector('[aria-label="askq_sua_resposta"]')).toBeNull();
     expect(container.querySelector('[aria-label="media_title"]')).toBeNull();
@@ -1034,6 +1038,7 @@ describe('terminal escondido', () => {
     expect(container.querySelector('[aria-label="term_titulo"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="askq_sua_resposta"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="media_title"]')).not.toBeNull();
+    act(() => button(container, m.chat_menu_team())!.click());
     expect(container.querySelector('[aria-label="par_titulo"]')).not.toBeNull();
     act(() => root.unmount());
   });

@@ -28,8 +28,15 @@ export const interpolateColor = (_v: number, _i: number[], out: string[]) => out
 export const Easing: any = new Proxy({}, { get: (_target, key) => key === 'bezierFn' ? () => passa : (...a: any[]) => a[0] ?? passa });
 export const FadeIn: any = { duration: () => FadeIn, delay: () => FadeIn };
 // Construtor de animação de layout: toda chamada encadeada devolve o mesmo objeto.
-const layoutBuilder = (): any => new Proxy({}, { get: (target, key) => key === 'then' ? undefined : () => target });
+const layoutBuilder = (): any => new Proxy({}, { get: (_target, key, self) => {
+  if (key === 'then' || typeof key === 'symbol') return undefined;
+  // O View de teste leva a animação ao DOM como atributo, que o React converte em texto.
+  return key === 'toString' ? () => 'layout' : () => self;
+} });
 export const FadeInDown: any = layoutBuilder();
+export const FadeInUp: any = layoutBuilder();
+export const FadeInLeft: any = layoutBuilder();
+export const FadeInRight: any = layoutBuilder();
 export const FadeOut: any = layoutBuilder();
 export const LinearTransition: any = layoutBuilder();
 export type SharedValue<T = any> = { value: T };

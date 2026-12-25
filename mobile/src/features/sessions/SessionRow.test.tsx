@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactNode } from 'react';
+import { act, createElement, Fragment, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,16 +14,6 @@ vi.mock('../../stores/rowLayout', async () => {
   return { useRowView: () => list };
 });
 
-// O menu expõe os ids das ações: são o único caminho visível pro Git, Renomear e Excluir.
-vi.mock('@react-native-menu/menu', () => ({
-  MenuView: ({ children, actions, onPressAction, onOpenMenu, onCloseMenu }: { children: ReactNode; actions: { id: string; title: string }[];
-    onPressAction: (e: { nativeEvent: { event: string } }) => void; onOpenMenu?: () => void; onCloseMenu?: () => void }) =>
-    createElement('div', { 'data-menu': actions.map((a) => a.id).join(' ') }, children,
-      onOpenMenu ? createElement('span', { 'data-menu-open': true, onClick: onOpenMenu }) : null,
-      onCloseMenu ? createElement('span', { 'data-menu-close': true, onClick: onCloseMenu }) : null,
-      ...actions.map((a) => createElement('button', { key: a.id, 'data-action': a.id,
-        onClick: () => onPressAction({ nativeEvent: { event: a.id } }) }, a.title))),
-}));
 // O mock comum passa `style` direto ao DOM, e o da linha é função de `pressed`.
 vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();
@@ -34,8 +24,12 @@ vi.mock('react-native', async (original) => {
     // O DOM não compõe linhas nativas; preserva o contrato de truncamento recebido pelo Text.
     Text: (props: import('react-native').TextProps) =>
       createElement(native.Text, { ...props, ...{ 'data-number-of-lines': props.numberOfLines } }),
-    Pressable: (props: { accessibilityLabel?: string; onPress?: () => void; disabled?: boolean; children?: ReactNode }) =>
-      createElement('button', { 'aria-label': props.accessibilityLabel, onClick: props.onPress, disabled: props.disabled }, props.children),
+    // As ações do menu saem ao lado da linha, como o leitor de tela as recebe; o toque longo vira o menu de contexto do DOM.
+    Pressable: (props: import('react-native').PressableProps & { children?: ReactNode }) => createElement(Fragment, null,
+      createElement('button', { 'aria-label': props.accessibilityLabel, onClick: props.onPress as never, onContextMenu: props.onLongPress as never, disabled: props.disabled ?? undefined }, props.children),
+      props.accessibilityActions ? createElement('div', { 'data-menu': props.accessibilityActions.map((a) => a.name).join(' ') },
+        ...props.accessibilityActions.map((a) => createElement('button', { key: a.name, 'data-action': a.name,
+          onClick: () => props.onAccessibilityAction?.({ nativeEvent: { actionName: a.name } } as never) }, a.label))) : null),
   };
 });
 vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, getString: () => undefined, set: () => {} } }));
@@ -481,35 +475,48 @@ describe('SessionRow', () => {
     }
   });
 
-  it('congela as ações do MenuView enquanto o popup está aberto e sincroniza ao fechar', async () => {
-    const container = document.createElement('div');
-    const root = createRoot(container);
+  it('toque longo entrega a sessão a quem monta o menu; linha sem nenhuma ação não abre nada', async () => {
+    const onMenu = vi.fn();
+    const hold = (container: HTMLElement) => act(async () => {
+      container.querySelector('button')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    });
+    const own = await render({ ...base, name: 'api', provider: 'claude' }, { onMenu });
+    await hold(own.container);
+    expect(onMenu).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'api' }));
+    act(() => own.root.unmount());
+    onMenu.mockClear();
+    const orq = await render({ ...base, name: 'g1-orq', provider: 'orq', pair_gid: 'g1', orq_arbiter: 'arb' }, { onMenu });
+    await hold(orq.container);
+    expect(onMenu).not.toHaveBeenCalled();
+    act(() => orq.root.unmount());
+  });
+
+  it('sessão sem vínculo não abre a conversa, mas o toque longo ainda abre o menu', async () => {
+    const onMenu = vi.fn();
+    const onPress = vi.fn();
+    const { container, root } = await render({ ...base, name: 'nova', provider: 'claude', tracked: false }, { onMenu, onPress });
+    const row = container.querySelector<HTMLButtonElement>('button[aria-label^="nova,"]')!;
+    await act(async () => { row.click(); });
+    expect(onPress).not.toHaveBeenCalled();
+    await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })); });
+    expect(onMenu).toHaveBeenCalledOnce();
+    act(() => root.unmount());
+  });
+
+  it('ação que deixou de valer não age', async () => {
     const onWorkReview = vi.fn();
     const session: AggSession = { ...base, name: 'api' };
     useVisualStore.setState({
       entries: { [visualKey(session.serverId, session.name)]: { listing: { enabled: true, pairs: [{ id: 'p1', label: 'home', before: null, after: null, updated_at: 1 }] } } as never },
     });
+    const { container, root } = await render(session, { onWorkReview });
     try {
-      await act(async () => root.render(createElement(SessionRow, {
-        session, mostrarServidor: true, onPress: vi.fn(), onWorkReview,
-      })));
-      const buttonBefore = container.querySelector('button');
-      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('visual');
-
-      // Abre o popup e remove a ação (chegou um badge de work_reviews) com o menu aberto.
-      await act(async () => { container.querySelector<HTMLElement>('[data-menu-open]')!.click(); });
+      const stale = container.querySelector<HTMLButtonElement>('[data-action="visual"]');
+      expect(stale).not.toBeNull();
       await act(async () => {
         setWorkReviewSummaries(session.serverId, { [session.name]: { state: 'done', badge: { text: 'OK', tone: 'ok' } } as never });
       });
-      // Ação permanece congelada enquanto o popup está aberto, sem desmontar a linha.
-      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('visual');
-      expect(container.querySelector('button')).toBe(buttonBefore);
-
-      // Tocar na ação agora obsoleta não dispara onWorkReview e fecha/sincroniza o menu para vazio.
-      await act(async () => { container.querySelector<HTMLButtonElement>('[data-action="visual"]')!.click(); });
-      expect(onWorkReview).not.toHaveBeenCalled();
-      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('');
-      expect(container.querySelector('button')).toBe(buttonBefore);
+      expect(container.querySelector('[data-action="visual"]')).toBeNull();
     } finally {
       clearWorkReviewSummaries();
       useVisualStore.setState({ entries: {} });
@@ -903,20 +910,6 @@ describe('peso do nome', () => {
       expect(name.style.fontWeight).toBe(weight);
     } finally { act(() => root.unmount()); }
   });
-
-  it('no topo, o código do grupo vem antes do nome, discreto e sem repetir', async () => {
-    const { container, root } = await render({ ...base, name: 'ABC-12-ppbi', state: 'awaiting_input' }, { liftedCode: 'ABC-12' });
-    try {
-      const name = nameOf(container, 'ABC-12 · ppbi');
-      expect(name).toBeDefined();
-      const code = name.querySelector('span')!;
-      expect(code.textContent).toBe('ABC-12 · ');
-      expect(code.style.color).toBe(useUnistyles().theme.tokens.text.muted);
-      expect(code.style.fontWeight).toBe('400');
-      // o leitor de tela segue com o nome inteiro da sessão
-      expect(container.querySelector('button[aria-label^="ABC-12-ppbi, ABC-12,"]')).not.toBeNull();
-    } finally { act(() => root.unmount()); }
-  });
 });
 
 describe('melhorias opcionais da linha', () => {
@@ -1055,6 +1048,21 @@ describe('SessionRow · mudança de máquina', () => {
       expect(failed.container.textContent).toContain(msg.machine_move_failed({ reason: 'codigo_xyz' }));
       expect(failed.container.querySelector(`button[aria-label="${msg.machine_move_back()}"]`)).toBeNull();
     } finally { act(() => { quiet.root.unmount(); failed.root.unmount(); }); }
+  });
+
+  it('com filha ativa a marca do pai mostra o agente dela, e volta ao certo quando ela termina', async () => {
+    const parent: AggSession = { ...base, name: 'api', provider: 'claude' };
+    const kid: AggSession = { ...base, name: 'api-tela', provider: 'antigravity', state: 'working', linked_by: 'api' };
+    const track = (...rows: AggSession[]) => trackSessionSummaries(rows, new Set([base.serverId]), new Set([base.serverId]));
+    const { container, root } = await render(parent);
+    const badge = () => container.querySelector('[data-testid="session-avatar-subagents"]');
+    try {
+      expect(badge()).toBeNull();
+      act(() => track(parent, kid));
+      expect(badge()).not.toBeNull();
+      act(() => track(parent, { ...kid, state: 'idle' }));
+      expect(badge()).toBeNull();
+    } finally { act(() => { track(); root.unmount(); }); }
   });
 
   it('linha da sessão aberta usa a conta da conversa e volta à da lista quando ela fecha', async () => {

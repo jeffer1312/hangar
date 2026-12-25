@@ -490,6 +490,8 @@ async fn account_read_uses_existing_client_and_exposes_only_public_identity() {
         hangar_server::accounts::native::auth_public(&raw),
         json!({"method":"oauth","status":"connected","email":"fixture@example.invalid","plan":"plus"})
     );
+    let own_provider = hangar_server::accounts::native::auth_public(&json!({"account":null,"requiresOpenaiAuth":false}));
+    assert_eq!((&own_provider["method"], &own_provider["by_key"]), (&json!("none"), &json!(true)));
     server.await.unwrap();
 }
 

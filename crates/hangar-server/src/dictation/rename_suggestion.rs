@@ -2,11 +2,13 @@
 //! O executor da organização do ditado nomeia pelo primeiro pedido e pela branch, a pedido do dono; a
 //! nome sugerido fica no spec e nunca é aplicado sozinho; a descrição que vem com veredito `boa` já é gravada
 //! (`session_description::store_auto`). Falha do executor não vai à tela, só ao diário.
-use std::collections::HashMap;
+pub use hangar_runtime::dictation::rename_suggestion::index;
+use index::with_open;
+
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request, State};
@@ -19,7 +21,6 @@ use serde_json::json;
 use super::model::OrganizationRequest;
 use super::{context, harness};
 use crate::list::discover_other::sanitize_session_name;
-use crate::list::mux::Mux;
 use crate::routes::{AppState, cors, gate};
 use crate::session_open::SessionSpec;
 use crate::session_open::record;
@@ -125,106 +126,6 @@ fn description_reply(output: &str) -> Option<String> {
 fn free(candidate: &str, taken: &[String]) -> Option<String> {
     (1..100).map(|n| if n == 1 { fit_name(candidate, "") } else { fit_name(candidate, &format!("-{n}")) })
         .find(|name| !taken.iter().any(|t| t == name))
-}
-
-/// Sugestões em aberto por casa e por chave. Só este módulo grava sugestão e recusa: cada gravação
-/// atualiza o índice, e os registros são lidos uma vez, na primeira consulta da casa. Guardado em `Arc`
-/// para a lista ler a cada 1,5 s sem clonar o mapa inteiro.
-static OPEN: LazyLock<Mutex<HashMap<PathBuf, Arc<HashMap<String, Open>>>>> = LazyLock::new(Mutex::default);
-
-/// A sugestão em aberto, se ela saiu fraca e a descrição sugerida junto.
-type Open = (String, bool, Option<String>);
-
-fn with_open<R>(home: &Path, change: impl FnOnce(&mut HashMap<String, Open>) -> R) -> R {
-    let mut all = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-    let entry = all.entry(home.to_owned()).or_insert_with(|| Arc::new(scan(&record::dir(home))));
-    change(Arc::make_mut(entry))
-}
-
-/// Remove a sugestão em aberto da sessão encerrada do índice em memória, se a casa já tiver sido carregada.
-pub fn forget(home: &Path, key: &str) {
-    let mut all = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(index) = all.get_mut(home) && index.contains_key(key) {
-        Arc::make_mut(index).remove(key);
-    }
-}
-
-/// Remove apenas a descrição sugerida do índice em memória `OPEN` (quando a descrição da sessão já foi
-/// preenchida ou apagada pelo dono), mantendo o nome sugerido intacto.
-pub(crate) fn clear_description_suggestion(home: &Path, key: &str) {
-    let mut all = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(index) = all.get_mut(home)
-        && index.get(key).is_some_and(|(_, _, desc)| desc.is_some())
-        && let Some(entry) = Arc::make_mut(index).get_mut(key)
-    {
-        entry.2 = None;
-    }
-}
-
-/// Leitura compartilhada do índice: no caminho quente só clona o `Arc`, sem `spawn_blocking` nem cópia do mapa.
-async fn snapshot_open(home: &Path) -> Arc<HashMap<String, Open>> {
-    if let Some(cached) = OPEN.lock().unwrap_or_else(PoisonError::into_inner).get(home).cloned() {
-        return cached;
-    }
-    let at = home.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let mut all = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(all.entry(at.clone()).or_insert_with(|| Arc::new(scan(&record::dir(&at)))))
-    }).await.unwrap_or_default()
-}
-
-/// A chave do pane por nome e vida `t:`: a lista não pergunta ao multiplexador a cada tique. A vida
-/// sozinha não basta (sessões restauradas nascem no mesmo segundo), e leitura sem chave não fica guardada.
-static PANE_KEYS: LazyLock<Mutex<HashMap<(String, String), String>>> = LazyLock::new(Mutex::default);
-
-/// Remove as chaves de pane em cache para a sessão encerrada `name`.
-pub fn forget_pane_key(name: &str) {
-    PANE_KEYS.lock().unwrap_or_else(PoisonError::into_inner).retain(|(session, _), _| session != name);
-}
-
-async fn pane_key(mux: &Mux, row: &SessionRow) -> Option<String> {
-    let id = (row.name.clone(), row.lifecycle_id.clone()?);
-    if let Some(known) = PANE_KEYS.lock().unwrap_or_else(PoisonError::into_inner).get(&id) {
-        return Some(known.clone());
-    }
-    let key = mux.session_env(&row.name, "CP_SESSION_KEY").await?;
-    let mut keys = PANE_KEYS.lock().unwrap_or_else(PoisonError::into_inner);
-    // shortcut: esquece tudo ao passar de 512 vidas; vale até haver centenas de sessões abertas.
-    if keys.len() > 512 { keys.clear(); }
-    keys.insert(id, key.clone());
-    Some(key)
-}
-
-/// A sugestão em aberto de cada linha. A chave vem da vida `k:`; a sessão com terminal sem ela só
-/// pergunta a `CP_SESSION_KEY` ao pane quando há sugestão em aberto e o nome tem a forma da pasta.
-pub async fn fill_rows(home: &Path, mux: &Mux, rows: &mut [SessionRow]) {
-    let open = snapshot_open(home).await;
-    for row in rows.iter_mut() {
-        (row.rename_suggestion, row.rename_weak, row.description_suggestion) = (None, false, None);
-        if open.is_empty() { continue; }
-        let key = match crate::list::links::runtime_key(row.lifecycle_id.as_deref()) {
-            Some(key) => Some(key.to_owned()),
-            // shortcut: a pasta é a da linha (a atual do pane); quem saiu da pasta de abertura fica sem a faixa.
-            None if !row.headless && folder_pattern(&row.name, row.cwd.as_deref().unwrap_or_default()) => pane_key(mux, row).await,
-            None => None,
-        };
-        if let Some((suggestion, weak, description)) = key.and_then(|key| open.get(&key).cloned()) {
-            // Quem já tem descrição não recebe outra pela faixa (`session_description::fill_rows` roda antes).
-            let description = description.filter(|_| row.description.is_none());
-            (row.rename_suggestion, row.rename_weak, row.description_suggestion) = (Some(suggestion), weak, description);
-        }
-    }
-}
-
-fn scan(dir: &Path) -> HashMap<String, Open> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return HashMap::new() };
-    entries.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|entry| {
-        let bytes = crate::runtime::queue::read_replaced(&entry.path()).ok()?;
-        if !bytes.windows(17).any(|w| w == b"rename_suggestion") { return None; }
-        let spec: SessionSpec = serde_json::from_slice(&bytes).ok()?;
-        if spec.rename_dismissed { return None; }
-        Some((spec.key, (spec.rename_suggestion?, spec.rename_weak_at.is_some(), spec.description_suggestion)))
-    }).collect()
 }
 
 /// Renomear apaga a marca e a sugestão (nome e descrição sugerida): o nome agora é de alguém. A descrição
@@ -461,12 +362,7 @@ fn fallback_harnesses(accounts: &crate::accounts::AccountService) -> Vec<(&'stat
     found
 }
 
-/// A conversa que gerou a sugestão ainda é a da sessão, na mesma conta.
-pub(crate) fn same_life(before: &SessionRow, now: &SessionRow) -> bool {
-    let generation = |r: &SessionRow| r.lifecycle_id.clone().or_else(|| r.jsonl.clone());
-    generation(before) == generation(now) && before.provider == now.provider && before.conta == now.conta
-        && before.codex_home == now.codex_home
-}
+pub(crate) use hangar_api::session::same_life;
 
 /// O modelo do executor, sempre um que o catálogo da conta (motor incluído) oferece: o de organização
 /// escolhido vence; sem ele, o modelo da conta Codex e, por fim, o padrão marcado no catálogo.
@@ -512,7 +408,7 @@ pub(crate) async fn run_light_prompt(
     let _bg_slot = if background { Some(BACKGROUND_LIGHT_SLOTS.try_acquire().map_err(|_| "dictation_busy")?) } else { None };
     if has_executor(&row.provider) {
         let request = OrganizationRequest { session: Some(row.name.clone()), harness_allowed: true, ..Default::default() };
-        let context = context::for_row(st, row, &request)?;
+        let context = super::target::for_row(st, row, &request)?;
         return run_harness_prompt(st, config, &context, system_prompt, input, timeout).await;
     }
     let mut last_err = "dictation_harness_unsupported";
@@ -620,6 +516,8 @@ async fn dismiss(st: &AppState, name: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::index::{clear_description_suggestion, fill_rows, forget, pane_key, snapshot_open};
+    use crate::list::mux::Mux;
 
     fn spec(name_auto: Option<bool>) -> SessionSpec {
         let json = json!({"version": 1, "key": "a".repeat(32), "name": "hangar-2", "cwd": "/w/hangar", "provider": "claude",

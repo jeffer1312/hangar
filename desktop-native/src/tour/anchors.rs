@@ -35,6 +35,7 @@ pub const ASSISTANT_ENGINES: &str = "settings-assistant-engines";
 pub const MEMORY_TEAM: &str = "settings-memory-team";
 pub const MEMORY_FIRST_PROMPT: &str = "settings-memory-first-prompt";
 pub const MEMORY_SYNC: &str = "settings-memory-sync";
+pub const MEMORY_HABITS: &str = "settings-memory-habits";
 pub const MEMORY_SEMANTIC: &str = "settings-memory-semantic";
 pub const PRIVATE_MEMORY: &str = "settings-private-memory";
 pub const SCHEDULED_TASKS: &str = "scheduled-tasks";
@@ -96,13 +97,17 @@ pub const HEALTH_POPOVER: &[&str] = &[HEALTH_MACHINES];
 pub const ACCOUNT_ORDER: &str = "usage-account-order";
 /// As peças de dentro do cartão de contas.
 pub const USAGE_CARD: &[&str] = &[ACCOUNT_ORDER];
+/// "Mudar", no cartão do anel de contexto: o limite em que o Claude compacta sozinho.
+pub const COMPACT_LIMIT: &str = "compact-limit";
+/// As peças de dentro do cartão do anel de contexto.
+pub const RING_CARD: &[&str] = &[COMPACT_LIMIT];
 /// As peças que só existem no diálogo da Nova sessão.
 const CREATE_DIALOG_ONLY: &[&str] = &[NEW_FOLDER, ADD_ROOT];
 /// As peças da Nova sessão, que abre num diálogo: as dicas delas aparecem por cima dele.
 pub const CREATE_DIALOG: &[&str] = &[NEW_FOLDER, ADD_ROOT, CREATE_AGY_ACCOUNT];
 /// As peças de cada painel suspenso; o painel novo com dica entra aqui e no `popup_tip_anchors`. A pílula da conta do
 /// Antigravity fica de fora: ela também existe no compositor da conversa nova, sem diálogo.
-const POPUPS: &[&[&str]] = &[HEALTH_POPOVER, USAGE_CARD, CREATE_DIALOG_ONLY];
+const POPUPS: &[&[&str]] = &[HEALTH_POPOVER, USAGE_CARD, RING_CARD, CREATE_DIALOG_ONLY];
 
 /// A peça mora dentro de um painel suspenso: some com ele, e na saída dele ainda é desenhada por alguns quadros.
 pub fn in_popup(id: &str) -> bool { POPUPS.iter().any(|popup| popup.contains(&id)) }
@@ -164,6 +169,10 @@ pub const API_KEYS: &str = "settings-api-keys";
 pub const WHATSAPP_NUMBERS: &str = "settings-whatsapp-numbers";
 /// A entrada Bancada de agentes em Configurações.
 pub const BENCH: &str = "settings-bench";
+/// A aba Duelo da Bancada de agentes.
+pub const BENCH_DUEL: &str = "bench-duel";
+/// A caixa do "Fazer um pedido", na aba Duelo.
+pub const BENCH_REQUEST: &str = "bench-request";
 /// A pílula "Bancada rodando" da barra do topo; só existe com rodada ativa ou interrompida.
 pub const TOPBAR_BENCH: &str = "topbar-bench";
 /// A lua do modo noite na barra do topo; ligada, a pílula com a hora do fim.
@@ -172,11 +181,11 @@ pub const TOPBAR_NIGHT: &str = "topbar-night";
 pub const COORD_FLOAT: &str = "coord-float";
 /// O grupo de subagentes na conversa, o último desenhado; só existe em conversa que abriu algum.
 pub const SUBAGENT_GROUP: &str = "subagent-group";
-pub const ALL: &[&str] = &[NEW_SESSION, TUTORIAL_FIRST_CHAT, TUTORIAL_GALLERY, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, MY_MESSAGES, COMPOSER_ACCOUNT, ACCOUNT_ORDER, DICTATION_TOGGLE, CTL_MODE,
-    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, ASSISTANT_ENGINES, PRIVATE_MEMORY, MEMORY_SYNC, MEMORY_SEMANTIC, MEMORY_FIRST_PROMPT, MEMORY_TEAM, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
+pub const ALL: &[&str] = &[NEW_SESSION, TUTORIAL_FIRST_CHAT, TUTORIAL_GALLERY, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, MY_MESSAGES, COMPOSER_ACCOUNT, ACCOUNT_ORDER, COMPACT_LIMIT, DICTATION_TOGGLE, CTL_MODE,
+    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, ASSISTANT_ENGINES, PRIVATE_MEMORY, MEMORY_HABITS, MEMORY_SYNC, MEMORY_SEMANTIC, MEMORY_FIRST_PROMPT, MEMORY_TEAM, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, COSTS_WEEK_RENEWAL, COSTS_LIMIT_COMPARE, HEALTH_ICON, HEALTH_MACHINES, STATUS_TABS, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, VISUAL_MARK, THEMES_GALLERY,
-    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, SLACK_APP, GOOGLE_APP, INTEGRATIONS_REMOTE, TOPBAR_CENTRAL, TOPBAR_ASSISTANT, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, SETTINGS_GROUPS, API_KEYS, WHATSAPP_NUMBERS, BENCH, TOPBAR_BENCH, TOPBAR_NIGHT, COORD_FLOAT, SUBAGENT_GROUP];
+    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, SLACK_APP, GOOGLE_APP, INTEGRATIONS_REMOTE, TOPBAR_CENTRAL, TOPBAR_ASSISTANT, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, SETTINGS_GROUPS, API_KEYS, WHATSAPP_NUMBERS, BENCH, BENCH_DUEL, BENCH_REQUEST, TOPBAR_BENCH, TOPBAR_NIGHT, COORD_FLOAT, SUBAGENT_GROUP];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

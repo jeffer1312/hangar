@@ -7,7 +7,7 @@ use gpui_kit::component::input::{Editor, EditorState};
 
 use super::page_card::{Miss, PageRef, miss, shot_width};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-use super::page_card::{ErrorTally, GESTURE, HostMsg, Running, dialog_box, forward_key, fullscreen_background, parse_host};
+use super::page_card::{ErrorTally, GESTURE, HostMsg, Running, dialog_box, forward_key, forward_pointer, fullscreen_background, parse_host};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use crate::browser::{Engine, Pointer};
 
@@ -251,13 +251,7 @@ impl PageFullscreen {
         let Some(running) = &mut self.running else { return };
         match event {
             crate::browser::Event::Frame => {
-                running.framed = true;
-                // No Windows é aqui que o quadro vai para a textura.
-                let _ = running.engine.texture_replaced();
-                let engine = Rc::downgrade(&running.engine);
-                let _ = cx.update_window(self.host.window, move |_, window, _| {
-                    window.on_next_frame(move |_, _| if let Some(engine) = engine.upgrade() { engine.frame_seen() });
-                });
+                running.frame_arrived(self.host.window, cx);
                 cx.notify();
             }
             // Link só logo depois de um clique ou tecla na página: sozinha ela não abre o navegador.
@@ -339,13 +333,7 @@ impl PageFullscreen {
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn pointer(&mut self, kind: Pointer, at: Point<Pixels>, clicks: usize, modifiers: &Modifiers) {
-        match kind {
-            Pointer::Down => self.pressed = true,
-            // Soltura de um arrasto que não começou na página não é dela.
-            Pointer::Up if !std::mem::take(&mut self.pressed) => return,
-            _ => {}
-        }
-        if let Some(running) = &self.running { running.engine.pointer(kind, at - self.origin.get(), clicks, modifiers); }
+        forward_pointer(self.running.as_ref(), &mut self.pressed, kind, at - self.origin.get(), clicks, modifiers);
     }
 
     /// Ctrl+=/-/0 amplia em qualquer modo; atalho do app roda nele; o resto vai à página viva. O Esc nem chega aqui: o

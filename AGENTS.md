@@ -3,10 +3,10 @@
 Drive live Claude Code, Codex, Pi, omp, Kimi, Antigravity, and OpenCode sessions from your phone over LAN/VPN. Terminal
 sessions run in `tmux`; Claude and Codex can instead run as Hangar-managed headless processes.
 Single-user, LAN/VPN-only by design. Server: Rust `hangar-server` (`crates/`); `backend/` keeps only test
-fixtures (`backend/tests/fixtures/`) and `peers.json.example`; no Python runs in the server. Frontend: Svelte 5 PWA (`frontend/`).
+fixtures (`backend/tests/fixtures/`) and `peers.json.example`; no Python runs in the server. Clients: Rust desktop (`desktop-native/`) and Expo phone app (`mobile/`); the Svelte web screen (`frontend/`) is deprecated and off by default.
 
 - **Architecture + full API table + run guide:** [`README.md`](README.md).
-- **End-user / setup guide** (pairing, Tailscale, install as PWA, every feature): [`docs/USAGE.md`](docs/USAGE.md).
+- **End-user / setup guide** (pairing, Tailscale, every feature): [`docs/USAGE.md`](docs/USAGE.md).
 - Other docs in `docs/`: design brief, onboarding/network, polish backlog, tmux setup, future features.
 
 ## Architecture at a glance
@@ -32,10 +32,10 @@ Only terminal sessions use the tmux pane for live **state** and input. Server pi
   aparelho. Clientes: nativo (`desktop-native/src/voice/`) e PWA no celular
   (`lib/liveVoice.ts`). Contrato: "Regras vigentes" de
   [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md).
-- `crates/hangar-server/src/runtime/other_terminal/` — atores Pi, omp e Kimi: identidade da vida,
+- `crates/hangar-runtime/src/runtime/other_terminal/` — atores Pi, omp e Kimi: identidade da vida,
   estado, prévia, perguntas, fila, entrada, fechamento e troca de nome. Os leitores estruturados
   ficam em `hangar-transcript`; hooks e guarda do Kimi/Pi são comandos Rust em `provider_hooks/`.
-- O SSE do chat (`/events`) é do hub do Rust (`crates/hangar-server/src/side.rs`, uma fonte por
+- O SSE do chat (`/events`) é do hub do Rust (`crates/hangar-runtime/src/side.rs`, uma fonte por
   chave, não uma por conexão). O diário de uso (`/api/diag`, `/api/diag/arquivo`) é do Rust
   (`crates/hangar-usage-diary`).
 - Partida: o systemd, a tarefa do Windows ou o launchd chamam o `hangar-launcher launch backend`, que
@@ -64,7 +64,7 @@ Ao alterar instalação ou empacotamento, consulte a [evidência em instalacao.m
 # Conferência: a do que mudou, uma vez, no fim
 scripts/cargo-pinned check -p <crate>      # crates/; em agente, o hangar-server só uma vez por push e sem --tests (a trava recusa)
 scripts/cargo-pinned check --manifest-path ../desktop-native/Cargo.toml
-npm --prefix frontend run check            # svelte-check + tsc — THIS is the type gate
+npm --prefix frontend run check            # svelte-check + tsrs — THIS is the type gate
 npm run check:app                          # Expo; core ou messages/: `npm run check` na raiz, que cobre os três
 scripts/check-pr-locally --body-file <f>   # antes do gh pr create: as travas de diff do portão e a descrição (--pr N lê pelo gh)
 
@@ -105,6 +105,10 @@ só entra num commit com a autorização dita pelo dono. Portão ou job do CI ve
 `verificar-local` pedido: leia `merge-gate`, `CI` e `verificar-local` em
 [Regras vigentes](docs/decisoes/instalacao.md#regras-vigentes).
 
+**Esperar o CI, sempre em segundo plano e nunca em laço de `sleep`:** PR acompanhado, a skill `pr-review-auto`
+(Monitor com `pr_watch.py`); fora dela, `gh pr checks <N> --watch --fail-fast`, com os checks já criados ("no checks reported" não é falha); run avulso,
+`gh run watch <id> --exit-status --interval 10`. [Motivo](docs/decisoes/instalacao.md#espera-do-ci-sem-laço-de-sleep-25122026).
+
 Claude sessions with a terminal must run as `claude --session-id <uuid>` **inside tmux** —
 `scripts/install-claude-wrapper.sh` sets this up. Headless Claude/Codex sessions are created by the
 app or `hangar-send --new ... --headless` and are discovered from their durable sidecars.
@@ -136,10 +140,10 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 
 ### Frontend — telas, CSS, i18n → [`docs/decisoes/frontend.md`](docs/decisoes/frontend.md)
 
-- **Duas interfaces, não uma: front web (`frontend/`, Svelte) e app nativo (`mobile/`, Expo).**
-  Lógica (API, formatação, parser, tipos) entra em `packages/core` e serve as duas. Tela é por
-  interface, escrita duas vezes. O check completo é `npm run check` **na raiz**,
-  que cobre as três.
+- **Duas interfaces: desktop nativo (`desktop-native/`, Rust) e app do celular (`mobile/`, Expo).**
+  Tela é por interface, escrita duas vezes; a lógica TypeScript mora em `packages/core`. A web (`frontend/`,
+  Svelte) está depreciada e vem desligada: só conserto, e nenhum texto manda usá-la. O check
+  completo do TypeScript é `npm run check` **na raiz**.
 - **Melhoria visual ou recurso que o usuário vê entra no desktop nativo (`desktop-native/`) e no
   app Expo (`mobile/`), quando faz sentido nos dois.** O nativo costuma estar à frente e é a
   referência de comportamento. Quem implementa num cliente leva ao outro no mesmo trabalho ou deixa
@@ -168,10 +172,11 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 
 ### Harnesses — Claude, Codex, Pi, omp, Kimi, Antigravity, OpenCode → [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md)
 
-**Antes de mexer em** `crates/hangar-server/src/harness_setup/`,
+**Antes de mexer em** `crates/hangar-harness-setup/` (hooks, skills, integração do Codex), nas rotas dele em
+`crates/hangar-server/src/{harness_setup,codex_setup,config_sync}/`,
 `crates/hangar-antigravity/`, `crates/hangar-opencode/`, `crates/hangar-auto-continue/`, `crates/hangar-claude-engine/`,
-`crates/hangar-server/src/session_write/limit_switch.rs`,
-`crates/hangar-server/src/runtime/` (atores Claude/Codex,
+`crates/hangar-server/src/session_write/limit_switch.rs`, `crates/hangar-limit-switch/`,
+`crates/hangar-session-base/` (processos, cano, sidecars e entrada do terminal), `crates/hangar-runtime/` (atores Claude/Codex, lista, abertura,
 lançamento, relançamento e religação ao mesmo cano em `cano_reconnect.rs`), statusline/prévia, hooks de estado, ou em sessão sem terminal:
 **leia a seção "Regras vigentes" de `docs/decisoes/harnesses.md`**. Cada regra ali já custou um
 bug calado.
@@ -223,7 +228,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   descrição reexecuta o check sem commit novo (`pr-description.yml`). No Claude Code, o hook do
   `gh pr create` avisa antes, recusando a abertura sem a seção ou com trava do diff falhando; o pre-push só avisa. No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
   até ficarem resolvidas; PR aberto antes da instalação só com o comentário `@coderabbitai review`. CodeRabbit
-  sem cota (check NEUTRAL) ou que pulou o PR por filtro de caminho (check SKIPPED) não segura o merge: vale a revisão local do head. Quem mescla corrige
+  sem cota (check NEUTRAL) ou que pulou o PR por filtro de caminho ou excesso de arquivos (check SKIPPED) não segura o merge: vale a revisão local do head. Quem mescla corrige
   na branch do PR o que achar com razão (conversa do CodeRabbit, CI que falha por causa do PR, conflito
   com a `main`), publica e mescla; só decisão de produto ou de rumo vira comentário para o autor. A CLI local do
   CodeRabbit continua fora deste repositório. [Motivo](docs/decisoes/plataforma.md#o-pr-nasce-pronto-para-mesclar-04122026).
@@ -271,7 +276,7 @@ diverge, vale a `rust-crate-architecture`.
 ### Issue tracker
 
 Markdown versionado, não GitHub Issues: spec em `docs/specs/`, tickets como Tasks de um plano em
-`docs/planos/` — que é de onde `crates/hangar-server/src/list/plan.rs` lê a barra de progresso e de
+`docs/planos/` — que é de onde `crates/hangar-session-base/src/list/plan.rs` lê a barra de progresso e de
 onde `skills/orquestrar` recorta a Task do executor. Os dois também leem `docs/superpowers/plans/`,
 a pasta padrão do plugin Superpowers. O formato de `### Task N:`
 e `- [ ] **Step N: …**` é casado por regex e não é livre. Ver

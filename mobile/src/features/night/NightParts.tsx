@@ -23,20 +23,24 @@ export function NightLink({ label, onPress }: { label: string; onPress: () => vo
   );
 }
 
-/** Topo da folha: o botão redondo, o título no meio e o que houver à direita. */
-export function NightTop({ title, back, onLeft, right }: { title: string; back?: boolean; onLeft: () => void; right?: ReactNode }) {
+/** Topo da folha: o botão redondo, o título no meio e o que houver à direita. `children` fica preso embaixo dele. No
+ *  iPhone a folha só desconta da rolagem um cabeçalho que seja uma view só; sem `collapsable` ela o cobre. */
+export function NightTop({ title, back, onLeft, right, children }: { title: string; back?: boolean; onLeft: () => void; right?: ReactNode; children?: ReactNode }) {
   const { theme } = useUnistyles();
   return (
-    <View style={styles.top}>
-      <View style={styles.side}>
-        <Pressable onPress={onLeft} style={styles.round} accessibilityRole="button" accessibilityLabel={back ? m.comum_voltar() : m.native_close()}>
-          <View style={[styles.roundFace, { backgroundColor: theme.tokens.fillSubtle }]}>
-            <Icon name={back ? 'ChevronLeft' : 'X'} size={18} color={theme.tokens.text.primary} />
-          </View>
-        </Pressable>
+    <View collapsable={false} style={styles.head}>
+      <View style={styles.top}>
+        <View style={styles.side}>
+          <Pressable onPress={onLeft} style={styles.round} accessibilityRole="button" accessibilityLabel={back ? m.comum_voltar() : m.native_close()}>
+            <View style={[styles.roundFace, { backgroundColor: theme.tokens.fillSubtle }]}>
+              <Icon name={back ? 'ChevronLeft' : 'X'} size={18} color={theme.tokens.text.primary} />
+            </View>
+          </Pressable>
+        </View>
+        <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{title}</Text>
+        <View style={[styles.side, styles.sideEnd]}>{right}</View>
       </View>
-      <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{title}</Text>
-      <View style={[styles.side, styles.sideEnd]}>{right}</View>
+      {children}
     </View>
   );
 }
@@ -57,6 +61,7 @@ export function NightFailures({ failures }: { failures: readonly NightFailure[] 
 }
 
 const styles = StyleSheet.create((theme) => ({
+  head: { paddingTop: theme.base.space[3] },
   top: { flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingHorizontal: theme.base.space[3] },
   side: { minWidth: 96, alignItems: 'flex-start' },
   sideEnd: { alignItems: 'flex-end' },

@@ -19,7 +19,7 @@ const SCREEN_EVENTS: &[&str] = &[
     "aparelho.atrasou", "api.sem_rede", "api.voltou", "app.abriu", "app.crash", "app.crash_report_failed", "app.oculto", "app.pronto",
     "app.visivel", "atualizacao.pronto", "atualizacao.sw_timeout", "atualizacao.tique", "atualizacao.tique.erro",
     "atualizar.reabrir_falhou", "auto_report.read_failed", "busca.arquivo_conta", "chat.opened", "chat.replay_dropped", "chat.reset", "chat.sincronia_falhou",
-    "chat.vazio_no_fim", "connect.aparelho_falhou", "connect.aparelho_recusado", "connect.conta_ilegivel",
+    "chat.vazio_no_fim", "chat.work_detail_failed", "connect.aparelho_falhou", "connect.aparelho_recusado", "connect.conta_ilegivel",
     "connect.conta_nao_apagada", "connect.identidade_falhou", "connect.install_id_invalid",
     "connect.install_id_no_random", "connect.install_id_unreadable", "connect.install_id_unsaved",
     "connect.leitura_falhou", "connect.rota_nao_gravada", "connect.screen_failed", "connect.vouch_failed",
@@ -30,7 +30,7 @@ const SCREEN_EVENTS: &[&str] = &[
     "integrations.oauth_pending_failed", "integrations.tools_refresh_failed", "js.erro", "js.fatal", "js.promessa", "leitura", "lista.abrir",
     "lista.falhou", "lista.identificador_falhou", "lista.par_ligar_falhou", "lista.pares_falhou", "lista.reconectar",
     "lista.retentativa", "lista.voltou", "login.camera_request_failed", "login.concluido", "login.falhou", "login.iniciado", "login.restaurado",
-    "login.validacao", "machines.request_failed", "machines.warning_unreadable", "night.opened", "night.seen_failed", "orientation.lock_failed", "rede.offline", "rede.voltou",
+    "login.validacao", "machines.request_failed", "machines.warning_unreadable", "night.opened", "night.seen_failed", "orientation.lock_failed", "push.register_failed", "rede.offline", "rede.voltou",
     "rota.descoberta_falhou", "rota.escolhida", "rota.falhou", "rota.ouvinte_falhou", "servidor.checagem_falhou",
     "servidor.parado", "servidor.voltou", "servidores.cofre_falhou", "sse.abrir", "sse.caiu", "sse.conectou",
     "sse.mudo", "sse.quadro_falhou", "sse.reconectando", "sse.retentativa", "sse.voltou", "status.evento_invalido",
@@ -137,6 +137,7 @@ pub fn project(line: &Value, day: &str, build: &str, period: &Collection, now: D
                 "api.sem_rede" | "rota.falhou" => "O aplicativo não conseguiu conectar ao servidor.",
                 "sse.caiu" => "O fluxo de eventos do servidor foi interrompido.",
                 "chat.sincronia_falhou" => "O aplicativo não conseguiu sincronizar a conversa com o servidor.",
+                "chat.work_detail_failed" => "O aplicativo não conseguiu carregar as ferramentas de um trecho da conversa.",
                 "app.crash" | "js.fatal" => "O aplicativo foi interrompido por um erro de execução.",
                 "lista.falhou" => "O aplicativo não conseguiu carregar a lista de sessões.",
                 "login.falhou" => "O aplicativo não conseguiu concluir a autenticação.",
@@ -186,7 +187,7 @@ pub fn project(line: &Value, day: &str, build: &str, period: &Collection, now: D
 /// A etapa de uma linha de tela pela família do nome; nunca o texto da linha.
 fn screen_stage(event: &str) -> &'static str {
     match event {
-        "acao" | "leitura" | "lista.falhou" => "request",
+        "acao" | "leitura" | "lista.falhou" | "chat.work_detail_failed" => "request",
         "app.crash" | "js.fatal" | "js.erro" | "js.promessa" => "runtime",
         "dictation.recording_failed" => "record",
         "dictation.upload_failed" => "upload",

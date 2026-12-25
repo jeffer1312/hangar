@@ -23,7 +23,7 @@ pub(crate) fn primary(message: &Value, cwd: &str) -> Option<(String, String, Val
         return None;
     }
     let thread = message.get("params").and_then(|params| params.get("thread")).filter(|thread| thread.is_object())?;
-    if !crate::runtime::codex::primary_thread(thread, Some(cwd)) {
+    if !crate::runtime::codex_sidecar::primary_thread(thread, Some(cwd)) {
         return None;
     }
     Some((thread["id"].as_str()?.to_owned(), thread["path"].as_str()?.to_owned(), thread.clone()))

@@ -2,8 +2,11 @@
 #![deny(unsafe_code)]
 
 pub mod account_env;
+pub mod agent_headers;
 pub mod auth;
+pub mod claude_compaction;
 pub mod clock;
+pub mod command_line;
 pub mod config;
 pub mod config_lock;
 pub mod costs_failure;
@@ -26,6 +29,8 @@ pub mod http_route_response;
 pub mod ids;
 pub mod install_root;
 pub mod json_envelope;
+pub mod line_reader;
+pub mod list_notes;
 pub mod llm_url;
 pub mod log_rotate;
 pub mod net;
@@ -42,17 +47,24 @@ pub mod provider_state;
 pub mod pycompat;
 pub mod qr;
 pub mod query;
+pub mod scrub;
 pub mod secrets;
 pub mod session_dirs;
 pub mod queue_row;
 pub mod runtime_reply;
+pub mod startup;
 pub mod terminal_delivery;
 pub mod terminal_lock;
 // Grupo de processos e job object do Windows: chamadas de `libc` e `windows-sys`.
 #[allow(unsafe_code)]
 pub mod terminal_process;
 pub mod terminal_state;
+pub mod terminal_status;
 pub mod user_data;
+// Consulta do `passwd`: chamadas de `libc`.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub mod user_record;
 pub mod value_coercion;
 pub mod warn_cause;
 pub mod warn_limit;

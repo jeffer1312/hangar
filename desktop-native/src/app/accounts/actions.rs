@@ -233,6 +233,12 @@ impl Render for AddAccount {
                 .child(choice(tr("accounts_add_model_path"), tr("accounts_add_model_desc"),
                     Button::new("accounts-add-pick-model").outline().small().label(tr("accounts_add_pick"))
                         .on_click(cx.listener(|this, _, window, cx| this.go(AddStep::Catalog(true), window, cx)))))
+                .child(choice(tr_shared("opencode_providers_add", &[]), tr_shared("opencode_providers_add_desc", &[]),
+                    Button::new("accounts-add-pick-opencode").outline().small().label(tr("accounts_add_pick"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            window.close_dialog(cx);
+                            let _ = this.hangar.update(cx, |hangar, cx| { hangar.accounts.add = None; hangar.open_opencode(None, window, cx); });
+                        }))))
                 .child(choice(tr("accounts_add_key_path"), tr("accounts_add_key_desc"),
                     Button::new("accounts-add-pick-key").outline().small().label(tr("accounts_add_pick"))
                         .on_click(cx.listener(|this, _, window, cx| this.go(AddStep::Catalog(false), window, cx))))),
@@ -305,7 +311,7 @@ impl Hangar {
         self.accounts.sign_in.is_some() || self.accounts.change.is_some() || self.accounts.rename.as_ref().is_some_and(|r| r.saving)
             || self.accounts.form.as_ref().is_some_and(EngineForm::busy) || self.accounts.cookie.as_ref().is_some_and(|c| c.saving)
             || self.accounts.cookie_clearing.is_some() || self.accounts.codex.is_some() || self.accounts.antigravity.is_some() || self.accounts.cliproxy.is_some()
-            || self.accounts.reset.as_ref().is_some_and(|r| r.consuming)
+            || self.accounts.reset.as_ref().is_some_and(|r| r.consuming) || self.accounts.opencode.removing.is_some()
     }
 
     pub(super) fn start_sign_in(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {

@@ -32,13 +32,23 @@ impl fmt::Display for CallError {
         match self {
             Self::NotSent(detail) | Self::Unknown(detail) => f.write_str(detail),
             Self::Refused { status, tag, message } if message.is_empty() => write!(f, "{status} {tag}"),
-            Self::Refused { message, .. } => f.write_str(message),
+            Self::Refused { message, .. } => write!(f, "{message:.500}"),
         }
     }
 }
 
+/// Dublê do serviço nos testes: recebe método, caminho e corpo.
+#[cfg(any(test, feature = "test-support"))]
+pub type Responder = std::sync::Arc<dyn Fn(&str, &str, Option<&Value>) -> Result<Value, CallError> + Send + Sync>;
+
 #[derive(Clone)]
-pub struct Client { http: reqwest::Client, base: String, password: String }
+pub struct Client {
+    http: reqwest::Client, base: String, password: String,
+    /// Processo do serviço: outro número é outra execução dele.
+    service: u32,
+    #[cfg(any(test, feature = "test-support"))]
+    fake: Option<Responder>,
+}
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Client").field("base", &self.base).finish_non_exhaustive() }
@@ -48,7 +58,20 @@ impl Client {
     pub fn new(base: &str, password: &str) -> Result<Self, String> {
         let http = hangar_core::net::http_client().no_proxy().redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT).build().map_err(|error| format!("cliente HTTP: {error}"))?;
-        Ok(Self { http, base: base.trim_end_matches('/').to_owned(), password: password.to_owned() })
+        Ok(Self {
+            http, base: base.trim_end_matches('/').to_owned(), password: password.to_owned(), service: 0,
+            #[cfg(any(test, feature = "test-support"))]
+            fake: None,
+        })
+    }
+
+    pub(crate) fn of(self, service: u32) -> Self { Self { service, ..self } }
+
+    pub fn service(&self) -> u32 { self.service }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fake(answer: impl Fn(&str, &str, Option<&Value>) -> Result<Value, CallError> + Send + Sync + 'static) -> Self {
+        Self { fake: Some(std::sync::Arc::new(answer)), ..Self::new("http://127.0.0.1:1", "x").unwrap() }
     }
 
     pub async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, CallError> {
@@ -56,6 +79,8 @@ impl Client {
     }
 
     pub async fn call_within(&self, limit: Duration, method: &str, path: &str, body: Option<&Value>) -> Result<Value, CallError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(fake) = &self.fake { return fake(method, path, body); }
         let method = Method::from_bytes(method.as_bytes()).map_err(|_| CallError::NotSent("método HTTP inválido".into()))?;
         let mut request = self.request(method, path)?.timeout(limit);
         if let Some(body) = body { request = request.header(header::CONTENT_TYPE, "application/json").body(body.to_string()); }
@@ -90,8 +115,8 @@ fn failed(error: reqwest::Error) -> CallError {
 
 fn refused(status: u16, raw: &[u8]) -> CallError {
     let body = serde_json::from_slice::<Value>(raw).unwrap_or_default();
-    let text = |name: &str| body[name].as_str().unwrap_or_default().chars().take(500).collect::<String>();
-    CallError::Refused { status, tag: text("_tag"), message: text("message") }
+    let text = |name: &str| body[name].as_str().unwrap_or_default();
+    CallError::Refused { status, tag: text("_tag").chars().take(500).collect(), message: text("message").into() }
 }
 
 /// Id do OpenCode (`ses_…`, `msg_…`) que pode entrar num caminho da API ou num nome de arquivo.
@@ -99,9 +124,12 @@ pub fn valid_id(prefix: &str, id: &str) -> bool {
     id.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && rest.len() <= 128 && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
 
+/// Texto alheio num pedaço do caminho ou da consulta.
+pub fn segment(text: &str) -> String { percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string() }
+
 /// Parâmetro que escolhe a pasta do projeto nas rotas de catálogo.
 pub fn directory_query(directory: &str) -> String {
-    format!("location%5Bdirectory%5D={}", percent_encoding::utf8_percent_encode(directory, percent_encoding::NON_ALPHANUMERIC))
+    format!("location%5Bdirectory%5D={}", segment(directory))
 }
 
 pub struct Events { response: reqwest::Response, lines: Sse }

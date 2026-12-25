@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactElement } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
+import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { codexSubagentActivityKey, codexSubagentState, formatElapsed, getSubagents, getWorkflow, getWorkflowAgent, getWorkflows, projectSubagentActivity, projectCodexSubagent, isCodexAgentSpawn, stopTask } from '@hangar/core';
+import {
+  codexSubagentActivityKey, codexSubagentState, formatElapsed, getSubagents, getWorkflow, getWorkflowAgent, getWorkflows, isCodexAgentSpawn, modelDisplay,
+  projectCodexSubagent, projectSubagentActivity, stopTask, subagentRunTitles,
+} from '@hangar/core';
 import type { AgentRun, CodexCommand, ShellVivo, SubagentRun, WorkflowDetail, WorkflowAgentDetail, WorkflowSummary } from '@hangar/core';
 import { chatStore } from '../../stores/chat';
 import { useServers } from '../../stores/servers';
@@ -14,23 +18,35 @@ import { TaskRows } from './TaskRows';
 import { WorkflowList } from './WorkflowList';
 import { WorkflowDetailView } from './WorkflowDetailView';
 import { AgentDetailView } from './AgentDetailView';
-import { agentIdentities, agentModel, matchAgentSubagent, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, subagentStatus } from './agentModel';
+import { agentIdentities, agentModel, endOrLastNews, matchAgentSubagent, outcomeOf, runningSubsApart, SUBAGENT_CLOCK_MS, subagentParents, subagentStatus } from './agentModel';
 import { useNow } from '../../ui/useNow';
 import { SubagentLive, subagentProblemText } from './SubagentLive';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { seconds } from '../../chat/agentLines';
+import { failedLabel } from '../../chat/tools/fold';
 import { superficie } from '../../theme/superficie';
-import { HeaderBack } from '../../ui/glassHeader';
+import { DisclosureChevron } from '../../ui/DisclosureChevron';
 import { Icon, type IconName } from '../../ui/Icon';
+import { ScrollWatch, useScrollWatch } from '../../ui/onScreen';
+import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useAparencia } from '../../stores/aparencia';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import { CodexCommands } from './CodexCommands';
+import { Card, CountPill, LiveDot, LiveSpinner, Section } from './ActivityParts';
+import { DetailLayer, useDetailSlide } from './DetailLayer';
+import { ScreenHeader } from './ScreenHeader';
+import { EndedRow, roleOf, RunningCards, type EndedItem, type RunningItem } from './SubagentRows';
+import { useArrivals } from './useArrivals';
 
 type Level = 'list' | 'workflow' | 'agent' | 'subagent';
 const EMPTY_SHELLS: ShellVivo[] = [];
 const EMPTY_COMMANDS: CodexCommand[] = [];
 // O 202 do servidor não prova a parada: só a tarefa sumir da lista. Sem isso neste prazo, a linha volta.
 const STOP_CONFIRM_MS = 15_000;
+
+/** A lista carregada fica como estava enquanto coberta: evento novo só a redesenha quando ela volta. */
+const Held = memo(function Held({ children }: { frozen: boolean; children: ReactNode }) { return children; }, (shown, next) => shown.frozen && next.frozen);
 
 interface Props {
   serverId: string;
@@ -66,7 +82,7 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
 
   const server = useServers((s: any) => s.servers.find((x: any) => x.id === serverId) ?? null);
 
-  const [level, setLevel] = useState<Level>('list');
+  const [level, setLevel] = useState<Level>(requestedAgent ? 'subagent' : 'list');
   const [runId, setRunId] = useState<string | null>(null);
   const [list, setList] = useState<{ key: string; workflows: WorkflowSummary[]; subs: SubagentRun[]; workflowLoading: boolean; subLoading: boolean; workflowError: string; subError: string }>({ key: listKey, workflows: [], subs: [], workflowLoading: true, subLoading: true, workflowError: '', subError: '' });
   const currentList = list.key === listKey;
@@ -97,9 +113,12 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
   // Qual agente está aberto: o "tentar de novo" precisa saber o que recarregar, e `subAgentId` é
   // de outro nível da navegação (subagente), não deste.
   const [agentAberto, setAgentAberto] = useState<string | null>(null);
-  const [subAgentId, setSubAgentId] = useState<string | null>(null);
-  const [subTitle, setSubTitle] = useState('');
+  const [subAgentId, setSubAgentId] = useState<string | null>(requestedAgent ?? null);
+  const [subTitle, setSubTitle] = useState(requestedAgent ? openTitle : '');
   const requested = useRef(requestedAgent);
+  const reduced = useReducedMotion();
+  const paused = useContext(WorkingMarkPaused) || !focused;
+  const scrollWatch = useScrollWatch();
   const genWf = useRef(0);
   const genAgent = useRef(0);
   const genList = useRef(0);
@@ -126,7 +145,9 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
     try {
       const subs = await readActivity(getSubagents(name, server));
       if (generation !== genList.current || subGeneration !== genSubs.current) return;
-      setList((current) => ({ ...current, subs, subLoading: false, subError: '' }));
+      // A leitura periódica quase sempre traz o mesmo: sem troca, nada se redesenha.
+      setList((current) => (!current.subLoading && !current.subError && JSON.stringify(current.subs) === JSON.stringify(subs) ? current
+        : { ...current, subs, subLoading: false, subError: '' }));
     } catch (error) {
       if (generation !== genList.current || subGeneration !== genSubs.current) return;
       subsTimedOut.current = error instanceof ActivityTimeout;
@@ -201,6 +222,8 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
   // O TaskStop do Claude só para tarefa de fundo: o Agent de primeiro plano recusaria em silêncio.
   const backgroundCalls = useMemo(() => new Set(events.filter((event) => event.kind === 'tool_use' && event.tool_name === 'Agent'
     && event.tool_input?.['run_in_background'] === true).map((event) => event.tool_use_id)), [events, eventsRevision]);
+  // No OpenCode o servidor para qualquer um rodando, também o de primeiro plano e o que outro subagente abriu.
+  const stopsAny = provider === 'opencode';
   // Casar agente e subagente compara prompts inteiros: uma vez por agente, e o id da tarefa junto.
   const agentInfo = useMemo(() => {
     const byAgent = new Map<AgentRun, { sub: SubagentRun | undefined; taskId: string | undefined }>();
@@ -212,19 +235,20 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
     for (const a of activity.agents) {
       const sub = matchAgentSubagent(subs, a, agentIds);
       // Só o id do lançamento: o casamento por prompt pode achar uma execução anterior de prompt igual.
-      const taskId = backgroundCalls.has(a.id) ? a.agentId ?? agentIds.get(a.id) : undefined;
+      const launched = backgroundCalls.has(a.id) ? a.agentId ?? agentIds.get(a.id) : undefined;
+      const taskId = launched ?? (stopsAny && sub?.state === 'running' ? sub.agentId : undefined);
       if (taskId) stoppable.add(taskId);
       byAgent.set(a, { sub, taskId });
     }
     const parentRunning = subagentParents(activity.agents, (a) => byAgent.get(a)?.sub);
     return { byAgent, parentRunning, stoppable };
-  }, [activity, subs, agentIds, backgroundCalls]);
+  }, [activity, subs, agentIds, backgroundCalls, stopsAny]);
 
   const { subRows, runningAgents, runningSubs } = useMemo(() => {
     const subRows = subs.map((run) => ({
       run,
       status: subagentStatus(run, agentInfo.parentRunning.get(run.agentId) ?? null, agora * 1000),
-      at: Date.parse(run.endedAt ?? '') || Date.parse(run.updatedAt) || run.mtime * 1000,
+      at: endOrLastNews(run),
     }));
     const runningAgents = activity.agents.filter((a) => {
       if (a.kind !== 'agent' || !a.running) return false;
@@ -233,8 +257,7 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
       return !sub || subRows.find((row) => row.run.agentId === sub.agentId)?.status === 'running';
     });
     const shown = new Set(runningAgents.map((a) => agentInfo.byAgent.get(a)?.sub?.agentId));
-    const runningSubs = runningSubsApart(subRows, shown);
-    return { subRows, runningAgents, runningSubs };
+    return { subRows, runningAgents, runningSubs: runningSubsApart(subRows, shown) };
   }, [subs, activity, agentInfo, agora, nativeSubagents, nativeStates, agentIds]);
   const uncertainSubs = subRows.filter((row) => row.status === 'silent' || row.status === 'unknown');
   const finishedSubs = subRows.filter((row) => row.status === 'finished' || row.status === 'failed');
@@ -245,47 +268,48 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
   const shellsVivos = useMemo(() => activity.shells.filter((s2) => s2.running), [activity]);
   const ha = (desde: number) => m.atividade_shell_ha({ t: formatElapsed(agora - desde) });
   const paiRodando = subAgentId ? agentInfo.parentRunning.get(subAgentId) ?? null : null;
+  const shownModel = (model: string | null | undefined) => (model ? modelDisplay(provider, model) : '');
+  const titles = useMemo(() => subagentRunTitles(subs), [subs]);
+  const titleOf = (run: SubagentRun) => titles.get(run.agentId) ?? run.agentId;
+  const arrived = useArrivals(listKey, subRows.filter((row) => row.status === 'running').map(({ run }) => run.agentId), finishedSubs.map(({ run }) => run.agentId));
 
-  function tituloDoSub(s2: SubagentRun): string {
-    const linhas = (s2.prompt ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
-    const util = linhas.find((l) => !/^base directory for this skill:/i.test(l) && !l.startsWith('#'));
-    return (util ?? linhas[0] ?? s2.agentPath?.split('/').filter(Boolean).at(-1) ?? s2.nickname ?? s2.agentId).slice(0, 90);
+  /** Ainda rodando, o ■ de quem pode parar; parando, a linha continua dizendo isso mesmo se o estado ficar ilegível. */
+  function stopping(taskId: string | undefined, title: string) {
+    const busy = !!taskId && stopTimers.current.has(taskId);
+    return { stopping: busy, trailing: busy ? <Text style={[styles.stopping, { color: theme.tokens.text.muted }]} accessibilityLiveRegion="polite">{m.atividade_parando()}</Text> : stopButton(taskId, title) };
   }
 
-  function renderSub({ run, status, at }: (typeof subRows)[number]) {
-    const ended = status === 'finished' || status === 'failed';
-    const date = new Date(at);
-    const clock = Number.isFinite(at) ? `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}` : null;
-    let endedLabel = '';
-    if (status === 'failed') {
-      endedLabel = clock ? m.atividade_parou({ h: clock }) : m.formato_tool_falhou();
-    } else if (status === 'finished') {
-      endedLabel = clock ? m.atividade_terminou({ h: clock }) : m.atividade_sub_concluido();
-    }
-    return withStop(
-      <Pressable key={run.agentId} onPress={() => abrirDoDisco(run)} style={[styles.agentRow, styles.agentOpenable, ended && styles.concluido]} accessibilityRole="button">
-        <View style={styles.agentBody}>
-          <View style={styles.agentHead}>
-            <Text style={[styles.agentDesc, { color: theme.tokens.text.primary }]} numberOfLines={1}>{tituloDoSub(run)}</Text>
-            {run.agentType ? <Text style={[styles.tag, { color: theme.tokens.text.secondary, backgroundColor: superficie(theme, 0.8) }]}>{run.agentType}</Text> : null}
-          </View>
-          {run.model ? <Text style={[styles.model, { color: theme.tokens.text.muted }]} numberOfLines={1}>{run.model}</Text> : null}
-          <Text style={[styles.agentNow, { color: theme.tokens.text.muted }]} numberOfLines={1}>
-            {ended ? `${endedLabel} · ` : ''}
-            {status === 'silent' ? `${m.atividade_sem_noticia({ t: formatElapsed(agora - at / 1000) })} · ` : ''}
-            {run.ilegivel ? m.atividade_sub_ilegivel() : run.problema ? '' : m.atividade_chamadas({ n: run.toolCalls })}
-            {!run.ilegivel && !run.problema && run.recent.length ? ` · ${run.recent[run.recent.length - 1]?.name ?? ''}` : ''}
-          </Text>
-          {run.problema ? <Text style={[styles.err, { color: theme.tokens.status.warning }]} accessibilityRole="alert">{subagentProblemText(run.problema)}</Text> : null}
-        </View>
-        <Icon name="ChevronRight" size={18} color={theme.tokens.text.muted} />
-      </Pressable>,
-      run.agentId, (status === 'running' && agentInfo.stoppable.has(run.agentId)) || stopTimers.current.has(run.agentId) ? run.agentId : undefined, tituloDoSub(run),
-    );
+  const problemOf = (run: SubagentRun) => [run.ilegivel ? m.atividade_sub_ilegivel() : '', run.problema ? subagentProblemText(run.problema) : ''].filter(Boolean).join(' · ');
+
+  function runningItems(): RunningItem[] {
+    return [
+      ...runningAgents.map((a): RunningItem => {
+        const info = agentInfo.byAgent.get(a);
+        const sub = info?.sub;
+        return { key: a.id, title: a.description, role: roleOf(a.subagentType ?? sub?.agentType), model: shownModel(agentModel(a, sub)), since: seconds(sub?.startedAt) ?? a.ts ?? null,
+          run: sub, problem: sub ? problemOf(sub) : '', onOpen: sub ? (title) => openSubagent(sub, title) : undefined, ...stopping(info?.taskId, a.description) };
+      }),
+      ...runningSubs.map(({ run }): RunningItem => {
+        const title = titleOf(run);
+        return { key: run.agentId, title, role: roleOf(run.agentType), model: shownModel(run.model), since: seconds(run.startedAt), run, problem: problemOf(run),
+          onOpen: (shown) => openSubagent(run, shown), ...stopping(stopsAny || agentInfo.stoppable.has(run.agentId) ? run.agentId : undefined, title) };
+      }),
+    ];
   }
 
-  // ■ só no Claude: o servidor recusa o resto (`erro_parar_so_claude`), e o Codex tem os comandos dele.
-  const canStop = !readOnly && !nativeSubagents && (!provider || provider === 'claude');
+  function endedRows(rows: typeof subRows) {
+    return rows.map(({ run, status, at }, i) => {
+      const title = titleOf(run);
+      const item: EndedItem = { run, title, model: shownModel(run.model), outcome: outcomeOf(status), at,
+        note: status === 'silent' ? m.atividade_sem_noticia({ t: formatElapsed(agora - at / 1000) }) : run.ilegivel ? m.atividade_sub_ilegivel() : '',
+        problem: run.problema ? subagentProblemText(run.problema) : '', arrived: arrived.has(run.agentId), onOpen: () => openSubagent(run, title),
+        ...stopping(stopTimers.current.has(run.agentId) ? run.agentId : undefined, title) };
+      return <EndedRow key={run.agentId} item={item} divided={i > 0} />;
+    });
+  }
+
+  // ■ no Claude e no OpenCode: o servidor recusa o resto (`erro_parar_so_claude`), e o Codex tem os comandos dele.
+  const canStop = !readOnly && !nativeSubagents && (!provider || provider === 'claude' || provider === 'opencode');
   const liveTaskIds = useMemo(() => new Set([
     ...runningAgents.map((a) => agentInfo.byAgent.get(a)?.taskId),
     ...runningSubs.map(({ run }) => run.agentId),
@@ -340,15 +364,15 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
   }
 
   function taskRow(key: string, icon: IconName, title: string, since: number | null, onPress?: () => void, taskId?: string) {
-    const stopping = !!taskId && stopTimers.current.has(taskId);
+    const busy = !!taskId && stopTimers.current.has(taskId);
     return (
       <View key={key} style={styles.taskRow}>
         <Pressable onPress={onPress} disabled={!onPress} style={styles.taskOpen}
           accessibilityRole={onPress ? 'button' : undefined} accessibilityLabel={title}
-          accessibilityState={stopping ? { busy: true } : undefined}>
+          accessibilityState={busy ? { busy } : undefined}>
           <Icon name={icon} size={16} color={theme.tokens.text.muted} />
           <Text style={[styles.taskName, { color: theme.tokens.text.primary }]} numberOfLines={1}>{title}</Text>
-          {stopping ? <Text style={[styles.taskTime, { color: theme.tokens.text.muted }]} accessibilityLiveRegion="polite">{m.atividade_parando()}</Text>
+          {busy ? <Text style={[styles.taskTime, { color: theme.tokens.text.muted }]} accessibilityLiveRegion="polite">{m.atividade_parando()}</Text>
             : since !== null && Number.isFinite(since) ? <Text style={[styles.taskTime, { color: theme.tokens.text.muted }]}>{formatElapsed(agora - since)}</Text> : null}
         </Pressable>
         {stopButton(taskId, title)}
@@ -367,29 +391,38 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
     );
   }
 
-  // Linha das seções de sempre com o ■ ou o "Parando…" à direita; sem tarefa a parar, fica como era.
-  function withStop(row: ReactElement, key: string, taskId: string | undefined, title: string) {
-    const stopping = !!taskId && stopTimers.current.has(taskId);
-    const button = stopButton(taskId, title);
-    if (!stopping && !button) return row;
+  /** Comando ou processo vivo no cartão, com o ■ ou o "Parando…" à direita. */
+  function shellRow({ key, command, spoken, detail, divided, taskId, title }: {
+    key: string; command: string; spoken: string; detail: string; divided: boolean; taskId?: string; title: string;
+  }) {
+    const { stopping: busy, trailing } = stopping(taskId, title);
     return (
-      <View key={key} style={styles.taskRow} accessibilityState={stopping ? { busy: true } : undefined}>
-        <View style={styles.grow}>{row}</View>
-        {stopping ? <Text style={[styles.taskTime, { color: theme.tokens.text.muted }]} accessibilityLiveRegion="polite">{m.atividade_parando()}</Text> : button}
+      <View key={key} style={[styles.taskRow, divided && { borderTopWidth: 1, borderTopColor: theme.tokens.border.subtle }]} accessibilityState={busy ? { busy } : undefined}>
+        <View style={styles.shell} accessible accessibilityLabel={spoken}>
+          <LiveSpinner />
+          <View style={styles.shellBody}>
+            <Text style={[styles.shellCmd, { color: theme.tokens.text.primary }]} numberOfLines={2}>{command}</Text>
+            {detail ? <Text style={[styles.shellMeta, { color: theme.tokens.text.muted }]} numberOfLines={1}>{detail}</Text> : null}
+          </View>
+        </View>
+        {trailing}
       </View>
     );
   }
 
-  const finishedList = (
+  const finishedList = () => (
     <>
-      {recentSubs.map(renderSub)}
+      {recentSubs.length > 0 ? <Card quiet>{endedRows(recentSubs)}</Card> : null}
       {olderSubs.length > 0 ? (
         <>
-          <Pressable onPress={() => setOlderOpen((value) => !value)} accessibilityRole="button" accessibilityState={{ expanded: olderOpen }} style={styles.olderToggle}>
-            <Icon name={olderOpen ? 'ChevronDown' : 'ChevronRight'} size={18} color={theme.tokens.text.muted} />
-            <Text style={[styles.label, { color: theme.tokens.text.muted }]}>{m.atividade_grupo_antigos({ n: olderSubs.length })}</Text>
+          <Pressable onPress={() => setOlderOpen((value) => !value)} accessibilityRole="button" accessibilityLabel={m.atividade_grupo_antigos({ n: olderSubs.length })}
+            accessibilityState={{ expanded: olderOpen }}
+            style={({ pressed }) => [styles.olderToggle, { borderColor: theme.tokens.border.subtle, backgroundColor: pressed ? theme.tokens.bg.hover : superficie(theme, 0.4) }]}>
+            <DisclosureChevron open={olderOpen} size={15} color={theme.tokens.text.muted} />
+            <Text style={[styles.olderLabel, { color: theme.tokens.text.secondary }]}>{m.activity_section_older()}</Text>
+            <CountPill>{olderSubs.length}</CountPill>
           </Pressable>
-          {olderOpen ? olderSubs.map(renderSub) : null}
+          {olderOpen ? <Animated.View entering={reduced ? undefined : FadeIn.duration(180)}><Card quiet>{endedRows(olderSubs)}</Card></Animated.View> : null}
         </>
       ) : null}
     </>
@@ -436,81 +469,87 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
     }
   }
 
-  function abrirDoDisco(s2: SubagentRun) {
-    setSubTitle(tituloDoSub(s2));
-    setSubAgentId(s2.agentId);
-    setLevel('subagent');
-  }
-
   function openSubagent(sub: SubagentRun, title: string) {
     setSubTitle(title);
     setSubAgentId(sub.agentId);
     setLevel('subagent');
   }
 
-  const back = useCallback(() => {
-    if (level === 'subagent') {
-      requested.current = undefined;
-      setSubAgentId(null);
-      setSubTitle('');
-      setLevel('list');
-      if (!nativeSubagents) void refreshSubs();
-      return;
-    }
-    if (level === 'agent') {
-      setLevel('workflow');
-      setAgentDetail(null);
-      return;
-    }
-    if (level === 'workflow') {
-      setLevel('list');
-      setDetail(null);
-      setRunId(null);
-    }
+  // Sempre a lista, de qualquer nível: chega com o detalhe já fora da tela, e um toque na saída pode ter mudado o nível.
+  const toList = useCallback(() => {
+    requested.current = undefined;
+    setLevel('list');
+    setSubAgentId(null);
+    setSubTitle('');
+    setAgentDetail(null);
+    setDetail(null);
+    setRunId(null);
+    if (level === 'subagent' && !nativeSubagents) void refreshSubs();
   }, [level, refreshSubs, nativeSubagents]);
+
+  // Dentro da folha o detalhe desliza; na coluna do tablet, sobre vidro, ele só troca de lugar com a lista.
+  const covered = level !== 'list';
+  const slide = useDetailSlide({ open: covered, sliding: !!onClose, onClosed: toList });
+  const { hide } = slide;
+  // O agente de um workflow volta para o workflow, sem sair do detalhe.
+  const goBack = useCallback(() => {
+    if (level !== 'agent') return hide();
+    setLevel('workflow');
+    setAgentDetail(null);
+  }, [hide, level]);
 
   useEffect(() => {
     onBackRequest?.(() => {
       if (level === 'list') return false;
-      back();
+      goBack();
       return true;
     });
     return () => onBackRequest?.(() => false);
-  }, [back, level, onBackRequest]);
+  }, [goBack, level, onBackRequest]);
 
-  const headerTitle = level === 'list' ? m.ctx_atividade() : level === 'subagent' ? subTitle || m.atividade_subagente() : level === 'workflow' ? (detail?.name ?? m.atividade_workflow()) : (agentDetail?.label ?? m.atividade_agente());
-  const countBadge = level === 'list' && activity.total > 0 ? `${activity.done}/${activity.total}` : null;
+  const openedSub = subAgentId ? subs.find((run) => run.agentId === subAgentId) : undefined;
+  const headerTitle = level === 'subagent' ? subTitle || m.atividade_subagente() : level === 'workflow' ? (detail?.name ?? m.atividade_workflow()) : (agentDetail?.label ?? m.atividade_agente());
+  const headerSubtitle = level === 'subagent' ? [roleOf(openedSub?.agentType), shownModel(openedSub?.model)].filter(Boolean).join(' · ') || m.atividade_subagente() : '';
   const wfBadge = level === 'workflow' && detail ? detail.status : null;
-  const localHeader = (
-    <View collapsable={false} style={styles.header}>
-      {level !== 'list' ? <HeaderBack onPress={back} /> : null}
-      <Text style={[styles.title, { color: theme.tokens.text.primary }]} numberOfLines={1} accessibilityRole="header">{headerTitle}</Text>
-      {countBadge ? <Text style={[styles.count, { color: theme.tokens.text.secondary }]}>{countBadge}</Text> : wfBadge ? (
-        <Text style={[styles.wfStatus, { color: wfBadge === 'completed' ? theme.tokens.status.success : wfBadge === 'running' ? theme.tokens.accent.base : theme.tokens.text.secondary }]}>{wfBadge}</Text>
-      ) : null}
-      {onClose ? <Pressable accessibilityRole="button" accessibilityLabel={m.native_close()} onPress={onClose} style={styles.close}>
-        <Icon name="X" size={20} color={theme.tokens.text.secondary} />
-      </Pressable> : null}
-    </View>
-  );
+  const failedCount = recentSubs.filter((row) => row.status === 'failed').length;
+  // "Nenhum rodando" enganaria com um comando ou workflow vivo, ou com subagente de quem não há notícia.
+  const maybeRunning = uncertainSubs.length > 0 || shellsVivos.length + processos.length + commands.length > 0 || workflows.some((w) => w.running);
+  const summary = [
+    runningCount > 0 ? <Text key="running" style={[styles.summary, styles.summaryLive, { color: theme.tokens.text.primary }]}>{m.activity_running_count({ n: runningCount })}</Text>
+      : finishedSubs.length > 0 && !maybeRunning ? <Text key="running" style={[styles.summary, { color: theme.tokens.text.muted }]}>{m.activity_running_none()}</Text> : null,
+    finishedSubs.length > 0 ? <Text key="finished" style={[styles.summary, { color: theme.tokens.text.muted }]}>
+      {finishedSubs.length === 1 ? m.activity_finished_count_1() : m.activity_finished_count({ n: finishedSubs.length })}</Text> : null,
+    failedCount > 0 ? <Text key="failed" style={[styles.summary, { color: theme.tokens.status.error }]}>{failedLabel(failedCount)}</Text> : null,
+  ].filter((part) => part !== null);
+  const listHeader = <ScreenHeader title={m.ctx_atividade()} onClose={onClose} subtitle={summary.length ? (
+    <>
+      {runningCount > 0 ? <LiveDot /> : null}
+      {summary.flatMap((part, i) => (i ? [<Text key={`dot-${i}`} style={[styles.summary, { color: theme.tokens.text.muted }]}>·</Text>, part] : [part]))}
+    </>
+  ) : undefined} />;
+  const detailHeader = <ScreenHeader title={headerTitle} onBack={goBack} onClose={onClose}
+    subtitle={headerSubtitle ? <Text style={[styles.summary, { color: theme.tokens.text.muted }]} numberOfLines={1}>{headerSubtitle}</Text> : undefined}
+    badge={wfBadge ? <Text style={[styles.wfStatus, { color: wfBadge === 'completed' ? theme.tokens.status.success : wfBadge === 'running' ? theme.tokens.accent.base : theme.tokens.text.secondary }]}>{wfBadge}</Text> : undefined} />;
 
   if (!server) {
     return (
-      <>
-        <View style={styles.root}>
-          {localHeader}
-          <Text style={[styles.error, { color: theme.tokens.status.error }]}>{m.compare_servidor_nao_encontrado()}</Text>
-        </View>
-      </>
+      <View collapsable={false} style={styles.root}>
+        {listHeader}
+        <Text style={[styles.error, { color: theme.tokens.status.error }]}>{m.compare_servidor_nao_encontrado()}</Text>
+      </View>
     );
   }
 
   return (
-    <>
-      <View style={styles.root}>
-        {localHeader}
-        {level === 'list' ? (
-          <ScrollView style={styles.scroll} contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + theme.base.space[4] }]} contentInsetAdjustmentBehavior="never" showsVerticalScrollIndicator={false}>
+    // Nenhuma lista que rola no caminho dos primeiros filhos: a folha do iOS adota a que achar ali e a estica por cima do resto.
+    <View collapsable={false} style={styles.root} onLayout={slide.onLayout}>
+      <Animated.View style={[styles.screen, slide.list, covered && !slide.sliding && styles.gone]} aria-hidden={covered} pointerEvents={covered ? 'none' : 'auto'}>
+        <WorkingMarkPaused.Provider value={paused || covered}>
+        <ScrollWatch.Provider value={scrollWatch.value}>
+        <Held frozen={covered && currentList && !list.workflowLoading && !list.subLoading}>
+          {listHeader}
+          <ScrollView style={styles.scroll} contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + theme.base.space[4] }]} contentInsetAdjustmentBehavior="never" showsVerticalScrollIndicator={false}
+            onScroll={scrollWatch.onScroll} scrollEventThrottle={100}>
             {workflows.length > 0 ? <WorkflowList workflows={workflows} onSelect={openWorkflow} /> : null}
             {listLoading ? (
               <View style={styles.center}>
@@ -520,15 +559,14 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
             ) : null}
 
             {desktop && (runningCount > 0 || shellsVivos.length > 0 || finishedSubs.length > 0) ? (
-              <View style={styles.section}>
-                <Text style={[styles.label, { color: theme.tokens.text.muted }]}>{m.atividade_desktop_titulo()}</Text>
+              <Section title={m.atividade_desktop_titulo()}>
                 {runningAgents.map((a) => {
                   const info = agentInfo.byAgent.get(a);
                   const sub = info?.sub;
-                  return taskRow(a.id, 'Diamond', a.description, sub ? Date.parse(sub.startedAt) / 1000 : null, sub ? () => openSubagent(sub, a.description) : undefined,
+                  return taskRow(a.id, 'Diamond', a.description, seconds(sub?.startedAt), sub ? () => openSubagent(sub, a.description) : undefined,
                     info?.taskId);
                 })}
-                {runningSubs.map(({ run }) => taskRow(run.agentId, 'Diamond', tituloDoSub(run), Date.parse(run.startedAt) / 1000, () => abrirDoDisco(run),
+                {runningSubs.map(({ run }) => taskRow(run.agentId, 'Diamond', titleOf(run), seconds(run.startedAt), () => openSubagent(run, titleOf(run)),
                   agentInfo.stoppable.has(run.agentId) ? run.agentId : undefined))}
                 {shellsVivos.map((s2) => taskRow(s2.id, 'Terminal', s2.description || s2.rotulo, s2.ts ?? null, undefined, s2.taskId))}
                 {finishedSubs.length > 0 ? (
@@ -538,110 +576,48 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
                     <Text style={[styles.taskName, { color: theme.tokens.text.secondary }]}>{m.atividade_desktop_finalizadas({ n: finishedSubs.length })}</Text>
                   </Pressable>
                 ) : null}
-                {finishedOpen ? finishedList : null}
-              </View>
+                {finishedOpen ? finishedList() : null}
+              </Section>
             ) : null}
 
-            {!desktop && (runningAgents.length > 0 || runningSubs.length > 0) ? (
-              <View style={styles.section}>
-                <Text style={[styles.label, { color: theme.tokens.text.muted }]}>{m.atividade_grupo_rodando({ n: runningCount })}</Text>
-                {runningAgents.map((a) => {
-                  const info = agentInfo.byAgent.get(a);
-                  const sub = info?.sub;
-                  const model = agentModel(a, sub);
-                  const isButton = !!sub;
-                  const Row = isButton ? Pressable : View;
-                  return withStop(
-                    // @ts-ignore — Pressable/View condicionais
-                    <Row
-                      key={a.id}
-                      onPress={sub ? () => openSubagent(sub, a.description) : undefined}
-                      style={[styles.agentRow, isButton && styles.agentOpenable]}
-                      accessibilityRole={isButton ? 'button' : undefined}
-                    >
-                      <Text style={[styles.spin, { color: theme.tokens.accent.base }]}>◐</Text>
-                      <View style={styles.agentBody}>
-                        <View style={styles.agentHead}>
-                          <Text style={[styles.agentDesc, { color: theme.tokens.text.primary }]} numberOfLines={1}>
-                            {a.description}
-                          </Text>
-                          {a.subagentType ? <Text style={[styles.tag, { color: theme.tokens.text.secondary, backgroundColor: superficie(theme, 0.8) }]}>{a.subagentType}</Text> : null}
-                        </View>
-                        {model ? <Text style={[styles.model, { color: theme.tokens.text.muted }]} numberOfLines={1}>{model}</Text> : null}
-                        {sub ? (
-                          <Text style={[styles.agentNow, { color: theme.tokens.text.muted }]} numberOfLines={1}>
-                            {sub.ilegivel ? m.atividade_sub_ilegivel() : sub.problema ? '' : m.atividade_chamadas({ n: sub.toolCalls })}
-                            {!sub.ilegivel && !sub.problema && sub.recent.length ? ` · ${sub.recent[sub.recent.length - 1]?.name ?? ''}` : ''}
-                          </Text>
-                        ) : null}
-                        {sub?.problema ? <Text style={[styles.err, { color: theme.tokens.status.warning }]} accessibilityRole="alert">{subagentProblemText(sub.problema)}</Text> : null}
-                      </View>
-                      {sub ? <Icon name="ChevronRight" size={18} color={theme.tokens.text.muted} /> : null}
-                    </Row>,
-                    a.id, info?.taskId, a.description,
-                  );
-                })}
-                {runningSubs.map(renderSub)}
-              </View>
+            {!desktop && runningCount > 0 ? (
+              <Section title={m.activity_section_running()} count={runningCount}>
+                <RunningCards items={runningItems()} />
+              </Section>
             ) : null}
 
             {uncertainSubs.length > 0 ? (
-              <View style={styles.section}>
-                <Text style={[styles.label, { color: theme.tokens.text.muted }]}>{m.atividade_subagentes()}</Text>
-                {uncertainSubs.map(renderSub)}
-              </View>
+              <Section title={m.atividade_subagentes()}>
+                <Card>{endedRows(uncertainSubs)}</Card>
+              </Section>
             ) : null}
 
             {!desktop && finishedSubs.length > 0 ? (
-              <View style={styles.section}>
-                <Text style={[styles.label, { color: theme.tokens.text.muted }]}>{m.atividade_grupo_terminados({ n: finishedSubs.length })}</Text>
-                {finishedList}
-              </View>
+              <Section title={m.activity_section_finished()} count={finishedSubs.length}>
+                {finishedList()}
+              </Section>
             ) : null}
 
             {/* Shells de fundo que ainda rodam: o terminal diz "N shells still running", aqui diz qual.
                 Sem toque: a saída de cada um volta pro chat quando ele termina. */}
             {!desktop && shellsVivos.length > 0 ? (
-              <View style={styles.section}>
-                <Text style={[styles.label, { color: theme.tokens.text.muted }]}>
-                  {m.atividade_shells()} <Text style={{ color: theme.tokens.accent.base }}>{m.atividade_shells_rodando({ n: shellsVivos.length })}</Text>
-                </Text>
-                {shellsVivos.map((s2) => withStop(
-                  <View key={s2.id} style={styles.agentRow} accessible accessibilityLabel={s2.command}>
-                    <ActivityIndicator size="small" color={theme.tokens.accent.base} />
-                    <View style={styles.agentBody}>
-                      <Text style={[styles.shellCmd, { color: theme.tokens.text.primary }]} numberOfLines={2}>{s2.rotulo}</Text>
-                      {s2.description || s2.ts ? (
-                        <Text style={[styles.agentNow, { color: theme.tokens.text.muted }]} numberOfLines={1}>
-                          {[s2.description, s2.ts ? ha(s2.ts) : ''].filter(Boolean).join(' · ')}
-                        </Text>
-                      ) : null}
-                    </View>
-                  </View>,
-                  s2.id, s2.taskId, s2.description || s2.rotulo,
-                ))}
-              </View>
+              <Section title={m.atividade_shells()} count={shellsVivos.length}>
+                <Card>
+                  {shellsVivos.map((s2, i) => shellRow({ key: s2.id, command: s2.rotulo, spoken: s2.command, divided: i > 0, taskId: s2.taskId, title: s2.description || s2.rotulo,
+                    detail: [s2.description, s2.ts ? ha(s2.ts) : ''].filter(Boolean).join(' · ') }))}
+                </Card>
+              </Section>
             ) : null}
 
             {/* Processos vivos agora, lidos do sistema: pega o que o transcript não sabe (comando de
                 subagente, de antes de um /clear). É o que explica a sessão parada com shell pendurado. */}
             {processos.length > 0 ? (
-              <View style={styles.section}>
-                <Text style={[styles.label, { color: theme.tokens.text.muted }]}>
-                  {m.atividade_processos()} <Text style={{ color: theme.tokens.accent.base }}>{m.atividade_processos_n({ n: processos.length })}</Text>
-                </Text>
-                {processos.map((p) => (
-                  <View key={p.pid} style={styles.agentRow} accessible accessibilityLabel={p.cmd}>
-                    <ActivityIndicator size="small" color={theme.tokens.accent.base} />
-                    <View style={styles.agentBody}>
-                      <Text style={[styles.shellCmd, { color: theme.tokens.text.primary }]} numberOfLines={2}>{p.cmd}</Text>
-                      <Text style={[styles.agentNow, { color: theme.tokens.text.muted }]} numberOfLines={1}>
-                        pid {p.pid}{p.desde ? ` · ${ha(p.desde)}` : ''}
-                      </Text>
-                    </View>
-                  </View>
-                ))}
-              </View>
+              <Section title={m.atividade_processos()} count={processos.length}>
+                <Card>
+                  {processos.map((p, i) => shellRow({ key: String(p.pid), command: p.cmd, spoken: p.cmd, divided: i > 0, title: p.cmd,
+                    detail: `pid ${p.pid}${p.desde ? ` · ${ha(p.desde)}` : ''}` }))}
+                </Card>
+              </Section>
             ) : null}
 
             <CodexCommands key={listKey} commands={commands} name={name} serverId={serverId} server={server} readOnly={readOnly} />
@@ -649,77 +625,76 @@ export function ActivityPanel({ serverId, name, focused, openAgent: requestedAge
             {workflowListError ? <Text style={[styles.err, { color: theme.tokens.status.warning }]} accessibilityRole="alert">{workflowListError}</Text> : null}
             {subError ? <Text style={[styles.err, { color: theme.tokens.status.warning }]} accessibilityRole="alert">{subError}</Text> : null}
             {workflowListError || subError ? (
-              <Pressable onPress={() => void fetchAll()} style={styles.olderToggle} accessibilityRole="button">
+              <Pressable onPress={() => void fetchAll()} style={styles.retry} accessibilityRole="button">
                 <Text style={[styles.muted, { color: theme.tokens.accent.base }]}>{m.sync_retry()}</Text>
               </Pressable>
             ) : null}
             {!listLoading && !workflowListError && !subError && workflows.length === 0 && activity.tasks.length === 0 && runningAgents.length === 0 && subs.length === 0 && shellsVivos.length === 0 && processos.length === 0 && commands.length === 0 ? <Text style={[styles.empty, { color: theme.tokens.text.muted }]}>{m.atividade_vazio()}</Text> : null}
           </ScrollView>
-        ) : level === 'workflow' ? (
-          <View style={[styles.detail, { paddingBottom: insets.bottom }]}>
-            <WorkflowDetailView
-              detail={detail}
-              loading={wfLoading}
-              onAgent={openAgent}
-              erro={wfError}
-              onTentar={() => runId && openWorkflow(runId)}
-            />
+        </Held>
+        </ScrollWatch.Provider>
+        </WorkingMarkPaused.Provider>
+      </Animated.View>
+      {covered ? (
+        <DetailLayer slide={slide} swipe={level !== 'agent'}>
+          <WorkingMarkPaused.Provider value={paused}>
+          {detailHeader}
+          <View style={[styles.detail, level !== 'subagent' && styles.detailPadded, { paddingBottom: insets.bottom }]}>
+            {level === 'workflow' ? (
+              <WorkflowDetailView
+                detail={detail}
+                loading={wfLoading}
+                onAgent={openAgent}
+                erro={wfError}
+                onTentar={() => runId && openWorkflow(runId)}
+              />
+            ) : level === 'agent' ? (
+              <AgentDetailView
+                detail={agentDetail}
+                loading={agentLoading}
+                erro={agentError}
+                onTentar={() => openAgent(agentAberto)}
+              />
+            ) : subAgentId ? (
+              <SubagentLive key={`${serverId}::${name}::${subAgentId}`} server={server} sessionName={name} agentId={subAgentId} paiRodando={paiRodando} states={nativeStates} readOnly={readOnly} />
+            ) : (
+              <View style={styles.center}>
+                <Text style={[styles.muted, { color: theme.tokens.text.muted }]}>{m.atividade_sem_transcript()}</Text>
+              </View>
+            )}
           </View>
-        ) : level === 'agent' ? (
-          <View style={[styles.detail, { paddingBottom: insets.bottom }]}>
-            <AgentDetailView
-              detail={agentDetail}
-              loading={agentLoading}
-              erro={agentError}
-              onTentar={() => openAgent(agentAberto)}
-            />
-          </View>
-        ) : level === 'subagent' && subAgentId ? (
-          <View style={[styles.detail, { paddingBottom: insets.bottom }]}>
-            <SubagentLive key={`${serverId}::${name}::${subAgentId}`} server={server} sessionName={name} agentId={subAgentId} paiRodando={paiRodando} states={nativeStates} readOnly={readOnly} />
-          </View>
-        ) : (
-          <View style={styles.center}>
-            <Text style={[styles.muted, { color: theme.tokens.text.muted }]}>{m.atividade_sem_transcript()}</Text>
-          </View>
-        )}
-      </View>
-    </>
+          </WorkingMarkPaused.Provider>
+        </DetailLayer>
+      ) : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  root: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', minHeight: 44, paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[2], gap: theme.base.space[2] },
-  title: { flex: 1, fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold },
-  close: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  count: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.sm, fontVariant: ['tabular-nums'] },
+  root: { flex: 1, overflow: 'hidden' },
+  screen: { flex: 1 },
+  gone: { opacity: 0 },
+  summary: { fontSize: theme.base.text.xxs, lineHeight: 16, fontVariant: ['tabular-nums'] },
+  summaryLive: { fontWeight: theme.base.weight.medium },
   wfStatus: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5], borderRadius: theme.base.radius.full, overflow: 'hidden' },
   scroll: { flex: 1 },
-  body: { padding: theme.base.space[4], gap: theme.base.space[4] },
-  detail: { flex: 1, minHeight: 0, paddingHorizontal: theme.base.space[4] },
-  section: { gap: theme.base.space[2] },
-  olderToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minHeight: 44, minWidth: 44 },
-  label: { fontSize: theme.base.text.xs, textTransform: 'uppercase', letterSpacing: 0.6, fontWeight: theme.base.weight.semibold },
+  body: { padding: theme.base.space[4], gap: theme.base.space[5] },
+  detail: { flex: 1, minHeight: 0 },
+  detailPadded: { paddingHorizontal: theme.base.space[4] },
+  olderToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 44, paddingHorizontal: theme.base.space[4], borderWidth: 1, borderRadius: theme.base.radius.md, borderCurve: 'continuous' },
+  olderLabel: { flex: 1, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
+  retry: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignSelf: 'flex-start' },
   center: { alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[4] },
   muted: { fontSize: theme.base.text.sm, textAlign: 'center' },
   empty: { fontSize: theme.base.text.sm, textAlign: 'center', paddingVertical: theme.base.space[4] },
   err: { fontSize: theme.base.text.xs, marginTop: theme.base.space[2] },
-  agentRow: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.base.space[2], paddingVertical: theme.base.space[1] },
-  agentOpenable: { minHeight: 44, paddingHorizontal: theme.base.space[1], marginHorizontal: -theme.base.space[1], borderRadius: theme.base.radius.sm },
-  spin: { fontSize: theme.base.text.sm, marginTop: theme.base.space[0.5] },
-  agentBody: { flex: 1, gap: theme.base.space[0.5], minWidth: 0 },
-  agentHead: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minWidth: 0 },
-  agentDesc: { fontSize: theme.base.text.sm, minWidth: 0, flexShrink: 1 },
-  tag: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxxs, paddingHorizontal: theme.base.space[1.5], paddingVertical: 1, borderRadius: theme.base.radius.full, overflow: 'hidden' },
-  tagMuted: {},
-  model: { ...theme.type.caption, fontFamily: theme.base.fontMono },
-  agentNow: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxxs },
+  shell: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: theme.base.space[3], paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[3] },
+  shellBody: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
   shellCmd: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xs },
-  concluido: { opacity: 0.6 },
+  shellMeta: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxxs },
+  stopping: { fontSize: theme.base.text.xxxs, paddingRight: theme.base.space[3] },
   taskRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   taskOpen: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 44 },
-  grow: { flex: 1, minWidth: 0 },
   stop: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   stopGlyph: { width: 10, height: 10, borderRadius: theme.base.space[0.5] },
   taskName: { flex: 1, minWidth: 0, fontSize: theme.base.text.sm },

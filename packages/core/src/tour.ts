@@ -121,6 +121,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'api-keys', anchor: 'settings-api-keys', need: 'none', screen: 'settings' },
   { id: 'resource-catalog', anchor: 'settings-resource-catalog', need: 'none', screen: 'settings' },
   { id: 'media', anchor: 'chat-more', need: 'none', screen: 'chat' },
+  // Esconder os resumos mora no ⋯, e as marcas das próprias mensagens só aparecem ao rolar.
+  { id: 'tool-summary', anchor: 'chat-more', need: 'none', screen: 'chat' },
   { id: 'connect-email', anchor: 'connect-email', need: 'none', screen: 'settings' },
   { id: 'connect-phones', anchor: 'connect-phones', need: 'none', screen: 'settings' },
   { id: 'connect-delete-account', anchor: 'connect-delete-account', need: 'none', screen: 'settings' },
@@ -142,11 +144,14 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   // Toque longo na conta abre a ordem dela: gesto que ninguém descobre sozinho.
   { id: 'account-order', anchor: 'account-order', need: 'none', screen: 'settings' },
   { id: 'assistant-engines', anchor: 'settings-assistant-engines', need: 'none', screen: 'settings' },
+  { id: 'memory-habits', anchor: 'settings-memory-habits', need: 'none', screen: 'settings' },
   { id: 'memory-team', anchor: 'settings-memory-team', need: 'none', screen: 'settings' },
   { id: 'memory-first-prompt', anchor: 'settings-memory-first-prompt', need: 'none', screen: 'settings' },
   { id: 'memory-sync', anchor: 'settings-memory-sync', need: 'none', screen: 'settings' },
   { id: 'memory-semantic', anchor: 'settings-memory-semantic', need: 'none', screen: 'settings' },
   { id: 'private-memory', anchor: 'settings-private-memory', need: 'none', screen: 'settings' },
+  // O limite só aparece quando a conversa compacta: é a hora em que a pessoa quer saber que dá para mudar.
+  { id: 'compact-limit', anchor: 'compact-limit', need: 'none', screen: 'chat' },
   // Os botões de letra parecem enfeite da resposta: a dica diz que tocar responde.
   { id: 'lettered-answers', anchor: 'lettered-answers', need: 'none', screen: 'chat' },
   // A conta do Google adicional só se escolhe ao abrir a sessão: a dica aponta a escolha na criação.
@@ -189,6 +194,10 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'whatsapp-numbers', anchor: 'settings-whatsapp-numbers', need: 'none', screen: 'settings' },
   // A Bancada de agentes é mais uma linha em Configurações › Agentes: quem já passou por lá não a nota.
   { id: 'bench', anchor: 'settings-bench', need: 'none', screen: 'settings' },
+  // O duelo começa no computador: a dica diz que o voto pode ser daqui.
+  { id: 'bench-duel', anchor: 'bench-duel', need: 'none', screen: 'settings' },
+  // A caixa parece a de uma conversa: a dica diz que o pedido vai para vários agentes.
+  { id: 'bench-request', anchor: 'bench-request', need: 'none', screen: 'settings' },
   // O modo noite mora no ⋯ da inicial (no tablet, na lua da barra): ninguém procura ali o que faz as sessões seguirem sozinhas.
   { id: 'night', anchor: 'home-night', need: 'none', screen: 'home' },
   // A linha do subagente parece só o andamento: a dica diz que tocar abre a conversa dele.

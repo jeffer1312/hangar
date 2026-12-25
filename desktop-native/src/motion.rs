@@ -298,6 +298,21 @@ pub fn enter(key: impl Into<ElementId>, spec: Spec, window: &mut Window, cx: &Ap
     spec.ease(spec.raw(start))
 }
 
+/// De 0 (fechado) a 1 (aberto), virando a cada troca de `open`; na primeira vez e por tecla já nasce no lugar.
+pub fn turn(key: impl Into<ElementId>, open: bool, spec: Spec, window: &mut Window, cx: &App) -> f32 {
+    if cx.reduce_motion() { return if open { 1. } else { 0. }; }
+    let keyboard = window.last_input_was_keyboard();
+    let start = window.with_global_id(key.into(), |id, window| window.with_element_state(id, |state: Option<(bool, Option<Instant>)>, _| {
+        let start = match state { Some((was, start)) if was == open => start, Some(_) if !keyboard => Some(Instant::now()), _ => None };
+        (start, (open, start))
+    }));
+    let t = start.map_or(1., |start| {
+        if start.elapsed() < spec.total() { request_frame(window, cx); }
+        spec.ease(spec.raw(start))
+    });
+    if open { t } else { 1. - t }
+}
+
 /// A view vazia que a raiz monta para pedir quadros só para si.
 struct Tick;
 

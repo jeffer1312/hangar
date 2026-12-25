@@ -3,7 +3,7 @@
 use super::py::LocalTs;
 use super::rows::{AreaEntries, FoldOutput, UsageRow, UsoLinha};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{config::DbConfig, Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::fs::{self, File, Metadata};
@@ -13,13 +13,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, atomic::{AtomicU64, AtomicUsize, Ordering}, mpsc};
 use std::time::{Duration, Instant};
 
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 pub const FILE_NAME: &str = "custos-rust.sqlite3";
 const TAIL_BYTES: u64 = 64;
 const BATCH_TIME: Duration = Duration::from_secs(1);
 const READ_WINDOW: usize = 64;
 const BATCH_ROWS: usize = 2048;
-const COST_FIELDS: &str = "ts, source, provider, model, project, session_id, input, output, cache_write, cache_read, subagente, account_id, codex_long_context, cache_write_1h, fast, regravado, regravado_1h";
+const COST_FIELDS: &str = "ts, source, provider, model, project, session_id, input, output, cache_write, cache_read, subagente, account_id, codex_long_context, cache_write_1h, fast, regravado, regravado_1h, reported_usd";
 macro_rules! usage_contract_fields { () => { "dia, cwd, model, tipo, nome, plugin, detalhe, origem, chamadas, ctx_chars, tokens_est, input, output, cache_write, cache_read, cache_write_1h, fast, ocupados, respostas, ocupados_eq, fonte, subagente, session_id" } }
 const USAGE_FIELDS: &str = concat!(usage_contract_fields!(), ", minuto");
 // O contrato com o leitor Python não tem o minuto.
@@ -32,7 +32,7 @@ CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, scope TEXT
 CREATE INDEX files_scope ON files(scope);
 CREATE TABLE custo(file_id INTEGER NOT NULL, dia TEXT, ts, source, provider, model, project, session_id,
     input, output, cache_write, cache_read, subagente, account_id, codex_long_context, cache_write_1h, fast,
-    regravado, regravado_1h);
+    regravado, regravado_1h, reported_usd);
 CREATE INDEX custo_file ON custo(file_id);
 CREATE TABLE uso(file_id INTEGER NOT NULL, dia, cwd, model, tipo, nome, plugin, detalhe, origem, chamadas,
     ctx_chars, tokens_est, input, output, cache_write, cache_read, cache_write_1h, fast, ocupados, respostas,
@@ -130,6 +130,25 @@ struct OperationState {
     active: usize,
     epoch: u64,
     pending: bool,
+    /// Fechar a última conexão faz checkpoint e apaga o WAL: a que termina uma operação espera a próxima aqui.
+    idle: Option<Held>,
+}
+
+/// `file` é o índice visto antes de abrir; sem ele, a conexão criou o arquivo e serve só à operação dela.
+struct Held { conn: Connection, file: Option<Fingerprint> }
+
+impl Held {
+    /// Fora do Windows o arquivo pode sumir ou ser trocado com a conexão aberta, que seguiria no que já saiu do disco;
+    /// e outra versão do servidor pode ter recriado as tabelas com o esquema dela.
+    fn reusable(&self, path: &Path) -> bool {
+        let same = fs::metadata(path).map(|m| Fingerprint::from_metadata(&m))
+            .is_ok_and(|now| now.size > 0 && self.file.as_ref().is_some_and(|file| (now.dev, now.ino) == (file.dev, file.ino)));
+        if !same {
+            // Fechar com checkpoint gravaria o WAL desta conexão no arquivo que alguém esvaziou.
+            let _ = self.conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+        }
+        same && schema_is_current(&self.conn).unwrap_or(false)
+    }
 }
 
 struct OperationLease<'a> {
@@ -221,7 +240,7 @@ pub fn dump_for_tests(ix: &Index, base: &Path, prefix: &str) -> serde_json::Valu
 impl Index {
     pub fn open(dir: &Path) -> Result<Self, IndexError> {
         let index = Self { path: dir.join(FILE_NAME), pool: None, generation: Arc::new(AtomicU64::new(0)), operations: Arc::new(Mutex::new(OperationState::default())) };
-        index.with_recovery(|| index.connect().map(drop))?;
+        index.with_recovery(|_| Ok(()))?;
         Ok(index)
     }
 
@@ -240,12 +259,20 @@ impl Index {
         open_connection(&self.path, &self.generation).map_err(Into::into)
     }
 
+    fn hold(&self) -> Result<Held, IndexError> {
+        // Lida depois de abrir, a identidade poderia ser a de um arquivo trocado no meio, e a conexão velha passaria por boa.
+        let file = fs::metadata(&self.path).ok().map(|m| Fingerprint::from_metadata(&m));
+        Ok(Held { conn: self.connect()?, file })
+    }
+
     fn rebuild(&self, state: &mut OperationState) -> Result<(), IndexError> {
         // Só a última operação pode apagar: callbacks podem consultar o mesmo índice.
         debug_assert_eq!(state.active, 0);
         state.epoch += 1;
         self.changed();
         tracing::warn!(code = "indice_custos_ilegivel");
+        // O Windows não apaga arquivo aberto.
+        state.idle = None;
         for suffix in ["", "-wal", "-shm"] {
             let mut path = self.path.as_os_str().to_os_string();
             path.push(suffix);
@@ -255,25 +282,30 @@ impl Index {
                 Err(error) => return Err(disk_error("apagar_indice", &error)),
             }
         }
-        drop(open_connection(&self.path, &self.generation)?);
+        state.idle = Some(self.hold()?);
         state.pending = false;
         Ok(())
     }
 
-    fn with_recovery<T>(&self, mut run: impl FnMut() -> Result<T, IndexError>) -> Result<T, IndexError> {
+    fn with_recovery<T>(&self, mut run: impl FnMut(&mut Connection) -> Result<T, IndexError>) -> Result<T, IndexError> {
         for attempt in 0..2 {
-            let lease = {
+            let (lease, idle) = {
                 let mut state = self.operations.lock().unwrap();
                 if state.pending {
                     if state.active != 0 { return Err(corruption_error()); }
                     self.rebuild(&mut state)?;
                 }
                 state.active += 1;
-                OperationLease { state: &self.operations, epoch: state.epoch }
+                (OperationLease { state: &self.operations, epoch: state.epoch }, state.idle.take())
             };
             let epoch = lease.epoch;
-            let result = run();
-            // O retorno da tentativa fecha conexões, statements e transações antes da remoção.
+            let result = idle.filter(|held| held.reusable(&self.path)).map_or_else(|| self.hold(), Ok).and_then(|mut held| {
+                // Com erro a conexão fecha aqui, antes da remoção; só volta a que terminou limpa.
+                let value = run(&mut held.conn)?;
+                let mut state = self.operations.lock().unwrap();
+                if state.idle.is_none() { state.idle = Some(held); }
+                Ok(value)
+            });
             drop(lease);
             if let Some(value) = self.finish_attempt(epoch, attempt, result)? { return Ok(value); }
         }
@@ -321,9 +353,9 @@ impl Index {
         progress: &Progress,
     ) -> Result<bool, IndexError> {
         progress.set(scope, 0, files.len());
-        let result = self.with_recovery(|| {
+        let result = self.with_recovery(|conn| {
             progress.set(scope, 0, files.len());
-            self.sync_inner(scope, files, keep, new_fold, version, areas_sig, redo_areas, progress)
+            self.sync_inner(conn, scope, files, keep, new_fold, version, areas_sig, redo_areas, progress)
         });
         // Fontes concluídas continuam na soma exibida durante o aquecimento.
         progress.set(scope, files.len(), files.len());
@@ -332,11 +364,10 @@ impl Index {
 
     #[allow(clippy::too_many_arguments)]
     fn sync_inner<F: Fold>(
-        &self, scope: &str, files: &[PathBuf], keep: &[PathBuf], new_fold: &(dyn Fn(&Path) -> F + Sync),
+        &self, conn: &mut Connection, scope: &str, files: &[PathBuf], keep: &[PathBuf], new_fold: &(dyn Fn(&Path) -> F + Sync),
         version: &str, areas_sig: &str, redo_areas: &(dyn Fn(&AreaEntries) -> Vec<UsoLinha> + Sync),
         progress: &Progress,
     ) -> Result<bool, IndexError> {
-        let mut conn = self.connect()?;
         let version = format!("{SCHEMA}:{version}");
         let mut known = BTreeMap::new();
         {
@@ -392,7 +423,7 @@ impl Index {
                 let mut window = Vec::new();
                 while submitted < total && submitted - next < READ_WINDOW {
                     let mut job = jobs.next().unwrap();
-                    job.record = load_record(&conn, &job.path.to_string_lossy())?;
+                    job.record = load_record(conn, &job.path.to_string_lossy())?;
                     window.push((submitted, job));
                     submitted += 1;
                 }
@@ -432,13 +463,13 @@ impl Index {
                     next += 1;
                     // Resultados completos não devem acumular até o próximo segundo em arquivos densos.
                     if pending.len() >= READ_WINDOW || pending_rows >= BATCH_ROWS {
-                        write_batch(&mut conn, &mut pending, scope, &version, areas_sig, &self.generation)?;
+                        write_batch(conn, &mut pending, scope, &version, areas_sig, &self.generation)?;
                         pending_rows = 0;
                         batch_started = Instant::now();
                     }
                 }
                 if batch_started.elapsed() >= BATCH_TIME {
-                    write_batch(&mut conn, &mut pending, scope, &version, areas_sig, &self.generation)?;
+                    write_batch(conn, &mut pending, scope, &version, areas_sig, &self.generation)?;
                     pending_rows = 0;
                     batch_started = Instant::now();
                 }
@@ -474,11 +505,10 @@ impl Index {
         &self, path: &Path, new_fold: &dyn Fn(&Path) -> F, version: &str, scope: &str,
         areas_sig: &str, redo_areas: &dyn Fn(&AreaEntries) -> Vec<UsoLinha>,
     ) -> Result<i64, IndexError> {
-        self.with_recovery(|| {
-            let mut conn = self.connect()?;
+        self.with_recovery(|conn| {
             let fingerprint = Fingerprint::from_metadata(&fs::metadata(path).map_err(|e| disk_error("metadados", &e))?);
             let version = format!("{SCHEMA}:{version}");
-            let record = load_record(&conn, &path.to_string_lossy())?;
+            let record = load_record(conn, &path.to_string_lossy())?;
             if let Some(record) = record.as_ref().filter(|r| r.current(&fingerprint, &version)) {
                 return Ok(record.id);
             }
@@ -499,11 +529,10 @@ impl Index {
     }
 
     pub fn forget_outside(&self, active: &[String]) -> Result<bool, IndexError> {
-        self.with_recovery(|| self.forget_outside_inner(active))
+        self.with_recovery(|conn| self.forget_outside_inner(conn, active))
     }
 
-    fn forget_outside_inner(&self, active: &[String]) -> Result<bool, IndexError> {
-        let mut conn = self.connect()?;
+    fn forget_outside_inner(&self, conn: &mut Connection, active: &[String]) -> Result<bool, IndexError> {
         let mut removed = Vec::new();
         {
             let mut stmt = conn.prepare("SELECT id, scope, path FROM files ORDER BY rowid")?;
@@ -523,11 +552,10 @@ impl Index {
     }
 
     pub fn read_costs(&self, scope: Option<&str>, since: Option<&str>, file_id: Option<i64>) -> Result<Vec<UsageRow>, IndexError> {
-        self.with_recovery(|| self.read_costs_inner(scope, since, file_id))
+        self.with_recovery(|conn| Self::read_costs_inner(conn, scope, since, file_id))
     }
 
-    fn read_costs_inner(&self, scope: Option<&str>, since: Option<&str>, file_id: Option<i64>) -> Result<Vec<UsageRow>, IndexError> {
-        let conn = self.connect()?;
+    fn read_costs_inner(conn: &Connection, scope: Option<&str>, since: Option<&str>, file_id: Option<i64>) -> Result<Vec<UsageRow>, IndexError> {
         let (filter, values) = filters(scope, since, file_id);
         let mut stmt = conn.prepare(&format!("SELECT {COST_FIELDS} FROM custo WHERE {filter} ORDER BY (SELECT path FROM files WHERE id=custo.file_id), rowid"))?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
@@ -538,7 +566,7 @@ impl Index {
                 session_id: r.get(5)?, input: r.get(6)?, output: r.get(7)?, cache_write: r.get(8)?,
                 cache_read: r.get(9)?, subagente: r.get(10)?, account_id: r.get(11)?,
                 codex_long_context: r.get(12)?, cache_write_1h: r.get(13)?, fast: r.get(14)?,
-                regravado: r.get(15)?, regravado_1h: r.get(16)?,
+                regravado: r.get(15)?, regravado_1h: r.get(16)?, reported_usd: r.get(17)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -555,20 +583,19 @@ impl Index {
         mut decorate: impl FnMut(UsoLinha) -> T,
     ) -> Result<(), IndexError> {
         let checkpoint = output.len();
-        let result = self.with_recovery(|| {
+        let result = self.with_recovery(|conn| {
             // Uma tentativa condenada não pode misturar suas linhas com o banco reconstruído.
             output.truncate(checkpoint);
-            self.append_usage_inner(scope, since, output, &mut decorate)
+            Self::append_usage_inner(conn, scope, since, output, &mut decorate)
         });
         if result.is_err() { output.truncate(checkpoint); }
         result
     }
 
     fn append_usage_inner<T>(
-        &self, scope: &str, since: Option<&str>, output: &mut Vec<T>,
+        conn: &mut Connection, scope: &str, since: Option<&str>, output: &mut Vec<T>,
         decorate: &mut impl FnMut(UsoLinha) -> T,
     ) -> Result<(), IndexError> {
-        let mut conn = self.connect()?;
         let tx = conn.transaction()?;
         let (filter, values) = filters(Some(scope), since, None);
         // A reserva e as linhas precisam do mesmo snapshot diante de commits concorrentes.
@@ -589,15 +616,14 @@ impl Index {
     /// uma cópia de `state`: a releitura após reconstruir o índice não soma linhas em dobro.
     pub fn fold_usage<B: Clone>(&self, scope: &str, since: Option<&str>, state: B,
                                 visit: &mut dyn FnMut(&mut B, UsoLinha)) -> Result<B, IndexError> {
-        self.with_recovery(|| {
+        self.with_recovery(|conn| {
             let mut attempt = state.clone();
-            self.each_usage(scope, since, &mut |row| visit(&mut attempt, row))?;
+            Self::each_usage(conn, scope, since, &mut |row| visit(&mut attempt, row))?;
             Ok(attempt)
         })
     }
 
-    fn each_usage(&self, scope: &str, since: Option<&str>, visit: &mut dyn FnMut(UsoLinha)) -> Result<(), IndexError> {
-        let conn = self.connect()?;
+    fn each_usage(conn: &Connection, scope: &str, since: Option<&str>, visit: &mut dyn FnMut(UsoLinha)) -> Result<(), IndexError> {
         let (filter, values) = filters(Some(scope), since, None);
         let mut stmt = conn.prepare(&format!("SELECT {USAGE_FIELDS} FROM uso WHERE {filter} ORDER BY (SELECT path FROM files WHERE id=uso.file_id), rowid"))?;
         for row in stmt.query_map(rusqlite::params_from_iter(values), usage_row)? { visit(row?); }
@@ -628,10 +654,19 @@ fn open_connection(path: &Path, generation: &AtomicU64) -> rusqlite::Result<Conn
     conn.busy_timeout(Duration::from_secs(30))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
-    if schema_version(&conn)?.as_deref() != Some(&SCHEMA.to_string()) {
+    // A conexão fica aberta: sem o teto, o `-wal` guardaria em disco o tamanho da maior varredura.
+    conn.pragma_update(None, "journal_size_limit", 8 * 1024 * 1024)?;
+    if !schema_is_current(&conn)? {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut changed = false;
-        if schema_version(&tx)?.as_deref() != Some(&SCHEMA.to_string()) {
+        let found = schema_version(&tx)?;
+        if found.as_deref() == Some("2") {
+            // Só ganhou uma coluna que as linhas antigas não têm: reler todos os transcripts daria o mesmo resultado.
+            tx.execute_batch("ALTER TABLE custo ADD COLUMN reported_usd;
+                UPDATE files SET versao='3:' || substr(versao, 3) WHERE versao LIKE '2:%';
+                UPDATE meta SET v='3' WHERE k='esquema';")?;
+            changed = true;
+        } else if found.as_deref() != Some(&SCHEMA.to_string()) {
             let tables = tx.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")?
                 .query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
             for table in tables { tx.execute_batch(&format!("DROP TABLE \"{}\"", table.replace('"', "\"\"")))?; }
@@ -643,6 +678,10 @@ fn open_connection(path: &Path, generation: &AtomicU64) -> rusqlite::Result<Conn
         if changed { generation.fetch_add(1, Ordering::Release); }
     }
     Ok(conn)
+}
+
+fn schema_is_current(conn: &Connection) -> rusqlite::Result<bool> {
+    Ok(schema_version(conn)?.as_deref() == Some(&SCHEMA.to_string()))
 }
 
 fn schema_version(conn: &Connection) -> rusqlite::Result<Option<String>> {
@@ -845,11 +884,11 @@ fn write_file(conn: &Connection, job: &ReadJob, scope: &str, version: &str, read
     )?;
     conn.execute("DELETE FROM custo WHERE file_id=?", [id])?;
     conn.execute("DELETE FROM uso WHERE file_id=?", [id])?;
-    let mut stmt = conn.prepare("INSERT INTO custo VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
+    let mut stmt = conn.prepare("INSERT INTO custo VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
     for row in read.output.costs {
         stmt.execute(params![id, row.ts.day(), row.ts.iso(), row.source, row.provider, row.model, row.project,
             row.session_id, row.input, row.output, row.cache_write, row.cache_read, row.subagente,
-            row.account_id, row.codex_long_context, row.cache_write_1h, row.fast, row.regravado, row.regravado_1h])?;
+            row.account_id, row.codex_long_context, row.cache_write_1h, row.fast, row.regravado, row.regravado_1h, row.reported_usd])?;
     }
     write_usage(conn, id, read.output.usage)?;
     if let Some(rows) = read.area_rows {
@@ -1093,7 +1132,7 @@ mod recovery_tests {
             conn.execute_batch("CREATE TABLE preserved(value BLOB); INSERT INTO preserved VALUES (1)").unwrap();
             let before = index.generation();
             let calls = AtomicUsize::new(0);
-            let result = index.with_recovery(|| -> Result<(), IndexError> {
+            let result = index.with_recovery(|_| -> Result<(), IndexError> {
                 calls.fetch_add(1, Ordering::SeqCst);
                 let error = match expected {
                     ErrorCode::DatabaseBusy => {
@@ -1127,6 +1166,45 @@ mod recovery_tests {
             let reopened = Connection::open(&index.path).unwrap();
             assert_eq!(reopened.query_row("SELECT value FROM preserved", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         }
+    }
+
+    #[test]
+    fn next_operation_reuses_the_connection_and_a_rebuild_releases_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path()).unwrap();
+        // Tabela temporária só existe na conexão que a criou.
+        let marked = || index.with_recovery(|conn| conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM temp.sqlite_master WHERE name='mark')", [], |r| r.get::<_, bool>(0),
+        ).map_err(Into::into)).unwrap();
+        index.with_recovery(|conn| conn.execute_batch("CREATE TEMP TABLE mark(x)").map_err(Into::into)).unwrap();
+        assert!(index.read_costs(None, None, None).unwrap().is_empty());
+        assert!(marked(), "a operação seguinte usa a mesma conexão");
+        assert!(dir.path().join(format!("{FILE_NAME}-wal")).exists(), "sem fechar, o WAL não é apagado");
+        index.rebuild(&mut index.operations.lock().unwrap()).unwrap();
+        assert!(!marked(), "a reconstrução solta a conexão do arquivo apagado");
+    }
+
+    #[test]
+    fn connection_is_kept_only_when_its_file_was_seen_before_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index { path: dir.path().join("new.sqlite3"), ..Index::open(dir.path()).unwrap() };
+        assert!(!index.hold().unwrap().reusable(&index.path), "esta abertura criou o arquivo");
+        assert!(index.hold().unwrap().reusable(&index.path));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn index_removed_from_disk_is_recreated_instead_of_served_by_the_open_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("index");
+        let index = Index::open(&folder).unwrap();
+        usage_fixture(&index);
+        assert_eq!(index.read_usage("scope", None).unwrap().len(), 3);
+        let before = index.generation();
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(index.read_usage("scope", None).unwrap().is_empty());
+        assert!(index.path.exists());
+        assert!(index.generation() > before);
     }
 
     #[test]

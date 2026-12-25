@@ -9,6 +9,7 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { SPACE } from '../../theme/scale';
 import { superficie } from '../../theme/superficie';
 import { useSessions } from '../../stores/sessions';
+import { useSessionSubagents } from '../../stores/openSubagents';
 import { useListedRows } from './useListedRows';
 import { useServers } from '../../stores/servers';
 import { useLiveVoice } from '../voice/liveVoiceStore';
@@ -127,10 +128,11 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
 
 const RecentRow = memo(function RecentRow({ session, onOpen }: { session: AggSession; onOpen: (session: AggSession) => void }) {
   const { theme } = useUnistyles();
+  const { shown, childrenText } = useSessionSubagents(session);
   return (
-    <Pressable onPress={() => onOpen(session)} accessibilityRole="button" accessibilityLabel={`${session.name}${session.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}, ${rotuloEstado(session.state)}, ${session.serverLabel}`}
+    <Pressable onPress={() => onOpen(session)} accessibilityRole="button" accessibilityLabel={`${session.name}${session.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}, ${rotuloEstado(session.state)}${childrenText}, ${session.serverLabel}`}
       style={({ pressed }) => [partStyles.item, styles.recent, pressed && partStyles.pressed]}>
-      <SessionAvatar session={session} size={SPACE[8]} />
+      <SessionAvatar session={shown} size={SPACE[8]} />
       <View style={styles.recentText}>
         <View style={styles.recentLine}>
           <Text style={[partStyles.itemLabel, styles.recentName]} numberOfLines={1}>{session.name}</Text>

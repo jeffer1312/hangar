@@ -20,7 +20,7 @@ pub(crate) mod memory_dream;
 pub(super) mod memory_page;
 mod bench_page;
 // As partes que a animação da novidade `bancada-de-agentes` desenha.
-pub(crate) use bench_page::{pill_view as bench_pill_view, verdict_card_view as bench_verdict_card_view};
+pub(crate) use bench_page::{duel_view as bench_duel_view, pill_view as bench_pill_view, verdict_card_view as bench_verdict_card_view};
 pub(super) mod page_kit;
 pub(super) mod page_seal;
 mod guide;
@@ -248,7 +248,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     (Page::Shortcuts, &[("shortcuts_add", Some("shortcuts_lead")), ("shortcuts_restore", Some("shortcuts_restore_help")),
         ("keyboard_title", Some("keyboard_lead")), ("keyboard_hold_title", Some("keyboard_hold_help"))]),
     (Page::Harnesses, &[("agents_subtitle", None)]),
-    (Page::Bench, &[("bench_tab_new", Some("bench_subtitle")), ("bench_tab_runs", None), ("bench_tab_cases", None)]),
+    (Page::Bench, &[("bench_tab_new", Some("bench_subtitle")), ("bench_tab_runs", None), ("bench_tab_duel", None), ("bench_tab_cases", None)]),
     // Cada bloco da Status: a busca rola até ele, pela mesma marca do pulo da lista de atenção.
     (Page::Status, &[("status_memory", None), ("status_cpu", None), ("status_days_title", Some("status_legend_crash")),
         ("status_machines_title", Some("status_machines_hint")), ("status_sessions_title", None), ("status_slow_title", Some("status_slow_legend")),
@@ -276,6 +276,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("computer_control_step_jev", Some("computer_control_jev_status")), ("computer_control_llm", Some("computer_control_llm_hint"))]),
     (Page::Advanced, &[("server_automations", Some("server_automations_help")), ("server_thinking", Some("server_thinking_help")),
         ("server_translate_thinking", Some("server_translate_thinking_help")),
+        ("server_compact_limit", Some("server_compact_limit_help")),
         ("server_idle_compaction", Some("server_idle_compaction_help")), ("server_idle_compaction_min", Some("server_idle_compaction_min_help")),
         ("server_editor", Some("server_editor_help")),
         ("server_roots", Some("server_roots_help")), ("server_machine_only", Some("server_machine_only_help")), ("server_env", Some("server_env_help"))]),
@@ -289,7 +290,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("memory_page_stats", None), ("memory_beta_title", Some("memory_beta_intro")), ("dream_enabled", Some("dream_enabled_hint")), ("dream_user_memory", Some("dream_user_memory_hint")),("dream_machine", Some("dream_machine_hint")),
         ("dream_key", Some("dream_key_hint")), ("dream_hour", None), ("dream_project_cap", Some("dream_project_cap_hint")),
         ("dream_month_cap", Some("dream_month_cap_hint")), ("dream_month_spent", None), ("dream_projects", None),
-        ("dream_suggestions", Some("dream_suggestions_hint")),
+        ("dream_suggestions", Some("dream_suggestions_hint")), ("habits_title", Some("habits_off")),
         ("memory_page_sum_title", Some("memory_page_sum_sub")), ("memory_page_search_title", Some("memory_page_search_sub")),
         ("memory_page_machines_title", Some("memory_page_machines_sub")), ("memory_page_transfer_title", Some("memory_page_transfer_sub")),
         ("memory_page_files_title", Some("memory_page_files_sub"))]),
@@ -789,10 +790,21 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=settings:<chave da página>` abre a página quando o servidor conecta.
+    /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=settings:<chave da página>` abre a página quando o servidor
+    /// conecta; `row-editor:<seção>` (ou `:arrange`) abre o editor das linhas nela, e `list-search`, o filtro da lupa.
     #[cfg(debug_assertions)]
     pub(super) fn open_settings_from_env(&mut self, cx: &mut Context<Self>) {
         let Ok(open) = std::env::var("HANGAR_NATIVE_OPEN") else { return };
+        if open == "list-search" { self.sidebar.search_open = true; cx.notify(); return; }
+        if let Some(part) = open.strip_prefix("row-editor:") {
+            static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
+            self.settings_ui.row_editor = Some(appearance::get().navigation.row_view());
+            self.settings_ui.row_arrange = part == "arrange";
+            self.settings_ui.row_open = crate::row_layout::PIECE_GROUPS.iter().map(|(key, _)| *key).chain(["appearance", "list"]).filter(|key| part.split(',').any(|p| p == *key)).collect();
+            cx.notify();
+            return;
+        }
         let Some(page) = open.strip_prefix("settings:").and_then(|key| Page::sections().find(|p| p.key() == key)) else { return };
         // Só na primeira conexão: fechada a página, a reconexão não a reabre. As leituras dela vêm do fluxo da reconexão.
         static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -837,6 +849,7 @@ impl Hangar {
         if left(Page::Webhooks) { self.webhooks_page_left(); }
         if left(Page::Status) { self.status_left(); }
         if left(Page::WhatsApp) { self.whatsapp_page_left(); }
+        if left(Page::Bench) { self.bench_page_left(cx); }
     }
 
     /// A página guardada, se ela é da conexão (ou da chave) atual: sair das Configurações não a descarta, trocar de
