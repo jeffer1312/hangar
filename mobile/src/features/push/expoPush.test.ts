@@ -34,7 +34,7 @@ vi.mock('@hangar/core', () => ({
 vi.mock('@hangar/core/src/paraglide/runtime', async (importOriginal) => ({ ...await importOriginal<object>(), getLocale: () => 'pt' }));
 vi.mock('../../stores/servers', () => ({ useServers: vi.fn() }));
 
-import { devicePushState, handleNotificationResponse, installNotificationHandler, openFromNotification, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied } from './expoPush';
+import { activateExpoPush, devicePushState, handleNotificationResponse, installNotificationHandler, onPushRoundEnd, openFromNotification, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied } from './expoPush';
 import { openWhatsAppDraft, useWhatsAppTarget } from '../whatsapp/target';
 
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 't1' };
@@ -89,17 +89,34 @@ describe('registerExpoPush', () => {
     expect(h.request).toHaveBeenCalledTimes(1);
   });
 
-  it('estado do aparelho separa ligado, falha no registro, negado e ainda não perguntado', async () => {
+  it('estado do aparelho separa ligado, negado e ainda não perguntado', async () => {
     h.os = 'ios';
     await registerExpoPush([casa]);
     expect(await devicePushState()).toBe('on');
     h.subscribe.mockRejectedValueOnce(new Error('500'));
     await registerExpoPush([casa]);
-    expect(await devicePushState()).toBe('failed');
+    expect(await devicePushState()).toBe('on');
     h.permission = 'denied';
     expect(await devicePushState()).toBe('off');
     h.permission = 'undetermined';
     expect(await devicePushState()).toBe('ask');
+  });
+
+  it('ativar pela tela mostra a falta de uma máquina até o registro completo', async () => {
+    const ended = vi.fn();
+    const stop = onPushRoundEnd(ended);
+    h.subscribe.mockRejectedValueOnce(new Error('500'));
+    expect(await activateExpoPush([casa, work])).toBe(false);
+    expect(await devicePushState()).toBe('incomplete');
+    h.getToken.mockRejectedValueOnce(new Error('sem token'));
+    await expect(activateExpoPush([casa])).rejects.toThrow('sem token');
+    expect(await devicePushState()).toBe('incomplete');
+    expect(await retryExpoPushIfDenied([casa, work])).toBe('registered');
+    expect(await devicePushState()).toBe('on');
+    expect(ended).toHaveBeenCalledTimes(3);
+    stop();
+    await registerExpoPush([casa]);
+    expect(ended).toHaveBeenCalledTimes(3);
   });
 
   it('iOS sem o entitlement (SideStore) não pede permissão nem insiste na volta', async () => {

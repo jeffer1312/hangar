@@ -69,8 +69,8 @@ OTA não renova o perfil Apple gratuito de 7 dias: a assinatura ainda precisa se
 
 ## Versão
 
-- Versão visível (`app.json` → `expo.version`, mostrada na tela Sobre das configurações) = `major.minor.patch`
-  do arquivo `VERSION` da raiz. Muda à mão, junto com o `VERSION`.
+- Versão visível (`app.json` → `expo.version`, mostrada na tela Sobre das configurações) é a da loja, independente do
+  `VERSION` da raiz. Muda à mão, quando a loja exige uma maior.
 - Número do build (Android `versionCode`, iOS `buildNumber`) mora no servidor EAS
   (`appVersionSource: remote`) e sobe sozinho a cada build `preview` (`autoIncrement`). Android só
   instala por cima um APK com o mesmo pacote (`com.hangar.mobile`), a mesma assinatura e número

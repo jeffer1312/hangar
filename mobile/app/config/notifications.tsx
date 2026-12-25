@@ -6,7 +6,7 @@ import { Box, Chip, ConfigRow, Disclosure, Muted, RowShell, ServerConfigPage, us
 import { Pill } from '../../src/features/config/PageHeader';
 import { useServerConfig } from '../../src/features/config/serverConfig';
 import { useSettingsColors } from '../../src/features/config/colors';
-import { devicePushState, openNotificationSettings, pushRoundSettled, registerExpoPush, type DevicePushState } from '../../src/features/push/expoPush';
+import { activateExpoPush, devicePushState, onPushRoundEnd, openNotificationSettings, type DevicePushState } from '../../src/features/push/expoPush';
 import { reportPushError } from '../../src/features/push/reportPushError';
 import { useServers } from '../../src/stores/servers';
 import { toast } from '../../src/ui/Toast';
@@ -26,23 +26,20 @@ export default function Notifications() {
 /** Permissão do aparelho, relida ao voltar dos ajustes do sistema. */
 function DevicePush() {
   const [state, setState] = useState<DevicePushState | null>(null);
-  const read = useCallback(() => {
-    const show = () => { devicePushState().then(setState, () => setState('off')); };
-    show();
-    void pushRoundSettled().then(show);
-  }, []);
+  const read = useCallback(() => { devicePushState().then(setState, () => setState('off')); }, []);
   useEffect(() => {
     read();
     const sub = AppState.addEventListener('change', (next) => { if (next === 'active') read(); });
-    return () => sub.remove();
+    const stop = onPushRoundEnd(read);
+    return () => { sub.remove(); stop(); };
   }, [read]);
   if (state === null) return null;
   const activate = () => {
-    registerExpoPush(useServers.getState().servers)
-      .catch((e: unknown) => { reportPushError(e); return 'failed' as const; })
-      .then((result) => { if (result === 'failed') toast.erro(m.push_erro_ativar()); read(); });
+    activateExpoPush(useServers.getState().servers)
+      .catch((e: unknown) => { reportPushError(e); return false; })
+      .then((complete) => { if (!complete) toast.erro(m.push_device_incomplete()); read(); });
   };
-  const chip = { on: m.push_device_on, off: m.push_device_off, ask: m.push_device_ask, failed: m.push_device_failed, unsupported: m.push_device_unsupported }[state]();
+  const chip = { on: m.push_device_on, off: m.push_device_off, ask: m.push_device_ask, incomplete: m.push_device_incomplete, unsupported: m.push_device_unsupported }[state]();
   return (
     <Box>
       <RowShell icon="Bell" title={m.push_device_row()} chips={<Chip text={chip} tone={state === 'on' ? 'success' : 'muted'} />}

@@ -17,9 +17,20 @@ type PushResult = 'registered' | 'partial' | 'denied' | 'unsupported' | 'failed'
 let lastResult: PushResult | null = null;
 let inflight: Promise<PushResult> | null = null;
 let pending: Server[] | null = null;
+// A rodada automática que falha não conta: a máquina fora do ar pode já ter o token de antes.
+let activationIncomplete = false;
+const roundListeners = new Set<() => void>();
 
 export function registerExpoPush(servers: Server[]): Promise<PushResult> {
   return run(servers, true);
+}
+
+/** Pedido da pessoa em Notificações: verdadeiro só quando todas as máquinas aceitaram ou o sistema já explica a recusa. */
+export async function activateExpoPush(servers: Server[]): Promise<boolean> {
+  activationIncomplete = true;
+  const result = await run(servers, true);
+  activationIncomplete = result === 'failed' || result === 'partial';
+  return !activationIncomplete;
 }
 
 /** Volta dos ajustes do sistema: quem negou e depois liberou precisa mandar o token agora. */
@@ -34,8 +45,8 @@ export async function retryExpoPushIfDenied(servers: Server[]): Promise<PushResu
 function run(servers: Server[], ask: boolean): Promise<PushResult> {
   if (inflight) { pending = servers; return inflight; }
   inflight = cycle(servers, ask)
-    .then((r) => (lastResult = r), (e: unknown) => { lastResult = 'failed'; throw e; })
-    .finally(() => { inflight = null; pending = null; });
+    .then((r) => { if (r === 'registered') activationIncomplete = false; return (lastResult = r); }, (e: unknown) => { lastResult = 'failed'; throw e; })
+    .finally(() => { inflight = null; pending = null; roundListeners.forEach((notify) => notify()); });
   return inflight;
 }
 
@@ -77,18 +88,19 @@ async function iosDeviceToken(): Promise<Notifications.DevicePushToken | null> {
   }
 }
 
-/** 'ask' = o sistema ainda não perguntou; 'failed' = permitido, mas nenhuma máquina registrou; 'unsupported' = iPhone com binário assinado sem push (SideStore). */
-export type DevicePushState = 'on' | 'off' | 'ask' | 'failed' | 'unsupported';
+/** 'ask' = o sistema ainda não perguntou; 'incomplete' = a pessoa mandou ativar e alguma máquina não registrou; 'unsupported' = iPhone com binário assinado sem push (SideStore). */
+export type DevicePushState = 'on' | 'off' | 'ask' | 'incomplete' | 'unsupported';
 export async function devicePushState(): Promise<DevicePushState> {
   const { status } = await Notifications.getPermissionsAsync();
   if (lastResult === 'unsupported') return 'unsupported';
-  if (status === 'granted') return lastResult === 'failed' ? 'failed' : 'on';
+  if (status === 'granted') return activationIncomplete ? 'incomplete' : 'on';
   return status === 'denied' ? 'off' : 'ask';
 }
 
-/** Fim da rodada em curso, dê certo ou não: o estado do aparelho pode ter mudado. */
-export function pushRoundSettled(): Promise<void> {
-  return inflight ? inflight.then(() => {}, () => {}) : Promise.resolve();
+/** Avisa no fim de toda rodada, inclusive da que começar depois; devolve o cancelamento. */
+export function onPushRoundEnd(notify: () => void): () => void {
+  roundListeners.add(notify);
+  return () => { roundListeners.delete(notify); };
 }
 
 async function register(servers: Server[], ask: boolean): Promise<PushResult> {

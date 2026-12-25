@@ -9905,7 +9905,7 @@
   "push_device_off": "desligadas nos ajustes",
   "push_device_open_settings": "Abrir ajustes",
   "push_device_ask": "ainda não ativadas",
-  "push_device_failed": "falha ao ativar",
+  "push_device_incomplete": "não ativou em todas as máquinas",
   "push_device_unsupported": "indisponíveis",
   "push_device_unsupported_help": "Esta instalação do app não recebe notificações. No iPhone, instale ou atualize o Hangar pela App Store para receber.",
   "native_server_quiet": "Horas silenciosas",
