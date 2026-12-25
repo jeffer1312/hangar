@@ -155,9 +155,14 @@ async fn from_child(st: &AppState, parent: &str, text: &str, sender: &str) -> bo
 /// Há recado à espera da resposta do dono; aviso guardado não segura ninguém.
 fn waiting(store: &Store, parent: &str) -> bool { store.get(parent).is_some_and(|held| held.iter().any(|item| !item.notice)) }
 
-/// Os avisos da sessão que vão junto da mensagem que sai agora, marcados como saindo.
-pub(super) fn take_notices(dir: &Path, name: &str) -> io::Result<Vec<Held>> {
-    with_store(dir, |store| Ok(store.get_mut(name).into_iter().flatten().filter(|item| item.notice && !item.leaving)
+pub(super) fn has_notices(dir: &Path, name: &str) -> io::Result<bool> {
+    with_store(dir, |store| Ok(store.get(name).is_some_and(|held| held.iter().any(|item| item.notice && !item.leaving))))
+}
+
+/// Os avisos da sessão que vão junto da mensagem que sai agora, marcados como saindo. Os de outra que teve o mesmo nome ficam.
+pub(super) fn take_notices(dir: &Path, name: &str, row: &SessionRow) -> io::Result<Vec<Held>> {
+    with_store(dir, |store| Ok(store.get_mut(name).into_iter().flatten()
+        .filter(|item| item.notice && !item.leaving && !item.parent.replaced_by(row))
         .map(|item| { item.leaving = true; item.clone() }).collect()))
 }
 
@@ -628,6 +633,9 @@ mod tests {
 
     fn held(id: &str) -> Held { Held { id: id.into(), text: format!("[de: filha] {id}"), automatic: true, counted: true, notice: false, at: 0.0, since: 0.0, leaving: false,
         parent: Parent { provider: "claude".into(), conversation: Some("c1".into()), life: Some("k:1".into()) } } }
+    fn row(jsonl: &str, life: &str) -> SessionRow {
+        serde_json::from_value(json!({"name": "mae", "provider": "claude", "state": "idle", "jsonl": jsonl, "lifecycle_id": life})).unwrap()
+    }
     fn ids(dir: &Path, parent: &str) -> Vec<String> { read(dir).unwrap().get(parent).into_iter().flatten().map(|item| item.id.clone()).collect() }
 
     #[test]
@@ -648,10 +656,13 @@ mod tests {
         let notice = |id: &str| Held { notice: true, ..held(id) };
         for id in ["n1", "n2"] { park(dir.path(), "mae", notice(id), true).unwrap(); }
         assert_eq!(park(dir.path(), "mae", held("a"), false).unwrap(), None, "o aviso não segura o recado de verdade");
-        let taken = |dir: &Path| take_notices(dir, "mae").unwrap().into_iter().map(|item| item.id).collect::<Vec<_>>();
+        let taken = |dir: &Path| take_notices(dir, "mae", &row("/p/c1.jsonl", "k:1")).unwrap().into_iter().map(|item| item.id).collect::<Vec<_>>();
         let ids_out = taken(dir.path());
         assert_eq!(ids_out, ["n1", "n2"], "na ordem de chegada");
         assert!(taken(dir.path()).is_empty(), "outra mensagem ao mesmo tempo não os leva de novo");
+        park(dir.path(), "homonima", notice("n3"), true).unwrap();
+        assert!(take_notices(dir.path(), "homonima", &row("/p/c9.jsonl", "k:9")).unwrap().is_empty(), "são da sessão que teve o nome antes");
+        drop_notices(dir.path(), &["n3".into()]).unwrap();
         return_notices(dir.path(), &ids_out).unwrap();
         assert_eq!(taken(dir.path()), ids_out, "recusada a mensagem, voltam a esperar");
         drop_notices(dir.path(), &ids_out).unwrap();
@@ -760,7 +771,6 @@ mod tests {
     fn a_clear_followed_by_a_reopen_is_still_the_same_parent() {
         let dir = tempfile::tempdir().unwrap();
         park(dir.path(), "mae", held("a"), true).unwrap();
-        let row = |jsonl: &str, life: &str| -> SessionRow { serde_json::from_value(json!({"name": "mae", "provider": "claude", "state": "idle", "jsonl": jsonl, "lifecycle_id": life})).unwrap() };
         assert!(refresh(dir.path(), "mae", &Parent::of(&row("/p/c2.jsonl", "k:1"))).unwrap());
         assert!(!refresh(dir.path(), "mae", &Parent::of(&row("/p/c2.jsonl", "k:1"))).unwrap(), "sem mudança, nada é gravado");
         assert!(!read(dir.path()).unwrap()["mae"][0].parent.replaced_by(&row("/p/c2.jsonl", "k:2")));

@@ -99,11 +99,13 @@ pub(super) fn needs_answer(text: &str) -> bool {
     ASKS.is_match(text) || STUCK.is_match(text) || !hangar_api::lettered::parse(text).is_empty()
 }
 
-/// O marco de grupo que conta uma falha. Só nele: no retorno da filha, "0 falharam" é o resultado dos testes.
-fn tells_failure(text: &str) -> bool {
+/// Conta uma falha: acorda sempre. "0 falharam" e "nada quebrou" são o contrário dela.
+pub(super) fn tells_failure(text: &str) -> bool {
     static FAILED: LazyLock<regex::Regex> = LazyLock::new(|| regex(
-        r"(?i)\b(falhou|falharam|quebrou|quebrad[oa]s?|vermelh[oa]s?|urgente|failed|broken)\b"));
-    FAILED.is_match(text)
+        r"(?i)\b(?:falhou|falharam|quebrou|quebrad[oa]s?|vermelh[oa]s?|urgente|failed|broken)\b"));
+    static NONE_FAILED: LazyLock<regex::Regex> = LazyLock::new(|| regex(
+        r"(?i)\b(?:0|zero|nada|nenhum\w*|não|sem|no|none|never|nunca)(?:\s+[\w`*#]+){0,3}?\s+(?:falhou|falharam|quebrou|quebrad[oa]s?|failed|broken)\b"));
+    FAILED.is_match(text) && FAILED.is_match(&NONE_FAILED.replace_all(text, ""))
 }
 
 /// Aviso por escolha de quem manda (`declared`), marco de grupo (`[grupo: …]`) ou resposta que repete o recado recém-mandado.
@@ -111,9 +113,8 @@ fn is_notice(name: &str, text: &str, automatic: bool, declared: bool) -> bool {
     if declared { return true; }
     // Quase toda mensagem para aqui: as regras de texto só leem o que pode ser aviso.
     let (group, reply) = (parse_group_header(text).is_some(), parse_peer_header(text).filter(|_| automatic));
-    if !group && reply.is_none() || needs_answer(text) { return false; }
-    if group { return !tells_failure(text); }
-    reply.is_some_and(|(child, reply)| repeats(&HEARD.lock().unwrap_or_else(PoisonError::into_inner), name, child, reply, wall_now()))
+    if !group && reply.is_none() || needs_answer(text) || tells_failure(text) { return false; }
+    group || reply.is_some_and(|(child, reply)| repeats(&HEARD.lock().unwrap_or_else(PoisonError::into_inner), name, child, reply, wall_now()))
 }
 
 /// Guarda o aviso e o mostra na conversa; `None` = não é aviso, ou não deu para guardar e mostrar: segue o caminho comum.
@@ -156,6 +157,8 @@ impl Drop for Carried {
 }
 
 impl Carried {
+    pub(crate) fn is_empty(&self) -> bool { self.ids.is_empty() }
+
     /// A mensagem entrou, ou pode ter entrado.
     pub(crate) async fn delivered(mut self, st: &AppState, name: &str) {
         let (dir, ids) = (std::mem::take(&mut self.dir), std::mem::take(&mut self.ids));
@@ -168,21 +171,36 @@ impl Carried {
 
 /// Junta à mensagem os avisos guardados da sessão. Comando de barra e de shell (`!`) não levam nada.
 pub(crate) async fn attach(st: &AppState, name: &str, text: &str) -> (String, Carried) {
-    let alone = || (text.to_owned(), Carried::default());
-    if text.trim().is_empty() || text.trim_start().starts_with(['/', '!']) || !hangar_core::handoff::notices_of(text).is_empty() { return alone(); }
+    // O turno só dos avisos já vem com eles.
+    if is_flush(text) { return (text.to_owned(), Carried::default()); }
+    let text = hangar_core::handoff::quote_notices(text).into_owned();
+    if text.trim().is_empty() || text.trim_start().starts_with(['/', '!']) { return (text, Carried::default()); }
     let (dir, to) = (st.hangar_dir.clone(), name.to_owned());
-    let taken = blocking(move || child_hold::take_notices(&dir, &to).map(|held|
+    match blocking(move || child_hold::has_notices(&dir, &to)).await {
+        Ok(true) => with_notices(st, name, text).await,
+        Ok(false) => (text, Carried::default()),
+        Err(error) => unreadable(st, name, text, &error),
+    }
+}
+
+fn unreadable(st: &AppState, name: &str, text: String, error: &std::io::Error) -> (String, Carried) {
+    child_hold::failed(st, name, "child_hold_unreadable", "avisos guardados ilegíveis; a mensagem foi sem eles", &child_hold::kind(error));
+    (text, Carried::default())
+}
+
+/// Sem a linha da sessão não se sabe se os avisos são dela ou de outra que teve o nome: ficam para a próxima.
+async fn with_notices(st: &AppState, name: &str, text: String) -> (String, Carried) {
+    let Ok(Ok(Some(row))) = tokio::time::timeout(crate::locate::LOCATE_TIMEOUT, st.list.find_row(name)).await else { return (text, Carried::default()) };
+    let (dir, to) = (st.hangar_dir.clone(), name.to_owned());
+    let taken = blocking(move || child_hold::take_notices(&dir, &to, &row).map(|held|
         (Carried { dir, ids: held.iter().map(|item| item.id.clone()).collect() }, held))).await;
     match taken {
-        Ok((_, held)) if held.is_empty() => alone(),
+        Ok((carried, held)) if held.is_empty() => (text, carried),
         Ok((carried, held)) => {
             let lines: Vec<String> = held.iter().map(|item| format!("[{}] {}", clock(item.at), item.text)).collect();
             (format!("{text}{}", hangar_core::handoff::notices_block(&lines)), carried)
         }
-        Err(error) => {
-            child_hold::failed(st, name, "child_hold_unreadable", "avisos guardados ilegíveis; a mensagem foi sem eles", &child_hold::kind(&error));
-            alone()
-        }
+        Err(error) => unreadable(st, name, text, &error),
     }
 }
 
@@ -217,8 +235,8 @@ pub(super) async fn flush(st: &AppState, name: &str, why: Flush) -> bool {
         Flush::Overdue => format!("{PREFIX} Nada mais chegou em {} min. Se você esperava por algum deles, siga o trabalho; senão, encerre em uma linha.",
             (MAX_HELD / 60.0) as u32),
     };
-    let (text, carried) = attach(st, name, &text).await;
-    if carried.ids.is_empty() { return true; }
+    let (text, carried) = with_notices(st, name, text).await;
+    if carried.is_empty() { return true; }
     let entered = child_hold::enter(st, name, &text, false, false, &crate::mods::state::random_hex(16)).await == Outcome::Done;
     if entered { carried.delivered(st, name).await; }
     entered
@@ -263,6 +281,15 @@ mod tests {
     }
 
     #[test]
+    fn a_count_of_zero_failures_is_not_a_failure() {
+        for (text, fails) in [("90 testes passaram, 0 falharam", false), ("90 passed; 0 failed", false), ("0 de 90 falharam", false), ("Nenhum teste falhou", false),
+            ("nada quebrou", false), ("A build falhou; sigo aguardando a suíte.", true), ("Nenhum teste passou e 3 falharam", true),
+            ("Não rodou porque a build falhou", true)] {
+            assert_eq!(tells_failure(text), fails, "{text}");
+        }
+    }
+
+    #[test]
     fn only_messages_that_ask_nothing_are_notices() {
         for (text, automatic, declared, notice) in [
             ("[grupo: api] terminei minha parte", false, false, true),
@@ -270,6 +297,7 @@ mod tests {
             ("[grupo: api] alguém sabe a porta do proxy? preciso dela para subir o web", false, false, false),
             ("[grupo: api] publiquei em https://x.dev/p?id=1", false, false, true),
             ("[grupo: api] a develop quebrou no meu merge", false, false, false),
+            ("[grupo: api] 90 testes passaram, 0 falharam", false, false, true),
             ("[de: api] build verde", false, true, true),
             ("[de: api] qual porta você usa", false, false, false),
             ("[de: filha-sem-recado] [filha] pronto", true, false, false),
@@ -285,6 +313,7 @@ mod tests {
         refused("mae-pergunta", "[de: filha] PRONTO relatorio.md");
         assert!(!is_notice("mae-pergunta", "[de: filha] [filha] Mandei o relatório.", true, false), "o recado não entrou");
         heard("mae-pergunta", "[de: filha] PRONTO relatorio.md");
+        assert!(!is_notice("mae-pergunta", "[de: filha] [filha] O deploy falhou.", true, false), "falha nova não repete o PRONTO");
         assert!(is_notice("mae-pergunta", "[de: filha] [filha] Mandei o relatório.", true, false));
         for text in ["[de: filha] [filha] Feito.\n\nPosso publicar?", "[de: filha] [filha] Feito. **Posso publicar?** O diff está na branch.",
             "[de: filha] [filha] Estou bloqueada: falta a senha."] {

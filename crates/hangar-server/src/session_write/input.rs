@@ -569,7 +569,11 @@ fn opening_provider(home: &std::path::Path, key: &str) -> Option<String> {
 async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: &str, steer: bool, conversation: bool, expected_turn: Option<Value>, include_uncertain: bool, count: InputCount<'_>, id: Option<&str>) -> ((StatusCode, Value), String) {
     let (text, carried) = crate::groups::notice_hold::attach(st, name, text).await;
     let sent = send_entry(st, name, target, &text, steer, conversation, expected_turn, include_uncertain, count, id).await;
-    if sent.0.0.is_success() || sent.0.1["uncertain"] == true { carried.delivered(st, name).await; }
+    // Recusada com a linha já gravada (interrompida no preparo), a fila ainda a entrega, com os avisos.
+    let entered = sent.0.0.is_success() || sent.0.1["uncertain"] == true || !carried.is_empty()
+        && target.handle.queue(format!("notices-check:{}", random_hex(8)), crate::runtime::queue::Action::Load).await
+            .is_ok_and(|rows| entry_keeps_dossier(Some(&rows), &sent.1));
+    if entered { carried.delivered(st, name).await; }
     sent
 }
 
@@ -996,7 +1000,8 @@ async fn queue_opening_text(st: &AppState, name: &str, key: &str, text: &str, st
             match route_write(runtime, name, WriteRoute::Input, st.write_gate_wait).await {
                 Write::Rust(held, target) => {
                     let count = InputCount::new(MessageContext::current(), &target, steer);
-                    let (result, _) = send_with_entry(st, name, &target, text, steer, false, None, false, count, None).await;
+                    // O texto já leva os avisos.
+                    let (result, _) = send_entry(st, name, &target, text, steer, false, None, false, count, None).await;
                     drop(held);
                     result
                 }

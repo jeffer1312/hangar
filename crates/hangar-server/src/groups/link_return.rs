@@ -1236,14 +1236,20 @@ fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool, 
     true
 }
 
-/// A última fala só encerra o turno que os avisos guardados abriram, depois de o pedido já ter resposta final. Com ferramenta no
-/// turno, a filha retomou o trabalho, e essa fala é do pedido.
-fn idle_notices_reply(events: &[ChatEvent]) -> bool {
-    let Some(at) = events.iter().rposition(|e| e.kind == ChatKind::UserMsg) else { return false };
-    events[at].text.as_deref().is_some_and(notice_hold::opens_turn)
-        && !events[at..].iter().any(|e| matches!(e.kind, ChatKind::ToolUse | ChatKind::ToolResult))
+/// A conversa sem os turnos que os avisos guardados abriram no fim e em que a filha só respondeu a eles. Com ferramenta no turno
+/// ela retomou o trabalho, e com pergunta ou falha a fala interessa ao pai: esses ficam.
+fn before_notices(events: &[ChatEvent]) -> &[ChatEvent] {
+    let mut events = events;
+    while let Some(at) = events.iter().rposition(|e| e.kind == ChatKind::UserMsg)
+        && events[at].text.as_deref().is_some_and(notice_hold::opens_turn)
+        && !events[at..].iter().any(|e| matches!(e.kind, ChatKind::ToolUse | ChatKind::ToolResult)
+            || e.text.as_deref().is_some_and(|text| e.kind == ChatKind::AssistantMsg && (notice_hold::needs_answer(text) || notice_hold::tells_failure(text))))
         && final_answer(&events[..at]).is_some_and(|(before, _)|
             !api_error(before) && !hangar_delegation::coord_marker::is_coord_only_reply(before.text.as_deref().unwrap_or_default()))
+    {
+        events = &events[..at];
+    }
+    events
 }
 
 /// Por que a resposta não volta.
@@ -1265,16 +1271,17 @@ enum Refusal {
 /// Critérios 4 em diante, sobre o turno lido: devolve o texto e a identidade da resposta.
 fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
     let strict = c.link.as_ref().is_some_and(|l| l.adopted);
-    let unfinished = c.link.as_ref().is_some_and(|l| l.returned_partial);
     if !asked_by_parent(turn, c.parent, c.server, !strict, c.coordination_beta)
-        || (!unfinished && idle_notices_reply(&turn.events))
         || (before_link(c) && (strict || !first_turn(turn)))
     {
         return Err(Refusal::NotAsked);
     }
     let returned = |key: &str| c.link.as_ref().and_then(|l| l.returned_key.as_deref()) == Some(key);
-    let Some((answer, asked)) = final_answer(&turn.events) else {
-        let key = unanswered_key(&turn.events);
+    // A resposta de antes dos avisos é a do pedido, e volta se ainda não voltou. Se dela só voltou que a filha ainda trabalhava, a
+    // de agora é a final.
+    let events = if c.link.as_ref().is_some_and(|l| l.returned_partial) { &turn.events[..] } else { before_notices(&turn.events) };
+    let Some((answer, asked)) = final_answer(events) else {
+        let key = unanswered_key(events);
         return Err(if returned(&key) { Refusal::AlreadyReturned } else { Refusal::NoAnswer(key) });
     };
     if c.continues && api_error(answer) { return Err(Refusal::ApiError); }
@@ -1288,6 +1295,8 @@ fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
     // `last_reply_at` cai no mtime do transcript sem hora no evento; a do evento é a da resposta.
     let at = answer.ts.filter(|&t| t != 0.0).or(c.last_reply_at).unwrap_or(0.0);
     if c.now - at >= MAX_AGE { return Err(Refusal::TooOld); }
+    // `before_link` olhou a hora da última fala, que aqui é a dos avisos.
+    if events.len() < turn.events.len() && c.link.as_ref().is_some_and(|link| at <= link.linked_at) { return Err(Refusal::NotAsked); }
     Ok((answer.text.as_deref().unwrap_or_default(), key))
 }
 
@@ -1522,9 +1531,8 @@ pub(crate) fn child_turn(child: &str, provider: Provider, jsonl: &Path, reply_at
     })
 }
 
-fn followed(turn: &Turn, asker: &str, server: &str, first_counts: bool, beta: bool, unfinished: bool) -> FollowedTurn {
+fn followed(turn: &Turn, asker: &str, server: &str, first_counts: bool, beta: bool) -> FollowedTurn {
     let Some(last) = turn.events.iter().rfind(|e| user_request(e)) else { return FollowedTurn::Unknown };
-    if !unfinished && idle_notices_reply(&turn.events) { return FollowedTurn::NotAsked; }
     if !asked_by_parent(turn, asker, server, first_counts, beta) {
         let relay = crate::session_write::input::is_relay(last.text.as_deref().unwrap_or_default());
         // Um pedido só, sem o começo da conversa: pode ser o inicial, que não leva prefixo.
@@ -1539,21 +1547,20 @@ fn followed(turn: &Turn, asker: &str, server: &str, first_counts: bool, beta: bo
     }
 }
 
-/// `FollowedTurn` pelo transcript desta máquina. Lê o disco. `unfinished`: o que voltou por último a quem pediu foi só um aviso
-/// de que a sessão ainda trabalha.
-pub(crate) fn followed_turn(row: &SessionRow, asker: &str, server: &str, first_counts: bool, beta: bool, unfinished: bool) -> io::Result<FollowedTurn> {
+/// `FollowedTurn` pelo transcript desta máquina. Lê o disco.
+pub(crate) fn followed_turn(row: &SessionRow, asker: &str, server: &str, first_counts: bool, beta: bool) -> io::Result<FollowedTurn> {
     let (Some(provider), Some(jsonl)) = (Provider::parse(&row.provider), row.jsonl.as_deref().filter(|path| !path.is_empty())) else {
         return Ok(FollowedTurn::Unknown);
     };
     Ok(match read_child(&row.name, provider, Path::new(jsonl), row.last_reply_at, MAX_READ, beta)? {
-        TurnRead::Found(turn) => followed(&turn, asker, server, first_counts, beta, unfinished),
+        TurnRead::Found(turn) => followed(&turn, asker, server, first_counts, beta),
         TurnRead::Unchecked(_) | TurnRead::Unknown(_) => FollowedTurn::Unknown,
     })
 }
 
 /// `FollowedTurn` pelo fim da conversa lido noutra máquina; `whole` = os eventos vêm desde o começo.
 pub(crate) fn followed_events(events: Vec<ChatEvent>, whole: bool, asker: &str, server: &str, first_counts: bool, beta: bool) -> FollowedTurn {
-    followed(&Turn { events, whole }, asker, server, first_counts, beta, false)
+    followed(&Turn { events, whole }, asker, server, first_counts, beta)
 }
 
 /// Lê o turno, decide e entrega; `returned_at` só depois da entrega: perder um retorno é pior que
@@ -1615,7 +1622,7 @@ async fn give_back(st: &Arc<AppState>, row: &SessionRow, check: &Check<'_>, repl
     if let Some((code, reason)) = dropped { report(st, child, code, reason, ""); }
     if dropped == Some(RATE_LIMITED) && !rate.notice_once(child, Instant::now()) { return Outcome::Done; }
     // Com trabalho ainda rodando na filha e ela dizendo que espera, esta não é a resposta final: a próxima é.
-    let notice = dropped.is_none() && says_it_continues(&reply.text) && !notice_hold::needs_answer(&reply.text)
+    let notice = dropped.is_none() && says_it_continues(&reply.text) && !notice_hold::needs_answer(&reply.text) && !notice_hold::tells_failure(&reply.text)
         && super::idle_parent::running(st, row).await == Some(true);
     match deliver(st, check.parent, &reply, notice).await {
         Sent::Yes => count(child, check, delivered_result(dropped), false),
@@ -1731,7 +1738,7 @@ fn still_running(sentence: &str) -> bool {
     // Entre o trabalho e o verbo: aí o verbo já é de outra coisa ("os testes passaram e o app ficou rodando").
     static OTHER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)\b(?:e|passou|passaram|verdes?)\b").unwrap());
     static SETTLED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
-        r"(?i)\b(?:não falt\w+|nada|nenhum\w*|servidor\w*|server|ambiente|porta|localhost|watch\w*|dev|espero que)\b").unwrap());
+        r"(?i)\b(?:não (?:falt\w+|est\w+|há|tem|tenho|fic\w+|rod\w+)|nada|nenhum\w*|servidor\w*|server|ambiente|porta|localhost|watch\w*|dev|espero que)\b").unwrap());
     !SETTLED.is_match(sentence)
         && (NOW.captures_iter(sentence).any(|found| found.name("gap").is_none_or(|gap| !OTHER.is_match(gap.as_str())))
             || LATER.is_match(sentence) && MINE.is_match(sentence))
@@ -1890,11 +1897,11 @@ mod tests {
 
     #[test]
     fn a_followed_session_is_only_taken_over_by_a_person() {
-        let follow = |text: &str| followed(&turn(asked(text), true), "assistente", "casa", false, false, false);
+        let follow = |text: &str| followed(&turn(asked(text), true), "assistente", "casa", false, false);
         assert_eq!(follow("[de: assistente] faz isso"), FollowedTurn::Answered);
         assert_eq!(follow("agora é comigo"), FollowedTurn::NotAsked);
         let failed = turn(vec![ev(ChatKind::UserMsg, "[de: assistente] faz isso"), ev(ChatKind::AssistantMsg, "API Error: 400 prompt is too long")], true);
-        assert_eq!(followed(&failed, "assistente", "casa", false, false, false), FollowedTurn::Failed);
+        assert_eq!(followed(&failed, "assistente", "casa", false, false), FollowedTurn::Failed);
         assert_eq!(follow("[de: neta] pronto"), FollowedTurn::Unknown, "o retorno da filha dela não é o dono");
         assert_eq!(follow("[de fora: ana::rev] olha isto"), FollowedTurn::Unknown, "nem o par de outra pessoa");
     }
@@ -1902,7 +1909,7 @@ mod tests {
     #[test]
     fn a_cut_first_turn_of_an_opened_session_is_not_taken_over() {
         let first = || vec![ev(ChatKind::UserMsg, "faz isso"), ev(ChatKind::AssistantMsg, "feito")];
-        let follow = |whole, opened| followed(&turn(first(), whole), "assistente", "casa", opened, false, false);
+        let follow = |whole, opened| followed(&turn(first(), whole), "assistente", "casa", opened, false);
         assert_eq!(follow(true, true), FollowedTurn::Answered);
         assert_eq!(follow(false, true), FollowedTurn::Unknown);
         assert_eq!(follow(false, false), FollowedTurn::NotAsked);
@@ -1912,8 +1919,13 @@ mod tests {
     fn a_turn_only_for_held_notices_neither_reopens_nor_hides_the_parents_request() {
         let flush = || ev(ChatKind::UserMsg, "[painel: avisos guardados] Nada mais chegou em 15 min.");
         let mut answered = asked("[de: pai] faz isso");
-        answered.extend([flush(), ev(ChatKind::AssistantMsg, "Nada a fazer.")]);
-        assert_eq!(decide(&check(), &turn(answered, false)), Err(Refusal::NotAsked), "o pedido já tinha resposta");
+        let (first, key) = (answered.last().unwrap().text.clone().unwrap(), reply_key(&answered));
+        answered.extend([flush(), ev(ChatKind::AssistantMsg, "Nada a fazer."), flush(), ev(ChatKind::AssistantMsg, "Nada de novo.")]);
+        let returned = |partial| Check { link: Some(LinkReturn { returned_key: Some(key.clone()), returned_partial: partial, ..check().link.unwrap() }), ..check() };
+        assert_eq!(decide(&returned(false), &turn(answered.clone(), false)), Err(Refusal::AlreadyReturned), "o pedido já tinha resposta");
+        assert_eq!(decide(&check(), &turn(answered.clone(), false)).map(|(a, _)| a), Ok(first.as_str()), "a resposta ainda não tinha voltado");
+        *answered.last_mut().unwrap() = ev(ChatKind::AssistantMsg, "O deploy falhou.");
+        assert_eq!(decide(&returned(false), &turn(answered, false)).map(|(a, _)| a), Ok("O deploy falhou."));
         let mut waiting = asked("[de: pai] faz isso");
         *waiting.last_mut().unwrap() = ev(ChatKind::AssistantMsg, "[coord-interno] espero a neta");
         waiting.extend([flush(), ev(ChatKind::AssistantMsg, "pronto")]);
@@ -1921,9 +1933,7 @@ mod tests {
         let mut building = asked("[de: pai] faz isso");
         *building.last_mut().unwrap() = ev(ChatKind::AssistantMsg, "Compilando; aguardo terminar.");
         building.extend([flush(), ev(ChatKind::AssistantMsg, "Build pronta")]);
-        let partial = Check { link: Some(LinkReturn { returned_partial: true, ..check().link.unwrap() }), ..check() };
-        assert!(decide(&partial, &turn(building.clone(), false)).is_ok(), "o que o pai teve até ali não era o final");
-        assert_eq!(decide(&check(), &turn(building, false)), Err(Refusal::NotAsked), "sem nada rodando, aquela fala foi a final");
+        assert_eq!(decide(&returned(true), &turn(building, false)).map(|(a, _)| a), Ok("Build pronta"), "o que o pai teve até ali não era o final");
         let mut resumed = asked("[de: pai] faz isso");
         resumed.extend([flush(), ev(ChatKind::ToolUse, ""), ev(ChatKind::ToolResult, ""), ev(ChatKind::AssistantMsg, "o marco liberou, terminei")]);
         assert!(decide(&check(), &turn(resumed, false)).is_ok(), "retomou o trabalho");
@@ -1962,6 +1972,9 @@ mod tests {
             ("[de: f] [filha] Done. Waiting for your review.", false),
             ("[de: f] [filha] Pronto. Não falta nenhum teste.", false),
             ("[de: f] [filha] Pronto, nenhum teste rodando.", false),
+            ("[de: f] [filha] Pronto. Os testes não estão rodando.", false),
+            ("[de: f] [filha] Pronto. Não estou compilando.", false),
+            ("[de: f] [filha] Os testes estão rodando.", true),
             ("[de: f] [filha] Implementei o aviso exibido quando tudo terminar.", false),
             ("[de: f] [filha] Pronto. Corrigi o texto que aparece quando a tarefa terminar.", false),
             ("[de: f] [filha] Pronto. Os testes rodam agora em 5 s.", false),

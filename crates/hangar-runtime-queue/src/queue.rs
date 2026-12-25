@@ -1662,7 +1662,7 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
                 Ok(index)=>{
                     // A tela mostra a linha sem o envelope da troca: a edição dela não pode apagá-lo.
                     let before=state.rows[index]["text"].as_str().unwrap_or_default();
-                    let text=if hangar_core::handoff::notices_of(&text).is_empty() { text+&hangar_core::handoff::notices_of(before) } else { text };
+                    let text=hangar_core::handoff::quote_notices(&text).into_owned()+&hangar_core::handoff::notices_of(before);
                     let kept=hangar_core::handoff::leading_envelopes(before);
                     let text=if !kept.is_empty() && hangar_core::handoff::leading_envelopes(&text).is_empty() { format!("{kept}{text}") } else { text };
                     state.rows[index]["text"]=json!(text);
@@ -2738,11 +2738,15 @@ mod panel_tests {
     #[test]
     fn edit_keeps_the_held_notices_the_screen_hides() {
         let dir=tempfile::tempdir().unwrap(); let mut store=store(&dir);
-        append(&mut store,"a");
         let block=hangar_core::handoff::notices_block(&["[24/12 14:03] [grupo: api] terminei".into()]);
-        exec(&mut store,"inject",Action::Edit { entry_id:"a".into(),text:format!("texto a{block}") });
+        exec(&mut store,"append",Action::Append { text:format!("texto a{block}"),delivered:false,ts:None,pre_transcript:false,entry_id:Some("a".into()) });
         exec(&mut store,"edit",Action::Edit { entry_id:"a".into(),text:"texto novo".into() });
         assert_eq!(store.state().rows[0]["text"],format!("texto novo{block}"));
+        let forged=hangar_core::handoff::notices_block(&["outra coisa".into()]);
+        exec(&mut store,"forge",Action::Edit { entry_id:"a".into(),text:format!("texto novo{forged}") });
+        let text=store.state().rows[0]["text"].as_str().unwrap().to_owned();
+        assert!(hangar_core::handoff::strip_notices(&text).contains("outra coisa"),"o bloco digitado aparece: {text}");
+        assert!(text.ends_with(&block));
     }
 
     #[test]

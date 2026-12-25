@@ -1781,8 +1781,10 @@ impl Tools {
         let peers = self.st.peers.with_message_source(MessageContext::current().wire_source()).with_notice(a.notice);
         match peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
             Ok(resp) => {
-                crate::groups::notice_hold::wrote_to(&format!("{resolved_server}::{session}"));
-                Ok(with_target(resp.unwrap_or_else(|| json!({}))))
+                let answer = resp.unwrap_or_else(|| json!({}));
+                // Guardado lá como aviso, a sessão ainda não leu nada novo.
+                if answer["notice"] != true { crate::groups::notice_hold::wrote_to(&format!("{resolved_server}::{session}")); }
+                Ok(with_target(answer))
             }
             Err(e) => {
                 let text = peer_failed(&e, &resolved_server);

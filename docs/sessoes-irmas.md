@@ -46,7 +46,8 @@ npm --prefix frontend run build                          # só se o front for se
 
 Sessões Claude já abertas não releem o CLAUDE.md global — só as novas conhecem o hangar-send.
 Recado que não pede nada ao outro lado: `hangar-send --notice <sessao> "…"` (tool `send` com `notice: true`). Como o `--group`, não
-acorda a sessão parada: chega junto da próxima mensagem dela, ou em até 15 min.
+acorda a sessão parada: chega junto da próxima mensagem dela, ou em até 15 min. Enquanto ela espera a resposta do
+dono, o prazo não vale: o aviso sai depois que ele responder.
 
 Escopo: recados, pareamento, `--group` e `--list` alcançam OUTROS servidores via
 endereço `servidor::sessao`: `backend/peers.json` (id → base_url+token, gitignored;
