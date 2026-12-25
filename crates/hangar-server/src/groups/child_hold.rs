@@ -166,9 +166,33 @@ pub(super) fn take_notices(dir: &Path, name: &str, row: &SessionRow) -> io::Resu
         .map(|item| { item.leaving = true; item.clone() }).collect()))
 }
 
-/// Entregues, saem do arquivo.
+/// Avisos já entregues cuja retirada não gravou: marcados como saindo, não entram em mensagem nenhuma, e só a retirada se repete.
+static SPENT: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+/// Entregues, saem do arquivo, já ou na volta em que ele gravar (`retry_drops`).
 pub(super) fn drop_notices(dir: &Path, ids: &[String]) -> io::Result<()> {
-    update(dir, |store| { store.values_mut().for_each(|held| held.retain(|item| !ids.contains(&item.id))); Some(()) }).map(|_| ())
+    let done = update(dir, |store| { store.values_mut().for_each(|held| held.retain(|item| !ids.contains(&item.id))); Some(()) });
+    let mut spent = SPENT.lock().unwrap_or_else(PoisonError::into_inner);
+    spent.retain(|(at, id)| at != dir || !ids.contains(id));
+    if done.is_err() { spent.extend(ids.iter().map(|id| (dir.to_owned(), id.clone()))); }
+    done.map(|_| ())
+}
+
+fn retry_drops(dir: &Path) -> io::Result<()> {
+    let ids: Vec<String> = SPENT.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(at, _)| at == dir).map(|(_, id)| id.clone()).collect();
+    if ids.is_empty() { Ok(()) } else { drop_notices(dir, &ids) }
+}
+
+/// Tira o aviso que não apareceu na conversa, para ele entrar já. `Ok(false)` = outra mensagem o levou. O erro é da gravação: o
+/// aviso fica como entregue, e entrar já não o dá em dobro.
+pub(super) fn withdraw(dir: &Path, id: &str) -> io::Result<bool> {
+    take(dir, id, true).or_else(|error| {
+        let free = with_store(dir, |store| Ok(store.values_mut().flatten().find(|item| item.id == id && !item.leaving)
+            .map(|item| item.leaving = true).is_some()))?;
+        if !free { return Ok(false); }
+        SPENT.lock().unwrap_or_else(PoisonError::into_inner).push((dir.to_owned(), id.to_owned()));
+        Err(error)
+    })
 }
 
 /// Não entregues, voltam a esperar.
@@ -432,6 +456,10 @@ impl Releaser {
     /// `false` = a próxima volta pode esperar mais.
     async fn round(&mut self, st: &AppState) -> bool {
         let dir = st.hangar_dir.clone();
+        let spent = dir.clone();
+        if let Err(error) = blocking(move || retry_drops(&spent)).await {
+            failed(st, "", "child_hold_store_failed", "avisos entregues ainda não saíram do arquivo", &kind(&error));
+        }
         let mut store = match blocking(move || of_sessions(&dir)).await {
             Ok(store) => store,
             Err(error) => {
@@ -606,7 +634,7 @@ pub(super) async fn enter(st: &AppState, parent: &str, text: &str, automatic: bo
 
 fn outcome(st: &AppState, parent: &str, sent: Sent) -> Outcome {
     match sent {
-        Sent::Yes => Outcome::Done,
+        Sent::Yes | Sent::Held => Outcome::Done,
         Sent::Maybe => {
             failed(st, parent, "child_hold_maybe_delivered", "o recado guardado saiu e a confirmação não veio; talvez entregue, não repete", "");
             Outcome::Done
@@ -648,6 +676,26 @@ mod tests {
         assert_eq!(park(dir.path(), "outra", held("d"), false).unwrap(), None);
         assert_eq!(ids(dir.path(), "mae"), ["b", "c"]);
         assert_eq!(load(dir.path()).unwrap(), read(dir.path()).unwrap(), "o disco tem o mesmo que a memória");
+    }
+
+    #[test]
+    fn a_delivered_notice_still_in_the_file_only_repeats_the_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        for id in ["n1", "n2", "n3", "n4"] { park(dir.path(), "mae", Held { notice: true, ..held(id) }, true).unwrap(); }
+        assert!(withdraw(dir.path(), "n3").unwrap(), "sem a nota, entra já");
+        take_notices(dir.path(), "mae", &row("/p/c1.jsonl", "k:1")).unwrap();
+        assert!(!withdraw(dir.path(), "n4").unwrap(), "outra mensagem o leva");
+        return_notices(dir.path(), &["n2".into()]).unwrap();
+        // Uma pasta no lugar do arquivo recusa a gravação.
+        std::fs::remove_file(path(dir.path())).unwrap();
+        std::fs::create_dir(path(dir.path())).unwrap();
+        assert!(drop_notices(dir.path(), &["n1".into(), "n4".into()]).is_err());
+        assert!(withdraw(dir.path(), "n2").is_err());
+        assert!(retry_drops(dir.path()).is_err());
+        assert!(!has_notices(dir.path(), "mae").unwrap(), "nenhum entra em outra mensagem");
+        std::fs::remove_dir(path(dir.path())).unwrap();
+        retry_drops(dir.path()).unwrap();
+        assert!(load(dir.path()).unwrap().is_empty(), "o disco voltou, e a retirada se completou");
     }
 
     #[test]

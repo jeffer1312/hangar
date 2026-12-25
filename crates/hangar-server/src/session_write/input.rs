@@ -569,12 +569,18 @@ fn opening_provider(home: &std::path::Path, key: &str) -> Option<String> {
 async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: &str, steer: bool, conversation: bool, expected_turn: Option<Value>, include_uncertain: bool, count: InputCount<'_>, id: Option<&str>) -> ((StatusCode, Value), String) {
     let (text, carried) = crate::groups::notice_hold::attach(st, name, text).await;
     let sent = send_entry(st, name, target, &text, steer, conversation, expected_turn, include_uncertain, count, id).await;
-    // Recusada com a linha já gravada (interrompida no preparo), a fila ainda a entrega, com os avisos.
-    let entered = sent.0.0.is_success() || sent.0.1["uncertain"] == true || !carried.is_empty()
-        && target.handle.queue(format!("notices-check:{}", random_hex(8)), crate::runtime::queue::Action::Load).await
-            .is_ok_and(|rows| entry_keeps_dossier(Some(&rows), &sent.1));
+    if carried.is_empty() { return sent; }
+    let accepted = sent.0.0.is_success() || sent.0.1["uncertain"] == true;
+    let entered = if accepted && id.is_none() { true } else {
+        let rows = target.handle.queue(format!("notices-check:{}", random_hex(8)), crate::runtime::queue::Action::Load).await;
+        carried.went_in(live_row(rows.as_ref().ok(), &sent.1), accepted)
+    };
     if entered { carried.delivered(st, name).await; }
     sent
+}
+
+fn live_row<'a>(rows: Option<&'a Value>, entry_id: &str) -> Option<&'a Value> {
+    rows?.as_array()?.iter().find(|row| row["id"] == entry_id && row["desistiu"] != true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -668,8 +674,7 @@ async fn settle_inline_delivery(st: &AppState, target: &WriteTarget, action: Opt
 /// Linha viva com o id do envio leva o dossiê. Fila ilegível não prova que a linha faltou: como na entrega
 /// incerta, o dossiê não volta.
 fn entry_keeps_dossier(rows: Option<&Value>, entry_id: &str) -> bool {
-    let Some(rows) = rows else { return true };
-    rows.as_array().is_some_and(|rows| rows.iter().any(|row| row["id"] == entry_id && row["desistiu"] != true))
+    rows.is_none() || live_row(rows, entry_id).is_some()
 }
 
 /// O pedido nem chegou ao ator: nada foi gravado na fila.

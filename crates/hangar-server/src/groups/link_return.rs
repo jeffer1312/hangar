@@ -1238,21 +1238,26 @@ fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool, 
 
 /// A conversa até a resposta que vale para quem pediu. Saem do fim os turnos que os avisos guardados abriram e em que a filha só
 /// respondeu a eles, porque a resposta do pedido é a de antes. Eles ficam se ela usou ferramenta (retomou o trabalho), se a fala
-/// pergunta ou conta falha, ou se a de antes só dizia que ela ainda trabalhava: aí a de agora é o resultado.
-pub(crate) fn answered<'a>(link: Option<&LinkReturn>, events: &'a [ChatEvent]) -> &'a [ChatEvent] {
-    let mut events = events;
+/// pergunta ou conta falha, ou se a de antes só dizia que ela ainda trabalhava: aí a de agora é o resultado. O erro de API também
+/// fica, menos quando a resposta de antes ainda não voltou: ela se perderia atrás dele.
+pub(crate) fn answered<'a>(link: Option<&LinkReturn>, all: &'a [ChatEvent]) -> &'a [ChatEvent] {
+    let last = final_answer(all);
+    let is_returned = |answer: &ChatEvent, asked: Option<&ChatEvent>| link.is_some_and(|link| link.returned_key.as_deref() == Some(answer_key(answer, asked).as_str()));
+    // A última fala já voltou (o erro de API, por exemplo): a de antes dela não volta de novo.
+    if last.is_some_and(|(answer, asked)| is_returned(answer, asked)) { return all; }
+    let mut events = all;
     while let Some(at) = events.iter().rposition(|e| e.kind == ChatKind::UserMsg)
-        && events[at].text.as_deref().is_some_and(notice_hold::opens_turn)
+        && events[at].text.as_deref().is_some_and(|text| notice_hold::opens_turn(&hangar_conversation_transfer::strip_inline_dossier(text)))
         && !events[at..].iter().any(|e| matches!(e.kind, ChatKind::ToolUse | ChatKind::ToolResult)
             || e.text.as_deref().is_some_and(|text| e.kind == ChatKind::AssistantMsg && (notice_hold::needs_answer(text) || notice_hold::tells_failure(text))))
         && let Some((before, asked)) = final_answer(&events[..at])
     {
         let text = before.text.as_deref().unwrap_or_default();
         if api_error(before) || hangar_delegation::coord_marker::is_coord_only_reply(text) { break; }
-        let returned = link.filter(|link| link.returned_key.as_deref() == Some(answer_key(before, asked).as_str()));
+        let returned = link.filter(|_| is_returned(before, asked));
         if returned.map_or_else(|| says_it_continues(text), |link| link.returned_partial) { break; }
+        if returned.is_some() { return if last.is_some_and(|(answer, _)| api_error(answer)) { all } else { &events[..at] }; }
         events = &events[..at];
-        if returned.is_some() { break; }
     }
     events
 }
@@ -1408,6 +1413,11 @@ fn not_returned_for(child: &str, why: &str, beta: bool) -> String {
     }
 }
 
+const CUT: &str = "\n(cortado; o resto pela tool child_status, offset ";
+
+/// Falta o fim da resposta, que pode contar uma falha ou perguntar.
+pub(super) fn is_cut(text: &str) -> bool { text.contains(CUT) }
+
 /// `key` vai no corte: a página seguinte pedida com ela não junta o pedaço de outra resposta.
 fn message(child: &str, answer: &str, key: &str) -> String {
     message_for(child, answer, key, false)
@@ -1418,7 +1428,7 @@ fn message_for(child: &str, answer: &str, key: &str, beta: bool) -> String {
         answer.to_owned()
     } else {
         let cut: String = answer.chars().take(MAX_CHARS).collect();
-        format!("{cut}\n(cortado; o resto pela tool child_status, offset {MAX_CHARS}, answer_key {key})")
+        format!("{cut}{CUT}{MAX_CHARS}, answer_key {key})")
     };
     if beta {
         hangar_delegation::coord_marker::with_child_channel(&format!("[de: {child}]"), &body)
@@ -1622,15 +1632,19 @@ async fn give_back(st: &Arc<AppState>, row: &SessionRow, check: &Check<'_>, repl
     if found.is_ok() && matches!(&read, TurnRead::Found(turn) if opened_by_plugin(turn)) && !rate.allow(child, Instant::now())
         && retries_in_time(check.now, reply_at) { return Outcome::Retry; }
     let beta = crate::coordination_beta::enabled(st);
+    // Inteira: a falha ou a pergunta pode estar depois do corte.
+    let answer = found.as_ref().map_or("", |(answer, _)| *answer);
     let Some(reply) = reply_for(&signed(child, check), found, || rate.allow(child, Instant::now()), beta) else { return Outcome::Done };
     let dropped = reply.dropped;
     if let Some((code, reason)) = dropped { report(st, child, code, reason, ""); }
     if dropped == Some(RATE_LIMITED) && !rate.notice_once(child, Instant::now()) { return Outcome::Done; }
     // Com trabalho ainda rodando na filha e ela dizendo que espera, esta não é a resposta final: a próxima é.
-    let working = dropped.is_none() && says_it_continues(&reply.text) && super::idle_parent::running(st, row).await == Some(true);
-    let notice = working && !notice_hold::needs_answer(&reply.text) && !notice_hold::tells_failure(&reply.text);
-    match deliver(st, check.parent, &reply, notice).await {
-        Sent::Yes => count(child, check, delivered_result(dropped), false),
+    let working = dropped.is_none() && says_it_continues(answer) && super::idle_parent::running(st, row).await == Some(true);
+    let notice = working && !notice_hold::needs_answer(answer) && !notice_hold::tells_failure(answer);
+    let sent = deliver(st, check.parent, &reply, notice).await;
+    let held = sent == Sent::Held;
+    match sent {
+        Sent::Yes | Sent::Held => count(child, check, delivered_result(dropped), false),
         Sent::Maybe => {
             report(st, child, "link_return_maybe_delivered", "a resposta saiu para o pai e a confirmação não veio; talvez entregue, não repete", "");
             count(child, check, "maybe_delivered", false);
@@ -1645,8 +1659,8 @@ async fn give_back(st: &Arc<AppState>, row: &SessionRow, check: &Check<'_>, repl
             return if again { Outcome::Retry } else { Outcome::Done };
         }
     }
-    // O aviso não acorda o pai, então não faz laço: contado, ele barraria a resposta final que vem depois.
-    if (dropped.is_none() && !notice) || dropped == Some(UNCHECKED) { rate.record(child, Instant::now()); }
+    // Guardada, não acorda o pai, então não faz laço: contada, ela barraria a resposta final que vem depois.
+    if (dropped.is_none() && !held) || dropped == Some(UNCHECKED) { rate.record(child, Instant::now()); }
     let (dir, name, instead, key) = (st.hangar_dir.clone(), child.to_owned(), dropped.is_some(), reply.key);
     let written = blocking(move || link_state::update(&dir, |all| {
         if let Some(entry) = all.get_mut(&name) {
@@ -1703,14 +1717,15 @@ fn signed(child: &str, check: &Check) -> String {
 #[derive(Debug, PartialEq)]
 pub(super) enum Sent {
     Yes,
+    /// Ficou guardado como aviso: o pai não acordou.
+    Held,
     /// Saiu daqui e a resposta não veio: pode ter chegado, e repetir daria o recado em dobro.
     Maybe,
     No(StatusCode, serde_json::Value),
 }
 
-/// A resposta diz que espera algo que termina sozinho (build, testes, revisão). Sozinha não prova nada: quem chama confere o
-/// processo ou o motor. Na dúvida, `false`, e a resposta acorda o pai: servidor de pé, comportamento descrito no relatório e
-/// espera por quem a abriu são resposta final.
+/// A resposta diz que espera algo que termina sozinho. É só o texto: quem chama confere se há trabalho rodando. Na dúvida, `false`,
+/// porque uma resposta final presa custa mais do que um turno à toa.
 fn says_it_continues(reply: &str) -> bool {
     static WAITS_PARENT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(concat!(
         r"(?i)\b(?:(?:aguard|esper)\w*|waiting for|awaiting)\s+(?:(?:só|apenas|agora|o|a|os|as|por|pelo|pela|the)\s+){0,3}[`*\x22]*(?:seus?\b|suas?\b|your\b",
@@ -1761,7 +1776,7 @@ async fn deliver(st: &AppState, parent: &str, reply: &Reply, notice: bool) -> Se
         } else {
             message.scope(input::deliver_reply(st, parent, &reply.text)).await
         };
-        return if status.is_success() { Sent::Yes } else { Sent::No(status, answer) };
+        return if status.is_success() { entered(&answer) } else { Sent::No(status, answer) };
     };
     deliver_remote(st, &message, server, name, &reply.remote_input(), true, notice).await
 }
@@ -1773,11 +1788,14 @@ pub(super) async fn deliver_remote(st: &AppState, message: &MessageContext, serv
     remote_sent(peers.with_child_return(automatic).with_notice(notice).call_unsent(server, reqwest::Method::POST, &path, Some(body)).await)
 }
 
+/// Só o aviso guardado traz `notice`: o recado que espera o dono traz `held` e abre um turno depois.
+fn entered(answer: &serde_json::Value) -> Sent { if answer["notice"] == true { Sent::Held } else { Sent::Yes } }
+
 fn remote_sent(result: Result<Option<serde_json::Value>, (crate::groups::peers::PeerError, bool)>) -> Sent {
     use crate::groups::peers::PeerError;
     use serde_json::json;
     match result {
-        Ok(_) => Sent::Yes,
+        Ok(answer) => answer.as_ref().map_or(Sent::Yes, entered),
         Err((PeerError::Refused { status, detail }, _)) => Sent::No(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), json!({"detail": detail})),
         Err((PeerError::Unknown, _)) => Sent::No(StatusCode::NOT_FOUND, json!({"detail": {"code": "link_return_parent_machine_unknown"}})),
         Err((PeerError::Transport(_), false)) => Sent::Maybe,
@@ -1929,8 +1947,17 @@ mod tests {
         let returned = |partial| Check { link: Some(LinkReturn { returned_key: Some(key.clone()), returned_partial: partial, ..check().link.unwrap() }), ..check() };
         assert_eq!(decide(&returned(false), &turn(answered.clone(), false)), Err(Refusal::AlreadyReturned), "o pedido já tinha resposta");
         assert_eq!(decide(&check(), &turn(answered.clone(), false)).map(|(a, _)| a), Ok(first.as_str()), "a resposta ainda não tinha voltado");
+        let mut carried = answered.clone();
+        let after = carried.iter().rposition(|e| e.kind == ChatKind::UserMsg).unwrap();
+        carried[after].text = Some(format!("<hangar-handoff-context transfer_id=\"t1\">\nResumo.\n</hangar-handoff-context>\n\n{}", carried[after].text.as_deref().unwrap()));
+        assert_eq!(decide(&check(), &turn(carried, false)).map(|(a, _)| a), Ok(first.as_str()), "o dossiê da transferência vem antes do prefixo");
         *answered.last_mut().unwrap() = ev(ChatKind::AssistantMsg, "O deploy falhou.");
-        assert_eq!(decide(&returned(false), &turn(answered, false)).map(|(a, _)| a), Ok("O deploy falhou."));
+        assert_eq!(decide(&returned(false), &turn(answered.clone(), false)).map(|(a, _)| a), Ok("O deploy falhou."));
+        *answered.last_mut().unwrap() = ChatEvent { notice_meta: serde_json::json!({"level": "error"}).as_object().cloned(), ..ev(ChatKind::AssistantMsg, "You've hit your 5-hour limit") };
+        assert_eq!(decide(&returned(false), &turn(answered.clone(), false)).map(|(a, _)| a), Ok("You've hit your 5-hour limit"), "a filha parou no limite");
+        assert_eq!(decide(&check(), &turn(answered.clone(), false)).map(|(a, _)| a), Ok(first.as_str()), "a resposta do pedido vem antes do erro");
+        let told = Check { link: Some(LinkReturn { returned_key: Some(reply_key(&answered)), ..check().link.unwrap() }), ..check() };
+        assert_eq!(decide(&told, &turn(answered, false)), Err(Refusal::AlreadyReturned), "com o erro devolvido, a resposta de antes não volta de novo");
         let mut waiting = asked("[de: pai] faz isso");
         *waiting.last_mut().unwrap() = ev(ChatKind::AssistantMsg, "[coord-interno] espero a neta");
         waiting.extend([flush(), ev(ChatKind::AssistantMsg, "pronto")]);
@@ -2024,6 +2051,8 @@ mod tests {
         use crate::groups::peers::PeerError;
         let no = |sent| match sent { Sent::No(status, _) => status, other => panic!("{other:?}") };
         assert_eq!(remote_sent(Ok(None)), Sent::Yes);
+        assert_eq!(remote_sent(Ok(Some(serde_json::json!({"ok": true, "held": true})))), Sent::Yes, "espera o dono, e abre um turno depois");
+        assert_eq!(remote_sent(Ok(Some(serde_json::json!({"ok": true, "held": true, "notice": true})))), Sent::Held);
         assert_eq!(remote_sent(Err((PeerError::Transport("prazo de leitura".into()), false))), Sent::Maybe, "saiu: talvez entregue");
         assert!(transient(no(remote_sent(Err((PeerError::Transport("recusada".into()), true))))), "nem conectou: repete");
         let busy = PeerError::Refused { status: 409, detail: serde_json::json!({"code": "ocupado"}) };

@@ -186,7 +186,7 @@ async fn routes_sequence() {
         assert_eq!((status as u64, actual), (step["status"].as_u64().unwrap(), common::canon(&step["response"])), "{name}");
         let after = input_hits(&srv.sink,&names);
         let delivered: Vec<&str> = names.iter().zip(before.iter().zip(&after)).filter(|(_, (b, a))| a > b).map(|(n, _)| *n).collect();
-        // O aviso de grupo não abre turno: a tabela diz para quem ele ficou guardado.
+        // O marco de grupo não abre turno: a tabela diz para quem ele ficou guardado.
         if name.starts_with("group_message") {
             assert_eq!(delivered, Vec::<&str>::new(), "{name}: aviso não acorda ninguém");
             let kept: Vec<&str> = names.into_iter().filter(|n| held(&srv, n).len() > held_before[*n]).collect();
@@ -461,8 +461,7 @@ async fn group_notice_reaches_each_outside_pair_once() {
     let (status, body) = call(srv.addr, "POST", "s0/group-message", Some(&json!({"text": "oi"})), OWNER).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["warning"], Value::Null, "{body}");
-    assert_eq!(input_hits(&srv.sink,&["s0", "s1", "s2"]), [0, 0, 0], "o aviso não acorda os daqui");
-    assert_eq!(["s0", "s1", "s2"].map(|name| held(&srv, name)), [vec![], vec!["[grupo: s0] oi".to_owned()], vec![]]);
+    assert_eq!(input_hits(&srv.sink,&["s0", "s1", "s2"]), [0, 1, 0]);
     for (other, session, alias) in [(&ana, "Y", "pc-ana"), (&bia, "W", "pc-bia")] {
         let calls = other.calls();
         assert_eq!(calls.len(), 1, "{alias}: {calls:?}");

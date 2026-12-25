@@ -105,7 +105,7 @@
  },
  {
   "name": "group",
-  "description": "Envia aviso unidirecional de marco para todas as sessões do grupo de pareamento (inclusive em outras máquinas). Envie uma frase direta sem saudação; responda `[grupo: …]` apenas em 1:1 com `send`, nunca com `group`. Marco não acorda ninguém: chega junto da próxima mensagem de cada uma, ou em até 15 min; pergunta ou falha entra na hora. Quem está parado esperando por isso: `send`.",
+  "description": "Envia aviso unidirecional de marco para todas as sessões do grupo de pareamento (inclusive em outras máquinas). Envie uma frase direta sem saudação; responda `[grupo: …]` apenas em 1:1 com `send`, nunca com `group`. Marco do que já foi feito (\"terminei\", \"build verde\") não acorda ninguém: chega junto da próxima mensagem de cada uma, ou em até 15 min; pedido, pergunta, falha ou texto que não se reconheça como marco entra na hora. Quem está parado esperando por isso: `send`.",
   "inputSchema": {
    "properties": {
     "texto": {
