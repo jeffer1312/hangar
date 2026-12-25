@@ -2590,6 +2590,11 @@ Decisão:
   `about:blank` do navegador recém-aberto não é página pronta.
   Teto de 10 s depois da carga no `goto` e de 12 s no `open`. O `Network` liga no nascimento do navegador, porque a espera só conta a
   requisição que viu sair, e com os tamanhos de buffer em 0, para o Chromium não guardar corpos que ninguém lê.
+- **Iframe em outro processo (25/12/2026).** Em 9 aberturas medidas depois do PR #1190, 5 voltaram com a nota da consulta longa, entre elas
+  as 3 de `html_render`, cujo HTML vai num iframe isolado. O Chromium anuncia o documento do iframe na sessão da página e o fim
+  dele só na sessão do iframe, que o app não ouve (Puppeteer e Playwright tratam o mesmo caso). As requisições do quadro
+  deixam de contar no `Page.frameDetached` (`swap` ou `remove`): até ali o iframe segura a espera, e os 500 ms de rede calada
+  recomeçam. Mecanismo lido no código do Chromium, sem reprodução local.
 - **Diferença.** Compara o que se aciona mais títulos e avisos (`alert`, `status`, `dialog`), pelo id do nó na árvore de
   acessibilidade. Avisos vêm primeiro, com teto de 8 por papel e 30 no total. Nó trocado por um igual só é casado
   com a ref antiga quando o par é único: com dois "Excluir" iguais, dizer qual virou qual poderia apagar a linha errada.
