@@ -271,11 +271,11 @@ jobs:
   server-tests:
     needs: areas
     if: needs.areas.outputs.rust_server == 'true' && needs.areas.outputs.pr_checks == 'true'
-    name: server-tests (${{ matrix.parte }}/${{ strategy.job-total }})
+    name: server-tests (${{ matrix.part }}/${{ strategy.job-total }})
     strategy:
       fail-fast: false
       matrix:
-        parte: [0, 1, 2]
+        part: [0, 1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -319,7 +319,7 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
         run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" --read-only
-      - run: python3 -I scripts/rust-pr-tests.py integration ${{ matrix.parte }} ${{ strategy.job-total }}
+      - run: python3 -I scripts/rust-pr-tests.py integration ${{ matrix.part }} ${{ strategy.job-total }}
       - name: Estatísticas do sccache
         if: always() && env.RUSTC_WRAPPER != ''
         run: '"$RUSTC_WRAPPER" --show-stats || true'
