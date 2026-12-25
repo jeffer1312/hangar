@@ -64,7 +64,7 @@ Ao alterar instalação ou empacotamento, consulte a [evidência em instalacao.m
 # Conferência: a do que mudou, uma vez, no fim
 scripts/cargo-pinned check -p <crate>      # crates/; em agente, o hangar-server só uma vez por push e sem --tests (a trava recusa)
 scripts/cargo-pinned check --manifest-path ../desktop-native/Cargo.toml
-npm --prefix frontend run check            # svelte-check + tsc — THIS is the type gate
+npm --prefix frontend run check            # svelte-check + tsrs — THIS is the type gate
 npm run check:app                          # Expo; core ou messages/: `npm run check` na raiz, que cobre os três
 scripts/check-pr-locally --body-file <f>   # antes do gh pr create: as travas de diff do portão e a descrição (--pr N lê pelo gh)
 
