@@ -1,8 +1,8 @@
 //! Contexto e modelo da sessão Claude contra os goldens de decoração e estado.
+use super::{apply_fs, real};
 use crate::common;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
 
 use common::{canon, golden};
 use hangar_runtime::list::context::{self, ContextCache, ReadingInputs};
@@ -21,40 +21,7 @@ impl World {
         Self { root, _tmp: tmp }
     }
 
-    fn real(&self, value: &str) -> String {
-        let root = self.root.to_string_lossy().replace('\\', "/");
-        let san: String =
-            root.trim_end_matches('/').chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        value.replace("⟦ROOT_SAN⟧", &san).replace("⟦ROOT⟧", &root)
-    }
-
-    fn apply_fs(&self, ops: &[Value], wall: f64) {
-        for op in ops {
-            let path = PathBuf::from(self.real(op["path"].as_str().expect("path")));
-            match op["op"].as_str().expect("op") {
-                "mkdir" => std::fs::create_dir_all(&path).expect("mkdir"),
-                "rm" => {
-                    if path.is_dir() {
-                        std::fs::remove_dir_all(&path).expect("rm dir");
-                    } else {
-                        std::fs::remove_file(&path).expect("rm");
-                    }
-                }
-                "write" => {
-                    std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir pai");
-                    std::fs::write(&path, self.real(op["text"].as_str().expect("text"))).expect("write");
-                    set_mtime(&path, op["mtime"].as_f64().unwrap_or(wall));
-                }
-                "touch" => set_mtime(&path, op["mtime"].as_f64().expect("mtime")),
-                other => panic!("op de arquivo desconhecida: {other}"),
-            }
-        }
-    }
-}
-
-fn set_mtime(path: &Path, at: f64) {
-    let file = std::fs::OpenOptions::new().write(true).open(path).expect("abrir para mtime");
-    file.set_modified(UNIX_EPOCH + Duration::from_secs_f64(at)).expect("mtime");
+    fn real(&self, value: &str) -> String { real(value, &self.root) }
 }
 
 fn field<'a>(row: &'a Value, defaults: &'a Value, key: &str) -> &'a Value {
@@ -105,7 +72,7 @@ fn run_context_cases(file: &str) -> usize {
         let mut cache = ContextCache::default();
         for (i, tick) in case["ticks"].as_array().unwrap().iter().enumerate() {
             let wall = tick["at"].as_f64().unwrap();
-            world.apply_fs(tick["fs"].as_array().map(Vec::as_slice).unwrap_or(&[]), wall);
+            apply_fs(&tick["fs"], wall, |s| world.real(s));
             for op in tick["ops"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
                 match op["op"].as_str() {
                     Some("forget") => cache.forget(op["name"].as_str().unwrap()),

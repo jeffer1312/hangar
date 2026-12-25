@@ -1321,11 +1321,7 @@ mod tests {
     async fn a_machine_move_envelope_waits_in_a_marked_record_for_the_first_turn() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        let runtime = RuntimeRegistry::new("fixture".into()).with_codex_environment(
-            crate::accounts::environment::AccountEnvironment::from_map(
-                [("HOME".into(), home.to_string_lossy().into_owned())].into(),
-            ),
-        );
+        let runtime = super::super::tests::fixture_runtime(home);
         let note = "<hangar-handoff-context kind=\"machine_move\" move_id=\"m\">\nnota\n</hangar-handoff-context>";
         let id = runtime
             .deliver_machine_move_envelope("session", AgentProvider::Pi, "key-pi", note.into())
@@ -1345,11 +1341,7 @@ mod tests {
     async fn a_destination_is_only_cleaned_after_the_source_stopped_and_an_unproved_exit_fails() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        let runtime = RuntimeRegistry::new("fixture".into()).with_codex_environment(
-            crate::accounts::environment::AccountEnvironment::from_map(
-                [("HOME".into(), home.to_string_lossy().into_owned())].into(),
-            ),
-        );
+        let runtime = super::super::tests::fixture_runtime(home);
         let key = "11111111111111111111111111111111";
         let origin = json!({"name":"session","provider":"claude","key":key,"cwd":home,"config_dir":home.join(".claude"),
             "session_id":"12345678-1234-4234-8234-123456789abc","jsonl":home.join("original.jsonl"),"headless":false,

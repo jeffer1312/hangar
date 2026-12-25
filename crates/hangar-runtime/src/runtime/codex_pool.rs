@@ -2657,11 +2657,7 @@ mod tests {
         let mut io_a = a.connection.start(1, 32);
         let mut io_b = b.connection.start(1, 32);
 
-        io_a.writer.send(WireFrame {
-            operation_id: "op-a-init".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_a, "op-a-init", 1, "initialize", json!({})).await;
         let resp_a = next_line(&mut io_a.events).await;
         assert_eq!(resp_a["id"], 1);
         assert_eq!(resp_a["result"]["userAgent"], "codex/test");
@@ -2673,11 +2669,7 @@ mod tests {
         }).await.unwrap();
 
         // Segunda sessão envia initialize: recebe o resultado em cache sem ir ao servidor.
-        io_b.writer.send(WireFrame {
-            operation_id: "op-b-init".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_b, "op-b-init", 1, "initialize", json!({})).await;
         let resp_b = next_line(&mut io_b.events).await;
         assert_eq!(resp_b["id"], 1);
         assert_eq!(resp_b["result"]["userAgent"], "codex/test");
@@ -2689,16 +2681,8 @@ mod tests {
         }).await.unwrap();
 
         // Ambas abrem threads independentes com o mesmo `id: 2` do cliente.
-        io_a.writer.send(WireFrame {
-            operation_id: "op-a-start".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {"cwd": "/a"}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
-        io_b.writer.send(WireFrame {
-            operation_id: "op-b-start".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {"cwd": "/b"}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_a, "op-a-start", 2, "thread/start", json!({"cwd": "/a"})).await;
+        send_rpc(&io_b, "op-b-start", 2, "thread/start", json!({"cwd": "/b"})).await;
         let start_a = next_line(&mut io_a.events).await;
         let start_b = next_line(&mut io_b.events).await;
         assert_eq!(start_a["id"], 2);
@@ -2806,17 +2790,9 @@ mod tests {
         let mut io_b = b.connection.start(1, 32);
 
         for (io, tag) in [(&mut io_a, "a"), (&mut io_b, "b")] {
-            io.writer.send(WireFrame {
-                operation_id: format!("{tag}-init"),
-                frame: json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-                ephemeral: false, until: None, guard: None,
-            }).await.unwrap();
+            send_rpc(io, &format!("{tag}-init"), 1, "initialize", json!({})).await;
             let _ = next_line(&mut io.events).await;
-            io.writer.send(WireFrame {
-                operation_id: format!("{tag}-start"),
-                frame: json!({"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {}}),
-                ephemeral: false, until: None, guard: None,
-            }).await.unwrap();
+            send_rpc(io, &format!("{tag}-start"), 2, "thread/start", json!({})).await;
             let _ = next_line(&mut io.events).await;
         }
 
@@ -2899,17 +2875,9 @@ mod tests {
         assert!(rec_path.exists(), "registro do pool gravado no disco");
         let mut io_a = a.connection.start(1, 32);
 
-        io_a.writer.send(WireFrame {
-            operation_id: "init".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_a, "init", 1, "initialize", json!({})).await;
         let _ = next_line(&mut io_a.events).await;
-        io_a.writer.send(WireFrame {
-            operation_id: "start".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_a, "start", 2, "thread/start", json!({})).await;
         let _ = next_line(&mut io_a.events).await;
 
         let exited = pool.inner.slot_exited.notified();
@@ -2975,39 +2943,21 @@ mod tests {
         let cano_key = key.cano_key();
 
         let surviving_pid = 4242u32;
-        backend.alive_pids.lock().unwrap().insert((surviving_pid, cano_key.clone()));
-        let mut cano = Cano {
-            pid: surviving_pid,
-            escuta: format!("mock:{surviving_pid}"),
-            token: "tok".into(),
-            ts: 1.0,
-            versao: 2,
-            extra: Default::default(),
-        };
-        cano.extra.insert(SHARED_POOL_FIELD.into(), json!(cano_key));
-        save_record(&sidecars, &PoolRecord { pool_key: cano_key.clone(), key: key.clone(), cano }).unwrap();
+        surviving_old_pool(&backend, &sidecars, &key, surviving_pid);
 
         *backend.snapshot_template.lock().unwrap() = CanoSnapshot {
-            kind: "cano_snapshot".into(),
-            versao: 2,
-            pid: surviving_pid,
-            init: None,
-            aberto: true,
             pendentes: vec![
                 json!({"id": 10, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thr-a", "command": "ls"}}).to_string(),
                 json!({"id": 11, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thr-b", "command": "pwd"}}).to_string(),
                 json!({"id": 12, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thr-a-sub", "command": "cat"}}).to_string(),
             ],
-            ultimo_result: None,
-            rate_limit: None,
-            stderr_tail: vec![],
-            saiu: None,
             inflight: json!({
                 "codex": {
                     "thr-a": {"turnId": "t-a", "text": "parcial-a"},
                     "thr-b": {"turnId": "t-b", "text": "parcial-b"}
                 }
             }),
+            ..empty_snapshot(surviving_pid)
         };
 
         let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
@@ -3136,27 +3086,15 @@ mod tests {
 
         let a = pool.acquire(test_key(&home), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
         let mut io_a = a.connection.start(1, 32);
-        io_a.writer.send(WireFrame {
-            operation_id: "init".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_a, "init", 1, "initialize", json!({})).await;
         let _ = next_line(&mut io_a.events).await;
-        io_a.writer.send(WireFrame {
-            operation_id: "s1".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_a, "s1", 2, "thread/start", json!({})).await;
         let _ = next_line(&mut io_a.events).await;
         let sub = next_line(&mut io_a.events).await;
         assert_eq!(sub["params"]["thread"]["id"], "thr-1-sub");
 
         // Novo `thread/start` (`/clear`) descarrega tanto a raiz anterior quanto o subagente dela.
-        io_a.writer.send(WireFrame {
-            operation_id: "s2".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 3, "method": "thread/start", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_a, "s2", 3, "thread/start", json!({})).await;
         let started2 = next_line(&mut io_a.events).await;
         assert_eq!(started2["result"]["thread"]["id"], "thr-2");
 
@@ -3179,17 +3117,7 @@ mod tests {
         let cano_key = key.cano_key();
 
         let surviving_pid = 5151u32;
-        backend.alive_pids.lock().unwrap().insert((surviving_pid, cano_key.clone()));
-        let mut cano = Cano {
-            pid: surviving_pid,
-            escuta: format!("mock:{surviving_pid}"),
-            token: "tok".into(),
-            ts: 1.0,
-            versao: 2,
-            extra: Default::default(),
-        };
-        cano.extra.insert(SHARED_POOL_FIELD.into(), json!(cano_key));
-        save_record(&sidecars, &PoolRecord { pool_key: cano_key.clone(), key: key.clone(), cano }).unwrap();
+        surviving_old_pool(&backend, &sidecars, &key, surviving_pid);
 
         let server_task = tokio::spawn(async move {
             let (_pid, stream) = connected_rx.recv().await.unwrap();
@@ -3280,28 +3208,16 @@ mod tests {
 
         let a = pool.acquire(test_key(&home), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
         let mut io_a = a.connection.start(1, 32);
-        io_a.writer.send(WireFrame {
-            operation_id: "init".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_a, "init", 1, "initialize", json!({})).await;
         let _ = next_line(&mut io_a.events).await;
-        io_a.writer.send(WireFrame {
-            operation_id: "start".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_a, "start", 2, "thread/start", json!({})).await;
         let _ = next_line(&mut io_a.events).await;
 
         io_a.stop_preserving_threads().await;
         // Outra requisição de ping confirma que nenhuma `thread/unsubscribe` ficou na fila antes dela.
         let b = pool.acquire(test_key(&home), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
         let mut io_b = b.connection.start(1, 32);
-        io_b.writer.send(WireFrame {
-            operation_id: "start-b".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 1, "method": "thread/start", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_b, "start-b", 1, "thread/start", json!({})).await;
         let _ = next_line(&mut io_b.events).await;
         assert_eq!(unsub_count.load(Ordering::SeqCst), 0, "stop_preserving_threads não deve descarregar threads");
         io_b.stop_preserving_threads().await;
@@ -3419,17 +3335,9 @@ mod tests {
 
         let a = pool.acquire(key.clone(), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
         let mut io_a = a.connection.start(1, 32);
-        io_a.writer.send(WireFrame {
-            operation_id: "init".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_a, "init", 1, "initialize", json!({})).await;
         let _ = next_line(&mut io_a.events).await;
-        io_a.writer.send(WireFrame {
-            operation_id: "start".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_a, "start", 2, "thread/start", json!({})).await;
         let _ = next_line(&mut io_a.events).await;
 
         let err = pool.unsubscribe_threads(&key, &HashSet::from(["thr-err".into()])).await.unwrap_err();
@@ -3484,19 +3392,11 @@ mod tests {
         let mut io_a = a.connection.start(1, 32);
         let mut io_b = b.connection.start(1, 32);
 
-        io_a.writer.send(WireFrame {
-            operation_id: "a-init".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_a, "a-init", 1, "initialize", json!({})).await;
 
         tokio::time::timeout(Duration::from_secs(5), inited_seen_rx).await.unwrap().unwrap();
         // Enquanto `initialized` não recebeu WriteAck, o resultado ainda não foi liberado nem para A nem para B.
-        io_b.writer.send(WireFrame {
-            operation_id: "b-init".into(),
-            frame: json!({"jsonrpc": "2.0", "id": 9, "method": "initialize", "params": {}}),
-            ephemeral: false, until: None, guard: None,
-        }).await.unwrap();
+        send_rpc(&io_b, "b-init", 9, "initialize", json!({})).await;
 
         let _ = release_ack_tx.send(());
         let resp_a = next_line(&mut io_a.events).await;
@@ -3521,32 +3421,13 @@ mod tests {
         let cano_key = key.cano_key();
 
         let surviving_pid = 6161u32;
-        backend.alive_pids.lock().unwrap().insert((surviving_pid, cano_key.clone()));
-        let mut cano = Cano {
-            pid: surviving_pid,
-            escuta: format!("mock:{surviving_pid}"),
-            token: "tok".into(),
-            ts: 1.0,
-            versao: 2,
-            extra: Default::default(),
-        };
-        cano.extra.insert(SHARED_POOL_FIELD.into(), json!(cano_key));
-        save_record(&sidecars, &PoolRecord { pool_key: cano_key.clone(), key: key.clone(), cano }).unwrap();
+        surviving_old_pool(&backend, &sidecars, &key, surviving_pid);
 
         *backend.snapshot_template.lock().unwrap() = CanoSnapshot {
-            kind: "cano_snapshot".into(),
-            versao: 2,
-            pid: surviving_pid,
-            init: None,
-            aberto: true,
             pendentes: vec![
                 json!({"id": 10, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thr-a", "command": "ls"}}).to_string(),
             ],
-            ultimo_result: None,
-            rate_limit: None,
-            stderr_tail: vec![],
-            saiu: None,
-            inflight: json!({}),
+            ..empty_snapshot(surviving_pid)
         };
 
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -3600,17 +3481,7 @@ mod tests {
         let cano_key = key.cano_key();
 
         let surviving_pid = 7171u32;
-        backend.alive_pids.lock().unwrap().insert((surviving_pid, cano_key.clone()));
-        let mut cano = Cano {
-            pid: surviving_pid,
-            escuta: format!("mock:{surviving_pid}"),
-            token: "tok".into(),
-            ts: 1.0,
-            versao: 2,
-            extra: Default::default(),
-        };
-        cano.extra.insert(SHARED_POOL_FIELD.into(), json!(cano_key));
-        save_record(&sidecars, &PoolRecord { pool_key: cano_key.clone(), key: key.clone(), cano }).unwrap();
+        surviving_old_pool(&backend, &sidecars, &key, surviving_pid);
 
         // Grava sidecar no disco para que o slot adotado saiba que `thr-b` pertence a outra sessão ainda religando.
         std::fs::create_dir_all(&sidecars).unwrap();
@@ -3750,19 +3621,7 @@ mod tests {
         let old_cano_key = old_key.cano_key();
         let new_key = PoolKey { env_fingerprint: "fp-b".into(), ..old_key.clone() };
 
-        let surviving_pid = 4343u32;
-        backend.alive_pids.lock().unwrap().insert((surviving_pid, old_cano_key.clone()));
-        let mut cano = Cano {
-            pid: surviving_pid,
-            escuta: format!("mock:{surviving_pid}"),
-            token: "tok".into(),
-            ts: 1.0,
-            versao: 2,
-            extra: Default::default(),
-        };
-        cano.extra.insert(SHARED_POOL_FIELD.into(), json!(old_cano_key));
-        save_record(&sidecars, &PoolRecord { pool_key: old_cano_key.clone(), key: old_key.clone(), cano: cano.clone() }).unwrap();
-        let recorded = serde_json::to_value(&cano).unwrap();
+        let recorded = surviving_old_pool(&backend, &sidecars, &old_key, 4343);
 
         let (unsub_tx, unsub_rx) = oneshot::channel();
         let server_task = tokio::spawn(async move {
@@ -3959,10 +3818,10 @@ mod tests {
         })
     }
 
-    async fn send_rpc(io: &IoTasks, op: &str, id: u64, method: &str) {
+    async fn send_rpc(io: &IoTasks, op: &str, id: u64, method: &str, params: Value) {
         io.writer.send(WireFrame {
             operation_id: op.into(),
-            frame: json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"threadId": "thr-1"}}),
+            frame: json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
             ephemeral: false, until: None, guard: None,
         }).await.unwrap();
     }
@@ -3996,10 +3855,10 @@ mod tests {
         let server = serve_until_silent(stream, |_| false);
         let mut io_a = a.connection.start(1, 32);
         let mut io_b = b.connection.start(1, 32);
-        send_rpc(&io_a, "init", 1, "initialize").await;
+        send_rpc(&io_a, "init", 1, "initialize", json!({"threadId": "thr-1"})).await;
         let _ = next_line(&mut io_a.events).await;
         // O app-server para de responder: o `turn/start` nunca volta.
-        send_rpc(&io_a, "turn", 2, "turn/start").await;
+        send_rpc(&io_a, "turn", 2, "turn/start", json!({"threadId": "thr-1"})).await;
 
         assert_eq!(exit_seen(&mut io_a.events).await, Some(Some(UNRESPONSIVE_EXIT)), "a sessão que esperava viu a saída");
         assert_eq!(exit_seen(&mut io_b.events).await, Some(Some(UNRESPONSIVE_EXIT)), "a outra sessão do mesmo processo também");
@@ -4026,9 +3885,9 @@ mod tests {
         let (_pid, stream) = connected_rx.recv().await.unwrap();
         let server = serve_until_silent(stream, |method| method == "turn/start");
         let mut io_a = a.connection.start(1, 32);
-        send_rpc(&io_a, "init", 1, "initialize").await;
+        send_rpc(&io_a, "init", 1, "initialize", json!({"threadId": "thr-1"})).await;
         let _ = next_line(&mut io_a.events).await;
-        send_rpc(&io_a, "turn", 2, "turn/start").await;
+        send_rpc(&io_a, "turn", 2, "turn/start", json!({"threadId": "thr-1"})).await;
         let _ = next_line(&mut io_a.events).await;
 
         // O turno segue calado por muito mais que o prazo, sem pedido nenhum esperando resposta.
@@ -4073,9 +3932,9 @@ mod tests {
             }
         });
         let mut io_a = a.connection.start(1, 32);
-        send_rpc(&io_a, "init", 1, "initialize").await;
+        send_rpc(&io_a, "init", 1, "initialize", json!({"threadId": "thr-1"})).await;
         let _ = next_line(&mut io_a.events).await;
-        send_rpc(&io_a, "slow", 2, "thread/read").await;
+        send_rpc(&io_a, "slow", 2, "thread/read", json!({"threadId": "thr-1"})).await;
 
         assert_eq!(exit_seen(&mut io_a.events).await, None, "processo que ainda fala não é derrubado");
         assert_eq!(backend.kills.load(Ordering::SeqCst), 0);

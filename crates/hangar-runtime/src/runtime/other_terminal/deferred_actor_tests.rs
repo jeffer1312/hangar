@@ -1,50 +1,16 @@
 use super::*;
-struct BusyIo;
-impl OtherIo for BusyIo {
-    fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
-        Box::pin(async { Ok(true) })
-    }
-    fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
-        Box::pin(async {
-            Ok(OtherFrame::from_styled(
-                "────────────────────────────────\nrascunho\n────────────────────────────────\n"
-                    .into(),
-            ))
-        })
-    }
-    fn write<'a>(
-        &'a self,
-        _: &'a OtherTarget,
-        _: &'a str,
-        _: bool,
-        _: Option<&'a OtherWriteGuard>,
-    ) -> BoxFuture<'a, Result<(), RuntimeError>> {
-        Box::pin(async { panic!("rascunho ocupado não autoriza escrita") })
-    }
-    fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
-        Box::pin(async { Ok(None) })
-    }
-    fn release<'a>(&'a self) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
-    }
-}
-#[tokio::test]
-async fn other_deferred_actor_reports_thresholds_from_real_drains() {
-    let root = tempfile::tempdir().unwrap();
-    let diary = tempfile::tempdir().unwrap();
-    let diag = crate::diag::DiagClient::new()
-        .with_diary(Some(diary.path().to_owned()));
-    let registry = Arc::new(
-        super::super::gateway::RuntimeRegistry::new("test".into())
-        .with_diagnostics(diag.clone()),
-    );
+fn target_with_queue(
+    root: &std::path::Path,
+    provider: hangar_transcript::Provider,
+    transcript: &str,
+) -> (OtherTarget, QueueActor) {
     let mut target = tests::target();
-    target.provider = hangar_transcript::Provider::Kimi;
-    target.transcript = root.path().join("conversation.jsonl");
+    target.provider = provider;
+    target.transcript = root.join(transcript);
     std::fs::write(&target.transcript, b"").unwrap();
-    target.state_path = root.path().join("state.json");
-    target.lease_path = root.path().join("state.lock");
-    target.projection_dir = root.path().join("queue");
+    target.state_path = root.join("state.json");
+    target.lease_path = root.join("state.lock");
+    target.projection_dir = root.join("queue");
     let store = super::super::queue::Store::open(
         &target.state_path,
         &target.projection_dir,
@@ -55,24 +21,46 @@ async fn other_deferred_actor_reports_thresholds_from_real_drains() {
         store,
         super::super::queue::acquire_lease(&target.lease_path).unwrap(),
     );
-    let mut options = OtherOptions::new(
-        crate::terminal_control::TerminalPool::new(),
-        crate::provider_models::inbox::Store::new(),
-        Arc::new(crate::list::procs::SystemProcs::default()),
-        Arc::new(crate::interactions::InteractionStore::default()),
-    );
-    options.registry = Some(Arc::downgrade(&registry));
-    options.io_override = Some(Arc::new(BusyIo));
+    (target, queue)
+}
+
+/// Sobe o ator com `io` e espera o primeiro quadro; o tick longo deixa só o teste mover a fila.
+async fn start_actor(
+    root: &std::path::Path,
+    provider: hangar_transcript::Provider,
+    transcript: &str,
+    io: &Arc<PaneIo>,
+    registry: Option<&Arc<super::super::gateway::RuntimeRegistry>>,
+) -> OtherHandle {
+    let (target, queue) = target_with_queue(root, provider, transcript);
+    let mut options = tests::options();
+    options.registry = registry.map(Arc::downgrade);
+    options.io_override = Some(io.clone());
     options.tick = Duration::from_secs(3600);
     let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
     let mut frames = handle.last_frame();
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         while frames.borrow().is_none() {
             frames.changed().await.unwrap();
         }
     })
     .await
     .unwrap();
+    handle
+}
+
+#[tokio::test]
+async fn other_deferred_actor_reports_thresholds_from_real_drains() {
+    let root = tempfile::tempdir().unwrap();
+    let diary = tempfile::tempdir().unwrap();
+    let diag = crate::diag::DiagClient::new()
+        .with_diary(Some(diary.path().to_owned()));
+    let registry = Arc::new(
+        super::super::gateway::RuntimeRegistry::new("test".into())
+        .with_diagnostics(diag.clone()),
+    );
+    let io = Arc::new(PaneIo::new("────────────────────────────────\nrascunho\n────────────────────────────────\n", false));
+    let handle = start_actor(root.path(), hangar_transcript::Provider::Kimi, "conversation.jsonl", &io, Some(&registry)).await;
     handle
         .queue(
             "append".into(),
@@ -90,6 +78,7 @@ async fn other_deferred_actor_reports_thresholds_from_real_drains() {
         handle.drain().await.unwrap();
     }
     handle.stop().await.unwrap();
+    assert!(io.keys().is_empty(), "rascunho ocupado não autoriza escrita");
     diag.flush().await;
     let rows = crate::diag::test_support::rows(diary.path());
     let mut counts: Vec<_> = rows
@@ -104,20 +93,8 @@ async fn other_deferred_actor_reports_thresholds_from_real_drains() {
 #[tokio::test]
 async fn idle_kimi_only_writes_the_queue_when_an_entry_is_overdue() {
     let root = tempfile::tempdir().unwrap();
-    let mut target = tests::target();
-    target.provider = hangar_transcript::Provider::Kimi;
-    target.transcript = root.path().join("conversation.jsonl");
-    std::fs::write(&target.transcript, b"").unwrap();
-    let store = super::super::queue::Store::open(
-        &root.path().join("state.json"),
-        &root.path().join("queue"),
-        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
-    )
-    .unwrap();
-    let queue = Arc::new(QueueActor::start(
-        store,
-        super::super::queue::acquire_lease(&root.path().join("state.lock")).unwrap(),
-    ));
+    let (target, queue) = target_with_queue(root.path(), hangar_transcript::Provider::Kimi, "conversation.jsonl");
+    let queue = Arc::new(queue);
     let receipt = Arc::new(std::sync::Mutex::new(super::super::receipt::ReceiptIndex::new(
         target.provider.as_str(),
         &target.binding.conversation,
@@ -152,19 +129,8 @@ async fn idle_kimi_only_writes_the_queue_when_an_entry_is_overdue() {
 #[tokio::test]
 async fn confirm_republishes_the_snapshot_only_when_the_queue_changed() {
     let root = tempfile::tempdir().unwrap();
-    let mut target = tests::target();
-    target.transcript = root.path().join("conversation.jsonl");
-    std::fs::write(&target.transcript, b"").unwrap();
-    let store = super::super::queue::Store::open(
-        &root.path().join("state.json"),
-        &root.path().join("queue"),
-        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
-    )
-    .unwrap();
-    let queue = Arc::new(QueueActor::start(
-        store,
-        super::super::queue::acquire_lease(&root.path().join("state.lock")).unwrap(),
-    ));
+    let (target, queue) = target_with_queue(root.path(), hangar_transcript::Provider::Pi, "conversation.jsonl");
+    let queue = Arc::new(queue);
     let receipt = Arc::new(std::sync::Mutex::new(super::super::receipt::ReceiptIndex::new(
         target.provider.as_str(),
         &target.binding.conversation,
@@ -192,82 +158,13 @@ async fn confirm_republishes_the_snapshot_only_when_the_queue_changed() {
     assert_eq!(seen.borrow_and_update()["queue"][0]["id"], "entry");
 }
 
-struct IdleNoWriteIo {
-    writes: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl OtherIo for IdleNoWriteIo {
-    fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
-        Box::pin(async { Ok(true) })
-    }
-    fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
-        Box::pin(async {
-            Ok(OtherFrame::from_styled(
-                "────────────────────────────────\n❯ \n────────────────────────────────\n".into(),
-            ))
-        })
-    }
-    fn write<'a>(
-        &'a self,
-        _: &'a OtherTarget,
-        _: &'a str,
-        _: bool,
-        _: Option<&'a OtherWriteGuard>,
-    ) -> BoxFuture<'a, Result<(), RuntimeError>> {
-        self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(async { Ok(()) })
-    }
-    fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
-        Box::pin(async { Ok(None) })
-    }
-    fn release<'a>(&'a self) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
-    }
-}
-
 #[tokio::test]
 async fn other_terminal_respects_queue_held_for_drain_input_and_steer() {
     let root = tempfile::tempdir().unwrap();
     let registry = Arc::new(super::super::gateway::RuntimeRegistry::new("test".into()));
-    let mut target = tests::target();
-    target.provider = hangar_transcript::Provider::Kimi;
-    target.transcript = root.path().join("conversation.jsonl");
-    std::fs::write(&target.transcript, b"").unwrap();
-    target.state_path = root.path().join("state.json");
-    target.lease_path = root.path().join("state.lock");
-    target.projection_dir = root.path().join("queue");
-    let store = super::super::queue::Store::open(
-        &target.state_path,
-        &target.projection_dir,
-        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
-    )
-    .unwrap();
-    let queue = QueueActor::start(
-        store,
-        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
-    );
-    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut options = OtherOptions::new(
-        crate::terminal_control::TerminalPool::new(),
-        crate::provider_models::inbox::Store::new(),
-        Arc::new(crate::list::procs::SystemProcs::default()),
-        Arc::new(crate::interactions::InteractionStore::default()),
-    );
-    options.registry = Some(Arc::downgrade(&registry));
-    options.io_override = Some(Arc::new(IdleNoWriteIo { writes: writes.clone() }));
-    options.tick = Duration::from_secs(3600);
-    let name = target.name.clone();
-    registry.hold_limit_for_test(&name);
-
-    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
-    let mut frames = handle.last_frame();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while frames.borrow().is_none() {
-            frames.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
+    registry.hold_limit_for_test(&tests::target().name);
+    let io = Arc::new(PaneIo::new("────────────────────────────────\n❯ \n────────────────────────────────\n", false));
+    let handle = start_actor(root.path(), hangar_transcript::Provider::Kimi, "conversation.jsonl", &io, Some(&registry)).await;
 
     // Input com queue_held ativo deve enfileirar e devolver Deferred("queue_held"), sem escrever no terminal.
     let reply = handle
@@ -280,7 +177,7 @@ async fn other_terminal_respects_queue_held_for_drain_input_and_steer() {
         .unwrap();
     assert_eq!(reply.disposition, Disposition::Deferred, "input com queue_held deve ser adiado");
     assert_eq!(reply.payload["code"], "queue_held");
-    assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0, "não pode escrever no terminal com queue_held");
+    assert!(io.keys().is_empty(), "não pode escrever no terminal com queue_held");
 
     // Comando de barra não tem linha na fila: com a retenção, também não chega ao terminal de origem.
     let slash = handle
@@ -289,11 +186,11 @@ async fn other_terminal_respects_queue_held_for_drain_input_and_steer() {
         .unwrap();
     assert_eq!(slash.disposition, Disposition::Deferred, "comando de barra com queue_held deve ser adiado");
     assert_eq!(slash.payload["code"], "queue_held");
-    assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0, "comando de barra não pode escrever com queue_held");
+    assert!(io.keys().is_empty(), "comando de barra não pode escrever com queue_held");
 
     // Drain explícito também não pode drenar enquanto queue_held estiver ativo.
     let _ = handle.drain().await;
-    assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0, "drain não pode drenar com queue_held");
+    assert!(io.keys().is_empty(), "drain não pode drenar com queue_held");
 
     // Steer* deve ser recusado enquanto queue_held estiver ativo.
     for kind in ["steer_queue", "steer_entry", "steer_first"] {
@@ -308,36 +205,6 @@ async fn other_terminal_respects_queue_held_for_drain_input_and_steer() {
     drop(handle);
 }
 
-struct AgyQuestionIo;
-impl OtherIo for AgyQuestionIo {
-    fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
-        Box::pin(async { Ok(true) })
-    }
-    fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
-        Box::pin(async {
-            Ok(OtherFrame::from_styled(
-                "Question\n────────────────────────────────\nQual erro específico está aparecendo?\n> 1. Erro de rede\n  2. Outro\n↑/↓ Navigate · Enter Select\n"
-                    .into(),
-            ))
-        })
-    }
-    fn write<'a>(
-        &'a self,
-        _: &'a OtherTarget,
-        _: &'a str,
-        _: bool,
-        _: Option<&'a OtherWriteGuard>,
-    ) -> BoxFuture<'a, Result<(), RuntimeError>> {
-        Box::pin(async { panic!("pergunta aberta no agy não autoriza escrita") })
-    }
-    fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
-        Box::pin(async { Ok(None) })
-    }
-    fn release<'a>(&'a self) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
-    }
-}
-
 #[tokio::test]
 async fn agy_open_question_defers_without_claiming_or_churning_queue() {
     let root = tempfile::tempdir().unwrap();
@@ -347,42 +214,12 @@ async fn agy_open_question_defers_without_claiming_or_churning_queue() {
         super::super::gateway::RuntimeRegistry::new("test".into())
             .with_diagnostics(diag.clone()),
     );
-    let mut target = tests::target();
-    target.provider = hangar_transcript::Provider::Antigravity;
-    target.transcript = root.path().join("conversation.jsonl");
-    std::fs::write(&target.transcript, b"").unwrap();
-    target.state_path = root.path().join("state.json");
-    target.lease_path = root.path().join("state.lock");
-    target.projection_dir = root.path().join("queue");
-    let store = super::super::queue::Store::open(
-        &target.state_path,
-        &target.projection_dir,
-        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
-    )
-    .unwrap();
-    let queue = QueueActor::start(
-        store,
-        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
-    );
-    let mut options = OtherOptions::new(
-        crate::terminal_control::TerminalPool::new(),
-        crate::provider_models::inbox::Store::new(),
-        Arc::new(crate::list::procs::SystemProcs::default()),
-        Arc::new(crate::interactions::InteractionStore::default()),
-    );
-    options.registry = Some(Arc::downgrade(&registry));
-    options.io_override = Some(Arc::new(AgyQuestionIo));
-    options.tick = Duration::from_secs(3600);
-    let state_path = target.state_path.clone();
-    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
-    let mut frames = handle.last_frame();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while frames.borrow().is_none() {
-            frames.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
+    let io = Arc::new(PaneIo::new(
+        "Question\n────────────────────────────────\nQual erro específico está aparecendo?\n> 1. Erro de rede\n  2. Outro\n↑/↓ Navigate · Enter Select\n",
+        false,
+    ));
+    let state_path = root.path().join("state.json");
+    let handle = start_actor(root.path(), hangar_transcript::Provider::Antigravity, "conversation.jsonl", &io, Some(&registry)).await;
 
     handle
         .queue(
@@ -426,6 +263,7 @@ async fn agy_open_question_defers_without_claiming_or_churning_queue() {
     assert_eq!(snap["queue"][0]["delivered"], false);
 
     handle.stop().await.unwrap();
+    assert!(io.keys().is_empty(), "pergunta aberta no agy não autoriza escrita");
     diag.flush().await;
     let rows = crate::diag::test_support::rows(diary.path());
     let counts: Vec<_> = rows
@@ -460,16 +298,13 @@ const AGY_IDLE_PANE: &str = concat!(
     "? for shortcuts                          auto · Gemini 4 Neon · high\n",
 );
 
-struct AgyFeedbackIo {
+struct PaneIo {
     dismiss_on_escape: bool,
     state: std::sync::Mutex<String>,
     keys: std::sync::Mutex<Vec<String>>,
 }
-impl AgyFeedbackIo {
-    fn new(dismiss_on_escape: bool) -> Self {
-        Self::with_pane(AGY_FEEDBACK_PANE, dismiss_on_escape)
-    }
-    fn with_pane(pane: &str, dismiss_on_escape: bool) -> Self {
+impl PaneIo {
+    fn new(pane: &str, dismiss_on_escape: bool) -> Self {
         Self {
             dismiss_on_escape,
             state: std::sync::Mutex::new(pane.into()),
@@ -480,7 +315,7 @@ impl AgyFeedbackIo {
         self.keys.lock().unwrap().clone()
     }
 }
-impl OtherIo for AgyFeedbackIo {
+impl OtherIo for PaneIo {
     fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
         Box::pin(async { Ok(true) })
     }
@@ -517,41 +352,8 @@ impl OtherIo for AgyFeedbackIo {
 #[tokio::test]
 async fn agy_feedback_survey_is_auto_dismissed_and_unblocks_sending() {
     let root = tempfile::tempdir().unwrap();
-    let mut target = tests::target();
-    target.provider = hangar_transcript::Provider::Antigravity;
-    target.transcript = root.path().join("transcript_full.jsonl");
-    std::fs::write(&target.transcript, b"").unwrap();
-    target.state_path = root.path().join("state.json");
-    target.lease_path = root.path().join("state.lock");
-    target.projection_dir = root.path().join("queue");
-    let store = super::super::queue::Store::open(
-        &target.state_path,
-        &target.projection_dir,
-        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
-    )
-    .unwrap();
-    let queue = QueueActor::start(
-        store,
-        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
-    );
-    let io = Arc::new(AgyFeedbackIo::new(true));
-    let mut options = OtherOptions::new(
-        crate::terminal_control::TerminalPool::new(),
-        crate::provider_models::inbox::Store::new(),
-        Arc::new(crate::list::procs::SystemProcs::default()),
-        Arc::new(crate::interactions::InteractionStore::default()),
-    );
-    options.io_override = Some(io.clone());
-    options.tick = Duration::from_secs(3600);
-    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
-    let mut frames = handle.last_frame();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while frames.borrow().is_none() {
-            frames.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
+    let io = Arc::new(PaneIo::new(AGY_FEEDBACK_PANE, true));
+    let handle = start_actor(root.path(), hangar_transcript::Provider::Antigravity, "transcript_full.jsonl", &io, None).await;
 
     let snap = handle.snapshot().await.unwrap();
     assert_eq!(snap["view"]["public_state"]["state"], "idle");
@@ -569,41 +371,8 @@ async fn agy_feedback_survey_is_auto_dismissed_and_unblocks_sending() {
 #[tokio::test]
 async fn agy_feedback_survey_falls_back_to_menu_after_exhausting_dismiss_attempts() {
     let root = tempfile::tempdir().unwrap();
-    let mut target = tests::target();
-    target.provider = hangar_transcript::Provider::Antigravity;
-    target.transcript = root.path().join("transcript_full.jsonl");
-    std::fs::write(&target.transcript, b"").unwrap();
-    target.state_path = root.path().join("state.json");
-    target.lease_path = root.path().join("state.lock");
-    target.projection_dir = root.path().join("queue");
-    let store = super::super::queue::Store::open(
-        &target.state_path,
-        &target.projection_dir,
-        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
-    )
-    .unwrap();
-    let queue = QueueActor::start(
-        store,
-        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
-    );
-    let io = Arc::new(AgyFeedbackIo::new(false));
-    let mut options = OtherOptions::new(
-        crate::terminal_control::TerminalPool::new(),
-        crate::provider_models::inbox::Store::new(),
-        Arc::new(crate::list::procs::SystemProcs::default()),
-        Arc::new(crate::interactions::InteractionStore::default()),
-    );
-    options.io_override = Some(io.clone());
-    options.tick = Duration::from_secs(3600);
-    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
-    let mut frames = handle.last_frame();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while frames.borrow().is_none() {
-            frames.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
+    let io = Arc::new(PaneIo::new(AGY_FEEDBACK_PANE, false));
+    let handle = start_actor(root.path(), hangar_transcript::Provider::Antigravity, "transcript_full.jsonl", &io, None).await;
 
     // 1ª tentativa no tick falhou: expõe o menu de fallback em awaiting_input.
     let snap = handle.snapshot().await.unwrap();
@@ -633,44 +402,9 @@ async fn agy_feedback_survey_falls_back_to_menu_after_exhausting_dismiss_attempt
 async fn agy_feedback_survey_does_not_send_escape_while_queue_held() {
     let root = tempfile::tempdir().unwrap();
     let registry = Arc::new(super::super::gateway::RuntimeRegistry::new("test".into()));
-    let mut target = tests::target();
-    target.provider = hangar_transcript::Provider::Antigravity;
-    target.transcript = root.path().join("transcript_full.jsonl");
-    std::fs::write(&target.transcript, b"").unwrap();
-    target.state_path = root.path().join("state.json");
-    target.lease_path = root.path().join("state.lock");
-    target.projection_dir = root.path().join("queue");
-    let store = super::super::queue::Store::open(
-        &target.state_path,
-        &target.projection_dir,
-        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
-    )
-    .unwrap();
-    let queue = QueueActor::start(
-        store,
-        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
-    );
-    let io = Arc::new(AgyFeedbackIo::new(true));
-    let mut options = OtherOptions::new(
-        crate::terminal_control::TerminalPool::new(),
-        crate::provider_models::inbox::Store::new(),
-        Arc::new(crate::list::procs::SystemProcs::default()),
-        Arc::new(crate::interactions::InteractionStore::default()),
-    );
-    options.registry = Some(Arc::downgrade(&registry));
-    options.io_override = Some(io.clone());
-    options.tick = Duration::from_secs(3600);
-    registry.hold_limit_for_test(&target.name);
-
-    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
-    let mut frames = handle.last_frame();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while frames.borrow().is_none() {
-            frames.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
+    registry.hold_limit_for_test(&tests::target().name);
+    let io = Arc::new(PaneIo::new(AGY_FEEDBACK_PANE, true));
+    let handle = start_actor(root.path(), hangar_transcript::Provider::Antigravity, "transcript_full.jsonl", &io, Some(&registry)).await;
 
     let reply = handle
         .control("op-held".into(), "input".into(), json!({"text": "retida"}))
@@ -685,41 +419,8 @@ async fn agy_feedback_survey_does_not_send_escape_while_queue_held() {
 #[tokio::test]
 async fn agy_inline_feedback_survey_is_auto_dismissed_and_unblocks_sending() {
     let root = tempfile::tempdir().unwrap();
-    let mut target = tests::target();
-    target.provider = hangar_transcript::Provider::Antigravity;
-    target.transcript = root.path().join("transcript_full.jsonl");
-    std::fs::write(&target.transcript, b"").unwrap();
-    target.state_path = root.path().join("state.json");
-    target.lease_path = root.path().join("state.lock");
-    target.projection_dir = root.path().join("queue");
-    let store = super::super::queue::Store::open(
-        &target.state_path,
-        &target.projection_dir,
-        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
-    )
-    .unwrap();
-    let queue = QueueActor::start(
-        store,
-        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
-    );
-    let io = Arc::new(AgyFeedbackIo::with_pane(AGY_INLINE_FEEDBACK_PANE, true));
-    let mut options = OtherOptions::new(
-        crate::terminal_control::TerminalPool::new(),
-        crate::provider_models::inbox::Store::new(),
-        Arc::new(crate::list::procs::SystemProcs::default()),
-        Arc::new(crate::interactions::InteractionStore::default()),
-    );
-    options.io_override = Some(io.clone());
-    options.tick = Duration::from_secs(3600);
-    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
-    let mut frames = handle.last_frame();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while frames.borrow().is_none() {
-            frames.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
+    let io = Arc::new(PaneIo::new(AGY_INLINE_FEEDBACK_PANE, true));
+    let handle = start_actor(root.path(), hangar_transcript::Provider::Antigravity, "transcript_full.jsonl", &io, None).await;
 
     let snap = handle.snapshot().await.unwrap();
     assert_eq!(snap["view"]["public_state"]["state"], "idle");
@@ -737,45 +438,12 @@ async fn agy_inline_feedback_survey_is_auto_dismissed_and_unblocks_sending() {
 #[tokio::test]
 async fn agy_inline_feedback_survey_blocks_typing_when_dismiss_fails() {
     let root = tempfile::tempdir().unwrap();
-    let mut target = tests::target();
-    target.provider = hangar_transcript::Provider::Antigravity;
-    target.transcript = root.path().join("transcript_full.jsonl");
-    std::fs::write(&target.transcript, b"").unwrap();
-    target.state_path = root.path().join("state.json");
-    target.lease_path = root.path().join("state.lock");
-    target.projection_dir = root.path().join("queue");
-    let store = super::super::queue::Store::open(
-        &target.state_path,
-        &target.projection_dir,
-        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
-    )
-    .unwrap();
-    let queue = QueueActor::start(
-        store,
-        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
-    );
     // Mesmo com régua no histórico acima, a pesquisa inline bloqueia digitação se Escape falhar.
     let pane_with_rule_above = format!(
         "────────────────────────────────────────────────────────────\n{AGY_INLINE_FEEDBACK_PANE}"
     );
-    let io = Arc::new(AgyFeedbackIo::with_pane(&pane_with_rule_above, false));
-    let mut options = OtherOptions::new(
-        crate::terminal_control::TerminalPool::new(),
-        crate::provider_models::inbox::Store::new(),
-        Arc::new(crate::list::procs::SystemProcs::default()),
-        Arc::new(crate::interactions::InteractionStore::default()),
-    );
-    options.io_override = Some(io.clone());
-    options.tick = Duration::from_secs(3600);
-    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
-    let mut frames = handle.last_frame();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while frames.borrow().is_none() {
-            frames.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
+    let io = Arc::new(PaneIo::new(&pane_with_rule_above, false));
+    let handle = start_actor(root.path(), hangar_transcript::Provider::Antigravity, "transcript_full.jsonl", &io, None).await;
 
     let snap = handle.snapshot().await.unwrap();
     assert_eq!(snap["view"]["public_state"]["state"], "awaiting_input");
