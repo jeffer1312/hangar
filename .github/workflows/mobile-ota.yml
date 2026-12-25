@@ -39,12 +39,17 @@ jobs:
         working-directory: mobile
         run: npm run i18n:compile
       # O Metro guarda cada módulo já transformado, com o conteúdo do arquivo na chave: só o que mudou é refeito. O que
-      # ele não vê (versão dos plugins do Babel, configuração) está na chave daqui, sem restore-keys de propósito.
+      # ele não vê (versão dos plugins do Babel, configuração) está no hash daqui, que o restore-keys também exige. A
+      # semana regrava o cache, senão cada arquivo editado depois da primeira gravação seria refeito em toda OTA.
+      - if: ${{ env.EXPO_TOKEN != '' }}
+        id: semana
+        run: echo "valor=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
       - if: ${{ env.EXPO_TOKEN != '' }}
         uses: actions/cache@v4
         with:
           path: /tmp/metro-cache
-          key: metro-${{ runner.os }}-${{ hashFiles('.node-version', 'package-lock.json', 'mobile/package.json', 'mobile/app.json', 'mobile/babel.config.js', 'mobile/metro.config.js') }}
+          key: metro-v1-${{ runner.os }}-${{ hashFiles('.node-version', 'package-lock.json', 'mobile/app.json', 'mobile/babel.config.js', 'mobile/metro.config.js') }}-${{ steps.semana.outputs.valor }}
+          restore-keys: metro-v1-${{ runner.os }}-${{ hashFiles('.node-version', 'package-lock.json', 'mobile/app.json', 'mobile/babel.config.js', 'mobile/metro.config.js') }}-
       - if: ${{ env.EXPO_TOKEN != '' }}
         working-directory: mobile
         env:
