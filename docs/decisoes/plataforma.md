@@ -331,6 +331,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Claude é gravado só pelo Rust, sob a trava `<nome>.lock`; leitura de sidecar passa por
   `hangar_core::fs::read_replaced`, que no Windows espera a troca em andamento. Evidência em
   [plataforma.md](#o-python-fora-do-arquivo-de-estado-da-fila).
+- **Índice de transferência se lê por `hangar_conversation_transfer::read_index`, não por `read_replaced`.** Quase
+  nenhuma conversa tem um, e o `read_replaced` espera 50 ms por arquivo ausente no Windows. Só o `Store` troca os
+  índices `native`, `thread` e `life`, sob a trava que essa leitura respeita; o `session` também muda ao renomear a
+  sessão e segue no `read_replaced`. [Medição](#arquivo-sem-espera-por-índice-ausente-no-windows-25122026).
 - **O lote de preparo e despacho da fila grava sem fsync.** `Prepare`, `BindDispatch` e `BeginDispatch`
   saem numa transação SQLite em `synchronous = NORMAL` antes dos bytes irem ao agente; `FULL` fica para
   `flush_slot`, o fechamento do WAL e a migração (barreira antes de apagar os arquivos legados). Risco aceito:
@@ -1669,6 +1673,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Arquivo sem espera por índice ausente no Windows (25/12/2026)
+
+O Arquivo procura, para cada conversa, o índice que diz se ela veio de uma transferência. O `read_replaced` trata
+arquivo ausente como troca em andamento e espera 50 ms no Windows: uma vez por conversa do Claude e duas por
+conversa do Codex. Medido no mesmo runner `windows-latest` (run 51814202081), 200 consultas a índice ausente levavam
+10,2 s e passaram a 3,3 ms; no Linux, 0,5 ms antes e depois. A medição é da consulta, não da rota inteira. A trava vale
+dentro do processo, o que basta porque só o servidor grava esses índices.
 
 ## Duelo de layout é rodada às cegas e sem nota (23/12/2026)
 

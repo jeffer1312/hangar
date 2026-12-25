@@ -966,19 +966,28 @@ mod tests {
     }
 
     #[test]
-    fn index_never_looks_missing_while_it_is_replaced() {
+    fn index_reader_waits_for_the_swap_in_progress() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().join("transfers"));
-        store.append_index("native", "conversa", "00000000-0000-4000-8000-000000000000").unwrap();
+        let id = "66666666-6666-4666-8666-666666666666";
+        store.append_index("native", "conversa", id).unwrap();
+        let path = store.index_path("native", "conversa");
+        let aside = path.with_extension("aside");
+        let (started, reading) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
-            let writer = scope.spawn(|| for n in 1..200 {
-                store.append_index("native", "conversa", &format!("00000000-0000-4000-8000-{n:012}")).unwrap();
+            let swap = INDEX_SWAP.write().unwrap_or_else(PoisonError::into_inner);
+            std::fs::rename(&path, &aside).unwrap();
+            let reader = scope.spawn(|| {
+                started.send(()).unwrap();
+                store.index_ids("native", "conversa").unwrap()
             });
-            while !writer.is_finished() {
-                assert!(!store.index_ids("native", "conversa").unwrap().is_empty());
-            }
+            reading.recv().unwrap();
+            // Dá a vez ao leitor: sem a trava, ele acharia o índice ausente aqui.
+            for _ in 0..10_000 { std::thread::yield_now(); }
+            std::fs::rename(&aside, &path).unwrap();
+            drop(swap);
+            assert_eq!(reader.join().unwrap(), [id]);
         });
-        assert_eq!(store.index_ids("native", "conversa").unwrap().len(), 200);
     }
 
     #[test]
