@@ -139,6 +139,62 @@ describe('filesStore', () => {
     expect(api.use.getState().conteudo?.digest).toBe('d-old');
   });
 
+  describe('texto não salvo', () => {
+    const lido = (path: string, text: string, digest: string) => ({ path, text, size: text.length, truncated: false, digest });
+
+    it('sobrevive a outro arquivo e à folha fechada', async () => {
+      vi.mocked(core.readFile).mockImplementation(async (_sessao, path) => lido(path, 'old', 'd1'));
+      const api = apis();
+      api.retain();
+      await api.abrir('a.txt');
+      api.setDraft('a.txt', 'meu texto');
+      await api.abrir('b.txt');
+      api.release();
+      expect(api.use.getState().drafts.get('a.txt')?.text).toBe('meu texto');
+      expect(api.use.getState().drafts.has('b.txt')).toBe(false);
+    });
+
+    it('grava sobre a versão em que a edição começou, para o conflito aparecer', async () => {
+      vi.mocked(core.readFile).mockResolvedValue(lido('a.txt', 'old', 'd1'));
+      const api = apis();
+      await api.abrir('a.txt');
+      api.setDraft('a.txt', 'meu texto');
+      vi.mocked(core.readFile).mockResolvedValue(lido('a.txt', 'do agente', 'd2'));
+      await api.abrir('a.txt');
+      vi.mocked(core.writeFile).mockRejectedValue(new Error('409: erro_arq_mudou_no_disco'));
+      expect(await api.salvar('a.txt', 'meu texto')).toBe('erro_arq_mudou_no_disco');
+      expect(core.writeFile).toHaveBeenCalledWith(sessao, 'a.txt', 'meu texto', 'd1', srv1);
+      expect(api.use.getState().drafts.get('a.txt')?.text).toBe('meu texto');
+    });
+
+    it('some ao gravar, ao descartar e ao voltar ao texto original', async () => {
+      vi.mocked(core.readFile).mockResolvedValue(lido('a.txt', 'old', 'd1'));
+      vi.mocked(core.writeFile).mockResolvedValue({ path: 'a.txt', size: 3, digest: 'd2' });
+      const api = apis();
+      await api.abrir('a.txt');
+      for (const encerrar of [() => api.setDraft('a.txt', 'old'), () => api.setDraft('a.txt', null), () => api.salvar('a.txt', 'new')]) {
+        api.setDraft('a.txt', 'new');
+        expect(api.use.getState().drafts.has('a.txt')).toBe(true);
+        await encerrar();
+        expect(api.use.getState().drafts.has('a.txt')).toBe(false);
+      }
+    });
+
+    it('o que foi digitado durante a gravação continua por salvar, sobre a versão gravada', async () => {
+      vi.mocked(core.readFile).mockResolvedValue(lido('a.txt', 'old', 'd1'));
+      const write = Promise.withResolvers<{ path: string; size: number; digest: string }>();
+      vi.mocked(core.writeFile).mockReturnValue(write.promise);
+      const api = apis();
+      await api.abrir('a.txt');
+      api.setDraft('a.txt', 'new');
+      const pending = api.salvar('a.txt', 'new');
+      api.setDraft('a.txt', 'new e mais');
+      write.resolve({ path: 'a.txt', size: 3, digest: 'd2' });
+      expect(await pending).toBeNull();
+      expect(api.use.getState().drafts.get('a.txt')).toEqual({ text: 'new e mais', digest: 'd2' });
+    });
+  });
+
   it('lê e grava no servidor da sessão, não no primeiro da lista', async () => {
     vi.mocked(core.readFile).mockResolvedValue({ path: 'a.txt', text: 'x', size: 1, truncated: false, digest: 'd' } as never);
     const api = apis();

@@ -7,19 +7,20 @@ import * as m from '@hangar/core/src/paraglide/messages';
 interface Props {
   path: string;
   initialText: string;
+  /** Texto não salvo de uma edição anterior deste arquivo. */
+  draft?: string;
+  onDraft?: (text: string) => void;
   onSalvar: (texto: string) => Promise<string | null>;
   onDescartar: () => void;
 }
 
-export function FileEditor({ path, initialText, onSalvar, onDescartar }: Props) {
+export function FileEditor({ path, initialText, draft, onDraft, onSalvar, onDescartar }: Props) {
   const { theme } = useUnistyles();
-  const [texto, setTexto] = useState(initialText);
+  const [texto, setTexto] = useState(draft ?? initialText);
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const [salvo, setSalvo] = useState(false);
   const salvoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => setTexto(initialText), [initialText]);
 
   useEffect(() => {
     return () => {
@@ -28,6 +29,11 @@ export function FileEditor({ path, initialText, onSalvar, onDescartar }: Props) 
   }, []);
 
   const sujo = texto !== initialText;
+
+  function handleTexto(text: string) {
+    setTexto(text);
+    onDraft?.(text);
+  }
 
   async function handleSalvar() {
     if (!sujo || salvando) return;
@@ -78,7 +84,7 @@ export function FileEditor({ path, initialText, onSalvar, onDescartar }: Props) 
       ) : null}
       <View style={styles.editor}>
         {/* Editor ocupa a tela: sem teto de altura, quem rola é o próprio campo. */}
-        <MultilineInput value={texto} onChangeText={setTexto} mono maxHeight={100000} style={{ flex: 1 }} />
+        <MultilineInput value={texto} onChangeText={handleTexto} mono maxHeight={100000} style={{ flex: 1 }} />
       </View>
     </View>
   );

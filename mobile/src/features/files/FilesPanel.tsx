@@ -37,6 +37,7 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
   const soModificados = api.use((s) => s.soModificados);
   const buscaCortada = api.use((s) => s.buscaCortada);
   const loading = api.use((s) => s.loading);
+  const draft = api.use((s) => (s.selecionado === null ? undefined : s.drafts.get(s.selecionado)?.text));
 
   const [aba, setAba] = useState<Aba>('arvore');
   const [editando, setEditando] = useState(false);
@@ -67,6 +68,12 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
   useEffect(() => {
     if (selecionado) setAba('arquivo');
   }, [selecionado]);
+
+  // Com texto por salvar, o arquivo reabre no editor, e o editor fica depois de gravar.
+  const temDraft = draft !== undefined;
+  useEffect(() => {
+    if (temDraft) setEditando(true);
+  }, [temDraft]);
 
   const entries = entriesOf(porPasta, abertos);
   const listaCortada = listaCortadaOf(cortePorPasta, abertos);
@@ -150,12 +157,18 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
       ) : null}
 
       {aba === 'arquivo' ? (
-        editando && !readOnly && conteudo && conteudo.path === selecionado ? (
+        (editando || temDraft) && !readOnly && conteudo && conteudo.path === selecionado ? (
           <FileEditor
-            path={selecionado!}
+            key={conteudo.path}
+            path={conteudo.path}
             initialText={conteudo.text}
+            draft={draft}
+            onDraft={(text) => api.setDraft(conteudo.path, text)}
             onSalvar={handleSalvar}
-            onDescartar={() => setEditando(false)}
+            onDescartar={() => {
+              api.setDraft(conteudo.path, null);
+              setEditando(false);
+            }}
           />
         ) : selecionado ? (
           <FileViewer

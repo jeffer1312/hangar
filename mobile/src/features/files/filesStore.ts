@@ -29,6 +29,12 @@ export function listaCortadaOf(cortePorPasta: Map<string, boolean>, abertos: Set
   return false;
 }
 
+/** Texto não salvo de um arquivo. `digest` é o da versão em que a edição começou: gravar por cima de outra dá conflito. */
+export interface FileDraft {
+  text: string;
+  digest: string | null;
+}
+
 export interface FilesState {
   abertos: Set<string>;
   selecionado: string | null;
@@ -43,6 +49,7 @@ export interface FilesState {
   loading: boolean;
   porPasta: Map<string, TreeEntry[]>;
   cortePorPasta: Map<string, boolean>;
+  drafts: Map<string, FileDraft>;
 }
 
 export interface FilesApi {
@@ -54,6 +61,7 @@ export interface FilesApi {
   abrirCitado: (cru: string) => Promise<void>;
   buscar: (q: string, mode: 'names' | 'contents') => Promise<void>;
   salvar: (path: string, texto: string) => Promise<string | null>;
+  setDraft: (path: string, text: string | null) => void;
   recarregar: () => Promise<void>;
   recarregarDiff: (path: string) => Promise<void>;
   descartar: (path: string) => Promise<void>;
@@ -80,6 +88,7 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
     loading: false,
     porPasta: new Map<string, TreeEntry[]>(),
     cortePorPasta: new Map<string, boolean>(),
+    drafts: new Map<string, FileDraft>(),
   }));
 
   let gArquivo = 0;
@@ -288,16 +297,35 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
     }
   }
 
+  function putDraft(path: string, draft: FileDraft | null) {
+    const drafts = new Map(getS().drafts);
+    if (draft) drafts.set(path, draft);
+    else drafts.delete(path);
+    setS({ drafts });
+  }
+
+  function setDraft(path: string, text: string | null) {
+    const { conteudo, drafts } = getS();
+    const aberto = conteudo?.path === path ? conteudo : null;
+    const digest = drafts.get(path)?.digest ?? aberto?.digest ?? null;
+    const semMudanca = text === null || (text === aberto?.text && digest === aberto.digest);
+    putDraft(path, semMudanca ? null : { text, digest });
+  }
+
   async function salvar(path: string, texto: string): Promise<string | null> {
     const { conteudo: atual, citedPath } = getS();
     const g = gArquivo;
     if (!atual || atual.path !== path) return m.erro_arq_inexistente();
     const srv = destino();
     if (!srv) return m.chat_servidor_removido();
+    const digest = getS().drafts.get(path)?.digest ?? atual.digest;
     try {
       const r = citedPath !== null
-        ? await writeCitedFile(sessao, citedPath, texto, atual.digest, srv)
-        : await writeFile(sessao, path, texto, atual.digest, srv);
+        ? await writeCitedFile(sessao, citedPath, texto, digest, srv)
+        : await writeFile(sessao, path, texto, digest, srv);
+      // O que foi digitado durante a gravação continua por salvar, agora sobre a versão gravada.
+      const draft = getS().drafts.get(path);
+      if (draft) putDraft(path, draft.text === texto ? null : { text: draft.text, digest: r.digest });
       if (g === gArquivo && getS().conteudo?.path === path) {
         setS({ conteudo: { ...getS().conteudo!, text: texto, size: r.size, digest: r.digest } });
         if (citedPath === null) void recarregarDiff(path);
@@ -401,7 +429,7 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
       gArquivo++;
       gBusca++;
       gErro++;
-      // O registro vive além da folha; só o estado das pastas precisa sobreviver.
+      // O registro vive além da folha; só as pastas abertas e o texto não salvo precisam sobreviver.
       setS({ conteudo: null, citedPath: null, diff: null, selecionado: null, resultados: [], buscaCortada: false, loading: false, erro: null });
     },
     listar,
@@ -409,6 +437,7 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
     abrirCitado,
     buscar,
     salvar,
+    setDraft,
     recarregar,
     recarregarDiff,
     descartar,
