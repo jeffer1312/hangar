@@ -17,7 +17,7 @@ use serde_json::json;
 use crate::routes::AppState;
 use crate::session_write::json_response;
 
-pub mod store;
+pub use hangar_runtime::nav_requests::store;
 pub use store::{Marker, NavStore, PageTickets, TTL_SECS, now};
 
 const BODY_LIMIT: usize = 64 * 1024;

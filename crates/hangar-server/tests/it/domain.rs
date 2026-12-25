@@ -33,7 +33,6 @@ mod archive_list;
 mod ask_route;
 mod auth_unavailable;
 mod auto_report;
-mod bench_env;
 // A suíte de demonstração dá nota por `sh`.
 #[cfg(unix)]
 mod bench_routes;
@@ -59,7 +58,6 @@ mod contract_costs_simple;
 #[cfg(unix)]
 mod contract_credenciais;
 mod contract_history;
-mod contract_list;
 mod contract_local_policy;
 mod contract_pyjson;
 mod contract_tail;
@@ -97,7 +95,6 @@ mod json_large_input;
 mod json_scrub;
 #[cfg(unix)]
 mod keyring;
-mod list_bridge;
 mod list_facts;
 mod list_routes;
 mod list_wake;
@@ -116,7 +113,6 @@ mod provider_hooks;
 mod push_expo;
 mod python_repr;
 mod runtime_actor;
-mod runtime_codex;
 mod runtime_receipt;
 mod scopes_native;
 mod search_context;

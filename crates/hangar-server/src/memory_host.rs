@@ -77,7 +77,7 @@ impl Host for ServerHost {
     }
 
     fn session_key<'a>(&'a self, row: &'a SessionRow) -> BoxFuture<'a, Option<String>> {
-        Box::pin(crate::session_description::row_key(&self.0.list.env().mux, row))
+        Box::pin(crate::session_description::index::row_key(&self.0.list.env().mux, row))
     }
 
     fn other_terminal<'a>(&'a self, row: &'a SessionRow) -> Option<BoxFuture<'a, Option<InternalInfo>>> {

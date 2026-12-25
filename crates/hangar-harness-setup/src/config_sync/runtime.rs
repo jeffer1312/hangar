@@ -13,6 +13,7 @@ use std::{collections::{BTreeMap,BTreeSet}, path::PathBuf, sync::{Arc, LazyLock,
 use hangar_session_base::machine_peers::dotenv::{SettingsEnvironment, SettingsSnapshot};
 use super::runtime_values::{Values, ValueGuard};
 use hangar_core::orq_codec::codec;
+use hangar_session_base::runtime::claude_settings::{claude_settings_at, main_claude_settings};
 use super::runtime_error::{RuntimeError, StorageOperation};
 
 pub const SECRETS: &[&str] = &["groq_api_key","elevenlabs_api_key","llm_api_key","llm_briefing_api_key","jev_api_key","jev_texto_api_key","jev_aux_api_key"];
@@ -420,18 +421,6 @@ fn set_claude_env(settings:&mut Map<String,Value>,key:&str,value:Option<u64>)->R
 /// O Salvar do app espera a resposta por poucos segundos: conta presa vira aviso antes disso.
 const MIRROR_LIMIT:std::time::Duration = std::time::Duration::from_secs(5);
 
-/// O `settings.json` principal, de onde o espelho das contas copia: ilegível = `None`.
-pub fn main_claude_settings(home:&std::path::Path) -> Option<Map<String,Value>> {
-    claude_settings_at(&home.join(".claude/settings.json"))
-}
-fn claude_settings_at(path:&std::path::Path) -> Option<Map<String,Value>> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) if hangar_core::pycompat::py::strip(&raw).is_empty()=>Some(Map::new()),
-        Ok(raw)=>Values::read(hangar_core::pycompat::py::strip(&raw).as_bytes()).map(Values::into_map),
-        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>Some(Map::new()),
-        Err(_)=>None,
-    }
-}
 fn read_at(path: &std::path::Path) -> Map<String, Value> {
     let read = || -> Option<Map<String,Value>> {
         let version = path.metadata().ok().and_then(|metadata|metadata.modified().ok().map(|modified|(modified,metadata.len())));

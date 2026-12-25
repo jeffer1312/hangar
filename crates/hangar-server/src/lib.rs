@@ -47,7 +47,6 @@ mod integrations_host;
 pub mod interactions;
 pub(crate) use hangar_core::json_envelope;
 pub mod list;
-pub mod locate;
 pub mod loops;
 pub mod mcp;
 pub mod mermaid;
@@ -64,15 +63,14 @@ pub mod pages;
 pub mod port_stop;
 pub mod port_tunnel;
 pub mod prewarm;
-pub(crate) mod queue_confirm;
-pub(crate) mod queue_feed;
 pub mod plugin;
 pub mod proxy;
 pub use hangar_core::query;
-pub mod queue_panel;
 mod plugin_listener;
 pub mod routes;
-pub mod runtime;
+pub use hangar_runtime::{locate, queue_panel, runtime, side, stats, tail};
+pub(crate) use hangar_runtime::queue_feed;
+pub mod runtime_host;
 pub use hangar_search as search;
 pub mod search_host;
 pub mod session_open;
@@ -102,11 +100,9 @@ pub mod push_expo;
 pub mod session_media;
 pub mod session_write;
 pub mod share_reach;
-pub mod side;
 pub mod share;
 pub mod state;
 pub mod speech;
-pub mod stats;
 pub mod status;
 pub mod telemetry_routes;
 pub mod telemetry_hooks;
@@ -117,7 +113,6 @@ mod telemetry_ctx;
 pub mod usage_cli;
 pub mod send_cli;
 pub mod subagents;
-pub mod tail;
 pub mod term;
 pub use hangar_core::terminal_state;
 pub use hangar_core::terminal_lock;
@@ -332,7 +327,7 @@ pub async fn serve_until_with_guest(
         let port = private.local_addr()?.port();
         let registry = std::sync::Arc::new(runtime::gateway::RuntimeRegistry::new(instance.clone()).with_diagnostics(state.diag.clone()).with_startup(state.startup.clone()).with_mods(state.mods.clone()).with_accounts(state.accounts.clone())
             .with_interactions(state.interactions.clone()).with_plugin(state.plugin.clone())
-            .with_terminal_states(state.list.published.clone()).with_terms(state.term.clone())
+            .with_terminal_states(state.list.published.clone()).with_terms(state.term.clone()).with_agent_prep(runtime_host::agent_prep())
             .with_permissions(state.state.permissions.clone())
             .with_terminal_pool(state.state.pool.clone())
             .with_plugin_bridge(session_open::claude::PluginBridge { port: cfg.listen.port(), secret: cfg.auth_token.clone() }));

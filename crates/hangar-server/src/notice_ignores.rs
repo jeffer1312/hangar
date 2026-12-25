@@ -86,7 +86,7 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
     // tarefa já começada termina com a trava na mão e o PUT seguinte espera.
     let done = tokio::task::spawn_blocking(move || match change {
         Some(change) => {
-            let feed = &writer.list.notice_ignores;
+            let feed = &writer.hub.notice_ignores;
             let _writing = feed.writing.lock().unwrap_or_else(|e| e.into_inner());
             let keys = hangar_notice_ignores::set(&home, &change.key, change.ignored)?;
             feed.publish(&keys);

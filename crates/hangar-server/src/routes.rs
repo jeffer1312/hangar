@@ -273,9 +273,9 @@ impl AppState {
 
     pub fn set_server_id(&self, id: String) {
         if let Some(groups) = &self.groups { groups.set_server_id(id.clone()); }
-        self.list.tags.bind(self.accounts.clone(), id.clone());
-        self.list.notice_ignores.bind(self.accounts.env.home.to_path_buf());
-        self.list.hide_children.bind(self.accounts.env.home.to_path_buf());
+        self.hub.tags.bind(self.accounts.clone(), id.clone());
+        self.hub.notice_ignores.bind(self.accounts.env.home.to_path_buf());
+        self.hub.hide_children.bind(self.accounts.env.home.to_path_buf());
         *self.machine_identity.write().unwrap_or_else(|e| e.into_inner()) = Some(id);
     }
 
@@ -530,9 +530,9 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
             state.startup.wait().await;
             let _maintenance = main_startup.then(|| crate::AbortOnDrop(tokio::spawn(crate::startup::maintenance(state.clone()))));
     // Ligado com o estado final: o evento lê as mesmas contas que a rota `/api/tags`.
-    state.list.tags.bind(state.accounts.clone(), state.server_id.clone());
-    state.list.notice_ignores.bind(state.accounts.env.home.to_path_buf());
-    state.list.hide_children.bind(state.accounts.env.home.to_path_buf());
+    state.hub.tags.bind(state.accounts.clone(), state.server_id.clone());
+    state.hub.notice_ignores.bind(state.accounts.env.home.to_path_buf());
+    state.hub.hide_children.bind(state.accounts.env.home.to_path_buf());
     let has_runtime = crate::config::Config::runtime_instance().ok().flatten().is_some();
     let omp_sync = has_runtime.then(|| {
         let service = crate::omp_sync::start(state.clone());
@@ -569,7 +569,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
         crate::machine_move::outgoing::recover_at_start(&state),
     );
     let _worktree_sweep=crate::AbortOnDrop(crate::worktree_policy::spawn(state.clone()));
-    let _keyring_watch = crate::AbortOnDrop(crate::keyring::spawn(state.list.keyring.clone()));
+    let _keyring_watch = crate::AbortOnDrop(crate::keyring::spawn(state.hub.keyring.clone()));
     // A curva da última hora da tela Status existe com ou sem tela aberta.
     let _status_sampler = crate::AbortOnDrop(crate::status::spawn_sampler(&state));
     let _fleet_refresh = crate::AbortOnDrop(crate::fleet::spawn(state.clone()));

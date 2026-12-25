@@ -134,6 +134,11 @@ class WorkflowAreas(unittest.TestCase):
         self.assertIn("hangar-accounts-service", selected)
         self.assertIn("hangar-server", selected)
 
+    def test_open_cases_run_the_crates_that_also_read_them(self):
+        selected = areas("crates/hangar-server/src/session_open/cases.rs").get("rust_packages", "").split()
+        for package in ("hangar-terminal-launch", "hangar-runtime", "hangar-server"):
+            self.assertIn(package, selected)
+
     def test_engine_environment_runs_the_launcher_that_reads_it(self):
         selected = areas("crates/hangar-accounts-service/src/engines/environment.rs").get("rust_packages", "").split()
         self.assertIn("hangar-terminal-launch", selected)
