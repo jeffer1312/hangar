@@ -42,7 +42,7 @@ main{position:relative;overflow-x:clip}
 section{position:relative}
 main>section{padding-block:var(--gap) 0}
 .slot{display:block;aspect-ratio:1;width:100%;flex:none}
-.ag-claude{color:#e07b56}.ag-codex{color:#f2f0f0}.ag-pi{color:#f6c65e}.ag-omp{color:#ff7a1f}.ag-kimi{color:#3f9bff}.ag-antigravity{color:#4f8ff7}
+.ag-claude{color:#e07b56}.ag-codex{color:#f2f0f0}.ag-pi{color:#f6c65e}.ag-omp{color:#ff7a1f}.ag-kimi{color:#3f9bff}.ag-antigravity{color:#4f8ff7}.ag-opencode{color:#d6d2cb}
 
 /* palavras que sobem de dentro da linha */
 .wd{display:inline-block;overflow:clip;padding:.08em .04em .16em;margin:-.08em -.04em -.16em;vertical-align:top}
@@ -145,6 +145,7 @@ main>.hero{padding:0;height:168svh}
 .hero [data-slot=pi]{--w:clamp(46px,4vw,74px);--x0:70%;--y0:13%;--x1:95%;--y1:50%;--mw:46px;--m0:14%;--mb:6.5%}
 .hero [data-slot=omp]{--w:clamp(42px,3.7vw,68px);--x0:47.5%;--y0:86%;--x1:5%;--y1:52%;--mw:42px;--m0:46%;--mb:35.5%}
 .hero [data-slot=kimi]{--w:clamp(62px,5.9vw,110px);--x0:90%;--y0:91%;--x1:max(91%,calc(50% + var(--ww)/2 + 26px));--y1:82%;--mw:60px;--m0:90%;--mb:3%}
+.hero [data-slot=opencode]{--w:clamp(48px,4.3vw,80px);--x0:80%;--y0:50%;--x1:min(7%,calc(50% - var(--ww)/2 - 26px));--y1:4%;--mw:46px;--m0:66%;--mb:12%}
 .toast{position:absolute;z-index:25;left:0;top:0;display:flex;align-items:center;gap:11px;padding:14px 18px 14px 15px;border-radius:18px;background:#24252b;box-shadow:0 0 0 1px rgb(255 255 255/.14),0 24px 50px -12px #000;font-size:15.5px;font-weight:500;white-space:nowrap;opacity:0;pointer-events:none}
 .dot{--c:var(--work);position:relative;display:inline-block;flex:none;width:9px;height:9px;border-radius:50%;background:var(--c);transition:background-color .3s}
 .d-need{--c:var(--hot)}.d-done{--c:var(--ok)}
@@ -158,7 +159,7 @@ main>.hero{padding:0;height:168svh}
 
 /* agentes no chão */
 .agents .mega{max-width:12em}
-.floor{display:grid;grid-template-columns:repeat(6,1fr);margin-top:clamp(70px,8.6vw,150px)}
+.floor{display:grid;grid-template-columns:repeat(7,1fr);margin-top:clamp(70px,8.6vw,150px)}
 .floor li{position:relative;display:grid;grid-template-rows:clamp(62px,7.4vw,122px) 1px auto auto;justify-items:start;padding-right:16px}
 .floor .slot{width:min(100%,clamp(62px,7.4vw,122px));}
 .floor li:nth-child(even) .slot{width:min(100%,clamp(54px,6vw,98px))}
@@ -554,7 +555,7 @@ html:has(.tutorial-dialog[open]){overflow:hidden}
 .barn-on{position:absolute;inset:0;opacity:0}
 .lit .barn-on{opacity:1;animation:tubes 1.5s linear}
 @keyframes tubes{0%{opacity:0}6%{opacity:.7}10%{opacity:.1}22%{opacity:.15}26%{opacity:.85}32%{opacity:.3}44%{opacity:.4}50%,100%{opacity:1}}
-.bays{position:absolute;left:19%;right:19%;bottom:14.5%;display:grid;grid-template-columns:repeat(6,1fr);align-items:end;justify-items:center}
+.bays{position:absolute;left:19%;right:19%;bottom:14.5%;display:grid;grid-template-columns:repeat(7,1fr);align-items:end;justify-items:center}
 .bays .slot{width:clamp(36px,6.4vw,102px)}
 .bays li:nth-child(odd) .slot{width:clamp(32px,5.2vw,84px)}
 .bays li{position:relative;display:grid;width:100%;justify-items:center}
