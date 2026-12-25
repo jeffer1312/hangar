@@ -10,8 +10,7 @@
 # com outro flock nela, ou espera para sempre. Um build por vez na máquina, com prioridade baixa e teto
 # de memória pela memória livre ao pegar a vez. Com o wrapper das worktrees, que põe o rustc do
 # hangar_server em fila, usa todos os núcleos; sem ele, um job por HANGAR_BUILD_GB_POR_JOB (padrão 9, ou 2
-# no check e no build do desktop-native)
-# livres. CARGO_BUILD_JOBS explícito vence.
+# no check do desktop-native) livres. CARGO_BUILD_JOBS explícito vence.
 # No `test`, a trava cobre a compilação e a publicação; os executáveis de teste rodam depois de soltá-la,
 # um por vez, com a mesma prioridade baixa e prazo de HANGAR_TEST_TIMEOUT cada (padrão 20m, 0 = sem
 # prazo): um teste preso não para a fila da máquina. Os doctests rodam dentro da trava, e todos os testes
@@ -135,19 +134,17 @@ done
 alvo="$(realpath -m "$alvo")"
 
 workspace_cache() {
-    local arg previous= compiler_version
+    local arg compiler_version
     [[ "$OSTYPE" == linux* || "$OSTYPE" == darwin* ]] || return 1
     [[ -x "$raiz/scripts/cargo-worktree-rustc" ]] || return 1
     [[ -z ${RUSTC_WRAPPER+x} && -z ${CARGO_BUILD_RUSTC_WRAPPER+x} &&
        -z ${RUSTC_WORKSPACE_WRAPPER+x} && -z ${CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER+x} ]] || return 1
     case "${1:-}" in build|check|test) ;; *) return 1 ;; esac
+    # O manifesto do próprio crates/ é o que o cargo já usaria sem o argumento.
+    [[ -z "$manifest" || "$(realpath -m "$manifest")" == "$(realpath -m Cargo.toml)" ]] || return 1
     for arg; do
-        [[ "$previous" != --manifest-path ]] || arg="--manifest-path=$arg"
-        previous="$arg"
         case "$arg" in
             --config|--config=*|-Z*) return 1 ;;
-            # O manifesto do próprio crates/ é o que o cargo já usaria sem o argumento.
-            --manifest-path=*) [[ "$(realpath -m "${arg#*=}")" == "$(realpath -m Cargo.toml)" ]] || return 1 ;;
             --) break ;;
         esac
     done
@@ -224,8 +221,8 @@ fi
 gib=$((1024 * 1024))
 folga=$((2 * gib))
 por_job_padrao=9
-# O desktop-native não compila o hangar_server, e sem alvos de teste os crates maiores dele saem um depois do outro.
-if [[ -n "$manifest" && "${1:-}" =~ ^(check|clippy|build)$ ]] && (( ! with_bin )) &&
+# O desktop-native não compila o hangar_server, e no check os crates maiores dele saem um depois do outro.
+if [[ -n "$manifest" && "${1:-}" =~ ^(check|clippy)$ ]] && (( ! with_bin )) &&
     [[ "$(realpath -m "$manifest")" == "$(realpath -m "$raiz/desktop-native/Cargo.toml")" ]]; then
     por_job_padrao=2
 fi

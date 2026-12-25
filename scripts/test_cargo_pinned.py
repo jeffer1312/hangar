@@ -269,7 +269,7 @@ class CargoPinnedTests(unittest.TestCase):
                     self.assertEqual(run("check", "-p", "hangar-server", *args).returncode, 2)
             self.assertEqual(run("check", "-p", "hangar-auth", "--tests").returncode, 0)
 
-    def test_native_check_and_build_reserve_less_memory_per_job(self):
+    def test_native_check_reserves_less_memory_per_job(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, _, _, environment = self._checkout(Path(tmp))
             del environment["CARGO_BUILD_JOBS"]
@@ -279,8 +279,8 @@ class CargoPinnedTests(unittest.TestCase):
             nproc.write_text("#!/bin/sh\necho 8\n")
             nproc.chmod(0o755)
             native = ("--manifest-path", "../desktop-native/Cargo.toml")
-            for args, jobs in ((("check", *native), 4), (("build", f"{native[0]}={native[1]}"), 4),
-                               (("check", *native, "--tests"), 1), (("test", *native), 1),
+            for args, jobs in ((("check", *native), 4), (("check", f"{native[0]}={native[1]}"), 4),
+                               (("check", *native, "--tests"), 1), (("build", *native), 1),
                                (("build", "-p", "hangar-server"), 1)):
                 with self.subTest(args=args):
                     result = subprocess.run(
