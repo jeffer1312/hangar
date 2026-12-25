@@ -887,6 +887,7 @@ fn profile_plan(home: &std::path::Path, is_default: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::Json;
 
     #[tokio::test]
     async fn external_reads_go_through_the_environment_proxy() {

@@ -171,7 +171,7 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 **Antes de mexer em** `crates/hangar-server/src/harness_setup/`,
 `crates/hangar-antigravity/`, `crates/hangar-opencode/`, `crates/hangar-auto-continue/`, `crates/hangar-claude-engine/`,
 `crates/hangar-server/src/session_write/limit_switch.rs`, `crates/hangar-limit-switch/`,
-`crates/hangar-server/src/runtime/` (atores Claude/Codex,
+`crates/hangar-session-base/` (processos, cano, sidecars e entrada do terminal), `crates/hangar-server/src/runtime/` (atores Claude/Codex,
 lançamento, relançamento e religação ao mesmo cano em `cano_reconnect.rs`), statusline/prévia, hooks de estado, ou em sessão sem terminal:
 **leia a seção "Regras vigentes" de `docs/decisoes/harnesses.md`**. Cada regra ali já custou um
 bug calado.
