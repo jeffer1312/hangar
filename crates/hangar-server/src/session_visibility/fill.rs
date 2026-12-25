@@ -9,16 +9,16 @@ use std::time::{Duration, Instant};
 
 use hangar_api::session::SessionRow;
 
-use super::auto::{self, AutoHide};
-use super::{blocking, registered};
-use super::store::{self, Mark};
+use super::config::{self, AutoHide};
+use super::store::{self, Mark, registered};
 use crate::diag::DiagClient;
+use crate::groups::link_state::blocking;
 use crate::list::mux::Mux;
 
 /// `(oculta, tirar a marca)`. `state == "idle"` já exclui trabalhando e carregando; com `problema`, o
 /// "parada" pode ser falso (retrato do runtime quebrado, fatos do Python velhos).
 pub fn decide(row: &SessionRow, mark: Option<&Mark>, cfg: &AutoHide, now: f64) -> (bool, bool) {
-    let waiting = row.state == "awaiting_input" || row.pending_questions > 0 || crate::owner_ask::waits_owner(row);
+    let waiting = row.state == "awaiting_input" || row.pending_questions > 0 || crate::owner_ask::store::waits_owner(row);
     let manual = mark.is_some_and(|m| m.hidden);
     if manual && waiting { return (false, true); }
     let since = |last: f64| mark.and_then(|m| m.shown_at).map_or(last, |shown| last.max(shown));
@@ -35,11 +35,11 @@ const ABSENT_RETRY: Duration = Duration::from_secs(60);
 static PANE_KEYS: LazyLock<Mutex<HashMap<(String, String), (Option<String>, Instant)>>> = LazyLock::new(Mutex::default);
 
 /// Depois de a rota gravar: uma ausência guardada não pode deixar a marca sem efeito por 60 s.
-pub(crate) fn forget(name: &str) {
+pub fn forget(name: &str) {
     PANE_KEYS.lock().unwrap_or_else(PoisonError::into_inner).retain(|(n, _), _| n != name);
 }
 
-pub(crate) async fn pane_key(mux: &Mux, row: &SessionRow) -> Option<String> {
+pub async fn pane_key(mux: &Mux, row: &SessionRow) -> Option<String> {
     // Sem vida conhecida ainda se pergunta: a rota (`key_of`) pergunta ao multiplexador do mesmo jeito.
     let id = (row.name.clone(), row.lifecycle_id.clone().unwrap_or_default());
     if let Some((key, at)) = PANE_KEYS.lock().unwrap_or_else(PoisonError::into_inner).get(&id)
@@ -74,7 +74,7 @@ fn failed(diag: &DiagClient, code: &str, error: &io::Error) {
 pub async fn fill_rows(home: &Path, mux: &Mux, rows: &mut [SessionRow], diag: &DiagClient) {
     for row in rows.iter_mut() { row.hidden_from_list = false; }
     let at = home.to_owned();
-    let (marks, cfg) = match blocking(move || Ok((store::read(&at)?, auto::load(&at)?))).await {
+    let (marks, cfg) = match blocking(move || Ok((store::read(&at)?, config::load(&at)?))).await {
         Ok(read) => read,
         Err(error) => return failed(diag, "session_visibility_unreadable", &error),
     };
@@ -126,7 +126,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const ON: AutoHide = AutoHide { enabled: true, after_minutes: 180, sleep: auto::Sleep { enabled: false, after_minutes: 1440 } };
+    const ON: AutoHide = AutoHide { enabled: true, after_minutes: 180, sleep: config::Sleep { enabled: false, after_minutes: 1440 } };
     const NOW: f64 = 1_000_000.0;
     const MIN: f64 = 60.0;
 
@@ -221,7 +221,7 @@ mod reopened {
         let spec = home.path().join(".hangar/session-specs").join(format!("{key}.json"));
         std::fs::create_dir_all(spec.parent().unwrap()).unwrap();
         std::fs::write(&spec, "{}").unwrap();
-        auto::save(home.path(), &AutoHide { enabled: true, after_minutes: 180, ..AutoHide::default() }).unwrap();
+        config::save(home.path(), &AutoHide { enabled: true, after_minutes: 180, ..AutoHide::default() }).unwrap();
         let now = crate::state::monitor::wall_now();
         let mut rows: Vec<SessionRow> = vec![serde_json::from_value(json!({"name": "s", "lifecycle_id": format!("k:{key}"),
             "state": "idle", "last_activity": now - 600.0 * 60.0})).unwrap()];
@@ -235,26 +235,6 @@ mod reopened {
         std::fs::File::options().write(true).open(&spec).unwrap().set_modified(old).unwrap();
         fill_rows(home.path(), &mux, &mut rows, &diag).await;
         assert!(rows[0].hidden_from_list, "aberta além do prazo");
-    }
-}
-
-#[cfg(all(test, unix))]
-mod pane_keys {
-    use super::*;
-    use crate::session_visibility::fixture::{KEY, state};
-
-    #[tokio::test]
-    async fn a_row_without_life_is_asked_and_forget_drops_the_cached_absence() {
-        let root = tempfile::tempdir().unwrap();
-        let st = state(root.path());
-        let mux = &st.list.env().mux;
-        let row: SessionRow = serde_json::from_value(serde_json::json!({"name": "fill-forget", "state": "idle"})).unwrap();
-        std::fs::write(root.path().join("no-key"), "").unwrap();
-        assert_eq!(pane_key(mux, &row).await, None);
-        std::fs::remove_file(root.path().join("no-key")).unwrap();
-        assert_eq!(pane_key(mux, &row).await, None, "a ausência fica guardada");
-        forget("fill-forget");
-        assert_eq!(pane_key(mux, &row).await.as_deref(), Some(KEY));
     }
 }
 

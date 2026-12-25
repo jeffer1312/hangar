@@ -1,6 +1,7 @@
 //! "Ocultar da lista": a sessão segue rodando e só sai da lista principal. A marca é do servidor
 //! (vale em todos os aparelhos) e a lista a aplica a cada rodada (`fill`).
 pub mod auto;
+pub mod config;
 pub mod fill;
 pub mod store;
 
@@ -20,18 +21,10 @@ use crate::session_write::{detail_body, json_response, session_name};
 fn refuse(status: StatusCode, code: &str, msg: &str) -> Response { json_response(status, detail_body(code, msg, json!({}))) }
 
 use crate::groups::link_state::blocking;
+use store::registered;
 
 /// A casa onde a lista lê as marcas: a mesma pasta que ela usa para os registros.
 fn home(st: &AppState) -> Option<PathBuf> { st.list.env().dirs.as_ref().map(|d| d.home.clone()) }
-
-/// Chave com registro: sem ele a limpeza tiraria a marca na rodada seguinte, e a sessão voltaria sozinha.
-/// Erro de leitura do disco é erro, nunca "sem registro": a limpeza apagaria a marca de sessão viva.
-pub(crate) fn registered(home: &Path, key: &str) -> io::Result<bool> {
-    match crate::session_open::record::path(home, key) {
-        Ok(path) => path.try_exists(),
-        Err(_) => Ok(false),
-    }
-}
 
 /// `PUT`/`DELETE /api/sessions/{name}/hidden`.
 pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -210,5 +203,27 @@ mod tests {
         let st = state(root.path());
         let (status, body) = call(&st, route, Method::PUT, "/api/sessions/fixture/hidden", "fixture-owner", "").await;
         assert_eq!((status, body["detail"]["code"].as_str()), (StatusCode::CONFLICT, Some("session_hidden_no_key")));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod pane_keys {
+    use hangar_api::session::SessionRow;
+
+    use super::fill::{forget, pane_key};
+    use super::fixture::{KEY, state};
+
+    #[tokio::test]
+    async fn a_row_without_life_is_asked_and_forget_drops_the_cached_absence() {
+        let root = tempfile::tempdir().unwrap();
+        let st = state(root.path());
+        let mux = &st.list.env().mux;
+        let row: SessionRow = serde_json::from_value(serde_json::json!({"name": "fill-forget", "state": "idle"})).unwrap();
+        std::fs::write(root.path().join("no-key"), "").unwrap();
+        assert_eq!(pane_key(mux, &row).await, None);
+        std::fs::remove_file(root.path().join("no-key")).unwrap();
+        assert_eq!(pane_key(mux, &row).await, None, "a ausência fica guardada");
+        forget("fill-forget");
+        assert_eq!(pane_key(mux, &row).await.as_deref(), Some(KEY));
     }
 }

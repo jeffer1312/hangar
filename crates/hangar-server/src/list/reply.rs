@@ -30,7 +30,7 @@ pub(crate) fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBu
 
 /// Onde a conversa acaba para a lista e a resposta dela: a resposta à conferência do Hangar não é a da conversa.
 fn shown_reply(events: &[(f64, ChatEvent)]) -> (usize, Option<usize>) {
-    let end = crate::owner_ask::before_check(events);
+    let end = crate::owner_ask::store::before_check(events);
     (end, events[..end].iter().rposition(|(_, ev)| ev.kind == ChatKind::AssistantMsg && ev.text.as_deref().is_some_and(|t| !t.is_empty())))
 }
 
@@ -41,7 +41,7 @@ fn shown_tail(provider: Provider, jsonl: &Path, queue: Option<PathBuf>) -> io::R
     if found.is_none_or(|i| events[i].1.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)) && events.len() >= HISTORY_LIMIT {
         let longer = tail_events(provider, jsonl, queue, CHECK_LIMIT)?;
         // Só a conferência pede a leitura longa: sem ela, a linha segue com a cauda curta.
-        if crate::owner_ask::before_check(&longer) < longer.len() {
+        if crate::owner_ask::store::before_check(&longer) < longer.len() {
             let (end, found) = shown_reply(&longer);
             return Ok((longer, end, found));
         }

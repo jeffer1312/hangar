@@ -17,6 +17,15 @@ pub struct Mark {
     pub shown_at: Option<f64>,
 }
 
+/// Chave com registro: sem ele a limpeza tiraria a marca na rodada seguinte, e a sessão voltaria sozinha.
+/// Erro de leitura do disco é erro, nunca "sem registro": a limpeza apagaria a marca de sessão viva.
+pub fn registered(home: &Path, key: &str) -> io::Result<bool> {
+    match crate::session_open::record::path(home, key) {
+        Ok(path) => path.try_exists(),
+        Err(_) => Ok(false),
+    }
+}
+
 /// Ler-modificar-gravar em um por vez: a rota e a lista gravam o mesmo arquivo.
 static LOCK: Mutex<()> = Mutex::new(());
 

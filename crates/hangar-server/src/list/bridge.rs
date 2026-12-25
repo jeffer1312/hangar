@@ -720,15 +720,15 @@ impl ListBridge {
         }).await.map_err(|e| joined(e, "rodada parcial interrompida"))?;
         self.flush_notes();
         let Some((mut changed, effects)) = done else { return Ok(Partial::Unchanged) };
-        crate::session_description::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
-        crate::dictation::rename_suggestion::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed).await;
-        crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
+        crate::session_description::index::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
+        crate::dictation::rename_suggestion::index::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed).await;
+        crate::auto_continue::switch::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
         if let Some(service) = self.scheduled.get() { crate::scheduled_tasks::fill_rows(service, &self.dirs()?.home, &self.env.mux, &mut changed).await; }
         let plugins = self.plugin_facts(&changed).await;
         self.project_plugins(&mut changed, &plugins);
         super::subagents_count::fill_partial(&mut changed, &snap.rows, &self.plugin_lives(&plugins));
         super::current_tool::only_working(&mut changed);
-        crate::owner_ask::fill_rows(&self.dirs()?.home, &mut changed, &self.facts.diag);
+        crate::owner_ask::store::fill_rows(&self.dirs()?.home, &mut changed, &self.facts.diag);
         super::reply::only_free(&mut changed, &super::reply::orq_groups(snap.rows.iter()));
         public_problems(&mut changed);
         list_facts::mark_stale(&mut changed, &snap.facts, snap.facts_ok);
@@ -910,9 +910,9 @@ impl ListBridge {
         self.refresh_git(git_dirs);
         self.demote(effects);
         let mut rows = rows;
-        crate::session_description::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
-        crate::dictation::rename_suggestion::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows).await;
-        crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
+        crate::session_description::index::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
+        crate::dictation::rename_suggestion::index::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows).await;
+        crate::auto_continue::switch::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         if let Some(service) = self.scheduled.get() { crate::scheduled_tasks::fill_rows(service, &self.dirs()?.home, &self.env.mux, &mut rows).await; }
         self.project_plugins(&mut rows, &plugins);
         super::subagents_count::fill(&mut rows, inputs.headless.as_ref(), &self.plugin_lives(&plugins));
@@ -921,7 +921,7 @@ impl ListBridge {
         rows.extend(aside);
         // Com a lista inteira: as linhas `orq` vêm em `aside`.
         let orq = super::reply::orq_groups(rows.iter());
-        crate::owner_ask::fill_rows(&self.dirs()?.home, &mut rows, &self.facts.diag);
+        crate::owner_ask::store::fill_rows(&self.dirs()?.home, &mut rows, &self.facts.diag);
         super::reply::only_free(&mut rows, &orq);
         list_facts::mark_stale(&mut rows, &facts, facts_ok);
         crate::session_visibility::fill::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
@@ -1114,7 +1114,7 @@ impl ListBridge {
         self.nav.forget(name);
         lock(&self.plugin_projection).remove(name);
         lock(&self.problems).remove(name);
-        crate::dictation::rename_suggestion::forget_pane_key(name);
+        crate::dictation::rename_suggestion::index::forget_pane_key(name);
         let c = &self.caches;
         let n = name.to_owned();
         c.resolver.apply({ let n = n.clone(); move |r| r.forget(&n) });

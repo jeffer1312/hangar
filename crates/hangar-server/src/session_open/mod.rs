@@ -42,8 +42,8 @@ pub use hangar_session_open_policy::{
 /// Apaga o registro e, com ele fora, a descrição e a sugestão de nome guardadas em memória.
 pub(crate) fn remove_record(home: &std::path::Path, key: &str) -> std::io::Result<()> {
     record::remove(home, key)?;
-    crate::session_description::forget(home, key);
-    crate::dictation::rename_suggestion::forget(home, key);
+    crate::session_description::index::forget(home, key);
+    crate::dictation::rename_suggestion::index::forget(home, key);
     Ok(())
 }
 
