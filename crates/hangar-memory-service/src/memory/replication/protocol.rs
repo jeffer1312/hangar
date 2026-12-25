@@ -187,6 +187,7 @@ pub(super) async fn receive(
         return Err(Error::Invalid);
     }
     let ticket = ticket(&envelope)?;
+    let changes = transfer.batch.has_changes();
 
     let usage_root = st.hangar_dir.join("memory");
     let (applied, forgotten) = pair
@@ -200,7 +201,10 @@ pub(super) async fn receive(
     if !forgotten {
         super::super::usage::unrecorded(st);
     }
-    st.embeddings.changed();
+    // O aviso faz o índice reler todos os projetos: por lote vazio, seria uma releitura por vínculo a cada volta.
+    if changes {
+        st.embeddings.changed();
+    }
     let receipt = Receipt { ticket, cursor: applied.cursor, refused: counts.then_some(applied.refused) };
     key.seal(&pair.local, pair.other()?, RECEIPT, &encode(&receipt)?)
 }
