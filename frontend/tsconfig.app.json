@@ -14,7 +14,11 @@
      */
     "allowJs": true,
     "checkJs": true,
-    "moduleDetection": "force"
+    "moduleDetection": "force",
+    // Sem isto o svelte-check, com muito .js no projeto, não confere nada e sai com 0 erros.
+    "disableSizeLimit": true
   },
-  "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte"]
+  "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte"],
+  // As mensagens entram pelo import, com os tipos do _index.d.ts; aqui entrariam os .js delas.
+  "exclude": ["src/paraglide/messages"]
 }

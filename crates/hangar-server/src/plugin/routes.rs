@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::auth::{TrustedHosts, is_loopback};
 use crate::interactions::InteractionBinding;
 use crate::mods::bridge::{machine_key_ok, mint_keyed, session_token_ok};
+pub use super::context::MeasuredContext;
 use super::{AgentState, Ask, PermissionGate, PluginMode, Pull, Receipt, ServiceError, Store};
 
 /// Curto o bastante para a troca chegar ao app logo; o plugin rearma o `/pull` após `REARM_MS`, sem girar em laço.
@@ -130,8 +131,6 @@ struct Acknowledged {
     #[serde(default)]
     dropped: bool,
 }
-#[derive(Clone, Debug, Deserialize)]
-pub struct MeasuredContext { pub used: u64, pub window: u64 }
 #[derive(Deserialize)]
 struct StateBody {
     estado: String, motivo: Option<String>, session_id: Option<String>, context: Option<MeasuredContext>,
