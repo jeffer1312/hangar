@@ -85,10 +85,17 @@ pub fn write(home: &Path, snap: &Snapshot) -> std::io::Result<()> {
     crate::runtime::queue::atomic_write(&path(home), &serde_json::to_vec_pretty(snap)?)
 }
 
-/// O que mudou no arquivo por fora do laço desde a última fotografia. Ele leva à que tem na memória antes de
-/// gravar ou de decidir o restore, sob esta mesma trava: nem regrava a que `forget` tirou, nem perde a que voltou.
-pub static CLOSED: std::sync::Mutex<Closed> = std::sync::Mutex::new(Closed { names: Vec::new(), kept: Vec::new() });
+/// O que mudou no arquivo de cada home por fora do laço desde a última fotografia. Ele leva à que tem na memória
+/// antes de gravar ou de decidir o restore, sob esta mesma trava: nem regrava a que `forget` tirou, nem perde a que
+/// voltou. Por home porque os testes sobem vários servidores no mesmo processo.
+static CLOSED: std::sync::Mutex<BTreeMap<PathBuf, Closed>> = std::sync::Mutex::new(BTreeMap::new());
 
+/// `CLOSED` travada.
+pub fn closed() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Closed>> {
+    CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[derive(Default)]
 pub struct Closed {
     /// Os nomes fechados de propósito.
     pub names: Vec<String>,
@@ -97,17 +104,10 @@ pub struct Closed {
 }
 
 impl Closed {
-    pub fn is_empty(&self) -> bool { self.names.is_empty() && self.kept.is_empty() }
-
     /// As devolvidas primeiro: a que fechou depois de voltar sai.
     pub fn apply(&self, snap: &mut Snapshot) {
         for (key, entry) in &self.kept { snap.sessions.entry(key.clone()).or_insert_with(|| entry.clone()); }
         drop_names(snap, &self.names);
-    }
-
-    pub fn clear(&mut self) {
-        self.names.clear();
-        self.kept.clear();
     }
 }
 
@@ -118,15 +118,15 @@ pub fn forget(home: &Path, name: &str) { forget_before_stop(home, name); }
 /// que caísse com o servidor antes da próxima fotografia não voltaria. Terminal fechado com o processo antigo ainda
 /// vivo fica marcado: reaberta, a sessão teria dois agentes na mesma conversa.
 pub fn forget_before_stop(home: &Path, name: &str) -> Parting {
-    let mut closed = CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    closed.names.push(name.to_owned());
+    let mut all = closed();
+    all.entry(home.to_owned()).or_default().names.push(name.to_owned());
     let mut snap = read(home);
     let before = snap.clone();
     drop_names(&mut snap, &[name.to_owned()]);
     if snap != before && let Err(error) = write(home, &snap) {
         tracing::warn!(code = "session_restore_unwritten", kind = ?error.kind(), "a sessão fechada ficou na fotografia até o próximo tique");
     }
-    drop(closed);
+    drop(all);
     super::fallen_store::mark_forgotten(name);
     super::fallen_store::remove(home, name);
     let entries = before.sessions.into_iter().filter(|(_, entry)| entry.name == name).collect();
@@ -140,7 +140,8 @@ impl Parting {
     /// O terminal segue de pé: tira a marca e devolve a entrada dela. Chamar com a porta da sessão ainda fechada: a
     /// marca tirada é a última com o nome, que depois da porta pode ser a de outro fechamento.
     pub fn undo(self) {
-        let mut closed = CLOSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut all = closed();
+        let closed = all.entry(self.home.clone()).or_default();
         if let Some(at) = closed.names.iter().rposition(|name| *name == self.name) { closed.names.remove(at); }
         closed.kept.extend(self.entries.clone());
         let Some(mut snap) = load(&self.home) else { return };
