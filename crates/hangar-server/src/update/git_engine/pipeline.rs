@@ -17,7 +17,7 @@ const STEPS: [(&str, &str); 6] = [
     ("resguardar", "Guardando o que estava aqui"),
     ("codigo", "Puxando o código novo"),
     ("passos", "Aplicando o que a versão pede"),
-    ("instalar", "Instalando dependências"),
+    ("instalar", "Instalando o servidor novo"),
     ("reiniciar", "Reiniciando o servidor"),
     ("nativo", "Atualizando o app desta máquina"),
 ];
@@ -43,7 +43,7 @@ impl Service {
         if let Err(error)=self.state().try_write(json!({"fase":"pronto","ok":false,"erro":message,"voltou":false,"no_ar":up.unwrap_or_else(||self.up(port,5))})) {return super::super::StateSnapshot::failure(error);}
         self.state().read()
     }
-    fn rollback(&self, commit: &str, message: &str, topology: &str, port: u16, branch: &str, source: &(dyn Source + Sync), platform: Option<&str>) -> super::super::StateSnapshot {
+    fn rollback(&self, commit: &str, message: &str, topology: &str, port: u16, branch: &str, platform: Option<&str>) -> super::super::StateSnapshot {
         if let Err(error)=self.state().try_write(json!({"fase":"rodando","texto":"Voltando para a versão anterior"})) {return super::super::StateSnapshot::failure(error);}
         let result = (|| -> Result<(), String> {
             if !branch.is_empty()
@@ -79,11 +79,7 @@ impl Service {
                 self.state().warn(&warning);
             }
         }
-        if let Err(error) = self
-            .restore_dist()
-            .and_then(|_| self.prepare(topology, false, None, source, platform))
-            .and_then(|_| self.restart_service(topology, port, RestartIntent::new(ExitKind::Update, "rollback").between(None, Some(commit))))
-        {
+        if let Err(error) = self.restart_service(topology, port, RestartIntent::new(ExitKind::Update, "rollback").between(None, Some(commit))) {
             return self.failed(
                 &format!("{message}; e a volta para a versao anterior tambem falhou: {error}"),
                 port,
@@ -228,7 +224,7 @@ impl Service {
             )
             .map_err(|e| self.step_error(&e))?;
             self.step("instalar")?;
-            self.prepare(topology, true, release.as_ref(), source, platform)
+            self.prepare(release.as_ref(), source, platform)
         })).unwrap_or_else(|payload| Err(panic_cause(payload.as_ref())));
         if let Err(mut error) = prepared {
             if !from.is_empty()
@@ -236,7 +232,7 @@ impl Service {
                     .git(&["rev-parse", "HEAD"], 30)
                     .is_ok_and(|v| v.stdout.trim() != from)
             {
-                return self.rollback(from, &error, topology, port, branch, source, platform);
+                return self.rollback(from, &error, topology, port, branch, platform);
             }
             let current = self
                 .git(&["rev-parse", "--abbrev-ref", "HEAD"], 30)
@@ -258,7 +254,6 @@ impl Service {
                 topology,
                 port,
                 branch,
-                source,
                 platform,
             );
         }
@@ -270,19 +265,17 @@ impl Service {
                     topology,
                     port,
                     branch,
-                    source,
                     platform,
                 );
             }
             if let Some(before) = before {
                 if self.server_pid(topology, port) == Some(before) {
-                    return self.rollback(from,&format!("o servidor nao reiniciou: o processo na porta e o mesmo de antes (pid {before})"),topology,port,branch,source,platform);
+                    return self.rollback(from,&format!("o servidor nao reiniciou: o processo na porta e o mesmo de antes (pid {before})"),topology,port,branch,platform);
                 }
             }
         }
         if let Err(error)=self.step("nativo") {return super::super::StateSnapshot::failure(error);}
         self.update_native(target, port, source);
-        let _ = std::fs::remove_dir_all(self.root.join("frontend/.dist-velho"));
         if let Some(platform) = platform {
             for warning in releases::discard(&self.home.join(".hangar/bin"), platform) {
                 self.state().warn(&warning);
@@ -293,8 +286,8 @@ impl Service {
     }
 }
 impl Service {
-    pub fn execute_restart(&self,port:u16,request:&str,source:&dyn Source)->super::super::StateSnapshot {
-        let outcome=self.execute_restart_inner(port,request,source);
+    pub fn execute_restart(&self,port:u16,request:&str)->super::super::StateSnapshot {
+        let outcome=self.execute_restart_inner(port,request);
         if let Err(error)=self.release_turn(){tracing::warn!(code="update_lock_unavailable",error = &error as &dyn std::error::Error,"trava da atualização não removida");}
         outcome
     }
@@ -302,17 +295,12 @@ impl Service {
         &self,
         port: u16,
         request: &str,
-        source: &dyn Source,
     ) -> super::super::StateSnapshot {
         let mut service = self.clone();
         service.writing = true;
         if let Err(error)=service.state().try_write(round_start(TASK_RESTART,json!({"fase":"rodando","ok":null,"erro":null,"voltou":null,"no_ar":null,"resgate":null,"pid":std::process::id(),"reinicio_erro":null,"avisos":[],"log":[],"commit_de":"","reiniciar_manual":false,"shell_mudou":false,"waiting_for_server_build":false,"request_id":request}))) {return super::super::StateSnapshot::failure(error);}
         let result = (|| -> Result<(), String> {
-            service.state().try_write(json!({"fase":"rodando","etapa":"tela","passo":1,"total":2,"texto":"Trocando a tela pelo build publicado","etapa_inicio":chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string()}))?;
-            if let Some(warning) = service.update_dist(source)? {
-                service.state().warn(&warning);
-            }
-            service.state().try_write(json!({"fase":"rodando","etapa":"reiniciar","passo":2,"total":2,"texto":"Reiniciando o servidor","etapa_inicio":chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string()}))?;
+            service.state().try_write(json!({"fase":"rodando","etapa":"reiniciar","passo":1,"total":1,"texto":"Reiniciando o servidor","etapa_inicio":chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string()}))?;
             let topology = service.topology();
             let before = service.server_pid(topology, port);
             service.restart_service(topology, port, RestartIntent::new(ExitKind::Requested, "restart_only"))?;
@@ -326,7 +314,6 @@ impl Service {
                     ));
                 }
             }
-            let _ = std::fs::remove_dir_all(service.root.join("frontend/.dist-velho"));
             Ok(())
         })();
         let outcome = match result {

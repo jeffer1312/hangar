@@ -72,8 +72,7 @@ import { hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent'
 import { reloadVisual } from '../features/visual/store';
 import { WORK_PAGE, workKey, type WorkDetails } from '../chat/tools/workDetail';
 
-// Store vivo do chat de UMA sessão — porte do núcleo de frontend/src/screens/Chat.svelte
-// para zustand. Histórico janelado (cauda primeiro), merge SSE com dedup por id, preview ao
+// Store vivo do chat de UMA sessão. Histórico janelado (cauda primeiro), merge SSE com dedup por id, preview ao
 // vivo full-replace, watchdog/reconexão.
 //
 // Watchdog: fica NO ADAPTER (mobile/src/net/sse.ts) — ele fecha o stream após 25s sem evento

@@ -3,18 +3,18 @@
 LANGS = ("pt", "en")
 BASE_URL = "https://hangar.dev.br"
 NATIVE = "https://github.com/jeffer1312/hangar/releases/download/native-latest"
-MOBILE = "https://github.com/jeffer1312/hangar/releases/download/mobile-latest"
 RELEASE_PAGE = "https://github.com/jeffer1312/hangar/releases/tag/native-latest"
 
 
 T = {
  'lang': ('pt-BR', 'en'),
  'new_badge': ('Novo', 'New'),
- 'new_iphone': ('Hangar para iPhone chegou na App Store', 'Hangar for iPhone is on the App Store'),
+ 'new_phone': ('Hangar na App Store e na Google Play', 'Now on the App Store and Google Play'),
  'dec_feat_p': ('Responda o agente, aprove comandos e acompanhe as sessões pelo iPhone.', 'Answer the agent, approve commands and follow your sessions from your iPhone.'),
  'cta_appstore': ('Baixar na App Store', 'Download on the App Store'),
- 'cta_apk': ('Baixar o app (.apk)', 'Get the app (.apk)'),
+ 'cta_play': ('Baixar no Google Play', 'Get it on Google Play'),
  'cta_iphone': ('Baixar para iPhone', 'Get it for iPhone'),
+ 'cta_android': ('Baixar para Android', 'Get it for Android'),
  'ap_state': ('aguardando', 'Awaiting input'),
  'ap_q': ('Arredondo por item ou uma vez só no total?', 'Round per line item or once on the total?'),
  'ap_o1': ('Uma vez no total (recomendado)', 'Once on the total (recommended)'),
@@ -145,8 +145,8 @@ T = {
  'p_h2': ('Levantou da mesa?\nA sessão vai junto', 'Left your desk?\nThe session comes along'),
  'p_p': ('Responda a pergunta que travou o agente, aprove uma permissão, interrompa, mande o próximo prompt ou dite por voz. No Wi-Fi de casa, pela Tailscale ou de qualquer rede pelo Hangar Connect.',
          'Answer the question that blocked the agent, approve a permission, interrupt, send the next prompt or dictate it. On your home Wi-Fi, over Tailscale, or from any network through Hangar Connect.'),
- 'p_app': ('O Android está em teste fechado na Play Store; enquanto isso, o .apk baixa aqui. No iPhone, o app está na App Store e, por enquanto, não recebe notificações. No app, entre com a conta do Hangar Connect ou leia o QR do Hangar.',
-           'Android is in closed testing on the Play Store; meanwhile, the .apk downloads here. On iPhone, the app is on the App Store and, for now, gets no notifications. In the app, sign in with your Hangar Connect account or scan the Hangar QR code.'),
+ 'p_app': ('No Android, o app está na Google Play. No iPhone, o app está na App Store e, por enquanto, não recebe notificações. No app, entre com a conta do Hangar Connect ou leia o QR do Hangar.',
+           'On Android, the app is on Google Play. On iPhone, the app is on the App Store and, for now, gets no notifications. In the app, sign in with your Hangar Connect account or scan the Hangar QR code.'),
  'cta_app': ('Baixar o app do celular', 'Get the phone app'),
  'h_h2': ('Três passos até\na primeira sessão', 'Three steps to\nyour first session'),
  'h_s1h': ('Instale na máquina dos agentes', 'Install it where your agents run'),
@@ -237,7 +237,8 @@ DOWNLOADS = [  # (plataforma, nome pt/en, arquitetura pt/en, arquivo pt/en, dest
     ("windows", ("Windows", "Windows"), ("x64 · .exe",) * 2, ("Hangar-windows-x86_64.exe",) * 2, f"{NATIVE}/Hangar-windows-x86_64.exe"),
     ("macos", ("macOS", "macOS"), ("Apple Silicon · .zip",) * 2, ("Hangar-macos-aarch64.zip",) * 2, f"{NATIVE}/Hangar-macos-aarch64.zip"),
     ("macos", ("macOS", "macOS"), ("Intel · .zip",) * 2, ("Hangar-macos-x86_64.zip",) * 2, f"{NATIVE}/Hangar-macos-x86_64.zip"),
-    ("android", ("Android", "Android"), ("App nativo · .apk", "Native app · .apk"), ("hangar.apk",) * 2, f"{MOBILE}/hangar.apk"),
+    ("android", ("Android", "Android"), ("App nativo · Google Play", "Native app · Google Play"),
+     ("Baixar no Google Play", "Get it on Google Play"), "https://play.google.com/store/apps/details?id=br.dev.hangar"),
     ("iphone", ("iPhone", "iPhone"), ("App nativo · App Store", "Native app · App Store"),
      ("Baixar na App Store", "Download on the App Store"), "https://apps.apple.com/app/id6843352272"),
 ]
@@ -342,7 +343,7 @@ FAQ = [
     {"q": ("Vários agentes podem trabalhar ao mesmo tempo?", "Can several agents work at the same time?"),
      "a": ("Sim. Cada sessão é um processo próprio, e dá para abrir cada uma numa branch e numa worktree separadas, para que não mexam nos mesmos arquivos. As sessões também mandam recado umas às outras e dividem um contrato quando estão pareadas.",
            "Yes. Each session is its own process, and you can open each one on its own branch and worktree so they never touch the same files. Sessions can also message each other and share a contract when paired.")},
-    {"q": ("Tem app para iPhone?", "Is there an iPhone app?"),
-     "a": ("Tem, na App Store. Por enquanto ele não recebe notificações.",
-           "Yes, on the App Store. For now it gets no notifications.")},
+    {"q": ("Tem app para celular?", "Is there a phone app?"),
+     "a": ("Tem: na App Store para iPhone e na Google Play para Android. Por enquanto, no iPhone ele não recebe notificações.",
+           "Yes: on the App Store for iPhone and on Google Play for Android. For now, on iPhone it gets no notifications.")},
 ]

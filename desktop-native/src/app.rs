@@ -11041,6 +11041,23 @@ use crate::browser::downloads::downloads_dir as downloads_folder;
 
 fn load_connection() -> Option<(String, String)> { servers::read_saved().ok()?.active }
 
+/// A vez de uma gravação do `connection.json`, tirada na thread da janela: é a ordem em que os pedidos foram feitos.
+fn save_ticket() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Uma gravação por vez; a que ficou para trás não roda, senão devolveria ao arquivo a máquina removida depois dela.
+static LAST_SAVE: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+fn save_in_order<E>(last: &std::sync::Mutex<u64>, ticket: u64, write: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+    let mut last = last.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if ticket < *last { return Ok(()); }
+    write()?;
+    *last = ticket;
+    Ok(())
+}
+
 /// Grava a conexão ativa e as máquinas (o `cp_servers` do web). Arquivo que não se lê recusa a gravação; a máquina que
 /// não se lê volta igual, porque o token dela só existe ali.
 fn save_connection(path: &std::path::Path, address: &str, token: &str, servers: &[servers::ServerEntry], readded: &HashSet<String>) -> std::io::Result<()> {

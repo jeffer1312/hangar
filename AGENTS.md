@@ -3,7 +3,7 @@
 Drive live Claude Code, Codex, Pi, omp, Kimi, Antigravity, and OpenCode sessions from your phone over LAN/VPN. Terminal
 sessions run in `tmux`; Claude and Codex can instead run as Hangar-managed headless processes.
 Single-user, LAN/VPN-only by design. Server: Rust `hangar-server` (`crates/`); `backend/` keeps only test
-fixtures (`backend/tests/fixtures/`) and `peers.json.example`; no Python runs in the server. Clients: Rust desktop (`desktop-native/`) and Expo phone app (`mobile/`); the Svelte web screen (`frontend/`) is deprecated and off by default.
+fixtures (`backend/tests/fixtures/`) and `peers.json.example`; no Python runs in the server. Clients: Rust desktop (`desktop-native/`) and Expo phone app (`mobile/`); there is no web screen.
 
 - **Architecture + full API table + run guide:** [`README.md`](README.md).
 - **End-user / setup guide** (pairing, Tailscale, every feature): [`docs/USAGE.md`](docs/USAGE.md).
@@ -29,8 +29,8 @@ Only terminal sessions use the tmux pane for live **state** and input. Server pi
   servidor com Codex instalado e ao menos uma conta Codex**, sem interruptor; o microfone só abre
   quando a pessoa liga a chamada. Uma chamada por
   servidor, só do dono (`/api/voice`); o áudio fica no
-  aparelho. Clientes: nativo (`desktop-native/src/voice/`) e PWA no celular
-  (`lib/liveVoice.ts`). Contrato: "Regras vigentes" de
+  aparelho. Clientes: nativo (`desktop-native/src/voice/`) e celular
+  (`mobile/src/features/voice/`). Contrato: "Regras vigentes" de
   [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md).
 - `crates/hangar-runtime/src/runtime/other_terminal/` — atores Pi, omp e Kimi: identidade da vida,
   estado, prévia, perguntas, fila, entrada, fechamento e troca de nome. Os leitores estruturados
@@ -51,10 +51,10 @@ Only terminal sessions use the tmux pane for live **state** and input. Server pi
 Requirements: `tmux`, `claude` (Claude Code), a current `codex` CLI with `--remote`,
 `python3` (standard library only, for `scripts/`), Node 20+. Optional, one per provider you use:
 `pi`, `omp` (oh-my-pi), `kimi`.
-Frontend uses **npm** (has `package-lock.json`).
+O TypeScript usa **npm** (`package-lock.json`).
 
-**Instalação web seletiva:** `npm ci --workspace=@hangar/core --workspace=frontend`, inclusive no
-CI e nos instaladores. `mobile/` continua nos workspaces da raiz para o EAS incluir o core.
+**Instalação seletiva:** `npm ci --workspace=@hangar/core`, inclusive no CI. `frontend/` é um workspace sem código, para
+servidor antigo: [não o apague](docs/decisoes/frontend.md#a-tela-web-foi-removida-25122026). `mobile/` continua nos workspaces da raiz para o EAS incluir o core.
 Para trabalhar no app, use `npm install` em `mobile/`, que tem lockfile próprio; preserve os
 caminhos de workspace no Metro e `react-dom` dos testes na versão de `react`.
 **Build do app no EAS gasta cota mensal:** antes de `eas build`, siga [quando gerar um build](mobile/README.md#quando-gerar-um-build-cota-do-eas); mudança só de JS vai por OTA.
@@ -64,19 +64,17 @@ Ao alterar instalação ou empacotamento, consulte a [evidência em instalacao.m
 # Conferência: a do que mudou, uma vez, no fim
 scripts/cargo-pinned check -p <crate>      # crates/; em agente, o hangar-server só uma vez por push e sem --tests (a trava recusa)
 scripts/cargo-pinned check --manifest-path ../desktop-native/Cargo.toml
-npm --prefix frontend run check            # svelte-check + tsrs — THIS is the type gate
-npm run check:app                          # Expo; core ou messages/: `npm run check` na raiz, que cobre os três
+npm run check -w @hangar/core               # tipos do core
+npm run check:app                          # Expo; core ou messages/: `npm run check` na raiz, que cobre os dois
 scripts/check-pr-locally --body-file <f>   # antes do gh pr create: as travas de diff do portão e a descrição (--pr N lê pelo gh)
 
 # Testes: uma vez, antes do push, só os dos arquivos mexidos (regra abaixo)
 scripts/cargo-pinned test -p <crate> -- <filtro> # compila na trava e roda os testes depois de soltá-la, cada executável com prazo HANGAR_TEST_TIMEOUT (padrão 20m)
-(cd frontend && npx vitest run src/x.test.ts src/y.test.ts)
+(cd packages/core && npx vitest run src/x.test.ts)   # ou (cd mobile && …)
 
 # Só com pedido do dono (regra abaixo)
 # Server — binds http://127.0.0.1:8765 (set CP_LAN_BIND_IP to a LAN IP for phone access)
 CP_AUTH_TOKEN=$(openssl rand -hex 24) CP_LAN_BIND_IP=127.0.0.1 ./scripts/hangar-server-command
-npm --prefix frontend run dev              # Vite dev server
-npm --prefix frontend run build            # production build — does NOT typecheck
 node --test scripts/test-omp-extensions.mjs # provas das extensões OMP em Node (sem Python)
 scripts/cargo-pinned build -p hangar-server   # um build por vez na máquina, jobs pela memória livre com o hangar_server em fila, cache entre worktrees; fixa o binário em crates/target da worktree
 scripts/verificar-local                    # só o ligado aos arquivos mudados; --completo: o que o CI rodaria (Linux + VM Windows)
@@ -141,8 +139,8 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 ### Frontend — telas, CSS, i18n → [`docs/decisoes/frontend.md`](docs/decisoes/frontend.md)
 
 - **Duas interfaces: desktop nativo (`desktop-native/`, Rust) e app do celular (`mobile/`, Expo).**
-  Tela é por interface, escrita duas vezes; a lógica TypeScript mora em `packages/core`. A web (`frontend/`,
-  Svelte) está depreciada e vem desligada: só conserto, e nenhum texto manda usá-la. O check
+  Tela é por interface, escrita duas vezes; a lógica TypeScript mora em `packages/core`. A tela web foi
+  [removida](docs/decisoes/frontend.md#a-tela-web-foi-removida-25122026): nenhum texto manda abrir o Hangar no navegador. O check
   completo do TypeScript é `npm run check` **na raiz**.
 - **Melhoria visual ou recurso que o usuário vê entra no desktop nativo (`desktop-native/`) e no
   app Expo (`mobile/`), quando faz sentido nos dois.** O nativo costuma estar à frente e é a
@@ -152,8 +150,8 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   commit. Dado do servidor não vira chave, nem o texto que o Assistente monta nele (mensagens e
   linhas de "O que ele conferiu",
   [motivo](docs/decisoes/frontend.md#o-que-ele-conferiu-é-texto-do-servidor-em-pt-br-17122026)).
-  A trava `i18nGuard.test.ts` só desce. Rótulo de stub/fixture de teste que vive em árvore varrida
-  pela trava é identificador (`abrir-term`), nunca frase. O Paraglide compila com `locale-modules` em todo lugar (scripts e `vite.config.ts`):
+  A trava `packages/core/src/i18nGuard.test.ts` só desce. Rótulo de stub/fixture de teste que vive em árvore varrida
+  pela trava é identificador (`abrir-term`), nunca frase. O Paraglide compila com `locale-modules`:
   um módulo por mensagem deixava os testes 3 a 4 vezes mais lentos.
   [Medição](docs/decisoes/frontend.md#paraglide-compila-um-módulo-por-idioma-11102026).
 - **Mudança visível ou commit `feat` sem novidade barra o portão, e peça nova do nativo ganha dica.**
@@ -165,10 +163,10 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   Prints aprovados ficam em `desktop-native/mocks/<tela>/<estado>.png`; PR que muda tela com mock aprovado traz a folha mock × app.
   [Regra](docs/decisoes/frontend.md#mock-de-tela-nativa-é-a-folha-da-galeria-19122026) · [Guia](desktop-native/tools/galeria.md).
 
-**Antes de mexer numa tela** (`desktop-native/`, `mobile/`, `frontend/`, `packages/core`, `messages/`):
+**Antes de mexer numa tela** (`desktop-native/`, `mobile/`, `packages/core`, `messages/`):
 **leia em "Regras vigentes" de `docs/decisoes/frontend.md` a parte dela** — [Todas as interfaces](docs/decisoes/frontend.md#todas-as-interfaces)
 (lista de sessões, fila, envio, terminal, padrões de criação, i18n, quatro estados), [Desktop nativo](docs/decisoes/frontend.md#desktop-nativo),
-[App Expo](docs/decisoes/frontend.md#app-expo), [Navegador embutido](docs/decisoes/frontend.md#navegador-embutido) e [Web](docs/decisoes/frontend.md#web) (o que a web aceita, estrutura e eventos SSE).
+[App Expo](docs/decisoes/frontend.md#app-expo), [Navegador embutido](docs/decisoes/frontend.md#navegador-embutido) e [Eventos SSE do chat](docs/decisoes/frontend.md#eventos-sse-do-chat).
 
 ### Harnesses — Claude, Codex, Pi, omp, Kimi, Antigravity, OpenCode → [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md)
 
@@ -193,7 +191,7 @@ vigentes" de `docs/decisoes/windows.md`**.
   `systemctl --user restart`.
 
 **Antes de mexer em** `install.sh`/`install.ps1`, `scripts/install-*`,
-`docs/atualizacoes/`, `VERSION`, `frontend/dist` servido pelo backend, na
+`docs/atualizacoes/`, `VERSION`, na
 criação de sessão sob escopo do systemd ou no pacote por versão (`crates/hangar-package`,
 `crates/hangar-server/src/update/`, `scripts/montar-pacote.py`, `scripts/migrar-pacote.*`,
 `scripts/hangar-server-lookup`, `~/.hangar/config`), no lançador e na subida (`crates/hangar-boot`,
@@ -219,9 +217,11 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   subagente (que para e pergunta pela sessão); sem essa autorização é defeito na revisão. O
   `scripts/check-rules.py` barra linha nova em `backend/app` sem `HANGAR_PYTHON_AUTORIZADO`.
 - **Revisão de código: o PR nasce pronto para mesclar.** Antes do `gh pr create`, o autor mescla a
-  `origin/main`, roda `simplify` e depois `code-review high` no diff, confere as regras deste arquivo e
-  de `docs/decisoes/` que o diff toca, roda `scripts/check-pr-locally` (as travas de diff do portão) e corrige o
-  que achar. PR que muda uma regra muda o texto dela no
+  `origin/main`, roda `simplify` e `code-review high` em paralelo sobre o mesmo diff (`origin/main...HEAD`), só para achados (o
+  `simplify` aplica sozinho: peça que só relate), e confere as regras deste arquivo e de `docs/decisoes/` que o
+  diff toca. Só edita com os dois de volta: junta todas as correções e relê uma vez só o diff delas; nova rodada só se
+  a correção mudou o desenho ou a releitura achou defeito. Roda `scripts/check-pr-locally` (as travas de diff do
+  portão) e corrige o que falhar. Revisor exigido por hook de push continua igual. PR que muda uma regra muda o texto dela no
   mesmo PR e a lista em `## Regras alteradas` na descrição, com o motivo; a descrição traz
   `## Revisão local` com o commit em que a revisão rodou. Quem barra é o portão do CI (job `description`,
   `scripts/check-local-review.py`), qualquer que seja o agente ou a pessoa que abriu o PR; editar a

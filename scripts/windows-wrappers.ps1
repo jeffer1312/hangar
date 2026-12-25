@@ -1,5 +1,5 @@
 ﻿# Wrappers do Hangar no perfil do PowerShell (Windows). Uma copia so, com dois donos: o
-# install.ps1 (passo 5/8) e o botao Consertar do painel de saude (scripts\setup-windows-wrappers.ps1).
+# install.ps1 (passo 4/7) e o botao Consertar do painel de saude (scripts\setup-windows-wrappers.ps1).
 # Dot-source: as funcoes usam $raiz, Ok, Nota e Falta de quem chama.
 
 function Escrever-Texto($caminho, $texto, [switch]$ComBom) {

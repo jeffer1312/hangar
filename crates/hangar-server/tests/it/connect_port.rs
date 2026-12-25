@@ -195,6 +195,8 @@ fn front_port_never_takes_the_connect_port() {
     let listen = "127.0.0.1:8765".parse().unwrap();
     std::fs::write(hangar.join("config/.env"), "CP_FRONT_PORT=5173\n").unwrap();
     assert_eq!(front_address(home.path(), listen), Some("127.0.0.1:5173".parse().unwrap()));
+    std::fs::remove_dir(hangar.join("current")).unwrap();
+    assert_eq!(front_address(home.path(), listen), Some("127.0.0.1:5173".parse().unwrap()), "o checkout sem migrar também atende a porta");
     std::fs::write(hangar.join("config/.env"), "CP_FRONT_PORT=8768\n").unwrap();
     assert_eq!(front_address(home.path(), listen), None);
 }

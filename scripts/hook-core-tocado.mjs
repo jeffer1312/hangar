@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 // Hook (PostToolUse) — avisa quando `packages/core` é editado.
 //
-// O core é a única parte do repositório consumida pelas DUAS interfaces: o front web em Svelte e o
-// app nativo em Expo. Editar um arquivo dele e verificar só o front é o erro que este aviso existe
-// para pegar — `npm run check -w frontend` fica verde com o app quebrado, porque nenhum dos dois
-// comandos cobre o outro.
+// O app do celular lê o core: `npm run check -w @hangar/core` fica verde com o app quebrado, e é esse
+// erro que o aviso existe para pegar.
 //
 // Só avisa. Bloquear a edição seria pior: o caminho normal é editar e depois verificar.
 import { readFileSync } from 'node:fs';
@@ -33,7 +31,7 @@ console.log(JSON.stringify({
   hookSpecificOutput: {
     hookEventName: 'PostToolUse',
     additionalContext:
-      '[core] Este arquivo é consumido pelo front web E pelo app nativo. A conferência que cobre os dois é ' +
+      '[core] Este arquivo é consumido pelo app do celular. A conferência que cobre o core e o app é ' +
       '`npm run check` na raiz, uma vez, no fim do trabalho.',
   },
 }));

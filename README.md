@@ -85,8 +85,8 @@ question, some on another machine, one of them on your phone while you're out fo
 **Left your desk? The session comes along.** Answer the question that blocked the agent, approve a
 permission, interrupt, queue the next prompt or dictate it, on your home Wi-Fi or anywhere over
 Tailscale. iPhone has the app on the
-[App Store](https://apps.apple.com/app/id6843352272); it shows alerts only while the app is open. Android has one outside the stores
-for now: in the desktop app, open Settings, Install on phone.
+[App Store](https://apps.apple.com/app/id6843352272); it shows alerts only while the app is open. Android has it on
+[Google Play](https://play.google.com/store/apps/details?id=br.dev.hangar).
 
 ### And also
 
@@ -208,7 +208,7 @@ parser, alvos, cache compartilhado e leitura direta conferida do psmux, com fall
 O servidor compõe esse leitor na descoberta das sessões.
 
 Repository map: `crates/` (Rust server), `backend/` (Python tools and `.env`), `desktop-native/` (Rust
-desktop app), `mobile/` (Expo phone app), `frontend/` (deprecated web screen, off by default), `packages/core`
+desktop app), `mobile/` (Expo phone app), `packages/core`
 (shared TypeScript), `site/` (hangar.dev.br), `skills/` (agent skills shipped with Hangar).
 
 **API de artefatos (Rust, somente o dono):** `GET /api/sessions/{name}/artifacts` retorna
@@ -253,7 +253,7 @@ cargo run --manifest-path desktop-native/Cargo.toml
 
 # Checks
 cd backend && uv run pytest
-npm run check                      # svelte-check + tsrs for every TypeScript package
+npm run check                      # types of packages/core and the phone app
 scripts/verificar-local            # what CI would run for the current commit
 
 # Rust targets keep the previous copy of every test executable and incremental session

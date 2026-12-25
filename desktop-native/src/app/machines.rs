@@ -20,8 +20,6 @@ use gpui_kit::component::{WindowExt, switch::Switch, tooltip::Tooltip};
 /// O web espera o serviço voltar por até 2 minutos, perguntando a cada 2 segundos.
 const RESTART_WAIT: Duration = Duration::from_secs(120);
 const RESTART_POLL: Duration = Duration::from_secs(2);
-/// Ligar a tela web baixa os arquivos dela antes de responder.
-const WEB_UI_ON_SECS: u64 = 200;
 /// Etapas da atualização passam de 5 minutos; a página Sobre espera 10.
 const UPGRADE_WAIT: Duration = Duration::from_secs(600);
 
@@ -268,6 +266,26 @@ fn join_lines(servers: &[ServerEntry], ids: &HashMap<String, Option<String>>, re
     lines
 }
 
+/// As entradas do servidor conectado, por todos os endereços dele.
+fn connected_entries(lines: &[Line]) -> Vec<String> {
+    lines.iter().filter(|l| l.this).flat_map(|l| &l.entries).map(|s| s.id.clone()).collect()
+}
+
+/// A máquina que assume quando a conectada é removida. A com as sessões ocultas só entra na falta de outra: sem ela, o cartão
+/// de conexão pediria de novo um token que está guardado.
+fn next_server(list: &[ServerEntry]) -> Option<ServerEntry> {
+    let mut saved = list.iter().filter(|s| !s.ephemeral);
+    saved.clone().find(|s| !s.disabled).or_else(|| saved.next()).cloned()
+}
+
+/// Tira do arquivo as entradas `leaving`; as outras ficam, inclusive as que não deu para ler. A próxima já entra como a conexão
+/// ativa: fora do ar agora, o app ainda abre nela depois.
+fn forget_saved(path: &std::path::Path, list: &[ServerEntry], leaving: &[String], readded: &HashSet<String>) -> std::io::Result<()> {
+    let kept: Vec<ServerEntry> = servers::persistable(list).into_iter().filter(|s| !leaving.contains(&s.id)).collect();
+    let (address, token) = next_server(&kept).map(|s| (s.address, s.token)).unwrap_or_default();
+    save_connection(path, &address, &token, &kept, readded)
+}
+
 fn parse_peers(value: &Value) -> Option<Vec<Peer>> {
     value.as_array()?.iter().map(|p| Some(Peer { id: p.get("id")?.as_str()?.to_owned(), url: p.get("base_url")?.as_str()?.to_owned(),
         enabled: p.get("enabled").and_then(Value::as_bool).unwrap_or(true),
@@ -404,15 +422,6 @@ pub(super) enum UpgradeEnd { Done { ts: Option<String>, manual: bool, warnings: 
 fn update_warnings(state: &Value) -> Vec<String> {
     state["avisos"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::trim)
         .filter(|w| !w.is_empty()).map(str::to_owned).collect()
-}
-
-/// `GET`/`PUT /api/web-ui`. Servidor anterior à rota (404/405) não oferece a escolha: `Ok(None)`, e a linha some.
-fn web_ui_value(result: Result<Value, Failure>) -> Result<Option<bool>, String> {
-    match result {
-        Err(error) if matches!(error.status, Some(404 | 405)) => Ok(None),
-        Err(error) => Err(Hangar::setting_failure(&error)),
-        Ok(value) => value.get("web_ui").and_then(Value::as_bool).map(Some).ok_or_else(|| tr("invalid_response")),
-    }
 }
 
 /// Uma escolha do dono gravada no servidor e perguntada na abertura do app.
@@ -678,8 +687,6 @@ pub(super) enum MachinesReply {
     /// Recados ligados pela chave do detalhe, pela geração de `peer_seq` e o identificador da máquina.
     LineRegistered(u64, String, Result<(Going, Going), String>),
     Paired(u64, Result<Value, Failure>),
-    WebUi(u64, Result<Value, Failure>),
-    WebUiSaved(u64, Result<Value, Failure>),
     ConsentRead(Consent, u64, Result<Value, Failure>),
     ConsentSaved(Consent, u64, Result<Value, Failure>),
 }
@@ -767,11 +774,6 @@ pub(in crate::app) struct Machines {
     pair: Pair,
     /// Janela estreita: o detalhe fica embaixo da lista, e escolher uma máquina rola até ele.
     stacked: bool,
-    /// Tela web deste servidor; `Ok(None)` = servidor sem a rota. A gravação não mexe no valor até o servidor confirmar.
-    web_ui: Remote<Option<bool>>,
-    web_ui_saving: bool,
-    web_ui_seq: u64,
-    web_ui_error: Option<String>,
     /// Relatório automático da atualização e contagens anônimas de uso.
     auto_report: ConsentSetting,
     telemetry: ConsentSetting,
@@ -842,16 +844,6 @@ impl Machines {
         loaded.filter(|_| !typed)
     }
 
-    /// Falha na gravação deixa o valor de antes e mostra o motivo.
-    fn web_ui_saved(&mut self, seq: u64, result: Result<Value, Failure>) {
-        if seq != self.web_ui_seq { return; }
-        self.web_ui_saving = false;
-        match web_ui_value(result) {
-            Ok(saved) => { self.web_ui.set(Ok(saved)); self.web_ui_error = None; }
-            Err(error) => self.web_ui_error = Some(error),
-        }
-    }
-
     fn consent(&mut self, kind: Consent) -> &mut ConsentSetting {
         match kind { Consent::AutoReport => &mut self.auto_report, Consent::Telemetry => &mut self.telemetry }
     }
@@ -875,7 +867,6 @@ impl Hangar {
         self.sync_updater(cx);
         self.machines.reopened();
         if !self.machines.id_saving { self.load_machine_id(cx); }
-        if !self.machines.web_ui_saving { self.load_web_ui(cx); }
         for kind in [Consent::AutoReport, Consent::Telemetry] {
             if !self.machines.consent_ref(kind).saving { self.load_consent(kind, cx); }
         }
@@ -1135,27 +1126,6 @@ impl Hangar {
         let seq = self.machines.id.start();
         let done = self.machines_send_later();
         self.runtime.spawn(async move { done(MachinesReply::Id(seq, api.server_read(&["peers", "identificador"], &[], 15).await)).await });
-        cx.notify();
-    }
-
-    fn load_web_ui(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
-        let seq = self.machines.web_ui.start();
-        let done = self.machines_send_later();
-        self.runtime.spawn(async move { done(MachinesReply::WebUi(seq, api.server_read(&["web-ui"], &[], 15).await)).await });
-        cx.notify();
-    }
-
-    fn save_web_ui(&mut self, on: bool, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
-        let m = &mut self.machines;
-        if m.web_ui_saving || m.web_ui.loading || m.web_ui.ok().copied().flatten().is_none_or(|now| now == on) { return; }
-        m.web_ui_seq += 1;
-        (m.web_ui_saving, m.web_ui_error) = (true, None);
-        let (seq, done) = (m.web_ui_seq, self.machines_send_later());
-        self.runtime.spawn(async move {
-            done(MachinesReply::WebUiSaved(seq, api.server_send(reqwest::Method::PUT, &["web-ui"], Some(json!({"web_ui": on})), if on { WEB_UI_ON_SECS } else { 15 }).await)).await
-        });
         cx.notify();
     }
 
@@ -1741,8 +1711,6 @@ impl Hangar {
                 }
             }
             MachinesReply::Paired(seq, result) => self.paired(seq, result, window),
-            MachinesReply::WebUi(seq, result) => { self.machines.web_ui.finish(seq, web_ui_value(result)); }
-            MachinesReply::WebUiSaved(seq, result) => self.machines.web_ui_saved(seq, result),
             MachinesReply::ConsentRead(kind, seq, result) => { self.machines.consent(kind).remote.finish(seq, consent_value(kind, result)); }
             MachinesReply::ConsentSaved(kind, seq, result) => {
                 let setting = self.machines.consent(kind);
@@ -1792,20 +1760,20 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Sair e remover a última máquina: o endereço e o token guardados saem do disco e a conexão acaba. Falso quando o arquivo
-    /// ficou; aí nada muda na tela além do aviso.
+    /// Sair apaga o arquivo das conexões; remover tira dele só esta máquina. Nos dois a conexão acaba. Falso quando o disco
+    /// recusou; aí nada muda na tela além do aviso.
     fn forget_connection(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.machines.leave_error = None;
-        let removed = saved_connection_path().map_or(Ok(()), |path| {
-            // Remover só esta máquina não leva junto as que não deu para ler, com o token delas.
-            if leave == Leave::Remove && !servers::read_saved_at(&path).map_err(std::io::Error::other)?.unread.is_empty() {
-                return save_connection(&path, "", "", &[], &HashSet::new());
-            }
-            match std::fs::remove_file(path) {
+        let leaving = if leave == Leave::Remove { connected_entries(&self.machine_lines()) } else { Vec::new() };
+        let removed = saved_connection_path().map_or(Ok(()), |path| save_in_order(&LAST_SAVE, save_ticket(), || match (leave, &self.saved_unread) {
+            // O arquivo ainda não foi lido: a lista da memória não tem as outras máquinas, e gravá-la as apagaria.
+            (Leave::Remove, Some(reason)) => Err(std::io::Error::other(reason.clone())),
+            (Leave::Remove, None) => forget_saved(&path, &self.servers, &leaving, &self.readded),
+            (Leave::SignOut, _) => match std::fs::remove_file(path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
-            }
-        });
+            },
+        }));
         if removed.is_err() {
             let key = match leave { Leave::SignOut => "machines_sign_out_error", Leave::Remove => "machines_remove_error" };
             self.machines.leave_error = Some((leave, tr(key)));
@@ -1815,12 +1783,16 @@ impl Hangar {
         self.saved_unread = None;
         self.drop_connection(window, cx);
         (self.api, self.server, self.unsaved_connection) = (None, None, None);
+        // Só depois de a conexão acabar: com ela ativa, a gravação da lista devolveria a máquina ao arquivo.
+        if leave == Leave::Remove { self.forget_entries(&leaving, cx); }
         self.reset_device(window, cx);
         self.server_config.reconnected(String::new());
         // Voltar pede o token de novo, como no web.
         self.token.update(cx, |input, cx| input.set_value("", window, cx));
         self.close_settings(window, cx);
-        self.open_connection(window, cx);
+        // O cartão de conexão não lista as máquinas guardadas: com outra na lista, o app segue nela, como o web.
+        if let Some(next) = next_server(&self.servers).filter(|_| leave == Leave::Remove) { self.activate_server(next, window, cx); }
+        if self.api.is_none() { self.open_connection(window, cx); }
         true
     }
 
@@ -2532,28 +2504,6 @@ impl Hangar {
                         .accessibility_label(format!("{}. {desktop_note}", tr("machines_restart_desktop"))))
                     .child(muted(desktop_note.clone())))));
 
-        // Convidado não escolhe; servidor sem a rota (`Ok(None)`) não oferece a escolha.
-        let web_ui = (!self.active_invite() && !matches!(m.web_ui.value, Some(Ok(None)))).then(|| {
-            let on = m.web_ui.ok().copied().flatten();
-            let read_error = m.web_ui.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !m.web_ui.loading).cloned();
-            let status = match on {
-                _ if m.web_ui_saving => tr("server_saving"),
-                Some(on) => format!("{} · {}", tr(if on { "web_ui_on" } else { "web_ui_off" }), tr("web_ui_help")),
-                None if read_error.is_none() => tr("server_loading"),
-                None => tr("web_ui_help"),
-            };
-            let toggle = Switch::new("machines-web-ui").checked(on.unwrap_or(false)).accessibility_label(tr("web_ui_title"))
-                .disabled(on.is_none() || m.web_ui.loading || m.web_ui_saving)
-                .on_click(cx.listener(|this, on: &bool, _, cx| this.save_web_ui(*on, cx)));
-            let alert = |id: &'static str, text: String| settings_alert_banner(theme::Alert::Danger, text).flex_1().id(id).role(Role::Alert);
-            settings_box().child(self.row_with(IconName::Globe, "web_ui_title", div().whitespace_normal().child(status), on.is_some(), toggle.into_any_element()))
-                .when_some(read_error, |el, error| el.child(div().flex().items_center().gap(px(10.)).px_4().pb_4()
-                    .child(alert("machines-web-ui-load-error", error))
-                    .child(Button::new("machines-web-ui-retry").outline().small().label(tr("server_retry"))
-                        .on_click(cx.listener(|this, _, _, cx| { this.machines.web_ui_error = None; this.load_web_ui(cx); })))))
-                .when_some(m.web_ui_error.clone(), |el, error| el.child(div().px_4().pb_4().child(alert("machines-web-ui-error", error))))
-        });
-
         let auto_report = self.render_consent(Consent::AutoReport, cx);
         let telemetry = self.render_consent(Consent::Telemetry, cx);
 
@@ -2579,7 +2529,9 @@ impl Hangar {
         let remove = div().flex().flex_col().items_end().gap(px(6.))
             .when_some(remove_error, |el, error| el.child(div().id("machines-remove-error").role(Role::Alert)
                 .text_size(px(12.5)).text_color(theme::danger_text()).child(error)))
+            // Antes de cada endereço dizer de quem é, o segundo endereço desta máquina passaria por outra e ficaria salvo.
             .child(Button::new("machines-remove").ghost().small().label(tr("machines_remove_here")).text_color(theme::danger())
+                .disabled(m.ids_pending > 0)
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_leave(Leave::Remove, window, cx))));
 
         let (summary, light) = self.reach_summary();
@@ -2611,7 +2563,6 @@ impl Hangar {
             .child(addresses)
             .child(settings_box().child(section_head(IconName::RotateCw, tr("machines_service"), None, None, px(16.)))
                 .child(div().px_4().pb_4().child(service)))
-            .children(web_ui)
             .children(auto_report)
             .children(telemetry)
             .children(dev_mode)
@@ -2701,12 +2652,12 @@ impl RenderOnce for FocusOnClick {
 #[cfg(test)]
 mod tests {
     use super::{Back, Card, Check, Kind, Light, Line, Peer, Reach, Reason, Row, ServerEntry, card_state, collapsed, host_key, join_lines, parse_going,
-        parse_peers, parse_reach, row_state, update_warnings, valid_id, web_ui_value, Machines, RouteKind};
+        parse_peers, parse_reach, row_state, update_warnings, valid_id, Machines, RouteKind};
     use std::collections::HashMap;
     use crate::{api::Failure, i18n::tr};
 
     fn refused(status: u16, detail: &str) -> Failure {
-        Failure { status: Some(status), detail: detail.into(), retry_after: None, uncertain: false, code: Some("web_ui_unavailable".into()) }
+        Failure { status: Some(status), detail: detail.into(), retry_after: None, uncertain: false, code: Some("fixture_code".into()) }
     }
 
     #[test]
@@ -2800,31 +2751,6 @@ mod tests {
     }
 
     #[test]
-    fn web_ui_reads_the_choice_and_old_servers_hide_the_row() {
-        assert_eq!(web_ui_value(Ok(serde_json::json!({"web_ui": false}))), Ok(Some(false)));
-        assert_eq!(web_ui_value(Ok(serde_json::json!({"web_ui": true}))), Ok(Some(true)));
-        assert_eq!(web_ui_value(Err(refused(404, "Not Found"))), Ok(None), "servidor sem a rota");
-        assert_eq!(web_ui_value(Err(refused(405, "Method Not Allowed"))), Ok(None));
-        assert_eq!(web_ui_value(Err(refused(503, "fixture-unavailable"))), Err("fixture-unavailable".into()), "o motivo do servidor");
-        assert_eq!(web_ui_value(Ok(serde_json::json!({"web_ui": "sim"}))), Err(tr("invalid_response")));
-    }
-
-    #[test]
-    fn web_ui_failed_save_keeps_the_previous_value_and_shows_why() {
-        let mut m = Machines::default();
-        let read = m.web_ui.start();
-        m.web_ui.finish(read, Ok(Some(true)));
-        (m.web_ui_saving, m.web_ui_seq) = (true, 1);
-        m.web_ui_saved(1, Err(refused(503, "fixture-unavailable")));
-        assert_eq!((m.web_ui.ok(), m.web_ui_saving, m.web_ui_error.as_deref()), (Some(&Some(true)), false, Some("fixture-unavailable")));
-        (m.web_ui_saving, m.web_ui_seq) = (true, 2);
-        m.web_ui_saved(1, Ok(serde_json::json!({"web_ui": false})));
-        assert!(m.web_ui_saving && m.web_ui.ok() == Some(&Some(true)), "resposta de pedido velho cai");
-        m.web_ui_saved(2, Ok(serde_json::json!({"web_ui": false})));
-        assert_eq!((m.web_ui.ok(), m.web_ui_saving, m.web_ui_error.as_deref()), (Some(&Some(false)), false, None));
-    }
-
-    #[test]
     fn update_warnings_are_the_state_avisos_like_the_web() {
         let state = serde_json::json!({"avisos": ["versão mais nova ainda sem binário", " ", 3, ""]});
         assert_eq!(update_warnings(&state), ["versão mais nova ainda sem binário"]);
@@ -2898,6 +2824,42 @@ mod tests {
         assert_eq!(lines.len(), 5);
         assert_eq!(host_key("https://casa.ts.net/hangar/"), host_key("http://CASA.ts.net/hangar"));
         assert_ne!(host_key("https://pocket.test/casa"), host_key("https://pocket.test/notebook"));
+    }
+
+    #[test]
+    fn removing_the_connected_machine_keeps_the_others_and_the_unreadable_ones() {
+        use super::{connected_entries, forget_saved, next_server, save_connection, save_in_order, servers::read_saved_at};
+        use std::collections::HashSet;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connection.json");
+        let broken = serde_json::json!({"id": "nb", "label": "Notebook", "address": "https://nb.test", "token": "nb-token", "disabled": "talvez"});
+        std::fs::write(&path, serde_json::json!({"address": "https://casa.test", "token": "t", "servers": [broken]}).to_string()).unwrap();
+        // A casa está guardada por dois endereços; os dois são a mesma máquina.
+        let list = [entry("casa", "https://casa.test", false), entry("casa-lan", "http://192.168.0.5:8765", false), entry("vps", "https://vps.test", false)];
+        let ids = HashMap::from([("casa".to_owned(), Some("casa".to_owned())), ("casa-lan".to_owned(), Some("casa".to_owned()))]);
+        save_connection(&path, "https://casa.test", "t", &list, &HashSet::new()).unwrap();
+
+        let leaving = connected_entries(&join_lines(&list, &ids, &HashMap::new(), &[], "https://casa.test"));
+        forget_saved(&path, &list, &leaving, &HashSet::new()).unwrap();
+        let saved = read_saved_at(&path).unwrap();
+        let vps = Some(("https://vps.test".to_owned(), "t".to_owned()));
+        assert_eq!(saved.active, vps, "a próxima abertura vai para a que ficou, não para a removida");
+        let kept: Vec<_> = saved.servers.unwrap().into_iter().map(|s| (s.id, s.token)).collect();
+        assert_eq!(kept, [("vps".to_owned(), "t".to_owned())]);
+        assert_eq!(saved.unread, [broken]);
+
+        // Uma gravação pedida antes da remoção e que só roda depois não devolve a casa ao arquivo.
+        let last = std::sync::Mutex::new(2);
+        save_in_order(&last, 1, || save_connection(&path, "https://casa.test", "t", &list, &HashSet::new())).unwrap();
+        assert_eq!(read_saved_at(&path).unwrap().active, vps);
+
+        assert_eq!(next_server(&[entry("off", "https://off.test", true), list[2].clone()]).map(|s| s.id), Some("vps".to_owned()));
+        assert_eq!(next_server(&[entry("off", "https://off.test", true)]).map(|s| s.id), Some("off".to_owned()), "a oculta assume na falta de outra");
+
+        // A última que sai deixa a lista vazia, não ausente: sem a lista, as máquinas do app Electron entrariam de novo.
+        forget_saved(&path, &list[2..], &["vps".to_owned()], &HashSet::new()).unwrap();
+        let saved = read_saved_at(&path).unwrap();
+        assert_eq!((saved.active, saved.servers.map(|s| s.len())), (None, Some(0)));
     }
 
     #[test]

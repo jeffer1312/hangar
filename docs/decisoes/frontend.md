@@ -8,11 +8,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Todas as interfaces
 
+- **São dois clientes: o desktop nativo (`desktop-native/`) e o app do celular (`mobile/`). A tela web não existe mais.** O
+  servidor não serve página do Hangar, e nenhum texto manda abrir o Hangar no navegador. O nativo não importa
+  `packages/core`; compartilha a API do servidor e `messages/*.json`. `frontend/package.json`, sem código, fica: não o apague
+  nem o tire dos `workspaces`. [Motivo](#a-tela-web-foi-removida-25122026).
 - **Mudança numa lista ou barra de sessões é conferida em todas as outras.** Nativo: barra
   lateral (cheia e trilho), abas em cima ou embaixo, que não têm barra lateral, com a bandeja
-  "Máquinas e convidados", seletor de sessões e busca. Expo: lista, barra do tablet e seletor. A
-  `SessionList` do PWA entra só para conserto, pela regra acima. Cada uma recebe a mudança ou
-  fica fora com o motivo dito no plano.
+  "Máquinas e convidados", seletor de sessões e busca. Expo: lista, barra do tablet e seletor. Cada uma recebe a
+  mudança ou fica fora com o motivo dito no plano.
   [Motivo](#mudança-numa-lista-de-sessões-vale-para-todas-31102026).
 - **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas; as linhas do grupo em árvore
   nascem ligadas.** As opções moram em `row_layout::ViewLayout.options` no nativo (barra lateral e
@@ -20,7 +23,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `stores/rowOptions.ts` no Expo; opção nova entra desligada, salvo mock aprovado que a traga ligada, com chave própria e
   na telemetria. [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026) ·
   [Árvore](#barra-lateral-em-árvore-e-conversas-com-vista-própria-23122026).
-- **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
+- **Markdown NUNCA aparece cru.** Todo `.md` exibido passa pelo renderizador de Markdown do cliente. Texto com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
 - **Recurso de uso específico aparece só para quem usa: a página, a busca, a dica e a novidade seguem um campo de
@@ -29,8 +32,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   e com ela a peça da dica; a novidade com `requer: bancada` sai das listas do servidor. Aberta por link, a página
   abre, no estado vazio. [Motivo](#recurso-de-uso-específico-aparece-só-para-quem-usa-20122026).
 - **Sessão que a bancada abriu não entra em lista de sessões: ela aparece na página da bancada, ao lado da comparação, só
-  para leitura.** O servidor marca a linha com `bench_env`, e o nativo e o celular a separam ao receber a lista; a web, que
-  não tem a página da bancada, continua a mostrá-la, senão a sessão ficaria sem lugar onde ser vista. Na tela, a
+  para leitura.** O servidor marca a linha com `bench_env`, e o nativo e o celular a separam ao receber a lista. Na tela, a
   bancada fala em agente, tarefa, conjunto de tarefas e comparação, nunca em harness, caso, suíte ou rodada.
   [Motivo](#sessão-da-bancada-fica-na-página-da-bancada-21122026).
 - **No duelo de layout, a página do agente só abre isolada e sem rede, nenhum nome aparece antes da revelação e começar é
@@ -81,11 +83,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **WebSocket do dono com `?token=` não confere Origin** (terminal, voz e navegador). A Origin
   (`terminal_origin_allowed`, `CP_TERM_ORIGINS`) só barra credencial que o navegador manda
   sozinho: hoje, o login de convidado no terminal. [Motivo](plataforma.md#websocket-do-dono-com-token-não-confere-origin-17102026).
-- **Arrastar sessão sobre sessão (Sidebar/Board/Canvas/celular) abre diálogo, nunca pareia
-  direto**, porque parear funde os grupos inteiros e sair avisa quem ficou — sem desfazer. No
-  Canvas o alvo é só a faixa de cabeçalho do card (tiles se sobrepõem livremente); no celular a
-  alça mora na trilha do swipe; em tablet na largura desktop o arrasto HTML5 não responde ao
-  toque, e ali o caminho é o `PairSheet` (também a alternativa exigida pela WCAG 2.2 SC 2.5.7).
+- **Arrastar sessão sobre sessão abre diálogo, nunca pareia direto**, porque parear funde os grupos
+  inteiros e sair avisa quem ficou — sem desfazer. Parear sem arrastar continua possível: é a
+  alternativa exigida pela WCAG 2.2 SC 2.5.7.
+- **As mensagens geradas ficam fora do `tsconfig` do core (`exclude`) e os tipos delas vêm do `_index.d.ts` do
+  `scripts/i18n-compile.mjs`.** [Motivo](#tipos-das-mensagens-num-arquivo-compacto-25122026).
 
 - **A bolinha da linha "trabalhando" é um desenho só nos dois apps.** `desktop-native/src/app/working_orb.rs` e
   `mobile/src/ui/orbFrame.ts` repetem os mesmos números, presos pelos quadros de `packages/core/src/workingOrb.fixtures.json`:
@@ -124,6 +126,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Desktop nativo
 
+- **O nativo é o único app de desktop do instalador**, que o baixa da release `native-latest` no pacote da máquina
+  (`scripts/install-native.sh`/`.ps1`); sem o nativo, a reserva é o app do celular. O Electron não é mais instalado: os
+  passos `2026-10-02-electron-removido-*` o tiram de quem ainda o tem, menos no macOS. O nativo atende o
+  `hangar-preview` (um navegador por sessão, até 8 abas, repasse em `/cdp`): no Windows por CDP dentro do WebView2; no
+  Linux por um Chromium sem janela com CDP por pipe, pintado no painel pelo screencast.
 - **Na barra de abas, "Esperando você" fica na placa de cima, antes da conta, e o agendamento na linha de baixo: nada disso
   divide a linha com o nome.** Vale para o estado "Automático" na conversa nova e "Ícone no fim"; aba com menos de 200 px
   mostra só o ícone. No Automático, só o avatar mostra que a sessão trabalha; sem avatar, o ícone fica no fim da linha.
@@ -273,8 +280,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `withoutApsEnvironment` tira o `aps-environment` de todo o resto, inclusive do IPA do SideStore. O JS não olha perfil, versão nem
   `extra`: pergunta à Apple antes de pedir permissão, e a recusa que cita `aps-environment` vira "indisponíveis" em Notificações. Por
   isso ligar o entitlement não subiu o `native-N`. [Motivo](#push-no-iphone-só-no-build-da-app-store-25122026).
-- **O app Expo tem o TypeScript 7 instalado; o front e o core ficam no 6.** O `svelte-check` precisa da API JS que o 7 tirou. A
-  checagem de tipos dos três é do `tsrs`, não do `tsc`. No lock da
+- **O app Expo tem o TypeScript 7 instalado; o core fica no 6.** A checagem de tipos dos dois é do `tsrs`, não do `tsc`. No lock da
   raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
   [Motivo](#typescript-7-no-app-expo-25122026).
 
@@ -324,79 +330,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nunca renumeram as refs, e nenhum leitor mostra valor nem tamanho de senha.
   [Decisão](#navegador-embutido-ação-diz-o-que-mudou-e-abertura-espera-a-página-23122026).
 
-### Web
+### Eventos SSE do chat
 
-- **A web (`frontend/`, PWA incluído) está depreciada: vem desligada e não recebe recurso novo.** Desktop
-  evolui no Rust (`desktop-native/`) e celular no app `mobile/`. No Svelte entra só conserto do que
-  já existe e o necessário para ele continuar funcionando com o servidor. O Electron e o desktop
-  web estão em descontinuação: preserve o que existe; remoção exige pedido explícito. A paridade
-  entre a web e os outros clientes deixou de ser requisito.
-  O nativo não importa `packages/core`; compartilha a API do backend e `messages/*.json`.
-  Decisão e alcance em [frontend.md](#a-web-fica-com-o-que-já-tem-30102026).
-  O nativo é o único app de desktop do instalador: ele o baixa da release `native-latest` no
-  pacote da máquina (`scripts/install-native.sh`/`.ps1`); sem o nativo, a reserva é o app do celular.
-  O instalador não instala mais o Electron. No Windows e no Linux o nativo atende o
-  `hangar-preview` e a tela remota do navegador no celular (um navegador por sessão, até 8 abas,
-  repasse em `/cdp`): no Windows por CDP dentro do WebView2; no Linux por um Chromium sem janela
-  com CDP por pipe, pintado no painel pelo screencast. Os passos `2026-10-02-electron-removido-*`
-  tiram o Electron de quem ainda o tem. No macOS, quem já o tinha fica com ele.
-- **A web existente tem duas vistas (820px):** `Sidebar` (desktop legado) e `SessionList`
-  (mobile). Nenhuma das duas ganha recurso novo.
-  Preserve as duas ao tocar código compartilhado. Lógica da lista vai
-  no `lib/sessionListModel.svelte.ts`, e a agregação SSE no `lib/sessionsStore.svelte.ts` — uma
-  por servidor, nunca uma por card.
-- **As mensagens geradas ficam fora do `tsconfig` (`exclude`, também no core) e os tipos delas vêm do
-  `_index.d.ts` do `scripts/i18n-compile.mjs`.** O `disableSizeLimit` do `tsconfig.app.json` fica: sem ele o
-  `svelte-check`, com muito `.js` no projeto, não confere nada e sai com 0 erros.
-  [Motivo](#tipos-das-mensagens-num-arquivo-compacto-25122026).
-- **Config e opção moram em MODAL, não em painel docado.** Só o `DesktopSessionContext` fica
-  docado. Tela de config usa **container query**, nunca media query — quem aperta a linha é a
-  largura do painel.
-- **Transparência é padrão, não enfeite.** Superfície dentro de painel de vidro é `transparent`;
-  precisando de material próprio, `--surface-raised` / `--surface-inset`. `--bg-elevated` cru só
-  para realce de estado. Verificação: ligue um papel de parede e procure retângulo opaco.
-- **Bloco com overflow próprio é `position: relative`.** Um `.sr-only` absoluto dentro dele vaza
-  para a área rolável da conversa e trava o chat no fim.
-- **Animação de `transform` NUNCA em `<svg>`/`<g>`/`<path>` — só em elemento HTML.** O Chromium
-  não compõe isso e cada quadro repinta a página inteira. Compor é aninhar spans.
-- **iOS: nada de `backdrop-filter`/`transform`/`translateZ` no vidro da NavBar/Composer.**
-  Promovem camada que renderiza preto durante o scroll.
-- **A lista de mensagens é janelada** (`WINDOW=120`). Não renderize o transcript inteiro.
-- **Vite HMR pode servir componente VAZIO** (stub <1KB, sem erro no console): a tela some sem
-  nada quebrar. Remédio: reiniciar o serviço do front. Verificação de front SEMPRE inclui abrir
-  a tela e confirmar que montou.
-- **O shell autenticado mantém a lista SSE mesmo com janela estreita ou outra tela aberta.**
-  Pedidos de navegador de outras sessões chegam por ela; reutilize o `sessionsStore` compartilhado.
-
-**Estrutura da web.** Frontend (`frontend/src/`): `screens/` (Chat, Board, …), `components/` (MessageList, NavBar, Composer,
-bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts`, `markdown.ts`,
-`format.ts`, `types.ts`), `app.css` (design tokens + shared keyframes).
-
-**Three sibling desktop views**, toggled by the grid button in the sidebar header/rail:
-- **list + chat** — `Sidebar` + `Chat` (the original).
-- **board** (`#/board`) — `screens/Board.svelte`: a kanban of sessions in 3 columns by state
-  (`awaiting_input` / `working` / `idle`), each card a live mini-chat (`components/BoardCard.svelte`):
-  tail of the conversation, an inline input, and option buttons for a pending picker. Clicking a card
-  opens the **real `Chat`** as an overlay via the route `#/board/<serverId>/<name>` (so deep-link, browser
-  back and reload all work). Entering the board auto-collapses the sidebar to its rail.
-  - **The board must never open an SSE per card** — browsers cap ~6 per host. Live state comes from the
-    aggregated `openSessionsStream` (one per *server*); the card's conversation comes from
-    `GET /history?limit=N` on mount only. There is no `dead` column: `classify()` never returns `dead`
-    for a live terminal row (only the per-session SSE does). The list does carry `dead` rows for a headless
-    process that died (`headless_processo_caiu`) and for a terminal session the systemd killed
-    (`terminal_out_of_memory`/`terminal_died`, `session_open/fallen.rs`: Reabrir and Dispensar); the board,
-    home and canvas leave those out.
-- **canvas** (`#/canvas`) — `screens/Canvas.svelte`: the free-form sibling of the board. Same
-  `BoardCard` (now with a `fill` prop), but each card is a floating tile you drag by its handle and
-  resize with the native CSS resize corner (a `ResizeObserver` captures the size). No columns and no
-  auto-grouping by state — the trade-off the user chose for full position/size freedom. Same
-  invariants as the board: **never an SSE per card** (state comes from the shared `sessionsStore`),
-  and clicking a card opens the real `Chat` as an overlay via `#/canvas/<serverId>/<name>` (peek
-  covers the canvas, Esc restores). Layout is persisted in `localStorage` under `cp_canvas_layout`,
-  keyed `serverId::name`; first-seen cards get an initial slot in per-server columns via
-  `lib/canvasLayout.ts` (`placeNew`). Mobile falls back to `SessionList` (canvas is desktop-only).
-
-**Eventos SSE do chat.** The frontend `EventSource` (`screens/Chat.svelte`) listens for:
+O que os clientes ouvem em `/events`:
 
 - `message` — transcript events: `user_msg` / `assistant_msg` / `tool_use` / `tool_result`.
 - `state` — live state + status line (model / context / cost / rate badges).
@@ -407,6 +343,29 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## A tela web foi removida (25/12/2026)
+
+Jefferson decidiu usar só o app do computador e o do celular. A tela no navegador passou a vir desligada
+([números de uso](instalacao.md#tela-web-desligada-por-padrão-25122026)) e saiu do repositório quando o app do Android foi
+aprovado na loja: as fontes em `frontend/`, a rota `/api/web-ui`, o download da tela, o interruptor nos dois apps e os
+testes dela. Quem a tinha ligado a perde ao atualizar; a página guardada no navegador pode abrir por um tempo.
+
+O que fica, e por quê:
+
+- **`frontend/package.json`, sem código.** O Atualizar de servidor antigo no git roda `npm ci --workspace=@hangar/core
+  --workspace=frontend` já com o checkout novo; sem o workspace o comando falha e a versão volta atrás. O `preview` dele só
+  fica vivo: o `deploy.sh` antigo exige a unit `hangar-frontend` de pé para aceitar a versão.
+- **O `/` em 200.** O motor `git` prova o servidor novo por `GET /`. Com a tela só desligada ele respondia 404, e o
+  Atualizar de todo checkout voltava atrás.
+- **O `frontend-dist.sha` e a tag `dist-latest`.** A atualização automática do motor `git` só anda quando esse sha é o do
+  topo da `main`, e a tag é a base do número de versão. O CI os publica a cada push, sem compilar tela.
+- **A porta do front (`CP_FRONT_PORT`).** O serviço antigo `hangar-frontend` também repassava a `/api`, e há celular
+  pareado por ele. O `hangar-server` atende a porta, só com a API, e aposenta o serviço 10 min depois de pronto: antes disso,
+  uma volta de versão deixaria a porta sem ninguém.
+- **Web push, as chaves dele e o que só a web usava em `packages/core` e `messages/`** saem num trabalho próprio.
+
+Nenhuma atualização real foi feita com esta versão até o registro desta entrada.
 
 ## Bolinha da linha "trabalhando" (22/12/2026)
 

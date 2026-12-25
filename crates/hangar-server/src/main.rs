@@ -410,10 +410,13 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
         }
     }
     state.startup = hangar_server::startup::Readiness::pending();
-    state.front = hangar_server::routes::front_address(&state.accounts.env.home, state.cfg.listen);
-    // Servidor aberto por teste não toma as portas fixas do Connect do servidor da máquina.
+    // Servidor aberto por teste não toma as portas fixas do servidor da máquina.
     let free_ports = hangar_boot::settings::keeps_inherited();
     let fixed_port = |addr: Option<std::net::SocketAddr>| if free_ports { addr.map(|addr| std::net::SocketAddr::new(addr.ip(), 0)) } else { addr };
+    state.front = fixed_port(hangar_server::routes::front_address(&state.accounts.env.home, state.cfg.listen));
+    // No Windows a conferência abre um PowerShell: só para quem teve a porta do front.
+    let retires_front = !free_ports && (cfg!(unix) || state.front.is_some());
+    let front_home = state.accounts.env.home.clone();
     state.connect = fixed_port(hangar_server::config::connect_listen(state.cfg.listen));
     state.preview = fixed_port(hangar_server::config::preview_listen(state.cfg.listen));
     state.webhook = fixed_port(hangar_server::config::webhook_listen(state.cfg.listen));
@@ -503,6 +506,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
         };
         tokio::join!(harness_step, sessions_step);
         startup.finish();
+        if retires_front { hangar_server::update::migrate::retire_front(front_home); }
     });
     let prewarm = state.prewarm.clone();
     let connect = state.connect_supervisor.clone();

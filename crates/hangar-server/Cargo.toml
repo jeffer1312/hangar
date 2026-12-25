@@ -183,8 +183,6 @@ serde-saphyr.workspace = true
 axum = { workspace = true, features = ["matched-path"] }
 bytes = { workspace = true }
 flate2 = { workspace = true }
-# Tela web baixada da release (`ui::fetch`); a mesma versão do `hangar-package`, sem xattr.
-tar.workspace = true
 form_urlencoded = { workspace = true }
 futures-util = { workspace = true }
 hyper = { workspace = true }
@@ -237,6 +235,7 @@ zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
 portable-pty.workspace = true
 
 [dev-dependencies]
+tar.workspace = true
 hangar-speech = { workspace = true, features = ["test-support"] }
 # `Assistant::set_dispatch`: o despachante montado pelo teste.
 hangar-assistant-service = { workspace = true, features = ["test-support"] }
