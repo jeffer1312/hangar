@@ -1474,7 +1474,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         let now_epoch_s = clock(start).epoch_s;
                         jobs.spawn(async move {
                             let payload = tokio::task::spawn_blocking(move || {
-                                match crate::subagents::agy_active_subagent_age(std::path::Path::new(&brain),&conversation,window_s,now_epoch_s) {
+                                match crate::subagents::read::agy_active_subagent_age(std::path::Path::new(&brain),&conversation,window_s,now_epoch_s) {
                                     Some(age_s) => json!({"active":true,"age_s":age_s}),
                                     None => json!({"active":false}),
                                 }

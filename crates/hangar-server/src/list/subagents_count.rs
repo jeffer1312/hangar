@@ -57,7 +57,7 @@ fn running(row: &SessionRow, snapshot: Option<&Value>, plugin: Option<&HashMap<S
     // A mesma junção da rota `/subagents`. Conta a vista do ator (`subagent_states`, estado cru de cada agente, até
     // quando não dá para enviar), não o `codex_subagents` do estado público: esse é o recorte que os aparelhos veem,
     // só da conversa atual e sem estado quando não dá para enviar.
-    let resumed_at = snapshot.map(|s| crate::subagents::merge_lives(&mut lives, &s["view"]["subagent_states"])).unwrap_or_default();
+    let resumed_at = snapshot.map(|s| crate::subagents::lives::merge_lives(&mut lives, &s["view"]["subagent_states"])).unwrap_or_default();
     let running: Vec<_> = lives.iter().filter(|(_, life)| life.state == AgentState::Running).collect();
     let count = u32::try_from(running.len()).unwrap_or(u32::MAX);
     let started = |(id, life): &(&String, &AgentLife)| life.since.as_ref().or_else(|| resumed_at.get(*id))

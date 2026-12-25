@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate};
 use serde_json::{Map, Value, json};
 
-use super::{Acc, DETAIL_TAIL, LIST_TAIL, mtime, unreadable};
+use super::read::{Acc, DETAIL_TAIL, LIST_TAIL, mtime, unreadable};
 use crate::list::capped::{Capped, SESSION_CAP};
 use crate::transcript::{LineParser, Provider, decode_line};
 use hangar_api::chat::{ChatEvent, ChatKind};
@@ -238,7 +238,7 @@ pub(super) fn list_checked(parent: &Path) -> Result<Vec<Map<String, Value>>, &'s
     let mut out = children(parent)?.into_iter().map(|(path, identity)| {
         read(&path, &identity, LIST_TAIL, 0).unwrap_or_else(|| unreadable(&identity.id, mtime(&path)))
     }).collect::<Vec<_>>();
-    out.sort_by(|a, b| super::num(b, "mtime").total_cmp(&super::num(a, "mtime")));
+    out.sort_by(|a, b| super::read::num(b, "mtime").total_cmp(&super::read::num(a, "mtime")));
     Ok(out)
 }
 

@@ -231,7 +231,7 @@ async fn children_of(client:&Client,parent:&str) -> Result<Vec<Value>,CallError>
 }
 
 impl Link {
-    fn child_file(&self,id:&str) -> PathBuf { crate::subagents::claude_agent_file(&self.setup.mirror,id) }
+    fn child_file(&self,id:&str) -> PathBuf { crate::subagents::read::claude_agent_file(&self.setup.mirror,id) }
 
     /// Todas as filhas da conversa. O OpenCode lista só as diretas, uma página por vez.
     async fn family(&self,client:&Client) -> Result<Vec<Found>,Trouble> {
