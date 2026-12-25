@@ -92,8 +92,12 @@ path = "src/main.rs"
 [[test]]
 name = "it"
 path = "src/it.rs"
+
+[[test]]
+name = "http"
+path = "src/http.rs"
 EOF
-touch "$d/ws/membro/src/main.rs" "$d/ws/membro/src/it.rs"
+touch "$d/ws/membro/src/main.rs" "$d/ws/membro/src/it.rs" "$d/ws/membro/src/http.rs"
 for perfil in debug dist x86_64-unknown-linux-gnu/dist; do
     t="$d/ws/target/$perfil"
     arquivo "$t/hangar-membro" "" x
@@ -109,6 +113,10 @@ for perfil in debug dist x86_64-unknown-linux-gnu/dist; do
     arquivo "$t/build/hangar-membro/dddddddddddddddd/out/it-dddddddddddddddd" "" x   # layout novo
     arquivo "$t/build/hangar-membro/dddddddddddddddd/fingerprint/x"
     arquivo "$t/build/serde/3333333333333333/out/libserde-3333333333333333.rlib"
+    arquivo "$t/deps/http-7777777777777777" "" x                              # teste do membro, e a dependência homônima
+    arquivo "$t/deps/libhttp-8888888888888888.rlib"
+    arquivo "$t/.fingerprint/http-8888888888888888/x"
+    arquivo "$t/build/http/8888888888888888/out/libhttp-8888888888888888.rlib"
     arquivo "$t/.fingerprint/hangar-membro-extra-5555555555555555/x"            # dependência com o mesmo prefixo
     arquivo "$t/build/hangar-membro-extra-5555555555555555/out"
     arquivo "$t/build/hangar-membro-extra/6666666666666666/out/libhangar_membro_extra-6666666666666666.rlib"
@@ -121,7 +129,7 @@ printf '#!/usr/bin/env bash\nset -o pipefail\n%q "$@" | sed "s/\$/\r/"\n' "$(com
 chmod +x "$d/bin/jq"
 PATH="$d/bin:$PATH" "$P" --cache "$d/ws/target" >/dev/null || { echo "FALHOU podar-target saiu com erro (cache)"; falhou=1; }
 for perfil in debug dist x86_64-unknown-linux-gnu/dist; do
-    confere "cache $perfil" "$(sobrou "$d/ws/target/$perfil")" ".fingerprint/hangar-membro-extra-5555555555555555/x .fingerprint/serde-1111111111111111/x build/hangar-membro-extra-5555555555555555/out build/hangar-membro-extra/6666666666666666/out/libhangar_membro_extra-6666666666666666.rlib build/ring-2222222222222222/out build/serde/3333333333333333/out/libserde-3333333333333333.rlib deps/libserde-1111111111111111.rlib "
+    confere "cache $perfil" "$(sobrou "$d/ws/target/$perfil")" ".fingerprint/hangar-membro-extra-5555555555555555/x .fingerprint/http-8888888888888888/x .fingerprint/serde-1111111111111111/x build/hangar-membro-extra-5555555555555555/out build/hangar-membro-extra/6666666666666666/out/libhangar_membro_extra-6666666666666666.rlib build/http/8888888888888888/out/libhttp-8888888888888888.rlib build/ring-2222222222222222/out build/serde/3333333333333333/out/libserde-3333333333333333.rlib deps/libhttp-8888888888888888.rlib deps/libserde-1111111111111111.rlib "
 done
 rm -rf "$d"
 

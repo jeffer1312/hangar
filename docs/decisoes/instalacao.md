@@ -1398,6 +1398,10 @@ O `jq` do Windows fecha as linhas com CRLF, e nenhum nome de crate casava: "targ
 repositório, e o GitHub despejava caches em uso: no mesmo run o de testes do Windows não foi achado. Com o CR fora, em
 `ci/medir-poda` (run 51720150355), 12.314 MB viram 1.261 MB, e o cache compactado cai de 2.916 para 294 MB.
 
+A poda também tirava crate de terceiros com o nome de um teste nosso: `http`, `notify` e `windows`. No Linux, com o cache
+achado, cada push recompilava essas três e quem depende delas (`hyper`, `axum`, `reqwest`), 15 crates no run
+51716286561. Agora `build/` e `.fingerprint/` saem só pelo nome do pacote.
+
 ## Cache Rust entre worktrees (28/11/2026)
 
 O Cargo calcula a identidade de um membro do workspace com o caminho absoluto do
