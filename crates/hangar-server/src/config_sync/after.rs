@@ -21,41 +21,9 @@ pub trait Actions {
     fn codex(&self) -> Step<'_>;
 }
 
-pub struct NativeActions {
-    pub state: std::sync::Arc<crate::routes::AppState>,
-    pub repo: std::path::PathBuf,
-}
-
-impl Actions for NativeActions {
-    fn bridge(&self) -> Step<'_, BridgeReport> {
-        let env = self.state.accounts.env.clone();
-        let repo = self.repo.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || crate::harness_setup::skills::rebuild_report(&env, &repo, false))
-                .await.map_err(|_| "falha ao reconstruir os espelhos de skills".to_owned())
-        })
-    }
-
-    fn hook(&self, name: &'static str) -> Step<'_> {
-        let accounts = self.state.accounts.clone();
-        let repo = self.repo.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || crate::harness_setup::hooks::sync_installer(&accounts, &repo, name))
-                .await.map_err(|_| "falha ao instalar os hooks do Hangar".to_owned())?
-                .map_err(|errors| errors.join("\n"))
-        })
-    }
-
-    fn codex(&self) -> Step<'_> {
-        Box::pin(async {
-            self.state.codex_setup_service()?.start("config_sync", true).await
-        })
-    }
-}
-
 fn warning(context: &mut Apply, item: &str, step: &str, error: &str) {
     context.warn(item,"config_sync_after_failed",json!({"step":step,
-        "error":crate::orchestration::codec::truncate_string(error,200)}));
+        "error":hangar_core::orq_codec::codec::truncate_string(error,200)}));
 }
 
 pub async fn run(context: &mut Apply, items: &[String], codex_enabled: bool, actions: &impl Actions) {
@@ -68,12 +36,12 @@ pub async fn run(context: &mut Apply, items: &[String], codex_enabled: bool, act
                 let mut entries: Vec<_> = report.stats.as_object().into_iter().flatten().collect();
                 entries.sort_by_key(|(name,_)|*name);
                 for (name,stats) in entries {
-                    if stats.is_object() && crate::orchestration::truthy(&stats["erro"]) {
+                    if stats.is_object() && hangar_core::pycompat::truthy(&stats["erro"]) {
                         let cause=report.errors.get(name).map(String::as_str).unwrap_or("erro");
                         warning(context,item,&format!("skill_bridge:{name}"),cause);
                     }
                 }
-                crate::orchestration::codec::discard(report.stats);
+                hangar_core::orq_codec::codec::discard(report.stats);
             }
         }
     }
@@ -81,7 +49,7 @@ pub async fn run(context: &mut Apply, items: &[String], codex_enabled: bool, act
         context.context.emit(json!({"phase":"after","item":"claude_hooks","entry":"hangar_hooks"}));
         for name in HOOKS {
             match actions.hook(name).await {
-                Ok(value) => crate::orchestration::codec::discard(value),
+                Ok(value) => hangar_core::orq_codec::codec::discard(value),
                 Err(error) => warning(context,"claude_hooks",name,&error),
             }
         }
@@ -89,7 +57,7 @@ pub async fn run(context: &mut Apply, items: &[String], codex_enabled: bool, act
     if selected("codex") && codex_enabled {
         context.context.emit(json!({"phase":"after","item":"codex","entry":"codex_integration"}));
         match actions.codex().await {
-            Ok(value) => crate::orchestration::codec::discard(value),
+            Ok(value) => hangar_core::orq_codec::codec::discard(value),
             Err(error) => warning(context,"codex","codex_integracao",&error),
         }
     }

@@ -50,7 +50,7 @@ pub fn reconcile(desired:&BTreeMap<PathBuf,Vec<u8>>,previous:&Value,backups:&Pat
         })();
         if let Err(error)=result {
             warnings.push(warning("aviso_artefato_falha",path,Some(&error)));
-            if expected.is_some(){manifest.insert(name,crate::orchestration::codec::clone_value(old.unwrap()));}
+            if expected.is_some(){manifest.insert(name,hangar_core::orq_codec::codec::clone_value(old.unwrap()));}
         }
     }
     let mut names:Vec<_>=previous.keys().collect();names.sort();
@@ -62,7 +62,7 @@ pub fn reconcile(desired:&BTreeMap<PathBuf,Vec<u8>>,previous:&Value,backups:&Pat
             let Some(current)=storage.read(path)? else{return Ok(());};
             if files::hash(&current)!=expected {
                 warnings.push(warning("aviso_artefato_obsoleto_alterado",path,None));
-                manifest.insert(name.clone(),crate::orchestration::codec::clone_value(old));return Ok(());
+                manifest.insert(name.clone(),hangar_core::orq_codec::codec::clone_value(old));return Ok(());
             }
             storage.backup(path,&current,backups)?;
             if storage.read(path)?.as_deref()!=Some(current.as_slice()){
@@ -72,7 +72,7 @@ pub fn reconcile(desired:&BTreeMap<PathBuf,Vec<u8>>,previous:&Value,backups:&Pat
         })();
         if let Err(error)=result {
             warnings.push(warning("aviso_artefato_obsoleto_falha",path,Some(&error)));
-            manifest.insert(name.clone(),crate::orchestration::codec::clone_value(old));
+            manifest.insert(name.clone(),hangar_core::orq_codec::codec::clone_value(old));
         }
     }
     Ok(Value::Object(serde_json::Map::from_iter([("manifest".into(),Value::Object(manifest)),("warnings".into(),Value::Array(warnings))])))

@@ -1,7 +1,7 @@
 //! Preferências do servidor e campos externos, com leitura independente das contas do agente.
 use super::preferences;
-use crate::orchestration::truthy;
-use crate::accounts::{AccountService, claude_config::{self, Wait}, environment::AccountEnvironment};
+use hangar_core::pycompat::truthy;
+use hangar_accounts_service::accounts::{AccountService, claude_config::{self, Wait}, environment::AccountEnvironment};
 use hangar_api::session::{AUTO_COMPACT_FLOOR, AUTO_COMPACT_KEY};
 use hangar_core::claude_compaction::{AUTO_COMPACT_ENV, compact_window_tokens, whole};
 pub use hangar_core::claude_compaction::{
@@ -10,15 +10,25 @@ pub use hangar_core::claude_compaction::{
 };
 use serde_json::{Map, Value, json};
 use std::{collections::{BTreeMap,BTreeSet}, path::PathBuf, sync::{Arc, LazyLock, Mutex}, time::SystemTime};
-use crate::machine_peers::dotenv::{SettingsEnvironment, SettingsSnapshot};
+use hangar_session_base::machine_peers::dotenv::{SettingsEnvironment, SettingsSnapshot};
 use super::runtime_values::{Values, ValueGuard};
-use crate::orchestration::codec;
+use hangar_core::orq_codec::codec;
 use super::runtime_error::{RuntimeError, StorageOperation};
 
 pub const SECRETS: &[&str] = &["groq_api_key","elevenlabs_api_key","llm_api_key","llm_briefing_api_key","jev_api_key","jev_texto_api_key","jev_aux_api_key"];
 type Cache = BTreeMap<PathBuf, (SystemTime,u64,Values)>;
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(||Mutex::new(BTreeMap::new()));
 static WRITES: Mutex<()> = Mutex::new(());
+
+/// Quem guarda o ambiente das contas e os ajustes lidos na subida: o estado do servidor.
+pub trait SettingsSource {
+    fn account_env(&self)->&AccountEnvironment;
+    fn settings(&self)->Result<Arc<SettingsSnapshot>,String>;
+}
+impl<T:SettingsSource+?Sized> SettingsSource for Arc<T> {
+    fn account_env(&self)->&AccountEnvironment {(**self).account_env()}
+    fn settings(&self)->Result<Arc<SettingsSnapshot>,String> {(**self).settings()}
+}
 
 #[derive(Clone)]
 pub struct RuntimeConfig {
@@ -29,7 +39,7 @@ pub struct RuntimeConfig {
 }
 impl RuntimeConfig {
     pub fn new(env: AccountEnvironment) -> Result<Self,String> {
-        let backend=crate::install_root::root(&env.home).map(|root|root.join("backend"));
+        let backend=hangar_core::install_root::root(&env.home).map(|root|root.join("backend"));
         let snapshot=SettingsSnapshot::capture(&env.home,backend.as_deref(),SettingsEnvironment::from_pairs(env.ordered_pairs()))?;
         Self::from_snapshot(env,Arc::new(snapshot))
     }
@@ -37,8 +47,8 @@ impl RuntimeConfig {
         let defaults=super::runtime_defaults::load(&settings)?;
         Ok(Self {path:env.claude_base.join("runtime-config.json"),env,settings,defaults})
     }
-    pub fn from_state(state:&crate::routes::AppState)->Result<Self,String> {
-        Self::from_snapshot(state.accounts.env.clone(),state.settings_snapshot()?)
+    pub fn from_state(state:&(impl SettingsSource+?Sized))->Result<Self,String> {
+        Self::from_snapshot(state.account_env().clone(),state.settings()?)
     }
     pub fn read(&self) -> Map<String,Value> {
         read_at(&self.path)
@@ -57,7 +67,7 @@ impl RuntimeConfig {
     }
     /// Troca o `scan_roots` pelo que `change` devolver a partir do valor efetivo, sob a trava das outras escritas: duas
     /// inclusões ao mesmo tempo não apagam uma à outra. `Ok(None)` e o erro de `change` não gravam nada.
-    pub(crate) fn update_scan_roots<T, E>(&self, change: impl FnOnce(&str) -> Result<(String, T), E>) -> Result<Result<T, E>, RuntimeError> {
+    pub fn update_scan_roots<T, E>(&self, change: impl FnOnce(&str) -> Result<(String, T), E>) -> Result<Result<T, E>, RuntimeError> {
         let _guard=WRITES.lock().unwrap_or_else(|e|e.into_inner());
         let mut current=read_for_write(&self.path)?;
         let value=ValueGuard(self.effective("scan_roots",&current));
@@ -67,7 +77,7 @@ impl RuntimeConfig {
         Ok(Ok(answer))
     }
     /// Configuração efetiva compartilhada pela transcrição e pela organização do ditado.
-    pub(crate) fn transcription_snapshot(&self) -> ValueGuard {
+    pub fn transcription_snapshot(&self) -> ValueGuard {
         // Uma leitura só: uma escrita no meio não mistura duas versões do arquivo.
         let current = Values(self.read());
         let get = |key: &str| self.effective(key, &current);
@@ -77,7 +87,7 @@ impl RuntimeConfig {
         };
         let mut providers = ValueGuard(value_or("transcription_providers", json!([])));
         let key = ValueGuard(get("groq_api_key"));
-        let key = crate::transcript::py::strip(key.as_str().unwrap_or(""));
+        let key = hangar_core::pycompat::py::strip(key.as_str().unwrap_or(""));
         let legacy = if !truthy(&providers) && !key.is_empty() {
             json!({"id":"legacy", "kind":"openai", "api_key":key,
                 "base_url":value_or("transcription_base_url",json!("")),
@@ -97,7 +107,7 @@ impl RuntimeConfig {
         }
         // Mesma conversão do `int()` da rota Python: "12" salvo como texto vale 12.
         let max_minutes = value_or("dictation_max_minutes", json!(0));
-        let max_minutes = crate::value_coercion::integer(&max_minutes).unwrap_or(max_minutes);
+        let max_minutes = hangar_core::value_coercion::integer(&max_minutes).unwrap_or(max_minutes);
         ValueGuard(json!({"providers":providers.take(), "legacy":legacy,
             "organization":organization.take(),
             "user_vocabulary":value_or("ditado_vocabulario",json!("")),
@@ -116,7 +126,7 @@ impl RuntimeConfig {
     fn thinking(&self)->Option<Values> {
         main_claude_settings(&self.env.home).map(Values)
     }
-    pub(crate) fn read_strict(&self) -> Result<Map<String, Value>, RuntimeError> {
+    pub fn read_strict(&self) -> Result<Map<String, Value>, RuntimeError> {
         read_for_write(&self.path).map(Values::into_map)
     }
     pub fn state(&self)->Result<Value,String> {
@@ -165,7 +175,7 @@ impl RuntimeConfig {
     pub fn apply_checked(&self, changes:&Map<String,Value>, remove:&BTreeSet<String>)->Result<Map<String,Value>,RuntimeError> {
         self.apply_checked_inner(changes, remove, true)
     }
-    pub(crate) fn apply_from_api_keys(&self, changes:&Map<String,Value>, remove:&BTreeSet<String>)->Result<Map<String,Value>,RuntimeError> {
+    pub fn apply_from_api_keys(&self, changes:&Map<String,Value>, remove:&BTreeSet<String>)->Result<Map<String,Value>,RuntimeError> {
         self.apply_checked_inner(changes, remove, false)
     }
     fn apply_checked_inner(&self, changes:&Map<String,Value>, remove:&BTreeSet<String>, strip_changed_api_key_id: bool)->Result<Map<String,Value>,RuntimeError> {
@@ -186,7 +196,7 @@ impl RuntimeConfig {
             let legacy=self.legacy_aux(&current,true)?;
             current.extend(legacy.into_iter().filter(|(_,value)|truthy(value)));
         }
-        if changes.get("jev_windows_api_key").and_then(Value::as_str).is_some_and(|s|!crate::transcript::py::strip(s).is_empty()&&!s.contains('•')) {
+        if changes.get("jev_windows_api_key").and_then(Value::as_str).is_some_and(|s|!hangar_core::pycompat::py::strip(s).is_empty()&&!s.contains('•')) {
             return Err("jev_windows_api_key: a chave do Computer Use agora é a da página Jev".into());
         }
         for key in remove {if preferences::editable(key) && let Some(value)=current.shift_remove(key){codec::discard(value);}}
@@ -230,7 +240,7 @@ impl RuntimeConfig {
                             let previous=old.into_iter().flatten().filter(|p|p.is_object()).rev().find(|p|p.get("id")==item.get("id"));
                             if let Some(previous)=previous {
                                 let secret=previous["api_key"].as_str().unwrap_or("");
-                                if !secret.is_empty() && incoming.trim()==crate::engines::store::mask(secret) {
+                                if !secret.is_empty() && incoming.trim()==hangar_accounts_service::engines::store::mask(secret) {
                                     let kind=item["kind"].as_str().unwrap_or("").trim();
                                     if previous["kind"].as_str()!=Some(kind) || (kind!="elevenlabs" && item["base_url"].as_str().unwrap_or("").trim()!=previous["base_url"].as_str().unwrap_or("")) {
                                         return Err(format!("transcription_providers: item {} mudou de tipo ou endpoint; digite a chave de novo",index+1).into());
@@ -262,7 +272,7 @@ impl RuntimeConfig {
                 let effective=ValueGuard(self.effective(key,&current));
                 if let Some(incoming)=value.as_str().filter(|_|!codec::contains_nonfinite(&value)) {
                     let masked=mask_value(&effective)?;
-                    let incoming=crate::transcript::py::strip(incoming);
+                    let incoming=hangar_core::pycompat::py::strip(incoming);
                     if truthy(&effective) && (incoming.is_empty()||incoming==masked) {continue;}
                 }
             }
@@ -416,8 +426,8 @@ pub fn main_claude_settings(home:&std::path::Path) -> Option<Map<String,Value>> 
 }
 fn claude_settings_at(path:&std::path::Path) -> Option<Map<String,Value>> {
     match std::fs::read_to_string(path) {
-        Ok(raw) if crate::transcript::py::strip(&raw).is_empty()=>Some(Map::new()),
-        Ok(raw)=>Values::read(crate::transcript::py::strip(&raw).as_bytes()).map(Values::into_map),
+        Ok(raw) if hangar_core::pycompat::py::strip(&raw).is_empty()=>Some(Map::new()),
+        Ok(raw)=>Values::read(hangar_core::pycompat::py::strip(&raw).as_bytes()).map(Values::into_map),
         Err(error) if error.kind()==std::io::ErrorKind::NotFound=>Some(Map::new()),
         Err(_)=>None,
     }
@@ -431,7 +441,7 @@ fn read_at(path: &std::path::Path) -> Map<String, Value> {
             }
         }
         // A troca no Windows pode esconder o caminho antes mesmo de obter metadata.
-        let raw = crate::runtime::queue::read_replaced(path).ok()?;
+        let raw = hangar_core::fs::read_replaced(path).ok()?;
         let value = codec::loads(std::str::from_utf8(&raw).ok()?)?;
         let data = match value {Value::Object(data)=>Values(data),other=>{codec::discard(other);Values(Map::new())}};
         if let Some(version) = version {
@@ -442,7 +452,7 @@ fn read_at(path: &std::path::Path) -> Map<String, Value> {
     read().unwrap_or_default()
 }
 fn read_for_write(path: &std::path::Path) -> Result<Values, RuntimeError> {
-    match crate::runtime::queue::read_replaced(path) {
+    match hangar_core::fs::read_replaced(path) {
         Ok(raw) => Values::read(&raw).ok_or_else(|| RuntimeError::new("ValueError", "runtime-config.json ilegível; arquivo preservado")
             .storage(StorageOperation::Read)
             .with_cause(hangar_core::warn_cause::WarnCause::new("json_invalid"))),
@@ -469,19 +479,19 @@ fn write_values(path: &std::path::Path, current: &Values) -> Result<(), RuntimeE
     CACHE.lock().unwrap_or_else(|e|e.into_inner()).remove(path);
     Ok(())
 }
-pub(crate) fn set_sync(path: &std::path::Path, enabled: bool) -> Result<(), RuntimeError> {
+pub fn set_sync(path: &std::path::Path, enabled: bool) -> Result<(), RuntimeError> {
     let _guard = WRITES.lock().unwrap_or_else(|e|e.into_inner());
     let mut current = read_for_write(path)?;
     current.insert("sync".into(), json!(enabled));
     write_values(path, &current)
 }
-pub(crate) fn sync_enabled(path: &std::path::Path, fallback: bool) -> bool {
+pub fn sync_enabled(path: &std::path::Path, fallback: bool) -> bool {
     Values(read_at(path)).get("sync").map_or(fallback, truthy)
 }
 fn mask_value(value:&Value)->Result<String,RuntimeError> {
     if !truthy(value) {return Ok(String::new());}
     match value {
-        Value::String(text) if !codec::contains_nonfinite(value)=>Ok(crate::engines::store::mask(text)),
+        Value::String(text) if !codec::contains_nonfinite(value)=>Ok(hangar_accounts_service::engines::store::mask(text)),
         Value::Array(values) if values.len()<=8=>Ok("•".repeat(values.len())),
         Value::Object(values) if values.len()<=8=>Ok("•".repeat(values.len())),
         Value::Array(values)=>{

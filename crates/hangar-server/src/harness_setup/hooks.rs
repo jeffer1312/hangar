@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fs, path::Path, sync::Mutex};
 
 use serde_json::{Value, json};
 
-use crate::accounts::{AccountService, Provider};
+use hangar_accounts_service::accounts::{AccountService, Provider};
 
 pub(super) use hangar_harness_hooks::tokens;
 
@@ -145,7 +145,7 @@ fn sync_report_selected(
                     &path,
                     &format!(
                         "{}\n",
-                        crate::transcript::pyjson::dumps_indent(&data, 2, false)
+                        hangar_core::pycompat::pyjson::dumps_indent(&data, 2, false)
                     ),
                 )?;
             }

@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::{future::Future, path::{Path, PathBuf}, time::Duration};
 use super::{files, native::Native, plugins, trust};
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 
 pub trait Actions {
     fn install(&mut self, account: &Path) -> impl Future<Output=Result<(),String>> + Send;
@@ -77,7 +77,7 @@ impl Actions for NativeActions {
             .await.map_err(|_|"instalação dos hooks interrompida".to_owned())??;
         Ok(())
     }
-    fn available(&self)->bool {crate::cli_probe::resolve_program("codex",&self.env).is_some()}
+    fn available(&self)->bool {hangar_session_base::cli_probe::resolve_program("codex",&self.env).is_some()}
     async fn plugin(&mut self,root:&Path,backups:&Path)->Result<(),String> {
         let (server,wrapper)=super::hook_command::allow_wrapper()?;
         let context=plugins::Context{account:&self.account,backups,server:&server,windows:cfg!(windows)};

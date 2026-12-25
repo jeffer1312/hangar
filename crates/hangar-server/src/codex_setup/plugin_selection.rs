@@ -105,7 +105,7 @@ pub fn origin(data: &Value, claude: bool, base: &Path) -> Result<Option<Origin>,
     } else if claude {
         source
             .get("url")
-            .filter(|value| crate::orchestration::truthy(value))
+            .filter(|value| hangar_core::pycompat::truthy(value))
             .or_else(|| source.get("path"))
             .unwrap_or(&Value::Null)
     } else {

@@ -108,7 +108,7 @@ fn sync_once(
             &resolved,
             &format!(
                 "{}\n",
-                crate::transcript::pyjson::dumps_indent(&data, 2, false)
+                hangar_core::pycompat::pyjson::dumps_indent(&data, 2, false)
             ),
         )?;
     }

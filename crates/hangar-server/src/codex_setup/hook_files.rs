@@ -16,7 +16,7 @@ pub fn materialize(account:&Path,home:&Path,document:Option<&Value>,windows:bool
  let document=match document{Some(document)=>document,None=>{
   let Ok(raw)=fs::read_to_string(account.join("hooks.json"))else{return Ok((vec![],vec![]))};
   if raw.starts_with('\u{feff}'){return Ok((vec![],vec![]))}
-  let Ok(value)=crate::orchestration::body::parse(raw.as_bytes())else{return Ok((vec![],vec![]))};owned=ValueGuard(value);&owned
+  let Ok(value)=hangar_core::orq_codec::body::parse(raw.as_bytes())else{return Ok((vec![],vec![]))};owned=ValueGuard(value);&owned
  }};
  if !document.is_object(){return Ok((vec![],vec![]))}
  let source_root=home.join(".claude/hooks");let root=resolve(&account.join("hooks"))?;let mut stale=vec![];let mut missing=vec![];

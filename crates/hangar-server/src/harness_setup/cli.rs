@@ -1,5 +1,5 @@
 //! Instaladores usam o mesmo serviço em processo, inclusive com o backend parado.
-use crate::accounts::{AccountService, environment::AccountEnvironment};
+use hangar_accounts_service::accounts::{AccountService, environment::AccountEnvironment};
 use std::{path::PathBuf, process::ExitCode};
 
 pub fn run(args: &[String]) -> ExitCode {
@@ -23,7 +23,7 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     let env = AccountEnvironment::capture();
     let repo = match &args[1..] {
-        [] => crate::install_root::root(&env.home),
+        [] => hangar_core::install_root::root(&env.home),
         [flag, path] if flag == "--repo" => Some(PathBuf::from(path)),
         _ => {
             eprintln!("argumentos de instalação inválidos");
@@ -141,7 +141,7 @@ fn extensions(args: &[String]) -> ExitCode {
     };
     let env = AccountEnvironment::capture();
     let Some(repo) = repo
-        .or_else(|| crate::install_root::root(&env.home))
+        .or_else(|| hangar_core::install_root::root(&env.home))
         .filter(|p| hangar_core::paths::is_install_root(p) || p.join("backend").is_dir())
     else {
         eprintln!("raiz da instalação do Hangar não encontrada");
@@ -171,7 +171,7 @@ fn extensions(args: &[String]) -> ExitCode {
 fn repair_codex()->ExitCode {
     let result=(||->Result<(),String>{
         let env=AccountEnvironment::capture();
-        let repo=crate::install_root::root(&env.home).ok_or("raiz da instalação do Hangar não encontrada")?;
+        let repo=hangar_core::install_root::root(&env.home).ok_or("raiz da instalação do Hangar não encontrada")?;
         let config=crate::config_sync::runtime::RuntimeConfig::new(env.clone())?;
         let service=crate::codex_setup::service::Service::new(AccountService::new(env),config,repo,None);
         let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|error|error.to_string())?;

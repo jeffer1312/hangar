@@ -196,4 +196,30 @@ mod tests {
         assert!(second.contains("cause=queue_closed"), "{second}");
         assert!(!second.contains("Fulano") && !second.contains("sessao-privada"), "{second}");
     }
+
+    #[test]
+    fn jev_migration_report_emits_closed_code_and_cause_without_leaking_path_or_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", dir.path().to_string_lossy()),
+            ("LOCALAPPDATA", dir.path().join("local").to_string_lossy()),
+        ]);
+        let (tx, mut rx) = mpsc::channel(8);
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let subscriber = tracing_subscriber::registry().with(Capture(tx, Arc::default()));
+        tracing::subscriber::with_default(subscriber, || {
+            crate::config_sync::jev_startup::report(
+                &env,
+                "chave",
+                hangar_core::warn_cause::WarnCause::new("json_invalid"),
+                "erro ao ler /home/fulano/.claude/settings.json com tsk-secret-key-999999",
+            );
+        });
+        let captured = rx.try_recv().unwrap();
+        assert!(captured.message.contains("code=jev_startup_migration_failed"), "{}", captured.message);
+        assert!(captured.message.contains("step=chave"), "{}", captured.message);
+        assert!(captured.message.contains("cause=json_invalid"), "{}", captured.message);
+        assert!(!captured.message.contains("fulano"), "{}", captured.message);
+        assert!(!captured.message.contains("tsk-secret"), "{}", captured.message);
+    }
 }

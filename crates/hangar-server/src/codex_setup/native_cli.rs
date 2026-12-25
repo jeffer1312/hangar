@@ -1,5 +1,5 @@
 //! Comandos administrativos admitidos pertencem ao cliente até terminar a limpeza.
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 use serde_json::{Value,json};
 use std::{path::{Path,PathBuf},sync::{Arc,Mutex},time::Duration};
 
@@ -80,7 +80,7 @@ impl AdminCli {
                     inner.state.lock().unwrap_or_else(|e|e.into_inner()).operations.retain(|item|!Arc::ptr_eq(item,&operation));
                 }
                 let result = match (result,&cleanup) {
-                    (Ok(value),Err(error))=>{crate::orchestration::codec::discard(value);Err(error.clone().into())},
+                    (Ok(value),Err(error))=>{hangar_core::orq_codec::codec::discard(value);Err(error.clone().into())},
                     (Err(error),Err(_))=>{
                         tracing::warn!(code="codex_cleanup_deferred","limpeza da pasta temporária do Codex adiada após falha do comando");
                         Err(error)
@@ -88,7 +88,7 @@ impl AdminCli {
                     (result,_)=>result,
                 };
                 done.send_replace(Some(cleanup));
-                if let Err(Ok(value))=reply.send(result){crate::orchestration::codec::discard(value);}
+                if let Err(Ok(value))=reply.send(result){hangar_core::orq_codec::codec::discard(value);}
             });
         }
         result.await.map_err(|_|Failure::from("Operação administrativa do Codex interrompida.".to_owned()))?

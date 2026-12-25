@@ -1,6 +1,6 @@
 //! Igualdade das preferências antes da validação, inclusive números Python.
 use serde_json::Value;
-use crate::orchestration::codec;
+use hangar_core::orq_codec::codec;
 
 enum Number { Integer(String), Float(f64) }
 
@@ -40,7 +40,7 @@ fn numbers_equal(left: Number, right: Number, nested: bool) -> bool {
     }
 }
 
-pub(crate) fn equal(left: &Value, right: &Value) -> bool {
+pub fn equal(left: &Value, right: &Value) -> bool {
     let mut pending = vec![(left, right, false)];
     while let Some((left, right, nested)) = pending.pop() {
         if let (Some(left), Some(right)) = (number(left), number(right)) {

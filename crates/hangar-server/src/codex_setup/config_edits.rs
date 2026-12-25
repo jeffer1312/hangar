@@ -1,6 +1,7 @@
 //! Plano de configuração cujo manifesto só é adotado após confirmar a escrita nativa.
 use super::{phase::{State,Error},fragments};
-use crate::{config_sync::{runtime_values::ValueGuard,value_equality::equal},orchestration::codec};
+use crate::config_sync::{runtime_values::ValueGuard,value_equality::equal};
+use hangar_core::orq_codec::codec;
 use serde_json::{Value,Map,json};
 use std::collections::BTreeSet;
 pub struct Plan {pub edits:Vec<Value>,pub manifest:Value,pub warnings:Vec<Value>}
@@ -20,7 +21,7 @@ fn get<'a>(value:&'a Value,key:&str,default:&'a Value)->Result<&'a Value,Error>{
 }
 fn integer(value:&Value)->Option<num_bigint::BigInt>{if !value.is_number(){return None;}let text=value.to_string();if text.contains(['.','e','E']){return None;}num_bigint::BigInt::parse_bytes(text.as_bytes(),10)}
 fn edit(key:String,value:Value)->Value{Value::Object(Map::from_iter([("keyPath".into(),Value::String(key)),("value".into(),value),("mergeStrategy".into(),json!("replace"))]))}
-fn key(parts:&[&str])->String{parts.iter().map(|part|crate::transcript::pyjson::dumps_unicode(&json!(part),false)).collect::<Vec<_>>().join(".")}
+fn key(parts:&[&str])->String{parts.iter().map(|part|hangar_core::pycompat::pyjson::dumps_unicode(&json!(part),false)).collect::<Vec<_>>().join(".")}
 pub fn prepare(current:&Value,sources:Sources<'_>)->Result<Plan,Error>{
  let empty=json!({});let empty_list=json!([]);let default_limit=json!(32768);
  let fallbacks=get(current,"project_doc_fallback_filenames",&empty_list)?;
@@ -38,7 +39,7 @@ pub fn prepare(current:&Value,sources:Sources<'_>)->Result<Plan,Error>{
    let before=get(current,section,&empty)?;let previous=get(registry,section,&empty)?;
    let trusted:BTreeSet<_>=sources.history.get(section).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
    let mut merged=ValueGuard(fragments::merge(before,source,previous,&trusted).map_err(|e|error("ValueError",e))?);
-   let mut removed=BTreeSet::new();if section=="mcp_servers"{for name in previous.as_object().unwrap().keys(){let value=&merged["merged"][name];if source.get(name).is_none()&&value.is_object()&&!crate::orchestration::truthy(&value["command"])&&!crate::orchestration::truthy(&value["url"]){removed.insert(name.clone());}}for name in &removed{if let Some(old)=merged["merged"].as_object_mut().unwrap().shift_remove(name){codec::discard(old);}}}
+   let mut removed=BTreeSet::new();if section=="mcp_servers"{for name in previous.as_object().unwrap().keys(){let value=&merged["merged"][name];if source.get(name).is_none()&&value.is_object()&&!hangar_core::pycompat::truthy(&value["command"])&&!hangar_core::pycompat::truthy(&value["url"]){removed.insert(name.clone());}}for name in &removed{if let Some(old)=merged["merged"].as_object_mut().unwrap().shift_remove(name){codec::discard(old);}}}
    warnings.extend(merged["warnings"].as_array().unwrap().iter().filter(|warning|!warning["params"]["nome"].as_str().is_some_and(|name|removed.contains(name))).map(codec::clone_value));
    for name in before.as_object().unwrap().keys().chain(merged["merged"].as_object().unwrap().keys()).collect::<BTreeSet<_>>(){let before=before.get(name).unwrap_or(&Value::Null);let after=merged["merged"].get(name).unwrap_or(&Value::Null);if !equal(before,after){edits.push(edit(key(&[section,name]),codec::clone_value(after)));}}
    manifests.insert(section.into(),codec::clone_value(&merged["manifest"]));

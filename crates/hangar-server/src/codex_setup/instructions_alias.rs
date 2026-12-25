@@ -1,6 +1,6 @@
 //! Autoria do alias registrada antes da troca, para permitir retomada após interrupção.
 use super::files;
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 use files::Error;
 use serde_json::json;
 use std::{
@@ -26,7 +26,7 @@ fn resolve(path: &Path) -> Result<PathBuf, Error> {
 pub(super) fn source(directory: &Path) -> Result<Option<PathBuf>, Error> {
     for name in ["CLAUDE.md", "CLAUDE.MD"] {
         let path = directory.join(name);
-        if path.is_file() && !crate::transcript::py::strip(&fs::read_to_string(&path)?).is_empty() {
+        if path.is_file() && !hangar_core::pycompat::py::strip(&fs::read_to_string(&path)?).is_empty() {
             return Ok(Some(std::path::absolute(path)?));
         }
     }

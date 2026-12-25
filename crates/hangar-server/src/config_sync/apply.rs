@@ -15,7 +15,7 @@ pub type Apply = hangar_config_bundle::apply::Apply<Services>;
 pub use hangar_config_bundle::apply::escapes;
 
 pub struct Services {
-    pub accounts: crate::accounts::AccountService,
+    pub accounts: hangar_accounts_service::accounts::AccountService,
     pub runtime_config: Result<super::runtime::RuntimeConfig, String>,
 }
 impl hangar_config_bundle::Services for Services {
@@ -33,8 +33,8 @@ impl hangar_config_bundle::Services for Services {
                 dir.to_string_lossy().into_owned(),
             );
         }
-        let accounts = crate::accounts::AccountService::new(
-            crate::accounts::environment::AccountEnvironment::from_map(env),
+        let accounts = hangar_accounts_service::accounts::AccountService::new(
+            hangar_accounts_service::accounts::environment::AccountEnvironment::from_map(env),
         );
         let runtime_config = super::runtime::RuntimeConfig::new(accounts.env.clone());
         Self {
@@ -43,7 +43,7 @@ impl hangar_config_bundle::Services for Services {
         }
     }
     fn valid_account_name(name: &str) -> bool {
-        crate::accounts::catalog::valid_name(name)
+        hangar_accounts_service::accounts::catalog::valid_name(name)
     }
     fn status_line_command(&self) -> Option<String> {
         crate::harness_setup::claude_statusline::status_line_command(&self.accounts.env.home)
@@ -55,7 +55,7 @@ impl hangar_config_bundle::Services for Services {
         export::is_own_hook(command, own)
     }
     fn apply_account(apply: &mut Apply, name: &str, entry: &Value) -> Result<(), Error> {
-        use crate::accounts::{Provider, aliases, catalog, claude_config};
+        use hangar_accounts_service::accounts::{Provider, aliases, catalog, claude_config};
         let item = "claude_accounts";
         let path = apply.services.accounts.target(Provider::Claude, name);
         let mut touched = false;
@@ -100,11 +100,11 @@ impl hangar_config_bundle::Services for Services {
         }
         if let Some(alias) = entry["alias"]
             .as_str()
-            .map(crate::transcript::py::strip)
+            .map(hangar_core::pycompat::py::strip)
             .filter(|s| !s.is_empty())
         {
             let id = format!("claude:{}", catalog::resolved(&path).display());
-            let clean = crate::orchestration::codec::truncate_string(alias, 40);
+            let clean = hangar_core::orq_codec::codec::truncate_string(alias, 40);
             if aliases::read(&apply.services.accounts.env)
                 .get(&id)
                 .and_then(Value::as_str)
@@ -142,7 +142,7 @@ impl hangar_config_bundle::Services for Services {
     }
     fn apply_preferences(apply: &mut Apply) -> Result<(), Error> {
         use super::runtime_values::{ValueGuard, Values};
-        use crate::orchestration::codec;
+        use hangar_core::orq_codec::codec;
         let item = "hangar_prefs";
         let incoming = ValueGuard(export::uncanon(
             &apply.bundle.items[item]["prefs"],
@@ -228,7 +228,7 @@ impl hangar_config_bundle::Services for Services {
                     } else { value.clone() };
                     if current.get(key).unwrap_or(&Value::Null) != &value {
                         changed.push(format!("config:{key}"));
-                        edits.push(json!({"keyPath":crate::transcript::pyjson::dumps(&json!(key),false),"value":value,"mergeStrategy":"replace"}));
+                        edits.push(json!({"keyPath":hangar_core::pycompat::pyjson::dumps(&json!(key),false),"value":value,"mergeStrategy":"replace"}));
                     }
                 }
                 Ok(edits)

@@ -1,10 +1,9 @@
 //! Preparo das dependências de produção do plugin ECC.
 use super::files;
-use crate::{
-    accounts::environment::AccountEnvironment,
-    command_capture::{self, ByteOutput, CaptureFailure, CaptureOptions},
-    orchestration::{codec, truthy},
-};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_session_base::command_capture::{self, ByteOutput, CaptureFailure, CaptureOptions};
+use hangar_core::orq_codec::codec;
+use hangar_core::pycompat::truthy;
 use serde_json::{Value, json};
 use std::{
     future::Future,
@@ -24,7 +23,7 @@ pub trait Runner {
 pub struct NativeRunner(pub AccountEnvironment);
 impl Runner for NativeRunner {
     fn resolve(&self, program: &str) -> Option<PathBuf> {
-        crate::cli_probe::resolve_program(program, &self.0)
+        hangar_session_base::cli_probe::resolve_program(program, &self.0)
     }
     async fn run(
         &self,

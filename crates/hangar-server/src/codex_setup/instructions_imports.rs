@@ -1,15 +1,15 @@
 //! Resolução compartilhada pelo renderizador e pela impressão das instruções.
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 #[cfg(unix)]
 use hangar_core::user_record::user_record;
 use std::path::{Path, PathBuf};
 
 pub fn imported(line: &str, base: &Path, env: &AccountEnvironment) -> Option<PathBuf> {
-    let value = crate::transcript::py::strip(line).strip_prefix('@')?;
+    let value = hangar_core::pycompat::py::strip(line).strip_prefix('@')?;
     if !value
         .chars()
         .next()
-        .is_some_and(|ch| !crate::transcript::py::is_space(ch))
+        .is_some_and(|ch| !hangar_core::pycompat::py::is_space(ch))
     {
         return None;
     }

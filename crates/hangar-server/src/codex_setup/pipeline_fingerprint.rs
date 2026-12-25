@@ -1,10 +1,11 @@
 //! A importação só confirma o resultado quando todas as fontes continuam iguais.
 use super::{files,fingerprints,phase::Error,status};
-use crate::{accounts::environment::AccountEnvironment,config_sync::{runtime::RuntimeConfig,runtime_values::ValueGuard}};
+use crate::config_sync::{runtime::RuntimeConfig,runtime_values::ValueGuard};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 use serde_json::{Map,Value};
 use std::path::Path;
 pub(super) fn memory(config: &RuntimeConfig) -> bool {
-    crate::orchestration::truthy(&ValueGuard(config.get("codex_memory_import")))
+    hangar_core::pycompat::truthy(&ValueGuard(config.get("codex_memory_import")))
         && !hangar_memory::settings::enabled(&config.env.home.join(".hangar"))
 }
 pub(super) fn compute(env:&AccountEnvironment,config:&RuntimeConfig,account:&Path,repo:&Path,registry:Option<&Value>,phase:Option<&str>,sources:bool)->Result<String,Error>{

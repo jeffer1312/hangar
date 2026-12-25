@@ -1,6 +1,7 @@
 //! O reparo administrativo usa as mesmas guardas e recursos do serviço.
 use super::{batch, service::Service};
-use crate::{accounts::{catalog::Account, Provider}, orchestration::{body, codec}};
+use hangar_accounts_service::accounts::{catalog::Account, Provider};
+use hangar_core::orq_codec::{body, codec};
 use serde_json::Value;
 use std::sync::Arc;
 struct Actions(Arc<Service>);
@@ -24,7 +25,7 @@ impl batch::Actions for Actions {
         let value=pid.as_u64().or_else(||pid.as_bool().map(u64::from));
         if pid.as_i64().is_some_and(|value|value<=0){return Ok(false)}
         let pid=u32::try_from(value.ok_or("PID fora da faixa do sistema")?).map_err(|_|"PID fora da faixa do sistema")?;
-        crate::terminal_process::pid_alive(pid).map_err(|error|error.to_string())
+        hangar_core::terminal_process::pid_alive(pid).map_err(|error|error.to_string())
     }
     async fn reload(&mut self,endpoint:&str,token:Option<&str>,cwd:&str,account:&Account)->Result<bool,String>{Ok(super::reload::reload(endpoint,token,cwd,&self.0.accounts.env.home,&account.home).await)}
 }

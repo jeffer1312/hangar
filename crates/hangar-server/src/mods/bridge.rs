@@ -20,6 +20,8 @@ use subtle::ConstantTimeEq;
 use super::http::{fits, invalid, reply};
 use super::model::PLUGIN_MAX;
 use super::state::{SurfaceExtra, TerminalPane, TerminalView};
+use crate::config_sync::plugin_publish::hmac_hex;
+pub use crate::config_sync::plugin_publish::machine_key;
 use crate::routes::AppState;
 
 const BODY_LIMIT: usize = 16 * 1024;
@@ -60,12 +62,6 @@ pub fn mint(secret: &str, name: &str) -> String {
 /// ambiente do processo com terminal): a ponte acha a sessão por ela, e o nome entra só na conferência.
 pub fn mint_keyed(secret: &str, name: &str, key: &str) -> String {
     format!("{key}.{}", hmac_hex(secret, &format!("plugin:{name}:{key}")))
-}
-
-fn hmac_hex(secret: &str, message: &str) -> String {
-    let secret = if secret.is_empty() { "hangar" } else { secret };
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
-    ring::hmac::sign(&key, message.as_bytes()).as_ref()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Corpo lido uma vez. Devolve o corpo e o nome atual da sessão, que pode não ser o `sessao` do plugin
@@ -162,8 +158,6 @@ pub fn session_token_ok(secret: &str, name: &str, token: &str) -> bool {
 fn token_owner(token: &str) -> Option<&str> {
     token.split_once('.').map(|(key, _)| key)
 }
-
-pub fn machine_key(secret: &str) -> String { hmac_hex(secret, "plugin:machine") }
 
 pub fn machine_key_ok(secret: &str, key: &str) -> bool {
     machine_key(secret).as_bytes().ct_eq(key.as_bytes()).into()

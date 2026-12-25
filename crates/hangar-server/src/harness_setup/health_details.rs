@@ -1,10 +1,9 @@
 //! Leituras do painel conservam a credencial no servidor e publicam apenas nomes.
 use super::health::{self, item, read, read_toml};
-use crate::{
-    accounts::{AccountService, Provider, environment::AccountEnvironment},
-    engines::mirrors,
-    orchestration::{codec, truthy},
-};
+use hangar_accounts_service::accounts::{AccountService, Provider, environment::AccountEnvironment};
+use hangar_accounts_service::engines::mirrors;
+use hangar_core::orq_codec::codec;
+use hangar_core::pycompat::truthy;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
 const OAUTH: &str = "openai-codex";
@@ -95,7 +94,7 @@ pub fn available(env: &AccountEnvironment, cli: &str) -> Vec<(String, Option<Val
     if cli == "kimi" {
         return out;
     }
-    let engines = crate::engines::store::state(env).0;
+    let engines = hangar_accounts_service::engines::store::state(env).0;
     for (name, data) in &engines {
         let base = data["base_url"].as_str().unwrap_or("");
         if base.is_empty() || !truthy(&data["api_key"]) {
@@ -195,7 +194,7 @@ pub fn plugins(env: &AccountEnvironment) -> Result<Value, String> {
     }
     names.sort();
     let warnings =
-        match crate::accounts::claude_config::check_plugins(&env.home, &env.home.join(".claude")) {
+        match hangar_accounts_service::accounts::claude_config::check_plugins(&env.home, &env.home.join(".claude")) {
             Ok(v) => v,
             Err(_) => return Ok(item("plugins", None, "config_ilegivel", None, false, &[])),
         };

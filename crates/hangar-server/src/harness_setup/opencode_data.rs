@@ -1,6 +1,6 @@
 //! O OpenCode novo converte o banco do antigo no mesmo lugar, e o serviço dele pode subir (lista de modelos) antes de a
 //! pessoa abrir uma conversa: a cópia sai antes de instalar.
-use crate::accounts::{claude_config, environment::AccountEnvironment};
+use hangar_accounts_service::accounts::{claude_config, environment::AccountEnvironment};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 use std::error::Error;

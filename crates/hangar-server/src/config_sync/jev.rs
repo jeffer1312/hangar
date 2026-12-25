@@ -4,7 +4,8 @@ use super::{
     legacy::{AUX, text},
     runtime::RuntimeConfig,
 };
-use crate::orchestration::truthy;
+use hangar_accounts_service::accounts::AccountService;
+use hangar_core::pycompat::truthy;
 use hangar_core::llm_url::base_url;
 use hangar_computer_control_setup as setup;
 use serde_json::{Map, Value, json};
@@ -29,13 +30,13 @@ pub(super) fn write_typed(
 }
 impl RuntimeConfig {
     /// O env do Jev que vai ao MCP do Computer Use: o auxiliar pelo proxy do servidor, que soma os tokens.
-    pub(crate) fn jev_env(&self) -> Map<String, Value> {
+    pub fn jev_env(&self) -> Map<String, Value> {
         self.jev_vars(true)
     }
 
     /// O mesmo env com o auxiliar como está gravado (endereço e chave do provedor): só para a página do
     /// Computer Use mostrar, nunca para gravar no MCP.
-    pub(crate) fn jev_shown(&self) -> Map<String, Value> {
+    pub fn jev_shown(&self) -> Map<String, Value> {
         self.jev_vars(false)
     }
 
@@ -51,7 +52,7 @@ impl RuntimeConfig {
             let endpoint = self.get("jev_endpoint");
             let model = self.get("jev_model");
             let (endpoint, model) =
-                crate::voice::jev::destination(&key, endpoint.as_str(), model.as_str());
+                hangar_voice::jev::destination(&key, endpoint.as_str(), model.as_str());
             output.insert("TYPESAFE_API_KEY".into(), json!(key));
             output.insert(
                 "JEV_ENDPOINT".into(),
@@ -64,7 +65,7 @@ impl RuntimeConfig {
         }
         // Ajuda pela sessão, ou sem como chegar ao proxy: sem `LLM_*`, o Computer Use não manda a tela a
         // nenhum modelo e devolve a dúvida. Com o proxy, endereço e senha são dele: a chave fica no servidor.
-        if crate::jev_aux::session_helps(|key| self.get(key)) {
+        if session_helps(|key| self.get(key)) {
             return output;
         }
         let saved = |key: &str| self.get(key).as_str().unwrap_or("").trim().to_owned();
@@ -90,7 +91,7 @@ impl RuntimeConfig {
         output
     }
     /// O auxiliar como o `jev_aux()` do Python: os `jev_aux_*` aparados.
-    pub(crate) fn jev_aux(&self) -> setup::Aux {
+    pub fn jev_aux(&self) -> setup::Aux {
         let value = |key: &str| text(Some(&self.get(key)));
         setup::Aux {
             base_url: value(AUX[0]),
@@ -101,7 +102,7 @@ impl RuntimeConfig {
     }
     /// `~/.claude.json` e o de cada outra conta Claude.
     pub(super) fn computer_use_paths(&self) -> Result<setup::Paths, String> {
-        crate::computer_control::account_paths(&crate::accounts::AccountService::new(self.env.clone()))
+        account_paths(&AccountService::new(self.env.clone()))
     }
     pub fn sync_jev_typed(&self) -> Result<(), setup::Error> {
         let paths = self.computer_use_paths()
@@ -111,4 +112,46 @@ impl RuntimeConfig {
     pub fn sync_jev(&self) -> Result<(), String> {
         self.sync_jev_typed().map_err(|e| e.msg)
     }
+}
+
+/// `session` dispensa o auxiliar por API; sem escolha, ele vale quando há endereço ou chave gravados
+/// (pela mesma regra de `saved`; só a chave basta ao Computer Use, que cai no CLIProxy padrão),
+/// senão a dúvida volta para a sessão.
+pub fn session_helps(get: impl Fn(&str) -> Value) -> bool {
+    let text = |key: &str| get(key).as_str().map(str::trim).unwrap_or_default().to_owned();
+    match text("jev_aux_mode").as_str() {
+        "session" => true,
+        "api" => false,
+        _ => {
+            let aux = ["jev_aux_base_url", "jev_aux_api_key", "jev_aux_modelo", "jev_aux_esforco"].iter().any(|k| !get(k).is_null());
+            let (url, key) = if aux { ("jev_aux_base_url", "jev_aux_api_key") } else { ("jev_texto_base_url", "jev_texto_api_key") };
+            text(url).is_empty() && text(key).is_empty()
+        }
+    }
+}
+
+/// `~/.claude.json` e o de cada conta do catálogo, menos a pasta padrão: a lista das rotas, do registro
+/// e do `sync_jev`. A pasta cujo `.claude.json` a conta padrão lê (`CLAUDE_CONFIG_DIR` no servidor) entra
+/// sempre, esteja ou não no catálogo.
+pub fn account_paths(accounts: &AccountService) -> Result<setup::Paths, String> {
+    use hangar_accounts_service::accounts::catalog::resolved;
+    let home = &accounts.env.home;
+    let default = resolved(&home.join(".claude"));
+    let mut homes: Vec<std::path::PathBuf> = accounts.claude_accounts().map_err(|e| e.message)?
+        .into_iter()
+        .map(|(_, account)| account.home)
+        .filter(|account| resolved(account) != default)
+        .collect();
+    let read_by_default = accounts.env.default_claude_json();
+    let mut default_account = None;
+    if let Some(dir) = read_by_default.parent().filter(|_| read_by_default != home.join(".claude.json")) {
+        let dir_real = resolved(dir);
+        match homes.iter().find(|account| resolved(account) == dir_real) {
+            Some(account) => default_account = Some(account.clone()),
+            None => { homes.push(dir.to_owned()); default_account = Some(dir.to_owned()); }
+        }
+    }
+    let mut paths = setup::Paths::new(home.clone(), homes);
+    paths.default_account = default_account;
+    Ok(paths)
 }

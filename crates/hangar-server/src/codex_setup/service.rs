@@ -1,5 +1,7 @@
 //! Serviço compartilhado do preparo, com ambiente congelado pelo servidor ou pelo comando local.
-use crate::{accounts::{AccountService,AccountKey,Provider,GuardMode,LockError,catalog::Account,preparation::PREPARED_MARKER},config_sync::{runtime::RuntimeConfig,runtime_values::ValueGuard},runtime::gateway::RuntimeRegistry};
+use crate::config_sync::{runtime::RuntimeConfig,runtime_values::ValueGuard};
+use hangar_accounts_service::accounts::{AccountService,AccountKey,Provider,GuardMode,LockError,catalog::Account,preparation::PREPARED_MARKER};
+use hangar_accounts_service::accounts::runtime::AccountRuntime;
 use super::{repair::{self,Actions,NativeActions},files,status};
 use serde_json::{Value,json};
 use std::{path::PathBuf,sync::{Arc,Mutex},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
@@ -15,19 +17,19 @@ pub struct Service {
     pub(crate) accounts:AccountService,
     pub(super) config:RuntimeConfig,
     pub(super) repo:PathBuf,
-    pub(super) runtime:Option<Arc<RuntimeRegistry>>,
+    pub(super) runtime:Option<Arc<dyn AccountRuntime>>,
     mutations:Mutex<Mutations>,
     state:super::phase::State,
     rounds:Mutex<Option<Round>>,
-    pub(crate) wake:tokio::sync::Notify,
+    pub wake:tokio::sync::Notify,
     /// Escolha de hook que ainda não chegou às contas adicionais; vale mesmo com a sincronização desligada.
-    pub(crate) hooks_changed:std::sync::atomic::AtomicBool,
+    pub hooks_changed:std::sync::atomic::AtomicBool,
     runner:Option<Arc<dyn RoundRunner>>,
     #[cfg(test)]
     before_start:Option<Arc<dyn Fn(&str)+Send+Sync>>,
 }
 impl Service {
-    pub fn new(accounts:AccountService,config:RuntimeConfig,repo:PathBuf,runtime:Option<Arc<RuntimeRegistry>>)->Arc<Self>{
+    pub fn new(accounts:AccountService,config:RuntimeConfig,repo:PathBuf,runtime:Option<Arc<dyn AccountRuntime>>)->Arc<Self>{
         Arc::new(Self{accounts,config,repo,runtime,mutations:Mutex::new(Mutations::default()),state:super::phase::State::new(status::snapshot()),rounds:Mutex::new(None),wake:tokio::sync::Notify::new(),hooks_changed:std::sync::atomic::AtomicBool::new(false),runner:None,#[cfg(test)] before_start:None})
     }
     pub async fn session(self:&Arc<Self>)->Result<Value,String>{
@@ -35,8 +37,8 @@ impl Service {
     }
     pub fn sync_enabled(&self)->bool{super::sync_enabled(&self.config)}
     pub fn switches(&self,mut status:Value)->Value{
-        status["automatica"]=json!(crate::orchestration::truthy(&self.config.get("codex_sync")));
-        status["memoria"]=json!(crate::orchestration::truthy(&self.config.get("codex_memory_import")));status
+        status["automatica"]=json!(hangar_core::pycompat::truthy(&self.config.get("codex_sync")));
+        status["memoria"]=json!(hangar_core::pycompat::truthy(&self.config.get("codex_memory_import")));status
     }
     pub async fn start(self:&Arc<Self>,reason:&str,force:bool)->Result<Value,String>{self.start_round(reason,force).map(|(status,_)|status)}
     /// Rodada que lê o que foi gravado agora: com outra em curso, começa uma depois dela.
@@ -61,7 +63,7 @@ impl Service {
         let mut rounds=self.rounds.lock().unwrap_or_else(|e|e.into_inner());
         if let Some(round)=rounds.as_ref().filter(|round|round.result.borrow().is_none()){return Ok((self.status()?,round.clone()));}
         let mut state=self.status()?;state["estado"]=json!("executando");state["etapa"]=super::messages::message("etapa_aguardando",&serde_json::Map::new()).expect("Mensagem versionada");
-        self.state.update(|current|crate::orchestration::codec::discard(std::mem::replace(current,state)));
+        self.state.update(|current|hangar_core::orq_codec::codec::discard(std::mem::replace(current,state)));
         let initial=self.status()?;
         let(sender,result)=watch::channel(None);let(cancel,signal)=watch::channel(false);
         let selected=Round{forced:force,result,cancel};*rounds=Some(selected.clone());
@@ -88,12 +90,12 @@ impl Service {
         if force{
             loop{
                 // A rodada e seu tipo são escolhidos na mesma trava que agenda o trabalho.
-                let (status,round)=self.start_round(reason,true)?;crate::orchestration::codec::discard(status);
+                let (status,round)=self.start_round(reason,true)?;hangar_core::orq_codec::codec::discard(status);
                 let forced=round.forced;Self::wait_round(round).await?;
                 if forced{break;}
             }
         }else{
-            if super::sync_enabled(&self.config)&&self.needs_reconcile()?{crate::orchestration::codec::discard(self.start("sessao",false).await?);}
+            if super::sync_enabled(&self.config)&&self.needs_reconcile()?{hangar_core::orq_codec::codec::discard(self.start("sessao",false).await?);}
             if let Some(round)=self.current_round().filter(|round|round.result.borrow().is_none()){Self::wait_round(round).await?;}
         }
         self.status()
@@ -101,7 +103,7 @@ impl Service {
     /// Uma rodada da padrão que começou depois da que está em curso: ela já leu o que foi gravado antes.
     pub(crate) async fn round_after_current(self:&Arc<Self>,reason:&str)->Result<(),String>{
         if let Some(round)=self.current_round().filter(|round|round.result.borrow().is_none()){Self::wait_round(round).await?;}
-        let (status,round)=self.start_round(reason,false)?;crate::orchestration::codec::discard(status);
+        let (status,round)=self.start_round(reason,false)?;hangar_core::orq_codec::codec::discard(status);
         Self::wait_round(round).await
     }
     fn current_round(&self)->Option<Round>{self.rounds.lock().unwrap_or_else(|e|e.into_inner()).clone()}
@@ -123,7 +125,7 @@ impl Service {
         let work=status::root(&self.accounts.env.home,account).map_err(|e|Error{kind:e.kind,message:e.message})?;let backups=work.join("backups");
         let context=super::pipeline_round::Context{home:&self.accounts.env.home,account,work:&work,state:&self.state,force,memory:super::pipeline_fingerprint::memory(&self.config),cancel:cancel.clone()};
         let mut actions=super::pipeline_native::Actions{accounts:&self.accounts,config:&self.config,repo:&self.repo,account,work:&work,backups:&backups,state:&self.state,runtime:self.runtime.as_ref(),native:None,cancel};
-        let result=super::pipeline_round::run(&context,&mut actions).await?;crate::orchestration::codec::discard(result);Ok(())
+        let result=super::pipeline_round::run(&context,&mut actions).await?;hangar_core::orq_codec::codec::discard(result);Ok(())
     }
     pub fn status(&self)->Result<Value,String>{
         let now=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"relógio do servidor inválido")?.as_secs_f64();
@@ -172,6 +174,15 @@ impl Service {
             files::write(&marker,&files::bytes(&json!({"version":1})).map_err(|e|e.to_string())?,previous.as_deref(),None).map_err(|e|e.to_string())?;
         }
         Ok(pending)
+    }
+    pub async fn prepare_project(&self, account: &std::path::Path, cwd: &std::path::Path) -> Result<(), String> {
+        super::instructions::prepare_project(&self.config, account, cwd, false).await.map_err(|error| error.to_string())?;
+        let work = super::status::root(&self.accounts.env.home, account).map_err(|error| error.message)?;
+        super::files::edit_config(&self.accounts.env, &account.join("config.toml"), &work.join("backups"), &work, |current| {
+            let limit = super::instructions::limit(account).map_err(|error| error.to_string())?;
+            if current.get("project_doc_max_bytes") == Some(&limit) { return Ok(Vec::new()); }
+            Ok(vec![serde_json::json!({"keyPath":"project_doc_max_bytes","value":limit,"mergeStrategy":"replace"})])
+        }).await
     }
     pub async fn shutdown(&self)->Result<(),String>{
         let mut completion={

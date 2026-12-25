@@ -1,13 +1,11 @@
 //! O conserto usa as mesmas escritas da instalação e devolve a falha da ação.
 use super::{health, health_details as details, service::Service};
-use crate::{
-    accounts::{Provider, claude_config, runtime::AccountRuntime},
-    engines::{mirrors, probe},
-    orchestration::codec,
-};
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::{Provider, claude_config};
+use hangar_accounts_service::engines::{mirrors, probe};
+use hangar_core::orq_codec::codec;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 #[derive(Debug)]
 pub struct Failure {
     pub code: Option<&'static str>,
@@ -75,7 +73,7 @@ impl Service {
             .clone()
             .ok_or_else(|| failed("serviço de autenticação indisponível"))?;
         self.accounts
-            .propagate_device(self.runtime.clone().map(|runtime| runtime as Arc<dyn AccountRuntime>), invalidator, import)
+            .propagate_device(self.runtime.clone(), invalidator, import)
             .await
             .map_err(|e| Failure {
                 code: Some(e.code),
@@ -287,7 +285,7 @@ impl Service {
                     &path,
                     &format!(
                         "{}\n",
-                        crate::transcript::pyjson::dumps_indent(&data, 2, false)
+                        hangar_core::pycompat::pyjson::dumps_indent(&data, 2, false)
                     ),
                 )
                 .map_err(failed)?;
@@ -301,7 +299,7 @@ impl Service {
                 if path.exists() {
                     return Err(invalid("já configurado — /fullscreen-on na TUI"));
                 }
-                crate::runtime::queue::atomic_write(&path, b"{\n  \"enabled\": true\n}\n")
+                hangar_core::fs::atomic_write(&path, b"{\n  \"enabled\": true\n}\n")
                     .map_err(|e| failed(e.to_string()))?;
                 Ok("fullscreen ligado; vale nas sessões novas".into())
             }
@@ -313,7 +311,7 @@ impl Service {
     }
     async fn repair_wrapper(&self, id: &str) -> Result<String, Failure> {
         let (argv, label, success) = if cfg!(windows) {
-            let shell = crate::cli_probe::resolve_program("powershell.exe", &self.accounts.env)
+            let shell = hangar_session_base::cli_probe::resolve_program("powershell.exe", &self.accounts.env)
                 .ok_or_else(|| invalid("powershell.exe não encontrado"))?;
             let script = if id == "tmux" {
                 "setup-windows-tmux.ps1"
@@ -359,7 +357,7 @@ impl Service {
         let env = self.accounts.env.base.clone();
         let cwd = self.repo.clone();
         let output = tokio::task::spawn_blocking(move || {
-            crate::update::process::run_capture_with_env(
+            hangar_session_base::update::process::run_capture_with_env(
                 &argv,
                 &cwd,
                 Duration::from_secs(900),
@@ -500,7 +498,7 @@ fn remove_link(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path)
 }
 fn omp_key(
-    env: &crate::accounts::environment::AccountEnvironment,
+    env: &hangar_accounts_service::accounts::environment::AccountEnvironment,
     provider: &str,
     key: &str,
 ) -> (bool, String) {

@@ -8,7 +8,7 @@ pub mod agy_hooks;
 pub mod claude_statusline;
 pub mod persona;
 pub mod skills;
-use crate::accounts::{AccountService, environment::AccountEnvironment};
+use hangar_accounts_service::accounts::{AccountService, environment::AccountEnvironment};
 use serde_json::Value;
 use std::path::Path;
 pub fn sync_skills(env: &AccountEnvironment, repo: &Path) -> Value {
@@ -56,12 +56,10 @@ pub fn sync_optional_skills_for_env(env: &AccountEnvironment, repo: &Path) {
 
 /// Atualiza skills/agentes locais em ordem (sem corrida entre alternâncias rápidas) e agenda
 /// reconciliação do Codex apenas quando a sincronização dele estiver ligada.
-pub fn sync_optional_skills_async(state: &crate::routes::AppState) {
-    let env = state.accounts.env.clone();
-    let codex = state.codex_setup.get().and_then(|r| r.as_ref().ok()).cloned();
+pub fn spawn_optional_skills(env: AccountEnvironment, codex: Option<std::sync::Arc<crate::codex_setup::service::Service>>) {
     tokio::spawn(async move {
         let _guard = OPTIONAL_SKILLS_ASYNC.lock().await;
-        let Some(repo) = crate::install_root::root(&env.home) else {
+        let Some(repo) = hangar_core::install_root::root(&env.home) else {
             return;
         };
         let _ = tokio::task::spawn_blocking(move || sync_optional_skills_for_env(&env, &repo)).await;
@@ -102,7 +100,7 @@ where
 /// Provedores independentes rodam em paralelo porque tocam arquivos disjuntos; tarefas sobre o mesmo arquivo
 /// (hooks + statusline do Claude; hooks + purga do Kimi) permanecem em série no mesmo trabalhador.
 pub fn sync_startup(service: &AccountService) {
-    let Some(repo) = crate::install_root::root(&service.env.home) else {
+    let Some(repo) = hangar_core::install_root::root(&service.env.home) else {
         tracing::warn!(code = "harness_startup_no_root", "raiz da instalação não encontrada; hooks e skills não conferidos na subida");
         return;
     };
@@ -118,7 +116,7 @@ pub fn sync_startup(service: &AccountService) {
                 tracing::warn!(code = "harness_startup_kimi_hooks_failed", %error, "hooks do Kimi não conferidos na subida");
             }
             // Versões antigas levavam os motores ao Kimi; o login dele recusa a configuração com eles.
-            match crate::engines::mirrors::purge_kimi(&service.env) {
+            match hangar_accounts_service::engines::mirrors::purge_kimi(&service.env) {
                 Ok(names) if !names.is_empty() => tracing::info!(?names, "motores tirados do config do Kimi"),
                 Ok(_) => {}
                 Err(error) => tracing::warn!(code = "harness_startup_kimi_engines_failed", %error, "motores antigos do Kimi não conferidos na subida"),
@@ -172,9 +170,9 @@ pub fn sync_agy_statusline(env: &AccountEnvironment) {
 
 /// A trava dos comandos em todos os agentes desta máquina; a subida só conserta a que já existe.
 pub fn sync_guards(service: &AccountService, repo: &Path) -> Result<(), Vec<String>> {
-    let mut errors = hooks::sync_installers(service, repo, &["ensure_guard_hooks_installed"]).map(crate::orchestration::codec::discard).err().unwrap_or_default();
+    let mut errors = hooks::sync_installers(service, repo, &["ensure_guard_hooks_installed"]).map(hangar_core::orq_codec::codec::discard).err().unwrap_or_default();
     // `codex_homes` segue só com a conta padrão, e as sessões das outras ficariam sem a trava.
-    if let Err(error) = service.snapshot(crate::accounts::Provider::Codex) { errors.push(format!("Codex: {}", error.message)); }
+    if let Err(error) = service.snapshot(hangar_accounts_service::accounts::Provider::Codex) { errors.push(format!("Codex: {}", error.message)); }
     let mut check = |agent: &str, done: Result<Vec<String>, String>| if let Err(error) = done { errors.push(format!("{agent}: {error}")); };
     check("Kimi", kimi_hooks::sync(&service.env, repo));
     check("Antigravity", agy_hooks::sync_hooks_only(&service.env.home));
@@ -213,7 +211,7 @@ pub fn sync_hooks(service: &AccountService, repo: &Path) -> Value {
 /// A conta padrão e as adicionais; catálogo ilegível deixa só a padrão.
 fn codex_homes(service: &AccountService) -> Vec<std::path::PathBuf> {
     let mut homes = vec![service.env.codex_default.clone()];
-    if let Ok(accounts) = service.snapshot(crate::accounts::Provider::Codex) {
+    if let Ok(accounts) = service.snapshot(hangar_accounts_service::accounts::Provider::Codex) {
         // Antes do primeiro preparo, um hooks.json nosso viraria conflito com o herdado.
         homes.extend(accounts.into_iter().filter(|account| !account.is_default && AccountService::prepared(account)).map(|account| account.home));
     }
@@ -230,6 +228,11 @@ mod repair;
 pub mod installer;
 pub mod http;
 pub mod routing;
+
+/// `spawn_optional_skills` com o ambiente e a integração do Codex deste servidor.
+pub fn sync_optional_skills_async(state: &crate::routes::AppState) {
+    spawn_optional_skills(state.accounts.env.clone(), state.codex_setup.get().and_then(|r| r.as_ref().ok()).cloned());
+}
 
 #[cfg(test)]
 mod tests {
@@ -311,7 +314,7 @@ mod tests {
         let extra_codex = home.join(".codex-extra");
         std::fs::create_dir_all(&extra_codex).unwrap();
         std::fs::write(extra_codex.join(".hangar-codex-conta"), r#"{"version":1,"id":"extra"}"#).unwrap();
-        std::fs::write(extra_codex.join(crate::accounts::preparation::PREPARED_MARKER), "{}").unwrap();
+        std::fs::write(extra_codex.join(hangar_accounts_service::accounts::preparation::PREPARED_MARKER), "{}").unwrap();
         std::fs::write(extra_codex.join("config.toml"), "").unwrap();
 
         // Kimi com hook aposentado + bloco legado de motor (ambos editam o mesmo config.toml).
@@ -328,7 +331,7 @@ mod tests {
         let bin = home.join("fake-bin");
         std::fs::create_dir_all(&bin).unwrap();
         let marker = home.join("agy-probed");
-        crate::write_test_executable(
+        hangar_core::terminal_process::write_test_executable(
             &bin.join("agy"),
             format!("#!/bin/sh\necho probed > \"{}\"\necho \"1.6.0\"\n", marker.display()),
         );

@@ -1,5 +1,5 @@
 //! Códigos e textos do reconciliador; parâmetros são publicados como texto.
-use crate::orchestration::codec;
+use hangar_core::orq_codec::codec;
 use serde_json::{Map,Value,json};
 use std::sync::LazyLock;
 static CATALOG:LazyLock<Value>=LazyLock::new(||serde_json::from_str(include_str!("messages.json")).expect("catálogo Codex versionado"));

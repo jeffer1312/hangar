@@ -68,7 +68,7 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
         Err(error) => tracing::warn!(code = "pairing_config_failed", %error, "pareamento sem configuração válida"),
     }
     // `~/.hangar/plugin.json` e `plugin-dir`: a sessão aberta fora do Hangar e o lançador acham a ponte por eles.
-    tokio::spawn(crate::config_sync::plugin_publish::publish_for_state(state.clone()));
+    tokio::spawn(crate::config_sync::state::publish_plugin(state.clone()));
     crate::plugins::spawn_repair(state.clone());
     // Migração do Jev, depois o hcu (instala se faltar, atualiza de hora em hora) e o registro do MCP,
     // nessa ordem, numa tarefa só que não segura a subida; falha vai ao diário.
@@ -88,7 +88,7 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
     // tarefa: parar a manutenção para a poda junto.
     // Servidor de ensaio não grava nas contas da máquina.
     let _codex_maintenance = std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1")
-        .then(|| crate::AbortOnDrop(tokio::spawn(crate::codex_setup::maintenance::run(state.clone()))));
+        .then(|| crate::AbortOnDrop(tokio::spawn(crate::codex_setup::service_binding::maintain(state.clone()))));
     let _sidecar_prune = crate::AbortOnDrop(tokio::spawn(crate::sidecar_prune::run(state.clone())));
     if std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1") && let Some(home) = std::env::home_dir() {
         tokio::task::spawn_blocking(move || {

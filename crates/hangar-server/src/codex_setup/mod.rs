@@ -7,7 +7,7 @@ pub mod import_api;
 
 pub mod ecc;
 pub mod hooks;
-pub(crate) mod maintenance;
+pub mod maintenance;
 pub mod instructions;
 mod instructions_alias;
 pub(crate) mod instructions_imports;
@@ -16,6 +16,7 @@ mod instructions_projects;
 pub(crate) use hangar_codex_instructions::toml as instructions_toml;
 pub mod normalize;
 pub mod personal_hooks;
+pub(crate) mod personal_hooks_http;
 pub mod plugins;
 pub mod plugin_selection;
 pub mod plugin_sync;
@@ -31,11 +32,11 @@ pub fn sync_enabled(config: &crate::config_sync::runtime::RuntimeConfig) -> bool
         return false;
     }
     let sync = crate::config_sync::runtime_values::ValueGuard(config.get("codex_sync"));
-    if !crate::orchestration::truthy(&sync) {
+    if !hangar_core::pycompat::truthy(&sync) {
         return false;
     }
     let automations = crate::config_sync::runtime_values::ValueGuard(config.get("automations"));
-    crate::orchestration::truthy(&automations)
+    hangar_core::pycompat::truthy(&automations)
 }
 
 pub mod repair;
@@ -44,7 +45,7 @@ pub mod fragments;
 pub mod messages;
 pub mod service;
 mod account_prepare;
-mod service_binding;
+pub(crate) mod service_binding;
 pub mod hook_wrappers;
 pub mod hook_command;
 pub mod artifacts;

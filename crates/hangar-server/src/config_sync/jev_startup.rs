@@ -9,8 +9,8 @@ use super::{
     runtime::RuntimeConfig,
     runtime_error::RuntimeError,
 };
-use crate::accounts::environment::AccountEnvironment;
-use crate::orchestration::truthy;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_core::pycompat::truthy;
 use hangar_computer_control_setup as setup;
 use hangar_core::config_lock::contended;
 use hangar_core::warn_cause::WarnCause;
@@ -25,9 +25,9 @@ pub const NOT_MIGRATED: &str = "a chave do Jev do Computer Use ainda não migrou
 
 /// Erro da migração com causa fechada para a telemetria e o detalhe para o diário local.
 #[derive(Debug)]
-pub(crate) struct MigrationError {
-    pub(crate) cause: WarnCause,
-    pub(crate) message: String,
+pub struct MigrationError {
+    pub cause: WarnCause,
+    pub message: String,
 }
 
 impl MigrationError {
@@ -150,7 +150,7 @@ impl RuntimeConfig {
 
     /// Antes de o registro reescrever entradas com o env do Jev: a chave que a migração ainda vai levar à
     /// página não sai do MCP, e toda chave trocada fica guardada, como no repasse.
-    pub(crate) fn keep_keys_before_register(&self) -> Result<(), MigrationError> {
+    pub fn keep_keys_before_register(&self) -> Result<(), MigrationError> {
         if self.unmigrated_mcp_key()?.is_some() {
             return Err(MigrationError::new("not_migrated", NOT_MIGRATED));
         }
@@ -229,8 +229,8 @@ pub fn report(env: &AccountEnvironment, step: &'static str, cause: WarnCause, er
         msg = %error,
         "migração do Jev da subida falhou"
     );
-    crate::diag::record_blocking(
-        crate::diag::diary_dir_in(env).as_deref(),
+    hangar_core::diag::record_blocking(
+        hangar_core::diag::diary_dir_in(env).as_deref(),
         &[json!({"evento": "jev.migracao_subida", "nivel": "erro", "etapa": step, "codigo": FAILURE,
             "causa": cause.as_str(), "detalhe": error})],
         "migração do Jev",
@@ -300,7 +300,6 @@ fn string_key(env: &Map<String, Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tracing_subscriber::layer::SubscriberExt;
 
     #[test]
     fn settings_key_typed_classifies_json_invalid_and_empty_file() {
@@ -312,32 +311,5 @@ mod tests {
         let empty = dir.path().join("empty.json");
         std::fs::write(&empty, b"   ").unwrap();
         assert_eq!(settings_key_typed(&empty).unwrap_err().cause.as_str(), "empty_file");
-    }
-
-    #[test]
-    fn report_emits_closed_code_and_cause_without_leaking_path_or_secret() {
-        let dir = tempfile::tempdir().unwrap();
-        let env = AccountEnvironment::from_pairs([
-            ("HOME", dir.path().to_string_lossy()),
-            ("LOCALAPPDATA", dir.path().join("local").to_string_lossy()),
-        ]);
-        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-        let subscriber = tracing_subscriber::registry()
-            .with(crate::telemetry_log::layer_for_test(tx));
-        tracing::subscriber::with_default(subscriber, || {
-            report(
-                &env,
-                "chave",
-                WarnCause::new("json_invalid"),
-                "erro ao ler /home/fulano/.claude/settings.json com tsk-secret-key-999999",
-            );
-        });
-        let captured = rx.try_recv().unwrap();
-        assert!(captured.message.contains("code=jev_startup_migration_failed"), "{}", captured.message);
-        assert!(captured.message.contains("step=chave"), "{}", captured.message);
-        assert!(captured.message.contains("cause=json_invalid"), "{}", captured.message);
-        assert!(!captured.message.contains("fulano"), "{}", captured.message);
-        assert!(!captured.message.contains("tsk-secret"), "{}", captured.message);
     }
 }

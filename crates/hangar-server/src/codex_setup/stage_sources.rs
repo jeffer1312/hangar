@@ -1,6 +1,6 @@
 //! Prepara as fontes reconhecidas pelo importador nativo.
 use super::{fingerprints, phase::Error};
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -92,7 +92,7 @@ pub fn agents(
 }
 fn copy_stat(source: &Path, target: &Path) -> io::Result<()> {
     let meta = fs::metadata(source)?;
-    crate::accounts::claude_config::copy_stat(target, &meta)
+    hangar_accounts_service::accounts::claude_config::copy_stat(target, &meta)
         .map_err(|error| io::Error::other(error.to_string()))
 }
 fn copy_file(source: &Path, target: &Path) -> io::Result<()> {
@@ -148,7 +148,7 @@ fn conversation(path: &Path) -> io::Result<bool> {
     let input = io::BufReader::new(fs::File::open(path)?);
     for line in input.split(b'\n') {
         let line = line?;
-        if let Ok(value) = crate::orchestration::body::parse(&line) {
+        if let Ok(value) = hangar_core::orq_codec::body::parse(&line) {
             let value = crate::config_sync::runtime_values::ValueGuard(value);
             if value.get("type").and_then(Value::as_str) == Some("user") { return Ok(true); }
         }
@@ -246,7 +246,7 @@ fn excluded(command: &Value) -> bool {
  || OWN.get_or_init(||regex::Regex::new(r#"(?:^|[/"'\s\x1c-\x1f])hangar-(?:server(?:\.exe|-command)?|launcher(?:\.exe)?|hooks(?:\.exe)?)["']?[\s\x1c-\x1f]+(?:state-hook|preview-hook|nav-hook|askq-capture|pair-context|guard-tmux|coord-stop-hook|kimi-state-hook|agy-state-hook)(?:["'\s\x1c-\x1f;|&]|$)"#).unwrap()).is_match(&command)
 }
 pub fn without_app_hooks(value: &Value) -> Value {
-    use crate::orchestration::codec;
+    use hangar_core::orq_codec::codec;
     let Some(events) = value.as_object() else {
         return codec::clone_value(value);
     };

@@ -1,6 +1,6 @@
 //! Importação isolada de fragmentos antes da adoção dos arquivos e da configuração.
 use super::phase::{Error,State};
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 use serde_json::Value;
 use std::{future::Future,path::Path};
 pub struct Paths<'a>{pub env:&'a AccountEnvironment,pub home:&'a Path,pub account:&'a Path,pub work:&'a Path,pub backups:&'a Path}
@@ -17,7 +17,8 @@ pub trait Actions {
  fn checkpoint(&mut self,registry:&mut Value)->Result<(),Error>;
 }
 use super::{files,stage_sources,artifacts,hooks,messages,instructions_toml};
-use crate::{config_sync::{runtime_values::ValueGuard,value_equality::equal},orchestration::codec};
+use crate::config_sync::{runtime_values::ValueGuard,value_equality::equal};
+use hangar_core::orq_codec::codec;
 use serde_json::{Map,json};
 use std::{collections::{BTreeMap,BTreeSet},path::PathBuf};
 fn error(kind:&'static str,message:impl Into<String>)->Error{Error{kind,message:message.into()}}
@@ -51,7 +52,7 @@ fn item_type(item:&Value)->Result<Option<&str>,Error>{
 pub async fn run(paths:&Paths<'_>,registry:&mut Value,state:&State,memory:bool,actions:&mut impl Actions)->Result<(),Error>{
  let history=ValueGuard(actions.history().await?);let beginning=actions.fingerprint()?;
  let raw=files::read(&paths.home.join(".claude/settings.json"))?.ok_or_else(||error("ValueError","Fonte do Claude indisponível"))?;
- let settings=ValueGuard(crate::orchestration::body::parse(&raw).map_err(|_|error("ValueError","Fonte do Claude inválida"))?);
+ let settings=ValueGuard(hangar_core::orq_codec::body::parse(&raw).map_err(|_|error("ValueError","Fonte do Claude inválida"))?);
  let temp=tempfile::Builder::new().prefix("import-").tempdir_in(paths.work).map_err(io)?;
  let result=import_stage(paths,registry,state,memory,actions,&history,&beginning,&settings,temp.path()).await;
  // A guarda de integração do chamador só sai depois da limpeza explícita do stage.
@@ -123,7 +124,7 @@ async fn import_stage(paths:&Paths<'_>,registry:&mut Value,state:&State,memory:b
  let warnings=reconciled["warnings"].take();if let Value::Array(warnings)=warnings{state.update(|v|v["avisos"].as_array_mut().unwrap().extend(warnings));}
  actions.checkpoint(registry)?;actions.hooks(&normalized_hooks,registry)?;
  let agents=get(&native,"agents",&empty)?.as_object().ok_or_else(||error("AttributeError","Configuração de agentes precisa ser um objeto"))?;
- let agents=ValueGuard(Value::Object(agents.iter().filter(|(_,v)|!v.is_object()||!crate::orchestration::truthy(&v["config_file"])||registry["artefatos"].get(v["config_file"].as_str().unwrap_or("")).is_some()).map(|(name,value)|(name.clone(),codec::clone_value(value))).collect()));
+ let agents=ValueGuard(Value::Object(agents.iter().filter(|(_,v)|!v.is_object()||!hangar_core::pycompat::truthy(&v["config_file"])||registry["artefatos"].get(v["config_file"].as_str().unwrap_or("")).is_some()).map(|(name,value)|(name.clone(),codec::clone_value(value))).collect()));
  actions.configure(Configuration{mcp:get(&native,"mcp_servers",&empty)?,agents:&agents,hooks:get(get(&native,"features",&empty)?,"hooks",&Value::Null)?==&Value::Bool(true),memory,history,env:native_env},registry).await
 }
 async fn import_items(actions:&mut impl Actions,state:&State,cc:&Path,memory:bool)->Result<BTreeSet<(String,PathBuf)>,Error>{
@@ -152,13 +153,13 @@ async fn import_items(actions:&mut impl Actions,state:&State,cc:&Path,memory:boo
  }
  if !essential.is_empty(){
   let result=ValueGuard(actions.import(essential).await?);let results=get(&result,"itemTypeResults",&empty_list)?.as_array().ok_or_else(||error("TypeError","Resultado de importação precisa ser uma lista"))?;
-  for item in results{if crate::orchestration::truthy(get(item,"failures",&Value::Null)?){return Err(error("CodexNativoErro","Importação de fragmentos incompleta"));}}
+  for item in results{if hangar_core::pycompat::truthy(get(item,"failures",&Value::Null)?){return Err(error("CodexNativoErro","Importação de fragmentos incompleta"));}}
  }
  if !memories.is_empty(){
   let failures=match actions.import(memories).await{
    Err(error) if error.kind=="CodexNativoErro"=>1,
    Err(error)=>return Err(error),
-   Ok(result)=>{let result=ValueGuard(result);let results=get(&result,"itemTypeResults",&empty_list)?.as_array().ok_or_else(||error("TypeError","Resultado de memória precisa ser uma lista"))?;let mut count=0;for item in results{let value=get(item,"failures",&Value::Null)?;if crate::orchestration::truthy(value){count+=match value{Value::Array(items)=>items.len(),Value::Object(items)=>items.len(),Value::String(text)=>text.chars().count(),_=>return Err(error("TypeError","Falhas de memória precisam ser iteráveis"))};}}count},
+   Ok(result)=>{let result=ValueGuard(result);let results=get(&result,"itemTypeResults",&empty_list)?.as_array().ok_or_else(||error("TypeError","Resultado de memória precisa ser uma lista"))?;let mut count=0;for item in results{let value=get(item,"failures",&Value::Null)?;if hangar_core::pycompat::truthy(value){count+=match value{Value::Array(items)=>items.len(),Value::Object(items)=>items.len(),Value::String(text)=>text.chars().count(),_=>return Err(error("TypeError","Falhas de memória precisam ser iteráveis"))};}}count},
   };
   if failures>0{warning(state,"aviso_memoria_incompleta",json!({"n":failures}));}
  }

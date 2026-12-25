@@ -62,7 +62,7 @@ pub(super) fn url_parts(raw: &str) -> Result<(String, String), Error> {
                         "ValueError",
                         format!(
                             "{} does not appear to be an IPv4 or IPv6 address",
-                            crate::model_picker::py_repr(host)
+                            hangar_session_base::model_picker::py_repr(host)
                         ),
                     ));
                 }

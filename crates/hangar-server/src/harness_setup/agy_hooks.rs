@@ -11,8 +11,8 @@ pub const STATUSLINE_MODE: &str = "agy-statusline";
 
 /// Grava a entrada do Hangar num `hooks.json`; `true` quando mudou.
 pub fn install(home: &Path, path: &Path) -> Result<bool, String> {
-    let state = crate::provider_hooks::command(home, MODE)?;
-    let guard = crate::provider_hooks::command(home, GUARD_MODE)?;
+    let state = hangar_harness_hooks::program::hook_command(home, MODE)?;
+    let guard = hangar_harness_hooks::program::hook_command(home, GUARD_MODE)?;
     hangar_antigravity::hooks::install(path, &state, &guard).map_err(|error| error.to_string())
 }
 
@@ -20,8 +20,8 @@ pub fn install(home: &Path, path: &Path) -> Result<bool, String> {
 static TAKEN_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// A versão do `agy` desta máquina; None sem o programa ou sem resposta.
-pub fn installed_version(env: &crate::accounts::environment::AccountEnvironment) -> Option<(u32, u32, u32)> {
-    let program = crate::cli_probe::resolve_program("agy", env)?;
+pub fn installed_version(env: &hangar_accounts_service::accounts::environment::AccountEnvironment) -> Option<(u32, u32, u32)> {
+    let program = hangar_session_base::cli_probe::resolve_program("agy", env)?;
     let process = hangar_antigravity::env::process_env(&hangar_antigravity::Account::default(), env.base.keys().cloned());
     hangar_antigravity::probe::version(&program, &env.home, &process, std::time::Duration::from_secs(10)).ok().flatten()
 }
@@ -34,7 +34,7 @@ pub fn status_line(home: &Path, account: &hangar_antigravity::Account, version: 
         tracing::debug!(?version, "agy sem versão medida para a statusline; a cota não é lida");
         return Ok(false);
     }
-    let command = crate::provider_hooks::command(home, STATUSLINE_MODE)?;
+    let command = hangar_harness_hooks::program::hook_command(home, STATUSLINE_MODE)?;
     let path = account.settings_path(home);
     let ours = |command: &str| super::hooks::runs_subcommand(&serde_json::Value::from(command), STATUSLINE_MODE, cfg!(windows));
     match hangar_antigravity::settings::status_line(&path, &command, ours).map_err(|error| error.to_string())? {
@@ -67,7 +67,7 @@ pub fn sync_hooks_only(home: &Path) -> Result<Vec<String>, String> {
 
 /// Concilia o `statusLine` da conta padrão quando o Antigravity já foi usado nesta máquina.
 /// Evita lançar o CLI `agy --version` quando a pasta de dados ainda não existe.
-pub fn sync_status_line(env: &crate::accounts::environment::AccountEnvironment) -> Result<bool, String> {
+pub fn sync_status_line(env: &hangar_accounts_service::accounts::environment::AccountEnvironment) -> Result<bool, String> {
     let account = hangar_antigravity::Account::default();
     if !account.data_dir(&env.home).is_dir() {
         return Ok(false);
@@ -178,11 +178,11 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let marker = home.path().join("agy-called");
         let agy = bin.join("agy");
-        crate::write_test_executable(
+        hangar_core::terminal_process::write_test_executable(
             &agy,
             format!("#!/bin/sh\necho called > \"{}\"\necho \"1.6.0\"\n", marker.display()),
         );
-        let env = crate::accounts::environment::AccountEnvironment::from_pairs([
+        let env = hangar_accounts_service::accounts::environment::AccountEnvironment::from_pairs([
             ("HOME", home.path().to_string_lossy().into_owned()),
             ("PATH", bin.to_string_lossy().into_owned()),
         ]);

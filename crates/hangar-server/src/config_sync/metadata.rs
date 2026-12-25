@@ -22,11 +22,11 @@ impl RuntimeConfig {
             let value=match raw {
                 None=>default,
                 Some(raw) if raw.trim().is_empty()&&matches!(key,"front_port"|"omp_plugin_sync_interval")=>default,
-                Some(raw) if default.is_boolean()=>crate::value_coercion::boolean(&json!(raw))
+                Some(raw) if default.is_boolean()=>hangar_core::value_coercion::boolean(&json!(raw))
                     .map(Value::Bool).ok_or_else(||format!("{name}: booleano inválido"))?,
                 Some(raw) if key=="omp_plugin_sync_interval"=>positive_interval(&raw)
                     .map(|value|json!(value)).ok_or_else(||format!("{name}: número inválido"))?,
-                Some(raw) if default.is_number()=>crate::value_coercion::integer(&json!(raw))
+                Some(raw) if default.is_number()=>hangar_core::value_coercion::integer(&json!(raw))
                     .ok_or_else(||format!("{name}: número inválido"))?,
                 Some(raw) if matches!(key,"update_branch"|"update_last_branch")=> {
                     let branch=raw.trim();

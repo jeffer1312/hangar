@@ -1,6 +1,8 @@
 //! Ponte de skills com proveniência por arquivo e preservação de conteúdo pessoal.
 use super::{artifacts,files,messages,plugins};
-use crate::{accounts::environment::AccountEnvironment,config_sync::runtime_values::ValueGuard,orchestration::codec};
+use crate::config_sync::runtime_values::ValueGuard;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_core::orq_codec::codec;
 use serde_json::{Value,Map,json};
 use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},fs};
 pub trait Storage:artifacts::Storage{
@@ -39,7 +41,7 @@ impl Storage for Disk{
    files::backup(destination,actual.unwrap().to_string_lossy().as_bytes(),backups)?;
   }
   if fs::read_link(destination).ok().as_deref()!=expected||(exists(destination)&&!destination.is_symlink()){return Err(invalid(format!("Entrada alterada durante a troca: {}",destination.display())));}
-  crate::runtime::queue::replace(&path,destination)?;Ok(())
+  hangar_core::fs::replace(&path,destination)?;Ok(())
  }
 }
 fn normalized(value:&str,windows:bool)->String{

@@ -791,8 +791,8 @@ fn accounts(
         let Some(name) = filename.strip_prefix(".claude-") else {
             continue;
         };
-        if !crate::accounts::catalog::valid_name(name)
-            || !crate::accounts::claude_config::is_account(&path)
+        if !hangar_accounts_service::accounts::catalog::valid_name(name)
+            || !hangar_accounts_service::accounts::claude_config::is_account(&path)
             || keep.is_some_and(|k| !k.iter().any(|s| s == name))
         {
             continue;
@@ -818,7 +818,7 @@ fn accounts(
         let mut entry = json!({"settings":canon(&Value::Object(own),roots)});
         let id = format!(
             "claude:{}",
-            crate::list::links::without_verbatim(path.canonicalize()?).display()
+            hangar_core::fs::without_verbatim(path.canonicalize()?).display()
         );
         if let Some(alias) = aliases[&id].as_str().filter(|v| !v.is_empty()) {
             entry["alias"] = json!(alias);

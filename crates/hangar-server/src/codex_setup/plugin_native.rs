@@ -1,6 +1,8 @@
 //! Operações da reconciliação executadas pelo mesmo cliente nativo da rodada.
 use super::{files,import_api,messages,native::Native,normalize,phase::{Error,State},plugin_edits,plugin_sync,plugins,status};
-use crate::{accounts::environment::AccountEnvironment,config_sync::runtime_values::ValueGuard,orchestration::codec};
+use crate::config_sync::runtime_values::ValueGuard;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_core::orq_codec::codec;
 use serde_json::{Map,Value,json};
 use std::{path::Path,time::{Duration,SystemTime,UNIX_EPOCH}};
 

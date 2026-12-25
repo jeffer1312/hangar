@@ -1,8 +1,7 @@
 //! Diagnóstico de configuração dos harnesses, sem executar o Python.
-use crate::{
-    accounts::environment::AccountEnvironment,
-    orchestration::{codec::{self, ValueGuard}, truthy},
-};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_core::orq_codec::codec::{self, ValueGuard};
+use hangar_core::pycompat::truthy;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -459,7 +458,7 @@ pub fn wrapper(env: &AccountEnvironment, cli: &str, windows: bool) -> Value {
         return item("wrapper", None, "wrapper_sem_shell", None, false, &[]);
     }
     if !missing.is_empty() {
-        let repair = windows || crate::cli_probe::resolve_program("bash", env).is_some();
+        let repair = windows || hangar_session_base::cli_probe::resolve_program("bash", env).is_some();
         return item(
             "wrapper",
             Some(false),
@@ -597,7 +596,7 @@ pub fn claude_hooks(directory: &Path) -> Value {
                             .filter(|c| c.contains("pair-context"))
                         {
                             group = true;
-                            executable |= crate::loops::check::split(command, true)
+                            executable |= hangar_core::command_line::split(command, true)
                                 .ok()
                                 .and_then(|args| args.first().map(|s| Path::new(s).is_file()))
                                 .unwrap_or(false);

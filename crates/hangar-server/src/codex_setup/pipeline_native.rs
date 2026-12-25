@@ -1,10 +1,13 @@
 //! Composição das fases usa um cliente dono e encerra seus processos antes de soltar a conta.
 use super::{cancellation::{self,OperationError},config_edits,files,instructions,native::Native,phase::{Error,State},pipeline_round,plugin_controlled,plugin_native,plugin_sync,stage_flow,stage_native};
-use crate::{accounts::{AccountService,AccountKey,Provider},config_sync::{runtime::RuntimeConfig,runtime_values::ValueGuard},orchestration::codec,runtime::gateway::RuntimeRegistry};
+use crate::config_sync::{runtime::RuntimeConfig,runtime_values::ValueGuard};
+use hangar_accounts_service::accounts::{AccountService,AccountKey,Provider};
+use hangar_core::orq_codec::codec;
+use hangar_accounts_service::accounts::runtime::AccountRuntime;
 use serde_json::{Value,json};
 use std::{path::Path,sync::Arc,time::Duration};
 use tokio::sync::watch;
-pub(super) struct Actions<'a>{pub accounts:&'a AccountService,pub config:&'a RuntimeConfig,pub repo:&'a Path,pub account:&'a Path,pub work:&'a Path,pub backups:&'a Path,pub state:&'a State,pub runtime:Option<&'a Arc<RuntimeRegistry>>,pub native:Option<Native>,pub cancel:watch::Receiver<bool>}
+pub(super) struct Actions<'a>{pub accounts:&'a AccountService,pub config:&'a RuntimeConfig,pub repo:&'a Path,pub account:&'a Path,pub work:&'a Path,pub backups:&'a Path,pub state:&'a State,pub runtime:Option<&'a Arc<dyn AccountRuntime>>,pub native:Option<Native>,pub cancel:watch::Receiver<bool>}
 fn error(kind:&'static str,message:impl Into<String>)->Error{Error{kind,message:message.into()}}
 fn operation(e:OperationError)->Error{match e{OperationError::Cancelled=>error("CancelledError","integração Codex interrompida"),OperationError::Failed(message)=>error("CodexNativoErro",message)}}
 fn warning(state:&State,code:&str,params:Value){state.update(|v|v["avisos"].as_array_mut().unwrap().push(super::messages::message(code,params.as_object().unwrap()).expect("Mensagem versionada")));}
@@ -79,7 +82,7 @@ impl pipeline_round::Actions for Actions<'_>{
    if !edits.is_empty(){let result=self.request("config/batchWrite",json!({"edits":edits,"reloadUserConfig":true})).await?;codec::discard(result);}
    let result=if let Some(runtime)=self.runtime{let key=AccountKey::new(Provider::Codex,self.account).map_err(|e|error("AccountError",e.to_string()))?;ValueGuard(runtime.refresh_hooks(&key).await)}else{ValueGuard(Value::Null)};
    if !result.is_null()&&result["ok"]!=true{return Err(error("CodexNativoErro","O Codex não confirmou a recarga dos hooks nas sessões abertas"));}
-   if crate::orchestration::truthy(&result["approval_required"])||manual>0{state.hooks_changed();}else{state.update(|v|{v["confianca_pendente"]=json!(false);v["avisos"].as_array_mut().unwrap().retain(|item|ValueGuard(super::messages::serialize(item))["codigo"]!="aviso_hooks_alterados");});}Ok(())
+   if hangar_core::pycompat::truthy(&result["approval_required"])||manual>0{state.hooks_changed();}else{state.update(|v|{v["confianca_pendente"]=json!(false);v["avisos"].as_array_mut().unwrap().retain(|item|ValueGuard(super::messages::serialize(item))["codigo"]!="aviso_hooks_alterados");});}Ok(())
   }.await;
   match result{Err(e) if matches!(e.kind,"CodexNativoErro"|"AccountError"|"HTTPException"|"ValueError")=>{if e.kind=="ValueError"{warning(state,"aviso_confianca_indisponivel",json!({}));}state.hooks_changed();state.update(|v|v["erros"].as_array_mut().unwrap().push(super::messages::message("erro_recarregar_hooks",&serde_json::Map::new()).unwrap()));Ok(())},other=>other}
  }

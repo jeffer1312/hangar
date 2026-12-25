@@ -1,5 +1,6 @@
 //! Adaptação dos bytes de hooks para o protocolo do Codex.
-use crate::{config_sync::runtime_values::ValueGuard, orchestration::{body, codec}};
+use crate::config_sync::runtime_values::ValueGuard;
+use hangar_core::orq_codec::{body, codec};
 use serde_json::Value;
 
 pub fn complete_allow(raw: &[u8]) -> Vec<u8> {
@@ -39,7 +40,7 @@ pub fn normalize_json(raw: &[u8]) -> Vec<u8> {
     if let Some(metrics) = metrics { codec::discard(metrics); }
     let summary = ValueGuard(summary.unwrap_or(Value::Null));
     if let Some(summary) = summary.as_str().filter(|summary| !summary.is_empty())
-        && !output.get("systemMessage").is_some_and(crate::orchestration::truthy)
+        && !output.get("systemMessage").is_some_and(hangar_core::pycompat::truthy)
     {
         if let Some(previous) = output.insert("systemMessage".into(), Value::String(summary.into())) {
             codec::discard(previous);

@@ -1,9 +1,8 @@
 //! Assinaturas por fase separam fontes dos resultados gerenciados.
 use super::{files, instructions, instructions_toml, phase::Error};
-use crate::{
-    accounts::environment::AccountEnvironment, config_sync::runtime_values::ValueGuard,
-    orchestration::codec,
-};
+use crate::config_sync::runtime_values::ValueGuard;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_core::orq_codec::codec;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -237,7 +236,7 @@ pub fn compute(
             }
             let raw = std::fs::read(&path).map_err(io)?;
             let text = String::from_utf8(raw).map_err(|_| error("UnicodeDecodeError", "Arquivo de instruções não está em UTF-8"))?;
-            for line in crate::transcript::py::splitlines(&text) {
+            for line in hangar_core::pycompat::py::splitlines(&text) {
                 if let Some(imported) =
                     instructions::imported(line, path.parent().unwrap_or(Path::new(".")), env)
                 {

@@ -1,5 +1,5 @@
 //! Materializa as fontes conhecidas sem substituir arquivos ou links pessoais.
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,

@@ -1,10 +1,8 @@
 //! Liga a herança entre contas aos escritores e processos administrativos já usados pelo servidor.
-use crate::{
-    accounts::{AccountService, Provider, catalog::Account, environment::AccountEnvironment, preparation::CodexSetup},
-    codex_setup::{
-        files, instructions_toml, native::Native as Admin, native_cli::AdminCli, plugins, service::Service, trust,
-    },
+use crate::codex_setup::{
+    files, instructions_toml, native::Native as Admin, native_cli::AdminCli, plugins, service::Service, trust,
 };
+use hangar_accounts_service::accounts::{AccountService, Provider, catalog::Account, environment::AccountEnvironment, preparation::CodexSetup};
 use futures_util::future::BoxFuture;
 use hangar_codex_account_sync::{
     ConfigPlan, Native, Paths,
@@ -163,10 +161,10 @@ impl Adapter {
                 let entry = entry.as_object().ok_or("Entrada de hooks inválida")?;
                 if entry
                     .get("errors")
-                    .is_some_and(crate::orchestration::truthy)
+                    .is_some_and(hangar_core::pycompat::truthy)
                     || entry
                         .get("warnings")
-                        .is_some_and(crate::orchestration::truthy)
+                        .is_some_and(hangar_core::pycompat::truthy)
                 {
                     return Err("Lista de hooks incompleta".into());
                 }
@@ -218,7 +216,7 @@ impl Native for Adapter {
         Box::pin(async move { Ok(version(&self.env, force).await) })
     }
     fn now(&self) -> f64 {
-        crate::accounts::quotas::now()
+        hangar_accounts_service::accounts::quotas::now()
     }
 }
 
@@ -367,19 +365,19 @@ fn signature(path: PathBuf) -> Option<Signature> {
     })
 }
 async fn version(env: &AccountEnvironment, force: bool) -> String {
-    static PROBE: OnceLock<crate::cli_probe::Probe> = OnceLock::new();
+    static PROBE: OnceLock<hangar_session_base::cli_probe::Probe> = OnceLock::new();
     static SIGNATURES: OnceLock<Mutex<BTreeMap<[u8; 32], Signature>>> = OnceLock::new();
-    let Some(signature) = crate::cli_probe::resolve_program("codex", env).and_then(signature)
+    let Some(signature) = hangar_session_base::cli_probe::resolve_program("codex", env).and_then(signature)
     else {
         return "indisponível".into();
     };
     let probe = PROBE.get_or_init(|| {
-        let mut probe = crate::cli_probe::Probe::default();
+        let mut probe = hangar_session_base::cli_probe::Probe::default();
         probe.ttl = Duration::from_secs(300);
         probe.timeout = Duration::from_secs(2);
         probe
     });
-    let key = crate::cli_probe::environment_key(env);
+    let key = hangar_session_base::cli_probe::environment_key(env);
     {
         let mut signatures = SIGNATURES
             .get_or_init(Mutex::default)

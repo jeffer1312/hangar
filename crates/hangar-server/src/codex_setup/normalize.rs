@@ -1,5 +1,6 @@
 //! Normalização dos comandos de hooks importados, sem executar expressões de shell.
-use crate::{accounts::quotas::other::py_strip, orchestration::codec};
+use hangar_accounts_service::accounts::quotas::other::py_strip;
+use hangar_core::orq_codec::codec;
 use serde_json::{Value, json};
 #[path="hook_launch.rs"]
 mod hook_launch;
@@ -17,7 +18,7 @@ fn split(command: &str, windows: bool) -> Result<Vec<String>, String> {
     let normalized = executable_command(command, windows);
     let command = normalized.as_ref();
     if !windows {
-        return crate::loops::check::split(command, true).map_err(str::to_owned);
+        return hangar_core::command_line::split(command, true).map_err(str::to_owned);
     }
     let chars: Vec<_> = command.chars().collect();
     let (mut out, mut word, mut quoted, mut started, mut i) =
@@ -158,7 +159,7 @@ fn command(args: &[String], windows: bool) -> String {
     if !windows {
         return args
             .iter()
-            .map(|arg| crate::runtime::claude_relaunch::quote(arg, false))
+            .map(|arg| hangar_terminal_launch::quote(arg, false))
             .collect::<Vec<_>>()
             .join(" ");
     }

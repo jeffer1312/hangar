@@ -208,7 +208,7 @@ async fn json_application_and_model_restore_share_the_lock() {
     let path = config.join("settings.json");
     std::fs::write(&path, br#"{"model":"temporary"}"#).unwrap();
     let backup = home.path().join("backups");
-    let before = crate::model_picker::default_model::Snapshot::Model(json!("original"));
+    let before = hangar_session_base::model_picker::default_model::Snapshot::Model(json!("original"));
     let guard = hangar_core::config_lock::lock_config(&path).unwrap();
     let edit = || {
         files::edit_json(&path, &backup, |data| {
@@ -218,7 +218,7 @@ async fn json_application_and_model_restore_share_the_lock() {
     };
     assert_eq!(edit().unwrap_err().code, "config_sync_changed");
     assert!(
-        crate::model_picker::default_model::restore_after_write(&config, &before)
+        hangar_session_base::model_picker::default_model::restore_after_write(&config, &before)
             .await
             .is_err()
     );
@@ -228,7 +228,7 @@ async fn json_application_and_model_restore_share_the_lock() {
     drop(guard);
     assert!(edit().unwrap());
     assert!(
-        crate::model_picker::default_model::restore_after_write(&config, &before)
+        hangar_session_base::model_picker::default_model::restore_after_write(&config, &before)
             .await
             .unwrap()
     );
@@ -239,7 +239,7 @@ async fn json_application_and_model_restore_share_the_lock() {
 
 #[test]
 fn jev_reads_after_the_participating_writer_releases_its_lock() {
-    use crate::accounts::environment::AccountEnvironment;
+    use hangar_accounts_service::accounts::environment::AccountEnvironment;
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join(".claude.json");
     std::fs::write(&path, br#"{"mcpServers":{"hangar-computer-control":{"command":"tool","env":{"LOCAL":"original"}}}}"#).unwrap();
@@ -254,7 +254,7 @@ fn jev_reads_after_the_participating_writer_releases_its_lock() {
     let config = super::runtime::RuntimeConfig::new(env).unwrap();
     std::fs::create_dir_all(config.path.parent().unwrap()).unwrap();
     std::fs::write(&config.path, br#"{"jev_api_key":"fixture-key"}"#).unwrap();
-    let guard = crate::session_open::claude::lock_config(&path).unwrap();
+    let guard = hangar_core::config_lock::lock_config(&path).unwrap();
     assert!(config.sync_jev().is_err());
     let unchanged: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -298,7 +298,7 @@ fn failed_skill_listing_is_excluded_instead_of_exported_empty() {
 
 #[test]
 fn shared_account_application_keeps_login_and_reserved_settings() {
-    use crate::accounts::{Provider, aliases, catalog, storage};
+    use hangar_accounts_service::accounts::{Provider, aliases, catalog, storage};
     let home = tempfile::tempdir().unwrap();
     let context = Context::new(roots(home.path()));
     let mut bundle = Bundle::default();

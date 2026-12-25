@@ -174,7 +174,7 @@ pub fn coerce(key: &str, value: &Value) -> Result<Value, String> {
                     std::sync::LazyLock::new(|| {
                         regex::Regex::new(r"\A[+-]?[0-9](?:_?[0-9])*\z").unwrap()
                     });
-                let text = crate::costs::py::normalized_number(s).unwrap_or_default();
+                let text = hangar_costs::py::normalized_number(s).unwrap_or_default();
                 if INTEGER_TEXT.is_match(&text) && text.bytes().filter(u8::is_ascii_digit).count() <= 4300 {
                     let text = text.replace('_', "");
                     let negative = text.starts_with('-');
@@ -210,9 +210,9 @@ pub fn coerce(key: &str, value: &Value) -> Result<Value, String> {
     }
     let text = value
         .as_str()
-        .filter(|_|!crate::orchestration::codec::contains_nonfinite(value))
+        .filter(|_|!hangar_core::orq_codec::codec::contains_nonfinite(value))
         .ok_or_else(|| format!("{key}: esperado texto"))?;
-    let mut text = crate::transcript::py::strip(text).to_owned();
+    let mut text = hangar_core::pycompat::py::strip(text).to_owned();
     if key == "dictation_organization_mode"
         && !["", "none", "harness", "external_api"].contains(&text.as_str())
     {

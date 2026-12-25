@@ -1,6 +1,6 @@
 //! Reparo pontual de contas existentes e recarga dos app-servers vivos.
 use super::files;
-use crate::accounts::catalog::Account;
+use hangar_accounts_service::accounts::catalog::Account;
 use serde_json::Value;
 use std::{future::Future,path::Path};
 pub trait Actions {
@@ -22,7 +22,7 @@ pub async fn run(home:&Path,accounts:&[Account],actions:&mut impl Actions)->Resu
         let Some(account)=account else{continue;};
         loopback(endpoint)?;
         let default=home.to_string_lossy();let cwd=session.get("cwd").and_then(Value::as_str).filter(|value|!value.is_empty()).unwrap_or(&default);
-        let token=crate::runtime::codex_sidecar::ws_token(&session);
+        let token=hangar_session_base::runtime::codex_sidecar::ws_token(&session);
         if !actions.reload(endpoint,token.as_deref(),cwd,account).await?{return Err("O Codex não confirmou a recarga dos hooks reparados".into());}
     }
     let proof=home.join(".hangar/codex-prepare-once-v1.json");

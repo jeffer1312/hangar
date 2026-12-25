@@ -1,5 +1,6 @@
 //! Comandos conferidos compartilhados pelo painel e pelo instalador local.
-use crate::{accounts::environment::AccountEnvironment, cli_probe};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_session_base::cli_probe;
 use serde_json::{Value, json};
 pub const NAMES: [&str; 7] = ["claude", "codex", "pi", "omp", "kimi", "antigravity", "opencode"];
 /// O programa do id de instalação: o card do Antigravity se chama pelo produto, o binário é `agy`.

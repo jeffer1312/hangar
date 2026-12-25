@@ -1,5 +1,5 @@
 //! App-server administrativo isolado, com contenção da árvore até no cancelamento.
-use crate::accounts::{AccountService, environment::AccountEnvironment};
+use hangar_accounts_service::accounts::{AccountService, environment::AccountEnvironment};
 use hangar_codex::client::{Client, Incoming};
 use serde_json::{Value, json};
 use std::{
@@ -59,7 +59,7 @@ impl Native {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        for key in crate::terminal_process::PRIVATE_ENV_KEYS {command.env_remove(key);}
+        for key in hangar_core::terminal_process::PRIVATE_ENV_KEYS {command.env_remove(key);}
         if home != env.home {
             for (key, relative) in [
                 ("XDG_CONFIG_HOME", ".config"),
@@ -70,13 +70,13 @@ impl Native {
                 command.env(key, home.join(relative));
             }
         }
-        let mut tree = crate::terminal_process::CommandTree::configure(&mut command)
+        let mut tree = hangar_core::terminal_process::CommandTree::configure(&mut command)
             .map_err(|_| "contenção do Codex indisponível")?;
         let (client, mut incoming, mut child) =
             Client::spawn_stdio(command).map_err(|_| "não foi possível iniciar o Codex")?;
         if tree.attach(&child).is_err() {
             let _ = child.start_kill();
-            crate::terminal_process::finish(&mut tree).await;
+            hangar_core::terminal_process::finish(&mut tree).await;
             let _ = child.wait().await;
             return Err("não foi possível conter o Codex".into());
         }

@@ -1,5 +1,5 @@
 //! Escritas comparadas e backups restritos; uma colisão conserva o arquivo externo.
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 pub(crate) fn replace_preserving(source:&std::path::Path,target:&std::path::Path,expected:Option<&[u8]>,link:Option<&std::path::Path>)->Result<(),Error>{
     hangar_core::fs_replace::replace(source,target,expected,link).map_err(|error| match error {
         hangar_core::fs_replace::Error::Io(e) => Error::Io(e),
@@ -22,11 +22,11 @@ mod contract_tests;
 
 pub use hangar_codex_instructions::Error;
 pub use hangar_codex_instructions::files::{object, read};
-use crate::accounts::integration_lock::restricted_directory;
-pub use crate::accounts::integration_lock::{ExclusiveGuard, exclusive};
+use hangar_accounts_service::accounts::integration_lock::restricted_directory;
+pub use hangar_accounts_service::accounts::integration_lock::{ExclusiveGuard, exclusive};
 pub(super) use hangar_codex_instructions::projects::matches_json_record;
 pub fn bytes(data: &Value) -> Result<Vec<u8>, Error> {
-    let text = crate::orchestration::codec::dumps_indented_utf8(data,2).map_err(|error|Error::Invalid(error.into()))?;
+    let text = hangar_core::orq_codec::codec::dumps_indented_utf8(data,2).map_err(|error|Error::Invalid(error.into()))?;
     Ok(format!("{text}\n").into_bytes())
 }
 pub fn hash(raw: &[u8]) -> String {

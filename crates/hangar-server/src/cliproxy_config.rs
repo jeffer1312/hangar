@@ -1,5 +1,5 @@
 //! Chave de cliente usada na configuração do Jev, independente do endereço do proxy.
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 use hangar_cliproxy_setup::config::{ReadError, read};
 
 pub fn client_key(env: &AccountEnvironment) -> Option<String> {

@@ -96,7 +96,7 @@ pub fn sync_agy(home: &Path) {
     }
     sync_agy_rule(&agy.gemini_dir(home).join("config"), &source);
     if crate::ardia::is_enabled(&home.join(".hangar")) {
-        crate::ardia::detect::sync_agent_skills(home);
+        crate::ardia::sync_agent_skills(home);
     }
     let dir = agy.gemini_dir(home).join("config");
     match fs::create_dir_all(&dir).and_then(|()| link(&dir.join("AGENTS.md"), &source, false)) {
@@ -110,7 +110,7 @@ pub fn sync_agy(home: &Path) {
     }
 }
 
-pub(crate) fn sync_kimi(home: &Path, kimi: &Path) {
+pub fn sync_kimi(home: &Path, kimi: &Path) {
     let source = home.join(".claude/CLAUDE.md");
     if !kimi.is_dir() || !source.is_file() {
         return;

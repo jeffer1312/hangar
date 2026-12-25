@@ -1,18 +1,12 @@
 //! O que a abertura do Codex esperava: catálogos, integração e herança, ao fundo.
 use super::service::Service;
-use crate::accounts::{AccountKey, AccountService, Provider, bridge::AccountsBridge};
-use crate::routes::AppState;
+use hangar_accounts_service::accounts::{AccountKey, AccountService, Provider, bridge::AccountsBridge};
 use hangar_codex_account_sync::{marketplaces, schedule};
 use std::{collections::HashMap, sync::{Arc, atomic::Ordering}};
 use tokio::time::{Instant, sleep};
 
-/// Só com o servidor pronto; a tarefa do preparo não é desta, e parar esta não a corta no meio de uma escrita.
-pub(crate) async fn run(state: Arc<AppState>) {
-    state.startup.clone().wait().await;
-    let (Ok(service), Ok(bridge)) = (state.codex_setup_service(), crate::accounts::http::bridge(&state)) else {
-        tracing::warn!(code = "codex_maintenance_unavailable", "manutenção do Codex não começou");
-        return;
-    };
+/// Não termina sozinha; a tarefa do preparo não é desta, e parar esta não a corta no meio de uma escrita.
+pub async fn run(service: Arc<Service>, bridge: AccountsBridge) {
     let mut waiting = HashMap::new();
     let mut retries = 0;
     loop {

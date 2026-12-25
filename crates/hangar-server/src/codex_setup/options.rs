@@ -1,6 +1,7 @@
 //! Contexto estendido pela configuração oficial, com restauração dos valores anteriores.
 use super::{files, instructions_toml, status};
-use crate::{config_sync::runtime::RuntimeConfig, orchestration::codec};
+use crate::config_sync::runtime::RuntimeConfig;
+use hangar_core::orq_codec::codec;
 use num_bigint::BigInt;
 use serde_json::{Value, json};
 const CONTEXT: i64 = 1_000_000;
@@ -29,7 +30,7 @@ pub fn read(config: &RuntimeConfig) -> Result<Value, String> {
     };
     let mut models = Vec::new();
     if let Ok(Some(raw)) = files::read(&home.join("models_cache.json")) {
-        if let Ok(catalog) = crate::orchestration::body::parse(&raw) {
+        if let Ok(catalog) = hangar_core::orq_codec::body::parse(&raw) {
             if let Some(entries) = catalog.get("models").and_then(Value::as_array) {
                 for model in entries {
                     if !model.is_object() {
@@ -213,7 +214,7 @@ mod tests {
     #[tokio::test]
     async fn disabling_implicit_context_preserves_toml_and_publishes_preference() {
         let home = tempfile::tempdir().unwrap();
-        let env = crate::accounts::environment::AccountEnvironment::from_map(
+        let env = hangar_accounts_service::accounts::environment::AccountEnvironment::from_map(
             [
                 ("HOME".into(), home.path().display().to_string()),
                 ("USERPROFILE".into(), home.path().display().to_string()),
@@ -243,7 +244,7 @@ mod catalog_tests {
     #[test]
     fn explicit_context_and_real_catalog_limits_match_original() {
         let home = tempfile::tempdir().unwrap();
-        let env = crate::accounts::environment::AccountEnvironment::from_map(
+        let env = hangar_accounts_service::accounts::environment::AccountEnvironment::from_map(
             [
                 ("HOME".into(), home.path().display().to_string()),
                 ("USERPROFILE".into(), home.path().display().to_string()),

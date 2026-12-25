@@ -1,9 +1,7 @@
 //! Adaptação dos arquivos de plugins mantidos no cache da conta.
 use super::{ecc, files, normalize};
-use crate::{
-    accounts::{catalog, environment::AccountEnvironment},
-    orchestration::truthy,
-};
+use hangar_accounts_service::accounts::{catalog, environment::AccountEnvironment};
+use hangar_core::pycompat::truthy;
 use serde_json::Value;
 use std::{
     collections::BTreeSet,

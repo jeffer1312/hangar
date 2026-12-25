@@ -1,6 +1,6 @@
 //! Escolha indivisível do modelo auxiliar anterior à configuração compartilhada.
 use super::runtime::RuntimeConfig;
-use crate::orchestration::truthy;
+use hangar_core::pycompat::truthy;
 use hangar_core::llm_url::base_url;
 use hangar_core::warn_cause::WarnCause;
 use serde_json::{Map, Value, json};
@@ -29,7 +29,7 @@ pub(super) fn read_object_typed(path:&Path)->Result<Map<String,Value>,(WarnCause
 pub(super) fn text(value:Option<&Value>)->String {
     match value.filter(|v|truthy(v)) {
         Some(Value::String(value))=>value.trim().into(),
-        Some(value)=>crate::orchestration::codec::python_string(value).trim().into(),
+        Some(value)=>hangar_core::orq_codec::codec::python_string(value).trim().into(),
         None=>String::new(),
     }
 }

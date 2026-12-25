@@ -1,5 +1,5 @@
 //! O prazo normal permite concluir gravações; diretórios só saem após terminar a árvore.
-use crate::terminal_process::{self,CommandTree,OwnedTree};
+use hangar_core::terminal_process::{self,CommandTree,OwnedTree};
 use std::{process::ExitStatus,time::Duration};
 use tokio::process::Child;
 

@@ -1,7 +1,7 @@
 //! Arquivos que permitem ao CLI encontrar o plugin e a identidade da máquina.
 use super::{bundle::{Blob,Error},files};
 use serde_json::json;
-use std::{io,path::{Path,PathBuf},sync::Arc};
+use std::{io,path::{Path,PathBuf}};
 
 /// Primeira versão do `claude` com os mods ligados por padrão.
 const MODS_BY_DEFAULT:(u64,u64,u64)=(2,1,287);
@@ -12,8 +12,8 @@ pub struct Machine {
     pub repo:Option<PathBuf>,
     pub port:u16,
     pub secret:String,
-    pub probe:crate::cli_probe::Probe,
-    pub env:crate::accounts::environment::AccountEnvironment,
+    pub probe:hangar_session_base::cli_probe::Probe,
+    pub env:hangar_accounts_service::accounts::environment::AccountEnvironment,
 }
 
 /// Uma publicação por vez: a da subida, que sonda o `claude` por até 20 s, não pode gravar por cima da
@@ -42,14 +42,14 @@ pub async fn publish_in_turn(machine:Machine,hooks:impl FnOnce()->bool+Send+'sta
     list.and(address)
 }
 
-/// Pelo estado do servidor, na subida e quando `claude_function_hooks` muda. A falha vai ao log.
-pub async fn publish_for_state(state:Arc<crate::routes::AppState>) {
-    let service=match super::runtime::RuntimeConfig::from_state(&state) {
+/// Na subida e quando `claude_function_hooks` muda. A falha vai ao log.
+pub async fn publish_logged(home:PathBuf,port:u16,secret:String,probe:hangar_session_base::cli_probe::Probe,config:Result<super::runtime::RuntimeConfig,String>) {
+    let service=match config {
         Ok(service)=>service,
         Err(error)=>{
             tracing::warn!(code="plugin_publish_failed",%error,"lista de plugins não foi publicada");
             // Sem a configuração não há como decidir a lista; o endereço não depende dela.
-            let (directory,port,secret)=(state.accounts.env.home.join(".hangar"),state.cfg.listen.port(),state.cfg.auth_token.clone());
+            let directory=home.join(".hangar");
             let _turn=TURN.lock().await;
             match tokio::task::spawn_blocking(move||publish_address(&directory,port,&secret)).await {
                 Ok(Ok(()))=>{},
@@ -60,14 +60,13 @@ pub async fn publish_for_state(state:Arc<crate::routes::AppState>) {
         },
     };
     let home=service.env.home.clone();
-    let machine=Machine{repo:crate::install_root::root(&home),home,port:state.cfg.listen.port(),secret:state.cfg.auth_token.clone(),
-        probe:state.harness_probe.clone(),env:service.env.clone()};
-    if let Err(error)=publish_in_turn(machine,move||crate::orchestration::truthy(&service.get("claude_function_hooks"))).await {
+    let machine=Machine{repo:hangar_core::install_root::root(&home),home,port,secret,probe,env:service.env.clone()};
+    if let Err(error)=publish_in_turn(machine,move||hangar_core::pycompat::truthy(&service.get("claude_function_hooks"))).await {
         tracing::warn!(code=error.code,%error,"caminho do plugin não foi publicado");
     }
 }
 
-async fn takes_plugin_dir(probe:&crate::cli_probe::Probe,env:&crate::accounts::environment::AccountEnvironment)->bool {
+async fn takes_plugin_dir(probe:&hangar_session_base::cli_probe::Probe,env:&hangar_accounts_service::accounts::environment::AccountEnvironment)->bool {
     let Some(version)=probe.version_text(env,"claude").await else {return false};
     if parse_version(&version).is_some_and(|version|version>=MODS_BY_DEFAULT) {return true;}
     probe.help_text(env,"claude").await.is_some_and(|help|help.contains("--plugin-dir"))
@@ -90,10 +89,19 @@ pub fn publish(home:&Path,repo:Option<&Path>,port:u16,secret:&str,enabled:bool)-
     address
 }
 
+/// A assinatura da ponte do plugin: HMAC-SHA256 do token do dono (ou "hangar", sem token), em 32 dígitos hexadecimais.
+pub fn hmac_hex(secret: &str, message: &str) -> String {
+    let secret = if secret.is_empty() { "hangar" } else { secret };
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+    ring::hmac::sign(&key, message.as_bytes()).as_ref()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub fn machine_key(secret: &str) -> String { hmac_hex(secret, "plugin:machine") }
+
 /// `plugin.json`: onde a ponte atende e a chave desta máquina.
 fn publish_address(directory:&Path,port:u16,secret:&str)->Result<(),Error> {
-    let machine=json!({"url":format!("http://127.0.0.1:{port}/api/plugin"),"chave":crate::mods::bridge::machine_key(if secret.is_empty(){"hangar"}else{secret})});
-    files::write_file(&directory.join("plugin.json"),&Blob{data:crate::transcript::pyjson::dumps(&machine,false).into_bytes(),mode:0o600})
+    let machine=json!({"url":format!("http://127.0.0.1:{port}/api/plugin"),"chave":machine_key(if secret.is_empty(){"hangar"}else{secret})});
+    files::write_file(&directory.join("plugin.json"),&Blob{data:hangar_core::pycompat::pyjson::dumps(&machine,false).into_bytes(),mode:0o600})
 }
 
 fn publish_directories(target:&Path,repo:Option<&Path>,enabled:bool)->Result<(),Error> {

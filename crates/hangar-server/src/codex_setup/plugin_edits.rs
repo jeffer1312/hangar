@@ -1,6 +1,8 @@
 //! Seleção de plugins no escritor nativo compartilhado.
 use super::{files,phase::Error};
-use crate::{accounts::environment::AccountEnvironment,config_sync::value_equality::equal,transcript::pyjson};
+use crate::config_sync::value_equality::equal;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_core::pycompat::pyjson;
 use serde_json::{Value,json};
 use std::path::Path;
 

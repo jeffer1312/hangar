@@ -6,7 +6,7 @@ use std::{fs, io, path::Path, process::ExitCode};
 use hangar_harness_hooks::status_line;
 use serde_json::{Value, json};
 
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -59,7 +59,7 @@ pub fn reconcile(env: &AccountEnvironment) {
 
 /// O comando que esta máquina grava: `"<~/.hangar/bin/hangar-hooks>" claude-statusline`.
 pub fn status_line_command(home: &Path) -> Result<String, String> {
-    crate::provider_hooks::command(home, status_line::MODE)
+    hangar_harness_hooks::program::hook_command(home, status_line::MODE)
 }
 
 /// `claude_statusline_update` do `runtime-config.json` (ou do ambiente); valor que não é booleano não

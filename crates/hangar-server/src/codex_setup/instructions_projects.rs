@@ -1,6 +1,6 @@
 //! Escopos do projeto e exclusão local dos aliases no Git.
 use super::{files, instructions_alias};
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 use files::Error;
 use std::{
     fs,
@@ -32,7 +32,7 @@ pub(super) async fn prepare(
 }
 
 async fn exclude(env: &AccountEnvironment, directory: &Path) -> Result<(), Error> {
-    let result = crate::command_capture::capture(
+    let result = hangar_session_base::command_capture::capture(
         vec![
             "git".into(),
             "-C".into(),
@@ -48,7 +48,7 @@ async fn exclude(env: &AccountEnvironment, directory: &Path) -> Result<(), Error
     let Ok(result) = result else {
         return Ok(());
     };
-    let path = crate::transcript::py::strip(&result.stdout);
+    let path = hangar_core::pycompat::py::strip(&result.stdout);
     if !result.success || path.is_empty() {
         return Ok(());
     }
@@ -65,7 +65,7 @@ async fn exclude(env: &AccountEnvironment, directory: &Path) -> Result<(), Error
             String::new()
         };
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let lines = crate::transcript::py::splitlines(&text);
+        let lines = hangar_core::pycompat::py::splitlines(&text);
         if lines.contains(&"AGENTS.override.md") {
             return Ok(());
         }

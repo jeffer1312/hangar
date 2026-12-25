@@ -1,10 +1,8 @@
 //! Saúde e conserto compartilham os mesmos leitores e instaladores, sem fatos Python.
 use super::{health, health_details as details};
-use crate::{
-    accounts::{AccountService, codex_login::CodexInvalidator},
-    cli_probe::Probe,
-    runtime::gateway::RuntimeRegistry,
-};
+use hangar_accounts_service::accounts::{AccountService, codex_login::CodexInvalidator};
+use hangar_session_base::cli_probe::Probe;
+use hangar_accounts_service::accounts::runtime::AccountRuntime;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 #[derive(Clone)]
@@ -12,7 +10,7 @@ pub struct Service {
     pub accounts: AccountService,
     pub repo: PathBuf,
     pub probe: Probe,
-    pub runtime: Option<Arc<RuntimeRegistry>>,
+    pub runtime: Option<Arc<dyn AccountRuntime>>,
     pub device: Option<CodexInvalidator>,
 }
 impl Service {
@@ -136,7 +134,7 @@ impl Service {
     async fn tmux_command(&self, args: &[&str]) -> Option<String> {
         let mut argv = vec!["tmux".to_owned()];
         argv.extend(args.iter().map(|s| s.to_string()));
-        let output = crate::command_capture::capture_with_account_env(
+        let output = hangar_session_base::command_capture::capture_with_account_env(
             argv,
             self.accounts.env.clone(),
             Duration::from_secs(5),
@@ -271,7 +269,7 @@ impl Service {
         Ok(json!({"id":"tmux","nome":"tmux","instalado":true,"versao":version,"itens":items}))
     }
     pub fn wrapper_command(&self) -> Result<Vec<String>, String> {
-        let bash = crate::cli_probe::resolve_program("bash", &self.accounts.env).ok_or(
+        let bash = hangar_session_base::cli_probe::resolve_program("bash", &self.accounts.env).ok_or(
             "sem bash nesta máquina — os wrappers e o bloco do tmux são do instalador POSIX",
         )?;
         Ok(vec![

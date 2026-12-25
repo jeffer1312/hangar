@@ -1,5 +1,6 @@
 //! Decisão de confiança do preparo, compartilhada pela integração e pelo reparo.
-use crate::orchestration::{codec, truthy};
+use hangar_core::orq_codec::codec;
+use hangar_core::pycompat::truthy;
 use serde_json::{Value, json};
 use std::path::Path;
 

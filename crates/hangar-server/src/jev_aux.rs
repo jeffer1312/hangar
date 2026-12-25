@@ -2,6 +2,7 @@
 //! O `runtime-config.json` só é lido aqui; quem grava é o `/api/config` do Python.
 
 use crate::routes::{AppState, cors, gate, pass};
+pub(crate) use crate::config_sync::jev::session_helps;
 use crate::session_write::{detail_body, json_response};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{Method, StatusCode};
@@ -17,22 +18,6 @@ pub(crate) const CLIPROXY_URL: &str = "http://127.0.0.1:8317/v1";
 const OTHER_ADDRESS: &str = "erro_jev_aux_chave_outro_endereco";
 
 fn log(text: impl AsRef<str>) { tracing::warn!(target: "jev_aux", "{}", text.as_ref()); }
-
-/// `session` dispensa o auxiliar por API; sem escolha, ele vale quando há endereço ou chave gravados
-/// (pela mesma regra de `saved`; só a chave basta ao Computer Use, que cai no CLIProxy padrão),
-/// senão a dúvida volta para a sessão.
-pub(crate) fn session_helps(get: impl Fn(&str) -> Value) -> bool {
-    let text = |key: &str| get(key).as_str().map(str::trim).unwrap_or_default().to_owned();
-    match text("jev_aux_mode").as_str() {
-        "session" => true,
-        "api" => false,
-        _ => {
-            let aux = ["jev_aux_base_url", "jev_aux_api_key", "jev_aux_modelo", "jev_aux_esforco"].iter().any(|k| !get(k).is_null());
-            let (url, key) = if aux { ("jev_aux_base_url", "jev_aux_api_key") } else { ("jev_texto_base_url", "jev_texto_api_key") };
-            text(url).is_empty() && text(key).is_empty()
-        }
-    }
-}
 
 #[derive(Deserialize)]
 struct ModelsBody {

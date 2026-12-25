@@ -1,6 +1,7 @@
 //! O importador temporário é encerrado antes de adotar seus arquivos na conta.
 use super::{cancellation::{self,OperationError},config_edits,files,import_api,instructions,native::Native,phase::{Error,State},pipeline_hooks,plugin_native,stage_flow,stage_history};
-use crate::{accounts::environment::AccountEnvironment,config_sync::{runtime::RuntimeConfig,runtime_values::ValueGuard}};
+use crate::config_sync::{runtime::RuntimeConfig,runtime_values::ValueGuard};
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 use serde_json::Value;
 use std::{future::Future,path::Path,time::{Duration,SystemTime,UNIX_EPOCH}};
 use tokio::sync::watch;

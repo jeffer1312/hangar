@@ -77,7 +77,7 @@ async fn detect_with(native: &impl Transport, timeout: Duration) -> Result<Vec<V
     );
     if ["sourceErrors", "errors", "warnings"]
         .into_iter()
-        .any(|field| crate::orchestration::truthy(&response[field]))
+        .any(|field| hangar_core::pycompat::truthy(&response[field]))
     {
         return Err(
             "O Codex informou falhas ou avisos na detecção; fontes existentes foram preservadas."

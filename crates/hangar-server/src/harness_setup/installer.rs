@@ -62,8 +62,8 @@ impl Installer {
             drop(state);
             return Ok(self.status());
         }
-        state.diary = crate::diag::diary_dir_in(&service.accounts.env);
-        state.operation = hangar_core::ids::uuid4(&crate::mods::state::random_hex(16));
+        state.diary = hangar_core::diag::diary_dir_in(&service.accounts.env);
+        state.operation = hangar_core::ids::uuid4(&hangar_core::ids::random_hex(16));
         state.generation += 1;
         let generation = state.generation;
         state.value = empty();
@@ -132,7 +132,7 @@ impl Installer {
             .any(|key| fields.get(*key).is_some())
         {
             let failed = state.value["ok"] == false;
-            crate::diag::record_blocking(
+            hangar_core::diag::record_blocking(
                 state.diary.as_deref(),
                 &[
                     json!({"evento":"harness.instalacao","nivel":if failed{"erro"}else{"ok"},"operacao":state.operation,"provider":state.value["harness"],"etapa":state.value["etapa"],"codigo":if failed{"falhou"}else{state.value["fase"].as_str().unwrap_or("ocioso")},"quantidade":state.value["avisos"].as_array().map_or(0,Vec::len)}),
@@ -190,7 +190,7 @@ impl Installer {
         let cwd = service.repo.clone();
         let owner = self.clone();
         tokio::task::spawn_blocking(move || {
-            crate::update::process::run_with_env(
+            hangar_session_base::update::process::run_with_env(
                 &args,
                 &cwd,
                 Duration::from_secs(900),
@@ -244,7 +244,7 @@ impl Installer {
         let unfit = card.as_ref().and_then(|card| card["itens"].as_array()?.iter().find(|item| item["id"] == "versao" && item["ok"] == false));
         if let Some(item) = unfit {
             let version = item["params"]["versao"].as_str().unwrap_or("não informada");
-            let path = crate::cli_probe::resolve_program(program, &service.accounts.env).unwrap_or_default();
+            let path = hangar_session_base::cli_probe::resolve_program(program, &service.accounts.env).unwrap_or_default();
             self.fail(generation, Some("conferir"), &format!("o comando terminou, mas o {program} que este serviço encontra ({}) não serve (versão: {version})", path.display()));
             return Ok(());
         }
@@ -388,11 +388,11 @@ mod tests {
         std::fs::create_dir_all(home.join(".local/share/opencode")).unwrap();
         std::fs::write(home.join(".local/share/opencode/auth.json"), "antigo").unwrap();
         std::fs::write(home.join(".bashrc"), "").unwrap();
-        crate::write_test_executable(&bin.join("npm"), format!(
+        hangar_core::terminal_process::write_test_executable(&bin.join("npm"), format!(
             "#!/bin/sh\nprintf '#!/bin/sh\\necho {version}\\n' > '{0}'\n/bin/chmod 755 '{0}'\n", bin.join("opencode").display()));
-        let env = crate::accounts::environment::AccountEnvironment::from_pairs([
+        let env = hangar_accounts_service::accounts::environment::AccountEnvironment::from_pairs([
             ("HOME", home.display().to_string()), ("PATH", bin.display().to_string())]);
-        let service = Service { accounts: crate::accounts::AccountService::new(env), repo: home.to_owned(),
+        let service = Service { accounts: hangar_accounts_service::accounts::AccountService::new(env), repo: home.to_owned(),
             probe: Default::default(), runtime: None, device: None };
         assert_eq!(Installer::card(&service, "opencode").await.unwrap().unwrap()["instalado"], false, "só dados não é instalado");
         let installer = Arc::new(Installer::default());

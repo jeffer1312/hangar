@@ -14,7 +14,8 @@ pub trait Actions {
  fn trust(&mut self,state:&State)->impl Future<Output=Result<(),Error>>+Send;
 }
 use super::{cancellation,files,messages,phase,plugin_native,status,timestamp};
-use crate::{config_sync::runtime_values::ValueGuard,orchestration::codec};
+use crate::config_sync::runtime_values::ValueGuard;
+use hangar_core::orq_codec::codec;
 use serde_json::json;
 fn error(kind:&'static str,message:impl Into<String>)->Error{Error{kind,message:message.into()}}
 fn message(code:&str,params:Value)->Value{messages::message(code,params.as_object().expect("Parâmetros de mensagem")).expect("Mensagem versionada")}
@@ -25,9 +26,9 @@ fn get<'a>(value:&'a Value,key:&str,default:&'a Value)->Result<&'a Value,Error>{
 fn number(value:&Value)->Result<f64,Error>{value.as_bool().map(|v|f64::from(u8::from(v))).or_else(||value.as_f64()).ok_or_else(||error("TypeError","Data de atualização inválida"))}
 fn plugins_due(registry:&Value,now:f64)->Result<bool,Error>{
  let empty=json!({});let zero=json!(0);let a=number(get(registry,"marketplaces_em",&zero)?)?;let b=number(get(registry,"marketplaces_tentativa_em",&zero)?)?;let mut attempted=if a>=b{a}else{b};
- let mut retry=crate::orchestration::truthy(get(registry,"marketplaces_pendentes",&Value::Null)?)||crate::orchestration::truthy(get(registry,"plugins_pendentes",&Value::Null)?);
+ let mut retry=hangar_core::pycompat::truthy(get(registry,"marketplaces_pendentes",&Value::Null)?)||hangar_core::pycompat::truthy(get(registry,"plugins_pendentes",&Value::Null)?);
  let previous=get(get(registry,"phases",&empty)?,"plugins",&empty)?;
- if crate::orchestration::truthy(get(previous,"errors",&Value::Null)?){retry=true;attempted=number(get(previous,"attempted_at",&json!(attempted))?)?;}
+ if hangar_core::pycompat::truthy(get(previous,"errors",&Value::Null)?){retry=true;attempted=number(get(previous,"attempted_at",&json!(attempted))?)?;}
  Ok(now<attempted||now-attempted>=if retry{300.0}else{21600.0})
 }
 struct Phase<'a,A>{name:&'a str,force:bool,actions:&'a mut A}
@@ -63,11 +64,11 @@ pub async fn run(context:&Context<'_>,actions:&mut(impl Actions+Send))->Result<V
   step(context.state,2,"etapa_instrucoes",actions.now());phase(context,actions,"instructions",&mut registry,context.force).await?;
   check(&context.cancel)?;actions.open().await?;
   let result=native_phases(context,actions,&mut registry).await;actions.close().await?;result?;
-  context.state.update(|v|v["estado"]=json!(if crate::orchestration::truthy(&v["erros"]){"parcial"}else{"ok"}));Ok(())
+  context.state.update(|v|v["estado"]=json!(if hangar_core::pycompat::truthy(&v["erros"]){"parcial"}else{"ok"}));Ok(())
  }.await;
  let interrupted=match result{Ok(())=>None,Err(error) if error.kind=="CancelledError"=>{context.state.update(|v|{v["estado"]=json!("ocioso");v["etapa"]=message("etapa_interrompida",json!({}));});Some(error)},Err(error)=>{
   let expected=matches!(error.kind,"OSError"|"FileNotFoundError"|"PermissionError"|"NotADirectoryError"|"ValueError"|"JSONDecodeError"|"UnicodeDecodeError"|"RuntimeError"|"CodexNativoErro"|"AlteradoExternamente");
-  let scrubber=crate::diag_report::Scrubber::new(Some(context.home.to_string_lossy().into_owned()),None);let detail=scrubber.scrub(&error.message);
+  let scrubber=hangar_core::scrub::Scrubber::new(Some(context.home.to_string_lossy().into_owned()),None);let detail=scrubber.scrub(&error.message);
   if expected{tracing::warn!(code="codex_integration_failed",kind=error.kind,detail=%detail,"Falha da integração");}
   else{tracing::error!(code="codex_integration_failed",kind=error.kind,detail=%detail,"Falha inesperada da integração");}
   context.state.update(|v|{let text=messages::serialize(&v["etapa"]);let item=if expected{message("erro_falha_etapa",json!({"tipo":error.kind,"etapa":text.get("texto").cloned().unwrap_or(json!(""))}))}else{message("erro_falha_inesperada",json!({"tipo":error.kind}))};v["erros"].as_array_mut().expect("Estado inicializado").push(item);v["estado"]=json!("erro");});None

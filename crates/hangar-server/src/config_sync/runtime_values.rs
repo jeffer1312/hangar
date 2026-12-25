@@ -1,10 +1,10 @@
 //! Arquivos e corpos externos podem guardar subárvores ignoradas pelas preferências.
-use crate::orchestration::codec;
+use hangar_core::orq_codec::codec;
 use serde_json::{Map, Value};
-pub(crate) use crate::orchestration::codec::ValueGuard;
+pub use hangar_core::orq_codec::codec::ValueGuard;
 use std::ops::{Deref, DerefMut};
 
-pub(super) struct Values(pub Map<String, Value>);
+pub struct Values(pub Map<String, Value>);
 
 impl Values {
     pub fn read(bytes: &[u8]) -> Option<Self> {

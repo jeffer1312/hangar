@@ -1,7 +1,8 @@
 //! Mescla de fragmentos com proveniência e preservação dos complementos pessoais.
 use serde_json::{Map,Value,json};
 use std::collections::BTreeSet;
-use crate::{config_sync::value_equality::equal,orchestration::codec};
+use crate::config_sync::value_equality::equal;
+use hangar_core::orq_codec::codec;
 use super::messages;
 static NULL:Value=Value::Null;
 enum Task<'a>{

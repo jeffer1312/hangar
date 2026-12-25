@@ -1,5 +1,5 @@
 //! Reconcilia os comandos do Hangar sem reescrever o TOML pessoal.
-use crate::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::environment::AccountEnvironment;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, io::Write, ops::Range, path::Path};
@@ -36,7 +36,7 @@ struct Hook {
 }
 
 pub fn installed(home: &Path, command: &str, mode: &str) -> bool {
-    crate::provider_hooks::command(home, mode).is_ok_and(|expected| {
+    hangar_harness_hooks::program::hook_command(home, mode).is_ok_and(|expected| {
         super::hooks::tokens(command, cfg!(windows))
             == super::hooks::tokens(&expected, cfg!(windows))
     })
@@ -170,7 +170,7 @@ fn sync_impl(env: &AccountEnvironment, install: bool) -> Result<Vec<String>, Str
         if !installed(&env.home, text, mode) {
             edits.push((
                 command.span(),
-                serde_json::to_string(&crate::provider_hooks::command(&env.home, mode)?).map_err(|e| e.to_string())?,
+                serde_json::to_string(&hangar_harness_hooks::program::hook_command(&env.home, mode)?).map_err(|e| e.to_string())?,
             ));
         }
     }
@@ -202,7 +202,7 @@ fn sync_impl(env: &AccountEnvironment, install: bool) -> Result<Vec<String>, Str
         }
         out += &format!(
             "command = {}\ntimeout = 5\n",
-            serde_json::to_string(&crate::provider_hooks::command(&env.home, mode)?)
+            serde_json::to_string(&hangar_harness_hooks::program::hook_command(&env.home, mode)?)
                 .map_err(|e| e.to_string())?
         );
     }

@@ -9,7 +9,7 @@ pub struct State {
 }
 impl State {
     pub fn new(value:Value)->Self{Self{data:Arc::new(Mutex::new(ValueGuard(value))),confirmed:Arc::new(Mutex::new(BTreeSet::new()))}}
-    pub fn snapshot(&self)->Value{crate::orchestration::codec::clone_value(&self.data.lock().unwrap_or_else(|e|e.into_inner()))}
+    pub fn snapshot(&self)->Value{hangar_core::orq_codec::codec::clone_value(&self.data.lock().unwrap_or_else(|e|e.into_inner()))}
     pub fn update(&self,apply:impl FnOnce(&mut Value)){apply(&mut self.data.lock().unwrap_or_else(|e|e.into_inner()));}
     pub fn hooks_changed(&self){
         self.update(|value|{
@@ -35,10 +35,10 @@ pub trait Actions {
 }
 fn invalid(message:&str)->Error{Error{kind:"TypeError",message:message.into()}}
 fn replace(map:&mut serde_json::Map<String,Value>,key:&str,value:Value){
- if let Some(old)=map.insert(key.into(),value){crate::orchestration::codec::discard(old);}
+ if let Some(old)=map.insert(key.into(),value){hangar_core::orq_codec::codec::discard(old);}
 }
 pub async fn run(name:&str,registry:&mut Value,state:&State,force:bool,actions:&mut impl Actions)->Result<(),Error>{
- use crate::orchestration::codec;
+ use hangar_core::orq_codec::codec;
  use serde_json::json;
  let current=actions.fingerprint(false,registry).await?;
  let map=registry.as_object_mut().ok_or_else(||invalid("Registro de fases precisa ser um objeto"))?;
@@ -76,7 +76,7 @@ pub async fn run(name:&str,registry:&mut Value,state:&State,force:bool,actions:&
 }
 
 fn iterable(value:&Value)->Result<Vec<Value>,Error>{
- use crate::orchestration::codec;
+ use hangar_core::orq_codec::codec;
  match value{
   Value::Array(values)=>Ok(values.iter().map(codec::clone_value).collect()),
   Value::Object(values)=>Ok(values.keys().cloned().map(Value::String).collect()),

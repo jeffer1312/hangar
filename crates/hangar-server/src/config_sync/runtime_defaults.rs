@@ -1,5 +1,6 @@
 //! Valores do Settings congelados na inicialização; o arquivo de overrides é independente.
-use crate::{machine_peers::dotenv::SettingsSnapshot, value_coercion};
+use hangar_session_base::machine_peers::dotenv::SettingsSnapshot;
+use hangar_core::value_coercion;
 use serde_json::{Map, Value, json};
 
 pub(super) fn load(settings: &SettingsSnapshot) -> Result<Map<String, Value>, String> {

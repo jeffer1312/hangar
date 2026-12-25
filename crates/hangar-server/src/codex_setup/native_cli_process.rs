@@ -1,6 +1,7 @@
 //! Processo próprio, saídas privadas e encerramento antes de devolver a posse.
 use super::{Failure, Inner, Operation};
-use crate::{accounts::AccountService, terminal_process};
+use hangar_accounts_service::accounts::AccountService;
+use hangar_core::terminal_process;
 use serde_json::{Value,json};
 use std::{io::Write,process::Stdio,time::Duration};
 use tokio::sync::{oneshot,watch};
@@ -59,12 +60,12 @@ pub(super) async fn run(
         return Err("Não foi possível ler a saída do Codex.".to_owned().into());
     };
     let status=status.map_err(Failure::from)?;
-    let code=crate::loops::check::exit_code(status);
+    let code=hangar_core::command_line::exit_code(status);
     let tail=String::from_utf8_lossy(&stderr).chars().rev().take(500).collect::<Vec<_>>().into_iter().rev().collect::<String>().trim().to_owned();
-    let parsed=if stdout.is_empty(){Err(())}else{crate::orchestration::body::parse(&stdout).map_err(|_|())}
+    let parsed=if stdout.is_empty(){Err(())}else{hangar_core::orq_codec::body::parse(&stdout).map_err(|_|())}
         .map(crate::config_sync::runtime_values::ValueGuard);
     let diagnostic=!status.success() && (expected.is_empty() || !tail.contains(expected))
-        || status.success() && parsed.as_ref().map_or(true,|value|!value.is_object() || crate::orchestration::truthy(&value["errors"]));
+        || status.success() && parsed.as_ref().map_or(true,|value|!value.is_object() || hangar_core::pycompat::truthy(&value["errors"]));
     if diagnostic {
         let env=inner.env.clone();let codex=inner.codex.clone();let args=args.clone();
         let raw_out=stdout.clone();let raw_err=stderr.clone();
@@ -80,7 +81,7 @@ fn read(mut pipe:impl tokio::io::AsyncRead+Unpin+Send+'static)->(tokio::task::Jo
     let (sender,done)=oneshot::channel();
     let task=tokio::spawn(async move {
         let mut buffer=Vec::new();
-        let result=crate::command_capture::drain_bounded(&mut pipe,&mut buffer,crate::command_capture::MAX_CAPTURE_BYTES).await;
+        let result=hangar_session_base::command_capture::drain_bounded(&mut pipe,&mut buffer,hangar_session_base::command_capture::MAX_CAPTURE_BYTES).await;
         let _=sender.send(());
         match result {
             Ok(false)=>Ok(buffer),
@@ -90,24 +91,24 @@ fn read(mut pipe:impl tokio::io::AsyncRead+Unpin+Send+'static)->(tokio::task::Jo
     });
     (task,done)
 }
-fn diagnose(env:&crate::accounts::environment::AccountEnvironment,codex:&std::path::Path,args:&[String],code:i64,stdout:&[u8],stderr:&[u8]) {
+fn diagnose(env:&hangar_accounts_service::accounts::environment::AccountEnvironment,codex:&std::path::Path,args:&[String],code:i64,stdout:&[u8],stderr:&[u8]) {
     use super::super::files::hash;
     let write=||->std::io::Result<()> {
-        let base=crate::runtime::local_policy::log_base_in(env).ok_or_else(||std::io::Error::other("diretório de logs indisponível"))?;
+        let base=hangar_core::paths::log_base_in(env).ok_or_else(||std::io::Error::other("diretório de logs indisponível"))?;
         let account=hash(codex.to_string_lossy().as_bytes());
         let directory=base.join("privado/codex").join(&account[..16]);
         std::fs::create_dir_all(directory.parent().unwrap())?;
         #[cfg(unix)] {use std::os::unix::fs::DirBuilderExt;
             match std::fs::DirBuilder::new().mode(0o700).create(&directory) {Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(e)};}
         #[cfg(not(unix))] std::fs::create_dir_all(&directory)?;
-        let key=hash(crate::transcript::pyjson::dumps(&json!(args),false).as_bytes());
+        let key=hash(hangar_core::pycompat::pyjson::dumps(&json!(args),false).as_bytes());
         let target=directory.join(format!("cli-{}.log",&key[..16]));
         let mut temporary=tempfile::Builder::new().prefix(".cli-").tempfile_in(&directory)?;
         let payload=json!({"comando":args,"codigo":code,
             "stdout":String::from_utf8_lossy(&stdout[stdout.len().saturating_sub(8192)..]),
             "stderr":String::from_utf8_lossy(&stderr[stderr.len().saturating_sub(8192)..])});
         temporary.write_all(serde_json::to_string(&payload)?.as_bytes())?;
-        crate::runtime::queue::replace(temporary.path(),&target)?;
+        hangar_core::fs::replace(temporary.path(),&target)?;
         Ok(())
     };
     match write() {
@@ -120,13 +121,13 @@ fn diagnose(env:&crate::accounts::environment::AccountEnvironment,codex:&std::pa
 #[tokio::test]
 async fn administrative_capture_preserves_json_and_drains_overflow() {
  use tokio::io::AsyncWriteExt;
- for size in [8193,crate::command_capture::MAX_CAPTURE_BYTES+17] {
+ for size in [8193,hangar_session_base::command_capture::MAX_CAPTURE_BYTES+17] {
   let (mut writer,reader)=tokio::io::duplex(8192);let (task,done)=read(reader);
   let data=vec![b'x';size];writer.write_all(&data).await.unwrap();drop(writer);done.await.unwrap();let result=task.await.unwrap();
   match &result {
    Ok(buffer)=>assert_eq!(buffer.len(),size),
    Err(error)=>assert_eq!(error.kind(),std::io::ErrorKind::InvalidData),
   }
-  assert_eq!(result.is_err(),size>crate::command_capture::MAX_CAPTURE_BYTES);
+  assert_eq!(result.is_err(),size>hangar_session_base::command_capture::MAX_CAPTURE_BYTES);
  }
 }
