@@ -252,7 +252,7 @@ npm --prefix frontend run dev
 
 # Checks
 cd backend && uv run pytest
-npm run check                      # svelte-check + tsc for every TypeScript package
+npm run check                      # svelte-check + tsrs for every TypeScript package
 scripts/verificar-local            # what CI would run for the current commit
 
 # Rust targets keep the previous copy of every test executable and incremental session

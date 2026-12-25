@@ -854,6 +854,11 @@ não foi executada em um aparelho Android físico.
     pasta do core. Com duas cópias o `tsc` do app lia as duas e passava do heap padrão do Node
     (medido em 06/12/2026 com `tsc --extendedDiagnostics`: 4,27 GB e 140 s com as duas, 3,29 GB e
     30 s com uma).
+  - **Tipos do core, do app Expo e da configuração do Vite são conferidos pelo `tsrs`** (port do TypeScript 7 em
+    Rust, do projeto Oxc), com versão fixa nos três `package.json`. Medido em 25/12/2026, na mesma máquina: app de
+    46–48 s e 4,8 GB (`tsc` 6) para 4–6 s e 1,2 GB; core de 8–9 s e 1,65 GB para 1,7 s e 0,43 GB. Com erros plantados nos
+    três, as mensagens saíram iguais às do `tsc`. O `typescript` continua instalado: o `svelte-check` usa a API dele, e
+    os `.svelte` seguem por ele. Ao subir a versão do `tsrs`, repita a comparação com erros plantados.
   Dentro do front web, a divisão continua sendo esta:
 
 ## Two views: mobile & desktop (820px breakpoint).
