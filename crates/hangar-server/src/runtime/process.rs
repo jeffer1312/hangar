@@ -40,6 +40,20 @@ pub struct Cano {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Liveness { Dead, Ours, Foreign }
 
+/// O processo desta vida (pid e nascimento) saiu; tabela ilegível é erro, nunca ausência.
+pub fn process_absent(procs:&dyn crate::list::procs::ProcessView,pid:i64,birth:f64)->Result<bool,super::protocol::RuntimeError> {
+    let unread=||super::protocol::RuntimeError::new("lifecycle_process_read","a vida da sessão não foi comprovada; nenhum processo alheio será encerrado");
+    match procs.recipe(pid) {
+        Ok(recipe)=>Ok(!crate::terminal_facts::same_birth(recipe.birth,birth)),
+        Err(error) if crate::list::procs::exited(&error)=>Ok(true),
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=> {
+            let children=procs.children(Duration::ZERO).map_err(|_|unread())?;
+            Ok(!children.values().any(|pids|pids.contains(&pid)))
+        },
+        Err(_)=>Err(unread()),
+    }
+}
+
 #[derive(Debug)]
 pub enum ProcessError { NoCano, Spawn(String), NotListening, StillAlive }
 

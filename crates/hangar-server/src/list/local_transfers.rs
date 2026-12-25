@@ -337,9 +337,9 @@ pub(crate) async fn transfer_active(env: &super::bridge::ListEnv, name: &str, ro
     } else { None };
     let (name, program) = (name.to_owned(), env.capture_program.clone());
     tokio::task::spawn_blocking(move || {
-        use crate::share::life::LifeProbe;
+        use crate::share::life_probe::LifeProbe;
         let life = if row.is_none() {
-            let key = crate::share::life::MuxProbe::new(program, dirs.home.clone()).sidecar(&name).map(|(key, _)| key);
+            let key = crate::share::life_probe::MuxProbe::new(program, dirs.home.clone()).sidecar(&name).map(|(key, _)| key);
             super::links::session_life(key.as_deref(), birth)
         } else { None };
         session_phase(&dirs.home, &name, row.as_ref(), life.as_deref())

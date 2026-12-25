@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{File, Metadata};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::host::Agents;
 use super::{Account, IndexError};
+use hangar_core::line_reader::{Line, next_line};
 use hangar_session_open_policy::AgentProvider;
 use hangar_transcript::{RewriteFilter, parse_claude_object, py, pyjson};
 
@@ -540,28 +541,6 @@ pub(crate) fn cut(text: &str) -> String {
     format!("{}…", short.trim_end_matches([' ', ',', ';', ':', '.']))
 }
 
-/// O que `next_line` leu: uma linha inteira em `raw`, o fim sem `\n` (linha ainda sendo escrita) ou
-/// uma linha maior que o teto, pulada com o tamanho dela.
-pub enum Line { Full, Partial, Skipped(u64) }
-
-/// A próxima linha até `cap` bytes; a maior é descartada até o `\n` sem guardar o resto.
-pub fn next_line(rd: &mut impl BufRead, raw: &mut Vec<u8>, cap: usize) -> std::io::Result<Line> {
-    raw.clear();
-    let read = rd.by_ref().take(cap as u64 + 1).read_until(b'\n', raw)?;
-    if raw.ends_with(b"\n") { return Ok(Line::Full); }
-    if read <= cap { return Ok(Line::Partial); }
-    raw.clear();
-    let mut skipped = read as u64;
-    loop {
-        let buf = rd.fill_buf()?;
-        if buf.is_empty() { return Ok(Line::Partial); }
-        let (used, done) = match buf.iter().position(|b| *b == b'\n') { Some(i) => (i + 1, true), None => (buf.len(), false) };
-        rd.consume(used);
-        skipped += used as u64;
-        if done { return Ok(Line::Skipped(skipped)); }
-    }
-}
-
 /// Devolve quantas linhas ilegíveis a leitura pulou (as enormes entre elas) e o tamanho da maior enorme.
 #[allow(clippy::too_many_arguments)]
 fn ingest(tx: &Transaction, path: &str, found: &Found, ino: i64, old: Option<&Known>, prefixes: &[String],
@@ -719,22 +698,6 @@ mod tests {
         assert_eq!((size, offset, msgs), (found.stat.size, now.len() as i64, 2));
         let known: (i64, i64, i64) = conn.query_row("SELECT size, mtime_ns, ino FROM files", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         assert!(!unchanged(known, &Stat::of(&now)), "a passada seguinte relê o arquivo");
-    }
-
-    #[test]
-    fn a_huge_line_is_skipped_without_being_kept() {
-        // Linha acima do teto: o resto é descartado sem guardar e o offset passa dela; sem o `\n` final
-        // ela ainda está sendo escrita e espera a próxima passada.
-        let mut rd = std::io::Cursor::new(b"0123456789abcdef\n{\"ok\":1}\n0123456789".to_vec());
-        let mut raw = Vec::new();
-        assert!(matches!(next_line(&mut rd, &mut raw, 4).unwrap(), Line::Skipped(17)));
-        assert!(raw.capacity() <= 64, "o resto da linha não foi guardado");
-        assert!(matches!(next_line(&mut rd, &mut raw, 4).unwrap(), Line::Skipped(9)));
-        assert!(matches!(next_line(&mut rd, &mut raw, 40).unwrap(), Line::Partial));
-        let mut rd = std::io::Cursor::new(b"{\"ok\":1}\n".to_vec());
-        assert!(matches!(next_line(&mut rd, &mut raw, 40).unwrap(), Line::Full));
-        assert_eq!(raw, b"{\"ok\":1}\n");
-        assert!(matches!(next_line(&mut rd, &mut raw, 40).unwrap(), Line::Partial));
     }
 
     #[test]

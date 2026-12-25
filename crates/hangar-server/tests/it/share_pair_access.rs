@@ -209,7 +209,7 @@ async fn owner_undo_route_ends_the_pair_on_both_sides() {
 fn owner_view(s: &Srv, name: &str) -> (String, bool) {
     let mut row: hangar_api::session::SessionRow = serde_json::from_value(json!({"name": name, "pair_externals": [
         {"alias": "ana", "owner": "ana", "session": "Y", "address": s.other_base, "level": "view", "pending": false}]})).unwrap();
-    hangar_server::list::links::mark_pair_levels([&mut row], &s.share);
+    hangar_server::list::pair_levels::mark_pair_levels([&mut row], &s.share);
     let e = &row.pair_externals.unwrap()[0];
     (e.level.clone(), e.requested)
 }

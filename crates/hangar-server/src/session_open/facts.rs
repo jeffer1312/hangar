@@ -415,7 +415,7 @@ impl OpenFacts for LocalFacts {
     }
 
     fn defaults(&self) -> ServerDefaults {
-        let runtime = crate::runtime::codex_launch::runtime_config(self.env());
+        let runtime = hangar_core::account_env::runtime_config(self.env());
         let field = |name: &str, env: &str, default: bool| Some(&runtime[name]).filter(|v| !v.is_null()).map(crate::list::discover_other::truthy).or_else(|| env_bool(&self.env().base, env)).unwrap_or(default);
         ServerDefaults { headless: field("headless_default", "CP_HEADLESS_DEFAULT", true), jev: field("jev_padrao", "CP_JEV_PADRAO", false) }
     }
@@ -436,7 +436,7 @@ impl OpenFacts for LocalFacts {
     fn quotas(&self, network: bool) -> Vec<Value> {
         // Nos testes a rede iria à Anthropic com o token falso das fixtures; o comando `open` dos testes
         // de integração é outro processo e desliga pelo ambiente.
-        let offline = cfg!(test) || !crate::accounts::quotas::open_network_read()
+        let offline = hangar_core::process::cargo_test_binary() || !crate::accounts::quotas::open_network_read()
             || self.env().base.get("HANGAR_QUOTA_NETWORK").is_some_and(|v| v == "0");
         let (rows, timed_out) = if network && !offline {
             self.runtime.block_on(self.accounts.quotas_within(None, false, std::time::Duration::from_secs(5), None))
@@ -470,12 +470,13 @@ impl OpenFacts for LocalFacts {
         crate::accounts::antigravity::probe_signed(self.env(), &account) == Some(false)
     }
 
-    fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts {
+    fn spent_accounts(&self) -> hangar_session_open_policy::SpentAccounts {
         // O mesmo arquivo da troca automática por limite (`limit_switch::Spent`); ilegível = nenhuma.
-        let spent = crate::session_write::limit_switch::without_relogged(
-            crate::session_write::limit_switch::read_spent(&self.accounts.quota_path().with_file_name("limit-spent.json")),
+        let spent = hangar_limit_switch::without_relogged(
+            hangar_limit_switch::read_spent(&self.accounts.quota_path().with_file_name("limit-spent.json")),
+            crate::accounts::claude_refresh::relogin_at,
         );
-        crate::session_write::limit_switch::expose_claude_paths(spent)
+        hangar_limit_switch::expose_claude_paths(spent)
     }
 
     fn quota_unknown(&self, name: &str, account: &str) {

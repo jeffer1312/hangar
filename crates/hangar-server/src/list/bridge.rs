@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use hangar_core::clock::wall_now;
 use std::time::{Duration, Instant};
 
+use futures_util::future::BoxFuture;
 use hangar_api::session::{SessionRow, UsageWindow};
 use serde_json::Value;
 
@@ -18,7 +19,6 @@ use super::discover_other::{self, Dirs};
 use super::capped;
 use super::facts::{self as list_facts, FactsClient, ListFacts};
 use super::facts_files::{self, HookStates};
-use super::hub::HeadlessSource;
 use super::{local_facts, local_shortcuts, local_transfers};
 use super::mux::{Mux, Pane};
 use super::plan::PlanTracker;
@@ -47,6 +47,18 @@ const GIT_SLOTS: usize = 4;
 pub struct ListError { pub code: &'static str, pub detail: &'static str }
 
 fn fail(code: &'static str, detail: &'static str) -> ListError { ListError { code, detail } }
+
+/// O tique do `_ListRefresher`, contado do fim do trabalho.
+pub(crate) const TICK: Duration = Duration::from_millis(1500);
+
+/// Retrato do runtime das sessões sem terminal, por chave da sessão.
+pub trait HeadlessSource: Send + Sync {
+    fn snapshots(&self) -> BoxFuture<'_, BTreeMap<String, Value>>;
+}
+
+impl HeadlessSource for crate::runtime::gateway::RuntimeRegistry {
+    fn snapshots(&self) -> BoxFuture<'_, BTreeMap<String, Value>> { Box::pin(self.list_snapshots_readonly()) }
+}
 
 /// Entradas do sistema: multiplexador, processos e diretórios efetivos resolvidos no Rust.
 /// Sem pastas, a ponte recusa em vez de adivinhar onde cada provedor grava.
@@ -286,7 +298,7 @@ pub struct ListBridge {
     /// Transcripts da última rodada do dono, para a limpeza das páginas; `None` = rodada incerta.
     live_jsonl: Mutex<Option<(Instant, HashSet<String>)>>,
     /// Pedidos de navegador do agente: a lista os publica, e sessão que acaba ou troca de nome os leva junto.
-    pub nav: Arc<crate::nav_requests::NavStore>,
+    pub nav: Arc<crate::nav_requests::store::NavStore>,
     /// Chaveiro desta máquina: a lista do dono publica o estado dele.
     pub keyring: Arc<crate::keyring::Keyring>,
     /// Etiquetas de máquina e contas: a lista do dono publica o evento `tags`.
@@ -313,7 +325,7 @@ impl ListBridge {
     pub fn new(env: ListEnv, facts: FactsClient) -> Self {
         let (caches, demoted) = (Arc::<Caches>::default(), Arc::<crate::state::demote::Demoted>::default());
         caches.classify.with(|c| c.hooks.set_demoted(demoted.clone()));
-        let nav = Arc::new(crate::nav_requests::NavStore::load(env.dirs.as_ref().map(|d| d.home.as_path())));
+        let nav = Arc::new(crate::nav_requests::store::NavStore::load(env.dirs.as_ref().map(|d| d.home.as_path())));
         Self { nav, keyring: Arc::new(crate::keyring::Keyring::system()), tags: Default::default(), notice_ignores: Default::default(), hide_children: Default::default(), floats: Default::default(), work_review: std::sync::OnceLock::new(), env: Arc::new(env), local: Mutex::default(), shortcuts: Default::default(), facts, caches, runtime: std::sync::OnceLock::new(),
             shares: std::sync::OnceLock::new(), scheduled: std::sync::OnceLock::new(), owner_clients: AtomicU32::new(0), seen: Mutex::default(),
             discovery: tokio::sync::Mutex::new(None),
@@ -321,8 +333,8 @@ impl ListBridge {
             git_slots: Arc::new(tokio::sync::Semaphore::new(GIT_SLOTS)), epoch: AtomicU64::new(0),
             state_facts: Arc::default(), demoted, published: Arc::default(), live_jsonl: Mutex::default(),
             plugin_runtime: std::sync::OnceLock::new(), plugin_projection: Mutex::default(), problems: Mutex::default(), shown: Arc::default(),
-            problem_hold_ms: std::sync::atomic::AtomicU64::new(if cfg!(test) { 0 } else { crate::problem_gate::HOLD.as_millis() as u64 }),
-            tick_ms: std::sync::atomic::AtomicU64::new(super::hub::TICK.as_millis() as u64),
+            problem_hold_ms: std::sync::atomic::AtomicU64::new(if hangar_core::process::cargo_test_binary() { 0 } else { crate::problem_gate::HOLD.as_millis() as u64 }),
+            tick_ms: std::sync::atomic::AtomicU64::new(TICK.as_millis() as u64),
             #[cfg(test)] test_plugins: Mutex::default(),
             #[cfg(test)] test_round: Mutex::default(),
         }
@@ -830,7 +842,7 @@ impl ListBridge {
             let active = share.store.active_sessions();
             list_facts::mark_shared(&mut rows, &active);
             list_facts::mark_shared(&mut aside, &active);
-            super::links::mark_pair_levels(rows.iter_mut().chain(aside.iter_mut()), share);
+            super::pair_levels::mark_pair_levels(rows.iter_mut().chain(aside.iter_mut()), share);
         }
         let mut targets = pane_targets(&panes, &agent_pids, &children);
         if let Some(registry) = self.plugin_runtime.get() {

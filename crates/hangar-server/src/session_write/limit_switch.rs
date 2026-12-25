@@ -6,10 +6,17 @@ use std::sync::{Arc,Mutex};
 
 use futures_util::future::BoxFuture;
 use hangar_auto_continue::{Cap,Ledger,Source,StopKind};
+pub use hangar_limit_switch::{
+    expose_claude_paths, file_auth_error_at, file_limit, file_limit_at, file_tail, is_main_line, kimi_provider_for_alias, last_main_line,
+    limit_menu_open, line_at, read_spent, spent_key, without_relogged,
+};
+use hangar_limit_switch::{claude_dir_of_key, latest_at, resolved_path};
 use hangar_session_open_policy::LOGIN_SPENT_S;
 pub use hangar_session_open_policy::{SpentAccounts, SpentMark};
 use serde_json::Value;
 
+use crate::accounts::claude_refresh::relogin_at;
+use crate::accounts::quotas::other::kimi_alias_for;
 use crate::routes::AppState;
 use crate::runtime::gateway::{AuthHit,LimitHit,RuntimeRegistry};
 use crate::runtime::protocol::UsageLimit;
@@ -29,121 +36,6 @@ pub enum Decision { Switch { path:String, label:String }, Stay(&'static str) }
 /// Gravadas ao lado do cache de cotas: o cache velho depois de um reinício mostraria a conta esgotada com folga.
 #[derive(Default)]
 pub struct Spent { spent:Mutex<SpentAccounts>, file:Option<std::path::PathBuf> }
-
-/// Quando a credencial da conta foi gravada, se ela tem com o que subir o Claude.
-pub fn relogin_at(dir:&str) -> Option<f64> {
-    let home = std::path::Path::new(dir);
-    if !crate::accounts::claude_refresh::has_login(home) { return None; }
-    crate::accounts::claude_refresh::login_facts(home).written_at
-}
-
-fn resolved_path(path: &str) -> String {
-    crate::accounts::catalog::resolved(std::path::Path::new(path))
-        .to_string_lossy()
-        .into_owned()
-}
-
-/// Normaliza a chave da conta em `limit-spent.json` no formato canônico por credencial
-/// (`claude:<real>`, `codex:<real>`, `antigravity:<real>`, `kimi:<provider>`). Chaves legadas sem prefixo
-/// são tratadas como contas Claude.
-pub(crate) fn spent_key(key: &str) -> String {
-    if let Some(rest) = key.strip_prefix("claude:") {
-        format!("claude:{}", resolved_path(rest))
-    } else if let Some(rest) = key.strip_prefix("codex:") {
-        format!("codex:{}", resolved_path(rest))
-    } else if let Some(rest) = key.strip_prefix("antigravity:") {
-        format!("antigravity:{}", resolved_path(rest))
-    } else if key.starts_with("kimi:") {
-        key.to_owned()
-    } else {
-        format!("claude:{}", resolved_path(key))
-    }
-}
-
-fn claude_dir_of_key(key: &str) -> Option<&str> {
-    if let Some(rest) = key.strip_prefix("claude:") {
-        Some(rest)
-    } else if key.starts_with("codex:") || key.starts_with("antigravity:") || key.starts_with("kimi:") {
-        None
-    } else {
-        Some(key)
-    }
-}
-
-/// As marcas que ainda valem: a de login recusado sai quando o login Claude foi refeito depois dela.
-/// Outros provedores (`codex:`, `antigravity:`, `kimi:`) preservam a marca sem consultar `claude_refresh`.
-pub fn without_relogged(spent:SpentAccounts) -> SpentAccounts {
-    spent
-        .into_iter()
-        .filter(|(key, mark)| {
-            let Some(dir) = claude_dir_of_key(key) else {
-                return true;
-            };
-            !mark.relogged(|| relogin_at(dir))
-        })
-        .collect()
-}
-
-/// Expõe entradas `claude:<real_path>` também sob `<real_path>` para o `hangar-session-open-policy`.
-pub fn expose_claude_paths(mut spent: SpentAccounts) -> SpentAccounts {
-    let aliases: Vec<(String, SpentMark)> = spent
-        .iter()
-        .filter_map(|(key, mark)| key.strip_prefix("claude:").map(|path| (path.to_owned(), *mark)))
-        .collect();
-    for (path, mark) in aliases {
-        spent.entry(path).or_insert(mark);
-    }
-    spent
-}
-
-/// Só leitura de cota posterior ao limite mais recente libera a conta; marca sem hora não é liberada por leitura.
-fn latest_at(old: Option<f64>, new: Option<f64>) -> Option<f64> {
-    old.zip(new).map(|(old, new)| old.max(new))
-}
-
-fn merge_spent_mark(old: SpentMark, new: SpentMark) -> SpentMark {
-    match (old, new) {
-        (
-            SpentMark::Recorded { until: old_u, at: old_at, login: old_login },
-            SpentMark::Recorded { until: new_u, at: new_at, login: new_login },
-        ) => SpentMark::Recorded {
-            until: old_u.max(new_u),
-            at: latest_at(old_at, new_at),
-            login: old_login.zip(new_login).map(|(a, b)| a.max(b)),
-        },
-        (_, other) => other,
-    }
-}
-
-/// O formato antigo não dizia quando bateu: a data do arquivo é uma referência conservadora.
-pub fn read_spent(file:&std::path::Path) -> SpentAccounts {
-    let file = match std::fs::File::open(file) {
-        Ok(file)=>file,
-        Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound { tracing::warn!(code="limit_spent_read_failed",kind=?error.kind(),"contas gastas ilegíveis; começam vazias"); }
-            return Default::default();
-        },
-    };
-    let at = file.metadata().ok().and_then(|m|m.modified().ok())
-        .and_then(|at|at.duration_since(std::time::UNIX_EPOCH).ok()).map(|at|at.as_secs_f64());
-    let raw:SpentAccounts = serde_json::from_reader(file).unwrap_or_else(|error| {
-        tracing::warn!(code="limit_spent_read_failed",error = &error as &dyn std::error::Error,"contas gastas ilegíveis; começam vazias");
-        Default::default()
-    });
-    let mut normalized = SpentAccounts::new();
-    for (raw_key, mut mark) in raw {
-        if let SpentMark::Legacy(until) = mark {
-            // A marca curta antiga também pode ser de login recusado; sem a causa, conserva a proteção.
-            mark = SpentMark::Recorded {until,at:at.filter(|at|until > *at + LOGIN_SPENT_S),login:None};
-        }
-        let key = spent_key(&raw_key);
-        normalized
-            .entry(key)
-            .and_modify(|existing| *existing = merge_spent_mark(*existing, mark))
-            .or_insert(mark);
-    }
-    normalized
-}
 
 impl Spent {
     /// Ilegível ou ausente começa vazio: no pior caso a conta esgotada recusa de novo e é marcada outra vez.
@@ -204,69 +96,6 @@ impl Spent {
                 && claude_dir_of_key(&key).is_none_or(|claude_dir| !mark.relogged(||relogin_at(claude_dir)))
         })
     }
-}
-
-/// A última mensagem da conversa principal no fim do transcript; as linhas de controle e as do subagente não contam.
-pub fn last_main_line(tail:&str) -> Option<Value> {
-    tail.lines().rev().filter_map(|line|serde_json::from_str::<Value>(line).ok()).find(is_main_line)
-}
-
-pub fn is_main_line(line:&Value) -> bool {
-    matches!(line["type"].as_str(),Some("user" | "assistant")) && line["isSidechain"] != true
-}
-
-/// A última mensagem da conversa principal, se for um erro da API.
-fn last_api_error(tail:&str) -> Option<Value> {
-    let last = last_main_line(tail)?;
-    (last["type"] == "assistant" && last["isApiErrorMessage"] == true).then_some(last)
-}
-
-pub use hangar_claude_engine::auth_error;
-
-/// A recusa no fim do transcript e a hora em que a linha foi gravada (segundos), quando ela diz.
-pub fn transcript_auth_error(tail:&str) -> Option<(String,Option<f64>)> {
-    let last = last_api_error(tail)?;
-    Some((auth_error(last["error"].as_str(),None)?,line_at(&last)))
-}
-
-pub fn line_at(line:&Value) -> Option<f64> {
-    line["timestamp"].as_str().and_then(|ts|chrono::DateTime::parse_from_rfc3339(ts).ok()).map(|ts|ts.timestamp_millis() as f64 / 1000.0)
-}
-
-/// A última mensagem da conversa principal no fim do transcript, se for o aviso de limite do plano ainda valendo.
-/// `apiErrorParams` é do CLI de hoje; `quotaLimits` recusado, do antigo. O aperto temporário não traz nenhum.
-pub fn transcript_limit(tail:&str,now:f64) -> Option<UsageLimit> { transcript_limit_at(tail,now).map(|(limit,_)|limit) }
-
-/// O aviso e a hora em que a linha foi gravada (segundos), quando ela diz.
-pub fn transcript_limit_at(tail:&str,now:f64) -> Option<(UsageLimit,Option<f64>)> {
-    let last = last_api_error(tail)?;
-    let params = &last["apiErrorParams"]["rate_limit_info"];
-    let info = if last["apiError"] == "usage_limit_reached" && params.is_object() { params }
-        else if last["apiError"].is_null() && last["error"] == "rate_limit" && last["quotaLimits"]["status"] == "rejected" { &last["quotaLimits"] }
-        else { return None };
-    let limit = UsageLimit::from_info(info);
-    limit.resets_at.is_none_or(|reset|reset > now).then_some((limit,line_at(&last)))
-}
-
-/// O fim do arquivo basta: depois do aviso só vêm linhas de controle curtas.
-const TAIL_BYTES:u64 = 64 * 1024;
-
-pub fn file_limit(path:&std::path::Path,now:f64) -> Option<UsageLimit> { file_limit_at(path,now).map(|(limit,_)|limit) }
-
-pub fn file_limit_at(path:&std::path::Path,now:f64) -> Option<(UsageLimit,Option<f64>)> {
-    transcript_limit_at(&file_tail(path)?,now)
-}
-
-pub fn file_auth_error_at(path:&std::path::Path) -> Option<(String,Option<f64>)> { transcript_auth_error(&file_tail(path)?) }
-
-pub fn file_tail(path:&std::path::Path) -> Option<String> {
-    use std::io::{Read,Seek,SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let size = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(size.saturating_sub(TAIL_BYTES))).ok()?;
-    let mut tail = Vec::new();
-    file.read_to_end(&mut tail).ok()?;
-    Some(String::from_utf8_lossy(&tail).into_owned())
 }
 
 /// A mesma escolha da abertura (`quotas::suggestion`): a conta Claude lida de mais folga, fora a atual e as
@@ -507,13 +336,6 @@ pub trait Host: Send + Sync {
     fn handoff_held(&self,name:&str) -> bool;
     /// O turno que parou começou pelo "continue" do próprio Hangar. `None`: a conversa não se leu.
     fn turn_auto_continued<'a>(&'a self,name:&'a str) -> BoxFuture<'a,Option<bool>>;
-}
-
-/// O menu "What do you want to do?" do Claude Code ao bater o limite, no rodapé do pane.
-pub fn limit_menu_open(screen:&str) -> bool {
-    // Só o rodapé: o menu que subiu com a conversa já foi respondido.
-    let tail:Vec<&str> = screen.trim_end().lines().rev().take(12).collect();
-    tail.iter().any(|line|line.contains("What do you want to do?")) && tail.iter().any(|line|line.contains("Stop and wait for limit to reset"))
 }
 
 #[derive(Debug,PartialEq)]
@@ -1006,44 +828,6 @@ fn transfer_result(outcome: Result<Value, hangar_conversation_transfer::Transfer
     }
 }
 
-pub(crate) fn kimi_provider_for_alias(table: &toml::Table, alias: &str) -> Option<String> {
-    table
-        .get("models")
-        .and_then(toml::Value::as_table)
-        .and_then(|models| models.get(alias))
-        .and_then(toml::Value::as_table)
-        .and_then(|entry| entry.get("provider"))
-        .and_then(toml::Value::as_str)
-        .filter(|provider| !provider.is_empty())
-        .map(|provider| format!("kimi:{provider}"))
-}
-
-/// O alias que leva o Kimi ao provedor `credential_id`: o padrão salvo, se for dele; senão o `default_model` ou o
-/// primeiro alias do provedor. `None`: nenhum alias usa esse provedor.
-pub(crate) fn kimi_alias_for(
-    env: &crate::accounts::environment::AccountEnvironment,
-    credential_id: &str,
-    saved: Option<&str>,
-) -> Option<String> {
-    let cfg = crate::accounts::quotas::other::load(env);
-    let table = cfg.kimi_text.as_deref().and_then(|text| text.parse::<toml::Table>().ok())?;
-    let of_provider = |alias: &str| kimi_provider_for_alias(&table, alias).as_deref() == Some(credential_id);
-    let default = table.get("default_model").and_then(toml::Value::as_str);
-    [saved, default]
-        .into_iter()
-        .flatten()
-        .find(|alias| of_provider(*alias))
-        .map(str::to_owned)
-        .or_else(|| {
-            table
-                .get("models")
-                .and_then(toml::Value::as_table)?
-                .keys()
-                .find(|alias| of_provider(alias.as_str()))
-                .cloned()
-        })
-}
-
 fn default_kimi_credential_id(env: &crate::accounts::environment::AccountEnvironment) -> String {
     resolve_kimi_credential_id(env, None, None)
 }
@@ -1491,20 +1275,6 @@ mod tests {
     use serde_json::json;
     use crate::session_open::{AccountSource,SPEC_VERSION,Surface};
 
-    const FIVE_HOUR:&str = include_str!("../../tests/it/fixtures/usage_limit/claude_five_hour_sdk.jsonl");
-    const SEVEN_DAY:&str = include_str!("../../tests/it/fixtures/usage_limit/claude_seven_day_tui.jsonl");
-    const OLD_CLI:&str = include_str!("../../tests/it/fixtures/usage_limit/claude_old_cli.jsonl");
-
-    #[test]
-    fn the_limit_line_at_the_end_of_the_transcript_gives_window_and_reset() {
-        assert_eq!(transcript_limit(FIVE_HOUR,1791570000.0),Some(UsageLimit { window:"five_hour".into(),resets_at:Some(1791577800.0) }));
-        assert_eq!(transcript_limit(SEVEN_DAY,1791900000.0),Some(UsageLimit { window:"seven_day".into(),resets_at:Some(1791928800.0) }));
-        assert_eq!(transcript_limit(OLD_CLI,1789560000.0),Some(UsageLimit { window:"five_hour".into(),resets_at:Some(1789566600.0) }));
-        // O limite semanal do CLI de 10/2026, entre `api-request` e `turn_duration`.
-        let weekly = include_str!("../../tests/it/fixtures/usage_limit/claude_weekly_limit_tui_2026_10.jsonl");
-        assert_eq!(transcript_limit(weekly,1792249428.0),Some(UsageLimit { window:"seven_day".into(),resets_at:Some(1792270800.0) }));
-    }
-
     /// Sem o reset conhecido cada aviso tem chave própria: o "uma vez por aviso" não barra o limite que volta dias
     /// depois na mesma conta. Com o reset, o mesmo aviso relido é a mesma chave.
     #[test]
@@ -1514,42 +1284,6 @@ mod tests {
         assert_ne!(limit_key(&hit(None),1000.0),limit_key(&hit(None),200_000.0));
         assert_eq!(limit_key(&hit(Some(5000.0)),1000.0),limit_key(&hit(Some(5000.0)),2000.0));
         assert_ne!(limit_key(&hit(Some(5000.0)),1000.0),limit_key(&hit(Some(6000.0)),1000.0));
-    }
-
-    #[test]
-    fn bookkeeping_lines_after_the_limit_do_not_hide_it() {
-        let tail = format!("{FIVE_HOUR}{}\n{}\n{}\n",
-            json!({"type":"last-prompt","lastPrompt":"x","sessionId":"s"}),
-            json!({"type":"assistant","isSidechain":true,"message":{"content":[]}}),
-            json!({"type":"queue-operation","operation":"enqueue"}));
-        assert!(transcript_limit(&tail,1791570000.0).is_some());
-    }
-
-    #[test]
-    fn a_login_refusal_is_told_apart_from_a_limit_and_from_a_later_message() {
-        let refused = json!({"type":"assistant","isSidechain":false,"isApiErrorMessage":true,"error":"authentication_failed",
-            "message":{"content":[{"type":"text","text":"Failed to authenticate: OAuth session expired and could not be refreshed"}]}}).to_string();
-        assert_eq!(transcript_auth_error(&refused),Some(("authentication_failed".to_owned(),None)));
-        assert_eq!(transcript_limit(&refused,1791570000.0),None);
-        assert_eq!(transcript_auth_error(FIVE_HOUR),None,"limite não é recusa de login");
-        let later = format!("{refused}\n{}\n",json!({"type":"user","isSidechain":false,"message":{"content":"segue"}}));
-        assert_eq!(transcript_auth_error(&later),None,"a conversa seguiu depois do erro");
-        assert_eq!(auth_error(None,Some(401)).as_deref(),Some("api_401"));
-        assert_eq!(auth_error(Some("rate_limit"),Some(429)),None);
-    }
-
-    #[test]
-    fn a_passed_reset_or_a_later_message_is_not_the_current_limit() {
-        assert_eq!(transcript_limit(FIVE_HOUR,1791577801.0),None,"o reset já passou");
-        let later = format!("{FIVE_HOUR}{}\n",json!({"type":"user","isSidechain":false,"message":{"content":"segue"}}));
-        assert_eq!(transcript_limit(&later,1791570000.0),None,"a conversa seguiu depois do aviso");
-        let throttle = json!({"type":"assistant","isSidechain":false,"isApiErrorMessage":true,"error":"rate_limit",
-            "message":{"content":[{"type":"text","text":"API Error: rate limited"}]}}).to_string();
-        assert_eq!(transcript_limit(&throttle,1791570000.0),None,"aperto temporário não é a cota");
-        let mut other:Value = serde_json::from_str(FIVE_HOUR.trim()).unwrap();
-        other["apiError"] = json!("overloaded");
-        assert_eq!(transcript_limit(&other.to_string(),1791570000.0),None,"a reserva da cota recusada é só do CLI sem apiError");
-        assert_eq!(transcript_limit("{\"type\":\"assistant\",\"isSidechain\":false,tor",1791570000.0),None);
     }
 
     fn spec(account:Account) -> SessionSpec {
@@ -1613,8 +1347,6 @@ mod tests {
         let mut after = quota("/a",60.0);
         after["ts"] = json!(1600.0);
         assert!(!spent.blocks("/a",Some(&after),2000.0));
-        let merged = merge_spent_mark(SpentMark::Recorded {until:5000.0,at:Some(1500.0),login:None},SpentMark::Recorded {until:4000.0,at:None,login:None});
-        assert!(matches!(merged,SpentMark::Recorded {until,at:None,..} if until == 5000.0),"marca sem hora segue sem liberação por leitura");
     }
 
     /// O diagnóstico do `limit_switch_no_room` usa o escopo da escolha: agente fora da troca não vira falta de login.
@@ -1664,7 +1396,7 @@ mod tests {
         let before = Spent::at(file.clone());
         before.mark_login(&dir,refused + LOGIN_SPENT_S,refused);
         assert!(!before.is_spent(&dir,written),"login refeito depois da recusa libera a conta");
-        assert!(without_relogged(read_spent(&file)).is_empty(),"a abertura lê o mesmo do arquivo");
+        assert!(without_relogged(read_spent(&file),relogin_at).is_empty(),"a abertura lê o mesmo do arquivo");
 
         let suspended = Spent::default();
         suspended.mark(&dir,refused + LOGIN_SPENT_S,refused);
@@ -2514,7 +2246,7 @@ mod tests {
         login_map.insert("codex:/cx-a".into(), mark);
         login_map.insert("antigravity:/ag-a".into(), mark);
         login_map.insert("kimi:managed:kimi-code".into(), mark);
-        let filtered = without_relogged(login_map);
+        let filtered = without_relogged(login_map, relogin_at);
         assert!(!filtered.contains_key(&format!("claude:{claude_real}")), "claude:<path> relogado deve sair");
         assert!(filtered.contains_key("codex:/cx-a"), "codex: não deve chamar claude_refresh");
         assert!(filtered.contains_key("antigravity:/ag-a"), "antigravity: não deve chamar claude_refresh");

@@ -31,7 +31,7 @@ pub(crate) fn pane(env: &AccountEnvironment, name: &str, meta: &Value) -> Result
         return Err(RuntimeError::new("launch_meta", "conversa do OpenCode fora do formato no sidecar"));
     }
     let proxy = hangar_jev_aux_usage::ProxyAccess::from_env(|key| env.base.get(key).cloned());
-    let mut extra = super::claude::jev_pairs(meta["jev"] == true, &crate::runtime::codex_launch::runtime_config(env), proxy.as_ref());
+    let mut extra = super::claude::jev_pairs(meta["jev"] == true, &hangar_core::account_env::runtime_config(env), proxy.as_ref());
     extra.push(("HANGAR_CLAUDE_SETTINGS".into(), String::new()));
     Ok(PaneSpec { name: name.into(), cwd: text("cwd")?, provider: AgentProvider::OpenCode, key: text("key")?, env: extra, config_dir: None,
         command: vec!["opencode".into(), "--session".into(), conversation] })

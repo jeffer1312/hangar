@@ -4,8 +4,7 @@ use serde_json::Value;
 use crate::interactions::{ExpectedInteraction, InteractionBinding, InteractionError, plugin_semantic, plugin_target};
 use crate::list::procs::{ProcessView, SystemProcs};
 use crate::plugin::{PluginQuestion, Store};
-use crate::runtime::terminal::{NoFacts, TerminalTarget};
-use crate::terminal_input::{self as input, CommandRequest, InputFacts, InputLimits, NativeMessage, PluginReply, PluginRequest, ServiceError, TerminalBinding, TerminalDriver, TerminalIo};
+use crate::terminal_input::{self as input, CommandRequest, InputFacts, InputLimits, NativeMessage, NoFacts, PluginReply, PluginRequest, ServiceError, TerminalBinding, TerminalDriver, TerminalIo};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalMetadata {
@@ -87,6 +86,15 @@ impl TerminalMetadata {
             Ok(metadata)
         }).await.map_err(|_| ServiceError("terminal_metadata_process_unavailable"))?
     }
+}
+
+#[derive(Clone)]
+pub struct TerminalTarget {
+    pub key:String,pub generation:u64,pub name:String,pub binding:TerminalBinding,
+    pub lease_path:PathBuf,pub state_path:PathBuf,pub projection_dir:PathBuf,pub transcript:PathBuf,pub created:f64,
+    /// A chave do token da ponte que o processo recebeu no lançamento (`plugin_key` do vínculo).
+    pub plugin_key:Option<String>,
+    pub metadata:TerminalMetadata,
 }
 
 #[derive(Clone)]

@@ -1319,7 +1319,7 @@ pub(crate) async fn continues_alone(st: &AppState, row: &SessionRow) -> bool {
 
 /// A chave (a do `StopHit`) da última linha da conversa, quando ela é uma queda passageira.
 fn transient_stop(jsonl: &Path) -> Option<String> {
-    use crate::session_write::limit_switch::{file_tail, last_main_line};
+    use hangar_limit_switch::{file_tail, last_main_line};
     let line = last_main_line(&file_tail(jsonl)?)?;
     if !hangar_auto_continue::classify_claude_line(&line).is_transient() { return None; }
     line["uuid"].as_str().map(str::to_owned)

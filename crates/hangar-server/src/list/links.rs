@@ -2,8 +2,7 @@
 //! (`registry.py:1376-1431`), e a guarda de colisão de transcript (`:1219-1262`).
 use super::discover_other::{Dirs, config_dir_of, env, truthy};
 use super::procs::ProcessView;
-use crate::groups::model::Sidecar;
-use crate::groups::store::file_stem;
+use hangar_group_store::{Sidecar, file_stem};
 use hangar_api::session::{PairExternal, SessionRow};
 use hangar_workspace::git::head_info;
 use hangar_workspace::worktrees::{main_repo_of, normpath, repo_root_of, try_removed_at, worktree_paths};
@@ -104,34 +103,6 @@ pub(crate) fn pair_externals(peers: &[String], pair_dir: &Path) -> Vec<PairExter
     }).collect()
 }
 
-/// Nível de cada sessão sob cada par de fora: o do registro filho dela sob a chave do par; o do
-/// par é o da ponta (`local_session`). A pessoa da empresa, quando há, vem do registro do par na loja de convites.
-/// Roda a cada tique da lista: as duas lojas são lidas uma vez, e só se alguma linha tem par de fora.
-pub fn mark_pair_levels<'a>(rows: impl IntoIterator<Item = &'a mut SessionRow>, share: &crate::share::ShareState) {
-    let mut rows = rows.into_iter().filter(|r| r.pair_externals.as_ref().is_some_and(|e| !e.is_empty())).peekable();
-    if rows.peek().is_none() { return }
-    let store_unreadable = share.store.unreadable();
-    let full_by_root = share.store.full_sessions();
-    let none = std::collections::HashSet::new();
-    // endereço → (raiz, ponta daqui, sessões com acesso completo); o primeiro registro vivo vence.
-    let mut by_address = std::collections::HashMap::new();
-    for rec in share.pairs.all() {
-        if !store_unreadable && !share.store.has_active_pair_root(&rec.share_id) { continue }
-        let full = full_by_root.get(&rec.share_id).unwrap_or(&none);
-        by_address.entry(rec.address()).or_insert((rec.share_id, rec.local_session, full));
-    }
-    for row in rows {
-        for e in row.pair_externals.iter_mut().flatten() {
-            let Some((root, local, full)) = by_address.get(&format!("{}::{}", e.alias, e.session)) else { continue };
-            let mine = full.contains(&row.name);
-            e.level = if mine { "full" } else { "view" }.into();
-            e.pending = !mine && full.contains(local);
-            e.requested = !mine && share.access_requests.get(root, &row.name) == Some(crate::share::access_requests::Request::Pending);
-            e.person = share.store.person(root);
-        }
-    }
-}
-
 /// O formato antigo (`_pair_external`): só alias, dono e sessão.
 fn legacy_pair_external(e: &PairExternal) -> Map<String, Value> {
     [("alias", &e.alias), ("owner", &e.owner), ("session", &e.session)].into_iter()
@@ -141,7 +112,7 @@ fn legacy_pair_external(e: &PairExternal) -> Map<String, Value> {
 /// Nome cru da sessão dona do par externo de `peers`. `name` pode ser o stem saneado do sidecar
 /// (a varredura só o conhece), como o `_encerrar_pares_externos` do Python aceitava.
 pub(crate) fn external_local_session(name: &str, peers: &[String], pair_dir: &Path) -> Option<String> {
-    let stem = |local: &str| crate::groups::store::file_stem(local);
+    let stem = |local: &str| file_stem(local);
     external_records_in(peers, pair_dir, |local| local == name || stem(local) == name).into_iter().next()
         .and_then(|r| r.get("local_session").and_then(Value::as_str).map(str::to_owned))
 }

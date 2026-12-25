@@ -49,7 +49,7 @@ pub async fn read(service: &AccountService) -> Result<Snapshot,OpenError> {
         futures_util::future::join_all(accounts.iter().map(|account|service.read_codex_auth_fast(account)))
             .await.into_iter().map(|state|state["status"].as_str().unwrap_or("unavailable").to_owned()).collect()
     } else { Vec::new() };
-    let runtime = crate::runtime::codex_launch::runtime_config(&service.env);
+    let runtime = hangar_core::account_env::runtime_config(&service.env);
     let remembered = runtime["last_session_provider"].as_str().map(str::to_owned);
     Ok(Snapshot::from_states(probes,&logins,!super::store::state(&service.env).0.is_empty(),&codex,remembered))
 }

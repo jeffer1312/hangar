@@ -148,9 +148,7 @@ fn json_object(bytes: Option<Vec<u8>>, invalid: &'static str, problems: &mut Vec
 }
 
 /// `str.strip()` do Python: também tira os separadores U+001C–U+001F, que o `trim` não tira.
-pub fn py_strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-}
+pub use hangar_core::pycompat::py::strip as py_strip;
 
 pub(crate) fn kimi_config(env: &AccountEnvironment) -> PathBuf {
     env_value(env, "KIMI_CODE_HOME").map(PathBuf::from).unwrap_or_else(|| env.home.join(".kimi-code")).join("config.toml")
@@ -337,6 +335,11 @@ pub fn load(env: &AccountEnvironment) -> Config {
         sources.push(Source { id, label, provider, reader });
     }
     Config { sources, problems, aliases, engines, opencode, kimi_text }
+}
+
+/// O alias que leva o Kimi ao provedor `credential_id`, pelo `config.toml` desta máquina. Bloqueante.
+pub(crate) fn kimi_alias_for(env: &AccountEnvironment, credential_id: &str, saved: Option<&str>) -> Option<String> {
+    hangar_limit_switch::kimi_alias_for(load(env).kimi_text.as_deref()?, credential_id, saved)
 }
 
 pub(crate) fn falsy(value: &Value) -> bool {

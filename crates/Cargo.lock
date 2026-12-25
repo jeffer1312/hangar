@@ -1450,6 +1450,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-central"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "form_urlencoded",
+ "futures-util",
+ "hangar-api",
+ "hangar-connectors",
+ "hangar-core",
+ "hangar-workspace",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-claude-engine"
 version = "0.1.0"
 dependencies = [
@@ -1892,7 +1915,10 @@ name = "hangar-harness-hooks"
 version = "0.1.0"
 dependencies = [
  "hangar-core",
+ "hangar-package",
  "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -2037,12 +2063,17 @@ dependencies = [
 name = "hangar-limit-switch"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "hangar-claude-engine",
  "hangar-core",
  "hangar-quota-priority",
+ "hangar-session-open-policy",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
@@ -2766,6 +2797,7 @@ dependencies = [
  "hangar-bench-isolation",
  "hangar-boot",
  "hangar-browser-host",
+ "hangar-central",
  "hangar-claude-engine",
  "hangar-claude-p",
  "hangar-claude-statusline",
@@ -2856,6 +2888,7 @@ dependencies = [
  "hangar-speech",
  "hangar-status",
  "hangar-telemetry",
+ "hangar-telemetry-marks",
  "hangar-terminal-drive",
  "hangar-terminal-launch",
  "hangar-terminal-monitor",
@@ -3047,6 +3080,24 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "hangar-telemetry-marks"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hangar-core",
+ "hangar-delegation",
+ "hangar-runtime-queue",
+ "hangar-telemetry",
+ "hangar-transcript",
+ "hangar-usage-diary",
+ "serde_json",
+ "sha1_smol",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

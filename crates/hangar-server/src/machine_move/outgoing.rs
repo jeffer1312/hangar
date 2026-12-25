@@ -103,7 +103,7 @@ fn summary(spec: &SessionSpec, transcript: &Path, sid: &str) -> Result<String, S
     let source = match spec.provider { A::Claude => None, A::Codex => Some(S::Codex), A::Kimi => Some(S::Kimi),
         A::Antigravity => Some(S::Antigravity), A::Pi => Some(S::Pi), A::Omp => Some(S::Omp), A::OpenCode => Some(S::OpenCode) };
     let normalized = match source { None => raw, Some(p) => hangar_conversation_transfer::normalize_source(p, &raw, sid, &spec.cwd).map_err(failed)? };
-    let header = crate::session_open::baton::collect_dossier_header(&spec.cwd, spec.provider.name(), &transcript.to_string_lossy());
+    let header = crate::runtime::claude_reopen::dossier::collect_dossier_header(&spec.cwd, spec.provider.name(), &transcript.to_string_lossy());
     let context = hangar_conversation_transfer::portable_dossier(&normalized, &header, hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET).map_err(failed)?;
     Ok(hangar_conversation_transfer::dossier_text(&context))
 }

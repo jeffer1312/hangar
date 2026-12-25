@@ -4077,7 +4077,7 @@ quando o GET diz `partial`, e quem decide entre reaproveitar e tentar de novo é
   `pop` em memória entregue ao PRIMEIRO stream da sessão que passasse: o celular lendo a mesma
   sessão comia o evento (medido: 7 conexões da VPS contra 2 locais) e o desktop nunca via; e
   reiniciar o backend perdia o pedido. Hoje é um marcador `{url, ts}` por sessão em
-  `~/.hangar/nav/_pendentes.json` (do Rust, `nav_requests.rs`, desde 23/10/2026; o Python só o
+  `~/.hangar/nav/_pendentes.json` (do Rust, `nav_requests/store.rs`, desde 23/10/2026; o Python só o
   relê para a 8768 e o modo `python`), entregue **uma vez por conexão** nos dois streams — o da sessão
   e o da **lista**, que é o único que o desktop mantém aberto o tempo todo — e apagado quando o
   shell confirma que criou o view (`DELETE /nav`) ou em 10 min. Do lado do shell, o view nasce

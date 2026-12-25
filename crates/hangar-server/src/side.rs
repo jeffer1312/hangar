@@ -763,7 +763,7 @@ impl Hub {
         }
     }
 
-    pub(crate) fn plugin_rates(&self) -> Arc<crate::plugin::sources::RateStore> { self.ctx.hubs.plugin_rates() }
+    pub(crate) fn plugin_rates(&self) -> Arc<crate::plugin::rate_store::RateStore> { self.ctx.hubs.plugin_rates() }
 
     /// Aparelho novo cuja leitura da descoberta difere da ligação. Provider trocado religa já; outro
     /// transcript fica com a vigia do hub (`watch_binding`), que só troca lido duas vezes: uma
@@ -1350,11 +1350,11 @@ struct RecentPage { key: String, jsonl: PathBuf, frame: Bytes, id: String, unrea
 
 /// Hubs vivos por nome de sessão, com a contagem de aparelhos.
 #[derive(Clone, Default)]
-pub struct Hubs(Arc<HubMap>, Arc<crate::plugin::sources::RateStore>, Arc<RecentPages>);
+pub struct Hubs(Arc<HubMap>, Arc<crate::plugin::rate_store::RateStore>, Arc<RecentPages>);
 
 /// O mapa de hubs sem segurá-lo vivo: o `Mods` entrega por aqui sem formar ciclo com o `SideCtx`.
 #[derive(Clone)]
-pub struct WeakHubs(Weak<HubMap>, Weak<crate::plugin::sources::RateStore>, Weak<RecentPages>);
+pub struct WeakHubs(Weak<HubMap>, Weak<crate::plugin::rate_store::RateStore>, Weak<RecentPages>);
 
 impl WeakHubs {
     pub fn upgrade(&self) -> Option<Hubs> {
@@ -1385,7 +1385,7 @@ pub struct Lease {
 }
 
 impl Hubs {
-    pub fn plugin_rates(&self) -> Arc<crate::plugin::sources::RateStore> { self.1.clone() }
+    pub fn plugin_rates(&self) -> Arc<crate::plugin::rate_store::RateStore> { self.1.clone() }
     /// Algum aparelho do dono (direto ou pelo Connect) com uma conversa aberta; convidado não conta, como no Python.
     pub fn app_present(&self) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).values().any(|slot| slot.leases > slot.hub.guests.load(Ordering::Acquire))

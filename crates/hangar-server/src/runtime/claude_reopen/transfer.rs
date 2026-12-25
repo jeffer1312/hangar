@@ -519,7 +519,7 @@ fn append_to_original(mut out: Vec<u8>, rows: &[u8], sid: &str) -> Result<Vec<u8
     // O erro de API que parou a conversa fica num galho: os turnos novos seguem a última mensagem de verdade.
     let mut parent = String::from_utf8_lossy(&out).lines().rev()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|line| crate::session_write::limit_switch::is_main_line(line) && line["isApiErrorMessage"] != true)
+        .find(|line| hangar_limit_switch::is_main_line(line) && line["isApiErrorMessage"] != true)
         .map_or(Value::Null, |line| line["uuid"].clone());
     // Uma volta que falhou sem desfazer já deixou estes turnos: os uuids vêm da ida e não entram de novo.
     let present: std::collections::HashSet<String> = String::from_utf8_lossy(&out).lines()
@@ -1172,7 +1172,7 @@ async fn check_target(
         .filter(|o| o.status.success())
         .ok_or_else(|| error("session_transfer_native_unavailable"))?;
     // O mesmo leitor do catálogo: os dois pedem a lista de modelos com a mesma versão.
-    let version = crate::codex_tui::update::cli_version(&String::from_utf8_lossy(&output.stdout))
+    let version = hangar_codex::version::cli_version(&String::from_utf8_lossy(&output.stdout))
         .ok_or_else(|| error("session_transfer_native_unavailable"))?;
     Ok((account, version))
 }
@@ -1440,7 +1440,7 @@ impl RuntimeRegistry {
             return Err(error("session_transfer_source_changed"));
         }
         let origin = origin_metadata(name, &current, &source, &env);
-        let id = crate::session_open::open::uuid4(&crate::mods::state::random_hex(16));
+        let id = hangar_core::ids::uuid4(&crate::mods::state::random_hex(16));
         let mut record = TransferRecord {
             id,
             name: name.into(),
@@ -1490,7 +1490,7 @@ impl RuntimeRegistry {
             let (thread_id, rollout_path, effective_model, effective_effort) = if let Some(context) = context {
                 let context_overrides = crate::runtime::codex_launch::context_overrides(
                     &account.home,
-                    &crate::runtime::codex_launch::runtime_config(&service.env),
+                    &hangar_core::account_env::runtime_config(&service.env),
                 );
                 let options = ImportOptions {
                     cwd: current.spec.cwd.clone(),
@@ -2345,7 +2345,7 @@ impl RuntimeRegistry {
             store.write_runtime(&record.id, &private)?;
             return Ok(None);
         }
-        let header = crate::session_open::baton::collect_dossier_header(
+        let header = crate::runtime::claude_reopen::dossier::collect_dossier_header(
             &current.spec.cwd,
             current.spec.provider.name(),
             &source.to_string_lossy(),
@@ -2391,7 +2391,7 @@ impl RuntimeRegistry {
             &current.sid, &current.spec.cwd, &source_life_for_current(current), codex_home, None, true)? else { return Ok(None) };
         let path = store.base().join(format!("{}.origin.jsonl", record.id));
         super::super::queue::atomic_write(&path, &normalized).map_err(|_| error("session_transfer_source_unreadable"))?;
-        let header = crate::session_open::baton::collect_dossier_header(&current.spec.cwd, current.spec.provider.name(), &source.to_string_lossy());
+        let header = crate::runtime::claude_reopen::dossier::collect_dossier_header(&current.spec.cwd, current.spec.provider.name(), &source.to_string_lossy());
         let context = hangar_conversation_transfer::portable_dossier_snapshot(&path, &header, hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET);
         // O registro da volta não aponta para o recorte: ele não fica na pasta.
         if let Err(e) = std::fs::remove_file(&path) { tracing::warn!(transfer=%record.id,kind=?e.kind(),"recorte da volta ao Claude não foi apagado"); }
@@ -3146,7 +3146,7 @@ esac
             "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"docs/superpowers/plans/2026-12-02-plano.md\"}}]}}\n",
         )
         .unwrap();
-        let header = crate::session_open::baton::collect_dossier_header(
+        let header = crate::runtime::claude_reopen::dossier::collect_dossier_header(
             &dir.path().to_string_lossy(),
             "claude",
             &transcript.to_string_lossy(),

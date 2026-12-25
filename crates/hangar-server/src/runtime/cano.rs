@@ -866,7 +866,7 @@ struct RawEnvelope<'a> {
 fn parse_envelope(raw: &[u8]) -> Result<ParsedEnvelope, RuntimeError> {
     let scrubbed: Cow<'_, [u8]> = match serde_json::from_slice::<MapOnly<RawEnvelope<'_>>>(raw) {
         Ok(env) => return Ok(interpret_envelope(env.0, raw.len())),
-        Err(_) => match crate::session_write::input::scrub_lone_surrogates(raw) {
+        Err(_) => match hangar_core::json_envelope::scrub_lone_surrogates(raw) {
             Cow::Owned(clean) => Cow::Owned(clean),
             Cow::Borrowed(_) => {
                 if serde_json::from_slice::<Value>(raw).is_ok_and(|v| !v.is_object()) {
@@ -919,7 +919,7 @@ fn interpret_envelope(env: RawEnvelope<'_>, raw_len: usize) -> ParsedEnvelope {
 fn parse_cli_frame(raw: &str) -> Option<Value> {
     let parsed = match serde_json::from_str::<Value>(raw) {
         Ok(value) => Ok(value),
-        Err(err) => match crate::session_write::input::scrub_lone_surrogates(raw.as_bytes()) {
+        Err(err) => match hangar_core::json_envelope::scrub_lone_surrogates(raw.as_bytes()) {
             std::borrow::Cow::Owned(scrubbed) => serde_json::from_slice::<Value>(&scrubbed),
             std::borrow::Cow::Borrowed(_) => Err(err),
         },
@@ -946,7 +946,7 @@ fn scrub_snapshot_lines(value: &mut Value) {
 }
 
 fn scrub_json_string(raw: &mut String) {
-    if let std::borrow::Cow::Owned(bytes) = crate::session_write::input::scrub_lone_surrogates(raw.as_bytes())
+    if let std::borrow::Cow::Owned(bytes) = hangar_core::json_envelope::scrub_lone_surrogates(raw.as_bytes())
         && let Ok(clean) = String::from_utf8(bytes)
     {
         *raw = clean;

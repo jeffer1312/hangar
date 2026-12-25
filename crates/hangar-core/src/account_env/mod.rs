@@ -214,6 +214,13 @@ pub fn expand(value: &str, home: &Path) -> PathBuf {
     }
 }
 
+/// `runtime_config._carregar`: `<CLAUDE_CONFIG_DIR ou ~/.claude>/runtime-config.json`; ausente,
+/// quebrado ou não-objeto vale `{}`, como no Python.
+pub fn runtime_config(base:&AccountEnvironment) -> serde_json::Value {
+    std::fs::read(base.claude_base.join("runtime-config.json")).ok()
+        .and_then(|raw|serde_json::from_slice::<serde_json::Value>(&raw).ok()).filter(serde_json::Value::is_object).unwrap_or_else(||serde_json::json!({}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

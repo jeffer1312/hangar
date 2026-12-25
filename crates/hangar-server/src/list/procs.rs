@@ -643,7 +643,7 @@ mod tests {
         let path=root.path().join("11/stat");
         let stat=fs::read_to_string(&path).unwrap().replace(") S ",") Z ");fs::write(path,stat).unwrap();
         assert!(exited(&procs.recipe(11).unwrap_err()));
-        assert!(crate::runtime::lifecycle::process_absent(&procs,11,1005.0).unwrap());
+        assert!(crate::runtime::process::process_absent(&procs,11,1005.0).unwrap());
     }
     #[test]
     fn recipe_preserves_os_bytes_and_refuses_unreadable_environment() {

@@ -7,10 +7,10 @@ use std::path::Path;
 
 use hangar_api::session::SessionRow;
 use hangar_auto_continue::{StopHit, StopKind};
+use hangar_limit_switch as limit_switch;
 
 use super::capped::Capped;
 use crate::runtime::protocol::UsageLimit;
-use crate::session_write::limit_switch;
 
 /// Por sessão: o (transcript, mtime) já lido e o aviso já entregue (pela hora da linha).
 #[derive(Default)]

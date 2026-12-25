@@ -91,6 +91,14 @@ pub trait TerminalServices: Send + Sync {
     fn publication_dispatched_at<'a>(&'a self, _publication_id: &'a str) -> ServiceFuture<'a, Option<f64>> { Box::pin(async { Ok(Some(0.0)) }) }
 }
 
+/// O clique de mod não lê os fatos do Python: confere só a identidade do pane.
+pub(crate) struct NoFacts;
+impl TerminalServices for NoFacts {
+    fn permission_guard<'a>(&'a self,_:&'a TerminalBinding)->ServiceFuture<'a,()> {Box::pin(async {Err(ServiceError("terminal_permission_guard_unavailable"))})}
+    fn facts<'a>(&'a self,_:&'a TerminalBinding)->ServiceFuture<'a,InputFacts> {Box::pin(async {Err(ServiceError("mods_no_facts"))})}
+    fn publish<'a>(&'a self,_:&'a TerminalBinding,_:PluginRequest)->ServiceFuture<'a,PluginReply> {Box::pin(async {Err(ServiceError("mods_no_publish"))})}
+}
+
 /// `<config_dir>/.hangar-prompt/<conversa>.json` do `state_hook`: o SHA-1 do texto aparado cujos hooks
 /// `UserPromptSubmit` começaram e quando. Arquivo ausente ou torto não prova nada.
 pub(crate) fn prompt_started_in(config_dir: &std::path::Path, conversation: &str, since: f64, text: &str) -> bool {

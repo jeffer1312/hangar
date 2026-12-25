@@ -14,6 +14,7 @@ pub mod codex;
 mod contract;
 pub mod facts;
 pub mod fallen;
+pub mod fallen_store;
 pub mod legacy_restore;
 pub mod local;
 pub mod open;
@@ -34,6 +35,7 @@ pub mod resolve {
     pub(crate) use hangar_session_open_policy::folder_base;
 }
 pub mod restore;
+pub mod restore_snapshot;
 pub mod server;
 pub mod terminal;
 #[cfg(test)]

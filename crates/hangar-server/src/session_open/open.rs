@@ -90,14 +90,7 @@ pub trait OpenHost: Send + Sync {
 /// para sempre.
 pub(crate) const RECONCILE_LIMIT: Duration = Duration::from_secs(120);
 
-/// UUID v4 de 16 bytes aleatórios em hexadecimal.
-pub fn uuid4(hex: &str) -> String {
-    let mut h: Vec<char> = hex.chars().take(32).collect();
-    h[12] = '4';
-    h[16] = ['8', '9', 'a', 'b'][h[16].to_digit(16).unwrap_or(0) as usize % 4];
-    let s: String = h.into_iter().collect();
-    format!("{}-{}-{}-{}-{}", &s[..8], &s[8..12], &s[12..16], &s[16..20], &s[20..32])
-}
+pub use hangar_core::ids::uuid4;
 
 /// Um id de conversa novo.
 pub(crate) fn new_session_id() -> String { uuid4(&crate::mods::state::random_hex(16)) }
@@ -468,7 +461,7 @@ pub async fn open_adopting(host: &dyn OpenHost, resolved: Resolved, caller: &Ope
     opened
 }
 
-pub(super) async fn reopen_orphan(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCaller, fallen: &super::fallen::Fallen) -> Result<Opened, OpenError> {
+pub(super) async fn reopen_orphan(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCaller, fallen: &super::fallen_store::Fallen) -> Result<Opened, OpenError> {
     let (provider, name, ctx) = (resolved.spec.provider.name(), resolved.spec.name.clone(), failure_ctx(&resolved.spec));
     let opened = open_resolved(host, resolved, caller, None, Some(fallen)).await;
     if let Err(error) = &opened { count_open_failed(host.telemetry(), caller, provider, error, &name, ctx); }
@@ -476,7 +469,7 @@ pub(super) async fn reopen_orphan(host: &dyn OpenHost, resolved: Resolved, calle
 }
 
 async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCaller, mut adopting: Option<&mut super::adopt::Adopting>,
-    orphan: Option<&super::fallen::Fallen>)
+    orphan: Option<&super::fallen_store::Fallen>)
     -> Result<Opened, OpenError> {
     let Resolved { mut spec, mut warnings, provider_source, initial_prompt, remember_provider, previous_non_plan, resume, fork, restore } = resolved;
     // A do convidado marcado nunca volta num modo que age sozinho, nem pelo spec gravado.
@@ -503,7 +496,7 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
             .map_err(|_| creation("a conferência do envelope da bancada não terminou").because("task_panic"))?
             .map_err(|why| OpenError::new(409, "bench_isolation_unavailable", why))?;
     }
-    let runtime =crate::runtime::codex_launch::runtime_config(&crate::accounts::environment::AccountEnvironment::from_map(host.env().clone()));
+    let runtime =hangar_core::account_env::runtime_config(&crate::accounts::environment::AccountEnvironment::from_map(host.env().clone()));
     let codex_home = match &spec.account {
         Account::Codex { account_id } => Some(super::codex::home(host.env(), account_id)?),
         _ => None,
@@ -716,7 +709,7 @@ pub(crate) fn failure_ctx(spec: &SessionSpec) -> Vec<(&'static str, String)> {
 async fn launch(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: Option<Vec<String>>, warnings: Vec<String>, initial_prompt: Option<&str>,
                 remember_provider: bool, previous_non_plan: Option<PermissionMode>, runtime: &Value, codex_home: Option<&str>,
                 resume: Option<&str>, fork: Option<&(String, String)>, restore: bool, adopting: Option<&mut super::adopt::Adopting>,
-                orphan: Option<&super::fallen::Fallen>) -> Result<(Option<String>, Vec<String>, Option<claude::EngineRoute>), OpenError> {
+                orphan: Option<&super::fallen_store::Fallen>) -> Result<(Option<String>, Vec<String>, Option<claude::EngineRoute>), OpenError> {
     // `ciclo_conta`: a guarda compartilhada da conta vale da reconciliação ao pane, e a exclusão dela
     // (exclusiva) espera a sessão que está subindo. Também na adoção: o `--prep` pode mudar a
     // configuração que a reserva leu, e a guarda segura a conta até o sidecar existir.
@@ -1221,7 +1214,7 @@ async fn codex_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, codex_
 #[allow(clippy::too_many_arguments)]
 async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: Option<&[String]>, initial_prompt: Option<&str>, diary: &mut Diary,
                        remember_provider: bool, runtime: &Value, codex_home: Option<&str>, resume: Option<&str>,
-                       fork: Option<&(String, String)>, restore: bool, orphan: Option<&super::fallen::Fallen>) -> Result<(Option<String>, Vec<String>, Option<claude::EngineRoute>), OpenError> {
+                       fork: Option<&(String, String)>, restore: bool, orphan: Option<&super::fallen_store::Fallen>) -> Result<(Option<String>, Vec<String>, Option<claude::EngineRoute>), OpenError> {
     diary.step("validar");
     let claude = spec.provider == AgentProvider::Claude;
     if matches!(spec.provider, AgentProvider::Pi | AgentProvider::Kimi | AgentProvider::Antigravity) { sync_skills(host).await; }

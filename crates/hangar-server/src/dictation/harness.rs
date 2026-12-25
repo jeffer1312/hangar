@@ -1,7 +1,7 @@
 //! Uma chamada curta, sem histórico, ferramentas ou customizações da sessão principal.
 use super::{
     catalog,
-    context::{self, Context},
+    context::Context,
     guards,
     model::*,
     process::limited_output_guarded,
@@ -93,7 +93,7 @@ async fn organize_before_deadline(
     original: OrganizationResult,
     deadline: tokio::time::Instant,
 ) -> OrganizationResult {
-    let context = match context::resolve(state, request).await {
+    let context = match super::target::resolve(state, request).await {
         Ok(context) => context,
         Err(code) => return original.failed(code, detail(code)),
     };
@@ -143,7 +143,7 @@ async fn organize_before_deadline(
     if let Err(detail) = guards::validate(raw, &output, style) {
         return original.failed("dictation_output_rejected", detail);
     }
-    let current = match context::resolve(state, request).await {
+    let current = match super::target::resolve(state, request).await {
         Ok(current) => current,
         Err(code) => return original.failed(code, detail(code)),
     };
