@@ -1,5 +1,4 @@
 //! O preparo conserva a guarda até as operações nativas terminarem, mesmo sem o chamador.
-mod native;
 use super::{
     AccountKey, AccountService, GuardMode, Provider,
     bridge::AccountsBridge,
@@ -24,33 +23,6 @@ pub trait CodexSetup: Send + Sync {
     fn trust_project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>>;
     /// Uma abertura passou: a manutenção ao fundo confere se a fonte mudou.
     fn wake(&self) {}
-}
-impl CodexSetup for crate::codex_setup::service::Service {
-    fn update(self: Arc<Self>, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>> {
-        Box::pin(async move {
-            match self.update_and_wait("account_prepare", force).await {
-                Ok(source) => Ok(source),
-                Err(error) => match self.status() {
-                    Ok(source) if matches!(source["estado"].as_str(), Some("erro" | "parcial" | "indisponivel")) => Ok(source),
-                    _ => Err(error),
-                },
-            }
-        })
-    }
-    fn repair(self: Arc<Self>, account: Account) -> futures_util::future::BoxFuture<'static, Result<Option<bool>, String>> {
-        Box::pin(async move { self.repair_account(account, false).await })
-    }
-    fn project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
-        Box::pin(async move { self.prepare_project(&account.home, Path::new(&cwd)).await })
-    }
-    fn status(&self) -> Result<Value, String> { crate::codex_setup::service::Service::status(self) }
-    fn inherit(self: Arc<Self>, account: Account, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>> {
-        Box::pin(async move { Ok(native::inherit(&self.accounts, &account, force).await) })
-    }
-    fn trust_project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
-        Box::pin(async move { native::pretrust(&self.accounts, &account, &cwd).await })
-    }
-    fn wake(&self) { self.wake.notify_one(); }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -292,7 +264,7 @@ impl AccountService {
                     let gate = service.preparation_gate(&key);
                     let serial = gate.lock().await;
                     // A ausência da tarefa após reinício não confirma efeitos da operação anterior.
-                    let integration = crate::codex_setup::files::exclusive(&account.home.join(".hangar-integracao.lock")).await;
+                    let integration = super::integration_lock::exclusive(&account.home.join(".hangar-integracao.lock")).await;
                     let result = if integration.is_ok() { failed("account_prepare_interrupted") }
                         else { failed("account_prepare_state_failed") };
                     let result =
@@ -479,7 +451,7 @@ impl AccountService {
         // Sem o portão nem a trava da integração: uma rodada ao fundo não segura a abertura.
         if Self::prepared(account) {
             let (account_home, home, directory) = (account.clone(), account.home.clone(), cwd.clone());
-            tokio::task::spawn_blocking(move || crate::session_open::codex::pretrust(&home, &directory))
+            tokio::task::spawn_blocking(move || super::codex_trust::pretrust(&home, &directory))
                 .await
                 .map_err(|_| AccountError::io())?;
             let setup = self.codex_preparation_service()?;
@@ -551,7 +523,7 @@ impl AccountService {
                 if previous.key != key || previous.account_id != account.id {
                     return Err(AccountError::io());
                 }
-                let _integration = crate::codex_setup::files::exclusive(&account.home.join(".hangar-integracao.lock"))
+                let _integration = super::integration_lock::exclusive(&account.home.join(".hangar-integracao.lock"))
                     .await.map_err(|_| AccountError::io())?;
                 std::fs::remove_file(&path).map_err(|_| AccountError::io())?;
             }
