@@ -1,0 +1,65 @@
+[package]
+name = "hangar-accounts-service"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-server: sem elas o target guarda outra cópia de cada dependência.
+[dependencies]
+hangar-account-catalog.workspace = true
+hangar-antigravity.workspace = true
+hangar-claude-p.workspace = true
+hangar-cliproxy-setup.workspace = true
+hangar-codex.workspace = true
+hangar-codex-account-sync.workspace = true
+hangar-codex-instructions.workspace = true
+hangar-core.workspace = true
+hangar-costs.workspace = true
+hangar-limit-switch.workspace = true
+hangar-opencode-cookie.workspace = true
+hangar-other-terminal-policy.workspace = true
+hangar-peer-store.workspace = true
+hangar-quota-history = { path = "../hangar-quota-history" }
+hangar-quota-priority.workspace = true
+hangar-session-base.workspace = true
+hangar-session-open-policy.workspace = true
+hangar-telemetry.workspace = true
+hangar-telemetry-marks.workspace = true
+hangar-transcript.workspace = true
+hangar-usage-diary.workspace = true
+axum = { workspace = true, features = ["matched-path"] }
+base64.workspace = true
+chrono.workspace = true
+form_urlencoded.workspace = true
+futures-util.workspace = true
+num-bigint.workspace = true
+percent-encoding.workspace = true
+regex.workspace = true
+# `json`: a API de gerenciamento do CLIProxy (`engines/proxy.rs`, `accounts/quotas/codex.rs`).
+reqwest = { workspace = true, features = ["rustls", "multipart", "json"] }
+ring.workspace = true
+rusqlite = { workspace = true, features = ["backup"] }
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+subtle.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Imagem da janela do login (`accounts/login_view.rs`); mesma versão e features do hangar-server.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+windows-sys = { workspace = true, features = ["Wdk_System_SystemInformation", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+bytes.workspace = true
+hangar-core = { workspace = true, features = ["test-support"] }
+proptest.workspace = true
+# Relógio pausado nos testes de login, travas e catálogo.
+tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite.workspace = true

@@ -121,7 +121,7 @@ pub mod tail;
 pub mod term;
 pub use hangar_core::terminal_state;
 pub use hangar_core::terminal_lock;
-pub mod provider_accounts;
+pub use hangar_accounts_service::{provider_accounts, provider_discovery};
 pub mod provider_info;
 pub mod provider_models;
 pub mod omp_sync;
@@ -632,7 +632,6 @@ pub mod provider_hooks;
 
 pub mod cliproxy_config;
 pub use hangar_core::value_coercion;
-pub mod provider_discovery;
 pub use hangar_core::http_contract;
 pub use hangar_core::http_cors;
 

@@ -1,4 +1,4 @@
-use hangar_server::{accounts::environment::AccountEnvironment, provider_discovery::Discovery};
+use hangar_accounts_service::{accounts::environment::AccountEnvironment, provider_discovery::Discovery};
 
 #[tokio::test]
 #[cfg(unix)]
@@ -9,14 +9,14 @@ async fn provider_discovery_coalesces_calls_and_invalidates_only_file_probe() {
     std::fs::create_dir(&bin).unwrap();
     let shell = home.path().join("shell");
     let calls = home.path().join("calls");
-    crate::write_executable(
+    hangar_core::terminal_process::write_test_executable(
         &shell,
         format!(
             "#!/bin/sh\nprintf x >> '{}'\nprintf %s \"$PATH\"\n",
             calls.display()
         ),
     );
-    crate::write_executable(&bin.join("claude"), "#!/bin/sh\nexit 99\n");
+    hangar_core::terminal_process::write_test_executable(&bin.join("claude"), "#!/bin/sh\nexit 99\n");
     let env = AccountEnvironment::from_map(
         [
             ("HOME".into(), home.path().to_string_lossy().into_owned()),

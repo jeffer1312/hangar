@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("fixtures/extra.json")).unwrap()
+    serde_json::from_str(include_str!("../../../hangar-accounts-service/src/provider_models/fixtures/extra.json")).unwrap()
 }
 fn config() -> crate::config::Config {
     crate::config::Config::from_lookup(|key| match key {
@@ -498,7 +498,7 @@ async fn agents_with_their_own_catalog_pass_the_account_route() {
 #[cfg(unix)]
 #[tokio::test]
 async fn public_pi_post_readback_preserves_success_refusal_no_republication_and_clamp() {
-    let fixture: Value = serde_json::from_str(include_str!("fixtures/pi-readback.json")).unwrap();
+    let fixture: Value = serde_json::from_str(include_str!("../../../hangar-accounts-service/src/provider_models/fixtures/pi-readback.json")).unwrap();
     for case in fixture["cases"].as_array().unwrap() {
         let root = tempfile::tempdir().unwrap();
         let st = route_state(root.path(), "pi", Some(&case["before"]));
