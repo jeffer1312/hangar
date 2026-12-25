@@ -3,6 +3,7 @@ use super::{
     AccountKey, GuardMode, Provider,
     catalog::{Account, AccountError, AccountService},
     native::{AuthCache, NativeProcess},
+    runtime::AccountRuntime,
 };
 use hangar_codex::proto::{
     AccountLoginCompletedNotification, CancelLoginAccountParams, CancelLoginAccountResponse,
@@ -111,7 +112,7 @@ impl AccountService {
     pub async fn start_codex_login(
         &self,
         account: &Account,
-        runtime: Option<Arc<crate::runtime::gateway::RuntimeRegistry>>,
+        runtime: Option<Arc<dyn AccountRuntime>>,
         invalidator: CodexInvalidator,
     ) -> Result<Value, AccountError> {
         // O proprietário continua vivo mesmo se o cliente HTTP cancelar a abertura.
@@ -127,7 +128,7 @@ impl AccountService {
     async fn start_codex_login_owned(
         &self,
         account: Account,
-        runtime: Option<Arc<crate::runtime::gateway::RuntimeRegistry>>,
+        runtime: Option<Arc<dyn AccountRuntime>>,
         invalidator: CodexInvalidator,
     ) -> Result<Value, AccountError> {
         let key =
@@ -329,7 +330,7 @@ impl AccountService {
     pub async fn sign_out_codex(
         &self,
         account: &Account,
-        runtime: Option<Arc<crate::runtime::gateway::RuntimeRegistry>>,
+        runtime: Option<Arc<dyn AccountRuntime>>,
         invalidator: CodexInvalidator,
     ) -> Result<Value, AccountError> {
         // O auxiliar nativo termina e solta a guarda mesmo se o cliente HTTP desistir.
@@ -345,7 +346,7 @@ impl AccountService {
     async fn sign_out_codex_owned(
         &self,
         account: Account,
-        runtime: Option<Arc<crate::runtime::gateway::RuntimeRegistry>>,
+        runtime: Option<Arc<dyn AccountRuntime>>,
         invalidator: CodexInvalidator,
     ) -> Result<Value, AccountError> {
         let key =

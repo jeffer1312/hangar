@@ -9,6 +9,7 @@ use crate::accounts::{
     AccountKey, GuardMode, Provider,
     bridge::AccountsBridge,
     catalog::{Account, AccountError, AccountService},
+    runtime::AccountRuntime,
 };
 use axum::{
     extract::Request,
@@ -94,7 +95,7 @@ pub struct Quotas {
     /// Um refresh de rede por vez; quem só lê o cache não entra nesta fila.
     pub refresh: Arc<Mutex<()>>,
     proxy_reads: Arc<Mutex<()>>,
-    pub runtime: Arc<std::sync::OnceLock<Arc<crate::runtime::gateway::RuntimeRegistry>>>,
+    pub runtime: Arc<std::sync::OnceLock<Arc<dyn AccountRuntime>>>,
     pub diag: Arc<std::sync::OnceLock<hangar_core::diag::DiagClient>>,
     pub endpoints: other::Endpoints,
     /// Problemas de config já levados ao diário: a lista é lida a cada poll e só a mudança conta.
@@ -1359,7 +1360,7 @@ mod tests {
         env.terminal_fixture = Some(Arc::new(|| Ok(String::new())));
         let service = AccountService::new(env);
         let _ = service.quotas.runtime.set(Arc::new(
-            crate::runtime::gateway::RuntimeRegistry::new("synthetic".into()),
+            crate::accounts::runtime::Idle,
         ));
         let id = format!(
             "claude:{}",

@@ -3,6 +3,7 @@ use super::{
     catalog::{Account, AccountService},
     claude_login::WindowClient,
     quotas::now,
+    runtime::AccountRuntime,
 };
 use serde_json::Value;
 use std::{fs, path::Path, sync::Arc, time::Duration};
@@ -419,7 +420,7 @@ impl AccountService {
         &self,
         account: &Account,
         windows: WindowClient,
-        runtime: Option<Arc<crate::runtime::gateway::RuntimeRegistry>>,
+        runtime: Option<Arc<dyn AccountRuntime>>,
         quick: bool,
     ) -> Result<(), &'static str> {
         let service = self.clone();
@@ -437,7 +438,7 @@ impl AccountService {
         &self,
         account: Account,
         client: WindowClient,
-        runtime: Option<Arc<crate::runtime::gateway::RuntimeRegistry>>,
+        runtime: Option<Arc<dyn AccountRuntime>>,
         quick: bool,
     ) -> Result<(), &'static str> {
         let key =
@@ -519,7 +520,7 @@ impl AccountService {
         _guard: super::AccountGuard,
         client: WindowClient,
         quick: bool,
-        runtime: Option<Arc<crate::runtime::gateway::RuntimeRegistry>>,
+        runtime: Option<Arc<dyn AccountRuntime>>,
         window: Arc<std::sync::Mutex<Option<String>>>,
     ) -> Result<(), &'static str> {
         self.validate_claude(&account, &key)
@@ -680,7 +681,7 @@ impl AccountService {
 
 pub fn start(
     service: AccountService,
-    runtime: Arc<crate::runtime::gateway::RuntimeRegistry>,
+    runtime: Arc<dyn AccountRuntime>,
 ) -> (
     tokio::sync::watch::Sender<bool>,
     tokio::task::JoinHandle<()>,
@@ -907,7 +908,7 @@ mod tests {
         let service = AccountService::new(env);
         let account = service.claude_by_label("test").unwrap();
         let windows = WindowClient::with(Arc::new(super::super::claude_window::Refused));
-        let runtime = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("synthetic".into()));
+        let runtime = Arc::new(crate::accounts::runtime::Idle);
         let key = AccountKey::new(Provider::Claude, &account_home).unwrap();
         let locks = service.locks.clone();
         let renewing = {
@@ -952,7 +953,7 @@ mod tests {
         let service = AccountService::new(env);
         let account = service.claude_by_label("test").unwrap();
         let windows = WindowClient::with(Arc::new(super::super::claude_window::Refused));
-        let runtime = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("synthetic".into()));
+        let runtime = Arc::new(crate::accounts::runtime::Idle);
         assert_eq!(
             service
                 .refresh_claude(&account, windows.clone(), Some(runtime.clone()), true)
@@ -1050,7 +1051,7 @@ mod tests {
             actions: actions.clone(),
             on_refresh: Some(Arc::new(|_| Err("unexpected_window_refresh"))),
         }));
-        let runtime = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("synthetic".into()));
+        let runtime = Arc::new(crate::accounts::runtime::Idle);
 
         assert_eq!(
             service
@@ -1226,7 +1227,7 @@ mod tests {
         let account = service.claude_by_label("test").unwrap();
         let key = AccountKey::new(Provider::Claude, &account_home).unwrap();
         let windows = WindowClient::with(Arc::new(super::super::claude_window::Refused));
-        let runtime = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("synthetic".into()));
+        let runtime = Arc::new(crate::accounts::runtime::Idle);
 
         // Credencial apagada sem refreshToken.
         let cleared = json!({"accessToken":"","refreshToken":"","expiresAt":0});
@@ -1294,7 +1295,7 @@ mod tests {
         let service = AccountService::new(env);
         let account = service.claude_by_label("test").unwrap();
         let windows = WindowClient::with(Arc::new(super::super::claude_window::Refused));
-        let runtime = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("synthetic".into()));
+        let runtime = Arc::new(crate::accounts::runtime::Idle);
         assert_eq!(service.refresh_claude(&account, windows, Some(runtime), true).await, Err("renovacao-falhou"));
         assert!(login_facts(&account.home).dead());
         assert!(!hangar_core::warn_limit::allow(account.home.to_str(), "health:claude_login_lost"), "a perda do login não foi reportada");

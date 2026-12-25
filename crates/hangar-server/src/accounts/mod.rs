@@ -23,6 +23,7 @@ pub(crate) mod on_peer;
 pub mod order_routes;
 pub mod preparation;
 pub mod quotas;
+pub mod runtime;
 pub mod claude_refresh;
 pub use hangar_claude_p::refresh_guard;
 pub(crate) mod release;

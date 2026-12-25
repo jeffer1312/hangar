@@ -1,7 +1,7 @@
 //! Fatos de uso de uma conta lidos aqui: processos da máquina, nascimentos de terminal publicados
 //! e sidecars de sessão. Não adquirem a proteção de existência (o chamador pode já ter
 //! exclusividade), e leitura parcial nunca prova que a conta está livre.
-use super::{AccountKey, AccountService, Provider, UsageFacts, environment::expand};
+use super::{AccountKey, AccountService, Provider, UsageFacts, environment::expand, runtime::AccountRuntime};
 use crate::list::procs::{ProcessView, vanished};
 use serde_json::Value;
 use std::{
@@ -362,7 +362,7 @@ impl AccountService {
     /// incompletos: nunca prova que a conta está livre.
     pub(crate) async fn usage(
         &self,
-        runtime: Option<&crate::runtime::gateway::RuntimeRegistry>,
+        runtime: Option<&dyn AccountRuntime>,
         key: &AccountKey,
     ) -> UsageFacts {
         let mut facts = reread_incomplete(|| {

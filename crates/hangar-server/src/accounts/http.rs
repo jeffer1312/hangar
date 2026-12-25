@@ -2,6 +2,7 @@ use super::{
     AccountKey, GuardMode, Provider,
     bridge::AccountsBridge,
     catalog::{AccountError, codex_dto, disconnected_auth, idle_sync},
+    runtime::AccountRuntime,
 };
 use axum::{
     extract::Request,
@@ -360,9 +361,9 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
             json!({}),
         ));
     }
-    let runtime = state.state.runtime.get().map(|r| &**r);
+    let runtime = account_runtime(&state);
     let facts = super::bridge::settle_usage(
-        || service.usage(runtime, &key),
+        || service.usage(runtime.as_deref(), &key),
         std::time::Duration::from_secs(10),
     )
     .await;
@@ -392,6 +393,11 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
         Ok(Err(err)) => error(err),
         Err(_) => error(AccountError::io()),
     }
+}
+
+/// Quem responde às contas pelas sessões vivas; `None` antes de o runtime subir.
+pub(crate) fn account_runtime(state: &crate::routes::AppState) -> Option<Arc<dyn AccountRuntime>> {
+    state.state.runtime.get().map(|runtime| runtime.clone() as Arc<dyn AccountRuntime>)
 }
 
 pub(crate) fn bridge(state: &crate::routes::AppState) -> Result<AccountsBridge, AccountError> {
@@ -462,7 +468,7 @@ async fn codex_operation(state:&crate::routes::AppState,action:&str,id:&str,atte
             },
             None=>Err(AccountError::io()),
         },
-        "login"=>state.accounts.start_codex_login(&account,state.state.runtime.get().cloned(),
+        "login"=>state.accounts.start_codex_login(&account,account_runtime(state),
             super::codex_login::CodexInvalidator::new(state.dictation_models.clone())).await,
         "cancel"=>state.accounts.cancel_codex_login(&account,attempt_id).await,
         _=>Err(AccountError::io()),
@@ -484,7 +490,7 @@ async fn codex_sign_out_operation(
     let invalidator = super::codex_login::CodexInvalidator::new(state.dictation_models.clone());
     state
         .accounts
-        .sign_out_codex(&account, state.state.runtime.get().cloned(), invalidator)
+        .sign_out_codex(&account, account_runtime(state), invalidator)
         .await
 }
 
@@ -496,7 +502,7 @@ async fn device_operation(state: &crate::routes::AppState, action: &str, attempt
     if action=="status" {return Json(state.accounts.device_logins.status()).into_response();}
     if action=="cancel" {return match state.accounts.device_logins.cancel(attempt).await {Ok(value)=>Json(value).into_response(),Err(err)=>error(err)};}
     let invalidator=super::codex_login::CodexInvalidator::new(state.dictation_models.clone());
-    let runtime=state.state.runtime.get().cloned();
+    let runtime=account_runtime(state);
     let result=match action {
         "start"=>state.accounts.start_device_login(runtime,invalidator).await,
         "propagate"|"import"=>state.accounts.propagate_device(runtime,invalidator,action=="import").await,

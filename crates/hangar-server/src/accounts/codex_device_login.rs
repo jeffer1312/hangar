@@ -3,6 +3,7 @@ use super::{
     AccountGuard, AccountKey, GuardMode, Provider,
     catalog::{Account, AccountError, AccountService},
     codex_login::CodexInvalidator,
+    runtime::AccountRuntime,
     storage,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -263,7 +264,7 @@ fn write_atomic(path: &Path, value: &Value, strict: bool) -> Result<(), &'static
 impl AccountService {
     async fn device_guard(
         &self,
-        runtime: Option<&Arc<crate::runtime::gateway::RuntimeRegistry>>,
+        runtime: Option<&Arc<dyn AccountRuntime>>,
     ) -> Result<(Account, AccountKey, AccountGuard), AccountError> {
         let account = self.resolve(Provider::Codex, "default")?;
         let key =
@@ -313,7 +314,7 @@ impl AccountService {
     }
     pub async fn start_device_login(
         &self,
-        runtime: Option<Arc<crate::runtime::gateway::RuntimeRegistry>>,
+        runtime: Option<Arc<dyn AccountRuntime>>,
         invalidator: CodexInvalidator,
     ) -> Result<Value, AccountError> {
         let service = self.clone();
@@ -324,7 +325,7 @@ impl AccountService {
     }
     async fn start_device_owned(
         &self,
-        runtime: Option<Arc<crate::runtime::gateway::RuntimeRegistry>>,
+        runtime: Option<Arc<dyn AccountRuntime>>,
         invalidator: CodexInvalidator,
     ) -> Result<Value, AccountError> {
         let _serial = self.device_logins.gate.lock().await;
@@ -543,7 +544,7 @@ impl AccountService {
     }
     pub async fn propagate_device(
         &self,
-        runtime: Option<Arc<crate::runtime::gateway::RuntimeRegistry>>,
+        runtime: Option<Arc<dyn AccountRuntime>>,
         invalidator: CodexInvalidator,
         import: bool,
     ) -> Result<Value, AccountError> {
@@ -569,7 +570,7 @@ impl AccountService {
     }
     async fn propagate_device_owned(
         &self,
-        runtime: Option<Arc<crate::runtime::gateway::RuntimeRegistry>>,
+        runtime: Option<Arc<dyn AccountRuntime>>,
         invalidator: CodexInvalidator,
         import: bool,
     ) -> Result<Value, AccountError> {

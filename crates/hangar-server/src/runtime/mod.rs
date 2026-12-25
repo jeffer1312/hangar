@@ -101,6 +101,7 @@ pub mod ingress;
 pub mod terminal;
 pub mod other_terminal;
 pub use hangar_core::terminal_status;
+mod account_runtime;
 pub mod local_policy;
 pub mod process;
 pub mod claude_relaunch;
