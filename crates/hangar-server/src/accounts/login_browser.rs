@@ -945,7 +945,7 @@ fn launch_detached(command: BrowserCommand) -> std::io::Result<()> {
     #[cfg(unix)]
     let mut process = {
         use std::os::unix::process::CommandExt;
-        let prefix = crate::runtime::process::scope_prefix();
+        let prefix = hangar_session_base::runtime::process::scope_prefix();
         let mut process = match prefix.split_first() {
             Some((first, rest)) => {
                 let mut process = Command::new(first);

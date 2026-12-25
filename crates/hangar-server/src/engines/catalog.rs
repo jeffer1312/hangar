@@ -113,7 +113,7 @@ pub async fn models(
                     "erro_motor_ausente",
                     &format!(
                         "motor {} nao esta mais no engines.json",
-                        crate::model_picker::py_repr(engine)
+                        hangar_session_base::model_picker::py_repr(engine)
                     ),
                     json!({"nome":engine}),
                 )
@@ -137,7 +137,7 @@ pub async fn models(
                 "erro_provedor_offline",
                 &format!(
                     "o provedor do motor {} nao respondeu: {message}",
-                    crate::model_picker::py_repr(engine)
+                    hangar_session_base::model_picker::py_repr(engine)
                 ),
                 json!({"nome":engine,"erro":message}),
             )

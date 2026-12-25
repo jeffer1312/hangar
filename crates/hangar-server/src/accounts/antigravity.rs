@@ -117,7 +117,7 @@ pub fn cached_signed(account: &Account, home: &Path) -> Option<bool> {
 
 /// Consulta o login do Antigravity (reaproveitando o cache curto `SIGNED` de 60s/5s).
 pub fn probe_signed(env: &crate::accounts::environment::AccountEnvironment, account: &Account) -> Option<bool> {
-    let program = crate::cli_probe::resolve_program("agy", env)?;
+    let program = hangar_session_base::cli_probe::resolve_program("agy", env)?;
     let keys: Vec<String> = env.base.keys().cloned().collect();
     signed_in(&program, &env.home, account, keys).0
 }

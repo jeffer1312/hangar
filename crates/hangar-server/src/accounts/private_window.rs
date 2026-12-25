@@ -1,7 +1,7 @@
 //! Janela escondida do multiplexador onde o servidor conduz um programa por conta da pessoa (login do Claude,
 //! Termos do `agy`): nasce com as marcas antes de qualquer comando, recebe linha e tecla, é lida e fechada, e as
 //! órfãs deste servidor saem na varredura. Cada uso tem prefixo de nome e dono próprios.
-use crate::session_open::terminal::{Mux, MuxOutput, ProcessMux, TerminalEnv};
+use hangar_session_base::session_open::terminal::{Mux, MuxOutput, ProcessMux, TerminalEnv};
 use futures_util::future::BoxFuture;
 use serde_json::json;
 use std::{path::PathBuf, time::Duration};
@@ -139,7 +139,7 @@ impl PrivateWindows {
         let mut result = Err("window_still_open");
         for attempt in 0..KILL_TRIES {
             if attempt > 0 { tokio::time::sleep(KILL_PAUSE).await; }
-            let _ = self.run(&["kill-session", "-t", &crate::session_open::terminal::target(self.windows, name)]).await;
+            let _ = self.run(&["kill-session", "-t", &hangar_session_base::session_open::terminal::target(self.windows, name)]).await;
             result = match self.alive(name).await {
                 Some(true) => Err("window_still_open"),
                 Some(false) => return Ok(()),
@@ -195,7 +195,7 @@ impl WindowMux for ProcessWindowMux {
                 return self.mux.run(scope.into_iter().chain([self.program.clone()]).chain(args).collect()).await;
             }
             use tokio::io::AsyncWriteExt;
-            let mut command = crate::session_open::terminal::client_command(&self.program);
+            let mut command = hangar_session_base::session_open::terminal::client_command(&self.program);
             command.args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped()).kill_on_drop(true);
             let run = async {

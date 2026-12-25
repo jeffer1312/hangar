@@ -1,5 +1,5 @@
 use super::*;
-use crate::session_open::terminal::MuxOutput;
+use hangar_session_base::session_open::terminal::MuxOutput;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

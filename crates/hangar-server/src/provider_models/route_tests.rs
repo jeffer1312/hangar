@@ -544,3 +544,88 @@ fn the_antigravity_body_takes_only_the_model() {
     assert_eq!(routes::parse_body(br#"{"model":"gemini-4-neon-high"}"#, "antigravity").unwrap()["model"], "gemini-4-neon-high");
     assert_eq!(routes::parse_body(br#"{"model":"x","effort":"high"}"#, "antigravity").unwrap_err().status, 422);
 }
+
+#[test]
+fn request_bodies_keep_pydantic_optional_strings_and_reject_extra_keys() {
+    assert!(routes::parse_body(br#"{"model":null,"effort":""}"#, "pi").is_ok());
+    for (body, kind) in [
+        (br#"{"other":1}"#.as_slice(), "extra_forbidden"),
+        (br#"{"model":2}"#, "string_type"),
+    ] {
+        let error = routes::parse_body(body, "pi").unwrap_err();
+        assert_eq!(error.status, 422);
+        assert_eq!(error.detail[0]["type"], kind);
+    }
+}
+
+#[test]
+fn dispatch_claims_only_provider_routes_and_global_queries_for_these_providers() {
+    for provider in ["pi", "kimi"] {
+        assert!(matches(
+            &Method::GET,
+            &format!("/api/sessions/x/{provider}/models")
+        ));
+        assert!(matches(
+            &Method::POST,
+            &format!("/api/sessions/x/{provider}/model")
+        ));
+    }
+    for provider in ["pi", "omp", "kimi"] {
+        assert!(catalog_request(
+            &Method::GET,
+            "/api/model-options",
+            Some(&format!("provider={provider}"))
+        ));
+    }
+    assert!(!catalog_request(
+        &Method::GET,
+        "/api/model-options",
+        Some("provider=claude")
+    ));
+    assert!(!matches(&Method::POST, "/api/sessions/x/pi/models"));
+}
+
+#[test]
+fn kimi_wire_boundary_ignores_config_and_nested_mentions_and_keeps_main_turn_while_agents_work() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("wire.jsonl");
+    for (events, expected) in [
+        (
+            "{\"type\":\"turn.prompt\"}\n{\"type\":\"config.update\"}\n",
+            Some(true),
+        ),
+        (
+            "{\"type\":\"turn.ended\"}\n{\"text\":\"turn.prompt\"}\n",
+            Some(false),
+        ),
+        (
+            "{\"type\":\"turn.prompt\"}\n{\"type\":\"turn.cancel\"}\n",
+            Some(false),
+        ),
+        ("bad\n{}\n", None),
+    ] {
+        std::fs::write(&file, events).unwrap();
+        assert_eq!(routes::kimi_turn_open(&file), expected);
+    }
+}
+
+#[test]
+fn python_model_body_contract_keeps_defaults_error_order_and_missing_body() {
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/body.json")).unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let parsed = routes::parse_body(
+            case["body"].as_str().unwrap().as_bytes(),
+            case["provider"].as_str().unwrap(),
+        );
+        let (status, body) = match parsed {
+            Ok(value) => (200, json!(value)),
+            Err(error) => (error.status, json!({"detail":error.detail})),
+        };
+        assert_eq!(
+            json!({"status":status,"body":body}),
+            json!({"status":case["status"],"body":case["expected"]}),
+            "{}",
+            case["body"]
+        );
+    }
+}

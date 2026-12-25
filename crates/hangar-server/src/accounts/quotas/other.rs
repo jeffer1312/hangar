@@ -865,7 +865,7 @@ async fn renew_kimi(env: &AccountEnvironment) -> Result<(), KimiRenewalError> {
     let mut env = env.clone();
     let path = crate::provider_discovery::login_path(&env).await;
     env.base.insert("PATH".into(), path);
-    let program = crate::cli_probe::resolve_program("kimi", &env).ok_or(Unavailable)?;
+    let program = hangar_session_base::cli_probe::resolve_program("kimi", &env).ok_or(Unavailable)?;
     let kimi_home = std::path::absolute(kimi_config(&env).parent().ok_or(Unavailable)?)
         .map_err(|_| Unavailable)?;
     let cwd = tempfile::tempdir().map_err(|_| Unavailable)?;

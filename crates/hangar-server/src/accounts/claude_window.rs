@@ -3,7 +3,7 @@
 //! A identidade é a operação (`term-login-<operação>`), nunca a conta: limpar a antiga não toca a nova.
 use super::AccountKey;
 use super::private_window::{PrivateWindows, ProcessWindowMux, WindowMux};
-use crate::session_open::terminal::{TerminalEnv, exports_config_dir};
+use hangar_session_base::session_open::terminal::{TerminalEnv, exports_config_dir};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use std::{
