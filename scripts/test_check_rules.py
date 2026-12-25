@@ -2,6 +2,7 @@
 
 Uso: python3 -I scripts/test_check_rules.py
 """
+import hashlib
 import os
 import subprocess
 import sys
@@ -499,6 +500,21 @@ class CheckRules(unittest.TestCase):
         self.passes("mobile/src/bin.ts", "\0void Haptics.selectionAsync();\n")
         self.refused("mobile/src/com espaço é.ts", "// a\r\nvoid Haptics.selectionAsync();\r\n", "VIBRACAO")
         self.refused("mobile/src/quebra\nde linha.ts", "void Haptics.selectionAsync();\n", "VIBRACAO")
+        self.put("scripts/nome", "limpo\n")
+        self.put("scripts/nome\r", "claude-pocket\n")
+        self.commit("add")
+        self.assertEqual(self.check()[0], 1)
+
+    def test_a_damaged_file_is_unreadable_not_clean(self):
+        filler = "".join(f"// {hashlib.sha256(str(i).encode()).hexdigest()}\n" for i in range(4000))
+        self.put("mobile/src/x.ts", filler + "void Haptics.selectionAsync();\n")
+        self.commit("add")
+        oid = self.git("rev-parse", "HEAD:mobile/src/x.ts").strip()
+        blob = self.repo / ".git/objects" / oid[:2] / oid[2:]
+        data = blob.read_bytes()
+        blob.unlink()
+        blob.write_bytes(data[:len(data) // 2])
+        self.assertEqual(self.check()[0], 2)
 
 
 if __name__ == "__main__":

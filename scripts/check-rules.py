@@ -879,7 +879,8 @@ def blob_reader() -> subprocess.Popen:
 
 def read_blob(spec: str) -> str | None:
     """O texto como o `git()` devolveria; None quando não é um arquivo legível por aqui."""
-    if "\n" in spec:
+    # O `cat-file` lê um nome por linha e descarta o \r do fim.
+    if "\n" in spec or spec.endswith("\r"):
         return None
     reader = blob_reader()
     reader.stdin.write(f"{spec}\n".encode())
@@ -887,10 +888,12 @@ def read_blob(spec: str) -> str | None:
     header = re.fullmatch(rb"\w+ (\w+) (\d+)\n", reader.stdout.readline())
     if not header:
         return None
-    data = reader.stdout.read(int(header[2]) + 1)[:-1]
-    if header[1] != b"blob":
+    size = int(header[2])
+    data = reader.stdout.read(size + 1)
+    # Objeto danificado: o cabeçalho sai inteiro e o conteúdo, cortado.
+    if header[1] != b"blob" or len(data) != size + 1:
         return None
-    return data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+    return data[:-1].decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
 @functools.cache
