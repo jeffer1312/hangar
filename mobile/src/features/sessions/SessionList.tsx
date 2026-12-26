@@ -98,6 +98,9 @@ export function SessionList({ onClose }: Props) {
   const searchAnchor = useTourAnchor('list-search');
   const { theme } = useUnistyles();
   const paused = useContext(WorkingMarkPaused);
+  const searchInput = useRef<TextInput>(null);
+  // Coberta com a busca focada, a lista pode trazer o teclado de volta. Só este campo: a tela que abriu pode já ter o dela em foco.
+  useEffect(() => { if (paused) searchInput.current?.blur(); }, [paused]);
   const router = useRouter();
   const savedTodos = useServers((s) => s.servers);
   const ready = useServers((s) => s.ready);
@@ -635,6 +638,7 @@ export function SessionList({ onClose }: Props) {
     <View ref={searchAnchor.ref} onLayout={searchAnchor.onLayout} collapsable={false} style={[styles.campo, { backgroundColor: superficie(theme, 0.6) }]}>
       <Icon name="Search" size={16} color={theme.tokens.text.muted} />
       <TextInput
+        ref={searchInput}
         onFocus={() => reportTourAction('search')}
         value={filtro}
         onChangeText={setFiltro}
@@ -790,6 +794,7 @@ export function SessionList({ onClose }: Props) {
         ListFooterComponent={demo && !busca ? <HelpRow onLeave={onClose} /> : null}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       />
     );

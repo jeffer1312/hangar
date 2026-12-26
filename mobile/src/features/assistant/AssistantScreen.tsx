@@ -870,7 +870,7 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, on
       {reading}
     </View>
     // Invertida: a conversa abre no fim e cresce para baixo, como um chat.
-    : <FlatList ref={listRef} inverted data={shown} keyExtractor={messageKey} contentContainerStyle={styles.feed} keyboardShouldPersistTaps="handled"
+    : <FlatList ref={listRef} inverted data={shown} keyExtractor={messageKey} contentContainerStyle={styles.feed} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       onScroll={onScroll} scrollEventThrottle={100}
       ListHeaderComponent={reading}
       ListFooterComponent={hasMore || appsCard ? <View style={styles.top}>

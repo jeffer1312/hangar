@@ -29,7 +29,7 @@ vi.mock('react-native', async importOriginal => {
       return createElement(View, { ...props, style: { ...rest, ...(paddingHorizontal == null ? {} : { paddingLeft: paddingHorizontal, paddingRight: paddingHorizontal }) } });
     },
     Pressable: ({ accessibilityState, accessibilityValue, ...props }: { accessibilityState?: { disabled?: boolean; selected?: boolean }; accessibilityValue?: { text?: string }; [key: string]: unknown }) => createElement(Pressable, { ...props, 'aria-disabled': accessibilityState?.disabled, 'aria-selected': accessibilityState?.selected, 'aria-valuetext': accessibilityValue?.text }),
-    ScrollView: ({ contentContainerStyle: _style, keyboardShouldPersistTaps: _keyboard, ...props }: Record<string, unknown>) => createElement(ScrollView, props),
+    ScrollView: ({ contentContainerStyle: _style, keyboardShouldPersistTaps: _keyboard, keyboardDismissMode: _dismiss, ...props }: Record<string, unknown>) => createElement(ScrollView, props),
     FlatList: ({ ListHeaderComponent, contentInsetAdjustmentBehavior, contentContainerStyle, ...props }: Record<string, unknown>) => {
       const style = Object.assign({}, ...[contentContainerStyle].flat().filter(Boolean));
       return createElement('div', { 'data-list-inset': contentInsetAdjustmentBehavior, 'data-list-top': style.paddingTop }, ListHeaderComponent as ReactNode, createElement(FlatList, props));

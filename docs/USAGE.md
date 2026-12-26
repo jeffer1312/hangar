@@ -17,8 +17,8 @@ o chat, pelo app do computador e pelo do celular. Site: [hangar.dev.br](https://
 
 ## 1. Pré-requisitos
 
-- `tmux`, Python 3.14 + [`uv`](https://docs.astral.sh/uv/), Node 20+ (o instalador põe o que
-  faltar).
+- `tmux` e Node 20+ (o instalador põe o que faltar). Só a orquestração (skill `orquestrar`) usa
+  Python, 3.10 ou mais novo, e esse o instalador não põe.
 - Pelo menos um agente de código: Claude Code (o padrão), Codex, Pi, omp, Kimi Code, Antigravity CLI ou OpenCode 2.
 - Celular na **mesma rede** do PC (Wi-Fi), **ou** na mesma conta do **Hangar Connect** (de
   qualquer rede), **ou** ambos no **mesmo tailnet** (Tailscale).
@@ -29,7 +29,7 @@ Numa máquina sem Hangar ele oferece instalar o servidor em poucas telas, sem te
 em [App de desktop](#app-de-desktop-nativo) e em [O assistente de instalação](#o-assistente-de-instalação).
 
 **Pelo terminal, é uma linha só.** No Linux e no Windows ela instala o **pacote pronto** do Hangar
-(código, Python próprio e servidor Rust do mesmo commit) em `~/.hangar`, sem `git`, `uv` nem build
+(código e servidor Rust do mesmo commit) em `~/.hangar`, sem `git` nem build
 da tela, e roda o instalador que vem nele:
 
 ```bash
@@ -77,7 +77,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -SoChecar
 Instale num **disco local, nunca numa pasta compartilhada por rede** (`\\servidor\...`, Samba/NFS
 montado): instalar a partir de uma segunda máquina quebra a instalação da primeira.
 
-**No Windows** o instalador põe tudo de pé (multiplexador, Claude Code, Python, Node, `uv`), pede
+**No Windows** o instalador põe tudo de pé (multiplexador, Claude Code, Node), pede
 o token, libera o firewall, pergunta como usar fora de casa e registra o backend pra subir no logon — terminando
 com uma checagem que prova que o backend sobe de verdade.
 
@@ -182,11 +182,11 @@ falha:
 ### Atualizar, dados e modo desenvolvedor
 
 Máquina migrada para o **pacote por versão** não usa mais `git pull` para atualizar. O botão
-**Atualizar** baixa o pacote do seu sistema (código, Python próprio e servidor Rust do mesmo
+**Atualizar** baixa o pacote do seu sistema (código e servidor Rust do mesmo
 commit), confere, instala ao lado do que está rodando em `~/.hangar/versions/<versão>`, troca o
 apontador `~/.hangar/current` e reinicia. Se o servidor novo não subir, volta sozinho para a versão
 anterior e mostra o motivo. Com as automações ligadas, ele procura versão nova de hora em hora. Não
-precisa de `git`, `uv` nem `npm` na máquina; o Node continua necessário.
+precisa de `git` nem `npm` na máquina; o Node continua necessário.
 
 **Seus dados ficam em `~/.hangar/config/`** (no Windows, `%USERPROFILE%\.hangar\config\`): o
 `.env` com o token, `peers.json`, `projects.json` e `launchers/`. As pastas de versão podem ser
@@ -404,8 +404,8 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   inicia o processo em loopback, reutiliza-o e o encerra junto com o servidor; não baixa nem
   instala programas ou modelos. WAV PCM mono de 16 kHz passa diretamente; WebM/Opus, M4A/AAC e
   outros formatos usam o FFmpeg configurado ou encontrado no PATH. Falta de arquivo ou conversor
-  aparece como erro. Só há reserva externa se você a acrescentar à lista. A transcrição requer
-  o `hangar-server` Rust; o modo Python não contém um segundo motor.
+  aparece como erro. Só há reserva externa se você a acrescentar à lista. A transcrição é feita
+  pelo próprio `hangar-server`.
 - **Organização do ditado no desktop nativo:** em **Configurações → Voz → Organização do texto**,
   escolha **Sem organização** (padrão), **Harness da conversa** ou **API externa**. Sem organização
   entrega o texto da transcrição e dispensa um serviço de organização. No harness, escolha o modelo

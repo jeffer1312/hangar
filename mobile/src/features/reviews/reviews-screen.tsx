@@ -57,7 +57,7 @@ export function ReviewsScreen() {
     <Stack.Screen options={headerOptions} />
     <FlatList data={rows} keyExtractor={(row) => JSON.stringify([row.serverId, reviewIdentity(row.review)])} renderItem={renderItem}
       style={styles.page} contentContainerStyle={[styles.content, Platform.OS !== 'ios' ? { paddingTop: headerHeight } : null]}
-      contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" refreshing={resource.loading && all.length > 0}
+      contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" refreshing={resource.loading && all.length > 0}
       onRefresh={() => { void resource.refresh(); }}
       ListHeaderComponent={<View style={styles.section}>
         <TextInput value={query} onChangeText={setQuery} placeholder={m.native_review_search()} placeholderTextColor={theme.tokens.text.muted} accessibilityLabel={m.native_review_search()} style={styles.search} autoCapitalize="none" clearButtonMode="while-editing" />

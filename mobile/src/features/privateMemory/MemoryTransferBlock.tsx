@@ -267,7 +267,7 @@ function PasteImport({ server, places, onClose, onDone }: { server: Server; plac
   };
   return (
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.flex}>
-      <ScrollView contentContainerStyle={styles.sheet} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={styles.sheet} nestedScrollEnabled keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <Text style={[styles.title, { color: p.ink }]} accessibilityRole="header">{m.mobile_memory_paste_into({ name })}</Text>
         {state.step === 'text' ? <>
           {state.place === 'conhecimento' ? <TextInput value={topic} onChangeText={setTopic} placeholder={m.mobile_memory_topic_title()}

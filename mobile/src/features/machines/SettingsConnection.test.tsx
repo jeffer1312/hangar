@@ -15,7 +15,7 @@ vi.mock('react-native', async (original) => {
       React.createElement(native.View, props),
     Pressable: ({ hitSlop, accessibilityHint, pressRetentionOffset, onPressIn, onPressOut, children, ...props }: React.ComponentProps<typeof native.Pressable>) =>
       React.createElement(native.Pressable, props, typeof children === 'function' ? children({ pressed: false }) : children),
-    ScrollView: ({ onContentSizeChange, onLayout, scrollEventThrottle, persistentScrollbar, automaticallyAdjustKeyboardInsets, stickyHeaderIndices, contentInsetAdjustmentBehavior, contentContainerStyle, keyboardShouldPersistTaps, ...props }: React.ComponentProps<typeof native.ScrollView>) =>
+    ScrollView: ({ onContentSizeChange, onLayout, scrollEventThrottle, persistentScrollbar, automaticallyAdjustKeyboardInsets, stickyHeaderIndices, contentInsetAdjustmentBehavior, contentContainerStyle, keyboardShouldPersistTaps, keyboardDismissMode, ...props }: React.ComponentProps<typeof native.ScrollView>) =>
       React.createElement(native.ScrollView, { ...props, accessibilityLabel: 'settings-scroll' }),
     TextInput: ({ value, onChangeText, accessibilityLabel, placeholder }: React.ComponentProps<typeof native.TextInput>) =>
       React.createElement('input', { value, placeholder, 'aria-label': accessibilityLabel, onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChangeText?.(event.currentTarget.value) }),
