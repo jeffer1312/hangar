@@ -196,17 +196,19 @@ fn kimi_accounts(table: Option<&toml::Table>, row: AgentAccount) -> Vec<AgentAcc
 
 /// Kimi, Pi, omp e OpenCode não têm conta: cada provedor configurado neles é uma linha.
 fn by_provider(agent: &str, models: &[Value]) -> Vec<AgentAccount> {
-    let mut out: Vec<AgentAccount> = vec![];
+    let mut out: Vec<(&str, AgentAccount)> = vec![];
     for model in models {
         // O id do OpenCode já vem `provedor/modelo`.
         let provider = model["provider"].as_str().or_else(|| model["id"].as_str()?.split_once('/').map(|(provider, _)| provider)).unwrap_or_default();
-        let at = out.iter().position(|row| row.label == provider).unwrap_or_else(|| {
-            out.push(AgentAccount { provider: agent.into(), label: provider.into(), ..Default::default() });
+        let at = out.iter().position(|(id, _)| *id == provider).unwrap_or_else(|| {
+            // Só o OpenCode diz o nome de exibição do provedor; dois provedores podem ter o mesmo.
+            let label = model["offer"]["provider_name"].as_str().filter(|name| !name.is_empty()).unwrap_or(provider);
+            out.push((provider, AgentAccount { provider: agent.into(), label: label.into(), ..Default::default() }));
             out.len() - 1
         });
-        out[at].models.push(model_row(agent, model));
+        out[at].1.models.push(model_row(agent, model));
     }
-    out
+    out.into_iter().map(|(_, row)| row).collect()
 }
 
 fn model_row(agent: &str, model: &Value) -> AgentModel {
@@ -323,6 +325,14 @@ mod tests {
         let ids: Vec<(&str, Vec<&str>)> = rows.iter().map(|row| (row.label.as_str(), row.models.iter().map(|m| m.id.as_str()).collect())).collect();
         assert_eq!(ids, [("openai", vec!["openai/gpt-x", "openai/gpt-y"]), ("router", vec!["router/meta/small"])]);
         assert!(rows.iter().all(|row| row.account.is_none()));
+    }
+
+    #[test]
+    fn opencode_rows_show_the_provider_name_and_stay_apart_by_its_id() {
+        let model = |id: &str, name: &str| json!({"id": id, "offer": {"provider": id.split('/').next(), "provider_name": name, "same": "m"}});
+        let rows = rows(&account("opencode"), &[model("venice/m", "Venice AI"), model("a/m", "Igual"), model("b/m", "Igual")]);
+        assert_eq!(rows.iter().map(|row| (row.label.as_str(), row.models[0].id.as_str())).collect::<Vec<_>>(),
+            [("Venice AI", "venice/m"), ("Igual", "a/m"), ("Igual", "b/m")]);
     }
 
     #[test]
