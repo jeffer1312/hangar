@@ -61,14 +61,14 @@ pub(crate) fn count_upload(st: &AppState, epoch: Option<u64>, status: axum::http
     }
 }
 
-/// Liga o motor desta vida aos ganchos, conta a saída da vida anterior e assina os fins de turno.
+/// Liga o motor desta vida aos ganchos, registra a saída da vida anterior e assina os fins de turno.
 pub fn spawn(st: &Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
     hangar_telemetry_marks::start_uptime();
     let telemetry = st.telemetry.clone()?;
     let host: Weak<AppState> = Arc::downgrade(st);
     hangar_telemetry_marks::install(telemetry.clone(), host, crate::telemetry_ctx::with_pressure);
     hangar_usage_diary::set_build(telemetry.build());
-    crate::update::stop_intent::count_previous_exits(&telemetry);
+    crate::update::stop_intent::count_previous_exits();
     crate::list::mux::on_direct_off(report_psmux_off);
     crate::telemetry_ctx::start_cpu_sampler();
     Some(tokio::spawn(turns(st.list.clone(), telemetry)))

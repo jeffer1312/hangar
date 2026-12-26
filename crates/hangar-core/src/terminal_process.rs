@@ -25,20 +25,6 @@ fn home_cwd() -> Option<&'static std::path::Path> {
         std::sync::LazyLock::new(|| std::env::home_dir().filter(|home| home.is_dir()));
     HOME.as_deref()
 }
-/// Faz o programa gráfico sobreviver aos sinais da sessão do servidor, como `start_new_session`.
-/// No Windows o parâmetro do Python não altera a criação do processo.
-pub fn detach_launch(command: &mut Command) {
-    #[cfg(unix)]
-    {
-        // SAFETY: o callback só chama setsid, que é async-signal-safe e não aloca.
-        unsafe { command.pre_exec(|| {
-            unsafe extern "C" { fn setsid() -> i32; }
-            if setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
-        }); }
-    }
-    #[cfg(not(unix))]
-    let _ = command;
-}
 
 /// Linux: o filho recebe SIGKILL quando o servidor morre, mesmo sem limpeza. Vale só para o filho
 /// direto; a árvore inteira sai pelo `finish`. No Windows quem leva o filho junto é o Job do `CommandTree`.

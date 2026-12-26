@@ -105,7 +105,7 @@ Tailscale. iPhone has the app on the
   model or CLI, already knowing what the current one was doing. Each account's quota stays in
   the top bar.
 - **Git without leaving the chat.** Checkbox staging, per-file discard, history with graph and
-  search, cherry-pick and revert. Start a session in a fresh worktree.
+  search. Start a session in a fresh worktree.
 - **Search every conversation**, live and closed, and resume an old one on the right account.
 - **Speak and listen.** Dictation that keeps file names intact; answers read aloud. A live voice
   assistant asks what an agent came up with or sends a task to another session (needs Codex and a

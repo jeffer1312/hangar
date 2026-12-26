@@ -421,3 +421,18 @@ As fontes ficam no histórico do git, em `frontend/`.
   `.gitignore`, senão virava mudança local.
 - **Lista de máquinas da web.** Item ilegível do `cp_servers` virava aviso na página Máquinas, e a lista inteira quebrada ia para
   `cp_servers_unread` antes de a nova ser gravada.
+
+## Imitações do Python e contagens descartadas (até 26/12/2026)
+
+- **Contadores `problem_shown`, `problem_hidden`, `session_fallen`, `server_exit` e `limit_switch`.** Eram somados em memória e um
+  filtro os tirava antes de gravar o arquivo do dia, por não provarem dono nem horário. As quedas chegam ao painel pelos registros de
+  saúde (`terminal_fallen`, `server_exit`, `server_stopped`), que ficam. Os nomes seguem no painel do receptor por causa do histórico.
+- **Preferências da Central fora dos perfis.** O `central-widgets.json` repetia o perfil ativo em campos soltos e convertia o arquivo
+  sem `profiles`, formato que durou 2 h 26 min na `main` em 08/12/2026. A primeira versão publicada com a Central
+  (v0.1.0.14102) já lê os perfis, então a volta de versão não perde nada.
+- **Algarismos de outros alfabetos na conta de custos.** `１２`, `١٢` e `²` valiam como número, como no `int()` do Python. Agora só
+  valem os algarismos comuns; espaço nas pontas e `_` entre dígitos continuam aceitos.
+- **`projects` do `config.toml` do Codex como lista ou texto.** O Codex recusa os dois ("failed to load bootstrap configuration",
+  medido no 0.177.4, inclusive com lista vazia); o Hangar também passou a recusar.
+- **`int()` do Python no `--tool-output-token-limit` do `codex-tui`.** Aceitava `1_000` e espaço nas pontas; o servidor sempre manda o
+  número simples.

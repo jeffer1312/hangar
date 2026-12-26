@@ -3239,7 +3239,7 @@ Do lado do Hangar (C6):
 - **Na subida do Hangar, todo rascunho pendente é recusado**: nenhuma tool espera por ele depois do
   reinício.
 - **Push sem conteúdo.** "Rascunho de WhatsApp aguardando aprovação", sem nome, número nem texto,
-  porque passa pelo Expo e pelo Web Push; mesmo caminho do pedido do cofre.
+  porque passa pelo Expo; mesmo caminho do pedido do cofre.
 
 Fora: PWA Svelte, áudio, imagem com miniatura, prévia de link, lista de transmissão e canal.
 
@@ -7290,6 +7290,8 @@ virando em 3 dias; a regra antiga escolhia B.
 Etapa histórica de 18/10/2026, substituída pela migração completa descrita em
 [Provedores e orquestração no Rust](#provedores-e-orquestração-no-rust).
 
+A rota saiu em 26/12/2026, sem app que a lesse: [O que só a web usava saiu](frontend.md#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
+
 Em 18/10/2026, `GET /api/orq/{exec_id}/conductor` passou a montar registro, sombra do Jev e eventos
 no `hangar-server`. O contrato foi congelado executando `orq_conductor.py` e `orq.py` do commit
 `70d0b9ef4`; os 93 casos, com o esperado escrito, moram em
@@ -8300,8 +8302,8 @@ largar a espera cancela o pedido na dona. Desde 27/11/2026 o prazo gravado é 90
 noutra máquina espera o clone e a abertura lá ([Balanceamento](#balanceamento-de-sessões-entre-máquinas-27112026)).
 
 **O que sai da máquina e quando a cópia tenta de novo.** O aviso de pedido do cofre leva o nome da
-senha (ou o rótulo do cadastro) e o `servidor::sessao` de quem pede aos provedores de push (Expo e
-Web Push); o valor nunca. A cópia diária que falha (máquina da cópia fora, chaveiro trancado) tenta
+senha (ou o rótulo do cadastro) e o `servidor::sessao` de quem pede ao provedor de push (o
+Expo); o valor nunca. A cópia diária que falha (máquina da cópia fora, chaveiro trancado) tenta
 de novo em 1 h, não no dia seguinte.
 
 **Windows: a chave no Gerenciador de Credenciais (12/11/2026).** No Windows a chave e o item da
@@ -9032,6 +9034,8 @@ versão que tem a rota, por isso o clique não guarda reserva própria. Marcaç�
 mostra o modal de novo. O nativo lê só o servidor local, como antes.
 
 ## Editor, shell e terminal externo no Rust (11/11/2026)
+
+O `/open-terminal` saiu em 26/12/2026: [O que só a web usava saiu](frontend.md#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
 
 As rotas `POST /api/sessions/{name}/open-editor`, `/shell` e `/open-terminal` são atendidas
 pelo `hangar-server`, com os efeitos no crate `hangar-session-tools`, sobre o `hangar-core`.
@@ -9985,9 +9989,8 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   `~/.hangar/telemetry-v3/queue/`. Antes da opção B só saía o final, porque hora a hora entregaria
   rotina e fuso. Na opção B o dia aberto sai a cada hora como parcial do mesmo `batch_id`, que o
   receptor troca até chegar o final (ver "Opção B, escopo 3").
-- **Revisão da spec.** `problem_shown` conta uma vez por problema, na passagem de esperando para
-  mostrado no portão da lista: o `admit` devolve `Show` a cada tique, e contar ali repetiria o
-  mesmo aviso a cada 1,5 s. `feature_used` sai de uma camada depois do handler, pelo modelo de rota
+- **Revisão da spec.** (`problem_shown` saiu em 26/12/2026, ver
+  [superado.md](superado.md#imitações-do-python-e-contagens-descartadas-até-26122026).) `feature_used` sai de uma camada depois do handler, pelo modelo de rota
   do axum (`MatchedPath`), só com resposta 2xx do dono; o `masked_route` do diário deixava passar
   pedaço de nome.
 - **Revisão do plano.** `feature_used` casa método + modelo de rota (a mesma rota com `GET` e

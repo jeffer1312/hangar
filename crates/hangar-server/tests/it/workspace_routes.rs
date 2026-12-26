@@ -1480,11 +1480,7 @@ async fn task3_g03_public_read_bodies_match_frozen_original_capture() {
         ("git/last-message".to_owned(),json!({"message":"Inicial"})),
         ("git/log".to_owned(),json!({"commits":[{"hash":HASH,"short":"20bc9e7","parents":[],"refs":"HEAD -> main","author":"Teste","ts":1577836800,
             "rel":relative,"subject":"Inicial","body":"","local":false,"col":0,"passthrough":[],"edges":[]}],"ahead":null,"behind":null})),
-        (format!("{revision}/files"),json!({"files":[{"path":"outro.txt","code":"A"},{"path":"sub/ação.txt","code":"A"}]})),
-        (format!("{revision}/diff?path=sub%2Fa%C3%A7%C3%A3o.txt"),json!({"path":"sub/ação.txt","diff":added})),
         (format!("{revision}/diff-full"),json!({"sha":HASH,"diff":full,"truncated":false})),
-        (format!("{revision}/diff-worktree"),json!({"sha":HASH,"diff":modified,"truncated":false})),
-        (format!("{revision}/branches"),json!({"local":["main"],"remote":[]})),
     ];
     for (route,expected) in cases {
         let response=c.get(format!("http://{addr}/api/sessions/fixture/{route}")).bearer_auth(OWNER).send().await.unwrap();

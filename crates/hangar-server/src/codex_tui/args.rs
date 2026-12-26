@@ -81,22 +81,6 @@ fn choice(flag: &str, value: &str, allowed: &[&'static str]) -> Result<&'static 
     })
 }
 
-/// O `int()` do Python: espaço nas pontas, sinal e `_` entre dígitos (`1_000`).
-fn python_int(text: &str) -> Option<i128> {
-    let text = text.trim();
-    let (negative, digits) = match text.as_bytes().first() {
-        Some(b'-') => (true, &text[1..]),
-        Some(b'+') => (false, &text[1..]),
-        _ => (false, text),
-    };
-    let groups: Vec<&str> = digits.split('_').collect();
-    if groups.iter().any(|group| group.is_empty() || !group.bytes().all(|b| b.is_ascii_digit())) {
-        return None;
-    }
-    let number: i128 = groups.concat().parse().ok()?;
-    Some(if negative { -number } else { number })
-}
-
 /// Como o `argparse` decide que o próximo item é outra opção e não o valor: começa com `-`, não é só
 /// `-`, não é número negativo e não tem espaço (`--prompt "- lista"` é valor; `--prompt -x`, não).
 fn looks_like_option(token: &str) -> bool {
@@ -162,7 +146,7 @@ pub(crate) fn parse(raw: &[String], env_name: Option<&str>) -> Result<Parsed, Re
             "--approval-policy" => args.approval = Some(choice(flag, &value, &APPROVALS)?),
             "--sandbox" => args.sandbox = Some(choice(flag, &value, &SANDBOXES)?),
             "--tool-output-token-limit" => {
-                let number = python_int(&value).ok_or_else(|| Refusal::Usage(format!("argument {flag}: invalid int value: '{value}'")))?;
+                let number = value.parse::<i128>().map_err(|_| Refusal::Usage(format!("argument {flag}: invalid int value: '{value}'")))?;
                 limit = Some((number, value));
             }
             _ => args.config.push(value),
@@ -235,10 +219,6 @@ mod tests {
         // O limite vem antes do nome, como no Python.
         assert_eq!(run(&["--tool-output-token-limit", "0"], None), Err(Refusal::Usage("--tool-output-token-limit precisa ser positivo".into())));
         assert_eq!(run(&["--resume", ""], Some("cx")).map(|p| matches!(p, Parsed::Run(Args { resume: None, .. }))), Ok(true));
-        // O `int()` do Python: espaço, sinal e `_` entre dígitos.
-        for (text, wanted) in [(" 9000 ", 9000), ("+5", 5), ("1_000", 1000)] {
-            assert_eq!(run(&["--tool-output-token-limit", text], Some("cx")).map(|p| matches!(p, Parsed::Run(Args { limit: Some(n), .. }) if n == wanted)), Ok(true), "{text}");
-        }
         for text in ["1__0", "_1", "1.5", "x"] {
             assert_eq!(run(&["--tool-output-token-limit", text], Some("cx")),
                 Err(Refusal::Usage(format!("argument --tool-output-token-limit: invalid int value: '{text}'"))));
