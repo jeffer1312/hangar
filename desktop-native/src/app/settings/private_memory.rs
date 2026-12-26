@@ -220,7 +220,7 @@ impl Config {
         if self.codex_harness_available != Some(false) { items.push(("codex".into(), tr("memory_page_fallback_codex"))); }
         let active = self.summary_fallback.as_ref().map(|f| f.provider.clone()).unwrap_or_default();
         // A reserva gravada continua valendo com o agente fora do ar: "Não anotar" a esconderia.
-        if !active.is_empty() && !items.iter().any(|(id, _)| *id == active) { items.push((active.clone(), tr_shared("claude_provider_unavailable", &[]))); }
+        if !active.is_empty() && !items.iter().any(|(id, _)| *id == active) { items.push((active.clone(), tr("claude_provider_unavailable"))); }
         Choices { items, active }
     }
 
