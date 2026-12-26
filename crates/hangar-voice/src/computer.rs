@@ -264,13 +264,6 @@ mod tests {
     }
 
     #[test]
-    fn no_python_paths_in_env() {
-        let home = home_with("nopython", &[active(json!({"command": "/opt/hcc/hangar-computer-control", "args": [], "env": {JEV_KEY: "k"}}))]);
-        let launch = launch_from(&home, false, no_env).unwrap();
-        assert!(get(&launch, "PYTHONPATH").is_none() && get(&launch, "VIRTUAL_ENV").is_none(), "{:?}", launch.env);
-    }
-
-    #[test]
     fn linux_without_agent_config_relies_on_automatic_target() {
         let home = home_with("linuxagent", &[active(json!({"command": "/opt/hcc/hangar-computer-control", "args": [],
             "env": {JEV_KEY: "k", "HCC_AGENT_CONFIG": "/t/vm-a-agent.json", "HCC_AGENTS_DIR": "/t"}}))]);

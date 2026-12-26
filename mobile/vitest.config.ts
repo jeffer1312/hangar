@@ -36,7 +36,8 @@ export default defineConfig({
   test: {
     experimental: { fsModuleCache: true },
     // Externo, o lucide carregaria o react-native de verdade (Flow) e não passaria pelos aliases acima.
-    server: { deps: { inline: ['lucide-react-native'] } },
+    // As mensagens compiladas (20 MB) vão direto pelo Node: reescritas pelo vitest, custavam segundos a cada arquivo de teste.
+    server: { deps: { inline: ['lucide-react-native'], external: [/\/core\/src\/paraglide\//] } },
     // Um fork por núcleo (o padrão do vitest) com mais de uma suíte rodando ao mesmo tempo
     // enche a RAM e joga a máquina em swap. Dois bastam pro tamanho desta suíte.
     maxWorkers: 2,
