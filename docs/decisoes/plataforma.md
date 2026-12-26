@@ -824,6 +824,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   lido**: o já lido fica guardado e só é remontado quando o anterior muda algo nele (linha regravada pelo `--resume` ou
   nota do Claude com terminal). Página do app é pequena: cada item pode resumir dezenas de ferramentas. Pi, omp, Kimi,
   Antigravity e conversa vinda de outro agente continuam lidas inteiras. [Medição](#página-antiga-lida-do-fim-para-trás-25122026).
+- **O subagente do Claude é lido de onde a leitura parou, e o resultado tem de ser o da leitura do zero.** O resumo e o
+  detalhe guardam por arquivo a posição (`Cursor` em `subagents/read.rs`) e só avançam em linha terminada. Continuar exige
+  a prova de que o arquivo apenas cresceu; sem ela, recomeça. O que vem de fora do transcript (`.meta.json`, data do
+  arquivo, nome de outra sessão) não entra no que fica guardado. [Medição](#subagente-lido-de-onde-parou-26122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
@@ -1690,6 +1694,46 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Subagente lido de onde parou (26/12/2026)
+
+O cache do resumo valia só para o arquivo parado: cada linha nova fazia reler o transcript do subagente do começo. Os
+clientes pedem a lista a cada 5 s (2,5 s com a gaveta aberta) e o detalhe a cada 2,5 s. Uma simulação sobre os transcripts
+de sete dias de uso, com um pedido a cada 5 s enquanto havia linha nova, deu 192 GB relidos para 3,5 GB de conteúdo.
+
+| Uma linha nova | Antes | Depois |
+|---|---:|---:|
+| Lista, subagente de 391 MB | 1.234 ms | 0,045 ms |
+| Lista, subagente de 78 MB | 181 ms | 0,046 ms |
+| Lista, subagente de 1,9 MB | 6,0 ms | 0,043 ms |
+| Detalhe, subagente de 391 MB | 2.658 ms | 0,70 ms |
+| Detalhe, subagente de 78 MB | 467 ms | 0,61 ms |
+| Detalhe, subagente de 1,9 MB | 14,3 ms | 0,54 ms |
+
+Cada número é a mediana de três execuções alternadas entre o código antigo e o novo, e cada execução, a mediana de sete
+rodadas numa cópia do arquivo. A primeira lista de cada arquivo continua lendo tudo (1.219 e 1.194 ms no de 391 MB), e o
+primeiro detalhe caiu de 2.609 para 1.371 ms, porque são menos passadas. As respostas saíram idênticas nos dois códigos, e
+386 subagentes reais crescendo aos pedaços deram 7.470 comparações com a leitura do zero sem diferença.
+
+- **A prova de que só cresceu tem três partes.** O nascimento do arquivo é o mesmo (outro posto no lugar tem o seu), ele está
+  maior que antes (data nova com o mesmo tamanho é regravação) e os últimos 4 KB lidos continuam iguais (cortado ou
+  regravado no lugar e já maior). São 4 KB porque o fim das linhas do Claude se repete: pasta, sessão, versão. Escapa a
+  edição no meio do arquivo que não mexa nesses 4 KB e venha junto de linhas novas: vale o texto antigo até recomeçar.
+  No Windows, o NTFS pode devolver a data de criação antiga a um arquivo apagado e recriado com o mesmo nome em até 15 s: aí
+  restam o tamanho e os 4 KB.
+- **Linha sem `\n` aparece como antes, mas não avança a posição.** No resumo ela entra numa cópia do acumulado. No detalhe o
+  leitor não tem cópia: se a linha já é um objeto completo, aquele pedido lê o arquivo inteiro.
+- **A primeira abertura do detalhe ainda lê o arquivo inteiro uma vez.** O descarte do que o `--resume` regravou depende das
+  linhas anteriores, e ler só o fim não garante a mesma página. Antes eram duas passadas; a do resumo agora aproveita a lista.
+- **Subagente com recado de outra sessão é relido inteiro a cada detalhe.** O nome no recado vem de fora do arquivo e
+  pode mudar: sai do pid de quem mandou e, quando esse processo morre, o recado passa a mostrar o título gravado nele.
+  Com o processo vivo, fica o nome da primeira consulta, mesmo que a sessão troque de nome.
+  Quem decide é o próprio leitor, na hora em que pede o nome de um pid: procurar a marca nos bytes da linha pegava também a
+  citada em saída de ferramenta, e o de 391 MB, com 63 citações e nenhum recado, era relido inteiro.
+- **Memória:** o resumo guarda 40 chamadas e 4 KB por arquivo, com o mesmo teto de arquivos de antes; o detalhe, os
+  últimos 1.000 eventos já cortados de cada um dos 4 últimos subagentes abertos, qualquer que seja a página pedida. "Mostrar
+  anteriores" pede 200, 400, 600… e não relê o arquivo até esse teto; página maior é lida inteira a cada pedido.
+- **Cada arquivo tem a sua trava.** Dois pedidos do mesmo subagente fazem uma leitura só; os de subagentes diferentes não se esperam.
 
 ## Sessão renomeada logo depois de aberta (26/12/2026)
 

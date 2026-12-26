@@ -13,7 +13,7 @@ use crate::list::capped::{Capped, SESSION_CAP};
 use crate::transcript::{LineParser, Provider, decode_line};
 use hangar_api::chat::{ChatEvent, ChatKind};
 
-type Stamp = (Option<SystemTime>, u64, Option<SystemTime>);
+pub type Stamp = (Option<SystemTime>, u64, Option<SystemTime>);
 const CACHED_EVENTS: usize = 200;
 
 #[derive(Clone)]
@@ -32,7 +32,7 @@ fn checked_stamp(path: &Path) -> std::io::Result<Stamp> {
     Ok((metadata.modified().ok(), metadata.len(), metadata.created().ok()))
 }
 
-fn stamp(path: &Path) -> Option<Stamp> { checked_stamp(path).ok() }
+pub(super) fn stamp(path: &Path) -> Option<Stamp> { checked_stamp(path).ok() }
 
 static HEADERS: LazyLock<Mutex<Capped<PathBuf, (Stamp, Header)>>> =
     LazyLock::new(|| Mutex::new(Capped::new(SESSION_CAP * 4)));
