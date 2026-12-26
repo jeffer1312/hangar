@@ -453,7 +453,7 @@ impl Hangar {
         if others.is_empty() { return Some(block); }
         let label = if m.others { t("fewer") } else { tr_shared("transcription_models_others", &[("n", &others.len().to_string())]) };
         let this = cx.entity().downgrade();
-        // Com a folga de 5 px do botão, o texto fica a 12 px da lista.
+        // O botão já tem folga própria, que se soma a esta.
         let block = block.child(div().mt(px(7.)).flex().child(Disclosure::new("transcription-models-others", m.others, label, false).flush()
             .on_change(move |open, cx| { let _ = this.update(cx, |this, cx| { this.server_config.models.others = open; cx.notify(); }); })));
         if !m.others { return Some(block); }
@@ -707,7 +707,7 @@ mod tests {
 
     #[test]
     fn the_longest_suggested_name_fits_in_both_layouts() {
-        // "Voxtral Mini Transcribe 3.1" na Geist média de 14 px; borda da caixa e vão de 14 px do `table_line`.
+        // "Voxtral Mini Transcribe 3.1" na fonte da linha. A conta desconta a borda da caixa e os vãos do `table_line`.
         let longest = 176.;
         let name = |width: f32, inset: f32, widths: &[Option<f32>]| width - 2. - 2. * inset - widths.iter().flatten().sum::<f32>() - 14. * (widths.len() - 1) as f32;
         assert!(super::models_narrow(482.) && name(482., super::NARROW_INSET, &super::NARROW_WIDTHS) >= longest, "a novidade com 500 px");

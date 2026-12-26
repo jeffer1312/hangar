@@ -282,7 +282,7 @@ export function ModelRow({ model, selected, running, failed, disabled, onPress }
       accessibilityLabel={`${model.name}, ${time}, ${price}`}
       style={({ pressed }) => [styles.row, { borderTopColor: c.border, backgroundColor: selected ? c.accentDim : pressed ? c.hover : 'transparent' }]}>
       <View style={styles.names}>
-        <Text numberOfLines={1} style={[styles.name, { color: c.text }]}>{model.name}</Text>
+        <Text style={[styles.name, { color: c.text }]}>{model.name}</Text>
         {model.id !== model.name ? <Text numberOfLines={1} style={[styles.small, { color: c.muted }]}>{model.id}</Text> : null}
       </View>
       <View style={styles.values}>
