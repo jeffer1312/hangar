@@ -63,7 +63,7 @@ vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '0.1.0' } }
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => {
   const values = new Map<string, string | number | boolean>();
-  return { getString: (key: string) => values.get(key), getNumber: (key: string) => values.get(key), getBoolean: (key: string) => values.get(key), set: (key: string, value: string | number | boolean) => values.set(key, value), remove: (key: string) => values.delete(key) };
+  return { getString: (key: string) => values.get(key), getNumber: (key: string) => values.get(key), getBoolean: (key: string) => values.get(key), set: (key: string, value: string | number | boolean) => values.set(key, value), remove: (key: string) => values.delete(key), getAllKeys: () => [...values.keys()] };
 } }));
 vi.mock('expo-blur', async () => { const { View } = await import('react-native'); return { BlurTargetView: View, BlurView: View }; });
 vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));

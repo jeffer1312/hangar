@@ -62,13 +62,14 @@ expect_no "novo: sem hook de git pull" "$S/out" 'sem .git|hook de atualização'
 expect_eq "novo: .env só do dono" "$(stat -c %a "$S/home/.hangar/config/.env")" 600
 
 # fnm_box <nome> [falha]: pacote sem Node, e o curl falso serve o instalador do fnm, que exige o unzip
-# como o de verdade. O fnm põe node e npm só em aliases/default/bin.
+# como o de verdade e recusa outra pasta ou a falta do --force-install (no Mac, ela pede o Homebrew). O fnm
+# põe node e npm só em aliases/default/bin.
 fnm_box() {
   pacote_sandbox "$1"
   rm -f "$B/node" "$B/npm"
   cat > "$S/fnm" <<'EOF'
 #!/bin/sh
-d="$HOME/.local/share/fnm/aliases/default/bin"
+d="$FNM_DIR/aliases/default/bin"
 mkdir -p "$d"
 printf '#!/bin/sh\necho v22.0.0\n' > "$d/node"; printf '#!/bin/sh\nexit 0\n' > "$d/npm"
 chmod +x "$d/node" "$d/npm"
@@ -78,7 +79,8 @@ EOF
     echo "echo 'fnm: causa real da falha'; exit 1" > "$S/fnm-install"
   else
     printf '%s\n' "command -v unzip >/dev/null || { echo 'Checking availability of unzip... Missing!'; exit 1; }" \
-      "mkdir -p \"\$HOME/.local/share/fnm\" && cp \"$S/fnm\" \"\$HOME/.local/share/fnm/fnm\"" > "$S/fnm-install"
+      '[ "$*" = "--install-dir $FNM_DIR --force-install" ] || { echo "argumentos inesperados: $*"; exit 1; }' \
+      "mkdir -p \"\$FNM_DIR\" && cp \"$S/fnm\" \"\$FNM_DIR/fnm\"" > "$S/fnm-install"
   fi
   fake curl "case \"\$*\" in *fnm.vercel.app*) cat \"$S/fnm-install\" ;; *) exit 22 ;; esac"
 }
@@ -90,6 +92,17 @@ run_install "$S/out" --app --tailscale=nao --sem-nativo; rc=$?
 expect_eq "fnm-path: sai 0" "$rc" 0
 expect_line "fnm-path: Node instalado" "$S/out" 'Node 20\+ instalado'
 expect_no "fnm-path: não diz que falta" "$S/out" 'Node 20\+ continua faltando'
+
+# --- Caso: quem já usa o fnm em outra pasta continua com ela (o fnm prefere a nova, se ela existir) ---
+for root in .fnm 'Library/Application Support/fnm'; do
+  fnm_box "fnm-existente-${root%%/*}"
+  fake unzip 'exit 0'
+  mkdir -p "$S/home/$root"
+  run_install "$S/out" --app --tailscale=nao --sem-nativo; rc=$?
+  expect_eq "fnm em $root: sai 0" "$rc" 0
+  [ -x "$S/home/$root/aliases/default/bin/node" ] && pass "fnm em $root: Node na pasta dela" || flunk "fnm em $root: Node na pasta dela" "$S/out"
+  [ -e "$S/home/.local/share/fnm" ] && flunk "fnm em $root: nenhuma pasta nova" || pass "fnm em $root: nenhuma pasta nova"
+done
 
 # --- Caso: sem unzip o instalador do fnm não roda: o unzip entra como dependência do sistema ---
 fnm_box sem-unzip

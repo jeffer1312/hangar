@@ -28,9 +28,13 @@ export interface TextVersion {
   onPick: (value: string) => void;
 }
 
-function AudioPill({ audio, numbered, active, disabled, onPlay, onStop, onRemove }: {
+export function AudioPill({ audio, numbered, active, disabled, card = false, onPlay, onStop, onRemove }: {
   audio: DictationAudio; numbered: boolean; active: boolean; disabled: boolean;
-  onPlay: (id: string) => void; onStop: (id: string) => void; onRemove: (id: string) => void;
+  /** Fundo de cartão, para aparecer sobre a bolha. */
+  card?: boolean;
+  onPlay: (id: string) => void; onStop: (id: string) => void;
+  /** Sem ele (mensagem enviada), a pílula só toca. */
+  onRemove?: (id: string) => void;
 }) {
   const { theme } = useUnistyles();
   const { player, status, carregado, fim, alternar, blocked } = useAudioClip({ uri: audio.uri, headers: audio.headers, disabled });
@@ -64,19 +68,19 @@ function AudioPill({ audio, numbered, active, disabled, onPlay, onStop, onRemove
       <Pressable onPress={() => { if (!status.playing) onPlay(audio.id); alternar(); }} disabled={blocked} accessibilityRole="button"
         accessibilityLabel={status.playing ? m.anexos_pausar({ nome: name }) : m.anexos_tocar({ nome: name })}
         accessibilityValue={text ? { text } : undefined} accessibilityState={{ disabled: blocked, selected: active }} style={styles.play}>
-        <View style={[styles.pill, active && { borderColor: theme.tokens.accent.base }]}>
+        <View style={[styles.pill, card && { backgroundColor: theme.tokens.bg.surface }, active && { borderColor: theme.tokens.accent.base }]}>
           {active ? <View style={[styles.progress, { width: `${played}%`, backgroundColor: withAlpha(theme.tokens.accent.base, 0.2) }]} /> : null}
           <Icon name={status.playing ? 'Pause' : 'Play'} size={13} color={theme.tokens.accent.base} filled={!status.playing} />
           {numbered ? <Text style={[styles.number, { color: theme.tokens.text.muted }]}>{audio.number}</Text> : null}
           <Text style={[styles.duration, { color: theme.tokens.text.primary }]}>{text}</Text>
-          <View style={styles.removeSlot} />
+          {onRemove ? <View style={styles.removeSlot} /> : null}
         </View>
       </Pressable>
       {/* Por cima da ponta da pílula, com alvo de 44 pt: o desenho dela é menor que isso. */}
-      <Pressable onPress={() => { player.pause(); onRemove(audio.id); }} disabled={disabled} accessibilityRole="button"
+      {onRemove ? <Pressable onPress={() => { player.pause(); onRemove(audio.id); }} disabled={disabled} accessibilityRole="button"
         accessibilityLabel={m.dictation_remove_audio_n({ n: audio.number })} accessibilityState={{ disabled }} style={styles.remove}>
         <Icon name="X" size={13} color={theme.tokens.text.secondary} />
-      </Pressable>
+      </Pressable> : null}
     </View>
   );
 }
