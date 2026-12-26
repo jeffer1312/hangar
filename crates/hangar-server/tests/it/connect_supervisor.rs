@@ -976,7 +976,7 @@ async fn leftover_is_killed_only_when_the_executable_is_ours() {
     wait_exe_ready(foreign_pid, &foreign_copy).await;
     std::fs::write(&pid_path, foreign_pid.to_string()).unwrap();
     kill_leftover(dir, "frpc").await.unwrap();
-    assert!(foreign.0.as_mut().unwrap().try_wait().unwrap().is_none(), "pid reaproveitado nunca morre");
+    assert_eq!(foreign.0.as_mut().unwrap().try_wait().unwrap(), None, "pid reaproveitado nunca morre");
     drop(foreign);
 
     let mut own = ChildGuard(Some(spawn_copy(&own_copy, &args)));
