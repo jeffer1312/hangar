@@ -153,6 +153,12 @@ test('repassa data e lastEventId ao listener e não manda timeout de teto', () =
   expect(mock.opts.timeout).toBeUndefined();
 });
 
+test('conecta sem a espera que a lib põe por padrão antes de cada conexão', () => {
+  const es = createEventSource('http://x/api/sessions/a/events?token=t', { withCredentials: false });
+  expect(ultimo!.opts.timeoutBeforeConnection).toBe(0);
+  es.close();
+});
+
 test.each(['plugin_ui', 'plugin_ui_delta'])('evento %s normaliza payload e rearma o watchdog', (type) => {
   vi.useFakeTimers();
   const es = createEventSource('http://x/api/sessions/a/events?token=t', { withCredentials: false });

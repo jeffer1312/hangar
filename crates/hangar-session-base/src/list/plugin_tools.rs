@@ -19,13 +19,13 @@ const SUFFIX: &str = " plugin through $.tool.register.";
 const TAIL: usize = 256;
 
 #[cfg(unix)]
-type Identity = (u64, u64);
+pub(crate) type Identity = (u64, u64);
 #[cfg(not(unix))]
-type Identity = Option<std::time::SystemTime>;
+pub(crate) type Identity = Option<std::time::SystemTime>;
 
 /// Quem é o arquivo, estável enquanto ele só cresce: volume e inode no Unix; a data de criação nos outros,
 /// porque a de modificação muda a cada linha acrescentada.
-fn identity(metadata: &Metadata) -> Identity {
+pub(crate) fn identity(metadata: &Metadata) -> Identity {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

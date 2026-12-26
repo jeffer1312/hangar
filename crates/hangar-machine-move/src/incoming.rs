@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures_util::future::BoxFuture;
 use hangar_archive_resume::portable;
-use hangar_session_open_policy::{AgentProvider, OpenError, Resolved, SessionOpenRequest, SessionSpec, Surface};
+use hangar_session_open_policy::{AgentProvider, OpenError, PermissionMode, Resolved, SessionOpenRequest, SessionSpec, Surface};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -331,10 +331,13 @@ async fn open_steps(host: &Arc<dyn Receiver>, home: &Path, id: &str) -> Result<V
 
     let native = matches!(manifest.conversation, Conversation::Native { .. });
     let cwd_text = cwd.to_string_lossy().into_owned();
+    // Sem modo gravado, a do OpenCode perguntava na origem: aqui ela não pode cair no padrão da máquina.
+    let permission = manifest.session.permission.clone()
+        .or_else(|| (record.plan.provider == AgentProvider::OpenCode).then(|| PermissionMode::Manual.name().to_owned()));
     let request = SessionOpenRequest {
         name: Some(name.clone()), cwd: cwd_text.clone(), provider: Some(record.plan.provider.name().into()),
         engine: manifest.session.engine.clone(), model: manifest.session.model.clone(), effort: manifest.session.effort.clone(),
-        permission_mode: manifest.session.permission.clone(), headless: Some(manifest.session.surface == Surface::Headless),
+        permission_mode: permission, headless: Some(manifest.session.surface == Surface::Headless),
         resume_existing: native, ..Default::default()
     };
     let (host2, i) = (host.clone(), id.to_owned());
