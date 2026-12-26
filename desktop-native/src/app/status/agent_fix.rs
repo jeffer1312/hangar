@@ -648,12 +648,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn stop_reports_the_agent_gone_and_never_signals_it_again() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("hangar-status-stop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let fake = dir.join("fake.sh");
-        std::fs::write(&fake, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fake = agent::tests::script(&dir, "fake.sh", "exec sleep 30");
         let (owner, _output) = agent::spawn(agent::Launch { program: fake, args: vec![], work: dir.join("work"), env: vec![], prompt: String::new() }).unwrap();
         let handle = Handle::default();
         lock(&handle).process = Some(owner.clone());

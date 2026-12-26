@@ -35,7 +35,8 @@ impl Fixture {
             state.accounts = AccountService::new(AccountEnvironment::from_pairs([
                 ("HOME", path.clone()), ("USERPROFILE", path), ("PATH", std::env::var("PATH").unwrap_or_default()),
             ]));
-            state.update_release_base = format!("http://{release}");
+            // O índice lido fica em cache pelo endereço, e a porta se repete entre testes: a pasta deste torna o endereço único.
+            state.update_release_base = format!("http://{release}/{}", home.path().file_name().unwrap().to_string_lossy());
         }).await;
         Self { home, base, tasks: vec![index_task, server] }
     }

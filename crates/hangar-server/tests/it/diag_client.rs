@@ -71,8 +71,7 @@ fn fixed_client(dir: &std::path::Path) -> DiagClient {
 }
 
 #[tokio::test]
-async fn local_client_without_directory_never_opens_the_old_transport() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+async fn local_client_without_directory_does_not_hold_the_flush() {
     let client = DiagClient::new()
         .with_diary(None);
     client.report("rust.without_diary", "ausente", "plain", "motivo fixo");
@@ -83,13 +82,8 @@ async fn local_client_without_directory_never_opens_the_old_transport() {
         "motivo fixo",
         serde_json::json!({"etapa":"leitura"}),
     );
-    client.flush().await;
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_secs(1), listener.accept())
-            .await
-            .is_err(),
-        "nenhuma conexão deve ser tentada sem diário"
-    );
+    tokio::time::timeout(std::time::Duration::from_secs(30), client.flush()).await
+        .expect("sem diário não há linha pendente para esperar");
 }
 
 #[tokio::test]

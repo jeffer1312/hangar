@@ -666,8 +666,7 @@ fn migrate_front_commands_move_the_unit_aside_and_back() {
     let home = tempfile::tempdir().unwrap();
     let bin = home.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("systemctl"), format!("#!/bin/sh\necho \"$*\" >> '{}/calls'\n", home.path().display())).unwrap();
-    sh(&bin, "chmod +x systemctl");
+    crate::write_test_executable(&bin.join("systemctl"), format!("#!/bin/sh\necho \"$*\" >> '{}/calls'\n", home.path().display()));
     let unit = home.path().join(".config/systemd/user/hangar-frontend.service");
     std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
     std::fs::write(&unit, "[Service]\nExecStart=npm run preview\n").unwrap();

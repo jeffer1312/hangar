@@ -75,15 +75,13 @@ async fn apply_reserves_while_reading_and_caps_streamed_bodies() {
 #[cfg(unix)]
 #[test]
 fn application_resolves_all_portable_command_programs() {
-    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     for name in ["claude", "codex"]
         .into_iter()
         .chain(super::super::paths::PROGRAMS)
     {
         let path = home.path().join(name);
-        std::fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::write_test_executable(&path, b"#!/bin/sh\nexit 0\n");
     }
     let env = AccountEnvironment::from_map(
         [
