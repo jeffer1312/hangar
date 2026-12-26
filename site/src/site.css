@@ -165,7 +165,6 @@ main>.hero{padding:0;height:168svh}
 .floor li:nth-child(even) .slot{width:min(100%,clamp(54px,6vw,98px))}
 .floor li::before{content:"";grid-row:2;width:calc(100% + 16px);height:1px;background:var(--line-2)}
 .floor .slot{grid-row:1;align-self:end}
-.floor li::after{content:"";position:absolute;left:0;top:0;width:min(100%,clamp(62px,7.4vw,122px));height:100%;pointer-events:none;background:radial-gradient(60% 22px at 50% var(--fy,50%),currentColor,transparent);opacity:0}
 .floor strong{grid-row:3;margin-top:20px;font-size:clamp(17px,1.45vw,22px);font-weight:600;letter-spacing:-.02em;color:var(--ink)}
 .floor code{grid-row:4;margin-top:4px;font-size:15px;color:var(--faint)}
 .js .floor :is(strong,code){opacity:0;transform:translateY(-8px);transition:opacity .35s,transform .6s var(--pop)}

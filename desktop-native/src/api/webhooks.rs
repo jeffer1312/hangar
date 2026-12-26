@@ -10,21 +10,15 @@ pub struct WebhooksStatus {
     #[serde(default)]
     pub connect_linked: bool,
     #[serde(default)]
-    pub connect_running: bool,
-    #[serde(default)]
     pub connect_enabled: bool,
     #[serde(default)]
     pub hook_host: Option<String>,
     #[serde(default)]
     pub hook_published: bool,
     #[serde(default)]
-    pub hook_reached: bool,
-    #[serde(default)]
     pub listener_open: bool,
     #[serde(default)]
     pub listener_error: Option<String>,
-    #[serde(default)]
-    pub connect_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -41,25 +35,11 @@ pub struct WebhookBridge {
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]
-    pub allowed_methods: Vec<String>,
-    #[serde(default)]
-    pub rate_limit_per_min: Option<u32>,
-    #[serde(default)]
-    pub max_body_bytes: usize,
-    #[serde(default)]
-    pub allowed_ips: Vec<String>,
-    #[serde(default)]
     pub url: Option<String>,
     #[serde(default)]
     pub request_count: u64,
     #[serde(default)]
     pub last_status: Option<u16>,
-    #[serde(default)]
-    pub last_request_at_ms: Option<u64>,
-    #[serde(default)]
-    pub created_at: u64,
-    #[serde(default)]
-    pub updated_at: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -70,8 +50,6 @@ pub struct CapturedWebhookRequest {
     pub received_at_ms: u64,
     pub method: String,
     pub subpath: String,
-    #[serde(default)]
-    pub query: Option<String>,
     pub target_url: String,
     #[serde(default)]
     pub source_ip: Option<String>,
@@ -83,8 +61,6 @@ pub struct CapturedWebhookRequest {
     pub duration_ms: u64,
     #[serde(default)]
     pub is_replay: bool,
-    #[serde(default)]
-    pub replay_of: Option<String>,
     #[serde(default)]
     pub request_headers: Vec<(String, String)>,
     #[serde(default)]
@@ -100,11 +76,7 @@ pub struct CapturedWebhookRequest {
     #[serde(default)]
     pub response_body: String,
     #[serde(default)]
-    pub response_body_is_binary: bool,
-    #[serde(default)]
     pub response_body_truncated: bool,
-    #[serde(default)]
-    pub response_size: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

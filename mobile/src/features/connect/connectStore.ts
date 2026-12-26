@@ -4,7 +4,7 @@ import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { accountEmail, addMachine, approveAccountDevice, changeAccountPassword, changeEmail as changeAccountEmail, confirmEmail as confirmAccountEmail,
   confirmPasswordReset, CONNECT_SERVICE_URL, deleteAccount as deleteServiceAccount, deviceStatus, endAccountSessions, installCode, listAccountDevices, listMachines, lookupName,
-  intlLocale, normalizeGuestUser, registerDevice, registrarDiag, removeAccountMachine, requestPasswordReset, revokeAccountDevice, signIn, signInAnywhere as signInByName, signUp,
+  intlLocale, normalizeGuestUser, registerDevice, registrarDiag, removeAccountMachine, requestPasswordReset, revokeAccountDevice, signInAnywhere as signInByName, signUp,
   upgradeToDevice } from '@hangar/core';
 import type { AccountDevice, AccountDeviceKey, AccountDeviceStatus, AccountEmail, AccountSession, ConnectMachine, Server } from '@hangar/core';
 import { validInstallField, vouchAccountDevice } from '../machines/api';
@@ -48,7 +48,6 @@ export interface ConnectState {
   /** Serviço sem as rotas de e-mail (404): a tela não mostra e-mail nem aviso. */
   emailSupported: boolean;
   load(): Promise<void>;
-  signIn(name: string, password: string): Promise<void>;
   /** Cria a conta sem abri-la: a etapa do código vem antes, e `adoptAccount` segue o fluxo do login. */
   signUp(name: string, password: string, email: string): Promise<ConnectAccount>;
   adoptAccount(account: ConnectAccount): Promise<void>;
@@ -132,7 +131,6 @@ function failure(error: unknown, step: Step): string {
   if ((step === 'email' || step === 'reset') && status === 404) return m.connect_email_unavailable();
   if (step === 'reset' && status === 422) return m.connect_password_help();
   if (status === 422) return m.connect_account_rules();
-  if (step === 'signin' && status === 401) return m.connect_error_login();
   if (step === 'signin' && status === 403) return m.connect_error_inactive();
   if (step === 'signup' && status === 409) return m.connect_error_name_taken();
   if (step === 'password' && status === 401) return m.connect_error_wrong_password();
@@ -487,10 +485,6 @@ export const useConnect = create<ConnectState>((set, get) => {
         registrarDiag({ evento: 'connect.conta_ilegivel', nivel: 'aviso', codigo: 'connect_account_unreadable' });
         set({ ready: true, notice: m.connect_error_vault() });
       }
-    },
-    async signIn(rawName, password) {
-      const account = await accountSession('signin', rawName, (name) => signIn(CONNECT_SERVICE_URL, name, password));
-      await adopt(account, account.name);
     },
     signUp: (rawName, password, email) => accountSession('signup', rawName, (name) => signUp(CONNECT_SERVICE_URL, name, password, email.trim())),
     adoptAccount: (account) => adopt(account, account.name),

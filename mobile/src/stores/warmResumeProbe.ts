@@ -1,7 +1,7 @@
 /**
  * Corrida especulativa para sondas HTTP na volta do segundo plano (warm resume).
  * Se o socket HTTP/1.1 keep-alive reaproveitado ficou meio aberto (blackholed), uma segunda sonda
- * com `Connection: close` entra em paralelo após `staggerMs` (ou na hora se a primeira cair), sem
+ * com `Connection: close` entra em paralelo após `WARM_RESUME_STAGGER_MS` (ou na hora se a primeira cair), sem
  * derrubar links celulares lentos que ainda respondam pela primeira tentativa.
  */
 export const WARM_RESUME_STAGGER_MS = 600;
@@ -12,7 +12,6 @@ const FRESH_SOCKET_HEADERS: Record<string, string> = {
 };
 
 export interface WarmProbeAttempt {
-  freshSocket: boolean;
   signal: AbortSignal;
   headers?: Record<string, string>;
 }
@@ -20,7 +19,6 @@ export interface WarmProbeAttempt {
 export interface WarmProbeOptions<T> {
   run: (attempt: WarmProbeAttempt) => Promise<T>;
   signal: AbortSignal;
-  staggerMs?: number;
 }
 
 function makeAbortError(reason: unknown): Error {
@@ -31,7 +29,7 @@ function makeAbortError(reason: unknown): Error {
 }
 
 export function raceWarmProbe<T>(options: WarmProbeOptions<T>): Promise<T> {
-  const { run, signal, staggerMs = WARM_RESUME_STAGGER_MS } = options;
+  const { run, signal } = options;
 
   return new Promise<T>((resolve, reject) => {
     const firstCtrl = new AbortController();
@@ -81,7 +79,7 @@ export function raceWarmProbe<T>(options: WarmProbeOptions<T>): Promise<T> {
       }
       let p: Promise<T>;
       try {
-        p = run({ freshSocket: true, signal: secondCtrl.signal, headers: { ...FRESH_SOCKET_HEADERS } });
+        p = run({ signal: secondCtrl.signal, headers: { ...FRESH_SOCKET_HEADERS } });
       } catch (error) {
         p = Promise.reject(error);
       }
@@ -102,11 +100,11 @@ export function raceWarmProbe<T>(options: WarmProbeOptions<T>): Promise<T> {
     }
 
     signal.addEventListener('abort', onOuterAbort, { once: true });
-    timer = setTimeout(startSecond, staggerMs);
+    timer = setTimeout(startSecond, WARM_RESUME_STAGGER_MS);
 
     let firstPromise: Promise<T>;
     try {
-      firstPromise = run({ freshSocket: false, signal: firstCtrl.signal });
+      firstPromise = run({ signal: firstCtrl.signal });
     } catch (error) {
       firstPromise = Promise.reject(error);
     }

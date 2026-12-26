@@ -53,7 +53,6 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
     if (!ready || servidorSumiu) return;
     api.retain();
     return () => api.release();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, servidorSumiu, serverId, sessionName]);
 
   // abrir direto via ?path= (citação na conversa) — espera a lista de servidores carregar (cold deep-link)
@@ -61,7 +60,6 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
     if (!ready || servidorSumiu || !pathParam) return;
     void api.abrirCitado(pathParam);
     setAba('arquivo');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, pathParam, serverId, sessionName, servidorSumiu]);
 
   // quando seleciona arquivo, vai para aba arquivo

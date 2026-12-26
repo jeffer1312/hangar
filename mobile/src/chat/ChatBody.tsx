@@ -63,12 +63,11 @@ const NO_SUBAGENTS: readonly SubagentRun[] = [];
 
 // A prévia e o trabalho ao vivo mudam a cada token: assinados aqui, re-renderizam só a lista,
 // não a tela com o Composer e o cabeçalho.
-type LiveListProps = Omit<ComponentProps<typeof MessageList>, 'preview' | 'previewMd' | 'previewFull' | 'pensamento' | 'ferramenta' | 'livePages' | 'visualPairs' | 'messageRail' | 'hasOlder'>
+type LiveListProps = Omit<ComponentProps<typeof MessageList>, 'preview' | 'previewMd' | 'pensamento' | 'ferramenta' | 'livePages' | 'visualPairs' | 'messageRail' | 'hasOlder'>
   & { chat: ReturnType<typeof chatStore> };
 function LiveMessageList({ chat, ...rest }: LiveListProps) {
   const preview = chat.use((s) => s.preview);
   const previewMd = chat.use((s) => s.previewMd);
-  const previewFull = chat.use((s) => s.previewFull);
   const pensamento = chat.use((s) => s.pensamento);
   const ferramenta = chat.use((s) => s.ferramenta);
   const hasOlder = chat.use((s) => !s.loading && !s.olderDone);
@@ -86,7 +85,7 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
     const kept = pairs.filter((p) => !hidden.has(p.id));
     return kept.length ? kept : NO_VISUAL_PAIRS;
   }, [visual.listing?.pairs, visual.dismissed]);
-  return <WorkDetailContext.Provider value={work}><MessageList {...rest} preview={preview} previewMd={previewMd} previewFull={previewFull} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages}
+  return <WorkDetailContext.Provider value={work}><MessageList {...rest} preview={preview} previewMd={previewMd} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages}
     visualPairs={visiblePairs} messageRail hasOlder={hasOlder} coordinationEnabled /></WorkDetailContext.Provider>;
 }
 const MemoChatHeader = memo(ChatHeader);
@@ -179,7 +178,6 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       // Conversa de fora usa a entrada do par como ativa; ao sair, a ativa volta a ser máquina própria.
       useServers.getState().ensureOwnActive();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, serverId, name]);
   useEffect(() => {
     if (!ready || existe) return;
@@ -188,7 +186,6 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       chat.release();
       retido.current = false;
     } // solta o SSE: senão ele reconecta contra o ativo NOVO (final-r2, reg. 1)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, existe]);
 
   const { events, eventsRevision } = chat.use(useShallow((s) => ({ events: s.events, eventsRevision: s.eventsRevision })));
@@ -562,7 +559,6 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         stopEmVoo.current = null;
         setStopVivo(null);
       });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rota, name, chat, serverId]);
   const isOpenCode = currentSession?.provider === 'opencode';
   // O chat do OpenCode é sempre pelo servidor, e o estado dele diz `headless` mesmo com o terminal aberto: quem sabe do
@@ -577,9 +573,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   useEffect(() => {
     if (servidorSumiu) return;
     return useLiveVoice.getState().registerChat({ serverId, name,
-      terminal: !!currentSession && !orq && !semTerminal && !soLeitura && !dead && !codexPreThread,
-      controls: !orq && !soLeitura && !dead && !codexPreThread && fetchedSession !== null });
-  }, [serverId, name, servidorSumiu, currentSession, orq, semTerminal, soLeitura, dead, codexPreThread, fetchedSession]);
+      terminal: !!currentSession && !orq && !semTerminal && !soLeitura && !dead && !codexPreThread });
+  }, [serverId, name, servidorSumiu, currentSession, orq, semTerminal, soLeitura, dead, codexPreThread]);
   const [recarregando, setRecarregando] = useState(false);
   const recarregarBloqueado = stateEvent?.state !== 'idle' || recarregando;
   const recarregar = () => {

@@ -1287,15 +1287,6 @@ impl Hangar {
             .or_else(|| self.assistant.cards_inbox.items.ok()?.iter().map(|item| &item.card).find(|c| c.id == id))
     }
 
-    /// A ação principal do cartão: Iniciar na tarefa, Aprovar na ação.
-    fn assistant_card_go(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(card) = self.assistant_card(id) else { return };
-        match card.body {
-            CardBody::Task { .. } => self.suggestion_go(id, window, cx),
-            CardBody::Action { .. } => self.assistant_card_action(id.to_owned(), "approve", cx),
-        }
-    }
-
     /// A sessão do Iniciar nasceu: só agora o cartão vira `started` (cancelar o diálogo não marca nada), e guarda o nome
     /// dela para o "Abrir sessão" do cartão.
     pub(super) fn assistant_task_started(&mut self, server: &str, card: String, session: Option<String>, cx: &mut Context<Self>) {
@@ -1704,7 +1695,7 @@ impl Hangar {
         let (hide, go_id) = (card.id.clone(), card.id.clone());
         card_view(card, busy, error, |hide_button, go| [
             hide_button.on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(hide.clone(), "hide", cx))),
-            go.on_click(cx.listener(move |this, _, window, cx| this.assistant_card_go(&go_id, window, cx))),
+            go.on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(go_id.clone(), "approve", cx))),
         ])
     }
 }

@@ -330,24 +330,24 @@ def build():
                            claude_permission_mode="manual"),
             "events": [msg("user_msg", "u1", "Planeje a troca do parser."), msg("assistant_msg", "a1", "Escrevi o plano no arquivo.")],
             "stats": {"turns": 4, "steps": 19, "in_tok": 812000, "out_tok": 9400, "llm_ms": 48200, "tool_ms": 12900, "tok_s": 61, "cache_pct": 93, "ttft_ms": 2100},
-            "modes": [], "model": "Opus 5.5",
+            "modes": [],
         },
         "p5-tools": {
             "info": info("p5-tools", "claude", git_added=5, git_removed=2, git_dirty=2, branch="main"),
             "state": state("idle", status_line="🤖 Opus5.5·1M (high✦) │ 📁 hangar [main*] │ 💬 8k/600 110k/1M │ 💵 $1.23", claude_permission_mode="manual"),
-            "events": TOOLS_EVENTS, "stats": None, "modes": [], "model": "Opus 5.5",
+            "events": TOOLS_EVENTS, "stats": None, "modes": [],
         },
         "p5-long": {
             "info": info("p5-long", "claude", branch="main"),
             "state": state("idle", status_line="🤖 Opus5.5·1M (high✦) │ 📁 hangar [main] │ 💬 8k/600 610k/1M │ 💵 $9.80", claude_permission_mode="manual"),
-            "events": long_events(), "stats": None, "modes": [], "model": "Opus 5.5",
+            "events": long_events(), "stats": None, "modes": [],
         },
         "p5-headless": {
             "info": info("p5-headless", "claude", headless=True, git_added=0, git_removed=0, git_dirty=0, branch="feature/x"),
             "state": state("idle", status_line="🤖 Sonnet5 (medium) │ 💬 3k/400 178k/200k │ 💵 $0.81",
                            claude_permission_mode="plan", claude_previous_non_plan="acceptEdits", recarregar_motivo="config"),
             "events": [msg("user_msg", "h1", "Proponha um plano."), msg("assistant_msg", "h2", PLAN)],
-            "stats": None, "modes": ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"], "model": "Sonnet 5",
+            "stats": None, "modes": ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"],
         },
         "p5-codex": {
             # Duas perguntas assíncronas do Codex pendentes: a aba mostra "? 2".
@@ -1171,7 +1171,6 @@ class Handler(BaseHTTPRequestHandler):
         if action == "model-effort":
             if body.get("model"):
                 name = {"opus": "Opus 5.5", "sonnet": "Sonnet 5", "haiku": "Haiku 4.5"}[body["model"]]
-                s["model"] = name
                 # A linha de status alcança a troca um pouco depois, como no pane real.
                 later(2.0, lambda: st.update(status_line=re.sub(r"🤖 [^(│]+", "🤖 " + name.replace(" ", "") + " ", st["status_line"], count=1)))
             if body.get("effort"):

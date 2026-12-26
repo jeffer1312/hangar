@@ -163,7 +163,6 @@ fn the_sent_list_follows_the_conversation_across_accounts() {
 #[cfg(unix)]
 mod multiplexer {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// `tmux` falso: anota cada chamada numa linha e responde `list-panes`, `list-sessions` e `show-environment`.
     fn stub(root: &Path, ctx: &mut Context, panes: &str, environment: Option<&str>) {
@@ -174,11 +173,13 @@ mod multiplexer {
             fs::write(stubs.join("env.out"), environment).unwrap();
         }
         let script = stubs.join("tmux");
-        fs::write(&script, concat!(
+        // Escrito por outro processo: um filho de outro teste herdaria o arquivo aberto, e executá-lo daria ETXTBSY.
+        let source = stubs.join("tmux.source");
+        fs::write(&source, concat!(
             "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s|' \"$@\" >> \"$d/tmux.argv\"\necho >> \"$d/tmux.argv\"\n",
             "case \"$1\" in list-panes) cat \"$d/panes.out\";; list-sessions) cat \"$d/sessions.out\";; show-environment) cat \"$d/env.out\";; esac\n",
         )).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(std::process::Command::new("install").args(["-m", "755"]).arg(&source).arg(&script).status().unwrap().success());
         ctx.vars.insert("PATH".into(), format!("{}:/usr/bin:/bin", stubs.display()));
     }
 

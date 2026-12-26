@@ -60,7 +60,7 @@ export function PendingPlan({ plan, path, options, interactionId, question, onSe
         <View style={styles.footer}>
           {path ? <Text style={styles.path} selectable numberOfLines={1}>{path}</Text> : null}
           {choices ? (
-            <OptionButtons embedded planReview question={question ?? ''} options={options!} interactionId={interactionId}
+            <OptionButtons planReview question={question ?? ''} options={options!} interactionId={interactionId}
                            onSelect={onSelect!} onCancel={onCancel!} />
           ) : null}
         </View>

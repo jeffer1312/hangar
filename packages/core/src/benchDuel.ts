@@ -16,7 +16,7 @@ export interface BenchDuelMatch { id: string; ask: string; a: string; b: string;
 export interface BenchDuelFailure { ask: string; reason: string }
 export interface BenchDuelCompetitor { id: string; name: string; harness: string; engine: string | null; model: string; effort: string | null }
 export interface BenchDuelResult {
-  competitor: BenchDuelCompetitor; position: number; wins: number; ties: number; losses: number; points: number;
+  competitor: BenchDuelCompetitor; position: number; wins: number; ties: number; losses: number;
   agent_s: number | null; usd: number | null; usd_partial: boolean;
   pages: { ask: string; page: string }[]; failed: BenchDuelFailure[];
   /** A página que representa o agente no cartão; `null` quando nenhuma dele ficou pronta. */
@@ -53,7 +53,7 @@ function result(o: Record<string, unknown>): BenchDuelResult {
   const pages = list(o.pages, (p) => ({ ask: str(p.ask), page: str(p.page) })).filter((p) => p.page);
   return {
     competitor: readDuelCompetitor(o.competitor),
-    position: Math.max(1, count(o.position)), wins: count(o.wins), ties: count(o.ties), losses: count(o.losses), points: num(o.points) ?? 0,
+    position: Math.max(1, count(o.position)), wins: count(o.wins), ties: count(o.ties), losses: count(o.losses),
     // Zero é a soma de nada medido.
     agent_s: num(o.agent_s) || null, usd: num(o.usd), usd_partial: o.usd_partial === true, pages,
     failed: list(o.failed, (f) => ({ ask: str(f.ask), reason: str(f.reason) })), thumb: str(o.thumb) || pages[0]?.page || null,

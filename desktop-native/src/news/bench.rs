@@ -31,7 +31,7 @@ fn run(done: u32) -> RunSummary {
 
 /// Empate com notas próximas, e um deles custando menos da metade por caso.
 fn verdict() -> Verdict {
-    Verdict { kind: VerdictKind::Tie, a: "a".into(), b: "b".into(), mean_a: 82., mean_b: 79., diff: 3., margin: 8., n_paired: 12, differ: 3,
+    Verdict { kind: VerdictKind::Tie, a: "a".into(), b: "b".into(), mean_a: 82., mean_b: 79., diff: 3., n_paired: 12, differ: 3,
         graded_a: 12, total_a: 12, graded_b: 12, total_b: 12, cost_a: Some(10.8), cost_b: Some(4.8), ..Default::default() }
 }
 

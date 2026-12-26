@@ -165,40 +165,40 @@ export default async function (pi: ExtensionAPI) {
         assert.ok(bridge.sync().agents.skipped.some(entry => entry.includes("extra/dup.md") && entry.includes("já usado")));
         assert.equal(fs.readdirSync(agents).filter(file => parse(fs.readFileSync(path.join(agents, file), "utf8")).frontmatter.name === "fixture-reviewer").length, 1);
       } else if (scenario === "conversion") {
-        const converted = module.convertAgent("\ufeff" + agent("fixture-reviewer", "effort: high\n").replaceAll("\n", "\r\n"), {}, "omp", parse);
+        const converted = module.convertParsedAgent(parse("\ufeff" + agent("fixture-reviewer", "effort: high\n").replaceAll("\n", "\r\n")), {}, "omp");
         assert.ok(converted);
         const fm = parse(converted.content).frontmatter;
         assert.deepEqual(fm.tools, ["read", "glob", "task", "mcp__fixture__lookup"]);
         assert.equal(fm.model, undefined);
         assert.equal(fm.thinking, "high");
         assert.equal(fm.description, "Revisão: fixture sintética");
-        const alias = module.convertAgent(agent("alias").replace("model: opus", "model: fable"), {}, "omp", parse);
+        const alias = module.convertParsedAgent(parse(agent("alias").replace("model: opus", "model: fable")), {}, "omp");
         assert.ok(alias);
         assert.equal(parse(alias.content).frontmatter.model, undefined);
-        assert.equal(module.convertAgent(agent("MaIn"), {}, "omp", parse), null);
-        assert.equal(module.convertAgent(agent("sub"), {}, "omp", parse), null);
+        assert.equal(module.convertParsedAgent(parse(agent("MaIn")), {}, "omp"), null);
+        assert.equal(module.convertParsedAgent(parse(agent("sub")), {}, "omp"), null);
         for (const harness of ["omp", "pi"] as const) {
-          const restricted = module.convertAgent(agent("restricted", "disallowedTools: [Task]\n"), {}, harness, parse);
+          const restricted = module.convertParsedAgent(parse(agent("restricted", "disallowedTools: [Task]\n")), {}, harness);
           assert.ok(restricted);
           assert.deepEqual(parse(restricted.content).frontmatter.tools, harness === "omp"
             ? ["read", "glob", "mcp__fixture__lookup"] : "read, find, fixture_lookup");
           const inherited = agent("inherited", "disallowedTools: [Write]\n").replace("tools: [Read, Glob, Task, mcp__fixture__lookup]\n", "");
-          assert.equal(module.convertAgent(inherited, {}, harness, parse), null);
-          assert.equal(module.convertAgent(agent("denied", "disallowedTools: [Read, Glob, Task, mcp__fixture__lookup]\n"), {}, harness, parse), null);
-          assert.equal(module.convertAgent(agent("pattern", "disallowedTools: ['mcp__*']\n"), {}, harness, parse), null);
+          assert.equal(module.convertParsedAgent(parse(inherited), {}, harness), null);
+          assert.equal(module.convertParsedAgent(parse(agent("denied", "disallowedTools: [Read, Glob, Task, mcp__fixture__lookup]\n")), {}, harness), null);
+          assert.equal(module.convertParsedAgent(parse(agent("pattern", "disallowedTools: ['mcp__*']\n")), {}, harness), null);
         }
-        const mapped = module.convertAgent(agent("mapped"), { agents: { modelMap: { opus: "fixture/model" } } }, "omp", parse);
+        const mapped = module.convertParsedAgent(parse(agent("mapped")), { agents: { modelMap: { opus: "fixture/model" } } }, "omp");
         assert.ok(mapped);
         assert.equal(parse(mapped.content).frontmatter.model, "fixture/model");
-        assert.equal(module.convertAgent(agent("denied").replace("[Read, Glob, Task, mcp__fixture__lookup]", "[UnknownTool]"), {}, "omp", parse), null);
-        assert.equal(module.convertAgent(agent("empty").replace("[Read, Glob, Task, mcp__fixture__lookup]", "[]"), {}, "omp", parse), null);
-        assert.equal(module.convertAgent("---\nname: [broken\n---\nbody", {}, "omp", parse), null);
-        assert.equal(module.convertAgent("---\n- invalid\n---\nbody", {}, "omp", parse), null);
-        assert.equal(module.convertAgent(agent("../../escape"), {}, "omp", parse), null);
-        const piAgent = module.convertAgent(agent("pi-agent"), {}, "pi", parse);
+        assert.equal(module.convertParsedAgent(parse(agent("denied").replace("[Read, Glob, Task, mcp__fixture__lookup]", "[UnknownTool]")), {}, "omp"), null);
+        assert.equal(module.convertParsedAgent(parse(agent("empty").replace("[Read, Glob, Task, mcp__fixture__lookup]", "[]")), {}, "omp"), null);
+        assert.throws(() => parse("---\nname: [broken\n---\nbody"));
+        assert.throws(() => parse("---\n- invalid\n---\nbody"));
+        assert.equal(module.convertParsedAgent(parse(agent("../../escape")), {}, "omp"), null);
+        const piAgent = module.convertParsedAgent(parse(agent("pi-agent")), {}, "pi");
         assert.ok(piAgent);
         assert.equal(parse(piAgent.content).frontmatter.tools, "read, find, subagent, fixture_lookup");
-        const command = module.convertCommand("---\ndescription: 'Revisão: prompt'\n---\nUse $ARGUMENTS e $1.", "fixture.md", {}, parse);
+        const command = module.convertParsedCommand(parse("---\ndescription: 'Revisão: prompt'\n---\nUse $ARGUMENTS e $1."), "fixture.md", {});
         assert.ok(command);
         assert.equal(parse(command.content).body.trim(), "Use $ARGUMENTS e $1.");
       } else if (scenario === "ownership") {

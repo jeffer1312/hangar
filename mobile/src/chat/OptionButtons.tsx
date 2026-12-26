@@ -23,8 +23,6 @@ interface Props {
   onSubmit?: (interactionId: string | null | undefined) => void | Promise<void>;
   /** Diálogo de aprovação do plano: rótulos curtos (como o nativo) e "o que mudar" abre um campo. */
   planReview?: boolean;
-  /** Dentro de outro cartão (o do plano): sem moldura própria e sem repetir a pergunta. */
-  embedded?: boolean;
 }
 
 // MÚLTIPLA ESCOLHA: o TUI desenha a caixinha antes do rótulo ("[ ] Alfa", "[✔] Alfa"), e só por ela
@@ -33,7 +31,7 @@ export function OptionButtons(props: Props) {
   return <OptionButtonsContent key={props.interactionId} {...props} />;
 }
 
-function OptionButtonsContent({ question, options, interactionId, onSelect, onCancel, onSubmit, planReview = false, embedded = false }: Props) {
+function OptionButtonsContent({ question, options, interactionId, onSelect, onCancel, onSubmit, planReview = false }: Props) {
   const { theme } = useUnistyles();
   const permission = !planReview && isPermission(options);
   const kinds = options.map((o) => kindOf(o));
@@ -76,14 +74,14 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
   }
 
   return (
-    <View style={embedded ? styles.embedded : [styles.wrap, { backgroundColor: superficie(theme, 0.8), borderColor: askColor }]}>
+    <View style={[styles.wrap, { backgroundColor: superficie(theme, 0.8), borderColor: askColor }]}>
       {permission ? (
         <View style={[styles.permChip, { backgroundColor: theme.tokens.accent.dim }]}>
           <Icon name="ShieldAlert" size={13} color={theme.tokens.accent.base} />
           <Text style={[styles.permTxt, { color: theme.tokens.accent.base }]}>{semEmoji(m.permissao_pedido())}</Text>
         </View>
       ) : null}
-      {embedded ? null : <QuestionText onLinkError={setError} codeStyle={[styles.qCode, { backgroundColor: superficie(theme, 0.8), color: theme.tokens.text.primary }]} style={[styles.question, { color: theme.tokens.text.primary }]}>{question}</QuestionText>}
+      <QuestionText onLinkError={setError} codeStyle={[styles.qCode, { backgroundColor: superficie(theme, 0.8), color: theme.tokens.text.primary }]} style={[styles.question, { color: theme.tokens.text.primary }]}>{question}</QuestionText>
       <View style={styles.list}>
         {options.map((opt, i) => {
           const kind = kinds[i];
@@ -160,7 +158,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
           onPress={() => void run(onCancel)}
           disabled={busy}
           accessibilityState={{ disabled: busy, busy }}
-          style={[styles.btn, styles.btnCancel, { borderColor: theme.tokens.status.error }]}
+          style={[styles.btn, { borderColor: theme.tokens.status.error }]}
           accessibilityRole="button"
         >
           <Text style={[styles.num, { color: theme.tokens.status.error }]}>✕</Text>
@@ -178,9 +176,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.base.space[3],
     borderWidth: 1,
     borderRadius: theme.base.radius.md,
-  },
-  embedded: {
-    gap: theme.base.space[2],
   },
   permChip: {
     alignSelf: 'flex-start',
@@ -217,9 +212,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.base.space[3],
     borderWidth: 1,
     borderRadius: theme.base.radius.lg,
-  },
-  btnCancel: {
-    borderColor: theme.tokens.status.error,
   },
   num: {
     fontFamily: theme.base.fontMono,

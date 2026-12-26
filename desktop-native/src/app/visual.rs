@@ -696,7 +696,6 @@ mod tests {
         let seq = panel.read.start();
         panel.read.finish(seq, Ok(Some(Listing {
             enabled: true,
-            session: None,
             pairs: vec![pair("p2", 250_000), pair("p1", 150_000)],
         })));
         panel.reads = 1;
@@ -724,7 +723,7 @@ mod tests {
         let mut panel = Panel::default();
         panel.owner = Some(("srv".into(), "sess".into()));
         let seq = panel.read.start();
-        panel.read.finish(seq, Ok(Some(Listing { enabled: true, session: None, pairs: vec![pair("p1", 150_000)] })));
+        panel.read.finish(seq, Ok(Some(Listing { enabled: true, pairs: vec![pair("p1", 150_000)] })));
         panel.reads = 1;
         let events = vec![event("user_msg", 100.), event("assistant_msg", 101.)];
         let items = vec![Item::Event(0), Item::Event(1)];
@@ -737,7 +736,6 @@ mod tests {
         let seq = panel.read.start();
         panel.read.finish(seq, Ok(Some(Listing {
             enabled: true,
-            session: None,
             pairs: vec![pair("p2", 160_000), pair("p1", 150_000)],
         })));
         panel.reads = 2;
@@ -750,7 +748,7 @@ mod tests {
         let mut panel = Panel::default();
         panel.owner = Some(("srv".into(), "old".into()));
         let seq = panel.read.start();
-        panel.read.finish(seq, Ok(Some(Listing { enabled: true, session: None, pairs: vec![pair("p1", 150_000)] })));
+        panel.read.finish(seq, Ok(Some(Listing { enabled: true, pairs: vec![pair("p1", 150_000)] })));
         panel.reads = 1;
         let events = vec![event("user_msg", 100.), event("assistant_msg", 101.)];
         let items = vec![Item::Event(0), Item::Event(1)];

@@ -1516,7 +1516,6 @@ mod tests {
         updater.channel_blocked = None;
         assert_eq!(updater.plan().server, ServerStep::Update);
         updater.channel_blocked = Some(local.identity());
-        updater.channel_blocked = Some(local.identity());
         updater.server_api = Some(1);
         assert!(!updater.plan().app, "servidor preso pelo canal não recebe app que exige mais que ele");
         updater.server_api = Some(2);
@@ -1851,17 +1850,16 @@ mod tests {
 
     #[test]
     fn follow_reads_each_outcome() {
-        let state = |v: Value| v;
-        assert_eq!(follow(&state(serde_json::json!({"fase": "rodando", "passo": 4, "total": 5, "texto": "deps"})), false, Some("t0")),
+        assert_eq!(follow(&serde_json::json!({"fase": "rodando", "passo": 4, "total": 5, "texto": "deps"}), false, Some("t0")),
             Follow::Running { step: 4, total: 5, text: "deps".into() });
-        assert_eq!(follow(&state(serde_json::json!({"fase": "pronto", "ok": true, "ts": "t0"})), false, Some("t0")), Follow::NotStarted,
+        assert_eq!(follow(&serde_json::json!({"fase": "pronto", "ok": true, "ts": "t0"}), false, Some("t0")), Follow::NotStarted,
             "o desfecho antigo não é o desta vez");
-        assert_eq!(follow(&state(serde_json::json!({"fase": "pronto", "ok": true, "ts": "t1"})), true, Some("t0")), Follow::Done(Outcome::Updated));
-        assert_eq!(follow(&state(serde_json::json!({"fase": "pronto", "ok": true, "reiniciar_manual": true, "ts": "t1"})), true, Some("t0")),
+        assert_eq!(follow(&serde_json::json!({"fase": "pronto", "ok": true, "ts": "t1"}), true, Some("t0")), Follow::Done(Outcome::Updated));
+        assert_eq!(follow(&serde_json::json!({"fase": "pronto", "ok": true, "reiniciar_manual": true, "ts": "t1"}), true, Some("t0")),
             Follow::Done(Outcome::UpdatedManual));
-        assert_eq!(follow(&state(serde_json::json!({"fase": "pronto", "ok": false, "erro": "npm ci falhou.", "ts": "t1"})), true, Some("t0")),
+        assert_eq!(follow(&serde_json::json!({"fase": "pronto", "ok": false, "erro": "npm ci falhou.", "ts": "t1"}), true, Some("t0")),
             Follow::Done(Outcome::Failed("npm ci falhou".into())));
-        let failed = |extra: Value| { let mut s = serde_json::json!({"fase": "pronto", "ok": false, "erro": "caiu.", "ts": "t1"}); s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); follow(&state(s), true, Some("t0")) };
+        let failed = |extra: Value| { let mut s = serde_json::json!({"fase": "pronto", "ok": false, "erro": "caiu.", "ts": "t1"}); s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); follow(&s, true, Some("t0")) };
         assert_eq!(failed(serde_json::json!({"relatorio": "abcd2345"})), Follow::Done(Outcome::Failed("caiu · Relatório enviado: abcd2345".into())));
         assert_eq!(failed(serde_json::json!({"relatorio": "pendente"})), Follow::Done(Outcome::Failed("caiu · Enviando relatório…".into())));
         assert_eq!(failed(serde_json::json!({"relatorio_erro": "diag_report_refused"})),

@@ -87,11 +87,8 @@ export async function refreshAssistantBeta(servers: readonly Server[], activeId:
   } catch { return useAssistantBeta.getState().beta; }
 }
 
-/** O Assistente roda numa máquina só: conta só a dona, e uma que deixou de ser pode ainda ter cartões abertos. */
-export const ownerOpenCards = (byServer: Record<string, AssistantLive>, owner: string | null) =>
-  (owner ? byServer[owner]?.openCards ?? 0 : 0);
-
-/** Cartões e pendências não vistos da dona para o badge do topo; servidor antigo sem `unseenCards` cai em `openCards`. */
+/** Cartões e pendências não vistos da dona para o badge do topo: o Assistente roda numa máquina só, e uma que deixou de ser a dona
+ * pode ainda ter cartões abertos. Servidor antigo sem `unseenCards` cai em `openCards`. */
 export const ownerUnseenCards = (byServer: Record<string, AssistantLive>, owner: string | null) => {
   if (!owner) return 0;
   const entry = byServer[owner];

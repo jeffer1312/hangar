@@ -115,7 +115,6 @@ export function useVideoThumb(uri: string, headers?: Record<string, string>): Vi
     s.waiters.push((v) => { if (alive) setThumb({ uri, value: v }); });
     void pump();
     return () => { alive = false; s.wanted--; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uri]);
   return thumb.uri === uri ? thumb.value : null;
 }

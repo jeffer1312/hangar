@@ -26,14 +26,14 @@ export const isDenied = (e: unknown) => {
 };
 
 // Galeria do aparelho. Permissão negada vira o aviso de fotos; cancelar devolve a lista vazia.
-export async function pickImages(multiple = false): Promise<PickedAttachment[]> {
+export async function pickImages(): Promise<PickedAttachment[]> {
   try {
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: MEDIA_TYPES,
       quality: 0.8,
-      allowsMultipleSelection: multiple,
+      allowsMultipleSelection: true,
       // Sem ela o iOS devolve as fotos numa ordem própria, e a mensagem citaria fora da ordem da escolha.
-      orderedSelection: multiple,
+      orderedSelection: true,
     });
     if (res.canceled) return [];
     return (res.assets ?? []).map(fromImageAsset);

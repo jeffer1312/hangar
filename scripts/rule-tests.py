@@ -4,7 +4,7 @@
 O filtro do cargo e o do vitest passam verdes com zero testes: um teste renomeado tiraria a trava do
 portão (gate.yml) sem ninguém ver. Por isso a lista é por nome, e nome que não rodou é falha.
 
-Uso: rule-tests.py <server|server-lib|server-crates|native|mobile|frontend|local_review>
+Uso: rule-tests.py <server-lib|server-crates|native|mobile|frontend|local_review>
 """
 import json
 import os
@@ -92,10 +92,6 @@ def server_crates() -> list[str]:
     )
 
 
-def server() -> list[str]:
-    return server_lib() + server_crates()
-
-
 def local_review() -> list[str]:
     env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
     problems = []
@@ -138,7 +134,6 @@ def vitest(folder: str, files: dict[str, list[str]]) -> list[str]:
 
 
 AREAS = {
-    "server": server,
     "server-lib": server_lib,
     "server-crates": server_crates,
     "native": lambda: cargo("desktop-native", [], NATIVE),

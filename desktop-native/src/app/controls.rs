@@ -560,10 +560,9 @@ impl Hangar {
         if provider == "claude" && ctl == Ctl::Model && self.controls.busy.contains_key(&key) { return; }
         let read: Option<(Vec<&'static str>, Vec<(&'static str, &'static str)>)> = match (provider.as_str(), ctl) {
             ("claude", Ctl::Model) => Some((vec!["model", "options"], vec![])),
-            ("claude", Ctl::Effort) => None,
             ("claude", Ctl::Mode) if headless || probe => Some((vec!["permission-modes"], if probe { vec![("sondar", "1")] } else { vec![] })),
             ("claude", Ctl::Mode) => Some((vec!["permission-modes"], vec![])),
-            ("codex", Ctl::Model | Ctl::Effort) => Some((vec!["models"], vec![])),
+            ("codex", Ctl::Model) => Some((vec!["models"], vec![])),
             ("codex", Ctl::Mode) => None,
             ("codex", Ctl::Permission) if headless || probe => Some((vec!["codex-permissions"], vec![])),
             ("codex", Ctl::Permission) => None,
@@ -770,7 +769,6 @@ impl Hangar {
                     keyed(choice(label, text(m, "description"), vec!["model"], body, model == text(&now, "model")), &model)
                 }).collect()
             }
-            ("codex", Ctl::Effort) => codex_efforts(catalog, &text(&catalog["current"], "model")),
             ("codex", Ctl::Mode) => ["default", "plan"].iter().map(|m| choice(tr(&format!("codex_mode_{m}")), String::new(), vec!["codex", "mode"],
                 json!({"mode": m}), current == *m)).collect(),
             ("codex", Ctl::Permission) => {
@@ -829,10 +827,6 @@ impl Hangar {
                     Some(keyed(row, &id))
                 }).collect()
             }
-            ("opencode", Ctl::Effort) => opencode_efforts(catalog, &text(catalog, "current")).into_iter().map(|e| {
-                let on = e.eq_ignore_ascii_case(current.trim());
-                choice(e.clone(), String::new(), vec!["opencode", "model"], json!({"effort": e}), on)
-            }).collect(),
             ("opencode", Ctl::Mode) => list(catalog, "modes").iter().filter_map(Value::as_str).map(|mode|
                 choice(tr(&format!("mode_{mode}")), String::new(), vec!["permission-mode"], json!({"mode": mode}), current == mode)).collect(),
             ("kimi", Ctl::Mode) => list(catalog, "modes").iter().filter_map(Value::as_str).map(|mode|
@@ -1104,11 +1098,10 @@ impl Hangar {
                     .on_click(listener)).into_any_element());
                 continue;
             }
-            let glyph = ctl == Ctl::Effort && claude;
             // A pílula do modelo sem esforço (Haiku, Pi sem níveis) também leva o símbolo do agente.
             let provider = (ctl == Ctl::Model).then(|| self.provider().0);
             let aria = format!("{name}: {text}");
-            pills.push(popup::anchor(div(), id.clone()).child(super::ctl_pill(id, text, provider, glyph, cx).selected(open == Some(ctl)).disabled(!self.chat_online)
+            pills.push(popup::anchor(div(), id.clone()).child(super::ctl_pill(id, text, provider, cx).selected(open == Some(ctl)).disabled(!self.chat_online)
                 .tooltip(name.clone()).accessibility_label(aria)
                 .on_click(listener)).into_any_element());
         }
@@ -1213,12 +1206,11 @@ impl Hangar {
 
     // Um destaque só: o ponteiro move o do teclado. A atual leva o fundo accent e o tique; `inline` põe a origem ao lado
     // do nome, numa linha só.
-    fn ctl_row(&self, n: usize, c: Choice, ctl: Ctl, lit: bool, busy: bool, inline: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn ctl_row(&self, n: usize, c: Choice, lit: bool, busy: bool, inline: bool, cx: &mut Context<Self>) -> AnyElement {
         let (current, lit, enabled) = (c.current, lit && c.enabled, c.enabled);
         // Id pelo pedido que a linha faria: filtrando, a mesma linha muda de posição e não herda o estado de outra.
         let id = SharedString::from(format!("ctl-choice-{}", c.body));
-        let shown = if ctl == Ctl::Effort { effort_label(&c.label) } else { c.label };
-        let name = div().truncate().text_sm().text_color(theme::text()).child(shown);
+        let name = div().truncate().text_sm().text_color(theme::text()).child(c.label);
         let text = if inline {
             div().flex_1().min_w_0().flex().items_center().gap(px(6.)).child(name.flex_none().max_w_full().font_weight(FontWeight::MEDIUM))
                 .when(!c.detail.is_empty(), |el| el.child(div().min_w_0().truncate().text_xs().text_color(theme::muted()).child(c.detail)))
@@ -1321,7 +1313,7 @@ impl Hangar {
                         let rows = this.open_choices(cx).map(|(_, choices, _)| {
                             let (pick, busy) = (this.ctl_highlight(&choices), this.controls.busy.contains_key(&shown.key));
                             choices.into_iter().enumerate().skip(range.start).take(range.len())
-                                .map(|(n, c)| this.ctl_row(n, c, ctl, n == pick, busy, true, cx)).collect()
+                                .map(|(n, c)| this.ctl_row(n, c, n == pick, busy, true, cx)).collect()
                         }).unwrap_or_default();
                         this.controls.open = live;
                         rows
@@ -1329,7 +1321,7 @@ impl Hangar {
                 } else {
                     // Filhos diretos são as linhas: o índice do `scroll_to_item` é o da opção.
                     div().id("ctl-list").max_h(px(260.)).overflow_y_scroll().track_scroll(&self.controls.scroll).flex().flex_col()
-                        .children(choices.into_iter().enumerate().map(|(n, c)| self.ctl_row(n, c, ctl, n == pick, busy, ctl == Ctl::Model, cx)))
+                        .children(choices.into_iter().enumerate().map(|(n, c)| self.ctl_row(n, c, n == pick, busy, ctl == Ctl::Model, cx)))
                         .into_any_element()
                 };
                 // As setas andam na lista antes do campo tentar mover o cursor; Enter e Esc o campo já deixa subir.
@@ -1341,8 +1333,6 @@ impl Hangar {
                 div().flex().flex_col().gap(px(2.))
                     .children(search)
                     .child(list)
-                    .when(ctl == Ctl::Effort, |el| el.child(popup::separator())
-                        .child(div().px(px(8.)).pt(px(4.)).pb(px(2.)).text_xs().text_color(theme::muted()).child(tr("effort_hint"))))
                     .when_some(probe_note.filter(|_| needs_probe), |el, note| el.child(div().px(px(8.)).flex().items_center().gap_2()
                         .child(div().flex_1().min_w_0().text_xs().text_color(theme::muted()).child(tr(note)))
                         .child(Button::new("ctl-probe").xsmall().flex_shrink_0().label(tr("ctl_probe")).disabled(busy)
@@ -1383,16 +1373,15 @@ impl Hangar {
             .child(body).into_any_element())
     }
 
-    /// Plano do Claude sem terminal em modo plano, parado: a última resposta depois do último pedido real.
-    pub(super) fn headless_plan(&self) -> Option<(String, String)> {
+    /// Plano do Claude sem terminal em modo plano, parado: o id da última resposta depois do último pedido real.
+    pub(super) fn headless_plan(&self) -> Option<String> {
         let (provider, headless) = self.provider();
         if provider != "claude" || !headless || self.chat.state.claude_permission_mode.as_deref() != Some("plan") { return None; }
         if self.chat.state.state != "idle" || self.chat.state.claude_plan_pending.is_some() { return None; }
         for event in self.chat.events.iter().rev() {
             if event.reached_agent() { return None; }
-            if event.kind == "assistant_msg" && !event.id.starts_with("local-") {
-                let text = event.text.clone().unwrap_or_default();
-                if !text.trim().is_empty() { return Some((event.id.clone(), text)); }
+            if event.kind == "assistant_msg" && !event.id.starts_with("local-") && event.text.as_deref().is_some_and(|text| !text.trim().is_empty()) {
+                return Some(event.id.clone());
             }
         }
         None
@@ -1401,7 +1390,7 @@ impl Hangar {
     // Sai do modo plano para o modo anterior, pede a implementação e, se o pedido falhar, tenta voltar ao plano.
     fn implement_headless(&mut self, id: String, cx: &mut Context<Self>) {
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return; };
-        if self.headless_plan().map(|(current, _)| current) != Some(id) {
+        if self.headless_plan() != Some(id) {
             self.action_feedback.insert(key, (tr("request_changed"), true));
             cx.notify();
             return;
@@ -1443,7 +1432,7 @@ impl Hangar {
     }
 
     pub(super) fn render_headless_plan(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (id, _) = self.headless_plan()?;
+        let id = self.headless_plan()?;
         if self.plans_dismissed.contains(&id) { return None; }
         let key = self.selected_key()?;
         let running = self.controls.planning.contains(&key);

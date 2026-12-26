@@ -179,7 +179,7 @@ pub struct Overview {
 #[serde(rename_all = "snake_case")]
 pub enum VerdictKind { Tie, Exact, Win, #[default] #[serde(other)] None }
 
-/// A comparação entre os dois primeiros competidores num recorte; a margem é a do acaso calculada pelo servidor.
+/// A comparação entre os dois primeiros competidores num recorte.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Verdict {
@@ -189,7 +189,6 @@ pub struct Verdict {
     #[serde(deserialize_with = "lenient")] pub mean_a: f64,
     #[serde(deserialize_with = "lenient")] pub mean_b: f64,
     #[serde(deserialize_with = "lenient")] pub diff: f64,
-    #[serde(deserialize_with = "lenient")] pub margin: f64,
     #[serde(deserialize_with = "count")] pub n_paired: u32,
     #[serde(deserialize_with = "count")] pub differ: u32,
     #[serde(deserialize_with = "count")] pub graded_a: u32,
@@ -249,23 +248,6 @@ pub struct CaseInfo {
     #[serde(deserialize_with = "lenient")] pub category: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Reading { #[serde(deserialize_with = "lenient")] pub pct: Option<f64> }
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct QuotaRow {
-    #[serde(deserialize_with = "lenient")] pub label: Option<String>,
-    #[serde(deserialize_with = "lenient")] pub competitors: Vec<String>,
-    #[serde(deserialize_with = "lenient")] pub start: Option<Reading>,
-    #[serde(deserialize_with = "lenient")] pub end: Option<Reading>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Quota { #[serde(deserialize_with = "list")] pub accounts: Vec<QuotaRow> }
-
 /// Um caso em que todos os competidores com nota erraram os mesmos testes: pode ser o teste, não o agente.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -278,7 +260,6 @@ pub struct SuspectCase {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Report {
-    #[serde(deserialize_with = "lenient")] pub quota: Quota,
     #[serde(deserialize_with = "list")] pub suspect_tests: Vec<SuspectCase>,
 }
 
@@ -325,14 +306,11 @@ pub struct CompetitorEntry {
     #[serde(deserialize_with = "lenient")] pub engine: Option<String>,
     /// Os ambientes que o harness aceita.
     #[serde(deserialize_with = "lenient")] pub envs: Vec<String>,
-    /// Já entrou em alguma rodada: não sai mais da lista pela tela.
-    #[serde(deserialize_with = "truthy")] pub ran: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CompetitorList {
-    #[serde(deserialize_with = "lenient")] pub file: String,
     #[serde(deserialize_with = "list")] pub competitors: Vec<CompetitorEntry>,
     #[serde(deserialize_with = "text_or_json")] pub error: Option<String>,
 }
@@ -357,7 +335,6 @@ pub struct EstimateCompetitor {
 pub struct EstimateAccount {
     #[serde(deserialize_with = "lenient")] pub account: String,
     #[serde(deserialize_with = "lenient")] pub label: Option<String>,
-    #[serde(deserialize_with = "lenient")] pub provider: Option<String>,
     #[serde(deserialize_with = "truthy")] pub default: bool,
     #[serde(deserialize_with = "lenient")] pub competitors: Vec<String>,
     #[serde(deserialize_with = "lenient")] pub pct_now: Option<f64>,
@@ -371,7 +348,6 @@ pub struct EstimateAccount {
 pub struct Estimate {
     #[serde(deserialize_with = "count")] pub cases: u32,
     #[serde(deserialize_with = "count")] pub executions: u32,
-    #[serde(deserialize_with = "count")] pub parallel: u32,
     #[serde(deserialize_with = "lenient")] pub holdout_cases: Option<u32>,
     #[serde(deserialize_with = "lenient")] pub total_usd: f64,
     #[serde(deserialize_with = "count")] pub unestimated: u32,
@@ -459,7 +435,6 @@ pub struct SuiteCase {
     #[serde(deserialize_with = "lenient")] pub title: Option<String>,
     #[serde(deserialize_with = "lenient")] pub repo: Option<String>,
     #[serde(deserialize_with = "lenient")] pub category: Option<String>,
-    #[serde(deserialize_with = "count")] pub new_tests: u32,
     #[serde(deserialize_with = "lenient")] pub state: String,
     #[serde(deserialize_with = "lenient")] pub scores: std::collections::BTreeMap<String, Option<f64>>,
     #[serde(deserialize_with = "truthy")] pub hidden: bool,

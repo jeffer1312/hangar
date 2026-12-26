@@ -16,12 +16,10 @@ pub(super) struct ArdiaJob {
     pub step: String,
     pub done: bool,
     pub error: Option<ArdiaJobError>,
-    pub outcome: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub(super) struct ArdiaJobError {
-    pub code: String,
     pub detail: String,
 }
 
@@ -33,8 +31,6 @@ pub(super) struct ArdiaStatus {
     pub version: Option<String>,
     #[serde(default)]
     pub cli_installed: bool,
-    #[serde(default)]
-    pub skill_installed: bool,
     #[serde(default)]
     pub platform_supported: bool,
     pub job: Option<ArdiaJob>,

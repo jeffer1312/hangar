@@ -13,16 +13,11 @@ const { execFileSync } = require('child_process');
 
 function chavesCandidatas() {
   const chaves = [Buffer.from('peanuts')];
-  for (const rotulo of ['Chrome Safe Storage', 'Chromium Safe Storage']) {
-    try {
-      const k = execFileSync('secret-tool', ['lookup', 'application', 'chrome'], { encoding: 'utf8', timeout: 3000 });
-      if (k) { chaves.push(Buffer.from(k)); break; }
-    } catch { /* sem secret-tool ou sem entrada */ }
-    void rotulo;
-  }
-  // dedup por conteúdo
-  const vistos = new Set();
-  return chaves.filter((c) => { const h = c.toString('base64'); if (vistos.has(h)) return false; vistos.add(h); return true; });
+  try {
+    const k = execFileSync('secret-tool', ['lookup', 'application', 'chrome'], { encoding: 'utf8', timeout: 3000 });
+    if (k) chaves.push(Buffer.from(k));
+  } catch { /* sem secret-tool ou sem entrada */ }
+  return chaves;
 }
 
 function decifrar(buf, chaveSenha) {
@@ -80,4 +75,4 @@ function credenciaisPara(host) {
   return out;
 }
 
-module.exports = { credenciaisPara, decifrar, chavesCandidatas };
+module.exports = { credenciaisPara, decifrar };

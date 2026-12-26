@@ -89,7 +89,6 @@ export function StopSlider({ label, stops, index, onChange, onMove, disabled = f
     if (held.value || !width.value) return;
     const to = centerOf(place, width.value);
     x.value = reduced ? to : withSpring(to, SETTLE);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [place, last, reduced]);
   useEffect(() => { fill.value = reduced ? strength / 5 : withTiming(strength / 5, { duration: 260, easing: EASE_OUT }); }, [fill, strength, reduced]);
   useEffect(() => {
@@ -97,7 +96,6 @@ export function StopSlider({ label, stops, index, onChange, onMove, disabled = f
     const step = () => withSequence(withTiming(13, { duration: 260, easing: EASE_OUT }), withSpring(0, SETTLE));
     nudge.value = withDelay(550, withSequence(step(), withDelay(200, step())));
     // Só ao aparecer.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const celebrate = (i: number) => {
@@ -249,7 +247,6 @@ function Burst({ strength, at, onDone }: { strength: number; at: number; onDone:
   }), [fx, top]);
   useEffect(() => {
     p.value = withTiming(1, { duration: top ? 900 : 580, easing: Easing.out(Easing.quad) }, (done) => { if (done) scheduleOnRN(onDone); });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return <View pointerEvents="none" style={[styles.burst, { left: at }]}>
     {fx.ring ? <Ring scale={fx.ring} top={top} /> : null}

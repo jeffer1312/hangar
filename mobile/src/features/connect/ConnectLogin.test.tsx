@@ -79,16 +79,14 @@ afterEach(async () => {
 
 describe('entrar pela tela do Connect', () => {
   it('nome de convidada entra como na tela inicial e escolhe as máquinas', async () => {
-    const signIn = vi.fn(async () => {});
     const signInAnywhere = vi.fn(async () => ({ kind: 'guest' as const, host: 'notebook.acme.hangar.dev.br', servers: [notebook, desktop] }));
-    useConnect.setState({ signIn, signInAnywhere });
+    useConnect.setState({ signInAnywhere });
     await act(async () => root.render(<ConnectLogin />));
     await click('fixture-login');
     await type(m.login_account_or_user(), 'ana@casa');
     await type(m.login_senha(), 'fixture-right');
     await click(m.login_entrar());
     expect(signInAnywhere).toHaveBeenCalledWith('ana@casa', 'fixture-right');
-    expect(signIn).not.toHaveBeenCalled();
     const desktopRow = el.querySelector('[role="checkbox"][aria-label="desktop"]') as HTMLElement;
     expect(desktopRow).toBeTruthy();
     await act(async () => desktopRow.click());

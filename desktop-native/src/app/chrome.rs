@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use crate::theme;
 use crate::appearance::{self, SurfaceMaterial};
 pub use crate::motion::ease_out;
-use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
 
 mod calm;
 
@@ -443,13 +443,10 @@ struct ElapsedView { since: Instant, suffix: Option<SharedString>, look: Elapsed
 impl Render for ElapsedView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         if let ElapsedLook::Ago { size, color, weight } = self.look {
-            // O tempo inteiro e, depois dele, o resto da linha (os tokens), que é o que corta quando falta lugar: o texto
-            // cresce de "12 s" a "1 h 5 min" sem invadir o vizinho.
             let text = crate::i18n::tr("beta_ago").replace("{time}", &format_ago(self.since.elapsed()));
             return div().size_full().min_w_0().flex().items_center().gap(px(10.)).whitespace_nowrap()
                 .child(div().flex_none().text_size(px(size)).text_color(color).font_weight(weight)
-                    .child(text))
-                .when_some(self.suffix.clone(), |el, suffix| el.child(div().min_w_0().truncate().text_size(px(12.5)).text_color(theme::faint()).child(suffix)));
+                    .child(text));
         }
         if let ElapsedLook::Work { size, done } = self.look {
             let text = crate::i18n::tr("beta_ago").replace("{time}", &format_ago(self.since.elapsed()));
@@ -523,15 +520,13 @@ impl Shimmer {
     }
 }
 
-/// Rótulo animado no relógio comum, com o desenho dado por `K`: pede quadro só enquanto aparece na área visível, e o
-/// texto trocado o redesenha.
-struct LiveLabel<K> { text: SharedString, style: ShimmerStyle, born: Instant, visible: Rc<Cell<bool>>, kind: PhantomData<K> }
+/// Rótulo animado no relógio comum: pede quadro só enquanto aparece na área visível, e o texto trocado o redesenha.
+struct LiveLabel { text: SharedString, style: ShimmerStyle, born: Instant, visible: Rc<Cell<bool>> }
 
-fn live_label<K: 'static>(key: ElementId, text: SharedString, style: ShimmerStyle, window: &mut Window, cx: &mut App) -> impl IntoElement + use<K>
-where LiveLabel<K>: Render {
+fn live_label(key: ElementId, text: SharedString, style: ShimmerStyle, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let view = keyed_view(key, window, cx, |cx| {
-        pulse(Duration::ZERO, |view: &LiveLabel<K>| view.visible.get(), cx);
-        LiveLabel { text: text.clone(), style, born: Instant::now(), visible: Rc::new(Cell::new(true)), kind: PhantomData }
+        pulse(Duration::ZERO, |view: &LiveLabel| view.visible.get(), cx);
+        LiveLabel { text: text.clone(), style, born: Instant::now(), visible: Rc::new(Cell::new(true)) }
     });
     view.update(cx, |view, cx| if view.text != text || view.style != style { view.text = text; view.style = style; cx.notify(); });
     view.cached(StyleRefinement::default().size_full())
@@ -546,7 +541,7 @@ pub(super) fn lit_letters(text: &str, base: Hsla, lit: Hsla, amount: impl Fn(f32
     }).collect()
 }
 
-impl Render for LiveLabel<Shimmer> {
+impl Render for LiveLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let base = theme::muted();
         let lit = theme::text();
@@ -563,84 +558,12 @@ impl Render for LiveLabel<Shimmer> {
 }
 
 impl RenderOnce for Shimmer {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<Shimmer>(self.key, self.text, self.style, window, cx) }
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label(self.key, self.text, self.style, window, cx) }
 }
 
-/// Medidas da linha "brain + Pensando" da pele Terminal: a linha apagada e a cópia acesa usam as mesmas.
+/// Medidas do cérebro que abre o raciocínio na pele Terminal: o ícone e o vão até o texto.
 pub const THINKING_ICON: f32 = 14.;
 pub const THINKING_GAP: f32 = 8.;
-pub const THINKING_TEXT: f32 = 12.5;
-pub const THINKING_LINE: f32 = 19.;
-
-/// A linha apagada do raciocínio na pele Terminal: brain e rótulo, na largura do conteúdo (a faixa anda sobre ela,
-/// não sobre a linha inteira). `overlay` é o lugar do brilho, por cima de tudo.
-pub fn thinking_label_row(label: SharedString, overlay: Option<AnyElement>) -> Div {
-    let dim = theme::muted();
-    div().relative().flex().flex_none().items_center().gap(px(THINKING_GAP)).h(px(THINKING_LINE))
-        .font_family(theme::MONO).text_size(px(THINKING_TEXT)).line_height(px(THINKING_LINE)).text_color(dim)
-        .child(small_icon(IconName::Brain, THINKING_ICON, dim))
-        .child(div().flex_none().whitespace_nowrap().child(label))
-        .children(overlay.map(|overlay| div().absolute().inset_0().child(overlay)))
-}
-
-/// Onde a cópia acesa pinta o ícone e o texto, a partir do canto da linha: o mesmo lugar do `thinking_label_row`.
-pub fn thinking_focus_layout(origin: Point<Pixels>) -> (Bounds<Pixels>, Point<Pixels>) {
-    let icon = Bounds { origin: point(origin.x, origin.y + px((THINKING_LINE - THINKING_ICON) / 2.)), size: size(px(THINKING_ICON), px(THINKING_ICON)) };
-    (icon, point(origin.x + px(THINKING_ICON + THINKING_GAP), origin.y))
-}
-
-/// O brilho do "Pensando" como no T3: a linha acesa por cima da apagada, vista só pela faixa que anda em degraus.
-/// Pintada direto, sem elementos: as 24 cópias não entram na árvore de acessibilidade, e a linha da área continua
-/// sendo a única que o leitor de tela lê.
-// Mantido para compatibilidade com o cálculo `thinking_focus_layout` coberto pelos testes unitários de `chrome`.
-#[allow(dead_code)]
-#[derive(IntoElement)]
-pub struct ThinkingFocus { key: ElementId, label: SharedString }
-
-#[allow(dead_code)]
-impl ThinkingFocus {
-    pub fn new(key: impl Into<ElementId>, label: SharedString) -> Self { Self { key: key.into(), label } }
-}
-
-impl Render for LiveLabel<ThinkingFocus> {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (visible, label, born) = (self.visible.clone(), self.text.clone(), self.born);
-        canvas(move |bounds, window, _| visible.set(window.content_mask().bounds.intersects(&bounds)),
-            move |bounds, _, window, cx| {
-                // Movimento reduzido: só a linha apagada, como o `opacity: 0` do T3. Lido a cada quadro: a vista é
-                // guardada (`cached`), e a preferência trocada no meio não chegaria pelo render.
-                if cx.reduce_motion() { return; }
-                let lit = theme::text();
-                let run = TextRun { len: label.len(), font: Font { family: theme::MONO.into(), ..window.text_style().font() }, color: lit,
-                    ..Default::default() };
-                let (icon, text_at) = thinking_focus_layout(bounds.origin);
-                let phase = crate::motion::focus_phase(born.elapsed());
-                // O gradiente é simétrico: o recorte espelhado tem o mesmo alfa e reaproveita a linha já moldada.
-                let mut shaped: Vec<(f32, ShapedLine)> = Vec::new();
-                for (x, w, alpha) in crate::motion::focus_strips(phase, f32::from(bounds.size.width)) {
-                    let color = lit.opacity(alpha);
-                    let at = match shaped.iter().position(|(seen, _)| *seen == alpha) {
-                        Some(at) => at,
-                        None => {
-                            let line = window.text_system().shape_line(label.clone(), px(THINKING_TEXT), &[TextRun { color, ..run.clone() }], None);
-                            shaped.push((alpha, line));
-                            shaped.len() - 1
-                        }
-                    };
-                    let line = &shaped[at].1;
-                    let clip = Bounds { origin: point(bounds.origin.x + px(x), bounds.origin.y), size: size(px(w), bounds.size.height) };
-                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                        let _ = window.paint_svg(icon, IconName::Brain.path(), None, TransformationMatrix::unit(), color, cx);
-                        let _ = line.paint(text_at, px(THINKING_LINE), TextAlign::Left, None, window, cx);
-                    });
-                }
-            }).size_full()
-    }
-}
-
-impl RenderOnce for ThinkingFocus {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<ThinkingFocus>(self.key, self.label, ShimmerStyle::default(), window, cx) }
-}
 
 /// Período da animação "Pulso + Halo" do cérebro na cápsula ao vivo.
 const BRAIN_PULSE_PERIOD: f32 = 1.85;
@@ -1542,14 +1465,5 @@ mod tests {
         assert!(!look("working").orbits() && !look("").orbits());
         assert!(!look("awaiting_input").animated());
         assert!(!AvatarLook::new("claude", None, "idle", true).helper(Some(Helper::Bot)).animated());
-    }
-
-    #[test]
-    fn thinking_focus_layout_matches_the_label_row() {
-        // A cópia acesa é pintada à mão: ícone centrado na linha de 19 px e texto depois do ícone e do vão,
-        // exatamente onde o `thinking_label_row` põe os dele.
-        let (icon, text) = thinking_focus_layout(point(px(10.), px(100.)));
-        assert_eq!(icon, Bounds { origin: point(px(10.), px(102.5)), size: size(px(14.), px(14.)) });
-        assert_eq!(text, point(px(32.), px(100.)));
     }
 }

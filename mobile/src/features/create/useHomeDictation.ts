@@ -100,7 +100,6 @@ export function useHomeDictation(
   }, [gravando, iniciar, parar, server]);
 
   const retry = useCallback(() => { if (failed) void transcribe(failed); }, [failed, transcribe]);
-  const dismiss = useCallback(() => { setError(''); setFailed(null); }, []);
   // Enviar ou trocar de máquina no meio da gravação não pode deixar o microfone aberto.
   const stop = useCallback(() => parar('botao'), [parar]);
   const cancel = useCallback(() => {
@@ -108,5 +107,5 @@ export function useHomeDictation(
     void parar('botao');
   }, [parar]);
 
-  return { gravando, rms, transcribing, error, canRetry: !!failed, toggle, retry, dismiss, stop, cancel };
+  return { gravando, rms, transcribing, error, canRetry: !!failed, toggle, retry, stop, cancel };
 }
