@@ -1,4 +1,4 @@
-use super::model::{ProviderConfig, TranscriptionError};
+use super::{audio, model::{ProviderConfig, TranscriptionError}};
 use futures_util::StreamExt;
 use reqwest::multipart::{Form, Part};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -61,7 +61,16 @@ pub(crate) async fn transcribe(
         let base = if provider.base_url.trim().is_empty() { OPENAI_BASE } else { provider.base_url.trim() };
         format!("{}/audio/transcriptions", base.trim_end_matches('/'))
     };
-    transcribe_to(client, provider, &url, content, name, vocabulary, timeout).await
+    let deadline = tokio::time::Instant::now() + timeout;
+    // O ElevenLabs aceita arquivo de gigabytes.
+    let parts = if provider.kind == "elevenlabs" { vec![content] } else { audio::split_wav(content, audio::CLOUD_PART_MAX) };
+    // Uma por vez: três pedidos juntos viram 429 em quem atende um só, e o 429 deixa o serviço uma hora de fora.
+    let mut texts = Vec::with_capacity(parts.len());
+    for part in parts {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        texts.push(transcribe_to(client, provider, &url, part, name, vocabulary, remaining).await?);
+    }
+    Ok(texts.join(" "))
 }
 
 fn retry_after(value: Option<&str>) -> Option<f64> {
