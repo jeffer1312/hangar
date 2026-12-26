@@ -140,8 +140,11 @@ pub fn read_page<T>(req: &HistoryRequest, limit: Option<usize>, mut page: impl F
         loaded_from = off;
         if chunks_need_reparse_rev(&chunks) {
             chunks = vec![parse_range(req, off, None, true)?];
+            // Sumido entre as duas leituras, o arquivo viria vazio e sem erro.
+            std::fs::metadata(&req.jsonl)?;
             window = window.saturating_mul(2);
         }
+        if off > 0 && chunks.iter().all(|chunk| chunk.items.is_empty()) { continue; }
         let start_ts = if off == 0 || req.queue.is_none() { 0.0 } else { *start_ts.get_or_insert_with(|| transcript_start_ts(&req.jsonl)) };
         let parsed = Parsed { from: off, ..assemble_chunks(chunks.iter().rev().cloned().collect(), start_ts) };
         let unread = if off == 0 { 0.0 } else {
@@ -1772,11 +1775,16 @@ mod tests {
             lines.push(answered(&format!("c{i}"), "ok"));
             if i % 5 == 4 { lines.push(said("assistant", &format!("a{i}"), &format!("resposta {i}"))); }
         }
+        for _ in 0..20 { lines.push(serde_json::json!({"type":"progress","uuid":"p"})); }
         let count = lines.len();
         // Cada hora se repete em três linhas seguidas, como nos blocos de uma mesma resposta.
         let text: String = lines.into_iter().enumerate().map(|(at, mut line)| { line["entrypoint"] = "sdk-cli".into(); stamped(line, at / 3) }).collect();
         std::fs::write(&jsonl, text).unwrap();
         let (req, all) = whole(jsonl);
+        // O fim sem nenhum evento não chega a `page`: não haveria posição confiável.
+        let mut asked = Vec::new();
+        super::read_page(&HistoryRequest { tail_window: 64, ..req.clone() }, Some(1), |events, trusted| { asked.push((events.len(), trusted)); (events.len() > 5).then_some(()) }).unwrap();
+        assert!(!asked.is_empty() && asked.iter().all(|(len, trusted)| trusted <= len), "{asked:?}");
         for at in [all.len() - 20, all.len() / 2, 40] {
             for summary in [false, true] {
                 super::TEST_PARSED_LINES.with(|c| c.set(0));
