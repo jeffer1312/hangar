@@ -2162,7 +2162,7 @@ medida.
 ## Oito testes ao mesmo tempo e mensagens fora do Vitest (26/12/2026)
 
 Dez rodadas de cada parte no `ubuntu-latest` de 4 núcleos, só a execução, sem compilar. Antes: `main` em 4237e2365 (run
-51925767042). Depois: runs 51934854564, 51937774847 e 51943601688.
+51925767042). Depois: runs 51934854564, 51937774847, 51943601688 e 51948132412.
 
 | Parte | Antes | Depois |
 |---|---|---|
@@ -2186,6 +2186,11 @@ Dez rodadas de cada parte no `ubuntu-latest` de 4 núcleos, só a execução, se
   endereço também misturava testes, porque a porta se repete.
 - **Um teste segurava os outros crates por 46 s**: o pid 101 do cenário existia no runner, e o fechamento esperava aquele
   processo sair.
+- **O que ainda segura o Portão é compilar.** Sem fila, este PR levou perto de 9,6 min; a mediana de 14 PRs parecidos era
+  10,1. A biblioteca do `hangar-server` leva 240 s no runner e compila em quatro jobs. No perfil do rustc, metade do
+  tempo é descobrir quais versões de cada função genérica gerar, espalhado, sem um tipo que domine.
+- **Tentado e descartado:** passar as tarefas do Tokio por `Box` tirou 30% das versões geradas (507.748 para 352.885) e
+  não encurtou a compilação (143 s antes, 158 s depois, na mesma máquina). O caminho que resta é dividir o crate.
 
 ## Integração do servidor compilada em cada parte (25/12/2026)
 
