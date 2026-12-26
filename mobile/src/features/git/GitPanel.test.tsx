@@ -514,7 +514,7 @@ describe('Git pela rota explícita', () => {
     expect(writes()).toHaveLength(1);
     expect(writes()[0][0]).toBe('https://route-b.test/api/sessions/fixture-session/git/commit');
     expect(JSON.parse(writes()[0][1].body)).toEqual({ message: 'fixture-commit', paths: ['a.ts'], amend: false, new_branch: null });
-    files = [];
+    files = [changed('b.ts')];
     await act(async () => pending.resolve(json({ ok: true, output: 'fixture-created' })));
     expect(el.textContent).toContain(m.native_git_committed());
     expect(el.querySelector('textarea')?.value).toBe('');
