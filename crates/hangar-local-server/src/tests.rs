@@ -326,6 +326,13 @@ fn restart_on_macos_waits_for_another_process() {
     back.restart().unwrap();
     assert!(back.host.ran("launchctl kickstart -k gui/501/br.dev.hangar.backend"));
     assert!(matches!(mac(Fake::default()).restart(), Err(ActionError::RestartFailed(_))));
+
+    let state = dir.path().join(".claude").join(".hangar-update");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("estado.json"), r#"{"fase":"rodando","pid":77}"#).unwrap();
+    let updating = mac(Fake::default().process(77, "hangar-server", ME, 1));
+    assert!(matches!(updating.restart(), Err(ActionError::Locked)));
+    assert!(!updating.host.ran("launchctl kickstart"));
 }
 
 /// Apontar para a própria versão da troca sem prova apaga o registro: senão a próxima atualização

@@ -291,7 +291,8 @@ pub(super) fn local_server(home: &std::path::Path) -> (LocalServer, Option<Strin
 /// `port`: a da conexão do app. Diferente da do serviço, é um túnel ou outro servidor, e o reinício derrubaria o errado.
 pub(in crate::app) fn restart_local_server(port: Option<u16>) -> Result<(), String> {
     let home = std::env::home_dir().ok_or_else(|| action_error_text("local_server_io", "HOME"))?;
-    let (server, _) = local_server(&home);
+    let (server, issue) = local_server(&home);
+    if let Some(issue) = issue { return Err(action_error_text("port_doubtful", &issue)); }
     if port != Some(server.port) {
         return Err(fill(tr("status_down_error_other_port"), &[("port", &port.map_or_else(|| "?".to_owned(), |p| p.to_string())), ("service", &server.port.to_string())]));
     }

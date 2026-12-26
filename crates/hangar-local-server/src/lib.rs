@@ -352,7 +352,7 @@ impl<H: Host> LocalServer<H> {
         let current = link::real(&link::current(&self.hangar()))
             .map_err(|e| ActionError::RestartFailed(format!("{}: {e}", link::current(&self.hangar()).display())))?;
         drop(UpdateLock::try_acquire(&self.hangar())?);
-        let binary = versions::launch_binary(&self.home, &current, None, self.os == Os::Windows)
+        let binary = versions::launch_binary(&self.home, &current, None, cfg!(windows))
             .map_err(|(_, path)| ActionError::RestartFailed(format!("sem hangar-server em {}", path.display())))?;
         let (id, listen) = (format!("local-{}-{}", std::process::id(), self.host.now()), format!("127.0.0.1:{}", self.port));
         let out = self.host.run_for(&binary.to_string_lossy(), &["update", "--restart", "--request-id", &id, "--listen", &listen], RESTART_LIMIT)
@@ -364,7 +364,17 @@ impl<H: Host> LocalServer<H> {
             out.code, out.stdout.trim(), out.stderr.trim()))))
     }
 
+    /// O motor git, o único do macOS, não usa a `UpdateLock`: a rodada dele é o estado que a tela lê, com o pid vivo.
+    fn git_update_running(&self) -> bool {
+        std::fs::read(self.home.join(".claude").join(".hangar-update").join("estado.json")).ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+            .filter(|state| state["fase"] == "rodando")
+            .and_then(|state| u32::try_from(state["pid"].as_u64()?).ok())
+            .is_some_and(|pid| self.host.process(pid).is_some())
+    }
+
     fn restart_by_launchd(&self, before: Option<u32>) -> Result<(), ActionError> {
+        if self.git_update_running() { return Err(ActionError::Locked); }
         let target = service::launchd_target(&self.host).ok_or(ActionError::Unsupported)?;
         let out = self.host.run_for("launchctl", &["kickstart", "-k", &target], RESTART_WAIT).map_err(ActionError::Io)?;
         if out.code != Some(0) {

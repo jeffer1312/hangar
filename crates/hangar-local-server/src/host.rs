@@ -71,6 +71,8 @@ impl Host for RealHost {
     fn run_for(&self, program: &str, args: &[&str], limit: Duration) -> std::io::Result<Output> {
         let mut command = std::process::Command::new(program);
         command.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        // O app aberto de dentro de uma sessão herda a conta dela, e o `hangar-server` gravaria o estado na pasta errada.
+        command.env_remove("CLAUDE_CONFIG_DIR");
         #[cfg(windows)]
         { use std::os::windows::process::CommandExt; command.creation_flags(CREATE_NO_WINDOW); }
         let mut child = command.spawn()?;
