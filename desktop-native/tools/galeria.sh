@@ -22,6 +22,7 @@ Telas disponíveis:
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
   sidebar          Lista de sessões (Conversas e Barra lateral), editor das linhas e a cena ao vivo (sidebar_fixture.py)
+  dictation        Ditado: pílula com o limite, áudios do rascunho, tirar, Desfazer e parada no limite (sidebar_fixture.py)
 
 Opções:
   --no-build          Pula o `scripts/cargo-pinned build` e usa o binário já compilado
@@ -34,9 +35,9 @@ Opções:
 Variáveis de ambiente:
   GALERIA_MONITOR     Monitor alvo (padrão: primeiro monitor com scale 1)
   GALERIA_VIDEO_SECS  Duração do vídeo curto em segundos (padrão: 1.8)
-  GALERIA_WIDTH       Largura da janela (padrão: 1280)
-  GALERIA_HEIGHT      Altura da janela (padrão: 760)
-  GALERIA_LOOK        Pasta de configuração do app de onde copiar o tema (new-chat e sidebar)
+  GALERIA_WIDTH       Largura da janela (padrão: 1280; dictation: 964, a do mock)
+  GALERIA_HEIGHT      Altura da janela (padrão: 760; dictation: 480)
+  GALERIA_LOOK        Pasta de configuração do app de onde copiar o tema (new-chat, sidebar e dictation)
 EOF
 }
 
@@ -175,7 +176,9 @@ TMP_ROOT=$(mktemp -d /tmp/galeria-work-XXXXXX)
 HYPR_LUA=0
 
 hypr_detect() {
-    if hyprctl eval 'return true' >/dev/null 2>&1; then HYPR_LUA=1; fi
+    # Sem a configuração em Lua, o eval só avisa na saída e termina com 0.
+    local reply
+    if reply=$(hyprctl eval 'return true' 2>&1) && [[ $reply != *"only supported"* ]]; then HYPR_LUA=1; fi
 }
 
 hypr_exec_floating_silent() {
@@ -230,7 +233,8 @@ setup_hypr_stage() {
 
 # Abre o hangar-native isolado em XDG_CONFIG_HOME temporário, espera renderizar, grava vídeo curto e tira PNG.
 capture_app_state() {
-    local state=$1 env_extra=$2 settle_ms=${3:-450}
+    # wait_id: peça que só existe com o estado montado (vazio = basta o primeiro quadro).
+    local state=$1 env_extra=$2 settle_ms=${3:-450} wait_id=${4:-}
     local cfg="$TMP_ROOT/cfg-$state"
     local map="$TMP_ROOT/uimap-$state.json"
     local log="$TMP_ROOT/stderr-$state.log"
@@ -270,6 +274,8 @@ capture_app_state() {
         if [[ -s $map ]] && jq -e '.seq >= 1' "$map" >/dev/null 2>&1; then break; fi
         sleep 0.05
     done
+
+    if [[ -n $wait_id ]]; then ui_map_wait "$wait_id" 20 || echo "galeria: aviso: '$state' pode não ter montado" >&2; fi
 
     # Relê geometria final (o compositor pode ter centralizado/ajustado após mapear).
     client=$(hyprctl clients -j | jq -c --argjson pid "$ACTIVE_PID" 'map(select(.pid == $pid)) | first // empty')
@@ -637,7 +643,21 @@ run_sidebar() {
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
 }
 
-# Captura uma tela servida por dados falsos: o script da fixture (com os `fixture_args` de quem chama) e os estados.
+run_dictation() {
+    # O mock é a janela sem a lista de sessões: com a navegação em abas, ela tem a mesma largura de conversa e painel.
+    [[ -n ${GALERIA_WIDTH:-} ]] || WIN_W=964
+    [[ -n ${GALERIA_HEIGHT:-} ]] || WIN_H=480
+    local fixture_args=() specs=() pair
+    [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
+    for pair in recording:dictation-limit last-minute:dictation-limit-more limit-menu:popup-menu audios:dictation-clips \
+        remove:dictation-remove-ask undo:dictation-undo limit-stopped:dictation-continue; do
+        specs+=("${pair%%:*}|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-abas' HANGAR_DICTATION_DEMO=${pair%%:*}|1500|${pair#*:}")
+    done
+    run_fixture_screen sidebar_fixture.py "${specs[@]}"
+}
+
+# Captura uma tela servida por dados falsos: o script da fixture (com os `fixture_args` de quem chama) e os estados
+# ("estado|variáveis do app|settle_ms|id a esperar", o último opcional).
 run_fixture_screen() {
     local fixture=$1
     shift
@@ -665,11 +685,11 @@ run_fixture_screen() {
     setup_hypr_stage
     local all_app=() selected_states=() paired=()
     for spec in "${specs[@]}"; do
-        IFS='|' read -r st app_env settle <<<"$spec"
+        IFS='|' read -r st app_env settle wait_id <<<"$spec"
         state_selected "$st" || continue
         selected_states+=("$st")
         echo "galeria: capturando estado '$st'..."
-        capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/config' $app_env" "$settle"
+        capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/config' $app_env" "$settle" "$wait_id"
         all_app+=("$OUT_DIR/$st.png")
         if [[ -n $mock_dir && -f "$mock_dir/$st.png" ]]; then
             cp "$mock_dir/$st.png" "$OUT_DIR/mock-$st.png"
@@ -758,7 +778,8 @@ case "$SCREEN" in
     costs) run_costs ;;
     new-chat) run_new_chat ;;
     sidebar) run_sidebar ;;
+    dictation) run_dictation ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs, new-chat, sidebar)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs, new-chat, sidebar, dictation)" >&2
         exit 2 ;;
 esac

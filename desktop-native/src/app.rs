@@ -2461,6 +2461,8 @@ impl Hangar {
         if !self.active_invite() {
             #[cfg(debug_assertions)]
             self.open_settings_from_env(cx);
+            #[cfg(debug_assertions)]
+            self.dictation_from_env(window, cx);
             self.refresh_default_account(cx);
             self.schedule_account_refresh(cx);
             // O rascunho é deste servidor: na troca ele morre, no "Reconectar" ao mesmo ele fica.

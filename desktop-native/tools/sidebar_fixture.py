@@ -77,7 +77,8 @@ RECENT = [{"project": "p", "session_id": f"recente-{n}", "cwd": "/fixture/loja",
               ("antigravity", "Comparar as telas de escala", 3), ("omp", "Melhorar as ferramentas do navegador", 3), ("kimi", "Traduzir o guia de instalação", 5),
               ("pi", "Organizar as notas da semana", 7)])]
 MACHINES = ("notebook", "casa")
-CONFIG = {"jev_api_key": "", "jev_padrao": False, "notify_finished": False, "notify_dead": False, "finish_min_seconds": 45}
+CONFIG = {"jev_api_key": "", "jev_padrao": False, "notify_finished": False, "notify_dead": False, "finish_min_seconds": 45,
+          "dictation_organization_mode": "external_api", "ditado_estilo": "limpar", "dictation_max_minutes": 10}
 LIVE_STEPS = [(4, "asking"), (9, "base"), (11.5, "finished"), (14, "arrived")]
 EVENTS = [{"kind": "user_msg", "id": "u1", "text": "Compara as três vozes para mim."}, {"kind": "assistant_msg", "id": "a1", "text": "Gerei as três vozes para comparar."}]
 
