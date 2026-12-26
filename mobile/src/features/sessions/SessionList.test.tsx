@@ -145,8 +145,8 @@ vi.mock('react-native', async (original) => {
   Alert: { alert: calls.alert },
   LayoutAnimation: { configureNext: calls.layoutAnimation, create: (duration: number) => ({ duration }), Types: {}, Properties: {} },
   RefreshControl: () => null,
-  TextInput: ({ value, onChangeText, accessibilityLabel }: { value: string; onChangeText: (value: string) => void; accessibilityLabel: string }) =>
-    React.createElement('input', { value, 'aria-label': accessibilityLabel, onInput: (event: React.FormEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value) }),
+  TextInput: ({ ref, value, onChangeText, accessibilityLabel }: { ref?: React.Ref<HTMLInputElement>; value: string; onChangeText: (value: string) => void; accessibilityLabel: string }) =>
+    React.createElement('input', { ref, value, 'aria-label': accessibilityLabel, onInput: (event: React.FormEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value) }),
   SectionList: ({ ref, sections, ListHeaderComponent, ListEmptyComponent, ListFooterComponent, renderSectionHeader, renderSectionFooter, renderItem,
     contentOffset, onScroll, onScrollBeginDrag, onLayout, onContentSizeChange, keyboardDismissMode }: {
     keyboardDismissMode?: string;
@@ -202,6 +202,7 @@ import { useServers } from '../../stores/servers';
 import { useAparencia } from '../../stores/aparencia';
 import { useSessions, _resetSessionsForTests } from '../../stores/sessions';
 import { SessionList } from './SessionList';
+import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useRowOptions } from '../../stores/rowOptions';
 import { useRowLayout } from '../../stores/rowLayout';
 import { groupColor, ROW_OPTIONS, TAG_COLOR_HEX, type RowOption } from '@hangar/core';
@@ -326,6 +327,26 @@ describe('SessionList', () => {
   it.each(['home', 'drawer'] as const)('%s: arrastar a lista fecha o teclado da busca', async (variant) => {
     await mount({ variant });
     expect(container.querySelector('[data-native-list]')!.getAttribute('data-keyboard-dismiss')).toBe('on-drag');
+  });
+
+  it('coberta por outra tela, a lista solta só o foco da própria busca', async () => {
+    document.body.append(container);
+    const other = document.createElement('input');
+    document.body.append(other);
+    const show = (paused: boolean) => act(async () => root.render(React.createElement(WorkingMarkPaused.Provider, { value: paused },
+      React.createElement(SessionList, { variant: 'home', onClose: vi.fn(), onOpenServers: vi.fn() }))));
+    await show(false);
+    const search = container.querySelector<HTMLInputElement>('input[aria-label="lista_filtrar"]')!;
+    search.focus();
+    expect(document.activeElement).toBe(search);
+    await show(true);
+    expect(document.activeElement).not.toBe(search);
+    await show(false);
+    other.focus();
+    await show(true);
+    expect(document.activeElement).toBe(other);
+    other.remove();
+    container.remove();
   });
 
   it.each(['sessions', 'conversations'] as const)('Custos fecha a gaveta e abre página inteira no modo %s', async (mode) => {

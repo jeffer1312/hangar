@@ -131,7 +131,6 @@ export default function ConfigIndex() {
           onContentSizeChange={page.onContentSizeChange}
           scrollEventThrottle={100}
           keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
         >
           <SettingsSectionLabel title={m.native_settings_section_primary()} />
           <SettingsCard>

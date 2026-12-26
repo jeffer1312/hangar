@@ -102,6 +102,7 @@ export function Pagina<T>({
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
         contentContainerStyle={styles.conteudo}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       >
         {children}
       </Scroll>}

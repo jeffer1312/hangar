@@ -118,7 +118,6 @@ export default function ConfigGroupScreen() {
           onContentSizeChange={page.onContentSizeChange}
           scrollEventThrottle={100}
           keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
         >
           <SettingsCard>
             {pages.map((entry, index) => {

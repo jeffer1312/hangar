@@ -52,8 +52,7 @@ export default function Index() {
   const demo = useServers((s) => hasDemo(s.servers));
   const mode = demo ? 'sessions' : chosenMode;
   const [serversOpen, setServersOpen] = useState(false);
-  // Campo ainda focado ao abrir outra tela: na volta, o iPhone pode trazer o teclado de novo.
-  const closeDrawer = useCallback(() => { Keyboard.dismiss(); drawer.current?.closeDrawer(); }, []);
+  const closeDrawer = useCallback(() => drawer.current?.closeDrawer(), []);
   const showSessions = useCallback(() => { Keyboard.dismiss(); setMode('sessions'); }, []);
   const openConversation = useCallback((focus: boolean) => {
     if (demo) { router.push('/install' as never); return; }

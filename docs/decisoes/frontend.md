@@ -248,7 +248,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Voltar e setas são `Icon` (`ChevronLeft`…), nunca caractere (‹ ▸).
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
   - Lista ou formulário com campo de texto na tela leva `keyboardDismissMode="on-drag"` junto do `keyboardShouldPersistTaps="handled"`, menos
-    a rolagem de dentro do próprio campo, as faixas coladas nele e o terminal. A lista de sessões solta o foco antes de abrir outra tela.
+    a rolagem de dentro do próprio campo, as faixas coladas nele e o terminal. Coberta por outra tela, a lista de sessões solta o foco da busca.
     [Motivo](#teclado-do-celular-fecha-ao-arrastar-26122026).
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
   - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat, rota em `formSheet` e "Enviar para" (`/share-to`), que fecha
@@ -380,8 +380,9 @@ Print do dono na lista de sessões: com a busca focada, o teclado cobria meia te
 `keyboardShouldPersistTaps="handled"`, tocar numa linha não fecha o teclado, abre a sessão; e quase toda a lista é linha. A conversa, a
 busca e a criação de sessão já fechavam ao arrastar; a lista de sessões e cerca de 30 telas, não.
 
-- **Foco solto antes de navegar.** Abrir uma sessão deixava a busca focada atrás da conversa, e o iPhone pode devolver o teclado na
-  volta. Lido no código, não medido no aparelho.
+- **Foco solto quando a lista é coberta.** Abrir uma sessão deixava a busca focada atrás da conversa, e o iPhone pode devolver o teclado
+  na volta. Lido no código, não medido no aparelho. Sai pelo `WorkingMarkPaused`, que já cobre toda saída da lista, e só do campo dela: um
+  `Keyboard.dismiss()` ali fecharia o teclado da tela que abre com o campo em foco.
 - **Sem botão de fechar:** o arrasto resolve sem peça nova na tela.
 
 ## Fontes do sistema aquecidas antes da janela no Linux (26/12/2026)

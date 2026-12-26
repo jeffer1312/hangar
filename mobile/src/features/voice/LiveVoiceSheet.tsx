@@ -323,7 +323,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
   }, [announcement, open, inCall]);
 
   const callView = <>
-    <ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={styles.stageScroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+    <ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={styles.stageScroll} keyboardShouldPersistTaps="handled">
       {serverPickerOpen ? <View accessibilityRole="radiogroup" accessibilityLabel={m.live_voice_server()}>
         {servers.map(server => <Pressable key={server.id} disabled={inCall}
           onPress={() => { if (!inCall) { setServerPickerOpen(false); onSelectServer(server.id); } }}
@@ -393,7 +393,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
   </>;
 
   const detailsView = (
-    <ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+    <ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       {errors}
       {effective && (effective.model || effective.effort || effective.tier) ? <Section title={m.native_live_voice_effective()}>
         <View style={styles.group}>
