@@ -5,4 +5,4 @@ onde: desktop
 sistema: linux
 ---
 
-A primeira abertura do Hangar depois de ligar o computador ficou mais rápida: num computador com cerca de mil fontes instaladas, a janela deixa de esperar uns 0,7 segundo pela leitura delas.
+O Hangar lê as fontes do sistema mais rápido quando o computador ainda não as tem na memória, como costuma acontecer na primeira abertura do dia. Num computador com cerca de mil fontes instaladas, essa leitura caiu de 0,7 segundo para menos de 0,1.
