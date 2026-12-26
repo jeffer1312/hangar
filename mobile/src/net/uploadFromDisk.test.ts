@@ -12,6 +12,7 @@ vi.mock('expo-file-system', () => ({
   },
 }));
 
+import * as m from '@hangar/core/src/paraglide/messages';
 import { sendFromDisk } from './uploadFromDisk';
 
 const URL_UPLOAD = 'http://maquina:8765/api/sessions/s/upload';
@@ -28,7 +29,7 @@ describe('sendFromDisk', () => {
     const signal = new AbortController().signal;
     const res = await sendFromDisk('file:///docs/pacote.zip')(URL_UPLOAD, { method: 'POST', headers, signal });
     expect(native.uris).toEqual(['file:///docs/pacote.zip']);
-    expect(native.upload).toHaveBeenCalledExactlyOnceWith(URL_UPLOAD, { httpMethod: 'POST', headers, sessionType: 'foreground', signal });
+    expect(native.upload).toHaveBeenCalledExactlyOnceWith(URL_UPLOAD, { httpMethod: 'POST', headers, sessionType: 'background', signal });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ path: '/up/pacote.zip' });
   });
@@ -63,8 +64,15 @@ describe('sendFromDisk', () => {
     await expect(reply).rejects.toBe(reason);
   });
 
-  it('falha de rede do envio nativo chega como está', async () => {
-    const failure = new Error('The network connection was lost.');
+  it('queda da rede no envio nativo vira a frase do app e guarda a causa', async () => {
+    const failure = new Error('UnableToUploadException: Unable to upload a file: A conexão de rede foi perdida. (at ExpoFileSystem/FileSystemUploadTask.swift:286)');
+    native.upload.mockRejectedValue(failure);
+    await expect(sendFromDisk('file:///docs/pacote.zip')(URL_UPLOAD, { method: 'POST', headers: {} }))
+      .rejects.toMatchObject({ message: m.attachment_upload_connection_lost(), cause: failure });
+  });
+
+  it('arquivo que sumiu do aparelho não é dado como queda da rede', async () => {
+    const failure = new Error('Unable to upload a file: File does not exist');
     native.upload.mockRejectedValue(failure);
     await expect(sendFromDisk('file:///docs/pacote.zip')(URL_UPLOAD, { method: 'POST', headers: {} })).rejects.toBe(failure);
   });

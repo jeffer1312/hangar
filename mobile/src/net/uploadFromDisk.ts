@@ -1,3 +1,8 @@
+import * as m from '@hangar/core/src/paraglide/messages';
+
+// O envio nativo junta sob a mesma exceção a queda da rede e o arquivo que ele não conseguiu abrir.
+const CONNECTION_LOST = /Unable to upload a file: (?!File does not exist|Failed to create)/;
+
 /** Tamanho do arquivo no disco, para o prazo do upload; ilegível, o prazo fica no mínimo. */
 export async function diskFileSize(uri: string): Promise<number | undefined> {
   try {
@@ -20,13 +25,16 @@ export function sendFromDisk(uri: string): typeof fetch {
       const result = await new File(uri).upload(url, {
         httpMethod: 'POST',
         headers: init?.headers as Record<string, string>,
-        sessionType: 'foreground',
+        // No iOS, em primeiro plano, sair do app no meio derruba o envio.
+        sessionType: 'background',
         signal,
       });
       return new Response(result.body, { status: result.status, headers: result.headers });
     } catch (e) {
       // O envio nativo rejeita com AbortError genérico; o motivo do sinal diz que foi o prazo.
-      throw signal?.aborted ? signal.reason : e;
+      if (signal?.aborted) throw signal.reason;
+      if (e instanceof Error && CONNECTION_LOST.test(e.message)) throw new Error(m.attachment_upload_connection_lost(), { cause: e });
+      throw e;
     }
   };
 }

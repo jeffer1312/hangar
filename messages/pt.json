@@ -9102,6 +9102,7 @@
   "cota_janela_7d": "na semana",
   "cota_janela_5h": "nas últimas 5 horas",
   "cota_janela_outra": "na janela {janela}",
+  "attachment_upload_connection_lost": "a conexão caiu durante o envio",
   "nova_conversa_anexo_falhou": "A conversa foi criada, mas o anexo não subiu ({erro}). Ele continua guardado: reenvie aqui ou abra a conversa e envie de lá.",
   "nova_conversa_so_terminal": "{provider} só abre no terminal",
   "mobile_machines_add": "Adicionar máquina",
