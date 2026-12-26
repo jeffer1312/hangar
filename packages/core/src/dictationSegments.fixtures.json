@@ -124,6 +124,48 @@
       }
     },
     {
+      "name": "digitar antes de palavra que começa igual não parte nenhuma das duas",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "edit": "Olha a linda lista." }
+      ],
+      "field": "Olha a linda lista.",
+      "parts": {
+        "1": [
+          ["spoken", "Olha a "],
+          ["typed", "linda "],
+          ["spoken", "lista."]
+        ]
+      }
+    },
+    {
+      "name": "tirar a fala deixa inteira a palavra digitada antes de outra que começa igual",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "edit": "Olha a linda lista." },
+        { "remove": "1" }
+      ],
+      "field": "linda ",
+      "parts": {}
+    },
+    {
+      "name": "apagar a palavra digitada antes de outra que começa igual devolve o trecho à fala",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "edit": "Olha a linda lista." },
+        { "edit": "Olha a lista." }
+      ],
+      "field": "Olha a lista.",
+      "parts": {
+        "1": [
+          ["spoken", "Olha a lista."]
+        ]
+      }
+    },
+    {
       "name": "apagar o que digitou devolve o trecho inteiro à fala",
       "start": "",
       "steps": [

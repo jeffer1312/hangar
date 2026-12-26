@@ -4250,6 +4250,7 @@ impl Hangar {
             }
             Payload::DictationSaved(id, saved) => {
                 self.dictation.saved(id, saved);
+                self.release_audio();
                 self.notify_areas(panes::AreaSet::BOTTOM, cx);
                 return;
             }
@@ -4425,6 +4426,7 @@ impl Hangar {
     /// religada) fica como está, e o de antes não se perde.
     pub(super) fn move_field_state(&mut self, from: &SessionKey, to: &SessionKey) {
         let mut moved_uploads = false;
+        self.dictation.move_sent(from, to);
         if !self.drafts.contains_key(to) {
             if let Some(draft) = self.drafts.remove(from) { self.drafts.insert(to.clone(), draft); }
             self.dictation.move_clips(from, to);
@@ -4518,6 +4520,7 @@ impl Hangar {
         if let Some(drawer) = self.footer_drawer.remove(&from) { self.footer_drawer.insert(to.clone(), drawer); }
         self.drafts.remove(&from);
         self.dictation.move_clips(&from, &to);
+        self.dictation.move_sent(&from, &to);
         let draft = self.composer_draft(cx);
         self.drafts.insert(to, draft);
         Some(from)

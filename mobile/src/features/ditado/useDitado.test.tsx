@@ -811,6 +811,22 @@ describe('useDitado — medidor e segundo plano', () => {
     await h.unmount();
   });
 
+  it('microfone cortado antes do limite não conta como limite, mesmo voltando depois dele', async () => {
+    const onFim = vi.fn();
+    const h = mountHook({ onFim });
+    await h.mount({ onFim });
+    await act(async () => { await h.getHook().iniciar(); });
+    await act(async () => { changeAppState('background'); });
+    // A ligação pausa o gravador aos 2 minutos; o relógio de parede segue.
+    fakeRec.getStatus.mockReturnValue({ isRecording: false, durationMillis: 120_000 });
+    vi.setSystemTime(Date.now() + 600_000);
+    await act(async () => { changeAppState('active'); });
+    expect(onFim).toHaveBeenCalledTimes(1);
+    expect(onFim.mock.calls[0]?.[1]).toBe('escondeu');
+    expect(onFim.mock.calls[0]?.[3]).toMatchObject({ durationMs: 120_000 });
+    await h.unmount();
+  });
+
   it('fim nativo bem antes do teto é interrupção e não teto', async () => {
     const onFim = vi.fn();
     const h = mountHook({ onFim });
@@ -942,7 +958,7 @@ describe('useDitado — VAD e teto', () => {
     });
     expect(h.getHook().rms.value).toBe(0);
     expect(fakeRec.stop).not.toHaveBeenCalled();
-    await act(async () => { vi.advanceTimersByTime(175000); });
+    await act(async () => { vi.advanceTimersByTime(175_100); });
     expect(onFim.mock.calls[0]?.[1]).toBe('teto');
     expect(fakeRec.stop).toHaveBeenCalledTimes(1);
     await h.unmount();
@@ -978,7 +994,7 @@ describe('useDitado — limite escolhido durante a gravação', () => {
     expect(h.getHook().limit?.ceilingMs).toBe(600_000);
     await advance(270_000);
     expect(fakeRec.stop).not.toHaveBeenCalled();
-    await advance(270_000);
+    await advance(270_100);
     expect(onFim).toHaveBeenCalledTimes(1);
     expect(onFim.mock.calls[0]?.[1]).toBe('teto');
     expect(onFim.mock.calls[0]?.[3].durationMs).toBeGreaterThanOrEqual(600_000);

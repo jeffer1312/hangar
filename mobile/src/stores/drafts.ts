@@ -60,7 +60,7 @@ const draftSchema = z.preprocess(legacyAttachment, z.object({
     seenIds: z.array(z.string()).optional(),
     // seenIds cobre tudo o que a conversa tinha (histórico carregado, nenhum igual a caminho): fala sem horário confirma.
     untimed: z.boolean().optional(),
-    // Áudios que saíram do campo com este envio: a falha os devolve, a confirmação os tira de novo.
+    // Áudios que saíram do campo com este envio, inclusive o que ainda subia: a falha os devolve, a confirmação os tira de novo.
     recordingIds: z.array(z.string()).optional(),
     // Texto que saiu do campo: sem citações nem anexos, é ele que a falha devolve ao campo.
     typed: z.string().optional(),
@@ -275,6 +275,17 @@ function insertedIn(draft: ConversationDraft | null, id: string): boolean {
   return false;
 }
 
+// Áudio que acabou de subir com a mensagem dele ainda saindo: só a falha do envio o devolve, junto com o texto.
+const arrivedWhileSending = new Map<string, string>();
+/** Tira da espera os áudios dos ditados deste envio, que acabou. */
+export function takeArrivedAudio(dictations: ConversationDraft['dictations'] = []): NonNullable<ConversationDraft['recordings']> {
+  return dictations.flatMap(({ id }) => {
+    const serverPath = arrivedWhileSending.get(id);
+    arrivedWhileSending.delete(id);
+    return serverPath ? [{ id, serverPath }] : [];
+  });
+}
+
 export function readDictation(serverId: string, name: string): DictationDraft | null {
   let raw: string | undefined;
   try { raw = prefs.getString(dictationKeyOf(serverId, name)); } catch { throw new Error(m.draft_read_error()); }
@@ -323,7 +334,12 @@ export function attachDictationPath(serverId: string, name: string, id: string, 
     return true;
   }
   const latest = readDraft(serverId, name);
-  if (!latest || !insertedIn(latest, id) || latest.submission) return false;
+  if (!latest) return false;
+  // Na lista do rascunho, o ditado está no campo, mesmo com um envio anterior que falhou ainda à vista.
+  if (!latest.dictations?.some((d) => d.id === id)) {
+    if (latest.submission?.recordingIds?.includes(id)) arrivedWhileSending.set(id, serverPath);
+    if (latest.submission || !insertedIn(latest, id)) return false;
+  }
   if (!latest.recordings?.some((r) => r.id === id)) {
     writeDraft(serverId, name, { ...latest, recordings: [...(latest.recordings ?? []), { id, serverPath }] });
   }

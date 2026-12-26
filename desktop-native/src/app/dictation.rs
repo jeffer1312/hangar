@@ -46,7 +46,8 @@ impl PillClock {
 pub(crate) fn limit_button(clock: PillClock, cx: &App) -> Button {
     let (max, ink) = (crate::audio::clock(clock.max as f64), clock.ink(theme::muted()));
     Button::new("dictation-limit").custom(ButtonCustomVariant::new(cx).color(theme::hover()).foreground(ink).hover(theme::hover()).active(theme::hover()))
-        .flex_shrink_0().h(px(26.)).px(px(9.)).rounded_full().accessibility_label(format!("{}: {max}", tr("voice_dictation_max")))
+        // A variante sozinha pinta o repouso a 20% da cor.
+        .bg(theme::hover()).flex_shrink_0().h(px(26.)).px(px(9.)).rounded_full().accessibility_label(format!("{}: {max}", tr("voice_dictation_max")))
         .child(div().flex().items_center().gap(px(4.)).font_family(theme::MONO).text_size(px(14.)).text_color(ink).whitespace_nowrap()
             .child(format!("/ {max}")).child(chrome::small_icon(IconName::ChevronDown, 12., ink)))
 }
@@ -360,9 +361,9 @@ type UploadSender = tokio::sync::watch::Sender<UploadResult>;
 /// depois ainda vale para a mesma gravação, e o "de novo" espera esta subida em vez de mandar o áudio outra vez.
 struct Upload { id: u64, done: tokio::sync::watch::Receiver<UploadResult> }
 
-/// Outra versão de um áudio do rascunho pedida ao servidor. `before`: o dono e o destino do ditado em curso antes dela,
-/// que voltam quando ela acaba.
-struct Revising { id: u64, before: (Option<SessionOwner>, Option<DictationTarget>) }
+/// Outra versão de um áudio do rascunho pedida ao servidor. `before`: o dono, o destino e o erro do ditado em curso antes
+/// dela, que voltam quando ela acaba.
+struct Revising { id: u64, before: (Option<SessionOwner>, Option<DictationTarget>, Option<String>) }
 
 /// O nome do arquivo no fim de um caminho do servidor.
 fn file_of(path: &str) -> Option<&str> { path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()) }
@@ -558,8 +559,8 @@ pub(super) struct Dictation {
     bars: std::collections::VecDeque<f32>,
     /// Os ditados que já viraram texto, pelo rascunho em que estão.
     clips: HashMap<SessionKey, ClipDraft>,
-    /// Os que saíram com a mensagem e esperam a resposta do envio.
-    sent: HashMap<SessionKey, ClipDraft>,
+    /// Os que saíram com cada mensagem e esperam a resposta do envio dela, na ordem dos envios.
+    sent: HashMap<SessionKey, Vec<ClipDraft>>,
     revising: Option<Revising>,
     style: Option<(u64, &'static str)>,
     style_writes: u64,
@@ -716,6 +717,18 @@ impl Dictation {
         if !ready { return Err(tr("attach_audio_not_ready").replace("{name}", filename)); }
         if self.recorder.is_some() || self.request.is_some() { return Err(tr_shared("composer_aguarde_transcricao", &[])); }
         target.ok_or_else(|| tr("attach_audio_session_changed"))
+    }
+
+    /// Desiste da troca de versão em curso e devolve o ditado que estava antes dela; `false` sem troca.
+    fn cancel_revision(&mut self) -> bool {
+        let Some(Revising { before: (owner, target, cause), .. }) = self.revising.take() else { return false };
+        self.seq += 1;
+        if let Some(task) = self.request.take() { task.abort(); }
+        self.cleaning = false;
+        self.pending_send = None;
+        (self.owner, self.target) = (owner, target);
+        if cause.is_some() { self.result_error = cause; }
+        true
     }
 
     fn cancel(&mut self) {
@@ -888,8 +901,9 @@ impl Hangar {
         else { Self::fetch_failure(error) }
     }
 
-    /// Cancelar solta a gravação guardada: o player dela para junto.
+    /// Cancelar solta a gravação guardada: o player dela para junto. Trocando a versão de um áudio, só a troca para.
     fn cancel_dictation(&mut self) {
+        if self.dictation.cancel_revision() { return; }
         self.dictation.cancel();
         self.stop_audio("dictation");
         self.give_voice_mic_back();
@@ -1041,7 +1055,8 @@ impl Hangar {
     /// O limite escolhido na pílula vale já para a gravação em curso e fica na configuração da máquina dela, que também
     /// decide quanto o servidor espera pela transcrição. Não salvou: volta e avisa.
     fn set_dictation_limit(&mut self, seconds: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dictation.recorder.is_none() || seconds == self.dictation.max_seconds { return; }
+        // O menu aberto não se atualiza: o tempo oferecido pode já ter passado.
+        if self.dictation.recorder.is_none() || seconds == self.dictation.max_seconds || seconds <= self.dictation.clock().elapsed { return; }
         let Some((api, _)) = self.dictation_request(cx) else { return };
         let identity = api.identity();
         let before = std::mem::replace(&mut self.dictation.max_seconds, seconds);
@@ -1435,13 +1450,16 @@ impl Hangar {
         self.dictation.level = 0.;
         self.dictation.bars.clear();
         let failure_text = if std::mem::take(&mut self.dictation.cleaning) { organization_failure } else { Self::dictation_failure };
-        (self.dictation.error, self.dictation.result_error) = (None, None);
+        self.dictation.error = None;
+        let late = self.dictation.result_error.take();
+        let mut cause = None;
         // O áudio está nos anexos da sessão (upload deste pedido ou `path` da resposta): ouvir e transcrever de novo
         // sem reenviar.
         let saved = path.or_else(|| result.as_ref().ok().and_then(|value| value.get("path")).and_then(Value::as_str).map(str::to_owned));
         if saved.is_some() && revising.is_none() { self.dictation.server_path = saved; }
-        if let Some(Revising { id, before }) = revising {
-            (self.dictation.owner, self.dictation.target) = before;
+        if let Some(Revising { id, before: (owner, target, failed) }) = revising {
+            (self.dictation.owner, self.dictation.target) = (owner, target);
+            cause = failed.or(late);
             // Conversa fechada: não há mais rascunho para a versão entrar.
             let key = match place { Place::Open => self.dictation_key(), Place::Away(key) => Some(key), Place::Gone => None };
             if let Some(key) = key { self.finish_version(key, id, here, result, window, cx); }
@@ -1465,6 +1483,8 @@ impl Hangar {
                 self.dictation.result_error = Some(tr("dictation_send_changed"));
             }
         }
+        // Depois do envio, que um erro antigo seguraria: o motivo do ditado que falhou volta com o "De novo" dele.
+        if let Some(cause) = cause && let Some(now) = self.dictation.result_error.replace(cause) { self.dictation.error = Some(now); }
         cx.notify();
     }
 
@@ -1558,6 +1578,7 @@ impl Hangar {
                     let key = self.dictation_key();
                     let splice = self.dictation.keep_clip(key, &draft, at, value);
                     self.splice_composer(splice, window, cx);
+                    self.release_audio();
                     if let Some(shown) = shown { window.push_notification(Notification::warning(shown), cx); }
                     if auto_send && draft_still_empty && !warning { self.start_dictation_countdown(window, cx); }
                 }
@@ -1585,6 +1606,7 @@ impl Hangar {
                 // Voltando à sessão o campo mostra este rascunho, com o áudio na faixa dela.
                 let next = self.dictation.clips.get(&key).map_or(draft, |clips| clips.field.text.clone());
                 self.drafts.insert(key, next);
+                self.release_audio();
                 if let Some(shown) = shown { window.push_notification(Notification::warning(shown), cx); }
             }
             Err(error) => {
@@ -1693,18 +1715,9 @@ impl Hangar {
                 .disabled(recording || transcribing)
                 .on_click(cx.listener(|this, _, _, cx| this.retry_dictation(cx))))
             .when(!recording && playable, |el| el.child(self.audio_controls("dictation", |this, cx| {
-                let audio = this.dictation.audio.lock().unwrap().clone();
-                if audio.is_empty() {
-                    // Sem a cópia em memória, a que o servidor guardou nos anexos da sessão.
-                    let (Some(api), Some(key), Some(file)) = (this.session_api(), this.selected_key(), this.dictation_saved_file()) else { return; };
-                    let (uploads, source) = (this.uploads_for(&key), Source::Upload(file.clone()));
-                    this.toggle_audio("dictation".into(), &file, async move {
-                        uploads.fetch(&api, &key.name, &source).await.map_err(|error| Self::saved_audio_failure(&error))
-                    }, cx);
-                    return;
-                }
-                let filename = this.dictation.file_name.clone().unwrap_or_else(|| "ditado.wav".into());
-                this.toggle_audio("dictation".into(), &filename, async move { Ok(audio) }, cx);
+                let (audio, name) = (this.dictation.audio.clone(), this.dictation.file_name.clone());
+                let saved = this.dictation_saved_file().map(Source::Upload);
+                this.toggle_dictated("dictation".into(), &audio, name, saved, cx);
             }, cx))));
         let status = transcribing.then(|| {
             let label = tr(if self.dictation.cleaning { "dictation_cleaning" } else { "dictation_working" });
@@ -1836,10 +1849,11 @@ mod tests {
             assert_eq!(failure.expect("a falha vai ao log").status, status);
             assert_eq!((value["text"].as_str(), value["raw"].as_str(), value["estilo_aplicado"].as_str()), (Some("ela trava"), Some("ela trava"), Some("cru")));
             assert_eq!(super::organization_warning(&value), Some(format!("reserva usada · {failed} · {cause}")));
-            let mut state = Dictation::default();
-            state.remember_versions(&value);
-            assert_eq!(state.versions["cru"]["text"], "ela trava");
-            assert!(!state.versions.contains_key("prosa"), "o estilo pedido volta ao relimpar quando a pessoa tocar nele");
+            let (mut state, key) = (Dictation::default(), target("x", "k:1").key);
+            state.keep_clip(Some(key.clone()), "", 0..0, value);
+            let versions = &state.clips[&key].clips[0].versions;
+            assert_eq!(versions["cru"]["text"], "ela trava");
+            assert!(!versions.contains_key("prosa"), "o estilo pedido volta ao relimpar quando a pessoa tocar nele");
         }
     }
 
@@ -1899,6 +1913,20 @@ mod tests {
         state.saved(id, Ok("/u/ditado-1.wav".into()));
         assert_eq!(state.clips[&key].clips[0].server_path.as_deref(), Some("/u/ditado-1.wav"));
         assert_eq!(state.server_path, None);
+    }
+
+    #[test]
+    fn cancelling_a_version_change_gives_back_the_dictation_that_failed() {
+        let mut state = Dictation::default();
+        let other = Some((1, "http://m/".to_owned(), "y".to_owned()));
+        *state.audio.lock().unwrap() = vec![1];
+        state.owner = Some((1, "http://m/".into(), "x".into()));
+        state.cleaning = true;
+        state.revising = Some(super::Revising { id: 1, before: (other.clone(), Some(target("y", "k:2")), Some("falhou".into())) });
+        assert!(state.cancel_revision());
+        assert_eq!((state.owner.clone(), state.target.as_ref().map(|t| t.key.name.as_str())), (other, Some("y")));
+        assert_eq!((state.audio.lock().unwrap().len(), state.result_error.as_deref(), state.cleaning), (1, Some("falhou"), false));
+        assert!(!state.cancel_revision(), "sem troca, Cancelar é o do ditado");
     }
 
     #[test]

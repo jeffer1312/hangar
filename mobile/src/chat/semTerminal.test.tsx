@@ -2889,6 +2889,25 @@ describe('ditado entregue à conversa de origem', () => {
     act(() => root.unmount());
   });
 
+  it('versão que chega depois de começar outra gravação é descartada, e o ditado novo entra sozinho', async () => {
+    let answer!: (r: { text: string; aviso: null; estilo_aplicado: string }) => void;
+    const reply = (text: string) => ({ path: '/up/sess/ditado-1.m4a', text, raw: `${text} cru`, aviso: null, estilo_aplicado: 'prosa' });
+    realFirstInput.transcribe.mockClear().mockResolvedValueOnce(reply('primeiro')).mockResolvedValueOnce(reply('segundo'));
+    realFirstInput.relimpar.mockClear().mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const { container, root } = await render(createElement(Composer, props));
+    const dictate = () => act(async () => voiceInput.onFim!(new File(['a'], 'ditado.m4a', { type: 'audio/m4a' }), 'botao', 'file:///cache/ditado.m4a'));
+    await act(async () => mic(container).click());
+    await dictate();
+    await act(async () => menuIn(container, 'composer_ditado_versao')!.pick('briefing'));
+    await act(async () => mic(container).click());
+    await act(async () => answer({ text: 'versão atrasada', aviso: null, estilo_aplicado: 'briefing' }));
+    expect(container.querySelector('textarea')!.value).toBe('primeiro');
+    await dictate();
+    expect(container.querySelector('textarea')!.value).toBe('primeiro segundo');
+    expect(button(container, 'composer_draft_recover')).toBeUndefined();
+    act(() => root.unmount());
+  });
+
   it('trocar de versão durante a contagem do envio automático cancela o envio', async () => {
     vi.useFakeTimers();
     try {

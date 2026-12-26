@@ -1,6 +1,6 @@
-import { composeLettered, mergeLettered, toggleLettered, type LetteredPicks } from '@hangar/core';
+import { composeLettered, editDictationSegments, mergeLettered, toggleLettered, type LetteredPicks } from '@hangar/core';
 import { chatStore } from '../stores/chat';
-import { readDraft, writeDraft } from '../stores/drafts';
+import { readDraft, segmentsOf, spansFor, writeDraft } from '../stores/drafts';
 import { letteredRoute, useLetteredPicks } from '../stores/letteredPicks';
 
 const NONE: LetteredPicks = new Map();
@@ -20,7 +20,9 @@ export function pickLetter(serverId: string, name: string, message: string, numb
   const composed = composeLettered(picks);
   const current = readDraft(serverId, name)
     ?? { version: 1 as const, text: '', revision: 0, transcript: null, attachments: [], submission: null };
-  writeDraft(serverId, name, { ...current, text: mergeLettered(current.text, entry?.composed ?? '', composed), revision: current.revision + 1 });
+  const text = mergeLettered(current.text, entry?.composed ?? '', composed);
+  writeDraft(serverId, name, { ...current, text, ...spansFor(text, editDictationSegments(current.text, text, segmentsOf(current))),
+    revision: current.revision + 1 });
   useLetteredPicks.setState({ [route]: { message, picks, composed } });
   chat.setState((s) => ({ draftUpdate: s.draftUpdate + 1 }));
   return true;

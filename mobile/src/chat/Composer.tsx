@@ -265,10 +265,14 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const syncDictated = useCallback((value: ConversationDraft | null) => setDictated(dictatedOf(value)), []);
   // Tirar um ditado: o que está para sair e o que acabou de sair, que dá para desfazer até o texto mudar.
   const [removing, setRemoving] = useState<string | null>(null);
-  const [removed, setRemoved] = useState<{ before: ConversationDraft; number: number | null; withText: boolean } | null>(null);
+  const [removed, setRemoved] = useState<{ before: ConversationDraft; text: string; number: number | null; withText: boolean } | null>(null);
   // Duração da gravação que parou sozinha no limite.
   const [limitStop, setLimitStop] = useState<number | null>(null);
   const [playing, setPlaying] = useState<string | null>(null);
+  // O menu de versão continua no último ouvido: o áudio pode acabar com o menu aberto.
+  const [heard, setHeard] = useState<string | null>(null);
+  // Cada pedido de versão, gravação e envio avança: a versão que volta depois deles não serve mais.
+  const versionRequestRef = useRef(0);
   const closeDictation = useCallback(() => {
     setRemoving(null);
     setRemoved(null);
@@ -853,6 +857,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       takeoff(flightRoute(serverId, name), trimmed, inputRef.current);
     }
     sendingRef.current = true;
+    versionRequestRef.current++;
     limparUndo();
     cancelarAuto();
     // Como no app do Claude: enviou, o teclado desce e a conversa aparece inteira.
@@ -1031,6 +1036,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
           const toSend = composeWithContextRefs(sentRefs, typed);
           if (!toSend || sendingRef.current) return;
           sendingRef.current = true;
+          versionRequestRef.current++;
           limparUndo();
           setSending(true);
           void sendText(toSend, revision)
@@ -1060,6 +1066,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     const next = value?.text ?? '';
     draftRef.current = value;
     syncDictated(value);
+    setHeard(null);
     textRef.current = next;
     setText(next);
     setSelection({ start: next.length, end: next.length });
@@ -1071,6 +1078,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     const intent = voiceSendRef.current;
     if (intent && !intent.dictationId) intent.dictationId = voice.id;
     transcribingRef.current = true;
+    versionRequestRef.current++;
     if (mountedRef.current) {
       setTranscribing(true);
       setError((current) => voiceSendRef.current?.cancelled ? current : '');
@@ -1243,6 +1251,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       recordingTargetRef.current = { server: { ...server }, snapshot,
         generation: activityGenerationRef.current, estilo: style.pronto ? style.valor : undefined };
       voiceSendRef.current = null;
+      versionRequestRef.current++;
       closeDictation();
       await iniciar();
       // O diálogo de permissão pode resolver antes de chegar o AppState active.
@@ -1294,6 +1303,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     if (!asked) { setError(m.native_dictation_draft_changed()); return; }
     let next = asked.info.versions[version];
     let applied = version;
+    const request = ++versionRequestRef.current;
     if (next === undefined) {
       if (!hasAiConsent() && !(await ensureAiConsent())) return;
       const server = useServers.getState().servers.find((s) => s.id === origin.serverId);
@@ -1302,13 +1312,15 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       setError('');
       try {
         const r = await relimparDitado(asked.info.raw, version, { ...server }, { session: origin.name });
+        // Aplicada agora, ela mudaria a revisão que o ditado ou o envio seguinte espera encontrar.
+        if (request !== versionRequestRef.current) return;
         next = r.text.trim();
         if (!next) { setError(m.composer_transcricao_vazia()); return; }
         // A limpeza pode desistir e devolver o cru: marca o que o servidor aplicou, não o botão.
         applied = r.estilo_aplicado && VERSION_KEYS.includes(r.estilo_aplicado) ? r.estilo_aplicado : version;
         if (r.aviso) setError(r.aviso);
       } catch (e) {
-        if (mountedRef.current) setError(organizationIssue(e));
+        if (mountedRef.current && request === versionRequestRef.current) setError(organizationIssue(e));
         return;
       } finally {
         if (mountedRef.current) setRevising(null);
@@ -1463,8 +1475,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       durationMs: dictated!.dictations?.find((d) => d.id === recording.id)?.durationMs }] : [];
   }).sort((a, b) => a.number - b.number), [dictated, heldPath, originServer, origin]);
   const numberShown = (id: string) => (audios.length > 1 ? audios.find((a) => a.id === id)?.number ?? null : null);
-  // O menu troca a versão do ditado que toca; sem nenhum tocando, a do último.
-  const versionTarget = segments.find((s) => s.id === playing) ?? segments[segments.length - 1];
+  // O menu troca a versão do último ditado ouvido; sem nenhum ouvido, a do último do campo.
+  const versionTarget = segments.find((s) => s.id === heard) ?? segments[segments.length - 1];
   const versionInfo = versionTarget && dictated?.dictations?.find((d) => d.id === versionTarget.id);
   const switchable = versionInfo?.raw && !organizationOff && !editing ? versionInfo : null;
   const versions = useMemo(versionOptions, []);
@@ -1488,13 +1500,13 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       }
       limparUndo();
       closeDictation();
-      setRemoved({ before, number, withText });
+      setRemoved({ before, text: latest?.text ?? '', number, withText });
       chat.use.setState((s) => ({ draftUpdate: s.draftUpdate + 1 }));
     } catch (e) { setDraftIssue(e instanceof Error ? e.message : m.draft_write_error()); }
   }, [origin, chat, persistText, cancelVoiceSend, cancelarAuto, showDraft, syncDictated, limparUndo, closeDictation]);
 
   const handleUndoRemove = useCallback(() => {
-    if (!removed || sendingRef.current || blockedRef.current) return;
+    if (!removed || textRef.current !== removed.text || sendingRef.current || blockedRef.current) return;
     try {
       showDraft(restoreDraftRecording(origin.serverId, origin.name, removed.before));
       setRemoved(null);
@@ -1512,10 +1524,10 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       return dictationParts(text, removingSegment).map((part) => ({ text: part.text,
         style: part.kind === 'spoken' ? gone : part.kind === 'typed' ? stays : undefined }));
     }
-    const heard = segments.find((s) => s.id === playing);
-    if (!heard) return null;
-    return [{ text: text.slice(0, heard.start) }, { text: text.slice(heard.start, heard.end), style: { backgroundColor: withAlpha(accent.base, 0.24) } },
-      { text: text.slice(heard.end) }].filter((part) => part.text);
+    const sounding = segments.find((s) => s.id === playing);
+    if (!sounding) return null;
+    return [{ text: text.slice(0, sounding.start) }, { text: text.slice(sounding.start, sounding.end), style: { backgroundColor: withAlpha(accent.base, 0.24) } },
+      { text: text.slice(sounding.end) }].filter((part) => part.text);
   }, [editing, removingSegment, segments, playing, text, theme]);
   // Transcrição desta tela ou de uma montagem anterior da mesma conversa ainda no ar.
   const busyVoice = transcribing || dictation?.status === 'pending';
@@ -1601,6 +1613,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     const sentRefs = refsForMessage(contextRefsSnapshot(refsKey), value);
     const body = sentRefs.length ? composeWithContextRefs(sentRefs, value) : value;
     sendingRef.current = true;
+    versionRequestRef.current++;
     setSending(true);
     setError('');
     limparUndo();
@@ -2060,7 +2073,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
           text={!removingSegment ? null : removingSegment.typed.length ? 'typed' : 'spoken'}
           onRemove={(withText) => handleRemoveDictation(removing, withText, numberShown(removing))} onCancel={() => setRemoving(null)} />
       ) : null}
-      {removed && !editing && !voiceActive ? (
+      {/* Outro caminho pode mexer no texto (ditado repetido, envio recuperado, letra): desfazer apagaria o que entrou. */}
+      {removed && removed.text === text && !editing && !voiceActive ? (
         <DictationNote icon="Undo2" action={m.comum_desfazer()} onPress={handleUndoRemove}>
           {removed.number === null ? (removed.withText ? m.dictation_removed_both() : m.dictation_removed_audio())
             : removed.withText ? m.dictation_removed_both_n({ n: removed.number }) : m.dictation_removed_audio_n({ n: removed.number })}
@@ -2073,7 +2087,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       ) : null}
       {(audios.length > 0 || switchable) && removing === null && !editing ? (
         <DictationAudios audios={audios} playing={playing} disabled={sending || gravando || busyVoice} onRemove={setRemoving}
-          onPlay={setPlaying} onStop={(id) => setPlaying((current) => (current === id ? null : current))}
+          onPlay={(id) => { setPlaying(id); setHeard(id); }} onStop={(id) => setPlaying((current) => (current === id ? null : current))}
           versionNumber={switchable ? numberShown(switchable.id) : null}
           version={switchable ? { current: switchable.applied, options: versions, busy: revising !== null,
             disabled: revising !== null || busyVoice || gravando, onPick: (version) => void handleVersion(switchable.id, version) } : null} />
@@ -2112,7 +2126,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       ) : null}
 
       {/* Com as versões à vista, o "Cru" já desfaz a limpeza. */}
-      {undo && !switchable ? (
+      {undo && !switchable && !editing ? (
         <View style={styles.undoRow}>
           <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.composer_ditado_limpo()}</Text>
           <Pressable onPress={handleUndo} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">

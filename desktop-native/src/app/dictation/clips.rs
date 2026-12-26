@@ -29,10 +29,12 @@ impl Clip {
     fn versioned(&self) -> bool { self.file_name.is_none() && self.snapshot.as_ref().is_some_and(|options| options.mode != "none") }
     fn player(&self) -> String { format!("dictation:{}", self.id) }
 
-    /// O áudio nos anexos da sessão, só enquanto o transcript é o do destino, como em `dictation_saved_file`.
-    fn saved_file(&self, open: Option<&SessionKey>) -> Option<String> {
-        self.target.as_ref().filter(|target| Some(&target.key) == open)?;
-        self.server_path.as_deref().and_then(file_of).map(str::to_owned)
+    /// O áudio nos anexos da sessão. Pelo nome só enquanto o transcript é o do destino, como em `dictation_saved_file`;
+    /// depois de `/clear`, pelo caminho inteiro, que o disco desta máquina abre (`release_audio`).
+    fn saved(&self, open: Option<&SessionKey>) -> Option<Source> {
+        let (target, path) = (self.target.as_ref()?, self.server_path.as_deref()?);
+        if Some(&target.key) == open { return file_of(path).map(|name| Source::Upload(name.to_owned())); }
+        std::path::Path::new(path).is_absolute().then(|| Source::Cited(path.to_owned()))
     }
 
     /// Guarda a versão que veio e o cru dela, para trocar sem novo pedido; arquivo anexado não tem versões.
@@ -160,6 +162,13 @@ impl ClipDraft {
     }
 }
 
+/// Onde `part` está em `text` a partir de `from`, sem casar no meio de uma palavra.
+fn find_whole(text: &str, from: usize, part: &str) -> Option<usize> {
+    text[from..].match_indices(part).map(|(at, _)| from + at).find(|at| {
+        !text[..*at].ends_with(|c: char| !c.is_whitespace()) && !text[at + part.len()..].starts_with(|c: char| !c.is_whitespace())
+    })
+}
+
 fn spoken_text(value: &Value) -> &str { value.get("text").and_then(Value::as_str).unwrap_or("").trim() }
 
 impl Dictation {
@@ -187,41 +196,87 @@ impl Dictation {
         if let Some(draft) = self.clips.remove(from) { self.clips.insert(to.clone(), draft); }
     }
 
+    /// Os que saíram com um envio de `from` ainda sem resposta: ela chega pela chave `to`.
+    pub(in crate::app) fn move_sent(&mut self, from: &SessionKey, to: &SessionKey) {
+        let Some(mut sent) = self.sent.remove(from) else { return };
+        sent.extend(self.sent.remove(to).unwrap_or_default());
+        self.sent.insert(to.clone(), sent);
+    }
+
+    /// O texto do rascunho `from` foi somado no fim do de `to`, que agora é `text`: os áudios vão junto.
+    pub(in crate::app) fn adopt_clips(&mut self, from: &SessionKey, to: &SessionKey, text: &str) {
+        let Some(moved) = self.clips.remove(from) else { return };
+        let mut parts = Vec::new();
+        if let Some(here) = self.clips.remove(to) {
+            let at = text.starts_with(&here.field.text).then_some(0);
+            parts.push((here, at));
+        }
+        let at = text.strip_suffix(moved.field.text.as_str()).map(str::len);
+        parts.push((moved, at));
+        self.join_drafts(to, text, parts);
+    }
+
+    /// Junta em `to`, cujo rascunho é `text`, os áudios de cada parte. Com a parte vem o lugar do texto dela em `text`: os
+    /// ditados podem começar igual, e a comparação dos textos não diria qual é qual.
+    fn join_drafts(&mut self, to: &SessionKey, text: &str, parts: Vec<(ClipDraft, Option<usize>)>) {
+        let mut all = ClipDraft::default();
+        all.field.place(text, 0);
+        for (mut part, at) in parts {
+            match at { Some(at) => part.field.place(text, at), None => { part.follow(text); } }
+            let before = all.numbered;
+            all.clips.extend(part.clips.into_iter().map(|clip| Clip { number: clip.number + before, ..clip }));
+            all.numbered += part.numbered;
+            all.stopped_at = all.stopped_at.or(part.stopped_at);
+            all.field.join(part.field);
+        }
+        self.clips.insert(to.clone(), all);
+    }
+
     /// O texto saiu do campo no Enter: os áudios esperam a resposta do envio com ele.
     pub(in crate::app) fn send_clips(&mut self, key: &SessionKey) {
-        if let Some(draft) = self.clips.remove(key) { self.sent.insert(key.clone(), draft); }
+        if let Some(draft) = self.clips.remove(key) { self.sent.entry(key.clone()).or_default().push(draft); }
     }
 
     /// Entregue: os áudios do texto `field` não voltam mais; os de outro, ainda esperando a vez, ficam.
     pub(in crate::app) fn settle_clips(&mut self, key: &SessionKey, field: &str) {
-        if self.sent.get(key).is_some_and(|draft| draft.field.text == field) { self.sent.remove(key); }
+        let Some(sent) = self.sent.get_mut(key) else { return };
+        if let Some(index) = sent.iter().position(|draft| draft.field.text == field) { sent.remove(index); }
+        if sent.is_empty() { self.sent.remove(key); }
     }
 
-    /// O envio não saiu e o texto voltou: `text` é o rascunho de `to` agora, o que voltou antes do que foi escrito depois.
+    /// O envio não saiu e o texto voltou: `text` é o rascunho de `to` agora, o que voltou, na ordem dos envios, antes do que
+    /// foi escrito depois. Os áudios de um envio cujo texto não voltou continuam esperando a resposta dele.
     pub(in crate::app) fn return_clips(&mut self, from: &SessionKey, to: &SessionKey, text: &str) {
-        let Some(mut back) = self.sent.remove(from) else { return };
-        back.follow(text);
-        if let Some(mut newer) = self.clips.remove(to) {
-            newer.follow(text);
-            for mut clip in newer.clips { clip.number += back.numbered; back.clips.push(clip); }
-            back.numbered += newer.numbered;
-            back.field.join(newer.field);
+        let (mut parts, mut waiting, mut read) = (Vec::new(), Vec::new(), 0);
+        for mut draft in self.sent.remove(from).unwrap_or_default() {
+            let trimmed = draft.field.text.trim().to_owned();
+            // Sem texto, só o áudio: volta com o primeiro envio que voltar.
+            let place = if trimmed.is_empty() { Some(read) } else { find_whole(text, read, &trimmed) };
+            let Some(at) = place else { waiting.push(draft); continue };
+            read = at + trimmed.len();
+            // Uma ponta por vez: a comparação só enxerga uma mudança.
+            draft.follow(&draft.field.text.trim_end().to_owned());
+            draft.follow(&trimmed);
+            parts.push((draft, Some(at)));
         }
-        self.clips.insert(to.clone(), back);
+        if !waiting.is_empty() { self.sent.insert(from.clone(), waiting); }
+        if parts.is_empty() { return; }
+        if let Some(newer) = self.clips.remove(to) {
+            let at = text.strip_suffix(newer.field.text.as_str()).map(str::len);
+            parts.push((newer, at));
+        }
+        self.join_drafts(to, text, parts);
     }
 
     /// A conversa nova nasceu: os áudios que saíram com a primeira mensagem não voltam mais para a tela sem sessão.
     pub(in crate::app) fn forget_sent(&mut self, key: &SessionKey) { self.sent.remove(key); }
 
-    /// O texto de `key` foi entregue por fora do campo dele: os áudios acabam junto.
-    pub(in crate::app) fn drop_clips(&mut self, key: &SessionKey) {
-        self.clips.remove(key);
-        self.sent.remove(key);
-    }
+    /// O texto de `key` foi entregue por fora do campo dele: os áudios acabam junto. Os de outros envios em voo ficam.
+    pub(in crate::app) fn drop_clips(&mut self, key: &SessionKey) { self.clips.remove(key); }
 
     /// Todos os guardados, inclusive os que um "Desfazer" ou um envio que falhou ainda devolvem.
     pub(super) fn every_clip(&mut self) -> impl Iterator<Item = &mut Clip> {
-        self.clips.values_mut().chain(self.sent.values_mut())
+        self.clips.values_mut().chain(self.sent.values_mut().flatten())
             .flat_map(|draft| draft.clips.iter_mut().chain(draft.undo.iter_mut().flat_map(|undo| undo.clips.iter_mut())))
     }
 }
@@ -275,18 +330,32 @@ impl Hangar {
         let player = clip.player();
         // Já aberto no player: o clique só alterna, sem copiar o áudio de novo.
         if self.audio_state(&player).duration.is_some() { return self.toggle_audio(player, "", async { Ok(Vec::new()) }, cx); }
-        let audio = clip.audio.lock().unwrap().clone();
-        if !audio.is_empty() {
-            let filename = clip.file_name.clone().unwrap_or_else(|| "ditado.wav".into());
-            return self.toggle_audio(player, &filename, async move { Ok(audio) }, cx);
-        }
-        // Sem a cópia em memória, a que o servidor guardou nos anexos da sessão.
-        let open = self.selected_key();
-        let (Some(api), Some(file), Some(key)) = (self.session_api(), clip.saved_file(open.as_ref()), open) else { return };
-        let (uploads, source) = (self.uploads_for(&key), Source::Upload(file.clone()));
+        let saved = clip.saved(self.selected_key().as_ref());
+        self.toggle_dictated(player, &clip.audio, clip.file_name, saved, cx);
+    }
+
+    /// Toca ou pausa um áudio ditado: a cópia em memória ou, sem ela, a dos anexos da sessão (`saved`).
+    pub(super) fn toggle_dictated(&mut self, player: String, audio: &Mutex<Vec<u8>>, name: Option<String>, saved: Option<Source>, cx: &mut Context<Self>) {
+        let audio = audio.lock().unwrap().clone();
+        if !audio.is_empty() { return self.toggle_audio(player, name.as_deref().unwrap_or("ditado.wav"), async move { Ok(audio) }, cx); }
+        let (Some(api), Some(key), Some(source)) = (self.session_api(), self.selected_key(), saved) else { return };
+        let (Source::Upload(file) | Source::Cited(file)) = &source else { return };
+        let (uploads, file) = (self.uploads_for(&key), file.clone());
         self.toggle_audio(player, &file, async move {
             uploads.fetch(&api, &key.name, &source).await.map_err(|error| Self::saved_audio_failure(&error))
         }, cx);
+    }
+
+    /// Solta a cópia em memória dos áudios que viraram texto e já estão no disco desta máquina. Os de outra ficam com ela:
+    /// lá, o `/clear` troca a pasta que o servidor lê e o player não acharia mais o arquivo.
+    pub(in crate::app) fn release_audio(&mut self) {
+        let saved: Vec<_> = self.dictation.every_clip().filter_map(|clip| {
+            let on_disk = clip.server_path.as_deref().is_some_and(|path| std::path::Path::new(path).is_absolute());
+            (on_disk && !clip.audio.lock().unwrap().is_empty()).then(|| Some((clip.target.as_ref()?.key.clone(), clip.audio.clone())))?
+        }).collect();
+        for (key, audio) in saved {
+            if matches!(self.uploads_for(&key), disk::Uploads::Local { .. }) { *audio.lock().unwrap() = Vec::new(); }
+        }
     }
 
     fn ask_clip(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
@@ -340,6 +409,7 @@ impl Hangar {
         let (owner, target) = (self.dictation_owner(cx), self.open_dictation_target());
         let before = (std::mem::replace(&mut self.dictation.owner, owner), std::mem::replace(&mut self.dictation.target, target));
         let Some((api, session)) = self.dictation_request(cx) else { (self.dictation.owner, self.dictation.target) = before; return };
+        let before = (before.0, before.1, self.dictation.result_error.take());
         self.dictation.revising = Some(Revising { id, before });
         self.dictation.seq += 1;
         self.dictation.cleaning = true;
@@ -412,7 +482,7 @@ impl Hangar {
     fn render_clip(&self, clip: &Clip, many: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = clip.id;
         let state = self.audio_state(&clip.player());
-        let playable = !clip.audio.lock().unwrap().is_empty() || clip.saved_file(self.selected_key().as_ref()).is_some();
+        let playable = !clip.audio.lock().unwrap().is_empty() || clip.saved(self.selected_key().as_ref()).is_some();
         let named = |label: String| if many { format!("{label} {}", clip.number) } else { label };
         let base = theme::composer_bg().blend(theme::hover());
         let share = state.duration.filter(|duration| *duration > 0.).map_or(0., |duration| (state.elapsed / duration).clamp(0., 1.) as f32);
@@ -490,7 +560,8 @@ fn clear_button(id: impl Into<ElementId>, cx: &App) -> Button {
 pub(super) fn action(id: &'static str, fill: Hsla, ink: Hsla, icon: Option<IconName>, label: String, cx: &App) -> Button {
     let lit = fill.blend(theme::hover());
     Button::new(id).custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(lit).active(lit))
-        .flex_shrink_0().h(px(32.)).px(px(13.)).rounded_full()
+        // A variante sozinha pinta o repouso a 20% da cor.
+        .bg(fill).flex_shrink_0().h(px(32.)).px(px(13.)).rounded_full()
         .child(div().flex().items_center().gap(px(6.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).whitespace_nowrap()
             .children(icon.map(|icon| chrome::small_icon(icon, 13., ink))).child(label))
 }
@@ -592,6 +663,40 @@ mod tests {
         state.settle_clips(&x, "Um.\nDois.");
         state.return_clips(&x, &x, "Um.\nDois.");
         assert!(state.clips.is_empty(), "entregue, não volta");
+    }
+
+    #[test]
+    fn a_second_message_in_line_keeps_the_audio_of_the_first() {
+        let (mut state, x) = (Dictation::default(), key("x"));
+        let ids: Vec<u64> = ["Um.", "Um. Dois.", "Três."].map(|text| { let id = dictate(&mut state, &x, text); state.send_clips(&x); id }).into();
+        state.settle_clips(&x, "Três.");
+        state.return_clips(&x, &x, "Um.\nUm. Dois.");
+        let draft = &state.clips[&x];
+        assert_eq!(numbers(&draft.clips), [1, 2]);
+        assert_eq!([ids[0], ids[1]].map(|id| draft.field.segment(id).unwrap().range.clone()), [0..3, 4..13]);
+        assert!(state.sent.is_empty());
+    }
+
+    #[test]
+    fn a_message_in_flight_keeps_its_audio_when_the_transcript_changes() {
+        let (mut state, x) = (Dictation::default(), key("x"));
+        let next = SessionKey { jsonl: "/b.jsonl".into(), ..x.clone() };
+        dictate(&mut state, &x, "Um.");
+        state.send_clips(&x);
+        state.move_sent(&x, &next);
+        state.return_clips(&next, &next, "Um.");
+        assert_eq!(numbers(&state.clips[&next].clips), [1]);
+    }
+
+    #[test]
+    fn text_moved_to_the_end_of_another_draft_takes_its_audio() {
+        let (mut state, closed, live) = (Dictation::default(), key("closed"), key("live"));
+        let moved = dictate(&mut state, &closed, "Um.");
+        let here = dictate(&mut state, &live, "Um. Dois.");
+        state.adopt_clips(&closed, &live, "Um. Dois.\n\nUm.");
+        let draft = &state.clips[&live];
+        assert_eq!([here, moved].map(|id| draft.field.segment(id).unwrap().range.clone()), [0..9, 11..14]);
+        assert!(!state.clips.contains_key(&closed));
     }
 
     #[test]

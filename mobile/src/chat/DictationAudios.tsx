@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MenuView } from '@react-native-menu/menu';
 import { formatCountdown } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon, type IconName } from '../ui/Icon';
+import { menuOption } from '../ui/menuOption';
 import { toast } from '../ui/Toast';
 import { withAlpha } from '../features/config/colors';
 import { useAudioClip } from './AudioChip';
@@ -32,7 +33,7 @@ function AudioPill({ audio, numbered, active, disabled, onPlay, onStop, onRemove
   onPlay: (id: string) => void; onStop: (id: string) => void; onRemove: (id: string) => void;
 }) {
   const { theme } = useUnistyles();
-  const { player, status, carregado, alternar, blocked } = useAudioClip({ uri: audio.uri, headers: audio.headers, disabled });
+  const { player, status, carregado, fim, alternar, blocked } = useAudioClip({ uri: audio.uri, headers: audio.headers, disabled });
   const name = m.native_media_section_audio({ n: audio.number });
   const stopped = useRef(() => {});
   stopped.current = () => onStop(audio.id);
@@ -41,9 +42,11 @@ function AudioPill({ audio, numbered, active, disabled, onPlay, onStop, onRemove
   useEffect(() => { if (!active && carregado) player.pause(); }, [active, carregado, player]);
   const wasPlaying = useRef(false);
   useEffect(() => {
+    // No iPhone, esperar a rede também sai como parado, e ele volta a tocar sozinho.
+    if (!status.playing && status.isBuffering && !fim) return;
     if (wasPlaying.current && !status.playing) stopped.current();
     wasPlaying.current = status.playing;
-  }, [status.playing]);
+  }, [status.playing, status.isBuffering, fim]);
   useEffect(() => {
     if (!status.error) return;
     stopped.current();
@@ -81,12 +84,8 @@ function AudioPill({ audio, numbered, active, disabled, onPlay, onStop, onRemove
 function VersionMenu({ version, title }: { version: TextVersion; title: string }) {
   const { theme } = useUnistyles();
   const label = version.options.find((o) => o.value === version.current)?.label ?? '';
-  const actions = useMemo(() => version.options.map((o) => {
-    const selected = o.value === version.current;
-    // O PopupMenu do Android não marca opção: a atual vem dita no título.
-    return { id: o.value, title: selected && Platform.OS === 'android' ? m.mobile_queue_mode_selected({ mode: o.label }) : o.label,
-      state: selected ? 'on' as const : 'off' as const, attributes: { disabled: version.disabled } };
-  }), [version.options, version.current, version.disabled]);
+  const actions = useMemo(() => version.options.map((o) =>
+    ({ ...menuOption(o.value, o.label, o.value === version.current), attributes: { disabled: version.disabled } })), [version.options, version.current, version.disabled]);
   return (
     <MenuView title={title} actions={actions}
       onPressAction={({ nativeEvent }) => { if (!version.disabled && nativeEvent.event !== version.current) version.onPick(nativeEvent.event); }}>

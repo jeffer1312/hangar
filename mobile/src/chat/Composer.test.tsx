@@ -491,6 +491,19 @@ describe('Composer — ditado', () => {
     expect(button(container, m.comum_desfazer())).toBeUndefined();
   });
 
+  it('Desfazer sai quando o texto muda por outro caminho, para não apagar o que entrou', async () => {
+    const { container } = await mount();
+    await record(container);
+    await click(container, m.dictation_remove_audio_n({ n: 1 }));
+    await click(container, m.dictation_remove_audio_only());
+    expect(button(container, m.comum_desfazer())).toBeDefined();
+    const kept = readDraft('srv', 'sess')!;
+    writeDraft('srv', 'sess', { ...kept, text: '1A Texto ditado', revision: kept.revision + 1 });
+    await act(async () => h.chat.use.setState((s: { draftUpdate: number }) => ({ draftUpdate: s.draftUpdate + 1 })));
+    expect(container.querySelector('textarea')!.value).toBe('1A Texto ditado');
+    expect(button(container, m.comum_desfazer())).toBeUndefined();
+  });
+
   it('tocando, o trecho do áudio fica marcado no campo', async () => {
     const { container } = await mount();
     await record(container);

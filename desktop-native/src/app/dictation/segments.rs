@@ -29,8 +29,8 @@ fn word(ch: Option<char>) -> bool { ch.is_some_and(char::is_alphanumeric) }
 fn prev(text: &str, at: usize) -> Option<char> { text[..at].chars().next_back() }
 fn next(text: &str, at: usize) -> Option<char> { text[at..].chars().next() }
 
-/// O único trecho que mudou entre os dois textos.
-fn change(before: &str, after: &str) -> Change {
+/// O único trecho que mudou entre os dois textos. `borders`: onde começa e acaba cada ditado.
+fn change(before: &str, after: &str, borders: &[usize]) -> Change {
     let shortest = before.len().min(after.len());
     let mut at: usize = before.chars().zip(after.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
     let mut tail = 0;
@@ -50,8 +50,23 @@ fn change(before: &str, after: &str) -> Change {
             removed += ch.len_utf8();
             inserted += ch.len_utf8();
         }
+        return Change { at, removed, inserted };
     }
-    Change { at, removed, inserted }
+    // Só pôs ou só tirou: com letras repetidas em volta ("Oi! Olha" a partir de "Olha"), o mesmo resultado cabe em mais de
+    // um lugar. Vale o que cai na borda de um ditado, que não parte a fala de ninguém; sem borda, o começo de palavra mais
+    // perto da mudança: o mais longe pode partir a palavra seguinte ("a linda lista" também cabe como "a lind" + "a lista").
+    let (whole, size) = if inserted > at { (after, inserted - at) } else { (before, removed - at) };
+    let moved = |to: usize| Change { at: to, removed: removed - at + to, inserted: inserted - at + to };
+    let (mut slid, mut word_start) = (at, None);
+    loop {
+        if borders.contains(&slid) || (removed > at && borders.contains(&(slid + size))) { return moved(slid); }
+        let left = prev(whole, slid);
+        if word_start.is_none() && !word(left) { word_start = Some(slid); }
+        match left {
+            Some(ch) if prev(whole, slid + size) == left => slid -= ch.len_utf8(),
+            _ => return moved(word_start.unwrap_or(at)),
+        }
+    }
 }
 
 fn merged(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
@@ -110,9 +125,19 @@ impl Field {
     /// O campo passou a ser `after` por fora do ditado (teclado, colar, menção, comando). Diz se mudou.
     pub(super) fn edit(&mut self, after: &str) -> bool {
         if self.text == after { return false; }
-        let change = change(&self.text, after);
+        let borders: Vec<usize> = self.segments.iter()
+            .flat_map(|(_, segment)| [segment.range.start - usize::from(segment.joined), segment.range.end]).collect();
+        let change = change(&self.text, after, &borders);
         self.follow(after.to_owned(), change);
         true
+    }
+
+    /// O texto do campo passou a ser um pedaço de `text`, a partir de `at`.
+    pub(super) fn place(&mut self, text: &str, at: usize) {
+        for (_, segment) in &mut self.segments {
+            for span in std::iter::once(&mut segment.range).chain(&mut segment.typed) { *span = span.start + at..span.end + at; }
+        }
+        self.text = text.to_owned();
     }
 
     fn follow(&mut self, after: String, change: Change) {
@@ -198,7 +223,7 @@ impl Field {
 
     /// A troca que leva `from` ao texto do campo.
     pub(super) fn splice_from(&self, from: &str) -> Splice {
-        let Change { at, removed, inserted } = change(from, &self.text);
+        let Change { at, removed, inserted } = change(from, &self.text, &[]);
         (at..removed, self.text[at..inserted].to_owned())
     }
 }
@@ -226,8 +251,9 @@ mod tests {
             let mut field = Field { text: case["start"].as_str().unwrap().into(), ..Default::default() };
             for step in case["steps"].as_array().unwrap() {
                 if let Some(append) = step.get("append") {
-                    // No fim, com as bordas do campo aparadas, como o core faz.
-                    field.edit(&field.text.trim().to_owned());
+                    // No fim, com as bordas do campo aparadas uma por vez, como o core faz.
+                    field.edit(&field.text.trim_end().to_owned());
+                    field.edit(&field.text.trim_start().to_owned());
                     let end = field.text.len();
                     field.insert(id(&append[0]), end..end, append[1].as_str().unwrap());
                 } else if let Some(after) = step.get("edit") { field.edit(after.as_str().unwrap()); }
@@ -236,6 +262,17 @@ mod tests {
             }
             assert_eq!(field.text, case["field"].as_str().unwrap(), "{}", case["name"]);
             assert_eq!(parts(&field), case["parts"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn repeated_letters_around_an_edit_never_split_the_speech() {
+        for (spoken, edited, left) in [("Olha a lista.", "Oi! Olha a lista.", "Oi! "), ("É isso.", "É. É isso.", "É. ")] {
+            let mut field = Field::default();
+            field.insert(1, 0..0, spoken);
+            field.edit(edited);
+            field.remove(1);
+            assert_eq!(field.text, left);
         }
     }
 

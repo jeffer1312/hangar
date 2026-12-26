@@ -236,7 +236,8 @@ impl Hangar {
                     }
                     Ok(Ok((session, sent))) => {
                         this.drafts.remove(&back);
-                        this.dictation.drop_clips(&back);
+                        if sent.is_ok() { this.dictation.drop_clips(&back); }
+                        else if let Some(key) = SessionKey::for_open_chat(&identity, &session) { this.dictation.adopt_clips(&back, &key, &text); }
                         this.forget_recent(&entry.session_id);
                         this.reopened(identity, session, text, sent, current, window, cx);
                     }
@@ -281,6 +282,7 @@ impl Hangar {
         };
         self.drafts.remove(&back);
         self.append_draft(key.clone(), &text);
+        if let Some(draft) = self.drafts.get(&key) { self.dictation.adopt_clips(&back, &key, draft); }
         if !current {
             // Ela pode ser a aberta agora: o campo mostra o rascunho somado.
             if self.selected_key().as_ref() == Some(&key) && let Some(draft) = self.drafts.get(&key).cloned() {

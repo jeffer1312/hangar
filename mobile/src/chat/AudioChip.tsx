@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Platform, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
-import { registrarDiag } from '@hangar/core';
+import { formatCountdown, registrarDiag } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../ui/Icon';
 import { superficie } from '../theme/superficie';
@@ -11,8 +11,6 @@ import { DownloadRing } from '../features/attachments/DownloadRing';
 import { percentOf, useDownload } from '../features/attachments/useDownload';
 import { haptic } from '../ui/haptics';
 import { toast } from '../ui/Toast';
-
-const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 // O tocador da bolha e o da pílula do ditado. A fonte só entra no primeiro toque:
 // a lista monta várias bolhas, e cada uma baixaria o áudio sem ninguém pedir.
@@ -45,7 +43,7 @@ export function useAudioClip({ uri, headers, disabled = false }: { uri: string; 
     }
     player.play();
   };
-  return { player, status, carregado, alternar, blocked: voiceActive || disabled };
+  return { player, status, carregado, fim, alternar, blocked: voiceActive || disabled };
 }
 
 // Tocador na própria bolha, como o <audio controls> do web.
@@ -79,7 +77,7 @@ export function AudioChip({ uri, headers, name, onRemove, disabled = false, meta
           </Text>
         ) : carregado ? (
           <Text style={[styles.meta, { color: theme.tokens.text.muted }]} numberOfLines={1}>
-            {[status.duration > 0 ? `${mmss(status.currentTime)} / ${mmss(status.duration)}` : m.comum_carregando(), meta].filter(Boolean).join(' · ')}
+            {[status.duration > 0 ? `${formatCountdown(Math.floor(status.currentTime))} / ${formatCountdown(Math.floor(status.duration))}` : m.comum_carregando(), meta].filter(Boolean).join(' · ')}
           </Text>
         ) : meta ? (
           <Text style={[styles.meta, { color: theme.tokens.text.muted }]} numberOfLines={1}>{meta}</Text>

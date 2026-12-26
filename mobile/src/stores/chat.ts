@@ -65,7 +65,7 @@ import { bindQueued, ECHO_SETTLE_MS, QUEUE_APPEAR_MS, reconcilePending, sameMess
 import { useServers } from './servers';
 import { openingChat } from '../net/chatOpen';
 import { holdDiagUploads } from '../net/diagHold';
-import { clearDraft, deliveredDraft, mergeDictations, readDictation, readDraft, writeDraft, type ConversationDraft } from './drafts';
+import { clearDraft, deliveredDraft, mergeDictations, mergeRecordings, readDictation, readDraft, takeArrivedAudio, writeDraft, type ConversationDraft } from './drafts';
 import { forgetLetteredPicks, parkLetteredPicks, restoreLetteredPicks } from './letteredPicks';
 import { CONTROL_CONSUMED, QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
 import { hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
@@ -1647,10 +1647,11 @@ export async function submitConversationDraft(serverId: string, name: string, te
       || queued.some((q) => same(q.text)));
     const seenIds = [...live.events.filter((e) => e.kind === 'user_msg' && same(e.text)).map((e) => e.id),
       ...queued.filter((q) => same(q.text)).map((q) => `queued-${q.id}`)];
+    const sentAudios = [...new Set([...current.recordings ?? [], ...current.dictations ?? []].map((x) => x.id))];
     const submission = { text, draftRevision: draftRevision ?? current.revision, status: 'sending' as const, startedAt: Date.now(), seenIds,
       ...(store.historyLoaded() && !ambiguous ? { untimed: true } : {}),
       ...(fromField ? { typed: current.text } : {}),
-      ...(fromField && current.recordings?.length ? { recordingIds: current.recordings.map((r) => r.id) } : {}) };
+      ...(fromField && sentAudios.length ? { recordingIds: sentAudios } : {}) };
     // A fila já mostra a mensagem: texto e áudios enviados saem do campo antes da resposta.
     writeDraft(serverId, name, { ...current, submission,
       ...(fromField ? { text: '', revision: current.revision + 1, spans: undefined, dictations: undefined,
@@ -1659,6 +1660,7 @@ export async function submitConversationDraft(serverId: string, name: string, te
     const sentPicks = fromField ? forgetLetteredPicks(serverId, name) : undefined;
     notify();
     const settle = (status: 'unknown' | 'rejected' | null) => {
+      const arrived = fromField ? takeArrivedAudio(current.dictations) : [];
       const latest = readDraft(serverId, name);
       if (!latest || (current.transcript !== null && latest.transcript !== current.transcript)
         || latest.submission?.draftRevision !== submission.draftRevision || latest.submission.text !== text) return;
@@ -1670,7 +1672,7 @@ export async function submitConversationDraft(serverId: string, name: string, te
         if (restore) restoreLetteredPicks(serverId, name, sentPicks);
         else parkLetteredPicks(serverId, name, text, sentPicks);
       }
-      const sentRecordings = failed ? current.recordings ?? [] : [];
+      const sentRecordings = failed ? mergeRecordings(current.recordings, arrived) : [];
       // O ditado inserido saiu com a mensagem: o áudio dele que ainda sobe não entra no rascunho vazio. Com o
       // ditado ainda guardado (limpeza que falhou, áudio só no aparelho), a marca fica: sem ela ele voltaria a "pronto".
       const dictationId = latest.dictationId;

@@ -40,13 +40,15 @@ function changedSpan(before: string, after: string, borders: ReadonlySet<number>
     return { at, removed, inserted };
   }
   // Só pôs ou só tirou: com letras repetidas em volta ("Oi! Olha" a partir de "Olha"), o mesmo resultado cabe em mais de
-  // um lugar. Vale o que cai na borda de um ditado, que não parte a fala de ninguém.
+  // um lugar. Vale o que cai na borda de um ditado, que não parte a fala de ninguém; sem borda, o começo de palavra mais
+  // perto da mudança: o mais longe pode partir a palavra seguinte ("a linda lista" também cabe como "a lind" + "a lista").
   const [whole, size] = inserted > at ? [after, inserted - at] : [before, removed - at];
+  const moved = (to: number) => ({ at: to, removed: removed - at + to, inserted: inserted - at + to });
+  let wordStart = -1;
   for (let slid = at; ; slid--) {
-    if (borders.has(slid) || (removed > at && borders.has(slid + size))) {
-      return { at: slid, removed: removed - at + slid, inserted: inserted - at + slid };
-    }
-    if (slid === 0 || whole[slid - 1] !== whole[slid + size - 1]) return { at, removed, inserted };
+    if (borders.has(slid) || (removed > at && borders.has(slid + size))) return moved(slid);
+    if (wordStart < 0 && !isWord(whole[slid - 1]) && !isLow(whole[slid])) wordStart = slid;
+    if (slid === 0 || whole[slid - 1] !== whole[slid + size - 1]) return moved(wordStart < 0 ? at : wordStart);
   }
 }
 

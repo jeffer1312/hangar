@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useState } from 'react';
-import { Platform, Pressable, Text, View } from 'react-native';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, Text, View } from 'react-native';
 import { MenuView } from '@react-native-menu/menu';
 import Animated, { useAnimatedStyle, useFrameCallback, useReducedMotion, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -8,6 +8,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { withAlpha } from '../features/config/colors';
 import type { DictationLimit } from '../features/ditado/useDitado';
 import { Icon } from './Icon';
+import { menuOption } from './menuOption';
 
 const BAR = 3;
 const GAP = 2;
@@ -28,17 +29,17 @@ function Bar({ index, levels, reduced, color }: { index: number; levels: SharedV
 function LimitMenu({ limit, seconds, color }: { limit: DictationLimit; seconds: number; color: string }) {
   const minutes = limit.ceilingMs / 60_000;
   // Lista nova a cada segundo fecharia o menu nativo aberto: ela só muda quando um tempo deixa de caber.
-  const offered = dictationLimitOptions(seconds * 1000).join();
-  const actions = useMemo(() => offered.split(',').filter(Boolean).map((n) => {
-    const label = m.status_duration_minutes({ n });
-    const selected = Number(n) === minutes;
-    // O PopupMenu do Android não marca opção: a atual vem dita no título.
-    return { id: n, title: selected && Platform.OS === 'android' ? m.mobile_queue_mode_selected({ mode: label }) : label,
-      state: selected ? 'on' as const : 'off' as const };
-  }), [offered, minutes]);
+  const fitting = dictationLimitOptions(seconds * 1000).join();
+  // Aberto, ele fica com a lista que mostrou: o Android acha a opção tocada pela posição na lista atual.
+  const [open, setOpen] = useState(false);
+  const shown = useRef(fitting);
+  if (!open) shown.current = fitting;
+  const offered = shown.current;
+  const actions = useMemo(() => offered.split(',').filter(Boolean).map((n) =>
+    menuOption(n, m.status_duration_minutes({ n }), Number(n) === minutes)), [offered, minutes]);
   const max = formatCountdown(limit.ceilingMs / 1000);
   return (
-    <MenuView title={m.native_voice_dictation_max()} actions={actions}
+    <MenuView title={m.native_voice_dictation_max()} actions={actions} onOpenMenu={() => setOpen(true)} onCloseMenu={() => setOpen(false)}
       onPressAction={({ nativeEvent }) => { if (Number(nativeEvent.event) !== minutes) limit.change(Number(nativeEvent.event)); }}>
       {/* Sem Pressable aqui dentro: ele roubaria o toque que abre o menu nativo. */}
       <View accessible accessibilityRole="button" accessibilityLabel={`${m.native_voice_dictation_max()}: ${max}`} style={styles.limitTouch}>
