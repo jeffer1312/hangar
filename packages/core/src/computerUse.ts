@@ -25,6 +25,9 @@ export function splitComputerSteps(steps: readonly EtapaFerramenta[], running: b
   return { done: (now ? steps.slice(0, -1) : steps).filter((s) => s.action), now };
 }
 
+// Motivos do `act` que responde "parou" só porque não havia o que fazer: a chamada cumpriu o pedido.
+const FULFILLED = ['decidido, sem agir', 'objetivo confirmado', 'leitura da tela, sem ações'];
+
 /** Por que parou antes do fim: `null` quando terminou o pedido, texto vazio quando não disse o motivo. */
 export function computerStopReason(result: string, isError: boolean): string | null {
   const firstLine = (text: string) => (text.trim().split('\n')[0] ?? '').trim();
@@ -36,8 +39,7 @@ export function computerStopReason(result: string, isError: boolean): string | n
   const act = parseObject(text);
   if (typeof act?.['decisao'] !== 'string' || act['decisao'] === 'agiu') return null;
   const reason = typeof act['motivo'] === 'string' ? firstLine(act['motivo']) : '';
-  // Só a decisão foi pedida: a chamada fez o que devia.
-  return reason === 'decidido, sem agir' ? null : reason;
+  return FULFILLED.some((done) => reason.startsWith(done)) ? null : reason;
 }
 
 function parseObject(text: string): Record<string, unknown> | null {

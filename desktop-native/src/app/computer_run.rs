@@ -399,7 +399,7 @@ impl Hangar {
                 if !this.update(cx, |this, cx| this.computer_run_read(&id, &row, stage, reply, cx)).unwrap_or(false) { break; }
                 loop {
                     cx.background_executor().timer(CYCLE).await;
-                    match this.update(cx, |this, _| this.computer_run_due(&id, &row, stage)) {
+                    match this.update(cx, |this, cx| this.computer_run_due(&id, &row, stage, cx)) {
                         Ok(Due::Read) => break,
                         Ok(Due::Wait) => {}
                         Ok(Due::Stop) | Err(_) => break 'watch,
@@ -409,14 +409,16 @@ impl Hangar {
         }));
     }
 
-    fn computer_run_due(&mut self, id: &str, row: &str, stage: Stage) -> Due {
+    fn computer_run_due(&mut self, id: &str, row: &str, stage: Stage, cx: &mut Context<Self>) -> Due {
         // O relógio e o giro só têm lugar gravado enquanto a linha é desenhada: rolou para fora ou trocou de conversa, acabou.
         let (clock, spin) = (clock_key(row), spin_key(row));
         // Ainda sem etapa, a linha é a comum e não tem esses lugares: vale a conversa aberta com o turno por acabar.
-        let waiting = self.computer_runs.get(id).is_some_and(|run| run.steps.is_empty()) && self.turn_open() && self.row_ids.iter().any(|id| id == row);
+        let open_row = |this: &Self| this.turn_open() && this.row_ids.iter().any(|id| id == row);
+        let waiting = self.computer_runs.get(id).is_some_and(|run| run.steps.is_empty())
+            && (open_row(self) || self.subagent_beside() && self.with_tab_preview_slot(cx, |this, _| open_row(this)).unwrap_or(false));
         let in_view = stage != Stage::Live || waiting || self.panes.any_in_view(&[clock.as_str(), spin.as_str()]);
-        // Sem foco o relógio também para: ninguém olha.
-        let hidden = !chrome::window_active() || self.page_open();
+        // Sem foco segue lendo: agindo nesta mesma máquina, o Computer Use tira o foco do Hangar, que continua à vista.
+        let hidden = self.window_tray.hidden || self.page_open();
         let Some(run) = self.computer_runs.get_mut(id).filter(|run| run.watching == Some(stage)) else { return Due::Stop };
         if !in_view { run.watching = None; return Due::Stop; }
         if hidden { Due::Wait } else { Due::Read }

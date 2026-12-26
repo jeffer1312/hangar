@@ -567,7 +567,10 @@ export function MessageList({
   const workHost = look === 'tree' && !hideTools && liveLine && tail?.type === 'fold' && !visiblePreview && !waitingPages.length
     && !pending.some((p) => p.solid && !p.queue) ? tail.id : null;
   // O cartão do Computer Use no fim já diz o que acontece agora.
-  const computerLive = tail?.type === 'computer' && !!sessionName && !!serverId && computerRuns.has(tail.ev.tool_use_id ?? '') && !thinking && !ferramentaEv;
+  const [plainRun, setPlainRun] = useState<string | null>(null);
+  const onPlainRun = useCallback((id: string, plain: boolean) => setPlainRun((now) => (plain ? id : now === id ? null : now)), []);
+  const computerLive = tail?.type === 'computer' && !!sessionName && !!serverId && computerRuns.has(tail.ev.tool_use_id ?? '')
+    && plainRun !== tail.ev.tool_use_id && !thinking && !ferramentaEv;
   const hosted = useMemo(() => (workHost ? { host: workHost, work } : null), [workHost, work]);
 
   // Na conversa do subagente, o primeiro pedido é de quem o abriu, não de quem lê.
@@ -600,7 +603,7 @@ export function MessageList({
         const common = <FoldGroup id={item.id} parts={[item.ev]} resultOf={() => result} onAbrir={abrirDetalhe} onExpand={onExpand} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />;
         // Conversa arquivada não tem a sessão de onde ler as etapas.
         return sessionName && serverId
-          ? <LiveComputer use={item.ev} result={result} sessionName={sessionName} serverId={serverId} onOpen={abrirDetalhe} onExpand={onExpand} fallback={common} />
+          ? <LiveComputer use={item.ev} result={result} sessionName={sessionName} serverId={serverId} onOpen={abrirDetalhe} onExpand={onExpand} onPlain={onPlainRun} fallback={common} />
           : common;
       }
       case 'event': {

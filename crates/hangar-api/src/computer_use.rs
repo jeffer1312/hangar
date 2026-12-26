@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 const TARGET_CHARS: usize = 200;
+/// Motivos do `act` que responde "parou" só porque não havia o que fazer: a chamada cumpriu o pedido.
+const FULFILLED: [&str; 3] = ["decidido, sem agir", "objetivo confirmado", "leitura da tela, sem ações"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,7 +70,7 @@ pub fn action(message: &str) -> Option<(ComputerAction, Option<String>)> {
         "launch" => {
             let label = rest.strip_prefix('\'').and_then(|r| r.split_once("' ")).map(|(label, _)| label);
             // Caminho do Windows tem espaço; o `.exe` diz onde o programa acaba.
-            let path = rest.find(".exe").map_or_else(|| rest.split_whitespace().next(), |end| rest.get(..end + 4));
+            let path = rest.to_ascii_lowercase().find(".exe").map_or_else(|| rest.split_whitespace().next(), |end| rest.get(..end + 4));
             let program = || path.and_then(|p| p.rsplit(['/', '\\']).next());
             return Some((Open, label.or_else(program).and_then(clip)));
         }
@@ -123,8 +125,7 @@ pub fn stop_reason(result: &str, is_error: bool) -> Option<String> {
     let act = serde_json::from_str::<serde_json::Value>(text).ok()?;
     if act.get("decisao")?.as_str()? == "agiu" { return None; }
     let reason = act.get("motivo").and_then(|m| m.as_str()).map(first_line).unwrap_or_default();
-    // Só a decisão foi pedida: a chamada fez o que devia.
-    (reason != "decidido, sem agir").then_some(reason)
+    (!FULFILLED.iter().any(|done| reason.starts_with(done))).then_some(reason)
 }
 
 #[cfg(test)]
@@ -153,7 +154,7 @@ mod tests {
             ("keys 'atalho ir para conversa' CTRL+K", (Keys, "CTRL+K")),
             ("keys Escape", (Keys, "Escape")),
             ("launch 'Google Chrome' /usr/bin/google-chrome-stable", (Open, "Google Chrome")),
-            ("launch C:\\Program Files\\PMedico.exe /x", (Open, "PMedico.exe")),
+            ("launch C:\\Program Files\\PMEDICO.EXE /x", (Open, "PMEDICO.EXE")),
             ("launch /usr/bin/kitty --hold", (Open, "kitty")),
             ("activate window 'Hangar'", (Window, "Hangar")),
             ("scroll pane 'Lista' down", (Scroll, "Lista")),
@@ -188,6 +189,7 @@ mod tests {
         assert_eq!(stop_reason(r#"{"result":"parou: tempo esgotado"}"#, false).as_deref(), Some("tempo esgotado"));
         assert_eq!(stop_reason(r#"{"decisao":"agiu","motivo":null}"#, false), None);
         assert_eq!(stop_reason(r#"{"decisao":"parou","motivo":"decidido, sem agir"}"#, false), None);
+        assert_eq!(stop_reason(r#"{"decisao":"parou","motivo":"objetivo confirmado (97%) na janela 'X'"}"#, false), None);
         assert_eq!(stop_reason(r#"{"result":"{\"decisao\":\"parou\",\"motivo\":\"sem ação\"}"}"#, false).as_deref(), Some("sem ação"));
         assert_eq!(stop_reason("cancelado\npelo usuário", true).as_deref(), Some("cancelado"));
     }

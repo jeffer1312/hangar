@@ -209,7 +209,7 @@ function useAppActive(): boolean {
 }
 
 /** Uma chamada do Computer Use na conversa, com as etapas lidas do servidor. Sem etapas separadas, fica o `fallback`. */
-export const ComputerRun = memo(function ComputerRun({ use, result, live, sessionName, serverId, onOpen, onExpand, fallback }: {
+export const ComputerRun = memo(function ComputerRun({ use, result, live, sessionName, serverId, onOpen, onExpand, onPlain, fallback }: {
   use: ChatEvent;
   result: ChatEvent | null;
   /** O turno desta chamada ainda está aberto. */
@@ -218,6 +218,8 @@ export const ComputerRun = memo(function ComputerRun({ use, result, live, sessio
   serverId: string;
   onOpen: (use: ChatEvent) => void;
   onExpand?: () => void;
+  /** Avisa quando a chamada troca entre o cartão de etapas e o desenho comum. */
+  onPlain?: (id: string, plain: boolean) => void;
   fallback: ReactNode;
 }) {
   const id = use.tool_use_id ?? '';
@@ -270,6 +272,7 @@ export const ComputerRun = memo(function ComputerRun({ use, result, live, sessio
   const steps = run.steps;
   const has = hasComputerSteps(steps);
   const plain = !has && (steps.length > 0 || run.empties > 1 || (!running && (run.ended || run.failed)));
+  useEffect(() => { onPlain?.(id, plain); }, [onPlain, id, plain]);
   const reason = result ? computerStopReason(result.result ?? '', !!result.is_error) : null;
   const phase: ComputerRunPhase = running ? 'running' : result && reason === null ? 'done' : 'stopped';
   const open = run.open ?? phase !== 'done';
