@@ -19,7 +19,7 @@ pub struct ProcessOtherIo {
 impl ProcessOtherIo {
     pub fn new(target: &OtherTarget, options: &OtherOptions) -> Self {
         let request=CaptureRequest {consumer:format!("other:{}:{}",target.key,target.generation),name:target.name.clone(),provider:target.provider.as_str().into(),
-            binding:format!("{}:{}",target.key,target.generation),target:target.pane_address.clone(),started:clock().epoch_s,lines:200,colors:true,join:false};
+            binding:format!("{}:{}",target.key,target.generation),target:target.pane_address.clone(),lines:200,colors:true,join:false};
         Self {pool:options.pool.clone(),request,target:target.clone(),processes:options.processes.clone(),io:Arc::new(ProcessIo::default()),captured:Arc::default(),
             last_shadow_rev:Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),kimi_wire:Arc::default()}
     }

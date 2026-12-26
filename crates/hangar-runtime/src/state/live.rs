@@ -390,18 +390,16 @@ impl Sources for LiveSources {
         match local {
             Ok(reading) => {
                 let binding = reading.binding;
-                facts.permission_op = match self.env.permissions.lock() {
+                match self.env.permissions.lock() {
                     Ok(memory) => {
                         facts.permission_revision = Some(memory.revision(&binding.conversation));
                         facts.permission_uncertain = memory.is_uncertain(&binding.conversation);
-                        memory.active(&binding.conversation)
                     },
-                    Err(_) => { facts.unavailable = Some("permission_store_unavailable".into()); false },
-                };
+                    Err(_) => facts.unavailable = Some("permission_store_unavailable".into()),
+                }
                 facts.binding = Some(binding);
                 match reading.facts {
                     Ok(local) => {
-                        facts.alive = local.alive();
                         facts.plugin_state = local.state();
                         facts.plugin_state_at = local.state_age().map(|age| super::monitor::wall_now() - age.as_secs_f64());
                         facts.questions = local.questions;

@@ -223,7 +223,7 @@ async fn inbox_serializes_writes_preserves_ids_and_cleans_failure_timeout_and_ca
     let _ = rx.recv().await.unwrap();
     q.abort();
     let _ = q.await;
-    store.remove("session", &line);
+    store.remove(&line);
     drop(rx);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     store.register("broken", tx);
@@ -644,7 +644,7 @@ async fn legacy_pane_registration_and_selection_match_original_protocol() {
     .await
     .unwrap();
     assert!(store.has_line("named"));
-    store.remove("named", &named);
+    store.remove(&named);
     task.abort();
 }
 

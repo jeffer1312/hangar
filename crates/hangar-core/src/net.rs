@@ -1,11 +1,6 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use axum::body::Body;
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::{TokioExecutor, TokioTimer};
-
 /// Cliente TLS com o verificador do sistema; sem ALPN. Com `extra_root` (só teste), ela é a única raiz aceita.
 pub fn platform_tls(extra_root: Option<rustls::pki_types::CertificateDer<'static>>) -> Result<rustls::ClientConfig, rustls::Error> {
     let provider = rustls::crypto::CryptoProvider::get_default()
@@ -66,24 +61,8 @@ pub fn nodelay(tcp: &mut tokio::net::TcpStream) {
     }
 }
 
-pub type HttpClient = Client<HttpConnector, Body>;
-
 /// Tamanho máximo do quadro do runtime e do texto de um lote.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
-
-/// Abaixo dos 5 s em que o uvicorn fecha a conexão ociosa: reaproveitar uma que ele está
-/// fechando derruba o pedido no meio e vira 502 na tela.
-pub const POOL_IDLE: Duration = Duration::from_secs(3);
-
-pub fn client() -> HttpClient {
-    let mut connector = HttpConnector::new();
-    // Upload em pedaços ao Python esbarra no mesmo Nagle das respostas (ver `nodelay`).
-    connector.set_nodelay(true);
-    Client::builder(TokioExecutor::new())
-        .pool_idle_timeout(POOL_IDLE)
-        .pool_timer(TokioTimer::new())
-        .build(connector)
-}
 
 /// Código de quem recusa abrir prévia de porta que não é página (Postgres, Redis).
 pub const PORT_NOT_HTTP: &str = "port_not_http";
@@ -148,7 +127,6 @@ mod tests {
 
     #[test]
     fn http_client_builds_with_shared_preconfigured_tls() {
-        assert_eq!(super::POOL_IDLE, std::time::Duration::from_secs(3), "conexão ociosa do pool sai em 3 s");
         let tls = super::shared_tls().expect("verificador TLS do sistema disponível");
         assert_eq!(tls.alpn_protocols, vec![b"http/1.1".to_vec()]);
         // Prova que o `reqwest::ClientBuilder::tls_backend_preconfigured` aceitou a versão do `rustls::ClientConfig`.

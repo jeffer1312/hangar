@@ -282,7 +282,7 @@ impl<H: Host, P: Probe> Scheduler<H, P> {
             // Espera assim mesmo: o tique relê antes de sondar.
             Err(code) => self.unreadable(&name, &code),
         }
-        let allowed = self.ledger().allow(&name, Source::Transient, &key, hit.kind, now);
+        let allowed = self.ledger().allow(&name, &key, hit.kind, now);
         if let Err(cap) = allowed {
             self.host.diary(&name, &format!("auto_continue_capped:{}", cap.code()), "continuar sozinho: um teto do registro barrou");
             self.ledger().end(&name, &key, now);
@@ -395,7 +395,7 @@ impl<H: Host, P: Probe> Scheduler<H, P> {
             let mut ledger = self.ledger();
             if ledger.is_cancelled(name, &parked.key) {
                 Some(End::Cancelled)
-            } else if let Err(cap) = ledger.allow(name, Source::Transient, &parked.key, parked.hit.kind, now) {
+            } else if let Err(cap) = ledger.allow(name, &parked.key, parked.hit.kind, now) {
                 Some(End::Skipped(format!("capped:{}", cap.code())))
             } else {
                 ledger.end(name, &parked.key, now);

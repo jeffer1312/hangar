@@ -19,22 +19,6 @@ pub struct DiscoveredTool {
 }
 
 impl DiscoveredTool {
-    /// Converte a ferramenta descoberta em resumo público aplicando a política da integração.
-    pub fn to_summary(&self, config: &IntegrationConfig) -> ToolSummary {
-        ToolSummary {
-            name: self.name.clone(),
-            description: self.description.clone(),
-            input_schema: self.input_schema.clone(),
-            read_only_hint: self.read_only_hint,
-            effective_access: classify_tool_access(
-                config.policy,
-                &config.allowed_tools,
-                self.read_only_hint,
-                &self.name,
-            ),
-        }
-    }
-
     /// Consome a ferramenta descoberta convertendo-a em resumo público sem clonar os campos.
     pub fn into_summary(self, config: &IntegrationConfig) -> ToolSummary {
         let effective_access = classify_tool_access(
@@ -84,7 +68,6 @@ pub fn classify_tool_access(
 struct CacheState {
     entries: HashMap<String, Vec<DiscoveredTool>>,
     generations: HashMap<String, u64>,
-    floor: u64,
     next_seq: u64,
 }
 
@@ -107,7 +90,7 @@ impl ToolsCache {
             .generations
             .get(integration_id)
             .copied()
-            .unwrap_or(state.floor)
+            .unwrap_or(0)
     }
 
     /// Armazena ou substitui a lista de ferramentas descobertas de uma integração.
@@ -131,7 +114,7 @@ impl ToolsCache {
             .generations
             .get(integration_id)
             .copied()
-            .unwrap_or(state.floor);
+            .unwrap_or(0);
         if current != expected_gen {
             return false;
         }
@@ -172,32 +155,10 @@ impl ToolsCache {
         state.entries.remove(integration_id)
     }
 
-    /// Remove o cache de `integration_id` (sinônimo de [`Self::invalidate`]).
-    pub fn remove(&self, integration_id: &str) -> Option<Vec<DiscoveredTool>> {
-        self.invalidate(integration_id)
-    }
-
-    /// Limpa todo o cache de ferramentas em memória e invalida descobertas em andamento.
-    pub fn clear(&self) {
-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        state.entries.clear();
-        state.next_seq += 1;
-        state.floor = state.next_seq;
-        state.generations.clear();
-    }
-
     /// Converte as ferramentas cacheadas de `config.id` em `ToolSummary` com acesso efetivo.
     pub fn summaries(&self, config: &IntegrationConfig) -> Option<Vec<ToolSummary>> {
         self.get(&config.id)
             .map(|tools| Self::into_tool_summaries(config, tools))
-    }
-
-    /// Converte um conjunto de ferramentas descobertas em `ToolSummary` para `config`.
-    pub fn to_tool_summaries(
-        config: &IntegrationConfig,
-        tools: &[DiscoveredTool],
-    ) -> Vec<ToolSummary> {
-        tools.iter().map(|tool| tool.to_summary(config)).collect()
     }
 
     /// Consome uma lista de ferramentas descobertas convertendo em `ToolSummary` sem clonar schemas.

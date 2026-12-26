@@ -25,7 +25,7 @@ pub use listener::{Backoff, ListenerOptions, Pause, ZapListener, new_gateway, re
 pub use transport::Endpoint;
 pub use types::{
     AgentAccount, AgentOccurrence, AgentRequest, AgentState, ChatMessage, Connection, Contact, Outcome, OwnerCall, OwnerCallResult, PairingCode,
-    PairingState, Profile, Reaction, SentMessage, Speaker, Status, TranscriptLine, Vote, ZapEvent,
+    PairingState, SentMessage, Speaker, Status, TranscriptLine, ZapEvent,
 };
 pub use voice::{
     CallDirection, CallEnd, CallLine, CallMode, CallStart, FRAME_SAMPLES, MAX_QUEUED_FRAMES, SAMPLE_RATE, Speech, VoiceEngine,

@@ -497,7 +497,7 @@ fn shared_mark_comes_from_the_share_store() {
     store.create("p", Some("k:P".into()), Kind::Pair, false).unwrap();
     let list = facts::ListFacts { unknown: false, ..Default::default() };
     let row = |n: &str| -> SessionRow { serde_json::from_value(json!({"name": n, "provider": "claude"})).unwrap() };
-    let (mut work, _) = facts::apply(vec![row("a"), row("p"), row("z")], &list, true);
+    let (mut work, _) = facts::apply(vec![row("a"), row("p"), row("z")], &list);
     facts::mark_shared(&mut work, &store.active_sessions());
     let shared: HashSet<&str> = work.iter().filter(|r| r.shared).map(|r| r.name.as_str()).collect();
     assert_eq!(shared, HashSet::from(["a"]), "o par não marca compartilhada");

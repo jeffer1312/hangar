@@ -694,7 +694,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let shot = dir.path().join("s.png");
         let html = theme::inject("<!doctype html><p>claro ou escuro</p><div style=\"background:var(--accent);height:40px\"></div>", true);
-        let r = chrome::render(&html, &render_jobs(Some(shot.clone()), 390, Theme::Light)).await.unwrap();
+        let r = chrome::render_with(chrome::find(), &html, &render_jobs(Some(shot.clone()), 390, Theme::Light), false).await.unwrap();
         assert_eq!(image::image_dimensions(&shot).unwrap().0, 390, "densidade 1 na largura pedida");
         assert!(!r.heights.contains_key(&390), "o print do rascunho não é medição de coluna");
         let png = std::fs::read(&shot).unwrap();

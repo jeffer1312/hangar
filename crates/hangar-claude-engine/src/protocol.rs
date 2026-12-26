@@ -88,8 +88,7 @@ pub struct RuntimeCommand {
     pub payload: Value,
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Clone, PartialEq)]
 pub enum EngineInput {
     Line(Value),
     WriteAck { operation_id: String, outcome: WriteOutcome },
@@ -97,8 +96,7 @@ pub enum EngineInput {
     Tick,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Write { frame: Value, operation_id: Option<String> },
     Publish { channel: String, data: Value },
@@ -154,8 +152,7 @@ impl UsageLimit {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagEvent { CodexDecode, CodexBootstrap, CodexConnectionClosed, CodexSidecarGone, ClaudeSidecarAbsent, CanoProtocolInvalid, CanoReconnectStopped, CanoOutputLost, AntigravitySidecarPatch }
 
 impl DiagEvent {

@@ -23,7 +23,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::auth::{self, Auth};
 use crate::config::Config;
-use crate::proxy::{self, Forward, HttpClient};
+use crate::proxy::Forward;
 use crate::share::caller::{Caller, SessionPath};
 use crate::share::pair_routes::PairState;
 use crate::side::{Binding, Hub, Hubs, Lease, Out, Queued, SideCtx};
@@ -61,7 +61,6 @@ pub struct AppState {
     pub remote_browser: Arc<crate::remote_browser::layout::Layouts>,
     /// Apps de outra máquina que emprestam o navegador às sessões daqui (`/api/browser-host`).
     pub browser_host: Arc<hangar_browser_host::Registry>,
-    pub http: HttpClient,
     pub side: SideCtx,
     pub terminal: crate::terminal_control::TerminalPool,
     /// Segundo socket da porta pública, em `[::]` dual-stack; atende como o primeiro.
@@ -309,7 +308,6 @@ impl AppState {
                       costs: Arc<crate::costs::collect::Collector>, fx: Arc<crate::costs::fx::Fx>, server_id: String,
                       list_env: crate::list::bridge::ListEnv) -> AppState {
         crate::transcript::set_orq_parser(crate::orchestration::timeline::parse_obj);
-        let http = proxy::client();
         let mission_notify = Arc::new(crate::mission_notify::SessionNotify { state: Default::default() });
         let mods = crate::mods::state::Mods::default();
         let interactions = Arc::new(crate::interactions::InteractionStore::default());
@@ -375,7 +373,7 @@ impl AppState {
         let coordination_beta = Arc::new(std::sync::atomic::AtomicBool::new(
             hangar_delegation::coord_beta::is_enabled(&accounts.env.home),
         ));
-        AppState { assistant: Arc::default(), agent_call: Arc::default(), coordination_beta, scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), http, side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, webhook: None, connect_previews: Arc::default(), draft_port: tokio::sync::OnceCell::new(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), webhooks, connect_webhook_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
+        AppState { assistant: Arc::default(), agent_call: Arc::default(), coordination_beta, scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, webhook: None, connect_previews: Arc::default(), draft_port: tokio::sync::OnceCell::new(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), webhooks, connect_webhook_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
             workspace_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             login_browser: Arc::default(),
             interactions, plugin,
@@ -1413,7 +1411,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
                         state.hangar_dir.clone(),
                         state.accounts.env.home.clone(),
                         state.connectors.clone(),
-                        Some(repo_paths),
+                        repo_paths,
                     )
                 })
                 .clone(),

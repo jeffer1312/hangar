@@ -425,7 +425,7 @@ async fn prepare_response(
         Err(err) => return error(err),
     };
     if start {
-        return match state.accounts.prepare(&account, bridge, force, None).await {
+        return match state.accounts.prepare(&account, bridge, force).await {
             Ok(result) => (StatusCode::ACCEPTED, Json(result)).into_response(),
             Err(err) => error(err),
         };

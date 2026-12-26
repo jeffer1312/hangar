@@ -1786,7 +1786,6 @@ dependencies = [
  "hangar-auth",
  "hangar-local-server",
  "http-body-util",
- "hyper-util",
  "libc",
  "md-5",
  "num-bigint 0.5.1",
@@ -2454,9 +2453,6 @@ dependencies = [
 [[package]]
 name = "hangar-org"
 version = "0.1.0"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "hangar-orq"
@@ -2851,7 +2847,6 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "hangar-api",
- "hangar-codex",
  "hangar-core",
  "hangar-transcript",
  "regex",
@@ -3418,12 +3413,10 @@ dependencies = [
  "hangar-connectors",
  "hangar-core",
  "hangar-mission",
- "percent-encoding",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
- "tower",
 ]
 
 [[package]]
@@ -3568,7 +3561,6 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "hangar-core",
- "http",
  "http-body-util",
  "hyper",
  "hyper-util",

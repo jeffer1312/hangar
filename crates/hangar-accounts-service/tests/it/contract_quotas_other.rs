@@ -202,7 +202,12 @@ fn sources_load_each_case() {
         let got = json!({
                 "sources": config.sources.iter().map(|s| {
                     let mut row = s.row();
-                    row["leitor"] = json!({"tipo": s.reader.kind(), "args": s.reader.args()});
+                    let args = match &s.reader {
+                        Reader::Kimi { key, base } => vec![key, base],
+                        Reader::CommandCode { key } => vec![key],
+                        Reader::OpenCode { workspace, cookie } => vec![workspace, cookie],
+                    };
+                    row["leitor"] = json!({"tipo": s.reader.kind(), "args": args});
                     row
                 }).collect::<Vec<_>>(),
                 "aliases": config.aliases,

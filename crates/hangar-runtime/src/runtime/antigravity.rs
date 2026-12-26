@@ -1,5 +1,5 @@
 //! Motor do Antigravity sem terminal: o `agy acp` (Agent Client Protocol, JSON-RPC por linha) atrás do cano.
-//! O `acp::Session` do crate só decodifica o que o agente manda (atualizações e pedidos); os pedidos do
+//! O `acp::feed` do crate só decodifica o que o agente manda (atualizações e pedidos); os pedidos do
 //! cliente e as respostas são daqui, com id próprio por geração, para a resposta de uma vida nunca casar com a outra.
 //! A resposta do `session/prompt` só chega no fim do turno: a mensagem se resolve pela escrita, e o turno pela resposta.
 use super::{LiveBuffer, ended_payload};
@@ -193,7 +193,6 @@ pub struct Engine {
     /// Prompt inicial escrito no fio (`!steer` após `WriteOutcome::Written`) aguardando a primeira saída do turno para marcar `consumed`.
     active_prompt_op:Option<String>,
     last_event:f64,
-    decoder:acp::Session,
 }
 
 impl Engine {
@@ -215,7 +214,7 @@ impl Engine {
             rpc:BTreeMap::new(),server_requests:Vec::new(),request_epochs:BTreeMap::new(),answering:BTreeSet::new(),
             wires:BTreeMap::new(),policies:BTreeMap::new(),cancel_due:None,subagent_probe:None,subagent_probe_started:None,subagent_probe_due:None,open_tools:BTreeMap::new(),held:false,reply_open:false,settle_at:None,progress_at:clock.monotonic_s,turn_output:false,commands:Vec::new(),resumed:false,stopping:false,
             turn_failure:None,boot_mode_tried:false,active_prompt_op:None,last_event:clock.monotonic_s,
-            decoder:acp::Session::new(String::new(),None),conversation }
+            conversation }
     }
 
     pub(super) fn conversation(&self) -> &str { &self.conversation }
@@ -1079,7 +1078,7 @@ impl Engine {
         }
         let now = self.clock.monotonic_s;
         let raw = line.to_string();
-        for out in self.decoder.feed(&raw) {
+        for out in acp::feed(&raw) {
             if let acp::Out::Event(event) = &out && (matches!(event,acp::Event::TextDelta(_) | acp::Event::ThoughtDelta(_) | acp::Event::TurnFailed(_)
                 | acp::Event::ToolStarted { .. } | acp::Event::ToolUpdated { .. }) || event.is_request()) {
                 self.progress_at = now;
@@ -1103,7 +1102,7 @@ impl Engine {
                 // Pedido que não sabemos atender (ex.: `fs/read_text_file`) recebe erro: pendurado, prende o turno.
                 acp::Out::Write(text) => if let Ok(frame) = serde_json::from_str::<Value>(&text) { effects.push(Effect::Write { frame,operation_id:None }); },
                 acp::Out::Event(event) => match event {
-                    acp::Event::PermissionAsked { rpc_id,.. } | acp::Event::QuestionsAsked { rpc_id } => {
+                    acp::Event::PermissionAsked { rpc_id } | acp::Event::QuestionsAsked { rpc_id } => {
                         let Ok(id) = serde_json::from_value::<RequestId>(rpc_id) else { continue };
                         if self.server_requests.iter().any(|(known,_)|*known == id) { continue; }
                         self.counter += 1;
@@ -1144,7 +1143,7 @@ impl Engine {
                         self.publish("tool",live_tool(&tool_name,input),effects);
                         self.tool = Some(tool_name);
                     }
-                    acp::Event::ToolUpdated { id,status,.. } => if matches!(status.as_deref(),Some("completed" | "failed")) {
+                    acp::Event::ToolUpdated { id,status } => if matches!(status.as_deref(),Some("completed" | "failed")) {
                         self.open_tools.remove(&id);
                         self.current_tool = None;
                         if self.tool.take().is_some() { self.publish("tool",String::new(),effects); }
@@ -1159,11 +1158,6 @@ impl Engine {
                             self.policy("session.patch_meta",json!({"permission_mode":wanted.name()}),effects);
                         }
                         self.mode = Some(mode);
-                        effects.push(Effect::StateChanged);
-                    }
-                    acp::Event::ModelChanged(model) => {
-                        if self.clearing.is_some() { continue; }
-                        self.model = Some(model);
                         effects.push(Effect::StateChanged);
                     }
                     acp::Event::Commands(commands) => self.commands = commands,

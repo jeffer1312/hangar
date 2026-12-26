@@ -6,6 +6,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{EngineProvider, EngineSlot, Message, MessageKind, Round, RoundCall, RoundStatus, RoundStep, RoundStepApp, RoundTrigger};
+use hangar_assistant::RoundOutcome;
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round};
 use hangar_server::claude_p::Output;
 use hangar_server::assistant::engine::Failure;
@@ -465,7 +466,7 @@ async fn assistant_owner_round_takes_the_owner_images_along() {
     std::fs::write(folder.join("2-b.pdf"), b"pdf").unwrap();
     let store = state.assistant.store(&state.hangar_dir).unwrap();
     let names = ["1-a.png", "2-b.pdf", "3-c.png"].map(str::to_owned).to_vec();
-    store.add_owner_message("olha isso", names, now()).unwrap();
+    store.add_owner_message_with_mentions("olha isso", names, Vec::new(), now()).unwrap();
 
     let sees = Sees::default();
     run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
@@ -491,8 +492,8 @@ async fn assistant_owner_round_keeps_the_newest_images_when_over_the_cap() {
         std::fs::write(folder.join(name), b"png").unwrap();
     }
     let store = state.assistant.store(&state.hangar_dir).unwrap();
-    store.add_owner_message("olha estas", old, now()).unwrap();
-    store.add_owner_message("e esta", vec!["6-nova.png".to_owned()], now()).unwrap();
+    store.add_owner_message_with_mentions("olha estas", old, Vec::new(), now()).unwrap();
+    store.add_owner_message_with_mentions("e esta", vec!["6-nova.png".to_owned()], Vec::new(), now()).unwrap();
 
     let sees = Sees::default();
     run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
@@ -512,17 +513,17 @@ async fn assistant_owner_round_keeps_images_sent_while_another_round_wrote() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("1-a.png"), b"png").unwrap();
     let store = state.assistant.store(&state.hangar_dir).unwrap();
-    store.add_owner_message("olha isso", vec!["1-a.png".to_owned()], now()).unwrap();
-    let scheduled = store.start_round(RoundTrigger::Schedule, None, now()).unwrap();
+    store.add_owner_message_with_mentions("olha isso", vec!["1-a.png".to_owned()], Vec::new(), now()).unwrap();
+    let scheduled = store.start_round_from(RoundTrigger::Schedule, None, None, now()).unwrap();
     store.add_message(MessageKind::Assistant, "PR aprovado", Some(&scheduled.id), None, now()).unwrap();
-    store.finish_round(&scheduled.id, RoundStatus::Done, None, Vec::new(), now()).unwrap();
+    store.finish_round_with(&scheduled.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), now()).unwrap();
 
     let sees = Sees::default();
     let first = run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
     assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(1), "a rodada agendada não respondeu ao dono");
     assert!(first.last_owner_message.is_some(), "a rodada do dono guarda a última mensagem dele que leu");
 
-    store.add_owner_message("e agora?", Vec::new(), now()).unwrap();
+    store.add_owner_message_with_mentions("e agora?", Vec::new(), Vec::new(), now()).unwrap();
     let sees = Sees::default();
     run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
     assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(0), "o que a rodada do dono respondeu não volta");
@@ -539,12 +540,12 @@ async fn assistant_owner_round_keeps_images_sent_while_an_owner_round_ran() {
     std::fs::write(folder.join("1-a.png"), b"png").unwrap();
     std::fs::write(folder.join("2-b.png"), b"png").unwrap();
     let store = state.assistant.store(&state.hangar_dir).unwrap();
-    let asked = store.add_owner_message("olha isso", vec!["1-a.png".to_owned()], now()).unwrap();
-    let running = store.start_round(RoundTrigger::Owner, None, now()).unwrap();
+    let asked = store.add_owner_message_with_mentions("olha isso", vec!["1-a.png".to_owned()], Vec::new(), now()).unwrap();
+    let running = store.start_round_from(RoundTrigger::Owner, None, None, now()).unwrap();
     store.set_last_owner_message(&running.id, &asked.id).unwrap();
-    store.add_owner_message("e esta", vec!["2-b.png".to_owned()], now()).unwrap();
+    store.add_owner_message_with_mentions("e esta", vec!["2-b.png".to_owned()], Vec::new(), now()).unwrap();
     store.add_message(MessageKind::Assistant, "Vi a primeira", Some(&running.id), None, now()).unwrap();
-    store.finish_round(&running.id, RoundStatus::Done, None, Vec::new(), now()).unwrap();
+    store.finish_round_with(&running.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), now()).unwrap();
 
     let sees = Sees::default();
     run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
@@ -562,11 +563,11 @@ async fn assistant_owner_round_after_a_limited_one_takes_the_images_again() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("1-a.png"), b"png").unwrap();
     let store = state.assistant.store(&state.hangar_dir).unwrap();
-    let asked = store.add_owner_message("olha isso", vec!["1-a.png".to_owned()], now()).unwrap();
-    let limited = store.start_round(RoundTrigger::Owner, None, now()).unwrap();
+    let asked = store.add_owner_message_with_mentions("olha isso", vec!["1-a.png".to_owned()], Vec::new(), now()).unwrap();
+    let limited = store.start_round_from(RoundTrigger::Owner, None, None, now()).unwrap();
     store.set_last_owner_message(&limited.id, &asked.id).unwrap();
     store.add_message(MessageKind::Assistant, "Começando", Some(&limited.id), None, now()).unwrap();
-    store.finish_round(&limited.id, RoundStatus::Limited, None, Vec::new(), now()).unwrap();
+    store.finish_round_with(&limited.id, RoundStatus::Limited, None, Vec::new(), RoundOutcome::default(), now()).unwrap();
 
     let sees = Sees::default();
     run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();

@@ -53,7 +53,6 @@ impl AsyncWrite for MuxStream {
     }
 }
 
-pub const DEFAULT_PORT: u16 = 443;
 const WS_PATH: &str = "/~!frp";
 /// Teto para TCP, proxy, TLS e WebSocket juntos; o `frpc` dá 10 s só ao TCP.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);

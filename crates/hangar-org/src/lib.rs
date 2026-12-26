@@ -2,31 +2,12 @@
 //! código de entrada e políticas de permissão para agentes (MCP / hangar-send).
 #![deny(unsafe_code)]
 
-use serde::{Deserialize, Serialize};
-
 pub const MAX_ORG_NAME_CHARS: usize = 64;
 pub const MAX_DISPLAY_NAME_CHARS: usize = 64;
 pub const MAX_NOTE_CHARS: usize = 200;
 pub const ORG_INVITE_TTL_SECS: f64 = 30.0 * 60.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum OrgRole {
-    Admin,
-    Member,
-}
-
-impl OrgRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Admin => "admin",
-            Self::Member => "member",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InviteLevel {
     View,
     Full,

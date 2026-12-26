@@ -33,10 +33,11 @@ fn captured_environment_and_user_file_follow_settings_precedence() {
 proptest::proptest! {
     #[test]
     fn arbitrary_dotenv_is_deterministic_and_an_explicit_override_wins(raw in ".{0,1000}") {
+        use hangar_server::machine_peers::dotenv::{SettingsEnvironment,file_settings};
         let env=[("CP_SERVER_ID".to_owned(),"override".to_owned())].into();
-        let first=hangar_server::machine_peers::dotenv::resolve(&raw,&env);
-        proptest::prop_assert_eq!(first,hangar_server::machine_peers::dotenv::resolve(&raw,&env));
-        let actual = hangar_server::machine_peers::dotenv::settings(&raw,&env).remove("cp_server_id").flatten();
+        let first=file_settings(&raw,&env);
+        proptest::prop_assert_eq!(first,file_settings(&raw,&env));
+        let actual = SettingsEnvironment::from_pairs(env).value(&raw,"CP_SERVER_ID").unwrap();
         proptest::prop_assert_eq!(actual.as_deref(),Some("override"));
     }
 }
@@ -84,9 +85,9 @@ fn settings_environment_preserves_original_case_collision_order() {
         (vec![("cp_server_id", "lower"), ("CP_SERVER_ID", "upper")], "upper"),
     ] {
         let environment = hangar_server::machine_peers::dotenv::SettingsEnvironment::from_pairs(pairs);
-        let values = environment.settings("CP_PUBLIC_URL=${CP_SERVER_ID}\n");
-        assert_eq!(values["cp_server_id"].as_deref(), Some(expected));
-        assert_eq!(values["cp_public_url"].as_deref(), Some("upper"));
+        let raw = "CP_PUBLIC_URL=${CP_SERVER_ID}\n";
+        assert_eq!(environment.value(raw, "CP_SERVER_ID").unwrap().as_deref(), Some(expected));
+        assert_eq!(environment.value(raw, "CP_PUBLIC_URL").unwrap().as_deref(), Some("upper"));
     }
 }
 

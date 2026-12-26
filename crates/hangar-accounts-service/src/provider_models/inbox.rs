@@ -68,7 +68,6 @@ impl Drop for Pending {
 pub struct Store {
     lines: Mutex<HashMap<String, Arc<Line>>>,
     names: Mutex<HashMap<String, String>>,
-    legacy: Mutex<HashMap<String, String>>,
 }
 impl Store {
     pub fn new() -> Arc<Self> {
@@ -109,9 +108,8 @@ impl Store {
             let _ = send.send(false);
         }
     }
-    pub fn remove(&self, key: &str, line: &Arc<Line>) {
+    pub fn remove(&self, line: &Arc<Line>) {
         let mut lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = key;
         lines.retain(|_, current| !Arc::ptr_eq(current, line));
         drop(lines);
         Self::cancel(line);
@@ -136,10 +134,6 @@ impl Store {
             .unwrap_or_else(|error| error.into_inner())
             .insert(name.into(), key.into());
         if let Some(legacy) = legacy {
-            self.legacy
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(key.into(), legacy.into());
             let mut lines = self.lines.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(line) = lines.remove(legacy) {
                 if let Some(old) = lines.insert(key.into(), line.clone())
@@ -201,9 +195,6 @@ impl Store {
         }
     }
     pub async fn question(&self, key: &str, what: &str) -> Option<String> {
-        self.question_for(key, what, QUESTION_TIMEOUT).await
-    }
-    pub async fn question_for(&self, key: &str, what: &str, deadline: Duration) -> Option<String> {
         let line = self.get(key)?;
         let id = message_id();
         let (send, recv) = oneshot::channel();
@@ -217,10 +208,10 @@ impl Store {
             question: true,
         };
         if line.outgoing.send(json!({"id":id,"pedir":what})).is_err() {
-            self.remove(key, &line);
+            self.remove(&line);
             return None;
         }
-        let result = tokio::time::timeout(deadline, recv)
+        let result = tokio::time::timeout(QUESTION_TIMEOUT, recv)
             .await
             .ok()
             .and_then(Result::ok)
@@ -234,39 +225,20 @@ impl Store {
     pub fn registered(&self, key: &str) -> Option<Arc<Line>> {
         self.get(key)
     }
+    pub async fn deliver(&self, key: &str, text: &str, id: Option<&str>) -> &'static str {
+        let Some(line) = self.get(key) else {
+            return "sem-linha";
+        };
+        self.deliver_registered(line, text, id).await
+    }
     pub async fn deliver_registered(
         &self,
         line: Arc<Line>,
         text: &str,
         id: Option<&str>,
     ) -> &'static str {
-        self.deliver_line("", line, text, id, ACK_TIMEOUT).await
-    }
-    pub async fn deliver(&self, key: &str, text: &str, id: Option<&str>) -> &'static str {
-        self.deliver_for(key, text, id, ACK_TIMEOUT).await
-    }
-    pub async fn deliver_for(
-        &self,
-        key: &str,
-        text: &str,
-        id: Option<&str>,
-        deadline: Duration,
-    ) -> &'static str {
-        let Some(line) = self.get(key) else {
-            return "sem-linha";
-        };
-        self.deliver_line(key, line, text, id, deadline).await
-    }
-    async fn deliver_line(
-        &self,
-        key: &str,
-        line: Arc<Line>,
-        text: &str,
-        id: Option<&str>,
-        deadline: Duration,
-    ) -> &'static str {
         // Sem vez na linha dentro do prazo, nada sai: a ponte do Python desiste antes e a fila reenviaria.
-        let Ok(_serial) = tokio::time::timeout(deadline, line.serial.lock()).await else {
+        let Ok(_serial) = tokio::time::timeout(ACK_TIMEOUT, line.serial.lock()).await else {
             return "deferred";
         };
         if !self
@@ -297,10 +269,10 @@ impl Store {
             .send(json!({"id":id,"text":text,"deliverAs":"steer"}))
             .is_err()
         {
-            self.remove(key, &line);
+            self.remove(&line);
             return "deferred";
         }
-        let accepted = matches!(tokio::time::timeout(deadline, recv).await, Ok(Ok(true)));
+        let accepted = matches!(tokio::time::timeout(ACK_TIMEOUT, recv).await, Ok(Ok(true)));
         line.deliveries
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -445,7 +417,7 @@ async fn connection(store: Arc<Store>, mut socket: WebSocket, interval: Duration
           }
         }
     }
-    store.remove(&key, &line);
+    store.remove(&line);
 }
 
 pub fn write_endpoint(

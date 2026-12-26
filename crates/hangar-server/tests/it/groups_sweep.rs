@@ -143,9 +143,9 @@ async fn panicking_round_goes_to_the_diary_and_the_sweep_goes_on() {
 #[test]
 fn list_without_facts_is_a_failed_round() {
     let rows = Arc::new(vec![serde_json::from_value::<hangar_api::session::SessionRow>(serde_json::json!({"name": "a", "provider": "claude"})).unwrap()]);
-    let unknown = Produced { rows: rows.clone(), facts: Arc::new(ListFacts::default()), facts_ok: false };
+    let unknown = Produced { rows: rows.clone(), facts: Arc::new(ListFacts::default()) };
     assert_eq!(live_names_of(&unknown), Err("list_facts_unknown".to_owned()));
-    let known = Produced { rows, facts: Arc::new(ListFacts { unknown: false, ..Default::default() }), facts_ok: true };
+    let known = Produced { rows, facts: Arc::new(ListFacts { unknown: false, ..Default::default() }) };
     assert_eq!(live_names_of(&known), Ok(vec!["a".to_owned()]));
 }
 

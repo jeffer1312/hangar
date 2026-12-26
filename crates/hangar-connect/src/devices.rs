@@ -257,10 +257,6 @@ impl Store {
     }
 
     /// `signature` confere os bytes de `ticket` como vieram: o bilhete nunca é serializado de novo.
-    pub fn redeem(&self, ticket: &str, signature: &str, secret: &str) -> Result<DeviceId, Refusal> {
-        self.redeem_from(ticket, signature, secret, None).map(|(id, _)| id)
-    }
-
     /// `install_id` vem do celular e só agrupa os pedidos dele no cartão de aprovação. Bilhete que a conta liberou
     /// nasce [`Status::Approved`]; os outros, [`Status::Pending`].
     pub fn redeem_from(&self, ticket: &str, signature: &str, secret: &str, install_id: Option<&str>) -> Result<(DeviceId, Status), Refusal> {

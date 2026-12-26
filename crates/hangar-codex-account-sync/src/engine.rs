@@ -477,7 +477,7 @@ async fn run(
     let mut final_source_paths = BTreeSet::from(["config.toml".into()]);
     final_source_paths.extend(final_files.into_keys());
     final_source_paths.extend(profile_names(paths.source)?);
-    let (final_source_digest, final_source_snapshot) =
+    let (final_source_digest, _) =
         resources::snapshot(paths.source, &final_source_paths, false)?;
     if final_issues != source_issues || final_source_digest != source_digest {
         return Err(Error::Changed);
@@ -532,7 +532,7 @@ async fn run(
         None,
         Some(inherited),
     );
-    let mut result = json!({"public":public,"source_digest":final_source_digest,"destination_digest":destination_digest,"cli_version":version,"source_snapshot":final_source_snapshot,"destination_snapshot":destination_snapshot,"config":config_result,"profiles":profile_results,"resources":resources,"plugins":plugins,"plugins_checked_at":if plugins_configured&&ready&&!pending{Some(native.now())}else{None},"plugins_attempted_at":native.now()});
+    let mut result = json!({"public":public,"cli_version":version,"config":config_result,"profiles":profile_results,"resources":resources,"plugins":plugins,"plugins_checked_at":if plugins_configured&&ready&&!pending{Some(native.now())}else{None},"plugins_attempted_at":native.now()});
     let (source_inventory, inventory_issues) = source_inventory(paths)?;
     if source_inventory != initial_inventory
         || inventory(paths.destination, &final_paths)? != final_inventory

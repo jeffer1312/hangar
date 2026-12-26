@@ -811,11 +811,6 @@ fn reask(link: &LinkReturn, row: &SessionRow) -> Reask {
 }
 
 /// Só a pergunta (`Question`) convida o pai a responder; menu, plano e permissão são do dono.
-fn question_message(child: &str, id: &str, row: &SessionRow, kind: Option<&InteractionKind>, relay: bool, reask: Reask,
-    context: Option<&str>) -> String {
-    question_message_for(child, id, row, kind, relay, reask, context, false)
-}
-
 fn question_message_for(child: &str, id: &str, row: &SessionRow, kind: Option<&InteractionKind>, relay: bool, reask: Reask,
     context: Option<&str>, beta: bool) -> String {
     let prefix = if beta {
@@ -1006,10 +1001,6 @@ fn relay_answer_text(child: &str, closure: Option<&Closure>) -> String {
 }
 
 /// Recado ao pai sem pergunta de repasse aberta (pai Codex, pai livre, ou sem a marca).
-fn answered_message(child: &str, id: &str, closure: Option<&Closure>) -> String {
-    answered_message_for(child, id, closure, false)
-}
-
 fn answered_message_for(child: &str, id: &str, closure: Option<&Closure>, beta: bool) -> String {
     let what = match closure {
         Some(Closure::Answer(answer)) => format!("foi respondida pelo dono na filha: {}", answer.trim_end_matches('.')),
@@ -1439,10 +1430,6 @@ fn unanswered_key(events: &[ChatEvent]) -> String {
 }
 
 /// O pai pediu e espera: resposta descartada vira um aviso curto, não silêncio.
-fn not_returned(child: &str, why: &str) -> String {
-    not_returned_for(child, why, false)
-}
-
 fn not_returned_for(child: &str, why: &str, beta: bool) -> String {
     let body = format!("(a resposta não voltou sozinha: {why}; abra a conversa de {child})");
     if beta {
@@ -2686,7 +2673,7 @@ mod tests {
     fn a_long_question_is_cut_at_300_chars() {
         let long = "é".repeat(ASK_CHARS + 10);
         let row = waiting("q1", &long, &[]);
-        let text = question_message("f", "q1", &row, Some(&InteractionKind::Question), true, Reask::New, None);
+        let text = question_message_for("f", "q1", &row, Some(&InteractionKind::Question), true, Reask::New, None, false);
         assert!(text.contains(&format!("{}…", "é".repeat(ASK_CHARS))), "{text}");
         assert!(!text.contains(&"é".repeat(ASK_CHARS + 1)));
     }
@@ -2698,9 +2685,9 @@ mod tests {
         row.ask_form = Some(serde_json::json!({"interaction_id": "q1", "tool_use_id": "toolu_1", "questions": [{"header": "h",
             "question": "Qual fica?", "options": [{"label": "A", "description": "como em /tmp/m/02-b.png"}, {"label": "B", "description": ""}]}]}));
         let context = format!("Mock: /tmp/m/01-a.png e (/tmp/m/02-b.png).\n{}", "x".repeat(CONTEXT_CHARS));
-        let text = question_message("f", "q1", &row, Some(&InteractionKind::Question), false, Reask::New, Some(&context));
+        let text = question_message_for("f", "q1", &row, Some(&InteractionKind::Question), false, Reask::New, Some(&context), false);
         assert!(text.contains("dentro da pergunta não aparecem):\n/tmp/m/01-a.png\n/tmp/m/02-b.png\nResponda com child_answer"), "{text}");
-        let plain = question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), false, Reask::New, Some("sem arquivo /tmp/a.rs"));
+        let plain = question_message_for("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), false, Reask::New, Some("sem arquivo /tmp/a.rs"), false);
         assert!(!plain.contains("Arquivos que a filha citou"), "{plain}");
     }
 
@@ -2711,14 +2698,14 @@ mod tests {
         let mut row = asking("q1", "toolu_1");
         row.ask_form = Some(serde_json::json!({"interaction_id": "q1", "tool_use_id": "toolu_1", "questions": [{"header": "h",
             "question": "Qual pasta?", "options": [{"label": "src", "description": "o código"}, {"label": "docs", "description": " "}]}]}));
-        let text = question_message("f", "q1", &row, question, false, Reask::New, Some("Achei duas pastas.\nA src tem o código."));
+        let text = question_message_for("f", "q1", &row, question, false, Reask::New, Some("Achei duas pastas.\nA src tem o código."), false);
         assert!(text.starts_with("[de: f] pergunta (interaction_id q1): Qual pasta?\n1. src — o código\n2. docs\n\
             Contexto da filha:\nAchei duas pastas.\nA src tem o código.\nResponda com child_answer (alvo f, interaction_id q1)."), "{text}");
         let long = "é".repeat(CONTEXT_CHARS + 5);
-        let cut = question_message("f", "q1", &row, question, false, Reask::New, Some(&long));
+        let cut = question_message_for("f", "q1", &row, question, false, Reask::New, Some(&long), false);
         assert!(cut.contains(&format!("…{}", "é".repeat(CONTEXT_CHARS))) && !cut.contains(&"é".repeat(CONTEXT_CHARS + 1)), "{cut}");
         assert_eq!(tail("começo\nmeio\nfim da explicação", 20), "…fim da explicação");
-        assert!(!question_message("f", "q1", &row, question, false, Reask::New, Some("  ")).contains("Contexto da filha"));
+        assert!(!question_message_for("f", "q1", &row, question, false, Reask::New, Some("  "), false).contains("Contexto da filha"));
         // A decisão usa o texto lido para esta interação, nunca o de outra.
         let mut w = Watcher::default();
         w.question_context.insert("f".into(), ("q0".into(), Some("de outra pergunta".into())));
@@ -2938,13 +2925,13 @@ mod tests {
 
     #[test]
     fn the_notice_names_the_relay_source_by_the_call() {
-        let text = question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), true, Reask::New, None);
+        let text = question_message_for("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), true, Reask::New, None, false);
         assert!(text.ends_with("\nSe for perguntar ao dono, use AskUserQuestion com metadata {source: \"hangar-child:toolu_1\"} e leve na \
             pergunta o contexto da filha (o texto dela antes da pergunta e a descrição de cada opção), não só um resumo."), "{text}");
         // Sem a chamada não há como casar o repasse: a linha não sai.
-        assert!(!question_message("f", "q1", &waiting("q1", "x", &[]), Some(&InteractionKind::Question), true, Reask::New, None).contains("metadata"));
+        assert!(!question_message_for("f", "q1", &waiting("q1", "x", &[]), Some(&InteractionKind::Question), true, Reask::New, None, false).contains("metadata"));
         // Pai sem `AskUserQuestion` (Codex, Pi, omp, Kimi): a linha não sai.
-        assert!(!question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), false, Reask::New, None).contains("metadata"));
+        assert!(!question_message_for("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), false, Reask::New, None, false).contains("metadata"));
         let mut w = Watcher::default();
         let QuestionStep::Send(text) = settled_step(&asking("q1", "toolu_1"), Some(&InteractionKind::Question), Instant::now()) else { panic!("esperava Send") };
         assert!(!text.contains("metadata"), "pai fora de `claude_parents`: {text}");
@@ -3048,9 +3035,9 @@ mod tests {
         let typed = "User has answered your questions: \"Seguir?\"=\"The user doesn't want to proceed with this tool use\".";
         assert_eq!(refused(result("t1", typed)), Some(Closure::Answer(typed.into())));
         assert_eq!(relay_answer_text("f", Some(&Closure::Declined)), "Encerrada na filha f sem resposta. Não repita nem mande à filha.");
-        assert_eq!(answered_message("f", "q1", Some(&Closure::Declined)),
+        assert_eq!(answered_message_for("f", "q1", Some(&Closure::Declined), false),
             "[de: f] a pergunta (interaction_id q1) foi encerrada na filha sem resposta. Não responda nem repita.");
-        assert_eq!(answered_message("f", "q1", Some(&Closure::Secret)),
+        assert_eq!(answered_message_for("f", "q1", Some(&Closure::Secret), false),
             "[de: f] a pergunta (interaction_id q1) foi respondida pelo dono na filha (resposta omitida: pergunta secreta). Não responda nem repita.");
     }
 
@@ -3163,7 +3150,7 @@ mod tests {
         assert_eq!(relay_answer_text("f", Some(&Closure::Secret)),
             "Respondida pelo dono na filha f (resposta omitida: pergunta secreta). Não repita nem mande à filha.");
         assert_eq!(plain("a\u{1b}b\nc\td\re"), "a b\nc\td e");
-        assert_eq!(answered_message("f", "q1", Some(&Closure::Answer("src.".into()))),
+        assert_eq!(answered_message_for("f", "q1", Some(&Closure::Answer("src.".into())), false),
             "[de: f] a pergunta (interaction_id q1) foi respondida pelo dono na filha: src. Não responda nem repita.");
     }
 

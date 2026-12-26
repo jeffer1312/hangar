@@ -732,7 +732,7 @@ async fn link_saves_the_identity_and_never_the_password() {
     assert!(saved.contains(MACHINE_KEY) && !saved.contains(PASSWORD));
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("connect.json")).unwrap().permissions()) & 0o777, 0o600);
-    assert!(matches!(machine.devices.redeem("{}", "", "x"), Err(Refusal::Ticket)), "a chave do serviço chegou à loja");
+    assert!(matches!(machine.devices.redeem_from("{}", "", "x", None), Err(Refusal::Ticket)), "a chave do serviço chegou à loja");
 
     let supervisor = machine.supervisor.clone();
     until("os dois não subiram", || supervisor.status().enabled).await;
@@ -763,7 +763,7 @@ async fn link_comes_back_after_a_restart() {
     let next = supervisor(dir, devices.clone(), 8765);
     next.port_opened();
     next.resume().await;
-    assert!(matches!(devices.redeem("{}", "", "x"), Err(Refusal::Ticket)));
+    assert!(matches!(devices.redeem_from("{}", "", "x", None), Err(Refusal::Ticket)));
     until("os dois não voltaram", || next.status().enabled).await;
     next.stop().await;
 }
@@ -880,7 +880,7 @@ async fn forget_removes_the_tls_key() {
     assert!(!alive(caddy));
     until_seen(&mut machine.frps, "o túnel ficou de pé depois de desligar", |seen| matches!(seen, Seen::Closed)).await;
     assert_eq!(connect_status(&machine).await, json!({"enabled": false, "running": false, "host": null, "error": null}));
-    assert!(matches!(machine.devices.redeem("{}", "", "x"), Err(Refusal::NotLinked)));
+    assert!(matches!(machine.devices.redeem_from("{}", "", "x", None), Err(Refusal::NotLinked)));
 }
 
 #[tokio::test]

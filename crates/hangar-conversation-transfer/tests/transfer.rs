@@ -198,7 +198,7 @@ fn transfer_store_keeps_snapshot_private_and_rejects_corruption_or_stale_identit
     let r = record();
     store.save(&r).unwrap();
     let saved = store
-        .capture_snapshot(&r, &original, vec!["u0".into()])
+        .capture_snapshot_with_provider(&r, &original, "claude", vec!["u0".into()])
         .unwrap();
     let source = saved.source.as_ref().unwrap();
     assert_eq!(std::fs::read(&source.path).unwrap(), raw);
@@ -225,7 +225,7 @@ fn transfer_store_keeps_snapshot_private_and_rejects_corruption_or_stale_identit
     changed = saved.clone();
     changed.phase = TransferPhase::Imported;
     store.save(&changed).unwrap();
-    assert!(store.capture_snapshot(&saved, &original, vec![]).is_err());
+    assert!(store.capture_snapshot_with_provider(&saved, &original, "claude", vec![]).is_err());
     std::fs::write(&source.path, b"changed").unwrap();
     assert!(verify_source(source).is_err());
     std::fs::write(store.base().join(format!("{}.json", r.id)), b"null").unwrap();
@@ -248,7 +248,6 @@ fn transfer_store_keeps_snapshot_private_and_rejects_corruption_or_stale_identit
     let scan = store.scan_incomplete().unwrap();
     assert_eq!(scan.records, vec![healthy]);
     assert_eq!(scan.invalid_ids, vec![r.id.clone()]);
-    assert!(store.list_incomplete().is_err());
     let mut recovery = r.clone();
     assert!(store.begin_restore(&mut recovery).unwrap().is_none());
     assert_eq!(recovery.phase, TransferPhase::Restoring);
@@ -351,7 +350,7 @@ fn transfer_store_association_survives_close_but_not_name_reuse_or_clear() {
     );
     r.phase = TransferPhase::Complete;
     store.save(&r).unwrap();
-    assert!(store.list_incomplete().unwrap().is_empty());
+    assert!(store.scan_incomplete().unwrap().records.is_empty());
     assert_eq!(
         store.for_thread("/tmp/account", "thread").unwrap(),
         Some(r.clone())

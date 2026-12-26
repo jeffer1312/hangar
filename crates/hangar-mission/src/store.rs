@@ -235,10 +235,6 @@ impl Store {
         Ok((file.stages[index].clone(), item))
     }
 
-    pub fn link_action(&self, action: &ActionGuard<'_>, link: Link) -> Result<(Item, bool), Error> {
-        self.link_with_action(&action.key.0, &action.key.1, link, Some(action),None,None)
-    }
-
     pub fn link_bound_action(&self, action: &ActionGuard<'_>, link: Link, key: &str, conversation: Option<&str>) -> Result<(Item,bool), Error> {
         text("session_key",key,1024,false)?;
         if let Some(value) = conversation {text("conversation",value,1024,false)?;}
@@ -422,10 +418,6 @@ impl Store {
 
     /// Liga o ticket à sessão. A sessão sai de outro ticket em que estivesse: uma sessão, um ticket.
     /// `true` junto do item quando a sessão é nova para o ticket (quem chama a avisa).
-    pub fn link(&self, connector: &str, ticket_id: &str, link: Link) -> Result<(Item, bool), Error> {
-        self.link_with_action(connector, ticket_id, link, None,None,None)
-    }
-
     pub fn link_owner(&self,connector: &str,ticket: &str,link: Link,key: Option<&str>,groups: &[crate::model::Group]) -> Result<(Item,bool),Error> {
         if let Some(key)=key {text("session_key",key,1024,false)?;}
         self.link_with_action(connector,ticket,link,None,key.map(|key|(key,None)),Some(groups))
@@ -590,23 +582,12 @@ impl Store {
     }
 
     /// Relato da sessão: etapa, nota e evidências. O agente não passa de etapa com portão sem aprovação, e voltar
-    /// para antes de um portão o fecha de novo.
-    pub fn report(&self, session: &str, report: Report) -> Result<Item, Error> {
-        let linked = self.read()?.items.into_iter().find(|i| i.session.as_deref() == Some(session)).ok_or_else(Error::not_linked)?;
-        self.report_for(&linked.connector, &linked.ticket_id, session, report)
-    }
-
-    /// O servidor confere o grupo antes de aceitar o relato de outro participante.
-    pub fn report_for(&self, connector: &str, ticket_id: &str, session: &str, report: Report) -> Result<Item, Error> {
-        self.report_imported(connector,ticket_id,session,report,Vec::new(),None)
-    }
-
-    pub fn report_imported(&self, connector: &str, ticket_id: &str, session: &str, report: Report, mut imported: Vec<ImportedEvidence>, binding: Option<ReportBinding>) -> Result<Item,Error> {
+    /// para antes de um portão o fecha de novo. O servidor confere o grupo antes de aceitar o relato de outro participante.
+    pub fn report_imported(&self, connector: &str, ticket_id: &str, session: &str, report: Report, mut imported: Vec<ImportedEvidence>, binding: ReportBinding) -> Result<Item,Error> {
         if let Some(note) = &report.note { text("note", note, MAX_TEXT, true)?; }
         for (_, caption) in &report.evidence { text("caption", caption, 500, true)?; }
         // Antes de copiar: sessão sem ticket ou ticket cheio não ocupam disco.
         let linked = self.read()?.items.into_iter().find(|i| i.connector == connector && i.ticket_id == ticket_id).ok_or_else(Error::not_linked)?;
-        let binding=binding.unwrap_or_else(||ReportBinding {session_key:linked.session_keys.get(session).cloned(),history_revision:linked.history.len()});
         if linked.evidence.len() + report.evidence.len() + imported.len() > MAX_EVIDENCE { return Err(Error::too_much_evidence()); }
         let mut staged = Staged { store: self, ids: Vec::new(), kept: false };
         let mut copies = imported.iter().map(|entry|Evidence {by:session.to_owned(),..entry.evidence.clone()}).collect::<Vec<_>>();

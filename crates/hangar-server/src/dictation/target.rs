@@ -63,7 +63,6 @@ pub fn for_row(
     };
     let mut context = account(&row.provider, &home, &state.accounts.env)?;
     context.generation = generation;
-    context.session = Some(name.into());
     context.jsonl = row.jsonl.as_ref().map(PathBuf::from);
     if let Some(engine) = &row.engine {
         let source = state

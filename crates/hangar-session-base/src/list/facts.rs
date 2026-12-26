@@ -82,7 +82,6 @@ impl Default for ListFacts {
 
 pub struct Fetched {
     pub states: States,
-    pub ok: bool,
     pub fresh: bool,
 }
 
@@ -96,12 +95,11 @@ impl FactsClient {
 }
 
 /// Problema mais preciso que a linha já tenha fica.
-pub fn mark_stale(rows: &mut [SessionRow], facts: &ListFacts, ok: bool) {
+pub fn mark_stale(rows: &mut [SessionRow], facts: &ListFacts) {
     for row in rows.iter_mut() {
         if facts.transfer_problems.contains(&row.name) && row.problema.as_deref().is_none_or(crate::problem_gate::is_diagnostic) {
             row.problema = Some(TRANSFER_UNREADABLE.into());
         }
-        if !ok && is_other(&row.provider, row.headless) { row.problema.get_or_insert_with(|| UNAVAILABLE.into()); }
     }
 }
 
@@ -111,7 +109,7 @@ pub use hangar_core::list_notes::notes_for;
 
 /// Fatos sobre as linhas descobertas. Devolve as que vão à classificação e à decoração e as postas
 /// de lado (transferência em curso, orquestração), que saem como o Python as deu, no fim da lista.
-pub fn apply(rows: Vec<SessionRow>, facts: &ListFacts, ok: bool) -> (Vec<SessionRow>, Vec<SessionRow>) {
+pub fn apply(rows: Vec<SessionRow>, facts: &ListFacts) -> (Vec<SessionRow>, Vec<SessionRow>) {
     let mut overrides: HashMap<&str, &SessionRow> = facts.overrides.iter().map(|r| (r.name.as_str(), r)).collect();
     let mut work = Vec::with_capacity(rows.len());
     let mut aside = Vec::new();
@@ -156,7 +154,6 @@ pub fn apply(rows: Vec<SessionRow>, facts: &ListFacts, ok: bool) -> (Vec<Session
             row.last_reply.clone_from(&s.last_reply);
             row.last_reply_at = s.last_reply_at;
         }
-        if !ok { row.problema = Some(UNAVAILABLE.into()); }
     }
     for row in work.iter_mut().chain(aside.iter_mut()) {
         row.owner = facts.owners.get(&row.name).cloned();
@@ -190,11 +187,11 @@ mod tests {
         let row = |provider: &str, id: &str| serde_json::from_value::<SessionRow>(json!({"name":"s","provider":provider,"interaction_id":id})).unwrap();
         let facts = ListFacts { overrides: vec![row("claude", "old-python")], frozen: HashSet::from(["s".into()]),
             unknown: false, ..Default::default() };
-        let (work, aside) = apply(vec![row("claude", "rust")], &facts, true);
+        let (work, aside) = apply(vec![row("claude", "rust")], &facts);
         assert!(aside.is_empty());
         assert_eq!(work[0].interaction_id.as_deref(), Some("rust"));
         let facts = ListFacts { overrides: vec![row("pi", "pi")], frozen: HashSet::from(["s".into()]), unknown: false, ..Default::default() };
-        let (work, aside) = apply(vec![row("pi", "")], &facts, true);
+        let (work, aside) = apply(vec![row("pi", "")], &facts);
         assert!(work.is_empty());
         assert_eq!(aside[0].interaction_id.as_deref(), Some("pi"));
     }
@@ -206,7 +203,7 @@ mod tests {
         let state: RowState = serde_json::from_value(json!({"state":"idle","label":null,"question":null,"options":null,"problema":null,
             "status_line":null,"last_activity":5.0,"limit_reset":null,"last_reply":"pronto","last_reply_at":4.0})).unwrap();
         let facts = ListFacts { states: Arc::new(HashMap::from([("p".into(), state)])), unknown: false, ..Default::default() };
-        let (work, _) = apply(vec![row], &facts, true);
+        let (work, _) = apply(vec![row], &facts);
         assert_eq!((work[0].last_reply.as_deref(), work[0].last_reply_at), (Some("pronto"), Some(4.0)));
     }
 
@@ -217,15 +214,15 @@ mod tests {
         let row = |v: Value| serde_json::from_value::<SessionRow>(v).unwrap();
         let ext = row(json!({"name":"s","provider":"claude","interaction_id":"old-python","transfer_id":"t1","transfer_phase":"prepared","problema":"restore_failed"}));
         let facts = ListFacts { overrides: vec![ext.clone()], frozen: HashSet::from(["s".into()]), unknown: false, ..Default::default() };
-        let (work, aside) = apply(vec![row(json!({"name":"s","provider":"claude","interaction_id":"rust"}))], &facts, true);
+        let (work, aside) = apply(vec![row(json!({"name":"s","provider":"claude","interaction_id":"rust"}))], &facts);
         assert!(work.is_empty(), "transferência em curso não é classificada");
         assert_eq!((aside[0].transfer_id.as_deref(), aside[0].transfer_phase.as_deref(), aside[0].problema.as_deref()),
             (Some("t1"), Some("prepared"), Some("restore_failed")));
         assert_eq!(aside[0].interaction_id.as_deref(), Some("rust"), "a pergunta segue a do Rust");
-        let (work, aside) = apply(vec![], &facts, true);
+        let (work, aside) = apply(vec![], &facts);
         assert_eq!(work.len() + aside.len(), 1, "linha de recuperação sem a origem descoberta");
         let done = ListFacts { overrides: vec![ext], frozen: HashSet::new(), unknown: false, ..Default::default() };
-        let (work, _) = apply(vec![row(json!({"name":"s","provider":"claude"}))], &done, true);
+        let (work, _) = apply(vec![row(json!({"name":"s","provider":"claude"}))], &done);
         assert_eq!(work[0].transfer_phase.as_deref(), Some("prepared"), "fase terminal classifica e mostra a fase");
     }
 
@@ -235,29 +232,24 @@ mod tests {
                 "options":["Sim","Não"],"interaction_id":"shown-a","problema":null,"status_line":null,
                 "last_activity":null,"limit_reset":null}}}"#).unwrap();
         let row = serde_json::from_value::<SessionRow>(json!({"name": "k", "provider": "kimi", "interaction_id": "velho"})).unwrap();
-        let (work, _) = apply(vec![row], &ListFacts { states: Arc::new(serde_json::from_value(answer["states"].clone()).unwrap()), unknown: false, ..Default::default() }, true);
+        let (work, _) = apply(vec![row], &ListFacts { states: Arc::new(serde_json::from_value(answer["states"].clone()).unwrap()), unknown: false, ..Default::default() });
         assert_eq!((work[0].options.as_ref().map(Vec::len), work[0].interaction_id.as_deref()), (Some(2), Some("shown-a")),
             "opções sem o ID delas não respondem; ID de outra pergunta também não");
     }
 
-    /// Estado do Python velho marca só Pi/omp/Kimi: Claude e Codex não dependem dele.
+    /// Sem registro ilegível, ninguém ganha problema e o que a linha já tinha fica.
     #[test]
-    fn stale_python_marks_only_its_providers_without_hiding_a_sharper_problem() {
+    fn rows_without_an_unreadable_transfer_keep_their_own_problem() {
         let row = |v: Value| serde_json::from_value::<SessionRow>(v).unwrap();
         let mut rows = vec![row(json!({"name": "c", "provider": "claude"})), row(json!({"name": "x", "provider": "codex"})),
             row(json!({"name": "p", "provider": "pi"})), row(json!({"name": "o", "provider": "omp", "problema": "list_runtime_unavailable"}))];
         let good = ListFacts { unknown: false, ..Default::default() };
-        mark_stale(&mut rows, &good, true);
-        assert!(rows.iter().all(|r| r.problema.is_none() || r.name == "o"));
-        mark_stale(&mut rows, &good, false);
+        mark_stale(&mut rows, &good);
         let got: Vec<_> = rows.iter().map(|r| r.problema.as_deref()).collect();
-        assert_eq!(got, [None, None, Some(UNAVAILABLE), Some("list_runtime_unavailable")]);
-        let (work, aside) = apply(vec![row(json!({"name": "c", "provider": "claude"})), row(json!({"name": "p", "provider": "pi"}))],
-            &ListFacts { orq: vec![row(json!({"name": "g-orq", "provider": "orq"}))], unknown: false, ..Default::default() }, false);
-        assert_eq!((work[0].problema.as_deref(), work[1].problema.as_deref(), aside[0].problema.as_deref()), (None, Some(UNAVAILABLE), None));
-        mark_stale(&mut rows, &ListFacts::default(), true);
+        assert_eq!(got, [None, None, None, Some("list_runtime_unavailable")]);
+        mark_stale(&mut rows, &ListFacts::default());
         assert_eq!(rows[0].problema, None, "transferências nunca lidas não marcam quem não tem nada com elas");
-        assert_eq!(apply(vec![row(json!({"name": "c", "provider": "claude"}))], &ListFacts::default(), true).0[0].problema, None);
+        assert_eq!(apply(vec![row(json!({"name": "c", "provider": "claude"}))], &ListFacts::default()).0[0].problema, None);
     }
 
     /// O registro ilegível marca só a sessão dele, sem cobrir um problema de tela que a linha já tem.
@@ -268,7 +260,7 @@ mod tests {
             row(json!({"name": "down", "provider": "claude", "problema": "headless_caiu"})),
             row(json!({"name": "hidden", "provider": "claude", "problema": UNAVAILABLE}))];
         let facts = ListFacts { transfer_problems: ["bad", "down", "hidden"].map(String::from).into(), unknown: false, ..Default::default() };
-        mark_stale(&mut rows, &facts, true);
+        mark_stale(&mut rows, &facts);
         let got: Vec<_> = rows.iter().map(|r| r.problema.as_deref()).collect();
         assert_eq!(got, [Some(TRANSFER_UNREADABLE), None, Some("headless_caiu"), Some(TRANSFER_UNREADABLE)]);
     }

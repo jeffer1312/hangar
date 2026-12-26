@@ -117,7 +117,7 @@ async fn terminal_session_takes_the_new_name_with_queue_then_and_bastao() {
     let srv = server().await;
     srv.sessions(&["velho\t\t"]);
     let mission=hangar_mission::Store::new(srv.home.join(".hangar/mission"));
-    mission.link("help","T-1",hangar_mission::store::Link {key:"T-1".into(),title:"Exemplo".into(),url:"https://example.invalid/T-1".into(),session:"velho".into()}).unwrap();
+    mission.link_owner("help","T-1",hangar_mission::store::Link {key:"T-1".into(),title:"Exemplo".into(),url:"https://example.invalid/T-1".into(),session:"velho".into()},None,&[]).unwrap();
     srv.write(srv.claude.join(".hangar-queue/velho.jsonl"), json!({"id": "e1"}));
     srv.write(srv.claude.join(".hangar-chain/velho.json"), json!({"target": "outra"}));
     std::fs::create_dir_all(srv.claude.join(".hangar-bastao")).unwrap();

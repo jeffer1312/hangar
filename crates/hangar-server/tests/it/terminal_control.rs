@@ -3,7 +3,7 @@ use std::{path::PathBuf, process::Command, time::Duration};
 
 fn request(consumer: &str) -> CaptureRequest {
     CaptureRequest { consumer: consumer.into(), name: "fixture".into(), provider: "claude".into(),
-        binding: "conversation-a".into(), target: "=fixture:".into(), started: 42.5,
+        binding: "conversation-a".into(), target: "=fixture:".into(),
         lines: 200, colors: false, join: false }
 }
 
@@ -77,9 +77,7 @@ async fn isolated_clients_share_pid_and_last_release_reaps_only_observer() {
     let before = server.run(&["display-message", "-p", "-t", "=fixture:", "#{pane_width}x#{pane_height}"]);
     let env = server.run(&["show-environment", "-t", "=fixture", "HANGAR_PROBE"]);
     let r = request("state");
-    let captured = pool.capture(r.clone()).await.unwrap();
-    assert_eq!(captured.binding, "conversation-a");
-    assert_eq!(captured.started, 42.5);
+    pool.capture(r.clone()).await.unwrap();
     let clients = server.clients();
     assert_eq!(clients.lines().count(), 1);
     assert!(clients.ends_with("\t1\t\n"), "{clients}");
@@ -135,8 +133,6 @@ async fn invalid_requests_and_exact_target_changes_never_reuse_old_capture() {
         r.target = invalid.into();
         assert!(pool.capture(r.clone()).await.is_err());
     }
-    r.target = "=fixture:".into(); r.started = f64::NAN;
-    assert!(pool.capture(r).await.is_err());
 }
 
 #[cfg(unix)]
@@ -546,7 +542,9 @@ fn shadow_parser_decodes_output_extended_output_pause_and_notices() {
 async fn control_observer_streams_shadow_output_without_blocking_typing() {
     let server = IsolatedTmux::new();
     let pool = server.pool();
-    let mut rx = pool.watch(request("state")).await.unwrap();
+    let wanted = request("state");
+    pool.acquire(wanted.clone()).await.unwrap();
+    let mut rx = pool.subscribe(&wanted).await.unwrap();
     let flags = server.run(&["list-clients", "-t", "=fixture", "-F", "#{client_flags}"]);
     assert!(flags.contains("ignore-size"), "{flags}");
     // Cliente read-only faz o tmux recusar o send-keys de quem digita na sessão ("client is read-only").

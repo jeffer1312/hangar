@@ -1102,7 +1102,7 @@ async fn transferred_claude_without_a_snapshot_remains_listed_without_injected_p
         use hangar_conversation_transfer::{ConversationSource,ImportBoundary,Store,TransferPhase,TransferRecord,digest};
         let source=home.join("source.jsonl");let raw=b"{\"uuid\":\"u\",\"parentUuid\":null,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Pedido original\"}}\n";
         std::fs::write(&source,raw).unwrap();
-        let context=hangar_conversation_transfer::portable_context(raw,&source.to_string_lossy(),16000).unwrap();
+        let context=hangar_conversation_transfer::portable_dossier(raw,&hangar_conversation_transfer::DossierHeader::default(),16000).unwrap();
         let prefix=hangar_conversation_transfer::claude_history(&context,sid,"/project","opus","2026-11-29T10:00:00Z").unwrap();
         let path=home.join(".claude-a/projects").join(project).join(format!("{sid}.jsonl"));std::fs::create_dir_all(path.parent().unwrap()).unwrap();std::fs::write(&path,&prefix).unwrap();
         Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {id:sid.into(),name:"transferred".into(),source_life:"k:key".into(),phase:TransferPhase::Complete,

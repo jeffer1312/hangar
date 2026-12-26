@@ -480,10 +480,6 @@ pub const PERMISSIONS: &[&str] = &[
     "default", "accept_edits", "plan", "bypass_permissions", "dont_ask", "auto", "manual", "yolo", "full_access",
     "ask_for_approval", "approve_for_me", "workspace_write", "read_only", "unavailable",
 ];
-/// Duração da resposta além das faixas de tempo, que param em 30 s.
-pub const TURN_LENGTHS: &[&str] = &["lt30s", "lt1m", "lt2m", "lt5m", "lt10m", "lt30m", "lt1h", "ge1h"];
-pub const TOKEN_KINDS: &[&str] = &["input", "cache_read", "cache_write", "output", "reasoning"];
-pub const TOKEN_BANDS: &[&str] = &["0", "lt1k", "lt10k", "lt100k", "lt1m", "lt10m", "ge10m", "unavailable"];
 const FLAGS: &[&str] = &["true", "false", "unavailable"];
 
 dim_enum!(
@@ -518,6 +514,7 @@ pub fn permission(value: Option<&str>) -> Code {
 
 pub fn flag(value: Option<bool>) -> Code { Code::known(value.map_or("unavailable", |on| if on { "true" } else { "false" }), FLAGS) }
 
+/// Duração da resposta além das faixas de tempo, que param em 30 s.
 pub fn turn_length(took: std::time::Duration) -> Code {
     Code::fixed(match took.as_secs() {
         0..30 => "lt30s", 30..60 => "lt1m", 60..120 => "lt2m", 120..300 => "lt5m", 300..600 => "lt10m", 600..1800 => "lt30m",
@@ -888,19 +885,6 @@ const OS_NAMES: &[&str] = &[
 ];
 const MUXES: &[&str] = &["tmux", "psmux", "none"];
 const PRESENCE: &[&str] = &["present", "missing"];
-/// Tipos de `io::ErrorKind` que distinguem a causa sem texto: os nomes de `IO_CAUSES` e `other`.
-pub const IO_KINDS: &[&str] = &[
-    "not_found", "permission_denied", "connection_refused", "connection_reset", "host_unreachable",
-    "network_unreachable", "connection_aborted", "not_connected", "addr_in_use", "addr_not_available", "network_down",
-    "broken_pipe", "already_exists", "would_block", "not_a_directory", "is_a_directory", "directory_not_empty",
-    "read_only_filesystem", "stale_network_file_handle", "invalid_input", "invalid_data", "timed_out", "write_zero",
-    "storage_full", "not_seekable", "quota_exceeded", "file_too_large", "resource_busy", "executable_file_busy",
-    "deadlock", "crosses_devices", "too_many_links", "invalid_filename", "argument_list_too_long", "interrupted",
-    "unsupported", "unexpected_eof", "out_of_memory", "other",
-];
-
-/// `io::ErrorKind` no nome fechado.
-pub fn io_kind(kind: std::io::ErrorKind) -> Code { io_cause(kind) }
 
 /// Como o valor de uma chave do ambiente ou do retrato é conferido.
 #[derive(Clone, Copy, Debug)]
@@ -955,7 +939,7 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("login_left", Kind::List(VALIDITY)),
     ("accounts", Kind::List(COUNT_BANDS)), ("no_login", Kind::List(COUNT_BANDS)), ("spent", Kind::List(COUNT_BANDS)),
     ("quota_unread", Kind::List(COUNT_BANDS)), ("full", Kind::List(COUNT_BANDS)),
-    ("io", Kind::List(IO_KINDS)), ("panic_at", Kind::Site),
+    ("panic_at", Kind::Site),
     ("exit", Kind::List(&["code_0", "code_1", "code_other", "sigkill", "sigterm", "sigsegv", "sigabrt", "sigbus", "sigtrap", "signal_other", "none"])),
     ("psmux_version", Kind::List(&["below_min", "min_or_newer", "unreadable"])),
     ("psmux_mismatch", Kind::List(PSMUX_MISMATCHES)),
@@ -1269,8 +1253,6 @@ mod tests {
         assert_eq!(http_cause(418).map(Code::as_str), Some("http_4xx"));
         assert_eq!(http_cause(599).map(Code::as_str), Some("http_5xx"));
         assert_eq!(http_cause(200), None);
-        let names: Vec<&str> = IO_CAUSES.iter().map(|(_, cause)| *cause).chain(["other"]).collect();
-        assert_eq!(names, IO_KINDS, "a dimensão `io` e o motivo do aviso usam a mesma tabela");
         for (kind, cause) in IO_CAUSES {
             assert!(WARN_CAUSES.contains(cause), "{cause}");
             assert_eq!(io_cause_named(&format!("{kind:?}")).map(Code::as_str), Some(*cause));
@@ -1325,7 +1307,6 @@ mod tests {
         assert_eq!(load_band(6.0, 4).map(Code::as_str), Some("lt2"));
         assert_eq!(cpus_band(12).as_str(), "9-16");
         assert_eq!(ram_band(31 << 30).as_str(), "16-32g");
-        assert_eq!(io_kind(std::io::ErrorKind::TimedOut).as_str(), "timed_out");
         assert_eq!(swap_band(0, 0).as_str(), "none");
         assert_eq!(swap_band(5, 100).as_str(), "lt10");
         assert_eq!(swap_band(95, 100).as_str(), "ge90");
@@ -1538,7 +1519,7 @@ mod tests {
         names.extend([LINK_RETURNS, HEALTH_REPLIES, STOP_CAUSES, STEP_EXITS, VOICE_ENDS, MOBILE_SCREENS, PSMUX_MISMATCHES, BROWSER_VERBS].concat());
         names.extend(LogLevel::ALL.iter().map(|v| v.as_str()));
         names.extend(FEATURE_ROUTES.iter().map(|(_, _, code)| *code));
-        names.extend([MODELS, TURN_EFFORTS, TIERS, PERMISSIONS, TURN_LENGTHS, TOKEN_KINDS, TOKEN_BANDS, FLAGS].concat());
+        names.extend([MODELS, TURN_EFFORTS, TIERS, PERMISSIONS, FLAGS].concat());
         names.extend(TurnOutcome::ALL.iter().map(|v| v.as_str()));
         names.extend(MemoryAction::ALL.iter().map(|v| v.as_str()));
         names.extend(MemoryResult::ALL.iter().map(|v| v.as_str()));

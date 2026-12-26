@@ -656,13 +656,12 @@ impl ClaudeEngine {
         self.wires.insert(operation_id,Wire { interaction:None,kind:"control".into(),request_id:Some(request_id),final_result:false,consumed:false });
     }
 
-    fn expect_echo(&mut self,operation_id:&str) -> String {
+    fn expect_echo(&mut self,operation_id:&str) {
         let uuid = echo_uuid(operation_id);
         if !self.echoes.iter().any(|(known,_)|*known == uuid) {
             if self.echoes.len() >= ECHO_LIMIT { self.echoes.pop_front(); }
-            self.echoes.push_back((uuid.clone(),operation_id.into()));
+            self.echoes.push_back((uuid,operation_id.into()));
         }
-        uuid
     }
 
     /// Resposta que o motor dá sozinho: cada uma com ID próprio, senão a segunda é recusada no despacho e a CLI espera.
@@ -1732,7 +1731,6 @@ impl ClaudeEngine {
             entry["end_time"] = json!(end.timestamp_millis());
         }
         self.tasks.retain(|(key,_)|key != id);
-        self.label = self.tasks_label();
     }
 
     fn restore_failed(&mut self,waiter:&Waiter,reason:&str) { self.restore_failed_for(&waiter.operation_id,&waiter.payload,reason); }

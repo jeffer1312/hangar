@@ -1,7 +1,7 @@
 //! Adaptação da identidade das interações ao runtime e ao HTTP do servidor.
 pub use hangar_interactions::{
     ExpectedInteraction, InteractionBinding, InteractionError, InteractionKind, InteractionStore,
-    InteractionTarget, error_code, native_target, plugin_semantic, plugin_target,
+    InteractionTarget, native_target, plugin_semantic, plugin_target,
 };
 
 pub use hangar_claude_engine::protocol::{mark_unidentified, runtime_error};

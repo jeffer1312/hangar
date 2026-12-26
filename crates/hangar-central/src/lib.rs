@@ -264,7 +264,7 @@ pub struct CentralWidgetService {
     home_dir: PathBuf,
     http: reqwest::Client,
     connectors: Arc<hangar_connectors::Host>,
-    repo_paths: Option<RepoPathsFn>,
+    repo_paths: RepoPathsFn,
     config: Mutex<LoadedConfig>,
     cache: Arc<Mutex<BTreeMap<String, WidgetSnapshot>>>,
     /// Última tentativa que falhou, com o retrato dela: sem retrato bom em cache, é ele que vale no intervalo.
@@ -276,15 +276,11 @@ pub struct CentralWidgetService {
 }
 
 impl CentralWidgetService {
-    pub fn new(hangar_dir: PathBuf, home_dir: PathBuf, connectors: Arc<hangar_connectors::Host>) -> Arc<Self> {
-        Self::new_with_repo_paths(hangar_dir, home_dir, connectors, None)
-    }
-
     pub fn new_with_repo_paths(
         hangar_dir: PathBuf,
         home_dir: PathBuf,
         connectors: Arc<hangar_connectors::Host>,
-        repo_paths: Option<RepoPathsFn>,
+        repo_paths: RepoPathsFn,
     ) -> Arc<Self> {
         let config = LoadedConfig::read(&hangar_dir);
         let disk = load_json::<DiskCache>(&hangar_dir.join(CACHE_FILE)).unwrap_or_default();
@@ -305,10 +301,7 @@ impl CentralWidgetService {
     }
 
     async fn resolve_repo_paths(&self) -> Option<Vec<PathBuf>> {
-        let Some(provider) = &self.repo_paths else {
-            return Some(Vec::new());
-        };
-        match tokio::time::timeout(REPO_PATHS_TIMEOUT, provider()).await {
+        match tokio::time::timeout(REPO_PATHS_TIMEOUT, (self.repo_paths)()).await {
             Ok(Some(dirs)) => Some(dirs),
             Ok(None) => {
                 tracing::warn!(code = "central_repo_discovery_failed", "central: descoberta de repositórios falhou");
@@ -1586,7 +1579,7 @@ mod tests {
 
     fn service(dir: &tempfile::TempDir) -> Arc<CentralWidgetService> {
         let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
-        CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host)
+        CentralWidgetService::new_with_repo_paths(dir.path().to_path_buf(), dir.path().to_path_buf(), host, Arc::new(|| Box::pin(async { Some(Vec::new()) })))
     }
 
     fn shortcut(cwd: &str) -> CentralShortcut {

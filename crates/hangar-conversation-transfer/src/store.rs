@@ -238,15 +238,6 @@ impl Store {
         self.save_locked(&record)
     }
 
-    pub fn capture_snapshot(
-        &self,
-        record: &TransferRecord,
-        source_path: &Path,
-        selected_uuids: Vec<String>,
-    ) -> Result<TransferRecord> {
-        self.capture_snapshot_with_provider(record, source_path, "claude", selected_uuids)
-    }
-
     /// Captura o snapshot privado da origem informando o provedor de origem.
     ///
     /// # Errors
@@ -449,14 +440,6 @@ impl Store {
             }
         }
         Ok(records)
-    }
-
-    pub fn list_incomplete(&self) -> Result<Vec<TransferRecord>> {
-        let scan = self.scan_incomplete()?;
-        if !scan.invalid_ids.is_empty() {
-            return Err(invalid());
-        }
-        Ok(scan.records)
     }
 
     /// A recuperação recebe os registros válidos e a identidade de cada arquivo recusado.
@@ -727,25 +710,6 @@ pub fn canonical_id(value: &str) -> Result<String> {
         &h[16..20],
         &h[20..]
     ))
-}
-pub fn map_permission(meta: &Value) -> Result<(&'static str, &'static str)> {
-    let plan = meta["permission_mode"] == "plan";
-    let mode = &meta[if plan {
-        "previous_non_plan"
-    } else {
-        "permission_mode"
-    }];
-    let permission = match mode.as_str() {
-        Some("bypassPermissions") => "Full Access",
-        Some("manual" | "default") => "Ask for approval",
-        Some("acceptEdits") => "Approve for me",
-        _ => {
-            return Err(TransferError::new(
-                "session_transfer_invalid_permission_mode",
-            ));
-        }
-    };
-    Ok((permission, if plan { "plan" } else { "default" }))
 }
 fn invalid() -> TransferError {
     TransferError::new("session_transfer_invalid_record")

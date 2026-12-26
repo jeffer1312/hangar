@@ -136,29 +136,6 @@ impl PermissionMemory {
     }
 }
 
-/// Última leitura confirmada; durante a operação preserva o modo até o executor terminar.
-#[derive(Debug, Default)]
-pub struct Watch {
-    key: Option<String>,
-    sent: Option<String>,
-    during_op: bool,
-    /// `(modo, previous_non_plan)` da última resposta.
-    pub current: Option<(String, String)>,
-}
-
-impl Watch {
-    pub fn due(&self, key: &str, observed: &str, op: bool) -> bool {
-        op || self.during_op || self.key.as_deref() != Some(key) || self.sent.as_deref() != Some(observed)
-    }
-
-    pub fn answered(&mut self, key: &str, observed: &str, op: bool, answer: (String, String)) {
-        self.key = Some(key.to_owned());
-        self.sent = Some(observed.to_owned());
-        self.during_op = op;
-        self.current = Some(answer);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,20 +309,5 @@ mod tests {
         for (name, pane, expected) in rows {
             assert_eq!(parse_permission_mode(pane), expected, "{name}");
         }
-    }
-
-    #[test]
-    fn asks_on_new_reading_during_operation_and_once_after() {
-        let mut w = Watch::default();
-        assert!(w.due("sid", "plan", false), "nada perguntado ainda");
-        w.answered("sid", "plan", false, ("plan".into(), "manual".into()));
-        assert!(!w.due("sid", "plan", false), "mesma leitura fora da operação");
-        assert!(w.due("sid", "auto", false));
-        assert!(w.due("outra", "plan", false), "session-id novo depois do /clear");
-        assert!(w.due("sid", "plan", true), "toda rodada da operação");
-        w.answered("sid", "plan", true, ("plan".into(), "manual".into()));
-        assert!(w.due("sid", "plan", false), "uma vez quando a operação acaba");
-        w.answered("sid", "plan", false, ("plan".into(), "manual".into()));
-        assert!(!w.due("sid", "plan", false));
     }
 }

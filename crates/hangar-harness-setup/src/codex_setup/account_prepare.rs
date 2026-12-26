@@ -38,7 +38,6 @@ impl CodexSetup for Service {
     fn project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
         Box::pin(async move { self.prepare_project(&account.home, Path::new(&cwd)).await })
     }
-    fn status(&self) -> Result<Value, String> { Service::status(self) }
     fn inherit(self: Arc<Self>, account: Account, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>> {
         Box::pin(async move { Ok(inherit(&self.accounts, &account, force).await) })
     }

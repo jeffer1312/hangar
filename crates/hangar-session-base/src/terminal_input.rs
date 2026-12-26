@@ -12,8 +12,7 @@ use tokio::{io::{AsyncReadExt, AsyncWriteExt}, sync::Mutex, time::timeout};
 pub type ServiceFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ServiceError>> + Send + 'a>>;
 pub type IoFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, IoFailure>> + Send + 'a>>;
 pub use hangar_plugin_state::{PluginMode, PluginReply, PluginRequest, ServiceError};
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct NativeMessage {
     pub socket: PathBuf,
     pub origin: String,
@@ -21,8 +20,7 @@ pub struct NativeMessage {
     pub mode: String,
     pub message_id: Option<String>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct InputFacts {
     pub binding: TerminalBinding,
     pub ready: bool,
@@ -30,11 +28,9 @@ pub struct InputFacts {
     pub open_question: bool,
     pub plugin_live: bool,
     pub plugin_user: bool,
-    #[serde(default)]
     pub clipboard_available: bool,
     pub native: Option<NativeMessage>,
     /// A tela lida antes da prova da vida destes fatos: a guarda do menu a compara, sem outra captura.
-    #[serde(skip)]
     pub screen: Option<String>,
 }
 
@@ -241,25 +237,6 @@ impl ProcessIo {
             Err(_) => None,
         }
     }
-    #[cfg(unix)]
-    async fn spawn_with_retry(command: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
-        let mut attempt = 0u8;
-        loop {
-            match command.spawn() {
-                Ok(child) => return Ok(child),
-                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) && attempt < 5 => {
-                    attempt += 1;
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                Err(err) => return Err(err),
-            }
-        }
-    }
-
-    #[cfg(not(unix))]
-    async fn spawn_with_retry(command: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
-        command.spawn()
-    }
 
     async fn run(&self, request: CommandRequest) -> Result<(CommandOutput, Vec<u8>), IoFailure> {
         if let Some(done) = self.direct(&request).await { return done; }
@@ -269,7 +246,7 @@ impl ProcessIo {
             command.args(request.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
             let mut tree=hangar_core::terminal_process::CommandTree::configure(&mut command)
                 .map_err(|_|IoFailure {code:"command_containment",may_have_written:false})?;
-            let mut child = Self::spawn_with_retry(&mut command).await
+            let mut child = command.spawn()
                 .map_err(|_| IoFailure { code: "spawn_failed", may_have_written: false })?;
             if tree.attach(&child).is_err() {
                 hangar_core::terminal_process::finish(&mut tree).await;
@@ -1186,21 +1163,10 @@ impl TerminalDriver {
         result
     }
     pub async fn prompt(&self, text: &str, id: &str) -> DeliveryResult {
-        match self.prompt_inner(text, id, None, true, true, true).await {
-            NoKeysOutcome::Done(result) => result,
-            NoKeysOutcome::Fallback { .. } => unreachable!("fallback permitido"),
-        }
-    }
-    /// `initial_facts`: reaproveita os fatos que o executor acabou de ler, evitando um segundo `capture-pane`
-    /// antes do fast-lane do plugin (que ainda confere a vida do pane dentro do `publish`).
-    pub async fn prompt_with_facts(&self, text: &str, id: &str, initial_facts: Option<InputFacts>) -> DeliveryResult {
-        match self.prompt_inner(text, id, initial_facts, true, true, true).await {
-            NoKeysOutcome::Done(result) => result,
-            NoKeysOutcome::Fallback { .. } => unreachable!("fallback permitido"),
-        }
+        self.prompt_after_focus_guard(text, id, true, true).await
     }
     /// Tenta só os caminhos sem tecla (socket nativo ou fast-lane `PluginMode::User`), reaproveitando os fatos
-    /// já lidos. Devolve `Fallback` se precisar cair no composer/teclado, para o executor rodar o `focus_guard` antes.
+    /// já lidos, sem um segundo `capture-pane` (o `publish` ainda confere a vida do pane). Devolve `Fallback` se precisar cair no composer/teclado, para o executor rodar o `focus_guard` antes.
     pub async fn prompt_without_keys(&self, text: &str, id: &str, initial_facts: InputFacts) -> NoKeysOutcome {
         self.prompt_inner(text, id, Some(initial_facts), true, true, false).await
     }
@@ -1898,7 +1864,7 @@ fn ready_for_plugin_user(facts: &InputFacts) -> bool {
 }
 
 /// O plugin entrega sem tecla nenhuma (`PluginMode::User`): sessão parada, sem rascunho já guardado pelo
-/// `stash_draft`, sem `@` nem `!`. No fast-lane de `prompt_with_facts`, ele roda antes mesmo de ler o
+/// `stash_draft`, sem `@` nem `!`. No fast-lane de `prompt_without_keys`, ele roda antes mesmo de ler o
 /// composer, deixando o texto digitado no terminal intacto.
 fn user_mode(facts: &InputFacts, text: &str, stashed: bool) -> bool {
     facts.plugin_user && facts.idle && !stashed && !text.contains('@') && !text.trim_start().starts_with('!')

@@ -1486,7 +1486,7 @@ mod tests {
 
     fn with_rows(tx: &watch::Sender<Arc<Published>>, rows: &[(&str, &str)]) {
         let rows = rows.iter().map(|(name, life)| serde_json::from_value(json!({"name": name, "lifecycle_id": life})).unwrap()).collect();
-        let produced = Produced { rows: Arc::new(rows), facts: Arc::new(crate::list::facts::ListFacts { unknown: false, ..Default::default() }), facts_ok: true };
+        let produced = Produced { rows: Arc::new(rows), facts: Arc::new(crate::list::facts::ListFacts { unknown: false, ..Default::default() }) };
         let mut next = (**tx.borrow()).clone();
         next.rows = Some(produced);
         tx.send_replace(Arc::new(next));
@@ -1845,7 +1845,7 @@ mod tests {
         assert!(observer.rows().is_none());
         let row: SessionRow = serde_json::from_value(json!({"name": "s1", "state": "working"})).unwrap();
         let produced = |unknown| Produced { rows: Arc::new(vec![row.clone()]),
-            facts: Arc::new(crate::list::facts::ListFacts { unknown, ..Default::default() }), facts_ok: true };
+            facts: Arc::new(crate::list::facts::ListFacts { unknown, ..Default::default() }) };
         let mut last = Last::default();
         publish(&hub.tx, &mut last, Ok(produced(true)), &DiagClient::new(), None);
         observer.changed().await.unwrap();

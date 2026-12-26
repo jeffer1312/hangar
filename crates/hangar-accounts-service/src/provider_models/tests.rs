@@ -334,7 +334,7 @@ async fn inbox_empty_editor_is_an_answer_and_reading_does_not_resolve_delivery()
     assert!(!pending.is_finished());
     store.respond("session", &json!({"id":delivery["id"],"ok":true}));
     assert_eq!(pending.await.unwrap(), "sent");
-    store.remove("session", &line);
+    store.remove(&line);
 }
 #[tokio::test(start_paused = true)]
 async fn inbox_replacement_identity_timeout_and_drop_do_not_confirm_or_erase_new_line() {
@@ -354,15 +354,13 @@ async fn inbox_replacement_identity_timeout_and_drop_do_not_confirm_or_erase_new
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let new = store.register("session", tx);
     assert_eq!(pending.await.unwrap(), None);
-    store.remove("session", &old);
+    store.remove(&old);
     assert!(store.has_line("session"));
     assert_eq!(
-        store
-            .deliver_for("session", "t", Some("id"), Duration::from_millis(10))
-            .await,
+        store.deliver("session", "t", Some("id")).await,
         "deferred"
     );
-    store.remove("session", &new);
+    store.remove(&new);
     assert_eq!(store.deliver("session", "t", None).await, "sem-linha");
 }
 #[test]

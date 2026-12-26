@@ -1735,7 +1735,6 @@ fn composer_free_for_give_up(target: &OtherTarget, frame: Option<&OtherFrame>) -
     let pane = hangar_other_terminal_policy::CapturedPane {
         text: &frame.text,
         typed: frame.typed.as_deref(),
-        styled: frame.styled.as_deref(),
         editor: frame.editor.as_deref(),
     };
     hangar_other_terminal_policy::composer(target.provider, pane)

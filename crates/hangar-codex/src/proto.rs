@@ -174,13 +174,9 @@ pub enum ClientRequest {
 }
 
 impl ClientRequest {
-    pub const METHODS:&[&str] = &["initialize","thread/start","thread/resume","thread/read","thread/turns/list","thread/settings/update",
-        "thread/compact/start","thread/goal/get","thread/goal/set","thread/goal/clear","thread/unsubscribe","thread/backgroundTerminals/terminate","turn/start","turn/steer",
-        "turn/interrupt","model/list","skills/list","account/rateLimits/read","account/read","account/login/start","account/login/cancel"];
-
-    pub fn into_parts(self) -> (&'static str,Value) {
+    pub fn into_parts(self) -> (String,Value) {
         let mut value = serde_json::to_value(&self).expect("pedido serializa");
-        let method = value["method"].as_str().and_then(|m|Self::METHODS.iter().find(|k|**k == m)).copied().expect("método conhecido");
+        let method = value["method"].as_str().expect("pedido tem método").to_owned();
         let params = value.get_mut("params").map(Value::take).unwrap_or_else(||Value::Object(Default::default()));
         (method,params)
     }
@@ -552,7 +548,7 @@ mod tests {
             approval_policy:None,summary:None }).into_parts();
         assert_eq!(params,json!({"threadId":"t","input":[{"type":"text","text":"oi"}]}));
         let (method,params) = ClientRequest::AccountRateLimitsRead.into_parts();
-        assert_eq!((method,params),("account/rateLimits/read",json!({})));
+        assert_eq!((method.as_str(),params),("account/rateLimits/read",json!({})));
         let (_,params) = ClientRequest::ThreadResume(ThreadResumeParams { thread_id:"t".into(),..Default::default() }).into_parts();
         assert_eq!(params,json!({"threadId":"t"}),"sem paginação, o pedido de antes");
         let page = ThreadResumeInitialTurnsPageParams { limit:Some(20),items_view:Some("full".into()),sort_direction:Some("desc".into()) };
@@ -561,28 +557,7 @@ mod tests {
         assert_eq!(params,json!({"threadId":"t","excludeTurns":true,"initialTurnsPage":{"limit":20,"itemsView":"full","sortDirection":"desc"}}));
         let (method,params) = ClientRequest::ThreadTurnsList(ThreadTurnsListParams { thread_id:"t".into(),limit:Some(1),
             sort_direction:Some("desc".into()),items_view:Some("notLoaded".into()) }).into_parts();
-        assert_eq!((method,params),("thread/turns/list",json!({"threadId":"t","limit":1,"sortDirection":"desc","itemsView":"notLoaded"})));
-    }
-
-    #[test]
-    fn client_request_methods_match_the_variants() {
-        use ClientRequest as C;
-        let all = vec![C::Initialize(Default::default()),C::ThreadStart(Default::default()),C::ThreadResume(Default::default()),
-            C::ThreadRead(Default::default()),C::ThreadTurnsList(Default::default()),C::ThreadSettingsUpdate(Default::default()),C::ThreadCompactStart(Default::default()),
-            C::ThreadGoalGet(Default::default()),C::ThreadGoalSet(Default::default()),C::ThreadGoalClear(Default::default()),
-            C::ThreadUnsubscribe(Default::default()),C::ThreadBackgroundTerminalsTerminate(Default::default()),C::TurnStart(Default::default()),
-            C::TurnSteer(Default::default()),C::TurnInterrupt(Default::default()),C::ModelList(Default::default()),
-            C::SkillsList(Default::default()),C::AccountRateLimitsRead,C::AccountRead(Default::default()),
-            C::AccountLoginStart(LoginAccountParams::ChatgptDeviceCode),C::AccountLoginCancel(Default::default())];
-        // Sem curinga: variante nova não compila até entrar na lista acima.
-        for request in &all {
-            match request { C::Initialize(_)|C::ThreadStart(_)|C::ThreadResume(_)|C::ThreadRead(_)|C::ThreadTurnsList(_)|C::ThreadSettingsUpdate(_)
-                |C::ThreadCompactStart(_)|C::ThreadGoalGet(_)|C::ThreadGoalSet(_)|C::ThreadGoalClear(_)|C::ThreadUnsubscribe(_)|C::ThreadBackgroundTerminalsTerminate(_)|C::TurnStart(_)
-                |C::TurnSteer(_)|C::TurnInterrupt(_)|C::ModelList(_)|C::SkillsList(_)|C::AccountRateLimitsRead|C::AccountRead(_)
-                |C::AccountLoginStart(_)|C::AccountLoginCancel(_) => {} }
-        }
-        let methods:Vec<_> = all.into_iter().map(|request|request.into_parts().0).collect();
-        assert_eq!(methods,ClientRequest::METHODS);
+        assert_eq!((method.as_str(),params),("thread/turns/list",json!({"threadId":"t","limit":1,"sortDirection":"desc","itemsView":"notLoaded"})));
     }
 
     #[test]

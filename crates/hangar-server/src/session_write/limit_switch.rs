@@ -349,8 +349,8 @@ struct Switcher {
 
 enum Outcome { Switched { label:String, explicit:bool, cross_harness:bool }, Stayed(&'static str), Failed(String), Busy(String), Capped(Cap) }
 
-/// O que o teto do registro precisa saber do aviso: a origem, a chave e se o turno foi do Hangar.
-struct Gate<'a> { source:Source, key:&'a str, auto:bool }
+/// O que o teto do registro precisa saber do aviso: a chave e se o turno foi do Hangar.
+struct Gate<'a> { key:&'a str, auto:bool }
 
 impl Switcher {
     fn first_time(&self,name:&str,limit:&UsageLimit) -> bool {
@@ -657,12 +657,12 @@ impl Switcher {
 
     /// Lê quem começou o turno parado. A mensagem da pessoa zera a corrente: o teto segura o laço do Hangar
     /// consigo mesmo, nunca o pedido dela.
-    async fn gate<'a>(&self,host:&dyn Host,name:&str,source:Source,key:&'a str) -> Gate<'a> {
-        let Some(ledger) = &self.ledger else { return Gate { source,key,auto:false } };
+    async fn gate<'a>(&self,host:&dyn Host,name:&str,key:&'a str) -> Gate<'a> {
+        let Some(ledger) = &self.ledger else { return Gate { key,auto:false } };
         // A conversa que não se lê conta como do Hangar: o laço é o pior caso.
         let auto = host.turn_auto_continued(name).await.unwrap_or(true);
         if !auto { ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).person_wrote(name); }
-        Gate { source,key,auto }
+        Gate { key,auto }
     }
 
     /// O teto do registro, conferido antes de reabrir: barrada, nada reabre e a sessão não muda de conta. No
@@ -670,7 +670,7 @@ impl Switcher {
     fn capped(&self,host:&dyn Host,name:&str,gate:&Gate<'_>) -> Option<Cap> {
         if !gate.auto { return None; }
         let ledger = self.ledger.as_ref()?;
-        ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).allow(name,gate.source,gate.key,StopKind::Other,host.now()).err()
+        ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).allow(name,gate.key,StopKind::Other,host.now()).err()
     }
 
     fn report_capped(host:&dyn Host,name:&str,cap:Cap) {
@@ -681,7 +681,7 @@ impl Switcher {
     async fn handle_auth(&self,host:&dyn Host,hit:AuthHit) {
         // Cada recusa tem a sua chave: quem segura a recusa repetida é a corrente, não a chave.
         let key = format!("login:{}:{}",hit.account.as_deref().unwrap_or_default(),host.now());
-        let gate = self.gate(host,&hit.name,Source::LoginRetry,&key).await;
+        let gate = self.gate(host,&hit.name,&key).await;
         let outcome = self.recover_login(host,&hit,&gate).await;
         host.release(&hit.name).await;
         let report = |code:&str,reason:&'static str|host.diary(&hit.name,&super::input::diary_code(code),reason);
@@ -718,7 +718,7 @@ impl Switcher {
         let first = self.first_time(&hit.name,&hit.limit);
         let key = limit_key(&hit,host.now());
         let outcome = if first {
-            let gate = self.gate(host,&hit.name,Source::LimitSwitch,&key).await;
+            let gate = self.gate(host,&hit.name,&key).await;
             Some(self.switch(host,&hit,&gate).await)
         } else { None };
         // Todo aviso segura a fila, inclusive o repetido: qualquer fim a solta.

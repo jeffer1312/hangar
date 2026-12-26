@@ -294,17 +294,19 @@ fn context_promotion_redirects_conflicts_and_preserves_competing_contract() {
     f.orq_sidecar("arbiter", "real");
 
     // Stale mtime conflicts.
-    assert!(oc::promote(&f.home, &f.pair_dir, "planner", "real", Some(0.0), "tmux").unwrap_err().contains("mudou desde"));
+    assert!(matches!(oc::promote_classified(&f.home, &f.pair_dir, "planner", "real", Some(0.0), "tmux"),
+        Err(oc::PromotionError::Changed(m)) if m.contains("mudou desde")));
     assert!(Path::new(&ctx.path).is_file() && !f.regras_path("real").exists());
 
     // Competing contract is never overwritten.
     std::fs::write(f.regras_path("real"), "another contract").unwrap();
-    assert!(oc::promote(&f.home, &f.pair_dir, "planner", "real", Some(mtime), "tmux").unwrap_err().contains("outro contrato"));
+    assert!(matches!(oc::promote_classified(&f.home, &f.pair_dir, "planner", "real", Some(mtime), "tmux"),
+        Err(oc::PromotionError::Conflict(m)) if m.contains("outro contrato")));
     assert_eq!(std::fs::read_to_string(f.regras_path("real")).unwrap(), "another contract");
     std::fs::remove_file(f.regras_path("real")).unwrap();
 
     // Clean promotion preserves record and redirects source.
-    oc::promote(&f.home, &f.pair_dir, "planner", "real", Some(mtime), "tmux").unwrap();
+    oc::promote_classified(&f.home, &f.pair_dir, "planner", "real", Some(mtime), "tmux").unwrap();
     let grouped = oc::resolve(&f.home, &f.pair_dir, "planner", "tmux").unwrap();
     assert!(grouped.grouped && grouped.gid == "real" && grouped.prefix == "planner");
     assert_eq!(std::fs::read_to_string(&grouped.path).unwrap(), before);
@@ -333,7 +335,7 @@ fn context_archived_and_unknown_group_phases() {
     let f = CtxFixture::new(&["planner", "arbiter", "legacy"]);
     let (ctx, mtime) = f.save("planner");
     let link = f.orq_sidecar("arbiter", "real");
-    oc::promote(&f.home, &f.pair_dir, "planner", "real", Some(mtime), "tmux").unwrap();
+    oc::promote_classified(&f.home, &f.pair_dir, "planner", "real", Some(mtime), "tmux").unwrap();
     std::fs::remove_file(&link).unwrap();
 
     // Without confirmed archive or ended run -> PromotionConflict.

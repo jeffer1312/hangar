@@ -83,7 +83,7 @@ impl Service {
                     "kimi" => {
                         let status = dir.join("statusline.js").is_file();
                         items.extend([
-                            details::kimi_hooks(env, &self.repo)?,
+                            details::kimi_hooks(env)?,
                             details::skills(env, &self.repo, cli)?,
                             health::item(
                                 "statusline",

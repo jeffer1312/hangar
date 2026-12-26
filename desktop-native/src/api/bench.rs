@@ -325,7 +325,6 @@ pub struct CompetitorEntry {
     #[serde(deserialize_with = "lenient")] pub engine: Option<String>,
     /// Os ambientes que o harness aceita.
     #[serde(deserialize_with = "lenient")] pub envs: Vec<String>,
-    #[serde(deserialize_with = "truthy")] pub ran_suite: bool,
     /// Já entrou em alguma rodada: não sai mais da lista pela tela.
     #[serde(deserialize_with = "truthy")] pub ran: bool,
 }

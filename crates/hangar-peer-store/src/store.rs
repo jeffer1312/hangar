@@ -84,9 +84,6 @@ impl Store {
     pub fn list(&self) -> Value {
         list(&self.tolerant())
     }
-    pub fn put(&self, body: &Value) -> Result<Value, Error> {
-        self.put_from(body,None)
-    }
     /// `device`: o aparelho de quem grava. A entrada fica marcada `connect`, e o anúncio nunca manda a
     /// senha do dono a um endereço que um aparelho escreveu. Com `connect: true` no corpo quem grava é
     /// a outra máquina, e `connect_return_device` vira esse aparelho, que o anúncio renova: o id nunca
@@ -602,13 +599,13 @@ mod connect_route_tests {
         store.set_connect_route("note", NOTE, "https://note.acme.hangar.dev.br", "aparelho", "abc").unwrap();
         store.refuse_connect_route("note", "aparelho").unwrap();
         let same = json!({"id": "note", "base_url": "https://note.tail.ts.net", "token": "senha-de-note"});
-        store.put(&same).unwrap();
+        store.put_from(&same, None).unwrap();
         assert_eq!(saved(&store)["note"]["connect_refused"], true, "a mesma senha não desfaz");
         let new = json!({"id": "note", "base_url": "https://note.tail.ts.net", "token": "senha-nova"});
         store.put_from(&new, Some("celular")).unwrap();
         assert_eq!(saved(&store)["note"]["connect_refused"], true, "aparelho não desfaz");
         let newer = json!({"id": "note", "base_url": "https://note.tail.ts.net", "token": "senha-mais-nova"});
-        store.put(&newer).unwrap();
+        store.put_from(&newer, None).unwrap();
         assert!(saved(&store)["note"].get("connect_refused").is_none());
     }
 }

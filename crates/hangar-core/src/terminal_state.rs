@@ -1441,25 +1441,13 @@ pub fn held_question(q: &Value) -> Option<TerminalQuestion> {
     Some(TerminalQuestion { question, options })
 }
 
-/// O que a rodada viu além do estado.
-#[derive(Serialize)]
-pub struct ReducerDiagnostic {
-    pub before_plugin: String,
-    pub plugin_applied: bool,
-    /// O plugin corrigiu o pane, e essa divergência (plugin, pane) é nova: vai ao log.
-    pub divergence: Option<(String, String)>,
-}
-
 pub fn reduce(pane: &str, memory: ReducerMemory, facts: ReducerFacts) -> ReducedState {
-    reduce_with_diagnostics(pane, memory, facts).0
+    reduce_analysis(analyze(pane), memory, facts).0
 }
 
-pub fn reduce_with_diagnostics(pane: &str, memory: ReducerMemory, facts: ReducerFacts) -> (ReducedState, ReducerDiagnostic) {
-    reduce_analysis(analyze(pane), memory, facts)
-}
-
-/// `reduce` sobre a análise que o `TerminalPool` já fez da captura.
-pub fn reduce_analysis(mut analysis: PaneAnalysis, mut memory: ReducerMemory, facts: ReducerFacts) -> (ReducedState, ReducerDiagnostic) {
+/// `reduce` sobre a análise que o `TerminalPool` já fez da captura. O segundo valor: o plugin corrigiu o pane, e essa
+/// divergência (plugin, pane) é nova; vai ao log.
+pub fn reduce_analysis(mut analysis: PaneAnalysis, mut memory: ReducerMemory, facts: ReducerFacts) -> (ReducedState, Option<(String, String)>) {
     if analysis.state != "awaiting_input" && analysis.options.as_ref().is_none_or(Vec::is_empty) {
         if let Some(q) = facts.open_question { set_question(&mut analysis, q); }
     }
@@ -1492,7 +1480,7 @@ pub fn reduce_analysis(mut analysis: PaneAnalysis, mut memory: ReducerMemory, fa
             analysis.state = "working".into(); analysis.label = memory.held_label.clone();
         }
     }
-    let mut diagnostic = ReducerDiagnostic { before_plugin: analysis.state.clone(), plugin_applied: false, divergence: None };
+    let mut divergence = None;
     // Sem pergunta e sem a linha viva (a do verbo com "…"), `awaiting_input` é o aviso de ociosidade do Claude
     // Code: a sessão está parada, e o resumo do turno anterior na tela não pode voltar a valer como `working`.
     // Com a linha viva, é a permissão já respondida e o turno segue: fica como antes, a tela decide.
@@ -1502,9 +1490,8 @@ pub fn reduce_analysis(mut analysis: PaneAnalysis, mut memory: ReducerMemory, fa
     if matches!(analysis.state.as_str(), "working" | "idle") {
         if let Some(plugin) = plugin_state.filter(|s| matches!(s.as_str(), "working" | "idle")) {
             if !(plugin == "idle" && animating) {
-                diagnostic.plugin_applied = true;
                 let seen = (plugin != analysis.state).then(|| (plugin.clone(), analysis.state.clone()));
-                if seen.is_some() && seen != memory.divergence { diagnostic.divergence.clone_from(&seen); }
+                if seen.is_some() && seen != memory.divergence { divergence.clone_from(&seen); }
                 memory.divergence = seen;
                 analysis.state = plugin;
                 if analysis.state == "idle" { analysis.label = None; }
@@ -1522,7 +1509,7 @@ pub fn reduce_analysis(mut analysis: PaneAnalysis, mut memory: ReducerMemory, fa
     if let Some(status) = facts.status_line.filter(|s| !s.is_empty()) { analysis.status_line = Some(status); }
     // Sem emissão, estado e rótulo já são os mesmos que o monitor guardou.
     memory.held_state = analysis.state.clone(); memory.held_label = analysis.label.clone();
-    (ReducedState { analysis, memory }, diagnostic)
+    (ReducedState { analysis, memory }, divergence)
 }
 
 #[cfg(test)]

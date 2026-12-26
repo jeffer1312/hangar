@@ -83,8 +83,6 @@ pub struct ExpectedInteraction {
     pub source_revision: Option<String>,
 }
 
-pub fn error_code(error: &InteractionError) -> &'static str { error.code() }
-
 /// O tipo do ID faz parte da identidade: zero e texto "0" são pedidos distintos.
 pub fn native_target(kind: InteractionKind, conversation: &str, request_id: &Value) -> InteractionTarget {
     InteractionTarget { kind, request_key: serde_json::json!([conversation, request_id]).to_string() }

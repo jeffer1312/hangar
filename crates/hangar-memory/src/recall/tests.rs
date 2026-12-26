@@ -1,6 +1,10 @@
 use super::*;
 use crate::store::{Draft, Kind};
 
+fn shown(project: &Store, root: &std::path::Path, hits: &[Hit], provider: &str, opened: &[(String, u64)]) -> String {
+    render_layers_read(project, root, hits, provider, opened).unwrap().0
+}
+
 #[test]
 fn memory_first_prompt_only_uses_meaningful_owner_terms() {
     for trivial in [
@@ -104,9 +108,9 @@ fn memory_first_prompt_local_chooses_evidence_and_revalidates_revisions() {
     let hits = select(&store, &query, None).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].id, note.id);
-    let body = render(&store, &hits, "claude", &[]).unwrap();
+    let body = shown(&store, dir.path(), &hits, "claude", &[]);
     assert!(body.contains("Arquivar lotes") && body.contains(&note.id));
-    let repeated = render(&store, &hits, "claude", &[(note.id.clone(), note.revision)]).unwrap();
+    let repeated = shown(&store, dir.path(), &hits, "claude", &[(note.id.clone(), note.revision)]);
     assert!(repeated.contains("memory_read") && !repeated.contains("Arquivar"));
     assert!(
         select(&store, &useful("comprovantes LIV-498").unwrap(), None)
@@ -122,13 +126,12 @@ fn memory_first_prompt_local_chooses_evidence_and_revalidates_revisions() {
     // Com a chave no pedido, citar só o nome técnico não basta.
     assert_eq!(select(&store, &useful("campo_um").unwrap(), None).unwrap().len(), 1);
     assert!(select(&store, &useful("campo_um LIV-998").unwrap(), None).unwrap().is_empty());
-    let refs = render(&store, &hits, "codex", &[]).unwrap();
+    let refs = shown(&store, dir.path(), &hits, "codex", &[]);
     assert!(refs.contains("memory_read") && refs.contains(&note.id) && !refs.contains("Arquivar"));
     // O Codex também recebe a abertura: a referência que ela já mostrou não se repete.
-    assert!(render(&store, &hits, "codex", &[(note.id.clone(), note.revision)]).unwrap().is_empty());
+    assert!(shown(&store, dir.path(), &hits, "codex", &[(note.id.clone(), note.revision)]).is_empty());
     assert!(
-        render(&store, &hits, "pi", &[])
-            .unwrap()
+        shown(&store, dir.path(), &hits, "pi", &[])
             .contains("hangar-send --memory read")
     );
     assert!(
@@ -149,9 +152,9 @@ fn memory_first_prompt_local_chooses_evidence_and_revalidates_revisions() {
             ..Default::default()
         })
         .unwrap();
-    assert!(render(&store, &hits, "claude", &[]).unwrap().is_empty());
+    assert!(shown(&store, dir.path(), &hits, "claude", &[]).is_empty());
     store.delete(&note.id, 2).unwrap();
-    assert!(render(&store, &hits, "claude", &[]).unwrap().is_empty());
+    assert!(shown(&store, dir.path(), &hits, "claude", &[]).is_empty());
 }
 
 #[test]
@@ -210,12 +213,12 @@ fn memory_first_prompt_reaches_layers_and_one_level_of_links() {
     let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
     assert_eq!(ids, ["pessoal:decisions/retencao-de-comprovantes", "conhecimento:rust/xwin"]);
 
-    let body = render_layers(&project, root, &hits, "claude", &[]).unwrap();
+    let body = shown(&project, root, &hits, "claude", &[]);
     assert!(body.contains("[pessoal:decisions/retencao-de-comprovantes, v1]") && body.contains("cargo xwin"), "{body}");
     let opened = [("pessoal:decisions/retencao-de-comprovantes".to_owned(), 1)];
-    let repeated = render_layers(&project, root, &hits, "claude", &opened).unwrap();
+    let repeated = shown(&project, root, &hits, "claude", &opened);
     assert!(!repeated.contains("Guardar comprovantes") && repeated.contains("cargo xwin"), "{repeated}");
-    let codex = render_layers(&project, root, &hits, "codex", &[]).unwrap();
+    let codex = shown(&project, root, &hits, "codex", &[]);
     assert!(codex.contains("memory_read com id pessoal:decisions/retencao-de-comprovantes"));
 
     project.save(decision(None, "Retenção de comprovantes no app", "Comprovantes de pagamento ficam no app.")).unwrap();
@@ -249,6 +252,6 @@ fn memory_first_prompt_goes_on_without_a_layer_that_fails() {
     let hits = select_layers(&project, root, &query, None).unwrap();
     let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
     assert_eq!(ids, ["decisions/retencao-de-comprovantes-no-app", "conhecimento:decisions/retencao-dos-comprovantes-por-ano"]);
-    assert!(!render_layers(&project, root, &hits, "claude", &[]).unwrap().is_empty());
+    assert!(!shown(&project, root, &hits, "claude", &[]).is_empty());
 }
 

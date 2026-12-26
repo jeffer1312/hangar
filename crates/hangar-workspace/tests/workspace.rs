@@ -663,8 +663,8 @@ mod task3_contract {
         fs::write(old.join("config.json.bak"),"original").unwrap();
         let log=root.join("active.jsonl"); fs::write(&log,json!({"cwd":cwd,"text":"uncited.json"}).to_string()).unwrap();
         let rows=vec![json!({"cwd":old,"text":"config.json.bak"}).to_string(),json!({"cwd":cwd,"text":"other"}).to_string(),json!({"snapshot":{"config.json.bak":{}}}).to_string()];
-        let cwds=execute(serde_json::from_value(json!({"op":"citation_cwds","args":{"jsonl":log,"rows":rows,
-            "needles":["config.json","config.json.bak"]}})).unwrap()).unwrap();
+        let needles=["config.json".to_owned(),"config.json.bak".to_owned()];
+        let cwds=hangar_workspace::citations::cwds(hangar_workspace::citations::Transcript::Rows(&rows),&needles);
         assert_eq!(cwds,json!({"config.json.bak":[old]}));
         for write in [false,true] {
             let request=serde_json::from_value(json!({"op":"resolve_cited","args":{"cwd":cwd,"jsonl":log,"rows":rows,"path":"config.json.bak","write":write}})).unwrap();

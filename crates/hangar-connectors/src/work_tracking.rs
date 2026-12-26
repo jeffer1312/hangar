@@ -49,34 +49,29 @@ pub struct TicketDetail {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ListResult { pub items: Vec<TicketSummary>, pub next_cursor: Option<String>, pub total: Option<u64> }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Filter {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
     /// `me` ou o ID opaco de uma pessoa no fornecedor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
     /// `open` (a fazer e em andamento) ou `done` (concluído e cancelado); ausente, todos.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
 }
 
 /// Valores aceitos em `filter.state`.
 pub const STATES: [&str; 2] = ["open", "done"];
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ListParams {
-    #[serde(default)]
     pub filter: Filter,
     pub limit: u32,
-    #[serde(default)]
     pub cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GetParams { pub ticket_id: String }
 
 fn bounded(field: &str, value: &str, empty_ok: bool) -> Result<(), String> {
@@ -87,14 +82,7 @@ fn bounded(field: &str, value: &str, empty_ok: bool) -> Result<(), String> {
 }
 
 impl ListParams {
-    /// Lê e confere o pedido; texto vazio nos filtros vale como ausente.
-    pub fn from_value(value: Value) -> Result<Self, ConnectorError> {
-        let mut params: ListParams = serde_json::from_value(value)
-            .map_err(|error| ConnectorError::invalid_params(format!("pedido de listagem inválido: {error}")))?;
-        params.normalize().map_err(ConnectorError::invalid_params)?;
-        Ok(params)
-    }
-
+    /// Texto vazio nos filtros vale como ausente.
     fn normalize(&mut self) -> Result<(), String> {
         if !(1..=MAX_LIMIT).contains(&self.limit) { return Err(format!("limit fora de 1..={MAX_LIMIT}")); }
         if let Some(state) = self.filter.state.as_deref() && !STATES.contains(&state) {
@@ -136,12 +124,6 @@ impl GetParams {
         let params = GetParams { ticket_id: ticket_id.into() };
         bounded("ticket_id", &params.ticket_id, false).map_err(ConnectorError::invalid_params)?;
         Ok(params)
-    }
-
-    pub fn from_value(value: Value) -> Result<Self, ConnectorError> {
-        let params: GetParams = serde_json::from_value(value)
-            .map_err(|error| ConnectorError::invalid_params(format!("pedido de detalhe inválido: {error}")))?;
-        Self::new(params.ticket_id)
     }
 }
 

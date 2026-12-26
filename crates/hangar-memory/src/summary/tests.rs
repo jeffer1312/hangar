@@ -1,11 +1,17 @@
 use super::*;
 
+/// A marca do convidado só é gravada com a pasta da memória criada.
+fn exclude(home: &Path, life: &str) {
+    std::fs::create_dir_all(home.join("memory")).unwrap();
+    crate::privacy::exclude_guest_session(home, crate::privacy::Identity::life("compartilhada", life)).unwrap();
+}
+
 #[test]
 fn memory_summary_excludes_a_shared_life_across_restart() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path();
     assert!(!excluded(dir, "k:atual"));
-    exclude(dir, "k:atual").unwrap();
+    exclude(dir, "k:atual");
     assert!(excluded(dir, "k:atual"));
     assert!(!excluded(dir, "k:nova"));
     assert!(excluded(dir, ""));
@@ -96,7 +102,7 @@ fn memory_summary_incremental_retries_without_replaying_a_transferred_turn() {
 fn memory_summary_excludes_every_generation_of_a_shared_session() {
     let home = tempfile::tempdir().unwrap();
     let key = "abcdef0123456789abcdef0123456789";
-    exclude(home.path(), &format!("k:{key}:g:1")).unwrap();
+    exclude(home.path(), &format!("k:{key}:g:1"));
     assert!(excluded(home.path(), &format!("k:{key}:g:2")));
     assert!(excluded(home.path(), &format!("k:{key}")));
     assert!(!excluded(home.path(), "k:outra"));

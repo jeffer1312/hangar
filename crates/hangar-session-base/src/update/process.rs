@@ -63,14 +63,10 @@ pub fn run_with_env(
 
 /// Captura os dois canais sem misturar diagnósticos ao valor retornado pelo programa.
 pub fn run_capture_with_env(args:&[String],cwd:&Path,timeout:Duration,env:&BTreeMap<String,String>)->Result<ProcessOutput,ProcessError>{
-    execute(args,cwd,timeout,env,&|_|{},|reader|Box::new(reader),true,false)
-}
-/// Executa com o retrato completo do ambiente do usuário, sem impor idioma de diagnóstico.
-pub fn run_capture_user_environment(args:&[String],cwd:&Path,timeout:Duration,env:&BTreeMap<String,String>)->Result<ProcessOutput,ProcessError>{
-    execute(args,cwd,timeout,env,&|_|{},|reader|Box::new(reader),true,true)
+    execute(args,cwd,timeout,env,&|_|{},|reader|Box::new(reader),true)
 }
 fn run_with_reader(args:&[String],cwd:&Path,timeout:Duration,env:&BTreeMap<String,String>,log:&dyn Fn(&str),reader:impl FnOnce(std::io::PipeReader)->Box<dyn Read+Send>)->Result<ProcessOutput,ProcessError>{
-    execute(args,cwd,timeout,env,log,reader,false,false)
+    execute(args,cwd,timeout,env,log,reader,false)
 }
 fn execute(
     args: &[String],
@@ -80,7 +76,6 @@ fn execute(
     log: &dyn Fn(&str),
     reader: impl FnOnce(std::io::PipeReader) -> Box<dyn Read + Send>,
     capture: bool,
-    user_environment: bool,
 ) -> Result<ProcessOutput, ProcessError> {
     let Some(program) = args.first() else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "comando vazio").into());
@@ -90,8 +85,9 @@ fn execute(
     let reader = reader(pipe_reader);
     let (error_reader,error_writer)=if capture{let (reader,writer)=std::io::pipe()?;(Some(reader),writer)}else{(None,writer.try_clone()?)};
     let mut command = Command::new(program);
-    if user_environment { command.env_clear(); } else { command.env("LC_ALL", "C").env("LANGUAGE", "C"); }
     command
+        .env("LC_ALL", "C")
+        .env("LANGUAGE", "C")
         .args(&args[1..])
         .current_dir(cwd)
         .envs(env)
@@ -103,7 +99,7 @@ fn execute(
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
-        crate::command_capture::configure_strict_exec(&mut command, !user_environment)?;
+        crate::command_capture::configure_strict_exec(&mut command, true)?;
     }
     #[cfg(windows)]
     let mut tree = hangar_core::terminal_process::CommandTree::configure_std(&mut command)?;
