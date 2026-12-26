@@ -11,7 +11,7 @@ import { Icon } from '../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitting, settleDelivered } from '../stores/chat';
 import { recoverLetteredPicks } from '../stores/letteredPicks';
-import { abandonUnknownAttempt, attachInsert, confirmFirstInput, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
+import { abandonUnknownAttempt, attachInsert, confirmFirstInput, discardAttempt, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
 import { adoptRenamedDrafts, clearDraft, clearRecoverableDraft, dictationNumber, dictationVoice, draftOfAnotherSession, intactDictation, joinDrafts, joinedSegments, keepRecoverable, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, segmentsOf, spansFor, pendingMediaUpload, recoveredSegments, reusableUploadPath, withDictationVersion, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, dictationOrganizing, organizingDictations, placeAfterSwap, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
 import { chatScreen, dictationAttachment, forgetDictations, lastDiscarded, newDictationId, reportPending, usePendingDictations, waitingDictations } from '../stores/pendingDictations';
@@ -23,6 +23,7 @@ import { revealOnSend } from '../features/sessions/revealOnSend';
 import { listedRows } from '../features/bench/listedSessions';
 import { removeDraftAttachment, retainDraftAttachment } from './draftAttachments';
 import { beginRecording, dictationFile, discardDictation, endRecording, keepDictation, parkVoice, releaseDictation, undoDiscard } from '../features/ditado/dictationAudio';
+import { clearShared, sharedKey, useSharedIntake } from '../stores/sharedIntake';
 import { useNavigation, useRouter } from 'expo-router';
 import { DictationStyleMenu, useDictationStyleLabel } from '../features/ditado/EstiloPill';
 import { useDictationOrganization } from '../features/ditado/dictationOrganization';
@@ -1012,6 +1013,9 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         await sendText(finalText, sentRevision, true, timing ?? null, fallbackNotice);
       }
       sentOkRef.current = true;
+      // Enviada por aqui: a tentativa que ficou guardada recriaria o rascunho com o que já foi.
+      const first = firstInputId ? readFirstInput(serverId, name) : null;
+      if (first && first.id === firstInputId && first.phase === 'created') discardAttempt(serverId, first.id);
       removeSentContextRefs(refsKey, sentRefs);
       closeDictation();
       // Só saem os enviados: colar durante o envio acrescenta um que ainda espera a vez.
@@ -1301,7 +1305,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         version: 1, id, audio: { uri: kept, name: file.name, mime: file.type, kind: 'file' },
         transcript: target.snapshot.transcript, draftRevision: target.snapshot.revision,
         before: target.snapshot.text.trim(), motivo, estilo: target.estilo, durationMs: stop?.durationMs,
-        status: 'pending', text: '', raw: '', issue: '',
+        status: 'pending', text: '', raw: '', issue: '', ...(target.snapshot.life ? { life: target.snapshot.life } : {}),
       };
       await runTranscription(voice, { file, pieces }, target.server, generation, allowAuto && generation === target.generation, stop);
     },
@@ -2155,6 +2159,20 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     void adoptPicked(picked);
     if (!hasAiConsent()) void ensureAiConsent();
   }, [adoptPicked]);
+
+  // O que veio do Compartilhar do sistema: sai da espera só depois de gravado no rascunho.
+  const intakeKey = sharedKey(serverId, name);
+  const shared = useSharedIntake((s) => s.waiting[intakeKey]);
+  useEffect(() => {
+    if (!shared || readBlocked || editing) return;
+    const attachments = [...attachmentsRef.current, ...shared.files];
+    const next = shared.text ? joinDrafts(textRef.current, shared.text) : undefined;
+    if (!persistDraft({ attachments, text: next })) return;
+    setPendingAttachments(attachments);
+    if (next !== undefined) handleChangeText(next);
+    clearShared(intakeKey);
+    if (shared.files.length && !hasAiConsent()) void ensureAiConsent();
+  }, [shared, readBlocked, editing, intakeKey, persistDraft, setPendingAttachments, handleChangeText]);
 
   // Colar imagens ou arquivos no campo os acrescenta aos anexos, como o paste do PWA.
   const handlePaste = useCallback((files: PastedFile[], erro: string | null) => {

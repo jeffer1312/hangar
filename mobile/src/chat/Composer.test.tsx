@@ -104,8 +104,10 @@ import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Composer } from './Composer';
 import { DISCARD_UNDO_MS, _reloadPendingForTests } from '../stores/pendingDictations';
+import { restoreAttempt, useNewConversation } from '../stores/newConversation';
 import { addContextRef, contextRefsSnapshot, useContextRefs } from '../stores/contextRefs';
 import { removeDraftAttachment, retainDraftAttachment } from './draftAttachments';
+import { deliverShared, useSharedIntake } from '../stores/sharedIntake';
 import { toast } from '../ui/Toast';
 
 const roots: Root[] = [];
@@ -373,6 +375,19 @@ it('turno que acaba durante o upload do anexo não manda direto para uma sessão
   expect(h.chat.send.mock.calls[0]).toHaveLength(2);
 });
 
+it('o que veio do Compartilhar entra depois do que já estava no campo e fica no rascunho', async () => {
+  const shot = { uri: 'file:///foto.jpg', name: 'foto.jpg', mime: 'image/jpeg', kind: 'image' as const };
+  writeDraft('srv', 'sess', { version: 1, text: 'olha isto', revision: 1, transcript: '/sessions/current', attachments: [], submission: null });
+  h.diskUpload.mockImplementation(async () => new Response('{"path":"/up/foto.jpg"}'));
+  h.chat.send = vi.fn();
+  const { container } = await mount();
+  await act(async () => deliverShared('srv::sess', { files: [shot], text: 'https://exemplo.test/a' }));
+  expect(container.querySelector('textarea')!.value).toBe('olha isto\nhttps://exemplo.test/a');
+  expect(readDraft('srv', 'sess')).toMatchObject({ text: 'olha isto\nhttps://exemplo.test/a', attachments: [{ uri: shot.uri }] });
+  expect(useSharedIntake.getState().waiting).toEqual({});
+  expect(h.chat.send).not.toHaveBeenCalled();
+});
+
 describe('Composer — ditado', () => {
   it('parar depois de voltar ao app transcreve e não rearma autoenvio', async () => {
     const { container } = await mount();
@@ -575,6 +590,21 @@ describe('Composer — ditado', () => {
       expect(h.chat.send.mock.calls[0][0]).toBe(`📎 ${m.board_arquivo()}: /up/voice.m4a ${m.dictation_audio_request()}`);
       expect(removeDraftAttachment).toHaveBeenCalledExactlyOnceWith('file:///voice.m4a');
       expect(button(container, pill)).toBeUndefined();
+    });
+
+    it('primeira mensagem que ficou por enviar e sai pela conversa não volta ao rascunho', async () => {
+      h.disk.set('create.attempt.v1:srv', JSON.stringify({ id: 'first', serverId: 'srv', text: 'olá', phase: 'created', sessionName: 'sess',
+        body: { name: 'sess', cwd: '/repo' }, attachments: [spoken('file:///voice.m4a')] }));
+      restoreAttempt('srv');
+      const container = document.createElement('div');
+      const root = createRoot(container);
+      roots.push(root);
+      await act(async () => root.render(createElement(Composer, { ...props, firstInputId: 'first' })));
+      await click(container, 'send-fixture');
+      expect(h.chat.send).toHaveBeenCalledOnce();
+      expect(useNewConversation.getState().attempts.srv).toBeUndefined();
+      expect(restoreAttempt('srv')).toBeNull();
+      expect(voiceId()).toBeUndefined();
     });
 
     it('envio recusado mantém o áudio', async () => {

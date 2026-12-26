@@ -22,7 +22,7 @@ describe.each([[true, false], [false, false], [false, true]])('contrato do agrup
       message('a'), { id: 'thought', kind: 'thinking', text: 'reason' }, tool('load', 'ToolSearch'),
       tool('search', 'WebSearch'), { id: 'update', kind: 'thinking', text: 'Publicado.', progress_update: true }, tool('t1'), tool('t2'), tool('t3'),
       tool('agent', 'Agent'), tool('html', 'mcp__hangar__html_render'), tool('read', 'Read'),
-      pageResult('html'), message('b'), tool('after'), result('t2', 'failed', true),
+      tool('toolu_run', 'mcp__hangar-computer-control__act'), result('toolu_run'), tool('glob', 'Glob'), pageResult('html'), message('b'), tool('after'), result('t2', 'failed', true),
     ];
     let state: ConversationProjection | null = null;
     for (let n = 1; n <= events.length; n++) {
