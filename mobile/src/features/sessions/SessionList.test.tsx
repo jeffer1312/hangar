@@ -1110,7 +1110,7 @@ describe('SessionList · demonstração', () => {
 
   it('mostra a faixa e a linha da Ajuda, que abrem Instalar e a Ajuda', async () => {
     useServers.setState({ servers: [{ ...server, baseUrl: DEMO_BASE_URL }] });
-    await mount({ variant: 'home' });
+    await mount();
     expect(container.textContent).toContain(msg.demo_strip());
     await act(async () => pressable(msg.install_title())!.click());
     await act(async () => help()!.click());
@@ -1119,13 +1119,13 @@ describe('SessionList · demonstração', () => {
 
   it('a linha da Ajuda não entra na busca', async () => {
     useServers.setState({ servers: [{ ...server, baseUrl: DEMO_BASE_URL }] });
-    await mount({ variant: 'home' });
+    await mount();
     await act(async () => setFieldValue(container.querySelector<HTMLInputElement>('input[aria-label="lista_filtrar"]')!, 'fixture'));
     expect(help()).toBeNull();
   });
 
   it('com máquina de verdade nenhuma das duas aparece', async () => {
-    await mount({ variant: 'home' });
+    await mount();
     expect(container.textContent).not.toContain(msg.demo_strip());
     expect(help()).toBeNull();
   });
