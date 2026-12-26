@@ -762,6 +762,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   reorganização, catálogo e status/teste de provedores são atendidos só pelo Rust: as portas do
   Python não os repassam e não há motor STT de reserva. Contrato e evidência em
   [plataforma.md](#transcrição-no-rust-e-envio-encerra-o-ditado).
+- **Ditado em pedaços: o áudio inteiro só sobe pela rede depois do texto.** A subida começa quando pedaços e
+  organização terminam, ou na hora em que os pedaços falham e o arquivo inteiro assume. A cópia do celular fica
+  até a subida acabar. No celular, o Enviar pedido durante o ditado espera a subida por até 1,5 s e então segue
+  sem o áudio; a falha dentro desse prazo cancela o envio e guarda texto e áudio. No desktop, sessão desta máquina
+  grava direto no disco, junto com os pedaços, e o Enviar não espera: a mensagem não leva a gravação.
+  [Medição](#áudio-inteiro-do-ditado-só-depois-do-texto-26122026).
 
 ### Conteúdo da conversa
 
@@ -3925,6 +3931,29 @@ minuto, sem ampliar o prazo de produção.
 Na captura, o executável temporário podia falhar ao nascer durante outros spawns. A fixture
 Unix usa um link para um script imutável, com os parâmetros em arquivos separados, como o
 observador de terminal já fazia. A espera bloqueada usa um pipe, sem atraso artificial.
+
+## Áudio inteiro do ditado só depois do texto (26/12/2026)
+
+No ditado em pedaços, parar mandava o último pedaço e o arquivo inteiro ao mesmo tempo. Diário de uso de 21/12/2026,
+`dictation.client_timing` do celular contra o tempo da organização no servidor:
+
+| Ditado | Organização vista pelo celular | Organização no servidor | Total |
+|---|---|---|---|
+| 9 pedaços | 32.282 ms | 4.977 ms | 43.376 ms |
+| Outro, mesmo dia | 10.011 ms | 1.917 ms | — |
+
+No primeiro, o pedido pequeno da organização levou cerca de 15,6 s só para chegar, e a subida terminou uns 30 s depois
+do texto (`dictation.audio_unattached`): o arquivo tomava a banda. Em rede boa a subida leva de 60 a 530 ms, e adiá-la
+não atrasa o texto. São dois ditados de um aparelho, não uma média; o ganho em rede fraca ainda não foi medido.
+
+- **1,5 s de espera no Enviar pendente:** quase três vezes a subida mais lenta medida em rede boa. Antes ela acabava
+  antes do texto e a gravação saía do rascunho com a mensagem; sem a espera, sairia sempre depois.
+- **O Enviar tocado depois do texto não espera.** A gravação que ainda sobe não entra no rascunho seguinte: fica nos
+  anexos da sessão, e o diário registra `dictation.audio_unattached`. O envio automático conta 3 s, que já cobrem a subida.
+- **O texto da mensagem nunca leva o caminho da gravação**, nos dois clientes. No celular ela é um item do rascunho, que
+  volta ao campo se o envio falhar; no desktop serve ao player e ao "de novo", com a cópia em memória até lá.
+- **Aplicar na volta à tela um ditado cuja subida ainda corre não apaga a cópia do celular:** quem a solta é a subida.
+- **Limite:** subida que falha depois de a mensagem ter sido entregue descarta a cópia do celular, como antes.
 
 ## Transcrição, organização do texto e leitura são capacidades separadas
 

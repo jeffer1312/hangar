@@ -200,6 +200,14 @@ export function setDictationInFlight(serverId: string, name: string, id: string,
   else inFlight.delete(key);
 }
 
+// Áudio inteiro do ditado em pedaços ainda subindo, já com o texto pronto: até o fim, a cópia local é a única.
+const audioSaving = new Set<string>();
+export function setDictationAudioSaving(id: string, on: boolean): void {
+  if (on) audioSaving.add(id);
+  else audioSaving.delete(id);
+}
+export const dictationAudioSaving = (id: string): boolean => audioSaving.has(id);
+
 export function readDictation(serverId: string, name: string): DictationDraft | null {
   let raw: string | undefined;
   try { raw = prefs.getString(dictationKeyOf(serverId, name)); } catch { throw new Error(m.draft_read_error()); }
