@@ -127,8 +127,8 @@ pub fn stop_reason(result: &str, is_error: bool) -> Option<String> {
     if act.get("decisao")?.as_str()? == "agiu" { return None; }
     let reason = act.get("motivo").and_then(|m| m.as_str()).unwrap_or_default();
     // O erro ao fechar entra no fim do mesmo motivo e desfaz o sucesso.
-    let fulfilled = FULFILLED.iter().any(|done| reason.starts_with(done)) && !reason.contains(CLOSE_FAILED);
-    (!fulfilled).then(|| first_line(reason))
+    if !FULFILLED.iter().any(|done| reason.starts_with(done)) { return Some(first_line(reason)); }
+    reason.rfind(CLOSE_FAILED).map(|at| first_line(&reason[at + "; ".len()..]))
 }
 
 #[cfg(test)]
@@ -194,8 +194,8 @@ mod tests {
         assert_eq!(stop_reason(r#"{"decisao":"parou","motivo":"decidido, sem agir"}"#, false), None);
         assert_eq!(stop_reason(r#"{"decisao":"parou","motivo":"objetivo confirmado (97%) na janela 'X'"}"#, false), None);
         assert_eq!(stop_reason(r#"{"result":"{\"decisao\":\"parou\",\"motivo\":\"sem ação\"}"}"#, false).as_deref(), Some("sem ação"));
-        assert_eq!(stop_reason(r#"{"decisao":"parou","motivo":"objetivo confirmado (95%); falha ao fechar sessão: x"}"#, false).as_deref(),
-            Some("objetivo confirmado (95%); falha ao fechar sessão: x"));
+        assert_eq!(stop_reason(r#"{"decisao":"parou","motivo":"objetivo confirmado (95%). Leitura: a\nb; falha ao fechar sessão: x"}"#, false).as_deref(),
+            Some("falha ao fechar sessão: x"));
         assert_eq!(stop_reason("cancelado\npelo usuário", true).as_deref(), Some("cancelado"));
     }
 
