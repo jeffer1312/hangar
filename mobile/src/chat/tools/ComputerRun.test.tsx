@@ -142,7 +142,9 @@ it('erro de rede mantém o que já tinha e tenta no ciclo seguinte', async () =>
 
 it('só as chamadas do turno atual ainda sem resultado contam como rodando', () => {
   const [old, finished, running] = [call(), call(), call()];
-  expect(openComputerRuns([old, { id: 'u', kind: 'user_msg', text: 'de novo' }, finished, answer(finished, 'ok'), running])).toEqual([running.tool_use_id]);
+  const events: ChatEvent[] = [old, { id: 'u', kind: 'user_msg', text: 'de novo' }, finished, answer(finished, 'ok'), running];
+  const { rows } = projectConversation(null, { events, eventsRevision: 0, pref: 'tudo', merge: false, everyRun: true, tasksEnabled: false, pagesEnabled: true, running: new Set<string>() });
+  expect(openComputerRuns(rows)).toEqual([running.tool_use_id]);
 });
 
 it('em toda pele a chamada fica fora da dobra, rodando ou não, e o resultado redesenha só a linha dela', () => {

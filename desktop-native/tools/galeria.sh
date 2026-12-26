@@ -280,6 +280,7 @@ capture_app_state() {
 
     # Vídeo curto da animação em RGB lossless (evita lavagem cinza de yuvj420p do wf-recorder) e depois BT.709 fiel.
     if ((DO_VIDEO)); then
+        sleep "${PREVIEW_WAIT:-0}"
         local raw_vid="$TMP_ROOT/raw-$state.mkv"
         rm -f "$mp4" "$raw_vid"
         wf-recorder -g "$geom" -c libx264rgb -p crf=0 -p preset=ultrafast -f "$raw_vid" >/dev/null 2>&1 &
@@ -511,6 +512,8 @@ run_computer_steps() {
 # Captura uma tela que o próprio app monta por HANGAR_NATIVE_PREVIEW. Cada estado: "estado_app:preview_name:settle_ms".
 run_preview_screen() {
     local specs=("$@")
+    # O app só abre a prévia 3 s depois de subir; antes disso o vídeo gravaria a tela vazia.
+    local PREVIEW_WAIT=3
 
     local mock_dir=""
     if [[ -n $MOCK_SRC ]]; then

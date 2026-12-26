@@ -64,7 +64,8 @@ const VERBS: Record<string, [Verb, Verb, Verb?, Verb?]> = {
   keys: [m.computer_did_keys, m.computer_doing_keys],
   open: [m.computer_did_open, m.computer_doing_open],
   close: [m.computer_did_close, m.computer_doing_close],
-  window: [m.computer_did_window, m.computer_doing_window],
+  // Entre aspas: a trava do core lê `window` solto como o global do navegador.
+  'window': [m.computer_did_window, m.computer_doing_window],
   select: [m.computer_did_select, m.computer_doing_select],
   toggle: [m.computer_did_toggle, m.computer_doing_toggle],
   check: [m.computer_did_check, m.computer_doing_check],

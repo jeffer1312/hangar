@@ -542,7 +542,7 @@ export function MessageList({
   const headless = stateEvent?.headless ?? directChat(session?.provider, session?.headless);
   // Sem estado lido ainda, a chamada sem resultado conta como rodando. O conjunto só troca quando uma delas começa ou acaba.
   const turnOpen = !stateEvent?.state || working || stateEvent.state === 'awaiting_input';
-  const computerIds = useMemo(() => (turnOpen ? openComputerRuns(events).join('\0') : ''), [turnOpen, events, eventsRevision]);
+  const computerIds = useMemo(() => (turnOpen ? openComputerRuns(projection.rows).join('\0') : ''), [turnOpen, projection]);
   const computerRuns = useMemo(() => new Set(computerIds ? computerIds.split('\0') : []), [computerIds]);
   const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, headless, fixes, computerRuns }), [letteredId, working, canQuote, problem, headless, fixes, computerRuns]);
   const ferramentaEv = useMemo<ChatEvent | null>(
@@ -567,10 +567,15 @@ export function MessageList({
   const workHost = look === 'tree' && !hideTools && liveLine && tail?.type === 'fold' && !visiblePreview && !waitingPages.length
     && !pending.some((p) => p.solid && !p.queue) ? tail.id : null;
   // O cartão do Computer Use no fim já diz o que acontece agora.
-  const [plainRun, setPlainRun] = useState<string | null>(null);
-  const onPlainRun = useCallback((id: string, plain: boolean) => setPlainRun((now) => (plain ? id : now === id ? null : now)), []);
+  const [plainRuns, setPlainRuns] = useState<ReadonlySet<string>>(() => new Set());
+  const onPlainRun = useCallback((id: string, plain: boolean) => setPlainRuns((now) => {
+    if (now.has(id) === plain) return now;
+    const next = new Set(now);
+    if (plain) next.add(id); else next.delete(id);
+    return next;
+  }), []);
   const computerLive = tail?.type === 'computer' && !!sessionName && !!serverId && computerRuns.has(tail.ev.tool_use_id ?? '')
-    && plainRun !== tail.ev.tool_use_id && !thinking && !ferramentaEv;
+    && !plainRuns.has(tail.ev.tool_use_id ?? '') && !thinking && !ferramentaEv;
   const hosted = useMemo(() => (workHost ? { host: workHost, work } : null), [workHost, work]);
 
   // Na conversa do subagente, o primeiro pedido é de quem o abriu, não de quem lê.

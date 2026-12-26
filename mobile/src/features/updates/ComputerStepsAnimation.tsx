@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { EtapaFerramenta } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { ComputerRunView } from '../../chat/tools/ComputerRun';
+import { ComputerRunView } from '../../chat/tools/ComputerRunView';
 import { UserBubble } from '../../chat/UserBubble';
 import { superficie } from '../../theme/superficie';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';

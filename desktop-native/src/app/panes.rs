@@ -112,19 +112,6 @@ impl Panes {
     }
 }
 
-impl Panes {
-    /// Algum dos lugares `keys` está à vista no último desenho, na conversa principal ou na do painel ao lado.
-    pub(super) fn any_in_view(&self, keys: &[&str]) -> bool {
-        self.marks.borrow().iter().any(|place| {
-            let key: &str = &place.key;
-            keys.contains(&key.strip_prefix(BESIDE).unwrap_or(key)) && place.at.intersects(&place.clip)
-        })
-    }
-}
-
-/// Marca os lugares da conversa desenhada no painel ao lado.
-const BESIDE: &str = "beside-";
-
 /// Só para medir: HANGAR_NATIVE_PANE_FRAMES=1 escreve no stderr cada desenho de área, com o tempo de montar a árvore dela
 /// (µs) e o instante do desenho (ms desde a primeira linha). Sem a variável, nada sai.
 pub(super) fn count_frames() -> bool {
@@ -301,7 +288,7 @@ impl Hangar {
     /// senão apagariam os da conversa principal.
     fn place(&self, area: Area, key: impl Into<SharedString>, draw: Floating) -> AnyElement {
         let key = key.into();
-        let (area, key) = if self.side_in_place() { (Area::Side, SharedString::from(format!("{BESIDE}{key}"))) } else { (area, key) };
+        let (area, key) = if self.side_in_place() { (Area::Side, SharedString::from(format!("beside-{key}"))) } else { (area, key) };
         mark_place(self.panes.marks.clone(), area, key, draw).into_any_element()
     }
 

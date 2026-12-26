@@ -410,13 +410,11 @@ impl Hangar {
     }
 
     fn computer_run_due(&mut self, id: &str, row: &str, stage: Stage, cx: &mut Context<Self>) -> Due {
-        // O relógio e o giro só têm lugar gravado enquanto a linha é desenhada: rolou para fora ou trocou de conversa, acabou.
-        let (clock, spin) = (clock_key(row), spin_key(row));
-        // Ainda sem etapa, a linha é a comum e não tem esses lugares: vale a conversa aberta com o turno por acabar.
-        let open_row = |this: &Self| this.turn_open() && this.row_ids.iter().any(|id| id == row);
-        let waiting = self.computer_runs.get(id).is_some_and(|run| run.steps.is_empty())
-            && (open_row(self) || self.subagent_beside() && self.with_tab_preview_slot(cx, |this, _| open_row(this)).unwrap_or(false));
-        let in_view = stage != Stage::Live || waiting || self.panes.any_in_view(&[clock.as_str(), spin.as_str()]);
+        // Rolou para fora ou trocou de conversa, acabou; o próximo desenho da linha recomeça.
+        let shown = |this: &Self| this.row_ids.iter().position(|id| id == row).and_then(|at| this.list_state.bounds_for_item(at))
+            .is_some_and(|bounds| bounds.intersects(&this.list_state.viewport_bounds()));
+        let in_view = stage != Stage::Live || shown(self)
+            || self.subagent_beside() && self.with_tab_preview_slot(cx, |this, _| shown(this)).unwrap_or(false);
         // Sem foco segue lendo: agindo nesta mesma máquina, o Computer Use tira o foco do Hangar, que continua à vista.
         let hidden = self.window_tray.hidden || self.page_open();
         let Some(run) = self.computer_runs.get_mut(id).filter(|run| run.watching == Some(stage)) else { return Due::Stop };
@@ -435,7 +433,10 @@ impl Hangar {
             }
             Err(_) => {
                 run.fails = run.fails.saturating_add(1);
-                (run.fails == 1 && !run.loaded, stage == Stage::Live || run.fails < TRIES)
+                let again = stage == Stage::Live || run.fails < TRIES;
+                // Acabou e não deu para ler: sem etapas, vale o desenho comum.
+                let gave_up = !again && run.steps.is_empty() && !std::mem::replace(&mut run.plain, true);
+                (gave_up || run.fails == 1 && !run.loaded, again)
             }
         };
         if !again { run.watching = None; }
