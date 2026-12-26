@@ -2,7 +2,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useAparencia } from '../stores/aparencia';
 
-/** Cor de quem espera resposta (Aparência › Destaque das perguntas). Mock de teste antigo pode não trazer o campo:
+/** Cor da moldura da pergunta na conversa (Aparência › Destaque das perguntas). Mock de teste antigo pode não trazer o campo:
  *  vale o padrão, Destaque. Fica fora de `stores/aparencia` porque os testes trocam aquele módulo inteiro. */
 export function useAskColor(): string {
   const { theme } = useUnistyles();
@@ -11,9 +11,9 @@ export function useAskColor(): string {
 
 /** Fundo suave de quem espera resposta, por baixo da linha ou da aba. */
 export function AskFill({ on }: { on: boolean }) {
-  const color = useAskColor();
+  const { theme } = useUnistyles();
   if (!on) return null;
-  return <View testID="ask-fill" pointerEvents="none" style={[styles.fill, { backgroundColor: color }]} />;
+  return <View testID="ask-fill" pointerEvents="none" style={[styles.fill, { backgroundColor: theme.tokens.status.waiting }]} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

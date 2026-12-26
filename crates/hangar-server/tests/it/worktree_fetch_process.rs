@@ -41,8 +41,8 @@ async fn fetch_process_contract() {
     let missing=dir.path().join("missing"); let invalid=dir.path().join("invalid");
     std::fs::create_dir(&missing).unwrap(); std::fs::create_dir(&invalid).unwrap();
     let executable=invalid.join(if cfg!(windows){"git.exe"}else{"git"});
-    std::fs::write(&executable,b"this is not an executable\n").unwrap();
-    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&executable,std::fs::Permissions::from_mode(0o755)).unwrap(); }
+    #[cfg(windows)] std::fs::write(&executable,b"this is not an executable\n").unwrap();
+    #[cfg(unix)] crate::write_executable(&executable,b"this is not an executable\n");
     for (kind,path) in [("missing",missing.as_path()),("invalid",invalid.as_path()),("timeout",missing.as_path())] {
         // O `posix_spawnp` do macOS entrega ao `/bin/sh` o arquivo que não é executável: ele roda em vez de falhar.
         if cfg!(target_os="macos") && kind=="invalid" { continue; }

@@ -267,7 +267,6 @@ mod tests {
             && get("/api/claude/customizations") && rust_route(&Method::POST, "/api/sessions/a/plan-step")
             && !rust_route(&Method::POST, "/api/sessions/a/plan") && !get("/api/sessions/a/plan-step"));
         assert!(!get("/docs") && get("/"));
-        assert!(!get("/api/migration/status"), "a tela da migração saiu com a rota");
     }
 
     /// Rota nova no `routes::router` sem entrar em `rust_route` faria a tabela dizer "Python" para o

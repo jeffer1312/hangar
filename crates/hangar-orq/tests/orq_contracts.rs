@@ -465,7 +465,6 @@ fn identity_headless_sidecar_resolves_without_calling_tmux() {
 #[cfg(unix)]
 #[test]
 fn identity_tmux_session_resolves_on_isolated_server() {
-    use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
     let has_tmux = Command::new("tmux").arg("-V").output().is_ok_and(|o| o.status.success());
@@ -476,8 +475,7 @@ fn identity_tmux_session_resolves_on_isolated_server() {
     let suffix = dir.path().file_name().unwrap().to_string_lossy();
     let sock = format!("orq-id-{}", suffix.chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect::<String>());
     let mux = dir.path().join("mux");
-    std::fs::write(&mux, format!("#!/bin/sh\nexec tmux -L {sock} -f /dev/null \"$@\"\n")).unwrap();
-    std::fs::set_permissions(&mux, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hangar_core::terminal_process::write_test_executable(&mux, format!("#!/bin/sh\nexec tmux -L {sock} -f /dev/null \"$@\"\n"));
 
     let status = Command::new(&mux).args(["new-session", "-d", "-s", "worker", "sleep 60"]).status().unwrap();
     assert!(status.success(), "tmux new-session falhou");

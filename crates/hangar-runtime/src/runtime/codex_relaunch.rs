@@ -1335,8 +1335,10 @@ mod tests {
     fn births_lists_a_live_process_with_its_descendants_and_skips_the_exited() {
         use std::io::Read;
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // Quem avisa é o filho, já no programa final: no meio do `exec` o `/proc` dá a linha de comando vazia.
         let mut parent = std::process::Command::new("sh")
-            .args(["-c", "sleep 60 & printf x; wait"])
+            .args(["-c", "exec 3<&0; sh -c 'printf x; read -r _' <&3 & wait"])
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -1345,7 +1347,7 @@ mod tests {
         let root = i64::from(parent.id());
         let lives = rt.block_on(births(vec![root,0,1])).unwrap();
         assert!(lives.iter().any(|(pid,_)|*pid == root));
-        assert!(lives.len() >= 2,"o filho `sleep` entra na espera: {lives:?}");
+        assert!(lives.len() >= 2,"o filho entra na espera: {lives:?}");
         let mut gone = std::process::Command::new("true").spawn().unwrap();
         let gone_pid = i64::from(gone.id());
         gone.wait().unwrap();

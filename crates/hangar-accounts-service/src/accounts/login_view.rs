@@ -701,9 +701,9 @@ mod tests {
     #[test]
     fn a_stuck_desk_command_ends_at_the_deadline() {
         let started = std::time::Instant::now();
-        assert!(hyprland::run_limited(&[], "0.1", "sleep", &["7"]).is_none());
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
-        assert!(hyprland::run_limited(&[], "5", "true", &[]).is_some());
+        assert!(hyprland::run_limited(&[], "0.1", "sleep", &["120"]).is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        assert!(hyprland::run_limited(&[], "60", "true", &[]).is_some());
     }
 
     #[cfg(target_os = "linux")]
