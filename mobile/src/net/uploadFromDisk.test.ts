@@ -131,7 +131,10 @@ describe('sendFromDisk', () => {
     device.OS = 'ios';
     native.upload.mockImplementation(untilAborted);
     const failed = vi.fn();
-    const replies = [stalled(failed), stalled(failed)];
+    // Um por vez: o Vitest entrega o módulo real quando dois import() do mesmo mock correm juntos.
+    const first = stalled(failed);
+    await vi.waitFor(() => expect(native.upload).toHaveBeenCalledTimes(1));
+    const replies = [first, stalled(failed)];
     await vi.waitFor(() => expect(native.upload).toHaveBeenCalledTimes(2));
     for (let i = 0; i < 4; i += 1) {
       await vi.advanceTimersByTimeAsync(20_000);
