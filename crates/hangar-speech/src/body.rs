@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy)]
 pub enum Schema {
     Synthesis,
-    Narration,
     Thought,
     Translation,
     Suggestion,
@@ -30,11 +29,6 @@ impl Schema {
                 ("provider", Text(0, usize::MAX), false),
                 ("confirm", Boolean, false),
                 ("instruction", Text(0, usize::MAX), false),
-            ],
-            Self::Narration => &[
-                ("text", Text(1, 200_000), true),
-                ("code_blocks", Texts(0, usize::MAX, usize::MAX), false),
-                ("instruction", Text(1, 2000), true),
             ],
             Self::Thought => &[("textos", Texts(1, 20, 200_000), true)],
             Self::Translation => &[

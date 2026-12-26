@@ -58,12 +58,6 @@ fn form_limits_and_nested_blob_locations_keep_the_public_contract() {
             "target",
             "string_type",
         ),
-        (
-            "PushSubscribeBody",
-            json!({"subscription":null, "label":"a", "serverId":"s"}),
-            "subscription",
-            "dict_type",
-        ),
     ] {
         let error = validate(name, &input).unwrap_err();
         assert_eq!(error.status, 422);
@@ -190,7 +184,7 @@ mod external {
         #![proptest_config(ProptestConfig { cases: 64, rng_seed: proptest::test_runner::RngSeed::Fixed(42), ..ProptestConfig::default() })]
         #[test]
         fn guest_push_external_documents_and_sidecars_never_panic(value in document()) {
-            for schema in ["PushSubscribeBody", "PushMuteBody", "PushQuietHoursBody"] {
+            for schema in ["PushMuteBody", "PushQuietHoursBody"] {
                 match validate(schema, &value) {
                     Ok(normalized) => {
                         prop_assert!(normalized.is_object());

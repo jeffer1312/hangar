@@ -1,5 +1,5 @@
 //! Rotas HTTP da orquestração (`/api/orquestracao/politica`, `/api/sessions/*/orq*`,
-//! `/api/orq/*/conductor`, `/api/orq/*/panel`, provider `orq` na lista/SSE/recusas).
+//! `/api/orq/*/panel`, provider `orq` na lista/SSE/recusas).
 
 use axum::{body::{Body, to_bytes}, extract::Request};
 use futures_util::StreamExt;
@@ -503,22 +503,6 @@ fn conductor_watchdog_heartbeat_stale_dead_pid_and_systemd_units() {
     let d6 = tempfile::tempdir().unwrap();
     assert_eq!(runs::watchdog(d6.path(), Some(&json!({})), now)["source"], "none");
     assert_eq!(runs::watchdog(d6.path(), None, now)["source"], "unavailable");
-}
-
-#[tokio::test]
-async fn conductor_route_validates_path_without_requiring_events() {
-    let mut cli = OrqHttp::new();
-    let dir = cli.home.join(".hangar/orq/execução");
-    std::fs::create_dir_all(&dir).unwrap();
-    let (st, body) = cli.get("/api/orq/execu%C3%A7%C3%A3o/conductor").await;
-    assert_eq!(st, 200, "{body}");
-    assert_eq!(runs::exec_dir(&cli.home, "execução"), Some(dir.clone()));
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-    for invalid in ["a:b", "a%5Cb", "a%00b", "ausente"] {
-        let (st, err) = cli.get(&format!("/api/orq/{invalid}/conductor")).await;
-        assert_eq!(st, 404, "{invalid} -> {err}");
-        assert_eq!(err["detail"]["code"], "erro_nao_encontrado");
-    }
 }
 
 fn seed_provider_run(root: &Path, name: &str, gid: &str, auto: bool, ended: bool) -> PathBuf {
