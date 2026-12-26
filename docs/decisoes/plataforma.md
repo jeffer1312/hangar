@@ -144,6 +144,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   rotas de mod. Contrato e motivo em
   [plataforma.md](#escritas-do-claude-no-hangar-server) e
   [fronteira](#perguntas-permissões-e-ciclo-de-vida-no-rust-fronteira-com-o-python).
+- **O registro da sessão (`session-specs/<chave>.json`) se reconhece pela chave, nunca pelo `name` gravado**, que pode ser de antes de
+  renomear; quem o lê põe o nome atual. [Motivo](#sessão-renomeada-logo-depois-de-aberta-26122026).
 - **Pergunta, permissão e menu exibidos levam `interaction_id`, e a resposta devolve o do cartão
   em que a pessoa agiu.** `/select`, `/select/submit` e `/answer` sem ID recebem 409
   `erro_interacao_sem_identidade`; ID de pergunta trocada ou de outra vida, 409
@@ -787,6 +789,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nunca afrouxando o `/files/write`.
 - **HTML servido como arquivo executa isolado e sem o token na URL do documento interno.**
   Arquivos citados e uploads usam `file_response`; SVG/XML mantêm o MIME com scripts bloqueados.
+  O documento interno é um `data:`: no Expo ele abre pelo `DocumentWebView`, que aceita `data:` (a lista padrão da
+  lib deixa a página branca) e só abre outro app logo depois de um toque.
 - **Citação, elemento, sessão e modelo escolhidos vão no texto da mensagem, como blocos `<hangar-ref>`.** O transcript
   é a única fonte. Menção de sessão e de modelo acompanha a mensagem só com o nome dela ainda na frase. Três leitores seguem os mesmos casos (`packages/core/src/contextRefs.fixtures.json`):
   `packages/core`, `desktop-native/src/context_refs.rs` e `plugins/hangar`; formato novo muda os três e
@@ -1686,6 +1690,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Sessão renomeada logo depois de aberta (26/12/2026)
+
+Uma conversa do OpenCode, renomeada pela sugestão de nome 8 s depois de aberta, não foi para o Claude:
+`session_transfer_source_changed`. O `move_spec` achava a chave pela fotografia do restore, que é periódica e ainda não tinha a sessão,
+e o registro ficou com o nome antigo. A troca comparava os dois nomes e recusava. Seis das 25 sessões vivas da máquina
+estavam assim. A renomeação passou a usar a chave da própria sessão, e a troca de agente e a mudança de máquina deixaram de comparar o nome.
 
 ## Arquivo sem espera por índice ausente no Windows (25/12/2026)
 
