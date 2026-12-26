@@ -5,6 +5,8 @@
   </picture>
 </p>
 
+<h1 align="center">Hangar: run Claude Code, Codex and other coding agents from your desktop and phone</h1>
+
 <p align="center">
   <b>All your coding agents in one hangar.</b><br />
   Claude Code, Codex, Pi, omp, Kimi Code and OpenCode in one native window and on your phone.<br />
