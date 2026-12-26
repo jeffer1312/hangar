@@ -1089,9 +1089,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
   locais. A falta de um índice completo e compatível mantém a busca por texto.
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
-- **O índice por significado só relê o projeto que mudou no disco.** A volta de 30 s compara `Store::disk_stamp`, sem
-  trava, e revê todos a cada 10 min. `notes_stamp` e `status_stamp` sozinhos não servem: a nota editada à mão só muda o
-  arquivo dela, e ela entra na busca na volta seguinte. [Medição](#projeto-parado-fora-da-volta-do-índice-26122026).
+- **Sem chave, a volta do índice por significado não abre projeto nenhum.** A chave é conferida uma vez, antes de montar os
+  lotes: montá-los relê as notas com as travas tomadas. [Medição](#volta-do-índice-sem-chave-26122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
   configuração e confirma exclusões. O agente fica preso à vida e ao projeto da própria sessão;
   o dono, pela página Memória (`POST /api/memory/place`), lê e edita as notas de qualquer projeto
@@ -1891,26 +1890,37 @@ linhas vale só para o pedaço enviado, e o aviso aparece no fim. A queda (`SIGT
 compatível com a entrega desse corpo ao JavaScript, mas os endereços não foram traduzidos: a ligação é inferência. O
 tempo depois do corte não foi medido; o servidor ainda lê as linhas grandes do disco.
 
-## Projeto parado fora da volta do índice (26/12/2026)
+## Volta do índice sem chave (26/12/2026)
 
-Com o servidor parado, o laço do índice por significado relia os 52 projetos a cada volta: 8 voltas em 150 s (os avisos de
-mudança também acordam o laço, além da espera de 30 s), perto de 0,5 s de CPU cada, sem nada ter mudado neles, e cada projeto
-tomava o `access.lock` e o `store.lock`. A mudança de 25/12 reduziu o que acorda o laço, não o custo da volta.
+Com o servidor parado, o laço do índice por significado gastava perto de 0,5 s de CPU por volta sem nada ter mudado: 8 voltas
+em 150 s, porque os avisos de mudança também o acordam, além da espera de 30 s. Cada projeto tomava o `access.lock` e o
+`store.lock`. A mudança de 25/12 reduziu o que acorda o laço, não o custo da volta.
 
-Agora o projeto achado completo guarda o carimbo do disco, tirado antes da leitura, e a volta o pula enquanto ele não mudar.
-O `index.md` e os dois bancos (`notes_stamp` e `status_stamp`) não bastam: a edição à mão não mexe em nenhum deles. Por
-isso `disk_stamp` soma o nome, o tamanho e o mtime de cada `.md` da raiz e das pastas de notas. O carimbo também vale quando
-um aviso acorda o laço, e a troca do aceite ou da geração da configuração obriga a rever. O projeto com nota ilegível por
-falha que pode passar sozinha (sem carimbo em `unreadable`) não é guardado: ela volta sem mudar o disco.
+A causa era a falta de chave. A escolha "texto e significado" estava ligada numa máquina sem chave OpenRouter vinculada (a
+tela recusa ligar sem ela, mas a escolha também vale quando chega de outra máquina do dono). Dos 56 projetos, 6 estavam vazios
+e os outros 50 seguiam pendentes, com 3.667 trechos por indexar e nenhum vetor. A cada volta `semantic::plan` remontava o
+próximo lote de cada um, 922 trechos de 529 notas relidos do disco, e só depois o laço via que não havia chave.
 
-Conferir as 3.250 notas dos 52 projetos custa cerca de 10 ms de CPU por volta.
-Na cópia da memória, com 20 voltas de 30 s (uma delas a revisão completa) e 7 rodadas: CPU TODO-MEDIR antes e TODO-MEDIR
-depois; mediana por volta TODO-MEDIR antes e TODO-MEDIR depois. O índice resultante (nota, total e impressão digital por
-projeto) foi TODO-MEDIR nos dois, e a nota regravada à mão foi publicada na volta TODO-MEDIR.
+Agora a chave é conferida uma vez no começo da volta e, sem ela, nenhum projeto é aberto. O vínculo no cadastro de chaves acorda
+o laço na hora; a entrada do cofre vale na volta seguinte, em até 30 s. O cofre que não responde em 1 s conta como sem chave
+naquela volta, como já contava, e é tentado de novo na próxima.
 
-Limite: a referência do Git trocada por fora e a sincronização que falhou antes de gravar arquivos não mudam o carimbo. Se
-ninguém consultar o projeto, elas esperam a revisão de 10 min, e não mais os 30 s. A busca não devolve índice velho por
-isso: ela confere as revisões na hora e, na dúvida, usa o texto.
+Um carimbo do disco por projeto, para pular o que não mudou, foi escrito e retirado. Só o projeto completo era pulado, e aqui
+não havia nenhum com nota: a mediana sem chave ficou igual (516 e 520 ms). Com o índice completo ele baixava a volta de 70
+para 10 ms, pouco para cerca de 100 linhas e uma revisão periódica.
+
+Na cópia da memória, sem o `git.pending` que outra correção trata, em 20 voltas de 30 s e 7 rodadas:
+
+| Caso | Mediana por volta, antes | Depois | CPU das 20 voltas, antes | Depois |
+|---|---|---|---|---|
+| Sem chave (o do servidor) | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR |
+| Índice completo, com chave | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR |
+
+O índice resultante (total e impressão digital por projeto) foi TODO-MEDIR nos dois códigos.
+
+Limite: sem chave, o índice que já esteve completo não é publicado de novo depois de uma exclusão, e o Sonho procura as notas
+parecidas só pelo texto. A gravação interrompida de um projeto espera o próximo acesso a ele, e não mais a volta de 30 s. A busca
+por texto não depende do laço.
 
 ## Lote vazio da memória não acorda o índice (25/12/2026)
 

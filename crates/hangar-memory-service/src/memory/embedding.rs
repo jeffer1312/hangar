@@ -16,7 +16,6 @@ use hangar_memory::store::{Stamp, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
-use tokio::time::Instant as Clock;
 
 use super::MemoryState;
 use openrouter::Failure;
@@ -48,16 +47,6 @@ struct StatusKey {
     failing: Option<Failing>,
 }
 
-/// O disco na última revisão que achou completo o índice de um projeto.
-#[derive(Clone)]
-struct Reviewed {
-    store: Store,
-    disk: u64,
-    generation: u64,
-    nonce: String,
-    until: Clock,
-}
-
 pub struct Service {
     #[cfg(test)]
     transport: Option<fn(&[&str]) -> Result<Vec<Vec<f32>>, Failure>>,
@@ -66,7 +55,6 @@ pub struct Service {
     active_batch: Arc<Mutex<Option<String>>>,
     failures: Mutex<HashMap<String, Block>>,
     status_cache: Mutex<HashMap<String, (StatusKey, Value)>>,
-    reviewed: Mutex<HashMap<String, Reviewed>>,
 }
 
 impl Default for Service {
@@ -79,7 +67,6 @@ impl Default for Service {
             active_batch: Arc::default(),
             failures: Mutex::default(),
             status_cache: Mutex::default(),
-            reviewed: Mutex::default(),
         }
     }
 }
@@ -244,9 +231,6 @@ const SUSPENDED_AFTER: u32 = 3;
 /// Recusas seguidas antes de a nota sozinha no lote ficar de fora.
 const SKIP_AFTER: u32 = 3;
 const PROBE: &str = "Hangar";
-/// De quanto em quanto o projeto parado é revisto assim mesmo: a referência do Git trocada por fora
-/// não muda o carimbo do disco.
-const REVIEW_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// O que a falha do lote de um projeto deixa em disco, para a nova tentativa sobreviver a um
 /// reinício. O sucesso apaga.
@@ -567,7 +551,7 @@ pub fn spawn(st: Arc<MemoryState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut wait = Duration::ZERO;
         // Entre lotes seguidos, só os projetos que ainda têm o que indexar; um aviso de mudança
-        // ou a volta normal conferem todos e só releem os que mudaram.
+        // ou a volta normal revisam todos.
         let mut busy: Option<HashSet<String>> = None;
         // Os passes rápidos não adiam para sempre um projeto que saiu de um bloqueio vencido.
         let mut full_pass = Instant::now();
@@ -596,15 +580,12 @@ pub fn spawn(st: Arc<MemoryState>) -> tokio::task::JoinHandle<()> {
             {
                 tracing::debug!(?error, "Permissões antigas da busca ainda não apagadas");
             }
-            let mut next = HashSet::new();
             let projects = granted(&st, &config);
-            if only.is_none() {
-                st.embeddings
-                    .reviewed
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .retain(|id, _| projects.iter().any(|(project, _)| project == id));
+            // Sem chave nenhum lote sai: montá-lo releria as notas de todos os projetos para jogar fora.
+            if projects.is_empty() || !available(&st).await {
+                continue;
             }
+            let mut next = HashSet::new();
             for (id, grant) in projects {
                 if only.as_ref().is_some_and(|ids| !ids.contains(&id)) {
                     continue;
@@ -614,9 +595,6 @@ pub fn spawn(st: Arc<MemoryState>) -> tokio::task::JoinHandle<()> {
                     || blocked(&st, &grant) == Some(Failure::Unavailable)
                     || (!woken && waiting(&st, &grant))
                 {
-                    continue;
-                }
-                if unchanged(&st, config.generation, &id, &grant).await {
                     continue;
                 }
                 match advance(&st, config.generation, &id, &grant).await {
@@ -685,26 +663,6 @@ async fn in_project<T: Send + 'static>(
     .unwrap_or(Err(Error::Unavailable))
 }
 
-/// Nada mudou no disco desde que o índice foi achado completo: a volta dispensa as travas e a releitura.
-async fn unchanged(st: &MemoryState, generation: u64, id: &str, grant: &SemanticGrant) -> bool {
-    let known = st
-        .embeddings
-        .reviewed
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(id)
-        .filter(|seen| {
-            seen.generation == generation && seen.nonce == grant.nonce && seen.until > Clock::now()
-        })
-        .cloned();
-    let Some(seen) = known else {
-        return false;
-    };
-    tokio::task::spawn_blocking(move || seen.store.disk_stamp() == Some(seen.disk))
-        .await
-        .unwrap_or(false)
-}
-
 async fn advance(
     st: &Arc<MemoryState>,
     generation: u64,
@@ -721,33 +679,15 @@ async fn advance(
     if !valid(st, generation, id, grant) {
         return Err(Error::Disabled);
     }
-    let (plan, seen) = in_project(st, generation, id, grant, move |st, store, grant| {
+    let plan = in_project(st, generation, id, grant, move |st, store, grant| {
         if !valid(st, generation, store.project_id()?, grant) {
             return Err(Error::Disabled);
         }
-        // Antes da leitura: uma mudança no meio deixa o carimbo velho, nunca adiantado.
-        let seen = store.disk_stamp().map(|disk| Reviewed {
-            store: store.clone(),
-            disk,
-            generation,
-            nonce: grant.nonce.clone(),
-            until: Clock::now() + REVIEW_EVERY,
-        });
-        let plan = next_plan(st, store, grant)?;
-        // A nota que falhou de passagem volta sem mudar o disco: o projeto segue relido a cada volta.
-        let seen = seen.filter(|_| plan.ready && store.has_passing_fault().is_ok_and(|fault| !fault));
-        Ok((plan, seen))
+        next_plan(st, store, grant)
     })
     .await?;
     if plan.ready {
         settings::remove_if_present(&marker_path(st, grant))?;
-        if let Some(seen) = seen {
-            st.embeddings
-                .reviewed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(id.to_owned(), seen);
-        }
         return Ok(false);
     }
     if plan.batch.is_empty() {
