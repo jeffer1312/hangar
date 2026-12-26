@@ -174,7 +174,7 @@ mod multiplexer {
         }
         let script = stubs.join("tmux");
         // Escrito por outro processo: um filho de outro teste herdaria o arquivo aberto, e executá-lo daria ETXTBSY.
-        let source = stubs.join("tmux.conteudo");
+        let source = stubs.join("tmux.source");
         fs::write(&source, concat!(
             "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s|' \"$@\" >> \"$d/tmux.argv\"\necho >> \"$d/tmux.argv\"\n",
             "case \"$1\" in list-panes) cat \"$d/panes.out\";; list-sessions) cat \"$d/sessions.out\";; show-environment) cat \"$d/env.out\";; esac\n",
