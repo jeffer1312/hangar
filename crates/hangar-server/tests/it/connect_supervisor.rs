@@ -64,8 +64,7 @@ pub(crate) async fn until(what: &str, mut done: impl FnMut() -> bool) {
 #[cfg(unix)]
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::write_executable(&path, format!("#!/bin/sh\n{body}\n"));
     path
 }
 
@@ -900,7 +899,8 @@ fn long_runner() -> (PathBuf, Vec<&'static str>) {
     if cfg!(windows) {
         (PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("ping.exe"), vec!["-n", "60", "127.0.0.1"])
     } else {
-        (PathBuf::from("/bin/sleep"), vec!["60"])
+        // Espera na entrada, que o teste segura aberta. O `sleep` do Ubuntu 26.04 às vezes sai sozinho com código 1 na cópia.
+        (PathBuf::from("/bin/bash"), vec!["-c", "read -r _; exit 0"])
     }
 }
 
@@ -908,13 +908,9 @@ fn long_runner() -> (PathBuf, Vec<&'static str>) {
 /// estiver no meio de um fork.
 fn spawn_copy(path: &Path, args: &[&str]) -> std::process::Child {
     let mut command = std::process::Command::new(path);
-    command.args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    command.args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    // O `sleep` multicall (coreutils do Ubuntu 26.04) escolhe o programa pelo argv[0]: chamado de
-    // `frpc` ele sai na hora. O exe continua sendo a cópia, que é o que o `kill_leftover` confere.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::arg0(&mut command, "sleep");
     let (_tx, rx) = std::sync::mpsc::channel::<()>();
     for _ in 0..500 {
         match command.spawn() {
@@ -977,7 +973,7 @@ async fn leftover_is_killed_only_when_the_executable_is_ours() {
     wait_exe_ready(foreign_pid, &foreign_copy).await;
     std::fs::write(&pid_path, foreign_pid.to_string()).unwrap();
     kill_leftover(dir, "frpc").await.unwrap();
-    assert!(foreign.0.as_mut().unwrap().try_wait().unwrap().is_none(), "pid reaproveitado nunca morre");
+    assert_eq!(foreign.0.as_mut().unwrap().try_wait().unwrap(), None, "pid reaproveitado nunca morre");
     drop(foreign);
 
     let mut own = ChildGuard(Some(spawn_copy(&own_copy, &args)));
@@ -1037,7 +1033,8 @@ async fn the_old_frpc_stops_and_leaves_the_disk_on_start() {
     wait_exe_ready(child.0.as_ref().unwrap().id(), &old).await;
     let supervisor = alone(dir);
     supervisor.start(&linked()).await.unwrap();
-    assert!(child.0.as_mut().unwrap().try_wait().unwrap().is_some(), "o frpc antigo segue de pé");
+    // O sinal já foi; o fim do processo só aparece para o pai um instante depois.
+    until("o frpc antigo segue de pé", || child.0.as_mut().unwrap().try_wait().unwrap().is_some()).await;
     for gone in [old.clone(), dir.join("frpc.toml"), dir.join("frpc.pid"), dir.join("bin/0.71.0")] {
         assert!(!gone.exists(), "{}", gone.display());
     }

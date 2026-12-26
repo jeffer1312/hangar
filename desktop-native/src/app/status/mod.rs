@@ -24,6 +24,7 @@ pub(crate) mod parts {
 
 use hangar_api::status::{AttentionTarget, StatusSnapshot};
 
+pub(super) use down::restart_local_server;
 pub(super) use pulse_view::HEALTH_WIDE_WIDTH;
 
 use super::*;

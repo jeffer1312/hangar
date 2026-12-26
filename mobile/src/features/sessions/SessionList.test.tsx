@@ -144,10 +144,10 @@ vi.mock('react-native', async (original) => {
   RefreshControl: () => null,
   TextInput: ({ value, onChangeText, accessibilityLabel }: { value: string; onChangeText: (value: string) => void; accessibilityLabel: string }) =>
     React.createElement('input', { value, 'aria-label': accessibilityLabel, onInput: (event: React.FormEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value) }),
-  SectionList: ({ ref, sections, ListHeaderComponent, ListEmptyComponent, renderSectionHeader, renderSectionFooter, renderItem,
+  SectionList: ({ ref, sections, ListHeaderComponent, ListEmptyComponent, ListFooterComponent, renderSectionHeader, renderSectionFooter, renderItem,
     contentOffset, onScroll, onScrollBeginDrag, onLayout, onContentSizeChange }: {
     ref?: React.Ref<{ getScrollResponder: () => { scrollTo: (offset: { x: number; y: number; animated: boolean }) => void } }>;
-    sections: Section[]; ListHeaderComponent: React.ReactNode; ListEmptyComponent: React.ReactNode;
+    sections: Section[]; ListHeaderComponent: React.ReactNode; ListEmptyComponent: React.ReactNode; ListFooterComponent?: React.ReactNode;
     contentOffset?: { x: number; y: number };
     onScroll?: (event: { nativeEvent: { contentOffset: { x: number; y: number } } }) => void;
     onScrollBeginDrag?: (event: { nativeEvent: { contentOffset: { x: number; y: number } } }) => void;
@@ -189,7 +189,7 @@ vi.mock('react-native', async (original) => {
       React.createElement('div', { key: section.id, 'data-section': section.id }, renderSectionHeader({ section }),
         section.data.map((item, index) => React.createElement(React.Fragment, { key: `${item.serverId}::${item.name}` }, renderItem({ item, section, index }))),
         renderSectionFooter?.({ section }),
-      )) : ListEmptyComponent);
+      )) : ListEmptyComponent, ListFooterComponent);
   },
   };
 });
@@ -204,6 +204,8 @@ import { groupColor, ROW_OPTIONS, TAG_COLOR_HEX, type RowOption } from '@hangar/
 import * as msg from '@hangar/core/src/paraglide/messages';
 import { anchorNode } from '../tour/anchors';
 import { haptic } from '../../ui/haptics';
+import { DEMO_BASE_URL } from '../../net/demo';
+import { setFieldValue } from '../../tests/dom';
 
 const server = { id: 'srv1', label: 'fixture-server', baseUrl: 'https://fixture.test', token: 'token' };
 let root: Root;
@@ -1099,6 +1101,33 @@ describe('melhorias opcionais da lista', () => {
     expect(container.querySelector(`[aria-label="${summary}"]`)).toBeNull();
     const dots = container.querySelector('[importantforaccessibility]');
     expect(dots?.getAttribute('importantforaccessibility')).toBe('no-hide-descendants');
+  });
+});
+
+describe('SessionList · demonstração', () => {
+  const pressable = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const help = () => pressable(`${msg.help_title()}, ${msg.help_row()}`);
+
+  it('mostra a faixa e a linha da Ajuda, que abrem Instalar e a Ajuda', async () => {
+    useServers.setState({ servers: [{ ...server, baseUrl: DEMO_BASE_URL }] });
+    await mount({ variant: 'home' });
+    expect(container.textContent).toContain(msg.demo_strip());
+    await act(async () => pressable(msg.install_title())!.click());
+    await act(async () => help()!.click());
+    expect(calls.push.mock.calls).toEqual([['/install'], ['/help']]);
+  });
+
+  it('a linha da Ajuda não entra na busca', async () => {
+    useServers.setState({ servers: [{ ...server, baseUrl: DEMO_BASE_URL }] });
+    await mount({ variant: 'home' });
+    await act(async () => setFieldValue(container.querySelector<HTMLInputElement>('input[aria-label="lista_filtrar"]')!, 'fixture'));
+    expect(help()).toBeNull();
+  });
+
+  it('com máquina de verdade nenhuma das duas aparece', async () => {
+    await mount({ variant: 'home' });
+    expect(container.textContent).not.toContain(msg.demo_strip());
+    expect(help()).toBeNull();
   });
 });
 

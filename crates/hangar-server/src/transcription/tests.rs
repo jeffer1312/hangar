@@ -146,6 +146,111 @@ async fn failure_does_not_create_an_unconfigured_external_fallback() {
     assert!(failure.detail.contains("401"));
 }
 
+/// WAV de 16 bits mono com um bloco extra antes do `fmt `, como o gravador do iPhone escreve.
+fn long_wav(rate: u32, samples: &[u8]) -> Bytes {
+    let mut out = b"RIFF\0\0\0\0WAVEJUNK\x04\0\0\0\0\0\0\0fmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    out.extend(rate.to_le_bytes());
+    out.extend((rate * 2).to_le_bytes());
+    out.extend([2, 0, 16, 0]);
+    out.extend(b"data");
+    out.extend((samples.len() as u32).to_le_bytes());
+    out.extend(samples);
+    out.into()
+}
+
+#[test]
+fn long_wav_is_cut_in_the_quiet_stretches_without_losing_a_sample() {
+    const MAX: usize = 5000;
+    // 60 s a 100 amostras por segundo; o valor cresce, e a amostra trocada ou perdida aparece na comparação.
+    let quiet = [3200..3300, 5700..5800, 9400..9500];
+    let samples: Vec<u8> = (0..6000i16).flat_map(|i| {
+        let level = if quiet.iter().any(|q| q.contains(&(i as usize * 2))) { i % 7 } else { 1000 + i };
+        level.to_le_bytes()
+    }).collect();
+    let parts = super::audio::split_wav(long_wav(100, &samples), MAX);
+    assert_eq!(parts.len(), quiet.len() + 1);
+    let mut joined = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        assert!(part.len() <= MAX, "a parte {i} tem {} bytes", part.len());
+        let (fmt, data) = crate::dictation::timing::wav_chunks(part).unwrap();
+        assert_eq!(part[fmt], long_wav(100, &[])[32..48], "a parte conserva o formato");
+        assert_eq!(data.end, part.len());
+        joined.extend_from_slice(&part[data]);
+        if let Some(q) = quiet.get(i) { assert!(q.contains(&joined.len()), "o corte {i} caiu em {}", joined.len()); }
+    }
+    assert!(joined == samples, "as partes juntas são a gravação inteira, na ordem");
+}
+
+#[test]
+fn audio_that_fits_or_is_not_pcm_wav_is_sent_as_it_came() {
+    let small = long_wav(100, &[1; 200]);
+    assert_eq!(super::audio::split_wav(small.clone(), 5000), [small]);
+    let other = Bytes::from(vec![7; 9000]);
+    assert_eq!(super::audio::split_wav(other.clone(), 5000), [other]);
+    let mut float = long_wav(100, &[1; 9000]).to_vec();
+    float[32] = 3;
+    let float = Bytes::from(float);
+    assert_eq!(super::audio::split_wav(float.clone(), 5000), [float]);
+}
+
+/// Duas partes: só a primeira começa com o byte 1.
+fn two_part_wav() -> Bytes {
+    let mut samples = vec![8; super::audio::CLOUD_PART_MAX + 1024 * 1024];
+    samples[0] = 1;
+    long_wav(16_000, &samples)
+}
+
+async fn is_first_part(req: Request<Body>) -> bool {
+    let body = axum::body::to_bytes(req.into_body(), 25_000_000).await.unwrap();
+    let wav = body[..4096].windows(4).position(|w| w == b"RIFF").unwrap();
+    body[wav + 44] == 1
+}
+
+#[test]
+fn long_wav_leaves_out_only_the_part_nobody_spoke_in() {
+    const MAX: usize = 5000;
+    // Fala até a metade; depois, só o ruído do microfone.
+    let samples: Vec<u8> = (0..6000i16).flat_map(|i| (if i < 3000 { 2000 } else { i % 7 }).to_le_bytes()).collect();
+    let parts = super::audio::split_wav(long_wav(100, &samples), MAX);
+    let spoken: usize = parts.iter().map(|part| part.windows(2).filter(|s| *s == 2000i16.to_le_bytes()).count()).sum();
+    assert!(parts.len() < 4, "a parte muda não vai");
+    assert_eq!(spoken, 3000, "a fala vai inteira");
+    let mute = long_wav(100, &[0; 12000]);
+    assert_eq!(super::audio::split_wav(mute.clone(), MAX), [mute], "tudo mudo: quem decide é o serviço");
+}
+
+#[tokio::test]
+async fn long_dictation_sends_one_part_at_a_time_and_joins_them_in_order() {
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (url, task) = endpoint(Router::new().route("/audio/transcriptions", post(move |req: Request<Body>| {
+        let busy = busy.clone();
+        async move {
+            if busy.swap(true, std::sync::atomic::Ordering::SeqCst) { return StatusCode::TOO_MANY_REQUESTS.into_response(); }
+            let first = is_first_part(req).await;
+            busy.store(false, std::sync::atomic::Ordering::SeqCst);
+            if first { "{\"text\":\"Começo da fala.\"}".into_response() } else { "{\"text\":\"Fim da fala.\"}".into_response() }
+        }
+    }))).await;
+    let provider = ProviderConfig { kind: "openai".into(), base_url: url, ..Default::default() };
+    let result = cloud::transcribe(&reqwest::Client::new(), &provider, two_part_wav(), Some("fala.wav"), "", Duration::from_secs(30)).await;
+    task.abort();
+    assert_eq!(result.unwrap(), "Começo da fala. Fim da fala.");
+}
+
+#[tokio::test]
+async fn a_failed_part_fails_the_dictation_with_its_cause() {
+    let (url, task) = endpoint(Router::new().route("/audio/transcriptions", post(|req: Request<Body>| async move {
+        if is_first_part(req).await { "{\"text\":\"Começo da fala.\"}".into_response() }
+        else { StatusCode::PAYLOAD_TOO_LARGE.into_response() }
+    }))).await;
+    let provider = ProviderConfig { kind: "openai".into(), base_url: url, ..Default::default() };
+    let failure = cloud::transcribe(&reqwest::Client::new(), &provider, two_part_wav(), Some("fala.wav"), "", Duration::from_secs(30))
+        .await.unwrap_err();
+    task.abort();
+    assert_eq!(failure.status, Some(413));
+    assert!(failure.error.detail.contains("413"), "{}", failure.error.detail);
+}
+
 const WAV: &[u8] = b"RIFF\x26\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x02\x00\x00\x00\x00\x00";
 
 async fn installed_whisper() -> (tempfile::TempDir, ProviderConfig) {

@@ -3,7 +3,7 @@ const mockTheme: any = {
     bg: { base: '#fff', surface: '#eee', elevated: '#ddd', hover: '#ddd' },
     text: { primary: '#000', secondary: '#666', muted: '#999', inverse: '#fff' },
     border: { subtle: '#ccc', default: '#ccc', strong: '#aaa' },
-    status: { warning: '#f90', error: '#f00', success: '#0a0' },
+    status: { warning: '#f90', error: '#f00', success: '#0a0', waiting: '#0cc' },
     accent: { base: '#00f', dim: '#eef' },
     chart: ['#00f', '#f60', '#0a0', '#fa0'],
     pill: { input: { fg: '#b70' }, working: { fg: '#70f' }, idle: { fg: '#080' }, dead: { fg: '#888' } },

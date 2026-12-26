@@ -543,6 +543,9 @@ impl HealthProbe for HttpHealth {
     }
 }
 
+/// Quanto o servidor novo tem para responder depois do reinício.
+pub(crate) const HEALTH_DEADLINE: Duration = Duration::from_secs(90);
+
 /// Prazos da rodada.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -553,7 +556,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { download_deadline: Duration::from_secs(900), health_deadline: Duration::from_secs(90), health_interval: Duration::from_secs(1) }
+        Settings { download_deadline: Duration::from_secs(900), health_deadline: HEALTH_DEADLINE, health_interval: Duration::from_secs(1) }
     }
 }
 

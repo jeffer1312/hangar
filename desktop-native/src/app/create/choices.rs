@@ -23,7 +23,7 @@ pub(in crate::app) const CODEX_PERMISSIONS: [&str; 3] = ["Ask for approval", "Ap
 const OPENCODE_PERMISSIONS: [&str; 4] = ["manual", "acceptEdits", "plan", "bypassPermissions"];
 
 /// O nome do modo como o seletor da conversa mostra; o do Codex já vem escrito, e o vazio é o padrão da conta (no OpenCode,
-/// que não tem conta, as regras dele).
+/// quando o servidor não diz o modo, as regras dele).
 fn permission_label(mode: &str, provider: &str) -> String {
     if mode.is_empty() { tr(if provider == "opencode" { "create_permission_default_opencode" } else { "create_permission_default" }) }
     else if provider == "kimi" { tr(&format!("kimi_mode_{mode}")) }
@@ -897,10 +897,10 @@ impl NewSession {
         self.effort_pick = Some(picker(choices, at, false, |this, id, _, _| { this.scheduled_touch(&["effort"]); this.model_choice_touched = true; this.wish = None; this.effort = id; }, window, cx));
     }
 
-    /// O nome do modo no seletor. O "padrão" do Antigravity diz o modo que o servidor vai usar, quando é um modo dele.
+    /// O nome do modo no seletor. O "padrão" do Antigravity e do OpenCode diz o modo que o servidor vai usar.
     pub(super) fn permission_shown(&self, mode: &str) -> String {
         let account = if self.headless_on() && !self.headless_inherited() { &self.account_mode.headless } else { &self.account_mode.terminal };
-        match account.as_deref().filter(|_| mode.is_empty() && self.provider == "antigravity") {
+        match account.as_deref().filter(|_| mode.is_empty() && matches!(self.provider, "antigravity" | "opencode")) {
             Some(account) => tr("create_permission_default_as").replace("{mode}", &permission_label(account, self.provider)),
             None => permission_label(mode, self.provider),
         }

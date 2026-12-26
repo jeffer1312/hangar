@@ -392,14 +392,12 @@ mod bounded_tests {
 #[cfg(all(test, unix))]
 mod strict_std_tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn std_capture_rejects_executable_text_without_a_shebang() {
         let home = tempfile::tempdir().unwrap();
         let program = home.path().join("program");
-        std::fs::write(&program, "printf shell-fallback").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        hangar_core::terminal_process::write_test_executable(&program, "printf shell-fallback");
         let mut command = std::process::Command::new(&program);
         configure_strict_exec(&mut command, true).unwrap();
         assert_eq!(command.output().unwrap_err().raw_os_error(), Some(libc::ENOEXEC));

@@ -1,40 +1,198 @@
 {
-  "sessions": [
-    {
-      "name": "landing-page",
-      "provider": "claude",
-      "cwd": "/home/demo/landing-page",
-      "branch": "main",
-      "ago": 120,
-      "reply": "The pricing section now stacks correctly on small screens."
-    },
-    {
-      "name": "api-tests",
-      "provider": "codex",
-      "cwd": "/home/demo/api",
-      "branch": "fix/timeouts",
-      "ago": 3600,
-      "reply": "All 42 tests pass after raising the request timeout."
-    }
-  ],
-  "chats": {
-    "landing-page": [
-      { "kind": "user_msg", "text": "The pricing cards overflow on phones. Can you fix it?", "ago": 300 },
+  "pt": {
+    "sessions": [
       {
-        "kind": "tool_use",
-        "tool_name": "Read",
-        "tool_use_id": "demo-read",
-        "tool_input": { "file_path": "src/pricing.css" },
-        "ago": 280
+        "name": "total-da-fatura",
+        "provider": "claude",
+        "cwd": "/home/demo/loja-api",
+        "branch": "fix/arredondamento",
+        "state": "awaiting_input",
+        "ago": 20,
+        "chat": [
+          { "kind": "user_msg", "text": "O total da fatura sai com um centavo de diferença em alguns carrinhos. Descubra por quê e corrija.", "ago": 90 },
+          { "kind": "tool_use", "tool_name": "Grep", "tool_use_id": "demo-grep", "tool_input": { "pattern": "round", "path": "src" }, "ago": 80 },
+          { "kind": "tool_result", "tool_use_id": "demo-grep", "result": "src/money.ts:41", "ago": 78 },
+          { "kind": "tool_use", "tool_name": "Read", "tool_use_id": "demo-read", "tool_input": { "file_path": "src/money.ts" }, "ago": 70 },
+          {
+            "kind": "tool_result",
+            "tool_use_id": "demo-read",
+            "result": "return items.reduce((sum, item) => sum + round(item.price * item.qty), 0);",
+            "ago": 68
+          },
+          {
+            "kind": "assistant_msg",
+            "text": "Achei: `money.ts:41` arredonda **cada item** antes de somar, então um carrinho com 3 itens erra por um centavo.",
+            "ago": 20
+          }
+        ]
       },
-      { "kind": "tool_result", "tool_use_id": "demo-read", "result": ".cards { display: flex; }", "ago": 270 },
-      { "kind": "assistant_msg", "text": "The pricing section now stacks correctly on small screens.", "ago": 120 }
+      {
+        "name": "revisao-checkout",
+        "provider": "codex",
+        "cwd": "/home/demo/loja-web",
+        "branch": "feat/checkout",
+        "state": "working",
+        "label": "Revisando o diff…",
+        "ago": 60,
+        "chat": [
+          { "kind": "user_msg", "text": "Revise a branch do checkout e aponte só o que pode quebrar a compra.", "ago": 120 },
+          { "kind": "assistant_msg", "text": "Vou comparar com a main e seguir o caminho do pagamento.", "ago": 100 },
+          { "kind": "tool_use", "tool_name": "exec_command", "tool_use_id": "demo-diff", "tool_input": { "cmd": "git diff main" }, "ago": 60 }
+        ]
+      },
+      {
+        "name": "testes-instaveis",
+        "provider": "kimi",
+        "cwd": "/home/demo/loja-api",
+        "branch": "main",
+        "state": "working",
+        "label": "Rodando a suíte 3×",
+        "ago": 120,
+        "chat": [
+          { "kind": "user_msg", "text": "Alguns testes falham de vez em quando. Rode a suíte três vezes e diga quais.", "ago": 180 },
+          { "kind": "assistant_msg", "text": "Rodando a suíte três vezes para comparar os resultados.", "ago": 150 },
+          { "kind": "tool_use", "tool_name": "Shell", "tool_use_id": "demo-suite", "tool_input": { "command": "npm test" }, "ago": 120 }
+        ]
+      },
+      {
+        "name": "notas-da-versao",
+        "provider": "claude",
+        "cwd": "/home/demo/loja-mobile",
+        "branch": "main",
+        "state": "idle",
+        "ago": 3600,
+        "chat": [
+          { "kind": "user_msg", "text": "Escreva as notas da versão 2.4.0 a partir dos commits.", "ago": 3700 },
+          { "kind": "assistant_msg", "text": "As notas da versão 2.4.0 estão prontas.", "ago": 3600 }
+        ]
+      }
     ],
-    "api-tests": [
-      { "kind": "user_msg", "text": "Run the API tests and fix what fails.", "ago": 3700 },
-      { "kind": "assistant_msg", "text": "All 42 tests pass after raising the request timeout.", "ago": 3600 }
-    ]
+    "ask": {
+      "header": "Arredondamento",
+      "question": "Arredondo por item ou uma vez só no total?",
+      "options": [
+        {
+          "label": "Uma vez no total (recomendado)",
+          "description": "Os itens ficam com a precisão inteira e só o total é arredondado.",
+          "code": "return round(items.reduce((sum, item) => sum + item.price * item.qty, 0));",
+          "final": "Corrigido. O arredondamento agora acontece uma vez, no total, e os 42 testes passaram."
+        },
+        {
+          "label": "Por item, como hoje",
+          "description": "Cada item é arredondado antes da soma.",
+          "code": "return withRemainder(items.map((item) => round(item.price * item.qty)), items);",
+          "final": "Corrigido. Cada item segue arredondado, a diferença de um centavo entra no último, e os 42 testes passaram."
+        }
+      ]
+    },
+    "edit": {
+      "label": "Editando money.ts…",
+      "file": "src/money.ts",
+      "old": "return items.reduce((sum, item) => sum + round(item.price * item.qty), 0);",
+      "result": "src/money.ts atualizado"
+    },
+    "permission": { "question": "Posso rodar npm test em loja-api?", "options": [ "Permitir", "Negar" ] },
+    "test": { "label": "Rodando os testes…", "command": "npm test", "result": "Tests  42 passed (42)" },
+    "denied": "Certo, não rodei os testes. A correção em money.ts está pronta para você revisar.",
+    "answered": "Esta pergunta já foi respondida.",
+    "unavailable": "Não disponível na demonstração"
   },
-  "reply": "This is a demo with sample data, so no agent ran. Connect your own Hangar server to use real sessions.",
-  "unavailable": "Not available in the demo"
+  "en": {
+    "sessions": [
+      {
+        "name": "invoice-total",
+        "provider": "claude",
+        "cwd": "/home/demo/shop-api",
+        "branch": "fix/rounding",
+        "state": "awaiting_input",
+        "ago": 20,
+        "chat": [
+          { "kind": "user_msg", "text": "The invoice total is off by one cent in some carts. Find out why and fix it.", "ago": 90 },
+          { "kind": "tool_use", "tool_name": "Grep", "tool_use_id": "demo-grep", "tool_input": { "pattern": "round", "path": "src" }, "ago": 80 },
+          { "kind": "tool_result", "tool_use_id": "demo-grep", "result": "src/money.ts:41", "ago": 78 },
+          { "kind": "tool_use", "tool_name": "Read", "tool_use_id": "demo-read", "tool_input": { "file_path": "src/money.ts" }, "ago": 70 },
+          {
+            "kind": "tool_result",
+            "tool_use_id": "demo-read",
+            "result": "return items.reduce((sum, item) => sum + round(item.price * item.qty), 0);",
+            "ago": 68
+          },
+          {
+            "kind": "assistant_msg",
+            "text": "Found it: `money.ts:41` rounds **each item** before adding, so a cart with 3 items is off by one cent.",
+            "ago": 20
+          }
+        ]
+      },
+      {
+        "name": "checkout-review",
+        "provider": "codex",
+        "cwd": "/home/demo/shop-web",
+        "branch": "feat/checkout",
+        "state": "working",
+        "label": "Reviewing the diff…",
+        "ago": 60,
+        "chat": [
+          { "kind": "user_msg", "text": "Review the checkout branch and point out only what could break a purchase.", "ago": 120 },
+          { "kind": "assistant_msg", "text": "I will compare it with main and follow the payment path.", "ago": 100 },
+          { "kind": "tool_use", "tool_name": "exec_command", "tool_use_id": "demo-diff", "tool_input": { "cmd": "git diff main" }, "ago": 60 }
+        ]
+      },
+      {
+        "name": "flaky-tests",
+        "provider": "kimi",
+        "cwd": "/home/demo/shop-api",
+        "branch": "main",
+        "state": "working",
+        "label": "Running the suite 3×",
+        "ago": 120,
+        "chat": [
+          { "kind": "user_msg", "text": "Some tests fail now and then. Run the suite three times and tell me which ones.", "ago": 180 },
+          { "kind": "assistant_msg", "text": "Running the suite three times to compare the results.", "ago": 150 },
+          { "kind": "tool_use", "tool_name": "Shell", "tool_use_id": "demo-suite", "tool_input": { "command": "npm test" }, "ago": 120 }
+        ]
+      },
+      {
+        "name": "release-notes",
+        "provider": "claude",
+        "cwd": "/home/demo/shop-mobile",
+        "branch": "main",
+        "state": "idle",
+        "ago": 3600,
+        "chat": [
+          { "kind": "user_msg", "text": "Write the 2.4.0 release notes from the commits.", "ago": 3700 },
+          { "kind": "assistant_msg", "text": "The 2.4.0 release notes are ready.", "ago": 3600 }
+        ]
+      }
+    ],
+    "ask": {
+      "header": "Rounding",
+      "question": "Should I round each item or only once, on the total?",
+      "options": [
+        {
+          "label": "Once, on the total (recommended)",
+          "description": "Items keep full precision and only the total is rounded.",
+          "code": "return round(items.reduce((sum, item) => sum + item.price * item.qty, 0));",
+          "final": "Fixed. Rounding now happens once, on the total, and all 42 tests passed."
+        },
+        {
+          "label": "Per item, as today",
+          "description": "Each item is rounded before adding.",
+          "code": "return withRemainder(items.map((item) => round(item.price * item.qty)), items);",
+          "final": "Fixed. Each item is still rounded, the one-cent difference goes to the last one, and all 42 tests passed."
+        }
+      ]
+    },
+    "edit": {
+      "label": "Editing money.ts…",
+      "file": "src/money.ts",
+      "old": "return items.reduce((sum, item) => sum + round(item.price * item.qty), 0);",
+      "result": "src/money.ts updated"
+    },
+    "permission": { "question": "Can I run npm test in shop-api?", "options": [ "Allow", "Deny" ] },
+    "test": { "label": "Running the tests…", "command": "npm test", "result": "Tests  42 passed (42)" },
+    "denied": "Okay, I did not run the tests. The fix in money.ts is ready for you to review.",
+    "answered": "This question was already answered.",
+    "unavailable": "Not available in the demo"
+  }
 }

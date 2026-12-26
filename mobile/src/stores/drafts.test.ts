@@ -5,6 +5,7 @@ import {
   writeDraft, writeRecoverableDraft,
   readDictation, writeDictation, clearDictation, finishDictation, recoverDictation, associateDictationTranscript,
   setDictationInFlight, applyReadyDictation, removeDraftRecording, sameLifeOwner,
+  dictationNumber, keepRecoverable, restoreDraftRecording, segmentsOf, placeAfterSwap, withDictationVersion,
 } from './drafts';
 import type { ConversationDraft, DraftAttachment, DictationDraft } from './drafts';
 
@@ -338,6 +339,94 @@ describe('ditado conservado na origem', () => {
     expect(after?.text).toBe('Mensagem atual Primeiro áudio Segundo áudio');
     expect(after?.revision).toBe(before.revision);
     expect(readDraft('linux', 'sessao')).toEqual(after);
+  });
+
+  // Dois ditados sobre "Mensagem atual".
+  const twoDictations = () => {
+    writeDraft('linux', 'sessao', draft());
+    writeDictation('linux', 'sessao', voice({ durationMs: 62_000 }));
+    finishDictation('linux', 'sessao', 'recording-1',
+      { text: 'Primeiro áudio', raw: 'primeiro', issue: '', serverPath: '/uploads/primeiro.m4a', applied: 'prosa' }, true);
+    writeDictation('linux', 'sessao', voice({ id: 'recording-2', draftRevision: 4 }));
+    finishDictation('linux', 'sessao', 'recording-2',
+      { text: 'Segundo áudio', raw: '', issue: '', serverPath: '/uploads/segundo.m4a' }, true);
+    return readDraft('linux', 'sessao')!;
+  };
+  const spoken = (value: ConversationDraft) => segmentsOf(value).map((s) => [s.id, value.text.slice(s.start, s.end)]);
+
+  it('reabrir conserva o trecho, o número, a duração e as versões de cada ditado', async () => {
+    twoDictations();
+    vi.resetModules();
+    const reopened = (await import('./drafts')).readDraft('linux', 'sessao')!;
+    expect(spoken(reopened)).toEqual([['recording-1', 'Primeiro áudio'], ['recording-2', 'Segundo áudio']]);
+    expect(reopened.dictations).toMatchObject([
+      { id: 'recording-1', number: 1, durationMs: 62_000, raw: 'primeiro', applied: 'prosa', versions: { cru: 'primeiro', prosa: 'Primeiro áudio' } },
+      { id: 'recording-2', number: 2 },
+    ]);
+  });
+
+  it('tirar com o texto leva só o trecho dele; desfazer devolve tudo', () => {
+    const before = twoDictations();
+    const after = removeDraftRecording('linux', 'sessao', 'recording-1', true)!;
+    expect(after.text).toBe('Mensagem atual Segundo áudio');
+    expect(after.revision).toBeGreaterThan(before.revision);
+    expect(spoken(after)).toEqual([['recording-2', 'Segundo áudio']]);
+    // O que ficou mantém o número que a pessoa já viu.
+    expect(dictationNumber(after, 'recording-2')).toBe(2);
+    const restored = restoreDraftRecording('linux', 'sessao', before);
+    expect(restored).toMatchObject({ text: before.text, spans: before.spans, dictations: before.dictations, recordings: before.recordings });
+    expect(restored.revision).toBeGreaterThan(after.revision);
+    expect(readDraft('linux', 'sessao')).toEqual(restored);
+  });
+
+  it.each([
+    ['antes do trecho', 5, 5],
+    ['dentro do trecho trocado', 20, 17],
+    ['no fim do trecho trocado', 29, 17],
+    ['no começo do ditado seguinte', 30, 18],
+    ['dentro do ditado seguinte', 35, 23],
+  ])('cursor %s fica no mesmo ponto do texto quando a versão muda', (_where, at, expected) => {
+    const before = twoDictations();
+    const after = withDictationVersion(before, 'recording-1', 'limpar', 'Um');
+    expect(after.text).toBe('Mensagem atual Um Segundo áudio');
+    expect(placeAfterSwap(at, before, after)).toBe(expected);
+  });
+
+  it('desfazer devolve também o rascunho que ficou vazio e foi apagado', () => {
+    writeDraft('linux', 'sessao', draft({ text: '' }));
+    writeDictation('linux', 'sessao', voice({ before: '' }));
+    finishDictation('linux', 'sessao', 'recording-1', { text: 'Só a fala', raw: '', issue: '', serverPath: '/uploads/a.m4a' }, true);
+    const before = readDraft('linux', 'sessao')!;
+    expect(removeDraftRecording('linux', 'sessao', 'recording-1', true)).toBeNull();
+    expect(readDraft('linux', 'sessao')).toBeNull();
+    restoreDraftRecording('linux', 'sessao', before);
+    expect(readDraft('linux', 'sessao')).toMatchObject({ text: 'Só a fala', recordings: before.recordings });
+  });
+
+  it('texto trocado sem levar os trechos deixa de localizá-los, e nada do texto sai', () => {
+    const changed = { ...twoDictations(), text: 'Mensagem trocada por inteiro' };
+    writeDraft('linux', 'sessao', changed);
+    expect(segmentsOf(readDraft('linux', 'sessao'))).toEqual([]);
+    expect(removeDraftRecording('linux', 'sessao', 'recording-1', true)?.text).toBe('Mensagem trocada por inteiro');
+  });
+
+  it('rascunho de antes dos trechos abre, numera pela ordem e não localiza texto', () => {
+    memory.set('draft.v1:linux::sessao', JSON.stringify(draft({ text: 'fala antiga',
+      recordings: [{ id: 'a', serverPath: '/uploads/a.m4a' }, { id: 'b', serverPath: '/uploads/b.m4a' }] })));
+    const old = readDraft('linux', 'sessao')!;
+    expect(old.text).toBe('fala antiga');
+    expect(segmentsOf(old)).toEqual([]);
+    expect(dictationNumber(old, 'b')).toBe(2);
+  });
+
+  it('dois rascunhos guardados que se juntam mantêm os trechos e continuam a numeração', () => {
+    const one = (id: string, text: string, revision: number): ConversationDraft => draft({ text, revision,
+      spans: { text, list: [{ id, start: 0, end: text.length, typed: [], joined: false }] }, recordings: [{ id, serverPath: `/uploads/${id}.m4a` }],
+      dictations: [{ id, number: 1, raw: '', applied: 'cru', versions: { cru: text } }] });
+    writeRecoverableDraft('linux', 'sessao', one('a', 'fala um', 2));
+    const joined = keepRecoverable('linux', 'sessao', one('b', 'fala dois', 5));
+    expect(spoken(joined)).toEqual([['a', 'fala um'], ['b', 'fala dois']]);
+    expect(joined.dictations?.map((d) => d.number)).toEqual([1, 2]);
   });
 
   it('tirar o último áudio de um rascunho sem texto apaga o rascunho', () => {

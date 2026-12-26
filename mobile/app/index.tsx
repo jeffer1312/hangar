@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { isFallenSession, ownUpdatableServers } from '@hangar/core';
-import { BackHandler, Keyboard, PanResponder, Platform, Pressable as NativePressable, Text, View } from 'react-native';
+import { BackHandler, Keyboard, PanResponder, Platform, Pressable as NativePressable, ScrollView, Text, View } from 'react-native';
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { Pressable } from 'react-native-gesture-handler';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -27,6 +27,8 @@ import { useServers } from '../src/stores/servers';
 import { useSessions } from '../src/stores/sessions';
 import { listedRows } from '../src/features/bench/listedSessions';
 import { useAparencia, type HomeScreen } from '../src/stores/aparencia';
+import { hasDemo } from '../src/net/demo';
+import { InstallSteps } from '../src/features/demo/InstallScreen';
 
 export default function Index() {
   const router = useRouter();
@@ -44,22 +46,27 @@ export default function Index() {
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
   const drawer = useRef<DrawerLayoutMethods>(null);
-  const [mode, setMode] = useState<HomeScreen>(() => useAparencia.getState().homeScreen);
-  const [focusRequest, setFocusRequest] = useState(() => mode === 'newConversation' ? 1 : 0);
+  const [chosenMode, setMode] = useState<HomeScreen>(() => useAparencia.getState().homeScreen);
+  const [focusRequest, setFocusRequest] = useState(() => chosenMode === 'newConversation' ? 1 : 0);
+  // A demonstração não cria conversa: a inicial fica na lista e as portas da nova conversa abrem Instalar.
+  const demo = useServers((s) => hasDemo(s.servers));
+  const mode = demo ? 'sessions' : chosenMode;
   const [serversOpen, setServersOpen] = useState(false);
   const closeDrawer = useCallback(() => drawer.current?.closeDrawer(), []);
   const showSessions = useCallback(() => { Keyboard.dismiss(); setMode('sessions'); }, []);
   const openConversation = useCallback((focus: boolean) => {
+    if (demo) { router.push('/install' as never); return; }
     setMode('newConversation');
     if (focus) setFocusRequest((request) => request + 1);
-  }, []);
+  }, [demo, router]);
   // O keyboardDismissMode da gaveta só age no arrasto; pelo botão o campo seguiria focado atrás dela.
   const openDrawer = () => { Keyboard.dismiss(); drawer.current?.openDrawer(); };
 
   useFocusEffect(useCallback(() => {
     if (compose !== '1') return;
-    openConversation(true);
+    // Antes de abrir: com Instalar à frente, os parâmetros seriam os dela.
     router.setParams({ compose: undefined });
+    openConversation(true);
   }, [compose, openConversation, router]));
 
   useFocusEffect(useCallback(() => {
@@ -108,8 +115,12 @@ export default function Index() {
           </Pressable>
         </View> : null}
         <CreateSessionSheet keyboardOffset={!tablet && Platform.OS === 'ios' ? insets.top + BAR : undefined}
-          home={{ mode: tablet ? 'newConversation' : mode, focusRequest, onNewConversation: openConversation,
-            sessions: tablet ? null : <SessionList onClose={closeDrawer} /> }} />
+          home={{ mode: tablet && !demo ? 'newConversation' : mode, focusRequest, onNewConversation: openConversation,
+            // No tablet a lista fica na barra ao lado; o centro mostra como instalar.
+            sessions: tablet ? demo ? <ScrollView contentContainerStyle={styles.install}>
+              <Text accessibilityRole="header" style={styles.installTitle}>{m.install_title()}</Text>
+              <InstallSteps />
+            </ScrollView> : null : <SessionList onClose={closeDrawer} /> }} />
       </SessionsDrawer>
       <ServerSheet open={serversOpen} onFechar={() => setServersOpen(false)} />
     </Screen>
@@ -161,6 +172,8 @@ const FONT_CAP = 1.3;
 const styles = StyleSheet.create((theme) => ({
   bar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: theme.base.space[1] },
   spacer: { flex: 1 },
+  install: { width: '100%', maxWidth: 560, alignSelf: 'center', gap: theme.base.space[3], padding: theme.base.space[6] },
+  installTitle: { ...theme.type.title, color: theme.tokens.text.primary },
   sessionsShrink: { flexShrink: 1, minWidth: BAR },
   icon: { width: BAR, height: BAR, alignItems: 'center', justifyContent: 'center' },
   sessions: { minHeight: BAR, minWidth: BAR, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[2], flexShrink: 1 },

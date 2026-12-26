@@ -36,6 +36,18 @@ describe('modelMentionGroups', () => {
     expect(shown([{ provider: 'claude', label: 'Casa' }, { provider: 'codex', label: 'Trabalho' }])).toBe('');
   });
 
+  it('traz todos os modelos de uma busca com muitos resultados', () => {
+    const names = Array.from({ length: 12 }, (_, n) => `Modelo ${n} Livre`);
+    const venice = account('opencode', null, 'Venice AI', names.map((name) => [name, name]));
+    expect(modelMentionGroups([venice], 'livre').map((g) => g.name)).toEqual(names);
+  });
+
+  it('acha o modelo do OpenCode pelo nome do provedor', () => {
+    const offer = { provider: 'opencode', provider_name: 'OpenCode Zen', same: 'kimi' };
+    const zen: AgentAccount = { provider: 'opencode', account: null, label: 'OpenCode Zen', models: [{ id: 'opencode/kimi', name: 'Kimi', offer }] };
+    expect(modelMentionGroups([zen], 'kimi zen').map((g) => g.rows[0].accountLabel)).toEqual(['OpenCode Zen']);
+  });
+
   it('não abre com menos de duas letras e casa por pedaços', () => {
     expect(modelMentionGroups(agents, 'o')).toEqual([]);
     expect(modelMentionGroups(agents, 'opus 5.6').map((g) => g.name)).toEqual(['Opus 5.6']);

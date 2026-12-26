@@ -1,16 +1,19 @@
 //! A leitura dos subagentes no disco, um leitor por layout, sem o estado do servidor.
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use hangar_api::chat::{ChatEvent, ChatKind};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use super::codex::{Stamp, stamp};
 use crate::list::capped::{Capped, SESSION_CAP};
+use crate::transcript::wire::{clip_for_wire, clip_page};
 use crate::transcript::{LineParser, Provider, decode_line};
 
 pub const LIST_TAIL: usize = 12;
@@ -114,8 +117,9 @@ pub fn get_subagent(provider: &str, jsonl: &Path, agent_id: &str, events: i64) -
         return Some(a);
     }
     // Falha de leitura deixa a chave ausente: lista vazia diria "nenhuma ferramenta chamada".
-    if let Some(ev) = tail_events(&file, limit, kind) {
-        a.insert("events".into(), serde_json::to_value(crate::transcript::wire::clip_page(ev)).unwrap_or(Value::Array(Vec::new())));
+    let page = if matches!(kind, Layout::Claude) { claude_events(&file, limit) } else { tail_events(&file, limit, kind).map(|ev| json!(clip_page(ev))) };
+    if let Some(ev) = page {
+        a.insert("events".into(), ev);
     }
     Some(a)
 }
@@ -273,7 +277,7 @@ pub static TEAMMATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)^\s*<teammate-message\b[^>]*>\n?(.*?)\n?</teammate-message>\s*$").unwrap());
 
 pub type FileStamp = (std::time::SystemTime, u64);
-pub type ClaudeStamp = (FileStamp, Option<FileStamp>);
+pub type ClaudeStamp = (Stamp, Option<FileStamp>);
 
 /// Teto de entradas nos caches de resumo de subagentes: sessões ativas acumulam dezenas de subagentes.
 pub const SUBAGENT_CAP: usize = SESSION_CAP * 4;
@@ -293,7 +297,7 @@ pub static CLAUDE_AGENTS: LazyLock<Mutex<Capped<(PathBuf, usize), (ClaudeStamp, 
     LazyLock::new(|| Mutex::new(Capped::new(SUBAGENT_CAP)));
 
 pub fn read_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
-    let stamp = file_stamp(f).map(|main| (main, file_stamp(&f.with_extension("meta.json"))));
+    let stamp = stamp(f).map(|main| (main, file_stamp(&f.with_extension("meta.json"))));
     let key = (f.to_path_buf(), tail);
     if let Some(stamp) = stamp
         && let Some((seen, agent)) = CLAUDE_AGENTS.lock().unwrap_or_else(PoisonError::into_inner).get(&key)
@@ -306,6 +310,62 @@ pub fn read_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
         CLAUDE_AGENTS.lock().unwrap_or_else(PoisonError::into_inner).insert(key, (stamp, agent.clone()));
     }
     Some(agent)
+}
+
+/// Bytes do fim do trecho lido que são conferidos na volta. As linhas do Claude terminam quase iguais (pasta, sessão,
+/// versão): a folga alcança o `uuid` e o horário, que mudam em cada uma.
+const PROOF: usize = 4096;
+
+/// Onde a leitura de um arquivo que só cresce parou, sempre no fim de uma linha inteira.
+#[derive(Default)]
+struct Cursor {
+    stamp: Stamp,
+    offset: u64,
+    proof: Vec<u8>,
+}
+
+impl Cursor {
+    /// O arquivo aberto onde a leitura parou, e se ela recomeça do zero. Continua só com a prova de que ele apenas
+    /// cresceu: mesmo nascimento (outro arquivo no lugar tem o seu), maior que antes (mudar sem crescer é regravação) e
+    /// os mesmos bytes antes da posição (cortado ou regravado no lugar e já maior).
+    fn open(&mut self, f: &Path) -> std::io::Result<(BufReader<File>, bool)> {
+        let mut file = File::open(f)?;
+        let meta = file.metadata()?;
+        let now: Stamp = (meta.modified().ok(), meta.len(), meta.created().ok());
+        let mut found = vec![0; self.proof.len()];
+        let grew = now.2 == self.stamp.2 && (now == self.stamp || now.1 > self.stamp.1)
+            && file.seek(SeekFrom::Start(self.offset - found.len() as u64)).is_ok()
+            && file.read_exact(&mut found).is_ok()
+            && found == self.proof;
+        if !grew {
+            *self = Self::default();
+            file.rewind()?;
+        }
+        self.stamp = now;
+        Ok((BufReader::new(file), !grew))
+    }
+
+    /// A próxima linha inteira em `line`, sem o `\n`, e o byte onde ela começa. No fim devolve None e deixa em `line`
+    /// o que ainda não terminou, sem avançar.
+    fn next_line(&mut self, reader: &mut BufReader<File>, line: &mut Vec<u8>) -> std::io::Result<Option<u64>> {
+        line.clear();
+        let read = reader.read_until(b'\n', line)?;
+        if line.last() != Some(&b'\n') {
+            return Ok(None);
+        }
+        let kept = &line[read.saturating_sub(PROOF)..];
+        let spare = (self.proof.len() + kept.len()).saturating_sub(PROOF);
+        self.proof.drain(..spare);
+        self.proof.extend_from_slice(kept);
+        line.pop();
+        let at = self.offset;
+        self.offset += read as u64;
+        Ok(Some(at))
+    }
+}
+
+fn unread(f: &Path, e: &std::io::Error) {
+    tracing::warn!("subagents: não consegui ler {}: {e}", f.display());
 }
 
 /// Extrai o identificador alfanumérico logo após um marcador no texto de resultado de ferramenta.
@@ -351,39 +411,44 @@ pub fn track_claude_bg_user(r: &Map<String, Value>, content: Option<&Value>, bg_
     }
 }
 
-pub fn parse_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
-    let mut acc = Acc::default();
-    let mut failed = false;
-    let mut model = None;
-    let mut interrupted = None;
-    let mut bg_pending: HashSet<String> = HashSet::new();
-    let mut open_bg: HashSet<String> = HashSet::new();
-    let mut turn_ended: Option<String> = None;
-    for r in objects(f)? {
-        let r = r?;
-        if let Some(ts) = s(&r, "timestamp") {
-            acc.when(ts.to_owned());
+/// O que o resumo acumula linha a linha, sem o que vem de fora do transcript (`.meta.json`, data do arquivo).
+#[derive(Clone, Default)]
+struct ClaudeFold {
+    acc: Acc,
+    failed: bool,
+    model: Option<String>,
+    interrupted: Option<Option<String>>,
+    bg_pending: HashSet<String>,
+    open_bg: HashSet<String>,
+    /// `Some(None)`: acabou numa linha sem horário, e vale a data do arquivo na hora de mostrar.
+    turn_ended: Option<Option<String>>,
+}
+
+impl ClaudeFold {
+    fn feed(&mut self, r: &Map<String, Value>) {
+        if let Some(ts) = s(r, "timestamp") {
+            self.acc.when(ts.to_owned());
         }
         let message = r.get("message").and_then(Value::as_object);
         let content = message.and_then(|m| m.get("content"));
-        let kind = s(&r, "type");
+        let kind = s(r, "type");
         if matches!(kind, Some("user" | "assistant")) {
-            interrupted = (kind == Some("user") && text_of(content).starts_with("[Request interrupted by user"))
-                .then(|| s(&r, "timestamp").map(str::to_owned));
+            self.interrupted = (kind == Some("user") && text_of(content).starts_with("[Request interrupted by user"))
+                .then(|| s(r, "timestamp").map(str::to_owned));
         }
         if kind == Some("user") {
-            turn_ended = None;
-            track_claude_bg_user(&r, content, &mut bg_pending, &mut open_bg);
+            self.turn_ended = None;
+            track_claude_bg_user(r, content, &mut self.bg_pending, &mut self.open_bg);
         }
         if kind == Some("assistant") {
             // Erro de API gravado como última resposta (529, 429); resposta normal depois desfaz.
-            failed = r.get("isApiErrorMessage") == Some(&Value::Bool(true));
+            self.failed = r.get("isApiErrorMessage") == Some(&Value::Bool(true));
             // Erro de API vem com modelo `<synthetic>`: não é quem respondeu.
             if let Some(m) = message.and_then(|m| s(m, "model")).filter(|m| !m.is_empty() && *m != "<synthetic>") {
-                model = Some(m.to_owned());
+                self.model = Some(m.to_owned());
             }
         }
-        if kind == Some("user") && acc.prompt.is_none() {
+        if kind == Some("user") && self.acc.prompt.is_none() {
             let mut t = text_of(content);
             if !t.is_empty() {
                 if t.trim_start().starts_with("<fork-boilerplate>") && t.contains(FORK_DIRECTIVE) {
@@ -391,7 +456,7 @@ pub fn parse_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
                 } else if let Some(m) = TEAMMATE.captures(&t).and_then(|c| c.get(1)) {
                     t = m.as_str().trim().to_owned();
                 }
-                acc.prompt = Some(t);
+                self.acc.prompt = Some(t);
             }
         } else if kind == Some("assistant") {
             let mut has_tool_use = false;
@@ -405,15 +470,16 @@ pub fn parse_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
                                 && b.get("input").and_then(Value::as_object).and_then(|i| i.get("run_in_background")) == Some(&Value::Bool(true))
                                 && let Some(id) = s(b, "id")
                             {
-                                bg_pending.insert(id.to_owned());
+                                self.bg_pending.insert(id.to_owned());
                             }
                             // O `Poll` só espera pelo script: não é ação do subagente.
-                            if name != "Poll" { acc.call(name, b.get("input")); }
+                            if name != "Poll" { self.acc.call(name, b.get("input")); }
+                            if self.acc.calls.len() > DETAIL_TAIL { self.acc.calls.remove(0); }
                         }
                         Some("text") => {
                             let t = s(b, "text").unwrap_or("").trim();
                             if !t.is_empty() {
-                                acc.last_text = t.to_owned();
+                                self.acc.last_text = t.to_owned();
                             }
                         }
                         _ => {}
@@ -421,13 +487,46 @@ pub fn parse_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
                 }
             }
             let stop = message.and_then(|m| s(m, "stop_reason"));
-            if !failed && !has_tool_use && open_bg.is_empty() && matches!(stop, Some("end_turn" | "stop_sequence" | "max_tokens" | "refusal")) {
-                turn_ended = s(&r, "timestamp").map(str::to_owned).or_else(|| Some(ms_iso(Some(&json!(mtime(f) * 1000.0)))));
+            if !self.failed && !has_tool_use && self.open_bg.is_empty() && matches!(stop, Some("end_turn" | "stop_sequence" | "max_tokens" | "refusal")) {
+                self.turn_ended = Some(s(r, "timestamp").map(str::to_owned));
             } else {
-                turn_ended = None;
+                self.turn_ended = None;
             }
         }
     }
+}
+
+type ClaudeRead = Arc<Mutex<(Cursor, ClaudeFold)>>;
+
+/// Uma trava por arquivo: o pedido simultâneo do mesmo subagente espera a leitura em curso e aproveita o que ela leu;
+/// o de outro não espera.
+static CLAUDE_READS: LazyLock<Mutex<Capped<PathBuf, ClaudeRead>>> = LazyLock::new(|| Mutex::new(Capped::new(SUBAGENT_CAP)));
+
+/// Lê só o que o arquivo cresceu desde a última vez. `tail` vai até `DETAIL_TAIL`, o que o acumulado guarda.
+pub fn parse_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
+    let read = {
+        let mut reads = CLAUDE_READS.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = reads.get(f).cloned();
+        known.unwrap_or_else(|| {
+            let read = ClaudeRead::default();
+            reads.insert(f.to_path_buf(), Arc::clone(&read));
+            read
+        })
+    };
+    let mut line = Vec::new();
+    let mut fold = {
+        let mut read = read.lock().unwrap_or_else(PoisonError::into_inner);
+        let (cursor, fold) = &mut *read;
+        let (mut reader, restarted) = cursor.open(f).map_err(|e| unread(f, &e)).ok()?;
+        if restarted { *fold = ClaudeFold::default(); }
+        while cursor.next_line(&mut reader, &mut line).map_err(|e| unread(f, &e)).ok()?.is_some() {
+            if let Some(Value::Object(r)) = decode_line(&line) { fold.feed(&r); }
+        }
+        fold.clone()
+    };
+    // A última linha ainda sem `\n` aparece, mas só entra no acumulado quando terminar.
+    if let Some(Value::Object(r)) = decode_line(&line) { fold.feed(&r); }
+    let ClaudeFold { mut acc, failed, model, interrupted, turn_ended, .. } = fold;
     let meta = std::fs::read(f.with_extension("meta.json")).ok().and_then(|b| decode_line(&b));
     acc.agent_type = meta.as_ref().and_then(|m| m.get("agentType")).and_then(Value::as_str).map(str::to_owned);
     let mut m = acc.into_map(&claude_id(f), mtime(f), tail);
@@ -446,7 +545,7 @@ pub fn parse_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
         m.insert("endedAt".into(), json!(ended));
     } else if let Some(ended) = turn_ended {
         m.insert("state".into(), json!("finished"));
-        m.insert("endedAt".into(), json!(ended));
+        m.insert("endedAt".into(), json!(ended.unwrap_or_else(|| ms_iso(Some(&json!(mtime(f) * 1000.0))))));
     }
     if let Some(model) = model { m.insert("model".into(), Value::String(model)); }
     Some(m)
@@ -461,6 +560,83 @@ pub fn finished_in_meta(f: &Path, meta: Option<&Value>) -> Option<String> {
     // A última linha do agente chega ao disco logo depois do `.meta.json`.
     (wrote <= done + Duration::from_secs(2))
         .then(|| chrono::DateTime::<chrono::Utc>::from(done).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+/// Eventos guardados de cada detalhe, qualquer que seja a página pedida: "mostrar anteriores" pede 200, 400, 600… e não
+/// pode reler o arquivo a cada passo. Página maior que isto é lida inteira a cada pedido, como antes.
+const CACHED_EVENTS: usize = 1000;
+/// Detalhes guardados: cada um segura até `CACHED_EVENTS` na memória, e poucos ficam abertos ao mesmo tempo.
+const CACHED_DETAILS: usize = 4;
+
+struct ClaudeDetail {
+    cursor: Cursor,
+    parser: LineParser,
+    /// Os últimos `CACHED_EVENTS`, já como vão para o aparelho.
+    events: VecDeque<ChatEvent>,
+    /// Tem recado de outra sessão: o nome dela vem de fora do arquivo e pode mudar, então a página é refeita a cada pedido.
+    live_names: bool,
+}
+
+thread_local! { static PEER_ASKED: Cell<bool> = const { Cell::new(false) } }
+
+/// No lugar de quem troca o pid pelo nome vivo: só anota que o leitor precisou do nome. O evento sem ele não é mostrado.
+fn note_peer(_pid: i64) -> Option<String> {
+    PEER_ASKED.set(true);
+    None
+}
+
+impl ClaudeDetail {
+    fn new() -> Self {
+        let parser = LineParser::new(Provider::Claude).with_peer_resolver(note_peer);
+        Self { cursor: Cursor::default(), parser, events: VecDeque::new(), live_names: false }
+    }
+
+    /// Lê o que o arquivo cresceu e devolve o que ainda não terminou em `\n`.
+    fn grow(&mut self, f: &Path) -> std::io::Result<Vec<u8>> {
+        let (mut reader, restarted) = self.cursor.open(f)?;
+        if restarted { *self = Self { cursor: std::mem::take(&mut self.cursor), ..Self::new() }; }
+        let mut line = Vec::new();
+        while let Some(at) = self.cursor.next_line(&mut reader, &mut line)? {
+            for mut ev in self.parser.feed(&line, at) {
+                crate::transcript::finish(&mut ev);
+                if self.events.len() == CACHED_EVENTS { self.events.pop_front(); }
+                self.events.push_back(clip_for_wire(ev));
+            }
+            self.live_names |= PEER_ASKED.take();
+        }
+        Ok(line)
+    }
+}
+
+/// Do usado há mais tempo ao mais recente.
+static CLAUDE_DETAILS: Mutex<Vec<(PathBuf, Arc<Mutex<ClaudeDetail>>)>> = Mutex::new(Vec::new());
+
+/// A mesma página de `tail_events` já cortada para o aparelho, lendo só o que o arquivo cresceu. A primeira abertura lê
+/// o arquivo inteiro: o descarte de linha regravada depende de todas as anteriores.
+fn claude_events(f: &Path, limit: usize) -> Option<Value> {
+    let whole = || tail_events(f, limit, Layout::Claude).map(|ev| json!(clip_page(ev)));
+    if limit == 0 || limit > CACHED_EVENTS {
+        return whole();
+    }
+    let detail = {
+        let mut open = CLAUDE_DETAILS.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = match open.iter().position(|(path, _)| path == f) {
+            Some(i) => open.remove(i),
+            None => (f.to_path_buf(), Arc::new(Mutex::new(ClaudeDetail::new()))),
+        };
+        let detail = Arc::clone(&entry.1);
+        open.push(entry);
+        if open.len() > CACHED_DETAILS { open.remove(0); }
+        detail
+    };
+    let mut detail = detail.lock().unwrap_or_else(PoisonError::into_inner);
+    let line = detail.grow(f).map_err(|e| unread(f, &e)).ok()?;
+    // Linha completa ainda sem `\n` aparece, e o leitor guardado não tem como desfazê-la depois.
+    if detail.live_names || matches!(decode_line(&line), Some(Value::Object(_))) {
+        drop(detail);
+        return whole();
+    }
+    Some(json!(detail.events.iter().skip(detail.events.len().saturating_sub(limit)).collect::<Vec<_>>()))
 }
 
 // ── Kimi ──────────────────────────────────────────────────────────────────────
@@ -1147,4 +1323,175 @@ pub fn tail_events(f: &Path, limit: usize, layout: Layout) -> Option<Vec<ChatEve
         }
     }
     Some(out.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::time::SystemTime;
+
+    fn place(root: &Path) -> (PathBuf, PathBuf) {
+        let parent = root.join("c.jsonl");
+        let agent = claude_agent_file(&parent, "a1");
+        std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
+        (parent, agent)
+    }
+
+    fn shown(parent: &Path) -> Value {
+        json!([list_subagents("claude", parent), get_subagent("claude", parent, "a1", 200), get_subagent("claude", parent, "a1", 3)])
+    }
+
+    fn date(path: &Path, at: SystemTime) { File::options().write(true).open(path).unwrap().set_modified(at).unwrap(); }
+
+    /// O que uma leitura do zero mostra: a mesma cópia, com a mesma data, num caminho nunca lido.
+    fn from_scratch(agent: &Path) -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent, copy) = place(dir.path());
+        std::fs::write(&copy, std::fs::read(agent).unwrap()).unwrap();
+        date(&copy, agent.metadata().unwrap().modified().unwrap());
+        shown(&parent)
+    }
+
+    fn append(agent: &Path, bytes: &[u8]) { File::options().create(true).append(true).open(agent).unwrap().write_all(bytes).unwrap(); }
+
+    fn user(at: u32, content: Value) -> Value {
+        json!({"type": "user", "uuid": format!("u{at}"), "timestamp": format!("2026-12-26T10:00:{at:02}.000Z"), "message": {"role": "user", "content": content}})
+    }
+
+    fn answer(at: u32, stop: &str, block: Value) -> Value {
+        json!({"type": "assistant", "uuid": format!("a{at}"), "timestamp": format!("2026-12-26T10:00:{at:02}.000Z"),
+            "message": {"id": format!("m{at}"), "role": "assistant", "model": "claude-x", "stop_reason": stop, "content": [block]}})
+    }
+
+    const PEER_MESSAGE: &str = "<cross-session-message from=\"uds:/tmp/s/7.sock\" from-name=\"outra\">oi</cross-session-message>";
+
+    /// Cada linha muda algo que o acumulado guarda; a repetida é a que o `--resume` regrava.
+    fn conversation() -> Vec<Value> {
+        let tool = |at, name: &str, input: Value| answer(at, "tool_use", json!({"type": "tool_use", "id": format!("t{at}"), "name": name, "input": input}));
+        let result = |at, id: &str, text: &str| user(at, json!([{"type": "tool_result", "tool_use_id": id, "content": text}]));
+        let mut undated = answer(12, "end_turn", json!({"type": "text", "text": "sem horário"}));
+        undated.as_object_mut().unwrap().remove("timestamp");
+        vec![
+            user(1, json!("faz á é")),
+            tool(2, "Bash", json!({"command": "sleep 9", "run_in_background": true})),
+            result(3, "t2", "Command running in background with ID: b1"),
+            answer(4, "end_turn", json!({"type": "text", "text": "esperando"})),
+            user(5, json!("<task-notification><task-id>b1</task-id><summary>fim</summary></task-notification>")),
+            answer(6, "end_turn", json!({"type": "text", "text": "pronto"})),
+            tool(7, "REPL", json!({"code": "1"})),
+            result(8, "t7", "(dispatched #1)"),
+            tool(2, "Bash", json!({"command": "sleep 9", "run_in_background": true})),
+            result(9, "x", "<system>authentic event nonces for this delivery: N1 — x</system>\n<event nonce=\"N1\" kind=\"repl-eval\" at=\"2026-12-26T10:00:09Z\" eval=\"1\" status=\"settled\">\n<result>42</result>\n</event>"),
+            json!("linha que não é objeto"),
+            user(10, json!([{"type": "text", "text": "[Request interrupted by user]"}])),
+            tool(11, "Read", json!({"file_path": "/a"})),
+            // Ferramenta que cita um recado de outra sessão não é recado.
+            result(11, "t11", PEER_MESSAGE),
+            result(11, "t11", r#"{"origin":{"kind":"peer","body":"oi","verifiedPeerPid":7}}"#),
+            undated,
+        ]
+    }
+
+    #[test]
+    fn a_growing_transcript_reads_the_same_as_from_scratch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent, agent) = place(dir.path());
+        for line in conversation() {
+            let line = line.to_string();
+            // Pela metade, completa ainda sem `\n`, e terminada.
+            let (start, end) = line.as_bytes().split_at(line.len() / 2);
+            for piece in [start, end, b"\n"] {
+                append(&agent, piece);
+                assert_eq!(shown(&parent), from_scratch(&agent), "{line}");
+            }
+        }
+        let last = shown(&parent);
+        assert_eq!(last[0][0]["toolCalls"], 4);
+        assert!(last[1]["events"].as_array().unwrap().iter().any(|ev| ev["tool_use_id"] == "t7" && ev["result"] == "42"), "{last}");
+        let mut detail = ClaudeDetail::new();
+        detail.grow(&agent).unwrap();
+        assert!(!detail.live_names, "marca só citada não faz reler o arquivo");
+    }
+
+    #[test]
+    fn a_message_from_another_session_asks_for_its_live_name() {
+        let mut from_pid = user(20, json!("oi"));
+        from_pid["origin"] = json!({"kind": "peer", "body": "oi", "verifiedPeerPid": 7});
+        let queued = json!({"type": "queue-operation", "operation": "remove", "timestamp": "2026-12-26T10:00:21.000Z", "content": PEER_MESSAGE});
+        let blocked = json!({"type": "system", "timestamp": "2026-12-26T10:00:22.000Z",
+            "content": format!("UserPromptSubmit operation blocked by hook: x\n\nOriginal prompt: {PEER_MESSAGE}")});
+        for line in [from_pid, queued, blocked] {
+            let dir = tempfile::tempdir().unwrap();
+            let (_, agent) = place(dir.path());
+            append(&agent, format!("{}\n{line}\n", user(1, json!("faz"))).as_bytes());
+            let mut detail = ClaudeDetail::new();
+            detail.grow(&agent).unwrap();
+            assert!(detail.live_names, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_cut_rewritten_or_replaced_transcript_starts_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let (parent, agent) = place(dir.path());
+        let text = |lines: &[Value]| lines.iter().map(|line| format!("{line}\n")).collect::<String>();
+        let all = conversation();
+        append(&agent, text(&all).as_bytes());
+        let before = shown(&parent);
+
+        std::fs::write(&agent, text(&all[..6])).unwrap();
+        assert_eq!(shown(&parent), from_scratch(&agent), "cortado");
+
+        // Mesmo tamanho: a data é o único sinal, e fixa ela não depende do relógio do disco.
+        let changed = text(&all[..6]).replace("pronto", "mudado");
+        std::fs::write(&agent, &changed).unwrap();
+        date(&agent, SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+        assert_eq!(shown(&parent), from_scratch(&agent), "regravado com o mesmo tamanho");
+        assert_eq!(shown(&parent)[0][0]["lastText"], "mudado");
+
+        std::fs::write(&agent, text(&all).replace("claude-x", "claude-y")).unwrap();
+        assert_eq!(shown(&parent), from_scratch(&agent), "regravado maior");
+        assert_eq!(shown(&parent)[0][0]["model"], "claude-y");
+
+        let other = dir.path().join("outro");
+        std::fs::write(&other, text(&all[3..])).unwrap();
+        std::fs::rename(&other, &agent).unwrap();
+        assert_eq!(shown(&parent), from_scratch(&agent), "trocado");
+        assert_ne!(shown(&parent), before);
+    }
+
+    #[test]
+    fn a_page_of_any_size_is_the_end_of_the_whole_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, agent) = place(dir.path());
+        let count = CACHED_EVENTS + 5;
+        append(&agent, (0..count).map(|n| format!("{}\n", user(1, json!(format!("pedido {n}"))))).collect::<String>().as_bytes());
+        let mut detail = ClaudeDetail::new();
+        detail.grow(&agent).unwrap();
+        assert_eq!(detail.events.len(), CACHED_EVENTS);
+        for limit in [2, 200, 400, CACHED_EVENTS, count, 2] {
+            let page = claude_events(&agent, limit).unwrap();
+            assert_eq!(page.as_array().unwrap().len(), limit);
+            assert_eq!(page, json!(clip_page(tail_events(&agent, limit, Layout::Claude).unwrap())), "{limit}");
+        }
+    }
+
+    #[test]
+    fn a_grown_file_is_read_only_from_where_it_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        let mut cursor = Cursor::default();
+        let mut read = || {
+            let (mut reader, _) = cursor.open(&file).unwrap();
+            let (mut line, mut lines) = (Vec::new(), Vec::new());
+            while let Some(at) = cursor.next_line(&mut reader, &mut line).unwrap() { lines.push((at, String::from_utf8(line.clone()).unwrap())); }
+            (lines, String::from_utf8(line).unwrap())
+        };
+        append(&file, b"um\ndois\ntr");
+        assert_eq!(read(), (vec![(0, "um".into()), (3, "dois".into())], "tr".into()));
+        assert_eq!(read(), (vec![], "tr".into()));
+        append(&file, b"es\n");
+        assert_eq!(read(), (vec![(8, "tres".into())], String::new()));
+    }
 }
