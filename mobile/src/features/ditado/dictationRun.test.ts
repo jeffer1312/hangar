@@ -2,12 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DictationDraft } from '../../stores/drafts';
 
 const { memory, core } = vi.hoisted(() => ({ memory: new Map<string, string>(),
-  core: { transcribe: vi.fn(), upload: vi.fn(), relimpar: vi.fn(), diag: vi.fn() } }));
+  core: { transcribe: vi.fn(), upload: vi.fn(), relimpar: vi.fn(), diag: vi.fn(), offline: new WeakSet<object>() } }));
 vi.mock('react-native-mmkv', () => ({
   createMMKV: () => ({
     getString: (key: string) => memory.get(key),
     set: (key: string, value: string) => { memory.set(key, value); },
     remove: (key: string) => { memory.delete(key); },
+    getAllKeys: () => [...memory.keys()],
   }),
 }));
 vi.mock('@hangar/core', async (original) => ({
@@ -16,6 +17,7 @@ vi.mock('@hangar/core', async (original) => ({
   uploadFileForServer: core.upload,
   relimparDitado: core.relimpar,
   registrarDiag: core.diag,
+  isNoResponse: (e: object) => core.offline.has(e),
 }));
 vi.mock('../../stores/chat', () => ({ chatStore: () => ({ use: { setState: () => {} } }) }));
 // expo-file-system não carrega no node; a galeria só apaga a cópia local do ditado substituído.
@@ -69,6 +71,45 @@ describe('runDictation', () => {
     writeDictation('s1', 'sess', v);
     await runDictation(server, 's1', 'sess', v, { arquivo: 'd.m4a' }, { isActive: () => false });
     expect(readDictation('s1', 'sess')?.serverPath).toBe('/up/sess/d.m4a');
+  });
+});
+
+describe('runDictation: repetição da gravação nova que falha', () => {
+  beforeEach(() => { memory.clear(); core.transcribe.mockReset(); core.upload.mockReset(); });
+  const run = (opts: { stoppedAt?: number; onRepeat?: () => void } = {}) => {
+    writeDictation('s1', 'sess', voice());
+    return runDictation(server, 's1', 'sess', voice(), { file: new File(['a'], 'd.m4a') }, { isActive: () => false, ...opts });
+  };
+
+  it('repete uma vez, avisando, sem subir o arquivo de novo', async () => {
+    core.upload.mockResolvedValueOnce({ path: '/up/sess/d.m4a' });
+    core.transcribe.mockRejectedValueOnce(new Error('502: caiu')).mockResolvedValueOnce({ path: '/up/sess/d.m4a', text: 'ok', raw: 'ok' });
+    const onRepeat = vi.fn();
+    await expect(run({ stoppedAt: 0, onRepeat })).resolves.toMatchObject({ text: 'ok' });
+    expect(onRepeat).toHaveBeenCalledOnce();
+    expect(core.upload).toHaveBeenCalledOnce();
+    expect(core.transcribe).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['recusada pelo servidor', 'respondida em branco'])('gravação sem fala %s não repete e fica marcada', async (how) => {
+    core.upload.mockResolvedValue({ path: '/up/sess/d.m4a' });
+    if (how === 'respondida em branco') core.transcribe.mockResolvedValue({ path: '/up/sess/d.m4a', text: ' ' });
+    else core.transcribe.mockRejectedValue(Object.assign(new Error('502: sem fala'), { code: 'transcription_empty' }));
+    await expect(run({ stoppedAt: 0 })).rejects.toThrow();
+    expect(core.transcribe).toHaveBeenCalledTimes(1);
+    expect(readDictation('s1', 'sess')).toMatchObject({ status: 'failed', silent: true });
+  });
+
+  it.each([
+    ['sem resposta da rede', { stoppedAt: 0 }, true],
+    ['a pedido da pessoa', {}, false],
+  ])('%s não repete', async (_case, opts, offline) => {
+    const failure = new Error('caiu');
+    if (offline) core.offline.add(failure);
+    core.upload.mockResolvedValue({ path: '/up/sess/d.m4a' });
+    core.transcribe.mockRejectedValue(failure);
+    await expect(run(opts)).rejects.toThrow();
+    expect(core.transcribe).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -462,13 +503,13 @@ describe('dictation.client_timing', () => {
   });
 
   it('a falha diz em que etapa parou: o tempo antes da subida não vira subida', async () => {
-    core.upload.mockImplementationOnce(async () => { vi.setSystemTime(10_300); throw new Error('rede caiu'); });
+    core.upload.mockImplementation(async () => { vi.setSystemTime(10_300); throw new Error('disco cheio'); });
     writeDictation('s1', 'sess', voice());
     await expect(runDictation(server, 's1', 'sess', voice(), { file: new File(['a'], 'd.m4a') }, {
       check: () => vi.setSystemTime(10_100), isActive: () => false, stoppedAt: 10_000,
     })).rejects.toThrow();
     expect(core.diag).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ nivel: 'erro', codigo: 'failed', etapa: 'upload', motivo: 'botao',
-      detalhe: 'stop_to_file_ms=0 prepare_ms=0 check_ms=100 upload_ms=200 save_ms=0 transcribe_ms=0 finish_ms=0 total_ms=300' }),
+      detalhe: 'stop_to_file_ms=0 prepare_ms=0 check_ms=100 upload_ms=200 save_ms=0 transcribe_ms=0 finish_ms=0 total_ms=300 repeated=1' }),
     'https://a.test');
   });
 
@@ -493,13 +534,14 @@ describe('dictation.client_timing', () => {
 
   it('a falha leva o status como código; o "de novo", sem parada, não mede', async () => {
     core.upload.mockResolvedValueOnce({ path: '/up/sess/d.m4a' });
-    core.transcribe.mockImplementationOnce(async () => { vi.setSystemTime(10_400); throw new Error('502: groq'); });
+    core.transcribe.mockImplementationOnce(async () => { throw new Error('502: groq'); })
+      .mockImplementationOnce(async () => { vi.setSystemTime(10_400); throw new Error('502: groq'); });
     writeDictation('s1', 'sess', voice());
     await expect(runDictation(server, 's1', 'sess', voice(), { file: new File(['a'], 'd.m4a') }, { isActive: () => false, stoppedAt: 9_900 }))
       .rejects.toThrow();
     expect(core.diag).toHaveBeenCalledExactlyOnceWith({ evento: 'dictation.client_timing', nivel: 'erro', codigo: '502', ms: 500,
       etapa: 'transcribe', motivo: 'botao',
-      detalhe: 'stop_to_file_ms=100 prepare_ms=0 check_ms=0 upload_ms=0 save_ms=0 transcribe_ms=400 finish_ms=0 total_ms=500' },
+      detalhe: 'stop_to_file_ms=100 prepare_ms=0 check_ms=0 upload_ms=0 save_ms=0 transcribe_ms=400 finish_ms=0 total_ms=500 repeated=1' },
     'https://a.test');
     core.diag.mockReset();
     core.transcribe.mockResolvedValueOnce({ path: '/up/sess/d.m4a', text: 'ok' });

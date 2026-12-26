@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { appendDictation, editDictationSegments, removeDictationText, replaceDictationText, shiftDictationSegment, type DictationSegment } from '@hangar/core/src/dictationSegments';
+import { chatScreen, savePending, usePendingDictations } from './pendingDictations';
 import { prefs } from './prefs';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -8,6 +9,9 @@ const attachmentSchema = z.object({
   name: z.string().min(1),
   mime: z.string().min(1),
   kind: z.enum(['image', 'file']),
+  // Fala que não virou texto: a mensagem pede à sessão que transcreva o arquivo.
+  voiceId: z.string().min(1).optional(),
+  durationMs: z.number().nonnegative().optional(),
   uploadedPath: z.string().min(1).optional(),
   uploadedFor: z.object({
     serverId: z.string().min(1),
@@ -93,6 +97,8 @@ const dictationSchema = z.object({
   text: z.string(),
   raw: z.string(),
   issue: z.string(),
+  // A transcrição não achou fala: o áudio não vira anexo sozinho.
+  silent: z.boolean().optional(),
 });
 
 export type DraftAttachment = z.infer<typeof attachmentSchema>;
@@ -119,8 +125,8 @@ export function pendingMediaUpload(attachment: DraftAttachment, target: UploadTa
 }
 
 export function withoutUpload(attachment: DraftAttachment): DraftAttachment {
-  const { uri, name, mime, kind } = attachment;
-  return { uri, name, mime, kind };
+  const { uri, name, mime, kind, voiceId, durationMs } = attachment;
+  return { uri, name, mime, kind, ...(voiceId ? { voiceId, durationMs } : {}) };
 }
 
 const keyOf = (serverId: string, name: string) => `draft.v1:${serverId}::${name}`;
@@ -247,9 +253,10 @@ export const joinDrafts = (before: string, after: string) => (before.trim() && a
 export function keepRecoverable(serverId: string, name: string, old: ConversationDraft): ConversationDraft {
   const pending = readRecoverableDraft(serverId, name);
   // Sem transcript, duas sessões podem ter a mesma revisão: só a vida separa o pendente desta do da outra.
-  if (pending && pending.transcript === old.transcript && pending.revision === old.revision
-    && (old.transcript !== null || sameLifeOwner(pending.life, old.life))) return pending;
-  const text = pending ? joinDrafts(pending.text, old.text) : old.text;
+  const same = pending && pending.transcript === old.transcript && pending.revision === old.revision
+    && (old.transcript !== null || sameLifeOwner(pending.life, old.life));
+  if (same && old.attachments.every((a) => pending.attachments.some((x) => x.uri === a.uri))) return pending;
+  const text = same ? pending.text : pending ? joinDrafts(pending.text, old.text) : old.text;
   const value = pending ? { ...old, text, ...spansFor(text, joinedSegments(pending, old, text)), dictations: mergeDictations(pending, old),
     attachments: mergeAttachments(pending.attachments, old.attachments), recordings: mergeRecordings(pending.recordings, old.recordings) } : old;
   writeRecoverableDraft(serverId, name, value);
@@ -410,6 +417,74 @@ export function keepDictationAudio(serverId: string, name: string, voice: Dictat
   if (!insertedIn(readDraft(serverId, name), voice.id)) return false;
   writeDictation(serverId, name, { ...voice, status: 'applied', issue });
   return true;
+}
+
+/** O áudio do ditado como anexo de uma mensagem. */
+export const dictationVoice = ({ id, audio, durationMs }: DictationDraft): DraftAttachment | null =>
+  audio && { ...withoutUpload(audio), voiceId: id, durationMs };
+
+const emptyDraft = (transcript: string | null): ConversationDraft =>
+  ({ version: 1, text: '', revision: 0, transcript, attachments: [], submission: null });
+
+/** O que outra sessão deixou neste nome, com o ditado que não virou texto, passa ao "rascunho anterior", e o nome fica livre. */
+export function retireDraft(serverId: string, name: string): void {
+  const stale = readDraft(serverId, name);
+  let voice: DictationDraft | null = null;
+  // Ilegível, fica na chave dele: não pode travar quem precisa do nome.
+  try { voice = readDictation(serverId, name); } catch (e) { console.warn('dictation: unreadable stored dictation kept', e); }
+  if (!stale && !voice) return;
+  // Revisão que nenhum outro rascunho tem: a mesma o faria passar por um já guardado.
+  const base = stale ?? { ...emptyDraft(voice!.transcript), revision: Date.now() };
+  // O envio incerto já tirou o texto do campo: ele volta como texto do rascunho anterior.
+  const typed = base.submission && !base.text.trim() ? { ...base, text: base.submission.text, submission: null } : base;
+  const audio = voice && voice.status !== 'applied' && !voice.text ? dictationVoice(voice) : null;
+  const kept: ConversationDraft = { ...typed, attachments: audio ? mergeAttachments(typed.attachments, [audio]) : typed.attachments,
+    ...(voice?.status === 'ready' ? { text: joinDrafts(typed.text, voice.text) } : {}) };
+  if (kept.text.trim() || kept.attachments.length || kept.recordings?.length) keepRecoverable(serverId, name, kept);
+  clearDraft(serverId, name);
+  if (voice) clearDictation(serverId, name);
+}
+
+/** A sessão mudou de nome: rascunho, ditado e áudio dela vão junto. O texto cru passa sem leitura: ilegível, também não se perde. */
+export function moveDrafts(serverId: string, from: string, to: string): void {
+  if (from === to) return;
+  retireDraft(serverId, to);
+  const previous = readRecoverableDraft(serverId, from);
+  if (previous) keepRecoverable(serverId, to, previous);
+  for (const keyFor of [keyOf, dictationKeyOf]) {
+    const raw = prefs.getString(keyFor(serverId, from));
+    if (raw !== undefined) prefs.set(keyFor(serverId, to), raw);
+  }
+  for (const keyFor of [keyOf, recoverableKeyOf, dictationKeyOf]) prefs.remove(keyFor(serverId, from));
+  const { items } = usePendingDictations.getState();
+  const [old, screen] = [chatScreen(serverId, from), chatScreen(serverId, to)];
+  if (items.some((x) => x.screen === old)) savePending(items.map((x) => (x.screen === old ? { ...x, screen } : x)));
+}
+
+/** Nome trocado noutro aparelho, ou no meio de um ditado: o que ficou num nome sem sessão é desta conversa quando o transcript ou a
+ *  vida são os dela. */
+export function adoptRenamedDrafts(serverId: string, name: string, transcript: string | null, life: string | null, live: readonly string[]): void {
+  if (transcript === null && life === null) return;
+  const names = new Set<string>();
+  for (const key of prefs.getAllKeys()) {
+    const prefix = [keyOf(serverId, ''), dictationKeyOf(serverId, '')].find((p) => key.startsWith(p));
+    const other = prefix && key.slice(prefix.length);
+    if (!other || other === name || live.includes(other)) continue;
+    let owner: { transcript?: unknown; life?: unknown } | null;
+    try { owner = JSON.parse(prefs.getString(key) ?? 'null'); } catch { continue; }
+    if (transcript !== null && owner?.transcript ? owner.transcript === transcript
+      : life !== null && typeof owner?.life === 'string' && sameLifeOwner(owner.life, life)) names.add(other);
+  }
+  for (const other of names) {
+    // O campo já tem texto desta sessão: o que chega fica à parte, em "rascunho anterior".
+    const current = readDraft(serverId, name);
+    if (current && !draftOfAnotherSession(current, transcript, life)) {
+      retireDraft(serverId, other);
+      const previous = readRecoverableDraft(serverId, other);
+      if (previous) keepRecoverable(serverId, name, previous);
+      clearRecoverableDraft(serverId, other);
+    } else moveDrafts(serverId, other, name);
+  }
 }
 
 export function finishDictation(serverId: string, name: string, id: string,

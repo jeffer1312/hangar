@@ -5,9 +5,10 @@ import {
   writeDraft, writeRecoverableDraft,
   readDictation, writeDictation, clearDictation, finishDictation, recoverDictation, associateDictationTranscript,
   setDictationInFlight, applyReadyDictation, removeDraftRecording, sameLifeOwner,
-  dictationNumber, keepRecoverable, restoreDraftRecording, segmentsOf, placeAfterSwap, withDictationVersion,
+  adoptRenamedDrafts, moveDrafts, dictationNumber, keepRecoverable, restoreDraftRecording, segmentsOf, placeAfterSwap, withDictationVersion,
 } from './drafts';
 import type { ConversationDraft, DraftAttachment, DictationDraft } from './drafts';
+import { chatScreen, savePending, usePendingDictations } from './pendingDictations';
 
 const { memory } = vi.hoisted(() => ({ memory: new Map<string, string>() }));
 vi.mock('react-native-mmkv', () => ({
@@ -15,6 +16,7 @@ vi.mock('react-native-mmkv', () => ({
     getString: (key: string) => memory.get(key),
     set: (key: string, value: string) => { memory.set(key, value); },
     remove: (key: string) => { memory.delete(key); },
+    getAllKeys: () => [...memory.keys()],
   }),
 }));
 
@@ -578,6 +580,56 @@ describe('ditado conservado na origem', () => {
     expect(readDictation('linux', 'sessao')?.status).toBe('applied');
     expect(recoverDictation('linux', 'sessao', 'recording-1').draft).toBeNull();
     expect(readDraft('linux', 'sessao')?.text).toBe('Mensagem atual Ditado');
+  });
+
+  describe('a sessão muda de nome', () => {
+    const spoken = { uri: 'file:///voice-2', name: 'v2.wav', mime: 'audio/wav', kind: 'file' as const, voiceId: '2-b', durationMs: 134_000 };
+    const names = () => [...memory.keys()].filter((key) => key.endsWith('::sessao'));
+
+    it('rascunho, ditado, rascunho anterior e áudio à espera vão para o nome novo', () => {
+      writeDraft('linux', 'sessao', draft({ attachments: [spoken] }));
+      writeRecoverableDraft('linux', 'sessao', draft({ text: 'De antes', transcript: '/sessions/older.jsonl' }));
+      writeDictation('linux', 'sessao', voice({ status: 'failed' }));
+      savePending([{ id: '3-c', screen: chatScreen('linux', 'sessao'), serverId: 'linux', uri: 'file:///voice-3', name: 'v3.wav', mime: 'audio/wav' }]);
+      moveDrafts('linux', 'sessao', 'nova');
+      expect(readDraft('linux', 'nova')).toMatchObject({ text: 'Mensagem atual', attachments: [spoken] });
+      expect(readRecoverableDraft('linux', 'nova')?.text).toBe('De antes');
+      expect(readDictation('linux', 'nova')?.audio).toEqual(audio);
+      expect(usePendingDictations.getState().items.map((x) => x.screen)).toEqual([chatScreen('linux', 'nova')]);
+      expect(names()).toEqual([]);
+      savePending([]);
+    });
+
+    it('o que já estava no nome novo não é apagado: fica no rascunho anterior dele, com o áudio', () => {
+      writeDraft('linux', 'sessao', draft());
+      writeDictation('linux', 'nova', voice({ status: 'failed', transcript: '/sessions/other.jsonl', durationMs: 2000 }));
+      moveDrafts('linux', 'sessao', 'nova');
+      expect(readDraft('linux', 'nova')?.text).toBe('Mensagem atual');
+      expect(readDictation('linux', 'nova')).toBeNull();
+      expect(readRecoverableDraft('linux', 'nova')?.attachments).toMatchObject([{ uri: audio.uri, voiceId: 'recording-1', durationMs: 2000 }]);
+    });
+
+    it('trocado noutro aparelho: a conversa acha pelo transcript o que ficou no nome antigo, sem tocar no de sessão viva', () => {
+      writeDraft('linux', 'sessao', draft({ attachments: [spoken] }));
+      writeDictation('linux', 'sessao', voice({ status: 'failed' }));
+      writeDraft('linux', 'viva', draft({ text: 'De outra' }));
+      writeDraft('linux', 'alheia', draft({ text: 'De ninguém', transcript: '/sessions/other.jsonl' }));
+      adoptRenamedDrafts('linux', 'nova', '/sessions/original.jsonl', null, ['nova', 'viva']);
+      expect(readDraft('linux', 'nova')?.attachments).toEqual([spoken]);
+      expect(readDictation('linux', 'nova')?.audio).toEqual(audio);
+      expect(names()).toEqual([]);
+      expect(readDraft('linux', 'viva')?.text).toBe('De outra');
+      expect(readDraft('linux', 'alheia')?.text).toBe('De ninguém');
+    });
+
+    it('com texto já escrito no nome novo, o que chega fica no rascunho anterior', () => {
+      writeDraft('linux', 'nova', draft({ text: 'Novo' }));
+      writeDictation('linux', 'sessao', voice({ status: 'failed' }));
+      adoptRenamedDrafts('linux', 'nova', '/sessions/original.jsonl', null, ['nova']);
+      expect(readDraft('linux', 'nova')?.text).toBe('Novo');
+      expect(readRecoverableDraft('linux', 'nova')?.attachments).toMatchObject([{ uri: audio.uri }]);
+      expect(names()).toEqual([]);
+    });
   });
 
   it('limpar ditado não apaga anexo, rascunho nem ditado de outro servidor', () => {

@@ -11,6 +11,7 @@ import { ComposerActions, ComposerBox, ComposerDock, ComposerInput, ComposerView
 import { replaceSlashToken, slashMatches, slashTokenAt, type CommandInfo, type PrewarmTicket, type Server } from '@hangar/core';
 import { useNewChatCommands, type NewChatCommandSource } from '../../chat/newChatCommands';
 import { SlashSuggest } from '../../chat/SlashSuggest';
+import { VoiceAttachments } from '../../chat/VoiceAttachments';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
 import { Icon } from '../../ui/Icon';
 import { Glass } from '../../ui/Glass';
@@ -25,9 +26,11 @@ import {
 } from '../attachments/composerAttachments';
 import { superficie } from '../../theme/superficie';
 import {
-  adoptCandidate, attemptAttachments, beginAttempt, discardAttempt, recoverAttempt, restoreAttempt, sendFirstInput,
+  adoptCandidate, attemptAttachments, beginAttempt, discardAttempt, recoverAttempt, restoreAttempt, restoreAttempts, sendFirstInput,
   useNewConversation, type NewConversationInput,
 } from '../../stores/newConversation';
+import { prefs } from '../../stores/prefs';
+import { voiceLength, voiceToSend } from '../../stores/voiceRequest';
 import { HomeIntroMark, HomeQuietMark } from './HomeAmbient';
 import { useHomeDictation } from './useHomeDictation';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -79,10 +82,18 @@ type Props = {
   forward?: { at: Server; machine: string } | null;
 };
 
-// O form remonta ao trocar de máquina: o que já foi digitado vai junto.
-const carried = { text: '' };
+// O form remonta ao trocar de máquina e o app pode ser encerrado: o texto do campo vai junto, e fica em disco.
+const TEXT_KEY = 'create.text.v1';
+const storedText = (): string => { try { return prefs.getString(TEXT_KEY) ?? ''; } catch { return ''; } };
+const carried = { text: storedText() };
+/** Falso = o texto só existe na memória. */
+function carry(text: string): boolean {
+  carried.text = text;
+  try { prefs.set(TEXT_KEY, text); } catch { return false; }
+  return true;
+}
 export function _resetCarriedForTests(): void {
-  carried.text = '';
+  carry('');
 }
 
 export { createAttachmentSlot, type AttachmentSlot };
@@ -127,7 +138,13 @@ export function NewConversation({
   const attempt = useNewConversation((s) => s.attempts[serverId] ?? null);
   const issue = useNewConversation((s) => s.issues[serverId] ?? null);
   const busy = useNewConversation((s) => !!s.busy[serverId]);
-  const [text, setText] = useState(carried.text);
+  const [text, setField] = useState(carried.text);
+  const textRef = useRef(text);
+  const setText = useCallback((next: string | ((current: string) => string)): boolean => {
+    textRef.current = typeof next === 'function' ? next(textRef.current) : next;
+    setField(textRef.current);
+    return carry(textRef.current);
+  }, []);
   const providedSlot = useContext(AttachmentSlotContext);
   const ownSlot = useRef<AttachmentSlot | null>(null);
   const slot = providedSlot ?? (ownSlot.current ??= createAttachmentSlot());
@@ -180,11 +197,13 @@ export function NewConversation({
     transform: [{ translateY: (1 - riseTop.value) * 20 }],
   }));
 
-  useEffect(() => { carried.text = text; }, [text]);
-
   const dictation = useHomeDictation(server, (spoken) => {
-    setText((current) => (current.trim() ? `${current.trimEnd()} ${spoken}` : spoken));
-  });
+    const typed = textRef.current;
+    if (setText(typed.trim() ? `${typed.trimEnd()} ${spoken}` : spoken)) return;
+    // Sem ir ao disco, quem fica é o áudio: os dois juntos dobrariam a fala.
+    setText(typed);
+    return false;
+  }, { screen: 'create' });
 
   const expansion = useSharedValue(collapsed ? 0 : 1);
   const formHeight = useSharedValue(220);
@@ -211,6 +230,12 @@ export function NewConversation({
     // Voltar para a lista finaliza e transcreve; o microfone nunca continua escondido.
     if (collapsed && dictation.gravando) void dictation.stop();
   }, [collapsed, dictation.gravando, dictation.stop]);
+  // O erro da visita anterior não espera a pessoa na volta.
+  useEffect(() => { if (collapsed) dictation.dismissError(); }, [collapsed, dictation.dismissError]);
+  // Uma linha só: a faixa da lista não cresce, ela troca de texto.
+  const { voices } = dictation;
+  const launcherLabel = dictation.busyText ?? (!voices.length ? m.home_new_conversation() : dictation.silent ? m.dictation_audio_kept()
+    : voices.length > 1 ? m.dictation_to_send_n({ n: voices.length }) : voiceToSend(voices[0].durationMs));
 
   // A caixa sempre cabe acima do teclado: o teto do campo é o que sobra da área depois das pílulas,
   // do anexo, dos botões e de uma faixa do meio que segue arrastável para baixar o teclado.
@@ -231,11 +256,14 @@ export function NewConversation({
   }, []);
 
   useEffect(() => {
+    restoreAttempts();
     const saved = restoreAttempt(serverId);
     // Texto com ACK não volta ao campo: descartar e enviar criaria outra conversa com ele.
-    if (saved && saved.phase !== 'sent') {
+    if (saved?.phase === 'sent') setText((current) => (current === saved.text ? '' : current));
+    else if (saved) {
       setText((current) => current || saved.text);
-      const kept = attemptAttachments(saved);
+      // A fala guardada volta pelo ditado, não pela tira de anexos.
+      const kept = attemptAttachments(saved).filter((a) => !a.voiceId);
       if (kept.length && !slot.attachments.length) updateSlot(slot, { attachments: kept });
     }
     setRestored(true);
@@ -251,7 +279,9 @@ export function NewConversation({
   // na rota /create, empilhada sobre a inicial, ela toma o lugar da criação.
   const open = (name: string) => {
     const href = (`/s/${serverId}/${name}` as never) as never;
-    carried.text = '';
+    carry('');
+    // O erro era da fala que esta mensagem levou.
+    dictation.dismissError();
     updateSlot(slot, { attachments: [], generation: slot.generation + 1 });
     if (router.canGoBack?.() ?? true) return router.replace(href);
     setText('');
@@ -278,6 +308,7 @@ export function NewConversation({
   };
 
   const recording = dictation.gravando || dictation.transcribing;
+  const hasContent = !!text.trim() || attachments.length > 0 || dictation.attachments.length > 0;
 
   // ── Comandos: as sugestões do `/` da conversa aberta, com a lista da conta e pasta escolhidas ──
   // Cursor movido pelo app (`selection`) vale até o campo devolver o dele, como no Composer.
@@ -298,14 +329,14 @@ export function NewConversation({
   };
 
   const handleSend = async () => {
-    if (!body || blocked || busy || !restored || recording || (!text.trim() && !attachments.length) || copying > 0 || submitting.current) return;
+    if (!body || blocked || busy || !restored || recording || !hasContent || copying > 0 || submitting.current) return;
     submitting.current = true;
     try {
       // A reserva é desta máquina: encaminhada, a sessão nasce fria lá.
       const ticket = forward ? null : takePrewarm?.() ?? null;
       await beginAttempt(serverId, {
         body: ticket ? { ...body, prewarm: ticket.id } : body, reserveName: ticket?.name,
-        text, attachments: attachments.map((a) => withoutUpload(a)),
+        text, attachments: [...attachments.map((a) => withoutUpload(a)), ...dictation.attachments],
         forward: forward ? { via: server.id, machine: forward.machine } : null,
       });
       if (!useNewConversation.getState().attempts[serverId]?.sessionName) resumePrewarm?.();
@@ -318,7 +349,8 @@ export function NewConversation({
     discardAttempt(serverId, id);
     // Sessão já criada guarda os anexos no rascunho dela; sem sessão e fora do campo, ninguém mais os usa.
     if (pending?.sessionName || useNewConversation.getState().attempts[serverId]) return;
-    for (const a of held) if (!attachments.some((b) => b.uri === a.uri)) dropCopy(a.uri);
+    // A fala sem sessão volta a esperar no ditado: só o descarte dela apaga o áudio.
+    for (const a of held) if (!a.voiceId && !attachments.some((b) => b.uri === a.uri)) dropCopy(a.uri);
   };
 
   const openSheet = (kind: 'folder' | 'resume', opener: View | null) => {
@@ -334,7 +366,6 @@ export function NewConversation({
   const pending = attempt && attempt.phase !== 'draft' ? attempt : null;
   const receivedMessages = issue?.kind === 'unknown' && issue.events
     ? issue.events.filter((event) => event.kind === 'user_msg').slice(-3) : null;
-  const hasContent = !!text.trim() || attachments.length > 0;
   const canSend = !!body && !blocked && !busy && restored && !pending && !recording && copying === 0 && hasContent;
 
   // Sem pasta escolhida o seletor ocupa o meio; escolhida, o meio fica com o título, como no PC.
@@ -384,8 +415,8 @@ export function NewConversation({
             <Text style={styles.pendingText} numberOfLines={3}>{pending.text}</Text>
             {attemptAttachments(pending).map((a) => (
               <View key={a.uri} style={styles.pendingAttach}>
-                <Icon name="Paperclip" size={14} color={theme.tokens.text.muted} />
-                <Text style={[styles.hint, styles.flex]} numberOfLines={1}>{a.name}</Text>
+                <Icon name={a.voiceId ? 'Mic' : 'Paperclip'} size={14} color={theme.tokens.text.muted} />
+                <Text style={[styles.hint, styles.flex]} numberOfLines={1}>{a.voiceId ? voiceLength(a.durationMs) : a.name}</Text>
               </View>
             ))}
             {receivedMessages ? (
@@ -440,10 +471,10 @@ export function NewConversation({
         <Glass variant="chrome" style={styles.launcher}>
           <View style={styles.launcherRow}>
             <Pressable ref={launcherAnchor.ref} onLayout={launcherAnchor.onLayout} collapsable={false} style={styles.launcherText}
-              accessibilityRole="button" accessibilityLabel={m.home_new_conversation()}
-              onPress={() => { reportTourAction('new'); home.onNewConversation(true); }}>
+              accessibilityRole="button" accessibilityLabel={launcherLabel} accessibilityLiveRegion="polite"
+              onPress={() => { reportTourAction('new'); home.onNewConversation(!voices.length); }}>
               <Icon name="SquarePen" size={18} color={theme.tokens.text.secondary} />
-              <Text style={styles.hint} numberOfLines={1}>{m.home_new_conversation()}</Text>
+              <Text style={[styles.hint, voices.length > 0 && styles.launcherVoice]} numberOfLines={1}>{launcherLabel}</Text>
             </Pressable>
             <Pressable style={styles.launcherMic} accessibilityRole="button"
               accessibilityLabel={dictation.gravando ? m.composer_parar_gravacao() : m.composer_gravar_audio()}
@@ -454,8 +485,6 @@ export function NewConversation({
                 : <Icon name={dictation.gravando ? 'Square' : 'Mic'} size={20} color={theme.tokens.text.secondary} />}
             </Pressable>
           </View>
-          {dictation.transcribing ? <Text style={styles.meta} accessibilityLiveRegion="polite">{m.composer_transcrevendo_audio()}</Text> : null}
-          {dictation.error ? <Text style={styles.error} accessibilityRole="alert">{dictation.error}</Text> : null}
         </Glass>
       </Animated.View> : null}
       <Animated.View style={home ? [styles.measuredForm, formStyle] : styles.shrink} pointerEvents={collapsed ? 'none' : 'auto'}
@@ -474,7 +503,7 @@ export function NewConversation({
       {/* Campo em cima, na largura toda; anexo, microfone, chip do provider e Enviar na linha de baixo. */}
       <ComposerBox focused={focused} footer={(
         <ComposerActions attach={{ onPress: () => setAttachMenuOpen(true), disabled: busy || dictation.gravando }}
-          mic={{ onPress: () => void dictation.toggle(), disabled: dictation.transcribing || busy, busy: dictation.transcribing, showBusy: true,
+          mic={{ onPress: () => void dictation.toggle(), disabled: dictation.transcribing || busy, busy: dictation.transcribing,
             recording: dictation.gravando, styleLabel: dictationStyle, onStyle: () => setStyleMenuOpen(true) }}
           settings={providerChip}
           beforeMic={resume ? <View ref={resumeAnchor}><HistoryButton busy={resume.busy}
@@ -497,17 +526,10 @@ export function NewConversation({
             paste(files, error);
           }} />
         </View>
-        {dictation.transcribing ? <Text style={styles.meta} accessibilityLiveRegion="polite">{m.composer_transcrevendo_audio()}</Text> : null}
-        {dictation.error ? (
-          <View style={styles.errorRow}>
-            <Text style={[styles.error, styles.flex]} accessibilityRole="alert">{dictation.error}</Text>
-            {dictation.canRetry ? (
-              <Pressable onPress={dictation.retry} style={styles.retry} accessibilityRole="button">
-                <Text style={styles.retryTxt}>{m.composer_transcrever_de_novo()}</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : null}
+        <VoiceAttachments voices={voices} busy={dictation.busyText} label={dictation.silent ? m.composer_transcricao_vazia() : m.dictation_goes_as_audio()}
+          disabled={busy || dictation.gravando}
+          onRetry={dictation.retry} onRemove={dictation.discardPending} onUndo={dictation.undo} />
+        {dictation.error ? <Text style={styles.error} accessibilityRole="alert">{dictation.error}</Text> : null}
         {attachError ? <Text style={styles.error} accessibilityRole="alert">{attachError}</Text> : null}
       </ComposerBox>
       <View style={styles.underBox} />
@@ -605,17 +627,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 34,
   },
   underBox: { height: theme.base.space[2] },
-  errorRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], flexWrap: 'wrap' },
   flex: { flex: 1 },
-  retry: {
-    minHeight: 44,
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: theme.tokens.border.subtle,
-    borderRadius: theme.base.radius.full,
-    paddingHorizontal: theme.base.space[2],
-  },
-  retryTxt: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, color: theme.tokens.accent.base },
   pending: {
     padding: theme.base.space[3],
     gap: theme.base.space[2],
@@ -628,7 +640,7 @@ const styles = StyleSheet.create((theme) => ({
   pendingAttach: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   label: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary, fontWeight: theme.base.weight.medium },
   hint: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary },
-  meta: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
+  launcherVoice: { color: theme.tokens.text.primary },
   error: { color: theme.tokens.status.error, fontSize: theme.base.text.sm },
   secondary: { minHeight: 44, padding: theme.base.space[2], borderWidth: 1, borderColor: theme.tokens.border.default, borderRadius: theme.base.radius.md, justifyContent: 'center', alignItems: 'center' },
   secondaryTxt: { color: theme.tokens.text.primary, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },

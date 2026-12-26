@@ -11,7 +11,7 @@ const disk = vi.hoisted(() => ({ values: new Map<string, string>(), fail: false 
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
   getString: (key: string) => disk.values.get(key),
   set: (key: string, value: string) => { if (disk.fail) throw new Error('disk'); disk.values.set(key, value); },
-  remove: (key: string) => { disk.values.delete(key); },
+  remove: (key: string) => { disk.values.delete(key); }, getAllKeys: () => [...disk.values.keys()],
 }) }));
 const servidores = vi.hoisted(() => ({
   lista: [] as { id: string; label: string; baseUrl: string; token: string; lan?: { url: string; id: string } }[],
