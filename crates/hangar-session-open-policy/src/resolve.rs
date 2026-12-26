@@ -309,6 +309,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     }
     // Fora do `permission`: o pedido explícito num Codex com terminal continua recusado, o herdado não.
     let mut inherited_codex_mode = None;
+    let mut creator_mode_unknown = false;
     let mut source = if explicit_account { AccountSource::Explicit } else { AccountSource::Default };
 
     if let Some(creator) = creator {
@@ -342,6 +343,14 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
                     match creator_mode(info) {
                         Some(mode) => permission = Some(mode.name().to_owned()),
                         None => warnings.push(format!("não consegui ler o modo de permissão de '{creator}'; vale o padrão da conta")),
+                    }
+                }
+                if permission.is_none() && provider == AgentProvider::OpenCode
+                    && matches!(info.provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity | AgentProvider::OpenCode)
+                {
+                    match creator_opencode_mode(info) {
+                        Some(mode) => permission = Some(mode.name().to_owned()),
+                        None => creator_mode_unknown = true,
                     }
                 }
                 if permission.is_none() && (saved_codex_mode.is_none() || !saved_first) && provider == AgentProvider::Codex
@@ -483,9 +492,14 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         // Sem escolha, o `agy` abre no modo padrão dele. Com terminal não há como abrir no modo que pergunta
         // (`--mode` só aceita accept-edits, auto e plan): um `manual` salvo como padrão não vale ali.
         AgentProvider::Kimi => permission.as_deref().and_then(PermissionMode::kimi),
-        // A conversa retomada sem escolha fica nas regras do próprio OpenCode: ninguém a abriu em bypass agora.
-        AgentProvider::OpenCode => permission.as_deref().and_then(PermissionMode::opencode).or(guest_mode)
-            .or_else(|| if request.resume_existing { None } else { machine_default("OpenCode", facts, &mut warnings) }),
+        // Ficam nas regras do próprio OpenCode a retomada sem escolha, que ninguém abriu em bypass agora, e a filha de quem
+        // não tem modo conhecido, que não pode nascer mais solta que a criadora.
+        AgentProvider::OpenCode => permission.as_deref().and_then(PermissionMode::opencode).or(guest_mode).or_else(|| {
+            if request.resume_existing || creator_mode_unknown { return None; }
+            // O padrão salvo do dono vale também para o convidado: sem isso ele abriria mais solto que o dono.
+            let owner = if guest { facts.saved_defaults(provider, "", "").ok()?.and_then(|saved| PermissionMode::opencode(&saved.permission)) } else { None };
+            owner.or_else(|| machine_default("OpenCode", facts, &mut warnings))
+        }),
         // O `manual` salvo que não vale com terminal cai no mesmo padrão que a tela mostra (`account_permission`).
         AgentProvider::Antigravity => permission.as_deref().and_then(PermissionMode::antigravity)
             .filter(|mode| headless || *mode != PermissionMode::Manual)
@@ -642,6 +656,15 @@ pub fn creator_mode(info: &CreatorFacts) -> Option<PermissionMode> {
         });
     }
     PermissionMode::claude(if raw == "default" { "manual" } else { raw }).filter(|m| *m != PermissionMode::Plan)
+}
+
+/// Modo da criadora numa sessão OpenCode, que não tem os modos auto e não perguntar do Claude: eles viram o que pergunta.
+fn creator_opencode_mode(info: &CreatorFacts) -> Option<PermissionMode> {
+    if !matches!(info.provider, AgentProvider::Claude | AgentProvider::Codex) { return info.permission_mode.as_deref().and_then(PermissionMode::opencode); }
+    Some(match creator_mode(info)? {
+        mode @ (PermissionMode::BypassPermissions | PermissionMode::AcceptEdits) => mode,
+        _ => PermissionMode::Manual,
+    })
 }
 
 /// Modo da criadora numa sessão Codex: a nova nunca é mais permissiva que ela. Codex para Codex pelo

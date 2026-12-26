@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::{now, record_error, reply};
 use crate::routes::{AppState, owner_gate};
 use crate::runtime::gateway::RuntimeRegistry;
-use crate::session_open::{AgentProvider, OpenError, PermissionMode, SessionSpec, Surface};
+use crate::session_open::{OpenError, SessionSpec, Surface};
 use crate::session_write::{detail_body, json_response};
 
 /// Quanto a falha fica na linha antes de sair.
@@ -142,12 +142,10 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
     let queue = waiting_rows(env, &spec.key)?;
     let ids = queue.iter().map(row_key).collect();
     let engine = match &spec.account { crate::session_open::Account::Engine { name, .. } => Some(name.clone()), _ => None };
-    // A do OpenCode sem modo gravado pergunta aqui: sem dizê-lo, a de lá nasceria no padrão, que costuma ser o bypass.
-    let permission = spec.permission_mode.or((spec.provider == AgentProvider::OpenCode).then_some(PermissionMode::Manual));
     let manifest = Manifest {
         format: FORMAT, id: rec.record.id.clone(),
         session: SessionManifest { name: rec.record.session.clone(), provider: rec.origin.provider, surface: rec.origin.surface,
-            model: spec.model.clone(), effort: spec.effort.clone(), permission: permission.map(|m| m.name().to_owned()), engine },
+            model: spec.model.clone(), effort: spec.effort.clone(), permission: spec.permission_mode.map(|m| m.name().to_owned()), engine },
         git: export.manifest, conversation, queue,
         source: SourceManifest { machine: me.into(), os: std::env::consts::OS.into(), cwd: spec.cwd.clone() },
     };

@@ -1060,7 +1060,7 @@ mod tests {
         assert_eq!(frames(&effects)[0]["calls"][0]["body"],json!({"answer":{"cor":"verde"}}));
     }
 
-    /// O formulário como o `tool.websearch` do OpenCode 2.6.7 o monta.
+    /// O formulário como o `tool.websearch` do OpenCode o monta.
     fn web_search_form(session:&str) -> Value {
         json!({"id":"frm_1","sessionID":session,"title":"Web Search","metadata":{"kind":"websearch.provider"},"fields":[{"key":"choice","type":"string",
             "description":"Allow OpenCode to search the web for up-to-date information?","required":true,"custom":false,"options":[

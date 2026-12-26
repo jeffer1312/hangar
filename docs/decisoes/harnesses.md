@@ -176,7 +176,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   modo do Claude da máquina, como o Antigravity (`antigravity_default`: ausente é bypass; `default`, `auto`, `dontAsk` ou leitura
   que falha deixam as regras do próprio OpenCode), e a tela o mostra pelo `account_permission`. O modo se decide na abertura:
   sidecar que já existe sem modo e conversa retomada sem escolha ficam nas regras do OpenCode, e a mudança de máquina de uma
-  dessas leva `manual`. O modo gravado volta a valer se alguém mudar a regra por fora, e a conversa retomada sem modo perde a regra da
+  dessas abre em `manual`. A filha segue o modo da criadora (auto e não perguntar viram `manual`; criadora sem modo conhecido deixa
+  as regras do OpenCode), e o padrão salvo do dono vale também para o convidado. O modo gravado volta a valer se alguém mudar a regra por fora, e a conversa retomada sem modo perde a regra da
   sessão que fechou. Em bypass, o motor responde sozinho só ao consentimento único da busca na internet (`web_search_consent`),
   com `allow`; outro formulário, ou resposta que falha, vira cartão. Ver
   [OpenCode abre em bypass](#opencode-abre-em-bypass-26122026). Nenhuma mensagem sai com a troca de modo pendente nem depois de uma que falhou: a conversa é relida
@@ -1735,15 +1736,17 @@ banco dele.
   Antigravity abertos do mesmo jeito não perguntavam. O dono pediu o mesmo comportamento do Antigravity.
 - **Um lugar só decide:** `resolve_open`, por onde passam a rota de criação, `hangar-send --new`, a tarefa agendada e o bastão.
   A tarefa já agendada sem modo passa a abrir em bypass na próxima execução. A troca de agente leva o modo da origem, e a restauração lê o
-  spec gravado: nenhuma das duas consulta o padrão. Com `inherit: true`, o padrão salvo do OpenCode passou a valer, porque o
-  modo de quem cria não é herdado por ele e o salvo era ignorado.
-- **Convidado:** o marcado para pedir aprovação continua em `manual`; o outro abre como o dono, como no Antigravity.
+  spec gravado: nenhuma das duas consulta o padrão. Com `inherit: true`, o padrão salvo do OpenCode passou a cobrir a falta do modo da
+  criadora; antes era ignorado.
+- **Nunca mais solto que a origem:** a filha segue o modo da criadora, senão uma sessão que pergunta abriria uma que não pergunta. A
+  mudança de máquina sem modo gravado abre em `manual` em quem recebe, porque a origem pode ser de versão anterior.
+- **Convidado:** o marcado para pedir aprovação continua em `manual`; o outro abre como o dono, inclusive no padrão que ele salvou.
 - **O consentimento da busca** não é permissão, é formulário, e a regra `* allow` não o cobre: na primeira busca da máquina o
   OpenCode espera até 1 minuto e, sem resposta, devolve "Web search cancelled" ao modelo. Formato lido no
   código embutido no binário 2.6.7 (`opencode.tool.websearch`): `metadata.kind` = `websearch.provider`, um campo `choice` com
   `allow`, `choose` e `disable`. `allow` grava `websearch:provider` = `"random"` na tabela `kv`, valor conferido no banco local, e a
   pergunta não volta em nenhuma conversa. O formulário seguinte a `choose` tem o mesmo `kind` e o campo `provider`: esse fica com a pessoa.
-- **Sem prova:** nada foi compilado nem rodado com o OpenCode no ar, e o formato não foi conferido nas versões anteriores à
+- **Sem prova:** nada foi rodado com o OpenCode no ar, e o formato não foi conferido nas versões anteriores à
   2.6.7; formato diferente cai no cartão de sempre.
 
 ## Provedores do OpenCode em Contas (24/12/2026)

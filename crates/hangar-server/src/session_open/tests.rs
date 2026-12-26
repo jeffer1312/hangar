@@ -966,7 +966,8 @@ fn opencode_opens_in_the_machine_default_and_the_marked_guest_with_the_mode_that
     }, |f| f);
     let spec = open(&OWNER, json!({"model": "openai/gpt-x", "effort": "high", "headless": false})).unwrap().spec;
     assert_eq!((spec.provider, spec.surface, spec.account.clone()), (AgentProvider::OpenCode, Surface::Terminal, Account::Default));
-    assert_eq!(choice(&spec), (Some("openai/gpt-x"), Some("high"), Some(PermissionMode::BypassPermissions)));    assert_eq!(open(&OWNER, json!({"permission_mode": "plan"})).unwrap().spec.permission_mode, Some(PermissionMode::Plan));
+    assert_eq!(choice(&spec), (Some("openai/gpt-x"), Some("high"), Some(PermissionMode::BypassPermissions)));
+    assert_eq!(open(&OWNER, json!({"permission_mode": "plan"})).unwrap().spec.permission_mode, Some(PermissionMode::Plan));
     assert!(open(&OWNER, json!({"permission_mode": "dontAsk"})).is_err(), "modo que o OpenCode não tem");
     // Sem o provedor, ou só com o esforço, a conversa abriria no modelo padrão sem avisar.
     for choice in [json!({"model": "sonnet"}), json!({"model": "fake/"}), json!({"effort": "high"})] {
@@ -989,7 +990,9 @@ fn opencode_without_a_choice_follows_the_claude_default_mode_only_in_a_new_conve
     let settings = "<ROOT>/home/.claude/settings.json";
     let scene = |claude: Option<&str>, saved: Value| {
         let mut fixture = with_saved_default("opencode", saved);
-        fixture["scenario"]["steps"][0]["json"]["provider"] = json!("opencode");
+        let body = fixture["scenario"]["steps"][0]["json"].as_object_mut().unwrap();
+        body.remove("creator");
+        body.insert("provider".into(), json!("opencode"));
         let files = fixture["scenario"]["state"]["files"].as_object_mut().unwrap();
         files.remove(settings);
         if let Some(mode) = claude { files.insert(settings.into(), json!({"permissions": {"defaultMode": mode}})); }
@@ -1015,6 +1018,27 @@ fn opencode_without_a_choice_follows_the_claude_default_mode_only_in_a_new_conve
     assert!(resolved.warnings.iter().any(|w| w.contains("o OpenCode abre no padrão dele")), "{:?}", resolved.warnings);
     request.resume_existing = true;
     assert_eq!(resolve::resolve_open(&request, &OWNER, &FixtureFacts::of(&fixture)).unwrap().spec.permission_mode, None, "a retomada fica como estava");
+}
+
+/// A filha OpenCode nunca nasce mais solta que a criadora, e o convidado não abre mais solto que o padrão salvo do dono.
+#[test]
+fn opencode_never_opens_looser_than_the_creator_or_the_owner_default() {
+    let sidecar = "<ROOT>/home/.hangar/claude-headless/mae.json";
+    for (creator, expected) in [("bypassPermissions", PermissionMode::BypassPermissions), ("acceptEdits", PermissionMode::AcceptEdits),
+        ("manual", PermissionMode::Manual), ("auto", PermissionMode::Manual), ("dontAsk", PermissionMode::Manual)] {
+        let mut fixture = with_saved_default("opencode", Value::Null);
+        fixture["scenario"]["steps"][0]["json"]["provider"] = json!("opencode");
+        fixture["scenario"]["state"]["files"][sidecar]["permission_mode"] = json!(creator);
+        fixture["scenario"]["state"]["files"]["<ROOT>/home/.claude/settings.json"] = json!({"permissions": {"defaultMode": "bypassPermissions"}});
+        assert_eq!(resolve_fixture(&fixture).unwrap().spec.permission_mode, Some(expected), "{creator}");
+    }
+    let mut fixture = with_saved_default("opencode", json!({"model": "", "effort": "", "permission": "manual"}));
+    let body = fixture["scenario"]["steps"][0]["json"].as_object_mut().unwrap();
+    body.remove("creator");
+    body.insert("provider".into(), json!("opencode"));
+    let guest = resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval: false };
+    let request = SessionOpenRequest::parse(&request_body(&fixture)).unwrap();
+    assert_eq!(resolve::resolve_open(&request, &guest, &FixtureFacts::of(&fixture)).unwrap().spec.permission_mode, Some(PermissionMode::Manual));
 }
 
 /// O `agy` com terminal só lê `~/.gemini`: a conta adicional abre só sem terminal, e escolhê-la sem dizer a
