@@ -10,7 +10,8 @@ use std::rc::Rc;
 
 /// Letras digitadas antes de a lista de modelos abrir: só `@` continua sendo das sessões e dos arquivos.
 const QUERY_MIN: usize = 2;
-const GROUPS_MAX: usize = 6;
+/// A lista rola; o teto só evita desenhar o catálogo inteiro de um provedor com centenas de modelos.
+const GROUPS_MAX: usize = 40;
 const FRESH: Duration = Duration::from_secs(60);
 /// Leitura que falhou ou voltou incompleta é refeita antes.
 const RETRY: Duration = Duration::from_secs(5);
@@ -62,7 +63,8 @@ impl ServerModels {
 pub(super) struct TagHover { token: String, bounds: Bounds<Pixels>, preview: bool }
 
 fn matches_query(needle: &[String], model: &AgentModel, provider: &str) -> bool {
-    let hay = fold_text(&format!("{} {} {provider} {}", model.name, model.id, provider_name(provider)));
+    let offered_by = model.offer.as_ref().map_or("", |offer| offer.provider_name.as_str());
+    let hay = fold_text(&format!("{} {} {provider} {} {offered_by}", model.name, model.id, provider_name(provider)));
     needle.iter().all(|part| hay.contains(part.as_str()))
 }
 
@@ -253,7 +255,8 @@ pub(crate) fn row_face(provider: &str, account: Option<String>, used_pct: Option
 }
 
 pub(crate) fn render_group_title(name: &str) -> Div {
-    div().px(px(9.)).pt(px(7.)).pb(px(5.)).truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(name.to_owned())
+    // O `truncate` tira a altura mínima: sem a trava, a lista cheia achata o título em vez de rolar.
+    div().flex_shrink_0().px(px(9.)).pt(px(7.)).pb(px(5.)).truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(name.to_owned())
 }
 
 /// Os agentes de `pending`, sem repetir, na ordem.
@@ -415,6 +418,31 @@ mod tests {
         ], ..Default::default() }
     }
 
+    /// A lista do `@` com `groups` modelos, na altura máxima dela.
+    struct FullList { groups: usize }
+
+    impl gpui::Render for FullList {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px};
+            let list = div().id("list").w(px(400.)).max_h(px(330.)).overflow_y_scroll().flex().flex_col();
+            (0..self.groups).fold(list, |list, _| list
+                .child(super::render_group_title("DeepSeek V4.1 Flash").debug_selector(|| "title".into()))
+                .child(div().h(px(36.)).flex_shrink_0()))
+                .child(super::popup::separator().debug_selector(|| "separator".into()))
+        }
+    }
+
+    #[gpui::test]
+    fn a_full_list_scrolls_without_squeezing_titles_and_separators(cx: &mut gpui::TestAppContext) {
+        let mut heights = |groups| {
+            let (_, cx) = cx.add_window_view(|_, _| FullList { groups });
+            ["title", "separator"].map(|name| cx.debug_bounds(name).expect("está na lista").size.height)
+        };
+        let short = heights(1);
+        assert!(short.iter().all(|height| *height > gpui::px(0.)));
+        assert_eq!(heights(12), short);
+    }
+
     #[test]
     fn a_model_shows_each_agent_and_account_with_the_automatic_first() {
         let list = groups(&agents(), "opus");
@@ -423,6 +451,22 @@ mod tests {
             .map(|row| (row.provider.as_str(), row.account.as_deref(), row.account_label.as_str(), row.auto)).collect();
         assert_eq!(rows, [("claude", None, "", true), ("claude", Some("a"), "Conta A", false), ("claude", Some("b"), "Conta B", false),
             ("antigravity", None, "", false)]);
+    }
+
+    #[test]
+    fn a_search_with_many_matches_keeps_all_of_them() {
+        let names: Vec<String> = (0..12).map(|n| format!("Modelo {n} Livre")).collect();
+        let models: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), name.as_str())).collect();
+        let list = groups(&AgentModels { agents: vec![account("opencode", None, "Venice AI", &models)], ..Default::default() }, "livre");
+        assert_eq!(list.iter().map(|group| &group.name).collect::<Vec<_>>(), names.iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_opencode_model_is_found_by_the_name_of_its_provider() {
+        let mut zen = account("opencode", None, "OpenCode Zen", &[("opencode/kimi", "Kimi")]);
+        zen.models[0].offer = Some(hangar_api::agent_models::ModelOffer { provider_name: "OpenCode Zen".into(), ..Default::default() });
+        let list = groups(&AgentModels { agents: vec![zen], ..Default::default() }, "kimi zen");
+        assert_eq!(list.iter().map(|group| group.rows[0].account_label.as_str()).collect::<Vec<_>>(), ["OpenCode Zen"]);
     }
 
     #[test]
