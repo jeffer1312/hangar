@@ -252,6 +252,12 @@ it('outro serviço pede o próprio cabeçalho e o campo que identifica o repetid
   await press(m.scheduled_webhook());
   expect(host.textContent).toContain(m.scheduled_webhook_off_connect());
   await pick(m.scheduled_webhook_source(), m.scheduled_webhook_other());
+  // O exemplo do CI não serve a outro serviço: sai, e a pessoa escreve o pedido.
+  for (const [label, value] of [[m.scheduled_name(), 'pagamento'], [m.scheduled_prompt(), 'confira {{body}}']]) {
+    const field = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!;
+    expect(field.value).toBe('');
+    await act(async () => { field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); });
+  }
   await pick(m.scheduled_webhook_join(), m.scheduled_webhook_join_minutes({ minutes: 5 }));
   await pick(m.scheduled_where(), m.scheduled_target_session());
   await pick(m.scheduled_session(), 'destino');

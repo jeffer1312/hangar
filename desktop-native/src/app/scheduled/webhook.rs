@@ -353,6 +353,7 @@ impl Form {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.webhook.github != github {
                         this.webhook = Form::new(&if github { ci_failed() } else { other() }, window, cx);
+                        this.fill_example(window, cx);
                         cx.notify();
                     }
                 }))

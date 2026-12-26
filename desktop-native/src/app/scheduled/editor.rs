@@ -356,18 +356,32 @@ impl Editor {
         cx.notify();
     }
 
-    /// Quem começa pelo webhook sem ter escrito nada recebe o exemplo do CI, que mostra como o aviso entra no pedido.
     fn pick_kind(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         self.kind = kind;
-        if kind == "webhook" && self.id.is_none() && self.webhook.github {
-            if self.name.read(cx).value().trim().is_empty() {
-                self.name.update(cx, |input, cx| input.set_value(t("scheduled_webhook_default_name"), window, cx));
-            }
-            if self.prompt.read(cx).value().trim().is_empty() {
-                self.prompt.update(cx, |input, cx| input.set_value(webhook::default_prompt(), window, cx));
-            }
+        if kind == "webhook" {
+            self.fill_example(window, cx);
         }
         cx.notify();
+    }
+
+    /// Quem começa pelo GitHub sem ter escrito nada recebe o exemplo do CI, que mostra como o aviso entra no pedido.
+    /// Em outro serviço o exemplo intocado sai: os campos dele só existem no aviso do GitHub.
+    pub(super) fn fill_example(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.id.is_some() {
+            return;
+        }
+        let github = self.webhook.github;
+        let next = |current: &str, example: String| match (github, current.trim()) {
+            (true, "") => Some(example),
+            (false, text) if text == example => Some(String::new()),
+            _ => None,
+        };
+        if let Some(name) = next(&self.name.read(cx).value(), t("scheduled_webhook_default_name")) {
+            self.name.update(cx, |input, cx| input.set_value(name, window, cx));
+        }
+        if let Some(prompt) = next(&self.prompt.read(cx).value(), webhook::default_prompt()) {
+            self.prompt.update(cx, |input, cx| input.set_value(prompt, window, cx));
+        }
     }
 
     fn choose_launch(&mut self, cx: &mut Context<Self>) {

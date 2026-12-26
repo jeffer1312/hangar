@@ -145,12 +145,21 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     lock.current = true; setBusy(true);
     void onReload().catch((e) => setError(scheduledError(e))).finally(() => { lock.current = false; setBusy(false); });
   });
-  // Quem começa pelo webhook sem ter escrito nada recebe o exemplo do CI, que mostra como o aviso entra no pedido.
+  // Quem começa pelo GitHub sem ter escrito nada recebe o exemplo do CI, que mostra como o aviso entra no pedido.
+  // Em outro serviço o exemplo intocado sai: os campos dele só existem no aviso do GitHub.
+  const fillExample = (source: WebhookTrigger['source']) => {
+    if (task) return;
+    const next = (text: string, example: string) => (source === 'github' ? (text.trim() ? text : example) : (text.trim() === example ? '' : text));
+    setName(next(name, m.scheduled_webhook_default_name()));
+    setPrompt(next(prompt, defaultPrompt()));
+  };
   const pickKind = (next: typeof kind) => {
     change(setKind)(next);
-    if (next !== 'webhook' || task || webhook.source !== 'github') return;
-    if (!name.trim()) setName(m.scheduled_webhook_default_name());
-    if (!prompt.trim()) setPrompt(defaultPrompt());
+    if (next === 'webhook') fillExample(webhook.source);
+  };
+  const changeWebhook = (next: WebhookTrigger) => {
+    change(setWebhook)(next);
+    if (next.source !== webhook.source) fillExample(next.source);
   };
   // Conta e modelo só existem no provedor mostrado: escolher um fixa esse provedor.
   const pinProvider = (value: string): Partial<TaskLaunch> => value && !launch.provider ? { provider } : {};
@@ -185,7 +194,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
       ...(webhooks || kind === 'webhook' ? [{ v: 'webhook' as const, label: m.scheduled_webhook() }] : []),
     ]} />
     {kind === 'weekly' ? <WeekdayChips value={days} onChange={change(setDays)} disabled={busy} label={m.scheduled_weekdays()} /> : null}
-    {kind === 'webhook' ? <WebhookFields value={webhook} onChange={change(setWebhook)} disabled={busy} capability={webhooks} /> : <MachineGroup>
+    {kind === 'webhook' ? <WebhookFields value={webhook} onChange={changeWebhook} disabled={busy} capability={webhooks} /> : <MachineGroup>
       {kind === 'once' ? <MachineField label={m.scheduled_date()} value={date} onChangeText={(value) => { const digits = value.replace(/\D/g, '').slice(0, 8); change(setDate)([digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean).join('/')); }} placeholder={m.scheduled_date_hint()} keyboardType="number-pad" maxLength={10} editable={!busy} /> : null}
       {kind !== 'interval' ? <MachineField label={m.scheduled_time()} value={time} onChangeText={(value) => { const digits = value.replace(/\D/g, '').slice(0, 4); change(setTime)([digits.slice(0, 2), digits.slice(2)].filter(Boolean).join(':')); }} placeholder={m.scheduled_time_hint()} keyboardType="number-pad" maxLength={5} editable={!busy} /> : <>
         <MachineField label={m.scheduled_every()} value={interval} onChangeText={change(setInterval)} keyboardType="number-pad" editable={!busy} />
