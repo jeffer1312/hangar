@@ -89,18 +89,13 @@ fn call_pane_starts_agy_with_a_clean_environment_and_the_fake_microphone() {
 #[test]
 fn call_tmux_runs_the_pane_in_its_own_server_and_stop_closes_it() {
     use std::io::Read as _;
-    use std::os::unix::fs::PermissionsExt as _;
     use std::time::Duration;
 
     let tmp = tempfile::tempdir().unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let fake = tmp.path().join("agy");
-    let staged = tmp.path().join("agy.tmp");
-    std::fs::write(&staged, format!("#!/bin/bash\n{{ pwd; printf '%s\\n' \"$@\"; echo ---; env; }} > /dev/tcp/127.0.0.1/{port}\nexec cat\n")).unwrap();
-    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // Renomeado depois de fechado: o exec de arquivo aberto para escrita dá ETXTBSY.
-    std::fs::rename(&staged, &fake).unwrap();
+    hangar_core::terminal_process::write_test_executable(&fake, format!("#!/bin/bash\n{{ pwd; printf '%s\\n' \"$@\"; echo ---; env; }} > /dev/tcp/127.0.0.1/{port}\nexec cat\n"));
     let dir = tmp.path().join("ligacao");
     std::fs::create_dir(&dir).unwrap();
 
@@ -148,18 +143,14 @@ fn gone(pid: u32) -> bool {
 #[test]
 fn call_stop_ends_an_agy_that_ignores_the_hangup() {
     use std::io::Read as _;
-    use std::os::unix::fs::PermissionsExt as _;
     use std::time::Duration;
 
     let tmp = tempfile::tempdir().unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let fake = tmp.path().join("agy");
-    let staged = tmp.path().join("agy.tmp");
     // Sem ler o terminal: o fim do pane não o derruba, só o sinal.
-    std::fs::write(&staged, format!("#!/bin/bash\ntrap '' HUP TERM\necho $$ > /dev/tcp/127.0.0.1/{port}\nexec tail -f /dev/null\n")).unwrap();
-    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::rename(&staged, &fake).unwrap();
+    hangar_core::terminal_process::write_test_executable(&fake, format!("#!/bin/bash\ntrap '' HUP TERM\necho $$ > /dev/tcp/127.0.0.1/{port}\nexec tail -f /dev/null\n"));
     let dir = tmp.path().join("ligacao");
     std::fs::create_dir(&dir).unwrap();
 

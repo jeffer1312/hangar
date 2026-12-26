@@ -64,8 +64,7 @@ pub(crate) async fn until(what: &str, mut done: impl FnMut() -> bool) {
 #[cfg(unix)]
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::write_executable(&path, format!("#!/bin/sh\n{body}\n"));
     path
 }
 
@@ -1037,7 +1036,8 @@ async fn the_old_frpc_stops_and_leaves_the_disk_on_start() {
     wait_exe_ready(child.0.as_ref().unwrap().id(), &old).await;
     let supervisor = alone(dir);
     supervisor.start(&linked()).await.unwrap();
-    assert!(child.0.as_mut().unwrap().try_wait().unwrap().is_some(), "o frpc antigo segue de pé");
+    // O sinal já foi; o fim do processo só aparece para o pai um instante depois.
+    until("o frpc antigo segue de pé", || child.0.as_mut().unwrap().try_wait().unwrap().is_some()).await;
     for gone in [old.clone(), dir.join("frpc.toml"), dir.join("frpc.pid"), dir.join("bin/0.71.0")] {
         assert!(!gone.exists(), "{}", gone.display());
     }

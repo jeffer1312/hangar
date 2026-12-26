@@ -39,9 +39,7 @@ rl.on('line', text => {
 "#;
 
 fn executable(path: &Path, source: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, source).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_executable(path, source);
 }
 
 fn now() -> f64 {

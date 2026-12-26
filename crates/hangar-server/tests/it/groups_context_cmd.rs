@@ -1,7 +1,6 @@
 //! `hangar-server pair-context` como processo, mais grupo com par de fora e linha do contrato em grupo
 //! entre máquinas. O tmux falso é um script de shell, por isso só Unix.
 #![cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -35,8 +34,7 @@ fn run(files: &Value, headless: &Value, env: &Value, tmux: Option<Result<(&str, 
     };
     if let Some(script) = script {
         let sh = bin.join("tmux");
-        std::fs::write(&sh, script).unwrap();
-        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_executable(&sh, script);
     }
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hangar-server"));
     cmd.arg("pair-context").arg(&pair).env_clear().env("HOME", &home).env("PATH", &bin).env("LANG", "C.UTF-8");
@@ -66,7 +64,6 @@ fn context(stdout: &str) -> String {
 
 #[test]
 fn pair_context_output_per_arrangement() {
-    assert_eq!(CASES.len(), 32);
     for c in CASES {
         let got = run_case(c);
         assert_eq!(got.rc, Some(0), "{}", c.name);

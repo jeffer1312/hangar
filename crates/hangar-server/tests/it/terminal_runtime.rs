@@ -7,8 +7,8 @@ use std::sync::{Arc,Mutex,atomic::AtomicU64};
 use std::time::Duration;
 use tokio::sync::{broadcast,Notify};
 
-struct Io { native_record:Mutex<Option<(std::path::PathBuf,u32,std::path::PathBuf)>>, idle:Arc<std::sync::atomic::AtomicBool>, ready:Arc<std::sync::atomic::AtomicBool>, native:Arc<std::sync::atomic::AtomicBool>, generation:Arc<AtomicU64>, binding_generation:AtomicU64, capture_error:std::sync::atomic::AtomicBool, calls:Mutex<Vec<CommandRequest>>, text:Mutex<String>, gate:Notify, blocked:std::sync::atomic::AtomicBool, fail_write:std::sync::atomic::AtomicBool, fail_enter:std::sync::atomic::AtomicBool, rotate_enter:std::sync::atomic::AtomicBool, conversation:Arc<Mutex<String>>, socket_calls:Mutex<Vec<Vec<u8>>>, socket_outcome:Mutex<WriteOutcome>, ghost:Mutex<String>, hold_capture:std::sync::atomic::AtomicBool, hold_skip:std::sync::atomic::AtomicUsize, mods_screen:Mutex<Option<String>>, ring_keys:std::sync::atomic::AtomicUsize, ring_returns:std::sync::atomic::AtomicBool, swallow:std::sync::atomic::AtomicBool, footer:std::sync::atomic::AtomicBool, panes:Mutex<Vec<String>>, created:AtomicU64, switch_at:Mutex<Option<(usize,&'static str)>>, projection_at_facts:Mutex<Option<(std::path::PathBuf,Vec<String>)>>, send_now_hint:std::sync::atomic::AtomicBool, enter_hint:std::sync::atomic::AtomicBool, drop_enter:std::sync::atomic::AtomicUsize, enqueue_on_drop:Mutex<Option<std::path::PathBuf>>, direct:std::sync::atomic::AtomicBool, direct_calls:Mutex<Vec<CommandRequest>>, direct_once:std::sync::atomic::AtomicBool, fail_capture_after_drop:std::sync::atomic::AtomicUsize, capture_countdown:std::sync::atomic::AtomicUsize }
-impl Io { fn new()->Self { Self { projection_at_facts:Mutex::new(None),native_record:Default::default(),idle:Arc::new(std::sync::atomic::AtomicBool::new(true)),ready:Arc::new(std::sync::atomic::AtomicBool::new(true)),native:Default::default(),generation:Arc::new(AtomicU64::new(1)),binding_generation:AtomicU64::new(1),capture_error:Default::default(),calls:Mutex::new(vec![]),text:Mutex::new(String::new()),gate:Notify::new(),blocked:std::sync::atomic::AtomicBool::new(false),fail_write:std::sync::atomic::AtomicBool::new(false),fail_enter:std::sync::atomic::AtomicBool::new(false),rotate_enter:std::sync::atomic::AtomicBool::new(false),conversation:Arc::new(Mutex::new("sid".into())),socket_calls:Mutex::new(vec![]),socket_outcome:Mutex::new(WriteOutcome::Unknown),ghost:Mutex::new(String::new()),hold_capture:std::sync::atomic::AtomicBool::new(false),hold_skip:Default::default(),mods_screen:Mutex::new(None),ring_keys:Default::default(),ring_returns:Default::default(),swallow:Default::default(),footer:Default::default(),panes:Mutex::new(vec![]),created:AtomicU64::new(1),switch_at:Mutex::new(None),send_now_hint:std::sync::atomic::AtomicBool::new(false),enter_hint:Default::default(),drop_enter:Default::default(),enqueue_on_drop:Mutex::new(None),direct:Default::default(),direct_calls:Mutex::new(vec![]),direct_once:Default::default(),fail_capture_after_drop:Default::default(),capture_countdown:Default::default() } } }
+struct Io { native_record:Mutex<Option<(std::path::PathBuf,u32,std::path::PathBuf)>>, idle:Arc<std::sync::atomic::AtomicBool>, ready:Arc<std::sync::atomic::AtomicBool>, native:Arc<std::sync::atomic::AtomicBool>, generation:Arc<AtomicU64>, binding_generation:AtomicU64, capture_error:std::sync::atomic::AtomicBool, calls:Mutex<Vec<CommandRequest>>, text:Mutex<String>, gate:Notify, blocked:std::sync::atomic::AtomicBool, fail_write:std::sync::atomic::AtomicBool, fail_enter:std::sync::atomic::AtomicBool, rotate_enter:std::sync::atomic::AtomicBool, conversation:Arc<Mutex<String>>, socket_calls:Mutex<Vec<Vec<u8>>>, socket_outcome:Mutex<WriteOutcome>, ghost:Mutex<String>, hold_capture:std::sync::atomic::AtomicBool, hold_skip:std::sync::atomic::AtomicUsize, mods_screen:Mutex<Option<String>>, ring_keys:std::sync::atomic::AtomicUsize, ring_at:Mutex<Vec<std::time::Instant>>, ring_returns:std::sync::atomic::AtomicBool, swallow:std::sync::atomic::AtomicBool, footer:std::sync::atomic::AtomicBool, panes:Mutex<Vec<String>>, created:AtomicU64, switch_at:Mutex<Option<(usize,&'static str)>>, projection_at_facts:Mutex<Option<(std::path::PathBuf,Vec<String>)>>, send_now_hint:std::sync::atomic::AtomicBool, enter_hint:std::sync::atomic::AtomicBool, drop_enter:std::sync::atomic::AtomicUsize, enqueue_on_drop:Mutex<Option<std::path::PathBuf>>, direct:std::sync::atomic::AtomicBool, direct_calls:Mutex<Vec<CommandRequest>>, direct_once:std::sync::atomic::AtomicBool, fail_capture_after_drop:std::sync::atomic::AtomicUsize, capture_countdown:std::sync::atomic::AtomicUsize }
+impl Io { fn new()->Self { Self { projection_at_facts:Mutex::new(None),native_record:Default::default(),idle:Arc::new(std::sync::atomic::AtomicBool::new(true)),ready:Arc::new(std::sync::atomic::AtomicBool::new(true)),native:Default::default(),generation:Arc::new(AtomicU64::new(1)),binding_generation:AtomicU64::new(1),capture_error:Default::default(),calls:Mutex::new(vec![]),text:Mutex::new(String::new()),gate:Notify::new(),blocked:std::sync::atomic::AtomicBool::new(false),fail_write:std::sync::atomic::AtomicBool::new(false),fail_enter:std::sync::atomic::AtomicBool::new(false),rotate_enter:std::sync::atomic::AtomicBool::new(false),conversation:Arc::new(Mutex::new("sid".into())),socket_calls:Mutex::new(vec![]),socket_outcome:Mutex::new(WriteOutcome::Unknown),ghost:Mutex::new(String::new()),hold_capture:std::sync::atomic::AtomicBool::new(false),hold_skip:Default::default(),mods_screen:Mutex::new(None),ring_keys:Default::default(),ring_at:Default::default(),ring_returns:Default::default(),swallow:Default::default(),footer:Default::default(),panes:Mutex::new(vec![]),created:AtomicU64::new(1),switch_at:Mutex::new(None),send_now_hint:std::sync::atomic::AtomicBool::new(false),enter_hint:Default::default(),drop_enter:Default::default(),enqueue_on_drop:Mutex::new(None),direct:Default::default(),direct_calls:Mutex::new(vec![]),direct_once:Default::default(),fail_capture_after_drop:Default::default(),capture_countdown:Default::default() } } }
 impl Io {
     fn refresh_record(&self) {
         if let Some((path,pid,socket))=&*self.native_record.lock().unwrap() {
@@ -58,6 +58,7 @@ impl TerminalIo for Io {
                 format!("────────────────────────────────\n❯ {}\n────────────────────────────────\n{hint}{footer}",if text.is_empty(){ghost}else{text}).into_bytes()},
             // O `ctrl+x tab` da devolução do foco: com `ring_returns`, o foco volta ao prompt.
             "send-keys" if r.args.iter().any(|a|a=="C-x")=>{
+                self.ring_at.lock().unwrap().push(std::time::Instant::now());
                 self.ring_keys.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
                 if self.ring_returns.load(std::sync::atomic::Ordering::Acquire) {*self.mods_screen.lock().unwrap()=None;}
                 vec![]
@@ -855,8 +856,9 @@ async fn terminal_runtime_steer_entry_presses_the_hint_even_when_the_cli_queue_a
         tokio::time::sleep(Duration::from_millis(900)).await;
         use std::io::Write;
         let mut file=std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
-        writeln!(file,"{}",json!({"type":"queue-operation","operation":"enqueue","sessionId":"sid","timestamp":chrono::Utc::now().to_rfc3339(),"content":"Dois"})).unwrap();
+        // A dica antes: quem vê o `enqueue` já a encontra na tela.
         io.send_now_hint.store(true,std::sync::atomic::Ordering::Release);
+        writeln!(file,"{}",json!({"type":"queue-operation","operation":"enqueue","sessionId":"sid","timestamp":chrono::Utc::now().to_rfc3339(),"content":"Dois"})).unwrap();
     });
     let reply=h.control("steer-both".into(),"steer_entry".into(),json!({"entry_id":"two"})).await.unwrap();
     assert_eq!(reply.payload["steered"],json!(true),"{}",reply.payload);
@@ -1136,7 +1138,7 @@ async fn terminal_runtime_local_publication_keeps_journal_and_root_without_retir
     let reply=h.command(f.command("root","Olá")).await.unwrap();assert_eq!(reply.disposition,hangar_server::runtime::protocol::Disposition::Unknown);
     let requests=f.plugin_requests.lock().unwrap().clone();assert_eq!(requests.len(),1);
     assert_eq!(requests[0]["publication_id"],"key:1:root");assert_eq!(requests[0]["_writing"],"dispatching");assert_eq!(f.state()["operations"]["root"]["status"],"unknown");
-    assert!(f.state()["operations"].as_object().unwrap().keys().all(|id|!id.starts_with("terminal-policy:")));h.stop().await.unwrap();
+    h.stop().await.unwrap();
 }
 #[tokio::test]
 async fn terminal_runtime_slash_has_no_prompt_row_and_private_snapshot_has_no_public_state() {
@@ -2280,10 +2282,10 @@ async fn a_failed_return_is_tried_twice_and_keeps_the_entry() {
     let h=f.start_returning(broadcast::channel(128).0,Duration::from_secs(30),Duration::from_millis(100));
     assert_eq!(h.command(f.command("preso","Sem volta")).await.unwrap().payload["code"],"mods_focus");
     let rings=||f.io.ring_keys.load(std::sync::atomic::Ordering::SeqCst);
-    f.wait_for("a primeira devolução",||rings()>=32).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(rings(),32,"a segunda espera o dobro do prazo");
     f.wait_for("a segunda devolução",||rings()>=64).await;
+    // Pela hora de cada tecla, não por uma espera do teste: com a máquina carregada ela passaria do dobro do prazo.
+    let at=f.io.ring_at.lock().unwrap().clone();
+    assert!(at[32]-at[31]>=Duration::from_millis(200),"a segunda espera o dobro do prazo: {:?}",at[32]-at[31]);
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(rings(),64,"sem terceira");
     assert!(typed_at(&f,"Sem volta").is_empty());

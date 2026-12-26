@@ -382,13 +382,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn dev_mode_fetch_rust_runs_the_native_executor_from_the_checkout_root() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let checkout = dir.path().join("che ck'out");
         let binary = checkout.join("bin/hangar-server");
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-        std::fs::write(&binary, "#!/bin/sh\necho \"$PWD $*\" > \"$0.ran\"\n").unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_test_executable(&binary, "#!/bin/sh\necho \"$PWD $*\" > \"$0.ran\"\n");
         let runner = Arc::new(super::super::ShellRunner { timeout: Duration::from_secs(20) });
         // Sem `backend/`: o executor roda na raiz do checkout.
         assert_eq!(fetch_rust_with_binary(runner, &checkout, &binary).await, None);

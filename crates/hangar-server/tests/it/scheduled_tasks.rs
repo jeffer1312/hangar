@@ -189,14 +189,12 @@ async fn scheduled_routes_owner_contract_revision_and_pause() {
 #[cfg(unix)]
 #[tokio::test]
 async fn scheduled_routes_store_claude_instead_of_the_last_used_agent() {
-    use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::start().await;
     let home = fixture._home.path();
     std::fs::create_dir_all(home.join("bin")).unwrap();
     for name in ["claude", "opencode"] {
         let program = home.join("bin").join(name);
-        std::fs::write(&program, "#!/bin/sh\nexit 1\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_executable(&program, "#!/bin/sh\nexit 1\n");
     }
     std::fs::create_dir_all(home.join(".claude")).unwrap();
     std::fs::write(home.join(".claude/runtime-config.json"), r#"{"last_session_provider":"opencode"}"#).unwrap();

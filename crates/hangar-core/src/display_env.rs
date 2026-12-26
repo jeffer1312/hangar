@@ -314,12 +314,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn systemctl_runs_with_null_stdin() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let record = dir.path().join("stdin");
         let fake = dir.path().join("systemctl");
-        std::fs::write(&fake, format!("#!/bin/sh\nreadlink /proc/self/fd/0 > '{}'\necho DISPLAY=:7\n", record.display())).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::terminal_process::write_test_executable(&fake, format!("#!/bin/sh\nreadlink /proc/self/fd/0 > '{}'\necho DISPLAY=:7\n", record.display()));
         let out = systemd_environment_from(fake.to_str().unwrap()).unwrap();
         assert_eq!(out, "DISPLAY=:7\n");
         assert_eq!(std::fs::read_to_string(&record).unwrap().trim(), "/dev/null");

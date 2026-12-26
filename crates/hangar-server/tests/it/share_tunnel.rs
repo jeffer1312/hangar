@@ -217,11 +217,9 @@ async fn real_tailscale_does_not_inherit_private_env() {
         assert!(!out.stdout.contains("CP_AUTH_TOKEN="), "token vazou");
         return;
     }
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("tailscale");
-    std::fs::write(&script, "#!/bin/sh\nenv\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_executable(&script, "#!/bin/sh\nenv\n");
     let path = format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap_or_default());
     let name = crate::exact_name(module_path!(), "real_tailscale_does_not_inherit_private_env");
     let output = std::process::Command::new(std::env::current_exe().unwrap())
