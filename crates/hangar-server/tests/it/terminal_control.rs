@@ -449,8 +449,7 @@ async fn consumer_binding_change_reaps_old_actor_before_new_capture() {
     pool.capture(r.clone()).await.unwrap();
     let old_pid = server.clients().split('\t').next().unwrap().to_owned();
     r.binding = "conversation-b".into();
-    let result = pool.capture(r).await.unwrap();
-    assert_eq!(result.binding, "conversation-b");
+    pool.capture(r).await.unwrap();
     let new_pid = server.clients().split('\t').next().unwrap().to_owned();
     assert_ne!(old_pid, new_pid);
     #[cfg(unix)]

@@ -96,6 +96,7 @@ fn memory_first_prompt_takes_long_and_multiline_requests() {
 fn memory_first_prompt_local_chooses_evidence_and_revalidates_revisions() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
+    let root = tempfile::tempdir().unwrap();
     let note = store
         .save(Draft {
             title: "Retenção de comprovantes".into(),
@@ -108,9 +109,9 @@ fn memory_first_prompt_local_chooses_evidence_and_revalidates_revisions() {
     let hits = select(&store, &query, None).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].id, note.id);
-    let body = shown(&store, dir.path(), &hits, "claude", &[]);
+    let body = shown(&store, root.path(), &hits, "claude", &[]);
     assert!(body.contains("Arquivar lotes") && body.contains(&note.id));
-    let repeated = shown(&store, dir.path(), &hits, "claude", &[(note.id.clone(), note.revision)]);
+    let repeated = shown(&store, root.path(), &hits, "claude", &[(note.id.clone(), note.revision)]);
     assert!(repeated.contains("memory_read") && !repeated.contains("Arquivar"));
     assert!(
         select(&store, &useful("comprovantes LIV-498").unwrap(), None)
@@ -126,12 +127,12 @@ fn memory_first_prompt_local_chooses_evidence_and_revalidates_revisions() {
     // Com a chave no pedido, citar só o nome técnico não basta.
     assert_eq!(select(&store, &useful("campo_um").unwrap(), None).unwrap().len(), 1);
     assert!(select(&store, &useful("campo_um LIV-998").unwrap(), None).unwrap().is_empty());
-    let refs = shown(&store, dir.path(), &hits, "codex", &[]);
+    let refs = shown(&store, root.path(), &hits, "codex", &[]);
     assert!(refs.contains("memory_read") && refs.contains(&note.id) && !refs.contains("Arquivar"));
     // O Codex também recebe a abertura: a referência que ela já mostrou não se repete.
-    assert!(shown(&store, dir.path(), &hits, "codex", &[(note.id.clone(), note.revision)]).is_empty());
+    assert!(shown(&store, root.path(), &hits, "codex", &[(note.id.clone(), note.revision)]).is_empty());
     assert!(
-        shown(&store, dir.path(), &hits, "pi", &[])
+        shown(&store, root.path(), &hits, "pi", &[])
             .contains("hangar-send --memory read")
     );
     assert!(
@@ -152,9 +153,9 @@ fn memory_first_prompt_local_chooses_evidence_and_revalidates_revisions() {
             ..Default::default()
         })
         .unwrap();
-    assert!(shown(&store, dir.path(), &hits, "claude", &[]).is_empty());
+    assert!(shown(&store, root.path(), &hits, "claude", &[]).is_empty());
     store.delete(&note.id, 2).unwrap();
-    assert!(shown(&store, dir.path(), &hits, "claude", &[]).is_empty());
+    assert!(shown(&store, root.path(), &hits, "claude", &[]).is_empty());
 }
 
 #[test]
