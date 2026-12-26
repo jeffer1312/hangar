@@ -281,6 +281,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   dividem os executáveis de integração (`scripts/rust-pr-tests.py integration`), e cada um compila e roda os
   seus; `[[test]]` novo entra sozinho na divisão. Evidência em
   [Integração do servidor compilada em cada parte](#integração-do-servidor-compilada-em-cada-parte-25122026).
+  No Linux o CI roda 8 testes do servidor ao mesmo tempo (`RUST_TEST_THREADS`), e o Vitest do core e do Expo deixa as
+  mensagens compiladas do Paraglide por conta do Node (`server.deps.external`): teste novo aguenta outros em volta e não
+  depende de porta repetida, socket ou trava soltos no mesmo instante. Evidência em
+  [Oito testes ao mesmo tempo e mensagens fora do Vitest](#oito-testes-ao-mesmo-tempo-e-mensagens-fora-do-vitest-26122026).
   As suítes inteiras do servidor (Linux e
   Windows) e do Expo rodam no push da main e do canal. Mudança no próprio Portão também exercita
   na `beta` os jobs usados pelo PR. Evidência em
@@ -2129,6 +2133,34 @@ O Windows segue com o sccache direto: o Cargo não executa script de shell como 
 intermediário não executar ou perder variáveis, o script avisa e usa o sccache direto. A primeira execução da
 `main` depois do merge recompila tudo uma vez, e só depois dela o PR passa a acertar. A taxa no CI ainda não foi
 medida.
+
+## Oito testes ao mesmo tempo e mensagens fora do Vitest (26/12/2026)
+
+Dez rodadas de cada parte no `ubuntu-latest` de 4 núcleos, só a execução, sem compilar. Antes: `main` em 4237e2365 (run
+51925767042). Depois: runs 51934854564, 51937774847 e 51943601688.
+
+| Parte | Antes | Depois |
+|---|---|---|
+| `it` | 235 s | 107 s |
+| `it_domain` | 163 s | 85 s |
+| `it_surface` | 85 s | 95 s |
+| Unidade do servidor | 37 s | 24 s |
+| Outros crates | 236 s | 195 s |
+| Expo, fatias 1 e 2 | 278 e 258 s | 122 e 75 s |
+| `@hangar/core` | 112 s | 24 s |
+
+- **Threads.** O teste do servidor quase sempre espera um processo ou a rede. Com 16 o ganho sobre 8 foi pequeno (130 s
+  contra 155 s no `it`). Windows e macOS seguem no padrão: não foram medidos.
+- **Divisão.** Os testes do navegador remoto foram do `it`, o mais longo, para o `it_surface`, o mais curto.
+- **Mensagens.** O Vitest reescrevia e avaliava os 20 MB compilados pelo Paraglide a cada arquivo de teste.
+- **Avisos de terceiros.** A conferência levava 1,7 min dentro do job `native` (4,9 min) sem depender da compilação; virou
+  o job `native-notices`, que o `merge-gate` também exige.
+- **O que as 8 threads revelaram.** Entre o `fork` e o `exec`, o processo que um teste abre herda os arquivos dos outros:
+  script recém-gravado dá ETXTBSY, socket e trava fechados seguem ocupados. Script de teste sai por
+  `write_test_executable`/`write_executable`; o resto espera o recurso ou não depende de ele estar solto. Cache por
+  endereço também misturava testes, porque a porta se repete.
+- **Um teste segurava os outros crates por 46 s**: o pid 101 do cenário existia no runner, e o fechamento esperava aquele
+  processo sair.
 
 ## Integração do servidor compilada em cada parte (25/12/2026)
 
