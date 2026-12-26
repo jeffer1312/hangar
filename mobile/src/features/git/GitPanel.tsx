@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, FlatList, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { basename, checkoutBranch, commitFiles, discardFile, getBranches, getChangedFiles, getCommitDiff, getFileDiff, getGitLog, getSessions, gitAction, gitCreateBranch, gitPush, relativeTime, type BranchInfo, type ChangedFile, type GitCommit, type Server, type SessionInfo } from '@hangar/core';
 import { Icon, type IconName } from '../../ui/Icon';
-import { AnchoredPanel } from '../../ui/AnchoredPanel';
 import { MultilineInput } from '../../ui/MultilineInput';
 import { SegmentedPill } from '../../ui/SegmentedPill';
 import { haptic } from '../../ui/haptics';
@@ -146,8 +145,26 @@ function GitHistory({ server, name, revision }: { server: Server; name: string; 
   </View>;
 }
 
+type MenuItem = { label: string; icon: IconName; disabled: boolean; run: () => void };
+// Dentro do painel, e não num Modal preso ao botão: na folha do iPhone a posição medida é a da folha, não a da janela.
+function GitMenuCard({ items, onClose }: { items: MenuItem[]; onClose: () => void }) {
+  useEffect(() => {
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { onClose(); return true; });
+    return () => back.remove();
+  }, [onClose]);
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel={m.native_close()} onPress={onClose} style={styles.menuBackdrop} />
+    <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={styles.menuCard}>
+      {items.map((item) => <Pressable key={item.icon} accessibilityRole="button" accessibilityLabel={item.label} accessibilityState={{ disabled: item.disabled }} disabled={item.disabled}
+        onPress={() => { onClose(); item.run(); }} style={({ pressed }) => [styles.menuRow, pressed && styles.pressed, item.disabled && styles.disabled]}>
+        <Icon name={item.icon} size={18} /><Text style={styles.text}>{item.label}</Text>
+      </Pressable>)}
+    </View>
+  </>;
+}
+
 type GitTab = 'changes' | 'history' | 'branches';
-type GitMenu = { open: boolean; anchor: View | null; onClose: () => void };
+type GitMenu = { open: boolean; onClose: () => void };
 export function GitPanel({ server, name, initialTab = 'changes', menu }: { server: Server; name: string; initialTab?: GitTab; menu?: GitMenu }) {
   const deadline = useDeadline();
   const { theme } = useUnistyles();
@@ -294,20 +311,14 @@ export function GitPanel({ server, name, initialTab = 'changes', menu }: { serve
   const locals = branches?.branches.filter(matches).sort((a, b) => Number(b === branches.current) - Number(a === branches.current)) ?? [];
   const creatable = !!typed && !branches?.branches.includes(typed) && !branches?.remotes?.includes(typed);
   const everyPicked = !!repo && selectedPaths.length === repo.files.length;
-  const menuItems: { label: string; icon: IconName; disabled: boolean; run: () => void }[] = [
+  const menuItems: MenuItem[] = [
     { label: m.mobile_git_fetch(), icon: 'CloudDownload', disabled: unavailable, run: () => sync('fetch') },
     { label: m.mobile_git_pull(), icon: 'ArrowDown', disabled: unavailable, run: () => sync('pull') },
     { label: m.mobile_git_status(), icon: 'Info', disabled: unavailable, run: () => sync('status') },
     { label: m.native_git_reload(), icon: 'RefreshCw', disabled: busy, run: () => { void reload(); } },
   ];
   return <View style={styles.panel}>
-    {menu ? <AnchoredPanel open={menu.open} anchor={menu.anchor} placement="below" onClose={menu.onClose} label={m.navbar_mais_acoes()} closeLabel={m.native_close()} radius={16} padding={6}>
-      {menuItems.map((item) => <Pressable key={item.icon} accessibilityRole="button" accessibilityLabel={item.label} accessibilityState={{ disabled: item.disabled }} disabled={item.disabled}
-        onPress={() => { menu.onClose(); item.run(); }} style={({ pressed }) => [styles.menuRow, pressed && styles.pressed, item.disabled && styles.disabled]}>
-        <Icon name={item.icon} size={18} /><Text style={styles.text}>{item.label}</Text>
-      </Pressable>)}
-    </AnchoredPanel> : null}
-    {repo ? <BranchCard branch={repo.branches.current} ahead={repo.ahead} behind={repo.behind} counted={!repo.countersError} busy={busy || loading} disabled={unavailable}
+    {repo ? <BranchCard branch={repo.branches.current} ahead={repo.ahead} behind={repo.behind} busy={busy || loading} disabled={unavailable}
       onBranches={() => pickTab('branches')} onPull={() => sync('pull')} onSend={send} onFetch={() => sync('fetch')} /> : null}
     {repo?.countersError && !readError ? <Text selectable accessibilityRole="alert" style={styles.meta}>{m.mobile_git_counters_error({ error: repo.countersError.message })}</Text> : null}
     <SegmentedPill role="tab" tone="neutral" onPick={(id) => pickTab(id as GitTab)} items={[
@@ -411,6 +422,7 @@ export function GitPanel({ server, name, initialTab = 'changes', menu }: { serve
         </View>
       </View>
     </> : null}
+    {menu?.open ? <GitMenuCard items={menuItems} onClose={menu.onClose} /> : null}
   </View>;
 }
 
@@ -428,6 +440,8 @@ const styles = StyleSheet.create((theme) => ({
   input: { minHeight: 44, paddingHorizontal: theme.base.space[4], borderRadius: theme.base.radius.lg, borderCurve: 'continuous', backgroundColor: theme.tokens.fillSubtle },
   bar: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.base.space[2] },
   pickBar: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingLeft: theme.base.space[2] },
+  menuBackdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
+  menuCard: { position: 'absolute', top: 0, right: theme.base.space[3], minWidth: 220, maxWidth: '90%', padding: theme.base.space[1], borderRadius: theme.base.radius.lg, borderCurve: 'continuous', borderWidth: 1, borderColor: theme.tokens.border.default, backgroundColor: theme.tokens.bg.elevated, boxShadow: '0 8px 28px rgba(0,0,0,0.3)' },
   menuRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.md, borderCurve: 'continuous' },
   commitContent: { paddingHorizontal: theme.base.space[3] },
   commitRow: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[2] },

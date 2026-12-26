@@ -6,16 +6,15 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = {
   branch: string | null; ahead: number | null; behind: number | null;
-  // Falso quando a contagem falhou: sem os números, as duas ações ficam à mão.
-  counted?: boolean;
   busy: boolean; disabled: boolean;
   onBranches: () => void; onPull: () => void; onSend: () => void; onFetch: () => void;
 };
 
-export function BranchCard({ branch, ahead, behind, counted = true, busy, disabled, onBranches, onPull, onSend, onFetch }: Props) {
+export function BranchCard({ branch, ahead, behind, busy, disabled, onBranches, onPull, onSend, onFetch }: Props) {
   const { theme } = useUnistyles();
-  const absent = counted && ahead === null && behind === null;
-  const even = counted && !absent && !ahead && !behind;
+  // Nulo é não saber comparar (sem par no remoto, contagem que falhou): as duas ações ficam à mão, sem afirmar nada.
+  const counted = ahead !== null && behind !== null;
+  const even = ahead === 0 && behind === 0;
   // Fora de uma branch o servidor manda "HEAD", e não há o que enviar nem trazer.
   const detached = !branch || branch === 'HEAD';
   const name = detached ? m.ctx_sem_branch() : branch;
@@ -28,10 +27,10 @@ export function BranchCard({ branch, ahead, behind, counted = true, busy, disabl
       </View>
       {busy ? <ActivityIndicator size="small" color={theme.tokens.text.muted} /> : <Icon name="ChevronRight" size={18} color={theme.tokens.text.muted} />}
     </Pressable>
-    {detached ? null : even || absent ? <View style={styles.state}>
-      <Icon name={even ? 'CircleCheck' : 'ArrowUp'} size={16} color={even ? theme.tokens.status.success : theme.tokens.text.muted} />
-      <Text style={styles.stateText}>{even ? m.mobile_git_even() : m.mobile_git_absent()}</Text>
-      {even ? <LinkButton label={m.mobile_git_fetch()} disabled={disabled} onPress={onFetch} /> : <LinkButton label={m.mobile_git_send()} disabled={disabled} onPress={onSend} />}
+    {detached ? null : even ? <View style={styles.state}>
+      <Icon name="CircleCheck" size={16} color={theme.tokens.status.success} />
+      <Text style={styles.stateText}>{m.mobile_git_even()}</Text>
+      <LinkButton label={m.mobile_git_fetch()} disabled={disabled} onPress={onFetch} />
     </View> : <View style={styles.sync}>
       {behind || !counted ? <SolidButton grow icon="ArrowDown" label={behind ? m.mobile_git_pull_n({ n: behind }) : m.mobile_git_pull()} disabled={disabled} onPress={onPull} /> : null}
       {ahead || !counted ? <SolidButton grow primary icon="ArrowUp" label={ahead ? m.mobile_git_send_n({ n: ahead }) : m.mobile_git_send()} disabled={disabled} onPress={onSend} /> : null}

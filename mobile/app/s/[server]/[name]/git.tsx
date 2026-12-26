@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, Text, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
@@ -32,13 +32,13 @@ export default function GitRoute() {
   const back = useCallback(() => router.replace(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}` as never), [router, serverId, name]);
   const canGoBack = router.canGoBack();
   const title = m.sessao_git();
-  const more = useRef<View>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const available = ready && !refused && !!server && !!name;
   const menuInk = theme.tokens.text.secondary;
-  const moreButton = useCallback(() => available ? <Pressable ref={more} accessibilityRole="button" accessibilityLabel={m.navbar_mais_acoes()} onPress={() => setMenuOpen(true)} style={styles.close}>
+  const moreButton = useCallback(() => available ? <Pressable accessibilityRole="button" accessibilityLabel={m.navbar_mais_acoes()} onPress={() => setMenuOpen((open) => !open)} style={styles.close}>
     <Icon name="Ellipsis" size={20} color={menuInk} />
   </Pressable> : null, [available, menuInk]);
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
   const backgroundColor = theme.tokens.bg.base;
   const localHeader = Platform.OS === 'ios';
   const headerOptions = useMemo(() => ({
@@ -67,7 +67,7 @@ export default function GitRoute() {
         {!ready ? <View style={styles.center}><ActivityIndicator color={theme.tokens.text.muted} /><Text style={styles.text}>{m.native_git_loading()}</Text></View>
           : refused || !server || !name ? <Text selectable accessibilityRole="alert" style={styles.error}>{m.chat_servidor_removido()}</Text>
           : <GitPanel key={`${serverId}:${name}:${baseUrl}:${token}`} server={server} name={name} initialTab={params.tab === 'branches' ? 'branches' : 'changes'}
-            menu={{ open: menuOpen, anchor: more.current, onClose: () => setMenuOpen(false) }} />}
+            menu={{ open: menuOpen, onClose: closeMenu }} />}
       </View>
     </KeyboardAvoidingView>
   </View>;

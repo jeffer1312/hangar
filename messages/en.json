@@ -10510,7 +10510,6 @@
   "mobile_git_sent": "Commits pushed.",
   "mobile_git_send_failed": "Committed, but the push failed.",
   "mobile_git_even": "Up to date with the remote",
-  "mobile_git_absent": "No comparison with the remote",
   "mobile_git_picked": "{n} of {total} go in the commit",
   "mobile_git_select_all": "Select all",
   "mobile_git_select_none": "Clear selection",

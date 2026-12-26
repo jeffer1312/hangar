@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import React, { act, createElement, useEffect } from 'react';
+import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, configureLocale, localeAtual, type ChangedFile, type GitCommit, type SessionInfo } from '@hangar/core';
@@ -23,16 +23,11 @@ vi.mock('expo-haptics', async (original) => ({ ...await original<typeof import('
 vi.mock('react-native-safe-area-context', async (original) => ({ ...await original<typeof import('react-native-safe-area-context')>(), useSafeAreaInsets: () => ({ top: 20, bottom: 24, left: 0, right: 0 }) }));
 vi.mock('react-native-keyboard-controller', async () => {
   const { View } = await import('react-native');
-  return { useReanimatedKeyboardAnimation: () => ({ height: { value: 0 } }), KeyboardAvoidingView: ({ automaticOffset, behavior, style, ...props }: any) => createElement(View, { ...props, style: [style, { paddingBottom: 0 }], 'data-keyboard': behavior, 'data-automatic-offset': !!automaticOffset }) };
+  return { KeyboardAvoidingView: ({ automaticOffset, behavior, style, ...props }: any) => createElement(View, { ...props, style: [style, { paddingBottom: 0 }], 'data-keyboard': behavior, 'data-automatic-offset': !!automaticOffset }) };
 });
 vi.mock('react-native', async (original) => {
   const actual = await original<typeof import('react-native')>();
-  return { ...actual, Alert: { alert: boundary.alert },
-    View: ({ onLayout, ...props }: any) => {
-      useEffect(() => { onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }); }, []);
-      return createElement(actual.View, props);
-    },
-    ScrollView: ({ nestedScrollEnabled, contentContainerStyle, ...props }: any) => createElement(actual.ScrollView, { ...props, 'data-scroll': true, 'data-content-padding-horizontal': contentContainerStyle?.paddingHorizontal }),
+  return { ...actual, Alert: { alert: boundary.alert },    ScrollView: ({ nestedScrollEnabled, contentContainerStyle, ...props }: any) => createElement(actual.ScrollView, { ...props, 'data-scroll': true, 'data-content-padding-horizontal': contentContainerStyle?.paddingHorizontal }),
     Text: ({ selectable, ellipsizeMode, numberOfLines, style, ...props }: any) => {
       const textStyle = Array.isArray(style) ? Object.assign({}, ...style.flat(Infinity).filter(Boolean)) : style;
       return createElement(actual.Text, { ...props, style, 'data-selectable': !!selectable, 'data-lines': numberOfLines, 'data-ellipsis': ellipsizeMode, 'data-padding-horizontal': textStyle?.paddingHorizontal ?? textStyle?.padding });
@@ -90,7 +85,6 @@ beforeEach(() => {
   boundary.params = { server: server.id, name: 'fixture-session' };
   configureApi({ getBaseUrl: () => 'https://wrong-active.test', getToken: () => 'wrong-token', origin: null, onUnauthorized: vi.fn(), createEventSource: vi.fn() });
   vi.stubGlobal('fetch', boundary.fetch);
-  Object.assign(HTMLElement.prototype, { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(300, 20, 44, 44) });
   session = { name: 'fixture-session', cwd: '/fixture/opening', git_cwd: '/fixture/repo-a', jsonl: '/fixture/life-a.jsonl', provider: 'claude', state: 'idle', headless: false };
   files = [changed('a.ts', true), changed('b.ts')];
   branches = { current: 'main', branches: ['main', 'next'], dirty: true };
@@ -123,9 +117,10 @@ it('fora de uma branch, não oferece envio', async () => {
   expect(button(m.mobile_git_send())).toBeUndefined();
 });
 
-it('branch sem par no remoto oferece o primeiro envio', async () => {
+it('sem comparação com o remoto, deixa trazer e enviar sem afirmar nada', async () => {
   counted(null, null); await render();
-  expect(el.textContent).toContain(m.mobile_git_absent());
+  expect(button(m.mobile_git_pull())).toBeTruthy();
+  expect(el.textContent).not.toContain(m.mobile_git_even());
   await click(m.mobile_git_send()); await act(async () => accept()());
   expect(writes().map(([url]) => new URL(String(url)).pathname)).toEqual(['/api/sessions/fixture-session/git/push']);
 });
@@ -151,6 +146,15 @@ it('o cartão da branch leva à lista, com a atual primeiro, e só nome novo ofe
   expect(button(m.native_git_branch_create({ n: 'main' }))).toBeUndefined();
   await fill(m.mobile_git_branch_find(), 'main-2');
   expect(button(m.native_git_branch_create({ n: 'main-2' }))).toBeTruthy();
+});
+
+it('o menu do cabeçalho fecha no toque fora e depois de uma ação', async () => {
+  await render(); await openMenu();
+  expect(button(m.mobile_git_status())).toBeTruthy();
+  await click(m.native_close());
+  expect(button(m.mobile_git_status())).toBeUndefined();
+  await menu(m.mobile_git_status());
+  expect(button(m.mobile_git_status())).toBeUndefined();
 });
 
 describe('iOS Git', () => {
