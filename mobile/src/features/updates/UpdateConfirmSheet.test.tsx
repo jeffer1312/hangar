@@ -50,6 +50,7 @@ vi.mock('./AssistantAnimation', () => ({ AssistantAnimation: () => null }));
 vi.mock('./AgentNumberAnimation', () => ({ AgentNumberAnimation: () => null, AgentCallAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
 vi.mock('./CodexActivityAnimation', () => ({ CodexActivityAnimation: () => null }));
+vi.mock('./ComputerStepsAnimation', () => ({ ComputerStepsAnimation: () => null }));
 vi.mock('./CompactIdleAnimation', () => ({ CompactIdleAnimation: () => null }));
 vi.mock('./CompactLimitAnimation', () => ({ CompactLimitAnimation: () => null }));
 vi.mock('./WorkingOrbAnimation', () => ({ WorkingOrbAnimation: () => null }));

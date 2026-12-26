@@ -1,6 +1,9 @@
 [
   {
     "_justificativas": {
+      "Keyboard": "Nome do ícone da tecla no cartão do Computer Use (mobile/src/chat/tools/ComputerRunView.tsx). É identificador, não texto de tela.",
+      "decidido, sem agir": "Motivo que o MCP do Computer Use devolve: computerUse.ts o reconhece para não tratar como parada. É dado do servidor, nunca vai à tela.",
+      "leitura da tela, sem ações": "Motivo que o MCP do Computer Use devolve: computerUse.ts o reconhece para não tratar como parada. É dado do servidor, nunca vai à tela.",
       "Georgia": "Nome da fonte com serifa do título da folha de ferramenta no iOS (mobile/src/chat/tools/ToolSheetParts.tsx). É nome de fonte, não texto de tela.",
       "Haiku": "Nome do modelo Claude no seletor de modelo do Assistente (AssistantPage.tsx), como Opus e Sonnet. É nome de produto, não texto de tela.",
       "Whisper Large V3 Turbo": "Nome de modelo de transcrição na animação da novidade (TranscriptionModelsAnimation.tsx). É nome de produto, não texto de tela. Vale para 'Cohere Transcribe 2', 'Voxtral Mini Transcribe' e 'Voxtral Mini Transcribe 3.1'",
@@ -226,6 +229,9 @@
   "não voltou sozinha",
   "não pôde ser conferida",
   "Equal",
+  "Keyboard",
+  "decidido, sem agir",
+  "leitura da tela, sem ações",
   "irm https://raw.githubusercontent.com/jeffer1312/hangar/main/bootstrap.ps1 | iex",
   "curl -fsSL https://raw.githubusercontent.com/jeffer1312/hangar/main/bootstrap.sh | bash"
 ]

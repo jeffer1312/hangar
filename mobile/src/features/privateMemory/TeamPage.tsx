@@ -184,7 +184,7 @@ function TeamDetail({ open, run, onAccess, onDone }: {
     && void act({ op: 'withdraw', id: open.decision.id, expected_revision: open.decision.revision }, m.memory_team_withdrawn());
 
   return (
-    <ScrollView contentContainerStyle={styles.sheet} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+    <ScrollView contentContainerStyle={styles.sheet} nestedScrollEnabled keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
       <View style={styles.tags}>
         {open.type === 'draft' ? <Tag text={m.mobile_memory_team_draft_private()} tone="accent" /> : <Tag text={m.mobile_memory_team_published_tag()} tone="ok" />}
       </View>

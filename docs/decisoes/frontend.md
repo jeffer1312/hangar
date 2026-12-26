@@ -123,6 +123,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   recebem a cópia do principal, e as de `CP_CLAUDE_CONFIG_DIRS` ou sem marcador, só o limite. Conta que não recebeu vira
   erro na resposta. Sem limite escolhido vem `context.compact_auto`, e só então a tela diz que o Claude escolhe. O aviso só traz o tamanho (`compacted_tokens`) na compactação automática: a pedida e a da conversa
   parada não têm a ver com o limite. [Motivo](#escolher-o-limite-do-autocompact-24122026).
+- **O Computer Use tem cartão de etapas e linha própria em toda pele**, fora de grupo, dobra, cápsula, pensamento e do
+  resumo que o servidor faz do histórico. Rodando ou parado no meio, o cartão fica aberto; terminado, recolhe numa linha,
+  salvo escolha da pessoa. Sem etapa separada pelo servidor, vale o desenho comum da ferramenta.
+  [Motivo](harnesses.md#progresso-de-mcp-no-claude-sem-terminal) · mock em `desktop-native/mocks/computer-steps/`.
 
 ### Desktop nativo
 
@@ -243,6 +247,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Alvo de toque mínimo 44×44 pt; visual menor ganha `hitSlop`.
   - Voltar e setas são `Icon` (`ChevronLeft`…), nunca caractere (‹ ▸).
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
+  - Lista ou formulário com campo de texto na tela leva `keyboardDismissMode="on-drag"` junto do `keyboardShouldPersistTaps="handled"`, menos
+    a rolagem de dentro do próprio campo, as faixas coladas nele e o terminal. Coberta por outra tela, a lista de sessões solta o foco da busca.
+    [Motivo](#teclado-do-celular-fecha-ao-arrastar-26122026).
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
   - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat, rota em `formSheet` e "Enviar para" (`/share-to`), que fecha
     com X porque a pessoa veio de outro app, usam cabeçalho local.
@@ -366,6 +373,17 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Teclado do celular fecha ao arrastar (26/12/2026)
+
+Print do dono na lista de sessões: com a busca focada, o teclado cobria meia tela e não havia como fechá-lo. Com
+`keyboardShouldPersistTaps="handled"`, tocar numa linha não fecha o teclado, abre a sessão; e quase toda a lista é linha. A conversa, a
+busca e a criação de sessão já fechavam ao arrastar; a lista de sessões e cerca de 30 telas, não.
+
+- **Foco solto quando a lista é coberta.** Abrir uma sessão deixava a busca focada atrás da conversa, e o iPhone pode devolver o teclado
+  na volta. Lido no código, não medido no aparelho. Sai pelo `WorkingMarkPaused`, que já cobre toda saída da lista, e só do campo dela: um
+  `Keyboard.dismiss()` ali fecharia o teclado da tela que abre com o campo em foco.
+- **Sem botão de fechar:** o arrasto resolve sem peça nova na tela.
 
 ## Fontes do sistema aquecidas antes da janela no Linux (26/12/2026)
 

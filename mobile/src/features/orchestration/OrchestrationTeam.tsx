@@ -150,7 +150,7 @@ function RoleDetail({ role, existing, policy, busy, writeBlocked, engines, quota
   };
   return <Sheet open sizes={['large']} dismissible={!busy} onDismiss={onClose} scrollable>
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.root}>
-      <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <Text style={styles.title}>{existing ? role.papel : m.orqcfg_novo_papel()}</Text>
         <Text style={styles.note}>{m.orqcfg_papel()}</Text>
         <TextInput value={role.papel} editable={!existing && !locked} accessibilityLabel={m.orqcfg_papel()} onChangeText={papel => onChange({ papel })} style={styles.input} autoCorrect={false} />

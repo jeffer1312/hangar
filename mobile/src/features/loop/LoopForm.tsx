@@ -70,7 +70,7 @@ export function LoopForm({
   const goalTrimmed = goal.trim();
 
   return (
-    <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+    <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
       <Text style={[styles.title, { color: theme.tokens.text.primary }]}>{m.loop_titulo()}</Text>
 
       <View style={styles.field}>
