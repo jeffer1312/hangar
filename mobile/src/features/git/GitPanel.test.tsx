@@ -116,7 +116,14 @@ it('em dia, troca os botões de envio pela frase e deixa só a busca', async () 
   expect(JSON.parse(writes()[0][1].body)).toEqual({ action: 'fetch' });
 });
 
-it('branch fora do remoto oferece o primeiro envio', async () => {
+it('fora de uma branch, não oferece envio', async () => {
+  branches = { current: 'HEAD', branches: ['main'], dirty: false };
+  counted(null, null); await render();
+  expect(el.textContent).toContain(m.ctx_sem_branch());
+  expect(button(m.mobile_git_send())).toBeUndefined();
+});
+
+it('branch sem par no remoto oferece o primeiro envio', async () => {
   counted(null, null); await render();
   expect(el.textContent).toContain(m.mobile_git_absent());
   await click(m.mobile_git_send()); await act(async () => accept()());
@@ -125,9 +132,9 @@ it('branch fora do remoto oferece o primeiro envio', async () => {
 
 it('desmarca e marca todos os arquivos de uma vez', async () => {
   await render(); await click(m.mobile_git_select_none());
-  expect(el.textContent).toContain(m.native_git_picked({ n: 0, total: 2 }));
+  expect(el.textContent).toContain(m.mobile_git_picked({ n: 0, total: 2 }));
   await click(m.mobile_git_select_all());
-  expect(el.textContent).toContain(m.native_git_picked({ n: 2, total: 2 }));
+  expect(el.textContent).toContain(m.mobile_git_picked({ n: 2, total: 2 }));
 });
 
 it('sem alterações, esconde a caixa do commit e explica o vazio', async () => {
@@ -472,7 +479,7 @@ describe('Git pela rota explícita', () => {
     files = files.map((file) => ({ ...file, code: 'A ', staged: true }));
     await reread();
     for (const file of files) expect(button(m.native_git_include({ path: file.path }))?.getAttribute('aria-checked')).toBe('false');
-    expect(el.textContent).toContain(m.native_git_picked({ n: 0, total: 2 }));
+    expect(el.textContent).toContain(m.mobile_git_picked({ n: 0, total: 2 }));
     expect(writes()).toHaveLength(0);
   });
 
@@ -733,7 +740,7 @@ describe('Git pela rota explícita', () => {
       boundary.fetch.mockImplementation((url, init) => String(url).includes('/git/log') && new URL(String(url)).searchParams.get('n') !== '1'
         ? json({ commits: [item], ahead: null, behind: null }) : respond(url, init));
       await render(); await click(m.native_git_history());
-      expect(el.textContent).toContain(`${item.short} · fixture-author · ${m.tempo_h_atras({ n: 2 })}`);
+      expect(el.textContent).toContain(`${item.short} · ${m.tempo_h_atras({ n: 2 })}`);
       expect(el.textContent).not.toContain('2 hours ago');
     } finally {
       clock.mockRestore(); configureLocale({ getLocale: () => previousCore }); overwriteGetLocale(() => previousMobile);
@@ -754,7 +761,6 @@ describe('Git pela rota explícita', () => {
     expect(el.textContent).toContain(m.native_git_loading());
     await act(async () => pending.resolve(json({ commits: Array.from({ length: 30 }, (_, i) => committed(i + 1)), ahead: 2, behind: 3 })));
     expect(el.textContent).toContain('fixture-history-30');
-    expect(el.textContent).toContain('fixture-author');
     expect(el.textContent).toContain(m.native_git_commit_local());
     await click(m.native_git_more());
     expect(el.textContent).toContain('fixture-history-31');
@@ -787,7 +793,7 @@ describe('Git pela rota explícita', () => {
     await click(m.native_git_history());
     const row = button(m.git_titulo_commit({ short: item.short, subject: item.subject }))!;
     const lines = [...row.querySelectorAll('span')].find((node) => node.textContent === item.subject)!.parentElement!.children;
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(2);
     expect(new Set([...lines].map((node) => node.getAttribute('data-padding-horizontal'))).size).toBe(1);
     expect(row.textContent).toContain(m.native_git_commit_local());
   });

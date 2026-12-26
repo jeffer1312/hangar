@@ -9,7 +9,7 @@ import { SegmentedPill } from '../../ui/SegmentedPill';
 import { haptic } from '../../ui/haptics';
 import { BranchCard } from './BranchCard';
 import { PatchLine } from './patch-line';
-import { SolidButton } from './SolidButton';
+import { LinkButton, SolidButton } from './SolidButton';
 import { useServers } from '../../stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -121,6 +121,7 @@ function GitHistory({ server, name, revision }: { server: Server; name: string; 
       <GitButton label={m.native_git_commit_close()} icon="X" onPress={() => setSelected(null)} />
       <ScrollView style={styles.output} contentContainerStyle={styles.commitContent} nestedScrollEnabled>
         <Text selectable style={styles.text}>{selected.subject || m.native_git_no_subject()}</Text>
+        <Text selectable style={styles.meta}>{[selected.short, selected.author, relativeTime(selected.ts), selected.refs].filter(Boolean).join(' · ')}</Text>
         {selected.body ? <Text selectable style={styles.meta}>{selected.body}</Text> : null}
       </ScrollView>
       <GitDiff key={selected.hash} server={server} name={name} target={selected.hash} kind="commit" revision={revision} />
@@ -133,8 +134,7 @@ function GitHistory({ server, name, revision }: { server: Server; name: string; 
           <View style={[styles.dot, item.local && styles.dotLocal]} />
           <View style={styles.grow}>
             <Text numberOfLines={2} style={styles.text}>{item.subject || m.native_git_no_subject()}</Text>
-            <Text numberOfLines={1} style={styles.sub}>{item.short} · {item.author} · {relativeTime(item.ts)}</Text>
-            {item.refs ? <Text numberOfLines={1} style={styles.sub}>{item.refs}</Text> : null}
+            <Text numberOfLines={1} style={styles.sub}>{item.short} · {relativeTime(item.ts)}</Text>
           </View>
           {item.local ? <Text style={styles.tag}>{m.native_git_commit_local()}</Text> : null}
         </Pressable>} />
@@ -342,7 +342,7 @@ export function GitPanel({ server, name, initialTab = 'changes', menu }: { serve
             {item.remote && item.first ? <Text accessibilityRole="header" style={styles.section}>{m.mobile_git_only_remote()}</Text> : null}
             <Pressable accessibilityRole="button" accessibilityLabel={item.branch} accessibilityHint={note || undefined} accessibilityState={{ disabled: unavailable || selected, selected }} disabled={unavailable || selected}
               onPress={() => changeBranch(item.branch, false)}
-              style={({ pressed }) => [styles.branchRow, item.first && styles.first, item.last && styles.last, selected && styles.currentRow, pressed && styles.pressed, unavailable && !selected && styles.disabled]}>
+              style={({ pressed }) => [styles.branchRow, item.first && styles.first, item.last && styles.last, selected && styles.currentRow, pressed && styles.branchPressed, unavailable && !selected && styles.disabled]}>
               {item.first ? null : <View style={styles.hairline} />}
               <Icon name="GitBranch" size={16} color={selected ? theme.tokens.accent.base : theme.tokens.text.muted} />
               <View style={styles.grow}>
@@ -369,11 +369,9 @@ export function GitPanel({ server, name, initialTab = 'changes', menu }: { serve
       <Text style={styles.emptyBody}>{m.mobile_git_empty_body()}</Text>
     </View> : <>
       <View style={styles.pickBar}>
-        <Text style={[styles.sub, styles.grow]}>{m.native_git_picked({ n: selectedPaths.length, total: repo.files.length })}</Text>
-        <Pressable disabled={busy} accessibilityRole="button" accessibilityLabel={everyPicked ? m.mobile_git_select_none() : m.mobile_git_select_all()} hitSlop={8}
-          onPress={() => { haptic.selection(); setSelection(Object.fromEntries(repo.files.map((file) => [file.path, !everyPicked]))); }}>
-          <Text style={styles.link}>{everyPicked ? m.mobile_git_select_none() : m.mobile_git_select_all()}</Text>
-        </Pressable>
+        <Text style={[styles.sub, styles.grow]}>{m.mobile_git_picked({ n: selectedPaths.length, total: repo.files.length })}</Text>
+        <LinkButton disabled={busy} label={everyPicked ? m.mobile_git_select_none() : m.mobile_git_select_all()}
+          onPress={() => { haptic.selection(); setSelection(Object.fromEntries(repo.files.map((file) => [file.path, !everyPicked]))); }} />
       </View>
       <View style={styles.root}>
       <FlatList style={styles.list} data={repo.files} keyExtractor={(file) => file.path} extraData={selection}
@@ -427,10 +425,9 @@ const styles = StyleSheet.create((theme) => ({
   hairline: { position: 'absolute', top: 0, right: 0, left: 48, height: 1, backgroundColor: theme.tokens.border.subtle },
   composer: { gap: theme.base.space[2], paddingBottom: theme.base.space[2] },
   actions: { flexDirection: 'row', gap: theme.base.space[2] },
-  input: { minHeight: 44, paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[3], borderRadius: theme.base.radius.lg, borderCurve: 'continuous', backgroundColor: theme.tokens.fillSubtle },
+  input: { minHeight: 44, paddingHorizontal: theme.base.space[4], borderRadius: theme.base.radius.lg, borderCurve: 'continuous', backgroundColor: theme.tokens.fillSubtle },
   bar: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.base.space[2] },
-  pickBar: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[2] },
-  link: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, color: theme.tokens.accent.base },
+  pickBar: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingLeft: theme.base.space[2] },
   menuRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.md, borderCurve: 'continuous' },
   commitContent: { paddingHorizontal: theme.base.space[3] },
   commitRow: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[2] },
@@ -444,6 +441,7 @@ const styles = StyleSheet.create((theme) => ({
   branchRow: { minWidth: 0, minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[4], paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[2], backgroundColor: theme.tokens.fillSubtle },
   first: { borderTopLeftRadius: theme.base.radius.lg, borderTopRightRadius: theme.base.radius.lg },
   last: { borderBottomLeftRadius: theme.base.radius.lg, borderBottomRightRadius: theme.base.radius.lg },
+  branchPressed: { backgroundColor: theme.tokens.bg.hover },
   currentRow: { backgroundColor: theme.tokens.accent.dim },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2], padding: theme.base.space[6] },
   emptyMark: { width: 60, height: 60, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.pill.idle.bg },
