@@ -212,7 +212,9 @@ impl Ctx {
         let (claude, o, n) = (self.claude.clone(), old.to_owned(), new.to_owned());
         if blocking(move || files::move_guest(&claude, &o, &n)).await.map_err(|e| ("guest", io_code(&e)))? { done.push(Done::Guest); }
         let (meta, life) = self.identity(new).await;
-        let key = crate::dictation::rename_suggestion::key_of(&self.st, new, life.as_deref()).await;
+        // Com terminal vale a chave do pane: o sidecar no nome pode ter sobrado de outra sessão.
+        let own_life = if kind == Kind::Terminal { None } else { life.as_deref() };
+        let key = crate::dictation::rename_suggestion::key_of(&self.st, new, own_life).await;
         let (home, o, n) = (self.home.clone(), old.to_owned(), new.to_owned());
         if let Some(key) = blocking(move || files::move_spec(&home, key.as_deref(), &o, &n)).await.map_err(|e| ("spec", io_code(&e)))? { done.push(Done::Spec(key)); }
         let (mission,o,n)=(self.st.mission.clone(),old.to_owned(),new.to_owned());
