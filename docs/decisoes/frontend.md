@@ -388,7 +388,9 @@ busca e a criação de sessão já fechavam ao arrastar; a lista de sessões e c
   `Keyboard.dismiss()` ali fecharia o teclado da tela que abre com o campo em foco.
 - **No iPhone, quem fecha é o JavaScript.** Com o modo do sistema (`UIScrollViewKeyboardDismissModeOnDrag`) o teclado sumia de uma vez no
   aparelho do dono, e pela tecla de busca ele descia animado. O `mobile/scripts/patch-scroll-view.cjs` faz o `on-drag` soltar o foco no começo
-  do arrasto, como o React Native já faz no Android, e vale para toda rolagem sem mexer nas telas. O sumiço sem animação tem relatos no
+  do arrasto, como o React Native já faz no Android, e vale para toda rolagem sem mexer nas telas. O campo de uma página HTML fica fora do React Native:
+  na conversa, o `KeyboardController.dismiss()` o solta. Tela com `KeyboardAwareScrollView` leva `disableScrollOnKeyboardHide`, senão a volta da
+  rolagem durante a descida briga com o dedo. O sumiço sem animação tem relatos no
   iOS 26 fora do React Native ([#53626](https://github.com/facebook/react-native/issues/53626)). A descida pelo ajuste ainda não foi vista em aparelho.
 - **Sem botão de fechar:** o arrasto resolve sem peça nova na tela.
 
