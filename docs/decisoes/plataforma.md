@@ -846,6 +846,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   lido**: o já lido fica guardado e só é remontado quando o anterior muda algo nele (linha regravada pelo `--resume` ou
   nota do Claude com terminal). Página do app é pequena: cada item pode resumir dezenas de ferramentas. Pi, omp, Kimi,
   Antigravity e conversa vinda de outro agente continuam lidas inteiras. [Medição](#página-antiga-lida-do-fim-para-trás-25122026).
+- **O subagente do Claude é lido de onde a leitura parou, e o resultado tem de ser o da leitura do zero.** O resumo e o
+  detalhe guardam por arquivo a posição (`Cursor` em `subagents/read.rs`) e só avançam em linha terminada. Continuar exige
+  a prova de que o arquivo apenas cresceu; sem ela, recomeça. O que vem de fora do transcript (`.meta.json`, data do
+  arquivo, nome de outra sessão) não entra no que fica guardado. [Medição](#subagente-lido-de-onde-parou-26122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
@@ -1114,6 +1118,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
   locais. A falta de um índice completo e compatível mantém a busca por texto.
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
+- **Sem chave, a volta do índice por significado não abre projeto nenhum.** A chave é conferida uma vez, antes de montar os
+  lotes: montá-los relê as notas com as travas tomadas. [Medição](#volta-do-índice-sem-chave-26122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
   configuração e confirma exclusões. O agente fica preso à vida e ao projeto da própria sessão;
   o dono, pela página Memória (`POST /api/memory/place`), lê e edita as notas de qualquer projeto
@@ -1185,6 +1191,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   do projeto; a gravação confere a revisão.
   As referências do Git de uma nota saem de `read_packed_refs`, que só relê o arquivo quando o Git o troca.
   [Medição](#trava-da-memória-e-troca-de-conta-24122026).
+- **Histórico quebrado da memória não se conserta sozinho.** Todo comando Git dela sai de `command()` (`store/git.rs`), que
+  manda gravar objeto, ref e índice no disco. A operação pendente que não se conclui espera de 5 s a 5 min entre as
+  tentativas, com 503 na hora enquanto isso, e cada tentativa confere o último commit antes de reler notas ou regravar
+  arquivos. O motivo vai ao diário uma vez, e de novo só se mudar. Reparar o histórico é trabalho à mão, com o ok do dono.
+  [Motivo](#queda-da-máquina-e-o-git-da-memória-26122026).
 - **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
   varre o acervo antigo.** O lote da pausa (10 min sem escrita no transcript, 16 KB ou 96 eventos)
   só atualiza o resumo da sessão. O conhecimento durável sai de uma revisão à parte, no fim da conversa
@@ -1728,6 +1739,46 @@ conhecido esperaram 1304 e 752 ms por uma transcrição que foi repetida (diári
 - **O Enviar pendente não mudou.** No celular o aviso o cancela, como já fazia com a falha avisada pelo servidor; no desktop
   o texto cru é enviado.
 
+## Subagente lido de onde parou (26/12/2026)
+
+O cache do resumo valia só para o arquivo parado: cada linha nova fazia reler o transcript do subagente do começo. Os
+clientes pedem a lista a cada 5 s (2,5 s com a gaveta aberta) e o detalhe a cada 2,5 s. Uma simulação sobre os transcripts
+de sete dias de uso, com um pedido a cada 5 s enquanto havia linha nova, deu 192 GB relidos para 3,5 GB de conteúdo.
+
+| Uma linha nova | Antes | Depois |
+|---|---:|---:|
+| Lista, subagente de 391 MB | 1.234 ms | 0,045 ms |
+| Lista, subagente de 78 MB | 181 ms | 0,046 ms |
+| Lista, subagente de 1,9 MB | 6,0 ms | 0,043 ms |
+| Detalhe, subagente de 391 MB | 2.658 ms | 0,70 ms |
+| Detalhe, subagente de 78 MB | 467 ms | 0,61 ms |
+| Detalhe, subagente de 1,9 MB | 14,3 ms | 0,54 ms |
+
+Cada número é a mediana de três execuções alternadas entre o código antigo e o novo, e cada execução, a mediana de sete
+rodadas numa cópia do arquivo. A primeira lista de cada arquivo continua lendo tudo (1.219 e 1.194 ms no de 391 MB), e o
+primeiro detalhe caiu de 2.609 para 1.371 ms, porque são menos passadas. As respostas saíram idênticas nos dois códigos, e
+386 subagentes reais crescendo aos pedaços deram 7.470 comparações com a leitura do zero sem diferença.
+
+- **A prova de que só cresceu tem três partes.** O nascimento do arquivo é o mesmo (outro posto no lugar tem o seu), ele está
+  maior que antes (data nova com o mesmo tamanho é regravação) e os últimos 4 KB lidos continuam iguais (cortado ou
+  regravado no lugar e já maior). São 4 KB porque o fim das linhas do Claude se repete: pasta, sessão, versão. Escapa a
+  edição no meio do arquivo que não mexa nesses 4 KB e venha junto de linhas novas: vale o texto antigo até recomeçar.
+  No Windows, o NTFS pode devolver a data de criação antiga a um arquivo apagado e recriado com o mesmo nome em até 15 s: aí
+  restam o tamanho e os 4 KB.
+- **Linha sem `\n` aparece como antes, mas não avança a posição.** No resumo ela entra numa cópia do acumulado. No detalhe o
+  leitor não tem cópia: se a linha já é um objeto completo, aquele pedido lê o arquivo inteiro.
+- **A primeira abertura do detalhe ainda lê o arquivo inteiro uma vez.** O descarte do que o `--resume` regravou depende das
+  linhas anteriores, e ler só o fim não garante a mesma página. Antes eram duas passadas; a do resumo agora aproveita a lista.
+- **Subagente com recado de outra sessão é relido inteiro a cada detalhe.** O nome no recado vem de fora do arquivo e
+  pode mudar: sai do pid de quem mandou e, quando esse processo morre, o recado passa a mostrar o título gravado nele.
+  Com o processo vivo, fica o nome da primeira consulta, mesmo que a sessão troque de nome.
+  Quem decide é o próprio leitor, na hora em que pede o nome de um pid: procurar a marca nos bytes da linha pegava também a
+  citada em saída de ferramenta, e o de 391 MB, com 63 citações e nenhum recado, era relido inteiro.
+- **Memória:** o resumo guarda 40 chamadas e 4 KB por arquivo, com o mesmo teto de arquivos de antes; o detalhe, os
+  últimos 1.000 eventos já cortados de cada um dos 4 últimos subagentes abertos, qualquer que seja a página pedida. "Mostrar
+  anteriores" pede 200, 400, 600… e não relê o arquivo até esse teto; página maior é lida inteira a cada pedido.
+- **Cada arquivo tem a sua trava.** Dois pedidos do mesmo subagente fazem uma leitura só; os de subagentes diferentes não se esperam.
+
 ## Sessão renomeada logo depois de aberta (26/12/2026)
 
 Uma conversa do OpenCode, renomeada pela sugestão de nome 8 s depois de aberta, não foi para o Claude:
@@ -1975,6 +2026,40 @@ linhas vale só para o pedaço enviado, e o aviso aparece no fim. A queda (`SIGT
 compatível com a entrega desse corpo ao JavaScript, mas os endereços não foram traduzidos: a ligação é inferência. O
 tempo depois do corte não foi medido; o servidor ainda lê as linhas grandes do disco.
 
+## Volta do índice sem chave (26/12/2026)
+
+Com o servidor parado, o laço do índice por significado gastava perto de 0,5 s de CPU por volta sem nada ter mudado: 8 voltas
+em 150 s, porque os avisos de mudança também o acordam, além da espera de 30 s. Cada projeto tomava o `access.lock` e o
+`store.lock`. A mudança de 25/12 reduziu o que acorda o laço, não o custo da volta.
+
+A causa era a falta de chave. A escolha "texto e significado" estava ligada numa máquina sem chave OpenRouter vinculada (a
+tela recusa ligar sem ela, mas a escolha também vale quando chega de outra máquina do dono). Dos 56 projetos, 6 estavam vazios
+e os outros 50 seguiam pendentes, com 3.667 trechos por indexar e nenhum vetor. A cada volta `semantic::plan` remontava o
+próximo lote de cada um, cerca de 920 trechos de 530 notas relidos do disco, e só depois o laço via que não havia chave.
+
+Agora a chave é conferida uma vez no começo da volta e, sem ela, nenhum projeto é aberto. O vínculo no cadastro de chaves acorda
+o laço na hora; a entrada do cofre vale na volta seguinte, em até 30 s. O cofre que não responde em 1 s conta como sem chave
+naquela volta, como já contava, e é tentado de novo na próxima.
+
+Um carimbo do disco por projeto, para pular o que não mudou, foi escrito e retirado. Só o projeto completo era pulado, e aqui
+não havia nenhum com nota: a mediana sem chave ficou igual (320 e 322 ms, na mesma cópia da tabela abaixo). Com o índice
+completo ele baixava uma volta já curta, pouco para cerca de 100 linhas e uma revisão periódica.
+
+Na cópia da memória, sem o `git.pending` que outra correção trata, em 20 voltas de 30 s e 7 rodadas:
+
+| Caso | Mediana por volta, antes | Depois | CPU das 20 voltas, antes | Depois |
+|---|---|---|---|---|
+| Sem chave (o do servidor) | 331 ms | 0,3 ms | 6.480 ms | 10 ms |
+| Índice completo, com chave | 46 ms | 47 ms | 940 ms | 950 ms |
+
+O índice resultante (total e impressão digital por projeto) foi o mesmo nos dois códigos.
+
+Limite: sem chave, o índice que já esteve completo não é publicado de novo depois de uma exclusão, e o Sonho procura as notas
+parecidas só pelo texto. A gravação interrompida de um projeto espera o próximo acesso a ele, e não mais a volta de 30 s; o aviso de
+nota ilegível, também. Com a chave antiga no cofre, o aviso de mudança que cai numa volta em que o cofre demora mais de 1 s se
+perde, e o projeto em espera depois de falha segue a espera dele. A busca
+por texto não depende do laço.
+
 ## Lote vazio da memória não acorda o índice (25/12/2026)
 
 Com ninguém usando a máquina, a sincronização da memória gastava de 13 a 22 pontos percentuais de um núcleo (três
@@ -1984,6 +2069,55 @@ projetos: 85 passes por 49 projetos em 200 s, quando a volta normal de 30 s dari
 `access.lock`. Agora só acorda o lote que traz mudança (`Batch::has_changes`); o que mudar sem vir no
 lote (nota editada à mão, conflito que o lote vazio resolve) espera a volta de 30 s ou, em projeto com envio em espera
 depois de falha, o fim dessa espera (5 min a 6 h); até lá a busca dele segue por texto. Ganho estimado, não medido: 10 a 20 pontos de um núcleo e ~90% menos passes.
+
+## Queda da máquina e o Git da memória (26/12/2026)
+
+A máquina caiu em 24/12 e o Git da memória de um projeto (1.332 notas, 5.746 commits) ficou com cinco objetos e uma ref
+de 0 byte, todos gravados no mesmo instante; o ramo apontava para um deles. O Git não força objeto solto nem ref ao disco
+por padrão (`core.fsync` vale `committed,-loose-object`, e `committed` não inclui `reference`). Os arquivos das notas,
+gravados por `atomic_write`, estavam inteiros.
+
+A gravação seguinte falhou no commit e deixou `git.pending`. Como toda operação passa por `git::recover`, cada leitura relia
+as notas, regravava os catálogos e falhava no mesmo ponto: cerca de 5 recuperações por minuto, de 0,21 a 0,84 s, uns 16% do
+que o servidor gastava de CPU (parte do gasto dele, não 16% de um núcleo), 1.358 respostas 503 e o `log.md` tomado por 500
+linhas iguais (o teto dele, então as antigas saíram).
+
+- **O conserto automático do histórico ficou de fora.** Uma versão que voltava ao último commit íntegro do reflog e gravava o
+  disco por cima foi escrita e retirada na revisão, que achou oito defeitos. Entre eles: a base escolhida podia ter um
+  ancestral perdido, tirar a ref de uma revisão fazia a réplica trazer de volta a nota antiga, e o texto que só estava no
+  disco podia ser sobrescrito. O estrago é raro e as notas do disco estão inteiras: um erro ali custa mais que a espera. O
+  projeto fica sem memória até alguém reparar o Git à mão, com o ok do dono.
+- **Teste barato antes do trabalho:** `git cat-file -e HEAD^{tree}` falhou, como o `git commit`, com o commit ou a árvore
+  dele vazios, sem reler nota nem regravar arquivo.
+- **A espera é da operação pendente, não do projeto:** trocado ou apagado o `git.pending`, a tentativa seguinte é imediata e a
+  falha nova vai ao diário.
+- **`core.fsync=added,reference`:** `added` cobre objetos e índice, e `reference` não está em nenhum dos conjuntos menores que
+  `all`. Medido com `add`, `commit` e `update-ref` num repositório novo (Git 2.55, btrfs em SSD, três rodadas, mediana):
+
+  | `core.fsync` | Lote de 1.000 notas | Uma nota |
+  |---|---:|---:|
+  | padrão do Git | 0,14 s | 19,5 ms |
+  | `committed,reference` (sem o índice) | 2,63 s (1,51 a 4,25) | 15,4 ms |
+  | `added,reference` | 2,74 s (2,29 a 2,92) | 16,5 ms |
+  | `added,reference` com `fsyncMethod=batch` | 1,58 s (0,85 a 2,32) | 14,6 ms |
+
+  Na gravação de uma nota a diferença some na variação da medida; numa cópia do repositório do dono foi de uns 7 ms, numa
+  gravação de uns 300 ms. O lote só acontece na importação.
+- **`fsyncMethod=batch` ficou de fora**, mesmo cortando perto de metade do lote: a documentação do Git só promete a mesma
+  segurança em HFS+, APFS, NTFS e ReFS, e a máquina que perdeu os dados usa btrfs.
+
+| 20 leituras seguidas na cópia quebrada | Antes | Depois |
+|---|---:|---:|
+| Primeira leitura | 229 ms | 7,8 ms |
+| Mediana das outras 19 | 218 ms | 0,03 ms |
+| CPU total (servidor e `git`) | 4.080 ms | 10 ms |
+| Catálogos regravados | 6 | 0 |
+
+Mediana de três execuções alternadas, cada uma numa cópia nova. As 20 leituras falham nos dois: o que muda é o custo de cada
+falha. As 1.332 notas do disco saíram idênticas.
+
+Limites: as linhas repetidas que já estão no `log.md` ficam. Reparado o Git à mão, a memória volta na tentativa seguinte, em até
+5 min.
 
 ## Trava da memória e troca de conta (24/12/2026)
 

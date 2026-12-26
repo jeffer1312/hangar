@@ -5,9 +5,13 @@ use super::protocol::RuntimeError;
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::io::Read;
-use std::path::Path;
-use std::sync::LazyLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
 
+use crate::list::capped::Capped;
+use crate::list::facts_files::{FileKey, RACY_WINDOW, file_key};
+use crate::list::plugin_tools::{Identity, identity};
 use hangar_runtime_queue::image_receipt;
 
 /// Teto da API por imagem; acima disso fica só o path (o `Read` do agente abre).
@@ -156,6 +160,89 @@ mod batch_tests {
         let unset = stamp_in(home.path(), Some(&server), None).unwrap();
         std::fs::write(other.join(".claude.json"), r#"{"mcpServers":{"y":{}}}"#).unwrap();
         assert_ne!(stamp_in(home.path(), Some(&server), None).unwrap(), unset, "sem conta, a pasta do servidor");
+    }
+
+    fn config_files(dir: &Path) -> [PathBuf; 2] { [dir.join(".claude.json"), dir.join("settings.json")] }
+
+    /// Grava no lugar (o mesmo arquivo) com a data dada, em segundos de 1970.
+    fn write_at(path: &Path, text: &str, modified: u64) {
+        std::fs::write(path, text).unwrap();
+        std::fs::File::options().write(true).open(path).unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified)).unwrap();
+    }
+
+    #[test]
+    fn sessions_reuse_the_stamp_until_one_of_the_files_changes() {
+        let home = tempfile::tempdir().unwrap();
+        let account = home.path().join("conta");
+        std::fs::create_dir(&account).unwrap();
+        let [claude_json, settings] = config_files(&account);
+        let stamp = || stamp_in(home.path(), None, Some(&account.to_string_lossy())).unwrap();
+        write_at(&claude_json, r#"{"mcpServers":{"a":{}}}"#, 1_000);
+        let without_settings = stamp();
+        write_at(&settings, "{}", 1_000);
+        let first = stamp();
+        assert_ne!(first, without_settings, "settings.json que nasceu entra na marca");
+        // Só um conteúdo trocado sob a mesma versão mostra que nada foi relido.
+        write_at(&claude_json, r#"{"mcpServers":{"b":{}}}"#, 1_000);
+        assert_eq!(stamp(), first, "mesma versão dos dois arquivos: marca guardada");
+        write_at(&claude_json, r#"{"mcpServers":{"b":{}}}"#, 2_000);
+        let second = stamp();
+        assert_ne!(second, first, "data nova do .claude.json");
+        write_at(&settings, "[]", 2_000);
+        let third = stamp();
+        assert_ne!(third, second, "data nova do settings.json");
+        // Fora do Unix a identidade é a data de criação, que a troca por cima pode herdar.
+        if cfg!(unix) {
+            let other = account.join("novo");
+            write_at(&other, r#"{"mcpServers":{"c":{}}}"#, 2_000);
+            std::fs::rename(&other, &claude_json).unwrap();
+            assert_ne!(stamp(), third, "outro arquivo por cima, com o mesmo tamanho e a mesma data");
+        }
+    }
+
+    #[test]
+    fn a_rewrite_in_the_same_instant_with_the_same_size_is_not_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = config_files(dir.path());
+        write_at(&files[0], r#"{"mcpServers":{"a":{}}}"#, 1_000);
+        let first = cached_stamp(files.clone(), |_| false).unwrap();
+        write_at(&files[0], r#"{"mcpServers":{"b":{}}}"#, 1_000);
+        assert_ne!(cached_stamp(files, |_| true).unwrap(), first, "lida cedo demais para valer no pedido seguinte");
+    }
+
+    #[test]
+    fn an_unreadable_config_fails_every_time_and_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = config_files(dir.path());
+        let stamp = || cached_stamp(files.clone(), |_| true);
+        let absent = stamp().unwrap();
+        std::fs::write(&files[0], "{").unwrap();
+        for _ in 0..2 { assert_eq!(stamp().unwrap_err().code, "policy_io", "JSON cortado"); }
+        std::fs::remove_file(&files[0]).unwrap();
+        std::fs::create_dir(&files[1]).unwrap();
+        for _ in 0..2 { assert_eq!(stamp().unwrap_err().code, "policy_io", "settings.json que não se lê"); }
+        std::fs::remove_dir(&files[1]).unwrap();
+        assert_eq!(stamp().unwrap(), absent);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_that_lost_the_read_permission_fails_even_with_a_kept_stamp() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let files = config_files(dir.path());
+        write_at(&files[0], r#"{"mcpServers":{"a":{}}}"#, 1_000);
+        let allow = |mode| std::fs::set_permissions(&files[0], std::fs::Permissions::from_mode(mode)).unwrap();
+        let stamp = || cached_stamp(files.clone(), |_| true);
+        let kept = stamp().unwrap();
+        allow(0o000);
+        // Como root a permissão não barra: nada a provar.
+        let blocked = std::fs::File::open(&files[0]).is_err();
+        let denied = stamp();
+        allow(0o600);
+        if blocked { assert_eq!(denied.unwrap_err().code, "policy_io"); }
+        assert_eq!(stamp().unwrap(), kept);
     }
 
     #[test]
@@ -701,6 +788,30 @@ fn read_text(path: &Path) -> Result<Option<String>, RuntimeError> {
     Ok(Some(text.replace("\r\n", "\n").replace('\r', "\n")))
 }
 
+/// Versão do `.claude.json` e do `settings.json`; `None` na posição = ausente.
+type ConfigVersion = [Option<(FileKey, Identity)>; 2];
+type KnownStamp = Arc<Mutex<Option<(ConfigVersion, String)>>>;
+/// A última marca de cada par de arquivos, das sessões de todas as contas.
+static STAMPS: LazyLock<Mutex<Capped<[PathBuf; 2], KnownStamp>>> = LazyLock::new(Default::default);
+
+/// `None` = não serve para o cache.
+fn config_version(files: &[PathBuf; 2], settled: impl Fn(SystemTime) -> bool) -> Option<ConfigVersion> {
+    let mut version = [None; 2];
+    for (seen, path) in version.iter_mut().zip(files) {
+        // Abre em vez de só olhar os metadados: arquivo que perdeu a permissão tem de cair na leitura e dar erro.
+        *seen = match std::fs::File::open(path).and_then(|file| file.metadata()) {
+            Ok(meta) => {
+                let key = file_key(&meta)?;
+                if !settled(key.0) { return None; }
+                Some((key, identity(&meta)))
+            }
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+    }
+    Some(version)
+}
+
 /// Impressão do que o `claude -p` lê ao nascer: só o `mcpServers` do `.claude.json` e o
 /// `settings.json` inteiro. Ilegível é erro: "não li" não pode virar "mudou" nem "não mudou".
 pub fn config_stamp(config_dir: Option<&str>) -> Result<String, RuntimeError> {
@@ -723,7 +834,38 @@ fn stamp_in(home: &Path, server: Option<&str>, config_dir: Option<&str>) -> Resu
     let exported = hangar_terminal_launch::config_dir_to_export(server, &home.join(".claude"), cfg!(windows),
         Some(&root.to_string_lossy()));
     let claude_json = if exported.is_some() { root.join(".claude.json") } else { home.join(".claude.json") };
-    let mcp = match read_text(&claude_json)? {
+    cached_stamp([claude_json, root.join("settings.json")], |modified| modified.elapsed().is_ok_and(|age| age > RACY_WINDOW))
+}
+
+/// `settled`: a data é velha o bastante para outra gravação não cair no mesmo instante. Julga-se ao guardar: na
+/// consulta seguinte, já velha, a data esconderia que a leitura foi feita entre duas gravações.
+fn cached_stamp(files: [PathBuf; 2], settled: impl Fn(SystemTime) -> bool) -> Result<String, RuntimeError> {
+    let slot = {
+        let mut stamps = STAMPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let known = stamps.get(&files).cloned();
+        known.unwrap_or_else(|| {
+            let slot = KnownStamp::default();
+            stamps.insert(files.clone(), slot.clone());
+            slot
+        })
+    };
+    // Presa durante a leitura que vai ser guardada: das sessões da mesma conta que perguntam juntas, uma só lê.
+    let mut known = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // A versão vem antes da leitura: uma gravação no meio deixa o guardado velho, nunca adiantado.
+    let version = config_version(&files, settled);
+    let Some(version) = version else {
+        // Nada a guardar: esperar a vez só faria fila, cada sessão com a leitura dela.
+        drop(known);
+        return read_stamp(&files);
+    };
+    if let Some((seen, stamp)) = &*known && *seen == version { return Ok(stamp.clone()); }
+    let stamp = read_stamp(&files)?;
+    *known = Some((version, stamp.clone()));
+    Ok(stamp)
+}
+
+fn read_stamp([claude_json, settings]: &[PathBuf; 2]) -> Result<String, RuntimeError> {
+    let mcp = match read_text(claude_json)? {
         Some(text) => match hangar_transcript::pyjson::loads_lossless(&text) {
             Some(Value::Object(fields)) => fields.get("mcpServers").cloned().unwrap_or(Value::Null),
             Some(_) => Value::Null,
@@ -731,7 +873,7 @@ fn stamp_in(home: &Path, server: Option<&str>, config_dir: Option<&str>) -> Resu
         },
         None => Value::Null,
     };
-    let settings = read_text(&root.join("settings.json"))?.unwrap_or_default();
+    let settings = read_text(settings)?.unwrap_or_default();
     let joined = format!("{}\0{settings}", hangar_transcript::pyjson::dumps(&mcp, true));
     Ok(sha1_smol::Sha1::from(joined.as_bytes()).digest().to_string())
 }
