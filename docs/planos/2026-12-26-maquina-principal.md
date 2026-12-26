@@ -329,14 +329,14 @@ Status: ready-for-agent
 - Create: `mobile/src/features/mainMachine/{MainMachineGate.tsx,Stage.tsx,Differences.tsx,store.ts}` e testes
 - Modify: `mobile/app/_layout.tsx`, `mobile/app/config/{maquinas.tsx,maquina.tsx,index.tsx,group/[id].tsx}`, `packages/core/src/tour.ts`
 
-- [ ] **Step 1: Tela obrigatória** — tela cheia por cima da lista, antes das perguntas de `startupQuestions`; o voltar do Android e o gesto não fecham.
+- [x] **Step 1: Tela obrigatória** — tela cheia por cima da lista, antes das perguntas de `startupQuestions`; o voltar do Android e o gesto não fecham.
   Só depois da primeira lista, sem atrasar a abertura.
-- [ ] **Step 2: Palco** — `ConnectMark` e `react-native-svg` com Reanimated; mesmas regras da Task 6 para início real, mínimo, demora, falha e movimento reduzido.
+- [x] **Step 2: Palco** — `ConnectMark` e `react-native-svg` com Reanimated; mesmas regras da Task 6 para início real, mínimo, demora, falha e movimento reduzido.
   Toque com `haptic.selection`; fim com `haptic.connected()`, que também vibra no Android.
-- [ ] **Step 3: Letra grande e tela baixa** — o palco encolhe e a lista rola; o botão fica sempre à vista.
-- [ ] **Step 4: Máquinas e aviso** — os mesmos selos, diferenças, conflitos, apagados e opções; número em Configurações e na linha Máquinas pelo `badge` de `SettingsMenu`.
-- [ ] **Step 5: Testes** — voltar não fecha; uma máquina só não mostra; escolha feita em outro aparelho fecha a tela; falha ao gravar mostra "Tentar de novo".
-- [ ] **Step 6: Commit** — `feat(mobile): choose the main machine and see what differs`.
+- [x] **Step 3: Letra grande e tela baixa** — o palco encolhe e a lista rola; o botão fica sempre à vista.
+- [x] **Step 4: Máquinas e aviso** — os mesmos selos, diferenças, conflitos, apagados e opções; número em Configurações e na linha Máquinas pelo `badge` de `SettingsMenu`.
+- [x] **Step 5: Testes** — voltar não fecha; uma máquina só não mostra; escolha feita em outro aparelho fecha a tela; falha ao gravar mostra "Tentar de novo".
+- [x] **Step 6: Commit** — `feat(mobile): choose the main machine and see what differs`.
 
 ### Task 8: Regra, novidade e guia
 

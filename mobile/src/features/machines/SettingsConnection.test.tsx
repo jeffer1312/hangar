@@ -96,6 +96,7 @@ beforeEach(() => {
     const path = new URL(url).pathname;
     if (path === '/api/peers/identificador') return Promise.resolve(new Response('{}'));
     if (path === '/api/external-pairs') return Promise.resolve(new Response('[]'));
+    if (path === '/api/main-machine') return Promise.resolve(new Response('{}', { status: 404 }));
     // Os cinco casos de cor controlam o retrato publicado, sem uma resposta HTTP sobrescrevê-lo.
     if (path === '/api/sessions') return new Promise<Response>((resolve, reject) => {
       pendingLists.push(resolve);

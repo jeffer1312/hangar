@@ -1,0 +1,284 @@
+import { useEffect } from 'react';
+import { create } from 'zustand';
+import {
+  acknowledgeConflicts, chooseMain, currentMainChoice, leaveDifferences, mainMachineDifferences, mainMachineFailures, mainMachineGate, mainMachineSync,
+  MAIN_MACHINE_STEPS, ownUpdatableServers, readMainMachine, registrarDiag, settleMainMachine, syncDifferences, type DifferenceOption, type MachineFailure, type MainChoice,
+  type MainMachineConflict, type MainMachineDifference, type MainMachineProgress, type MainMachineRead, type MainMachineReads, type MainMachineStepState,
+  type MainMachineSteps, type Server,
+} from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { useServers } from '../../stores/servers';
+
+/** O toque numa diferença: fica aqui para o andamento e o resultado continuarem depois de sair da página. */
+export interface DifferenceTap {
+  difference: MainMachineDifference;
+  at: number;
+  /** O pedido ainda não voltou. */
+  pending: boolean;
+  /** "Deixar assim". */
+  leave: boolean;
+  /** Que opção foi mandada; vazio em "Deixar assim". */
+  option: DifferenceOption | null;
+  /** Quem recusou o pedido. */
+  failed: readonly MachineFailure[];
+}
+
+interface MainMachineState {
+  reads: MainMachineReads;
+  /** Da última gravação da escolha. */
+  failed: readonly MachineFailure[];
+  /** A pergunta obrigatória está na tela. */
+  asking: boolean;
+  /** Gravando a escolha. */
+  saving: boolean;
+  /** A escolha feita nas Configurações não gravou. */
+  saveFailed: readonly MachineFailure[];
+  taps: Readonly<Record<string, DifferenceTap>>;
+  seenFailed: readonly MachineFailure[];
+}
+
+const EMPTY: MainMachineState = { reads: {}, failed: [], asking: false, saving: false, saveFailed: [], taps: {}, seenFailed: [] };
+export const useMainMachine = create<MainMachineState>(() => EMPTY);
+const get = useMainMachine.getState;
+const set = useMainMachine.setState;
+const servers = () => useServers.getState().servers;
+const machinesKey = (list: readonly Server[]) => ownUpdatableServers(list).map((s) => `${s.id}@${s.baseUrl}`).join('|');
+
+// ---- Leitura ----
+
+const choiceOf = (read: MainMachineRead | undefined): MainChoice | null => (read?.state === 'ok' ? read.view.choice : null);
+
+/** `steady`: uma falta de resposta no meio do envio não vira "desligada". */
+function put(id: string, next: MainMachineRead, steady = false): void {
+  set((state) => {
+    const before = state.reads[id];
+    // Leitura pedida antes de uma gravação chega depois dela com a escolha velha.
+    const known = choiceOf(before);
+    const stale = next.state === 'ok' && !!known && (next.view.choice?.stamp ?? 0) < known.stamp;
+    if (stale || (steady && next.state === 'offline' && before?.state === 'ok')) return state;
+    return { reads: { ...state.reads, [id]: next } };
+  });
+}
+
+async function readOne(server: Server, steady = false): Promise<void> {
+  put(server.id, await readMainMachine(server), steady);
+}
+
+/** Junta só o que a chamada trouxe: o que não mudou pode ter sido relido no meio. */
+function absorb(next: MainMachineReads, before: MainMachineReads): void {
+  for (const [id, read] of Object.entries(next)) if (read !== before[id]) put(id, read);
+}
+
+/** Relê cada máquina no próprio ritmo: a que demora não segura as outras. */
+function follow(ms: number, steady: boolean): () => void {
+  const list = ownUpdatableServers(servers());
+  if (list.length < 2) return () => {};
+  let stopped = false;
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const loop = async (id: string) => {
+    const server = servers().find((s) => s.id === id);
+    if (!server) return;
+    await readOne(server, steady);
+    if (!stopped) timers.set(id, setTimeout(() => { void loop(id); }, ms));
+  };
+  for (const server of list) void loop(server.id);
+  return () => { stopped = true; timers.forEach((timer) => clearTimeout(timer)); };
+}
+
+export function useMainMachineFollow(active: boolean, ms: number, steady = false): void {
+  const key = useServers((s) => machinesKey(s.servers));
+  useEffect(() => (active ? follow(ms, steady) : undefined), [active, ms, steady, key]);
+}
+
+// ---- A pergunta ----
+
+let answered: (() => void) | null = null;
+let running: Promise<void> | null = null;
+
+/** Lê as máquinas e, sem escolha em nenhuma, abre a pergunta; resolve quando não há mais o que perguntar. Quem chegou depois da
+ *  escolha a recebe sem pergunta. Ao abrir o app e quando a lista de máquinas muda. */
+export function askMainMachine(): Promise<void> {
+  running ??= ask().finally(() => { running = null; });
+  return running;
+}
+
+async function ask(): Promise<void> {
+  for (;;) {
+    const key = machinesKey(servers());
+    const list = ownUpdatableServers(servers());
+    if (list.length < 2) return;
+    const chosen = () => currentMainChoice(servers(), get().reads) !== null;
+    let decide = () => {};
+    const early = new Promise<void>((resolve) => { decide = resolve; });
+    // Com a escolha já vista numa, a máquina desligada não segura a abertura.
+    const all = Promise.all(list.map(async (server) => { await readOne(server); if (chosen()) decide(); }));
+    await Promise.race([early, all]);
+    if (machinesKey(servers()) !== key) continue;
+    if (chosen()) { void all.then(settle); return; }
+    if (mainMachineGate(servers(), get().reads).ask) {
+      await new Promise<void>((resolve) => { answered = resolve; set({ asking: true }); });
+    }
+    return;
+  }
+}
+
+/** Fecha a pergunta e solta as da abertura que esperavam por ela. */
+export function closeMainMachine(): void {
+  set({ asking: false });
+  answered?.();
+  answered = null;
+}
+
+/** Entrega a escolha em vigor a quem não a tem. */
+export async function settle(): Promise<void> {
+  const before = get().reads;
+  try {
+    const outcome = await settleMainMachine(servers(), before);
+    if (!outcome) return;
+    absorb(outcome.reads, before);
+    set({ failed: outcome.failed });
+  } catch (error) { report('settle', error); }
+}
+
+// Só a classe do erro: a mensagem pode citar endereço.
+const report = (operacao: string, error: unknown) =>
+  registrarDiag({ evento: 'main_machine.failed', nivel: 'erro', codigo: 'main_machine_failed', operacao, detalhe: error instanceof Error ? error.name : typeof error });
+
+/** `main` e `apart` são ids de servidor do app. Devolve quem não gravou; `saved` falso: nada mudou em nenhuma. */
+export async function saveChoice(main: string, apart: readonly string[]): Promise<{ saved: boolean; failed: readonly MachineFailure[] }> {
+  if (get().saving) return { saved: false, failed: [] };
+  set({ saving: true, saveFailed: [] });
+  const before = get().reads;
+  try {
+    const outcome = await chooseMain(servers(), before, main, apart);
+    absorb(outcome.reads, before);
+    if (outcome.choice) set({ failed: outcome.failed });
+    else set({ saveFailed: outcome.failed });
+    return { saved: !!outcome.choice, failed: outcome.failed };
+  } catch (error) {
+    report('choose', error);
+    const failed = [{ server: main, name: servers().find((s) => s.id === main)?.label ?? main, reason: m.main_machine_err_failed() }];
+    set({ saveFailed: failed });
+    return { saved: false, failed };
+  } finally { set({ saving: false }); }
+}
+
+// ---- Passo a passo na tela ----
+
+/** O envio de cada etapa fica na tela pelo menos este tempo: é o voo do ícone até a máquina. */
+export const STEP_MS = 1000;
+const STEP_GAP_MS = 300;
+
+/** As três linhas uma depois da outra, por mais rápido que o servidor termine. */
+export interface Pace { index: number; since: number | null; notBefore: number; steps: MainMachineSteps }
+export const startPace = (notBefore: number): Pace =>
+  ({ index: 0, since: null, notBefore, steps: { settings: 'waiting', keys: 'waiting', rules: 'waiting' } });
+
+const shown = (pace: Pace, state: MainMachineStepState): MainMachineSteps => ({ ...pace.steps, [MAIN_MACHINE_STEPS[pace.index]]: state });
+
+/** O próximo quadro e em quanto tempo olhar de novo; `wait` nulo: só outra leitura muda alguma coisa. */
+export function nextPace(pace: Pace, progress: Pick<MainMachineProgress, 'machines' | 'steps'>, now: number): { pace: Pace; wait: number | null } {
+  const step = MAIN_MACHINE_STEPS[pace.index];
+  if (!step) return { pace, wait: null };
+  if (pace.since === null) {
+    // A etapa só começa na tela quando começou de verdade em alguma máquina.
+    if (!progress.machines.some((machine) => machine.role === 'receives' && machine.steps[step] !== 'waiting')) return { pace, wait: null };
+    if (now < pace.notBefore) return { pace, wait: pace.notBefore - now };
+    return { pace: { ...pace, since: now, steps: shown(pace, 'sending') }, wait: STEP_MS };
+  }
+  const left = pace.since + STEP_MS - now;
+  if (left > 0) return { pace, wait: left };
+  const real = progress.steps[step];
+  if (real !== 'done' && real !== 'failed') return { pace, wait: null };
+  return { pace: { index: pace.index + 1, since: null, notBefore: now + STEP_GAP_MS, steps: shown(pace, real) }, wait: STEP_GAP_MS };
+}
+
+// ---- Diferenças ----
+
+/** Passa da volta de um minuto das máquinas: depois disso a diferença que ainda está na lista volta a pedir o toque. */
+const APPLY_MS = 90_000;
+
+export type CardState = 'idle' | 'leaving' | 'sending' | 'done' | 'failed';
+export interface DifferenceCard { difference: MainMachineDifference; state: CardState; option: DifferenceOption | null; failures: readonly MachineFailure[] }
+
+/** As diferenças de agora e as mandadas por aqui que já saíram da lista, com o andamento de cada uma. */
+export function differenceCards(list: readonly Server[], reads: MainMachineReads, taps: Readonly<Record<string, DifferenceTap>>, now = Date.now()): DifferenceCard[] {
+  const current = mainMachineDifferences(list, reads);
+  const refused = Object.keys(taps).length ? mainMachineFailures(list, reads) : [];
+  const card = (difference: MainMachineDifference, listed: boolean): DifferenceCard => {
+    const { entry } = difference;
+    const tap = taps[entry];
+    const option = tap?.option ?? null;
+    if (tap?.pending) return { difference, option, state: tap.leave ? 'leaving' : 'sending', failures: [] };
+    const sync = listed ? difference.sync : mainMachineSync(list, reads, entry);
+    const failures = tap?.failed.length ? tap.failed : sync?.state === 'failed' ? sync.failures : tap ? refused.filter((one) => one.entry === entry) : [];
+    if (failures.length) return { difference, option, state: 'failed', failures };
+    // Mandada e ainda na lista: outra máquina vai aplicar na volta dela.
+    if (sync?.state === 'sending' || (listed && tap && now - tap.at < APPLY_MS)) return { difference, option, state: 'sending', failures: [] };
+    return { difference, option, state: listed ? 'idle' : 'done', failures: [] };
+  };
+  const entries = new Set(current.map((one) => one.entry));
+  return [...current.map((one) => card(one, true)), ...Object.values(taps).filter((tap) => !tap.leave && !entries.has(tap.difference.entry)).map((tap) => card(tap.difference, false))]
+    .sort((a, b) => (a.difference.entry < b.difference.entry ? -1 : 1));
+}
+
+function mark(differences: readonly MainMachineDifference[], tap: (difference: MainMachineDifference) => DifferenceTap | null): void {
+  set((state) => {
+    const taps = { ...state.taps };
+    for (const difference of differences) {
+      const next = tap(difference);
+      if (next) taps[difference.entry] = next; else delete taps[difference.entry];
+    }
+    return { taps };
+  });
+}
+
+/** Uma ou várias, cada uma com a opção escolhida. */
+export async function sendDifferences(picks: readonly { difference: MainMachineDifference; option: DifferenceOption }[]): Promise<void> {
+  const optionOf = new Map(picks.map(({ difference, option }) => [difference.entry, option]));
+  const list = picks.map(({ difference }) => difference);
+  const at = Date.now();
+  const base = (difference: MainMachineDifference) => ({ difference, at, leave: false, option: optionOf.get(difference.entry) ?? null });
+  mark(list, (difference) => ({ ...base(difference), pending: true, failed: [] }));
+  const reply = await syncDifferences(servers(), picks.map(({ difference, option }) => ({ entry: difference.entry, option })));
+  absorb(reply.reads, {});
+  mark(list, (difference) => ({ ...base(difference), pending: false, failed: reply.failed.filter((one) => one.server === optionOf.get(difference.entry)?.server) }));
+}
+
+export async function ignoreDifferences(list: readonly MainMachineDifference[]): Promise<void> {
+  const at = Date.now();
+  mark(list, (difference) => ({ difference, at, leave: true, option: null, pending: true, failed: [] }));
+  const reply = await leaveDifferences(servers(), list);
+  absorb(reply.reads, {});
+  mark(list, (difference) => {
+    const failed = reply.failed.filter((one) => difference.machines.some((machine) => machine.server === one.server));
+    return failed.length ? { difference, at, leave: true, option: null, pending: false, failed } : null;
+  });
+}
+
+/** Ao sair da página, o que terminou não volta: a lista já diz que está igual. */
+export function forgetDone(): void {
+  const done = differenceCards(servers(), get().reads, get().taps).filter((card) => card.state === 'done').map((card) => card.difference);
+  if (done.length) mark(done, () => null);
+}
+
+export async function seenConflicts(conflicts: readonly MainMachineConflict[]): Promise<void> {
+  set({ seenFailed: [] });
+  const reply = await acknowledgeConflicts(servers(), conflicts);
+  absorb(reply.reads, {});
+  set({ seenFailed: reply.failed });
+}
+
+/** Quantas diferenças esperam a pessoa: o número em Configurações e na linha Máquinas. */
+export function useDifferenceCount(): number {
+  const list = useServers((s) => s.servers);
+  const reads = useMainMachine((s) => s.reads);
+  return mainMachineDifferences(list, reads).length;
+}
+
+/** Zera entre testes. */
+export function _resetMainMachineForTests(): void {
+  answered = null;
+  running = null;
+  set(EMPTY, true);
+}

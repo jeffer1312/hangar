@@ -1,0 +1,147 @@
+// @vitest-environment happy-dom
+import { act, type ReactElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.mock('expo-router', () => ({ router: { push: vi.fn() } }));
+vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
+vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '2.14.0' } } }));
+vi.mock('expo-blur', async () => ({ BlurView: (await import('react-native')).View, BlurTargetView: (await import('react-native')).View }));
+vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-native')).View, isLiquidGlassAvailable: () => false }));
+vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths: { cache: '/tmp', document: '/tmp' } }));
+vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View }));
+vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
+vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() }, Toaster: () => null }));
+vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, getBoolean: () => undefined, getNumber: () => undefined, set: () => {}, remove: () => {} }) }));
+
+import * as m from '@hangar/core/src/paraglide/messages';
+import { useServers } from '../../stores/servers';
+import { fakeNetwork, fakeServer, type FakeMachine } from './fakeMachines.nativeSetup';
+import { MachineDifferences, MachineSync, useMainMachineOverview } from './Differences';
+import { useClock } from './Stage';
+import { _resetMainMachineForTests, useMainMachineFollow } from './store';
+
+let root: Root;
+let container: HTMLDivElement;
+const choice = { main: 'casa', apart: [] as string[], stamp: 10, origin: 'casa' };
+const button = (label: string) => [...container.querySelectorAll('button')].find((one) => one.getAttribute('aria-label') === label);
+/** Em passos: o React só roda os efeitos ao sair de cada `act`, e um passo da tela arma o tempo do seguinte. */
+async function tick(ms = 0) {
+  for (let left = ms; left >= 0; left -= 250) await act(async () => { await vi.advanceTimersByTimeAsync(Math.min(left, 250)); });
+}
+const click = async (label: string) => {
+  const target = button(label);
+  expect(target, label).toBeDefined();
+  await act(async () => { target!.click(); await vi.advanceTimersByTimeAsync(0); });
+};
+
+function Page() {
+  const { progress, cards } = useMainMachineOverview();
+  useMainMachineFollow(true, 1_000);
+  return <MachineDifferences progress={progress} cards={cards} clock={useClock(false)} />;
+}
+function Detail({ id }: { id: string }) {
+  useMainMachineFollow(true, 1_000);
+  return <MachineSync server={fakeServer(id)} onNavigate={() => {}} />;
+}
+async function render(element: ReactElement) {
+  await act(async () => { root.render(element); await vi.advanceTimersByTimeAsync(0); });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  _resetMainMachineForTests();
+  useServers.setState({ servers: [fakeServer('casa'), fakeServer('mesa')], activeId: 'casa', ready: true, vaultReadable: true, aviso: null });
+  container = document.createElement('div');
+  root = createRoot(container);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const skill = (name: string, kind = 'only_here') => ({ entry: `claude_skills/skills/${name}`, kind, can_delete: true, version: name });
+
+it('uma skill nova: um toque manda, e o cartão diz que ficou igual', async () => {
+  const mesa: FakeMachine = { choice, differences: [skill('hooked-ux')] };
+  const calls = fakeNetwork({ casa: { choice }, mesa }, () => { mesa.syncs = [{ id: 'sync-1', entry: 'claude_skills/skills/hooked-ux', keep: 'here', state: 'sending' }]; });
+  await render(<Page />);
+  expect(container.textContent).toContain(m.main_machine_new_claude_skills({ machine: 'mesa' }));
+  await click(m.main_machine_sync());
+  expect(calls.find((call) => call.request === 'POST /api/main-machine/differences/sync')).toEqual({
+    machine: 'mesa', request: 'POST /api/main-machine/differences/sync', body: { entries: [{ entry: 'claude_skills/skills/hooked-ux', keep: 'here' }] },
+  });
+  expect(button(m.main_machine_sending())).toBeDefined();
+  mesa.syncs = [{ id: 'sync-1', entry: 'claude_skills/skills/hooked-ux', keep: 'here', state: 'done' }];
+  mesa.differences = [];
+  await tick(1_000);
+  expect(button(m.main_machine_synced())).toBeDefined();
+  expect(container.textContent).toContain(m.main_machine_sent_all());
+});
+
+it('envio que falhou mostra o motivo, o que o programa respondeu e "Tentar de novo"', async () => {
+  const mesa: FakeMachine = { choice, differences: [{ entry: 'claude_plugins/plugin:x', kind: 'only_main', can_delete: true, version: null }] };
+  fakeNetwork({ casa: { choice }, mesa }, () => {
+    mesa.syncs = [{ id: 'sync-1', entry: 'claude_plugins/plugin:x', keep: 'main', state: 'failed', code: 'config_sync_plugin_failed', detail: 'sem rede' }];
+  });
+  await render(<Page />);
+  await click(m.main_machine_sync());
+  expect(container.textContent).toContain(m.main_machine_not_received({ machine: 'mesa', reason: m.main_machine_err_plugin() }));
+  expect(container.textContent).toContain('sem rede');
+  expect(button(m.main_machine_retry())).toBeDefined();
+});
+
+it('"Deixar assim" tira a diferença da tela', async () => {
+  const mesa: FakeMachine = { choice, differences: [skill('hooked-ux')] };
+  fakeNetwork({ casa: { choice }, mesa }, (_machine, path) => { if (path.endsWith('/ignore')) mesa.differences = []; });
+  await render(<Page />);
+  await click(m.main_machine_leave());
+  expect(container.textContent).toBe('');
+});
+
+it('apagado numa máquina: a pessoa escolhe entre apagar em todas e trazer de volta', async () => {
+  const calls = fakeNetwork({ casa: { choice }, mesa: { choice, differences: [{ ...skill('velha', 'gone_here'), version: null }] } });
+  await render(<Page />);
+  expect(container.textContent).toContain(m.main_machine_gone_title({ machine: 'mesa' }));
+  expect(button(m.main_machine_bring_back())).toBeDefined();
+  await click(m.main_machine_delete_all());
+  expect(calls.find((call) => call.request.startsWith('POST'))?.body).toEqual({ entries: [{ entry: 'claude_skills/skills/velha', keep: 'delete' }] });
+});
+
+it('muitas: "Marcar todas" manda o grupo num pedido só, e a que tem versões diferentes abre para escolher', async () => {
+  const calls = fakeNetwork({ casa: { choice }, mesa: { choice, differences: [skill('a'), skill('b'), { ...skill('c', 'changed') }] } });
+  await render(<Page />);
+  expect(container.textContent).toContain(m.main_machine_differences_many({ count: 3 }));
+  expect(button(m.main_machine_sync())?.disabled).toBe(true);
+  await click('c');
+  expect(button(m.main_machine_version_of({ machine: 'casa' }))).toBeDefined();
+  expect(button(m.main_machine_version_of({ machine: 'mesa' }))).toBeDefined();
+  await act(async () => { [...container.querySelectorAll('button')].find((one) => one.textContent === m.main_machine_check_all())!.click(); });
+  await click(m.main_machine_sync());
+  const posts = calls.filter((call) => call.request.startsWith('POST'));
+  expect(posts).toHaveLength(1);
+  expect(posts[0].body.entries.map((one: { entry: string }) => one.entry)).toEqual(['claude_skills/skills/a', 'claude_skills/skills/b']);
+});
+
+it('conflito fica na tela até o "Entendi"', async () => {
+  const mesa: FakeMachine = { choice, conflicts: [{ entry: 'hangar_prefs/shortcuts', at: 7, backup: '~/backup' }] };
+  const calls = fakeNetwork({ casa: { choice }, mesa }, () => { mesa.conflicts = []; });
+  await render(<Page />);
+  expect(container.textContent).toContain('~/backup');
+  await click(m.main_machine_understood());
+  expect(calls.find((call) => call.request === 'POST /api/main-machine/conflicts/seen')?.body).toEqual({ seen: [{ entry: 'hangar_prefs/shortcuts', at: 7 }] });
+  expect(container.textContent).toBe('');
+});
+
+it('no detalhe, desligar "Receber ajustes" separa a máquina sem trocar a principal', async () => {
+  const calls = fakeNetwork({ casa: { choice }, mesa: { choice } });
+  await render(<Detail id="mesa" />);
+  expect(button(m.main_machine_receive_toggle())?.getAttribute('aria-checked')).toBe('true');
+  await click(m.main_machine_receive_toggle());
+  expect(calls.find((call) => call.request === 'PUT /api/main-machine')).toMatchObject({ machine: 'casa', body: { main: 'casa', apart: ['mesa'], known: 10 } });
+  await tick(1_000);
+  expect(button(m.main_machine_receive_toggle())?.getAttribute('aria-checked')).toBe('false');
+});
