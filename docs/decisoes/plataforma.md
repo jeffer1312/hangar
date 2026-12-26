@@ -758,7 +758,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **No ditado em pedaços, organização que falha entrega o cru que o aparelho já tem.** Rede, HTTP, prazo ou resposta
   sem texto no `/api/ditado/relimpar`: o app não volta ao arquivo inteiro; mostra a causa, marca a versão Cru e deixa os
   estilos para tentar de novo. Voltam ao arquivo inteiro só o pedaço que falhou, o cru vazio e, com a organização
-  ligada, o estilo desconhecido, este conferido antes de esperar os pedaços. Vale no celular e no desktop. [Medição](#organização-que-falha-no-ditado-em-pedaços-26122026).
+  ligada, o estilo desconhecido, este conferido antes de esperar os pedaços. No celular, o pedaço único que já era a gravação
+  inteira e volta sem texto falha direto, sem subir e transcrever de novo. O resto vale no celular e no desktop. [Medição](#organização-que-falha-no-ditado-em-pedaços-26122026).
+- **Com a organização ligada, o texto cru entra no campo na hora e o organizado o troca no lugar.** Vale no celular e no
+  desktop, no ditado em pedaços com estilo conhecido. No desktop, o campo de uma pergunta e a mensagem da fila em edição
+  esperam o organizado, porque não guardam trecho para trocar. A troca é a mesma do menu de versão: só com o trecho daquele
+  ditado intacto. Trecho editado fica como está, sem aviso, e o organizado só se aplica pelo menu depois de desfeita a edição. O que foi digitado fora do trecho e
+  o cursor ficam no lugar, e o microfone já aceita outro ditado. O Enviar espera o organizado, salvo com o trecho editado, e a contagem do
+  envio automático só começa depois dele. Resposta atrasada acha o ditado pelo id: não muda texto que já saiu nem o ditado
+  seguinte. Fora da tela, no desktop o rascunho guardado recebe o cru e depois o organizado; no celular quem os recebe é o
+  ditado guardado, que entra na volta à tela ou, com o rascunho mudado, fica em "Recuperar". WAV PCM sem nenhum corte e de até 60 s
+  conta como um pedaço só: no celular sempre, no desktop só quando o cru entra antes (organização ligada, estilo conhecido e
+  fora do campo de pergunta). Mais longo sem corte, e o AAC do Android, seguem com o arquivo inteiro.
+  [Medição](#texto-cru-do-ditado-antes-do-organizado-26122026).
 - **Transcrição é do Rust; Enviar encerra o ditado.** Configuração local aponta para executável e
   modelo instalados pelo usuário na máquina do servidor selecionado. O Hangar inicia e encerra
   o whisper.cpp em loopback, sem instalar componentes. Texto, imagem, arquivo e ditado passam
@@ -4153,6 +4165,30 @@ não atrasa o texto. São dois ditados de um aparelho, não uma média; o ganho 
 - **Limites, que já existiam e a subida mais tardia alarga:** subida que falha depois de a mensagem ter sido entregue
   descarta a cópia do celular; envio que falha depois disso devolve o texto sem a gravação, que fica só nos anexos da
   sessão; app encerrado entre o texto e o fim da subida perde a gravação, e o texto fica.
+
+## Texto cru do ditado antes do organizado (26/12/2026)
+
+Com o áudio já transcrito em pedaços, o texto ainda esperava a organização para aparecer. Medido no `dictation.client_timing`
+de 29 ditados em pedaços:
+
+| Etapa depois de parar | p50 | p90 | Máximo |
+|---|---:|---:|---:|
+| Último pedaço transcrito | 1.867 ms | — | — |
+| Organização | 1.631 ms | 3.883 ms | 32.282 ms |
+
+A segunda linha deixa de segurar o texto. O depois ainda não foi medido: na linha do diário, `last_piece_wait_ms`,
+`organize_ms` e o total continuam, para comparar.
+
+- **O áudio inteiro sobe depois do organizado, não do cru:** o pedido da organização ainda disputaria a banda.
+- **No celular, a troca não avança a revisão do rascunho.** O ditado seguinte e o Enviar pendente esperam o rascunho por ela; se
+  avançasse, o segundo ditado cairia em "Recuperar" e o Enviar seria cancelado sem ninguém ter mexido no texto.
+- **"Organizando" existe só em memória.** App encerrado no meio fica com o cru, e os estilos do menu fazem o pedido de novo.
+- **Falha da organização:** o cru fica com o aviso de sempre. No celular o aviso cancela o Enviar pendente; no desktop o cru é
+  enviado, como antes.
+- **Gravação sem corte como um pedaço só:** a regra de corte pede 8 s e uma pausa, então quem dita pouco esperava a subida do
+  arquivo e a organização juntas. Vai inteira mesmo com pouca voz, porque não há outro pedaço com a fala.
+- **Limite no celular:** tecla que o campo nativo ainda não entregou quando a troca chega traz de volta o texto com o cru. Nada do
+  digitado se perde, mas a troca se desfaz e o menu recusa outra versão até a edição ser desfeita.
 
 ## Ditado longo em partes (26/12/2026)
 

@@ -11,7 +11,7 @@ vi.mock('@hangar/core', async (original) => {
   } };
 });
 
-import { PCM_BYTES_PER_MS, STALL_MS, pieceWav, startLivePieces, wavDataOffset, type GrowingFile } from './livePieces';
+import { PCM_BYTES_PER_MS, STALL_MS, WHOLE_PIECE_MAX_MS, pieceWav, startLivePieces, wavDataOffset, type GrowingFile } from './livePieces';
 
 const server: Server = { id: 's1', label: 'A', baseUrl: 'https://a.test', token: 't' };
 const ascii = (text: string) => [...text].map((c) => c.charCodeAt(0));
@@ -104,13 +104,27 @@ describe('pieceWav', () => {
 });
 
 describe('startLivePieces', () => {
-  it('ditado de 6 s: nenhum pedaço sai e o fim segue o caminho de hoje', () => {
+  it('ditado de 6 s, sem corte: a gravação inteira vai como um pedaço só ao parar', async () => {
+    const { calls, transcribe } = api();
+    const wav = growingWav();
+    const run = startLivePieces({ server, open: () => wav.file, transcribe });
+    const end = speak(run, wav, 0, [{ ms: 3000, voice: true }, { ms: 150, voice: false }, { ms: 2850, voice: true }]);
+    expect(transcribe).not.toHaveBeenCalled();
+    const handle = run.finish()!;
+    expect(calls).toHaveLength(1);
+    expect(pcmSpan(calls[0].wav)).toEqual({ firstMs: 0, ms: end });
+    calls[0].resolve({ raw: 'fala curta' });
+    await expect(handle.result).resolves.toEqual({ raw: 'fala curta', aviso: '', count: 1 });
+  });
+
+  it('sem corte e acima de 60 s (medidor parado): o fim segue o caminho de hoje', () => {
     const { transcribe } = api();
     const wav = growingWav();
     const run = startLivePieces({ server, open: () => wav.file, transcribe });
-    speak(run, wav, 0, [{ ms: 3000, voice: true }, { ms: 150, voice: false }, { ms: 2850, voice: true }]);
+    wav.write(WHOLE_PIECE_MAX_MS + 1000);
     expect(run.finish()).toBeNull();
     expect(transcribe).not.toHaveBeenCalled();
+    expect(wav.close).toHaveBeenCalled();
   });
 
   it('16 s com pausa aos 9 s: um pedaço durante a fala, o resto ao parar, cru juntado na ordem', async () => {

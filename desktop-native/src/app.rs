@@ -774,6 +774,9 @@ enum Payload {
     Terminal(terminal::Reply),
     // O caminho do áudio que este pedido guardou nos anexos, também quando a transcrição falhou.
     Dictation(u64, Option<String>, Result<Value, Failure>),
+    // O cru do ditado, que entra sem esperar a organização, e depois o organizado dele (id da gravação).
+    DictationRaw(u64, Value),
+    DictationOrganized(u64, Value),
     // Ditado em pedaços: a subida do arquivo inteiro terminou depois do texto (id da gravação).
     DictationSaved(u64, Result<String, Failure>),
     // Aba Atividade: a conta de subagentes no disco e a lista da aba.
@@ -3137,6 +3140,8 @@ impl Hangar {
             Payload::VoiceGate(server, body, accounts) => { self.receive_voice_gate(server, body, accounts, window, cx); return; }
             Payload::VoiceMemory(server, seq, list) => { self.receive_voice_memory(server, seq, list, cx); return; }
             Payload::VoiceModels(seq, result) => { self.receive_organizer_models(seq, result, window, cx); return; }
+            // O cru já está no rascunho: trocar de servidor não pode deixá-lo esperando para sempre.
+            Payload::DictationOrganized(id, value) => { self.receive_organized(id, value, window, cx); return; }
             // A junção só soma: a resposta de um servidor que já saiu também vale.
             Payload::TourProgress(result) => { self.receive_tour_progress(envelope.connection, result, cx); return; }
             Payload::PrefetchHistory(req_id, key, limit, result) => {
@@ -4244,10 +4249,11 @@ impl Hangar {
             Payload::Activity(reply) => { self.receive_activity(reply, cx); return; }
             Payload::TabPreview(reply) => { self.receive_tab_preview(reply, window, cx); return; }
             Payload::Dictation(seq, path, result) => {
-                // Ditado da prévia da aba: a transcrição entra no compositor dela, com a conversa dela no lugar.
-                if self.dictation_in_tab_preview(cx) {
-                    self.with_tab_preview_slot(cx, |this, cx| this.receive_dictation(seq, path, result, window, cx));
-                } else { self.receive_dictation(seq, path, result, window, cx); }
+                self.in_dictation_slot(cx, |this, cx| this.receive_dictation(seq, path, result, false, window, cx));
+                return;
+            }
+            Payload::DictationRaw(seq, value) => {
+                self.in_dictation_slot(cx, |this, cx| this.receive_raw(seq, value, window, cx));
                 return;
             }
             Payload::DictationSaved(id, saved) => {
@@ -4264,7 +4270,7 @@ impl Hangar {
                 | Payload::UploadsDone(..) | Payload::AssistantUploadsDone(..) | Payload::Saved(..) | Payload::SaveProgress(..) | Payload::UploadProgress(..) | Payload::PageOpened(..) | Payload::ConnectionNotSaved(..) | Payload::Reply(..) | Payload::HeadlessPlan(..)
                 | Payload::AppearanceSaved(..) | Payload::RowLayoutSaved(..) | Payload::Backdrop(..) | Payload::BackdropPicked(..) | Payload::BackdropRemoved(..)
                 | Payload::Remote(..) | Payload::Route(..) | Payload::Keyring(..) | Payload::Presence(..) | Payload::Voice(..) | Payload::VoiceGate(..) | Payload::VoiceMemory(..) | Payload::VoiceModels(..) | Payload::QueueJev(..)
-                | Payload::Mermaid(..) | Payload::TourProgress(..) | Payload::PrefetchHistory(..) => unreachable!(),
+                | Payload::Mermaid(..) | Payload::DictationOrganized(..) | Payload::TourProgress(..) | Payload::PrefetchHistory(..) => unreachable!(),
         }
         // A queda vale para o ícone com as configurações fechadas: a lista é quem a mostra primeiro.
         if !is_chat && !self.window_tray.hidden && self.status_down_sync() {
@@ -5599,7 +5605,7 @@ impl Hangar {
 
     /// `queue_only`: o Ctrl+Enter com "Na conversa" escolhido deixa a mensagem no painel "Na fila".
     fn submit_as(&mut self, steer: bool, confirmed: bool, queue_only: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.defer_dictation_send(steer, queue_only, cx) { return; }
+        if self.defer_dictation_send(steer, queue_only, window, cx) { return; }
         // Em edição, o Enter e o Enviar atualizam a mensagem da fila em vez de mandar outra.
         if self.selected.is_some() && self.queue_edit_active() { self.submit_queue_edit(window, cx); return; }
         if self.selected.is_none() && self.reopen.is_some() { self.send_reopen(window, cx); return; }
@@ -8600,7 +8606,7 @@ impl Hangar {
         let steer_text = readable && has_input && !editing && (provider == "codex" || provider == "antigravity" || headless) && self.chat.state.state == "working"
             && self.selected_key().is_none_or(|key| self.group_targets(&key, "").is_none());
         // Só o anexo espera o envio em voo; texto sai do campo e vai na vez dele.
-        let blocked = self.dictation.send_pending() || if reopen { resuming || self.reopen_blocked(cx) } else if new_chat { !can_create } else { sending && attached || uploading.is_some() || !self.can_send() };
+        let blocked = self.send_waits_here(cx) || if reopen { resuming || self.reopen_blocked(cx) } else if new_chat { !can_create } else { sending && attached || uploading.is_some() || !self.can_send() };
         let can_stop = self.can_interrupt();
         let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
         let paste_target = cx.entity().downgrade();

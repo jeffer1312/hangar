@@ -5,7 +5,7 @@ import {
   writeDraft, writeRecoverableDraft,
   readDictation, writeDictation, clearDictation, finishDictation, recoverDictation, associateDictationTranscript,
   setDictationInFlight, applyReadyDictation, removeDraftRecording, sameLifeOwner,
-  dictationNumber, keepRecoverable, restoreDraftRecording, segmentsOf,
+  dictationNumber, keepRecoverable, restoreDraftRecording, segmentsOf, placeAfterSwap, withDictationVersion,
 } from './drafts';
 import type { ConversationDraft, DraftAttachment, DictationDraft } from './drafts';
 
@@ -377,6 +377,19 @@ describe('ditado conservado na origem', () => {
     expect(restored).toMatchObject({ text: before.text, spans: before.spans, dictations: before.dictations, recordings: before.recordings });
     expect(restored.revision).toBeGreaterThan(after.revision);
     expect(readDraft('linux', 'sessao')).toEqual(restored);
+  });
+
+  it.each([
+    ['antes do trecho', 5, 5],
+    ['dentro do trecho trocado', 20, 17],
+    ['no fim do trecho trocado', 29, 17],
+    ['no começo do ditado seguinte', 30, 18],
+    ['dentro do ditado seguinte', 35, 23],
+  ])('cursor %s fica no mesmo ponto do texto quando a versão muda', (_where, at, expected) => {
+    const before = twoDictations();
+    const after = withDictationVersion(before, 'recording-1', 'limpar', 'Um');
+    expect(after.text).toBe('Mensagem atual Um Segundo áudio');
+    expect(placeAfterSwap(at, before, after)).toBe(expected);
   });
 
   it('desfazer devolve também o rascunho que ficou vazio e foi apagado', () => {

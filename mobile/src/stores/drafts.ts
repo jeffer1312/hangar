@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { appendDictation, editDictationSegments, removeDictationText, shiftDictationSegment, type DictationSegment } from '@hangar/core/src/dictationSegments';
+import { appendDictation, editDictationSegments, removeDictationText, replaceDictationText, shiftDictationSegment, type DictationSegment } from '@hangar/core/src/dictationSegments';
 import { prefs } from './prefs';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -50,6 +50,8 @@ const draftSchema = z.preprocess(legacyAttachment, z.object({
   dictations: z.array(z.object({
     id: z.string().min(1), number: z.number().int().positive(), durationMs: z.number().nonnegative().optional(),
     raw: z.string(), applied: z.string(), versions: z.record(z.string(), z.string()),
+    // Por que a organização deste ditado falhou, com o cru já no campo.
+    issue: z.string().optional(),
   })).optional(),
   attachments: z.array(attachmentSchema),
   submission: z.object({
@@ -134,6 +136,32 @@ const NO_SEGMENTS: DictationSegment[] = [];
 export const segmentsOf = (draft: Pick<ConversationDraft, 'text' | 'spans'> | null | undefined): DictationSegment[] =>
   (draft?.spans && draft.spans.text === draft.text ? draft.spans.list : NO_SEGMENTS);
 export const spansFor = (text: string, list: DictationSegment[]): Pick<ConversationDraft, 'spans'> => ({ spans: list.length ? { text, list } : undefined });
+
+/** O trecho deste ditado e o que se sabe dele, se ninguém mexeu nele. */
+export function intactDictation(draft: ConversationDraft | null, id: string) {
+  const segment = segmentsOf(draft).find((s) => s.id === id);
+  const info = draft?.dictations?.find((d) => d.id === id);
+  return segment && info && !segment.typed.length && draft!.text.slice(segment.start, segment.end) === info.versions[info.applied]
+    ? { segment, info } : null;
+}
+
+/** Põe outra versão do ditado no lugar da atual. Com o trecho editado o campo fica como está, e a versão só entra no menu. */
+export function withDictationVersion(draft: ConversationDraft, id: string, applied: string, text: string, issue?: string): ConversationDraft {
+  const intact = intactDictation(draft, id);
+  const field = intact && replaceDictationText(draft.text, segmentsOf(draft), id, text);
+  return { ...draft, ...(field ? { text: field.text, ...spansFor(field.text, field.segments) } : {}),
+    dictations: draft.dictations?.map((d) => (d.id === id
+      ? { ...d, ...(field ? { applied } : {}), versions: { ...d.versions, [applied]: text }, issue: issue || undefined } : d)) };
+}
+
+/** O mesmo ponto do texto depois de o cru dar lugar ao organizado; dentro do trecho trocado, o fim dele. */
+export function placeAfterSwap(at: number, before: ConversationDraft, after: ConversationDraft): number {
+  const old = segmentsOf(before).filter((s) => s.start < at).pop();
+  const now = old && segmentsOf(after).find((s) => s.id === old.id);
+  if (!now) return at;
+  if (at >= old.end) return now.end + at - old.end;
+  return before.text.slice(old.start, old.end) === after.text.slice(now.start, now.end) ? now.start + at - old.start : now.end;
+}
 
 type Dictated = Pick<ConversationDraft, 'recordings' | 'dictations'>;
 /** Número do ditado na mensagem; rascunho de antes dele conta pela ordem dos áudios. */
@@ -278,6 +306,17 @@ export function setDictationAudioSaving(id: string, on: boolean): void {
 }
 export const dictationAudioSaving = (id: string): boolean => audioSaving.has(id);
 
+// Cru já entregue, com a organização ainda no ar. Só em memória: app encerrado no meio fica com o cru.
+const organizing = new Set<string>();
+export function setDictationOrganizing(id: string, on: boolean): void {
+  if (on) organizing.add(id);
+  else organizing.delete(id);
+}
+export const dictationOrganizing = (id: string): boolean => organizing.has(id);
+/** Ditados do campo cujo cru ainda vai ser trocado: trecho editado não troca, então não há o que esperar dele. */
+export const organizingDictations = (draft: ConversationDraft | null): string[] =>
+  (draft?.dictations ?? []).filter((d) => organizing.has(d.id) && intactDictation(draft, d.id)).map((d) => d.id);
+
 // O rascunho só guarda o último ditado inserido: com outro por cima, o áudio do anterior ainda acha o caminho até ele.
 const followedBy = new Map<string, string>();
 function insertedIn(draft: ConversationDraft | null, id: string): boolean {
@@ -387,6 +426,24 @@ export function finishDictation(serverId: string, name: string, id: string,
     return { draft: null, dictation: completed };
   }
   return insertDictation(serverId, name, latest, completed);
+}
+
+/** O organizado (ou a falha dele) chegou depois do cru: vai ao ditado ainda guardado ou ao trecho dele no rascunho. Devolve o
+ *  rascunho que o recebeu; nulo quando o ditado ainda espera ser inserido ou já saiu. */
+export function applyOrganizedDictation(serverId: string, name: string, id: string,
+  result: { text: string; applied: string; issue: string }): ConversationDraft | null {
+  const voice = readDictation(serverId, name);
+  if (voice?.id === id && voice.status === 'ready') {
+    writeDictation(serverId, name, { ...voice, text: result.text, applied: result.applied,
+      issue: [voice.issue, result.issue].filter(Boolean).join(' · ') });
+    return null;
+  }
+  const latest = readDraft(serverId, name);
+  if (!latest?.dictations?.some((d) => d.id === id)) return null;
+  // A revisão não avança: o ditado seguinte e o Enviar pendente esperam por ela, e ninguém mexeu no rascunho.
+  const next = withDictationVersion(latest, id, result.applied, result.text, result.issue);
+  writeDraft(serverId, name, next);
+  return next;
 }
 
 export function recoverDictation(serverId: string, name: string, id: string): ReturnType<typeof finishDictation> {
