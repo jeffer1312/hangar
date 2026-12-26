@@ -20,7 +20,7 @@ const HELPERS = `  override fun onNewIntent(intent: android.content.Intent) {
 
   private fun typeTextFile(intent: android.content.Intent) {
     if (intent.action == android.content.Intent.ACTION_SEND && intent.type == "text/plain" &&
-        intent.hasExtra(android.content.Intent.EXTRA_STREAM) && !intent.hasExtra(android.content.Intent.EXTRA_TEXT)) {
+        intent.hasExtra(android.content.Intent.EXTRA_STREAM) && intent.getStringExtra(android.content.Intent.EXTRA_TEXT).isNullOrBlank()) {
       intent.type = "application/octet-stream"
     }
   }
