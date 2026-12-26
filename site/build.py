@@ -199,12 +199,122 @@ def render_faq(i):
     )
 
 
+def json_ld(data):
+    # o JSON-LD vai dentro de <script>: </script> no texto encerraria a tag
+    return json.dumps(data, ensure_ascii=False, indent=2).replace("</", "<\\/")
+
+
+def render_page_json_ld(i):
+    lang = S.T["lang"][i]
+    canonical = S.BASE_URL + ("/" if lang == "pt-BR" else "/en/")
+    repo = "https://github.com/jeffer1312/hangar"
+    appstore = next(d[4] for d in S.DOWNLOADS if d[0] == "iphone")
+    play = next(d[4] for d in S.DOWNLOADS if d[0] == "android")
+    org_id = S.BASE_URL + "/#organization"
+    site_id = S.BASE_URL + "/#website"
+    app_id = S.BASE_URL + "/#app"
+    image = S.BASE_URL + media(f"og-card-{S.LANGS[i]}-v3.png")
+    graph = [
+        {
+            "@type": "Organization",
+            "@id": org_id,
+            "name": "Hangar",
+            "url": S.BASE_URL + "/",
+            "logo": {"@type": "ImageObject", "url": S.BASE_URL + "/apple-touch-icon.png"},
+            "sameAs": [repo],
+        },
+        {
+            "@type": "WebSite",
+            "@id": site_id,
+            "url": S.BASE_URL + "/",
+            "name": "Hangar",
+            "alternateName": S.T["title"][i],
+            "description": S.T["description"][i],
+            "inLanguage": lang,
+            "publisher": {"@id": org_id},
+        },
+        {
+            "@type": "WebPage",
+            "@id": canonical,
+            "url": canonical,
+            "name": S.T["title"][i],
+            "description": S.T["description"][i],
+            "inLanguage": lang,
+            "isPartOf": {"@id": site_id},
+            "about": {"@id": app_id},
+            "primaryImageOfPage": {"@type": "ImageObject", "url": image},
+            "mainEntity": {"@id": canonical + "#faq"},
+        },
+        {
+            "@type": "SoftwareApplication",
+            "@id": app_id,
+            "name": "Hangar",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Linux, Windows, macOS, Android, iOS",
+            "description": S.T["description"][i],
+            "url": canonical,
+            "downloadUrl": repo + "/releases",
+            "installUrl": repo,
+            "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+            "isAccessibleForFree": True,
+            "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+            "image": image,
+            "sameAs": [repo, appstore, play],
+        },
+        {
+            "@type": "FAQPage",
+            "@id": canonical + "#faq",
+            "url": canonical + "#faq",
+            "inLanguage": lang,
+            "mainEntity": [
+                {
+                    "@type": "Question",
+                    "name": f["q"][i],
+                    "acceptedAnswer": {"@type": "Answer", "text": f["a"][i]},
+                }
+                for f in S.FAQ
+            ],
+        },
+    ]
+    return json_ld({"@context": "https://schema.org", "@graph": graph})
+
+
+def render_telemetry_json_ld(i):
+    lang = S.T["lang"][i]
+    canonical = S.BASE_URL + TELEMETRY_PATH[i]
+    return json_ld({
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "WebSite",
+                "@id": S.BASE_URL + "/#website",
+                "url": S.BASE_URL + "/",
+                "name": "Hangar",
+                "inLanguage": lang,
+            },
+            {
+                "@type": "WebPage",
+                "@id": canonical,
+                "url": canonical,
+                "name": S.T["tm_title"][i],
+                "description": S.T["tm_desc"][i],
+                "inLanguage": lang,
+                "isPartOf": {"@id": S.BASE_URL + "/#website"},
+            },
+        ],
+    })
+
+
 def render_page(i):
     lang = S.LANGS[i]
     page = (SITE / "src" / "page.html").read_text(encoding="utf-8")
     extra = {
         "canonical": S.BASE_URL + ("/" if lang == "pt" else "/en/"),
         "og_image": S.BASE_URL + media(f"og-card-{lang}-v3.png"),
+        "og_locale": "pt_BR" if lang == "pt" else "en_US",
+        "og_locale_alt": "en_US" if lang == "pt" else "pt_BR",
+        "og_image_alt": esc(S.T["og_alt"][i]),
+        "JSON_LD": render_page_json_ld(i),
         "APPSTORE_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "iphone"),
         **{f"LUCIDE:{name}": lucide(name) for name in LUCIDE},
         "PLAY_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "android"),
@@ -371,6 +481,10 @@ def render_telemetry(i):
         "privacy": "/privacidade" if lang == "pt" else "/privacy",
         "source": REPO_BLOB + "docs/telemetria.md",
         "lang_switch": switch,
+        "og_image": S.BASE_URL + media(f"og-card-{lang}-v3.png"),
+        "og_locale": "pt_BR" if lang == "pt" else "en_US",
+        "og_image_alt": esc(S.T["og_alt"][i]),
+        "JSON_LD": render_telemetry_json_ld(i),
     }
     page = (SITE / "src" / "telemetry.html").read_text(encoding="utf-8")
     for key, value in values.items():

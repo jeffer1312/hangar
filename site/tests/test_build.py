@@ -1,3 +1,4 @@
+import json
 import pathlib
 import re
 import subprocess
@@ -62,6 +63,43 @@ class BuildTest(unittest.TestCase):
             html = page.read_text(encoding="utf-8")
             self.assertIn('hreflang="pt-BR" href="https://hangar.dev.br/"', html)
             self.assertIn('hreflang="en" href="https://hangar.dev.br/en/"', html)
+
+    def test_seo_metadata_and_structured_data(self):
+        for i, rel in enumerate(("index.html", "en/index.html")):
+            html = (self.out / rel).read_text(encoding="utf-8")
+            canonical = ("https://hangar.dev.br/", "https://hangar.dev.br/en/")[i]
+            self.assertIn(f'<title>{strings.T["title"][i]}</title>', html)
+            self.assertIn(f'<meta name="description" content="{strings.T["description"][i]}">', html)
+            self.assertIn(f'<meta property="og:url" content="{canonical}">', html)
+            self.assertIn('<meta property="og:type" content="website">', html)
+            self.assertIn('<meta property="og:site_name" content="Hangar">', html)
+            self.assertIn(f'<meta property="og:locale" content="{("pt_BR", "en_US")[i]}">', html)
+            self.assertIn('<meta name="twitter:title"', html)
+            self.assertIn('<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">', html)
+            ld = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', html, re.S)[1])
+            types = [item["@type"] for item in ld["@graph"]]
+            self.assertIn("SoftwareApplication", types)
+            self.assertIn("FAQPage", types)
+            faq = next(item for item in ld["@graph"] if item["@type"] == "FAQPage")
+            self.assertEqual(len(faq["mainEntity"]), len(strings.FAQ))
+            app = next(item for item in ld["@graph"] if item["@type"] == "SoftwareApplication")
+            self.assertEqual(app["offers"]["price"], "0")
+            self.assertIn("Claude Code", app["description"])
+        for rel in ("telemetria.html", "en/telemetry.html"):
+            html = (self.out / rel).read_text(encoding="utf-8")
+            self.assertIn('<meta property="og:url"', html)
+            self.assertIn('<meta name="twitter:card" content="summary_large_image">', html)
+            ld = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', html, re.S)[1])
+            self.assertIn("WebPage", [item["@type"] for item in ld["@graph"]])
+
+    def test_gratis_page_has_seo_metadata_and_item_list(self):
+        html = (self.out / "gratis.html").read_text(encoding="utf-8")
+        self.assertIn('<meta property="og:url" content="https://hangar.dev.br/gratis">', html)
+        self.assertIn('<link rel="canonical" href="https://hangar.dev.br/gratis">', html)
+        ld = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', html, re.S)[1])
+        self.assertIn("ItemList", [item["@type"] for item in ld["@graph"]])
+        sitemap = (self.out / "sitemap.xml").read_text(encoding="utf-8")
+        self.assertIn("<loc>https://hangar.dev.br/gratis</loc>", sitemap)
 
     def test_same_structure_in_both_languages(self):
         def tags(p):
