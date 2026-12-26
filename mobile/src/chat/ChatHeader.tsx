@@ -126,14 +126,14 @@ export function ChatHeader({
             </Text>
             {subagent ? (
               <Text style={[styles.destino, { color: theme.tokens.text.muted }]} numberOfLines={1}>
-                {aviso ? <Text style={[styles.aviso, shown === 'awaiting_input' && { color: theme.tokens.status.warning }]}>{aviso}</Text> : null}
+                {aviso ? <Text style={[styles.aviso, shown === 'awaiting_input' && { color: theme.tokens.status.waiting }]}>{aviso}</Text> : null}
                 {aviso ? ' · ' : ''}{detail}
               </Text>
             ) : destino || aviso ? (
               <View style={styles.subtitle}>
                 {aviso || pasta ? <Text style={[styles.destino, { color: theme.tokens.text.muted }]} numberOfLines={1}>
                   {aviso ? (
-                    <Text testID="chat-state-word" style={[styles.aviso, shown === 'awaiting_input' && { color: theme.tokens.status.warning }]}>
+                    <Text testID="chat-state-word" style={[styles.aviso, shown === 'awaiting_input' && { color: theme.tokens.status.waiting }]}>
                       {aviso}
                     </Text>
                   ) : null}

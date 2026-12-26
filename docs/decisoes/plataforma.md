@@ -986,8 +986,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   dele é cada máquina), puxado só com o ícone ativo: 10 s com o popover aberto, 25 s fechado (abaixo dos 30 s em que o produtor de lá para), 5 s na
   tela; o repasse espera até 25 s pelo primeiro retrato de lá e recusa o retrato que se diz desta máquina. O reinício recebe a intenção
   (`Restarter::restart(RestartIntent)`, `restart_service` do motor git), e quem de fato derruba o
-  servidor grava a marca antes (`update/stop_intent.rs`). Com o servidor parado, o nativo age pelo crate folha `hangar-local-server`, que guarda as
-  primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O ponto na linha
+  servidor grava a marca antes (`update/stop_intent.rs`). Com o servidor parado ou travado, o nativo age pelo crate folha `hangar-local-server`, que guarda as
+  primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O reinício dali chama o mesmo
+  executor (`hangar-server update --restart`), nunca o gerenciador direto, fora do macOS. O ponto na linha
   "Status" segue só o servidor. No Linux o disco da máquina vem do `statvfs` na casa e na pasta
   temporária, nunca da lista de montagens (mount FUSE parado trava a parada do servidor). [Decisão](#tela-de-status-17112026).
 - **Pasta `hangar-auth-*` só sai com o marcador `state.alive` velho e sem trava, ou, sem marcador,
@@ -1639,6 +1640,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   o do pedido, senão o da sessão que pede (`creator`), senão o `task_provider` (Claude, ou o Codex de assinatura se ele faltar, estiver deslogado ou logado por chave); sessão que cria, religa ou muda o horário de tarefa com agente cobrável por chave de API
   leva 409 `scheduled_paid_agent_unconfirmed` até repetir com `confirm_paid`, depois do sim do dono. Sem ler `CP_AUTOMACOES`, nada roda
   sozinho e a leitura insiste em segundo plano, sem esperar reinício.
+  Tarefa com webhook: o aviso é entrada da internet. A assinatura é conferida nesta máquina, sobre o corpo cru; o texto dele só entra
+  no pedido marcado como dado; segredo e endereço saem uma vez, só ao app do dono, nunca a pedido com `creator`. O serviço guarda
+  cifrado e só recebe a confirmação depois da gravação aqui. `next_run_at` dela é sempre a menor hora pendente de `webhook_deliveries`.
+  [Webhook](#tarefa-agendada-que-roda-quando-chega-um-webhook-26122026),
   [Regras](#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026),
   [destino e marca](#tarefas-agendadas-nome-da-conversa-marca-na-lista-e-destino-que-segue-a-sessão-06122026),
   [execução oculta](#tarefas-agendadas-ocultas-e-aviso-sob-demanda-18122026),
@@ -9086,8 +9091,9 @@ Não testado: renovação, a CA de produção e um nome que dependa só do curin
 
 ## Entrar pelo Connect e convidados pelo Connect (22/11/2026)
 
-O primeiro acesso do Expo e do nativo pede conta ou usuário e senha, sem endereço. Endereço e token, QR,
-convite e demonstração ficam em "Outras formas de entrar". O pedido veio do dono: "no Connect eu não
+O primeiro acesso do Expo e do nativo pede conta ou usuário e senha, sem endereço. Endereço e token, QR
+e convite ficam em "Outras formas de entrar"; a demonstração do Expo fica à mostra
+([motivo](frontend.md#demonstração-e-instalação-para-quem-só-tem-o-celular-26122026)). O pedido veio do dono: "no Connect eu não
 preciso informar a máquina" e "o convidado tem que entrar também".
 
 - **Um campo para os dois.** O cliente manda só o nome ao serviço (`POST /v1/lookup`), que responde
@@ -10011,6 +10017,14 @@ curvas, linha do tempo, cartões de máquina, barra dividida, colunas por hora e
   fica abaixo do core, só com std, serde, chrono e sysinfo, e nunca depende do `hangar-core` nem do
   `hangar-server`. "Reinstalar o serviço" abre o assistente de instalação, porque o
   `install-package` recusa máquina já instalada.
+- **Servidor travado também não atende o "Reiniciar"** (26/12/2026). O botão "Reiniciar pelo app do computador"
+  aparece quando o reinício normal do servidor desta máquina falha sem ser recusa, e roda
+  `hangar-server update --restart` da versão em uso como processo do app. Chamar `systemctl` ou as tarefas do
+  Windows direto repetiria a trava da atualização, a marca de parada pedida, o `windows-tasks.ps1` da versão e a
+  prova do processo novo, que o executor já faz; o motivo da falha sai na saída dele, na linha
+  `##HANGAR-FALHA##`. Conexão em porta diferente da do serviço é túnel ou servidor de teste, e o pedido é recusado: o
+  reinício derrubaria o servidor errado. Sem `~/.hangar/current` também recusa, porque o motor git não usa a trava. No macOS não há pacote nem reinício no executor (topologia manual): é
+  `launchctl kickstart -k` e a espera por outro pid respondendo, sem marca de parada pedida.
 - **O ponto na linha "Status" segue só o servidor** (vermelho parado, âmbar subindo, nada de pé):
   disco quase cheio ou máquina com versão antiga não são ação que falhou, e ficam dentro da tela.
 - **No Linux o disco da máquina é perguntado só na casa e na pasta temporária** (02/12/2026). O
@@ -11534,3 +11548,37 @@ ferramenta. Um turno relê a conversa inteira, em média 268 mil tokens por pedi
   outro agente leva o texto das mensagens sem o bloco. Par externo recebe o `send` com `notice` como recado comum. Turno só com
   texto pode acabar antes de ler o aviso entregue no meio, e ele abre outro, como já era. Voltar a uma versão anterior com avisos de
   conversa fechada guardados os descarta.
+
+## Tarefa agendada que roda quando chega um webhook (26/12/2026)
+
+Pedido do dono: o CI da `main` quebrou, um agente investiga e abre o PR do conserto, sem mesclar. Ele escolheu a versão que guarda
+o aviso com o PC desligado.
+
+- **O aviso passa pelo serviço do Hangar Connect, não pela ponte de porta local.** Na ponte, o TLS termina no PC: com ele desligado,
+  ninguém recebe. A tarefa usa um endereço do próprio serviço, sempre pela mesma rota, com o PC ligado ou não. As pontes continuam
+  como estavam.
+- **O serviço guarda sem poder ler.** O corpo é cifrado na chegada com a chave pública da máquina (X25519, HKDF-SHA256 e
+  ChaCha20-Poly1305) e sai por confirmação ou em 24 h. O token vai ao serviço só como SHA-256. O vetor
+  `crates/hangar-connect/fixtures/hook-sealed-vector.json` é o mesmo nos dois repositórios.
+- **Uma semente no chaveiro, nunca trocada calada.** Ela deriva a chave que abre os avisos e a que cifra o segredo no SQLite. Sumiu com
+  endereço gravado: erro na tela e "Trocar endereço e segredo". Chaveiro trancado não lista nem confirma: os avisos esperam no serviço.
+- **Espera longa, sem conexão aberta permanente.** `GET ?wait=25`, só com o Connect ligado, a automação ligada e ao menos um endereço. O
+  acerto dos endereços (criar o que falta, apagar o que sobra) sai da tabela de endereços, não do corpo da tarefa: tarefa ilegível
+  conserva o dela, e leitura que falha não apaga nada.
+- **Grava, depois confirma.** Assinatura, tarefa ligada, condições, repetição, junção e fila, nesta ordem, numa transação. O mesmo
+  aviso entregue duas vezes é reconhecido pelo SHA-256 do texto cifrado, porque o id do serviço pode voltar se o banco dele for
+  restaurado. A chave do remetente só é lembrada quando o aviso é aceito e é solta se a execução falhar de vez: o "Redeliver" do
+  GitHub recupera o aviso ignorado ou que falhou.
+- **A fila é a tabela de avisos.** Uma execução por vez, até 10 por hora e 100 esperando; as tentativas (1, 5 e 15 min) são do aviso.
+  `next_run_at` é recalculado dela em toda mudança, então não existe segunda conta para divergir.
+- **O texto de fora entra marcado.** Substituição em passada única, etiqueta com nome sorteado por execução, linha final dizendo que é
+  dado não confiável, e quebra do que ligaria comando, menção ou modo no agente. 32 KiB por valor e 96 KiB no pedido, com o corte
+  dito. Os hábitos da memória ignoram pedido com essa linha. É redução de risco, não barreira: a permissão da tarefa continua
+  decidindo o que o agente pode fazer.
+- **Agente cadastra sem ver o segredo.** `POST …/webhook/github` troca as credenciais e passa o segredo ao `gh` por stdin; a resposta traz só o
+  repositório e o id. Antes de trocar, confere se a conta do `gh` administra o repositório. A segunda vez atualiza o mesmo webhook.
+- **Credencial não fica gravada nem vai para a conversa.** Condição pode comparar um cabeçalho ou campo de credencial, como o token do
+  GitLab, mas ele sai do aviso antes da gravação, também da query. Pedido de agente recebe `•••` no valor da condição, e o servidor
+  recusa gravar essa máscara. O conteúdo do último aviso aceito fica 7 dias.
+- **App antigo não quebra.** O do celular não abre a lista com um `kind` desconhecido: sem `?webhooks=1`, a tarefa sai em `unreadable`.
+- **Limite conhecido.** Com o serviço fora do ar, o remetente não entrega, e o GitHub não reenvia sozinho.

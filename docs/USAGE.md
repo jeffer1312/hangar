@@ -296,6 +296,8 @@ tailscale serve status         # mostra a URL exata
 - **iPhone:** [App Store](https://apps.apple.com/app/id6843352272).
 - **Android:** [Google Play](https://play.google.com/store/apps/details?id=br.dev.hangar). O .apk fora da loja continua no app do computador, em
   **Configurações › Instalar no celular**.
+- **Ainda sem o Hangar no computador:** toque em **Experimentar a demonstração** na tela de entrada. É uma sessão de exemplo que roda no
+  próprio celular, sem conta. A tela **Instalar no computador** traz o comando de cada sistema e manda o link para você.
 
 ## 4. Operar o chat
 
@@ -367,7 +369,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   escolha a cor, ou deixe **Automática**. A etiqueta fica guardada no grupo, pela máquina dona, e aparece
   em todas as máquinas e nos dois apps; **Remover etiqueta** apaga. Máquina dona numa versão antiga
   recusa com o aviso para atualizá-la.
-- **Melhorias da lista:** todas nascem desligadas. No app nativo, em **Configurações → Aparência →
+- **Melhorias da lista:** nascem desligadas, menos **Destacar quem aguarda resposta** no celular. No app nativo, em **Configurações → Aparência →
   Linhas das sessões** (ou no ícone de ajustes ao lado de "Todas as sessões"), separadas para a barra
   lateral e para as abas; no celular, em **Configurações → Aparência → Melhorias da lista**. **Ligar
   tudo** liga todas. São elas: cor por grupo, máquina só quando é de fora, enxugar linhas do grupo,
@@ -1108,8 +1110,13 @@ O app nativo de desktop e o app do celular oferecem os controles de memória.
 
 No app nativo e no app do celular, abra **Configurações > Tarefas agendadas**. Escolha o
 servidor e use **Nova tarefa** para deixar um pedido ao agente. Você pode executar uma vez,
-numa data e horário, nos dias da semana escolhidos ou em intervalos. O formulário mostra o fuso
-da máquina em que a tarefa vai rodar.
+numa data e horário, nos dias da semana escolhidos, em intervalos ou quando chega um aviso de fora
+(**Webhook**). O formulário mostra o fuso da máquina em que a tarefa vai rodar.
+
+O webhook precisa da máquina ligada ao Hangar Connect. O aviso que chega com ela desligada fica
+guardado por até 24 horas. O modelo **CI falhou na main** já traz as condições do GitHub; depois de
+criar, cadastre o endereço e o segredo no repositório ou use **Pedir para um agente cadastrar**. O
+passo a passo está no manual do app, em **Tarefas agendadas**.
 
 Escolha **Nova conversa a cada execução** para definir pasta, agente, conta e modelo. O agente fica
 gravado na tarefa: ela começa no Claude (ou no Codex com assinatura, se o Claude faltar, estiver

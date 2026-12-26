@@ -2,7 +2,7 @@
 titulo: Veja cada passo quando o agente usa o computador
 tipo: novo
 onde: todos
-app: 26
+app: 27
 experimente: Peça ao agente para fazer algo num programa do computador e acompanhe a lista na conversa.
 animacao: computer-steps
 ---

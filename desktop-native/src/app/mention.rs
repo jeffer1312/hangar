@@ -37,7 +37,14 @@ struct GlideState {
 struct HighlightGlide {
     state: RefCell<GlideState>,
     container_top: Rc<Cell<f32>>,
+    /// Posição na lista e altura de cada linha, do último desenho.
     rows: Rc<RefCell<HashMap<String, (f32, f32)>>>,
+}
+
+/// Guarda o lugar da linha na lista que começa em `top` e diz se ele mudou.
+fn note_row(rows: &RefCell<HashMap<String, (f32, f32)>>, key: String, top: f32, y: f32, h: f32) -> bool {
+    let y = (y - top).max(0.);
+    rows.borrow_mut().insert(key, (y, h)).is_none_or(|old| (old.0 - y).abs() > 0.5 || (old.1 - h).abs() > 0.5)
 }
 
 impl HighlightGlide {
@@ -52,17 +59,18 @@ impl HighlightGlide {
             .absolute().top_0().left_0().size_0().into_any_element()
     }
 
-    fn row_probe(&self, key: String) -> AnyElement {
-        let rows = self.rows.clone();
-        canvas(move |bounds, _, _| {
-            rows.borrow_mut().insert(key, (f32::from(bounds.origin.y), f32::from(bounds.size.height)));
+    fn row_probe(&self, key: String, active: bool) -> AnyElement {
+        let (rows, top) = (self.rows.clone(), self.container_top.clone());
+        canvas(move |bounds, window, cx| {
+            let moved = note_row(&rows, key, top.get(), f32::from(bounds.origin.y), f32::from(bounds.size.height));
+            // O destaque deste quadro saiu da medida anterior: a linha dele que mudou de lugar pede outro para ele a alcançar.
+            if active && moved { motion::request_frame(window, cx); }
         }, |_, _, _, _| {}).absolute().inset_0().into_any_element()
     }
 
     /// Resolve `(y, height)` relativos ao contêiner da lista para o `active_key` atual.
     fn resolve(&self, active_key: &str, window: &mut Window, cx: &App) -> Option<(f32, f32)> {
-        let (raw_y, th) = self.rows.borrow().get(active_key).copied()?;
-        let ty = (raw_y - self.container_top.get()).max(0.);
+        let (ty, th) = self.rows.borrow().get(active_key).copied()?;
         let mut st = self.state.borrow_mut();
         if st.active.as_deref() != Some(active_key) {
             if !cx.reduce_motion() && let Some(prev) = st.last_drawn {
@@ -171,6 +179,8 @@ impl Mention {
         self.query.clear();
         self.result = None;
         self.glide.reset();
+        // A escolha volta ao primeiro item, e ele tem de estar à vista.
+        self.scroll.set_offset(Point::default());
         if let Some(task) = self.task.take() { task.abort(); }
     }
 
@@ -235,6 +245,8 @@ impl AssistantMention {
         self.query.clear();
         self.pick = 0;
         self.glide.reset();
+        // A escolha volta ao primeiro item, e ele tem de estar à vista.
+        self.scroll.set_offset(Point::default());
     }
 
     fn prune_tracking(&mut self) {
@@ -294,6 +306,7 @@ impl AssistantMention {
         self.range = Some(range);
         self.query = query;
         self.pick = 0;
+        self.scroll.set_offset(Point::default());
         true
     }
 }
@@ -984,7 +997,7 @@ impl Hangar {
             for choice in &group.rows {
                 let (ix, picked) = (child_ixs.len(), choice.clone());
                 child_ixs.push(rows.len());
-                rows.push(super::model_mention::render_row(choice, ix == active_pick, fallback_bg, self.mention.glide.row_probe(choice.key()),
+                rows.push(super::model_mention::render_row(choice, ix == active_pick, fallback_bg, self.mention.glide.row_probe(choice.key(), ix == active_pick),
                     cx.listener(move |this, hovered: &bool, _, cx| if *hovered { this.hover_mention(ix, cx); }),
                     cx.listener(move |this, _, window, cx| this.pick_model(picked.clone(), window, cx))));
             }
@@ -1005,7 +1018,7 @@ impl Hangar {
                 let (ix, picked) = (child_ixs.len(), candidate.clone());
                 child_ixs.push(rows.len());
                 let key = format!("s:{}", candidate.target);
-                let probe = self.mention.glide.row_probe(key);
+                let probe = self.mention.glide.row_probe(key, ix == active_pick);
                 rows.push(render_session_row(
                     SharedString::from(format!("mention-session-{ix}-{}", candidate.target)),
                     candidate,
@@ -1036,7 +1049,7 @@ impl Hangar {
                     let global_ix = child_ixs.len();
                     child_ixs.push(rows.len());
                     let key = format!("f:{path}");
-                    let probe = self.mention.glide.row_probe(key);
+                    let probe = self.mention.glide.row_probe(key, global_ix == active_pick);
                     rows.push(render_file_row(
                         SharedString::from(format!("mention-file-{ix}-{path}")),
                         path,
@@ -1232,7 +1245,7 @@ impl Hangar {
             for (ix, candidate) in sessions.iter().enumerate() {
                 let picked = candidate.clone();
                 let key = format!("a:{}", candidate.target);
-                let probe = self.assistant.mention.glide.row_probe(key);
+                let probe = self.assistant.mention.glide.row_probe(key, ix == active_pick);
                 list = list.child(render_session_row(
                     SharedString::from(format!("assistant-mention-{ix}-{}", candidate.target)),
                     candidate,
@@ -1530,6 +1543,16 @@ mod tests {
         assert_eq!(new_chat_host("http://a".into(), 2, &ids), "");
         assert_eq!(new_chat_host("http://a".into(), 1, &ids), "http://a");
         assert_eq!(new_chat_host("http://b".into(), 2, &ids), "http://b");
+    }
+
+    #[test]
+    fn a_row_asks_for_a_frame_only_when_its_place_in_the_list_changes() {
+        let rows = RefCell::default();
+        let moved = |top, y| note_row(&rows, "a".into(), top, y, 36.);
+        assert!(moved(100., 120.), "medida nova");
+        assert!(!moved(100., 120.));
+        assert!(!moved(60., 80.), "rolar leva a lista e a linha juntas");
+        assert!(moved(60., 95.), "o que está acima cresceu");
     }
 
     fn cand(name: &str, target: &str, machine: Option<&str>, label: &str, desc: &str, at: f64) -> SessionCandidate {

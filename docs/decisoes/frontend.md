@@ -20,8 +20,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas; as linhas do grupo em árvore
   nascem ligadas.** As opções moram em `row_layout::ViewLayout.options` no nativo (barra lateral e
   Conversas todas, cada uma com as dela; abas quatro mais `hide_child_tags` e `hide_child_count`, só delas) e em
-  `stores/rowOptions.ts` no Expo; opção nova entra desligada, salvo mock aprovado que a traga ligada, com chave própria e
-  na telemetria. [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026) ·
+  `stores/rowOptions.ts` no Expo, onde `row_ask_fill` nasce ligada; opção nova entra desligada, salvo mock aprovado que a
+  traga ligada, com chave própria e na telemetria. [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026) ·
   [Árvore](#barra-lateral-em-árvore-e-conversas-com-vista-própria-23122026).
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa pelo renderizador de Markdown do cliente. Texto com
   `**` e `##` à mostra é bug, não estilo.
@@ -210,6 +210,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### App Expo
 
+- **Quem espera a pessoa tem cor própria, `status.waiting`, a mesma do desktop; `status.warning` fica para limite e contexto
+  cheio.** Na linha da sessão: balão no selo da marca (antes do robô e do logo da filha), "Esperando você" antes da resposta ou
+  da pergunta, e fundo e faixa na mesma cor. Ninguém muda de lugar. [Motivo](#quem-espera-você-na-lista-do-celular-26122026).
 - **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Visão geral, tours de área e
   dicas em `MOBILE_TOUR`/`mobileAreaSteps`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra
   com `useTourAnchor` e o balão é o `TourHost` (`mobile/src/features/tour/`). Os tours abrem pelo item Tours
@@ -239,7 +242,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   alteradas → Git em Alterações, modo e conta → Sessão, o resto → Uso. Convidado, que não tem o Git, vai ao Uso.
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
-  - A borda esquerda (0–20 pt) é o voltar do iOS: gaveta e arrasto próprio começam mais para dentro (`SessionsDrawer` `edgeStart`).
+  - No chat, o arrasto para a direita é só o voltar do iOS: nenhum gesto do app ocupa a borda nem a faixa ao lado, e a gaveta abre pela tela
+    inicial (`SessionsDrawer` `locked`). [Motivo](#voltar-e-anexo-no-iphone-26122026).
   - Alvo de toque mínimo 44×44 pt; visual menor ganha `hitSlop`.
   - Voltar e setas são `Icon` (`ChevronLeft`…), nunca caractere (‹ ▸).
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
@@ -292,6 +296,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Conexão SSE do Expo nasce só em `createEventSource` (`mobile/src/net/sse.ts`), com `timeoutBeforeConnection: 0`.** O padrão do
   `react-native-sse` segura cada conexão por meio segundo. Freio de reconexão é o backoff de quem consome, nunca esse atraso.
   [Medição](#conexão-sse-do-celular-sem-meio-segundo-de-espera-26122026).
+- **Demonstração do Expo (`net/demo.ts`) responde dentro do app, sem rede, e some quando entra máquina ou convite.** Só aparece a quem
+  não tem servidor. O texto nunca promete uso sem limite: diz para instalar no computador e usar as assinaturas da pessoa. Conta do
+  Connect sem computador mostra os passos de instalação, nunca "Esperando liberação": sem outro aparelho, não há quem libere.
+  [Motivo](#demonstração-e-instalação-para-quem-só-tem-o-celular-26122026).
 - **O app Expo tem o TypeScript 7 instalado; o core fica no 6.** A checagem de tipos dos dois é do `tsrs`, não do `tsc`. No lock da
   raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
   [Motivo](#typescript-7-no-app-expo-25122026).
@@ -447,6 +455,20 @@ editar, rodar, escrever). A mesma luz de 2,6 s atravessa o ícone e a palavra; n
   círculos animados. Sem pacote nativo novo, sai por OTA.
 - **Fora daqui:** listas, abas, agentes e a barra do rodapé do desktop seguem com a marca de arcos; em 12 a 14 px os
   pontos se juntam. O consumo de CPU não foi medido.
+
+## Quem espera você na lista do celular (26/12/2026)
+
+O dono mandou um print com seis sessões num grupo e disse que não sabia qual esperava resposta. A que esperava tinha só o anel
+laranja, e outra, já pronta, tinha o anel laranja pelo contexto cheio. O robô dos subagentes ocupava o canto da marca, e o fundo
+de destaque existia, mas nascia desligado.
+
+- **Escolha dele, entre dois desenhos feitos sobre o print:** marca, texto e fundo. O outro não tinha o fundo.
+- **Recusado:** um atalho "1 esperando você" embaixo da busca, que rolaria até a sessão.
+- **O balão vence o robô** porque o canto é um só; a etiqueta "3 subagentes" continua na linha.
+- **O fundo deixou de seguir "Destaque das perguntas"**, que agora vale só para a moldura da pergunta na conversa.
+- **Pergunta aberta com o turno andando** (`pending_questions`) também ganha o texto e o fundo; a marca segue girando, porque a
+  sessão trabalha de fato.
+- **Fora daqui:** a linha do subagente dentro da conversa segue em âmbar.
 
 ## Logo do agente da filha no selo (24/12/2026)
 
@@ -633,11 +655,9 @@ que não pode voltar; abaixo, o porquê de cada uma.
 **Interface** (auditoria de 16/10/2026):
 
 - **Voltar pela borda.** O chat desligava o arrasto de voltar do iOS para a gaveta abrir pela
-  borda, e isso quebra memória muscular (HIG, Gestos). Agora a borda de 0–20 pt é do voltar
-  (`mobile/app/_layout.tsx:92`), e a gaveta do chat fica travada fechada para o arrasto dela e abre
-  por uma faixa de 20–52 pt (`mobile/src/features/sessions/SessionsDrawer.tsx:54` e `:73`). O
-  gesture-handler fixa a faixa da gaveta colada na borda, por isso o arrasto de dentro é um `Pan`
-  próprio, com `hitSlop` de `left` negativo. No Android nada mudou.
+  borda, e isso quebra memória muscular (HIG, Gestos). A primeira correção deu 0–20 pt ao voltar e a
+  faixa seguinte à gaveta; em 26/12/2026 a gaveta saiu do arrasto do chat no iOS
+  ([motivo](#voltar-e-anexo-no-iphone-26122026)). No Android nada mudou.
 - **44 pt e símbolo, não caractere.** O voltar da atividade tinha 32×32 e um "‹" de texto; o
   LoopChip tinha 28 pt (`mobile/src/chat/LoopChip.tsx:32`).
 - **Teclado do formulário do loop.** O `KeyboardAvoidingView` do React Native, sem offset, dentro de
@@ -1111,7 +1131,7 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 | `group_colors` | cor do grupo (automática pelo `gid` ou a da etiqueta) no ícone, no código e nas linhas do grupo | sim | sim | sim | sim |
 | `machine_remote_only` | etiqueta da máquina na linha só quando a sessão roda em outra máquina | sim | — (já é assim) | sim | sim |
 | `group_rows_trim` | dentro do bloco: nome sem o código do grupo, branch igual ao código, conta padrão e o selo do próprio grupo saem | sim | sim | sim | sim |
-| `row_ask_fill` | fundo de quem aguarda resposta: na linha da lista, o azul-petróleo da pergunta (`theme::waiting()`); nas abas, no trilho e na bandeja, `theme::ask_highlight()` | sim | sim | sim | sim |
+| `row_ask_fill` | fundo de quem aguarda resposta: na linha da lista, o azul-petróleo da pergunta (`theme::waiting()`; no Expo, `status.waiting`, também nas abas do tablet); nas abas, no trilho e na bandeja do nativo, `theme::ask_highlight()` | sim | sim | sim | sim, ligada de fábrica |
 | `collapsed_summary` | grupo recolhido mostra uma bolinha por membro, com o estado | sim | — | sim | sim |
 | `filter_chips` | chips de etiqueta de grupo e de máquina embaixo da busca | sim | — | sim | sim |
 | `row_compact` | uma linha por sessão, e a pergunta de quem espera; detalhes só na selecionada | sim | — | sim | sim |
@@ -2906,3 +2926,42 @@ cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam
   tinha duas chaves de time inteiro, que outros apps da empresa podem estar usando: não revogar para abrir vaga. Chave restrita a um app não
   aceita "Sandbox & Production": push em build de desenvolvimento pediria outra chave.
 - **Sem prova ainda.** Em aparelho: o aviso chegando pela App Store, a recusa no SideStore e o texto dela em português.
+
+## Voltar e anexo no iPhone (26/12/2026)
+
+Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de voltar pelo conteúdo) e o diário das máquinas.
+
+- **O arrasto abria a gaveta em vez de voltar.** A borda de 0–20 pt era do voltar e a faixa de 20–40 pt abria a gaveta: o mesmo
+  movimento, a milímetros de distância, fazia duas coisas. O `Pan` da gaveta também ganhava do voltar do iOS 26, que começa em
+  qualquer ponto da tela. Alargar a faixa do voltar só empurraria a gaveta para dentro do conteúdo, então ela saiu do arrasto do
+  chat; na tela inicial o arrasto e o botão continuam. Arrasto torto que a lista entende como rolagem segue a regra do iOS.
+- **O anexo caía ao sair do app.** O envio usava a sessão de rede de primeiro plano, que o iOS corta: o app saiu da frente às
+  14:06:54 e o envio falhou às 14:06:57. Agora é `sessionType: 'background'`, padrão do `expo-file-system`. A mensagem só parte
+  quando o app volta, porque quem a envia é o JS. No Android a opção não muda nada. Três consequências, tratadas no mesmo PR: arquivo
+  que não existe fecha o app nessa sessão (conferido antes); sem rede ela espera em vez de falhar, e o prazo corrido venceria na volta
+  ao app, então quem desiste são 30 s sem progresso de nenhum envio, com o app na frente; e a espera dos quadros do vídeo ganha mais
+  um minuto quando volta com o prazo vencido. Fica de fora: se o iOS encerrar o app no meio, o arquivo sobe de novo ao reabrir a conversa.
+- **As conversas abriam escondidas.** O diário registrou `chat.opened` a cada toque, com a lista parada na tela: o JS navegava e a
+  pilha nativa não. O `react-native-screens` adia a troca enquanto o UIKit diz que há transição e só tenta de novo quando ela
+  avisa que acabou ([#4503](https://github.com/software-mansion/react-native-screens/issues/4503), aberta; o trecho é igual na
+  4.31.0). O app tinha ido para o fundo cerca de 1 s depois de um voltar. O `mobile/scripts/patch-react-native-screens.cjs` confere
+  a transição a cada 100 ms enquanto há troca adiada e, parada além do prazo com o app na frente e sem dedo na tela, troca as telas
+  sem animação. A ideia é a do PR [#5532](https://github.com/software-mansion/react-native-screens/pull/5532), que ainda não entrou:
+  sai quando a versão usada trouxer a correção.
+- **`native-9` mantido no ajuste da pilha.** Ele não muda o contrato com o JS; quem tem o binário antigo segue recebendo OTA, sem ele.
+- **Sem prova ainda.** Em aparelho: os três. A transição presa não foi reproduzida; a causa vem do diário, do vídeo e do código.
+
+## Demonstração e instalação para quem só tem o celular (26/12/2026)
+
+- **Caso.** Quem baixava só o app criava a conta do Connect e parava. Das 6 contas criadas primeiro pelo celular, 1 ligou um
+  computador. As outras 5 confirmaram o e-mail e não voltaram depois da primeira hora. Contagem no banco do Connect em 26/12/2026, sem
+  as contas de teste; quatro das cinco são de iPhone e podem incluir revisores da Apple.
+- **Causa.** Depois do cadastro a tela dizia "Esperando liberação… toque em Liberar em qualquer aparelho", e a conta nova não tem outro
+  aparelho. Nada dizia que o Hangar roda no computador.
+- **Escolha.** A demonstração roda no próprio app, com respostas prontas: não gasta servidor nem chave de IA, e a pessoa escolhe,
+  aprova e vê o teste passar. Ficou fora um chat de IA no celular, porque não mostra o que o Hangar faz.
+- **Saiu de "Outras formas de entrar"** e fica à mostra na tela de entrada de quem não tem servidor. Chegou máquina ou convite, ela sai
+  sozinha da lista: misturada às sessões de verdade, confunde.
+- **Aviso de IA.** O envio por texto na demonstração não pede o consentimento, porque nada sai do aparelho. Ditado e anexo ainda pedem.
+- **Pendente.** Pergunta digitada na Ajuda, com conta grátis: depende da rota no `hangar-connect`.
+- **Sem prova ainda.** Em aparelho: o roteiro inteiro, a folha de compartilhar e a passagem de `/create` para Instalar no iPhone.

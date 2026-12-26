@@ -48,8 +48,7 @@ async fn only_the_transient_unit_refusal_is_retried_three_times() {
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let fake = bin.join("systemd-run");
-    std::fs::write(&fake, FAKE).unwrap();
-    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::write_executable(&fake, FAKE);
     let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
     // SAFETY: único teste do binário, antes de qualquer outra linha ler o ambiente.
     unsafe {

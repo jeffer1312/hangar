@@ -241,14 +241,12 @@ fn a_dirty_main_line_waits_without_an_event() {
 #[cfg(unix)]
 #[test]
 fn a_merge_that_hangs_is_killed_and_never_left_half_done() {
-    use std::os::unix::fs::PermissionsExt;
     let run = auto_run();
     let hash = branch_commit(&run.repo, "main-t1", "{}\n");
     let hook = run.repo.join(".git").join("hooks").join("pre-merge-commit");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
     // O neto do hook segura a saída: só matar o grupo inteiro solta a espera.
-    fs::write(&hook, "#!/bin/sh\n(sleep 60) &\nsleep 60\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    hangar_core::terminal_process::write_test_executable(&hook, "#!/bin/sh\n(sleep 60) &\nsleep 60\n");
     let failure = merge::merge(&run.d, run.repo.to_str().unwrap(), &Integer(1.into()), &hash, std::time::Duration::from_secs(1));
     let Err(Failure::Orq(why)) = failure else { panic!("esperava o prazo estourado") };
     assert!(why.contains("timed out"), "{why}");

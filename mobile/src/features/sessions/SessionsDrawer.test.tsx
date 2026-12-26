@@ -47,7 +47,7 @@ vi.mock('react-native-reanimated', async (original) => {
   };
 });
 vi.mock('react-native-gesture-handler/ReanimatedDrawerLayout', () => ({
-  default: ({ ref, renderNavigationView, children, onDrawerOpen, onDrawerClose }: Pick<DrawerLayoutProps, 'onDrawerOpen' | 'onDrawerClose'> & {
+  default: ({ ref, renderNavigationView, children, drawerLockMode, onDrawerOpen, onDrawerClose }: Pick<DrawerLayoutProps, 'drawerLockMode' | 'onDrawerOpen' | 'onDrawerClose'> & {
     ref?: Ref<DrawerLayoutMethods>;
     renderNavigationView: (progress: { value: number }) => ReactNode;
     children: ReactNode | ((progress: { value: number }) => ReactNode);
@@ -63,7 +63,7 @@ vi.mock('react-native-gesture-handler/ReanimatedDrawerLayout', () => ({
       onDrawerClose?.();
     });
     useImperativeHandle(ref, () => ({ openDrawer: drawer.openDrawer, closeDrawer: drawer.closeDrawer }), []);
-    return createElement('div', null,
+    return createElement('div', { 'data-lock': String(drawerLockMode) },
       createElement('button', { 'aria-label': 'gesto-abrir', onClick: () => { drawer.progress.value = 1; drawer.reactions.forEach((r) => r()); onDrawerOpen?.(); } }),
       createElement('button', { 'aria-label': 'gesto-fechar', onClick: () => { drawer.progress.value = 0; drawer.reactions.forEach((r) => r()); onDrawerClose?.(); } }),
       renderNavigationView(drawer.progress), typeof children === 'function' ? children(drawer.progress) : children);
@@ -79,7 +79,7 @@ vi.mock('./DrawerMenu', async () => {
 });
 
 import { BackHandler } from 'react-native';
-import { drawerEdgeSlop, SessionsDrawer, shouldOpenDrawer } from './SessionsDrawer';
+import { SessionsDrawer } from './SessionsDrawer';
 
 const roots = new Set<Root>();
 beforeEach(() => {
@@ -242,14 +242,14 @@ it('fundo só com a gaveta aberta; a lista nasce na primeira abertura e fica, co
   act(() => root.unmount());
 });
 
-it('a faixa de arrasto começa depois da borda reservada ao voltar do iOS e tem a largura padrão do Android', () => {
-  // hitSlop do gesture-handler: left negativo desloca a origem para dentro, width fixa a faixa.
-  // 20 dp é a faixa do DrawerLayout do Android; mais larga, ela cobre o começo do conteúdo (16 dp).
-  expect(drawerEdgeSlop(20)).toEqual({ left: -20, width: 20 });
-});
-
-it('abre com arrasto longo ou rápido, não com toque de leve', () => {
-  expect(shouldOpenDrawer(41, 0)).toBe(true);
-  expect(shouldOpenDrawer(10, 600)).toBe(true);
-  expect(shouldOpenDrawer(20, 100)).toBe(false);
+it('travada, o arrasto não abre a gaveta: no chat do iOS ele é o voltar', async () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  roots.add(root);
+  const render = (locked: boolean) => act(async () => root.render(createElement(SessionsDrawer, { locked, onClose: () => {}, onOpenServers: () => {}, children: 'tela' })));
+  const lock = () => container.querySelector('[data-lock]')!.getAttribute('data-lock');
+  await render(true);
+  expect(lock()).toBe('1');
+  await render(false);
+  expect(lock()).toBe('0');
 });

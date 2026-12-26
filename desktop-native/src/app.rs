@@ -8658,6 +8658,8 @@ impl Hangar {
         let floating: Vec<AnyElement> = confirm.map(|el| chrome::popover(el, false)).into_iter()
             .chain((!suggestions.is_empty()).then(|| chrome::popover(self.render_suggestions(&suggestions, cx), false)))
             .chain(self.render_mentions(window, cx))
+            // Os tempos e avatares animados da barra acima do campo são pintados depois da área, por cima do cartão.
+            .map(|el| div().relative().max_w_full().child(self.mark_cover(panes::Area::Bottom)).child(el).into_any_element())
             .collect();
         let tag_card = self.render_tag_card(window, cx);
         let status = self.status();

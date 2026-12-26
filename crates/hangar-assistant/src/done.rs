@@ -156,6 +156,9 @@ pub fn proposal_preview(tool: &str, args: &Value, current_task: Option<&str>) ->
         DoneKind::TaskCreate => (format!("Agendar a tarefa {target}"), &["action", "task", "request_id"], &[]),
         // A revisão de topo é a que o executor aplica; executar ignora a revisão e a tarefa, os demais ignoram a tarefa.
         DoneKind::TaskDelete => (task("Apagar"), &["action", "id", "task", "request_id"], &[]),
+        DoneKind::TaskChange if text(args, "action").as_deref() == Some("connect_github") => (
+            format!("Trocar o endereço de webhook da tarefa agendada {existing} e cadastrá-lo no GitHub"),
+            &["action", "id", "revision", "task", "request_id"], &[]),
         DoneKind::TaskChange => (task("Alterar"), &["action", "id", "task", "request_id"], &[]),
         DoneKind::TaskRun => (task("Executar agora"), &["action", "id", "revision", "task", "request_id"], &[]),
         DoneKind::TaskEnable => (task("Ativar"), &["action", "id", "task", "request_id"], &[]),

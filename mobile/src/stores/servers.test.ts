@@ -16,6 +16,7 @@ vi.mock('expo-secure-store', () => ({
 
 import * as SecureStore from 'expo-secure-store';
 import { _resetServersForTests, ownServers, useServers } from './servers';
+import { DEMO_BASE_URL, DEMO_TOKEN } from '../net/demo';
 
 beforeEach(() => {
   _resetServersForTests();
@@ -934,6 +935,63 @@ describe('entradas de par externo', () => {
     useServers.getState().add({ baseUrl: 'http://10.0.0.2:8765', token: 'abc' });
     useServers.getState().applyPairs([PAIR]);
     expect(ownServers(useServers.getState().servers).map((s) => s.baseUrl)).toEqual(['http://10.0.0.2:8765']);
+  });
+});
+
+describe('a demonstração sai quando chega outra entrada', () => {
+  const DEMO = { id: 'demo', label: 'Demonstração', baseUrl: DEMO_BASE_URL, token: DEMO_TOKEN };
+  const MACHINE = { id: 'pc', label: 'pc', baseUrl: 'https://pc.test', token: 'pc-token' };
+  const saveDemo = () => vault.set(VAULT_KEY, JSON.stringify({ servers: [DEMO], activeId: DEMO.id }));
+
+  test('sozinha, ela fica e continua ativa', async () => {
+    saveDemo();
+    await useServers.getState().load();
+    expect(useServers.getState()).toMatchObject({ servers: [DEMO], activeId: DEMO.id });
+  });
+
+  test.each([
+    ['adicionar máquina', () => useServers.getState().add({ baseUrl: MACHINE.baseUrl, token: MACHINE.token, label: 'pc' }), MACHINE.baseUrl],
+    ['importar', () => useServers.getState().appendImported([MACHINE]), MACHINE.baseUrl],
+    ['entrar pelo Connect', () => useServers.getState().addConnected(MACHINE), MACHINE.baseUrl],
+    ['aceitar convite', () => useServers.getState().addInvite({ address: 'https://ana.test', token: 'guest', owner: 'Ana', session: 's1' }), 'https://ana.test'],
+    ['convite aceito sem ativar', () => useServers.getState().addInvite({ address: 'https://ana.test', token: 'guest', owner: 'Ana', session: 's1' }, false), 'https://ana.test'],
+  ])('%s tira a demonstração e acerta a ativa', async (_name, enter, baseUrl) => {
+    saveDemo();
+    await useServers.getState().load();
+    enter();
+    await settle();
+    expect(useServers.getState().servers.map((s) => s.baseUrl)).toEqual([baseUrl]);
+    expect(useServers.getState().active()?.baseUrl).toBe(baseUrl);
+    const saved = JSON.parse(vault.get(VAULT_KEY)!);
+    expect(saved.servers.map((s: { baseUrl: string }) => s.baseUrl)).toEqual([baseUrl]);
+    expect(saved.activeId).toBe(useServers.getState().activeId);
+  });
+
+  test('par de fora também a tira', async () => {
+    saveDemo();
+    await useServers.getState().load();
+    useServers.getState().applyPairs([PAIR]);
+    expect(useServers.getState().servers.map((s) => s.baseUrl)).toEqual([PAIR.address]);
+    expect(useServers.getState().active()?.baseUrl).toBe(PAIR.address);
+  });
+
+  test('máquina adicionada com o cofre ainda sem ler tira a guardada', async () => {
+    saveDemo();
+    const read = Promise.withResolvers<string>();
+    vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(read.promise);
+    const loading = useServers.getState().load();
+    const added = useServers.getState().add({ baseUrl: MACHINE.baseUrl, token: MACHINE.token, label: 'pc' });
+    read.resolve(vault.get(VAULT_KEY)!);
+    await loading;
+    expect(useServers.getState()).toMatchObject({ servers: [added], activeId: added.id });
+    expect(JSON.parse(vault.get(VAULT_KEY)!)).toEqual({ servers: [added], activeId: added.id });
+  });
+
+  test('lista guardada com as duas é limpa ao abrir e fica gravada', async () => {
+    vault.set(VAULT_KEY, JSON.stringify({ servers: [DEMO, SAVED_SERVER], activeId: DEMO.id }));
+    await useServers.getState().load();
+    expect(useServers.getState()).toMatchObject(SAVED);
+    expect(JSON.parse(vault.get(VAULT_KEY)!)).toEqual(SAVED);
   });
 });
 

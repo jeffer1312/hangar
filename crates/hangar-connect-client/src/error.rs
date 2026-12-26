@@ -34,6 +34,8 @@ pub enum Code {
     ConnectAlreadyMember,
     /// Recusa após o prazo ou ao atingir o limite de usos do convite.
     ConnectInviteExpired,
+    /// Limite de endereços de webhook da máquina.
+    ConnectHookQuota,
     SyncInsecure,
     SyncUnavailable,
     SyncRequestFailed,
@@ -74,6 +76,7 @@ impl Code {
             Self::ConnectLastAdmin => "connect_last_admin",
             Self::ConnectAlreadyMember => "connect_already_member",
             Self::ConnectInviteExpired => "connect_invite_expired",
+            Self::ConnectHookQuota => "connect_hook_quota",
             Self::SyncInsecure => "sync_insecure",
             Self::SyncUnavailable => "sync_unavailable",
             Self::SyncRequestFailed => "sync_request_failed",
