@@ -7,7 +7,6 @@ const GLOBAL: &[(&str, &str)] = &[
     ("GET", "/api/harness/codex/opcoes"),
     ("POST", "/api/dictation/transcribe"),
     ("POST", "/api/ditado/relimpar"),
-    ("POST", "/api/pensamento/pt"),
     ("POST", "/api/tts"),
     ("POST", "/api/sessions"),
     ("GET", "/api/sessions/creation-progress"),

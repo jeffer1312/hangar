@@ -109,7 +109,7 @@ export default function Index() {
         </View> : null}
         <CreateSessionSheet keyboardOffset={!tablet && Platform.OS === 'ios' ? insets.top + BAR : undefined}
           home={{ mode: tablet ? 'newConversation' : mode, focusRequest, onNewConversation: openConversation,
-            sessions: tablet ? null : <SessionList variant="home" onClose={closeDrawer} onOpenServers={() => setServersOpen(true)} /> }} />
+            sessions: tablet ? null : <SessionList onClose={closeDrawer} /> }} />
       </SessionsDrawer>
       <ServerSheet open={serversOpen} onFechar={() => setServersOpen(false)} />
     </Screen>

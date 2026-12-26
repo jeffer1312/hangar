@@ -501,7 +501,6 @@ async fn speech_preflight_is_rust_owned_without_the_python_upstream() {
         "/api/tts/voices",
         "/api/tts/saldo",
         "/api/tts/audio/invalid",
-        "/api/pensamento/pt",
         "/api/pair/task-suggestion",
         "/api/config-sync/translate",
     ] {

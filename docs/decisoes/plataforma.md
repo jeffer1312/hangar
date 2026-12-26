@@ -8145,7 +8145,10 @@ descartava toda sugestão como `dictation_target_changed`, e a faixa nunca apare
 
 ## Leitura, narração e traduções no Rust (29/10/2026)
 
-**Regra.** As cinco rotas `/api/tts*`, `/api/pensamento/pt`,
+A tradução do raciocínio (`/api/pensamento/pt`) saiu em 26/12/2026:
+[Duas opções que não mudavam nada saíram](frontend.md#duas-opções-que-não-mudavam-nada-saíram-26122026).
+
+**Regra.** As rotas `/api/tts*`,
 `/api/config-sync/translate` e `/api/pair/task-suggestion` são atendidas em `speech/` no
 `hangar-server`. O Python não conserva os motores, handlers, schemas ou repasses dessas
 funções. O Connect já estava desativado; seus handlers e endpoints privados de voz saíram,
@@ -8155,9 +8158,7 @@ que o compartilhamento ainda usa tem responsabilidade própria.
 **Configuração.** O Rust lê `runtime-config.json` e os valores de ambiente que já existiam,
 sem buscar credenciais em uma rota interna. Narração e traduções funcionam independentemente
 do modo de organização do ditado. Endpoint próprio não herda a chave de outro serviço. A
-edição dos campos continua no escritor da configuração geral; a capacidade
-`somente_leitura.traducao_pensamento` é calculada no Rust sobre a resposta geral existente,
-sem uma chamada adicional ao Python. Mudar configuração vale no pedido seguinte.
+edição dos campos continua no escritor da configuração geral. Mudar configuração vale no pedido seguinte.
 
 **Equivalência.** Referências congeladas em `crates/hangar-server/tests/fixtures/speech/` e,
 as de preparo e comandos locais da síntese, em `crates/hangar-speech/tests/fixtures/`, capturadas dos helpers e handlers Python antes da remoção: 724 casos de preparo, 60 hashes,

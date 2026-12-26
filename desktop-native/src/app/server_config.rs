@@ -101,7 +101,7 @@ const AUX_MODEL: &str = "jev_aux_modelo";
 const AUX_MODE: &str = "jev_aux_mode";
 
 /// Na ordem do `CAMPOS` do web, filtrada por página.
-const FIELDS: [Field; 37] = [
+const FIELDS: [Field; 36] = [
     Field { key: "upload_retention_days", label: "server_keep_attachments", help: "server_keep_attachments_help", icon: IconName::Paperclip,
         kind: Kind::Number("server_days"), page: Page::Attachments },
     Field { key: "notify_finished", label: "server_notify_finished", help: "server_notify_finished_help", icon: IconName::CircleCheck,
@@ -114,8 +114,6 @@ const FIELDS: [Field; 37] = [
         kind: Kind::Number("server_seconds"), page: Page::Notifications },
     Field { key: "automations", label: "server_automations", help: "server_automations_help", icon: IconName::Zap, kind: Kind::Toggle, page: Page::Advanced },
     Field { key: "mostrar_pensamento", label: "server_thinking", help: "server_thinking_help", icon: IconName::Eye, kind: Kind::Toggle, page: Page::Advanced },
-    Field { key: "traduzir_pensamento", label: "server_translate_thinking", help: "server_translate_thinking_help", icon: IconName::Languages,
-        kind: Kind::Toggle, page: Page::Advanced },
     Field { key: compact_limit::KEY, label: "server_compact_limit", help: "server_compact_limit_help", icon: IconName::Gauge,
         kind: Kind::Slider, page: Page::Advanced },
     Field { key: "compactar_parada", label: "server_idle_compaction", help: "server_idle_compaction_help", icon: IconName::Hourglass,
@@ -177,9 +175,9 @@ const VERDICTS: [(&str, &str, &str); 3] = [("automations", "server_recommended_o
     ("llm_reasoning_effort", "voice_llm_effort_verdict", "voice_llm_effort_why"),
     ("tts_local_cmd", "voice_local_cmd_verdict", "voice_local_cmd_why")];
 
-/// Do bloco só leitura, o que Máquinas já mostra não se repete aqui.
-const READ_IN_MACHINES: [&str; 5] = ["port", "lan_bind_ip", "server_id", "public_url", "terminal_origem_ok"];
-const READ_LABELS: [&str; 3] = ["terminal_panel", "traducao_pensamento", "versao"];
+/// Do bloco só leitura, o que Máquinas já mostra não se repete aqui. `traducao_pensamento` só vem de servidor antigo.
+const READ_HIDDEN: [&str; 6] = ["port", "lan_bind_ip", "server_id", "public_url", "terminal_origem_ok", "traducao_pensamento"];
+const READ_LABELS: [&str; 2] = ["terminal_panel", "versao"];
 /// Códigos de descrição do `.env` que o web traduz (`DESCRICAO_ENV`); código fora daqui não vira texto nenhum.
 const ENV_CODES: [&str; 27] = ["pricing_offline", "claude_config_dirs", "engines_file", "codex_sync_enabled", "auto_resume",
     "omp_plugin_sync", "omp_claude_context", "lan_bind_ip", "port", "auth_token", "projects_dir", "reload", "diag_term_input", "front_port",
@@ -1141,7 +1139,6 @@ impl Hangar {
                 match result {
                     Ok((campos, read)) => {
                         s.replace_fields(campos, sent.contains_key(PROVIDERS));
-                        // A tradução do raciocínio disponível muda com campo editável: a linha só leitura não fica velha.
                         if let Some(read) = read { s.read = read; }
                         s.settle(&sent);
                         s.draft.rebase(&s.fields);
@@ -1880,7 +1877,7 @@ impl Hangar {
 
     /// O que só a máquina decide: o app lê e não grava. Sem etiqueta de escopo, como no web.
     fn render_read(&self) -> Option<Div> {
-        let rows = self.server_config.read.iter().filter(|(k, _)| !READ_IN_MACHINES.contains(&k.as_str())).map(|(k, v)| {
+        let rows = self.server_config.read.iter().filter(|(k, _)| !READ_HIDDEN.contains(&k.as_str())).map(|(k, v)| {
             let label = if READ_LABELS.contains(&k.as_str()) { tr(&format!("server_read_{k}")) } else { k.clone() };
             div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_start().justify_between().gap(px(16.)).px_4().py(px(10.))
                 .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(label))

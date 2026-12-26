@@ -10,7 +10,6 @@ const GLOBAL_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/engines"),
     ("GET", "/api/harness/codex/opcoes"),
     ("POST", "/api/ditado/relimpar"),
-    ("POST", "/api/pensamento/pt"),
     ("POST", "/api/tts"),
 ];
 const GLOBAL_PREFIXES: &[(&str, &str)] = &[("GET", "/api/tts/audio/")];
@@ -84,7 +83,7 @@ pub(crate) fn allowed(method: &Method, raw: &str, parsed: Option<&SessionPath>, 
         return !grant.pair_roots.is_empty();
     }
     if has(GLOBAL_ROUTES, method, path) || GLOBAL_PREFIXES.iter().any(|(m, p)| *m == method && path.starts_with(p)) {
-        // Acesso vindo de par, mesmo completo, não gasta crédito do dono (TTS, ditado, pensamento).
+        // Acesso vindo de par, mesmo completo, não gasta crédito do dono (TTS, ditado).
         return grant.invite;
     }
     let Some(SessionPath { name, session, rest }) = parsed else { return false };

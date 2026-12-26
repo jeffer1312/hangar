@@ -55,8 +55,8 @@ vi.mock('../../stores/servers', async () => {
 vi.mock('../../stores/aparencia', async () => {
   const { create } = await import('zustand');
   return {
-    useAparencia: create<{ agrupar: GroupBy; organizar: string; machineOrder: string[]; setAgrupar: (value: GroupBy) => void; setMachineOrder: (value: string[]) => void }>((set) => ({
-      agrupar: 'server', organizar: 'sessions', machineOrder: [], setAgrupar: (agrupar) => set({ agrupar }), setMachineOrder: (machineOrder) => set({ machineOrder }),
+    useAparencia: create<{ agrupar: GroupBy; machineOrder: string[]; setAgrupar: (value: GroupBy) => void; setMachineOrder: (value: string[]) => void }>((set) => ({
+      agrupar: 'server', machineOrder: [], setAgrupar: (agrupar) => set({ agrupar }), setMachineOrder: (machineOrder) => set({ machineOrder }),
     })),
     ehGroupBy: (value: unknown) => ['server', 'project', 'none'].includes(String(value)),
   };
@@ -90,10 +90,8 @@ vi.mock('./SessionRow', async (original) => {
   } };
 });
 vi.mock('../pair/PairInviteSheet', () => ({ PairInviteSheet: () => null }));
-vi.mock('../voice/LiveVoiceChatButton', () => ({ LiveVoiceChatButton: () => null }));
 vi.mock('../pair/PairAcceptSheet', () => ({ PairAcceptSheet: () => null }));
 vi.mock('../pair/leaveExternal', () => ({ leaveExternal: vi.fn() }));
-vi.mock('./ConversationList', () => ({ ConversationList: () => null }));
 vi.mock('../pair/GroupTagSheet', () => ({ GroupTagSheet: ({ target }: { target: { server: Server; name: string } | null }) =>
   target ? React.createElement('div', { 'data-tag-target': `${target.server.id}::${target.name}` }) : null }));
 vi.mock('./RenameSheet', () => ({ RenameSheet: () => null }));
@@ -104,8 +102,7 @@ vi.mock('../integrations/IntegrationRequests', () => ({ IntegrationRequests: () 
 vi.mock('../whatsapp/OutboxRequests', () => ({ OutboxRequests: () => null }));
 vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries((
   'lista_agrupar_nenhum lista_agrupar_servidor lista_agrupar_projeto lista_agrupar ' +
-  'native_brand lista_buscar lista_filtrar lista_filtro_limpar native_connected config_modal_titulo switcher_buscar_conversas nav_custos ' +
-  'native_new_chat_title native_sidebar_all_sessions lista_sessoes_plural sessao_expandir sessao_recolher ' +
+  'lista_buscar lista_filtrar lista_filtro_limpar lista_sessoes_plural sessao_expandir sessao_recolher ' +
   'lista_carregando lista_vazia_filtro lista_nenhuma_ativa comum_cancelar sessao_excluir sessao_excluir_curto servidor_nao_existe ' +
   'comum_carregando lista_nenhum_servidor lista_pareie_qr native_sidebar_awaiting home_sessions_awaiting home_sessions_working home_sessions_ready home_machines_offline sessao_recolher ' +
   'sessao_renomear sessao_git convite_parar orq_row_badge native_par_convidar native_par_menu sessao_worktree_abrir ' +
@@ -214,7 +211,7 @@ let container: HTMLDivElement;
 
 async function mount(props: Partial<React.ComponentProps<typeof SessionList>> = {}) {
   await act(async () => {
-    root.render(React.createElement(SessionList, { onClose: vi.fn(), onOpenServers: vi.fn(), ...props }));
+    root.render(React.createElement(SessionList, { onClose: vi.fn(), ...props }));
   });
 }
 
@@ -233,7 +230,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   calls.deleteSession.mockReset();
   calls.deleteSessionForServer.mockReset();
-  useAparencia.setState({ agrupar: 'server', organizar: 'sessions' });
+  useAparencia.setState({ agrupar: 'server' });
   calls.realRow = false;
   calls.reduced = false;
   calls.dismissSheet = null;
@@ -296,19 +293,9 @@ describe('SessionList', () => {
     expect(calls.push).not.toHaveBeenCalled();
   });
 
-  it.each(['conversations', 'sessions'] as const)('gaveta mantém o acesso à busca global visível em %s', async (mode) => {
-    useAparencia.setState({ organizar: mode });
-    await mount({ variant: 'drawer' });
-    const search = container.querySelector<HTMLButtonElement>('[aria-label="switcher_buscar_conversas"]');
-    expect(search, 'ação Buscar nas conversas').not.toBeNull();
-    await act(async () => search!.click());
-    expect(calls.push).toHaveBeenCalledExactlyOnceWith('/search');
-  });
-
-  it.each(['home', 'drawer'] as const)('%s tem uma busca só: o termo filtra e oferece buscar dentro das conversas', async (variant) => {
+  it('tem uma busca só: o termo filtra e oferece buscar dentro das conversas', async () => {
     const onClose = vi.fn();
-    await mount({ variant, onClose });
-    if (variant === 'home') expect(container.querySelector('[aria-label="switcher_buscar_conversas"]'), 'sem segunda busca na home').toBeNull();
+    await mount({ onClose });
     expect(container.querySelector('[aria-label^="lista_buscar_dentro"]'), 'sem termo, sem atalho').toBeNull();
     const input = container.querySelector<HTMLInputElement>('input[aria-label="lista_filtrar"]')!;
     await act(async () => { input.value = 'a b'; input.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -320,26 +307,12 @@ describe('SessionList', () => {
     expect(calls.push).toHaveBeenCalledExactlyOnceWith('/search?q=a%20b');
   });
 
-  it.each(['sessions', 'conversations'] as const)('Custos fecha a gaveta e abre página inteira no modo %s', async (mode) => {
-    useAparencia.setState({ organizar: mode });
-    const onClose = vi.fn();
-    await mount({ onClose });
-    const button = container.querySelector<HTMLButtonElement>('[aria-label="nav_custos"]');
-    expect(button).not.toBeNull();
-    await act(async () => button!.click());
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(calls.push).toHaveBeenCalledWith('/costs');
-    expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(calls.push.mock.invocationCallOrder[0]);
-  });
-
-  it.each([
-    ['home', 'server'], ['drawer', 'server'], ['home', 'none'], ['drawer', 'none'],
-  ] as const)('%s sobe esperando e trabalhando para o topo e deixa o resto por servidor (preferência %s)', async (variant, agrupar) => {
+  it.each(['server', 'none'] as const)('sobe esperando e trabalhando para o topo e deixa o resto por servidor (preferência %s)', async (agrupar) => {
     waitingOnTop();
     useAparencia.setState({ agrupar });
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-server', baseUrl: 'https://another.test' },
       { ...server, id: 'outside', invite: true, ephemeral: true, baseUrl: 'https://outside.test' }] });
-    await mount({ variant });
+    await mount();
     const row = useSessions.getState().rows[0];
     const session = (name: string, state: AggSession['state'], serverId: string): AggSession => ({
       ...row, name, state, serverId, serverLabel: serverId === 'srv1' ? 'machine-z' : 'machine-a',
@@ -375,7 +348,7 @@ describe('SessionList', () => {
 
   it('anima só quando uma sessão muda de seção, e nunca com Reduzir movimento', async () => {
     waitingOnTop();
-    await mount({ variant: 'home' });
+    await mount();
     const row = useSessions.getState().rows[0];
     await act(async () => useSessions.setState({ loading: false, rows: [{ ...row, name: 'a', state: 'working', label: 'lendo' }, { ...row, name: 'b', state: 'idle' }] }));
     calls.layoutAnimation.mockClear();
@@ -395,8 +368,8 @@ describe('SessionList', () => {
     expect(calls.layoutAnimation).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['home', 'drawer'] as const)('%s com uma máquina rotula as paradas só quando há sessão no topo', async (variant) => {
-    await mount({ variant });
+  it('com uma máquina rotula as paradas só quando há sessão no topo', async () => {
+    await mount();
     const row = useSessions.getState().rows[0];
     await act(async () => useSessions.setState({ loading: false, rows: [{ ...row, name: 'ready', state: 'idle' }] }));
     expect(container.querySelector('button[aria-label$="lista_sessoes_plural"]')).toBeNull();
@@ -405,12 +378,12 @@ describe('SessionList', () => {
       .toEqual(['home_sessions_working, 1 lista_sessoes_plural', 'home_sessions_ready, 1 lista_sessoes_plural']);
   });
 
-  it.each(['home', 'drawer'] as const)('%s alterna Servidor/Projeto no menu ao lado da busca e identifica servidor fora do grupo de servidor', async (variant) => {
+  it('alterna Servidor/Projeto no menu ao lado da busca e identifica servidor fora do grupo de servidor', async () => {
     waitingOnTop();
     calls.realRow = true;
     useAparencia.setState({ agrupar: 'none' });
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-server', baseUrl: 'https://another.test' }] });
-    await mount({ variant });
+    await mount();
     const row = useSessions.getState().rows[0];
     await act(async () => useSessions.setState({ loading: false, rows: [
       { ...row, name: 'from-a', cwd: '/repo/shared', state: 'idle', serverLabel: 'machine-a' },
@@ -439,11 +412,11 @@ describe('SessionList', () => {
     expect(session('from-a').textContent).not.toContain('machine-a');
   });
 
-  it.each(['home', 'drawer'] as const)('%s mantém Projeto com uma máquina e não conta convite no seletor', async (variant) => {
+  it('mantém Projeto com uma máquina e não conta convite no seletor', async () => {
     useAparencia.setState({ agrupar: 'project' });
     calls.sessions = [{ ...calls.sessions[0], cwd: '/repo/shared' }];
     useServers.setState({ servers: [server, { ...server, id: 'outside', invite: true, baseUrl: 'https://outside.test' }] });
-    await mount({ variant });
+    await mount();
     expect(container.querySelector('[data-action^="group:"]')).toBeNull();
     expect(container.querySelector('[aria-label="shared, 2 lista_sessoes_plural"]')).not.toBeNull();
     await act(async () => useAparencia.getState().setAgrupar('server'));
@@ -451,10 +424,10 @@ describe('SessionList', () => {
     expect([...container.querySelectorAll('[data-row]')].map((el) => el.getAttribute('data-row'))).toEqual(['srv1::fixture', 'outside::fixture']);
   });
 
-  it.each(['home', 'drawer'] as const)('%s identifica origem visível de sessões homônimas com uma máquina própria e um convite', async (variant) => {
+  it('identifica origem visível de sessões homônimas com uma máquina própria e um convite', async () => {
     calls.realRow = true;
     useServers.setState({ servers: [server, { ...server, id: 'guest', label: 'guest-server', baseUrl: 'https://guest.test', invite: true }] });
-    await mount({ variant });
+    await mount();
     expect(container.querySelector('[data-action^="group:"]')).toBeNull();
     expect(container.querySelector('button[aria-label$="lista_sessoes_plural"]')).toBeNull();
     const rows = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label^="fixture,"]')];
@@ -467,7 +440,7 @@ describe('SessionList', () => {
 
   it('cabeçalho recolhível tem alvo de toque de 44pt e conserva a contagem ao recolher', async () => {
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-server', baseUrl: 'https://another.test' }] });
-    await mount({ variant: 'home' });
+    await mount();
     const header = container.querySelector<HTMLButtonElement>('[aria-label="fixture-server, 1 lista_sessoes_plural"]')!;
     expect(Number.parseFloat(header.style.minHeight)).toBeGreaterThanOrEqual(44);
     expect(header.getAttribute('aria-expanded')).toBe('true');
@@ -478,14 +451,14 @@ describe('SessionList', () => {
     await act(async () => header.click());
   });
 
-  it('home preserva grupos recolhidos e posição ao abrir sessão e voltar com remount, separados da gaveta', async () => {
+  it('home preserva grupos recolhidos e posição ao abrir sessão e voltar com remount', async () => {
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-server', baseUrl: 'https://another.test' }] });
     calls.sessions = [
       { name: 'ready-old', state: 'idle', jsonl: '/tmp/old.jsonl', last_activity: 100 },
       { name: 'ready-new', state: 'idle', jsonl: '/tmp/new.jsonl', last_activity: 300 },
       { name: 'ready-middle', state: 'idle', jsonl: '/tmp/middle.jsonl', last_activity: 200 },
     ];
-    await mount({ variant: 'home' });
+    await mount();
     // A tela inicial e o chat também retêm o store durante a navegação.
     const release = useSessions.getState().retain();
     const group = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}, 3 lista_sessoes_plural"]`)!;
@@ -496,18 +469,11 @@ describe('SessionList', () => {
       await act(async () => container.querySelector<HTMLButtonElement>('[data-open="srv2::ready-old"]')!.click());
       expect(calls.push).toHaveBeenCalledWith('/s/srv2/ready-old');
       await act(async () => root.render(null));
-      await mount({ variant: 'drawer' });
-      const drawer = container.querySelector<HTMLDivElement>('[data-native-list]')!;
-      expect(drawer.scrollTop).toBe(0);
-      expect(container.querySelector('[data-row="srv1::ready-old"]'), 'gaveta não herda grupo recolhido da home').not.toBeNull();
-      await act(async () => group('another-server').click());
-      await act(async () => { drawer.scrollTop = 75; drawer.dispatchEvent(new Event('scroll')); });
-      await act(async () => root.render(null));
-      await mount({ variant: 'home' });
+      await mount();
       expect(container.querySelector('[data-row="srv1::ready-old"]'), 'grupo da home permanece recolhido após remount').toBeNull();
       expect(group('fixture-server').getAttribute('aria-expanded')).toBe('false');
-      expect(container.querySelector('[data-row="srv2::ready-old"]'), 'home não herda grupo recolhido da gaveta').not.toBeNull();
-      expect(container.querySelector<HTMLDivElement>('[data-native-list]')!.scrollTop, 'posição da home não herda a da gaveta').toBe(480);
+      expect(container.querySelector('[data-row="srv2::ready-old"]'), 'o outro grupo continua aberto').not.toBeNull();
+      expect(container.querySelector<HTMLDivElement>('[data-native-list]')!.scrollTop).toBe(480);
     } finally { release(); }
   });
 
@@ -516,7 +482,7 @@ describe('SessionList', () => {
     calls.sessions = Array.from({ length: 40 }, (_, index) => ({
       name: `ready-${index}`, state: 'idle', jsonl: `/tmp/ready-${index}.jsonl`, last_activity: 100 - index,
     }));
-    await mount({ variant: 'home' });
+    await mount();
     const release = useSessions.getState().retain();
     const list = () => container.querySelector<HTMLDivElement>('[data-native-list]')!;
     try {
@@ -526,13 +492,13 @@ describe('SessionList', () => {
       expect(calls.push).toHaveBeenCalledWith('/s/srv1/ready-20');
       await act(async () => root.render(null));
       calls.listHeight = 500;
-      await mount({ variant: 'home' });
+      await mount();
       expect(list().scrollTop, 'altura nativa inicial limita a rolagem').toBe(200);
       expect(container.querySelector('[data-row="srv2::ready-20"]'), 'grupo permanece recolhido durante a restauração').toBeNull();
       if (scenario === 'novo remount') {
         await act(async () => root.render(null));
         calls.listHeight = 2000;
-        await mount({ variant: 'home' });
+        await mount();
         expect(list().scrollTop, 'scroll intermediário não substitui o alvo guardado').toBe(1500);
       } else {
         await act(async () => calls.listContentSize!(1000));
@@ -549,7 +515,7 @@ describe('SessionList', () => {
           expect(list().scrollTop, 'gesto cancela reposicionamento automático').toBe(120);
           await act(async () => root.render(null));
           calls.listHeight = 2500;
-          await mount({ variant: 'home' });
+          await mount();
           expect(list().scrollTop, 'próximo remount guarda a posição escolhida no gesto').toBe(120);
         } else {
           await act(async () => calls.listLayout!(200));
@@ -567,7 +533,7 @@ describe('SessionList', () => {
 
   it('home recolhe o grupo inteiro sem limitar prontas à mais recente', async () => {
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-server', baseUrl: 'https://another.test' }] });
-    await mount({ variant: 'home' });
+    await mount();
     const row = useSessions.getState().rows[0];
     const rows = [
       { ...row, name: 'antiga', state: 'idle', last_activity: 100 },
@@ -584,10 +550,10 @@ describe('SessionList', () => {
     expect(names()).toEqual(['antiga', 'meio', 'recente']);
   });
 
-  it.each(['home', 'drawer'] as const)('%s separa recolhimento por modo mesmo quando servidor e projeto têm o mesmo id', async (variant) => {
+  it('separa recolhimento por modo mesmo quando servidor e projeto têm o mesmo id', async () => {
     calls.sessions = [{ ...calls.sessions[0], cwd: 'srv1' }];
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-server', baseUrl: 'https://another.test' }] });
-    await mount({ variant });
+    await mount();
     const group = (label: string, n: number) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}, ${n} lista_sessoes_plural"]`)!;
     await act(async () => group('fixture-server', 1).click());
     await act(async () => container.querySelector<HTMLButtonElement>('[data-action="group:project"]')!.click());
@@ -600,12 +566,11 @@ describe('SessionList', () => {
     expect(container.querySelector('[data-row="srv2::fixture"]')).not.toBeNull();
   });
 
-  it('home mantém grupos e filtro ao organizar por conversas sem perder ações', async () => {
+  it('mostra grupos e filtro, abre e exclui pela linha', async () => {
     waitingOnTop();
-    useAparencia.setState({ organizar: 'conversations' });
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-machine', baseUrl: 'https://another.test' }] });
     const onClose = vi.fn();
-    await mount({ variant: 'home', onClose });
+    await mount({ onClose });
     const row = useSessions.getState().rows[0];
     const rows = [
       { ...row, name: 'ready-a', state: 'idle' },
@@ -618,9 +583,6 @@ describe('SessionList', () => {
     expect([...container.querySelectorAll('[data-row]')].map((el) => el.textContent))
       .toEqual(['waiting-b', 'working-a', 'ready-b', 'ready-a']);
     expect(container.querySelector('input[aria-label="lista_filtrar"]')).not.toBeNull();
-    expect(container.textContent).not.toContain('native_brand');
-    expect(container.textContent).not.toContain('native_sidebar_all_sessions');
-    expect(container.querySelector('[aria-label="config_modal_titulo"]')).toBeNull();
     const group = container.querySelector<HTMLButtonElement>('[aria-label="home_sessions_working, 1 lista_sessoes_plural"]')!;
     await act(async () => group.click());
     expect(container.querySelector('[data-row="srv1::working-a"]')).toBeNull();
@@ -634,9 +596,9 @@ describe('SessionList', () => {
     expect(calls.deleteSession).toHaveBeenCalledWith('working-a');
   });
 
-  it.each(['home', 'drawer'] as const)('%s mantém pares externos após cada âncora e conta todas as linhas do grupo recolhível', async (variant) => {
+  it('mantém pares externos após cada âncora e conta todas as linhas do grupo recolhível', async () => {
     useServers.setState({ servers: [server, { ...server, id: 'srv2', label: 'another-machine', baseUrl: 'https://another.test' }] });
-    await mount({ variant });
+    await mount();
     const row = useSessions.getState().rows[0];
     const external = (name: string, anchor: string): AggSession => ({ ...row, name, state: 'awaiting_input', serverId: 'outside',
       outside: { alias: 'peer', owner: 'owner', localServerId: 'srv1', localSession: anchor } });
@@ -659,13 +621,13 @@ describe('SessionList', () => {
   });
 
   it('os pedidos do cofre recebem os servidores da lista', async () => {
-    await mount({ variant: 'home' });
+    await mount();
     await act(async () => useSessions.setState({ byServer: [{ server, sessions: [], loaded: true, error: null }] }));
     expect(container.querySelector('[data-vault-servers]')?.getAttribute('data-vault-servers')).toBe(server.id);
   });
 
   it('home mostra carregamento, vazio e falha identificada por máquina', async () => {
-    await mount({ variant: 'home' });
+    await mount();
     await act(async () => useSessions.setState({ rows: [], loading: true }));
     expect(container.textContent).toContain('lista_carregando');
     expect(container.textContent).not.toContain('lista_nenhuma_ativa');
@@ -677,7 +639,7 @@ describe('SessionList', () => {
   });
 
   it('home mostra a máquina offline só no começo da queda e some sozinha depois', async () => {
-    await mount({ variant: 'home' });
+    await mount();
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {
       const offline = { server, sessions: [], loaded: false, error: 'offline', offlineSince: Date.now() };
@@ -697,15 +659,6 @@ describe('SessionList', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('Nova conversa usa sua ação própria sem confundir fechamento para navegação', async () => {
-    const onClose = vi.fn();
-    const onNewConversation = vi.fn();
-    await mount({ onClose, onNewConversation });
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="native_new_chat_title"]')!.click());
-    expect(onNewConversation).toHaveBeenCalledTimes(1);
-    expect(onClose).not.toHaveBeenCalled();
   });
 
   it.each([null, { unknown_warning: true }])('esconde antes do DELETE terminar, bloqueia confirmação duplicada e mantém marca após sucesso (%j)', async (warning) => {
@@ -923,8 +876,8 @@ describe('SessionList', () => {
     expect(container.querySelector('[data-row="guest::fixture"]')).toBeNull();
   });
 
-  it.each(['home', 'drawer'] as const)('%s mostra filtro da lista e aviso de filtro sem resultados', async (variant) => {
-    await mount({ variant });
+  it('mostra filtro da lista e aviso de filtro sem resultados', async () => {
+    await mount();
     await act(async () => {
       const input = container.querySelector<HTMLInputElement>('input[aria-label="lista_filtrar"]');
       expect(input, 'filtro da lista sempre visível').not.toBeNull();
@@ -1078,7 +1031,7 @@ describe('melhorias opcionais da lista', () => {
 
   it('a dica do toque longo fica no primeiro cabeçalho que dá para editar', async () => {
     useServers.setState({ servers: [server] });
-    await mount({ variant: 'home' });
+    await mount();
     const row = useSessions.getState().rows[0];
     await act(async () => useSessions.setState({ loading: false, rows: [
       { ...row, name: 'alpha', pair_gid: 'g1', provider: 'orq', state: 'awaiting_input' },
@@ -1094,7 +1047,7 @@ describe('melhorias opcionais da lista', () => {
   it('na tela inicial a faixa de chips é a peça da dica dos chips', async () => {
     useRowOptions.setState({ options: { ...useRowOptions.getState().options, filter_chips: true } });
     useServers.setState({ servers: [server] });
-    await mount({ variant: 'home' });
+    await mount();
     const row = useSessions.getState().rows[0];
     await act(async () => useSessions.setState({ loading: false, rows: two(row) }));
     const node = anchorNode('filter-chips') as unknown as HTMLElement | null;

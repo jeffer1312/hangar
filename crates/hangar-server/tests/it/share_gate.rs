@@ -276,7 +276,7 @@ async fn chat_globals_pass() {
     let h = harness().await;
     let t = h.token("cc", Kind::Share);
     assert_eq!(status(&h, Method::GET, "/api/model-options", &t).await, 200);
-    assert_eq!(status(&h, Method::POST, "/api/pensamento/pt", &t).await, 200);
+    assert_eq!(status(&h, Method::POST, "/api/tts", &t).await, 200);
     assert_eq!(status(&h, Method::GET, "/api/tts/audio/abc", &t).await, 200);
 }
 

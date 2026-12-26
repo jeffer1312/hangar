@@ -270,7 +270,7 @@ async fn full_access_from_a_pair_does_not_reach_the_global_chat_routes() {
     let s = server().await;
     let (_, token) = s.full_pair().await;
     let grant = |t: &str| GuestGrant::new(t, &s.share.store.lookup_token(t).unwrap());
-    for path in ["/api/tts", "/api/ditado/relimpar", "/api/pensamento/pt"] {
+    for path in ["/api/tts", "/api/ditado/relimpar"] {
         assert!(!guest_allowed(&Method::POST, path, &grant(&token)), "{path}: o crédito é do dono");
     }
     assert!(guest_allowed(&Method::GET, "/api/sessions/s0/history", &grant(&token)));

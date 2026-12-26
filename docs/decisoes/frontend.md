@@ -388,7 +388,26 @@ comparação por commit, revert, cherry-pick, reset e tag. Abortar um cherry-pic
 ninguém a chama. Antes de apagar uma rota, procure também os pedaços dela em `desktop-native/src`.
 
 **O que ficou, por dúvida:** as rotas de plano (`plans`, `plan-pin`, `plan-step`, `plan-archive`), que uma versão antiga do
-app do celular chama; `/api/pensamento/pt`, que tem opção nas configurações; e `tool-progress`, em que o Computer Use grava.
+app do celular chama; e `tool-progress`, em que o Computer Use grava.
+
+## Duas opções que não mudavam nada saíram (26/12/2026)
+
+O dono mandou apagar as duas, em vez de fazê-las funcionar.
+
+**Traduzir o raciocínio para português.** A opção do Avançado só mudava a rota `POST /api/pensamento/pt`, que nenhum app
+chamava desde a saída da web. Saíram a opção, a rota, a tradução (`hangar-speech/src/thought.rs`) e a linha só leitura
+"Tradução do raciocínio disponível". O raciocínio aparece como o agente escreveu.
+
+- **App já instalado com servidor novo:** `traduzir_pensamento` mandado em `/api/config` é ignorado sem erro, como toda
+  chave que o servidor não conhece; o campo não volta na resposta, e o app mostra a linha desligada.
+- **App novo com servidor antigo:** ele ainda manda `somente_leitura.traducao_pensamento`, que os dois apps escondem
+  (`READ_HIDDEN`), senão a linha apareceria com o nome cru.
+
+**Vista "Conversas" do celular.** A opção "Organizar sessões" da Aparência só valia na gaveta antiga, a variante `drawer` do
+`SessionList`, que nenhuma tela montava desde a gaveta nova (`DrawerMenu`). Saíram a opção, a variante, o
+`ConversationList` e o `mergeConversations` do core; o `SessionList` é só a lista da tela inicial. O modo Conversas do PC é
+outra peça e continua. O app deixou de mandar `list_organize` na telemetria, e o servidor e o painel continuam aceitando,
+porque versão antiga manda.
 
 ## Bolinha da linha "trabalhando" (22/12/2026)
 

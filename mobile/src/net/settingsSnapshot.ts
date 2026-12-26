@@ -1,5 +1,5 @@
 import { rowLayoutTelemetry, type GroupBy, type PensamentoTools, type RowLayout, type RowOption } from '@hangar/core';
-import type { AnswerButtons, Ferramentas, Fundo, HomeScreen, Idioma, Leitura, Organizar, Tema, DestaquePergunta } from '../stores/aparencia';
+import type { AnswerButtons, Ferramentas, Fundo, HomeScreen, Idioma, Leitura, Tema, DestaquePergunta } from '../stores/aparencia';
 import type { SessionsBarPlacement } from '../stores/tabletPrefs';
 import type { DeliveryMode } from '../chat/queueDelivery';
 
@@ -19,7 +19,6 @@ export interface SettingsInput {
   askHighlight: DestaquePergunta;
   answerButtons: AnswerButtons;
   listGroup: GroupBy;
-  listOrganize: Organizar;
   sessionOrder: 'auto' | 'manual';
   homeScreen: HomeScreen;
   /** Só no tablet: no celular a barra não existe e o valor guardado seria o de fábrica. */
@@ -52,7 +51,6 @@ export function settingsValues(s: SettingsInput): Record<string, string> {
     ask_highlight: s.askHighlight,
     answer_buttons: s.answerButtons,
     list_group: s.listGroup,
-    list_organize: s.listOrganize,
     session_order: s.sessionOrder,
     home_screen: s.homeScreen === 'newConversation' ? 'new_conversation' : s.homeScreen,
     delivery: s.delivery === 'queued' ? 'queue' : s.delivery,
