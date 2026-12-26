@@ -1,0 +1,24 @@
+name: tmp macOS mpv proof
+on:
+  push:
+    branches: [fix/macos-intel-mpv]
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/test-install-libmpv.sh
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/test-install-libmpv.sh
+      - name: Instalação com o Homebrew presente
+        run: |
+          git checkout -q -B main
+          command -v brew; ls /usr/local/lib/libmpv* 2>/dev/null || true
+          t=$SECONDS
+          env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm LANG=en_US.UTF-8 TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin ./install.sh --yes --tailscale=nao --sem-nativo </dev/null
+          echo "INSTALOU EM $((SECONDS-t)) s"
+          cat ~/.hangar/native/libmpv-ok
