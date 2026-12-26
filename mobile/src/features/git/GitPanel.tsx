@@ -137,7 +137,8 @@ function GitHistory({ server, name, revision }: { server: Server; name: string; 
   </View>;
 }
 
-export function GitPanel({ server, name }: { server: Server; name: string }) {
+type GitTab = 'changes' | 'history' | 'branches';
+export function GitPanel({ server, name, initialTab = 'changes' }: { server: Server; name: string; initialTab?: GitTab }) {
   const deadline = useDeadline();
   const { theme } = useUnistyles();
   const alive = useRef(true);
@@ -150,7 +151,7 @@ export function GitPanel({ server, name }: { server: Server; name: string }) {
   const [busy, setBusy] = useState(false);
   const [operationError, setOperationError] = useState<Error | null>(null);
   const [result, setResult] = useState('');
-  const [tab, setTab] = useState<'changes' | 'history' | 'branches'>('changes');
+  const [tab, setTab] = useState<GitTab>(initialTab);
   const [branchFilter, setBranchFilter] = useState('');
   const [branchName, setBranchName] = useState('');
   const [filePath, setFilePath] = useState<string | null>(null);

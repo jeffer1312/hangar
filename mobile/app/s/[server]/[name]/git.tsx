@@ -12,7 +12,7 @@ import { GitPanel } from '../../../../src/features/git/GitPanel';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function GitRoute() {
-  const params = useLocalSearchParams<{ server: string; name: string }>();
+  const params = useLocalSearchParams<{ server: string; name: string; tab?: string }>();
   const serverId = typeof params.server === 'string' ? params.server : '';
   const name = typeof params.name === 'string' ? params.name : '';
   const ready = useServers((s) => s.ready);
@@ -57,7 +57,7 @@ export default function GitRoute() {
       <View style={{ flex: 1, paddingBottom: insets.bottom }}>
         {!ready ? <View style={styles.center}><ActivityIndicator color={theme.tokens.text.muted} /><Text style={styles.text}>{m.native_git_loading()}</Text></View>
           : refused || !server || !name ? <Text selectable accessibilityRole="alert" style={styles.error}>{m.chat_servidor_removido()}</Text>
-          : <GitPanel key={`${serverId}:${name}:${baseUrl}:${token}`} server={server} name={name} />}
+          : <GitPanel key={`${serverId}:${name}:${baseUrl}:${token}`} server={server} name={name} initialTab={params.tab === 'branches' ? 'branches' : 'changes'} />}
       </View>
     </KeyboardAvoidingView>
   </View>;

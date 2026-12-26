@@ -20,7 +20,7 @@ import { pararTts } from './BubbleActions';
 import { Composer } from './Composer';
 import { ComposerDock, ComposerViewport } from './ComposerField';
 import { flightRoute, SendFlightLayer } from './SendFlight';
-import { ComposerStatusLine } from './ComposerStatusLine';
+import { ComposerStatusLine, type RepoPlace } from './ComposerStatusLine';
 import { OrqFooter } from './OrqFooter';
 import { TuiPill } from './TuiPill';
 import { RecarregarPill } from './RecarregarPill';
@@ -135,6 +135,9 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const openSettings = useCallback((which: 'mode' | 'account' | 'usage') => {
     setSettingsRequest({ route: rota, which, n: ++settingsSequence.current });
   }, [rota]);
+  const openRepo = useCallback((which: RepoPlace) => {
+    router.push(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}/${which === 'files' ? 'files' : `git?tab=${which}`}` as never);
+  }, [router, serverId, name]);
   const consumeSettingsRequest = useCallback((n: number) => {
     setSettingsRequest(current => current?.n === n ? null : current);
   }, []);
@@ -926,7 +929,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         </ComposerViewport>
         {/* Linha de status do app de PC, colada embaixo da caixa e fora da área que a conversa cobre. */}
         {!servidorSumiu && !codexPreThread && fetchedSession !== null && !orq && !soLeitura && !dead
-          ? <ComposerStatusLine key={`status:${rota}`} serverId={serverId} name={name} onOpenSettings={openSettings} />
+          ? <ComposerStatusLine key={`status:${rota}`} serverId={serverId} name={name} onOpenSettings={openSettings} onOpenRepo={owner ? openRepo : undefined} />
           : null}
       </KeyboardAvoidingView>
     </>
