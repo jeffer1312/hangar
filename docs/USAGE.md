@@ -796,7 +796,11 @@ aparece no outro. **Permitir sempre** vale para o projeto inteiro no OpenCode, n
 Os subagentes que a conversa abre aparecem na Atividade, com a conversa de cada um, e dá para parar um deles ou mandar
 mensagem direto. Parar um subagente para também os que ele abriu, e fechar a sessão para todos.
 
-Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escolher, valem as regras do próprio OpenCode.
+Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escolher nem salvar um padrão, a sessão nova
+abre no modo padrão do Claude desta máquina: Sem pedir permissão, se você não configurou outro. Quando o do Claude não é Aceitar
+edições, Plano nem Sem pedir permissão, valem as regras do próprio OpenCode. Em Sem pedir permissão, a busca na internet também é
+liberada sozinha na primeira vez que o OpenCode pergunta. Sessão que já existia continua como estava, e a conversa retomada pelo
+**Arquivo** segue as regras do OpenCode, a menos que haja um padrão salvo.
 Uma conversa fechada volta pelo **Arquivo**. No terminal, `/new` abre outra conversa que o chat não acompanha: para
 começar do zero, abra outra sessão. O custo aparece na conversa e na lista de
 sessões: é o valor que o próprio OpenCode calcula, somado ao dos subagentes, e some quando é zero (modelo grátis ou por

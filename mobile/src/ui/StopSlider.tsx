@@ -193,7 +193,12 @@ export function StopSlider({ label, stops, index, onChange, onMove, disabled = f
           accessibilityValue={{ text }} accessibilityState={{ disabled }}
           accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
           onAccessibilityAction={disabled ? undefined : (e) => choose(shown + (e.nativeEvent.actionName === 'increment' ? 1 : -1))}
-          onLayout={(e) => { width.value = e.nativeEvent.layout.width; if (!held.value) x.value = centerOf(place, width.value); }}>
+          onLayout={(e) => {
+            // `width.value` só muda depois deste evento: relido aqui, ainda é a largura de antes.
+            const measured = e.nativeEvent.layout.width;
+            width.value = measured;
+            if (!held.value) x.value = centerOf(place, measured);
+          }}>
           <View style={styles.track} pointerEvents="none">
             <Animated.View style={[styles.fill, fillStyle, { backgroundColor: theme.tokens.accent.press, opacity: empty ? 0 : 0.55 + Math.max(strength, 1) * 0.09 }]}>
               {top ? <LinearGradient colors={[theme.tokens.accent.press, theme.tokens.accent.base, '#a873dc', '#ee9a63']} locations={[0, 0.45, 0.75, 1]}

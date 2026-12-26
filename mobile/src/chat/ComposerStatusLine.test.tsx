@@ -254,6 +254,24 @@ describe('continuidade do rodapé durante medição', () => {
   });
 });
 
+describe('toque no rodapé', () => {
+  const tap = async (container: HTMLElement) => {
+    await measure(2000);
+    await act(async () => { for (const key of ['folder', 'branch', 'diff', 'ctx']) item(container, key)!.click(); });
+  };
+  it('pasta, branch e linhas alteradas abrem o repositório; o resto, o uso', async () => {
+    const [onOpenSettings, onOpenRepo] = [vi.fn(), vi.fn()];
+    await tap((await render({ onOpenSettings, onOpenRepo })).container);
+    expect(onOpenRepo.mock.calls).toEqual([['files'], ['branches'], ['changes']]);
+    expect(onOpenSettings.mock.calls).toEqual([['usage']]);
+  });
+  it('sem acesso ao Git, todos abrem o uso', async () => {
+    const onOpenSettings = vi.fn();
+    await tap((await render({ onOpenSettings })).container);
+    expect(onOpenSettings.mock.calls).toEqual([['usage'], ['usage'], ['usage'], ['usage']]);
+  });
+});
+
 describe('medidas e seleção do rodapé', () => {
   it.each([343, 398])('usa onLayout real de %s pt, uma linha e alvos sem sobreposição', async (available) => {
     state.sessions.rows[0].conta = 'claude:/home/test/.claude-conta-muito-longa';

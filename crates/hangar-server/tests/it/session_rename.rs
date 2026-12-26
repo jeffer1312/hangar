@@ -46,10 +46,11 @@ case "$1" in
     awk -F'\t' -v n="$name" -v w="$owner" 'BEGIN{{OFS="\t"}} $1==n{{$2=w}} {{print}}' "$S" > "$S.tmp" && mv "$S.tmp" "$S" ;;
   kill-session) name=$(strip "$3"); grep -v "^$name	" "$S" > "$S.tmp"; mv "$S.tmp" "$S" ;;
   display-message) echo 1700000000 ;;
+  show-environment) [ -e '{env}' ] && cat '{env}' ;;
   *) exit 0 ;;
 esac
 "#, s = root.join("sessions").display(), log = root.join("calls.log").display(), fail = root.join("fail").display(),
-        refuse = root.join("refuse").display()));
+        refuse = root.join("refuse").display(), env = root.join("env").display()));
     script
 }
 
@@ -129,6 +130,20 @@ async fn terminal_session_takes_the_new_name_with_queue_then_and_bastao() {
         (".hangar-bastao/velho.md", ".hangar-bastao/novo.md")] {
         assert!(!srv.claude.join(gone).exists() && srv.claude.join(there).exists(), "{there}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_session_renames_its_own_spec_and_not_the_one_of_a_leftover_sidecar() {
+    let srv = server().await;
+    srv.sessions(&["velho\t\t"]);
+    let (live, dead) = ("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210");
+    std::fs::write(srv.root.join("env"), format!("CP_SESSION_KEY={live}\n")).unwrap();
+    srv.write(srv.home.join(".hangar/codex-sessions/velho.json"), json!({"name": "velho", "key": dead}));
+    let spec = |key: &str| srv.home.join(format!(".hangar/session-specs/{key}.json"));
+    for key in [live, dead] { srv.write(spec(key), json!({"key": key, "name": "velho"})); }
+    assert_eq!(srv.rename("velho", json!({"new": "novo"})).await.0, 200);
+    assert_eq!(srv.read(spec(live)).unwrap()["name"], "novo");
+    assert_eq!(srv.read(spec(dead)).unwrap()["name"], "velho");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -356,6 +371,7 @@ async fn rename_keeps_the_description_and_drops_the_suggested_one() {
     assert_eq!(srv.describe("etiquetas", json!({"text": "Etiquetas na lista"}), OWNER).await.0, 200);
     let spec = srv.read(srv.home.join(format!(".hangar/session-specs/{key}.json"))).unwrap();
     assert_eq!((spec.get("rename_suggestion"), spec.get("description_suggestion")), (None, None));
+    assert_eq!(spec["name"], json!("etiquetas"), "sem fotografia do restore, o registro acompanha o nome");
     assert_eq!(spec["description"], json!("Etiquetas na lista"));
     assert_eq!(srv.rename("etiquetas", json!({"new": "etiquetas-2"})).await.0, 200);
     let spec = srv.read(srv.home.join(format!(".hangar/session-specs/{key}.json"))).unwrap();

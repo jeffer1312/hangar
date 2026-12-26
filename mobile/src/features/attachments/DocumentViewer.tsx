@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Platform, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { WebView } from 'react-native-webview';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
+import { DocumentWebView } from './DocumentWebView';
 import { canShareFile, openPdfFile, shareFile } from './mediaCache';
 
 export interface DocumentItem {
@@ -78,7 +78,7 @@ export function DocumentViewer({ doc, onClose }: { doc: DocumentItem | null; onC
                 </View>
               ) : null}
               {erro ? <Text style={[styles.msg, { color: theme.tokens.status.error }]} accessibilityRole="alert">{erro}</Text> : null}
-              <WebView
+              <DocumentWebView
                 source={{ uri: doc.uri, headers: doc.headers }}
                 style={styles.web}
                 onLoadStart={() => setCarregando(true)}

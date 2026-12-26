@@ -14,7 +14,7 @@ struct Selection {
     #[serde(default)] account_permission: Option<String>, #[serde(default)] account_permission_headless: Option<String>,
 }
 
-/// O modo que a abertura sem escolha vai usar no Antigravity: com terminal e sem.
+/// O modo que a abertura sem escolha vai usar no Antigravity e no OpenCode: com terminal e sem.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AccountMode { pub terminal: Option<String>, pub headless: Option<String> }
 
@@ -74,7 +74,7 @@ impl Api {
         value["enabled"].as_bool().ok_or_else(|| Failure::local("invalid_response"))
     }
 
-    /// O padrão marcado e o modo que a abertura sem escolha vai usar (`account_permission`, só no Antigravity).
+    /// O padrão marcado e o modo que a abertura sem escolha vai usar (`account_permission`, só no Antigravity e no OpenCode).
     pub async fn read_session_default_and_mode(&self, query: &[(&str, &str)])
         -> Result<(Option<Choice>, AccountMode), Failure> {
         let selection = parse(self.server_read(&["session-defaults"], query, 10).await?)?;
