@@ -19,6 +19,11 @@ describe('shareTargets', () => {
       .toEqual([['notebook', 'ok']]);
   });
 
+  it('a máquina recolhida ainda conta quem espera a pessoa', () => {
+    const [section] = shareTargets([row('pergunta', { state: 'awaiting_input' }), row('parada')], '', [], new Set(['a']));
+    expect(section).toMatchObject({ collapsed: true, data: [], total: 2, awaiting: 1 });
+  });
+
   it('a oculta só aparece na busca, que também abre a máquina recolhida', () => {
     const rows = [row('escondida', { hidden_from_list: true }), row('comum')];
     expect(names(rows)).toEqual([['notebook', 'comum']]);

@@ -7,6 +7,7 @@ import type { ConfigContext, ExpoConfig } from 'expo/config';
 const shareIntoApp = (): NonNullable<ExpoConfig['plugins']> => {
   const ios = process.env.HANGAR_IOS_SHARE === '1';
   return [
+    './plugins/withoutStaleShare',
     ...(ios ? ['./plugins/withShareExtensionName'] : []),
     ['expo-sharing', {
       ios: {

@@ -244,7 +244,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Voltar e setas são `Icon` (`ChevronLeft`…), nunca caractere (‹ ▸).
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
-  - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat e rota em `formSheet` usam cabeçalho local.
+  - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat, rota em `formSheet` e "Enviar para" (`/share-to`), que fecha
+    com X porque a pessoa veio de outro app, usam cabeçalho local.
     Se a rolagem é filha direta da folha, o cabeçalho é um único `View collapsable={false}` logo antes dela; senão, no
     iPhone, ela cobre o cabeçalho e fica com o toque dele.
   - Em `/config` toda página tem título na barra (vem do `settingsCatalog`), voltar só com a seta e a ação à direita
@@ -293,7 +294,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `react-native-sse` segura cada conexão por meio segundo. Freio de reconexão é o backoff de quem consome, nunca esse atraso.
   [Medição](#conexão-sse-do-celular-sem-meio-segundo-de-espera-26122026).
 - **O que chega pelo Compartilhar do sistema espera no campo da conversa escolhida, e nunca é enviado sozinho.** A tela `/share-to`
-  copia os arquivos para a pasta do app e deixa em `stores/sharedIntake.ts`; quem recolhe e grava no rascunho é o campo de destino. A
+  copia os arquivos para a pasta do app e deixa em `stores/sharedIntake.ts`; quem recolhe é o campo de destino. A
   extensão do iPhone só existe no build da App Store (`HANGAR_IOS_SHARE`), e o JS roda no binário sem ela.
   [Motivo](#compartilhar-para-o-hangar-26122026).
 - **Demonstração do Expo (`net/demo.ts`) responde dentro do app, sem rede, e some quando entra máquina ou convite.** Só aparece a quem
@@ -2962,9 +2963,14 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Só no perfil da App Store.** A extensão grava num App Group e usa um segundo App ID (`com.hangar.mobile.expo-sharing-extension`). O IPA
   do SideStore sai sem assinatura: o Hangar apareceria na folha e não receberia nada.
 - **O campo recolhe, a tela não escreve no rascunho.** A conversa pode já estar montada por baixo, com o rascunho em memória: gravar por
-  fora seria desfeito na primeira tecla. A entrada só sai da espera depois de gravada.
-- **Link não é resolvido.** O `getResolvedSharedPayloadsAsync` abre a página de cada link, e sem rede falha para todos os itens. Sem arquivo ele
-  não é chamado; com arquivo e sem rede, o iOS ainda entrega o caminho do arquivo no valor cru.
+  fora seria desfeito na primeira tecla. Na conversa aberta, a entrada só sai da espera depois de gravada no rascunho; na conversa nova ela
+  fica em memória, como o resto daquele campo, e espera acabar um envio em andamento, que limparia o campo.
+- **Link não é resolvido.** O `getResolvedSharedPayloadsAsync` abre a página de cada link, sem prazo próprio. No iOS o valor cru já é o
+  arquivo, então ele só é chamado no Android, onde o arquivo ainda precisa ser copiado.
+- **O Android mente em três pontos.** Arquivo `text/*` (csv, md) vem marcado como texto; a cópia que falhou vem com endereço de arquivo que não
+  existe; e o tamanho desconhecido vem zero, o que daria ao envio o prazo mínimo. A leitura confere o endereço, a existência e o tamanho no disco.
+- **Recentes do Android.** A tela recriada recebe de novo o pedido que a abriu, e "Enviar para" voltaria com um arquivo já entregue. O
+  `plugins/withoutStaleShare.js` descarta esse pedido antes de o `expo-sharing` ler.
 - **HEIC vira JPEG** (`expo-image-manipulator`), como a galeria do próprio app já fazia. Se a conversão falhar, vai a foto original.
 - **`native-9` mantido.** Os dois módulos nativos são carregados só quando chega um compartilhamento, o que não acontece no binário
   antigo. Subir o runtime cortaria a OTA de quem já tem o app.

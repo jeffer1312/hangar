@@ -1,4 +1,4 @@
-import { agruparSessoes, isOrq, type AggSession } from '@hangar/core';
+import { agruparSessoes, isOrq, waitsForUser, type AggSession } from '@hangar/core';
 import { orderMachineSections } from '../sessions/machineOrder';
 import { isHiddenRow, type SessionSection } from '../sessions/sessionSections';
 
@@ -18,7 +18,8 @@ export function shareTargets(rows: AggSession[], search: string, machineOrder: r
     .map((g): SessionSection => {
       const closed = !q && collapsed.has(g.id);
       return {
-        id: g.id, label: g.label, color: g.color, total: g.sessions.length, awaiting: 0, collapsed: closed,
+        id: g.id, label: g.label, color: g.color, total: g.sessions.length, collapsed: closed,
+        awaiting: closed ? g.sessions.filter((r) => !r.outside && waitsForUser(r)).length : 0,
         data: closed ? [] : [...g.sessions].sort((a, b) => (b.last_activity ?? 0) - (a.last_activity ?? 0)),
         heads: NO_GROUPS, rowGroups: NO_GROUPS,
       };

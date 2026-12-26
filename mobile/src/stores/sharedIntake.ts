@@ -5,8 +5,9 @@ import type { PickedAttachment } from '../ui/attachmentPicker';
 /** O que veio do Compartilhar do sistema, com os arquivos já copiados para a pasta do app. */
 export type SharedContent = { files: PickedAttachment[]; text: string };
 
-/** Destino da conversa que ainda não existe; as outras usam `<servidor>::<sessão>`. */
+/** Destino da conversa que ainda não existe. */
 export const NEW_CONVERSATION = 'new';
+export const sharedKey = (serverId: string, name: string) => `${serverId}::${name}`;
 
 // Só em memória: quem está no campo de destino recolhe na hora e grava no rascunho.
 export const useSharedIntake = create<{ waiting: Record<string, SharedContent> }>(() => ({ waiting: {} }));

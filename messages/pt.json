@@ -16505,6 +16505,7 @@
   "share_in_kind_text": "Texto",
   "share_in_read_failed": "Não deu para ler o que você compartilhou. Volte ao outro app e compartilhe de novo.",
   "share_in_keep_failed": "Não deu para guardar o arquivo no aparelho. Confira o espaço livre e tente de novo.",
+  "share_in_waiting": "Já está no campo de {name}",
   "share_in_no_sessions": "Nenhuma sessão aberta. Comece uma conversa nova.",
   "news_share_into_file": "Contrato.pdf",
   "news_share_into_text": "Resume este contrato pra mim"

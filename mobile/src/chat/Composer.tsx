@@ -20,7 +20,7 @@ import { useHandsFree } from '../stores/handsFree';
 import { revealOnSend } from '../features/sessions/revealOnSend';
 import { listedRows } from '../features/bench/listedSessions';
 import { removeDraftAttachment, retainDraftAttachment } from './draftAttachments';
-import { clearShared, useSharedIntake } from '../stores/sharedIntake';
+import { clearShared, sharedKey, useSharedIntake } from '../stores/sharedIntake';
 import { useNavigation, useRouter } from 'expo-router';
 import { DictationStyleMenu, useDictationStyleLabel } from '../features/ditado/EstiloPill';
 import { useDictationOrganization } from '../features/ditado/dictationOrganization';
@@ -1998,18 +1998,18 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   }, [adoptPicked]);
 
   // O que veio do Compartilhar do sistema: sai da espera só depois de gravado no rascunho.
-  const shared = useSharedIntake((s) => s.waiting[refsKey]);
+  const intakeKey = sharedKey(serverId, name);
+  const shared = useSharedIntake((s) => s.waiting[intakeKey]);
   useEffect(() => {
     if (!shared || readBlocked || editing) return;
-    if (shared.files.length) {
-      const next = [...attachmentsRef.current, ...shared.files];
-      if (!persistDraft({ attachments: next })) return;
-      setPendingAttachments(next);
-    }
-    if (shared.text) handleChangeText(joinDrafts(textRef.current, shared.text));
-    clearShared(refsKey);
+    const attachments = [...attachmentsRef.current, ...shared.files];
+    const next = shared.text ? joinDrafts(textRef.current, shared.text) : undefined;
+    if (!persistDraft({ attachments, text: next })) return;
+    setPendingAttachments(attachments);
+    if (next !== undefined) handleChangeText(next);
+    clearShared(intakeKey);
     if (shared.files.length && !hasAiConsent()) void ensureAiConsent();
-  }, [shared, readBlocked, editing, refsKey, persistDraft, setPendingAttachments, handleChangeText]);
+  }, [shared, readBlocked, editing, intakeKey, persistDraft, setPendingAttachments, handleChangeText]);
 
   // Colar imagens ou arquivos no campo os acrescenta aos anexos, como o paste do PWA.
   const handlePaste = useCallback((files: PastedFile[], erro: string | null) => {

@@ -4,10 +4,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { machinesAllDown, type AggSession } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { retainDraftAttachment } from '../../chat/draftAttachments';
 import { useAparencia } from '../../stores/aparencia';
-import { withoutUpload } from '../../stores/drafts';
-import { deliverShared, NEW_CONVERSATION } from '../../stores/sharedIntake';
+import { deliverShared, NEW_CONVERSATION, sharedKey } from '../../stores/sharedIntake';
 import { useSessions } from '../../stores/sessions';
 import { superficie } from '../../theme/superficie';
 import type { PickedAttachment } from '../../ui/attachmentPicker';
@@ -19,7 +17,7 @@ import { pickKey } from '../pair/groupPairs';
 import { SessionRow } from '../sessions/SessionRow';
 import { SessionSectionCard, SessionSectionHeader } from '../sessions/SessionSection';
 import { useListedRows } from '../sessions/useListedRows';
-import { forgetIncomingShare, readableImage, readIncomingShare, type IncomingShare } from './incomingShare';
+import { forgetIncomingShare, keepSharedFile, readIncomingShare, type IncomingShare } from './incomingShare';
 import { NewWithShare, SharePreview } from './SharePreview';
 import { shareTargets } from './shareTargets';
 
@@ -36,8 +34,9 @@ export function ShareToScreen() {
   const [search, setSearch] = useState('');
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const alive = useRef(true);
+  const shown = useRef(at);
+  shown.current = at;
   const rows = useListedRows();
-  const loading = useSessions((s) => s.loading);
   const byServer = useSessions((s) => s.byServer);
   const machineOrder = useAparencia((s) => s.machineOrder);
   const sections = useMemo(() => shareTargets(rows, search, machineOrder, collapsed), [rows, search, machineOrder, collapsed]);
@@ -58,15 +57,12 @@ export function ShareToScreen() {
 
   const close = () => { if (router.canGoBack()) router.back(); else router.replace('/'); };
 
-  const deliver = useCallback(async (key: string, open: () => void) => {
+  const deliver = useCallback(async (key: string, name: string, open: () => void) => {
     if (saving || typeof incoming === 'string') return;
     setSaving(true);
     const files: PickedAttachment[] = [];
     try {
-      for (const file of incoming.files) {
-        const readable = await readableImage(file);
-        files.push({ ...await retainDraftAttachment(withoutUpload(readable)), size: readable.size });
-      }
+      for (const file of incoming.files) files.push(await keepSharedFile(file));
     } catch (e) {
       console.warn('shared_keep_failed', e);
       for (const f of files) dropCopy(f.uri);
@@ -76,17 +72,20 @@ export function ShareToScreen() {
     // Fechou a tela no meio da cópia: desistiu.
     if (!alive.current) { for (const f of files) dropCopy(f.uri); return; }
     deliverShared(key, { files, text: incoming.text });
-    open();
-  }, [incoming, saving]);
+    if (shown.current === at) { open(); return; }
+    // Outro compartilhamento chegou durante a cópia: a tela agora é dele.
+    setSaving(false);
+    toast.ok(m.share_in_waiting({ name }));
+  }, [incoming, saving, at]);
 
   const pick = useCallback((s: AggSession) => {
-    void deliver(pickKey(s.serverId, s.name), () => {
+    void deliver(sharedKey(s.serverId, s.name), s.name, () => {
       const href = `/s/${s.serverId}/${s.name}` as never;
       if (router.canGoBack()) router.dismissTo(href);
       else { router.replace('/'); router.push(href); }
     });
   }, [deliver, router]);
-  const startNew = () => { void deliver(NEW_CONVERSATION, () => router.dismissTo('/?compose=1' as never)); };
+  const startNew = () => { void deliver(NEW_CONVERSATION, m.home_new_conversation(), () => router.dismissTo('/?compose=1' as never)); };
 
   const toggle = (id: string) => setCollapsed((now) => {
     const next = new Set(now);
@@ -97,6 +96,7 @@ export function ShareToScreen() {
   const muted = theme.tokens.text.muted;
   const share = typeof incoming === 'string' ? null : incoming;
   const down = byServer.filter((b) => b.error);
+  const pending = byServer.filter((b) => !b.error && !b.loaded && !b.server.inviteEnded);
   return (
     <Screen>
       <View style={styles.top}>
@@ -149,14 +149,17 @@ export function ShareToScreen() {
           )}
           ListEmptyComponent={machinesAllDown(byServer) ? null : (
             <View style={styles.empty}>
-              {loading && !search ? <ActivityIndicator /> : null}
+              {pending.length ? <ActivityIndicator /> : null}
               <Text style={[styles.emptyText, { color: muted }]}>
-                {search.trim() ? m.lista_vazia_filtro() : loading ? m.lista_carregando() : m.share_in_no_sessions()}
+                {pending.length ? m.lista_carregando() : search.trim() ? m.lista_vazia_filtro() : m.share_in_no_sessions()}
               </Text>
             </View>
           )}
-          ListFooterComponent={down.length ? (
+          ListFooterComponent={down.length || (pending.length && sections.length) ? (
             <View>
+              {sections.length ? pending.map((b) => (
+                <Text key={b.server.id} style={[styles.down, { color: muted }]}>{`${b.server.label}: ${m.lista_carregando()}`}</Text>
+              )) : null}
               {down.map((b) => (
                 <Text key={b.server.id} style={[styles.down, { color: theme.tokens.status.error }]} accessibilityRole="alert">
                   {b.error === 'offline' ? m.lista_servidor_offline({ label: b.server.label }) : `${b.server.label}: ${b.error}`}

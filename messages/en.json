@@ -16505,6 +16505,7 @@
   "share_in_kind_text": "Text",
   "share_in_read_failed": "Couldn't read what you shared. Go back to the other app and share it again.",
   "share_in_keep_failed": "Couldn't save the file on this device. Check the free space and try again.",
+  "share_in_waiting": "Already in the message box of {name}",
   "share_in_no_sessions": "No open sessions. Start a new conversation.",
   "news_share_into_file": "Contract.pdf",
   "news_share_into_text": "Summarize this contract for me"
