@@ -1091,7 +1091,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
                     if !rw.keep(obj) {
                         continue;
                     }
-                    chunk.rewrite_kept.extend(rw.last_kept());
+                    if visit.is_none() { chunk.rewrite_kept.extend(rw.last_kept()); }
                 }
                 let mut evs = match req.provider {
                     Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => {
