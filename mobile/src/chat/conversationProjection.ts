@@ -1,6 +1,6 @@
 import {
   agruparConversa, asksOwner, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
-  isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, isSendUserFile, isSubagentAsk, reachedAgent, subagentCalls, type ChatEvent, type PensamentoTools, type QueuePanel, type SubagentCall, type VisualPair,
+  isAgentSpeech, isComputerRun, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, isSendUserFile, isSubagentAsk, reachedAgent, subagentCalls, type ChatEvent, type PensamentoTools, type QueuePanel, type SubagentCall, type VisualPair,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
 
@@ -159,7 +159,7 @@ function sameRow(a: MessageRow, b: MessageRow, results: Map<string, ChatEvent>, 
   if (a.type !== b.type || a.dayTs !== b.dayTs) return false;
   if (a.type === 'event') return b.type === 'event' && a.ev === b.ev;
   if (a.type === 'tasks') return b.type === 'tasks' && a.tasks === b.tasks;
-  if (a.type === 'page') return b.type === 'page' && a.ev === b.ev
+  if (a.type === 'page' || a.type === 'computer') return (b.type === 'page' || b.type === 'computer') && a.ev === b.ev
     && results.get(a.ev.tool_use_id ?? '') === before.get(a.ev.tool_use_id ?? '');
   if (a.type === 'agents') return b.type === 'agents' && a.parts.length === b.parts.length && a.parts.every((ev, i) => ev === b.parts[i]) && sameCalls(a.calls, b.calls);
   return b.type === 'fold' && a.parts.length === b.parts.length
@@ -269,7 +269,7 @@ export function projectConversation(before: ConversationProjection | null, input
       next.group = emptyGroup();
       addFold(ev, `w-${ev.id}`, false);
     } else if ((kind === 'thinking' && !isProgressUpdate(ev)) || (g.mode === 'thought' && kind === 'tool_use' && !batch
-      && !isHtmlRenderTool(ev.tool_name) && entraNoPensamento(input.pref, ev.tool_name))) {
+      && !isHtmlRenderTool(ev.tool_name) && !isComputerRun(ev) && entraNoPensamento(input.pref, ev.tool_name))) {
       const extend = g.mode === 'thought';
       addFold(ev, extend ? `p-${g.first}` : `p-${ev.id}`, extend);
       if (!extend) g.first = ev.id;
@@ -278,6 +278,10 @@ export function projectConversation(before: ConversationProjection | null, input
     } else if (batch) {
       next.group = emptyGroup();
       pushToBatch(rows, batch, ev, batches?.callOf(ev));
+      remember(ev, rows.length - 1);
+    } else if (kind === 'tool_use' && isComputerRun(ev)) {
+      next.group = emptyGroup();
+      rows.push({ type: 'computer', id: `c-${ev.id}`, ev, resultOf: resultOf(next.results) });
       remember(ev, rows.length - 1);
     } else if (kind === 'tool_use' && ev.tool_name !== 'Agent' && !isHtmlRenderTool(ev.tool_name)) {
       const extend = g.mode === 'run';
@@ -333,6 +337,7 @@ export function projectConversation(before: ConversationProjection | null, input
       if (row.type === 'fold') rows[index] = { ...row, parts: row.parts.slice(),
         summary: row.summary && updateFoldSummary(row.summary, uses, before?.results.get(id) ?? null, next.results.get(id) ?? null),
         resultOf: resultOf(next.results) };
+      else if (row.type === 'computer') rows[index] = { ...row, resultOf: resultOf(next.results) };
     }
   }
   // Uma página que acabou de chegar corta apenas o trecho que a continha.
@@ -355,7 +360,7 @@ export function projectConversation(before: ConversationProjection | null, input
     next.toolRows.clear(); next.eventRows.clear();
     rows.forEach((row, i) => {
       if (row.type === 'fold' || row.type === 'agents') row.parts.forEach((ev) => remember(ev, i));
-      else if (row.type === 'event' || row.type === 'page') remember(row.ev, i);
+      else if (row.type === 'event' || row.type === 'page' || row.type === 'computer') remember(row.ev, i);
     });
   }
   if (normalizeKeys) {
@@ -379,11 +384,12 @@ export function projectConversation(before: ConversationProjection | null, input
     rows.splice(0, rows.length, ...normalized.map((r) => ({ ...r,
       ...(r.type === 'event' && r.ev.orq && { dayTs: days.get(r.ev) }),
       ...(r.type === 'fold' && { summary: appendFoldSummary(undefined, r.parts, resultOf(next.results)), resultOf: resultOf(next.results) }),
+      ...(r.type === 'computer' && { resultOf: resultOf(next.results) }),
     })));
     next.toolRows.clear(); next.eventRows.clear();
     rows.forEach((row, i) => {
       if (row.type === 'fold' || row.type === 'agents') row.parts.forEach((ev) => remember(ev, i));
-      else if (row.type === 'event' || row.type === 'page') remember(row.ev, i);
+      else if (row.type === 'event' || row.type === 'page' || row.type === 'computer') remember(row.ev, i);
     });
   }
   if (tasksChanged && input.tasksEnabled) {

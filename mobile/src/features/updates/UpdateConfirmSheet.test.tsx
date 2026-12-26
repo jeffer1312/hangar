@@ -50,6 +50,7 @@ vi.mock('./AssistantAnimation', () => ({ AssistantAnimation: () => null }));
 vi.mock('./AgentNumberAnimation', () => ({ AgentNumberAnimation: () => null, AgentCallAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
 vi.mock('./CodexActivityAnimation', () => ({ CodexActivityAnimation: () => null }));
+vi.mock('./ComputerStepsAnimation', () => ({ ComputerStepsAnimation: () => null }));
 vi.mock('./CompactIdleAnimation', () => ({ CompactIdleAnimation: () => null }));
 vi.mock('./CompactLimitAnimation', () => ({ CompactLimitAnimation: () => null }));
 vi.mock('./WorkingOrbAnimation', () => ({ WorkingOrbAnimation: () => null }));
@@ -89,6 +90,7 @@ vi.mock('./CompanyConnectAnimation', () => ({ CompanyConnectAnimation: () => nul
 vi.mock('./NewFolderRootAnimation', () => ({ NewFolderRootAnimation: () => null }));
 vi.mock('./NightModeAnimation', () => ({ NightModeAnimation: () => null }));
 vi.mock('./ModelMentionAnimation', () => ({ ModelMentionAnimation: () => null }));
+vi.mock('./ShareIntoAnimation', () => ({ ShareIntoAnimation: () => null }));
 vi.mock('./TranscriptionModelsAnimation', () => ({ TranscriptionModelsAnimation: () => null }));
 vi.mock('./SessionTreeAnimation', () => ({ SessionTreeAnimation: () => null }));
 // O `Notice` vem de machines/parts, que importa a folha e o teclado nativos.
