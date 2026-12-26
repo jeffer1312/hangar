@@ -303,6 +303,23 @@ fn saved_agy_manual_comes_back_when_the_server_mode_arrives_headless(cx: &mut Te
     }));
 }
 
+#[::gpui::test]
+fn the_default_permission_names_the_mode_the_server_will_use(cx: &mut TestAppContext) {
+    let (view, cx) = dialog(cx);
+    cx.update(|_, cx| view.update(cx, |dialog, _| {
+        let bypass = || Some("bypassPermissions".to_owned());
+        let named = tr("create_permission_default_as").replace("{mode}", &tr("mode_bypassPermissions"));
+        for provider in ["antigravity", "opencode"] {
+            dialog.provider = provider;
+            dialog.account_mode = crate::api::AccountMode { terminal: bypass(), headless: bypass() };
+            assert_eq!(dialog.permission_shown(""), named, "{provider}");
+            assert_eq!(dialog.permission_shown("plan"), tr("mode_plan"), "{provider}: o modo escolhido vence");
+        }
+        dialog.account_mode = Default::default();
+        assert_eq!(dialog.permission_shown(""), tr("create_permission_default_opencode"));
+    }));
+}
+
 fn pair_dialog(cx: &mut TestAppContext) -> (Entity<NewSession>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let cx = cx.add_empty_window();
