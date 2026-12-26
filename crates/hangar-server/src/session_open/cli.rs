@@ -143,22 +143,13 @@ async fn ask_server(base: &str, token: &str, body: &[u8]) -> Ask {
         Ok(response) => {
             let status = response.status().as_u16();
             match response.text().await {
-                Ok(text) => answer(status, text),
+                Ok(text) => Ask::Answered(status, text),
                 Err(error) => Ask::Uncertain(error.to_string()),
             }
         }
         Err(error) if error.is_connect() => Ask::Down(error.to_string()),
         Err(error) => Ask::Uncertain(error.to_string()),
     }
-}
-
-/// O Hangar sem o Rust (modo Python) responde mas não abre: conta como fora, e a sessão nasce aqui.
-fn answer(status: u16, text: String) -> Ask {
-    let code = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|body| body["detail"]["code"].as_str().map(str::to_owned));
-    if status == 421 || code.as_deref() == Some("session_open_needs_rust_server") {
-        return Ask::Down(format!("HTTP {status} sem o servidor Rust"));
-    }
-    Ask::Answered(status, text)
 }
 
 fn refused(error: &OpenError) -> ExitCode {
@@ -185,7 +176,7 @@ pub fn publish_install_root(home: &std::path::Path, backend: &std::path::Path) -
 
 #[cfg(test)]
 mod tests {
-    use super::{Ask, OPEN_TIMEOUT, answer, backend_for};
+    use super::{OPEN_TIMEOUT, backend_for};
 
     /// P-53, P-55, P-56: com o servidor na raiz da cópia (onde o lançador o põe agora), a `backend/`
     /// segue achada: o `.env` da máquina não migrada (CP_PROJECTS_DIR da lista), e pela pai a raiz que
@@ -218,15 +209,5 @@ mod tests {
     #[test]
     fn the_command_waits_longer_than_the_server_open() {
         assert!(OPEN_TIMEOUT > std::time::Duration::from_secs(180), "{OPEN_TIMEOUT:?}");
-    }
-
-    /// O Hangar no modo Python (Rust caído) não abre: o comando abre na máquina, como com ele fora.
-    #[test]
-    fn a_server_without_rust_counts_as_down() {
-        let python = r#"{"detail":{"code":"session_open_needs_rust_server","params":{},"msg":"abrir e reabrir sessão precisam do servidor Rust, que não está rodando"}}"#;
-        assert!(matches!(answer(503, python.into()), Ask::Down(_)));
-        assert!(matches!(answer(421, String::new()), Ask::Down(_)));
-        assert!(matches!(answer(409, r#"{"detail":{"code":"erro_nome_em_uso"}}"#.into()), Ask::Answered(409, _)));
-        assert!(matches!(answer(503, r#"{"detail":{"code":"runtime_unhealthy"}}"#.into()), Ask::Answered(503, _)));
     }
 }

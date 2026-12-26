@@ -5,7 +5,7 @@ use axum::{
     Router,
     body::to_bytes,
     extract::{Path, Query, Request, State},
-    http::{Method, StatusCode},
+    http::StatusCode,
     response::Response,
     routing::{delete, get, post},
 };
@@ -21,26 +21,11 @@ use std::{path::PathBuf, sync::Arc};
 /// Recusa já é resposta: o `?` a devolve como está.
 type Reply = Result<Response, Response>;
 
-const PREFIX: &str = "/api/opencode/";
 const BODY_LIMIT: usize = 32 * 1024;
 /// Os que vêm antes dos outros, na ordem da tela do próprio OpenCode: a API não diz quais são.
 const POPULAR: [&str; 8] = ["opencode", "opencode-go", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
 /// Menor que isto não é segredo, e trocá-lo por "…" estragaria a frase.
 const SECRET_MIN: usize = 4;
-
-pub(crate) fn matches(method: &Method, path: &str) -> bool {
-    let Some(rest) = path.strip_prefix(PREFIX) else { return false };
-    let parts: Vec<&str> = rest.split('/').collect();
-    if parts.iter().any(|part| part.is_empty()) { return false; }
-    match parts.as_slice() {
-        ["providers"] => *method == Method::GET,
-        ["providers", _, "key" | "login"] => *method == Method::POST,
-        ["providers", _, "login", _, _] => matches!(*method, Method::GET | Method::DELETE),
-        ["providers", _, "login", _, _, "code"] => *method == Method::POST,
-        ["credentials", _] => *method == Method::DELETE,
-        _ => false,
-    }
-}
 
 pub(crate) fn router(st: Arc<AppState>) -> Router {
     Router::new()
@@ -408,17 +393,5 @@ mod tests {
     fn only_a_web_address_is_sent_to_the_browser() {
         assert!(web_url("https://auth.example/login"));
         for bad in ["javascript:alert(1)", "file:///etc/passwd", ""] { assert!(!web_url(bad), "{bad}"); }
-    }
-
-    #[test]
-    fn every_route_is_the_rust_ones() {
-        for (method, path) in [(Method::GET, "providers"), (Method::POST, "providers/openai/key"), (Method::POST, "providers/openai/login"),
-            (Method::GET, "providers/openai/login/oauth/atm_1"), (Method::DELETE, "providers/openai/login/oauth/atm_1"),
-            (Method::POST, "providers/openai/login/oauth/atm_1/code"), (Method::DELETE, "credentials/crd_1")] {
-            assert!(matches(&method, &format!("{PREFIX}{path}")), "{method} {path}");
-        }
-        for (method, path) in [(Method::POST, "providers"), (Method::GET, "credentials/crd_1"), (Method::POST, "providers//key"), (Method::GET, "")] {
-            assert!(!matches(&method, &format!("{PREFIX}{path}")), "{method} {path}");
-        }
     }
 }

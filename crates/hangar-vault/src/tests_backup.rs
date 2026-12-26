@@ -313,11 +313,3 @@ async fn the_keeper_route_limits_the_body_and_validates_the_request() {
     let stranger = http.get(format!("http://{addr}/api/vault/backup/dono")).send().await.unwrap();
     assert_eq!(stranger.status().as_u16(), 401);
 }
-
-#[test]
-fn the_migration_table_knows_the_backup_routes() {
-    use axum::http::Method;
-    assert!(http::matches(&Method::POST, "/api/vault/recovery") && http::matches(&Method::POST, "/api/vault/restore"));
-    assert!(http::matches(&Method::PUT, "/api/vault/backup/dono") && http::matches(&Method::GET, "/api/vault/backup/dono"));
-    assert!(!http::matches(&Method::DELETE, "/api/vault/backup/dono") && !http::matches(&Method::PUT, "/api/vault/backup/"));
-}

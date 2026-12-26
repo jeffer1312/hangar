@@ -466,16 +466,6 @@ fn source_of(note: &Note) -> Source {
         updated_at: note.updated_at.to_rfc3339(),
         links: note.links.clone(),
         backlinks: note.backlinks.clone(),
-        truncated: false,
-    }
-}
-
-/// O corpo lido ainda é o da nota: inteiro ou, cortado, o começo dela.
-fn same_body(note: &Note, read: &Source) -> bool {
-    if read.truncated {
-        note.body.starts_with(&read.body)
-    } else {
-        note.body == read.body
     }
 }
 
@@ -483,7 +473,7 @@ fn same_body(note: &Note, read: &Source) -> bool {
 fn same_reading(note: &Note, read: &Source) -> bool {
     note.revision == read.revision
         && note.title == read.title
-        && same_body(note, read)
+        && note.body == read.body
         && note.pinned == read.pinned
         && note.evidence == read.evidence
 }

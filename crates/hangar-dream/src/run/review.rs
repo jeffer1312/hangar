@@ -22,9 +22,6 @@ pub struct Source {
     pub links: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backlinks: Vec<String>,
-    /// `body` traz só o começo da nota: a mesclagem não pode reescrevê-la a partir dele.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub truncated: bool,
 }
 
 impl Source {
@@ -338,7 +335,7 @@ Responda SOMENTE com um objeto JSON válido (sem texto fora do JSON) no formato:
 Onde:
 - `actions` (até 32 ações concretas de consolidação/lint, ou [] se nada precisar ser alterado):
   - `{"op":"promote","source_id":"inbox/... ou sessions/...","target_kind":"decision|solution|note","topic":"slug-curto","title":"Título claro","body":"Texto consolidado em Markdown"}` — classifica nota crua de `inbox` ou extrai conhecimento durável de um resumo de sessão.
-  - `{"op":"merge","keep_id":"id-mantido","absorb_ids":["id-duplicado"],"title":"Título consolidado","body":"Conteúdo completo mesclando as notas"}` — mescla duplicatas ou notas do mesmo assunto, de 0 a 6 IDs em `absorb_ids`; vazio (`[]`), enxuga só a nota de `keep_id` (nunca colocar nota `pinned: true` em `absorb_ids`; nota com `truncated: true` veio cortada e não serve de `keep_id`).
+  - `{"op":"merge","keep_id":"id-mantido","absorb_ids":["id-duplicado"],"title":"Título consolidado","body":"Conteúdo completo mesclando as notas"}` — mescla duplicatas ou notas do mesmo assunto, de 0 a 6 IDs em `absorb_ids`; vazio (`[]`), enxuga só a nota de `keep_id` (nunca colocar nota `pinned: true` em `absorb_ids`).
   - `{"op":"supersede","old_id":"id-antigo","new_id":"id-novo","reason":"Motivo curto"}` — marca nota obsoleta ou contraditada pela mais recente (`updated_at`) como superada (nunca colocar nota `pinned: true` em `old_id`).
   - `{"op":"link","from_id":"id-origem","to_id":"id-destino","reason":"Motivo curto"}` — conecta páginas órfãs ou notas relacionadas ainda sem link.
   - `{"op":"elevate","id":"id-do-projeto","layer":"pessoal|conhecimento","topic":"tema"}` — leva para a camada a nota que não é só deste projeto: preferência ou regra do usuário vai para `pessoal`; referência reutilizável vai para `conhecimento`, com `topic` obrigatório (slug curto como `rust`, `kubectl` ou `geral`). A original sai superada com link para a nova.
@@ -361,7 +358,7 @@ Responda SOMENTE com um objeto JSON válido (sem markdown nem texto fora do JSON
 {"actions":[...],"findings":[...]}
 Regras de `actions` (0 a 32 itens):
 - `{"op":"promote","source_id":"...","target_kind":"decision|solution|note","topic":"slug-curto","title":"Título","body":"Conteúdo Markdown completo"}` — promove nota de `inbox` ou extrai fato/decisão/solução durável de resumo em `sessions`.
-- `{"op":"merge","keep_id":"...","absorb_ids":["..."],"title":"Título","body":"Conteúdo completo mesclado"}` — mescla duplicatas ou notas do mesmo assunto, de 0 a 6 IDs em `absorb_ids`; vazio (`[]`), enxuga só a nota de `keep_id` (nota com `truncated: true` veio cortada e não serve de `keep_id`).
+- `{"op":"merge","keep_id":"...","absorb_ids":["..."],"title":"Título","body":"Conteúdo completo mesclado"}` — mescla duplicatas ou notas do mesmo assunto, de 0 a 6 IDs em `absorb_ids`; vazio (`[]`), enxuga só a nota de `keep_id`.
 - `{"op":"supersede","old_id":"...","new_id":"...","reason":"Motivo curto"}` — marca nota claramente superada por outra mais recente (`updated_at`).
 - `{"op":"link","from_id":"...","to_id":"...","reason":"Motivo curto"}` — conecta páginas órfãs ou notas diretamente relacionadas.
 - `{"op":"elevate","id":"...","layer":"pessoal|conhecimento","topic":"tema"}` — leva para a camada a nota que não é só deste projeto: preferência ou regra do usuário vai para `pessoal`; referência reutilizável vai para `conhecimento`, com `topic` obrigatório (slug curto como `rust`, `kubectl` ou `geral`). A original sai superada com link para a nova.
@@ -498,7 +495,7 @@ struct Checker<'a> {
     chains: Chains,
 }
 
-/// As linhas da síntese e a ação; fixada, cortada ou resumo de sessão rende só a linha de sugestão.
+/// As linhas da síntese e a ação; fixada ou resumo de sessão rende só a linha de sugestão.
 type Checked = (Vec<String>, Option<ConsolidationAction>);
 
 impl Checker<'_> {
@@ -583,19 +580,16 @@ impl Checker<'_> {
                     return Err(RETIRED);
                 }
                 let mut refs = vec![format!("[{keep_id}](/{keep_id}.md) v{}", keep.revision)];
-                // A nota cortada perderia o resto do corpo ao receber o texto da mesclagem, e o
-                // resumo de sessão reescrito travaria a captura da conversa dele.
-                if keep.pinned || keep.truncated || keep.kind == "summary" {
+                // O resumo de sessão reescrito travaria a captura da conversa dele.
+                if keep.pinned || keep.kind == "summary" {
                     // Nota fixada não recebe título nem corpo do Sonho: vira alerta para o dono.
                     for aid in &absorb_ids {
                         refs.push(format!("[{aid}](/{aid}.md) v{}", self.note(aid)?.revision));
                     }
                     let which = if keep.pinned {
                         "nota fixada"
-                    } else if keep.kind == "summary" {
-                        "resumo de sessão"
                     } else {
-                        "nota cortada"
+                        "resumo de sessão"
                     };
                     let what = if trims { "Enxugamento sugerido de" } else { "Repetição com" };
                     lines.push(format!("- {what} {which} — {title} ({})", refs.join(", ")));
@@ -1199,13 +1193,12 @@ mod tests {
 
     #[test]
     fn dream_private_retire_parses_and_never_touches_pinned_or_session_notes() {
-        let note = |kind: &str, pinned: bool, truncated: bool| Source { revision: 3, truncated, ..note(kind, pinned) };
+        let note = |kind: &str, pinned: bool| Source { revision: 3, ..note(kind, pinned) };
         let sources: BTreeMap<String, Source> = [
-            ("notes/andamento".into(), note("note", false, false)),
-            ("decisions/fixada".into(), note("decision", true, false)),
-            ("sessions/resumo".into(), note("summary", false, false)),
-            ("notes/outra".into(), note("note", false, false)),
-            ("notes/cortada".into(), note("note", false, true)),
+            ("notes/andamento".into(), note("note", false)),
+            ("decisions/fixada".into(), note("decision", true)),
+            ("sessions/resumo".into(), note("summary", false)),
+            ("notes/outra".into(), note("note", false)),
         ]
         .into();
         let parse = |actions: &str| parse_reply(&sources, &format!(r#"{{"actions":{actions},"findings":[]}}"#));
@@ -1231,10 +1224,6 @@ mod tests {
         assert_eq!(kept.dropped[0].reason, RETIRED);
         // A nota que só a mesclagem descartada citava continua pendente.
         assert_eq!(kept.cut.into_iter().collect::<Vec<_>>(), ["notes/outra"]);
-        // Nota cortada não recebe o corpo da mesclagem.
-        let into_cut = r#"{"op":"merge","keep_id":"notes/cortada","absorb_ids":["notes/outra"],"title":"R","body":"R."}"#;
-        let cut = parse(&format!("[{into_cut}]")).unwrap();
-        assert!(cut.actions.is_empty() && cut.summary_markdown.contains("Repetição com nota cortada"));
     }
 
     #[test]
@@ -1394,9 +1383,8 @@ mod tests {
 
     #[test]
     fn dream_private_a_merge_without_absorbed_notes_trims_only_the_kept_one() {
-        let mut sources = plain_notes(&["notes/a", "notes/b", "notes/fixada", "notes/cortada", "sessions/resumo"]);
+        let mut sources = plain_notes(&["notes/a", "notes/b", "notes/fixada", "sessions/resumo"]);
         sources.get_mut("notes/fixada").unwrap().pinned = true;
-        sources.get_mut("notes/cortada").unwrap().truncated = true;
         sources.get_mut("sessions/resumo").unwrap().kind = "summary".into();
         let parse = |actions: &str| parse_reply(&sources, &format!(r#"{{"actions":[{actions}],"findings":[]}}"#)).unwrap();
         let merge = |keep: &str, absorb: &str| format!(r#"{{"op":"merge","keep_id":"{keep}","absorb_ids":[{absorb}],"title":"Regra","body":"Só a regra."}}"#);
@@ -1405,7 +1393,7 @@ mod tests {
         assert!(matches!(&trimmed.actions[..], [ConsolidationAction::Merge { keep_id, absorb_ids, .. }] if keep_id == "notes/a" && absorb_ids.is_empty()));
         assert_eq!(trimmed.summary_markdown, "- Enxugada — Regra ([notes/a](/notes/a.md) v1)");
 
-        for (id, which) in [("notes/fixada", "nota fixada"), ("notes/cortada", "nota cortada"), ("sessions/resumo", "resumo de sessão")] {
+        for (id, which) in [("notes/fixada", "nota fixada"), ("sessions/resumo", "resumo de sessão")] {
             let kept = parse(&merge(id, ""));
             assert!(kept.actions.is_empty(), "{id}");
             assert!(kept.summary_markdown.starts_with(&format!("- Enxugamento sugerido de {which} — Regra")), "{}", kept.summary_markdown);

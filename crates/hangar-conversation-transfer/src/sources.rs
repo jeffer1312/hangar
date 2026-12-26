@@ -336,6 +336,14 @@ fn format_unix_secs_utc(secs: i64) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn selected(raw: &[u8]) -> Result<crate::ImportedContext, TransferError> {
+        crate::portable_dossier(
+            raw,
+            &crate::DossierHeader::default(),
+            crate::DEFAULT_HISTORY_BUDGET,
+        )
+    }
+
     #[test]
     fn antigravity_history_preserves_the_order_and_tools_as_history() {
         let raw = concat!(
@@ -376,7 +384,7 @@ mod tests {
                 .all(|row| !row.to_string().contains("FUTURE_RECORD"))
         );
         assert_eq!(
-            crate::convert_bytes(&normalized)
+            selected(&normalized)
                 .unwrap()
                 .selected_uuids
                 .len(),
@@ -431,8 +439,8 @@ mod tests {
                 .all(|row| !row.to_string().contains("environment_context"))
         );
         assert_eq!(
-            crate::convert_bytes(&normalized)
-                .expect("JSONL normalizado deve ser aceito por convert_bytes")
+            selected(&normalized)
+                .expect("JSONL normalizado deve ser aceito pela seleção portável")
                 .selected_uuids
                 .len(),
             5
@@ -482,8 +490,8 @@ mod tests {
                 .all(|row| !row.to_string().contains("raciocínio interno"))
         );
         assert_eq!(
-            crate::convert_bytes(&normalized)
-                .expect("JSONL normalizado deve ser aceito por convert_bytes")
+            selected(&normalized)
+                .expect("JSONL normalizado deve ser aceito pela seleção portável")
                 .selected_uuids
                 .len(),
             5
@@ -528,13 +536,13 @@ mod tests {
             "{\"type\":\"assistant\",\"uuid\":\"msg_2:1\",\"timestamp\":\"2026-01-01T00:00:03.000Z\",\"message\":{\"id\":\"msg_2\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"O total é 42\"}]}}\n",
             "{\"type\":\"user\",\"uuid\":\"msg_3:0\",\"timestamp\":\"2026-01-01T00:00:04.000Z\",\"isCompactSummary\":true,\"message\":{\"role\":\"user\",\"content\":\"resumo da compactação\"}}\n",
         );
-        assert!(crate::convert_bytes(raw.as_bytes()).is_err(), "o espelho cru não tem encadeamento");
+        assert!(selected(raw.as_bytes()).is_err(), "o espelho cru não tem encadeamento");
         let normalized = normalize_source(SourceProvider::OpenCode, raw.as_bytes(), "ses_a1", "/w").unwrap();
         let rows: Vec<Value> = normalized.split(|b| *b == b'\n').filter(|line| !line.is_empty())
             .map(|line| serde_json::from_slice(line).unwrap()).collect();
         assert_eq!(rows.iter().map(|row| row["message"]["content"][0]["text"].as_str().unwrap()).collect::<Vec<_>>(), ["Confira o relatório", "O total é 42"]);
         assert_eq!(rows[1]["parentUuid"], rows[0]["uuid"]);
-        assert_eq!(crate::convert_bytes(&normalized).unwrap().selected_uuids.len(), 2);
+        assert_eq!(selected(&normalized).unwrap().selected_uuids.len(), 2);
     }
 
     /// Formato real do Pi (o omp grava o mesmo), anonimizado.

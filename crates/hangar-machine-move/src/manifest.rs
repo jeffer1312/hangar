@@ -42,6 +42,7 @@ pub enum Conversation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationFile {
     pub path: String,
+    /// Vai vazio: ninguém compara, mas a versão anterior recusa o manifesto sem o campo.
     pub sha256: String,
     pub bytes: u64,
 }

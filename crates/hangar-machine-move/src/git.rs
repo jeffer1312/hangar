@@ -23,6 +23,7 @@ pub struct GitManifest {
     pub index: String,
     pub worktree: String,
     pub origin: String,
+    /// Vai vazio: ninguém compara, mas a versão anterior recusa o manifesto sem o campo.
     pub bundle_sha256: String,
     pub bytes: u64,
 }
@@ -345,10 +346,9 @@ impl ExportJob<'_> {
             e.largest = largest_new(&git, &worktree)?;
             return Err(e);
         }
-        let bundle_sha256 = crate::archive::sha256_file(bundle).map_err(|e| fail(FAILED, format!("ler o pacote: {e}")))?;
         Ok(Export {
             bundle: bundle.clone(),
-            manifest: GitManifest { id: id.to_owned(), branch, tip, index, worktree, origin, bundle_sha256, bytes },
+            manifest: GitManifest { id: id.to_owned(), branch, tip, index, worktree, origin, bundle_sha256: String::new(), bytes },
         })
     }
 }

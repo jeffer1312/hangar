@@ -22,17 +22,11 @@ use crate::session_write::{busy_body, detail_body, json_response, session_name, 
 /// Corpo das escritas de plano: um stem e um índice, nunca mais que isto.
 const BODY_LIMIT: usize = 64 * 1024;
 
-/// O fim do caminho de cada rota e o método dela: uma tabela para o roteador e para a ponte.
+/// O fim do caminho de cada rota e o método dela, para o roteador.
 const ROUTES: [(&str, Method); 6] = [
     ("plan", Method::GET), ("plans", Method::GET), ("plan-preview", Method::GET),
     ("plan-pin", Method::POST), ("plan-step", Method::POST), ("plan-archive", Method::POST),
 ];
-
-/// Caminho e método que estas rotas atendem.
-pub fn matches(method: &Method, path: &str) -> bool {
-    let Some(tail) = path.strip_prefix("/api/sessions/").and_then(|p| p.split_once('/')).map(|(_, t)| t) else { return false };
-    ROUTES.iter().any(|(t, m)| *t == tail && m == method)
-}
 
 /// As rotas na porta pública, cada uma com o repasse do que não é dela.
 pub fn router() -> axum::Router<Arc<AppState>> {

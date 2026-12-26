@@ -354,7 +354,7 @@ fn batch_deletion_validates_every_note_and_survives_replay() {
 }
 
 #[test]
-fn search_hit_preserves_navigable_ids_and_typed_incoming_relations() {
+fn search_hit_preserves_navigable_ids_in_both_directions() {
     use serde_json::json;
 
     let dir = tempfile::tempdir().unwrap();
@@ -368,18 +368,10 @@ fn search_hit_preserves_navigable_ids_and_typed_incoming_relations() {
     assert_eq!(source["links"], json!(["base"]));
     let target = json!(store.read_hit("base").unwrap());
     assert_eq!(target["backlinks"], json!(["nova"]));
-    for (value, id) in [
-        (&source["relations"], "base"),
-        (&target["incoming_relations"], "nova"),
-    ] {
-        let relations = value.as_array().expect("relações");
-        assert_eq!(relations.len(), 1);
-        assert!(relations.contains(&json!({"kind":"link","id":id})));
-    }
     store.save(draft("nova", 1, "Referência removida")).unwrap();
     assert_eq!(
-        json!(store.read_hit("base").unwrap())["incoming_relations"],
-        json!([])
+        store.read_hit("base").unwrap().note.backlinks,
+        Vec::<String>::new()
     );
 }
 
