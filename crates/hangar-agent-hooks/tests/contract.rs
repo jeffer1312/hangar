@@ -215,8 +215,11 @@ fn nav_world(name: &str, root: &Path) -> (u16, Option<Requests>) {
         fs::create_dir_all(&stubs).unwrap();
         fs::write(stubs.join("tmux.out"), out).unwrap();
         let script = stubs.join("tmux");
-        fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/tmux.argv\"\ncat \"$(dirname \"$0\")/tmux.out\"\nexit {rc}\n")).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        // Escrito por outro processo: um filho de outro teste herdaria o arquivo aberto, e executá-lo daria ETXTBSY.
+        let source = stubs.join("tmux.source");
+        fs::write(&source, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/tmux.argv\"\ncat \"$(dirname \"$0\")/tmux.out\"\nexit {rc}\n")).unwrap();
+        assert!(std::process::Command::new("install").args(["-m", "755"]).arg(&source).arg(&script).status().unwrap().success());
+        fs::remove_file(&source).unwrap();
     }
     let reply = match name {
         "nav__jev-high" | "nav__jev-model-env" | "nav__jev-long-prompt-tail" | "nav__jev-regex-miss-no-call" => Some(ok(0.9)),

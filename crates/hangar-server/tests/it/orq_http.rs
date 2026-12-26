@@ -684,6 +684,7 @@ fn held_advance_lock_stays_working_regardless_of_age() {
     let f = std::fs::OpenOptions::new().append(true).open(&lock).unwrap();
     f.lock().unwrap();
     assert_eq!(runs::activity(&tl, now).0, "working");
-    drop(f);
+    // Fechar não basta: um filho de outro teste pode ter herdado o arquivo por instantes, e a trava seguiria com ele.
+    f.unlock().unwrap();
     assert_eq!(runs::activity(&tl, now).0, "idle");
 }
