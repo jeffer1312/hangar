@@ -131,6 +131,8 @@ export async function runDictation(server: Server, serverId: string, name: strin
       // Sobe e guarda o caminho antes de transcrever: transcrição que cai não custa outra cópia.
       const { file } = source;
       const startUpload = () => uploadFileForServer(server, name, file, { audioOnly: true }).then(({ path }) => {
+        // Antes de gravar aqui: falhando, a repetição não sobe o arquivo outra vez.
+        uploaded = path;
         const pending = readDictation(serverId, name);
         if (pending?.id === voice.id) writeDictation(serverId, name, { ...pending, serverPath: path });
         return path;
@@ -250,7 +252,7 @@ export async function runDictation(server: Server, serverId: string, name: strin
       const latest = readDictation(serverId, name);
       lost = !latest;
       if (latest?.id === voice.id) {
-        writeDictation(serverId, name, { ...latest, status: latest.text ? 'ready' : 'failed', issue, silent: isEmpty(e) || undefined });
+        writeDictation(serverId, name, { ...latest, status: latest.text ? 'ready' : 'failed', issue, silent: isEmpty(e) || latest.silent || undefined });
       }
     } catch (storageError) {
       storageIssue = storageError instanceof Error ? storageError.message : m.draft_write_error();

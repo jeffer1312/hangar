@@ -27,6 +27,9 @@ const itemSchema = z.object({
   silent: z.boolean().optional(),
   /** Gravação em curso: fica escondida até acabar ou até o app reabrir. */
   recording: z.boolean().optional(),
+  /** De qual conversa é, nas telas de sessão: o nome dela pode passar a ser de outra. */
+  transcript: z.string().min(1).nullable().optional(),
+  life: z.string().min(1).optional(),
 });
 export type PendingDictation = z.infer<typeof itemSchema>;
 export type DictationScreen = 'create' | 'assistant' | 'bench';
@@ -74,13 +77,15 @@ export const usePendingDictations = create<State>(fresh);
 /** O áudio já lido nesta execução, para não reler o arquivo. */
 export const dictationMemory = new Map<string, File>();
 
-export function savePending(items: PendingDictation[]): void {
+/** Falso = a lista só existe na memória. */
+export function savePending(items: PendingDictation[]): boolean {
   let unsaved = false;
   try { prefs.set(KEY, JSON.stringify(items)); } catch (e) {
     unsaved = true;
     reportPending('pending_not_stored', 'erro', e);
   }
   usePendingDictations.setState({ items, unsaved });
+  return !unsaved;
 }
 
 export function setDictationBusy(ids: readonly string[], active: boolean): void {

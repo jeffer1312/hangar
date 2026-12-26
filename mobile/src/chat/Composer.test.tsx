@@ -103,7 +103,8 @@ import { submitConversationDraft } from '../stores/chat';
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Composer } from './Composer';
-import { DISCARD_UNDO_MS, _reloadPendingForTests } from '../stores/pendingDictations';
+import { DISCARD_UNDO_MS, _reloadPendingForTests, chatScreen, savePending, usePendingDictations } from '../stores/pendingDictations';
+import { prefs } from '../stores/prefs';
 import { restoreAttempt, useNewConversation } from '../stores/newConversation';
 import { addContextRef, contextRefsSnapshot, useContextRefs } from '../stores/contextRefs';
 import { removeDraftAttachment, retainDraftAttachment } from './draftAttachments';
@@ -576,7 +577,8 @@ describe('Composer — ditado', () => {
   describe('a fala que não virou texto', () => {
     const issue = '400: formato recusado';
     const voiceId = () => readDraft('srv', 'sess')?.attachments.find((a) => a.voiceId)?.voiceId;
-    const pill = m.dictation_remove_audio_n({ n: 1 });
+    // Função: o idioma do teste só vale depois do `beforeEach`.
+    const pill = () => m.dictation_remove_audio_n({ n: 1 });
     beforeEach(() => {
       h.chat.send = vi.fn(async () => {});
       h.diskUpload.mockImplementation(async () => new Response('{"path":"/up/voice.m4a"}'));
@@ -598,7 +600,7 @@ describe('Composer — ditado', () => {
       await click(container, 'send-fixture');
       expect(h.chat.send.mock.calls[0][0]).toBe(`📎 ${m.board_arquivo()}: /up/voice.m4a ${m.dictation_audio_request()}`);
       expect(removeDraftAttachment).toHaveBeenCalledExactlyOnceWith('file:///voice.m4a');
-      expect(button(container, pill)).toBeUndefined();
+      expect(button(container, pill())).toBeUndefined();
     });
 
     it('primeira mensagem que ficou por enviar e sai pela conversa não volta ao rascunho', async () => {
@@ -631,7 +633,7 @@ describe('Composer — ditado', () => {
       h.transcribe.mockImplementationOnce(async (...args: any[]) => { args[5].onRepeat(); await second.promise; return usual(...args); });
       await recordHeld(container);
       expect(container.textContent).toContain(m.dictation_retrying());
-      expect(button(container, pill)).toBeDefined();
+      expect(button(container, pill())).toBeDefined();
       expect(button(container, m.composer_transcrever_de_novo())).toBeUndefined();
       await act(async () => second.resolve());
       expect(container.querySelector('textarea')!.value).toBe('Texto ditado');
@@ -703,6 +705,60 @@ describe('Composer — ditado', () => {
       expect(button(container, 'record')!.disabled).toBe(false);
     });
 
+    it('áudio à espera de outra sessão que teve este nome fica no rascunho anterior; o desta entra na mensagem', async () => {
+      const waiting = (id: string, transcript: string) => ({ id, screen: chatScreen('srv', 'sess'), serverId: 'srv', uri: `file:///${id}.wav`, name: 'v.wav', mime: 'audio/wav', transcript });
+      savePending([waiting('1-a', '/sessions/old'), waiting('2-b', '/sessions/current')]);
+      await mount();
+      expect(readDraft('srv', 'sess')?.attachments).toMatchObject([{ voiceId: '2-b' }]);
+      expect(readRecoverableDraft('srv', 'sess')?.attachments).toMatchObject([{ voiceId: '1-a' }]);
+      expect(usePendingDictations.getState().items).toEqual([]);
+    });
+
+    it('o áudio à parte não dobra o texto do rascunho anterior ao reabrir a conversa', async () => {
+      store([], { text: 'abc', revision: 5, transcript: '/sessions/old' });
+      savePending([{ id: '1-a', screen: chatScreen('srv', 'sess'), serverId: 'srv', uri: 'file:///1.wav', name: 'v.wav', mime: 'audio/wav', transcript: '/sessions/old' }]);
+      const { root } = await mount();
+      await act(async () => root.render(null));
+      await mount();
+      expect(readRecoverableDraft('srv', 'sess')).toMatchObject({ text: 'abc', attachments: [{ voiceId: '1-a' }] });
+    });
+
+    it('ditado interrompido de outra sessão que teve este nome não entra na mensagem', async () => {
+      writeDictation('srv', 'agy', { version: 1, id: '1-a', audio: { uri: 'file:///old.m4a', name: 'old.m4a', mime: 'audio/m4a', kind: 'file' },
+        transcript: '/sessions/claude', life: 'k:claude-velha', draftRevision: 0, before: '', motivo: 'botao', status: 'failed', text: '', raw: '', issue });
+      const container = document.createElement('div');
+      const root = createRoot(container);
+      roots.push(root);
+      await act(async () => root.render(createElement(Composer, { ...props, name: 'agy' })));
+      expect(readDraft('srv', 'agy')?.attachments ?? []).toEqual([]);
+      expect(readRecoverableDraft('srv', 'agy')?.attachments).toMatchObject([{ voiceId: '1-a' }]);
+      expect(readDictation('srv', 'agy')).toBeNull();
+    });
+
+    it('sem fala, apagada no meio da repetição e desfeita, continua fora da mensagem', async () => {
+      savePending([{ id: '1-a', screen: chatScreen('srv', 'sess'), serverId: 'srv', uri: 'file:///1.wav', name: 'v.wav', mime: 'audio/wav', silent: true }]);
+      const { container } = await mount();
+      h.transcribe.mockImplementationOnce(() => new Promise(() => {}));
+      await act(async () => {
+        button(container, m.composer_transcrever_de_novo())!.click();
+        await vi.waitFor(() => expect(h.transcribe).toHaveBeenCalledOnce());
+      });
+      await click(container, pill());
+      await click(container, m.comum_desfazer());
+      expect(voiceId()).toBeUndefined();
+      expect(usePendingDictations.getState().items).toMatchObject([{ silent: true }]);
+    });
+
+    it('sem espaço para guardar o apagado, o áudio continua na mensagem', async () => {
+      const { container } = await recordFailed();
+      const write = vi.spyOn(prefs, 'set').mockImplementation(() => { throw new Error('disco cheio'); });
+      await click(container, pill());
+      write.mockRestore();
+      expect(voiceId()).toBeDefined();
+      expect(button(container, pill())).toBeDefined();
+      expect(removeDraftAttachment).not.toHaveBeenCalled();
+    });
+
     it('descartar o rascunho anterior diz que há áudio nele, e o Desfazer traz o áudio para esta conversa', async () => {
       store([spoken('file:///old.m4a')], { transcript: '/sessions/old' });
       const { container } = await mount();
@@ -716,7 +772,7 @@ describe('Composer — ditado', () => {
 
     it('o Desfazer vale também com outra fala sendo transcrita', async () => {
       const { container } = await recordFailed();
-      await click(container, pill);
+      await click(container, pill());
       const usual = h.transcribe.getMockImplementation()!;
       const second = Promise.withResolvers<void>();
       h.transcribe.mockImplementationOnce(async (...args: any[]) => { await second.promise; return usual(...args); });
@@ -734,7 +790,7 @@ describe('Composer — ditado', () => {
       const second = Promise.withResolvers<void>();
       h.transcribe.mockImplementationOnce(async (...args: any[]) => { args[5].onRepeat(); await second.promise; return usual(...args); });
       await recordHeld(container);
-      await click(container, pill);
+      await click(container, pill());
       expect(container.textContent).not.toContain(m.dictation_retrying());
       expect(button(container, 'record')!.disabled).toBe(false);
       await act(async () => second.resolve());
@@ -747,10 +803,10 @@ describe('Composer — ditado', () => {
       store([spoken('file:///voice.m4a')]);
       const one = (await mount()).container;
       const two = (await mount()).container;
-      await click(one, pill);
-      expect(button(two, pill)).toBeUndefined();
+      await click(one, pill());
+      expect(button(two, pill())).toBeUndefined();
       await click(two, m.comum_desfazer());
-      for (const screen of [one, two]) expect(button(screen, pill)).toBeDefined();
+      for (const screen of [one, two]) expect(button(screen, pill())).toBeDefined();
       expect(readDraft('srv', 'sess')?.attachments).toHaveLength(1);
     });
 
@@ -758,14 +814,14 @@ describe('Composer — ditado', () => {
       const { container, root } = await recordFailed();
       vi.useFakeTimers();
       try {
-        await click(container, pill);
+        await click(container, pill());
         expect(container.textContent).toContain(m.dictation_audio_deleted());
         expect(voiceId()).toBeUndefined();
         await click(container, m.comum_desfazer());
         await act(async () => { vi.advanceTimersByTime(DISCARD_UNDO_MS); });
         expect(voiceId()).toBeDefined();
         expect(removeDraftAttachment).not.toHaveBeenCalled();
-        await click(container, pill);
+        await click(container, pill());
         await act(async () => root.render(null));
         vi.advanceTimersByTime(DISCARD_UNDO_MS);
         expect(removeDraftAttachment).toHaveBeenCalledExactlyOnceWith('file:///voice.m4a');

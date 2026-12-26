@@ -28,13 +28,14 @@ it('evento assistant guarda cartões, conta mudanças e ignora frame torto', () 
 });
 
 it('o texto do campo volta com o app reaberto; sem ir ao disco, quem o escreveu fica sabendo', async () => {
-  expect(patchAssistantDraft('casa', { text: 'fala ditada' })).toBe(true);
+  const mentions = [{ token: '@site', target: 'maquina::site', name: 'site' }];
+  expect(patchAssistantDraft('casa', { text: 'fala ditada', mentions, sending: true })).toBe(true);
   const write = vi.spyOn(prefs, 'set').mockImplementationOnce(() => { throw new Error('disco cheio'); });
   expect(patchAssistantDraft('casa', { text: 'fala ditada e outra' })).toBe(false);
   write.mockRestore();
   vi.resetModules();
   const reopened = await import('./model');
-  expect(reopened.assistantDraft('casa').text).toBe('fala ditada');
+  expect(reopened.assistantDraft('casa')).toEqual({ text: 'fala ditada', mentions, sending: false });
 });
 
 it('a contagem do botão é só a da dona, não a soma das máquinas', () => {

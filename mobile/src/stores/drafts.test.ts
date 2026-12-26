@@ -5,7 +5,7 @@ import {
   writeDraft, writeRecoverableDraft,
   readDictation, writeDictation, clearDictation, finishDictation, recoverDictation, associateDictationTranscript,
   setDictationInFlight, applyReadyDictation, removeDraftRecording, sameLifeOwner,
-  adoptRenamedDrafts, moveDrafts, dictationNumber, keepRecoverable, restoreDraftRecording, segmentsOf, placeAfterSwap, withDictationVersion,
+  adoptRenamedDrafts, moveDrafts, retireDraft, dictationNumber, keepRecoverable, restoreDraftRecording, segmentsOf, placeAfterSwap, withDictationVersion,
 } from './drafts';
 import type { ConversationDraft, DraftAttachment, DictationDraft } from './drafts';
 import { chatScreen, savePending, usePendingDictations } from './pendingDictations';
@@ -598,6 +598,36 @@ describe('ditado conservado na origem', () => {
       expect(usePendingDictations.getState().items.map((x) => x.screen)).toEqual([chatScreen('linux', 'nova')]);
       expect(names()).toEqual([]);
       savePending([]);
+    });
+
+    it('áudio à espera, sozinho: é achado pela conversa dele, e com texto no nome novo vai para a linha dela, não para o anterior', () => {
+      const waiting = { id: '3-c', screen: chatScreen('linux', 'sessao'), serverId: 'linux', uri: 'file:///voice-3', name: 'v3.wav', mime: 'audio/wav', transcript: '/sessions/original.jsonl' };
+      const screens = () => usePendingDictations.getState().items.map((x) => x.screen);
+      savePending([waiting]);
+      expect(adoptRenamedDrafts('linux', 'outra', '/sessions/other.jsonl', null, ['outra'])).toBe(false);
+      writeDraft('linux', 'nova', draft({ text: 'Novo' }));
+      expect(adoptRenamedDrafts('linux', 'nova', '/sessions/original.jsonl', null, ['nova'])).toBe(true);
+      expect(screens()).toEqual([chatScreen('linux', 'nova')]);
+      expect(readRecoverableDraft('linux', 'nova')).toBeNull();
+      savePending([]);
+    });
+
+    it('sem espaço para passar o áudio, nada sai do nome antigo', () => {
+      writeDraft('linux', 'sessao', draft());
+      savePending([{ id: '3-c', screen: chatScreen('linux', 'sessao'), serverId: 'linux', uri: 'file:///voice-3', name: 'v3.wav', mime: 'audio/wav' }]);
+      const write = vi.spyOn(prefs, 'set').mockImplementation(() => { throw new Error('disco cheio'); });
+      expect(() => moveDrafts('linux', 'sessao', 'nova')).toThrow();
+      write.mockRestore();
+      expect(readDraft('linux', 'sessao')?.text).toBe('Mensagem atual');
+      expect(usePendingDictations.getState().items.map((x) => x.screen)).toEqual([chatScreen('linux', 'sessao')]);
+      savePending([]);
+    });
+
+    it('nome que passa a outra sessão: o áudio à espera vai ao rascunho anterior, não à mensagem dela', () => {
+      savePending([{ id: '3-c', screen: chatScreen('linux', 'sessao'), serverId: 'linux', uri: 'file:///voice-3', name: 'v3.wav', mime: 'audio/wav' }]);
+      retireDraft('linux', 'sessao');
+      expect(usePendingDictations.getState().items).toEqual([]);
+      expect(readRecoverableDraft('linux', 'sessao')?.attachments).toMatchObject([{ uri: 'file:///voice-3', voiceId: '3-c' }]);
     });
 
     it('o que já estava no nome novo não é apagado: fica no rascunho anterior dele, com o áudio', () => {

@@ -2935,6 +2935,19 @@ describe('ditado entregue à conversa de origem', () => {
     act(() => root.unmount());
   });
 
+  it('conversa aberta antes de a lista dizer quem ela é acha depois o que ficou no nome antigo', async () => {
+    sessionsState.rows = [];
+    storage.memory.set('draft.v1:s1::antiga', JSON.stringify({ version: 1, text: 'antes', revision: 2, transcript: '/t/a.jsonl', attachments: [], submission: null }));
+    const { container, root } = await render(createElement(Composer, props));
+    expect(container.querySelector('textarea')!.value).toBe('');
+    sessionsState.rows = [{ serverId: 's1', name: 'sess', jsonl: '/t/a.jsonl' }];
+    await act(async () => root.render(createElement(Composer, props)));
+    expect(container.querySelector('textarea')!.value).toBe('antes');
+    expect(readDraft('s1', 'sess')?.text).toBe('antes');
+    expect(storage.memory.has('draft.v1:s1::antiga')).toBe(false);
+    act(() => root.unmount());
+  });
+
   it('versão do ditado: cru sem rede, estilo pelo relimpar; editar fora do trecho não impede a troca, editar dentro recusa', async () => {
     realFirstInput.transcribe.mockClear().mockResolvedValueOnce({
       path: '/up/sess/ditado-1.m4a', text: 'texto prosa', raw: 'texto cru', aviso: null, estilo_aplicado: 'prosa',

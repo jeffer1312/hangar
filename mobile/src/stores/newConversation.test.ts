@@ -491,6 +491,18 @@ describe('primeiro input', () => {
       expect(waiting()).toEqual(['v1']);
     });
 
+    it('outra máquina criando com o mesmo áudio segura a reserva quando a recusada é relida ou descartada', async () => {
+      calls.create.mockRejectedValueOnce(httpError(422)).mockRejectedValueOnce(httpError(500));
+      await beginAttempt('server-a', { ...input, attachments: [attachment] });
+      await beginAttempt('server-b', { ...input, attachments: [attachment] });
+      const refused = attempt()!;
+      expect(refused.phase).toBe('draft');
+      restoreAttempt('server-a');
+      expect(waiting()).toEqual([]);
+      discardAttempt('server-a', refused.id);
+      expect(waiting()).toEqual([]);
+    });
+
     it('o app reaberto com outra máquina escolhida ainda sabe que a criação de lá leva o áudio', async () => {
       calls.create.mockRejectedValue(httpError(500));
       await beginAttempt('server-a', { ...input, attachments: [attachment] });

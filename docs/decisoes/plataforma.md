@@ -803,7 +803,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   conversa (também a fala de antes de um `/clear`), na conversa nova e no pedido da Bancada, com um pedido curto para o agente
   transcrever; no Assistente, que só entrega imagem ao modelo, fica guardado. Gravação sem fala não repete nem vai sozinha: fica na
   linha, com o aviso, até a pessoa apagar ou repetir. Chave nova que guarde endereço de arquivo entra em `relocateStoredFiles`, e
-  rascunho por nome de sessão entra em `moveDrafts`. A tela mostra uma linha com o que acontece com o áudio, sem erro; o código da
+  rascunho por nome de sessão entra em `moveDrafts`. O áudio à espera leva o transcript e a vida da conversa: o de outra sessão que
+  teve o nome vai ao rascunho anterior, nunca à mensagem nova. Ele só sai de onde estava com a gravação confirmada. A tela mostra uma linha com o que acontece com o áudio, sem erro; o código da
   falha vai ao diário, nunca a resposta nem a fala. [Medição](#o-áudio-falado-no-celular-não-se-perde-26122026).
 - **WAV PCM acima de 20 MiB vai em partes ao serviço compatível com OpenAI.** O corte cai no trecho mais silencioso perto
   do ponto ideal, as partes vão uma por vez dentro do mesmo prazo do serviço e o texto volta na ordem. Parte em que ninguém
@@ -814,7 +815,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   415 a um áudio que não é WAV, no mesmo prazo do serviço e sem lista de modelos no código. WAV recusado não repete. Convertido e
   transcrito, o servidor lembra endereço, modelo e extensão, só em memória, e nos próximos converte antes do primeiro pedido; se
   essa conversão falha, vai o original. Sem FFmpeg, ou com a conversão falhando, o erro diz que o formato parece não servir ao
-  modelo e o que fazer; o corpo da resposta do serviço nunca vai à tela. [Medição](#formato-de-áudio-que-o-modelo-recusa-26122026).
+  modelo e o que fazer; o corpo da resposta do serviço nunca vai à tela. O FFmpeg só abre a lista `CONVERTIBLE` de formatos, na nuvem
+  e no Whisper local: o áudio pode vir de convidado. [Medição](#formato-de-áudio-que-o-modelo-recusa-26122026).
 - **O modelo da transcrição sai da lista do próprio serviço, com o tempo medido neste servidor.** `transcription/models.rs` atende
   `/api/transcription/models` (só o dono) para o primeiro serviço da fila. Preço só de modelo do OpenRouter cuja página diz
   "/second": a API não diz a unidade, e o que está fora de `PRICED_PER_SECOND` fica sem preço. A medida chama o serviço direto,
@@ -1891,8 +1893,7 @@ linha do áudio.
 - **Registro ilegível:** o conteúdo vai para outra chave e os áudios sem dono da pasta voltam à conversa nova. Só nesse caso: no uso
   normal, um arquivo solto pode ser de fala que já virou texto.
 - **Limites aceitos:** áudio que a pessoa nunca envia nem apaga ocupa o aparelho, 1,9 MB por minuto em WAV. Rascunho ilegível ainda é
-  sobrescrito. Fala sem anexo nem ditado (apagada, sem fala ou interrompida) de sessão renomeada em outro aparelho não acha o nome
-  novo.
+  sobrescrito. Áudio à espera sem transcript nem vida da conversa não acha o nome novo quando outro aparelho a renomeia.
 - **Desktop:** ainda guarda o áudio só em memória; gravar de novo, sair da tela sem sessão ou fechar o app o perde.
 
 Conferido só por leitura do código e dos casos, com testes escritos e não rodados: nada foi compilado nem visto em aparelho.
@@ -4300,6 +4301,9 @@ Na conversa nova do celular, um ditado de 2 a 3 minutos em `.m4a` falhava sempre
 - **A resposta decide, não uma lista de modelos:** ela envelheceria a cada modelo novo.
 - **O 400 também sai por outros motivos**, como nome de modelo errado. Com FFmpeg, o segundo pedido falha e a tela mostra a recusa
   dele; sem FFmpeg não dá para saber, e por isso o texto diz "parece não aceitar".
+- **O conversor não abre playlist nem lista de arquivos.** Num FFmpeg 8.1.2, uma playlist `.m3u8` e uma lista `ffconcat` com o caminho
+  de outra gravação saíam convertidas; com `-format_whitelist` as duas são recusadas, e `.m4a`, `.webm`, `.ogg`, `.mp3`, `.flac`,
+  `.wav`, `.caf`, `.3gp` e `.aac` continuam convertendo.
 - **WAV convertido acima de 20 MiB segue a divisão em partes** de [Ditado longo em partes](#ditado-longo-em-partes-26122026).
 
 Os mesmos argumentos do `normalize`, num FFmpeg real, geraram do `.m4a` recusado um WAV que o `cohere/transcribe-2` transcreveu

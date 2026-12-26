@@ -221,6 +221,10 @@ describe('useHomeDictation: o áudio falado não se perde', () => {
     await reopen();
     const again = await mount();
     expect(again.hook()).toMatchObject({ silent: true, attachments: [] });
+    // A repetição que cai antes de transcrever não prova que há fala.
+    core.transcribe.mockRejectedValueOnce(new Error('502: caiu'));
+    await act(async () => again.hook().retry());
+    expect(again.hook()).toMatchObject({ silent: true, attachments: [] });
     await act(async () => again.hook().discardPending(again.hook().voices[0].id));
     expect(again.hook().voices).toEqual([]);
   });

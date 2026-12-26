@@ -301,6 +301,26 @@ async fn refused_m4a_is_converted_and_the_next_one_goes_straight_as_wav() {
     task.abort();
 }
 
+/// O conversor de mentira só trabalha com a lista de formatos antes da entrada: sem ela, uma playlist abriria outro arquivo.
+#[tokio::test]
+async fn converter_only_opens_formats_that_carry_their_own_sound() {
+    let temp = tempfile::tempdir().unwrap();
+    let provider = ProviderConfig { converter_path: fake_ffmpeg(temp.path(), format!(r#"
+fn main() {{
+    let args: Vec<String> = std::env::args().collect();
+    let input = args.iter().position(|a| a == "-i").unwrap();
+    let list = args.iter().position(|a| a == "-format_whitelist").filter(|at| *at < input).expect("sem lista");
+    let formats: Vec<&str> = args[list + 1].split(',').collect();
+    assert!(formats.contains(&"mov") && formats.contains(&"matroska"));
+    assert!(!formats.iter().any(|f| ["hls", "concat", "dash"].contains(f)));
+    let wav: &[u8] = &{WAV:?};
+    std::fs::write(args.last().unwrap(), wav).unwrap();
+}}
+"#)).await, ..Default::default() };
+    let wav = super::audio::normalize(&provider, Bytes::from_static(b"audio-m4a"), Some("fala.m4a")).await.unwrap();
+    assert_eq!(&wav[..], WAV);
+}
+
 #[tokio::test]
 async fn refused_format_without_converter_says_what_to_do() {
     let (mut provider, calls, task) = wav_only_endpoint(false).await;

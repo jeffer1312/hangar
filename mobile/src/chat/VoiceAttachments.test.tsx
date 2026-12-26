@@ -2,7 +2,8 @@
 import { act, createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { mountElement, unmountAll } from '../tests/dom';
+import { mountElement, newRoot, unmountAll } from '../tests/dom';
+import { players } from '../tests/nativeFakes';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('expo-audio', async () => (await import('../tests/nativeFakes')).audioModule);
@@ -40,6 +41,20 @@ describe('linha da fala que não virou texto', () => {
     const container = await show({ retryDisabled: true });
     expect(labelled(container, m.composer_transcrever_de_novo())!.disabled).toBe(true);
     expect(labelled(container, m.dictation_remove_audio_n({ n: 1 }))!.disabled).toBe(false);
+  });
+
+  it('o endereço mudou com a rota: o toque seguinte carrega pelo novo', async () => {
+    const element = (uri: string) => createElement(VoiceAttachments, { voices: [{ ...voice, uri }], busy: null, label: '', onRetry: () => {}, onRemove: () => {}, onUndo: null });
+    const { container, root } = newRoot();
+    const press = () => act(() => labelled(container, m.anexos_tocar({ nome: m.native_media_section_audio({ n: 1 }) }))!.click());
+    await act(async () => root.render(element('http://lan/1.m4a')));
+    const player = players.at(-1)!;
+    press();
+    expect(player.source).toMatchObject({ uri: 'http://lan/1.m4a' });
+    act(() => player.pause());
+    await act(async () => root.render(element('https://tunel/1.m4a')));
+    press();
+    expect(player.source).toMatchObject({ uri: 'https://tunel/1.m4a' });
   });
 
   it('repetindo, o aviso toma o lugar do botão', async () => {

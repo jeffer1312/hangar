@@ -27,6 +27,7 @@ import { applyReadyDictation, dictationAudioSaving, organizingDictations, readDi
 import { editDictationSegments } from '@hangar/core';
 import { dictateUpload, dictationAudio, runDictation } from './dictationRun';
 import { removeDraftAttachment } from '../../chat/draftAttachments';
+import { prefs } from '../../stores/prefs';
 import { useDictationOrganizationStore } from './dictationOrganization';
 import type { PiecesHandle, PiecesText } from './livePieces';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -54,6 +55,17 @@ describe('runDictation', () => {
     expect(core.upload).toHaveBeenCalledExactlyOnceWith(server, 'sess', expect.any(File), { audioOnly: true });
     expect(core.transcribe).toHaveBeenCalledExactlyOnceWith(server, 'sess', 'd.m4a', { limpar: true, estilo: undefined });
     expect(readDictation('s1', 'sess')).toMatchObject({ status: 'failed', serverPath: '/up/sess/d.m4a', issue: '502: groq' });
+  });
+
+  it('caminho que não pôde ser gravado não faz a repetição subir o arquivo outra vez', async () => {
+    core.upload.mockResolvedValue({ path: '/up/sess/d.m4a' });
+    core.transcribe.mockResolvedValue({ path: '/up/sess/d.m4a', text: 'ok', raw: 'ok', aviso: null });
+    writeDictation('s1', 'sess', voice());
+    const write = vi.spyOn(prefs, 'set').mockImplementationOnce(() => { throw new Error('disco cheio'); });
+    const outcome = await runDictation(server, 's1', 'sess', voice(), { file: new File(['a'], 'd.m4a') }, { isActive: () => false, stoppedAt: 0 });
+    write.mockRestore();
+    expect(outcome.text).toBe('ok');
+    expect(core.upload).toHaveBeenCalledOnce();
   });
 
   it('"de novo" pelo caminho guardado não sobe outra cópia; sem estilo_aplicado vale o estilo pedido', async () => {

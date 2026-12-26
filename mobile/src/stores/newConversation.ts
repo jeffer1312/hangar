@@ -130,13 +130,22 @@ function isAttempt(value: unknown, serverId: string): value is FirstConversation
 
 const voiceIds = (list: readonly DraftAttachment[] = []) => list.flatMap((a) => a.voiceId ?? []);
 
+// Outra máquina pode estar criando com o mesmo áudio: a reserva dela fica.
+function releaseVoice(serverId: string, list: readonly DraftAttachment[] | undefined): void {
+  const held = Object.values(useNewConversation.getState().attempts)
+    .flatMap((a) => (a.serverId !== serverId && a.phase !== 'draft' && !a.sessionName ? voiceIds(attemptAttachments(a)) : []));
+  setDictationBusy(voiceIds(list).filter((id) => !held.includes(id)), false);
+}
+
 // A fala que vai como anexo fica presa enquanto a criação corre ou está incerta. Nada nasceu: volta a esperar na tela. A
 // sessão nasceu: o arquivo passa a ser anexo do rascunho dela, que só o solta com o envio confirmado.
 function settleVoice(attempt: FirstConversationAttempt): void {
-  const ids = voiceIds(attemptAttachments(attempt));
+  const list = attemptAttachments(attempt);
+  const ids = voiceIds(list);
   if (!ids.length) return;
   if (attempt.sessionName) forgetDictations(ids);
-  else setDictationBusy(ids, attempt.phase !== 'draft');
+  else if (attempt.phase === 'draft') releaseVoice(attempt.serverId, list);
+  else setDictationBusy(ids, true);
 }
 
 // Grava antes de publicar na memória: o que a tela mostra sempre existe no disco.
@@ -261,7 +270,7 @@ async function runCreate(serverId: string, input: NewConversationInput, retried 
   }, input.attachments?.length ? { attachments: input.attachments } : {});
   const creating = transitionFirstConversation(draft, { type: 'begin' });
   try { persist(creating); } catch {
-    setDictationBusy(voiceIds(input.attachments), false);
+    releaseVoice(serverId, input.attachments);
     setIssue(serverId, { kind: 'local', message: m.nova_conversa_salvar_erro() });
     return;
   }
@@ -562,7 +571,7 @@ export function discardAttempt(serverId: string, attemptId: string): void {
   const attempt = useNewConversation.getState().attempts[serverId];
   if (attempt?.id !== attemptId) return;
   prefs.remove(KEY(serverId));
-  setDictationBusy(voiceIds(attemptAttachments(attempt)), false);
+  releaseVoice(serverId, attemptAttachments(attempt));
   useNewConversation.setState((s) => {
     const attempts = { ...s.attempts };
     delete attempts[serverId];

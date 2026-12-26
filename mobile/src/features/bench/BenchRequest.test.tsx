@@ -6,7 +6,7 @@ import { BENCH_REQUEST_MAX_FILES, benchEffortName, benchElapsed, benchReady, con
 import * as m from '@hangar/core/src/paraglide/messages';
 import { _reloadPendingForTests } from '../../stores/pendingDictations';
 import { useServers } from '../../stores/servers';
-import { resetKept } from '../config/keptState';
+import { keptServerSwitched, resetKept } from '../config/keptState';
 import { clearBenchFeed, setBenchFeed } from './benchFeed';
 import { BenchRoute } from './BenchScreen';
 // As telas do pedido entram por `lazy`: carregadas aqui, o teste não espera o módulo.
@@ -276,8 +276,23 @@ it('a fala que entrou no campo fica no aparelho até o servidor gravar, e volta 
   await until(() => expect(draft.new_request?.text).toBe('fala ditada'));
 });
 
+it('trocar de servidor no meio da gravação não apaga do aparelho o que ainda não foi', async () => {
+  await openAsk();
+  await until(() => expect(field()).toBeTruthy());
+  let answer!: (response: Response) => void;
+  override['PUT /api/bench/draft'] = () => new Promise<Response>((resolve) => { answer = resolve; });
+  await write('primeiro');
+  await until(() => expect(calls('PUT', '/api/bench/draft')).toHaveLength(1));
+  await write('primeiro e segundo');
+  // A tela relê e grava outra vez depois da troca: quem responde aqui é a primeira gravação.
+  const first = answer;
+  await act(async () => { keptServerSwitched(); });
+  await act(async () => { first(json({ ...draft, revision: 2, new_request: { competitors: [], text: 'primeiro' } })()); });
+  expect(JSON.parse(phone.get('bench.draft.v1:casa')!).text).toBe('primeiro e segundo');
+});
+
 it('cada fala que vai como arquivo tem o nome dela e conta no limite de anexos', async () => {
-  const picked = Array.from({ length: BENCH_REQUEST_MAX_FILES - 1 }, (_, i) => ({ file: `f${i}.png`, name: `foto-${i}.png` }));
+  const picked = Array.from({ length: BENCH_REQUEST_MAX_FILES - 1 }, (_, i) => ({ file: `f${i}.png`, name: i === 1 ? 'FALA.M4A' : `foto-${i}.png` }));
   draft.new_request = { competitors: ['c1', 'c2', 'c3', 'c4'], text: '', files: picked };
   override['POST /api/dictation/transcribe'] = refusal('audio_format', 400);
   const speak = async () => {
@@ -295,7 +310,7 @@ it('cada fala que vai como arquivo tem o nome dela e conta no limite de anexos',
   await press(m.native_bench_request_send());
   await until(() => expect(calls('POST', '/api/bench/requests')).toHaveLength(1));
   const names = (calls('POST', '/api/bench/requests')[0].body?.files as { name: string }[]).map((f) => f.name);
-  expect(names.slice(-2)).toEqual(['fala.m4a', 'fala-2.m4a']);
+  expect(names.slice(-2)).toEqual(['fala-2.m4a', 'fala-3.m4a']);
 });
 
 it('o anexo sobe ao ser escolhido e vai no pedido; falhou, diz qual e deixa tentar de novo', async () => {

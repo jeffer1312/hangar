@@ -52,7 +52,9 @@ async function save(server: Server, key: string): Promise<BenchDraft> {
     try {
       const next = await saveBenchRequestDraft(server, base.revision, mine);
       patch(key, (prev) => ({ ...prev, base: next, saved: edits, error: null }));
-      keepLocally(server, key);
+      if (read(key).base === next) keepLocally(server, key);
+      // A troca de servidor zerou a página: a cópia só sai se for o que acabou de ser gravado.
+      else if (prefs.getString(localKey(server)) === JSON.stringify(mine)) prefs.remove(localKey(server));
     } catch (e) {
       // Outro aparelho gravou antes: esta escolha vai por cima da versão nova.
       const now = benchDraftConflict(e);

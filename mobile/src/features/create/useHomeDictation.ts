@@ -109,7 +109,8 @@ export function useHomeDictation(
     } catch (e) {
       // A tela só diz o que acontece com o áudio; o motivo fica no diário.
       const detail = e instanceof Error ? e.message : m.composer_falha_transcricao();
-      releaseDictation(item.id, isEmpty(e));
+      // Repetição que nem chegou a transcrever não prova que há fala.
+      releaseDictation(item.id, isEmpty(e) || !!item.silent);
       if (stop) recordTiming(server, stop, clock, stop.motivo, { code: failureCode(detail) }, false, marks.join(' ') || undefined);
       else reportPending(`retry_${failureCode(detail)}`, 'erro');
     }

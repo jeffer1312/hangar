@@ -220,12 +220,12 @@ function Compose({ server, overview, active, state, open }: {
   const [sent, act] = useBenchAction<'send'>(server, 'request-send', () => {}, { failure: (e) => benchRequestFailure(e).text, reloadOn: 'error' });
   const sending = sent.busy !== null;
   // A fala que não virou texto vai como arquivo do pedido, com a frase que diz o que fazer com ele.
-  // O pedido cita cada um pelo nome, e o gravador dá o mesmo nome a todos.
-  const taken = new Set(files.files.map((f) => f.name));
+  // O pedido cita cada um pelo nome, e o gravador dá o mesmo nome a todos. Para o servidor, maiúscula não distingue nome.
+  const taken = new Set(files.files.map((f) => f.name.toLowerCase()));
   const audios = dictation.attachments.map((a) => {
     let name = a.name;
-    for (let n = 2; taken.has(name); n++) name = a.name.replace(/(\.[^.]*)?$/, (extension) => `-${n}${extension}`);
-    taken.add(name);
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = a.name.replace(/(\.[^.]*)?$/, (extension) => `-${n}${extension}`);
+    taken.add(name.toLowerCase());
     return { ...a, name };
   });
   const crowded = files.files.length + files.attachments.length + audios.length > BENCH_REQUEST_MAX_FILES;
@@ -233,14 +233,20 @@ function Compose({ server, overview, active, state, open }: {
   const block = requestBlock(withVoice(text), who.ids);
   const rising = files.attachments.filter((a) => !(a.uri in files.failed));
   const ready = !block && !crowded && !active && !sending && !who.busy && !recording && !transcribing && !files.copying && !files.attachments.length;
+  // Sem resposta, o pedido pode ter começado, e o mesmo id devolve aquele: só o áudio que foi na primeira vez está nele.
+  const unanswered = useRef<{ id: string; voices: string[] } | null>(null);
   const send = async () => {
     if (!ready || (!hasAiConsent() && !(await ensureAiConsent()))) return;
     await act('send', async () => {
       const voices = await Promise.all(audios.map(async (a) => ({ file: await uploadFile(server, a), name: a.name })));
       edit((draft) => ({ ...draft, competitors: who.ids }));
       const saved = await flush();
-      const run = await startBenchRequest(server, saved.request_id!, { ...saved.request, text: withVoice(saved.request.text), files: [...saved.request.files, ...voices] });
-      for (const { voiceId } of audios) dropDictation(voiceId!);
+      const id = saved.request_id!;
+      if (unanswered.current?.id !== id) unanswered.current = { id, voices: audios.map((a) => a.voiceId!) };
+      const delivered = unanswered.current.voices;
+      const run = await startBenchRequest(server, id, { ...saved.request, text: withVoice(saved.request.text), files: [...saved.request.files, ...voices] })
+        .catch((e: unknown) => { if ((e as { status?: number } | null)?.status) unanswered.current = null; throw e; });
+      for (const { voiceId } of audios) if (delivered.includes(voiceId!)) dropDictation(voiceId!);
       // Os agentes e o projeto ficam para o próximo pedido.
       edit((draft) => ({ ...draft, text: '', files: [] }));
       if (here.current) open({ view: 'request', run });

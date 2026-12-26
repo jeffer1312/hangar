@@ -123,10 +123,14 @@ export function undoDiscard(id: string): void {
   if (discarded.delete(id)) usePendingDictations.setState({ discarded });
 }
 
-/** O áudio sai do rascunho de uma conversa e espera aqui: apagado com Desfazer, ou sem fala para ir na mensagem. */
-export function parkVoice({ voiceId, uri, name, mime, durationMs }: DraftAttachment, serverId: string, session: string, silent?: boolean): void {
-  savePending([...all().filter((x) => x.id !== voiceId),
-    { id: voiceId!, screen: chatScreen(serverId, session), serverId, uri, name, mime, durationMs, silent }]);
+/** O áudio sai do rascunho de uma conversa e espera aqui: apagado com Desfazer, ou sem fala para ir na mensagem. Falso = não foi ao
+ *  disco, e quem chama não o tira de onde estava. */
+export function parkVoice({ voiceId, uri, name, mime, durationMs }: DraftAttachment, serverId: string, session: string,
+  owner: Pick<PendingDictation, 'transcript' | 'life'>, silent?: boolean): boolean {
+  if (savePending([...all().filter((x) => x.id !== voiceId),
+    { id: voiceId!, screen: chatScreen(serverId, session), serverId, uri, name, mime, durationMs, silent, ...owner }])) return true;
+  forgetDictations([voiceId!]);
+  return false;
 }
 
 export async function dictationFile({ id, uri, name, mime }: Pick<PendingDictation, 'id' | 'uri' | 'name' | 'mime'>): Promise<File> {

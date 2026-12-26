@@ -103,12 +103,18 @@ const EMPTY_DRAFT: AssistantDraft = { text: '', mentions: [], sending: false };
 /** Os anexos do rascunho e o nome publicado de cada um (pela uri da cópia), que o envio reaproveita ao tentar de novo. */
 export interface AssistantDraftFiles { slot: AttachmentSlot; published: Map<string, string> }
 
-// Só o texto fica em disco: o ditado apaga o áudio contando com ele. As menções e os anexos vivem com o app.
+// O texto fica em disco, porque o ditado apaga o áudio contando com ele, e as menções vão junto: sem elas o @ perde o destino. Os
+// anexos vivem com o app.
 const DRAFTS_KEY = 'assistant.drafts.v1';
+const isMention = (value: unknown): value is AssistantSessionMention => {
+  const mention = value as Partial<AssistantSessionMention> | null;
+  return [mention?.token, mention?.target, mention?.name].every((part) => typeof part === 'string');
+};
 function storedDrafts(): Record<string, AssistantDraft> {
   try {
-    const texts: Record<string, unknown> = JSON.parse(prefs.getString(DRAFTS_KEY) ?? '{}');
-    return Object.fromEntries(Object.entries(texts).filter(([, text]) => typeof text === 'string').map(([id, text]) => [id, { ...EMPTY_DRAFT, text: text as string }]));
+    const stored: Record<string, { text?: unknown; mentions?: unknown } | null> = JSON.parse(prefs.getString(DRAFTS_KEY) ?? '{}');
+    return Object.fromEntries(Object.entries(stored).flatMap(([id, draft]) => (typeof draft?.text === 'string'
+      ? [[id, { ...EMPTY_DRAFT, text: draft.text, mentions: Array.isArray(draft.mentions) ? draft.mentions.filter(isMention) : [] }]] : [])));
   } catch { return {}; }
 }
 
@@ -127,7 +133,7 @@ let draftsStored = true;
 useAssistantSnapshot.subscribe((s, before) => {
   if (s.drafts === before.drafts) return;
   try {
-    prefs.set(DRAFTS_KEY, JSON.stringify(Object.fromEntries(Object.entries(s.drafts).filter(([, draft]) => draft.text).map(([id, draft]) => [id, draft.text]))));
+    prefs.set(DRAFTS_KEY, JSON.stringify(Object.fromEntries(Object.entries(s.drafts).filter(([, draft]) => draft.text).map(([id, { text, mentions }]) => [id, { text, mentions }]))));
     draftsStored = true;
   } catch { draftsStored = false; }
 });
