@@ -1656,7 +1656,7 @@ impl Hangar {
 
     /// A sessão do ditado está fora da tela: o texto vai para o fim do rascunho dela, sem envio automático, e a falha
     /// fica guardada para aparecer na volta.
-    fn receive_dictation_away(&mut self, key: SessionKey, result: Result<Value, Failure>, failure_text: fn(&Failure) -> String, window: &mut Window, cx: &mut Context<Self>) {
+    fn receive_dictation_away(&mut self, key: SessionKey, result: Result<Value, Failure>, failure_text: fn(&Failure) -> String, organizing: bool, window: &mut Window, cx: &mut Context<Self>) {
         match result {
             Ok(value) => {
                 let text = value.get("text").and_then(Value::as_str).unwrap_or("").trim();

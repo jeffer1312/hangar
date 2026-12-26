@@ -78,7 +78,7 @@ impl Hangar {
             *self.dictation.audio.lock().unwrap() = wav(&vec![0; pcm_limit(seconds as u64)]);
             let draft = self.composer.read(cx).value().to_string();
             let value = json!({"text": text, "raw": text, "estilo_aplicado": "limpar"});
-            let splice = self.dictation.keep_clip(self.dictation_key(), &draft, draft.len()..draft.len(), value);
+            let splice = self.dictation.keep_clip(self.dictation_key(), &draft, draft.len()..draft.len(), value, false);
             self.splice_composer(splice, window, cx);
             self.dictation.seq
         }).collect();
