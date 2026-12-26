@@ -174,7 +174,7 @@ describe('runDictation com pedaços', () => {
       { isActive: () => true });
     // Como o envio entregue deixa o rascunho: campo vazio, sem o ditado.
     const { dictationId: _sent, ...sent } = readDraft('s1', 'sess')!;
-    writeDraft('s1', 'sess', { ...sent, text: '', revision: sent.revision + 1, recordings: [], submission: null });
+    writeDraft('s1', 'sess', { ...sent, text: '', revision: sent.revision + 1, spans: undefined, dictations: undefined, recordings: [], submission: null });
     upload.resolve({ path: '/up/sess/ditado.wav' });
     await out.saved;
     expect(readDraft('s1', 'sess')?.recordings).toEqual([]);
