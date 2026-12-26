@@ -765,8 +765,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **WAV PCM acima de 20 MiB vai em partes ao serviço compatível com OpenAI.** O corte cai no trecho mais silencioso perto
   do ponto ideal, as partes vão uma por vez dentro do mesmo prazo do serviço e o texto volta na ordem. Parte em que ninguém
   falou não é enviada. Parte com voz que falha, ou volta sem texto, falha o pedido com a causa: texto com buraco nunca sai
-  como completo. ElevenLabs, Whisper local e áudio
-  que não é WAV PCM de 16 bits vão inteiros. [Medição](#ditado-longo-em-partes-26122026).
+  como completo. ElevenLabs, Whisper local e áudio que não é WAV PCM de 16 bits vão inteiros.
+  [Medição](#ditado-longo-em-partes-26122026).
 
 ### Conteúdo da conversa
 
