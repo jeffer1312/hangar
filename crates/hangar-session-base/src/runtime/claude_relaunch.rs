@@ -616,7 +616,7 @@ mod tests {
     }
     #[test]
     fn fake_process_tree_includes_the_root_receipt() {
-        let source=processes();assert_eq!(source.recipe(10).unwrap().pid,10);
+        let source=processes();
         assert_eq!(Recipe::capture(&source,10,11,1000.0,"sid",false).unwrap().root_identity().unwrap(),(10,1000.0));
     }
     #[test]

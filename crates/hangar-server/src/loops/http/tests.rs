@@ -176,9 +176,7 @@ async fn guest_loop_http_reuses_the_pass_while_rename_waits() {
     let st = super::super::tests::invalid_config_state(home.path());
     let runtime = Arc::new(RuntimeRegistry::new("fixture".into()));
     let program = home.path().join("mux");
-    std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::write_test_executable(&program, "#!/bin/sh\nexit 0\n");
     runtime.bind_watcher(Arc::new(crate::runtime::codex_terminal::Watcher::new(crate::runtime::codex_terminal::WatchConfig {
         home: home.path().to_owned(), queue_dir: home.path().join("queue"),
         mux: crate::list::mux::Mux::with_program(&program, Duration::from_secs(1)), mux_program: program.into_os_string(),
