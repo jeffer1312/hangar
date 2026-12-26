@@ -57,5 +57,6 @@ pub async fn acquire<F: Future<Output = ()>>(
 async fn unix_contention_is_bounded_and_releases_the_handle() {
     let home=tempfile::tempdir().unwrap();let held=acquire(home.path(), |_|async{}).await.unwrap();
     let error=acquire(home.path(), |_|async{}).await.unwrap_err();assert_eq!(error.kind(),io::ErrorKind::WouldBlock);
-    drop(held);assert!(acquire(home.path(), |_|async{}).await.is_ok());
+    // Espera de verdade: um processo que outro teste está abrindo segura a trava até o exec dele.
+    drop(held);assert!(acquire(home.path(), tokio::time::sleep).await.is_ok());
 }

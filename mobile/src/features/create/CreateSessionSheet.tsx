@@ -323,7 +323,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const [savedDefault, setSavedDefault] = useState<{ key: string; value: SessionDefaults | null } | null>(null);
   const [defaultsError, setDefaultsError] = useState('');
   const [defaultsTry, setDefaultsTry] = useState(0);
-  // Sem escolha nem padrão salvo, o Antigravity abre no modo que o servidor diz (o padrão do Claude da máquina).
+  // Sem escolha nem padrão salvo, o Antigravity e o OpenCode abrem no modo que o servidor diz (o padrão do Claude da máquina).
   const [agyDefaultMode, setAgyDefaultMode] = useState<{ terminal: string | null; headless: string | null }>({ terminal: null, headless: null });
   const engineConfig = provider === 'claude' ? motores[engine] : undefined;
   const proxyEngine = !!(engineConfig?.cliproxy_accounts || engineConfig?.cliproxy_binding);

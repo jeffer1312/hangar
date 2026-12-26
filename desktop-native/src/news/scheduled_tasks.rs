@@ -1,7 +1,7 @@
 //! A mesma linha da configuração recebe o pedido e abre uma conversa nova.
 use std::time::Instant;
 
-use gpui_kit::{component::switch::Switch, *};
+use gpui_kit::{assets::IconName, component::switch::Switch, *};
 
 use crate::{app, i18n::tr_shared, theme};
 
@@ -33,6 +33,7 @@ pub(super) fn render(
         .child(div().flex_1().min_w_0().child(app::scheduled_row_text(
             t("scheduled_news_name"),
             t("scheduled_news_prompt"),
+            IconName::Clock,
             schedule,
             t("scheduled_news_next"),
             t(if sent {

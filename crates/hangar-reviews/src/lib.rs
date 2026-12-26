@@ -1,7 +1,7 @@
 //! Revisões (pull requests e merge requests) dos repositórios que o Hangar conhece, por `gh` e `glab`, sem configuração:
 //! os hosts são os dos remotes e o login é o que cada CLI já tem. O servidor só liga as rotas e o cache.
 mod cli;
-mod github;
+pub mod github;
 mod gitlab;
 mod hosts;
 pub mod model;

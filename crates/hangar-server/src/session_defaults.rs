@@ -144,25 +144,26 @@ pub(crate) async fn serve(state: &Arc<AppState>, request: Request) -> Response {
         Some(save)
     } else { None };
     let path = path(&state.accounts.env.home);
-    let claude_base = (scope.provider == "antigravity").then(|| state.accounts.env.claude_base.clone());
+    let (provider, claude_base) = (scope.provider, state.accounts.env.claude_base.clone());
     match tokio::task::spawn_blocking(move || selection(&path, &key, save)
-        .map(|selection| with_account_permission(json!(selection), claude_base.as_deref()))).await {
+        .map(|selection| with_account_permission(json!(selection), &provider, &claude_base))).await {
         Ok(Ok(body)) => json_response(StatusCode::OK, body),
         _ => failure(StatusCode::SERVICE_UNAVAILABLE, "session_defaults_unavailable", "não foi possível ler ou guardar o padrão da abertura"),
     }
 }
 
-/// No Antigravity, o modo que a abertura sem escolha vai usar, com terminal (`account_permission`) e sem
-/// (`account_permission_headless`), para as telas o mostrarem no lugar de "padrão"; `null` = o padrão do próprio `agy`.
-/// A ordem é a do `resolve_open`: o padrão salvo, que no `manual` só vale sem terminal, e depois o modo do Claude.
-fn with_account_permission(mut body: Value, claude_base: Option<&Path>) -> Value {
-    if let Some(dir) = claude_base {
-        let claude = hangar_session_open_policy::antigravity_default(&crate::session_open::facts::claude_default_mode(dir));
-        let saved = body["defaults"]["permission"].as_str().and_then(PermissionMode::antigravity);
-        let terminal = saved.filter(|mode| *mode != PermissionMode::Manual).or(claude);
-        body["account_permission"] = json!(terminal.map(|mode| mode.name()));
-        body["account_permission_headless"] = json!(saved.or(claude).map(|mode| mode.name()));
-    }
+/// No Antigravity e no OpenCode, o modo que a abertura sem escolha vai usar, com terminal (`account_permission`) e sem
+/// (`account_permission_headless`), para as telas o mostrarem no lugar de "padrão"; `null` = o padrão do próprio agente.
+/// A ordem é a do `resolve_open`: o padrão salvo, que no `manual` do `agy` só vale sem terminal, e depois o modo do Claude.
+fn with_account_permission(mut body: Value, provider: &str, claude_base: &Path) -> Value {
+    let agy = provider == "antigravity";
+    if !agy && provider != "opencode" { return body; }
+    let claude = hangar_session_open_policy::antigravity_default(&crate::session_open::facts::claude_default_mode(claude_base));
+    let saved = body["defaults"]["permission"].as_str()
+        .and_then(|mode| if agy { PermissionMode::antigravity(mode) } else { PermissionMode::opencode(mode) });
+    let terminal = saved.filter(|mode| !agy || *mode != PermissionMode::Manual).or(claude);
+    body["account_permission"] = json!(terminal.map(|mode| mode.name()));
+    body["account_permission_headless"] = json!(saved.or(claude).map(|mode| mode.name()));
     body
 }
 
@@ -174,14 +175,14 @@ mod tests {
     fn antigravity_says_the_mode_its_default_will_use() {
         let dir = tempfile::tempdir().unwrap();
         let body = || json!({"configured": false, "defaults": null});
-        assert!(with_account_permission(body(), None).get("account_permission").is_none(), "só o Antigravity leva o campo");
-        assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], "bypassPermissions", "sem settings, como o Claude");
+        assert!(with_account_permission(body(), "claude", dir.path()).get("account_permission").is_none(), "o Claude mostra o próprio modo");
+        assert_eq!(with_account_permission(body(), "antigravity", dir.path())["account_permission"], "bypassPermissions", "sem settings, como o Claude");
         std::fs::write(dir.path().join("settings.json"), r#"{"permissions":{"defaultMode":"plan"}}"#).unwrap();
-        assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], "plan");
+        assert_eq!(with_account_permission(body(), "antigravity", dir.path())["account_permission"], "plan");
         std::fs::write(dir.path().join("settings.json"), r#"{"permissions":{"defaultMode":"default"}}"#).unwrap();
-        assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], Value::Null);
+        assert_eq!(with_account_permission(body(), "antigravity", dir.path())["account_permission"], Value::Null);
         std::fs::write(dir.path().join("settings.json"), b"{quebrado").unwrap();
-        assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], Value::Null);
+        assert_eq!(with_account_permission(body(), "antigravity", dir.path())["account_permission"], Value::Null);
     }
 
     #[test]
@@ -189,12 +190,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("settings.json"), r#"{"permissions":{"defaultMode":"plan"}}"#).unwrap();
         let saved = |permission: &str| json!({"configured": true, "defaults": {"model": "", "effort": "", "permission": permission}});
-        let bypass = with_account_permission(saved("bypassPermissions"), Some(dir.path()));
+        let bypass = with_account_permission(saved("bypassPermissions"), "antigravity", dir.path());
         assert_eq!((&bypass["account_permission"], &bypass["account_permission_headless"]), (&json!("bypassPermissions"), &json!("bypassPermissions")));
-        let manual = with_account_permission(saved("manual"), Some(dir.path()));
+        let manual = with_account_permission(saved("manual"), "antigravity", dir.path());
         assert_eq!((&manual["account_permission"], &manual["account_permission_headless"]), (&json!("plan"), &json!("manual")), "manual só sem terminal");
-        let none = with_account_permission(saved(""), Some(dir.path()));
+        let none = with_account_permission(saved(""), "antigravity", dir.path());
         assert_eq!((&none["account_permission"], &none["account_permission_headless"]), (&json!("plan"), &json!("plan")));
+    }
+
+    #[test]
+    fn opencode_says_the_mode_its_default_will_use_and_keeps_a_saved_manual_with_a_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let shown = |defaults: Value| {
+            let body = with_account_permission(json!({"configured": true, "defaults": defaults}), "opencode", dir.path());
+            (body["account_permission"].clone(), body["account_permission_headless"].clone())
+        };
+        let both = |mode: &str| (json!(mode), json!(mode));
+        assert_eq!(shown(Value::Null), both("bypassPermissions"));
+        assert_eq!(shown(json!({"model": "", "effort": "", "permission": "manual"})), both("manual"));
+        std::fs::write(dir.path().join("settings.json"), r#"{"permissions":{"defaultMode":"default"}}"#).unwrap();
+        assert_eq!(shown(Value::Null), (Value::Null, Value::Null), "valem as regras do próprio OpenCode");
     }
 
     #[test]

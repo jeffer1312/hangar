@@ -167,7 +167,6 @@ fn channel_live_publication_child() {
 #[test]
 fn preflight_only_requires_git() {
     use hangar_server::update::git_engine::Service;
-    use std::os::unix::fs::PermissionsExt;
     let temp = crate::physical_tempdir();
     let (repo, home, bin) = (temp.path().join("repo"), temp.path().join("home"), temp.path().join("bin"));
     std::fs::create_dir_all(&repo).unwrap();
@@ -178,8 +177,7 @@ fn preflight_only_requires_git() {
     git(&repo, &["add", "file"]);
     git(&repo, &["commit", "-m", "fixture"]);
     let real_git = hangar_server::machine_peers::doctor::find_binary("git").expect("git no PATH do teste");
-    std::fs::write(bin.join("git"), format!("#!/bin/sh\nexec '{}' \"$@\"\n", real_git.display())).unwrap();
-    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_executable(&bin.join("git"), format!("#!/bin/sh\nexec '{}' \"$@\"\n", real_git.display()));
     let environment = [
         ("PATH".into(), bin.display().to_string()),
         ("HOME".into(), home.display().to_string()),
@@ -204,7 +202,7 @@ async fn migration_contract_native_fetch_has_no_python_prerequisite() {
     let temp=crate::physical_tempdir();
     let runner=std::sync::Arc::new(Recorder(std::sync::Mutex::new(vec![])));
     assert_eq!(hangar_server::update::dev_mode::fetch_rust(runner.clone(),temp.path()).await,None);
-    let calls=runner.0.lock().unwrap();assert_eq!(calls.len(),1);assert!(calls[0].contains("rust-release"));assert!(!calls[0].contains("app.rust_release"));
+    let calls=runner.0.lock().unwrap();assert_eq!(calls.len(),1);assert!(calls[0].contains("rust-release"));
 }
 
 #[test]

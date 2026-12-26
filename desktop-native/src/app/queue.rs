@@ -261,6 +261,11 @@ impl Hangar {
         }
     }
 
+    /// O rascunho que a edição de uma mensagem da fila guarda para devolver ao campo de `key`.
+    pub(super) fn draft_under_edit(&mut self, key: &SessionKey) -> Option<&mut String> {
+        self.queue.edit.as_mut().filter(|(on, _)| on == key).map(|(_, edit)| &mut edit.saved_draft)
+    }
+
     fn begin_queue_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.selected_key() else { return };
         let panel = self.chat.queue_panel();

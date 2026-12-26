@@ -14,6 +14,7 @@ import { configureApi } from './apiEnv';
 import { getConfig, getConfigForServer, patchConfigForServer, getHistory, getHistoryDesde, getHistoryPage, getWorkDetail, isAbortError, transcribeUploadedForServer, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
 import { createLoopForServer, createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
+import { createApiKey } from './apiKeys';
 import { mensagemDeErro, formataErro } from './errosApi';
 import { getSyncSetupForServer, setupSyncForServer, disableSyncForServer, getNewChatCommandsForServer } from './api';
 import { fetchSessionsForServer, getSessions, openSessionsStream, probeServerResponse } from './api';
@@ -106,6 +107,11 @@ it('teste de transcrição informa o prazo real do servidor selecionado', async 
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new DOMException('prazo excedido', 'TimeoutError'));
   await expect(testTranscriptionProvider('p', new Blob(['audio']), 'fala.wav', server))
     .rejects.toThrow('Servidor A não respondeu em 300s');
+});
+
+it('chave recusada pelo provedor chega com o código do servidor', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ code: 'api_key_rejected', detail: 'recusada' }, { status: 400 }));
+  await expect(createApiKey(server, { provider: 'openrouter', secret: 'sk-teste' })).rejects.toMatchObject({ status: 400, code: 'api_key_rejected' });
 });
 
 it('exportação leva IDs selecionados ao servidor escolhido e distingue seleção vazia', async () => {
@@ -1089,6 +1095,22 @@ describe('transcribeUploaded', () => {
         throw new TypeError('Network request failed');
       });
       expect(await waitUploadMediaForServer(server, 'sessao', 'm1')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('espera da mídia ainda pergunta quando o app volta com o prazo vencido', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let calls = 0;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        calls += 1;
+        if (calls > 1) return new Response(JSON.stringify({ status: 'done', frames: ['/up/q1.jpg'], transcript: 'ola' }), { status: 200 });
+        vi.setSystemTime(Date.now() + 10 * 60_000);
+        throw new TypeError('Network request failed');
+      });
+      expect(await waitUploadMediaForServer(server, 'sessao', 'm1')).toEqual({ frames: ['/up/q1.jpg'], transcript: 'ola' });
     } finally {
       vi.useRealTimers();
     }

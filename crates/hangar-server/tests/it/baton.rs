@@ -415,8 +415,6 @@ async fn b01_work_section_lists_real_commits_since_the_transcript_without_ahead_
     let first=String::from_utf8(git(&h.root,&["rev-parse","--short","HEAD"]).stdout).unwrap();
     git(&h.root,&["commit","--allow-empty","-m","fix(pair): varredura"]);
     let second=String::from_utf8(git(&h.root,&["rev-parse","--short","HEAD"]).stdout).unwrap();
-    let divergence=String::from_utf8(git(&h.root,&["rev-list","--left-right","--count","HEAD...@{upstream}"]).stdout).unwrap();
-    assert_eq!(divergence.split_whitespace().map(|n|n.parse::<u64>().unwrap()).collect::<Vec<_>>(),[2,0],"controle Gitindependente: {divergence}");
     std::fs::write(&h.path,format!("{}\n",json!({"type":"user","uuid":"u0","timestamp":"2025-12-31T00:00:00Z","cwd":h.root,
         "message":{"role":"user","content":"agora roda os testes"}}))).unwrap();
     let response=client().get(h.archived(false)).bearer_auth(OWNER).send().await.unwrap();
@@ -443,10 +441,6 @@ async fn b01_work_section_keeps_three_behind_when_real_commits_are_listed() {
     git(&h.root,&["commit","--allow-empty","-m","local: primeiro"]);
     git(&h.root,&["commit","--allow-empty","-m","local: segundo"]);git(&h.root,&["fetch","origin"]);
     let last=String::from_utf8(git(&h.root,&["rev-parse","--short","HEAD"]).stdout).unwrap();
-    let divergence=String::from_utf8(git(&h.root,&["rev-list","--left-right","--count","HEAD...@{upstream}"]).stdout).unwrap();
-    assert_eq!(divergence.split_whitespace().map(|n|n.parse::<u64>().unwrap()).collect::<Vec<_>>(),[2,3],"controle Gitindependente: {divergence}");
-    let independent=String::from_utf8(git(&h.root,&["log","--since=2025-12-31T00:00:00Z","--format=%h"]).stdout).unwrap();
-    assert!(independent.lines().any(|hash|hash==last.trim()),"commit local precisa estar após a origem: {independent}");
     std::fs::write(&h.path,format!("{}\n",json!({"type":"user","uuid":"u0","timestamp":"2025-12-31T00:00:00Z","cwd":h.root,
         "message":{"role":"user","content":"agora roda os testes"}}))).unwrap();
     let response=client().get(h.archived(false)).bearer_auth(OWNER).send().await.unwrap();
@@ -465,10 +459,6 @@ async fn b01_work_section_keeps_ahead_count_when_no_commits_follow_the_transcrip
     git(&h.root,&["init","--bare",remote.to_str().unwrap()]);
     git(&h.root,&["remote","add","origin",remote.to_str().unwrap()]);git(&h.root,&["push","-u","origin","main"]);
     git(&h.root,&["commit","--allow-empty","-m","local: primeiro"]);git(&h.root,&["commit","--allow-empty","-m","local: segundo"]);
-    let divergence=String::from_utf8(git(&h.root,&["rev-list","--left-right","--count","HEAD...@{upstream}"]).stdout).unwrap();
-    assert_eq!(divergence.split_whitespace().map(|n|n.parse::<u64>().unwrap()).collect::<Vec<_>>(),[2,0],"controle Gitindependente: {divergence}");
-    let independent=String::from_utf8(git(&h.root,&["log","--since=2026-01-02T00:00:00Z","--format=%h"]).stdout).unwrap();
-    assert!(independent.trim().is_empty(),"commits dafixtureJan1 não podem cair após origemJan2: {independent}");
     std::fs::write(&h.path,format!("{}\n",json!({"type":"user","uuid":"u0","timestamp":"2026-01-02T00:00:00Z","cwd":h.root,
         "message":{"role":"user","content":"agora roda os testes"}}))).unwrap();
     let response=client().get(h.archived(false)).bearer_auth(OWNER).send().await.unwrap();

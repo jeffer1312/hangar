@@ -7,8 +7,12 @@ const DOCTYPE = /^\s*<!doctype[^>]*>/i;
 // O meta nunca vai antes do doctype: ali o WebView cai no modo de compatibilidade antigo.
 export function withDeviceViewport(doc: string): string {
   if (!doc || /<meta[^>]+name\s*=\s*["']?viewport/i.test(doc)) return doc;
-  if (HEAD.test(doc)) return doc.replace(HEAD, (tag) => tag + META);
-  if (HTML.test(doc)) return doc.replace(HTML, (tag) => `${tag}<head>${META}</head>`);
-  if (DOCTYPE.test(doc)) return doc.replace(DOCTYPE, (tag) => tag + META);
-  return META + doc;
+  return insertInHead(doc, META);
+}
+
+export function insertInHead(doc: string, piece: string): string {
+  if (HEAD.test(doc)) return doc.replace(HEAD, (tag) => tag + piece);
+  if (HTML.test(doc)) return doc.replace(HTML, (tag) => `${tag}<head>${piece}</head>`);
+  if (DOCTYPE.test(doc)) return doc.replace(DOCTYPE, (tag) => tag + piece);
+  return piece + doc;
 }

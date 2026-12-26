@@ -309,6 +309,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     }
     // Fora do `permission`: o pedido explícito num Codex com terminal continua recusado, o herdado não.
     let mut inherited_codex_mode = None;
+    let mut creator_mode_unknown = false;
     let mut source = if explicit_account { AccountSource::Explicit } else { AccountSource::Default };
 
     if let Some(creator) = creator {
@@ -344,6 +345,14 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
                         None => warnings.push(format!("não consegui ler o modo de permissão de '{creator}'; vale o padrão da conta")),
                     }
                 }
+                if permission.is_none() && provider == AgentProvider::OpenCode
+                    && matches!(info.provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity | AgentProvider::OpenCode)
+                {
+                    match creator_opencode_mode(info) {
+                        Some(mode) => permission = Some(mode.name().to_owned()),
+                        None => creator_mode_unknown = true,
+                    }
+                }
                 if permission.is_none() && (saved_codex_mode.is_none() || !saved_first) && provider == AgentProvider::Codex
                     && matches!(info.provider, AgentProvider::Claude | AgentProvider::Codex)
                 {
@@ -357,7 +366,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     }
 
     let inherited_codex_mode = if saved_first { saved_codex_mode.or(inherited_codex_mode) } else { inherited_codex_mode.or(saved_codex_mode) };
-    if permission.is_none() && matches!(provider, AgentProvider::Claude | AgentProvider::Kimi) {
+    if permission.is_none() && matches!(provider, AgentProvider::Claude | AgentProvider::Kimi | AgentProvider::OpenCode) {
         permission = saved_permission.filter(|_| !saved_first);
     }
 
@@ -483,19 +492,19 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         // Sem escolha, o `agy` abre no modo padrão dele. Com terminal não há como abrir no modo que pergunta
         // (`--mode` só aceita accept-edits, auto e plan): um `manual` salvo como padrão não vale ali.
         AgentProvider::Kimi => permission.as_deref().and_then(PermissionMode::kimi),
-        // Sem escolha valem as regras da configuração do próprio OpenCode.
-        AgentProvider::OpenCode => permission.as_deref().and_then(PermissionMode::opencode).or(guest_mode),
+        // Ficam nas regras do próprio OpenCode a retomada sem escolha, que ninguém abriu em bypass agora, e a filha de quem
+        // não tem modo conhecido, que não pode nascer mais solta que a criadora.
+        AgentProvider::OpenCode => permission.as_deref().and_then(PermissionMode::opencode).or(guest_mode).or_else(|| {
+            if request.resume_existing || creator_mode_unknown { return None; }
+            // O padrão salvo do dono vale também para o convidado: sem isso ele abriria mais solto que o dono.
+            let owner = if guest { facts.saved_defaults(provider, "", "").ok()?.and_then(|saved| PermissionMode::opencode(&saved.permission)) } else { None };
+            owner.or_else(|| machine_default("OpenCode", facts, &mut warnings))
+        }),
         // O `manual` salvo que não vale com terminal cai no mesmo padrão que a tela mostra (`account_permission`).
         AgentProvider::Antigravity => permission.as_deref().and_then(PermissionMode::antigravity)
             .filter(|mode| headless || *mode != PermissionMode::Manual)
             .or(guest_mode)
-            .or_else(|| {
-                let claude = facts.account_mode(None);
-                if let Err(reason) = &claude {
-                    warnings.push(format!("não consegui ler o modo padrão do Claude ({reason}); o Antigravity abre no padrão dele"));
-                }
-                antigravity_default(&claude)
-            }),
+            .or_else(|| machine_default("Antigravity", facts, &mut warnings)),
         _ => None,
     };
     let cwd = facts.existing_dir(&request.cwd).unwrap_or_else(|| request.cwd.clone());
@@ -649,6 +658,15 @@ pub fn creator_mode(info: &CreatorFacts) -> Option<PermissionMode> {
     PermissionMode::claude(if raw == "default" { "manual" } else { raw }).filter(|m| *m != PermissionMode::Plan)
 }
 
+/// Modo da criadora numa sessão OpenCode, que não tem os modos auto e não perguntar do Claude: eles viram o que pergunta.
+fn creator_opencode_mode(info: &CreatorFacts) -> Option<PermissionMode> {
+    if !matches!(info.provider, AgentProvider::Claude | AgentProvider::Codex) { return info.permission_mode.as_deref().and_then(PermissionMode::opencode); }
+    Some(match creator_mode(info)? {
+        mode @ (PermissionMode::BypassPermissions | PermissionMode::AcceptEdits) => mode,
+        _ => PermissionMode::Manual,
+    })
+}
+
 /// Modo da criadora numa sessão Codex: a nova nunca é mais permissiva que ela. Codex para Codex pelo
 /// nome; do Claude, o inverso do `_codex_as_claude_mode` (bypass → Full Access, acceptEdits →
 /// Approve for me, manual → Ask for approval), e os modos sem imagem no Codex (auto, dontAsk, plan)
@@ -665,9 +683,18 @@ pub fn creator_codex_mode(info: &CreatorFacts) -> Option<PermissionMode> {
     })
 }
 
-/// O "padrão" do Antigravity é o do Claude principal da máquina (`permissions.defaultMode`; sem ele, o bypass, como
-/// na sessão Claude). Bypass, aceitar edições e plano valem no `agy`; manual, auto e não perguntar ficam no padrão
-/// do próprio `agy`. Settings ilegível não impede abrir: fica o padrão do `agy`.
+/// O modo de quem não escolheu nem salvou padrão; settings ilegível vira aviso da abertura.
+fn machine_default(agent: &str, facts: &dyn OpenFacts, warnings: &mut Vec<String>) -> Option<PermissionMode> {
+    let claude = facts.account_mode(None);
+    if let Err(reason) = &claude {
+        warnings.push(format!("não consegui ler o modo padrão do Claude ({reason}); o {agent} abre no padrão dele"));
+    }
+    antigravity_default(&claude)
+}
+
+/// O "padrão" do Antigravity e do OpenCode é o do Claude principal da máquina (`permissions.defaultMode`; sem ele, o
+/// bypass, como na sessão Claude). Bypass, aceitar edições e plano valem nos dois; manual, auto e não perguntar ficam no
+/// padrão do próprio agente. Settings ilegível não impede abrir: fica o padrão do agente.
 pub fn antigravity_default(claude_mode: &Result<Option<String>, String>) -> Option<PermissionMode> {
     let mode = match claude_mode {
         Ok(Some(raw)) => PermissionMode::claude(if raw == "default" { "manual" } else { raw })?,

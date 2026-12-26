@@ -411,7 +411,7 @@ pub(super) enum CreateReply {
     Customizations(u64, customizations::CustomizationContext, Result<Value, Failure>),
     Codex(u64, Result<Value, Failure>),
     Antigravity(u64, Result<Value, Failure>),
-    /// O modo que a abertura sem escolha vai usar, lido com o padrão marcado (só o Antigravity o diz).
+    /// O modo que a abertura sem escolha vai usar, lido com o padrão marcado (só do Antigravity e do OpenCode).
     AccountMode(u64, crate::api::AccountMode),
     /// Passo da criação em voo; `None` é consulta que falhou, e o passo anterior fica.
     Step(u64, Option<String>),
@@ -573,7 +573,7 @@ pub(in crate::app) struct NewSession {
     enter_repeat: bool,
     /// Enter dado enquanto o nome sugerido ainda chegava: a sessão começa quando ele chegar.
     create_when_ready: bool,
-    /// O modo que o "padrão" de permissão vai usar, dito pelo servidor (só o Antigravity).
+    /// O modo que o "padrão" de permissão vai usar, dito pelo servidor (Antigravity e OpenCode).
     pub(super) account_mode: crate::api::AccountMode,
     /// Enviar recusado por "sem login": a conta foi relida e a resposta decide se a criação segue.
     send_after_agy: bool,
@@ -4365,6 +4365,7 @@ impl Hangar {
         if let Some((_, text, message, result)) = first.as_ref()
             && let Some(key) = SessionKey::new(&server, &session) {
             self.drafts.entry(key.clone()).or_insert_with(|| text.clone());
+            if result.is_err() { self.dictation.return_clips(&new_chat_key(), &key, text); }
             if result.is_err() && self.selected_key().as_ref() == Some(&key) && self.composer.read(cx).value().is_empty() {
                 self.composer.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
             }
@@ -4389,9 +4390,13 @@ impl Hangar {
         if current { self.select_on(&target, session, window, cx); }
         // Os anexos ficam na tela de nova conversa; o texto volta ao campo.
         if let Some((text, error)) = unkeyed {
-            if current && self.composer.read(cx).value().is_empty() { self.composer.update(cx, |input, cx| input.set_value(text, window, cx)); }
+            if current && self.composer.read(cx).value().is_empty() {
+                if let Some(key) = self.composer_key() { self.dictation.return_clips(&new_chat_key(), &key, &text); }
+                self.composer.update(cx, |input, cx| input.set_value(text, window, cx));
+            }
             window.push_notification(Notification::warning(tr("first_message_not_sent").replace("{erro}", &error)).autohide(false), cx);
         }
+        self.dictation.forget_sent(&new_chat_key());
         let sent =first.as_ref().is_some_and(|(.., result)| result.is_ok());
         match opening.filter(|_| current) {
             // O envio que falhou volta ao campo pelo rascunho, com o aviso da entrega; a bolha não fica.

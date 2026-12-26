@@ -20,6 +20,8 @@ const STATE_FILE: &str = "connect.json";
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Lista da conta maior que isso não é lida, nem em parte: corte no meio deixaria revogado de fora.
 const SERVICE_MAX_BODY: usize = 1024 * 1024;
+/// A caixa de avisos manda até 4 MiB de texto base64 por resposta.
+const INBOX_MAX_BODY: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -215,11 +217,18 @@ pub(super) fn service_base(raw: &str) -> Result<reqwest::Url, ConnectError> {
 /// Um `reqwest` para todos os pedidos desta máquina ao serviço, que guarda as conexões abertas. Sem seguir
 /// redirecionamento: a senha da conta e a chave da máquina iriam junto para outro endereço. `None`: TLS indisponível.
 pub fn service_client(timeout: Duration) -> Option<ConnectClient<ReqwestTransport>> {
+    client(timeout, SERVICE_MAX_BODY)
+}
+
+/// O mesmo cliente, para as respostas grandes da caixa de avisos.
+pub fn inbox_client(timeout: Duration) -> Option<ConnectClient<ReqwestTransport>> {
+    client(timeout, INBOX_MAX_BODY)
+}
+
+fn client(timeout: Duration, max_body: usize) -> Option<ConnectClient<ReqwestTransport>> {
     static TRANSPORT: OnceLock<Option<ReqwestTransport>> = OnceLock::new();
-    let transport = TRANSPORT.get_or_init(|| {
-        ReqwestTransport::new(hangar_core::net::http_client()).ok().map(|transport| transport.with_max_body(SERVICE_MAX_BODY))
-    });
-    transport.clone().map(|transport| ConnectClient::new(transport).with_timeout(timeout))
+    let transport = TRANSPORT.get_or_init(|| ReqwestTransport::new(hangar_core::net::http_client()).ok());
+    transport.clone().map(|transport| ConnectClient::new(transport.with_max_body(max_body)).with_timeout(timeout))
 }
 
 /// Base do serviço já conferida por [`service_base`], com a chave desta máquina no lugar da sessão da conta.

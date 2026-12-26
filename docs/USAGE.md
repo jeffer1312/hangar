@@ -295,6 +295,8 @@ tailscale serve status         # mostra a URL exata
 - **iPhone:** [App Store](https://apps.apple.com/app/id6843352272).
 - **Android:** [Google Play](https://play.google.com/store/apps/details?id=br.dev.hangar). O .apk fora da loja continua no app do computador, em
   **Configurações › Instalar no celular**.
+- **Ainda sem o Hangar no computador:** toque em **Experimentar a demonstração** na tela de entrada. É uma sessão de exemplo que roda no
+  próprio celular, sem conta. A tela **Instalar no computador** traz o comando de cada sistema e manda o link para você.
 
 ## 4. Operar o chat
 
@@ -366,7 +368,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   escolha a cor, ou deixe **Automática**. A etiqueta fica guardada no grupo, pela máquina dona, e aparece
   em todas as máquinas e nos dois apps; **Remover etiqueta** apaga. Máquina dona numa versão antiga
   recusa com o aviso para atualizá-la.
-- **Melhorias da lista:** todas nascem desligadas. No app nativo, em **Configurações → Aparência →
+- **Melhorias da lista:** nascem desligadas, menos **Destacar quem aguarda resposta** no celular. No app nativo, em **Configurações → Aparência →
   Linhas das sessões** (ou no ícone de ajustes ao lado de "Todas as sessões"), separadas para a barra
   lateral e para as abas; no celular, em **Configurações → Aparência → Melhorias da lista**. **Ligar
   tudo** liga todas. São elas: cor por grupo, máquina só quando é de fora, enxugar linhas do grupo,
@@ -631,9 +633,9 @@ processador acima de 80% sai da escolha, e vai a que tem menos sessões trabalha
 Manda UMA sessão para outra pessoa que também usa o Hangar. Ela vê a sessão na lista dela, dentro de
 um servidor "Convite · <você>", e pode tudo ali: conversar, trocar modelo e permissão, terminal.
 
-- **Memória privada.** Se a conversa já recebeu notas do projeto, o Hangar bloqueia o
-  compartilhamento, mesmo depois de desligar a beta. Para convidar alguém, use uma conversa
-  que não tenha recebido conteúdo da [memória do projeto](#memória-do-hangar-beta).
+- **Memória privada.** A conversa compartilhada continua com a [memória do Hangar](#memória-do-hangar):
+  quem entra vê as notas que ela recebeu e pode pedir ao agente que leia ou grave outras. Convide só
+  quem pode alcançar a sua memória.
 - **Quem entra pode tudo nesta máquina, como você.** A sessão roda comandos sem pedir permissão e o
   terminal alcança suas outras sessões. Compartilhe só com quem você confia.
 - **Pré-requisitos, uma vez só:** `sudo tailscale set --operator=$USER` (só no Linux; o `install.sh`
@@ -796,7 +798,11 @@ aparece no outro. **Permitir sempre** vale para o projeto inteiro no OpenCode, n
 Os subagentes que a conversa abre aparecem na Atividade, com a conversa de cada um, e dá para parar um deles ou mandar
 mensagem direto. Parar um subagente para também os que ele abriu, e fechar a sessão para todos.
 
-Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escolher, valem as regras do próprio OpenCode.
+Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escolher nem salvar um padrão, a sessão nova
+abre no modo padrão do Claude desta máquina: Sem pedir permissão, se você não configurou outro. Quando o do Claude não é Aceitar
+edições, Plano nem Sem pedir permissão, valem as regras do próprio OpenCode. Em Sem pedir permissão, a busca na internet também é
+liberada sozinha na primeira vez que o OpenCode pergunta. Sessão que já existia continua como estava, e a conversa retomada pelo
+**Arquivo** segue as regras do OpenCode, a menos que haja um padrão salvo.
 Uma conversa fechada volta pelo **Arquivo**. No terminal, `/new` abre outra conversa que o chat não acompanha: para
 começar do zero, abra outra sessão. O custo aparece na conversa e na lista de
 sessões: é o valor que o próprio OpenCode calcula, somado ao dos subagentes, e some quando é zero (modelo grátis ou por
@@ -892,25 +898,24 @@ tem **Abrir Hangar** e **Sair**. Sem bandeja no sistema, fechar encerra como sem
   estimado por dia, por conta/provedor, por CLI e por projeto. É estimativa com tarifa de API,
   não a fatura do Claude ou do ChatGPT. A cota de cada conta fica em **Contas e provedores**.
 
-### Memória do Hangar (Beta)
+### Memória do Hangar
 
 Guarde uma decisão em uma sessão e consulte a justificativa em outra, mesmo ao trocar de
-agente ou de conta. A memória começa desligada e vale para **o servidor escolhido**. Confira
-o nome da máquina antes de ligar.
+agente ou de conta. A memória começa desligada, e a chave vale para **todas as suas máquinas**.
 
-- **No desktop**, abra **Configurações → Beta → Memória do Hangar**, marque **Ligada** e
-  clique em **Abrir configurações de memória**.
-- **No app do celular**, abra **Configurações → Memória** e ligue **Memória do Hangar · Beta**.
+- **No desktop**, abra **Configurações → Memória** e ligue a chave no topo da página.
+- **No app do celular**, abra **Configurações → Memória → Ajustes** e ligue **Memória
+  ligada**.
 - Se o servidor for antigo, atualize-o e use **Tentar novamente**. A tela espera a confirmação
   do servidor antes de mostrar a memória como ligada.
 
-Reabra as sessões em andamento depois de ligar ou desligar. Com a beta ligada, o Hangar
+Reabra as sessões em andamento depois de ligar ou desligar. Com a memória ligada, o Hangar
 assume a memória automática nas sessões do Claude Code que ele inicia. Os arquivos anteriores
 e as instruções do projeto continuam no lugar. **Desligar preserva as notas.**
 
 #### Encontrar uma decisão no primeiro pedido
 
-Com a beta ligada, abra uma conversa privada e envie seu pedido normalmente. O Hangar
+Com a memória ligada, abra uma conversa privada e envie seu pedido normalmente. O Hangar
 busca até duas notas locais em segundo plano no primeiro pedido útil. Saudações,
 confirmações curtas, comandos e rascunhos ficam de fora. A consulta explícita continua
 disponível durante a conversa.
@@ -918,7 +923,7 @@ disponível durante a conversa.
 Depois de usar uma ferramenta, o Claude pode receber trechos do histórico. O Codex,
 o Pi e o omp recebem referências para consultar a fonte. Se a resposta terminar antes
 da busca ou o agente não usar uma ferramenta compatível, o resultado é descartado.
-Kimi e Antigravity mantêm a consulta sob demanda. Reabra as sessões ao mudar a beta.
+Kimi e Antigravity mantêm a consulta sob demanda. Reabra as sessões ao ligar ou desligar.
 
 Para permitir uma busca externa quando o texto local não bastar, escolha **Incluir o
 primeiro pedido** ao autorizar a busca por significado no projeto. A opção começa
@@ -997,57 +1002,57 @@ escolhida para escrever resumos continua independente.
    busca local. Abrir a sessão ou listar as notas não consome créditos de consulta.
    Em um aplicativo antigo, as pesquisas do dono continuam locais até atualizar o aplicativo.
 5. **Pausar captura** também suspende os envios de busca nesse projeto. **Desativar** revoga a
-   autorização. Desligar a beta inteira revoga as autorizações de todos os projetos do servidor.
+   autorização. Desligar a memória para os envios, mas a escolha pode voltar quando você religar: para
+   não enviar mais, escolha **Pelas palavras** em **Ajustes** antes de desligar.
    Um pedido já iniciado pode terminar o envio e gerar cobrança depois da desativação. Se a indexação ficar sem confirmação
    de um lote, o servidor suspende novas tentativas para evitar repetir a cobrança. Depois
    de verificar a conta, desative e autorize novamente para retomar.
    As notas permanecem disponíveis quando
    a memória for reativada.
 
-#### Sincronizar o projeto entre suas máquinas
+#### Sincronizar entre suas máquinas
 
-Sem vínculo, as notas ficam no servidor em que você as criou. Para levar um projeto do
-desktop ao notebook, cadastre as duas máquinas uma na outra, com identificadores distintos.
-Ative a beta em ambas. O vínculo usa o chaveiro do Linux ou do Windows. No macOS, a
-memória local continua disponível, mas o vínculo ainda não pode ser criado.
+Com a memória ligada, as notas de todos os projetos e das camadas Pessoal e Conhecimento vão
+sozinhas para as outras máquinas cadastradas em **Servidores**, sem cartão nem aprovação. A
+troca usa o chaveiro do Linux ou do Windows. No macOS, a memória fica só na própria máquina.
 
-1. Em cada máquina, abra uma sessão privada do projeto e entre em **Configurações → Memória
-   → Notas do projeto → Sincronização entre máquinas → Gerenciar**. Use o desktop local
-   ou um aplicativo aprovado pelo Connect. O acesso remoto só com senha não autoriza vínculos.
-2. Gere um cartão para a outra máquina. Copie os cartões entre as duas por um canal
-   confiável. Antes de aprovar em cada lado, confira o projeto aberto e compare o código
-   do cartão recebido com o mostrado na tela de origem. As pastas e contas de agente podem
-   ser diferentes.
-3. A aprovação vale para as notas privadas de todo o projeto, inclusive resumos, edições
-   e exclusões. Uma máquina vinculada a outras pode repassar essas alterações. Cada uma
-   mantém seu próprio índice e sua autorização do Qwen. As conversas originais, os anexos
-   e as tarefas não acompanham as notas.
-4. Confira **Confirmadas pelo destino** antes de contar com a cópia offline. Se os dois
-   lados alterarem a mesma nota sem conexão, compare as versões e escolha a vigente. A
-   busca deixa de sugerir a nota até essa escolha. A exclusão prevalece sobre edição atrasada.
+1. Cadastre as duas máquinas uma na outra, em **Configurações → Servidores**, com identificadores
+   distintos. As pastas podem ser diferentes: o projeto é reconhecido pelo `origin` do Git. Sem ele,
+   vale o caminho da pasta.
+2. Em **Configurações → Memória → Ajustes**, veja em **Máquinas** se cada uma está **em dia** ou
+   quantas alterações esperam ela voltar. O estado mostrado é o de um projeto, não o do acervo inteiro.
 
-**Se os horários não coincidem**, ative **Usar esta máquina como depósito** em um terceiro
-servidor seu e selecione esse mesmo depósito nos dois vínculos. O depósito guarda lotes
-cifrados por até sete dias, até 64 MiB no total. Desligar o depósito apaga os lotes de
-todos os projetos. Um depósito registrado ainda precisa de confirmação pelo destino.
-Se faltar espaço ou expirar um lote, mantenha a origem disponível para reenviar.
+Vão junto os resumos, as edições, as exclusões e as escolhas da memória que a outra máquina consegue
+aplicar (a conta escolhida para anotar não vai). A pasta dos arquivos,
+o índice de busca e os hábitos são de cada máquina. As conversas originais, os anexos e as tarefas não
+acompanham as notas, e um projeto com a captura pausada fica de fora.
 
-**Para recuperar um backup antigo**, use **Sincronizar agora** na máquina com as notas
-atuais. Ela confere o acervo desde o início. Se perder a chave, revogue os vínculos da
-máquina nos dois lados e gere cartões novos a partir de uma cópia confiável. O depósito
-sozinho não recupera as notas.
+**Se a mesma nota mudar nas duas máquinas**, vale a versão mais recente, e a outra continua no
+histórico da nota. Se uma das duas esqueceu a nota, a exclusão vence, mesmo sobre uma edição posterior.
 
-**Revogar vínculo** interrompe as próximas trocas daquele par. Revogue em todos os pares
-ligados à máquina perdida. A revogação não recolhe notas já lidas ou em trânsito. Desligar
-a beta desfaz os vínculos locais e apaga o depósito local, preservando as notas.
+**Se as máquinas não ficam ligadas ao mesmo tempo**, ligue **Guardar para quem está desligada** em
+uma terceira máquina, cadastrada em **Servidores** das outras duas. Nas duas, troque **Entregar
+direto** por **Entregar por** essa máquina (no celular, toque na máquina e use **Depósito opcional**).
+Cada projeto novo ainda precisa que as duas fiquem ligadas juntas uma vez. A terceira guarda
+lotes cifrados por até sete dias, até 64 MiB no total. Se faltar espaço ou um lote vencer, a máquina
+de origem reenvia. Parar de guardar apaga os lotes de todos os projetos.
+
+**Depois de restaurar um backup antigo**, abra o projeto em **Notas** na máquina com as notas atuais e
+use **Sincronizar**. Ela confere esse projeto desde o início.
+
+**Para uma máquina parar de receber**, tire-a de **Servidores** em todas as suas outras máquinas: a
+que ainda a tiver na lista continua repassando as notas. O que ela já recebeu continua lá. Desligar a
+memória também interrompe a troca e preserva as notas, mas apaga os lotes guardados. Ao religar, as
+máquinas se ligam sozinhas, e **Guardar para quem está desligada** e **Entregar por** precisam ser
+escolhidos de novo.
 
 #### Revisar com o Sonho
 
-Abra **Sonho** na página de Memória. Na beta, a máquina escolhida revisa as notas e os
+Abra **Sonho** na página de Memória. Com a memória ligada, a máquina escolhida revisa as notas e os
 resumos do próprio acervo. Ative **Sonhar este projeto** nos projetos desejados e confira a
 conta ou chave e os limites de gasto. **Sonhar agora** inicia uma rodada. A síntese aponta
 para as notas de origem. Consulte **O que mudou** e use **Desfazer** para voltar atrás se a
-síntese ainda estiver na revisão criada pela rodada. Desligar a beta devolve ao Sonho o
+síntese ainda estiver na revisão criada pela rodada. Desligar a memória devolve ao Sonho o
 comportamento anterior, de revisar a memória do Claude.
 
 #### Publicar e consultar decisões da equipe
@@ -1088,14 +1093,13 @@ servidor após mudar o endereço do Connect, a conta administradora original usa
 **Reconectar registro** e distribui o novo cartão. Os demais participantes desvinculam o
 cartão antigo e entram com o novo. Guarde o rascunho antes de desvincular, pois essa ação o apaga.
 
-#### Privacidade e limites da beta
+#### Privacidade e limites
 
 O projeto acompanha as worktrees e os clones com origem Git equivalente no mesmo servidor.
 Forks e pastas de mesmo nome ficam separados. Sem Git ou com origem ambígua, vale o caminho
-local. Sessões de convidados e conversas compartilhadas ficam fora da memória. Uma conversa
-que já recebeu conteúdo privado não pode ser compartilhada nem movida para outra máquina
-enquanto a proteção ainda não acompanha a transferência. Confira as fontes antes de
-agir sobre uma nota histórica.
+local. A sessão que um convidado cria ou assume para ele fica fora da sua memória. A conversa que
+você compartilha continua com ela, e o convidado vê as notas que ela recebeu. Confira as fontes
+antes de agir sobre uma nota histórica.
 
 A sincronização privada é para máquinas do mesmo dono.
 O registro da equipe compartilha apenas decisões publicadas de forma explícita.
@@ -1105,8 +1109,13 @@ O app nativo de desktop e o app do celular oferecem os controles de memória.
 
 No app nativo e no app do celular, abra **Configurações > Tarefas agendadas**. Escolha o
 servidor e use **Nova tarefa** para deixar um pedido ao agente. Você pode executar uma vez,
-numa data e horário, nos dias da semana escolhidos ou em intervalos. O formulário mostra o fuso
-da máquina em que a tarefa vai rodar.
+numa data e horário, nos dias da semana escolhidos, em intervalos ou quando chega um aviso de fora
+(**Webhook**). O formulário mostra o fuso da máquina em que a tarefa vai rodar.
+
+O webhook precisa da máquina ligada ao Hangar Connect. O aviso que chega com ela desligada fica
+guardado por até 24 horas. O modelo **CI falhou na main** já traz as condições do GitHub; depois de
+criar, cadastre o endereço e o segredo no repositório ou use **Pedir para um agente cadastrar**. O
+passo a passo está no manual do app, em **Tarefas agendadas**.
 
 Escolha **Nova conversa a cada execução** para definir pasta, agente, conta e modelo. O agente fica
 gravado na tarefa: ela começa no Claude (ou no Codex com assinatura, se o Claude faltar, estiver

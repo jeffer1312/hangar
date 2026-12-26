@@ -1,6 +1,7 @@
 //! Tarefas de todas as máquinas próprias numa lista só; leitura, rascunho e cada ação ficam presos à máquina da tarefa.
 mod editor;
 mod filter;
+mod webhook;
 
 use super::settings::{PageHeader, SettingsPage, segments, settings_alert_banner, settings_box, settings_toolbar};
 use super::vault::{alert, chip, muted};
@@ -37,6 +38,9 @@ struct Task {
     last_status: String,
     last_error: Option<String>,
     last_session: Option<String>,
+    /// O endereço da tarefa com webhook: problema e último aviso.
+    #[serde(default)]
+    webhook: Option<Value>,
 }
 
 /// Tarefa gravada por outra versão, que o servidor não consegue ler: só dá para apagar.
@@ -65,6 +69,8 @@ struct Snapshot {
     /// Servidor antigo não manda: vale como ligado.
     #[serde(default)]
     automatic: Option<bool>,
+    #[serde(default)]
+    webhook: Option<webhook::Capability>,
 }
 
 #[derive(Default)]
@@ -484,7 +490,7 @@ impl Hangar {
         });
         PageHeader::new(t("scheduled_title")).lead(t("scheduled_intro"))
             .action(refresh)
-            .action(new_task)
+            .action(popup::anchor(div(), crate::tour::anchors::SCHEDULED_NEW).child(new_task))
             .toolbar(settings_toolbar(
                 div().flex().flex_wrap().items_center().gap_2().child(filters)
                     .children(machine_filter.map(|button| popup::anchor(div(), crate::tour::anchors::SCHEDULED_MACHINES).child(button))),
@@ -499,11 +505,14 @@ impl Hangar {
         let mut rows: Vec<AnyElement> = Vec::new();
         let (mut loaded, mut loading) = (false, false);
         for page in shown {
-            let (key, automatic_off, notice, error, offline, busy, tasks, unreadable, timezone) = {
+            let (key, automatic_off, webhook_off, notice, error, offline, busy, tasks, unreadable, timezone) = {
                 let state = page.read(cx);
                 (
                     state.key.clone(),
                     state.snapshot.as_ref().is_some_and(|s| s.automatic == Some(false)),
+                    state.snapshot.as_ref().filter(|s| s.automatic != Some(false) && s.tasks.iter().any(|task| task.schedule["kind"] == "webhook"))
+                        .and_then(|s| s.webhook.as_ref()).filter(|webhook| !webhook.available)
+                        .map(|webhook| webhook::capability_text(webhook.reason.as_deref())),
                     state.notice.clone(),
                     state.error.clone(),
                     state.offline,
@@ -525,6 +534,13 @@ impl Hangar {
                 body = body.child(
                     settings_alert_banner(theme::Alert::Warning, of(t("scheduled_automatic_off")))
                         .id(SharedString::from(format!("scheduled-automatic-off-{key}")))
+                        .role(Role::Alert),
+                );
+            }
+            if let Some(text) = webhook_off {
+                body = body.child(
+                    settings_alert_banner(theme::Alert::Warning, of(text))
+                        .id(SharedString::from(format!("scheduled-webhook-off-{key}")))
                         .role(Role::Alert),
                 );
             }
@@ -662,7 +678,8 @@ impl TaskPage {
         let api = self.api.clone();
         run(
             &self.runtime,
-            async move { Ok(api.server_read(&["scheduled-tasks"], &[], 20).await) },
+            // Sem o parâmetro, o servidor esconde a tarefa com webhook: o app antigo não a entende.
+            async move { Ok(api.server_read(&["scheduled-tasks"], &[("webhooks", "1")], 20).await) },
             window,
             cx,
             move |this, result, _, _| {
@@ -730,6 +747,7 @@ impl TaskPage {
             self.connection,
         );
         let (timezone, server_time) = (snapshot.timezone.clone(), snapshot.server_time.clone());
+        let webhooks = snapshot.webhook.clone();
         let sessions = self.sessions.as_ref().cloned();
         let (key, name) = (self.key.clone(), self.name.clone());
         let editor = cx.new(|cx| {
@@ -745,6 +763,7 @@ impl TaskPage {
                 timezone,
                 server_time,
                 sessions,
+                webhooks,
                 window,
                 cx,
             )
@@ -967,6 +986,7 @@ impl TaskPage {
         let edit = task.clone();
         let run_task = task.clone();
         let delete_task = task.clone();
+        let webhook = (task.schedule["kind"] == "webhook").then(|| task.clone());
         let schedule = schedule_label(
             &task.schedule,
             self.snapshot
@@ -993,7 +1013,9 @@ impl TaskPage {
                 )
             })
             .unwrap_or_else(|| {
-                t(if task.enabled {
+                t(if task.enabled && webhook.is_some() {
+                    "scheduled_webhook_waiting"
+                } else if task.enabled {
                     "scheduled_not_scheduled"
                 } else {
                     "scheduled_status_paused"
@@ -1017,8 +1039,15 @@ impl TaskPage {
                         ),
                     )],
                 )
-            })
-            .unwrap_or_else(|| t("scheduled_never"));
+            });
+        let last_line = if webhook.is_some() {
+            let zone = self.snapshot.as_ref().map_or("UTC", |s| s.timezone.as_str());
+            task.webhook.as_ref().and_then(|w| w["last_at"].as_str())
+                .map(|at| tr_shared("scheduled_webhook_last", &[("time", &display_time(at, zone))]))
+        } else {
+            last
+        };
+        let is_webhook = webhook.is_some();
         let weak = cx.entity().downgrade();
         let menu = Button::new(SharedString::from(format!("scheduled-actions-{}", task.id)))
             .ghost()
@@ -1030,7 +1059,7 @@ impl TaskPage {
                 let (edit, run_task, delete_task) =
                     (edit.clone(), run_task.clone(), delete_task.clone());
                 let (edit_weak, run_weak, delete_weak) = (weak.clone(), weak.clone(), weak.clone());
-                sidebar::menu_style(menu)
+                let menu = sidebar::menu_style(menu)
                     .item(
                         PopupMenuItem::new(t("scheduled_edit"))
                             .icon(IconName::Pencil)
@@ -1048,8 +1077,19 @@ impl TaskPage {
                                     page.action(run_task.clone(), "run", window, cx)
                                 });
                             }),
-                    )
-                    .separator()
+                    );
+                let menu = if let Some(task) = webhook.clone() {
+                    let (received, received_weak, rotate_weak) = (task.clone(), weak.clone(), weak.clone());
+                    menu.item(PopupMenuItem::new(t("scheduled_webhook_deliveries")).icon(IconName::Bell).on_click(move |_, window, cx| {
+                        let _ = received_weak.update(cx, |page, cx| page.show_deliveries(&received, window, cx));
+                    }))
+                    .item(PopupMenuItem::new(t("scheduled_webhook_rotate")).icon(IconName::RotateCw).on_click(move |_, window, cx| {
+                        let _ = rotate_weak.update(cx, |page, cx| page.confirm_rotate(task.clone(), "scheduled_webhook_rotate_body", window, cx));
+                    }))
+                } else {
+                    menu
+                };
+                menu.separator()
                     .item(
                         PopupMenuItem::new(t("scheduled_delete"))
                             .icon(IconName::Trash)
@@ -1062,15 +1102,19 @@ impl TaskPage {
             });
         let text = row_text(
             task.name.clone(),
-            task.prompt.clone(),
+            if is_webhook { webhook::prompt_text(&task.prompt) } else { task.prompt.clone() },
+            if is_webhook { IconName::Link } else { IconName::Clock },
             schedule,
             next,
-            if task.last_run_at.is_some() {
-                format!("{status} · {last}")
-            } else {
-                status
+            match last_line {
+                Some(last) => format!("{status} · {last}"),
+                None => status,
             },
             task.enabled,
+        )
+        .children(
+            task.webhook.as_ref().and_then(|w| w["problem"].as_str())
+                .map(|problem| settings_alert_banner(theme::Alert::Danger, webhook::problem_text(problem))),
         )
         .children(
             task.last_error
@@ -1098,23 +1142,7 @@ impl TaskPage {
                 .label(t("scheduled_last_session"))
                 .self_start()
                 .on_click(move |_, window, cx| {
-                    let (key, name, host) = (key.clone(), name.clone(), host.clone());
-                    let _ = host.update(cx, |this, cx| {
-                        if let Some(session) = this
-                            .sessions_of(&key)
-                            .iter()
-                            .find(|s| s.name == name)
-                            .cloned()
-                        {
-                            this.close_settings(window, cx);
-                            this.select_on(&key, session, window, cx);
-                        } else {
-                            window.push_notification(
-                                Notification::warning(t("scheduled_unavailable_session")),
-                                cx,
-                            );
-                        }
-                    });
+                    open_session(&host, &key, &name, None, window, cx);
                 })
         });
         // O destino é caminho ou nome de conversa: em fonte fixa, num chip, para não se confundir com o pedido.
@@ -1235,6 +1263,7 @@ pub(crate) fn row_frame(id: impl Into<ElementId>) -> Stateful<Div> {
 pub(crate) fn row_text(
     name: String,
     prompt: String,
+    icon: IconName,
     schedule: String,
     next: String,
     last: String,
@@ -1266,7 +1295,7 @@ pub(crate) fn row_text(
                 .items_center()
                 .gap(px(6.))
                 .text_xs()
-                .child(chrome::small_icon(IconName::Clock, 13., theme::faint()))
+                .child(chrome::small_icon(icon, 13., theme::faint()))
                 .child(schedule)
                 .child(
                     div()
@@ -1279,6 +1308,19 @@ pub(crate) fn row_text(
                 ),
         )
         .child(div().text_xs().text_color(theme::muted()).child(last))
+}
+
+/// Fecha os Ajustes e abre a conversa; `created` é a recém-aberta, que a lista ainda não traz.
+fn open_session(host: &WeakEntity<Hangar>, key: &str, name: &str, created: Option<SessionInfo>, window: &mut Window, cx: &mut App) {
+    let _ = host.update(cx, |this, cx| {
+        let listed = this.sessions_of(key).iter().find(|s| s.name == name).cloned();
+        if let Some(session) = listed.or(created) {
+            this.close_settings(window, cx);
+            this.select_on(key, session, window, cx);
+        } else {
+            window.push_notification(Notification::warning(t("scheduled_unavailable_session")), cx);
+        }
+    });
 }
 
 fn t(key: &str) -> String {
@@ -1322,6 +1364,7 @@ fn schedule_label(schedule: &Value, timezone: &str) -> String {
                 &display_time(schedule["at"].as_str().unwrap_or_default(), timezone),
             )],
         ),
+        Some("webhook") => webhook::schedule_text(schedule),
         Some("interval") => tr_shared(
             "scheduled_schedule_interval",
             &[("minutes", &schedule["minutes"].to_string())],
