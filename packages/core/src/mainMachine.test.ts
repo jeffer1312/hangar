@@ -23,7 +23,7 @@ interface Fixtures {
     name: string; machines: FixtureMachine[];
     rows: {
       entry: string; item: string; label: string; kind: string; title: Text; detail: Text; options: [string, string, Text][];
-      machines: [string, string][]; sync: { state: string; failed: [string, Text][] } | null;
+      machines: [string, string][]; sync: { state: string; failed: [string, Text, Text][] } | null;
     }[];
   }[];
   labels: { entry: string; name?: string; text: Text }[];
@@ -76,12 +76,12 @@ describe('shared cases', () => {
       entry: one.entry, item: one.item, label: one.name, kind: one.kind, title: one.title, detail: one.detail,
       options: one.options.map(({ keep, server, text }) => [keep, server, text]),
       machines: one.machines.map(({ server, kind }) => [server, kind]),
-      sync: one.sync && { state: one.sync.state, failed: one.sync.failures.map(({ server, reason }) => [server, reason]) },
+      sync: one.sync && { state: one.sync.state, failed: one.sync.failures.map(({ server, reason, detail }) => [server, reason, detail ?? '']) },
     }));
     expect(found).toEqual(rows.map((row) => ({
       ...row, title: said(row.title), detail: said(row.detail),
       options: row.options.map(([keep, server, text]) => [keep, server, said(text)]),
-      sync: row.sync && { state: row.sync.state, failed: row.sync.failed.map(([server, text]) => [server, said(text)]) },
+      sync: row.sync && { state: row.sync.state, failed: row.sync.failed.map(([server, text, detail]) => [server, said(text), said(detail)]) },
     })));
   });
 

@@ -16655,6 +16655,7 @@
   "main_machine_step_failed": "Não foi tudo",
   "main_machine_save_failed": "Não deu para gravar em {machines}. Tentar de novo",
   "main_machine_not_received": "{machine} não recebeu: {reason}",
+  "main_machine_failure_detail": "O programa respondeu: {detail}",
   "main_machine_unlinked": "Falta ligar",
   "main_machine_unlinked_hint": "Este aparelho não tem a senha para ligar esta máquina à principal. Ligue as duas em Configurações › Máquinas.",
   "main_machine_up_to_date": "Ajustes em dia",

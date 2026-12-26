@@ -16655,6 +16655,7 @@
   "main_machine_step_failed": "Not everything went",
   "main_machine_save_failed": "Could not save on {machines}. Try again",
   "main_machine_not_received": "{machine} did not get it: {reason}",
+  "main_machine_failure_detail": "The program answered: {detail}",
   "main_machine_unlinked": "Not linked yet",
   "main_machine_unlinked_hint": "This device does not have the password to link this machine to the main one. Link them in Settings › Machines.",
   "main_machine_up_to_date": "Settings up to date",

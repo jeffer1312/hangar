@@ -31,8 +31,9 @@ export interface MainMachineView {
   error: string | null;
   failures: (EntryRow & { code: string })[];
   conflicts: (EntryRow & { at: number; backup: string })[];
-  differences: (EntryRow & { kind: DifferenceKind; canDelete: boolean })[];
-  syncs: { id: string; entry: string; state: 'sending' | 'done' | 'failed'; code?: string }[];
+  /** `version` igual em duas máquinas: o mesmo conteúdo. `null`: não existe nela, ou o servidor não disse. */
+  differences: (EntryRow & { kind: DifferenceKind; canDelete: boolean; version: string | null })[];
+  syncs: { id: string; entry: string; state: 'sending' | 'done' | 'failed'; code?: string; detail?: string }[];
 }
 
 export type MainMachineRead =
@@ -81,9 +82,10 @@ export function parseMainMachine(data: unknown): MainMachineView | null {
     conflicts: rows(data.conflicts, (row) => typeof row.at === 'number'
       ? { ...named(row), at: row.at, backup: typeof row.backup === 'string' ? row.backup : '' } : null),
     differences: rows(data.differences, (row) => KINDS.includes(row.kind)
-      ? { ...named(row), kind: row.kind as DifferenceKind, canDelete: row.can_delete === true } : null),
+      ? { ...named(row), kind: row.kind as DifferenceKind, canDelete: row.can_delete === true, version: typeof row.version === 'string' ? row.version : null } : null),
     syncs: rows(data.syncs, (row) => typeof row.id === 'string' && (row.state === 'sending' || row.state === 'done' || row.state === 'failed')
-      ? { id: row.id, entry: row.entry as string, state: row.state, ...(typeof row.code === 'string' ? { code: row.code } : {}) } : null),
+      ? { id: row.id, entry: row.entry as string, state: row.state, ...(typeof row.code === 'string' ? { code: row.code } : {}),
+        ...(typeof row.detail === 'string' ? { detail: row.detail } : {}) } : null),
   };
 }
 
@@ -276,7 +278,13 @@ export function mainMachineGate(servers: readonly Server[], reads: MainMachineRe
 
 // ---- Gravar ----
 
-export interface MachineFailure { server: string; name: string; reason: string }
+export interface MachineFailure {
+  server: string;
+  name: string;
+  reason: string;
+  /** Para mostrar embaixo do motivo: o que o programa respondeu, quando respondeu. */
+  detail?: string;
+}
 export interface MainMachineOutcome {
   /** `null`: a principal não gravou, e nada mudou em nenhuma. */
   choice: MainChoice | null;
@@ -575,11 +583,23 @@ export function mainMachineSync(servers: readonly Server[], reads: MainMachineRe
   const found = machinesOf(servers, reads).flatMap(({ server, view }) => (view?.syncs ?? [])
     .filter((sync) => sync.entry === entry && (sync.state !== 'done' || !view?.differences.some((one) => one.entry === entry))).map((sync) => ({ server, sync })));
   if (!found.length) return null;
-  const failures = found.filter(({ sync }) => sync.state === 'failed').map(({ server, sync }) => failureOf(server, mainMachineCodeText(sync.code ?? '')));
+  const failures = found.filter(({ sync }) => sync.state === 'failed').map(({ server, sync }) => ({
+    ...failureOf(server, mainMachineCodeText(sync.code ?? '')), ...(sync.detail ? { detail: m.main_machine_failure_detail({ detail: sync.detail }) } : {}),
+  }));
   return { failures, state: found.some(({ sync }) => sync.state === 'sending') ? 'sending' : failures.length ? 'failed' : 'done' };
 }
 
-type Found = MachineDifference & { canDelete: boolean };
+type Found = MachineDifference & { canDelete: boolean; version: string | null };
+
+/** Quem tem o mesmo conteúdo é uma versão só; sem `version`, cada máquina é a sua. */
+function versionsOf(holders: readonly Found[]): Found[][] {
+  const versions: Found[][] = [];
+  for (const one of holders) {
+    const same = one.version ? versions.find(([first]) => first.version === one.version) : undefined;
+    if (same) same.push(one); else versions.push([one]);
+  }
+  return versions;
+}
 
 function merged(entry: string, name: string | undefined, found: Found[], main: string, sync: DifferenceSync | null): MainMachineDifference {
   const of = (...kinds: DifferenceKind[]) => found.filter((one) => kinds.includes(one.kind));
@@ -587,17 +607,16 @@ function merged(entry: string, name: string | undefined, found: Found[], main: s
   const kind = gone.length ? 'gone' : of('changed').length || (of('only_here').length && of('only_main').length) ? 'changed' : 'new';
   const inMain = of('only_main', 'changed', 'gone_here')[0];
   const holders = of('only_here', 'changed', 'gone_main');
-  // Sem hash no contrato, duas máquinas com a mesma entrada nova podem ter conteúdos diferentes: cada uma é uma versão.
-  const single = kind === 'new' && holders.length + (inMain ? 1 : 0) === 1;
-  const text = (keep: 'here' | 'main', machine: string) => single ? m.main_machine_sync()
-    : kind !== 'gone' ? m.main_machine_version_of({ machine }) : keep === 'main' ? m.main_machine_bring_back() : m.main_machine_keep();
+  // Apagada numa, o que resta para manter é a da principal, se ela ainda a tem.
+  const versions = kind === 'gone' && inMain ? [] : versionsOf(holders);
+  const single = versions.length + (inMain ? 1 : 0) === 1;
+  const text = (keep: 'here' | 'main', machine: string) => kind === 'gone' && keep === 'main' ? m.main_machine_bring_back()
+    : !single ? m.main_machine_version_of({ machine }) : kind === 'gone' ? m.main_machine_keep() : m.main_machine_sync();
   const deletable = gone.find((one) => one.canDelete);
-  // Apagada numa, só uma versão resta para manter: a da principal, se ela ainda a tem.
-  const here = kind === 'gone' ? (inMain ? [] : holders.slice(0, 1)) : holders;
   const options: DifferenceOption[] = [
     ...(deletable ? [{ keep: 'delete' as const, server: deletable.server, text: m.main_machine_delete_all() }] : []),
     ...(inMain ? [{ keep: 'main' as const, server: inMain.server, text: text('main', main) }] : []),
-    ...here.map((one) => ({ keep: 'here' as const, server: one.server, text: text('here', one.name) })),
+    ...versions.map((same) => ({ keep: 'here' as const, server: same[0].server, text: text('here', mainMachineNames(same.map((one) => one.name))) })),
   ];
   const label = mainMachineEntryName(entry, name);
   const item = itemOf(entry);
@@ -621,10 +640,10 @@ export function mainMachineDifferences(servers: readonly Server[], reads: MainMa
   const machines = machinesOf(servers, reads);
   const entries = new Map<string, { name?: string; found: Found[] }>();
   for (const { server, view } of machines) {
-    for (const { entry, name, kind, canDelete } of view?.differences ?? []) {
+    for (const { entry, name, kind, canDelete, version } of view?.differences ?? []) {
       const row: { name?: string; found: Found[] } = entries.get(entry) ?? { found: [] };
       row.name ??= name;
-      row.found.push({ server: server.id, name: server.label, kind, canDelete });
+      row.found.push({ server: server.id, name: server.label, kind, canDelete, version });
       entries.set(entry, row);
     }
   }

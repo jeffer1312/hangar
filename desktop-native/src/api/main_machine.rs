@@ -56,9 +56,11 @@ struct FailureRow { entry: String, #[serde(default)] name: Option<String>, code:
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct ConflictRow { entry: String, #[serde(default)] name: Option<String>, at: i64, #[serde(default)] backup: String }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-struct DifferenceRow { entry: String, #[serde(default)] name: Option<String>, kind: Kind, #[serde(default)] can_delete: bool }
+struct DifferenceRow { entry: String, #[serde(default)] name: Option<String>, kind: Kind, #[serde(default)] can_delete: bool,
+    /// Igual em duas máquinas: o mesmo conteúdo. `None`: não existe nela, ou o servidor não disse.
+    #[serde(default)] version: Option<String> }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-struct SyncRow { entry: String, state: SyncState, #[serde(default)] code: Option<String> }
+struct SyncRow { entry: String, state: SyncState, #[serde(default)] code: Option<String>, #[serde(default)] detail: Option<String> }
 
 /// O corpo de `GET /api/main-machine`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -277,10 +279,16 @@ pub(crate) fn gate(servers: &[ServerEntry], reads: &Reads) -> Gate {
 // ---- Gravar ----
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MachineFailure { pub server: String, pub name: String, pub reason: String }
+pub(crate) struct MachineFailure {
+    pub server: String,
+    pub name: String,
+    pub reason: String,
+    /// Para mostrar embaixo do motivo: o que o programa respondeu; vazio quando não respondeu.
+    pub detail: String,
+}
 
 impl MachineFailure {
-    fn new(entry: &ServerEntry, reason: String) -> Self { Self { server: entry.id.clone(), name: entry.label.clone(), reason } }
+    fn new(entry: &ServerEntry, reason: String) -> Self { Self { server: entry.id.clone(), name: entry.label.clone(), reason, detail: String::new() } }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -714,7 +722,9 @@ pub(crate) fn sync_of(servers: &[ServerEntry], reads: &Reads, entry: &str) -> Op
         for row in view.syncs.iter().filter(|row| row.entry == entry && (row.state != SyncState::Done || !differs)) {
             let sync = sync.get_or_insert_with(|| Sync { state: SyncState::Done, failures: Vec::new() });
             if row.state == SyncState::Failed {
-                sync.failures.push(MachineFailure::new(machine.entry, code_text(row.code.as_deref().unwrap_or_default())));
+                let detail = row.detail.as_deref().filter(|detail| !detail.is_empty())
+                    .map(|detail| tr_shared("main_machine_failure_detail", &[("detail", detail)])).unwrap_or_default();
+                sync.failures.push(MachineFailure { detail, ..MachineFailure::new(machine.entry, code_text(row.code.as_deref().unwrap_or_default())) });
             }
             sync.state = match (sync.state, row.state) {
                 (SyncState::Sending, _) | (_, SyncState::Sending) => SyncState::Sending,
@@ -726,7 +736,19 @@ pub(crate) fn sync_of(servers: &[ServerEntry], reads: &Reads, entry: &str) -> Op
     sync
 }
 
-struct Found<'a> { entry: &'a ServerEntry, kind: Kind, can_delete: bool }
+struct Found<'a> { entry: &'a ServerEntry, kind: Kind, can_delete: bool, version: Option<&'a str> }
+
+/// Quem tem o mesmo conteúdo é uma versão só; sem `version`, cada máquina é a sua.
+fn versions_of<'a>(holders: &[&Found<'a>]) -> Vec<(Option<&'a str>, Vec<&'a ServerEntry>)> {
+    let mut versions: Vec<(Option<&str>, Vec<&ServerEntry>)> = Vec::new();
+    for one in holders {
+        match versions.iter().position(|(version, _)| version.is_some() && *version == one.version) {
+            Some(at) => versions[at].1.push(one.entry),
+            None => versions.push((one.version, vec![one.entry])),
+        }
+    }
+    versions
+}
 
 fn merged(id: &str, given: Option<&str>, found: &[Found], main: &str, sync: Option<Sync>) -> Difference {
     let of = |kinds: &[Kind]| found.iter().filter(|one| kinds.contains(&one.kind)).collect::<Vec<_>>();
@@ -735,13 +757,14 @@ fn merged(id: &str, given: Option<&str>, found: &[Found], main: &str, sync: Opti
         else if has(Kind::Changed) || (has(Kind::OnlyHere) && has(Kind::OnlyMain)) { ChangeKind::Changed } else { ChangeKind::New };
     let in_main = of(&[Kind::OnlyMain, Kind::Changed, Kind::GoneHere]).first().map(|one| one.entry);
     let holders = of(&[Kind::OnlyHere, Kind::Changed, Kind::GoneMain]);
-    // Sem hash no contrato, duas máquinas com a mesma entrada nova podem ter conteúdos diferentes: cada uma é uma versão.
-    let single = kind == ChangeKind::New && holders.len() + usize::from(in_main.is_some()) == 1;
-    let label = |keep: Keep, machine: &str| match (single, kind, keep) {
-        (true, ..) => text("main_machine_sync"),
-        (_, ChangeKind::Gone, Keep::Main) => text("main_machine_bring_back"),
-        (_, ChangeKind::Gone, _) => text("main_machine_keep"),
-        _ => tr_shared("main_machine_version_of", &[("machine", machine)]),
+    // Apagada numa, o que resta para manter é a da principal, se ela ainda a tem.
+    let versions = if kind == ChangeKind::Gone && in_main.is_some() { Vec::new() } else { versions_of(&holders) };
+    let single = versions.len() + usize::from(in_main.is_some()) == 1;
+    let label = |keep: Keep, machine: &str| match (kind, keep, single) {
+        (ChangeKind::Gone, Keep::Main, _) => text("main_machine_bring_back"),
+        (_, _, false) => tr_shared("main_machine_version_of", &[("machine", machine)]),
+        (ChangeKind::Gone, ..) => text("main_machine_keep"),
+        _ => text("main_machine_sync"),
     };
     let option = |keep: Keep, entry: &ServerEntry, text: String| DifferenceOption { keep, server: entry.id.clone(), text };
     let mut options = Vec::new();
@@ -749,9 +772,10 @@ fn merged(id: &str, given: Option<&str>, found: &[Found], main: &str, sync: Opti
         options.push(option(Keep::Delete, one.entry, text("main_machine_delete_all")));
     }
     if let Some(entry) = in_main { options.push(option(Keep::Main, entry, label(Keep::Main, main))); }
-    // Apagada numa, só uma versão resta para manter: a da principal, se ela ainda a tem.
-    let here = match kind { ChangeKind::Gone if in_main.is_some() => 0, ChangeKind::Gone => 1, _ => holders.len() };
-    options.extend(holders.iter().take(here).map(|one| option(Keep::Here, one.entry, label(Keep::Here, &one.entry.label))));
+    options.extend(versions.iter().map(|(_, same)| {
+        let machines: Vec<&str> = same.iter().map(|entry| entry.label.as_str()).collect();
+        option(Keep::Here, same[0], label(Keep::Here, &names(&machines)))
+    }));
 
     let place = if kind == ChangeKind::Gone {
         let mut gone: Vec<&str> = of(&[Kind::GoneHere]).into_iter().map(|one| one.entry.label.as_str()).collect();
@@ -780,7 +804,7 @@ pub(crate) fn differences(servers: &[ServerEntry], reads: &Reads) -> Vec<Differe
         for row in machine.view.into_iter().flat_map(|view| &view.differences) {
             let (name, found) = entries.entry(row.entry.as_str()).or_default();
             *name = name.or(row.name.as_deref());
-            found.push(Found { entry: machine.entry, kind: row.kind, can_delete: row.can_delete });
+            found.push(Found { entry: machine.entry, kind: row.kind, can_delete: row.can_delete, version: row.version.as_deref() });
         }
     }
     entries.into_iter().map(|(entry, (name, found))| merged(entry, name, &found, main, sync_of(servers, reads, entry))).collect()
@@ -955,7 +979,7 @@ mod tests {
         for case in list(&fixtures()["progress"]) {
             let (servers, reads) = setup(&case["machines"]);
             let failed: Vec<MachineFailure> = case["failed"].as_array().into_iter().flatten()
-                .map(|row| MachineFailure { server: word(&row[0]), name: word(&row[0]), reason: word(&row[1]) }).collect();
+                .map(|row| MachineFailure { server: word(&row[0]), name: word(&row[0]), reason: word(&row[1]), detail: String::new() }).collect();
             let progress = progress(&servers, &reads, &failed);
             let rows: Vec<Value> = progress.machines.iter().map(|machine| {
                 let role = match machine.role { MachineRole::Main => "main", MachineRole::Receives => "receives", MachineRole::Apart => "apart" };
@@ -992,14 +1016,16 @@ mod tests {
                 "machines": one.machines.iter().map(|machine| json!([machine.server, kind_name(machine.kind)])).collect::<Vec<_>>(),
                 "sync": one.sync.as_ref().map(|sync| json!({
                     "state": match sync.state { SyncState::Sending => "sending", SyncState::Done => "done", SyncState::Failed => "failed" },
-                    "failed": sync.failures.iter().map(|failure| json!([failure.server, failure.reason])).collect::<Vec<_>>(),
+                    "failed": sync.failures.iter().map(|failure| json!([failure.server, failure.reason, failure.detail])).collect::<Vec<_>>(),
                 })),
             })).collect();
             let expected: Vec<Value> = list(&case["rows"]).iter().map(|row| {
                 let mut row = row.clone();
                 for field in ["title", "detail"] { row[field] = json!(said(&row[field])); }
                 for option in row["options"].as_array_mut().unwrap() { option[2] = json!(said(&option[2])); }
-                for failure in row["sync"].get_mut("failed").and_then(Value::as_array_mut).into_iter().flatten() { failure[1] = json!(said(&failure[1])); }
+                for failure in row["sync"].get_mut("failed").and_then(Value::as_array_mut).into_iter().flatten() {
+                    for at in [1, 2] { failure[at] = json!(said(&failure[at])); }
+                }
                 row
             }).collect();
             assert_eq!(found, expected, "{}", case["name"]);
