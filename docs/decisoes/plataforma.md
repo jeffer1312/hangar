@@ -758,7 +758,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **No ditado em pedaços, organização que falha entrega o cru que o aparelho já tem.** Rede, HTTP, prazo ou resposta
   sem texto no `/api/ditado/relimpar`: o app não volta ao arquivo inteiro; mostra a causa, marca a versão Cru e deixa os
   estilos para tentar de novo. Voltam ao arquivo inteiro só o pedaço que falhou, o cru vazio e, com a organização
-  ligada, o estilo desconhecido, este conferido antes de esperar os pedaços. Vale no celular e no desktop. [Medição](#organização-que-falha-no-ditado-em-pedaços-26122026).
+  ligada, o estilo desconhecido, este conferido antes de esperar os pedaços. No celular, o pedaço único que já era a gravação
+  inteira e volta sem texto falha direto, sem subir e transcrever de novo. O resto vale no celular e no desktop. [Medição](#organização-que-falha-no-ditado-em-pedaços-26122026).
+- **Com a organização ligada, o texto cru entra no campo na hora e o organizado o troca no lugar.** Vale no celular e no
+  desktop, no ditado em pedaços com estilo conhecido. No desktop, o campo de uma pergunta e a mensagem da fila em edição
+  esperam o organizado, porque não guardam trecho para trocar. A troca é a mesma do menu de versão: só com o trecho daquele
+  ditado intacto. Trecho editado fica como está, sem aviso, e o organizado só se aplica pelo menu depois de desfeita a edição. O que foi digitado fora do trecho e
+  o cursor ficam no lugar, e o microfone já aceita outro ditado. O Enviar espera o organizado, salvo com o trecho editado, e a contagem do
+  envio automático só começa depois dele. Resposta atrasada acha o ditado pelo id: não muda texto que já saiu nem o ditado
+  seguinte. Fora da tela, no desktop o rascunho guardado recebe o cru e depois o organizado; no celular quem os recebe é o
+  ditado guardado, que entra na volta à tela ou, com o rascunho mudado, fica em "Recuperar". WAV PCM sem nenhum corte e de até 60 s
+  conta como um pedaço só: no celular sempre, no desktop só quando o cru entra antes (organização ligada, estilo conhecido e
+  fora do campo de pergunta). Mais longo sem corte, e o AAC do Android, seguem com o arquivo inteiro.
+  [Medição](#texto-cru-do-ditado-antes-do-organizado-26122026).
 - **Transcrição é do Rust; Enviar encerra o ditado.** Configuração local aponta para executável e
   modelo instalados pelo usuário na máquina do servidor selecionado. O Hangar inicia e encerra
   o whisper.cpp em loopback, sem instalar componentes. Texto, imagem, arquivo e ditado passam
@@ -766,6 +778,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   reorganização, catálogo e status/teste de provedores são atendidos só pelo Rust: as portas do
   Python não os repassam e não há motor STT de reserva. Contrato e evidência em
   [plataforma.md](#transcrição-no-rust-e-envio-encerra-o-ditado).
+- **O limite da gravação muda durante a fala e nunca joga áudio fora.** A escolha (5, 10, 15, 20 ou 30 min, só o que
+  ainda não passou) vale na hora e é salva em `dictation_max_minutes`; recusada pelo servidor, volta ao valor de antes com
+  aviso, salvo se a gravação já o passou. No celular o gravador nativo leva sempre 30 min, porque o sistema suspende os
+  timers do JS, e o limite escolhido é conferido no JS, também ao voltar para a frente. Bater no limite para, transcreve
+  tudo e, na conversa, oferece Continuar. Conversa nova, Assistente e pedido da Bancada param no limite e transcrevem sem esse
+  aviso. Conta como limite o tempo do gravador, que para junto com o microfone, nunca o relógio.
+  [Motivo](#limite-e-áudios-do-ditado-26122026).
+- **Cada ditado guarda o seu trecho do campo, e só sai do texto o que veio da fala.** O que entra por teclado, colar,
+  menção ou comando dentro do trecho é da pessoa e fica. A conta dos trechos mora em `packages/core/src/dictationSegments.ts`
+  e se repete no desktop, presas pelos casos de `dictationSegments.fixtures.json`: mudou uma, mude a outra e os casos.
+  Trecho que não se localiza com certeza (rascunho antigo, texto trocado por fora) só deixa tirar o áudio. Trocar a versão
+  mexe só no trecho daquele ditado e recusa quando ele foi editado.
+  [Motivo](#limite-e-áudios-do-ditado-26122026).
 - **Ditado em pedaços: o áudio inteiro só sobe pela rede depois do texto.** A subida começa quando pedaços e
   organização terminam, ou na hora em que os pedaços falham e o arquivo inteiro assume. A cópia do celular fica
   até a subida acabar. O Enviar não espera a subida: a mensagem não leva a gravação. No desktop, sessão desta
@@ -1778,6 +1803,33 @@ Uma conversa do OpenCode, renomeada pela sugestão de nome 8 s depois de aberta,
 `session_transfer_source_changed`. O `move_spec` achava a chave pela fotografia do restore, que é periódica e ainda não tinha a sessão,
 e o registro ficou com o nome antigo. A troca comparava os dois nomes e recusava. Seis das 25 sessões vivas da máquina
 estavam assim. A renomeação passou a usar a chave da própria sessão, e a troca de agente e a mudança de máquina deixaram de comparar o nome.
+
+## Limite e áudios do ditado (26/12/2026)
+
+Quem falava mais que o limite só descobria no corte, e tirar um áudio deixava no campo o texto que veio dele. O dono aprovou
+o mock das duas telas.
+
+- **Gravador do celular em 30 min.** O `expo-audio` 57.0.4 recebe a duração no `record({ forDuration })` e não a troca com a
+  gravação aberta. Com o limite escolhido ali, aumentar durante a fala não teria efeito. Com 30 min no nativo e o limite no JS, o app
+  suspenso para ao voltar para a frente ou, no pior caso, nos 30 min, e o que foi gravado além do limite é transcrito.
+- **Interrupção não é limite.** Uma ligação pausa o gravador e o relógio de parede segue; pelo relógio, 2 min de fala viravam "Parou
+  nos 10:00". O `durationMillis` do `getStatus()` guarda o tempo gravado enquanto há gravação, e zera no fim. No WAV do iPhone, o
+  tamanho do arquivo corrige a gravação que acabou com o app suspenso.
+- **Limite aceito: o prazo do servidor segue o limite salvo, não a duração do áudio.** O `dictation_limits` dá a cada serviço um
+  terço de `dictation_max_minutes` (100 s com 5 min). Uma gravação que passou dele com o app suspenso, até os 30 min, pode estourar
+  o prazo num serviço lento, e repetir falha igual enquanto o limite salvo for esse. O áudio fica guardado, e aumentar o limite
+  aumenta o prazo.
+- **Posições junto do texto a que se referem.** O rascunho guarda `spans` com o texto do campo. Quem grava só o texto (versão
+  anterior do app, outra tela) não os atualiza, e com o texto diferente o app deixa de localizar os trechos em vez de tirar
+  o pedaço errado.
+- **Edição vista como uma mudança só.** O campo entrega o texto novo, não a tecla. A diferença entre os dois textos vira uma
+  troca única: palavra trocada conta inteira como digitada, e inserção ou remoção que caberia em mais de um lugar vai para a
+  borda do ditado ou, sem borda, para o começo de palavra mais perto dela, sem partir a fala nem a palavra seguinte.
+- **Marca no próprio campo do celular.** O `TextInput` e o `PasteInput` aceitam o texto como filhos no lugar do `value`,
+  então o trecho é realçado sem trocar o componente. No Android os dois juntos são erro.
+
+Conferido lendo o código das bibliotecas e seguindo os casos à mão. Sem medição em aparelho: a vibração do último minuto no
+iPhone (o iOS pode calar a vibração enquanto o microfone grava), a parada com o Android suspenso e o realce durante a digitação.
 
 ## Arquivo sem espera por índice ausente no Windows (25/12/2026)
 
@@ -4113,6 +4165,30 @@ não atrasa o texto. São dois ditados de um aparelho, não uma média; o ganho 
 - **Limites, que já existiam e a subida mais tardia alarga:** subida que falha depois de a mensagem ter sido entregue
   descarta a cópia do celular; envio que falha depois disso devolve o texto sem a gravação, que fica só nos anexos da
   sessão; app encerrado entre o texto e o fim da subida perde a gravação, e o texto fica.
+
+## Texto cru do ditado antes do organizado (26/12/2026)
+
+Com o áudio já transcrito em pedaços, o texto ainda esperava a organização para aparecer. Medido no `dictation.client_timing`
+de 29 ditados em pedaços:
+
+| Etapa depois de parar | p50 | p90 | Máximo |
+|---|---:|---:|---:|
+| Último pedaço transcrito | 1.867 ms | — | — |
+| Organização | 1.631 ms | 3.883 ms | 32.282 ms |
+
+A segunda linha deixa de segurar o texto. O depois ainda não foi medido: na linha do diário, `last_piece_wait_ms`,
+`organize_ms` e o total continuam, para comparar.
+
+- **O áudio inteiro sobe depois do organizado, não do cru:** o pedido da organização ainda disputaria a banda.
+- **No celular, a troca não avança a revisão do rascunho.** O ditado seguinte e o Enviar pendente esperam o rascunho por ela; se
+  avançasse, o segundo ditado cairia em "Recuperar" e o Enviar seria cancelado sem ninguém ter mexido no texto.
+- **"Organizando" existe só em memória.** App encerrado no meio fica com o cru, e os estilos do menu fazem o pedido de novo.
+- **Falha da organização:** o cru fica com o aviso de sempre. No celular o aviso cancela o Enviar pendente; no desktop o cru é
+  enviado, como antes.
+- **Gravação sem corte como um pedaço só:** a regra de corte pede 8 s e uma pausa, então quem dita pouco esperava a subida do
+  arquivo e a organização juntas. Vai inteira mesmo com pouca voz, porque não há outro pedaço com a fala.
+- **Limite no celular:** tecla que o campo nativo ainda não entregou quando a troca chega traz de volta o texto com o cru. Nada do
+  digitado se perde, mas a troca se desfaz e o menu recusa outra versão até a edição ser desfeita.
 
 ## Ditado longo em partes (26/12/2026)
 

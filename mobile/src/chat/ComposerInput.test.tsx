@@ -76,6 +76,24 @@ it('texto programático cresce mesmo sem novo evento de tamanho do campo nativo'
   expect(input.style.height).toBe('40px');
 });
 
+it('marca trechos dentro do mesmo campo, no lugar do valor, e volta ao valor sem remontar', () => {
+  const input = mount('fala digitada');
+  const marks = [{ text: 'fala ', style: { textDecorationLine: 'line-through' as const } }, { text: 'digitada' }];
+  act(() => root.render(createElement(ComposerInput, {
+    value: 'fala digitada', marks, recording: false, rms: { value: 0 } as never, onCancelRecording: () => {},
+  })));
+  // No Android, valor e filhos juntos derrubam o campo.
+  expect(native.input!.value).toBeUndefined();
+  const parts = native.input!.children as { props: TextProps }[];
+  expect(parts.map((part) => part.props.children)).toEqual(['fala ', 'digitada']);
+  expect(parts[0].props.style).toMatchObject({ textDecorationLine: 'line-through' });
+  expect(native.input!.editable).toBe(true);
+  render('fala digitada');
+  expect(native.input!.value).toBe('fala digitada');
+  expect(native.input!.children).toBeUndefined();
+  expect(input.parentElement?.querySelector('textarea')).toBe(input);
+});
+
 it('limita texto longo a 40% da janela, recalcula na rotação e conserva o mesmo campo', () => {
   const input = mount('linha\n'.repeat(30));
   measure(736);

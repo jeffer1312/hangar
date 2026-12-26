@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from './Icon';
 import { superficie } from '../theme/superficie';
 
-export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'error';
+export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'waiting' | 'error';
 
 /** `leading` (uma foto, por exemplo) toma o lugar do ícone. */
 export function Chip({ children, tone = 'neutral', icon, mono, leading }: { children?: string; tone?: Tone; icon?: IconName; mono?: boolean; leading?: ReactNode }) {
@@ -14,6 +14,7 @@ export function Chip({ children, tone = 'neutral', icon, mono, leading }: { chil
     accent: theme.tokens.accent.base,
     success: theme.tokens.status.success,
     warning: theme.tokens.status.warning,
+    waiting: theme.tokens.status.waiting,
     error: theme.tokens.status.error,
   }[tone];
   return (

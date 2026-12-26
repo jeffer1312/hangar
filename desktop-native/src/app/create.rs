@@ -4365,6 +4365,7 @@ impl Hangar {
         if let Some((_, text, message, result)) = first.as_ref()
             && let Some(key) = SessionKey::new(&server, &session) {
             self.drafts.entry(key.clone()).or_insert_with(|| text.clone());
+            if result.is_err() { self.dictation.return_clips(&new_chat_key(), &key, text); }
             if result.is_err() && self.selected_key().as_ref() == Some(&key) && self.composer.read(cx).value().is_empty() {
                 self.composer.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
             }
@@ -4389,9 +4390,13 @@ impl Hangar {
         if current { self.select_on(&target, session, window, cx); }
         // Os anexos ficam na tela de nova conversa; o texto volta ao campo.
         if let Some((text, error)) = unkeyed {
-            if current && self.composer.read(cx).value().is_empty() { self.composer.update(cx, |input, cx| input.set_value(text, window, cx)); }
+            if current && self.composer.read(cx).value().is_empty() {
+                if let Some(key) = self.composer_key() { self.dictation.return_clips(&new_chat_key(), &key, &text); }
+                self.composer.update(cx, |input, cx| input.set_value(text, window, cx));
+            }
             window.push_notification(Notification::warning(tr("first_message_not_sent").replace("{erro}", &error)).autohide(false), cx);
         }
+        self.dictation.forget_sent(&new_chat_key());
         let sent =first.as_ref().is_some_and(|(.., result)| result.is_ok());
         match opening.filter(|_| current) {
             // O envio que falhou volta ao campo pelo rascunho, com o aviso da entrega; a bolha não fica.

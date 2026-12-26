@@ -13,6 +13,8 @@ export const haptic = {
   error: () => ios(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error)),
   // A chamada de voz abre calada: sem isto só a tela diz que conectou, por isso vale também no Android.
   connected: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {}),
+  // Último minuto do ditado: quem fala não está olhando o relógio.
+  attention: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {}),
   // Quem está falando olha para outro lado: a tela sozinha não avisa que a resposta travou.
   stalled: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {}),
 };

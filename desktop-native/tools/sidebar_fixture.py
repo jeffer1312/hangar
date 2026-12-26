@@ -78,6 +78,7 @@ RECENT = [{"project": "p", "session_id": f"recente-{n}", "cwd": "/fixture/loja",
               ("pi", "Organizar as notas da semana", 7)])]
 MACHINES = ("notebook", "casa")
 CONFIG = {"jev_api_key": "", "jev_padrao": False, "notify_finished": False, "notify_dead": False, "finish_min_seconds": 45}
+DICTATION = {"dictation_organization_mode": "external_api", "ditado_estilo": "limpar", "dictation_max_minutes": 10}
 LIVE_STEPS = [(4, "asking"), (9, "base"), (11.5, "finished"), (14, "arrived")]
 EVENTS = [{"kind": "user_msg", "id": "u1", "text": "Compara as três vozes para mim."}, {"kind": "assistant_msg", "id": "a1", "text": "Gerei as três vozes para comparar."}]
 
@@ -143,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/fs/roots": [], "/api/worktrees": {"repos": []}, "/api/cotas": [], "/api/push/settings": {"muted": [], "quiet_hours": None},
             "/api/claude-configs": [{"path": "/fixture/.claude-Pessoal", "label": "Pessoal", "active": True}],
             "/api/providers": {p: {"disponivel": True, "motivo": None} for p in ("claude", "codex", "antigravity")},
-            "/api/config": {"campos": {key: {"valor": value, "definido": bool(value), "origem": "env"} for key, value in CONFIG.items()},
+            "/api/config": {"campos": {key: {"valor": value, "definido": bool(value), "origem": "env"} for key, value in {**CONFIG, **(DICTATION if scene == "dictation" else {})}.items()},
                             "somente_leitura": {"server_id": MACHINES[self.server.away], "terminal_origem_ok": True, "versao": "fixture"},
                             "variaveis_env": []},
         }
@@ -167,6 +168,7 @@ CONFIGS = [
     ("lateral", "base", "sidebar", False, {"options": MIX}),
     ("lateral-esperando", "asking", "sidebar", False, {"options": MIX}),
     ("abas", "base", "tabs", False, None),
+    ("ditado", "dictation", "tabs", False, None),
     ("ao-vivo", "live", "conversations", False, {"options": MIX}),
 ]
 

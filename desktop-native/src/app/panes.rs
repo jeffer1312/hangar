@@ -159,7 +159,7 @@ impl Hangar {
                 side.unwrap_or_else(|| div().into_any_element())
             }
             Area::Top => self.render_topbar(self.panes.top_beside.get(), window, cx),
-            Area::Dictation => self.render_dictation_pill(),
+            Area::Dictation => self.render_dictation_pill(cx),
         }
     }
 

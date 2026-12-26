@@ -154,7 +154,7 @@ export function moreParts(s: AggSession, view: RowViewLayout, theme: Theme, chil
   const at = stateSince(`${s.serverId}::${s.name}`, timedNow);
   if (at !== null && working && shown('working_time')) parts.working_time = { node: <Elapsed at={at} color={muted} style={text} />, join: 'gap' };
   if (at !== null && waiting && !working && shown('waiting')) {
-    parts.waiting = { node: <Elapsed at={at} color={theme.tokens.status.warning} prefix="? " style={text} />, join: 'gap' };
+    parts.waiting = { node: <Elapsed at={at} color={theme.tokens.status.waiting} prefix="? " style={text} />, join: 'gap' };
   }
   if (shown('children') && children > 0) parts.children = small(m.native_row_layout_children_n({ n: children }));
   if (shown('ports') && s.ports?.length) parts.ports = small(s.ports.slice(0, 2).map((p) => `:${p.port}`).join(' '), theme.tokens.accent.base);

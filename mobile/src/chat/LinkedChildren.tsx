@@ -41,7 +41,7 @@ function Subagents({ serverId, name }: { serverId: string; name: string }) {
       <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={14} color={theme.tokens.text.muted} />
       <Icon name="Bot" size={14} color={theme.tokens.text.secondary} />
       <Text style={styles.count}>{title}</Text>
-      {facts ? <Text style={[styles.meta, waiting && { color: theme.tokens.pill.input.fg }]} numberOfLines={1}>{facts}</Text> : null}
+      {facts ? <Text style={[styles.meta, waiting && { color: theme.tokens.status.waiting }]} numberOfLines={1}>{facts}</Text> : null}
     </Pressable>
     {open ? <ScrollView style={styles.subagents} nestedScrollEnabled keyboardShouldPersistTaps="handled">
       {rows(current)}
