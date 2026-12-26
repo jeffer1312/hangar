@@ -232,6 +232,7 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
       }
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
     />
   );

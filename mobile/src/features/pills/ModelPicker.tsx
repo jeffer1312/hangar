@@ -111,7 +111,7 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
           head={searching && openCodeFirst ? undefined : entries} tail={searching && openCodeFirst ? entries : undefined} renderExtra={(entry) => renderEntry({ item: entry })} />
       : entries.length ? <LegendList style={styles.list} contentContainerStyle={styles.listContent} data={entries} keyExtractor={(entry) => entry.key} renderItem={renderEntry}
         extraData={`${selectedKey ?? ''}|${busyKey ?? ''}|${locked}`}
-        estimatedItemSize={54} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" />
+        estimatedItemSize={54} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" />
         : <Empty text={searching ? m.native_ctl_no_results() : tab === PICKER_FAVORITES && !favorites.size ? m.native_picker_no_favorites() : emptyText ?? m.comum_nenhum_modelo()} />;
 
   const body = <>
@@ -122,7 +122,7 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
         autoCorrect={false} autoCapitalize="none" returnKeyType="search" clearButtonMode="while-editing" style={styles.searchInput} />
     </View>
     <View style={styles.main}>
-      {searching ? null : <ScrollView style={styles.rail} contentContainerStyle={styles.railContent} nestedScrollEnabled showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      {searching ? null : <ScrollView style={styles.rail} contentContainerStyle={styles.railContent} nestedScrollEnabled showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         {tabs.map(({ id, blocked }) => {
           const on = id === tab;
           return <View key={id} style={styles.railItem}>
@@ -143,7 +143,7 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
           {onRefresh && !searching && !pane ? <RefreshButton disabled={loading || locked} onPress={onRefresh} /> : null}
         </View>
         <Notice text={notice} />
-        {pane && !searching ? <ScrollView contentContainerStyle={styles.paneContent} nestedScrollEnabled keyboardShouldPersistTaps="handled">{pane}</ScrollView>
+        {pane && !searching ? <ScrollView contentContainerStyle={styles.paneContent} nestedScrollEnabled keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">{pane}</ScrollView>
           : <>{searching ? null : header}
             {error && error !== othersError && (searching || partial) ? <Failure text={error} onRetry={() => onRetry?.()} /> : null}
             {othersError && (searching || tab === PICKER_FAVORITES) ? <Failure text={othersError} onRetry={() => onRetryOthers?.()} /> : null}{list}</>}
@@ -151,7 +151,7 @@ export function ModelPicker({ tabs, tab, onTab, rows, onPick, selectedKey, busyK
     </View>
     {footer && !typing ? <ScrollView style={[styles.footer, !footerScrolls && styles.footerOpen]} contentContainerStyle={styles.footerContent} scrollEnabled={footerScrolls}
       onLayout={(e) => measureFooter({ box: e.nativeEvent.layout.height })} onContentSizeChange={(_w, content) => measureFooter({ content })}
-      nestedScrollEnabled keyboardShouldPersistTaps="handled">
+      nestedScrollEnabled keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
       {offered && chosen ? <OfferRoutes rows={offered} id={chosen.id} locked={locked} onPick={pick} /> : null}{footer}</ScrollView> : null}
   </>;
   return avoidKeyboard ? <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.root}>{body}</KeyboardAvoidingView> : <View style={styles.root}>{body}</View>;

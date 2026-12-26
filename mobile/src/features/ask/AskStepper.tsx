@@ -140,7 +140,7 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
   // Revisão quando step fora das perguntas
   if (step >= questions.length) {
     return (
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         {statusHeader}
         {/* Escolha única avança sozinha ao tocar: sem esta volta, um toque errado na ÚLTIMA
             pergunta (ou na única) só tinha saída pelo cancelar, que descarta tudo. */}
@@ -195,7 +195,7 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
   const directTextOnly = (isCodex || isAntigravity) && q.options.length === 0;
 
   return (
-    <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+    <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
       {statusHeader}
       <View style={styles.stepNav}>
         {step > 0 ? (

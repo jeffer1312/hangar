@@ -249,6 +249,7 @@ function VaultSheetBody({
         <ScrollView
           accessibilityLabel={m.vault_app_request_title()}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           contentContainerStyle={[styles.sheetContent, { paddingBottom: insets.bottom + theme.base.space[6] }]}
         >
           <View style={styles.topBar}>

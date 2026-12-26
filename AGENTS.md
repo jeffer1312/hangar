@@ -5,7 +5,7 @@ sessions run in `tmux`; Claude and Codex can instead run as Hangar-managed headl
 Single-user, LAN/VPN-only by design. Server: Rust `hangar-server` (`crates/`); `backend/` keeps only test
 fixtures (`backend/tests/fixtures/`) and `peers.json.example`; no Python runs in the server. Clients: Rust desktop (`desktop-native/`) and Expo phone app (`mobile/`); there is no web screen.
 
-- **Architecture + full API table + run guide:** [`README.md`](README.md).
+- **Architecture + run guide:** [`README.md`](README.md). **Server routes:** [`docs/server-api.md`](docs/server-api.md).
 - **End-user / setup guide** (pairing, Tailscale, every feature): [`docs/USAGE.md`](docs/USAGE.md).
 - Other docs in `docs/`: design brief, onboarding/network, polish backlog, tmux setup, future features.
 

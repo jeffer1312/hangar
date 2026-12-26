@@ -123,7 +123,7 @@ export function EngineEditor({ keep, server, name, engine, names, onSaved, onClo
   if (closed.current) return null;
   return (
     <Sheet open sizes={['large']} scrollable dismissible={!busy} onDismiss={close}>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
+      <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.body}>
         <PageHeader title={name ? m.mobile_accounts_engine_edit() : m.mobile_accounts_engine_new()} subtitle={server.label}
           actions={[{ label: m.comum_cancelar(), disabled: busy, onPress: close }]} />
         {!name ? <View style={styles.actions}>
