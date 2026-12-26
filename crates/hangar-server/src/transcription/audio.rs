@@ -1,7 +1,59 @@
 use super::{cloud::{self, AttemptFailure}, model::ProviderConfig, process::{self, ManagedChild}};
+use crate::dictation::timing::wav_chunks;
 use bytes::Bytes;
+use std::ops::Range;
 
 const MAX_AUDIO: u64 = 100 * 1024 * 1024;
+/// OpenAI, Groq e OpenRouter recusam arquivo acima de 25 MB; a folga cobre o resto do formulário.
+pub(crate) const CLOUD_PART_MAX: usize = 20 * 1024 * 1024;
+const WAV_HEADER: usize = 44;
+
+/// O formato e onde ficam as amostras, só para WAV PCM de 16 bits.
+fn pcm16(content: &[u8]) -> Option<([u8; 16], Range<usize>)> {
+    let (fmt, data) = wav_chunks(content)?;
+    let fmt: [u8; 16] = content[fmt].get(..16)?.try_into().ok()?;
+    (fmt[..2] == [1, 0] && fmt[2..4] != [0, 0] && fmt[14..] == [16, 0]).then_some((fmt, data))
+}
+
+fn loudness(samples: &[u8]) -> u64 {
+    samples.chunks_exact(2).map(|s| u64::from(i16::from_le_bytes([s[0], s[1]]).unsigned_abs())).sum()
+}
+
+fn wav_part(fmt: &[u8; 16], samples: &[u8]) -> Bytes {
+    let mut part = Vec::with_capacity(WAV_HEADER + samples.len());
+    part.extend_from_slice(b"RIFF");
+    part.extend_from_slice(&((WAV_HEADER - 8 + samples.len()) as u32).to_le_bytes());
+    part.extend_from_slice(b"WAVEfmt ");
+    part.extend_from_slice(&16u32.to_le_bytes());
+    part.extend_from_slice(fmt);
+    part.extend_from_slice(b"data");
+    part.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+    part.extend_from_slice(samples);
+    part.into()
+}
+
+/// WAV PCM acima de `max` sai em partes de tamanho parecido, na ordem, cada corte no trecho mais silencioso em volta
+/// do ponto ideal, para não partir palavra. O que cabe, ou não é WAV PCM, sai como entrou.
+pub(crate) fn split_wav(content: Bytes, max: usize) -> Vec<Bytes> {
+    if content.len() <= max { return vec![content]; }
+    let Some((fmt, data)) = pcm16(&content) else { return vec![content] };
+    let samples = &content[data];
+    let block = 2 * usize::from(u16::from_le_bytes([fmt[2], fmt[3]]));
+    let rate = u32::from_le_bytes([fmt[8], fmt[9], fmt[10], fmt[11]]) as usize;
+    // Procura em 10 s, em quadros de 200 ms.
+    let window = rate.saturating_mul(10).min(max / 4);
+    let frame = ((rate / 5).min(window) / block * block).max(block);
+    let count = samples.len().div_ceil(max - window - WAV_HEADER).max(1);
+    let mut cuts = vec![0];
+    for k in 1..count {
+        let from = (samples.len() / count * k).saturating_sub(window / 2) / block * block;
+        let quietest = samples[from..(from + window).min(samples.len())].chunks_exact(frame).enumerate()
+            .min_by_key(|(_, samples)| loudness(samples)).map_or(0, |(i, _)| i);
+        cuts.push(from + quietest * frame + frame / 2 / block * block);
+    }
+    cuts.push(samples.len());
+    cuts.windows(2).map(|cut| wav_part(&fmt, &samples[cut[0]..cut[1]])).collect()
+}
 
 fn pcm_wav(content: &[u8]) -> bool {
     content.len() >= 44 && &content[..4] == b"RIFF" && &content[8..16] == b"WAVEfmt "

@@ -1,5 +1,5 @@
-use super::model::{ProviderConfig, TranscriptionError};
-use futures_util::StreamExt;
+use super::{audio, model::{ProviderConfig, TranscriptionError}};
+use futures_util::{StreamExt, future::try_join_all};
 use reqwest::multipart::{Form, Part};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -61,7 +61,12 @@ pub(crate) async fn transcribe(
         let base = if provider.base_url.trim().is_empty() { OPENAI_BASE } else { provider.base_url.trim() };
         format!("{}/audio/transcriptions", base.trim_end_matches('/'))
     };
-    transcribe_to(client, provider, &url, content, name, vocabulary, timeout).await
+    // O ElevenLabs aceita arquivo de gigabytes.
+    let parts = if provider.kind == "elevenlabs" { vec![content] } else { audio::split_wav(content, audio::CLOUD_PART_MAX) };
+    // Juntas, as partes dividem o prazo do serviço; a primeira que falha derruba o pedido com a causa dela.
+    let texts = try_join_all(parts.into_iter()
+        .map(|part| transcribe_to(client, provider, &url, part, name, vocabulary, timeout))).await?;
+    Ok(texts.join(" "))
 }
 
 fn retry_after(value: Option<&str>) -> Option<f64> {
