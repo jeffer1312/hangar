@@ -417,10 +417,14 @@ mod tests {
         );
         // Só a pasta existir (sem `.socket.sock` atendendo) não basta.
         assert!(!cached_display_alive(&env));
-        let hypr_sock = std::os::unix::net::UnixListener::bind(hypr_dir.join(".socket.sock")).unwrap();
+        let path = hypr_dir.join(".socket.sock");
+        let _live = std::os::unix::net::UnixListener::bind(&path).unwrap();
         assert!(cached_display_alive(&env));
-        drop(hypr_sock);
-        // Arquivo de socket órfão na pasta antiga após reinício do compositor também invalida o cache.
+        // Arquivo de socket órfão na pasta antiga após reinício do compositor também invalida o cache. Preso ao caminho sem
+        // escutar: fechar o de cima não bastaria, porque um processo que outro teste está abrindo o segura até o exec.
+        std::fs::remove_file(&path).unwrap();
+        let orphan = tokio::net::UnixSocket::new_stream().unwrap();
+        orphan.bind(&path).unwrap();
         assert!(!cached_display_alive(&env));
     }
 }
