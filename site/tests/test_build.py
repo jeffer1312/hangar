@@ -1,3 +1,4 @@
+import json
 import pathlib
 import re
 import subprocess
@@ -62,11 +63,34 @@ class BuildTest(unittest.TestCase):
             html = page.read_text(encoding="utf-8")
             self.assertIn('hreflang="pt-BR" href="https://hangar.dev.br/"', html)
             self.assertIn('hreflang="en" href="https://hangar.dev.br/en/"', html)
+            self.assertIn('hreflang="x-default" href="https://hangar.dev.br/en/"', html)
+
+    def test_share_url_matches_the_canonical(self):
+        for page in sorted(self.out.rglob("*.html")):
+            html = page.read_text(encoding="utf-8")
+            if 'name="robots" content="noindex"' in html:
+                continue
+            canonical = re.search(r'<link rel="canonical" href="([^"]+)"', html)
+            shared = re.search(r'<meta property="og:url" content="([^"]+)"', html)
+            self.assertTrue(canonical and shared, page)
+            self.assertEqual(canonical[1], shared[1], page)
+
+    def test_structured_data_describes_a_free_app(self):
+        for page in (self.out / "index.html", self.out / "en/index.html"):
+            raw = re.search(r'<script type="application/ld\+json">(.*?)</script>', page.read_text(encoding="utf-8"), re.S)[1]
+            graph = {item["@type"]: item for item in json.loads(raw)["@graph"]}
+            self.assertEqual(graph["WebSite"]["name"], "Hangar")
+            self.assertEqual(graph["SoftwareApplication"]["offers"]["price"], "0")
+            self.assertEqual(len(graph["SoftwareApplication"]["sameAs"]), 3)
 
     def test_same_structure_in_both_languages(self):
         def tags(p):
-            return re.findall(r"<(section|article|video|button|a)\b", p.read_text(encoding="utf-8"))
-        self.assertEqual(tags(self.out / "index.html"), tags(self.out / "en/index.html"))
+            return re.findall(r"<(section|article|video|button|a)\b", p)
+        gratis = '<a href="/gratis">'
+        pt, en = ((self.out / p).read_text(encoding="utf-8") for p in ("index.html", "en/index.html"))
+        self.assertEqual(pt.count(gratis), 1)
+        self.assertNotIn(gratis, en)
+        self.assertEqual(tags(pt.replace(gratis, "")), tags(en))
 
     def test_every_string_has_both_languages(self):
         for key, pair in strings.T.items():

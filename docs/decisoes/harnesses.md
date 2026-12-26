@@ -172,9 +172,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   avisos no celular; antes do primeiro retrato não grava, porque "parado" avisaria um fim que não houve.
   O id da mensagem sai do id da linha da fila, então repetir o envio devolve a mesma mensagem, e o recibo confere o id,
   não o texto.
-  Permissão é regra da conversa (`modes.rs`) e vale para os subagentes: sem escolha ficam as regras do próprio
-  OpenCode; o modo gravado volta a valer se alguém mudar a regra por fora, e a conversa retomada sem modo perde a regra da
-  sessão que fechou. Nenhuma mensagem sai com a troca de modo pendente nem depois de uma que falhou: a conversa é relida
+  Permissão é regra da conversa (`modes.rs`) e vale para os subagentes: a conversa nova sem escolha nem padrão salvo abre no
+  modo do Claude da máquina, como o Antigravity (`antigravity_default`: ausente é bypass; `default`, `auto`, `dontAsk` ou leitura
+  que falha deixam as regras do próprio OpenCode), e a tela o mostra pelo `account_permission`. O modo se decide na abertura:
+  sidecar que já existe sem modo e conversa retomada sem escolha ficam nas regras do OpenCode, e a mudança de máquina de uma
+  dessas abre em `manual`. A filha segue o modo da criadora (auto e não perguntar viram `manual`; criadora sem modo conhecido deixa
+  as regras do OpenCode), e o padrão salvo do dono vale também para o convidado. O modo gravado volta a valer se alguém mudar a regra por fora, e a conversa retomada sem modo perde a regra da
+  sessão que fechou. Em bypass, o motor responde sozinho só ao consentimento único da busca na internet (`web_search_consent`),
+  com `allow`; outro formulário, ou resposta que falha, vira cartão. Ver
+  [OpenCode abre em bypass](#opencode-abre-em-bypass-26122026). Nenhuma mensagem sai com a troca de modo pendente nem depois de uma que falhou: a conversa é relida
   antes. O modelo escolhido ao retomar segura as mensagens do mesmo jeito, até o OpenCode aceitar ou recusar. Regra recusada
   outra vez continua segurando, com o motivo na tela. Chat que parou de acompanhar a conversa vai ao diário, não à tela.
   Os modos que perguntam cobrem também as ferramentas de servidor MCP (`*_*`), que o OpenCode libera; o que a
@@ -875,6 +881,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   motivo vai no `state` (`recarregar_motivo`: a marca do `mcpServers` + `settings.json` gravada
   na subida mudou — nunca mtime do `.claude.json`, que o Claude Code reescreve a toda hora) e a
   tela só oferece o botão com motivo; no menu ele fica sempre.
+- **A marca de recarga só relê os arquivos quando a versão de um deles muda.** `config_stamp` guarda a última marca por
+  par `.claude.json` + `settings.json`, para todas as sessões. Data com 2 s ou menos na hora da leitura não vale para a
+  próxima consulta, e arquivo novo que entrar na marca entra também na versão. Ver
+  [marca de recarga sem reler](#marca-de-recarga-sem-reler-os-arquivos-26122026).
 - **A conta padrão do Claude sobe sem `CLAUDE_CONFIG_DIR`, com e sem terminal.** Com a variável o
   CLI lê `~/.claude/.claude.json`, sem o MCP `hangar`. Uma regra só,
   `terminal::config_dir_to_export`, decide a variável, o arquivo da pré-confiança e o da marca de
@@ -1694,6 +1704,41 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   só sai no `clean` e no `user_no_memory`. Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
   desliga a memória. Sem `env_left_on` nem conferência das instruções: o ambiente do usuário carrega as dele.
 
+## Marca de recarga sem reler os arquivos (26/12/2026)
+
+Cada sessão Claude sem terminal confere a marca de recarga a cada 10 s, e a conta lia e interpretava o `.claude.json` inteiro
+(503 KB) e o `settings.json` (15 KB) toda vez. Com cerca de 6 sessões, o servidor gastava de 0,20 a 0,34 s de CPU a cada
+10 s, perto de 2,5% de um núcleo; em proporção, 50 sessões gastariam uns 20%.
+
+Agora a marca fica guardada por par de arquivos, com a versão de cada um: data, tamanho e, no Unix, volume e inode; fora
+dele, a data de criação. Sessões da mesma conta que perguntam juntas esperam uma leitura só, salvo com arquivo gravado há 2 s
+ou menos: ali nada se guarda, e cada uma lê sem esperar as outras. Contas diferentes não se esperam.
+
+- **A data recente se julga na hora de guardar, não na de consultar.** A consulta seguinte vem 10 s depois,
+  quando qualquer data já passou dos 2 s: a leitura feita entre duas gravações do mesmo instante e do mesmo tamanho pareceria
+  assentada e ficaria presa.
+- **O arquivo é aberto a cada consulta.** Olhar só os metadados esconderia o que perdeu a permissão de leitura.
+- **Quanto o arquivo muda.** Em 150 s de observação de quatro contas desta máquina, só o `.claude.json` da conta em uso mudou, 3 vezes;
+  nenhum `settings.json` mudou. Cada mudança custa uma leitura por conta, ou uma por sessão que
+  perguntar nos 2 s seguintes, e a marca só muda se o `mcpServers` mudar.
+- **O que passa.** Arquivo trocado por outro do mesmo tamanho com a data copiada do anterior: no Unix, só se gravado no
+  lugar; fora dele, também na troca que herdar a data de criação. O botão Recarregar não apareceria; o do menu continua.
+
+Medido com o `hangar-session-base` em release, arquivos inventados do mesmo tamanho, 10 rajadas por rodada, mediana de 14
+rodadas em duas execuções alternadas. A CPU vem em degraus de 10 ms e inclui a leitura da primeira rajada. As marcas saíram
+idênticas nos dois códigos.
+
+| Cenário | Sessões | CPU antes | CPU depois | Tempo de parede antes | Tempo de parede depois |
+|---|---:|---:|---:|---:|---:|
+| Nada muda | 6 | 2.260 ms | 10 ms | 561 ms | 31 ms |
+| Nada muda | 50 | 88.740 ms | 50 ms | 6.351 ms | 76 ms |
+| `.claude.json` regravado a cada 5 rajadas | 6 | 2.310 ms | 30 ms | 580 ms | 44 ms |
+| `.claude.json` regravado a cada 5 rajadas | 50 | 90.890 ms | 50 ms | 6.423 ms | 31 ms |
+| Regravado logo antes de cada rajada | 50 | 89.320 ms | 89.700 ms | 6.535 ms | 6.544 ms |
+
+Antes, o custo crescia mais que o número de sessões: uma só gastava 70 ms nas 10 rajadas. O ganho no servidor em uso não foi
+medido.
+
 ## OpenCode com chat e terminal (23/12/2026)
 
 Medido no OpenCode 2.6.7, instalado numa pasta à parte com HOME próprio e um provedor de modelo falso, e comparado com a
@@ -1723,6 +1768,25 @@ banco dele.
   a máquina; a conversa volta no chat.
 - **Sem prova:** Windows e macOS, e o caminho inteiro com o servidor do Hangar no ar. As provas acima são da API, com o
   provedor falso.
+
+## OpenCode abre em bypass (26/12/2026)
+
+- **O motivo:** sem escolha, o sidecar gravava `permission_mode` nulo e a conversa perguntava, enquanto Claude, Codex e
+  Antigravity abertos do mesmo jeito não perguntavam. O dono pediu o mesmo comportamento do Antigravity.
+- **Um lugar só decide:** `resolve_open`, por onde passam a rota de criação, `hangar-send --new`, a tarefa agendada e o bastão.
+  A tarefa já agendada sem modo passa a abrir em bypass na próxima execução. A troca de agente leva o modo da origem, e a restauração lê o
+  spec gravado: nenhuma das duas consulta o padrão. Com `inherit: true`, o padrão salvo do OpenCode passou a cobrir a falta do modo da
+  criadora; antes era ignorado.
+- **Nunca mais solto que a origem:** a filha segue o modo da criadora, senão uma sessão que pergunta abriria uma que não pergunta. A
+  mudança de máquina sem modo gravado abre em `manual` em quem recebe, porque a origem pode ser de versão anterior.
+- **Convidado:** o marcado para pedir aprovação continua em `manual`; o outro abre como o dono, inclusive no padrão que ele salvou.
+- **O consentimento da busca** não é permissão, é formulário, e a regra `* allow` não o cobre: na primeira busca da máquina o
+  OpenCode espera até 1 minuto e, sem resposta, devolve "Web search cancelled" ao modelo. Formato lido no
+  código embutido no binário 2.6.7 (`opencode.tool.websearch`): `metadata.kind` = `websearch.provider`, um campo `choice` com
+  `allow`, `choose` e `disable`. `allow` grava `websearch:provider` = `"random"` na tabela `kv`, valor conferido no banco local, e a
+  pergunta não volta em nenhuma conversa. O formulário seguinte a `choose` tem o mesmo `kind` e o campo `provider`: esse fica com a pessoa.
+- **Sem prova:** nada foi rodado com o OpenCode no ar, e o formato não foi conferido nas versões anteriores à
+  2.6.7; formato diferente cai no cartão de sempre.
 
 ## Provedores do OpenCode em Contas (24/12/2026)
 

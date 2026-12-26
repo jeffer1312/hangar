@@ -5,10 +5,12 @@
   </picture>
 </p>
 
+<h1 align="center">Hangar: run Claude Code, Codex and other coding agents from your desktop and phone</h1>
+
 <p align="center">
   <b>All your coding agents in one hangar.</b><br />
-  Claude Code, Codex, Pi, omp, Kimi Code and OpenCode in one native window and on your phone.<br />
-  The agents keep running on your machines; Hangar is the control tower.
+  Control Claude Code, Codex, Antigravity, Pi, omp, Kimi Code and OpenCode in one native window and on your phone.<br />
+  The agents keep running on your machines; Hangar is the control tower. Free, open source and self-hosted.
 </p>
 
 <p align="center">

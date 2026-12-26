@@ -580,8 +580,13 @@ pub fn spawn(st: Arc<MemoryState>) -> tokio::task::JoinHandle<()> {
             {
                 tracing::debug!(?error, "Permissões antigas da busca ainda não apagadas");
             }
+            let projects = granted(&st, &config);
+            // Sem chave nenhum lote sai: montá-lo releria as notas de todos os projetos para jogar fora.
+            if projects.is_empty() || !available(&st).await {
+                continue;
+            }
             let mut next = HashSet::new();
-            for (id, grant) in granted(&st, &config) {
+            for (id, grant) in projects {
                 if only.as_ref().is_some_and(|ids| !ids.contains(&id)) {
                     continue;
                 }

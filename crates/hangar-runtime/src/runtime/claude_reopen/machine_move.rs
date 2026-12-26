@@ -20,9 +20,7 @@ impl RuntimeRegistry {
             if sid.is_empty() || !target.transcript.is_file() {
                 return Err(refused("lifecycle_conversation", "a conversa ainda não foi identificada"));
             }
-            let spec = crate::session_open::record::read(&self.codex_environment().home, &open.key)
-                .map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))?
-                .filter(|spec| spec.name == name)
+            let spec = transfer::recorded_spec(&self.codex_environment().home, &open.key, name)?
                 .ok_or_else(|| refused("session_spec_read", "a sessão não tem registro"))?;
             Ok(Current { spec, sid, generation: open.generation,
                 life: Life::Kimi { transcript: target.transcript.clone(), root: target.agent_pid }, previous_non_plan: None, settings: None })
