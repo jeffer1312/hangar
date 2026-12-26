@@ -18,7 +18,8 @@ import type { HomeScreen } from '../../stores/aparencia';
 import { AttachSheet } from '../../ui/AttachSheet';
 import { usePressScale } from '../../ui/pressScale';
 import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill';
-import { withoutUpload } from '../../stores/drafts';
+import { joinDrafts, withoutUpload } from '../../stores/drafts';
+import { clearShared, NEW_CONVERSATION, useSharedIntake } from '../../stores/sharedIntake';
 import { isDemoServer } from '../../net/demo';
 import {
   AttachmentStrip, createAttachmentSlot, dropCopy, updateSlot, useComposerAttachments, type AttachmentSlot,
@@ -240,6 +241,15 @@ export function NewConversation({
     }
     setRestored(true);
   }, [serverId]);
+
+  // O que veio do Compartilhar com "Nova conversa": só a da tela inicial recolhe, depois da tentativa guardada.
+  const shared = useSharedIntake((s) => (home ? s.waiting[NEW_CONVERSATION] : undefined));
+  useEffect(() => {
+    if (!shared || !restored) return;
+    clearShared(NEW_CONVERSATION);
+    if (shared.files.length) updateSlot(slot, { attachments: [...slot.attachments, ...shared.files] });
+    if (shared.text) setText((current) => joinDrafts(current, shared.text));
+  }, [shared, restored, slot]);
 
   // A cópia do anexo é da tentativa enquanto ela existir; só a de ninguém pode ser apagada.
   const heldByAttempt = (uri: string) => {
