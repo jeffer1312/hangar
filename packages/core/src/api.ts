@@ -1053,7 +1053,7 @@ export async function transcribePiece(
     body: wav,
     signal: comTeto(signal, PIECE_TIMEOUT_MS),
   }, s);
-  if (!res.ok) throw Object.assign(new Error(`${res.status}: ${await errorDetail(res)}`), { status: res.status });
+  if (!res.ok) throw await failureWithCode(res);
   const body = await res.json() as { text: string; provider?: string; aviso?: string | null };
   return { raw: body.text, provider: body.provider, aviso: body.aviso ?? null };
 }

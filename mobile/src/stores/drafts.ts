@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { appendDictation, editDictationSegments, removeDictationText, replaceDictationText, shiftDictationSegment, type DictationSegment } from '@hangar/core/src/dictationSegments';
 import { prefs } from './prefs';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -26,6 +27,13 @@ const legacyAttachment = (raw: unknown) => {
   return { ...rest, attachments: attachment ? [attachment] : [] };
 };
 
+const textSpan = { start: z.number().int().nonnegative(), end: z.number().int().nonnegative() };
+
+const spansSchema = z.object({
+  text: z.string(),
+  list: z.array(z.object({ ...textSpan, id: z.string().min(1), typed: z.array(z.object(textSpan)), joined: z.boolean() })),
+});
+
 const draftSchema = z.preprocess(legacyAttachment, z.object({
   version: z.literal(1),
   text: z.string(),
@@ -35,6 +43,16 @@ const draftSchema = z.preprocess(legacyAttachment, z.object({
   life: z.string().min(1).optional(),
   dictationId: z.string().min(1).optional(),
   recordings: z.array(z.object({ id: z.string().min(1), serverPath: z.string().min(1) })).optional(),
+  // Que parte do campo veio de cada ditado. `text` é o campo a que as posições se referem: gravado por quem só troca o
+  // texto, o rascunho deixa de localizar os trechos em vez de apontar para o lugar errado.
+  spans: spansSchema.optional(),
+  // O resto do que a linha de áudios mostra de cada ditado; `versions` guarda o texto por versão, e `applied` é a do campo.
+  dictations: z.array(z.object({
+    id: z.string().min(1), number: z.number().int().positive(), durationMs: z.number().nonnegative().optional(),
+    raw: z.string(), applied: z.string(), versions: z.record(z.string(), z.string()),
+    // Por que a organização deste ditado falhou, com o cru já no campo.
+    issue: z.string().optional(),
+  })).optional(),
   attachments: z.array(attachmentSchema),
   submission: z.object({
     text: z.string(),
@@ -46,10 +64,12 @@ const draftSchema = z.preprocess(legacyAttachment, z.object({
     seenIds: z.array(z.string()).optional(),
     // seenIds cobre tudo o que a conversa tinha (histórico carregado, nenhum igual a caminho): fala sem horário confirma.
     untimed: z.boolean().optional(),
-    // Áudios que saíram do campo com este envio: a falha os devolve, a confirmação os tira de novo.
+    // Áudios que saíram do campo com este envio, inclusive o que ainda subia: a falha os devolve, a confirmação os tira de novo.
     recordingIds: z.array(z.string()).optional(),
     // Texto que saiu do campo: sem citações nem anexos, é ele que a falha devolve ao campo.
     typed: z.string().optional(),
+    // Trechos dos ditados em `typed`: com o campo já mexido, é o Recuperar que os devolve.
+    spans: spansSchema.optional(),
   }).nullable(),
 }));
 
@@ -68,6 +88,7 @@ const dictationSchema = z.object({
   before: z.string(),
   motivo: z.enum(['silencio', 'botao', 'teto', 'escondeu']),
   estilo: z.string().optional(),
+  durationMs: z.number().nonnegative().optional(),
   status: z.enum(['pending', 'ready', 'failed', 'applied']),
   text: z.string(),
   raw: z.string(),
@@ -110,15 +131,91 @@ export const readDraft = (serverId: string, name: string) => readAt(keyOf(server
 export const writeDraft = (serverId: string, name: string, value: ConversationDraft) => writeAt(keyOf(serverId, name), value);
 export const clearDraft = (serverId: string, name: string) => clearAt(keyOf(serverId, name));
 
-export function removeDraftRecording(serverId: string, name: string, id: string): ConversationDraft | null {
+const NO_SEGMENTS: DictationSegment[] = [];
+/** Os trechos dos ditados no texto deste rascunho; vazio quando não dá para localizá-los com certeza. */
+export const segmentsOf = (draft: Pick<ConversationDraft, 'text' | 'spans'> | null | undefined): DictationSegment[] =>
+  (draft?.spans && draft.spans.text === draft.text ? draft.spans.list : NO_SEGMENTS);
+export const spansFor = (text: string, list: DictationSegment[]): Pick<ConversationDraft, 'spans'> => ({ spans: list.length ? { text, list } : undefined });
+
+/** O trecho deste ditado e o que se sabe dele, se ninguém mexeu nele. */
+export function intactDictation(draft: ConversationDraft | null, id: string) {
+  const segment = segmentsOf(draft).find((s) => s.id === id);
+  const info = draft?.dictations?.find((d) => d.id === id);
+  return segment && info && !segment.typed.length && draft!.text.slice(segment.start, segment.end) === info.versions[info.applied]
+    ? { segment, info } : null;
+}
+
+/** Põe outra versão do ditado no lugar da atual. Com o trecho editado o campo fica como está, e a versão só entra no menu. */
+export function withDictationVersion(draft: ConversationDraft, id: string, applied: string, text: string, issue?: string): ConversationDraft {
+  const intact = intactDictation(draft, id);
+  const field = intact && replaceDictationText(draft.text, segmentsOf(draft), id, text);
+  return { ...draft, ...(field ? { text: field.text, ...spansFor(field.text, field.segments) } : {}),
+    dictations: draft.dictations?.map((d) => (d.id === id
+      ? { ...d, ...(field ? { applied } : {}), versions: { ...d.versions, [applied]: text }, issue: issue || undefined } : d)) };
+}
+
+/** O mesmo ponto do texto depois de o cru dar lugar ao organizado; dentro do trecho trocado, o fim dele. */
+export function placeAfterSwap(at: number, before: ConversationDraft, after: ConversationDraft): number {
+  const old = segmentsOf(before).filter((s) => s.start < at).pop();
+  const now = old && segmentsOf(after).find((s) => s.id === old.id);
+  if (!now) return at;
+  if (at >= old.end) return now.end + at - old.end;
+  return before.text.slice(old.start, old.end) === after.text.slice(now.start, now.end) ? now.start + at - old.start : now.end;
+}
+
+type Dictated = Pick<ConversationDraft, 'recordings' | 'dictations'>;
+/** Número do ditado na mensagem; rascunho de antes dele conta pela ordem dos áudios. */
+export const dictationNumber = (draft: Dictated, id: string): number =>
+  draft.dictations?.find((d) => d.id === id)?.number ?? (draft.recordings ?? []).findIndex((r) => r.id === id) + 1;
+const lastNumber = (draft: Dictated): number =>
+  Math.max(0, ...(draft.dictations ?? []).map((d) => d.number), ...(draft.recordings ?? []).map((r) => dictationNumber(draft, r.id)));
+
+/** Dois rascunhos viram um: os ditados do segundo continuam a numeração do primeiro. */
+export const mergeDictations = (a: Dictated, b: Dictated): ConversationDraft['dictations'] => {
+  const added = (b.dictations ?? []).filter((d) => !a.dictations?.some((existing) => existing.id === d.id));
+  return a.dictations || added.length ? [...(a.dictations ?? []), ...added.map((d) => ({ ...d, number: d.number + lastNumber(a) }))] : undefined;
+};
+
+/** Trechos do texto que junta `a` e, no fim, `b`. */
+export function joinedSegments(a: ConversationDraft | null, b: Pick<ConversationDraft, 'text' | 'spans'>, joined: string): DictationSegment[] {
+  const at = joined.length - b.text.length;
+  return [...editDictationSegments(a?.text ?? '', joined, segmentsOf(a)),
+    ...(joined.endsWith(b.text) ? segmentsOf(b).map((segment) => shiftDictationSegment(segment, at)) : [])];
+}
+
+/** Trechos do campo depois de o Recuperar juntar a ele o texto do envio; ditado já tirado ou ainda no campo não volta. */
+export function recoveredSegments(latest: ConversationDraft, sent: string, joined: string): DictationSegment[] {
+  const here = segmentsOf(latest);
+  const list = segmentsOf({ text: sent, spans: latest.submission?.spans }).filter((segment) =>
+    latest.dictations?.some((d) => d.id === segment.id) && !here.some((s) => s.id === segment.id));
+  return joinedSegments(latest, { text: sent, ...spansFor(sent, list) }, joined);
+}
+
+/** `withText`: sai também do campo o que veio da fala; sem ele, o texto fica como digitado. */
+export function removeDraftRecording(serverId: string, name: string, id: string, withText = false): ConversationDraft | null {
   const latest = readDraft(serverId, name);
   if (!latest) return null;
-  const next = { ...latest, recordings: latest.recordings?.filter((recording) => recording.id !== id) };
+  const segments = segmentsOf(latest);
+  const field = withText ? removeDictationText(latest.text, segments, id)
+    : { text: latest.text, segments: segments.filter((segment) => segment.id !== id) };
+  const next: ConversationDraft = { ...latest, text: field.text, ...spansFor(field.text, field.segments),
+    ...(field.text !== latest.text ? { revision: latest.revision + 1 } : {}),
+    recordings: latest.recordings?.filter((recording) => recording.id !== id),
+    dictations: latest.dictations?.filter((d) => d.id !== id) };
   // Vazio some, como no Composer: guardado, viraria rascunho a recuperar na sessão recriada.
   if (!next.text && !next.attachments.length && !next.recordings?.length && !next.submission) {
     clearDraft(serverId, name);
     return null;
   }
+  writeDraft(serverId, name, next);
+  return next;
+}
+
+/** Desfaz a retirada: texto, trechos e áudios voltam; anexo ou envio de depois dela fica como está. */
+export function restoreDraftRecording(serverId: string, name: string, before: ConversationDraft): ConversationDraft {
+  const latest = readDraft(serverId, name) ?? { ...before, attachments: [] };
+  const next: ConversationDraft = { ...latest, text: before.text, spans: before.spans, dictations: before.dictations,
+    revision: Math.max(latest.revision, before.revision) + 1, recordings: mergeRecordings(before.recordings, latest.recordings) };
   writeDraft(serverId, name, next);
   return next;
 }
@@ -152,8 +249,9 @@ export function keepRecoverable(serverId: string, name: string, old: Conversatio
   // Sem transcript, duas sessões podem ter a mesma revisão: só a vida separa o pendente desta do da outra.
   if (pending && pending.transcript === old.transcript && pending.revision === old.revision
     && (old.transcript !== null || sameLifeOwner(pending.life, old.life))) return pending;
-  const value = pending ? { ...old, text: joinDrafts(pending.text, old.text), attachments: mergeAttachments(pending.attachments, old.attachments),
-    recordings: mergeRecordings(pending.recordings, old.recordings) } : old;
+  const text = pending ? joinDrafts(pending.text, old.text) : old.text;
+  const value = pending ? { ...old, text, ...spansFor(text, joinedSegments(pending, old, text)), dictations: mergeDictations(pending, old),
+    attachments: mergeAttachments(pending.attachments, old.attachments), recordings: mergeRecordings(pending.recordings, old.recordings) } : old;
   writeRecoverableDraft(serverId, name, value);
   return value;
 }
@@ -198,6 +296,45 @@ export function setDictationInFlight(serverId: string, name: string, id: string,
   const key = `${dictationKeyOf(serverId, name)}#${id}`;
   if (on) inFlight.add(key);
   else inFlight.delete(key);
+}
+
+// Áudio inteiro do ditado em pedaços ainda subindo, já com o texto pronto: até o fim, a cópia local é a única.
+const audioSaving = new Set<string>();
+export function setDictationAudioSaving(id: string, on: boolean): void {
+  if (on) audioSaving.add(id);
+  else audioSaving.delete(id);
+}
+export const dictationAudioSaving = (id: string): boolean => audioSaving.has(id);
+
+// Cru já entregue, com a organização ainda no ar. Só em memória: app encerrado no meio fica com o cru.
+const organizing = new Set<string>();
+export function setDictationOrganizing(id: string, on: boolean): void {
+  if (on) organizing.add(id);
+  else organizing.delete(id);
+}
+export const dictationOrganizing = (id: string): boolean => organizing.has(id);
+/** Ditados do campo cujo cru ainda vai ser trocado: trecho editado não troca, então não há o que esperar dele. */
+export const organizingDictations = (draft: ConversationDraft | null): string[] =>
+  (draft?.dictations ?? []).filter((d) => organizing.has(d.id) && intactDictation(draft, d.id)).map((d) => d.id);
+
+// O rascunho só guarda o último ditado inserido: com outro por cima, o áudio do anterior ainda acha o caminho até ele.
+const followedBy = new Map<string, string>();
+function insertedIn(draft: ConversationDraft | null, id: string): boolean {
+  for (let current: string | undefined = id; current; current = followedBy.get(current)) {
+    if (draft?.dictationId === current) return true;
+  }
+  return false;
+}
+
+// Áudio que acabou de subir com a mensagem dele ainda saindo: só a falha do envio o devolve, junto com o texto.
+const arrivedWhileSending = new Map<string, string>();
+/** Tira da espera os áudios dos ditados deste envio, que acabou. */
+export function takeArrivedAudio(dictations: ConversationDraft['dictations'] = []): NonNullable<ConversationDraft['recordings']> {
+  return dictations.flatMap(({ id }) => {
+    const serverPath = arrivedWhileSending.get(id);
+    arrivedWhileSending.delete(id);
+    return serverPath ? [{ id, serverPath }] : [];
+  });
 }
 
 export function readDictation(serverId: string, name: string): DictationDraft | null {
@@ -248,7 +385,12 @@ export function attachDictationPath(serverId: string, name: string, id: string, 
     return true;
   }
   const latest = readDraft(serverId, name);
-  if (!latest || latest.dictationId !== id || latest.submission) return false;
+  if (!latest) return false;
+  // Na lista do rascunho, o ditado está no campo, mesmo com um envio anterior que falhou ainda à vista.
+  if (!latest.dictations?.some((d) => d.id === id)) {
+    if (latest.submission?.recordingIds?.includes(id)) arrivedWhileSending.set(id, serverPath);
+    if (latest.submission || !insertedIn(latest, id)) return false;
+  }
   if (!latest.recordings?.some((r) => r.id === id)) {
     writeDraft(serverId, name, { ...latest, recordings: [...(latest.recordings ?? []), { id, serverPath }] });
   }
@@ -265,7 +407,7 @@ export function keepDictationAudio(serverId: string, name: string, voice: Dictat
     if (stored.status === 'ready') writeDictation(serverId, name, { ...stored, issue });
     return true;
   }
-  if (readDraft(serverId, name)?.dictationId !== voice.id) return false;
+  if (!insertedIn(readDraft(serverId, name), voice.id)) return false;
   writeDictation(serverId, name, { ...voice, status: 'applied', issue });
   return true;
 }
@@ -284,6 +426,24 @@ export function finishDictation(serverId: string, name: string, id: string,
     return { draft: null, dictation: completed };
   }
   return insertDictation(serverId, name, latest, completed);
+}
+
+/** O organizado (ou a falha dele) chegou depois do cru: vai ao ditado ainda guardado ou ao trecho dele no rascunho. Devolve o
+ *  rascunho que o recebeu; nulo quando o ditado ainda espera ser inserido ou já saiu. */
+export function applyOrganizedDictation(serverId: string, name: string, id: string,
+  result: { text: string; applied: string; issue: string }): ConversationDraft | null {
+  const voice = readDictation(serverId, name);
+  if (voice?.id === id && voice.status === 'ready') {
+    writeDictation(serverId, name, { ...voice, text: result.text, applied: result.applied,
+      issue: [voice.issue, result.issue].filter(Boolean).join(' · ') });
+    return null;
+  }
+  const latest = readDraft(serverId, name);
+  if (!latest?.dictations?.some((d) => d.id === id)) return null;
+  // A revisão não avança: o ditado seguinte e o Enviar pendente esperam por ela, e ninguém mexeu no rascunho.
+  const next = withDictationVersion(latest, id, result.applied, result.text, result.issue);
+  writeDraft(serverId, name, next);
+  return next;
 }
 
 export function recoverDictation(serverId: string, name: string, id: string): ReturnType<typeof finishDictation> {
@@ -310,13 +470,21 @@ export function applyReadyDictation(serverId: string, name: string, transcript: 
 }
 
 function insertDictation(serverId: string, name: string, latest: ConversationDraft, voice: DictationDraft): ReturnType<typeof finishDictation> {
+  const field = appendDictation(latest.text, segmentsOf(latest), voice.text, { id: voice.id });
+  const alive = new Set([...field.segments, ...(latest.recordings ?? [])].map((x) => x.id));
+  const kept = (latest.dictations ?? []).filter((d) => alive.has(d.id) && d.id !== voice.id);
+  const raw = voice.raw.trim();
+  const applied = voice.applied ?? voice.estilo ?? 'cru';
   // Texto e identidade entram juntos; falhar a limpeza depois não reoferece a mesma inserção.
-  const next = { ...latest, text: latest.text.trim() ? `${latest.text.trim()} ${voice.text}` : voice.text,
+  const next: ConversationDraft = { ...latest, text: field.text, ...spansFor(field.text, field.segments),
     revision: latest.revision + 1, dictationId: voice.id,
+    dictations: [...kept, { id: voice.id, number: lastNumber({ recordings: latest.recordings, dictations: kept }) + 1, durationMs: voice.durationMs,
+      raw, applied, versions: { ...(raw ? { cru: raw } : {}), [applied]: voice.text } }],
     ...(voice.serverPath ? { recordings: [...(latest.recordings ?? []).filter((recording) => recording.id !== voice.id),
       { id: voice.id, serverPath: voice.serverPath }] } : {}),
   };
   writeDraft(serverId, name, next);
+  if (latest.dictationId && latest.dictationId !== voice.id && latest.text.trim()) followedBy.set(latest.dictationId, voice.id);
   try { clearDictation(serverId, name); } catch {
     return { draft: next, dictation: { ...voice, status: 'applied', issue: m.draft_clear_error() } };
   }

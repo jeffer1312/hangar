@@ -755,6 +755,22 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   a autenticação original da conta de destino, inclusive a assinatura OAuth. O SDK Claude acrescenta
   metadados de ambiente e identificação da conta; a captura não contém literalmente só o texto do Hangar.
   Contrato e prova em [plataforma.md](#organização-opcional-do-ditado-no-rust).
+- **No ditado em pedaços, organização que falha entrega o cru que o aparelho já tem.** Rede, HTTP, prazo ou resposta
+  sem texto no `/api/ditado/relimpar`: o app não volta ao arquivo inteiro; mostra a causa, marca a versão Cru e deixa os
+  estilos para tentar de novo. Voltam ao arquivo inteiro só o pedaço que falhou, o cru vazio e, com a organização
+  ligada, o estilo desconhecido, este conferido antes de esperar os pedaços. No celular, o pedaço único que já era a gravação
+  inteira e volta sem texto falha direto, sem subir e transcrever de novo. O resto vale no celular e no desktop. [Medição](#organização-que-falha-no-ditado-em-pedaços-26122026).
+- **Com a organização ligada, o texto cru entra no campo na hora e o organizado o troca no lugar.** Vale no celular e no
+  desktop, no ditado em pedaços com estilo conhecido. No desktop, o campo de uma pergunta e a mensagem da fila em edição
+  esperam o organizado, porque não guardam trecho para trocar. A troca é a mesma do menu de versão: só com o trecho daquele
+  ditado intacto. Trecho editado fica como está, sem aviso, e o organizado só se aplica pelo menu depois de desfeita a edição. O que foi digitado fora do trecho e
+  o cursor ficam no lugar, e o microfone já aceita outro ditado. O Enviar espera o organizado, salvo com o trecho editado, e a contagem do
+  envio automático só começa depois dele. Resposta atrasada acha o ditado pelo id: não muda texto que já saiu nem o ditado
+  seguinte. Fora da tela, no desktop o rascunho guardado recebe o cru e depois o organizado; no celular quem os recebe é o
+  ditado guardado, que entra na volta à tela ou, com o rascunho mudado, fica em "Recuperar". WAV PCM sem nenhum corte e de até 60 s
+  conta como um pedaço só: no celular sempre, no desktop só quando o cru entra antes (organização ligada, estilo conhecido e
+  fora do campo de pergunta). Mais longo sem corte, e o AAC do Android, seguem com o arquivo inteiro.
+  [Medição](#texto-cru-do-ditado-antes-do-organizado-26122026).
 - **Transcrição é do Rust; Enviar encerra o ditado.** Configuração local aponta para executável e
   modelo instalados pelo usuário na máquina do servidor selecionado. O Hangar inicia e encerra
   o whisper.cpp em loopback, sem instalar componentes. Texto, imagem, arquivo e ditado passam
@@ -762,6 +778,29 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   reorganização, catálogo e status/teste de provedores são atendidos só pelo Rust: as portas do
   Python não os repassam e não há motor STT de reserva. Contrato e evidência em
   [plataforma.md](#transcrição-no-rust-e-envio-encerra-o-ditado).
+- **O limite da gravação muda durante a fala e nunca joga áudio fora.** A escolha (5, 10, 15, 20 ou 30 min, só o que
+  ainda não passou) vale na hora e é salva em `dictation_max_minutes`; recusada pelo servidor, volta ao valor de antes com
+  aviso, salvo se a gravação já o passou. No celular o gravador nativo leva sempre 30 min, porque o sistema suspende os
+  timers do JS, e o limite escolhido é conferido no JS, também ao voltar para a frente. Bater no limite para, transcreve
+  tudo e, na conversa, oferece Continuar. Conversa nova, Assistente e pedido da Bancada param no limite e transcrevem sem esse
+  aviso. Conta como limite o tempo do gravador, que para junto com o microfone, nunca o relógio.
+  [Motivo](#limite-e-áudios-do-ditado-26122026).
+- **Cada ditado guarda o seu trecho do campo, e só sai do texto o que veio da fala.** O que entra por teclado, colar,
+  menção ou comando dentro do trecho é da pessoa e fica. A conta dos trechos mora em `packages/core/src/dictationSegments.ts`
+  e se repete no desktop, presas pelos casos de `dictationSegments.fixtures.json`: mudou uma, mude a outra e os casos.
+  Trecho que não se localiza com certeza (rascunho antigo, texto trocado por fora) só deixa tirar o áudio. Trocar a versão
+  mexe só no trecho daquele ditado e recusa quando ele foi editado.
+  [Motivo](#limite-e-áudios-do-ditado-26122026).
+- **Ditado em pedaços: o áudio inteiro só sobe pela rede depois do texto.** A subida começa quando pedaços e
+  organização terminam, ou na hora em que os pedaços falham e o arquivo inteiro assume. A cópia do celular fica
+  até a subida acabar. O Enviar não espera a subida: a mensagem não leva a gravação. No desktop, sessão desta
+  máquina grava direto no disco, junto com os pedaços.
+  [Medição](#áudio-inteiro-do-ditado-só-depois-do-texto-26122026).
+- **WAV PCM acima de 20 MiB vai em partes ao serviço compatível com OpenAI.** O corte cai no trecho mais silencioso perto
+  do ponto ideal, as partes vão uma por vez dentro do mesmo prazo do serviço e o texto volta na ordem. Parte em que ninguém
+  falou não é enviada. Parte com voz que falha, ou volta sem texto, falha o pedido com a causa: texto com buraco nunca sai
+  como completo. ElevenLabs, Whisper local e áudio que não é WAV PCM de 16 bits vão inteiros.
+  [Medição](#ditado-longo-em-partes-26122026).
 
 ### Conteúdo da conversa
 
@@ -1703,6 +1742,21 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
 
+## Organização que falha no ditado em pedaços (26/12/2026)
+
+Com os pedaços já transcritos, a falha do `/api/ditado/relimpar` jogava fora o cru: o app subia, transcrevia e organizava de
+novo o arquivo inteiro. Isso custava pelo menos mais uns 3 s, a mediana do caminho inteiro, e mais do que isso na rede ruim
+que tinha causado a falha. O estilo só era conferido depois do último pedaço: em 25/12/2026, dois ditados sem estilo
+conhecido esperaram 1304 e 752 ms por uma transcrição que foi repetida (diário dos aparelhos, `dictation.client_timing` e
+`dictation.pieces_fallback`).
+
+- **O diário separa os dois casos.** No celular, `dictation.organization_failed` (aviso) é o cru entregue e
+  `dictation.pieces_fallback` continua sendo a volta ao arquivo inteiro. No desktop, a linha `dictation.client_timing` do
+  `native.log` sai `nivel=aviso codigo=organization_failed`. Resposta HTTP entra só com o status: o corpo pode citar o texto.
+- **O prazo tem frase própria só no celular.** O desktop não distingue prazo de conexão perdida e mostra "Falha na conexão".
+- **O Enviar pendente não mudou.** No celular o aviso o cancela, como já fazia com a falha avisada pelo servidor; no desktop
+  o texto cru é enviado.
+
 ## Subagente lido de onde parou (26/12/2026)
 
 O cache do resumo valia só para o arquivo parado: cada linha nova fazia reler o transcript do subagente do começo. Os
@@ -1749,6 +1803,33 @@ Uma conversa do OpenCode, renomeada pela sugestão de nome 8 s depois de aberta,
 `session_transfer_source_changed`. O `move_spec` achava a chave pela fotografia do restore, que é periódica e ainda não tinha a sessão,
 e o registro ficou com o nome antigo. A troca comparava os dois nomes e recusava. Seis das 25 sessões vivas da máquina
 estavam assim. A renomeação passou a usar a chave da própria sessão, e a troca de agente e a mudança de máquina deixaram de comparar o nome.
+
+## Limite e áudios do ditado (26/12/2026)
+
+Quem falava mais que o limite só descobria no corte, e tirar um áudio deixava no campo o texto que veio dele. O dono aprovou
+o mock das duas telas.
+
+- **Gravador do celular em 30 min.** O `expo-audio` 57.0.4 recebe a duração no `record({ forDuration })` e não a troca com a
+  gravação aberta. Com o limite escolhido ali, aumentar durante a fala não teria efeito. Com 30 min no nativo e o limite no JS, o app
+  suspenso para ao voltar para a frente ou, no pior caso, nos 30 min, e o que foi gravado além do limite é transcrito.
+- **Interrupção não é limite.** Uma ligação pausa o gravador e o relógio de parede segue; pelo relógio, 2 min de fala viravam "Parou
+  nos 10:00". O `durationMillis` do `getStatus()` guarda o tempo gravado enquanto há gravação, e zera no fim. No WAV do iPhone, o
+  tamanho do arquivo corrige a gravação que acabou com o app suspenso.
+- **Limite aceito: o prazo do servidor segue o limite salvo, não a duração do áudio.** O `dictation_limits` dá a cada serviço um
+  terço de `dictation_max_minutes` (100 s com 5 min). Uma gravação que passou dele com o app suspenso, até os 30 min, pode estourar
+  o prazo num serviço lento, e repetir falha igual enquanto o limite salvo for esse. O áudio fica guardado, e aumentar o limite
+  aumenta o prazo.
+- **Posições junto do texto a que se referem.** O rascunho guarda `spans` com o texto do campo. Quem grava só o texto (versão
+  anterior do app, outra tela) não os atualiza, e com o texto diferente o app deixa de localizar os trechos em vez de tirar
+  o pedaço errado.
+- **Edição vista como uma mudança só.** O campo entrega o texto novo, não a tecla. A diferença entre os dois textos vira uma
+  troca única: palavra trocada conta inteira como digitada, e inserção ou remoção que caberia em mais de um lugar vai para a
+  borda do ditado ou, sem borda, para o começo de palavra mais perto dela, sem partir a fala nem a palavra seguinte.
+- **Marca no próprio campo do celular.** O `TextInput` e o `PasteInput` aceitam o texto como filhos no lugar do `value`,
+  então o trecho é realçado sem trocar o componente. No Android os dois juntos são erro.
+
+Conferido lendo o código das bibliotecas e seguindo os casos à mão. Sem medição em aparelho: a vibração do último minuto no
+iPhone (o iOS pode calar a vibração enquanto o microfone grava), a parada com o Android suspenso e o realce durante a digitação.
 
 ## Arquivo sem espera por índice ausente no Windows (25/12/2026)
 
@@ -4060,6 +4141,76 @@ minuto, sem ampliar o prazo de produção.
 Na captura, o executável temporário podia falhar ao nascer durante outros spawns. A fixture
 Unix usa um link para um script imutável, com os parâmetros em arquivos separados, como o
 observador de terminal já fazia. A espera bloqueada usa um pipe, sem atraso artificial.
+
+## Áudio inteiro do ditado só depois do texto (26/12/2026)
+
+No ditado em pedaços, parar mandava o último pedaço e o arquivo inteiro ao mesmo tempo. Diário de uso de 21/12/2026,
+`dictation.client_timing` do celular contra o tempo da organização no servidor:
+
+| Ditado | Organização vista pelo celular | Organização no servidor | Total |
+|---|---|---|---|
+| 9 pedaços | 32.282 ms | 4.977 ms | 43.376 ms |
+| Outro, mesmo dia | 10.011 ms | 1.917 ms | — |
+
+No primeiro, o pedido pequeno da organização levou cerca de 15,6 s só para chegar, e a subida terminou uns 30 s depois
+do texto (`dictation.audio_unattached`): o arquivo tomava a banda. Em rede boa a subida leva de 60 a 530 ms, e adiá-la
+não atrasa o texto. São dois ditados de um aparelho, não uma média; o ganho em rede fraca ainda não foi medido.
+
+- **O Enviar não espera a subida, pedido durante o ditado ou depois do texto.** O texto da mensagem nunca leva o caminho
+  da gravação, nos dois clientes; esperar só atrasaria a mensagem na rede fraca. A gravação que ainda sobe não entra no
+  rascunho seguinte: fica nos anexos da sessão, e o diário registra `dictation.audio_unattached`.
+- **Dois ditados seguidos no mesmo rascunho:** o áudio do primeiro, que termina de subir depois do segundo, ainda entra
+  no rascunho dos dois.
+- **Aplicar na volta à tela um ditado cuja subida ainda corre não apaga a cópia do celular:** quem a solta é a subida.
+- **Limites, que já existiam e a subida mais tardia alarga:** subida que falha depois de a mensagem ter sido entregue
+  descarta a cópia do celular; envio que falha depois disso devolve o texto sem a gravação, que fica só nos anexos da
+  sessão; app encerrado entre o texto e o fim da subida perde a gravação, e o texto fica.
+
+## Texto cru do ditado antes do organizado (26/12/2026)
+
+Com o áudio já transcrito em pedaços, o texto ainda esperava a organização para aparecer. Medido no `dictation.client_timing`
+de 29 ditados em pedaços:
+
+| Etapa depois de parar | p50 | p90 | Máximo |
+|---|---:|---:|---:|
+| Último pedaço transcrito | 1.867 ms | — | — |
+| Organização | 1.631 ms | 3.883 ms | 32.282 ms |
+
+A segunda linha deixa de segurar o texto. O depois ainda não foi medido: na linha do diário, `last_piece_wait_ms`,
+`organize_ms` e o total continuam, para comparar.
+
+- **O áudio inteiro sobe depois do organizado, não do cru:** o pedido da organização ainda disputaria a banda.
+- **No celular, a troca não avança a revisão do rascunho.** O ditado seguinte e o Enviar pendente esperam o rascunho por ela; se
+  avançasse, o segundo ditado cairia em "Recuperar" e o Enviar seria cancelado sem ninguém ter mexido no texto.
+- **"Organizando" existe só em memória.** App encerrado no meio fica com o cru, e os estilos do menu fazem o pedido de novo.
+- **Falha da organização:** o cru fica com o aviso de sempre. No celular o aviso cancela o Enviar pendente; no desktop o cru é
+  enviado, como antes.
+- **Gravação sem corte como um pedaço só:** a regra de corte pede 8 s e uma pausa, então quem dita pouco esperava a subida do
+  arquivo e a organização juntas. Vai inteira mesmo com pouca voz, porque não há outro pedaço com a fala.
+- **Limite no celular:** tecla que o campo nativo ainda não entregou quando a troca chega traz de volta o texto com o cru. Nada do
+  digitado se perde, mas a troca se desfaz e o menu recusa outra versão até a edição ser desfeita.
+
+## Ditado longo em partes (26/12/2026)
+
+O ditado aceita 30 min, e o iPhone e o desktop gravam WAV PCM de 16 bits, 16 kHz, mono: 32 KB/s, ou 57,6 MB em 30 min. OpenAI,
+[OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/stt) e
+[Groq no plano grátis](https://console.groq.com/docs/speech-to-text) recusam arquivo acima de 25 MB (100 MB no plano pago do
+Groq), o que dá cerca de 13 min. Acima disso, quando os pedaços da fala falhavam e o arquivo inteiro assumia, a
+transcrição falhava sempre. O [ElevenLabs](https://elevenlabs.io/docs/api-reference/speech-to-text/convert) aceita até 5 GB e não
+precisa de divisão.
+
+- **20 MiB por parte**, uns 10 min: 30 min viram três partes de cerca de 19,2 MB. O OpenRouter também corta em 60 s o
+  processamento de cada pedido, e a parte menor ajuda nisso.
+- **As partes vão uma por vez**, no mesmo prazo por serviço e total de antes: três pedidos juntos viram 429 em servidor que
+  atende um só, e o 429 sem `retry-after` deixa o serviço uma hora de fora. Com o teto de 30 min escolhido são 600 s
+  por serviço e 1800 s no total: 57,6 MB cabem com uma subida de 0,8 Mbps, mais o tempo do serviço. O ditado sem sessão
+  continua limitado aos 180 s da rota pública, que pedem uns 2,6 Mbps só para a subida.
+- **Sem FFmpeg**: comprimir resolveria o tamanho, mas exigiria o conversor em toda máquina.
+- **Parte muda** (média de cada 200 ms até 100 de 32767, bem abaixo do piso de voz do app) não é enviada: voltaria sem
+  texto e derrubaria as outras. Ruído alto sem fala ainda pode falhar com `transcription_empty`.
+- **Limite no Android:** ele grava AAC, que não é dividido; pela conta, a 128 kbps passa de 25 MB depois de uns 26 min.
+
+Contas pelo formato do arquivo e limites lidos na documentação de cada serviço; nenhum ditado real longo foi enviado.
 
 ## Transcrição, organização do texto e leitura são capacidades separadas
 

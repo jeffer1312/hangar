@@ -24,7 +24,7 @@ const SCREEN_EVENTS: &[&str] = &[
     "connect.install_id_no_random", "connect.install_id_unreadable", "connect.install_id_unsaved",
     "connect.leitura_falhou", "connect.rota_nao_gravada", "connect.screen_failed", "connect.vouch_failed",
     "cota.agy_falhou", "cotacao.falhou", "dictation.audio_unattached", "dictation.background_unavailable",
-    "dictation.ceiling_stale", "dictation.pieces_fallback", "dictation.recording_failed", "dictation.upload_failed",
+    "dictation.ceiling_stale", "dictation.organization_failed", "dictation.pieces_fallback", "dictation.recording_failed", "dictation.upload_failed",
     "dictation.wav_unavailable", "docs.refresh_failed", "esfriamento.estado_invalido", "esfriamento.reconexao_falhou",
     "esfriamento.sem_armazem", "gallery.meta_failed", "guests.legacy_unreadable", "integrations.oauth_browser_opened",
     "integrations.oauth_pending_failed", "integrations.tools_refresh_failed", "js.erro", "js.fatal", "js.promessa", "leitura", "lista.abrir",

@@ -2,7 +2,8 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { ConversationDraft } from '../stores/drafts';
 
 const store = vi.hoisted(() => ({ draft: null as ConversationDraft | null, updates: 0, queueEdit: null as object | null }));
-vi.mock('../stores/drafts', () => ({
+vi.mock('../stores/drafts', async (original) => ({
+  ...await original<typeof import('../stores/drafts')>(),
   readDraft: () => store.draft,
   writeDraft: (_s: string, _n: string, value: ConversationDraft) => { store.draft = value; },
 }));

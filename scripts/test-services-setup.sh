@@ -89,6 +89,14 @@ expect_line "front-legado: porta gravada" "$R/backend/.env" 'CP_FRONT_PORT=5173'
 expect_line "front-legado: senha intacta" "$R/backend/.env" 'CP_AUTH_TOKEN=velho'
 expect_no "checkout-rust: sem serviço antigo, sem porta" "$ROOT/checkout-rust/repo/backend/.env" 'CP_FRONT_PORT'
 
+# migrate-to-hangar.sh: num .env sem quebra de linha no fim, a porta não cola na senha.
+M="$ROOT/claude-cockpit"; mkdir -p "$M/backend"
+printf 'CP_AUTH_TOKEN=velho' > "$M/backend/.env"; : > "$M/claude-cockpit-frontend.service"
+PORTA="$(sed -n '/claude-cockpit-frontend.service" \]\]; then/,/^    fi$/p' "$REPO/scripts/migrate-to-hangar.sh")"
+( cd "$M" && env -i HOME="$M" SD="$M" PATH="$PATH" bash -c "set -euo pipefail; log() { :; }; $PORTA" )
+expect_line "migrate-to-hangar: senha intacta" "$M/backend/.env" 'CP_AUTH_TOKEN=velho'
+expect_line "migrate-to-hangar: porta em linha própria" "$M/backend/.env" 'CP_FRONT_PORT=5173'
+
 # Decisão 1: o lançador estável é renovado com o hangar-server da versão em uso.
 VERSAO_COM_BIN=1 BOOT_DIRECT=1 sandbox renova 1
 expect_line "renova: lançador é o da versão" "$H/.hangar/bin/hangar-launcher" '# novo'

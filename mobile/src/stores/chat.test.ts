@@ -2463,6 +2463,38 @@ test('recusa devolve texto e áudios ao campo vazio; com texto novo conserva o n
     submission: { text: 'outro', status: 'rejected' } });
 });
 
+test('os trechos dos ditados saem do campo com o texto enviado e voltam com a recusa', async () => {
+  const spans = { text: 'ditado', list: [{ id: 'voice-1', start: 0, end: 6, typed: [], joined: false }] };
+  const dictations = [{ id: 'voice-1', number: 1, raw: 'cru', applied: 'prosa', versions: { cru: 'cru', prosa: 'ditado' } }];
+  writeDraft('srv1', 'sess', { version: 1, text: 'ditado', revision: 7, transcript: '/first', spans, dictations,
+    recordings: [{ id: 'voice-1', serverPath: '/uploaded/voice.m4a' }], attachments: [], submission: null });
+  const requests = fetchManual();
+  const sending = expect(chatStore('srv1', 'sess').send('ditado', 7)).rejects.toMatchObject({ status: 400 });
+  // O mesmo texto digitado de novo não herda o ditado que já foi.
+  expect(readDraft('srv1', 'sess')?.spans).toBeUndefined();
+  expect(readDraft('srv1', 'sess')?.dictations).toBeUndefined();
+  requests[0].responder(null, { status: 400 });
+  await sending;
+  expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'ditado', spans, dictations });
+});
+
+test('áudio que termina de subir durante ou depois de um envio recusado volta com o ditado dele', async () => {
+  const segment = (id: string, start: number, end: number, joined: boolean) => ({ id, start, end, typed: [], joined });
+  const dictation = (id: string, number: number, text: string) => ({ id, number, raw: '', applied: 'cru', versions: { cru: text } });
+  writeDraft('srv1', 'sess', { version: 1, text: 'um dois', revision: 7, transcript: '/first', dictationId: 'voice-2',
+    spans: { text: 'um dois', list: [segment('voice-1', 0, 2, false), segment('voice-2', 3, 7, true)] },
+    dictations: [dictation('voice-1', 1, 'um'), dictation('voice-2', 2, 'dois')], attachments: [], submission: null });
+  const requests = fetchManual();
+  const sending = expect(chatStore('srv1', 'sess').send('um dois', 7)).rejects.toMatchObject({ status: 400 });
+  attachDictationPath('srv1', 'sess', 'voice-1', '/uploaded/one.wav');
+  expect(readDraft('srv1', 'sess')?.recordings ?? []).toEqual([]);
+  requests[0].responder(null, { status: 400 });
+  await sending;
+  expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'um dois', recordings: [{ id: 'voice-1', serverPath: '/uploaded/one.wav' }] });
+  expect(attachDictationPath('srv1', 'sess', 'voice-2', '/uploaded/two.wav')).toBe(true);
+  expect(readDraft('srv1', 'sess')?.recordings?.map((r) => r.id)).toEqual(['voice-1', 'voice-2']);
+});
+
 test('recusa com texto novo devolve os áudios enviados sem duplicar os novos', async () => {
   const sent = { id: 'voice-1', serverPath: '/uploaded/voice.m4a' };
   const added = { id: 'voice-2', serverPath: '/uploaded/new.m4a' };

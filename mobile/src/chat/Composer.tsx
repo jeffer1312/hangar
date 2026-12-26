@@ -3,9 +3,9 @@ import * as Haptics from 'expo-haptics';
 import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, Pressable, ScrollView, Text, View, type NativeSyntheticEvent, type TextInput, type TextInputKeyPressEventData } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { broadcast, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, relimparDitado, estilosDitado, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, searchFiles, mentionQueryAt, insertSessionMention, removeSessionMention, isSubagent, modelMentionGroups, modelRefFrom, modelRefSpans, type ModelMention, type RankedSessionMention } from '@hangar/core';
-import type { CommandInfo, MotivoFim, Provider, QueueEdit, QueuePanel as QueuePanelModel, Server } from '@hangar/core';
-import { ComposerActions, ComposerBox, ComposerInput } from './ComposerField';
+import { broadcast, dictationParts, editDictationSegments, formatCountdown, formataErro, isAbortError, steerSession, podeEnviarSozinho, providerName, sendInputForServer, sideQuestionOf, slashMatches, slashTokenAt, replaceSlashToken, relimparDitado, estilosDitado, canUpdateQueueEdit, queueEditLeft, DELIVERY_STALLED, searchFiles, mentionQueryAt, insertSessionMention, removeSessionMention, isSubagent, modelMentionGroups, modelRefFrom, modelRefSpans, type ModelMention, type RankedSessionMention } from '@hangar/core';
+import type { CommandInfo, DictationSegment, MotivoFim, Provider, QueueEdit, QueuePanel as QueuePanelModel, Server } from '@hangar/core';
+import { ComposerActions, ComposerBox, ComposerInput, type FieldMark } from './ComposerField';
 import { DraftSaveError, uploadAttachment, type UploadedFields } from '../stores/attachmentUpload';
 import { Icon } from '../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -13,7 +13,7 @@ import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitt
 import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
-import { clearDraft, clearRecoverableDraft, draftOfAnotherSession, joinDrafts, keepRecoverable, mergeAttachments, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, pendingMediaUpload, reusableUploadPath, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
+import { clearDraft, clearRecoverableDraft, dictationNumber, draftOfAnotherSession, intactDictation, joinDrafts, joinedSegments, keepRecoverable, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, segmentsOf, spansFor, pendingMediaUpload, recoveredSegments, reusableUploadPath, withDictationVersion, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, dictationOrganizing, organizingDictations, placeAfterSwap, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
 import { useServers } from '../stores/servers';
 import { useAgentModels } from '../stores/agentModels';
 import { useHandsFree } from '../stores/handsFree';
@@ -25,10 +25,12 @@ import { DictationStyleMenu, useDictationStyleLabel } from '../features/ditado/E
 import { useDictationOrganization } from '../features/ditado/dictationOrganization';
 import { useDitado, type RecordingStop } from '../features/ditado/useDitado';
 import { dictationStyleStore } from '../features/ditado/ditadoEstiloStore';
-import { DictationError, dictationAudio, runDictation, uploadName, type DictationSource } from '../features/ditado/dictationRun';
+import { DictationError, dictationAudio, organizationIssue, runDictation, uploadName, type DictationSource } from '../features/ditado/dictationRun';
 import type { PiecesHandle } from '../features/ditado/livePieces';
 import { toast } from '../ui/Toast';
+import { withAlpha } from '../features/config/colors';
 import { AudioChip } from './AudioChip';
+import { DictationAudios, DictationNote, DictationRemoveCard } from './DictationAudios';
 import { CommandSheet, useSessionCommands } from './CommandSheet';
 import { SessionSettingsButton } from './SessionSettings';
 import { SideQuestionSheet } from './SideQuestionSheet';
@@ -131,22 +133,21 @@ function loadDraft(serverId: string, name: string, transcript: string | null, li
 }
 
 const VERSION_KEYS = ['cru', 'limpar', 'prosa', 'briefing'];
-const versionOptions = () => [{ v: 'cru', label: m.composer_ditado_cru() },
-  ...estilosDitado().map((e) => ({ v: e.valor as string, label: e.rotulo }))];
+const versionOptions = () => [{ value: 'cru', label: m.composer_ditado_cru() },
+  ...estilosDitado().map((e) => ({ value: e.valor as string, label: e.rotulo }))];
 
 // Mesmo teto da transcrição no core; expirar desarma só o envio, nunca o ditado.
 const VOICE_SEND_TIMEOUT_MS = 300_000;
 type VoiceSendIntent = { mode: 'send' | 'steer'; draft: ConversationDraft; server: Server; recipients: string;
-  generation: number; dictationId: string | null; cancelled: boolean; stopping: boolean };
-// Barra do último ditado inserido (no fim do campo). `field` é o campo logo depois da inserção e
-// `shown` a versão que está nele: como no PC, o texto ditado intacto mantém as versões à vista.
-type DictationBar = { field: string; shown: string; raw: string; applied: string; versions: Record<string, string>; serverPath: string | null };
-const barFor = (field: string, text: string, raw: string, applied: string, serverPath: string | null): DictationBar =>
-  ({ field, shown: text, raw, applied, versions: raw ? { cru: raw, [applied]: text } : { [applied]: text }, serverPath });
-const dictatedInField = (bar: DictationBar, value: string) => {
-  const start = bar.field.length - bar.shown.length;
-  return value.slice(start, start + bar.shown.length) === bar.shown;
-};
+  generation: number; dictationId: string | null; cancelled: boolean; stopping: boolean;
+  /** Pedido com o cru já no campo: só falta o organizado. */
+  inField: boolean;
+  /** Ditados que já estavam sendo organizados na hora do pedido. */
+  organizing: string[] };
+// O que o rascunho sabe dos ditados que estão no campo.
+type DictatedDraft = Pick<ConversationDraft, 'text' | 'recordings' | 'spans' | 'dictations'>;
+const dictatedOf = (draft: ConversationDraft | null): DictatedDraft | null =>
+  (draft && (draft.recordings?.length || draft.spans) ? draft : null);
 
 export function Composer({ serverId, name, draft, returned, onReturnedAdopted, settingsRequest, onSettingsRequestConsumed, firstInputId, firstInputSent = false, sessionProvider, headless = false, onStop, stopping = false, queuePanel: queueList }: Props) {
   const { theme } = useUnistyles();
@@ -158,6 +159,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const voiceSendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const [error, setError] = useState('');
+  const addError = useCallback((issue: string) =>
+    setError((current) => (!current ? issue : current.includes(issue) ? current : `${current} · ${issue}`)), []);
   const [waitingVoiceSend, setWaitingVoiceSend] = useState(false);
   const deferVoiceSendRef = useRef<(mode: VoiceSendIntent['mode']) => boolean>(() => false);
   const cancelVoiceSend = useCallback((notify = true) => {
@@ -264,7 +267,24 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const [recoverable, setRecoverable] = useState(boot.recoverable);
   const [dictation, setDictation] = useState(boot.dictation);
   const [submission, setSubmission] = useState(boot.draft?.submission ?? null);
-  const [recordings, setRecordings] = useState(boot.draft?.recordings ?? []);
+  const [dictated, setDictated] = useState(() => dictatedOf(boot.draft));
+  const syncDictated = useCallback((value: ConversationDraft | null) => setDictated(dictatedOf(value)), []);
+  // Tirar um ditado: o que está para sair e o que acabou de sair, que dá para desfazer até o texto mudar.
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [removed, setRemoved] = useState<{ before: ConversationDraft; text: string; number: number | null; withText: boolean } | null>(null);
+  // Duração da gravação que parou sozinha no limite.
+  const [limitStop, setLimitStop] = useState<number | null>(null);
+  const [playing, setPlaying] = useState<string | null>(null);
+  // O menu de versão continua no último ouvido: o áudio pode acabar com o menu aberto.
+  const [heard, setHeard] = useState<string | null>(null);
+  // Cada pedido de versão, gravação, envio e edição da fila avança: a versão que volta depois deles não serve mais.
+  const versionRequestRef = useRef(0);
+  const closeDictation = useCallback(() => {
+    setRemoving(null);
+    setRemoved(null);
+    setLimitStop(null);
+    setPlaying(null);
+  }, []);
   const [pendingAttachments, setPendingAttachmentsState] = useState<PendingAttach[]>(boot.draft?.attachments ?? []);
   // Colar ou escolher vários chega em paralelo: cada um acrescenta à lista mais nova, nunca à do render.
   const attachmentsRef = useRef(pendingAttachments);
@@ -281,7 +301,9 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   }, [text]);
 
   // Só texto novo avança a revisão: é ela que decide se o ACK pode limpar o campo.
-  const persistDraft = useCallback((patch: { text?: string; attachments?: readonly PendingAttach[]; recordings?: ConversationDraft['recordings'] }): boolean => {
+  const persistDraft = useCallback((patch: { text?: string; attachments?: readonly PendingAttach[]; recordings?: ConversationDraft['recordings'];
+    /** Sem eles, os trechos dos ditados seguem a mudança do texto como edição da pessoa. */
+    segments?: DictationSegment[]; dictations?: ConversationDraft['dictations'] }): boolean => {
     if (blockedRef.current) return false;
     // Em edição o campo tem o texto da fila, não o rascunho: o guardado continua o de antes da edição.
     if (patch.text !== undefined && patch.attachments === undefined && chat.use.getState().queueEdit) return true;
@@ -301,7 +323,9 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       ...base,
       transcript: base.transcript ?? transcriptRef.current,
       ...(!base.life && lifeRef.current ? { life: lifeRef.current } : {}),
-      ...(patch.text !== undefined ? { text: patch.text, revision: base.revision + 1 } : {}),
+      ...(patch.text !== undefined ? { text: patch.text, revision: base.revision + 1,
+        ...spansFor(patch.text, patch.segments ?? editDictationSegments(base.text, patch.text, segmentsOf(base))) } : {}),
+      ...(patch.dictations !== undefined ? { dictations: patch.dictations } : {}),
       ...(patch.attachments !== undefined ? { attachments: toDraftAttachments(patch.attachments) } : {}),
       ...(patch.recordings !== undefined ? { recordings: patch.recordings } : {}),
     };
@@ -315,11 +339,15 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     if (patch.attachments !== undefined && voiceSendRef.current
       && !sameAttachments(value.attachments, voiceSendRef.current.draft.attachments)) cancelVoiceSend();
     draftRef.current = value;
-    if (patch.recordings !== undefined) setRecordings(patch.recordings);
+    syncDictated(value);
+    if (patch.text !== undefined && patch.text !== base.text) {
+      setRemoving(null);
+      setRemoved(null);
+    }
     setSubmission(value.submission);
     setDraftIssue('');
     return true;
-  }, [origin, chat, cancelVoiceSend]);
+  }, [origin, chat, cancelVoiceSend, syncDictated]);
   const persistText = useCallback((next: string) => persistDraft({ text: next }), [persistDraft]);
 
   // Cada anexo sobe assim que entra no campo; o Enviar só espera o que ainda está no ar. A chave é a
@@ -402,7 +430,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       if (delivered) setError((current) => (current === m.chat_envio_incerto() ? '' : current));
       if (!latest) {
         setPendingAttachments([]);
-        setRecordings([]);
+        syncDictated(null);
         // A entrega deixou o rascunho vazio e o apagou: o aviso sai, e o texto devolvido também se ninguém o mexeu.
         if (delivered && prior) {
           if (textRef.current === prior.text) {
@@ -417,17 +445,30 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       if (draftOfAnotherSession(latest, transcriptRef.current, lifeRef.current)) return;
       const unchanged = textRef.current === (draftRef.current?.text ?? '');
       draftRef.current = latest;
-      setRecordings(latest.recordings ?? []);
+      syncDictated(latest);
       setSubmission(latest.submission);
       setPendingAttachments(latest.attachments.map((a) => ({ ...a, size: attachmentsRef.current.find((c) => c.uri === a.uri)?.size })));
       if (unchanged) {
         textRef.current = latest.text;
         setText(latest.text);
+        // Só o organizado muda o texto sem avançar a revisão: o cursor da pessoa não sai do lugar, e o Desfazer de outro
+        // ditado continua valendo, já com o texto trocado.
+        if (prior && latest.revision === prior.revision && latest.text !== prior.text) {
+          const at = selectionRef.current;
+          if (at) setSelection({ start: placeAfterSwap(at.start, prior, latest), end: placeAfterSwap(at.end, prior, latest) });
+          const swapped = (latest.dictations ?? []).filter((d) => {
+            const old = prior.dictations?.find((p) => p.id === d.id);
+            return old && old.versions[old.applied] !== d.versions[d.applied];
+          });
+          setRemoved((current) => (current?.text === prior.text ? { ...current, text: latest.text,
+            before: swapped.reduce((before, d) => withDictationVersion(before, d.id, d.applied, d.versions[d.applied]!, d.issue), current.before) }
+            : current));
+        }
       }
     } catch (e) {
       setDraftIssue(e instanceof Error ? e.message : m.draft_read_error());
     }
-  }, [draftUpdate, origin, setPendingAttachments]);
+  }, [draftUpdate, origin, setPendingAttachments, syncDictated]);
 
   const handleRecoverSubmission = useCallback(() => {
     if (isSubmitting(origin.serverId, origin.name) || !submission
@@ -439,15 +480,19 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     const withoutAttachment = insert && submission.text.endsWith(insert)
       ? submission.text.slice(0, -insert.length).replace(/ — $/, '') : submission.text;
     // As citações não voltam ao campo: continuam na bandeja, que só esvazia quando o envio dá certo.
-    const sent = splitContextRefs(withoutAttachment)?.typed ?? withoutAttachment;
-    const next = textRef.current.trim() === sent.trim()
-      ? textRef.current : joinDrafts(textRef.current, sent);
+    const cited = splitContextRefs(withoutAttachment)?.typed ?? withoutAttachment;
+    // Os trechos dos ditados contam posições no texto como saiu do campo, com os espaços das pontas.
+    const sent = submission.typed?.trim() === cited.trim() ? submission.typed : cited;
+    const untouched = textRef.current.trim() === sent.trim();
+    const next = untouched ? textRef.current : joinDrafts(textRef.current, sent);
     try {
       const latest = readDraft(origin.serverId, origin.name);
       if (!latest?.submission || (latest.submission.status !== 'rejected' && latest.submission.status !== 'unknown')) return;
-      const value = { ...latest, text: next, revision: latest.revision + 1, submission: null };
+      const value = { ...latest, text: next, revision: latest.revision + 1, submission: null,
+        ...(untouched ? {} : spansFor(next, recoveredSegments(latest, sent, next))) };
       writeDraft(origin.serverId, origin.name, value);
       draftRef.current = value;
+      syncDictated(value);
       textRef.current = next;
       setText(next);
       setSubmission(null);
@@ -457,7 +502,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     } catch (e) {
       setDraftIssue(e instanceof Error ? e.message : m.draft_write_error());
     }
-  }, [submission, origin, pendingAttachments]);
+  }, [submission, origin, pendingAttachments, syncDictated]);
 
   // A pessoa viu a mensagem na conversa: mesma limpeza da confirmação automática.
   const handleSubmissionArrived = useCallback(() => {
@@ -492,7 +537,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         const latest = draftRef.current?.text === textRef.current ? old : { ...old, text: textRef.current };
         const kept = keepRecoverable(origin.serverId, origin.name, latest);
         draftRef.current = null;
-        setRecordings([]);
+        syncDictated(null);
         setSubmission(null);
         setRecoverable(kept);
         // Upload no ar é da sessão que morreu: o anexo recuperado sobe de novo para a recriada.
@@ -509,7 +554,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       setReadBlocked(true);
       setDraftIssue(e instanceof Error ? e.message : m.draft_read_error());
     }
-  }, [transcript, life, origin, setPendingAttachments]);
+  }, [transcript, life, origin, setPendingAttachments, syncDictated]);
 
   // Aceito o aviso com anexo já no campo, o efeito abaixo roda de novo e sobe o que esperava.
   const aiConsented = useSyncExternalStore(subscribeAiConsent, hasAiConsent);
@@ -533,6 +578,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     const adopted = recoverable.attachments.length
       ? mergeAttachments(attachmentsRef.current, recoverable.attachments.map(withoutUpload)) : undefined;
     if (!persistDraft({ text: next, ...(adopted ? { attachments: adopted } : {}),
+      segments: joinedSegments(draftRef.current, recoverable, next), dictations: mergeDictations(draftRef.current ?? {}, recoverable),
       recordings: mergeRecordings(draftRef.current?.recordings, recoverable.recordings) })) return;
     try {
       clearRecoverableDraft(origin.serverId, origin.name);
@@ -569,7 +615,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     blockedRef.current = false;
     setReadBlocked(false);
     draftRef.current = load.draft;
-    setRecordings(load.draft?.recordings ?? []);
+    syncDictated(load.draft);
     setSubmission(load.draft?.submission ?? null);
     setPendingAttachments(load.draft?.attachments ?? []);
     setRecoverable(load.recoverable);
@@ -578,7 +624,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     const next = joinDrafts(load.draft?.text ?? '', typed);
     persistText(next);
     setText(next);
-  }, [origin, persistText, setPendingAttachments]);
+  }, [origin, persistText, setPendingAttachments, syncDictated]);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const ignoreDismissChangesRef = useRef(false);
@@ -597,9 +643,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const micStartingRef = useRef(false);
   const [micStarting, setMicStarting] = useState(false);
   const [undo, setUndo] = useState<{ before: string; raw: string; revision: number } | null>(null);
-  const [bar, setBarState] = useState<DictationBar | null>(null);
-  const barRef = useRef<DictationBar | null>(null);
-  const setBar = useCallback((next: DictationBar | null) => { barRef.current = next; setBarState(next); }, []);
   const [revising, setRevising] = useState<string | null>(null);
   const [failed, setFailed] = useState<{ file: File; motivo: MotivoFim; uri: string } | null>(null);
   const [autoN, setAutoN] = useState<number | null>(null);
@@ -644,6 +687,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   // Seleção que o campo informou por último: decide qual palavra é o `/nome` das sugestões. null =
   // ainda não informou; vale o fim do texto.
   const [caret, setCaret] = useState<{ start: number; end: number } | null>(null);
+  const selectionRef = useRef(caret);
+  selectionRef.current = selection ?? caret;
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -837,6 +882,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       takeoff(flightRoute(serverId, name), trimmed, inputRef.current);
     }
     sendingRef.current = true;
+    versionRequestRef.current++;
     limparUndo();
     cancelarAuto();
     // Como no app do Claude: enviou, o teclado desce e a conversa aparece inteira.
@@ -939,7 +985,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       }
       sentOkRef.current = true;
       removeSentContextRefs(refsKey, sentRefs);
-      setBar(null);
+      closeDictation();
       // Só saem os enviados: colar durante o envio acrescenta um que ainda espera a vez.
       const rest = attachmentsRef.current.filter((a) => !sentAttachments.some((x) => x.uri === a.uri));
       if (sentAttachments.length && persistDraft({ attachments: rest })) {
@@ -965,7 +1011,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       setSending(false);
       sendingRef.current = false;
     }
-  }, [text, sending, uploading, chat, sendText, limparUndo, cancelarAuto, pendingAttachments, setPendingAttachments, serverId, name, firstInputId, pairPeers, sendToPair, persistText, persistDraft, origin, submissionBlocksSend, isClaude, setBar, queueEdit, navigation, refs, refsKey, deliveryTiming, jevFallback, startUpload, recordUpload, reducedMotion]);
+  }, [text, sending, uploading, chat, sendText, limparUndo, cancelarAuto, pendingAttachments, setPendingAttachments, serverId, name, firstInputId, pairPeers, sendToPair, persistText, persistDraft, origin, submissionBlocksSend, isClaude, closeDictation, queueEdit, navigation, refs, refsKey, deliveryTiming, jevFallback, startUpload, recordUpload, reducedMotion]);
 
   // O "Enviar respostas" das letras usa este mesmo Enviar, com o que estiver no campo. Em edição da fila o botão
   // do campo é o Atualizar: aí as letras ficam sem o Enviar.
@@ -1015,10 +1061,11 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
           const toSend = composeWithContextRefs(sentRefs, typed);
           if (!toSend || sendingRef.current) return;
           sendingRef.current = true;
+          versionRequestRef.current++;
           limparUndo();
           setSending(true);
           void sendText(toSend, revision)
-            .then(() => { removeSentContextRefs(refsKey, sentRefs); setError(''); setBar(null); })
+            .then(() => { removeSentContextRefs(refsKey, sentRefs); setError(''); closeDictation(); })
             .catch((e: unknown) => {
               const msg = e instanceof Error ? e.message : m.composer_falha_envio();
               setError(msg);
@@ -1029,7 +1076,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         setAutoN(Math.ceil(rest / 1000));
       }, 250);
     },
-    [cancelarAuto, sendText, limparUndo, setBar, refsKey],
+    [cancelarAuto, sendText, limparUndo, closeDictation, refsKey],
   );
 
   const offerUndo = useCallback((before: string, raw: string, cleaned: string, revision: number) => {
@@ -1039,12 +1086,24 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     undoTimerRef.current = setTimeout(limparUndo, 10_000);
   }, [limparUndo]);
 
+  // Texto e trechos que o rascunho já guardou vão ao campo.
+  const showDraft = useCallback((value: ConversationDraft | null) => {
+    const next = value?.text ?? '';
+    draftRef.current = value;
+    syncDictated(value);
+    setHeard(null);
+    textRef.current = next;
+    setText(next);
+    setSelection({ start: next.length, end: next.length });
+  }, [syncDictated]);
+
   const runTranscription = useCallback(async (voice: DictationDraft, source: DictationSource, server: Server, generation: number, allowAuto: boolean,
     stop?: RecordingStop) => {
     if (transcribingRef.current) return;
     const intent = voiceSendRef.current;
     if (intent && !intent.dictationId) intent.dictationId = voice.id;
     transcribingRef.current = true;
+    versionRequestRef.current++;
     if (mountedRef.current) {
       setTranscribing(true);
       setError((current) => voiceSendRef.current?.cancelled ? current : '');
@@ -1066,7 +1125,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     }
     if (mountedRef.current) setDictation(voice);
     try {
-      const { completed, text: trimmed, raw, aviso, path, applied, saved } = await runDictation(server, origin.serverId, origin.name, voice, source, {
+      const { completed, text: trimmed, raw, aviso, organized, saved } = await runDictation(server, origin.serverId, origin.name, voice, source, {
         stoppedAt: stop?.stoppedAt, fileAt: stop?.fileAt,
         check: () => {
           const sessions = useSessions.getState();
@@ -1084,33 +1143,45 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         },
         isActive: () => mountedRef.current && activeRef.current && !blockedRef.current && navigation.isFocused()
           && generation === activityGenerationRef.current
-          && textRef.current.trim() === voice.before
+          // Com o guardado, não com o de antes da fala: o ditado anterior pode ter sido organizado durante esta.
+          // Sem rascunho nesta tela, o guardado é da sessão anterior de mesmo nome.
+          && textRef.current.trim() === draftRef.current?.text.trim()
           && (voice.transcript === null || voice.transcript === transcriptRef.current),
       });
       if (aviso || !completed.draft) cancelVoiceSend(!aviso);
+      const startAuto = (field: ConversationDraft, spoken: string, warning: string) => {
+        if (allowAuto && !voiceSendRef.current && podeEnviarSozinho({
+          motivo: voice.motivo, texto: spoken, aviso: warning || null,
+          rascunhoAntes: !!voice.before.trim() || field.attachments.length > 0 || !!field.submission,
+        })) iniciarAuto(field.text);
+      };
       if (mountedRef.current) {
         setDictation(completed.dictation);
         if (completed.draft) {
-          draftRef.current = completed.draft;
-          setRecordings(completed.draft.recordings ?? []);
-          textRef.current = completed.draft.text;
-          setText(completed.draft.text);
-          setSelection({ start: completed.draft.text.length, end: completed.draft.text.length });
+          // Relido: a organização que falha na hora já mexeu nele.
+          showDraft(readDraft(origin.serverId, origin.name) ?? completed.draft);
           offerUndo(voice.before, raw, trimmed, completed.draft.revision);
-          setBar(barFor(completed.draft.text, trimmed, raw, applied ?? 'cru', path));
+          setLimitStop(voice.motivo === 'teto' ? voice.durationMs ?? null : null);
           if (aviso) setError(aviso);
-          if (allowAuto && !voiceSendRef.current && podeEnviarSozinho({
-            motivo: voice.motivo, texto: trimmed, aviso: aviso || null,
-            rascunhoAntes: !!voice.before.trim() || completed.draft.attachments.length > 0 || !!completed.draft.submission,
-          })) iniciarAuto(completed.draft.text);
+          if (!organized) startAuto(completed.draft, trimmed, aviso);
         }
       }
+      void organized?.then(({ text: spoken, notice, draft: field }) => {
+        if (!mountedRef.current) { if (notice) toast.aviso(notice); return; }
+        // Outra sessão no mesmo nome (/clear): o ditado ficou com a anterior.
+        if (field && draftOfAnotherSession(field, transcriptRef.current, lifeRef.current)) return;
+        if (notice) addError(notice);
+        // Na mesma revisão do cru, ninguém mexeu no campo nem começou outro ditado.
+        if (field && field.revision === completed.draft?.revision && generation === activityGenerationRef.current && navigation.isFocused()) {
+          startAuto(field, spoken, aviso || notice);
+        }
+      });
       // Ditado em pedaços: a subida do arquivo termina depois do texto, e é ela (runDictation) que decide a cópia local.
       if (saved) {
         saved.catch((e: unknown) => {
           const msg = e instanceof Error ? e.message : m.composer_falha_transcricao();
           if (!mountedRef.current) { toast.erro(msg); return; }
-          setError((current) => current && current !== msg ? `${current} · ${msg}` : msg);
+          addError(msg);
         });
       } else if (completed.draft && !completed.dictation && voice.audio) dropCopy(voice.audio.uri);
     } catch (e) {
@@ -1131,7 +1202,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       transcribingRef.current = false;
       if (mountedRef.current) setTranscribing(false);
     }
-  }, [origin, offerUndo, iniciarAuto, navigation, setBar, cancelVoiceSend]);
+  }, [origin, offerUndo, iniciarAuto, navigation, showDraft, cancelVoiceSend, addError]);
 
   const handleTranscribe = useCallback(
     async (file: File, motivo: MotivoFim, uri: string, stop?: RecordingStop, pieces?: PiecesHandle | null, allowAuto = true) => {
@@ -1160,7 +1231,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       const voice: DictationDraft = {
         version: 1, id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, audio,
         transcript: target.snapshot.transcript, draftRevision: target.snapshot.revision,
-        before: target.snapshot.text.trim(), motivo, estilo: target.estilo,
+        before: target.snapshot.text.trim(), motivo, estilo: target.estilo, durationMs: stop?.durationMs,
         status: 'pending', text: '', raw: '', issue: '',
       };
       await runTranscription(voice, { file, pieces }, target.server, generation, allowAuto && generation === target.generation, stop);
@@ -1169,7 +1240,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   );
 
   const handsFree = useHandsFree((s) => s.on);
-  const { gravando, rms, iniciar, parar } = useDitado({
+  const { gravando, rms, iniciar, parar, limit } = useDitado({
     server: styleServer,
     pieces: true,
     handsFree,
@@ -1220,8 +1291,11 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       const style = dictationStyleStore(server).getState();
       recordingTargetRef.current = { server: { ...server }, snapshot,
         generation: activityGenerationRef.current, estilo: style.pronto ? style.valor : undefined };
+      // O Enviar que esperava o organizado do ditado anterior não vale para este.
+      cancelVoiceSend();
       voiceSendRef.current = null;
-      setBar(null);
+      versionRequestRef.current++;
+      closeDictation();
       await iniciar();
       // O diálogo de permissão pode resolver antes de chegar o AppState active.
       if (mountedRef.current && recordingTargetRef.current) {
@@ -1238,7 +1312,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       micStartingRef.current = false;
       if (mountedRef.current) setMicStarting(false);
     }
-  }, [gravando, iniciar, parar, autoN, cancelarAuto, dictation, origin, persistText, setBar]);
+  }, [gravando, iniciar, parar, autoN, cancelarAuto, dictation, origin, persistText, closeDictation, cancelVoiceSend]);
 
   const handleUndo = useCallback(() => {
     if (!undo) return;
@@ -1253,16 +1327,24 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     setSelection({ start: restored.length, end: restored.length });
   }, [undo, limparUndo, cancelarAuto, persistText]);
 
-  // Como no PC: o cru já está aqui; os estilos saem do /ditado/relimpar e ficam guardados na barra.
-  // Campo editado fora do texto ditado recusa a troca, para não perder o que foi digitado.
-  const handleVersion = useCallback(async (version: string) => {
-    const current = barRef.current;
-    if (!current || revising !== null) return;
+  // O ditado como está no campo, se ninguém mexeu no trecho dele.
+  const untouchedDictation = useCallback((id: string) => {
+    const current = draftRef.current;
+    const intact = current?.text === textRef.current ? intactDictation(current, id) : null;
+    return intact && { draft: current!, ...intact };
+  }, []);
+
+  // Como no PC: o cru já está aqui; os estilos saem do /ditado/relimpar e ficam guardados no rascunho.
+  // Só o trecho do ditado muda. Editado, ele recusa a troca, para não perder o que foi digitado.
+  const handleVersion = useCallback(async (id: string, version: string) => {
+    if (revising !== null) return;
     // A contagem levaria o texto da versão anterior.
     cancelarAuto();
-    if (textRef.current !== current.field) { setError(m.native_dictation_draft_changed()); return; }
-    let next = current.versions[version];
+    const asked = untouchedDictation(id);
+    if (!asked) { setError(m.native_dictation_draft_changed()); return; }
+    let next = asked.info.versions[version];
     let applied = version;
+    const request = ++versionRequestRef.current;
     if (next === undefined) {
       if (!hasAiConsent() && !(await ensureAiConsent())) return;
       const server = useServers.getState().servers.find((s) => s.id === origin.serverId);
@@ -1270,29 +1352,33 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       setRevising(version);
       setError('');
       try {
-        const r = await relimparDitado(current.raw, version, { ...server }, { session: origin.name });
+        const r = await relimparDitado(asked.info.raw, version, { ...server }, { session: origin.name });
+        // Aplicada agora, ela mudaria a revisão que o ditado ou o envio seguinte espera encontrar.
+        if (request !== versionRequestRef.current) return;
         next = r.text.trim();
         if (!next) { setError(m.composer_transcricao_vazia()); return; }
         // A limpeza pode desistir e devolver o cru: marca o que o servidor aplicou, não o botão.
         applied = r.estilo_aplicado && VERSION_KEYS.includes(r.estilo_aplicado) ? r.estilo_aplicado : version;
         if (r.aviso) setError(r.aviso);
       } catch (e) {
-        if (mountedRef.current) setError(e instanceof Error ? e.message : m.composer_falha_transcricao());
+        if (mountedRef.current && request === versionRequestRef.current) setError(organizationIssue(e));
         return;
       } finally {
         if (mountedRef.current) setRevising(null);
       }
     }
-    if (!mountedRef.current || barRef.current !== current) return;
-    if (textRef.current !== current.field) { setError(m.native_dictation_draft_changed()); return; }
-    const field = current.field.slice(0, current.field.length - current.shown.length) + next;
-    if (!persistText(field)) return;
-    textRef.current = field;
-    setText(field);
-    setSelection({ start: field.length, end: field.length });
+    if (!mountedRef.current) return;
+    // De novo: a limpeza leva segundos, e o campo continua aberto nela.
+    const current = untouchedDictation(id);
+    if (!current) { setError(m.native_dictation_draft_changed()); return; }
+    const field = withDictationVersion(current.draft, id, applied, next);
+    if (!persistDraft({ text: field.text, segments: segmentsOf(field), dictations: field.dictations })) return;
+    textRef.current = field.text;
+    setText(field.text);
+    const end = current.segment.start + next.length;
+    setSelection({ start: end, end });
     limparUndo();
-    setBar({ ...current, field, shown: next, applied, versions: { ...current.versions, [applied]: next } });
-  }, [revising, origin, persistText, limparUndo, setBar, cancelarAuto]);
+  }, [revising, origin, persistDraft, untouchedDictation, limparUndo, cancelarAuto]);
 
   const handleRetry = useCallback(async () => {
     if (transcribingRef.current) return;
@@ -1339,16 +1425,14 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     result: { draft: ConversationDraft | null; dictation: DictationDraft | null }) => {
     setDictation(result.dictation);
     if (!result.draft) return;
-    draftRef.current = result.draft;
-    setRecordings(result.draft.recordings ?? []);
-    textRef.current = result.draft.text;
-    setText(result.draft.text);
-    setSelection({ start: result.draft.text.length, end: result.draft.text.length });
+    showDraft(result.draft);
     offerUndo(before, voice.raw, voice.text, result.draft.revision);
-    setBar(barFor(result.draft.text, voice.text, voice.raw, voice.applied ?? voice.estilo ?? 'cru', voice.serverPath ?? null));
-    if (!result.dictation && voice.audio) dropCopy(voice.audio.uri);
+    setRemoved(null);
+    setLimitStop(voice.motivo === 'teto' ? voice.durationMs ?? null : null);
+    // Com a subida em curso, quem solta a cópia é ela (runDictation).
+    if (!result.dictation && voice.audio && !dictationAudioSaving(voice.id)) dropCopy(voice.audio.uri);
     setError((current) => voice.issue || (voiceSendRef.current?.cancelled ? current : ''));
-  }, [offerUndo, setBar]);
+  }, [offerUndo, showDraft]);
 
   const handleRecoverDictation = useCallback(() => {
     if (!dictation?.text || dictation.status !== 'ready' || transcribingRef.current) return;
@@ -1374,9 +1458,9 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     try {
       const latest = removeDraftRecording(origin.serverId, origin.name, dictation.id);
       draftRef.current = latest;
-      setRecordings(latest?.recordings ?? []);
+      syncDictated(latest);
     } catch (e) { setDraftIssue(e instanceof Error ? e.message : m.draft_write_error()); }
-  }, [dictation, origin]);
+  }, [dictation, origin, syncDictated]);
 
   // Ditado que voltou fora da tela só entra no rascunho intacto com a conversa ativa e em foco.
   // `transcribing` nas dependências: o aviso do fim do POST chega antes de esta tela soltar a trava.
@@ -1421,21 +1505,70 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   const originServer = useServers((s) => s.servers.find((x) => x.id === origin.serverId));
   const dictationPlayer = dictation ? dictationAudio(originServer, origin.name, dictation.audio, dictation.serverPath) : null;
-  // As versões acompanham o trecho intacto; os áudios continuam disponíveis após editar o texto.
-  const barIntact = !!bar && (revising !== null || dictatedInField(bar, text));
-  const barVersions = barIntact && !!bar?.raw && !organizationOff;
+  const segments = segmentsOf(dictated && dictated.text === text ? dictated : null);
+  // O áudio do ditado ainda guardado já aparece no aviso dele.
+  const heldPath = dictationPlayer ? dictation?.serverPath : undefined;
+  const audios = useMemo(() => (dictated?.recordings ?? []).flatMap((recording) => {
+    if (recording.serverPath === heldPath) return [];
+    const player = dictationAudio(originServer, origin.name, null, recording.serverPath);
+    return player ? [{ id: recording.id, uri: player.uri, headers: player.headers, number: dictationNumber(dictated!, recording.id),
+      durationMs: dictated!.dictations?.find((d) => d.id === recording.id)?.durationMs }] : [];
+  }).sort((a, b) => a.number - b.number), [dictated, heldPath, originServer, origin]);
+  const numberShown = (id: string) => (audios.length > 1 ? audios.find((a) => a.id === id)?.number ?? null : null);
+  // O menu troca a versão do último ditado ouvido; sem nenhum ouvido, a do último do campo.
+  const versionTarget = segments.find((s) => s.id === heard) ?? segments[segments.length - 1];
+  const versionInfo = versionTarget && dictated?.dictations?.find((d) => d.id === versionTarget.id);
+  const switchable = versionInfo?.raw && !organizationOff && !editing ? versionInfo : null;
+  const versions = useMemo(versionOptions, []);
+  const removingSegment = segments.find((s) => s.id === removing);
   const dictationMessage = dictation ? dictation.status === 'applied' ? m.composer_ditado_aplicado()
     : dictation.text ? m.composer_ditado_recuperavel({ text: dictation.text.slice(0, 80) })
     : dictation.issue || m.composer_ditado_interrompido() : '';
-  const handleRemoveRecording = useCallback((id: string) => {
+  const handleRemoveDictation = useCallback((id: string, withText: boolean, number: number | null) => {
     if (sendingRef.current || blockedRef.current) return;
+    cancelVoiceSend();
+    cancelarAuto();
+    if (textRef.current !== (draftRef.current?.text ?? '') && !persistText(textRef.current)) return;
+    const before = draftRef.current;
+    if (!before) return;
     try {
-      const latest = removeDraftRecording(origin.serverId, origin.name, id);
-      draftRef.current = latest;
-      setRecordings(latest?.recordings ?? []);
+      const latest = removeDraftRecording(origin.serverId, origin.name, id, withText);
+      if (withText) showDraft(latest);
+      else {
+        draftRef.current = latest;
+        syncDictated(latest);
+      }
+      limparUndo();
+      closeDictation();
+      setRemoved({ before, text: latest?.text ?? '', number, withText });
       chat.use.setState((s) => ({ draftUpdate: s.draftUpdate + 1 }));
     } catch (e) { setDraftIssue(e instanceof Error ? e.message : m.draft_write_error()); }
-  }, [origin, chat]);
+  }, [origin, chat, persistText, cancelVoiceSend, cancelarAuto, showDraft, syncDictated, limparUndo, closeDictation]);
+
+  const handleUndoRemove = useCallback(() => {
+    if (!removed || textRef.current !== removed.text || sendingRef.current || blockedRef.current) return;
+    try {
+      showDraft(restoreDraftRecording(origin.serverId, origin.name, removed.before));
+      setRemoved(null);
+      chat.use.setState((s) => ({ draftUpdate: s.draftUpdate + 1 }));
+    } catch (e) { setDraftIssue(e instanceof Error ? e.message : m.draft_write_error()); }
+  }, [removed, origin, chat, showDraft]);
+
+  // O trecho do áudio que toca, ou o que sai (riscado) e o que fica (digitado) ao tirar um.
+  const marks = useMemo<FieldMark[] | null>(() => {
+    if (editing) return null;
+    const { status, accent } = theme.tokens;
+    if (removingSegment) {
+      const gone = { backgroundColor: withAlpha(status.error, 0.2), color: status.error, textDecorationLine: 'line-through' as const };
+      const stays = { backgroundColor: withAlpha(status.success, 0.2), color: status.success };
+      return dictationParts(text, removingSegment).map((part) => ({ text: part.text,
+        style: part.kind === 'spoken' ? gone : part.kind === 'typed' ? stays : undefined }));
+    }
+    const sounding = segments.find((s) => s.id === playing);
+    if (!sounding) return null;
+    return [{ text: text.slice(0, sounding.start) }, { text: text.slice(sounding.start, sounding.end), style: { backgroundColor: withAlpha(accent.base, 0.24) } },
+      { text: text.slice(sounding.end) }].filter((part) => part.text);
+  }, [editing, removingSegment, segments, playing, text, theme]);
   // Transcrição desta tela ou de uma montagem anterior da mesma conversa ainda no ar.
   const busyVoice = transcribing || dictation?.status === 'pending';
   const voiceActive = micStarting || gravando || busyVoice;
@@ -1446,7 +1579,10 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       setError((current) => current || m.composer_voice_starting());
       return true;
     }
-    if (!voiceActive && !transcribingRef.current) return false;
+    // O cru já está no campo: o Enviar espera o organizado, salvo se a pessoa mexeu no trecho.
+    const inField = !voiceActive && !transcribingRef.current;
+    const organizing = organizingDictations(draftRef.current);
+    if (inField && !organizing.length) return false;
     if (voiceSendRef.current && !voiceSendRef.current.cancelled) return true;
     cancelarAuto();
     if (sendingRef.current || isSubmitting(origin.serverId, origin.name) || uploading || blockedRef.current || submissionBlocksSend || editing
@@ -1460,17 +1596,17 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       const target = recordingTargetRef.current;
       const pendingVoice = voice?.status === 'pending' ? voice : null;
       const revision = pendingVoice?.draftRevision ?? target?.snapshot.revision;
-      const before = pendingVoice?.before ?? target?.snapshot.text.trim();
       const voiceTranscript = pendingVoice ? pendingVoice.transcript : target?.snapshot.transcript;
-      if (!snapshot || snapshot.revision !== revision || snapshot.text.trim() !== before
-        || (voiceTranscript !== null && voiceTranscript !== transcriptRef.current)) {
+      if (!snapshot || (!inField && (snapshot.revision !== revision
+        || (voiceTranscript !== null && voiceTranscript !== transcriptRef.current)))) {
         setError(m.native_dictation_draft_changed());
         return true;
       }
       const server = useServers.getState().servers.find((s) => s.id === origin.serverId);
       if (!server) throw new Error(m.chat_servidor_removido());
       const intent: VoiceSendIntent = { mode, draft: snapshot, server: { ...server }, recipients: voiceRecipients,
-        generation: activityGenerationRef.current, dictationId: pendingVoice?.id ?? null, cancelled: false, stopping: gravando };
+        generation: activityGenerationRef.current, dictationId: pendingVoice?.id ?? null, cancelled: false, stopping: gravando,
+        inField, organizing };
       voiceSendRef.current = intent;
       setWaitingVoiceSend(true);
       voiceSendTimerRef.current = setTimeout(() => {
@@ -1520,6 +1656,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     const sentRefs = refsForMessage(contextRefsSnapshot(refsKey), value);
     const body = sentRefs.length ? composeWithContextRefs(sentRefs, value) : value;
     sendingRef.current = true;
+    versionRequestRef.current++;
     setSending(true);
     setError('');
     limparUndo();
@@ -1530,14 +1667,14 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       // `steer`, como no desktop.
       await chat.send(body, revision, isAgy && !headless ? { kind: 'direct', terminalClaude: true } : 'steer');
       if (sentRefs.length) removeSentContextRefs(refsKey, sentRefs);
-      setBar(null);
+      closeDictation();
     } catch (e) {
       setError(e instanceof Error ? e.message : m.composer_falha_envio());
     } finally {
       sendingRef.current = false;
       setSending(false);
     }
-  }, [canSteerText, origin, chat, persistText, limparUndo, cancelarAuto, setBar, isCodex, isClaude, headless, sendToPair, pairPeers, voiceActive, navigation, isAgy, refsKey]);
+  }, [canSteerText, origin, chat, persistText, limparUndo, cancelarAuto, closeDictation, isCodex, isClaude, headless, sendToPair, pairPeers, voiceActive, navigation, isAgy, refsKey]);
 
   useEffect(() => {
     const intent = voiceSendRef.current;
@@ -1545,15 +1682,19 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     try {
       const latest = readDraft(origin.serverId, origin.name);
       const voice = readDictation(origin.serverId, origin.name);
-      const applied = !!intent.dictationId && latest?.dictationId === intent.dictationId;
+      const applied = intent.inField || (!!intent.dictationId && latest?.dictationId === intent.dictationId);
+      // O motivo já está na tela: sem o aviso de envio cancelado por cima.
+      if (latest?.dictations?.some((d) => d.issue && (d.id === intent.dictationId || intent.organizing.includes(d.id)))) {
+        cancelVoiceSend(false);
+        return;
+      }
       const server = useServers.getState().servers.find((s) => s.id === origin.serverId);
       if (!mountedRef.current || !activeRef.current || !navigation.isFocused() || editing
         || intent.generation !== activityGenerationRef.current || intent.recipients !== voiceRecipients
         || !server || server.baseUrl !== intent.server.baseUrl || server.token !== intent.server.token
         || !latest || latest.transcript !== intent.draft.transcript || transcript !== intent.draft.transcript
-        || latest.revision !== intent.draft.revision + (applied ? 1 : 0)
+        || latest.revision !== intent.draft.revision + (applied && !intent.inField ? 1 : 0)
         || !sameAttachments(latest.attachments, intent.draft.attachments)
-        || (!applied && latest.text !== intent.draft.text)
         || (voice?.id === intent.dictationId && (voice.status === 'failed' || !!voice.issue))) {
         cancelVoiceSend();
         return;
@@ -1562,7 +1703,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         if (!voiceActive && !transcribingRef.current && !intent.stopping) cancelVoiceSend();
         return;
       }
-      if (voiceActive || transcribingRef.current || text !== latest.text) return;
+      if (voiceActive || transcribingRef.current || text !== latest.text || organizingDictations(latest).length) return;
       // Consumir antes de chamar o envio: um segundo aviso do mesmo ditado não pode repetir.
       cancelVoiceSend(false);
       if (intent.mode === 'steer') void handleSteerText(true);
@@ -1754,6 +1895,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   }, [queueNotice]);
 
   const handleQueueEdit = useCallback((id: string) => {
+    versionRequestRef.current++;
     const next = chat.startQueueEdit(id, textRef.current);
     replaceText(next, next.length);
   }, [chat, replaceText]);
@@ -1967,42 +2109,36 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       recording={gravando}
       rms={rms}
       onCancelRecording={handleCancelRecording}
+      limit={limit}
+      marks={marks}
     />
   );
 
   const below = (
     <>
-      {bar && barVersions ? (
-        <View style={styles.versionRow}>
-          {barVersions ? (
-            <>
-              <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.composer_ditado_versao()}</Text>
-              {versionOptions().map((o) => {
-                const selected = bar.applied === o.v;
-                return (
-                  <Pressable key={o.v} onPress={() => void handleVersion(o.v)} disabled={revising !== null || busyVoice || gravando}
-                    hitSlop={7} accessibilityRole="button" accessibilityLabel={o.label}
-                    accessibilityState={{ selected, disabled: revising !== null || busyVoice || gravando, busy: revising === o.v }}
-                    style={[styles.versionBtn, selected && { backgroundColor: theme.tokens.fillSubtle }]}>
-                    <Text style={[styles.undoText, { color: selected ? theme.tokens.text.primary : theme.tokens.text.secondary }]}>
-                      {revising === o.v ? m.composer_ditado_trocando() : o.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </>
-          ) : null}
-        </View>
+      {removing !== null && !editing ? (
+        <DictationRemoveCard number={numberShown(removing)}
+          text={!removingSegment ? null : removingSegment.typed.length ? 'typed' : 'spoken'}
+          onRemove={(withText) => handleRemoveDictation(removing, withText, numberShown(removing))} onCancel={() => setRemoving(null)} />
       ) : null}
-
-      {recordings.length > 0 && !editing ? (
-        <View style={styles.recordings}>
-          {recordings.filter((recording) => !dictationPlayer || recording.serverPath !== dictation?.serverPath).map((recording) => {
-            const player = dictationAudio(originServer, origin.name, null, recording.serverPath);
-            return player ? <AudioChip key={recording.id} {...player} disabled={sending || gravando || busyVoice}
-              onRemove={() => handleRemoveRecording(recording.id)} /> : null;
-          })}
-        </View>
+      {/* Outro caminho pode mexer no texto (ditado repetido, envio recuperado, letra): desfazer apagaria o que entrou. */}
+      {removed && removed.text === text && !editing && !voiceActive ? (
+        <DictationNote icon="Undo2" action={m.comum_desfazer()} onPress={handleUndoRemove}>
+          {removed.number === null ? (removed.withText ? m.dictation_removed_both() : m.dictation_removed_audio())
+            : removed.withText ? m.dictation_removed_both_n({ n: removed.number }) : m.dictation_removed_audio_n({ n: removed.number })}
+        </DictationNote>
+      ) : null}
+      {limitStop !== null && removing === null && !editing && !voiceActive ? (
+        <DictationNote icon="Mic" action={m.dictation_continue()} onPress={() => void handleMicPress()}>
+          {m.dictation_limit_stopped({ time: formatCountdown(Math.round(limitStop / 1000)) })}
+        </DictationNote>
+      ) : null}
+      {(audios.length > 0 || switchable) && removing === null && !editing ? (
+        <DictationAudios audios={audios} playing={playing} disabled={sending || gravando || busyVoice} onRemove={setRemoving}
+          onPlay={(id) => { setPlaying(id); setHeard(id); }} onStop={(id) => setPlaying((current) => (current === id ? null : current))}
+          versionNumber={switchable ? numberShown(switchable.id) : null}
+          version={switchable ? { current: switchable.applied, options: versions, busy: revising !== null || dictationOrganizing(switchable.id),
+            disabled: revising !== null || dictationOrganizing(switchable.id) || busyVoice || gravando, onPick: (version) => void handleVersion(switchable.id, version) } : null} />
       ) : null}
 
       {/* Recuperar ditado, envio ou rascunho mexe no rascunho guardado: espera a edição da fila acabar. */}
@@ -2038,7 +2174,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       ) : null}
 
       {/* Com as versões à vista, o "Cru" já desfaz a limpeza. */}
-      {undo && !barVersions ? (
+      {undo && !switchable && !editing ? (
         <View style={styles.undoRow}>
           <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.composer_ditado_limpo()}</Text>
           <Pressable onPress={handleUndo} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
@@ -2143,7 +2279,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   return (
     <>
-    <ComposerBox focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando}>
+    <ComposerBox focused={focado || replySuggested} footer={actions} field={field} below={below} recording={gravando} lastMinute={limit?.lastMinute}>
         <OwnerAskBox serverId={serverId} name={name} disabled={sending || uploading || editing || readBlocked || submissionBlocksSend} onReply={answerOwnerAsk} />
         {/* Faixa de cima da caixa: o que espera a vez no Hangar e as ações por mensagem. */}
         <QueuePanel panel={queueList} locals={queueLocals} route={flightRoute(serverId, name)} origin={origin}
@@ -2356,7 +2492,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.base.text.xs,
     paddingHorizontal: theme.base.space[1],
   },
-  recordings: { gap: theme.base.space[2], alignItems: 'flex-start' },
   dictationRecovery: { gap: theme.base.space[2] },
   dictationMessage: { fontSize: theme.base.text.sm, alignSelf: 'stretch' },
   errorRow: {
@@ -2383,18 +2518,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   attachTile: {
     width: 220,
-  },
-  versionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: theme.base.space[1],
-  },
-  versionBtn: {
-    minHeight: 30,
-    borderRadius: theme.base.radius.full,
-    paddingHorizontal: theme.base.space[2],
-    justifyContent: 'center',
   },
   hint: {
     fontSize: theme.base.text.xs,

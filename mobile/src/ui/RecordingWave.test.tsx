@@ -26,7 +26,10 @@ vi.mock('react-native-reanimated', async (original) => {
     useFrameCallback: (callback: typeof h.frame) => { h.frame = callback; },
   };
 });
+vi.mock('@react-native-menu/menu', async () => (await import('../tests/nativeFakes')).menuModule);
+vi.mock('./Icon', () => ({ Icon: () => null }));
 import { RecordingWave } from './RecordingWave';
+import { menuIn } from '../tests/nativeFakes';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const roots: ReturnType<typeof createRoot>[] = [];
@@ -53,11 +56,54 @@ it('mostra texto legível, tempo e Cancelar com área de toque de 44 pontos', as
   await act(async () => { root.render(createElement(RecordingWave, { rms: { value: 0 } as never, onCancel })); });
   await act(async () => { vi.advanceTimersByTime(2000); });
   expect(container.textContent).toContain('0:02');
-  const label = [...container.querySelectorAll('span')].find((node) => node.textContent === m.native_dictation_active())!;
+  const label = [...container.querySelectorAll('span')].find((node) => node.textContent === m.dictation_recording())!;
   expect(Number.parseFloat(label.style.fontSize)).toBeGreaterThanOrEqual(15);
   const cancel = container.querySelector('button')!;
   expect(Number.parseFloat(cancel.style.minHeight)).toBeGreaterThanOrEqual(44);
   expect(Number.parseFloat(cancel.style.minWidth)).toBeGreaterThanOrEqual(44);
   act(() => cancel.click());
   expect(onCancel).toHaveBeenCalledTimes(1);
+});
+
+async function withLimit(elapsedMs: number, minutes: number, lastMinute = false) {
+  vi.useFakeTimers();
+  const container = document.createElement('div');
+  const root = createRoot(container); roots.push(root);
+  const change = vi.fn();
+  const limit = { startedAt: Date.now() - elapsedMs, ceilingMs: minutes * 60_000, lastMinute, change };
+  await act(async () => { root.render(createElement(RecordingWave, { rms: { value: 0 } as never, limit })); });
+  await act(async () => { vi.advanceTimersByTime(1000); });
+  const more = [...container.querySelectorAll('button')].find((node) => node.textContent?.startsWith('+'));
+  return { container, change, more, menu: menuIn(container, m.native_voice_dictation_max())! };
+}
+
+it('mostra o decorrido e o máximo, que abre o menu para trocar o limite', async () => {
+  const { container, change, more, menu } = await withLimit(66_000, 10);
+  expect(container.textContent).toContain('1:07/ 10:00');
+  expect(menu.ids).toEqual(['5', '10', '15', '20', '30']);
+  expect(menu.current).toBe('10');
+  act(() => menu.pick('10'));
+  expect(change).not.toHaveBeenCalled();
+  act(() => menu.pick('15'));
+  expect(change).toHaveBeenCalledExactlyOnceWith(15);
+  expect(more).toBeUndefined();
+});
+
+it('o menu não oferece o tempo que a gravação já passou', async () => {
+  const { menu } = await withLimit(359_000, 15);
+  expect(menu.ids).toEqual(['10', '15', '20', '30']);
+});
+
+it('no último minuto diz quanto falta e oferece mais 5 minutos', async () => {
+  const { container, change, more } = await withLimit(551_000, 10, true);
+  expect(container.textContent).toContain(m.dictation_time_left({ time: '0:48' }));
+  act(() => more!.click());
+  expect(change).toHaveBeenCalledExactlyOnceWith(15);
+});
+
+it.each([[27, 30], [30, null]])('limite de %s min: o botão vai até %s', async (minutes, next) => {
+  const { change, more } = await withLimit(minutes * 60_000 - 30_000, minutes, true);
+  if (next === null) return expect(more).toBeUndefined();
+  act(() => more!.click());
+  expect(change).toHaveBeenCalledExactlyOnceWith(next);
 });

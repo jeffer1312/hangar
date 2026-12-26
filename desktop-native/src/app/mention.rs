@@ -831,6 +831,8 @@ impl Hangar {
     }
 
     pub(super) fn refresh_mention(&mut self, cx: &mut Context<Self>) {
+        // Os trechos do ditado seguem o texto pela mesma observação do campo.
+        self.follow_dictation(cx);
         let key = self.composer_key();
         // Menção apagada do texto sai da bandeja. Com o envio em voo o campo está vazio e a bandeja espera a resposta dele,
         // para a falha devolver o texto com as menções.

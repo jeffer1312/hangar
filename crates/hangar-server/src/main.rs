@@ -412,8 +412,8 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     let free_ports = hangar_boot::settings::keeps_inherited();
     let fixed_port = |addr: Option<std::net::SocketAddr>| if free_ports { addr.map(|addr| std::net::SocketAddr::new(addr.ip(), 0)) } else { addr };
     state.front = fixed_port(hangar_server::routes::front_address(&state.accounts.env.home, state.cfg.listen));
-    // No Windows a conferência abre um PowerShell: só para quem teve a porta do front.
-    let retires_front = !free_ports && (cfg!(unix) || state.front.is_some());
+    // Sem atender a porta do front, tirar o serviço dela a deixaria sem ninguém.
+    let retires_front = !free_ports && state.front.is_some();
     let front_home = state.accounts.env.home.clone();
     state.connect = fixed_port(hangar_server::config::connect_listen(state.cfg.listen));
     state.preview = fixed_port(hangar_server::config::preview_listen(state.cfg.listen));

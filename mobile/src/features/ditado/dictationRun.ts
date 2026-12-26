@@ -1,11 +1,14 @@
 import {
-  fileAuthHeader, registrarDiag, relimparDitado, transcribeUploadedForServer, uploadFileForServer, uploadUrlNative, type Server,
+  fileAuthHeader, isAbortError, isNoResponse, isTimeoutError, registrarDiag, relimparDitado, transcribeUploadedForServer,
+  uploadFileForServer, uploadUrlNative, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { failureCode, recordTiming, stageClock } from './clientTiming';
 import { chatStore } from '../../stores/chat';
 import {
-  attachDictationPath, finishDictation, keepDictationAudio, readDictation, readDraft, setDictationInFlight, writeDictation,
+  applyOrganizedDictation, attachDictationPath, finishDictation, keepDictationAudio, readDictation, readDraft, setDictationAudioSaving,
+  setDictationInFlight, setDictationOrganizing, writeDictation,
+  type ConversationDraft,
   type DictationDraft,
   type DraftAttachment,
 } from '../../stores/drafts';
@@ -15,7 +18,7 @@ import { dictationStyleStore } from './ditadoEstiloStore';
 import type { PiecesHandle } from './livePieces';
 
 // `file`: gravação nova, sobe antes de transcrever; com `pieces`, o texto vem dos pedaços transcritos
-// durante a fala e o arquivo sobe em paralelo. `arquivo`: nome solto na pasta da conversa, ou o
+// durante a fala e o arquivo sobe depois dele. `arquivo`: nome solto na pasta da conversa, ou o
 // `path` absoluto guardado (alcança o áudio de antes de um /clear; o convidado não pode usá-lo).
 export type DictationSource = { file: File; pieces?: PiecesHandle | null } | { arquivo: string };
 
@@ -26,8 +29,20 @@ export interface DictationOutcome {
   aviso: string;
   path: string;
   applied?: string;
-  /** Ditado em pedaços: a subida do arquivo inteiro, que termina depois do texto. Rejeita com a falha dela. */
+  /** Ditado em pedaços com organização: `text` é o cru, já entregue, e o organizado chega depois. Nunca rejeita. */
+  organized?: Promise<DictationOrganized>;
+  /** Ditado em pedaços: a subida do arquivo inteiro, que começa depois do organizado. Rejeita com a falha dela. */
   saved?: Promise<void>;
+}
+
+export interface DictationOrganized {
+  text: string;
+  applied: string;
+  aviso: string;
+  /** O que falta mostrar: vazio quando o aviso ficou com o ditado guardado ou o ditado já saiu. */
+  notice: string;
+  /** O rascunho que recebeu o organizado, se o ditado está nele. */
+  draft: ConversationDraft | null;
 }
 
 function dropLocalCopy(uri: string): void {
@@ -39,26 +54,71 @@ const issueOf = (e: unknown) => {
   return /^(501|503):/.test(detail) ? `${m.composer_ditado_indisponivel()}: ${detail}` : detail;
 };
 
-// O cru dos pedaços organizado uma vez, como o `/transcribe` faria com o arquivo inteiro. O relimpar exige
-// estilo: sem o da pílula, o salvo no servidor; antes de lê-lo, o arquivo inteiro deixa o servidor usar o dele.
-async function organizePieces(server: Server, name: string, voice: DictationDraft, pieces: PiecesHandle) {
+// No React Native o prazo do pedido chega como AbortError, e ninguém mais aborta o da organização.
+const organizationTimedOut = (e: unknown) => isTimeoutError(e) || isAbortError(e);
+const organizationCause = (e: unknown) => isNoResponse(e) ? m.native_network_error()
+  : (e as { code?: unknown } | null)?.code === 'server_starting' ? m.native_server_starting() : e instanceof Error ? e.message : '';
+
+/** Aviso da tela para a organização que falhou; a transcrição continua com quem chama. */
+export const organizationIssue = (e: unknown): string => organizationTimedOut(e) ? m.native_dictation_organization_timeout()
+  : [m.native_dictation_organization_failed(), organizationCause(e)].filter(Boolean).join(' · ');
+
+// Com o cru em mãos, a organização que falha entrega o cru: voltar ao arquivo inteiro repetiria a transcrição na
+// mesma rede que falhou. Devolve o aviso da tela.
+function organizationFailed(e: unknown): string {
+  const status = (e as { status?: number } | null)?.status;
+  // A resposta HTTP pode citar o texto enviado: dela só o status vai ao diário.
+  registrarDiag({ evento: 'dictation.organization_failed', nivel: 'aviso',
+    codigo: organizationTimedOut(e) ? 'timeout' : String(status ?? 'erro'), detalhe: status === undefined ? organizationCause(e) : undefined });
+  return organizationIssue(e);
+}
+
+// O cru dos pedaços. O relimpar exige estilo: sem o da pílula, o salvo no servidor; antes de lê-lo, o arquivo inteiro
+// deixa o servidor usar o dele. `style` nulo = organização desligada: o cru é o texto.
+async function joinPieces(server: Server, voice: DictationDraft, pieces: PiecesHandle) {
+  const saved = dictationStyleStore(server).getState();
+  const off = useDictationOrganizationStore.getState().byServer[server.id] === 'off';
+  const style = off ? null : voice.estilo ?? (saved.pronto ? saved.valor : undefined);
+  // Antes dos pedaços: esperá-los só para voltar ao arquivo inteiro atrasa o texto.
+  if (style === undefined) throw new Error('style_unknown');
   const transcribed = await pieces.result;
-  // Para o diário: quando o último pedaço voltou e quanto a organização levou.
+  // Para o diário: quando o último pedaço voltou.
   const piecesAt = Date.now();
   const raw = transcribed.raw.trim();
-  if (!raw) throw new Error('pieces_empty');
-  const style = dictationStyleStore(server).getState();
-  const estilo = voice.estilo ?? (style.pronto ? style.valor : undefined);
-  if (!estilo) throw new Error('style_unknown');
-  const organized = useDictationOrganizationStore.getState().byServer[server.id] === 'off'
-    ? { text: raw, aviso: null, estilo_aplicado: 'cru' }
-    : await relimparDitado(raw, estilo, server, { session: name });
-  const text = organized.text.trim();
-  if (!text) throw new Error('pieces_organized_empty');
-  // Como o `with_provider` do servidor: o aviso da transcrição antes do da organização.
-  const aviso = [transcribed.aviso, organized.aviso].filter(Boolean).join(' · ');
-  return { text, raw, aviso, applied: organized.estilo_aplicado ?? estilo, count: transcribed.count, piecesAt,
-    organizeMs: Date.now() - piecesAt };
+  if (!raw) throw Object.assign(new Error('pieces_empty'), { code: 'transcription_empty' });
+  return { raw, aviso: transcribed.aviso, style, count: transcribed.count, piecesAt };
+}
+
+// Organiza o cru já entregue e troca um pelo outro onde o ditado estiver: guardado, no rascunho ou em lugar nenhum.
+async function organizeRaw(server: Server, serverId: string, name: string, id: string, raw: string, style: string): Promise<DictationOrganized> {
+  let result = { text: raw, applied: 'cru', aviso: '' };
+  try {
+    const reply = await relimparDitado(raw, style, server, { session: name });
+    const text = reply.text.trim();
+    if (!text) throw new Error(m.native_invalid_response());
+    result = { text, applied: reply.estilo_aplicado ?? style, aviso: reply.aviso ?? '' };
+  } catch (e) {
+    result.aviso = organizationFailed(e);
+  }
+  let draft: ConversationDraft | null = null;
+  let notice = '';
+  try {
+    const before = readDraft(serverId, name)?.text;
+    draft = applyOrganizedDictation(serverId, name, id, { text: result.text, applied: result.applied, issue: result.aviso });
+    if (draft) {
+      notice = result.aviso;
+      const { text } = draft;
+      // Com uma mensagem da fila em edição, o texto que volta ao campo é o que ela guardou ao abrir.
+      chatStore(serverId, name).use.setState((s) => (s.queueEdit && s.queueEdit.savedDraft === before
+        ? { queueEdit: { ...s.queueEdit, savedDraft: text } } : {}));
+    }
+  } catch (e) {
+    notice = e instanceof Error ? e.message : m.draft_write_error();
+    registrarDiag({ evento: 'dictation.organization_failed', nivel: 'erro', codigo: 'organized_not_stored', detalhe: notice });
+  }
+  setDictationOrganizing(id, false);
+  notify(serverId, name);
+  return { ...result, notice, draft };
 }
 
 /** Marca no `detalhe` do `dictation.client_timing` do caminho de hoje depois de os pedaços desistirem. */
@@ -114,33 +174,49 @@ export async function runDictation(server: Server, serverId: string, name: strin
     let uploaded = '';
     if ('file' in source) {
       // Sobe e guarda o caminho antes de transcrever: transcrição que cai não custa outra cópia.
-      // Com pedaços a subida corre ao lado e só entra na medida se o caminho de hoje voltar a esperar por ela.
-      if (!pieces) clock.enter('upload');
-      const upload = uploadFileForServer(server, name, source.file, { audioOnly: true }).then(({ path }) => {
+      const { file } = source;
+      const startUpload = () => uploadFileForServer(server, name, file, { audioOnly: true }).then(({ path }) => {
         const pending = readDictation(serverId, name);
         if (pending?.id === voice.id) writeDictation(serverId, name, { ...pending, serverPath: path });
         return path;
       });
       if (pieces) {
-        // A falha da subida é de quem a espera: o texto dos pedaços não espera por ela.
-        upload.catch(() => {});
-        // `transcribe`: a espera do último pedaço e a organização; a subida corre fora da medida.
+        // `transcribe`: a espera do último pedaço e a organização; a subida vem depois da medida.
         clock.enter('transcribe');
-        const organized = await organizePieces(server, name, voice, pieces).catch((e: unknown) => {
+        const joined = await joinPieces(server, voice, pieces).catch((e: unknown) => {
           pieces.abort();
+          // O pedaço já era a gravação inteira: transcrevê-la de novo daria o mesmo vazio.
+          if (pieces.whole && (e as { code?: unknown } | null)?.code === 'transcription_empty') throw new Error(m.composer_transcricao_vazia());
           registrarDiag({ evento: 'dictation.pieces_fallback', nivel: 'aviso', codigo: 'pieces_failed',
             detalhe: e instanceof Error ? e.message : undefined });
           return null;
         });
-        if (organized) {
-          const { text, raw, aviso, applied } = organized;
+        if (joined) {
+          const { raw, aviso, style, count, piecesAt } = joined;
+          // Antes da entrega: quem insere o ditado na volta à tela não pode soltar a cópia que ainda vai subir.
+          setDictationAudioSaving(voice.id, true);
+          setDictationOrganizing(voice.id, style !== null);
           clock.enter('finish');
-          const completed = finishDictation(serverId, name, voice.id, { text, raw, issue: aviso, applied }, opts.isActive());
-          if (opts.stoppedAt !== undefined) {
-            recordTiming(server, { stoppedAt: opts.stoppedAt, fileAt: opts.fileAt }, clock, voice.motivo, undefined, !!aviso,
-              `path=pieces pieces=${organized.count} last_piece_wait_ms=${organized.piecesAt - opts.stoppedAt} organize_ms=${organized.organizeMs}`);
+          const completed = finishDictation(serverId, name, voice.id, { text: raw, raw, issue: aviso, applied: 'cru' }, opts.isActive());
+          const rawAt = Date.now();
+          const record = (warned: boolean, organizeMs: number) => {
+            if (opts.stoppedAt === undefined) return;
+            recordTiming(server, { stoppedAt: opts.stoppedAt, fileAt: opts.fileAt }, clock, voice.motivo, undefined, warned,
+              `path=pieces pieces=${count} last_piece_wait_ms=${piecesAt - opts.stoppedAt} raw_ms=${rawAt - opts.stoppedAt} organize_ms=${organizeMs}`);
+          };
+          let final = { text: raw, applied: 'cru' };
+          let organized: Promise<DictationOrganized> | undefined;
+          if (style === null) record(!!aviso, 0);
+          else {
+            clock.enter('transcribe');
+            organized = organizeRaw(server, serverId, name, voice.id, raw, style).then((result) => {
+              final = { text: result.text, applied: result.applied };
+              record(!!(aviso || result.aviso), Date.now() - rawAt);
+              return result;
+            });
           }
-          const saved = upload.then(
+          // Só depois do organizado: em rede fraca o arquivo inteiro tomava a banda do último pedaço e do pedido da organização.
+          const saved = Promise.resolve(organized).then(startUpload).finally(() => setDictationAudioSaving(voice.id, false)).then(
             (path) => {
               if (!attachDictationPath(serverId, name, voice.id, path)) {
                 registrarDiag({ evento: 'dictation.audio_unattached', nivel: 'aviso', codigo: 'dictation_already_left' });
@@ -155,7 +231,7 @@ export async function runDictation(server: Server, serverId: string, name: strin
               // Sem o arquivo no servidor, a cópia local é o único áudio: fica com o ditado enquanto ele existir.
               let kept = true;
               try {
-                kept = keepDictationAudio(serverId, name, { ...voice, text, raw, applied, issue: '' }, issue);
+                kept = keepDictationAudio(serverId, name, { ...voice, ...final, raw, issue: '' }, issue);
               } catch (storageError) {
                 // Sem conseguir guardar, a cópia fica no disco: apagar seria perder o áudio.
                 registrarDiag({ evento: 'dictation.audio_unattached', nivel: 'erro', codigo: 'dictation_audio_not_stored',
@@ -171,12 +247,12 @@ export async function runDictation(server: Server, serverId: string, name: strin
           );
           // Quem chama escuta a mesma promessa; isto só evita a rejeição solta se ninguém escutar.
           saved.catch(() => {});
-          return { completed, text, raw, aviso, path: '', applied, saved };
+          return { completed, text: raw, raw, aviso, path: '', applied: 'cru', organized, saved };
         }
         fellBack = true;
-        clock.enter('upload');
       }
-      uploaded = await upload;
+      clock.enter('upload');
+      uploaded = await startUpload();
       clock.enter('save');
       arquivo = uploadName(uploaded);
     } else {
@@ -200,6 +276,8 @@ export async function runDictation(server: Server, serverId: string, name: strin
     }
     return { completed, text, raw, aviso, path, applied };
   } catch (e) {
+    setDictationAudioSaving(voice.id, false);
+    setDictationOrganizing(voice.id, false);
     const detail = e instanceof Error ? e.message : m.composer_falha_transcricao();
     if (opts.stoppedAt !== undefined) {
       // Na etapa `check` só há a conferência de quem chama: a recusa dela é prevista.
