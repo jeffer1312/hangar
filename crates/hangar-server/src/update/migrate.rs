@@ -678,9 +678,10 @@ fn revert(m: &Machine<'_>, done: &[Done]) -> Vec<String> {
                 }
             },
             Done::Current => if let Err(e) = super::remove_link(&current) { fail(format!("{} não saiu: {e}", current.display())); },
-            // Checkout anterior à retirada da tela: o servidor dele não atende a porta do front.
+            // Checkout anterior à retirada da tela: o servidor dele não atende a porta do front. A falha aqui não segura a volta
+            // do servidor, que é o que a pessoa pediu.
             Done::Front => if m.checkout.join("frontend").join("vite.config.ts").is_file() && let Err(e) = m.service.restore_front() {
-                fail(format!("o serviço do front não voltou: {e}"));
+                tracing::warn!(code = "front_service_not_restored", "o serviço do front não voltou: {e}");
             },
             Done::File { path, original } => {
                 let result = match original.as_deref().map(|o| base64::engine::general_purpose::STANDARD.decode(o)) {
@@ -940,9 +941,12 @@ impl Service for SystemService {
 /// O `vite` servia a porta do front nesta máquina: há o serviço antigo no disco ou a cópia que o `retire_front`
 /// guardou. A máquina migrada fica de fora: nela a porta já era a do `.env`.
 pub(crate) fn vite_served_front(home: &Path) -> bool {
-    let files = if cfg!(windows) { ["AppData/Local/hangar/hangar-frontend.vbs", ".hangar/hangar-frontend.task.xml"] }
-        else { [".config/systemd/user/hangar-frontend.service", ".hangar/hangar-frontend.service.pre-pacote"] };
-    std::fs::symlink_metadata(crate::install_root::current(home)).is_err() && files.iter().any(|file| home.join(file).is_file())
+    let mut files = if cfg!(windows) { vec![home.join("AppData/Local/hangar/hangar-frontend.vbs"), home.join(".hangar/hangar-frontend.task.xml")] }
+        else { vec![home.join(".config/systemd/user/hangar-frontend.service"), home.join(".hangar/hangar-frontend.service.pre-pacote")] };
+    if cfg!(unix) && let Some(config) = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty()) {
+        files.push(PathBuf::from(config).join("systemd/user/hangar-frontend.service"));
+    }
+    std::fs::symlink_metadata(crate::install_root::current(home)).is_err() && files.iter().any(|file| file.is_file())
 }
 
 /// A unit do front e a cópia dela, para o `sh`.

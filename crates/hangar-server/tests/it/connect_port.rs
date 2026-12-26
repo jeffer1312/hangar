@@ -216,7 +216,8 @@ fn a_checkout_with_the_old_front_service_answers_the_vite_port() {
         std::fs::write(hangar.join("config/.env"), env).unwrap();
         front_address(home.path(), "127.0.0.1:8765".parse().unwrap()).map(|addr| addr.port())
     };
-    for env in ["CP_FRONT_PORT=8080\n", "CP_FRONT_PORT=\n", ""] { assert_eq!(front(env), Some(5173), "{env:?}"); }
+    for env in ["CP_FRONT_PORT=8080\n", ""] { assert_eq!(front(env), Some(5173), "{env:?}"); }
+    for env in ["CP_FRONT_PORT=\n", "CP_FRONT_PORT=0\n"] { assert_eq!(front(env), None, "desligada à mão: {env:?}"); }
     std::fs::rename(&service, &aside).unwrap();
     assert_eq!(front("CP_FRONT_PORT=8080\n"), Some(5173), "aposentado, o serviço ainda diz qual era a porta");
     std::fs::create_dir(hangar.join("current")).unwrap();

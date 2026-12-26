@@ -24,7 +24,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ficam, para servidor antigo. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
 - **A porta do front (`CP_FRONT_PORT`) é do `hangar-server`, na máquina migrada e no checkout, só com a API.** Há celular pareado
   por ela. No checkout com o serviço antigo da tela no disco, ou com a cópia dele em `~/.hangar`, a porta é a 5173, seja qual for a
-  chave: o `vite` só atendia essa. Só o servidor na `CP_PORT` do `.env` instalado (8765 sem a chave) atende a porta do front, e só quem a
+  chave: o `vite` só atendia essa. Chave vazia ou 0 desliga a porta. Só o servidor na `CP_PORT` do `.env` instalado (8765 sem a chave) atende a porta do front, e só quem a
   atende aposenta o serviço `hangar-frontend`, 10 min depois de pronto, fora da prova do Atualizar e do `deploy.sh`; o instalador não cria o serviço, não grava a chave nova
   nem apaga a que existe. O QR e o endereço de pareamento saem pela `CP_PORT` quando a chave é 5173; outro valor é um proxy na frente e continua valendo. A volta da migração
   devolve o serviço só ao checkout que ainda tem `frontend/vite.config.ts`. [Motivo](frontend.md#a-tela-web-foi-removida-25122026),

@@ -691,9 +691,16 @@ pub fn front_address(home: &std::path::Path, listen: SocketAddr) -> Option<Socke
     let backend = crate::install_root::root(home).map(|root| root.join("backend"));
     let env_port = |key: &str| crate::user_data::env_port(home, backend.as_deref(), key)
         .inspect_err(|e| tracing::warn!("porta do front ilegível: {e}")).ok();
-    // Um segundo servidor na mesma HOME não toma a porta do servidor da máquina.
-    if env_port("CP_PORT")?.unwrap_or(8765) != listen.port() { return None; }
+    // Vazia ou 0 é o jeito de desligar a porta à mão, e vence o serviço antigo no disco.
+    let off = crate::user_data::env_value(home, backend.as_deref(), "CP_FRONT_PORT").ok().flatten().is_some_and(|value| matches!(value.trim(), "" | "0"));
+    if off { return None; }
     let port = if crate::update::migrate::vite_served_front(home) { VITE_PORT } else { env_port("CP_FRONT_PORT").flatten()? };
+    // Um segundo servidor na mesma HOME não toma a porta do servidor da máquina.
+    let installed = env_port("CP_PORT")?.unwrap_or(8765);
+    if installed != listen.port() {
+        tracing::warn!(code = "front_port_other_server", port, installed, "a porta do front fica com o servidor da CP_PORT do .env");
+        return None;
+    }
     // Se o front ganhasse a porta, o Caddy entregaria a internet com o par real, que é local.
     if port == crate::connect::CONNECT_PORT {
         tracing::warn!(code = "front_port_is_connect", port, "CP_FRONT_PORT é a porta do Connect: a porta do front fica fechada");
