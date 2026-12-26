@@ -11,7 +11,7 @@ vi.mock('react-native', async (original) => {
   return { ...rn, Pressable: ({ accessibilityState, ...props }: ComponentProps<typeof rn.Pressable>) =>
     createElement(rn.Pressable, { ...props, 'aria-busy': accessibilityState?.busy }) };
 });
-const native = vi.hoisted(() => ({ download: vi.fn(), open: vi.fn(), move: vi.fn(), copy: vi.fn(), remove: vi.fn(), source: null as unknown, store: new Map<string, string>() }));
+const native = vi.hoisted(() => ({ download: vi.fn(), open: vi.fn(), move: vi.fn(), copy: vi.fn(), remove: vi.fn(), source: null as unknown, origins: [] as string[], store: new Map<string, string>() }));
 vi.mock('expo-file-system', () => {
   class File {
     // O download da tarefa chama `native.download`, que o teste controla.
@@ -53,8 +53,9 @@ vi.mock('react-native-mmkv', () => ({
   }),
 }));
 vi.mock('expo-intent-launcher', () => ({ startActivityAsync: native.open }));
-vi.mock('react-native-webview', () => ({ WebView: ({ source }: { source: unknown }) => {
+vi.mock('react-native-webview', () => ({ WebView: ({ source, originWhitelist = ['http://*', 'https://*'] }: { source: unknown; originWhitelist?: string[] }) => {
   native.source = source;
+  native.origins = originWhitelist;
   return createElement('div', { 'data-testid': 'webview' });
 } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
@@ -76,6 +77,7 @@ beforeEach(() => {
   native.download.mockReset().mockResolvedValue(undefined);
   native.open.mockReset().mockResolvedValue({ resultCode: 0 });
   native.source = null;
+  native.origins = [];
   native.store.clear();
   // Sem rede: a conferência de um byte falha na hora e o download segue sem o tamanho.
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Network request failed')));
@@ -199,6 +201,22 @@ describe('DocumentViewer PDF', () => {
       expect(container.querySelector('button[aria-label="native_pdf_open"]')).toBeNull();
       expect(native.download).not.toHaveBeenCalled();
       expect(native.open).not.toHaveBeenCalled();
+    } finally { act(() => root.unmount()); }
+  });
+});
+
+describe('DocumentViewer HTML', () => {
+  it.each(['ios', 'android'] as const)('%s deixa carregar o quadro data: em que o servidor entrega a página', (platform) => {
+    Platform.OS = platform;
+    const root = createRoot(document.createElement('div'));
+    const page = { ...doc, uri: 'https://a.test/api/sessions/s/file?path=lista.html', name: 'lista.html', kind: 'html' as const };
+    act(() => root.render(createElement(DocumentViewer, { doc: page, onClose: vi.fn() })));
+    try {
+      const loads = (url: string) => native.origins.some((origin) => url.startsWith(origin.replace('*', '')));
+      expect(native.source).toEqual({ uri: page.uri, headers: page.headers });
+      expect(loads(page.uri)).toBe(true);
+      expect(loads('data:text/html;charset=utf-8;base64,PGgxPg==')).toBe(true);
+      expect(loads('file:///data/segredo')).toBe(false);
     } finally { act(() => root.unmount()); }
   });
 });

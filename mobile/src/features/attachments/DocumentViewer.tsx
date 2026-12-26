@@ -8,6 +8,9 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { canShareFile, openPdfFile, shareFile } from './mediaCache';
 
+// O servidor entrega o HTML num quadro interno com endereço `data:`; a lista padrão da lib o barra e a página fica branca.
+export const DOCUMENT_ORIGINS = ['http://*', 'https://*', 'data:*'];
+
 export interface DocumentItem {
   uri: string;
   headers?: Record<string, string>;
@@ -80,6 +83,7 @@ export function DocumentViewer({ doc, onClose }: { doc: DocumentItem | null; onC
               {erro ? <Text style={[styles.msg, { color: theme.tokens.status.error }]} accessibilityRole="alert">{erro}</Text> : null}
               <WebView
                 source={{ uri: doc.uri, headers: doc.headers }}
+                originWhitelist={DOCUMENT_ORIGINS}
                 style={styles.web}
                 onLoadStart={() => setCarregando(true)}
                 onLoad={() => setCarregando(false)}

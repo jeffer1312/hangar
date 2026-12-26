@@ -789,6 +789,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nunca afrouxando o `/files/write`.
 - **HTML servido como arquivo executa isolado e sem o token na URL do documento interno.**
   Arquivos citados e uploads usam `file_response`; SVG/XML mantêm o MIME com scripts bloqueados.
+  O documento interno é um `data:`: a WebView do Expo que o abre põe `data:*` no `originWhitelist`, senão fica branca.
 - **Citação, elemento, sessão e modelo escolhidos vão no texto da mensagem, como blocos `<hangar-ref>`.** O transcript
   é a única fonte. Menção de sessão e de modelo acompanha a mensagem só com o nome dela ainda na frase. Três leitores seguem os mesmos casos (`packages/core/src/contextRefs.fixtures.json`):
   `packages/core`, `desktop-native/src/context_refs.rs` e `plugins/hangar`; formato novo muda os três e
