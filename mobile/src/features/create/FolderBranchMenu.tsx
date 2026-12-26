@@ -145,7 +145,7 @@ export function FolderBranchMenu({ server, cwd, info, git, locked, onBack, onDon
   );
 
   return (
-    <ScrollView contentContainerStyle={styles.box} keyboardShouldPersistTaps="handled">
+    <ScrollView contentContainerStyle={styles.box} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
       <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel={m.comum_voltar()} style={styles.back}>
         <Icon name="ChevronLeft" size={16} color={theme.tokens.text.muted} />
         <Text style={styles.title} numberOfLines={1}>{m.native_folder_git_branch_title()}</Text>
