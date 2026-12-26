@@ -62,7 +62,7 @@ gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, Dices, Flag, X, Mail, QrCod
     Zap, Rocket, MessageCircle, Key, Pencil, GripVertical, AudioLines, Volume2, VolumeX, Hash, LogOut, Smartphone, FolderTree, ChevronsDownUp, FileCode,
     RotateCcw, CornerDownRight, MessageSquare, Square, Sparkles, CircleAlert, CircleCheck, TriangleAlert, Link, Wifi,
     CircleStop, Upload, Workflow, CloudDownload, ArrowDownToLine, ArrowUpFromLine, GitFork, Trash, MessageCircleQuestionMark, Brain,
-    ListOrdered, CornerUpRight, TextQuote, MousePointerClick, Code, Hourglass,
+    ListOrdered, CornerUpRight, TextQuote, MousePointerClick, TextCursorInput, Code, Hourglass,
     CreditCard, House, Laptop, Briefcase, Cloud, KeyRound, Wallet, UserRound, CircleUser, Contact, BadgeCheck, AtSign, Ticket, IdCard,
     Recycle, ChartLine, ChartBar, PiggyBank, Gauge, Database, Coins, Boxes, TrendingUp, TrendingDown, Package, Puzzle, FlaskConical, UserPlus, Lock, MapPin,
     CircleQuestionMark, Pin, MessagesSquare, CircleArrowDown, NotebookPen, RadioTower, Webhook, Share2, Repeat, CalendarClock, LockKeyhole,

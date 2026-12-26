@@ -1040,8 +1040,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Leitura e processamento vão em `try` separados.
 - **Progresso de MCP no Claude sem terminal vem de arquivo, não do stream.** O MCP grava cada
   etapa em `~/.hangar/tool-progress/<tool_use_id>.jsonl` (`{"t", "message"}` por linha; o id chega
-  no `_meta` da chamada como `claudecode/toolUseId`) e o cartão aberto lê por
-  `GET /api/sessions/{name}/tool-progress/{id}` a cada 2 s enquanto roda. A saída parcial do Bash
+  no `_meta` da chamada como `claudecode/toolUseId`) e os apps leem por
+  `GET /api/sessions/{name}/tool-progress/{id}` a cada 2 s enquanto roda e uma vez no fim. Nas etapas do Computer
+  Use a rota separa a frase do MCP em `phase` ou `action` + `target` (`hangar-api::computer_use`) e manda `age_s`,
+  a idade pelo relógio do servidor; o app escreve o verbo na língua da pessoa e nunca lê a frase crua. Frase nova no
+  MCP entra nesse leitor. Resposta sem esses campos fica no cartão comum. A saída parcial do Bash
   vem do `tasks/<id>.output` do Claude Code, achado pelo processo (`procinfo.saida_de_comando`). Ver
   [Progresso de MCP](#progresso-de-mcp-no-claude-sem-terminal).
 - **Anexo do Claude que não vira bolha não passa por `json.loads` no `/history`.** O
@@ -6753,6 +6756,12 @@ Por isso o canal é um arquivo por chamada, gravado pelo próprio MCP, com o `to
 por regex dos dois lados (é nome de arquivo). O `hangar-computer-control` foi o primeiro a gravar;
 qualquer MCP nosso pode seguir o mesmo formato. Os arquivos não são apagados: são poucos bytes por
 chamada. Se a pasta crescer a ponto de pesar, a faxina é apagar os mais velhos que alguns dias.
+
+26/12/2026: nenhum app lia a rota, e a chamada do Computer Use aparecia como uma linha comum de ferramenta. Os dois
+apps ganharam o cartão de etapas, com desenho aprovado pelo dono (`desktop-native/mocks/computer-steps/`). O leitor
+das frases ficou no servidor porque são dois apps em línguas diferentes de código e o formato muda com o MCP. Nos
+arquivos desta máquina, as fases (lendo, decidindo, capturando, pedindo ajuda) eram cerca de 200 linhas para perto de
+25 ações: por isso a rota só devolve a primeira linha, que marca o começo, as ações e a última.
 
 ## Provider `orq`: a linha do orquestrador não tem pane
 

@@ -123,6 +123,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   recebem a cópia do principal, e as de `CP_CLAUDE_CONFIG_DIRS` ou sem marcador, só o limite. Conta que não recebeu vira
   erro na resposta. Sem limite escolhido vem `context.compact_auto`, e só então a tela diz que o Claude escolhe. O aviso só traz o tamanho (`compacted_tokens`) na compactação automática: a pedida e a da conversa
   parada não têm a ver com o limite. [Motivo](#escolher-o-limite-do-autocompact-24122026).
+- **O Computer Use tem cartão de etapas e linha própria em toda pele**, fora de grupo, dobra, cápsula, pensamento e do
+  resumo que o servidor faz do histórico. Rodando ou parado no meio, o cartão fica aberto; terminado, recolhe numa linha,
+  salvo escolha da pessoa. Sem etapa separada pelo servidor, vale o desenho comum da ferramenta.
+  [Motivo](harnesses.md#progresso-de-mcp-no-claude-sem-terminal) · mock em `desktop-native/mocks/computer-steps/`.
 
 ### Desktop nativo
 

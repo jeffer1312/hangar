@@ -46,7 +46,7 @@ vi.mock('./AssistantBubble', () => ({ AssistantBubble: ({ eventId, lettered }: {
   (lettered ? createElement('i', { 'data-lettered': eventId }) : null), mkMarkdownStyle: () => ({}) }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));
 vi.mock('../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) => createElement('section', null, children) }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useIsFocused: () => true }));
 vi.mock('../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 vi.mock('./PreviewBubble', () => ({ PreviewBubble: () => null }));
 const agentGroup = vi.hoisted(() => ({ render: vi.fn() }));
@@ -221,6 +221,24 @@ it('Terminal junta a sequência desde a primeira chamada e preserva a saída abe
   act(() => root.render(createElement(MessageList, props([...next, read('three')], extra))));
   expect(container.querySelector('[data-row]')).toBe(row);
   expect(container.textContent).toContain('expanded-read-output');
+});
+
+it('Terminal mostra o Computer Use fora da dobra, no lugar dele, sem repetir a linha do fim', async () => {
+  appearance.ferramentas = 'terminal';
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify([
+    { t: 100, message: '', phase: 'connecting', age_s: 5 }, { t: 103, message: '', action: 'click', target: 'Voltar' }, { t: 105, message: '', phase: 'reading' },
+  ]), { status: 200 })));
+  const read = (id: string): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name: 'Read', tool_input: { file_path: `/src/${id}.ts` } });
+  const done: ChatEvent = { id: 'r-one', kind: 'tool_result', tool_use_id: 'one', result: 'ok' };
+  const run: ChatEvent = { id: 'run', kind: 'tool_use', tool_use_id: 'toolu_list', tool_name: 'mcp__hangar-computer-control__objetivo', tool_input: { texto: 'abrir' } };
+  const extra = { sessionName: 'sess', serverId: 'a' };
+  const { container, root } = mount(createElement(MessageList, props([read('one'), done, run], extra)));
+  await vi.waitFor(() => expect(container.querySelector('[data-row="c-run"]')?.textContent).toContain('Voltar'));
+  expect([...container.querySelectorAll('[data-row]')].map((row) => row.getAttribute('data-row'))).toEqual(['f-g-one', 'c-run']);
+  expect(container.querySelector('[data-row="c-run"]')!.textContent).toContain(m.computer_run_live());
+  expect(container.querySelector('u')).toBeNull();
+  act(() => root.render(createElement(MessageList, props([read('one'), done, run], { ...extra, stateEvent: { session: 'sess', state: 'idle' } }))));
+  expect(container.querySelector('[data-row="c-run"]')!.textContent).toContain(m.computer_run_stopped());
 });
 
 it('expansão manual pausa todos os gatilhos e resiste a clone, append e callbacks agendados', () => {

@@ -101,6 +101,23 @@ async fn tool_progress_reads_steps_of_unknown_session_too() {
 }
 
 #[tokio::test]
+async fn tool_progress_reads_computer_use_steps_and_keeps_only_the_edge_phases() {
+    let scene = Scene::new().await;
+    let line = |t: i32, message: &str| format!("{}\n", json!({"t": t, "message": message}));
+    let text = [line(1, "conectando ao computador"), line(2, "lendo a tela"), line(3, "mouse 'botão Voltar' click (63,758)"),
+        line(4, "decidindo o próximo passo"), line(5, "lendo a tela")].concat();
+    std::fs::write(scene.progress_file("toolu_steps"), text).unwrap();
+    let (status, mut body) = scene.get("/api/sessions/s/tool-progress/toolu_steps").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for item in body.as_array_mut().unwrap() {
+        let item = item.as_object_mut().unwrap();
+        assert!(item.remove("age_s").unwrap().as_f64().unwrap() > 0.0);
+        item.remove("message");
+    }
+    assert_eq!(body, json!([{"t": 1, "phase": "connecting"}, {"t": 3, "action": "click", "target": "botão Voltar"}, {"t": 5, "phase": "reading"}]));
+}
+
+#[tokio::test]
 async fn tool_progress_without_file_is_empty() {
     let scene = Scene::new().await;
     let (status, body) = scene.get("/api/sessions/s/tool-progress/toolu_nada").await;

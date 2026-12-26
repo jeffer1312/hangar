@@ -36,6 +36,7 @@ mod codex_activity;
 mod code_comments;
 mod compact_idle;
 mod compact_limit;
+mod computer_steps;
 mod context_chips;
 mod expanded_top_actions;
 mod assistant_engines;
@@ -160,6 +161,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "custos-desde-renovacao" => Some(costs_renewal::render),
         "custos-limite-contas" => Some(costs_limit::render),
         "historico-compositor" => Some(composer_history::render),
+        "computer-steps" => Some(computer_steps::render),
         "assistente-motores" => Some(assistant_engines::render),
         "my-messages" => Some(my_messages::render),
         "comparacao-em-pagina" => Some(visual_page::render),

@@ -19,6 +19,7 @@ Uso: desktop-native/tools/galeria.sh <tela> [opções]
 Telas disponíveis:
   instalador       Assistente de instalação (todos os estados + comparação com o mock)
   assistant-cards  Painel "Esperando você" do Assistente (grupos, cartões, seleção, Desfazer e vazio)
+  computer-steps   Cartão do Computer Use na conversa: rodando, muitas etapas, acabou, parou e a novidade
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
   sidebar          Lista de sessões (Conversas e Barra lateral), editor das linhas e a cena ao vivo (sidebar_fixture.py)
@@ -490,21 +491,33 @@ run_instalador() {
 }
 
 run_assistant_cards() {
-    # Formato: "estado_app:preview_name:settle_ms"
-    local specs=(
-        "waiting:assistant-cards-waiting:3600"
-        "open:assistant-cards:3600"
-        "selected:assistant-cards-selected:3600"
-        "undo:assistant-cards-undo:3600"
+    run_preview_screen \
+        "waiting:assistant-cards-waiting:3600" \
+        "open:assistant-cards:3600" \
+        "selected:assistant-cards-selected:3600" \
+        "undo:assistant-cards-undo:3600" \
         "empty:assistant-cards-empty:3600"
-    )
+}
+
+run_computer_steps() {
+    run_preview_screen \
+        "run:computer-run-live:3600" \
+        "long:computer-run-long:3600" \
+        "done:computer-run-done:3600" \
+        "fail:computer-run-stopped:3600" \
+        "novidade:computer-steps:3600"
+}
+
+# Captura uma tela que o próprio app monta por HANGAR_NATIVE_PREVIEW. Cada estado: "estado_app:preview_name:settle_ms".
+run_preview_screen() {
+    local specs=("$@")
 
     local mock_dir=""
     if [[ -n $MOCK_SRC ]]; then
         if [[ -d $MOCK_SRC ]]; then mock_dir=$MOCK_SRC
-        else echo "galeria: --mock precisa ser pasta para assistant-cards: $MOCK_SRC" >&2; exit 2; fi
-    elif [[ -d "$REPO_ROOT/desktop-native/mocks/assistant-cards" ]]; then
-        mock_dir="$REPO_ROOT/desktop-native/mocks/assistant-cards"
+        else echo "galeria: --mock precisa ser pasta para $SCREEN: $MOCK_SRC" >&2; exit 2; fi
+    elif [[ -d "$REPO_ROOT/desktop-native/mocks/$SCREEN" ]]; then
+        mock_dir="$REPO_ROOT/desktop-native/mocks/$SCREEN"
     fi
 
     local t0 t1
@@ -755,10 +768,11 @@ PY
 case "$SCREEN" in
     instalador) run_instalador ;;
     assistant-cards) run_assistant_cards ;;
+    computer-steps) run_computer_steps ;;
     costs) run_costs ;;
     new-chat) run_new_chat ;;
     sidebar) run_sidebar ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs, new-chat, sidebar)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, computer-steps, costs, new-chat, sidebar)" >&2
         exit 2 ;;
 esac

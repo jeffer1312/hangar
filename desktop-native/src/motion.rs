@@ -80,6 +80,8 @@ pub const REORDER: Spec = Spec::new(240, EASE_OUT_QUINT);
 pub const ROW_IN: Spec = Spec::new(200, EASE_OUT_WEB);
 /// O texto da segunda linha trocando.
 pub const ROW_TEXT: Spec = Spec::new(180, EASE_OUT_WEB);
+/// O cartão do Computer Use: a seta virando e o texto do passo de agora trocando.
+pub const RUN_SWAP: Spec = Spec::new(160, EASE_OUT_WEB);
 /// O "certo" se desenhando na marca de quem terminou.
 pub const ROW_CHECK: Spec = Spec::new(280, EASE_OUT_WEB);
 /// A mensagem enviada indo do campo (ou do painel "Na fila") até o lugar dela; o painel fecha no mesmo tempo.

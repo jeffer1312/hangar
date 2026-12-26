@@ -3117,7 +3117,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 25;
+export const NEWS_APP_LEVEL = 26;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */
@@ -4118,7 +4118,16 @@ export async function historicoLateral(name: string, server?: Server | null): Pr
   return sessionFetch<PerguntaLateral[]>(server, `/api/sessions/${encodeURIComponent(name)}/btw`);
 }
 
-export interface EtapaFerramenta { t: number | null; message: string }
+/** Uma etapa gravada por um MCP. `phase`/`action` só vêm nas do Computer Use, de um servidor que já as separa. */
+export interface EtapaFerramenta {
+  t: number | null;
+  message: string;
+  /** Há quantos segundos começou, pelo relógio do servidor. */
+  age_s?: number | null;
+  phase?: string;
+  action?: string;
+  target?: string;
+}
 
 /** Saída parcial de um Bash ainda rodando; `null` quando o comando não está (mais) em execução. */
 export async function getBashOutput(name: string, command: string, server?: Server | null): Promise<string | null> {

@@ -103,6 +103,7 @@ mod queue;
 mod linked_children;
 mod linked_subagents;
 mod coordination_float;
+pub(crate) mod computer_run;
 mod compact_limit;
 pub(crate) use compact_limit::{MAX as COMPACT_LIMIT_MAX, MIN as COMPACT_LIMIT_MIN, STEP as COMPACT_LIMIT_STEP, change_button as compact_change_button, compacted_line,
     compacted_text, limit_face as compact_limit_face, point as compact_point};
@@ -1419,6 +1420,8 @@ pub struct Hangar {
     capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
     /// Rolagem persistida dos blocos roláveis da cápsula (lista e raciocínio) e a assinatura do conteúdo visto.
     capsule_scrolls: HashMap<String, capsule_look::CapsuleScroll>,
+    /// Etapas do Computer Use já lidas, pelo id da chamada; valem para qualquer conversa.
+    computer_runs: HashMap<String, computer_run::Run>,
     // O `expanded`, os filtros de cápsula e as âncoras de grupos das conversas que saíram da tela: tudo volta igual.
     kept_expanded: HashMap<SessionKey, HashSet<String>>,
     kept_capsule_filters: HashMap<SessionKey, HashMap<String, capsule_look::CapsuleFilter>>,
@@ -1955,6 +1958,7 @@ impl Hangar {
                         "assistant-suggestion" => this.assistant_suggestion_preview(window, cx),
                         n if n.starts_with("assistant-cards") => this.assistant_cards_preview(n, window, cx),
                         "assistant-done" => this.assistant_done_preview(window, cx),
+                        n if n.starts_with("computer-run") => computer_run::open_preview(n, window, cx),
                         "assistant-mention-popup" => this.assistant_mention_preview(false, window, cx),
                         "assistant-mention-chips" => this.assistant_mention_preview(true, window, cx),
                         "assistant-mention-peek" => this.assistant_mention_peek_preview(window, cx),
@@ -2023,7 +2027,7 @@ impl Hangar {
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), login_expiring: HashMap::new(), login_expiring_redraw: None, vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), hide_children: Default::default(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
-            list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), open_subagents: None, row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
+            list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), open_subagents: None, row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), computer_runs: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
             table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, composer_empty: true, post_connect: PostConnectGate::default(), deferred_session: DeferredSessionWork::default(), live_clear_epoch: 0, rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
@@ -7201,7 +7205,11 @@ impl Hangar {
                     }
                 }
             },
-            (_, Some(Item::Tool(tool))) => self.render_linked_group(&id, &[tool], cx).unwrap_or_else(|| self.render_tool(tool, &id, cx)),
+            // Um lugar só para o cartão do Computer Use: em toda pele a chamada é uma linha própria (`conversation::opens_card`).
+            (_, Some(Item::Tool(tool))) => match self.render_linked_group(&id, &[tool], cx) {
+                Some(group) => group,
+                None => match self.render_computer_run(tool, window, cx) { Some(card) => card, None => self.render_tool(tool, &id, cx) },
+            },
             (_, Some(Item::Orphan(result))) => self.render_orphan(result, &id, cx),
             (_, Some(Item::Group { tools, .. })) => self.render_group(&id, &tools, cx),
             (_, Some(Item::Agents { tools, .. })) => self.render_linked_group(&id, &tools, cx).unwrap_or_else(|| self.render_agent_group(&id, &tools, window, cx)),
@@ -7260,7 +7268,9 @@ impl Hangar {
         // Medido dentro da coluna, sem o respiro da linha: o meio da linha de 19 px do cabeçalho.
         const TOOL_DOT: f32 = 19. / 2.;
         match self.conversation.items.get(index)? {
-            Item::Tool(tool) => (!conversation::opens_card(&self.chat.events, *tool)).then_some(Some(TOOL_DOT)),
+            Item::Tool(tool) if self.computer_run_card(*tool) => Some(Some(computer_run::HEAD / 2.)),
+            Item::Tool(tool) => (self.chat.events.get(tool.call).is_some_and(conversation::is_computer_call)
+                || !conversation::opens_card(&self.chat.events, *tool)).then_some(Some(TOOL_DOT)),
             Item::Group { tools, .. } => {
                 if conversation::has_visible_thinking(&self.chat.events, tools) {
                     None

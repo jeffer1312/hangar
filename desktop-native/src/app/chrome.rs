@@ -407,6 +407,49 @@ impl RenderOnce for WorkingMark {
     }
 }
 
+/// Volta do anel do passo de agora do Computer Use.
+const SPIN_RING: Duration = Duration::from_millis(900);
+
+/// O anel com um quarto aceso, na volta `turn` (0 a 1).
+pub(crate) fn spin_ring(size: f32, color: Hsla, turn: f32) -> Div {
+    div().size(px(size)).flex_shrink_0().child(canvas(|_, _, _| {}, move |bounds, _, window, _|
+        paint_ring_on(bounds, size, 2., color.alpha(0.28), &[(turn, 0.25, color)], window)).size_full())
+}
+
+/// O `spin_ring` girando no relógio comum numa view própria, como a `WorkingMark`; parado com movimento reduzido.
+#[derive(IntoElement)]
+pub struct SpinRing { key: ElementId, size: f32, color: Hsla }
+
+impl SpinRing {
+    pub fn new(key: impl Into<ElementId>, size: f32, color: Hsla) -> Self { Self { key: key.into(), size, color } }
+}
+
+struct SpinRingView { size: f32, color: Hsla, visible: Rc<Cell<bool>> }
+
+impl Render for SpinRingView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let turn = if cx.reduce_motion() { 0. } else { pulse_phase(SPIN_RING) };
+        let visible = self.visible.clone();
+        spin_ring(self.size, self.color, turn).relative()
+            .child(canvas(move |bounds, window, _| visible.set(window.content_mask().bounds.intersects(&bounds)), |_, _, _, _| {})
+                .absolute().inset_0())
+    }
+}
+
+impl RenderOnce for SpinRing {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (size, color) = (self.size, self.color);
+        let view = keyed_view(self.key, window, cx, |cx| {
+            pulse(Duration::ZERO, |view: &SpinRingView| view.visible.get(), cx);
+            SpinRingView { size, color, visible: Rc::new(Cell::new(true)) }
+        });
+        view.update(cx, |view, cx| {
+            if view.size != size || view.color != color { (view.size, view.color) = (size, color); cx.notify(); }
+        });
+        view.cached(StyleRefinement::default().size(px(size)))
+    }
+}
+
 /// Segundos desde `since` ("6s", "1m 5s", "1h 2m"), numa view própria com chave que se redesenha só na virada de cada
 /// segundo, como a `WorkingMark`: a área em volta não acorda.
 #[derive(IntoElement)]
@@ -422,6 +465,8 @@ pub enum ElapsedLook {
     Work { size: f32, done: usize },
     /// Os segundos curtos encostados à direita do lugar.
     End { size: f32, color: Hsla },
+    /// "1:04" encostado à direita, com dígitos da mesma largura.
+    Clock { size: f32, color: Hsla },
 }
 
 impl Elapsed {
@@ -454,6 +499,10 @@ impl Render for ElapsedView {
             return div().size_full().min_w_0().flex().items_center().gap(px(10.)).whitespace_nowrap()
                 .child(div().flex_none().text_size(px(size)).text_color(theme::muted()).font_weight(FontWeight::MEDIUM).child(format!("· {text}")))
                 .child(work_details(done, tokens));
+        }
+        if let ElapsedLook::Clock { size, color } = self.look {
+            return div().size_full().flex().items_center().justify_end().whitespace_nowrap().font_features(tabular()).text_size(px(size)).text_color(color)
+                .child(crate::audio::clock(self.since.elapsed().as_secs_f64()));
         }
         let elapsed = format_elapsed(self.since.elapsed());
         if let ElapsedLook::End { size, color } = self.look {

@@ -376,11 +376,17 @@ pub fn linked_call(events: &[ChatEvent], tool: Tool) -> Option<LinkedCall> {
     Some(call)
 }
 
-/// Fica fora dos grupos de ferramenta em todo visual: o cartão abre uma conversa ou uma página, e dentro de um grupo
-/// fechado o que ainda roda ficaria escondido.
+/// Chamada do Computer Use com etapas próprias.
+pub(crate) fn is_computer_call(event: &ChatEvent) -> bool {
+    event.kind == "tool_use" && hangar_api::computer_use::is_computer_run(event.tool_name.as_deref(), event.tool_use_id.as_deref())
+}
+
+/// Fica fora dos grupos de ferramenta em todo visual: o cartão abre uma conversa ou uma página, ou mostra as etapas do
+/// Computer Use, e dentro de um grupo fechado o que ainda roda ficaria escondido.
 pub(crate) fn opens_card(events: &[ChatEvent], tool: Tool) -> bool {
-    let name = events.get(tool.call).and_then(|event| event.tool_name.as_deref());
-    is_agent_call(name) || is_page_call(name) || linked_call(events, tool).is_some()
+    let event = events.get(tool.call);
+    let name = event.and_then(|event| event.tool_name.as_deref());
+    is_agent_call(name) || is_page_call(name) || event.is_some_and(is_computer_call) || linked_call(events, tool).is_some()
 }
 
 // Como no web: as chamadas de tarefa nunca entram no pensamento, nem no "Tudo"; o bloco de tarefas as substitui.
@@ -535,7 +541,7 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
                 tasks = Some((items.len(), id));
                 continue;
             }
-            "tool_use" if !thinking.is_empty() && joins_thinking(view.thinking, event.tool_name.as_deref()) && !is_linked_call(event) => { thinking.push(i); continue; }
+            "tool_use" if !thinking.is_empty() && joins_thinking(view.thinking, event.tool_name.as_deref()) && !is_linked_call(event) && !is_computer_call(event) => { thinking.push(i); continue; }
             _ => {}
         }
         // O que não aparece também não parte o grupo: sem isto, chamadas vizinhas na tela viravam uma linha cada.
@@ -1243,6 +1249,30 @@ mod tests {
         let events = vec![ev("thinking", "t1"), call("h", "1", PAGE)];
         let items = super::build(&events, View { thinking: ThinkingTools::All, ..View::default() }, &HashSet::new());
         assert_eq!(items[1], Item::Tool(Tool { call: 1, result: None }));
+    }
+
+    #[test]
+    fn a_computer_run_is_its_own_row_in_every_look() {
+        const GOAL: &str = "mcp__hangar-computer-control__objetivo";
+        let running = vec![ev("thinking", "t1"), call("a", "1", "Bash"), call("b", "2", "Read"), call("c", "3", "Grep"), call("run", "toolu_4", GOAL),
+            call("d", "5", "Bash"), ev("thinking", "t2"), call("e", "6", "Read")];
+        let done = running.iter().cloned().chain([answered("r", "toolu_4", "concluído: ok")]).collect::<Vec<_>>();
+        for look in [ToolLook::Terminal, ToolLook::Classic, ToolLook::Chips, ToolLook::Tree, ToolLook::ClaudeDesktop] {
+            for capsule in [true, false] {
+                let view = View::for_look_with_capsule(look, ThinkingTools::All, false, capsule);
+                for (events, result) in [(&running, None), (&done, Some(8))] {
+                    let items = super::build(events, view, &HashSet::new());
+                    let at = items.iter().position(|item| *item == Item::Tool(Tool { call: 4, result }));
+                    assert!(at.is_some_and(|at| at > 0 && at + 1 < items.len()), "{look:?} {capsule}: {items:?}");
+                    let mut fold = super::incremental::Incremental::default();
+                    fold.update(events, 0, view);
+                    assert_eq!(fold.items, items, "{look:?} {capsule}");
+                }
+            }
+        }
+        // Chamada de dentro de um script não grava etapa: segue no grupo.
+        let script = vec![call("a", "1", "Bash"), call("run", "repl_2", GOAL), call("c", "3", "Grep")];
+        assert!(matches!(&build(&script)[..], [Item::Group { tools, .. }] if tools.len() == 3));
     }
 
     #[test]

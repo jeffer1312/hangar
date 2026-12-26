@@ -25,6 +25,7 @@ import { AntigravityTermsAnimation } from './AntigravityTermsAnimation';
 import { AntigravityExtraAccountAnimation } from './AntigravityExtraAccountAnimation';
 import { NoticeActionsAnimation } from './NoticeActionsAnimation';
 import { CodexActivityAnimation } from './CodexActivityAnimation';
+import { ComputerStepsAnimation } from './ComputerStepsAnimation';
 import { CompactIdleAnimation } from './CompactIdleAnimation';
 import { CompactLimitAnimation } from './CompactLimitAnimation';
 import { WorkingOrbAnimation } from './WorkingOrbAnimation';
@@ -213,6 +214,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'modo-noite': NightModeAnimation,
   'modelo-com-arroba': ModelMentionAnimation,
   'atividade-do-celular': ActivityScreenAnimation,
+  'computer-steps': ComputerStepsAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

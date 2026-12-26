@@ -5,6 +5,7 @@ import type { ChatEvent } from './types';
 import { chavesUnicas } from './messageKeys';
 import { isProgressUpdate } from './agentSpeech';
 import { isHtmlRenderTool } from './htmlPage';
+import { isComputerRun } from './computerUse';
 
 export type ItemConversa =
   | { type: 'event'; id: string; ev: ChatEvent }
@@ -42,12 +43,12 @@ export function agruparConversa(eventos: ChatEvent[], opts: OpcoesAgrupar): Item
     if (ev.kind === 'thinking' && !isProgressUpdate(ev)) { flush(); pens.push(ev); continue; }
     // Busca so e engolida quando ha um pensamento ABERTO antes dela — busca solta continua card
     // normal, senão sumiria numa linha que não explica nada. A página publicada nunca é engolida:
-    // ela existe para ser vista.
-    if (pens.length && ev.kind === 'tool_use' && !isHtmlRenderTool(ev.tool_name) && opts.entraNoPensamento(ev.tool_name)) { pens.push(ev); continue; }
+    // ela existe para ser vista; o Computer Use tem cartão próprio.
+    if (pens.length && ev.kind === 'tool_use' && !isHtmlRenderTool(ev.tool_name) && !isComputerRun(ev) && opts.entraNoPensamento(ev.tool_name)) { pens.push(ev); continue; }
     flushPens();
-    // O agente e a página publicada ficam fora do grupo: o cartão do agente abre a conversa própria
-    // (dentro de um grupo fechado o que ainda roda ficaria escondido) e a página é para ser vista.
-    if (ev.kind === 'tool_use' && (ev.tool_name === 'Agent' || isHtmlRenderTool(ev.tool_name))) { flush(); items.push({ type: 'tool', id: ev.id, ev }); continue; }
+    // O agente, a página publicada e o Computer Use ficam fora do grupo: o cartão do agente abre a conversa
+    // própria, a página é para ser vista e as etapas ao vivo ficariam escondidas dentro de um grupo fechado.
+    if (ev.kind === 'tool_use' && (ev.tool_name === 'Agent' || isHtmlRenderTool(ev.tool_name) || isComputerRun(ev))) { flush(); items.push({ type: 'tool', id: ev.id, ev }); continue; }
     if (ev.kind === 'tool_use') { run.push(ev); continue; }
     flush();
     // Trecho que o servidor já resumiu: um grupo pronto, nunca uma mensagem.
