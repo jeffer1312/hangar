@@ -70,7 +70,7 @@ vi.mock('@react-native-menu/menu', () => ({
       React.createElement('button', { key: action.id, 'data-action': action.id, 'data-state': action.state,
         onClick: () => onPressAction({ nativeEvent: { event: action.id } }) }, action.title)) : [])),
 }));
-vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, set: () => {} } }));
+vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, getString: () => undefined, set: () => {} } }));
 vi.mock('../../ui/HangarMark', () => ({ HangarMark: () => null }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: calls.error, ok: calls.ok } }));

@@ -10,11 +10,13 @@ pub struct TranscriptionService {
     client: reqwest::Client,
     quota: Mutex<Quota>,
     local: LocalWhisper,
+    refused_formats: cloud::RefusedFormats,
 }
 
 impl Default for TranscriptionService {
     fn default() -> Self {
         Self { snapshot: RwLock::new(ConfigSnapshot::default()), quota: Mutex::new(Quota::default()), local: LocalWhisper::default(),
+            refused_formats: Default::default(),
             client: crate::http_client().redirect(reqwest::redirect::Policy::none())
                 .user_agent("hangar/1.0").connect_timeout(Duration::from_secs(10))
                 .build().expect("Cliente HTTP de transcrição com parâmetros válidos") }
@@ -89,7 +91,7 @@ impl TranscriptionService {
             let timeout = remaining.min(Duration::from_secs(per_provider));
             let name = cloud::display_name(&provider);
             let result = if matches!(provider.kind.as_str(), "openai" | "elevenlabs") {
-                cloud::transcribe(&self.client, &provider, content.clone(), filename.as_deref(), &snapshot.vocabulary, timeout).await
+                cloud::transcribe(&self.client, &self.refused_formats, &provider, content.clone(), filename.as_deref(), &snapshot.vocabulary, timeout).await
             } else if provider.kind == "whisper_cpp" {
                 self.local.transcribe(&provider, content.clone(), filename.as_deref(), &snapshot.vocabulary, &snapshot.state_path, timeout).await
             } else {

@@ -37,6 +37,7 @@ import { listedRows } from '../bench/listedSessions';
 import { useListedRows } from './useListedRows';
 import { useCoordinationBeta } from '../../stores/coordinationBeta';
 import { useAparencia } from '../../stores/aparencia';
+import { moveDrafts } from '../../stores/drafts';
 import { beginVisualRename } from '../visual/entries';
 import { HangarMark } from '../../ui/HangarMark';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
@@ -334,6 +335,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
             toast.ok(r.name);
             useAparencia.getState().renameInOrder(pickKey(s.serverId, s.name), pickKey(s.serverId, r.name));
             finishVisualRename(r.name);
+            try { moveDrafts(s.serverId, s.name, r.name); } catch (e) { toast.erro(mensagemDe(e)); }
           })
           .catch((e: unknown) => toast.erro(mensagemDe(e)))
           .finally(() => finishVisualRename());

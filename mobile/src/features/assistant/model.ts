@@ -4,6 +4,7 @@ import {
   type AssistantPending, type AssistantPlace, type AssistantSessionMention, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
+import { prefs } from '../../stores/prefs';
 import type { AttachmentSlot } from '../attachments/composerAttachments';
 
 /** Evento `assistant` da lista de cada servidor: cartões abertos, cartões e pendências ainda não vistos (`unseenCards`), o que
@@ -98,8 +99,24 @@ export const ownerUnseenCards = (byServer: Record<string, AssistantLive>, owner:
 
 /** O rascunho do campo de uma máquina: `sending` vale para a conversa que remonta no meio do envio. */
 export interface AssistantDraft { text: string; mentions: AssistantSessionMention[]; sending: boolean }
+const EMPTY_DRAFT: AssistantDraft = { text: '', mentions: [], sending: false };
 /** Os anexos do rascunho e o nome publicado de cada um (pela uri da cópia), que o envio reaproveita ao tentar de novo. */
 export interface AssistantDraftFiles { slot: AttachmentSlot; published: Map<string, string> }
+
+// O texto fica em disco, porque o ditado apaga o áudio contando com ele, e as menções vão junto: sem elas o @ perde o destino. Os
+// anexos vivem com o app.
+const DRAFTS_KEY = 'assistant.drafts.v1';
+const isMention = (value: unknown): value is AssistantSessionMention => {
+  const mention = value as Partial<AssistantSessionMention> | null;
+  return [mention?.token, mention?.target, mention?.name].every((part) => typeof part === 'string');
+};
+function storedDrafts(): Record<string, AssistantDraft> {
+  try {
+    const stored: Record<string, { text?: unknown; mentions?: unknown } | null> = JSON.parse(prefs.getString(DRAFTS_KEY) ?? '{}');
+    return Object.fromEntries(Object.entries(stored).flatMap(([id, draft]) => (typeof draft?.text === 'string'
+      ? [[id, { ...EMPTY_DRAFT, text: draft.text, mentions: Array.isArray(draft.mentions) ? draft.mentions.filter(isMention) : [] }]] : [])));
+  } catch { return {}; }
+}
 
 /** O último Assistente visto: reabrir a tela mostra a conversa que já tinha enquanto relê em segundo plano, sem esperar
  * todas as máquinas responderem. `chats`, `drafts` e `draftFiles` são por servidor: o rascunho sobrevive à conversa
@@ -111,7 +128,15 @@ export const useAssistantSnapshot = create<{
   draftFiles: Map<string, AssistantDraftFiles>;
   /** As pendências citadas pelas mensagens carregadas, por id. */
   pendings: Record<string, Record<string, AssistantPending>>;
-}>(() => ({ place: null, chats: {}, drafts: {}, draftFiles: new Map(), pendings: {} }));
+}>(() => ({ place: null, chats: {}, drafts: storedDrafts(), draftFiles: new Map(), pendings: {} }));
+let draftsStored = true;
+useAssistantSnapshot.subscribe((s, before) => {
+  if (s.drafts === before.drafts) return;
+  try {
+    prefs.set(DRAFTS_KEY, JSON.stringify(Object.fromEntries(Object.entries(s.drafts).filter(([, draft]) => draft.text).map(([id, { text, mentions }]) => [id, { text, mentions }]))));
+    draftsStored = true;
+  } catch { draftsStored = false; }
+});
 
 /** Esquece a conversa e o rascunho das máquinas removidas. As cópias dos anexos saem antes, por
  * `releaseAssistantDraftFiles`. */
@@ -141,11 +166,12 @@ export function mergeAssistantPendings(serverId: string, list: readonly Assistan
   });
 }
 
-const EMPTY_DRAFT: AssistantDraft = { text: '', mentions: [], sending: false };
 export const useAssistantDraft = (serverId: string) => useAssistantSnapshot((s) => s.drafts[serverId] ?? EMPTY_DRAFT);
 export const assistantDraft = (serverId: string) => useAssistantSnapshot.getState().drafts[serverId] ?? EMPTY_DRAFT;
-export function patchAssistantDraft(serverId: string, patch: Partial<AssistantDraft>): void {
+/** Falso = o texto só existe na memória. */
+export function patchAssistantDraft(serverId: string, patch: Partial<AssistantDraft>): boolean {
   useAssistantSnapshot.setState((s) => ({ drafts: { ...s.drafts, [serverId]: { ...(s.drafts[serverId] ?? EMPTY_DRAFT), ...patch } } }));
+  return draftsStored;
 }
 /** A frase no singular ou no plural, pela contagem. */
 export const counted = (count: number, one: () => string, many: (p: { count: number }) => string) => (count === 1 ? one() : many({ count }));
