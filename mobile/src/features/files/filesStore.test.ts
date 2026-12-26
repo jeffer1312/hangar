@@ -9,7 +9,6 @@ vi.mock('@hangar/core', async () => {
     searchFiles: vi.fn(),
     pathDiff: vi.fn(),
     writeFile: vi.fn(),
-    discardFile: vi.fn(),
     resolverCitados: vi.fn(),
     readCitedFile: vi.fn(),
     writeCitedFile: vi.fn(),
@@ -23,7 +22,7 @@ vi.mock('../../stores/servers', () => ({
   useServers: { getState: () => ({ servers: servidores.lista }) },
 }));
 
-import { filesStore, _resetFilesForTests } from './filesStore';
+import { entriesOf, filesStore, listaCortadaOf, _resetFilesForTests } from './filesStore';
 import * as core from '@hangar/core';
 
 const sessao = 'sess-test';
@@ -34,6 +33,8 @@ const srv2 = { id: 'srv2', label: 'Trabalho', baseUrl: 'http://trab:8765', token
 function apis() {
   return filesStore(serverId, sessao);
 }
+const shownEntries = (api: ReturnType<typeof apis>) => entriesOf(api.use.getState().porPasta, api.use.getState().abertos);
+const shownCut = (api: ReturnType<typeof apis>) => listaCortadaOf(api.use.getState().cortePorPasta, api.use.getState().abertos);
 
 beforeEach(() => {
   _resetFilesForTests();
@@ -352,7 +353,7 @@ describe('filesStore', () => {
     ]);
     expect([...api.use.getState().porPasta.keys()]).toEqual(['', 'open']);
     expect([...api.use.getState().cortePorPasta.keys()]).toEqual(['', 'open']);
-    expect(api.listaCortada()).toBe(false);
+    expect(shownCut(api)).toBe(false);
 
     listFiles.mockResolvedValueOnce({ entries: newEntries, truncated: false });
     await api.alternarPasta('closed');
@@ -388,11 +389,11 @@ describe('filesStore', () => {
       [sessao, undefined, false, srv1],
       [sessao, 'open', false, srv1],
     ]);
-    expect(api.entries()).toEqual([directory, oldFile, oldRoot[1]]);
+    expect(shownEntries(api)).toEqual([directory, oldFile, oldRoot[1]]);
     expect(api.use.getState().porPasta.get('')).toEqual(oldRoot);
     expect(api.use.getState().porPasta.get('open')).toEqual([oldFile]);
     expect(api.use.getState().cortePorPasta).toEqual(new Map([['', true], ['open', true]]));
-    expect(api.listaCortada()).toBe(true);
+    expect(shownCut(api)).toBe(true);
 
     if (fail) {
       rejectRoot(new Error('500: root-reload-failed'));
@@ -404,18 +405,18 @@ describe('filesStore', () => {
     await pending;
 
     if (fail) {
-      expect(api.entries()).toEqual([directory, oldFile, oldRoot[1]]);
+      expect(shownEntries(api)).toEqual([directory, oldFile, oldRoot[1]]);
       expect(api.use.getState().porPasta.get('')).toEqual(oldRoot);
       expect(api.use.getState().porPasta.get('open')).toEqual([oldFile]);
       expect(api.use.getState().cortePorPasta).toEqual(new Map([['', true], ['open', true]]));
-      expect(api.listaCortada()).toBe(true);
+      expect(shownCut(api)).toBe(true);
       expect(api.use.getState().erro).toBe('open-reload-failed');
     } else {
-      expect(api.entries()).toEqual([directory, newFile, newRoot[1]]);
+      expect(shownEntries(api)).toEqual([directory, newFile, newRoot[1]]);
       expect(api.use.getState().porPasta.get('')).toEqual(newRoot);
       expect(api.use.getState().porPasta.get('open')).toEqual([newFile]);
       expect(api.use.getState().cortePorPasta).toEqual(new Map([['', false], ['open', false]]));
-      expect(api.listaCortada()).toBe(false);
+      expect(shownCut(api)).toBe(false);
       expect(api.use.getState().erro).toBeNull();
     }
   });
@@ -585,17 +586,6 @@ describe('filesStore', () => {
       expect(api.use.getState().citedPath).toBeNull();
     });
 
-    it('não descarta pelo Git um arquivo citado fora da raiz', async () => {
-      const path = '/tmp/emu/kick.md';
-      vi.mocked(core.resolverCitados).mockResolvedValue({ ok: { [path]: { relativo: null, real: path } }, faltam: [] });
-      vi.mocked(core.readCitedFile).mockResolvedValue({ path, text: 'a', size: 1, truncated: false, digest: 'd1' });
-      const api = apis();
-      await api.abrirCitado(path);
-      await expect(api.descartar(path)).rejects.toThrow();
-      expect(core.discardFile).not.toHaveBeenCalled();
-      expect(api.use.getState().erro).toBeTruthy();
-    });
-
     it.each(['/tmp/emu/image.png', '/tmp/emu/manual.pdf'])('citado binário %s fica selecionado para o visor de documento', async (path) => {
       vi.mocked(core.resolverCitados).mockResolvedValue({ ok: { [path]: { relativo: null, real: path } }, faltam: [] });
       vi.mocked(core.readCitedFile).mockRejectedValue(Object.assign(new Error('415: erro_arq_binario'), { status: 415 }));
@@ -607,7 +597,7 @@ describe('filesStore', () => {
       expect(api.use.getState().erro).toBeNull();
     });
 
-    it.each(['listar', 'buscar', 'recarregar'] as const)('erro da leitura citada permanece visível quando %s ocorre durante a leitura', async (operation) => {
+    it.each(['listar', 'buscar', 'setOnlyModified'] as const)('erro da leitura citada permanece visível quando %s ocorre durante a leitura', async (operation) => {
       const path = '/tmp/emu/kick.md';
       vi.mocked(core.resolverCitados).mockResolvedValue({ ok: { [path]: { relativo: null, real: path } }, faltam: [] });
       const read = Promise.withResolvers<core.FileContent>();
@@ -618,7 +608,7 @@ describe('filesStore', () => {
       await started.promise;
       if (operation === 'listar') await api.listar('');
       else if (operation === 'buscar') await api.buscar('', 'names');
-      else await api.recarregar();
+      else await api.setOnlyModified(false);
       read.reject(new Error('503: leitura-indisponivel'));
       await pending;
       expect(api.use.getState().loading).toBe(false);

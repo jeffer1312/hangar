@@ -15,11 +15,7 @@ const mocks = vi.hoisted(() => ({
   listIntegrations: vi.fn(),
   listAgentMcpServers: vi.fn(),
   listIntegrationTools: vi.fn(),
-  updateIntegration: vi.fn(),
   listRemoteIntegrations: vi.fn(),
-  setRemoteHidden: vi.fn(),
-  copyIntegration: vi.fn(),
-  copyIntegrationHere: vi.fn(),
   registrarDiag: vi.fn(),
   testIntegration: vi.fn(),
 }));
@@ -43,11 +39,7 @@ vi.mock('@hangar/core', async (original) => ({
   listIntegrations: mocks.listIntegrations,
   listAgentMcpServers: mocks.listAgentMcpServers,
   listIntegrationTools: mocks.listIntegrationTools,
-  updateIntegration: mocks.updateIntegration,
   listRemoteIntegrations: mocks.listRemoteIntegrations,
-  setRemoteHidden: mocks.setRemoteHidden,
-  copyIntegration: mocks.copyIntegration,
-  copyIntegrationHere: mocks.copyIntegrationHere,
   registrarDiag: mocks.registrarDiag,
   testIntegration: mocks.testIntegration,
 }));

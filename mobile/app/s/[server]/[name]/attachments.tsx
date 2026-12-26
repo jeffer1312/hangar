@@ -114,7 +114,6 @@ export default function AttachmentsSheet() {
     // Tamanho do citado é detalhe: servidor que ainda não mede (ou falha) deixa a linha sem ele.
     citedMeta(sessionName, citedPaths, target).then((c) => { if (alive) setCited(c); }, () => {});
     return () => { alive = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, target, sessionName, citedKey]);
 
   const meta = useMemo<AttachmentMeta>(() => ({ uploads: new Map(files.map((f) => [f.filename, f])), cited }), [files, cited]);
@@ -156,7 +155,6 @@ export default function AttachmentsSheet() {
     expiresInDays: a.expiresInDays,
     eventId: a.eventId || undefined,
   })) : []),
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   [list, tab, target, sessionName, routeBase]);
 
   const guard = useCallback(() => {

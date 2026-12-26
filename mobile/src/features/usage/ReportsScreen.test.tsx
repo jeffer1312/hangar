@@ -2,9 +2,9 @@
 import React, { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { configureLocale, localeAtual, mergeReports, zeroUso, type ComboRow, type CostReport, type Server, type UsoFiltros } from '@hangar/core';
-const net = vi.hoisted(() => ({ costs: vi.fn(), usage: vi.fn(), week: vi.fn(), push: vi.fn(), back: vi.fn(), screen: vi.fn(), canGoBack: false, focused: true }));
-vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), fetchCostsForServer: net.costs, fetchUsoForServer: net.usage, fetchCostsWeekForServer: net.week }));
+import { configureLocale, localeAtual, zeroUso, type Server, type UsoFiltros } from '@hangar/core';
+const net = vi.hoisted(() => ({ usage: vi.fn(), push: vi.fn(), back: vi.fn(), screen: vi.fn(), canGoBack: false, focused: true }));
+vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), fetchUsoForServer: net.usage }));
 vi.mock('react-native-unistyles', async (original) => {
   const module = await original<typeof import('react-native-unistyles')>();
   return { ...module, useUnistyles: () => { const value = module.useUnistyles(); return { ...value, theme: new Proxy(value.theme, {}) }; } };
@@ -48,22 +48,12 @@ import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtim
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const a: Server = { id: 'a', label: 'Machine A', baseUrl: 'https://a.test', token: 'token' };
 const b: Server = { ...a, id: 'b', label: 'Machine B' };
-const combo: ComboRow = { dia: '2026-10-01', provider: 'provider-one', source: 'claude', project: '/project-one', model: 'missing', subagente: false, sessions: 1, session_ids: ['one'], input: 100, output: 20, cache_write: 10, cache_read: 50, cost: 0, cost_input: 0, cost_output: 0, cost_cache_write: 0, cost_cache_read: 0 };
-const costs = (period: string): Partial<CostReport> => {
-  const full = mergeReports([{ id: a.id, report: { applied: { period }, totals: { key: 'totals', ...combo }, combos: [combo], by_model: [{ key: combo.model, ...combo }], by_provider: [{ key: combo.provider, ...combo }], by_project: [{ key: combo.project, ...combo }], by_day: [{ key: combo.dia, ...combo }], sessoes: [{ ...combo, session_id: 'one', inicio: combo.dia, fim: combo.dia, subagentes: 0, custo_regravado: 0 }] } }], period).report;
-  return full;
-};
 const skill = { ...zeroUso('plugin:heavy'), plugin: 'plugin', chamadas: 4, ctx_tokens_est: 20, ocupados_eq_tokens_est: 800, input: 10, output: 2, cost: 0.1, sessions: 2 };
 const usage = (period: string, filters: UsoFiltros) => ({ ...filters, applied: { period }, totals: skill, by_skill: [skill], by_plugin: [{ ...skill, key: 'plugin' }], by_conta: [{ ...zeroUso('account'), label: 'account' }], by_projeto: [zeroUso('/project-one')], by_modelo: [zeroUso('known')], by_agente: [{ ...skill, key: 'reviewer', input: 200, output: 40, cost: 2 }], by_tool: [{ ...skill, key: 'Read' }, { ...skill, key: 'Agent', chamadas: 100 }], by_contexto: [{ ...skill, key: 'instructions' }], by_area: [{ ...skill, key: 'front' }], by_day: filters.foco ? [{ ...skill, key: '2026-10-02' }] : [{ ...skill, key: '2026-10-01' }] });
 let root: Root;
 let node: HTMLDivElement;
 const click = async (label: string) => {
-  const find = () => [...node.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label || b.getAttribute('aria-label')?.startsWith(`${label}: `) || b.textContent === label || /^\d{4}-\d{2}-\d{2}$/.test(label) && b.textContent?.startsWith(`${label}: `));
-  if (!find() && !node.querySelector('aside')) {
-    if ([m.custos_dim_provedor(), m.custos_dim_fonte(), m.custos_dim_projeto(), m.custos_dim_modelo(), m.custos_dim_maquina(), m.custos_servidores_relatorio(), m.custos_limpar_filtros(), m.custos_so_subagente(), m.custos_so_conversa()].some((value) => value === label)) await click(m.custos_filtros());
-    else if (/^\d{4}-\d{2}-\d{2}$/.test(label)) await click(m.custos_dia());
-  }
-  const button = find();
+  const button = [...node.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label || b.getAttribute('aria-label')?.startsWith(`${label}: `) || b.textContent === label);
   expect(button, label).toBeTruthy();
   await act(async () => button!.click());
 };
@@ -73,9 +63,7 @@ beforeEach(() => {
   configureLocale({ getLocale: () => 'pt' });
   overwriteGetLocale(() => 'pt');
   vi.clearAllMocks(); net.focused = true; net.canGoBack = false;
-  net.costs.mockImplementation((_server: Server, period: string) => Promise.resolve(costs(period)));
   net.usage.mockImplementation((_server: Server, period: string, filters: UsoFiltros) => Promise.resolve(usage(period, filters)));
-  net.week.mockResolvedValue({ contas: [], maquinas: [], usd_brl: null });
   useServers.setState({ servers: [a, b, { ...a, id: 'guest', invite: true }, { ...a, id: 'disabled', disabled: true }] });
   useUsagePreferences.setState({ period: '30d', off: [] });
   node = document.createElement('div'); root = createRoot(node);
@@ -91,24 +79,20 @@ it('preserva opções do cabeçalho de estatísticas ao redesenhar relatório se
 
 it.each([false, true])('relatórios configuram cabeçalho nativo e voltar alternativo somente sem histórico: %s', async (canGoBack) => {
   net.canGoBack = canGoBack;
-  for (const [Screen, title, sibling] of [
-    [StatsScreen, m.uso_painel_titulo(), m.uso_ir_custos()],
-  ] as const) {
-    await act(async () => root.render(React.createElement(Screen)));
-    expect(net.screen).toHaveBeenLastCalledWith(expect.objectContaining({ title, headerShown: true, headerTransparent: true }));
-    const options = net.screen.mock.calls.at(-1)![0];
-    expect(typeof options.headerBackground).toBe('function');
-    if (canGoBack) {
-      expect(options.headerLeft).toBeUndefined();
-      expect(node.querySelector(`button[aria-label="${m.comum_voltar()}"]`)).toBeNull();
-    } else {
-      expect(typeof options.headerLeft).toBe('function');
-      const before = net.back.mock.calls.length;
-      await click(m.comum_voltar());
-      expect(net.back).toHaveBeenCalledTimes(before + 1);
-    }
-    await click(sibling);
+  await act(async () => root.render(React.createElement(StatsScreen)));
+  expect(net.screen).toHaveBeenLastCalledWith(expect.objectContaining({ title: m.uso_painel_titulo(), headerShown: true, headerTransparent: true }));
+  const options = net.screen.mock.calls.at(-1)![0];
+  expect(typeof options.headerBackground).toBe('function');
+  if (canGoBack) {
+    expect(options.headerLeft).toBeUndefined();
+    expect(node.querySelector(`button[aria-label="${m.comum_voltar()}"]`)).toBeNull();
+  } else {
+    expect(typeof options.headerLeft).toBe('function');
+    const before = net.back.mock.calls.length;
+    await click(m.comum_voltar());
+    expect(net.back).toHaveBeenCalledTimes(before + 1);
   }
+  await click(m.uso_ir_custos());
 });
 
 it('folhas fechadas não montam e desmontam ao fechar em estatísticas', async () => {

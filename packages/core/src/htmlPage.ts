@@ -130,8 +130,6 @@ export function pageUrls(base: string, session: string, id: string) {
   return {
     raw: `${root}?raw=1`,
     source: `${root}?raw=1&source=1`,
-    isolated: root,
-    shot: (theme: 'dark' | 'light', width: number) => `${root}/shot?theme=${theme}&width=${Math.round(width)}`,
   };
 }
 

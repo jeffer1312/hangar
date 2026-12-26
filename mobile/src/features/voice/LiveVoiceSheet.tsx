@@ -147,13 +147,10 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   return <View style={styles.section}><Text accessibilityRole="header" style={styles.label}>{title}</Text>{children}</View>;
 }
 
-function Action({ title, onPress, danger = false, selected = false, disabled = false }: {
-  title: string; onPress: () => void; danger?: boolean; selected?: boolean; disabled?: boolean;
-}) {
+function Action({ title, onPress }: { title: string; onPress: () => void }) {
   return (
-    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={title}
-      accessibilityState={{ selected, disabled }} style={[styles.action, selected && styles.selected, disabled && styles.disabled]}>
-      <Text style={[styles.actionText, danger && styles.danger]}>{title}</Text>
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={title} style={styles.action}>
+      <Text style={styles.actionText}>{title}</Text>
     </Pressable>
   );
 }
@@ -243,7 +240,6 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
   const { theme } = useUnistyles();
   const { height } = useWindowDimensions();
   // O `theme` é um Proxy novo a cada render; tokens e conversa só trocam quando o tema muda.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   const markdownStyle = useMemo(() => mkMarkdownStyle(theme), [theme.tokens, theme.conversa]);
   // Tela de chamada e Detalhes se revezam na mesma folha; a escondida não fica montada.
   const [details, setDetails] = useState(false);
@@ -590,7 +586,6 @@ const styles = StyleSheet.create((theme) => ({
   action: { flexGrow: 1, minHeight: 44, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2],
     borderWidth: 1, borderColor: theme.tokens.border.default, borderRadius: theme.base.radius.md, alignItems: 'center', justifyContent: 'center' },
   actionText: { ...theme.type.label, color: theme.tokens.text.primary },
-  selected: { borderColor: theme.tokens.accent.base, backgroundColor: theme.tokens.accent.dim },
   disabled: { opacity: 0.5 },
   danger: { ...theme.type.label, color: theme.tokens.status.error },
   field: { minHeight: 44, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',

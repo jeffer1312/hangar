@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, forwardRef, useImperativeHandle, useState, type ReactNode } from 'react';
+import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StateEvent, SessionInfo } from '@hangar/core';
@@ -20,14 +20,6 @@ vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('
   getCredentialsForServer: async () => { credentials.calls += 1; return credentials.rows; } }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: forwardRef(function NativeSheet({ children, onDidDismiss }: {
-  children: ReactNode; onDidDismiss?: () => void;
-}, ref) {
-  const [visible, setVisible] = useState(false);
-  useImperativeHandle(ref, () => ({ present: async () => { setVisible(true); }, dismiss: async () => { setVisible(false); } }));
-  return visible ? createElement('section', { 'data-testid': 'usage-sheet' }, children,
-    createElement('button', { 'aria-label': 'close-sheet', onClick: () => { setVisible(false); onDidDismiss?.(); } })) : null;
-}) }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {} }) }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
 vi.mock('expo-blur', async () => ({ BlurView: (await import('react-native')).View }));
@@ -56,7 +48,7 @@ vi.mock('react-native', async (original) => {
 
 import { ComposerStatusLine } from './ComposerStatusLine';
 const roots: Root[] = [];
-const base = { serverId: 's1', name: 'sess' };
+const base = { serverId: 's1', name: 'sess', onOpenSettings: vi.fn() };
 const widths: Record<string, number> = { folder: 400, branch: 350, diff: 62, time: 48, mode: 240, account: 280,
   ctx: 44, '5h': 44, '7d': 44, '30d': 52, cost: 44, usage: 100 };
 const layout = (id: string, width: number) => native.layouts.get(id)?.({ nativeEvent: { layout: { x: 0, y: 0, width, height: 44 } } } as LayoutChangeEvent);
@@ -153,7 +145,6 @@ describe('ações do rodapé', () => {
     const { container } = await render({ onOpenSettings });
     await act(async () => item(container, 'ctx')!.click());
     expect(onOpenSettings).toHaveBeenLastCalledWith('usage');
-    expect(container.querySelector('[data-testid="usage-sheet"]')).toBeNull();
     await act(async () => item(container, '7d')!.click());
     expect(onOpenSettings.mock.calls).toEqual([['usage'], ['usage']]);
   });
@@ -164,14 +155,11 @@ describe('ações do rodapé', () => {
     const { container } = await render({ onOpenSettings });
     expect(item(container, 'mode')?.tagName).toBe('BUTTON');
     expect(item(container, 'account')?.tagName).toBe('BUTTON');
-    expect(container.querySelector('[data-testid="usage-sheet"]')).toBeNull();
     await act(async () => { item(container, 'mode')!.click(); item(container, 'account')!.click(); });
     expect(onOpenSettings.mock.calls).toEqual([['mode'], ['account']]);
-    expect(container.querySelector('[data-testid="usage-sheet"]')).toBeNull();
     for (const key of ['ctx', '5h', '7d', '30d', 'cost']) {
       await act(async () => item(container, key)!.click());
       expect(onOpenSettings).toHaveBeenLastCalledWith('usage');
-      expect(container.querySelector('[data-testid="usage-sheet"]')).toBeNull();
     }
     expect(item(container, '5h')!.textContent).toBe('5h 0%');
     expect(item(container, '7d')!.textContent).toBe('7d 0%');
@@ -180,28 +168,17 @@ describe('ações do rodapé', () => {
     expect(item(container, 'cost')!.textContent).toBe('$0.00');
   });
 
-  it('sem callback modo e conta são texto, não botões mortos, e a folha nem lê o store enquanto fechada', async () => {
-    let statsReads = 0;
-    Object.defineProperty(state.chat, 'stats', { configurable: true, get: () => { statsReads++; return null; } });
-    state.sessions.rows[0].conta = 'claude:/home/test/.claude-conta';
-    const { container } = await render();
-    expect(item(container, 'mode')?.tagName).toBe('DIV');
-    expect(item(container, 'account')?.tagName).toBe('DIV');
-    expect(statsReads).toBe(0);
-    await act(async () => item(container, 'cost')!.click());
-    expect(statsReads).toBeGreaterThan(0);
-  });
-
   it('sem statusline conserva pasta e branch da lista e permite abrir Uso por elas', async () => {
     state.chat.statusLine = null;
-    const { container } = await render();
+    const onOpenSettings = vi.fn();
+    const { container } = await render({ onOpenSettings });
     expect(item(container, 'folder')?.textContent).toBe('pasta-muito-longa');
     expect(item(container, 'branch')?.textContent).toBe('branch-muito-longa');
     expect(item(container, 'diff')?.textContent).toBe('+7 −2');
-    for (const key of ['folder', 'branch', 'diff']) {
+    for (const [i, key] of ['folder', 'branch', 'diff'].entries()) {
       await act(async () => item(container, key)!.click());
-      expect(container.querySelector('[data-testid="usage-sheet"]')).not.toBeNull();
-      await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="close-sheet"]')!.click());
+      expect(onOpenSettings).toHaveBeenCalledTimes(i + 1);
+      expect(onOpenSettings).toHaveBeenLastCalledWith('usage');
     }
   });
 

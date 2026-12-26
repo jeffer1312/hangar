@@ -11,7 +11,7 @@ import {
 const server: Server = { id: 'casa', label: 'casa', baseUrl: 'http://casa:8765', token: 'token-casa' };
 const pair = (id: string, vote: string | null = null) => ({ id, ask: 'duel-sales', a: `${id}-a`, b: `${id}-b`, vote });
 const agent = (id: string, position: number, extra: object = {}) => ({
-  competitor: { id, name: `Agente ${id}`, harness: 'codex', engine: null, model: 'm', effort: null }, position, wins: 1, ties: 0, losses: 1, points: 1,
+  competitor: { id, name: `Agente ${id}`, harness: 'codex', engine: null, model: 'm', effort: null }, position, wins: 1, ties: 0, losses: 1,
   agent_s: 240, usd: 0.5, usd_partial: false, pages: [{ ask: 'duel-sales', page: `pg-${id}` }], failed: [], thumb: `pg-${id}`, ...extra,
 });
 const raw = (extra: object = {}) => ({

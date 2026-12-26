@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  groupVisualPairsByTurn, parseVisualListing, parseVisualPair, reuseVisualPairs, visualAddress, visualBytes, visualBytesDelta,
+  groupVisualPairsByTurn, parseVisualListing, parseVisualPair, reuseVisualPairs, visualBytes, visualBytesDelta,
   visualComparePath, visualImageSource, visualPath, visualPercent, visualSizeLabel, type VisualPair,
 } from './visual';
 
@@ -54,11 +54,9 @@ describe('tamanho e variação', () => {
 });
 
 describe('endereço', () => {
-  it('caminho para o celular e endereço sem esquema', () => {
+  it('caminho para o celular', () => {
     expect(visualPath('http://localhost:5173/pedidos/novo?x=1')).toBe('/pedidos/novo?x=1');
     expect(visualPath('http://localhost:5173')).toBe('/');
-    expect(visualAddress('http://localhost:5173/pedidos')).toBe('localhost:5173/pedidos');
-    expect(visualAddress('http://localhost:5173/')).toBe('localhost:5173');
     expect(visualPath('pedidos')).toBe('pedidos');
   });
 });

@@ -1,4 +1,4 @@
-import { custoDesconhecido, intlLocale, isFree, type ComboLocal, type DimBucket, type RelatorioMesclado } from '@hangar/core';
+import { intlLocale, type ComboLocal, type DimBucket, type RelatorioMesclado } from '@hangar/core';
 
 export const dollars = (value: number) => `US$ ${value.toLocaleString(intlLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -106,7 +106,4 @@ export function comparison(report: RelatorioMesclado, filter: CostFilter, dim: D
     const view = costView(report, { ...rest, [dim]: [key] });
     return { key, total: report.combos.length ? view.total : dimensionBuckets(report, dim).find((b) => b.key === key) ?? zero(key), days: report.combos.length ? view.days : [] };
   });
-}
-export function priceLabel(bucket: Pick<DimBucket, 'input' | 'output' | 'cache_write' | 'cache_read' | 'cost'>, model?: string): 'unknown' | 'free' | 'priced' {
-  return custoDesconhecido({ ...zero(''), ...bucket }) ? model && isFree(model) ? 'free' : 'unknown' : 'priced';
 }
