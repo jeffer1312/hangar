@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use futures_util::future::BoxFuture;
 use zeroize::Zeroizing;
 
-use crate::{KEY_LEN, Key, KeyError, KeyStore, create, key::acquire_memory_key, open};
+use crate::{KEY_LEN, Key, KeyError, KeyStore, create, key::acquire, open};
 
 #[derive(Default)]
 struct MemoryStore {
@@ -38,17 +38,17 @@ impl KeyStore for MemoryStore {
 #[tokio::test]
 async fn memory_key_loss_requires_a_new_authorization_before_writing() {
     let store = MemoryStore::default();
-    let first = acquire_memory_key(&store, true).await.unwrap();
-    assert!(first == acquire_memory_key(&store, false).await.unwrap());
+    let first = acquire(&store, true).await.unwrap();
+    assert!(first == acquire(&store, false).await.unwrap());
     *store.key.lock().unwrap() = None;
     assert!(matches!(
-        acquire_memory_key(&store, false).await,
+        acquire(&store, false).await,
         Err(KeyError::Lost)
     ));
     assert_eq!(*store.writes.lock().unwrap(), 1);
-    let second = acquire_memory_key(&store, true).await.unwrap();
+    let second = acquire(&store, true).await.unwrap();
     assert!(first != second);
-    assert!(second == acquire_memory_key(&store, false).await.unwrap());
+    assert!(second == acquire(&store, false).await.unwrap());
     assert_eq!(*store.writes.lock().unwrap(), 2);
 }
 
