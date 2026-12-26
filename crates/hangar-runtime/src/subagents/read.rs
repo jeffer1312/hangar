@@ -117,9 +117,9 @@ pub fn get_subagent(provider: &str, jsonl: &Path, agent_id: &str, events: i64) -
         return Some(a);
     }
     // Falha de leitura deixa a chave ausente: lista vazia diria "nenhuma ferramenta chamada".
-    let page = if matches!(kind, Layout::Claude) { claude_events(&file, limit) } else { tail_events(&file, limit, kind).map(clip_page) };
+    let page = if matches!(kind, Layout::Claude) { claude_events(&file, limit) } else { tail_events(&file, limit, kind).map(|ev| json!(clip_page(ev))) };
     if let Some(ev) = page {
-        a.insert("events".into(), serde_json::to_value(ev).unwrap_or(Value::Array(Vec::new())));
+        a.insert("events".into(), ev);
     }
     Some(a)
 }
@@ -562,18 +562,18 @@ pub fn finished_in_meta(f: &Path, meta: Option<&Value>) -> Option<String> {
         .then(|| chrono::DateTime::<chrono::Utc>::from(done).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
-/// Página do detalhe que fica guardada; maior que isto é lida inteira a cada pedido, como antes.
+/// Eventos guardados de cada detalhe, qualquer que seja a página pedida: "mostrar anteriores" pede 200, 400, 600… e não
+/// pode reler o arquivo a cada passo. Página maior que isto é lida inteira a cada pedido, como antes.
 const CACHED_EVENTS: usize = 1000;
-/// Detalhes guardados: cada um tem até uma página de eventos na memória, e poucos ficam abertos ao mesmo tempo.
+/// Detalhes guardados: cada um segura até `CACHED_EVENTS` na memória, e poucos ficam abertos ao mesmo tempo.
 const CACHED_DETAILS: usize = 4;
 
 struct ClaudeDetail {
     cursor: Cursor,
     parser: LineParser,
-    /// Os últimos `capacity` eventos, já como vão para o aparelho.
+    /// Os últimos `CACHED_EVENTS`, já como vão para o aparelho.
     events: VecDeque<ChatEvent>,
-    capacity: usize,
-    /// Tem recado de outra sessão: o nome dela é o de agora, então a página é refeita a cada pedido.
+    /// Tem recado de outra sessão: o nome dela vem de fora do arquivo e pode mudar, então a página é refeita a cada pedido.
     live_names: bool,
 }
 
@@ -586,20 +586,20 @@ fn note_peer(_pid: i64) -> Option<String> {
 }
 
 impl ClaudeDetail {
-    fn new(capacity: usize) -> Self {
+    fn new() -> Self {
         let parser = LineParser::new(Provider::Claude).with_peer_resolver(note_peer);
-        Self { cursor: Cursor::default(), parser, events: VecDeque::new(), capacity, live_names: false }
+        Self { cursor: Cursor::default(), parser, events: VecDeque::new(), live_names: false }
     }
 
     /// Lê o que o arquivo cresceu e devolve o que ainda não terminou em `\n`.
     fn grow(&mut self, f: &Path) -> std::io::Result<Vec<u8>> {
         let (mut reader, restarted) = self.cursor.open(f)?;
-        if restarted { *self = Self { cursor: std::mem::take(&mut self.cursor), ..Self::new(self.capacity) }; }
+        if restarted { *self = Self { cursor: std::mem::take(&mut self.cursor), ..Self::new() }; }
         let mut line = Vec::new();
         while let Some(at) = self.cursor.next_line(&mut reader, &mut line)? {
             for mut ev in self.parser.feed(&line, at) {
                 crate::transcript::finish(&mut ev);
-                if self.events.len() == self.capacity { self.events.pop_front(); }
+                if self.events.len() == CACHED_EVENTS { self.events.pop_front(); }
                 self.events.push_back(clip_for_wire(ev));
             }
             self.live_names |= PEER_ASKED.take();
@@ -613,8 +613,8 @@ static CLAUDE_DETAILS: Mutex<Vec<(PathBuf, Arc<Mutex<ClaudeDetail>>)>> = Mutex::
 
 /// A mesma página de `tail_events` já cortada para o aparelho, lendo só o que o arquivo cresceu. A primeira abertura lê
 /// o arquivo inteiro: o descarte de linha regravada depende de todas as anteriores.
-fn claude_events(f: &Path, limit: usize) -> Option<Vec<ChatEvent>> {
-    let whole = || tail_events(f, limit, Layout::Claude).map(clip_page);
+fn claude_events(f: &Path, limit: usize) -> Option<Value> {
+    let whole = || tail_events(f, limit, Layout::Claude).map(|ev| json!(clip_page(ev)));
     if limit == 0 || limit > CACHED_EVENTS {
         return whole();
     }
@@ -622,7 +622,7 @@ fn claude_events(f: &Path, limit: usize) -> Option<Vec<ChatEvent>> {
         let mut open = CLAUDE_DETAILS.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = match open.iter().position(|(path, _)| path == f) {
             Some(i) => open.remove(i),
-            None => (f.to_path_buf(), Arc::new(Mutex::new(ClaudeDetail::new(limit)))),
+            None => (f.to_path_buf(), Arc::new(Mutex::new(ClaudeDetail::new()))),
         };
         let detail = Arc::clone(&entry.1);
         open.push(entry);
@@ -630,15 +630,13 @@ fn claude_events(f: &Path, limit: usize) -> Option<Vec<ChatEvent>> {
         detail
     };
     let mut detail = detail.lock().unwrap_or_else(PoisonError::into_inner);
-    // Página maior que a guardada: os eventos mais antigos já saíram.
-    if limit > detail.capacity { *detail = ClaudeDetail::new(limit); }
     let line = detail.grow(f).map_err(|e| unread(f, &e)).ok()?;
     // Linha completa ainda sem `\n` aparece, e o leitor guardado não tem como desfazê-la depois.
     if detail.live_names || matches!(decode_line(&line), Some(Value::Object(_))) {
         drop(detail);
         return whole();
     }
-    Some(detail.events.iter().skip(detail.events.len().saturating_sub(limit)).cloned().collect())
+    Some(json!(detail.events.iter().skip(detail.events.len().saturating_sub(limit)).collect::<Vec<_>>()))
 }
 
 // ── Kimi ──────────────────────────────────────────────────────────────────────
@@ -1411,7 +1409,7 @@ mod tests {
         let last = shown(&parent);
         assert_eq!(last[0][0]["toolCalls"], 4);
         assert!(last[1]["events"].as_array().unwrap().iter().any(|ev| ev["tool_use_id"] == "t7" && ev["result"] == "42"), "{last}");
-        let mut detail = ClaudeDetail::new(200);
+        let mut detail = ClaudeDetail::new();
         detail.grow(&agent).unwrap();
         assert!(!detail.live_names, "marca só citada não faz reler o arquivo");
     }
@@ -1427,7 +1425,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (_, agent) = place(dir.path());
             append(&agent, format!("{}\n{line}\n", user(1, json!("faz"))).as_bytes());
-            let mut detail = ClaudeDetail::new(200);
+            let mut detail = ClaudeDetail::new();
             detail.grow(&agent).unwrap();
             assert!(detail.live_names, "{line}");
         }
@@ -1464,16 +1462,19 @@ mod tests {
     }
 
     #[test]
-    fn a_longer_page_brings_back_the_events_already_dropped() {
+    fn a_page_of_any_size_is_the_end_of_the_whole_file() {
         let dir = tempfile::tempdir().unwrap();
-        let (parent, agent) = place(dir.path());
-        for line in conversation() { append(&agent, format!("{line}\n").as_bytes()); }
-        let page = |limit| get_subagent("claude", &parent, "a1", limit).unwrap()["events"].as_array().unwrap().clone();
-        let short = page(2);
-        let long = page(200);
-        assert_eq!(short.len(), 2);
-        assert!(long.len() > 2 && long.ends_with(&short));
-        assert_eq!(page(2), short);
+        let (_, agent) = place(dir.path());
+        let count = CACHED_EVENTS + 5;
+        append(&agent, (0..count).map(|n| format!("{}\n", user(1, json!(format!("pedido {n}"))))).collect::<String>().as_bytes());
+        let mut detail = ClaudeDetail::new();
+        detail.grow(&agent).unwrap();
+        assert_eq!(detail.events.len(), CACHED_EVENTS);
+        for limit in [2, 200, 400, CACHED_EVENTS, count, 2] {
+            let page = claude_events(&agent, limit).unwrap();
+            assert_eq!(page.as_array().unwrap().len(), limit);
+            assert_eq!(page, json!(clip_page(tail_events(&agent, limit, Layout::Claude).unwrap())), "{limit}");
+        }
     }
 
     #[test]

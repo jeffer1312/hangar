@@ -1716,15 +1716,20 @@ rodadas numa cópia do arquivo. A primeira lista do de 391 MB ficou igual (1.233
   maior que antes (data nova com o mesmo tamanho é regravação) e os últimos 4 KB lidos continuam iguais (cortado ou
   regravado no lugar e já maior). São 4 KB porque o fim das linhas do Claude se repete: pasta, sessão, versão. Escapa a
   edição no meio do arquivo que não mexa nesses 4 KB e venha junto de linhas novas: vale o texto antigo até recomeçar.
+  No Windows, o NTFS pode devolver a data de criação antiga a um arquivo apagado e recriado com o mesmo nome em até 15 s: aí
+  restam o tamanho e os 4 KB.
 - **Linha sem `\n` aparece como antes, mas não avança a posição.** No resumo ela entra numa cópia do acumulado. No detalhe o
   leitor não tem cópia: se a linha já é um objeto completo, aquele pedido lê o arquivo inteiro.
 - **A primeira abertura do detalhe ainda lê o arquivo inteiro uma vez.** O descarte do que o `--resume` regravou depende das
   linhas anteriores, e ler só o fim não garante a mesma página. Antes eram duas passadas; a do resumo agora aproveita a lista.
-- **Subagente com recado de outra sessão é relido inteiro a cada detalhe.** O recado mostra o nome que a sessão tem agora.
+- **Subagente com recado de outra sessão é relido inteiro a cada detalhe.** O nome no recado vem de fora do arquivo e
+  pode mudar: sai do pid de quem mandou e, quando esse processo morre, o recado passa a mostrar o título gravado nele.
+  Com o processo vivo, fica o nome da primeira consulta, mesmo que a sessão troque de nome.
   Quem decide é o próprio leitor, na hora em que pede o nome de um pid: procurar a marca nos bytes da linha pegava também a
   citada em saída de ferramenta, e o de 391 MB, com 63 citações e nenhum recado, era relido inteiro.
-- **Memória:** o resumo guarda 40 chamadas e 4 KB por arquivo, com o mesmo teto de arquivos de antes; o detalhe, os 4 últimos
-  subagentes abertos com até 1.000 eventos já cortados cada. Página maior que isso é lida inteira.
+- **Memória:** o resumo guarda 40 chamadas e 4 KB por arquivo, com o mesmo teto de arquivos de antes; o detalhe, os
+  últimos 1.000 eventos já cortados de cada um dos 4 últimos subagentes abertos, qualquer que seja a página pedida. "Mostrar
+  anteriores" pede 200, 400, 600… e não relê o arquivo até esse teto; página maior é lida inteira a cada pedido.
 - **Cada arquivo tem a sua trava.** Dois pedidos do mesmo subagente fazem uma leitura só; os de subagentes diferentes não se esperam.
 
 ## Arquivo sem espera por índice ausente no Windows (25/12/2026)
