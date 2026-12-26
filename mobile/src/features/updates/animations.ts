@@ -103,6 +103,7 @@ import { BenchDuelAnimation } from './BenchDuelAnimation';
 import { BenchRequestAnimation } from './BenchRequestAnimation';
 import { ModelMentionAnimation } from './ModelMentionAnimation';
 import { ActivityScreenAnimation } from './ActivityScreenAnimation';
+import { TranscriptionModelsAnimation } from './TranscriptionModelsAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -217,6 +218,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'modelo-com-arroba': ModelMentionAnimation,
   'atividade-do-celular': ActivityScreenAnimation,
   'computer-steps': ComputerStepsAnimation,
+  'modelos-transcricao': TranscriptionModelsAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

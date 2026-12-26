@@ -22,8 +22,25 @@ terminal ou num arquivo. Esc descarta a gravação.
 ## Configurar a transcrição
 
 O ditado precisa de um serviço que transforma fala em texto. Abra **Configurações › Voz** e, em
-**Transcrição**, preencha a **Chave da transcrição**. Em **Palavras que a transcrição erra**, liste
-nomes de projeto e termos que ela costuma escrever errado.
+**Transcrição**, escolha uma chave cadastrada ou crie uma nova. Servem chaves de Groq, OpenRouter,
+OpenAI, ElevenLabs e de serviços compatíveis com a OpenAI. Nos quatro primeiros, chave recusada pelo
+provedor não é salva, e a tela avisa. A de serviço compatível não é conferida.
+
+Em **Palavras que a transcrição erra**, liste nomes de projeto e termos que ela costuma escrever errado.
+
+### Escolher o modelo
+
+Em **Modelo** ficam os sugeridos do serviço e o que está em uso, com o preço por hora de fala
+quando conhecido. Escolher um deles troca na hora, sem salvar a página.
+
+- **Medir** manda uma frase curta a cada um deles, um por vez, e mostra quanto demorou. Custa menos de
+  US$ 0,01. **Parar** encerra a medição.
+- **Mais rápido** e **Mais barato** mudam a ordem.
+- **Ver os outros** abre os demais modelos do serviço, com busca.
+- Se a lista não puder ser atualizada, aparece a última que carregou.
+
+Serviço que não mostra a lista dele tem um campo para digitar o nome do modelo, gravado ao salvar a
+página. **Medir** também vale ali.
 
 ## Organizar o texto
 
