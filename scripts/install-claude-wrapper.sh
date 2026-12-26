@@ -8,7 +8,7 @@
 #
 # Unless disabled in Harnesses → Claude Code → Options, it sets the Hangar statusline so the app can
 # parse model / context / cost / rate-limit reliably (the parser expects that format). See
-# scripts/omniroute-statusline.js.
+# crates/hangar-claude-statusline.
 #
 # One-time setup. Idempotent — safe to re-run (updates the managed block in place). It only edits
 # between `# >>> claude-pocket >>>` / `# <<< claude-pocket <<<` markers and backs up replaced files.
@@ -188,25 +188,8 @@ done
 
 # A barra do Hangar no statusLine do Claude Code: o subcomando claude-statusline do servidor.
 install_statusline() {
-  local rc=0
-  "$SCRIPT_DIR/hangar-harness-setup" statusline || rc=$?
-  [ "$rc" = 0 ] && return
-  # Saída 2: o hangar-server desta máquina é anterior ao subcomando (modo desenvolvedor sem recompilar);
-  # 126: não há hangar-server. Nos dois fica a barra em Node desta versão.
-  if [ "$rc" != 2 ] && [ "$rc" != 126 ]; then
-    echo "  aviso: statusline não configurada (o resto da instalação segue)"
-    return
-  fi
-  local node
-  node="$(command -v node || true)"
-  # Resolve symlinks (fnm/nvm shims live in volatile per-shell dirs) -> stable real binary path.
-  [ -n "$node" ] && node="$(readlink -f "$node" 2>/dev/null || echo "$node")"
-  if [ -z "$node" ]; then
-    echo "  node not found in PATH — skipping statusline (install Node 20+ and re-run with --statusline)"
-    return
-  fi
-  # Passo opcional: sob `set -e`, o exit 1 daqui abortaria o instalador antes do hangar-send.
-  "$node" "$SCRIPT_DIR/configure-statusline.cjs" || echo "  aviso: statusline não configurada (o resto da instalação segue)"
+  # Passo opcional: sob `set -e`, a falha daqui abortaria o instalador antes do hangar-send.
+  "$SCRIPT_DIR/hangar-harness-setup" statusline || echo "  aviso: statusline não configurada (o resto da instalação segue)"
 }
 
 instalados=""

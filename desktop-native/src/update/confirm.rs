@@ -511,7 +511,7 @@ pub(super) fn arrived(read: Result<Value, Failure>, last: Option<u64>) -> Arrive
     match read.map(serde_json::from_value::<Wire>) {
         Ok(Ok(wire)) if last.is_some_and(|last| wire.through <= last) => Arrived::Already,
         Ok(Ok(Wire { mut news, through })) => {
-            news.retain(|item| for_desktop(item) && !legacy_shown(&item.id));
+            news.retain(for_desktop);
             if news.is_empty() { Arrived::Seen(through) } else { Arrived::Show { news, through } }
         }
         Ok(Err(error)) => Arrived::Failed(error.to_string()),
@@ -589,26 +589,6 @@ fn show_in_app(cx: &App) -> Option<ShowInApp> {
             let _ = hangar.update(cx, |this, cx| this.show_news(note, window, cx));
         })
     })
-}
-
-/// Ids que a lista antiga já mostrou nesta abertura: a primeira leitura do servidor não os repete.
-static LEGACY_SHOWN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-fn legacy_shown(id: &str) -> bool { LEGACY_SHOWN.lock().is_ok_and(|ids| ids.iter().any(|shown| shown == id)) }
-
-/// A lista que o "Atualizar?" de um app anterior guardou em `novidades-pendentes.json`: abre uma vez se o app foi
-/// trocado desde então, e o arquivo some. O servidor guarda o que chegou desde esta versão.
-pub(crate) fn show_legacy_pending(window: &mut Window, cx: &mut App) {
-    #[derive(Deserialize)]
-    struct Pending { from_native: String, items: Vec<News> }
-    let Some(path) = crate::appearance::dir().map(|dir| dir.join("novidades-pendentes.json")) else { return };
-    let Ok(bytes) = std::fs::read(&path) else { return };
-    let _ = std::fs::remove_file(&path);
-    let Ok(pending) = serde_json::from_slice::<Pending>(&bytes) else { return };
-    if pending.from_native == super::CURRENT || pending.items.is_empty() { return; }
-    if let Ok(mut ids) = LEGACY_SHOWN.lock() { ids.extend(pending.items.iter().map(|item| item.id.clone())); }
-    let show = show_in_app(cx);
-    open_whats_new(pending.items, show, window, cx);
 }
 
 /// `HANGAR_NATIVE_PREVIEW=update-confirm` e `=whats-new` (build de debug): os dois modais com uma amostra fixa.

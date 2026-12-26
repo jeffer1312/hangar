@@ -756,7 +756,7 @@ elif [ -n "$ACHADOS" ]; then
 else
   precisa_home "Claude Code" claude "$CLAUDE_INSTALL" 'nenhum agente de código encontrado; o Claude Code é o padrão' || true
 fi
-PRA_QUE_NODE='statusline do Claude e hangar-preview'
+PRA_QUE_NODE='hangar-preview'
 if [ "$PEDE_NODE" = 0 ]; then
   ok "Node: dispensado (--no-frontend)"
 elif ! command -v node >/dev/null; then

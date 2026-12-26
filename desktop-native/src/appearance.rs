@@ -1,7 +1,7 @@
 //! Aparência escolhida neste computador: vale só aqui, fica num arquivo ao lado da conexão.
 //! O tema lê daqui a cada desenho; quem muda chama `set` e grava fora da thread da janela.
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::PathBuf, sync::{Mutex, RwLock}};
+use std::{path::PathBuf, sync::{Mutex, RwLock}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -761,21 +761,6 @@ pub fn mark_whatsapp_page_seen() {
     if let Err(error) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("whatsapp-seen"), "1\n")) {
         crate::log_line(&format!("página WhatsApp vista não gravou: {error}"));
     }
-}
-
-/// Modelo, esforço e permissão marcados como padrão de um harness, valendo para todas as contas dele. Bloqueante.
-pub fn harness_default(key: &str) -> Option<(String, String, String)> {
-    let saved: HashMap<String, (String, String, String)> = dir().and_then(|d| std::fs::read(d.join("harness-defaults.json")).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    saved.get(key).cloned()
-}
-
-/// O prefixo completo impede importar o padrão de outro servidor com endereço parecido.
-pub fn legacy_harness_defaults(server: &str) -> Vec<(String, (String, String, String))> {
-    let saved: HashMap<String, (String, String, String)> = dir().and_then(|d| std::fs::read(d.join("harness-defaults.json")).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let prefix = format!("{server}:");
-    saved.into_iter().filter_map(|(key, value)| key.strip_prefix(&prefix).map(|scope| (scope.to_owned(), value))).collect()
 }
 
 /// Modelos marcados com estrela no seletor, como `provider:id`, na ordem em que foram marcados. Bloqueante.

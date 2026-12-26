@@ -26,24 +26,22 @@ class WorkflowAreas(unittest.TestCase):
         self.assertEqual(areas("crates/hangar-server/src/lib.rs").get("gate_changed"), "false")
 
     def test_ci_skips_desktop_only_and_keeps_shared_inputs(self):
-        for paths, omp, core, statusline in (
-            (("desktop-native/src/main.rs",), "false", "false", "false"),
-            (("packages/core/src/api.ts",), "false", "true", "false"),
-            (("scripts/omp/claude-bridge.ts",), "true", "false", "false"),
-            (("scripts/tests/claude-bridge-driver.ts",), "true", "false", "false"),
-            (("plugins/hangar/hooks/contextRefs.ts",), "true", "true", "false"),
-            (("crates/hangar-api/tests/fixtures/status.json",), "false", "true", "false"),
-            (("scripts/configure-statusline.cjs",), "false", "false", "true"),
-            (("messages/pt.json",), "false", "true", "false"),
-            ((".github/workflows/ci.yml",), "true", "true", "true"),
+        for paths, omp, core in (
+            (("desktop-native/src/main.rs",), "false", "false"),
+            (("packages/core/src/api.ts",), "false", "true"),
+            (("scripts/omp/claude-bridge.ts",), "true", "false"),
+            (("scripts/tests/claude-bridge-driver.ts",), "true", "false"),
+            (("plugins/hangar/hooks/contextRefs.ts",), "true", "true"),
+            (("crates/hangar-api/tests/fixtures/status.json",), "false", "true"),
+            (("messages/pt.json",), "false", "true"),
+            ((".github/workflows/ci.yml",), "true", "true"),
         ):
             with self.subTest(paths=paths):
                 selected = areas(*paths, flags=("--ci",))
                 self.assertEqual(selected.get("omp"), omp)
                 self.assertEqual(selected.get("core"), core)
-                self.assertEqual(selected.get("statusline"), statusline)
         selected = areas(flags=("--ci", "--all"))
-        self.assertTrue(all(selected.get(name) == "true" for name in ("omp", "core", "statusline")))
+        self.assertTrue(all(selected.get(name) == "true" for name in ("omp", "core")))
 
     def test_orq_skill_scripts_trigger_hangar_server(self):
         selected = areas("skills/orquestrar/scripts/orq")

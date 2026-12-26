@@ -20,7 +20,6 @@ const problemLabels: Record<string, () => string> = {
   codex_abertura_falhou: m.problema_codex_abertura_falhou,
   headless_nao_subiu: m.problema_headless_nao_subiu,
   codex_headless_nao_subiu: m.problema_codex_headless_nao_subiu,
-  codex_sem_conexao: m.problema_codex_sem_conexao,
   codex_limite_uso: m.problema_codex_limite_uso,
   limit_switch_no_room: m.problema_limit_switch_no_room,
   limit_switch_failed: m.problema_limit_switch_failed,
@@ -40,9 +39,6 @@ const problemLabels: Record<string, () => string> = {
   headless_sem_login: m.problema_headless_sem_login,
   headless_delivery_stalled: m.problema_headless_delivery_stalled,
   runtime_falhou: m.problema_runtime_falhou,
-  terminal_observacao_falhou: m.problema_terminal_observacao_falhou,
-  state_facts_unavailable: m.problema_state_facts_unavailable,
-  permission_observe_failed: m.problema_permission_observe_failed,
   terminal_input_composer_busy: m.problema_terminal_input_composer_busy,
   terminal_input_composer_unreadable: m.problema_terminal_input_composer_unreadable,
   terminal_input_capture_failed: m.problema_terminal_input_capture_failed,
@@ -50,10 +46,6 @@ const problemLabels: Record<string, () => string> = {
   terminal_input_delivery_unproved: m.problema_terminal_input_delivery_unproved,
   terminal_input_delivery_composer_busy: m.problema_terminal_input_delivery_composer_busy,
   terminal_clear_not_applied: m.problema_terminal_clear_not_applied,
-  list_capture_failed: m.problema_list_capture_failed,
-  list_runtime_unavailable: m.problema_list_runtime_unavailable,
-  list_runtime_absent: m.problema_list_runtime_absent,
-  list_facts_unavailable: m.problema_list_facts_unavailable,
   interacao_indisponivel: m.problema_interacao_indisponivel,
   transfer_record_unreadable: m.problema_transfer_record_unreadable,
   opencode_missing: m.opencode_missing,
@@ -105,8 +97,8 @@ export function SessionProblem({ problem, detail }: Props) {
   // A troca de conta barrada pelo teto do continuar sozinho diz o teto, não "a troca falhou".
   const capped = problem === 'limit_switch_failed' ? autoContinueCappedLabel(detail) : null;
   const label = capped ?? (problem && Object.hasOwn(problemLabels, problem) ? problemLabels[problem]() : m.session_problem_unknown());
-  // Runtime e observação mandam código e frase fixa do Rust, sem texto da conversa: pode ir à tela.
-  const runtimeDetail = problem === 'runtime_falhou' || problem === 'terminal_observacao_falhou' || problem === 'terminal_input_stalled'
+  // O runtime manda código e frase fixa do Rust, sem texto da conversa: pode ir à tela.
+  const runtimeDetail = problem === 'runtime_falhou' || problem === 'terminal_input_stalled'
     || problem === 'opencode_service_failed' || problem === 'opencode_service_refused' || problem === 'opencode_conversation_failed'
     ? detail?.split('\n')[0] : null;
 

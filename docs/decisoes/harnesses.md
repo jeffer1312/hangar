@@ -1007,7 +1007,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   mostra uma linha recolhida e abre o corpo sob demanda. O Pi usa outro formato
   (`<skill name="…" location="…">`) e ainda não é tratado.
 - **A preferência da barra do Claude Code não autoriza sobrescrever `statusLine`**: desligada,
-  o instalador preserva o que está lá.
+  o instalador e a subida preservam o que está lá. Única exceção: a barra que aponta para o script Node do Hangar,
+  já apagado, troca pela atual, porque preservada ela sumiria da tela.
+  Ver [a barra em Node saiu](#a-barra-de-status-em-node-saiu-26122026).
 - **Contexto, cota e nome do modelo da sessão Claude não dependem da statusline.** Quem mantém a
   barra própria tem o contexto e o modelo lidos do transcript (`claude_context.py`, campos
   `context` e `model` da lista) e a cota da API de uso; a barra do Hangar, quando traz o número
@@ -4386,13 +4388,10 @@ abaixo só aparecem no esquema com `generate-json-schema --experimental`; o Hang
   Memória respeita `enabled`, preserva blocos do prompt e não reinsere conteúdo já presente;
   `claude-bridge.json` ilegível é logado e ignorado no `before_agent_start`, nunca lançado.
   O manifesto versão 2 registra conteúdo e caminho relativo de cada arquivo gerado: atualização
-  e remoção exigem os bytes originais, e conflitos são preservados e reportados. **O manifesto
-  v1 é ADOTADO uma vez** (`adoptLegacy`, 06/09/2026): ele só listava nomes de prompts, e a pasta
-  `agents/claude-bridge/` era inteira da ponte — os dois já eram sobrescritos e apagados por ela,
-  então adotá-los lendo o disco não tira segurança nenhuma. Tratar v1 como vazio (a primeira
-  versão do PR) deixava cada instalação existente com todos os arquivos em `skipped` para
-  sempre, e sem volta, porque o v2 vazio já tinha sobrescrito o v1 (nesta máquina: 16 prompts
-  e três pastas de agents). Escritas usam arquivo temporário + rename. **Fonte com frontmatter
+  e remoção exigem os bytes originais, e conflitos são preservados e reportados. O manifesto
+  v1 (04 a 06/09/2026) não é mais lido: a ponte recusa com "Manifesto da ponte inválido" até alguém apagar
+  `<agentDir>/claude-bridge-manifest.json`
+  ([o que saiu](superado.md#suporte-a-versões-antigas-do-hangar-até-26122026)). Escritas usam arquivo temporário + rename. **Fonte com frontmatter
   inválida pula só ela** (entra em `skipped` com o motivo) e, enquanto houver uma, a ponte cria e
   atualiza mas **não remove nada** — sem ler a fonte não se sabe qual cópia ela geraria, que era
   o risco que o abort da primeira versão evitava ao custo de um `.md` quebrado em qualquer
@@ -4443,8 +4442,7 @@ abaixo só aparecem no esquema com `generate-json-schema --experimental`; o Hang
   de 12 GB lotou NO MEIO da suíte e derrubou 756 testes com `No space left on device`, todos
   longe do omp. A HOME de teste ganha um symlink `.omp/natives` (e `.cache/omp/natives`) pro
   real quando ele existe; sem ele (CI limpo) o omp extrai como sempre.
-  Registros Pi antigos só são restaurados quando a sessão original, seu `header.cwd` e o
-  armazenamento legado previsto demonstram a origem; não se procura um SHA por pastas alheias.
+  Registro Pi sem `version` (04 a 06/09/2026) não aparece mais no `/rewind`; não se procura um SHA por pastas alheias.
   Código e conversa são etapas separadas: falha da segunda é informada como parcial, não sucesso.
   Regras herdadas do adapter: a allowlist embutida libera só `~/.claude/hooks/` — hook que mora
   noutro lugar entra por `~/.pi/agent/claude-hooks-adapter.json`, e `allowPatterns` ali
@@ -4802,7 +4800,7 @@ subida tira a entrada antiga com o comentário do Hangar acima dela.
 
 ## Statusline por sidecar, não pelo pane
 
-(`app/statusline.py` + `scripts/omniroute-statusline.js`
+(`app/statusline.py` + a barra do Claude, hoje em `crates/hangar-claude-statusline`,
   + `scripts/pi/rich-status-line.ts` + `~/.kimi-code/statusline.js`): a linha que o app mostra
   (modelo, contexto, ⚡5h/📅7d, custo)
   **não** sai do transcript — quem a calcula é o agente, e o app só via o texto **já renderizado no
@@ -5468,16 +5466,27 @@ não passa pelo diálogo, e ficaria com a pasta por marcar até virar terminal.
 o card de Harnesses abre **Opções**
 (`HarnessOpcoes.svelte`), com rascunho e Salvar no servidor selecionado. `claude_statusline_update`
 vem ligado; desligado, o instalador preserva `statusLine`. Linux e Windows chamam a mesma rotina
-(`hangar-server harness-setup statusline`; o `scripts/configure-statusline.cjs` fica por uma versão
-para o servidor anterior ao subcomando), que lê `runtime-config.json` sem backend,
+(`hangar-server harness-setup statusline`), que lê `runtime-config.json` sem backend,
 respeita `CLAUDE_CONFIG_DIR`, faz backup e grava sem BOM. O comando gravado é
 `"~/.hangar/bin/hangar-hooks" claude-statusline`, a cópia que a volta de versão não rebaixa; na
-configuração compartilhada ele viaja na forma do script Node, que toda versão entende, e o destino novo o
-troca pelo subcomando. A troca nas máquinas que já usam não é passo de atualização: passo roda antes da renovação do lançador
+configuração compartilhada ele viaja na forma do script Node, que toda versão entende, e o destino o
+troca pelo subcomando (sem conseguir montar o comando, o destino fica com a barra que já tem). A troca nas máquinas que já usam não é passo de atualização: passo roda antes da renovação do lançador
 (gravaria o caminho do `current`) e, no checkout, com o binário velho, e prova ou falha nele desfaz a
 atualização. Quem troca é a subida do servidor (`harness_setup::sync_startup`), depois da cópia dos hooks
 renovada, e só a barra que já é do Hangar; falha vai ao log (`harness_startup_statusline_failed`). Preferência inválida não vira autorização
 para sobrescrever a barra. Salvar só muda a preferência, não o comando atual.
+
+## A barra de status em Node saiu (26/12/2026)
+
+O `scripts/omniroute-statusline.js` ficaria só por uma versão depois da barra em Rust (01/12/2026, primeira versão
+publicada com ela: 0.1.0.14102). Saiu com o `configure-statusline.cjs`, os testes e o job do CI: a máquina mais antiga em
+uso estava na 0.1.0.14635. Sem o subcomando (binário velho no modo desenvolvedor, ou sem `hangar-server`), o instalador
+avisa e segue sem mexer na barra.
+
+**Quem desligou a atualização da barra** ficava de fora da troca da subida e continuaria apontando para o script apagado, com
+a barra em branco e nenhum aviso. `claude_statusline::apply` troca mesmo com a preferência desligada, mas só quando o comando
+é o do Hangar e o arquivo não existe mais: barra própria e cópia do script guardada em outra pasta ficam. O destino da
+configuração compartilhada também deixou de avisar "atualize o Hangar" pela falta desse arquivo.
 
 ## Marketplace nativo com outro nome (07/09/2026)
 

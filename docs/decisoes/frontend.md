@@ -387,8 +387,9 @@ comparação por commit, revert, cherry-pick, reset e tag. Abortar um cherry-pic
 **Armadilha:** o desktop monta caminho por pedaços (`&["credenciais", "kimi", nome]`), e a busca pela rota inteira diz que
 ninguém a chama. Antes de apagar uma rota, procure também os pedaços dela em `desktop-native/src`.
 
-**O que ficou, por dúvida:** as rotas de plano (`plans`, `plan-pin`, `plan-step`, `plan-archive`), que uma versão antiga do
-app do celular chama; `/api/pensamento/pt`, que tem opção nas configurações; e `tool-progress`, em que o Computer Use grava.
+**O que ficou, por dúvida:** as rotas de plano (`plan`, `plans`, `plan-pin`, `plan-step`, `plan-archive`), que o app do
+celular anterior a 02/10/2026 (`97842b553`) chama. Aparelho com OTA não chama: o `expo-updates` só entrou em 17/10/2026, já
+sem o painel. Resta o binário gerado antes disso, que não recebe OTA; falta saber se alguém ainda tem um instalado. Ficaram também `/api/pensamento/pt`, que tem opção nas configurações; e `tool-progress`, em que o Computer Use grava.
 
 ## Bolinha da linha "trabalhando" (22/12/2026)
 
@@ -744,9 +745,10 @@ conta Claude. O padrão marcado no Hangar não chegava à abertura do celular.
 
 `GET` e `PUT /api/session-defaults` leem e guardam o padrão no servidor Rust, separado por provedor,
 motor e conta do motor. O arquivo `session-defaults.json` fica na pasta de dados do Hangar, com
-escrita atômica sob trava. Remover grava uma entrada nula: o arquivo antigo de outro desktop não
-pode ressuscitar uma escolha removida. Ao conectar, o desktop importa seus padrões locais daquele
-servidor apenas onde ainda não há registro; a leitura do seletor também faz essa importação. O
+escrita atômica sob trava. Remover grava uma entrada nula: desktop anterior a 26/12/2026 ainda importa o
+arquivo antigo dele (`if_absent`), e não pode ressuscitar uma escolha removida. O desktop atual não lê mais
+esse arquivo ([o que saiu](superado.md#suporte-a-versões-antigas-do-hangar-até-26122026)); a importação das
+opções da tela Beta continua. O
 Claude sem motor continua espelhando a escolha marcada no `settings.json` principal. O APK lê o
 registro antes de habilitar a criação; opções alteradas à mão valem só para aquela abertura. Uma
 falha de leitura é exibida e pode ser repetida, sem abrir com outra permissão. O Connect só

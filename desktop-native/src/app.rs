@@ -1932,8 +1932,6 @@ impl Hangar {
                 if this.update_in(cx, |this, window, cx| this.receive(envelope, window, cx)).is_err() { break; }
             }
         }).detach();
-        // A lista que um app anterior guardou no "Atualizar?"; daqui em diante quem mostra é o `Updater`.
-        cx.defer_in(window, |_, window, cx| crate::update::confirm::show_legacy_pending(window, cx));
         #[cfg(debug_assertions)]
         if let Ok(name) = std::env::var("HANGAR_NATIVE_PREVIEW") {
             cx.spawn_in(window, async move |this, cx| {
@@ -2337,11 +2335,11 @@ impl Hangar {
         self.ask_consent(machines::Consent::Telemetry, window, cx);
         self.send_crash_telemetry();
         self.send_settings_snapshot(false, cx);
-        // Importa na conexão, sem depender de abrir novamente a tela onde o padrão foi marcado.
-        if let Some(defaults_api) = self.api.clone() {
+        // Importa na conexão, sem depender de abrir novamente a tela onde a opção foi marcada.
+        if let Some(options_api) = self.api.clone() {
             self.runtime.spawn(async move {
-                if let Err(error) = defaults_api.import_session_defaults().await {
-                    eprintln!("não foi possível importar os padrões da abertura: {}", Hangar::fetch_failure(&error));
+                if let Err(error) = options_api.import_session_options().await {
+                    eprintln!("não foi possível importar as opções da abertura: {}", Hangar::fetch_failure(&error));
                 }
             });
         }

@@ -8677,7 +8677,7 @@ módulos mantêm o nome, e o servidor os reexporta no mesmo caminho. `crates/han
 
 - Ficaram no servidor `list/hub.rs`, `list/pair_levels.rs` e `state/pane.rs`, que dependem das rotas e dos convites, as
   implementações dos quatro traits em `runtime_host.rs` e, da abertura, a rota, a CLI, o vínculo com a criadora, a volta
-  depois de reinício (`restore.rs`, `legacy_restore.rs`, `fallen.rs`), o Arquivo, o bastão e o terminal do OpenCode. O spec, a
+  depois de reinício (`restore.rs`, `fallen.rs`), o Arquivo, o bastão e o terminal do OpenCode. O spec, a
   conversa e o modo de permissão com que a caída reabre são de `session_open/restore_spec.rs`, no crate.
 - A decisão de quem atende uma escrita é `session_write/route.rs`, no crate: porta, entrada no registro e tabela, sem
   responder HTTP. A medida de contexto do plugin é `plugin/context.rs`. As rotas dos dois ficam no servidor.
@@ -9011,7 +9011,7 @@ travado nenhuma atualização futura seria gravada.
 **Caso que motivou:** a tela de Plugins chegou pela atualização automática das 08:26 (0.1.0.9940 →
 0.1.0.9967). O clique em "Atualizar?" às 08:59 achou o servidor já na versão nova, a lista de
 novidades veio vazia e "O que chegou para você" não abriu. A lista só existia no aparelho que clicava
-(`novidades-pendentes.json` no nativo, `update.whatsNew.v1` no Expo).
+(`novidades-pendentes.json` no nativo, que a versão atual não lê mais, e `update.whatsNew.v1` no Expo).
 
 **Por que na subida e não no executor:** o executor da atualização roda o binário que estava de pé
 (`update/executor.rs`, `current_exe`); gravar ali deixaria a atualização que instala o recurso sem

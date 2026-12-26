@@ -4,6 +4,27 @@ Estes trechos descrevem como algo **funcionava antes**. Ficam registrados porque
 medição continua valendo como história, mas não descrevem o código de hoje: cada um
 aponta a decisão que o substituiu. Não leia daqui para decidir implementação.
 
+## Suporte a versões antigas do Hangar (até 26/12/2026)
+
+O dono escolheu apagar só o que nenhuma máquina dele usa. A mais antiga estava na 0.1.0.14635 (as outras, da 0.1.0.15279 à
+0.1.0.16956), e a primeira versão com etiqueta que já dispensava cada item é a 0.1.0.14102. O número entre parênteses é a
+contagem de commits em que a dependência acabou.
+
+- **Barra de status do Claude em Node** (12885): [a barra em Node saiu](harnesses.md#a-barra-de-status-em-node-saiu-26122026).
+- **Volta única das sessões sem spec** (7243): depois de um reinício, o servidor lia o `claude-sessions.tsv` do script do
+  tmux-resurrect e reabria pelo Arquivo as sessões abertas antes de 16/10/2026. Quem pular de uma versão anterior as reabre à mão.
+- **Padrões da abertura guardados no desktop** (7705): o app lia `harness-defaults.json` e o mandava ao servidor. O nome do arquivo
+  continua em `appearance.rs`, onde só diz que a instalação é antiga.
+- **Fila gravada antes de 10/10/2026** (5940): ao abrir, confirmava o `/btw` que tinha ficado preso. A confirmação na hora continua.
+- **Manifesto v1 da ponte e registro sem versão do `/rewind`, no Pi** (2132): formatos usados de 04 a 06/09/2026.
+- **Lista de novidades guardada pelo app do PC** (9989): `novidades-pendentes.json`.
+- **Par de fora só em `pair_external`** (6177): o desktop lê a lista `pair_externals`. O servidor ainda manda os dois, porque o
+  celular lê o antigo.
+- **Oito frases de diagnóstico no celular:** o servidor não manda esses códigos à tela desde 20/10/2026. As mensagens ficam, usadas
+  pelo desktop.
+- **Codex aberto pelo lançador em Python** (10823): a lista não reconhece mais o `python … hangar-codex-tui`; num terminal desses
+  ainda aberto, quem identifica a sessão é o processo `codex` filho.
+
 ## Conferência automática da sessão parada (22/12/2026)
 
 (Entrou no #1145 e saiu no mesmo dia → [a sessão chama o dono](plataforma.md#a-sessão-chama-o-dono-e-o-hangar-sabe-qual-conversa-está-à-vista-22122026).)

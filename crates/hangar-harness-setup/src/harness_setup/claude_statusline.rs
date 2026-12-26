@@ -40,9 +40,19 @@ pub fn cli(args: &[String]) -> ExitCode {
 }
 
 fn apply(env: &AccountEnvironment, only_ours: bool) -> Result<Outcome, String> {
-    if !enabled(env)? { return Ok(Outcome::Preserved); }
+    let path = env.claude_base.join("settings.json");
+    // A barra que aponta para o script Node apagado some da tela: troca mesmo com a atualização desligada.
+    if !legacy_script_gone(&path) && !enabled(env)? { return Ok(Outcome::Preserved); }
     let command = status_line_command(&env.home)?;
-    configure(&env.claude_base.join("settings.json"), &command, only_ours)
+    configure(&path, &command, only_ours)
+}
+
+/// Arquivo ilegível conta como não: quem acusa a leitura é o `configure`.
+fn legacy_script_gone(path: &Path) -> bool {
+    fs::read_to_string(path).ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|settings| status_line::command_of(&settings).and_then(status_line::legacy_script))
+        .is_some_and(|script| Path::new(&script).is_absolute() && !Path::new(&script).exists())
 }
 
 /// Na subida, depois do lançador renovado: a barra que já é do Hangar (a do Node ou a do Rust por outro
@@ -167,6 +177,37 @@ mod tests {
         let doc: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(doc["statusLine"]["command"], OURS);
         assert_eq!(configure(&dir.path().join("nada.json"), OURS, true).unwrap(), Outcome::NotOurs);
+    }
+
+    /// Atualização desligada preserva a barra, menos a que aponta para o script Node que saiu do Hangar.
+    #[cfg(unix)]
+    #[test]
+    fn the_disabled_preference_keeps_every_bar_but_the_one_whose_script_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let claude = home.join(".claude");
+        fs::create_dir_all(&claude).unwrap();
+        fs::write(claude.join("runtime-config.json"), r#"{"claude_statusline_update":false}"#).unwrap();
+        // O lançador é este mesmo binário: o comando gravado é o da cópia dos hooks.
+        let launcher = home.join(".hangar/bin/hangar-launcher");
+        fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), &launcher).unwrap();
+        let env = AccountEnvironment::from_pairs([("HOME", home.to_string_lossy().into_owned())]);
+        let settings = claude.join("settings.json");
+        let bar = |command: &str| json!({"statusLine": {"type": "command", "command": command}}).to_string();
+
+        fs::write(&settings, bar("bash ~/minha.sh")).unwrap();
+        assert_eq!(apply(&env, true).unwrap(), Outcome::Preserved);
+        let script = home.join("scripts").join(status_line::LEGACY_SCRIPT);
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "").unwrap();
+        fs::write(&settings, bar(&format!("'/usr/bin/node' '{}'", script.display()))).unwrap();
+        assert_eq!(apply(&env, true).unwrap(), Outcome::Preserved, "o script ainda existe");
+        fs::remove_file(&script).unwrap();
+        assert_eq!(apply(&env, true).unwrap(), Outcome::Written);
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        assert!(status_line::is_current(doc["statusLine"]["command"].as_str().unwrap()), "{doc}");
+        assert_eq!(apply(&env, true).unwrap(), Outcome::Preserved);
     }
 
     #[test]
