@@ -1700,17 +1700,17 @@ de sete dias de uso, com um pedido a cada 5 s enquanto havia linha nova, deu 192
 
 | Uma linha nova | Antes | Depois |
 |---|---:|---:|
-| Lista, subagente de 391 MB | 1.229 ms | 0,078 ms |
-| Lista, subagente de 78 MB | 178 ms | 0,050 ms |
-| Lista, subagente de 1,9 MB | 6,5 ms | 0,046 ms |
-| Detalhe, subagente de 391 MB | 2.627 ms | TODO-MEDIR |
-| Detalhe, subagente de 78 MB | 452 ms | 0,66 ms |
-| Detalhe, subagente de 1,9 MB | 15,4 ms | 0,60 ms |
+| Lista, subagente de 391 MB | 1.234 ms | 0,045 ms |
+| Lista, subagente de 78 MB | 181 ms | 0,046 ms |
+| Lista, subagente de 1,9 MB | 6,0 ms | 0,043 ms |
+| Detalhe, subagente de 391 MB | 2.658 ms | 0,70 ms |
+| Detalhe, subagente de 78 MB | 467 ms | 0,61 ms |
+| Detalhe, subagente de 1,9 MB | 14,3 ms | 0,54 ms |
 
 Cada número é a mediana de três execuções alternadas entre o código antigo e o novo, e cada execução, a mediana de sete
-rodadas numa cópia do arquivo. A primeira lista do de 391 MB ficou igual (1.233 e 1.185 ms), e o detalhe sem mudança do de
-78 MB foi de 283 a 0,62 ms. As respostas saíram idênticas nos dois códigos, e subagentes reais crescendo aos pedaços deram
-7.630 comparações com a leitura do zero sem diferença.
+rodadas numa cópia do arquivo. A primeira lista de cada arquivo continua lendo tudo (1.219 e 1.194 ms no de 391 MB), e o
+primeiro detalhe caiu de 2.609 para 1.371 ms, porque são menos passadas. As respostas saíram idênticas nos dois códigos, e
+386 subagentes reais crescendo aos pedaços deram 7.470 comparações com a leitura do zero sem diferença.
 
 - **A prova de que só cresceu tem três partes.** O nascimento do arquivo é o mesmo (outro posto no lugar tem o seu), ele está
   maior que antes (data nova com o mesmo tamanho é regravação) e os últimos 4 KB lidos continuam iguais (cortado ou
