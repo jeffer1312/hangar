@@ -727,12 +727,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn the_pane_key_is_per_session_and_a_failed_read_is_asked_again() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let (program, broken) = (dir.path().join("mux"), dir.path().join("broken"));
         // `show-environment -t =<nome> CP_SESSION_KEY`: a chave é o próprio alvo.
-        std::fs::write(&program, format!("#!/bin/sh\n[ -e '{}' ] && exit 1\necho \"CP_SESSION_KEY=key$3\"\n", broken.display())).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_test_executable(&program, format!("#!/bin/sh\n[ -e '{}' ] && exit 1\necho \"CP_SESSION_KEY=key$3\"\n", broken.display()));
         let mux = Mux::with_program(program, Duration::from_secs(5));
         let row = |name: &str| -> SessionRow { serde_json::from_value(json!({"name": name, "lifecycle_id": "t:4242"})).unwrap() };
         assert_eq!(pane_key(&mux, &row("pk-a")).await.as_deref(), Some("key=pk-a"));

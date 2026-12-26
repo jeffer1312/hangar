@@ -1,27 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Linking } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import type { WebView } from 'react-native-webview';
 import { useUnistyles } from 'react-native-unistyles';
 import {
-  baseOf, fetchPageSource, fileAuthHeader, pageFetchState, pageUrls, themedPageDocument, themeVariables, type HtmlPageRef, type PageFetchState, type ThemeTokens,
+  baseOf, fetchPageSource, fileAuthHeader, pageFetchState, pageUrls, themedPageDocument, themeVariables, type HtmlPageRef, type PageFetchState,
 } from '@hangar/core';
 import { useServers } from '../../stores/servers';
-import { toast } from '../../ui/Toast';
+import { openPageLink, showError, takeGesture } from './pageGesture';
+import { tokenVars } from './pageTheme';
 import { withDeviceViewport } from './pageViewport';
 
 export type ThemeParams = { theme: 'dark' | 'light'; styles: { variables: Record<string, string> } };
-
-// Nome da variável da página → token do app (o mesmo mapa da PWA). As fontes são as que o app usa: a do sistema e,
-// no código, a mono do tema do app.
-const tokenVars = (t: ThemeTokens, fontMono: string): Record<string, string> => ({
-  '--font-sans': 'system-ui, -apple-system, sans-serif', '--font-mono': `${fontMono}, ui-monospace, monospace`,
-  '--background': t.bg.base, '--foreground': t.text.primary, '--muted-foreground': t.text.muted, '--surface': t.bg.surface,
-  '--border': t.border.default, '--accent': t.accent.base, '--accent-foreground': t.text.inverse,
-  '--danger': t.status.error, '--warning': t.status.warning, '--success': t.status.success,
-  '--code-background': t.bg.base, '--chart-1': t.chart[0], '--chart-2': t.chart[1], '--chart-3': t.chart[2],
-  '--chart-4': t.chart[3],
-});
 
 const applyScript = (p: ThemeParams) => `window.__hangarApply&&window.__hangarApply(${JSON.stringify(p)});true`;
 
@@ -40,29 +29,12 @@ function remember(key: string, entry: { html: string; reported: number | null })
   if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
 }
 
-// Gesto do leitor vale por pouco tempo e por um link só: a página não abre endereço sozinha.
-const GESTURE_MS = 2000;
-
 // Altura nova da página: devolve se mudou, e guarda no cache para o cartão voltar sem pular.
 export function rememberReported(key: string, height: number): boolean {
   const hit = cache.get(key);
   if (hit?.reported === height) return false;
   if (hit) hit.reported = height;
   return true;
-}
-
-// Gasta o toque do leitor: vale por pouco tempo e para uma ação só.
-function takeGesture(touchedAt: { current: number }): boolean {
-  const recent = Date.now() - touchedAt.current < GESTURE_MS;
-  touchedAt.current = 0;
-  return recent;
-}
-
-const showError = (err: unknown) => toast.erro(err instanceof Error ? err.message : String(err));
-
-// Link só logo depois de um toque do leitor, e um por toque: a página não abre endereço sozinha.
-function openPageLink(url: string, touchedAt: { current: number }): void {
-  if (takeGesture(touchedAt)) Linking.openURL(url).catch(showError);
 }
 
 // Cópia que a página pediu (`ui/copy`), com a mesma regra do link: sozinha ela não troca a área de transferência.

@@ -85,7 +85,7 @@ function MemoryPreview({ width, semantic, firstPrompt, sync, team, habits }: { w
           <MachineRow title={enabled ? m.memory_semantic_disable() : m.memory_semantic_refresh()} action />
         </Animated.View>
       </MachineGroup> : <MachineGroup>
-        <MachineRow title={m.memory_beta_mobile()} value={enabled ? m.memory_beta_on() : m.memory_beta_off()} />
+        <MachineRow title={m.memory_beta_title()} value={enabled ? m.memory_beta_on() : m.memory_beta_off()} />
         <Animated.View key={String(enabled)} entering={still ? undefined : FadeIn.duration(220)}>
           <MachineRow title={enabled ? m.memory_beta_notes() : m.memory_beta_impact()}
             description={enabled ? m.memory_beta_review() : m.memory_beta_intro()} />

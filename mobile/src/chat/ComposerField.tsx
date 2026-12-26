@@ -11,6 +11,7 @@ import { RecordingWave } from '../ui/RecordingWave';
 import { Icon } from '../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { haptic } from '../ui/haptics';
+import type { DictationLimit } from '../features/ditado/useDitado';
 import { useTourAnchor } from '../features/tour/TourAnchor';
 import { reportTourAction } from '../features/tour/anchors';
 import { deliveryModeLabel, deliveryOptions, type DeliveryControls, type DeliveryMode } from './queueDelivery';
@@ -37,13 +38,18 @@ export function ComposerDock({ style, ...props }: ViewProps) {
 // Cabe um anexo inteiro: o trecho com conteúdo nunca encolhe abaixo disso; quem cede é o campo, que rola por dentro.
 const SECTION_MIN_HEIGHT = 96;
 const FIELD_MIN_HEIGHT = 40;
-const RECORDING_MIN_HEIGHT = 92;
+// Cabeçalho, onda e linha do limite; no último minuto entra a linha do aviso.
+const RECORDING_MIN_HEIGHT = 104;
+const LAST_MINUTE_HEIGHT = 48;
+const recordingHeight = (lastMinute: boolean) => RECORDING_MIN_HEIGHT + (lastMinute ? LAST_MINUTE_HEIGHT : 0);
 
 // `footer`: os botões ficam fora da rolagem, sempre à vista no pé da caixa, por mais que o texto cresça.
 // `field` também fica fora: com a caixa espremida ele encolhe e rola por dentro até o cursor, em vez de
 // sair do recorte; o que vem acima (`children`) e abaixo (`below`) dele rola no próprio trecho.
-export function ComposerBox({ focused, children, field, below, footer, recording = false }: {
+export function ComposerBox({ focused, children, field, below, footer, recording = false, lastMinute = false }: {
   focused: boolean; children?: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode; recording?: boolean;
+  /** Último minuto do ditado: a faixa de gravação ganha uma linha. */
+  lastMinute?: boolean;
 }) {
   const { theme } = useUnistyles();
   const accent = hexParaRgb(theme.tokens.accent.base);
@@ -59,7 +65,7 @@ export function ComposerBox({ focused, children, field, below, footer, recording
     // Sem piso o Yoga espreme a caixa e o recorte do vidro come o Enviar; com ele, quem cede altura são os mods.
     // O piso cabe no teto da doca: o que falta sai dos trechos de cima e de baixo, nunca do campo nem dos botões.
     const gap = theme.base.space[1];
-    const fixed = theme.base.space[3] + (aboveHeight > 0 ? gap : 0) + (recording ? RECORDING_MIN_HEIGHT : FIELD_MIN_HEIGHT)
+    const fixed = theme.base.space[3] + (aboveHeight > 0 ? gap : 0) + (recording ? recordingHeight(lastMinute) : FIELD_MIN_HEIGHT)
       + (belowHeight > 0 ? gap : 0) + footerHeight + 2;
     const wanted = Math.min(aboveHeight, sectionMin) + Math.min(belowHeight, sectionMin);
     const room = Math.max(0, dockCap(availableHeight ?? height) - fixed);
@@ -90,9 +96,15 @@ export function ComposerBox({ focused, children, field, below, footer, recording
   </Glass>;
 }
 
+/** Um pedaço do campo e a marca dele; os pedaços juntos são o texto inteiro. */
+export type FieldMark = { text: string; style?: TextStyle };
+
 export const ComposerInput = forwardRef<TextInput, ComponentProps<typeof MultilineInput> & {
   recording: boolean; rms: SharedValue<number>; onCancelRecording: () => void;
-}>(function ComposerInput({ recording, rms, onCancelRecording, ...props }, ref) {
+  limit?: DictationLimit | null;
+  /** Realça trechos do próprio campo, que continua editável. */
+  marks?: FieldMark[] | null;
+}>(function ComposerInput({ recording, rms, onCancelRecording, limit, marks, ...props }, ref) {
   const { theme } = useUnistyles();
   const { height } = useWindowDimensions();
   const availableHeight = useContext(ComposerSpace);
@@ -102,17 +114,18 @@ export const ComposerInput = forwardRef<TextInput, ComponentProps<typeof Multili
   ]);
   const [textHeight, setTextHeight] = useState(40);
   const measureText = useCallback((e: LayoutChangeEvent) => setTextHeight(Math.ceil(e.nativeEvent.layout.height)), []);
-  return <View style={[styles.inputWrap, recording && styles.recordingWrap]}>
+  return <View style={[styles.inputWrap, recording && { minHeight: recordingHeight(!!limit?.lastMinute) }]}>
     {/* O tamanho do input pode não mudar ao receber ditado; a medida precisa independer dele. */}
     <Text style={[styles.inputText, { fontFamily, fontSize, lineHeight, fontWeight, fontStyle, fontVariant, letterSpacing }, styles.measureText]} onLayout={measureText} pointerEvents="none"
       accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
       allowFontScaling={props.allowFontScaling} maxFontSizeMultiplier={props.maxFontSizeMultiplier}>
       {`${props.value ?? ''}\u200b`}
     </Text>
-    <MultilineInput {...props} ref={ref} maxHeight={maxHeight} measuredHeight={textHeight}
+    {/* O TextInput aceita o texto como filhos no lugar do `value`: mesmo campo, sem desmontar nem perder foco ou cursor. */}
+    <MultilineInput {...props} {...(marks ? { value: undefined, children: marks.map((mark, i) => <Text key={i} style={mark.style}>{mark.text}</Text>) } : {})} ref={ref} maxHeight={maxHeight} measuredHeight={textHeight}
       style={[styles.inputText, styles.shrinkInput, props.style, recording && styles.hidden]} editable={!recording && props.editable !== false}
       accessibilityElementsHidden={recording} importantForAccessibility={recording ? 'no-hide-descendants' : 'auto'} />
-    {recording ? <View style={styles.wave}><RecordingWave rms={rms} onCancel={onCancelRecording} /></View> : null}
+    {recording ? <View style={styles.wave}><RecordingWave rms={rms} onCancel={onCancelRecording} limit={limit} /></View> : null}
   </View>;
 });
 
@@ -240,7 +253,6 @@ const styles = StyleSheet.create((theme) => ({
   measureText: { position: 'absolute', top: 0, left: theme.base.space[1], right: theme.base.space[1], opacity: 0 },
   // Montado e sem altura: com display none o Fabric desmonta o campo nativo e ele perde o foco.
   hidden: { height: 0, paddingVertical: 0, opacity: 0 },
-  recordingWrap: { minHeight: RECORDING_MIN_HEIGHT },
   wave: { justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   spacer: { flex: 1, minWidth: 0 },

@@ -402,6 +402,12 @@ pub(crate) fn update_log(existing: Option<&str>, date: &str, verb: &str, message
         .collect::<Vec<_>>()
         .join(" ");
     let entry = format!("* **{verb}**: {single_line}");
+    // A operação refeita depois de uma falha não repete a linha que a tentativa anterior deixou.
+    if let Some(content) = existing
+        && sections.iter().any(|(_, items)| items.contains(&entry))
+    {
+        return content.to_owned();
+    }
     if let Some((_, items)) = sections.first_mut().filter(|(day, _)| day == date) {
         items.insert(0, entry);
     } else {

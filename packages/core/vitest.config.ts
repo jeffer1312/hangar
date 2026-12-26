@@ -10,7 +10,9 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.ts'],
     globals: true,
-    // A transformação de cada módulo (as mensagens do Paraglide pesam) fica em disco entre rodadas.
+    // As mensagens compiladas (20 MB) vão direto pelo Node: reescritas pelo vitest, custavam segundos a cada arquivo de teste.
+    server: { deps: { external: [/\/core\/src\/paraglide\//] } },
+    // A transformação de cada módulo fica em disco entre rodadas.
     experimental: { fsModuleCache: true },
   },
 });

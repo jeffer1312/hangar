@@ -1400,6 +1400,25 @@ impl Hangar {
         cx.notify();
     }
 
+    /// Sem passar pelo servidor, que pode estar travado: o app chama o reinício do serviço desta máquina.
+    fn restart_local_service(&mut self, cx: &mut Context<Self>) {
+        if self.machines.executor_busy() { return; }
+        let r = &mut self.machines.restart;
+        r.seq += 1;
+        (r.waiting, r.at, r.error, r.refused) = (true, None, None, false);
+        let (seq, done) = (r.seq, self.machines_send_later());
+        let port = self.api.as_ref().and_then(|api| api.loopback_port());
+        self.machines.restart.task = Some(self.runtime.spawn(async move {
+            let end = match tokio::task::spawn_blocking(move || super::status::restart_local_server(port)).await {
+                Ok(Ok(())) => RestartEnd::Done(None),
+                Ok(Err(why)) => RestartEnd::Failed(Some(why)),
+                Err(e) => RestartEnd::Failed(Some(e.to_string())),
+            };
+            done(MachinesReply::RestartEnd(seq, end)).await
+        }));
+        cx.notify();
+    }
+
     fn confirm_upgrade(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_server_update(Self::start_upgrade, window, cx);
     }
@@ -2469,12 +2488,7 @@ impl Hangar {
         else if u.manual { Some((tr("update_done_manual"), theme::warning_text())) } else { None };
         let upgrade_error = u.error.clone();
         let upgrade_warnings = (!u.busy() && !u.warnings.is_empty()).then(|| u.warnings.clone());
-        // A ponte do app do computador só existe no Electron; o web a mostra para o servidor desta máquina, depois de um erro
-        // que não é recusa.
-        let local = self.address.read(cx).value().trim().parse::<url::Url>().ok()
-            .and_then(|u| u.host_str().map(|h| matches!(h, "localhost" | "[::1]" | "::1") || h.starts_with("127.")))
-            .unwrap_or(false);
-        let desktop_note = tr("settings_next_version");
+        let local = self.api.as_ref().is_some_and(|api| api.is_loopback());
         let service = div().flex().flex_col().gap(px(8.))
             .when_some(outdated, |el, text| el.child(settings_alert_banner(theme::Alert::Warning, text).id("machines-server-outdated").role(Role::Status)))
             .child(muted(tr("machines_service_help")))
@@ -2499,10 +2513,9 @@ impl Hangar {
             .when_some(upgrade_error, |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).id("machines-update-error").role(Role::Alert)))
             .when_some(r.error.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).id("machines-restart-error").role(Role::Alert))
                 .when(!r.refused, |el| el.child(muted(tr("machines_restart_stuck"))))
-                .when(!r.refused && local, |el| el.child(div().flex().items_center().gap(px(8.))
-                    .child(Button::new("machines-restart-desktop").outline().small().label(tr("machines_restart_desktop")).disabled(true)
-                        .accessibility_label(format!("{}. {desktop_note}", tr("machines_restart_desktop"))))
-                    .child(muted(desktop_note.clone())))));
+                .when(!r.refused && local, |el| el.child(div().flex()
+                    .child(Button::new("machines-restart-desktop").outline().small().label(tr("machines_restart_desktop")).disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.restart_local_service(cx)))))));
 
         let auto_report = self.render_consent(Consent::AutoReport, cx);
         let telemetry = self.render_consent(Consent::Telemetry, cx);

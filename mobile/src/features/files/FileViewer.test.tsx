@@ -59,15 +59,16 @@ const content = {
   digest: 'digest',
 };
 
-function renderViewer() {
+// A imagem abre direto na WebView nos dois sistemas; o HTML passa antes pelo download do original.
+function renderViewer(path = 'foto.png') {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(
       React.createElement(FileViewer, {
-        path: 'README.html',
-        conteudo: content,
+        path,
+        conteudo: path === content.path ? content : null,
         diff: null,
         loading: false,
         erro: null,
@@ -104,6 +105,18 @@ describe('FileViewer — erros de documento', () => {
     });
     expect(container.textContent).toContain('Erro ao carregar o arquivo');
     root.unmount();
+  });
+
+  it('HTML abre o original baixado, com o token só no cabeçalho', async () => {
+    const request = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => content.text });
+    vi.stubGlobal('fetch', request);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const { root } = renderViewer(content.path);
+    await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+    expect(request.mock.calls[0][0]).toBe('http://127.0.0.1:8765/api/sessions/fixture-files/file?path=README.html&download=1');
+    expect(request.mock.calls[0][1].headers).toEqual({ Authorization: 'Bearer token-de-teste' });
+    expect((globalThis as any).__webviewSource.html).toContain(content.text);
+    act(() => root.unmount());
   });
 
   it.each(['ios', 'android'])('PDF sem texto usa o leitor de %s com o token do servidor da sessão', async (platform) => {

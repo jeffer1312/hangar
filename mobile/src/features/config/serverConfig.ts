@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  COMPACT_LIMIT_KEY, getConfigForServer, parseTranscriptionProviders, patchConfigForServer, transcriptionProvidersMissingKey,
+  COMPACT_LIMIT_KEY, getConfigForServer, parseTranscriptionProviders, patchConfigForServer, transcriptionProviderKeepsKey, transcriptionProvidersMissingKey,
   type CampoConfig, type Server, type VariavelEnv,
 } from '@hangar/core';
 import type { IconName } from '../../ui/Icon';
@@ -188,6 +188,21 @@ export function useServerConfig() {
     return true;
   };
   const unstage = (key: string) => setDraft((d) => { const { [key]: _, ...rest } = d; return rest; });
+  /** Modelo que o servidor já gravou fora do Salvar: leitura e rascunho acompanham, senão o próximo Salvar devolve o antigo. */
+  const modelStored = (providerId: string, model: string) => {
+    const swap = (list: unknown) => parseTranscriptionProviders(list).map((p) => (p.id === providerId ? { ...p, model } : p));
+    if (parseTranscriptionProviders(fields[PROVIDERS]?.valor).some((p) => p.id === providerId)) {
+      // `valor` é tipado como escalar, mas esta chave chega como lista.
+      setFields((f) => ({ ...f, [PROVIDERS]: { ...f[PROVIDERS], valor: swap(f[PROVIDERS].valor) as unknown as CampoConfig['valor'] } }));
+      // No rascunho, item já apontado para outro serviço guarda o modelo digitado para ele.
+      const saved = parseTranscriptionProviders(fields[PROVIDERS].valor).find((p) => p.id === providerId);
+      setDraft((d) => (PROVIDERS in d && parseTranscriptionProviders(d[PROVIDERS]).some((p) => p.id === providerId && transcriptionProviderKeepsKey(p, saved))
+        ? { ...d, [PROVIDERS]: swap(d[PROVIDERS]) } : d));
+      return;
+    }
+    setFields((f) => ({ ...f, transcription_model: { ...f.transcription_model, valor: model, definido: true, origem: 'app' } }));
+    unstage('transcription_model');
+  };
   const discard = () => { setDraft({}); setSaveError(''); };
   // Serviço de transcrição sem chave faz o servidor recusar o Salvar inteiro: o Salvar espera a chave.
   const saveBlocked = PROVIDERS in draft && transcriptionProvidersMissingKey(parseTranscriptionProviders(draft[PROVIDERS]));
@@ -231,7 +246,7 @@ export function useServerConfig() {
     dirty: Object.keys(draft).length > 0,
     reload: reloadCurrent,
     setExternalBusy,
-    current, removing, editedInApp, filled, secretMask, keySet, stage, unstage, discard, save,
+    current, removing, editedInApp, filled, secretMask, keySet, stage, unstage, modelStored, discard, save,
   };
 }
 

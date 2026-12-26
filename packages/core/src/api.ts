@@ -160,7 +160,8 @@ async function lerErro(res: Response): Promise<{ msg: string; code?: string; env
   const text = await res.text().catch(() => '');
   try {
     const j = JSON.parse(text);
-    if (j && typeof j.detail === 'string') return { msg: j.detail, detail: j.detail };
+    // As rotas de chaves de API mandam o código ao lado do `detail` em texto.
+    if (j && typeof j.detail === 'string') return { msg: j.detail, detail: j.detail, ...(typeof j.code === 'string' ? { code: j.code } : {}) };
     const envelope = j?.detail ?? j;
     if (envelope && typeof envelope.code === 'string') {
       return { msg: formataErro(envelope)!, code: envelope.code, envelope };
@@ -803,7 +804,14 @@ export async function waitUploadMediaForServer(
   // Sinal sem motivo (polyfill antigo) ainda tem que chegar como AbortError a quem decide pelo nome.
   const cancelled = () => signal?.reason ?? new DOMException(undefined, 'AbortError');
   // Cada pedido fica no servidor até a mídia ficar pronta ou ~45 s; só a falha espera do lado de cá.
-  while (Date.now() < deadline) {
+  // O app suspenso volta com o prazo vencido, a mídia pronta e a rede ainda religando: mais um minuto, uma vez.
+  let extended = false;
+  for (;;) {
+    if (Date.now() >= deadline) {
+      if (extended) return null;
+      extended = true;
+      deadline = Date.now() + 60_000;
+    }
     if (signal?.aborted) throw cancelled();
     // O teto vale para o pedido e para a pausa, não só para o começo de cada volta.
     const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/upload-media?id=${encodeURIComponent(mediaId)}`, {
@@ -817,6 +825,7 @@ export async function waitUploadMediaForServer(
     if (body?.status === 'done') return { frames: body.frames ?? [], transcript: body.transcript ?? '' };
     if (body?.status === 'pending') {
       deadline = Date.now() + MEDIA_UNANSWERED_MS;
+      extended = false;
       continue;
     }
     const left = deadline - Date.now();
@@ -828,7 +837,6 @@ export async function waitUploadMediaForServer(
       });
     }
   }
-  return null;
 }
 
 // Opções do ditado que viajam na query do /transcribe. `estilo` é o que a PILL mostrava na hora de
@@ -914,7 +922,7 @@ export async function transcribePiece(
     body: wav,
     signal: comTeto(signal, PIECE_TIMEOUT_MS),
   }, s);
-  if (!res.ok) throw Object.assign(new Error(`${res.status}: ${await errorDetail(res)}`), { status: res.status });
+  if (!res.ok) throw await failureWithCode(res);
   const body = await res.json() as { text: string; provider?: string; aviso?: string | null };
   return { raw: body.text, provider: body.provider, aviso: body.aviso ?? null };
 }
@@ -2681,7 +2689,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 24;
+export const NEWS_APP_LEVEL = 27;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */

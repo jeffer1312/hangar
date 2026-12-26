@@ -101,7 +101,7 @@ export function AssistantComposer({ server, sending, onSend }: {
 
   return <>
     <ComposerDock style={styles.dock}>
-      <ComposerBox focused={focused} recording={dictation.gravando}
+      <ComposerBox focused={focused} recording={dictation.gravando} lastMinute={dictation.limit?.lastMinute}
         field={<ComposerInput value={text} onChangeText={(v) => { setText(v); setCursor(v.length); }}
           onSelectionChange={(e) => {
             const sel = e.nativeEvent.selection;
@@ -109,7 +109,7 @@ export function AssistantComposer({ server, sending, onSend }: {
           }}
           placeholder={m.assistant_placeholder()} accessibilityLabel={m.assistant_placeholder()}
           editable={!sending} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-          recording={dictation.gravando} rms={dictation.rms} onCancelRecording={dictation.cancel}
+          recording={dictation.gravando} rms={dictation.rms} limit={dictation.limit} onCancelRecording={dictation.cancel}
           onPaste={(files, error) => {
             if (sending || dictation.gravando) return;
             paste(files, error);
