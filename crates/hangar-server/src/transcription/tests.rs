@@ -376,12 +376,19 @@ async fn configuration_reaps_an_owned_orphan_without_starting_an_inference() {
 #[cfg(unix)]
 async fn reaps_owned_orphan(at_startup: bool) {
     use crate::list::procs::{ProcessView, SystemProcs};
+    use tokio::io::AsyncReadExt;
     let (temp, provider) = installed_whisper().await;
+    let gate = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::fs::write(&provider.model_path, format!("start-gate:{}", gate.local_addr().unwrap().port())).unwrap();
     let mut command = tokio::process::Command::new(&provider.executable_path);
     command.args(["--host", "127.0.0.1", "--port", "0", "--language", "pt", "--no-gpu", "--model"])
         .arg(&provider.model_path).env("HANGAR_TRANSCRIPTION_OWNER", "fixture-owned").process_group(0).kill_on_drop(true);
     let mut child = command.spawn().unwrap();
     let pid = child.id().unwrap();
+    // O `spawn` volta antes de o Linux publicar o ambiente do processo, que é por onde o dono dele é conferido: só
+    // depois do sinal da fixture ele está de pé.
+    let (mut started, _) = tokio::time::timeout(Duration::from_secs(30), gate.accept()).await.expect("a fixture não partiu").unwrap();
+    started.read_exact(&mut [0]).await.unwrap();
     let view = SystemProcs::default(); view.prefetch(&[pid as i64]);
     let birth = view.start_time(pid as i64).unwrap();
     std::fs::create_dir(temp.path().join(".hangar")).unwrap();
@@ -393,7 +400,7 @@ async fn reaps_owned_orphan(at_startup: bool) {
     } else {
         service.configure(ConfigSnapshot { state_path: temp.path().join(".hangar/wait.json").to_string_lossy().into_owned(), ..Default::default() }).await;
     }
-    let reaped = tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_ok();
+    let reaped = tokio::time::timeout(Duration::from_secs(30), child.wait()).await.is_ok();
     if !reaped { child.kill().await.unwrap(); }
     assert!(reaped, "A inicialização deixou o processo órfão vivo sem uma chamada de configuração");
     assert!(!record.exists());
