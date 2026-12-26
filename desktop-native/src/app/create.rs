@@ -411,7 +411,7 @@ pub(super) enum CreateReply {
     Customizations(u64, customizations::CustomizationContext, Result<Value, Failure>),
     Codex(u64, Result<Value, Failure>),
     Antigravity(u64, Result<Value, Failure>),
-    /// O modo que a abertura sem escolha vai usar, lido com o padrão marcado (só o Antigravity o diz).
+    /// O modo que a abertura sem escolha vai usar, lido com o padrão marcado (só do Antigravity e do OpenCode).
     AccountMode(u64, crate::api::AccountMode),
     /// Passo da criação em voo; `None` é consulta que falhou, e o passo anterior fica.
     Step(u64, Option<String>),
@@ -573,7 +573,7 @@ pub(in crate::app) struct NewSession {
     enter_repeat: bool,
     /// Enter dado enquanto o nome sugerido ainda chegava: a sessão começa quando ele chegar.
     create_when_ready: bool,
-    /// O modo que o "padrão" de permissão vai usar, dito pelo servidor (só o Antigravity).
+    /// O modo que o "padrão" de permissão vai usar, dito pelo servidor (Antigravity e OpenCode).
     pub(super) account_mode: crate::api::AccountMode,
     /// Enviar recusado por "sem login": a conta foi relida e a resposta decide se a criação segue.
     send_after_agy: bool,

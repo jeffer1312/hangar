@@ -356,7 +356,7 @@ impl Hangar {
         let text = if here { self.composer.read(cx).value().to_string() } else { self.drafts.get(&key).cloned().unwrap_or_default() };
         let Some(draft) = self.dictation.clips.get_mut(&key) else { return };
         draft.follow(&text);
-        let done = result.map_err(|error| Self::dictation_failure(&error)).and_then(|value| {
+        let done = result.map_err(|error| organization_failure(&error)).and_then(|value| {
             let warning = organization_warning(&value);
             Ok((draft.swap_version(id, value)?, warning))
         });

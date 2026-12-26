@@ -13,7 +13,7 @@ import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitt
 import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
-import { clearDraft, clearRecoverableDraft, dictationNumber, draftOfAnotherSession, joinDrafts, joinedSegments, keepRecoverable, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, segmentsOf, spansFor, pendingMediaUpload, reusableUploadPath, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
+import { clearDraft, clearRecoverableDraft, dictationNumber, draftOfAnotherSession, joinDrafts, joinedSegments, keepRecoverable, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, segmentsOf, spansFor, pendingMediaUpload, reusableUploadPath, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
 import { useServers } from '../stores/servers';
 import { useAgentModels } from '../stores/agentModels';
 import { useHandsFree } from '../stores/handsFree';
@@ -25,7 +25,7 @@ import { DictationStyleMenu, useDictationStyleLabel } from '../features/ditado/E
 import { useDictationOrganization } from '../features/ditado/dictationOrganization';
 import { useDitado, type RecordingStop } from '../features/ditado/useDitado';
 import { dictationStyleStore } from '../features/ditado/ditadoEstiloStore';
-import { DictationError, dictationAudio, runDictation, uploadName, type DictationSource } from '../features/ditado/dictationRun';
+import { DictationError, dictationAudio, organizationIssue, runDictation, uploadName, type DictationSource } from '../features/ditado/dictationRun';
 import type { PiecesHandle } from '../features/ditado/livePieces';
 import { toast } from '../ui/Toast';
 import { withAlpha } from '../features/config/colors';
@@ -1308,7 +1308,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         applied = r.estilo_aplicado && VERSION_KEYS.includes(r.estilo_aplicado) ? r.estilo_aplicado : version;
         if (r.aviso) setError(r.aviso);
       } catch (e) {
-        if (mountedRef.current) setError(e instanceof Error ? e.message : m.composer_falha_transcricao());
+        if (mountedRef.current) setError(organizationIssue(e));
         return;
       } finally {
         if (mountedRef.current) setRevising(null);
@@ -1377,7 +1377,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     offerUndo(before, voice.raw, voice.text, result.draft.revision);
     setRemoved(null);
     setLimitStop(voice.motivo === 'teto' ? voice.durationMs ?? null : null);
-    if (!result.dictation && voice.audio) dropCopy(voice.audio.uri);
+    // Com a subida em curso, quem solta a cópia é ela (runDictation).
+    if (!result.dictation && voice.audio && !dictationAudioSaving(voice.id)) dropCopy(voice.audio.uri);
     setError((current) => voice.issue || (voiceSendRef.current?.cancelled ? current : ''));
   }, [offerUndo, showDraft]);
 
