@@ -2042,8 +2042,8 @@ mod tests {
     }
 
     #[test]
-    fn t4_core_low_level_remove_and_disk_diff_preserve_their_contracts() {
-        if t4_isolated("t4_core_low_level_remove_and_disk_diff_preserve_their_contracts") { return; }
+    fn t4_core_low_level_remove_preserves_its_contract() {
+        if t4_isolated("t4_core_low_level_remove_preserves_its_contract") { return; }
         for force in [false, true] {
             let (dir, repo, location) = creation_fixture();
             let root = real(dir.path());
@@ -2054,11 +2054,6 @@ mod tests {
             assert_eq!(result.is_ok(), force);
             if let Err(error) = result { assert_eq!(error.status, 500); }
             assert_eq!(path.exists(), !force);
-            let head = fixture_git(&repo, &["rev-parse", "HEAD"]);
-            std::fs::write(repo.join("tracked.txt"), "linha original\nlinha nova nao commitada\n").unwrap();
-            let diff = git::diff_worktree(&repo, &head).unwrap();
-            assert!(diff["diff"].as_str().unwrap().contains("+linha nova nao commitada"));
-            assert_ne!(git::commit_diff(&repo, &head).unwrap()["diff"], diff["diff"]);
         }
     }
 

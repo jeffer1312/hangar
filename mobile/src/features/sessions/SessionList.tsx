@@ -3,7 +3,6 @@ import { ActionSheetIOS, Alert, LayoutAnimation, Platform, Pressable, RefreshCon
 import { useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { MenuView } from '@react-native-menu/menu';
 import {
@@ -38,9 +37,7 @@ import { useListedRows } from './useListedRows';
 import { useCoordinationBeta } from '../../stores/coordinationBeta';
 import { useAparencia } from '../../stores/aparencia';
 import { beginVisualRename } from '../visual/entries';
-import { HangarMark } from '../../ui/HangarMark';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
-import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { SessionRow } from './SessionRow';
@@ -62,7 +59,6 @@ import { PairAcceptSheet, type PairAcceptTarget } from '../pair/PairAcceptSheet'
 import { leaveExternal } from '../pair/leaveExternal';
 import { pickKey } from '../pair/groupPairs';
 import { useIdentities } from '../pair/identities';
-import { ConversationList } from './ConversationList';
 import { NightStrip } from '../night/NightStrip';
 import { KeyringNotice } from './KeyringNotice';
 import { LoginExpiringNotice } from './LoginExpiringNotice';
@@ -84,7 +80,7 @@ import { superficie } from '../../theme/superficie';
 const NO_SERVERS: Server[] = [];
 const mensagemDe = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-// O formulário remonta a home ao trocar de máquina; a memória pertence à vista, não à gaveta.
+// O formulário remonta a home ao trocar de máquina; a memória fica fora do componente.
 const homeView = { collapsedGroups: new Set<string>() as ReadonlySet<string>, contentOffset: { x: 0, y: 0 } };
 
 const animarSecao = () =>
@@ -92,17 +88,12 @@ const animarSecao = () =>
 
 interface Props {
   onClose: () => void;
-  onOpenServers: () => void;
-  onNewConversation?: () => void;
-  variant?: 'drawer' | 'home';
 }
 
 const autoContinueWrites = new Map<string, Promise<unknown>>();
 
-export function SessionList({ onClose, onOpenServers, onNewConversation = onClose, variant = 'drawer' }: Props) {
-  const home = variant === 'home';
-  // O tour aponta as peças da lista da tela inicial; a da gaveta pode estar montada fora da vista.
-  const searchAnchor = useTourAnchor(home ? 'list-search' : null);
+export function SessionList({ onClose }: Props) {
+  const searchAnchor = useTourAnchor('list-search');
   const { theme } = useUnistyles();
   const paused = useContext(WorkingMarkPaused);
   const router = useRouter();
@@ -126,15 +117,13 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // A entrada do par de fora não é máquina desta pessoa: não conta nem aparece como servidor.
   const servers = useMemo(() => ownServers(todos), [todos]);
   const agrupar = useAparencia((s) => s.agrupar);
-  const organizar = useAparencia((s) => s.organizar);
   const manualOrder = useAparencia((s) => (s.sessionOrder === 'manual' ? s.manualOrder : null));
   const ranks = useMemo(() => manualOrder && orderRanks(manualOrder), [manualOrder]);
   const machineOrder = useAparencia((s) => s.machineOrder);
-  const conversas = !home && organizar === 'conversations';
   const initialHomeOffset = useRef(homeView.contentOffset).current;
   const homeList = useRef<SectionList<AggSession, SessionSection>>(null);
   const pendingHomeOffset = useRef<{ x: number; y: number } | null>(
-    home && (initialHomeOffset.x !== 0 || initialHomeOffset.y !== 0) ? initialHomeOffset : null,
+    initialHomeOffset.x !== 0 || initialHomeOffset.y !== 0 ? initialHomeOffset : null,
   );
   const restoreHomeOffset = useCallback(() => {
     const target = pendingHomeOffset.current;
@@ -160,9 +149,8 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   }, [rows]);
   const [filtro, setFiltro] = useState('');
   const [menu, setMenu] = useState<{ session: AggSession; open: boolean } | null>(null);
-  const insets = useSafeAreaInsets();
   // chave `modo:id`: trocar o Agrupar por não herda o recolhido de um grupo de outro tipo
-  const [recolhidos, setRecolhidos] = useState<ReadonlySet<string>>(() => home ? homeView.collapsedGroups : new Set());
+  const [recolhidos, setRecolhidos] = useState<ReadonlySet<string>>(() => homeView.collapsedGroups);
   const [refreshing, setRefreshing] = useState(false);
   // guarda a sessão inteira, não o nome: dois servidores podem ter sessões de mesmo nome
   const [renomeando, setRenomeando] = useState<AggSession | null>(null);
@@ -487,9 +475,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // Filtrar + ordenar + agrupar a lista inteira a cada render é caro, e arrastar um slider de
   // material re-renderiza todo mundo que lê o tema — inclusive esta tela.
   const hiddenOpen = useHiddenSectionOpen();
-  // Aparência de cada grupo, uma vez por lista: chips, filtro, blocos e o modo Conversas leem daqui.
+  // Aparência de cada grupo, uma vez por lista: chips, filtro e blocos leem daqui.
   const looks = useMemo(() => groupLooks(rows, pairGroups, identities), [rows, pairGroups, identities]);
-  const chips = useMemo(() => (rowOptions.filter_chips && !conversas ? listChips(rows, looks) : []), [rowOptions.filter_chips, conversas, rows, looks]);
+  const chips = useMemo(() => (rowOptions.filter_chips ? listChips(rows, looks) : []), [rowOptions.filter_chips, rows, looks]);
   // Chip que sumiu (etiqueta removida, máquina fora da lista) deixa de filtrar.
   const activeChip = chip && chips.some((c) => c.id === chip) ? chip : null;
   const shownRows = useMemo(() => filterByChip(rows, activeChip, looks), [rows, activeChip, looks]);
@@ -570,18 +558,17 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     for (const section of sections) { const hit = section.data.find(same); if (hit) return hit; }
     return menu.session.outside ? null : rows.find(same) ?? null;
   }, [menu, sections, rows]);
-  const groupKeys = useMemo(() => (rowOptions.collapse_all && !conversas ? collapseAllKeys(sections, modo) : new Set<string>()), [rowOptions.collapse_all, conversas, sections, modo]);
+  const groupKeys = useMemo(() => (rowOptions.collapse_all ? collapseAllKeys(sections, modo) : new Set<string>()), [rowOptions.collapse_all, sections, modo]);
   const allCollapsed = groupKeys.size > 0 && [...groupKeys].every((k) => recolhidos.has(k));
   // O balão da etiqueta aponta só o primeiro cabeçalho desenhado que abre a etiqueta (grupo `orq` ou só de leitura não abre).
   const firstHead = useMemo(() => {
-    if (conversas) return null;
     for (const s of sections) for (const r of s.data) {
       const k = pickKey(r.serverId, r.name);
       const h = s.heads.get(k);
       if (h && groupTagEditor(h.members, proprios)) return k;
     }
     return null;
-  }, [conversas, sections, proprios]);
+  }, [sections, proprios]);
   // A dica do relógio aponta só a primeira linha de tarefa agendada desenhada.
   const firstScheduled = useMemo(() => {
     for (const s of sections) for (const r of s.data) if (r.scheduled) return pickKey(r.serverId, r.name);
@@ -590,10 +577,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // O tour conta as linhas que esta lista desenha: as seções já trazem só o que aparece (grupo recolhido é a cabeça dele).
   const drawnRows = useMemo(() => sections.reduce((n, section) => n + section.data.length, 0), [sections]);
   useEffect(() => {
-    if (!home) return;
     setHomeRows(drawnRows);
     return () => setHomeRows(null);
-  }, [home, drawnRows]);
+  }, [drawnRows]);
   const variosServidores = servers.length > 1;
 
   // Sessão que entra ou sai do topo desliza para o lugar novo em vez de pular. A chave ignora a
@@ -617,29 +603,22 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         const chave = sessionGroupKey(modo, id);
         if (novo.has(chave)) novo.delete(chave);
         else novo.add(chave);
-        if (home) homeView.collapsedGroups = novo;
+        homeView.collapsedGroups = novo;
         return novo;
       });
     },
-    [modo, home, hiddenOpen, reduced],
+    [modo, hiddenOpen, reduced],
   );
-
-  // "Todas as sessões" desfaz tudo que esconde linha: filtro, chip e grupos recolhidos.
-  const mostrarTodas = useCallback(() => {
-    setFiltro('');
-    setChip(null);
-    setRecolhidos(new Set());
-  }, []);
 
   const toggleAllGroups = useCallback(() => {
     if (!reduced) animarSecao();
     setRecolhidos((atual) => {
       const novo = new Set(atual);
       for (const k of groupKeys) if (allCollapsed) novo.delete(k); else novo.add(k);
-      if (home) homeView.collapsedGroups = novo;
+      homeView.collapsedGroups = novo;
       return novo;
     });
-  }, [groupKeys, allCollapsed, home, reduced]);
+  }, [groupKeys, allCollapsed, reduced]);
 
   // A etiqueta é gravada pelo servidor do membro escolhido por `groupTagEditor`; convite e sessão de fora não gravam.
   const openGroupTag = useCallback((s: AggSession, head: { gid: string; tag: GroupTagTarget['tag'] }) => {
@@ -648,55 +627,12 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     setTagTarget({ server, name: s.name, gid: head.gid, tag: head.tag });
   }, []);
 
-  const openCosts = useCallback(() => {
-    onClose();
-    router.push('/costs' as never);
-  }, [router, onClose]);
-
-  const abrirConfig = useCallback(() => {
-    onClose();
-    router.push('/config' as never);
-  }, [router, onClose]);
-
-  const ativo = servers.find((s) => s.id === activeId) ?? null;
-  const baldeAtivo = byServer.find((b) => b.server.id === activeId);
-  const activeError = baldeAtivo?.error && baldeAtivo.error !== 'offline' ? baldeAtivo.error : null;
-  const corAtivo = baldeAtivo?.error ? theme.tokens.status.error : baldeAtivo?.loaded ? theme.tokens.status.success : theme.tokens.text.muted;
-  const rotuloAtivo = ativo
-    ? baldeAtivo?.error
-      ? baldeAtivo.error === 'offline' ? m.lista_servidor_offline({ label: ativo.label }) : `${ativo.label}, ${baldeAtivo.error}`
-      : baldeAtivo?.loaded
-        ? `${ativo.label}, ${m.native_connected()}`
-        : ativo.label
-    : '';
-
-  const searchAction = <Pressable
-    onPress={() => { onClose(); router.push('/search' as never); }}
-    style={styles.icone}
-    accessibilityRole="button" accessibilityLabel={m.switcher_buscar_conversas()}
-  >
-    <Icon name="Search" size={20} color={theme.tokens.text.secondary} />
-  </Pressable>;
-
-  const topo = (
-    <View style={styles.topo}>
-      <HangarMark size={20} color={theme.tokens.text.primary} />
-      <Text style={[styles.marca, { color: theme.tokens.text.primary }]} numberOfLines={1} accessibilityRole="header">
-        {m.native_brand()}
-      </Text>
-      <View style={styles.topoAcoes}>
-        {searchAction}
-        {ativo ? <LiveVoiceChatButton serverId={ativo.id} /> : null}
-      </View>
-    </View>
-  );
-
   // Campo sempre à vista, como Claude/ChatGPT: buscar é o primeiro gesto de quem tem muitas sessões.
   const campoBusca = (
     <View ref={searchAnchor.ref} onLayout={searchAnchor.onLayout} collapsable={false} style={[styles.campo, { backgroundColor: superficie(theme, 0.6) }]}>
       <Icon name="Search" size={16} color={theme.tokens.text.muted} />
       <TextInput
-        onFocus={home ? () => reportTourAction('search') : undefined}
+        onFocus={() => reportTourAction('search')}
         value={filtro}
         onChangeText={setFiltro}
         placeholder={m.lista_buscar()}
@@ -716,7 +652,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   );
 
   const rotuloAgrupar = (value: 'server' | 'project') => (value === 'server' ? m.lista_agrupar_servidor() : m.lista_agrupar_projeto());
-  const groupControl = !conversas && variosServidores ? (
+  const groupControl = variosServidores ? (
     <MenuView
       title={m.lista_agrupar()}
       actions={(['server', 'project'] as const).map((value) => ({ id: `group:${value}`, title: rotuloAgrupar(value), state: (groupBy === value ? 'on' : 'off') as 'on' | 'off' }))}
@@ -728,7 +664,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
       </View>
     </MenuView>
   ) : null;
-  const collapseAllControl = !conversas && groupKeys.size ? (
+  const collapseAllControl = groupKeys.size ? (
     <Pressable onPress={toggleAllGroups} style={styles.icone} accessibilityRole="button"
       accessibilityLabel={allCollapsed ? m.groups_expand_all() : m.groups_collapse_all()}>
       <Icon name={allCollapsed ? 'ChevronsUpDown' : 'ChevronsDownUp'} size={20} color={theme.tokens.text.secondary} />
@@ -747,43 +683,6 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     </Pressable>
   ) : null;
 
-  // `atual`: a gaveta só existe sobre a tela inicial, então "Nova conversa" é sempre o lugar atual.
-  const itemNav = (icon: 'SquarePen' | 'List', label: string, onPress: () => void, contagem?: number, atual = false) => (
-    <Pressable
-      onPress={onPress}
-      style={({ pressed }) => [styles.nav, (pressed || atual) && { backgroundColor: superficie(theme, atual ? 0.8 : 0.6) }]}
-      accessibilityRole="button"
-      accessibilityState={atual ? { selected: true } : undefined}
-      accessibilityLabel={contagem === undefined ? label : `${label}, ${contagem}`}
-    >
-      <View style={styles.navIcone}>
-        <Icon name={icon} size={20} color={atual ? theme.tokens.text.primary : theme.tokens.text.secondary} />
-      </View>
-      <Text style={[styles.navTxt, atual && styles.navAtual, { color: theme.tokens.text.primary }]} numberOfLines={1}>{label}</Text>
-      {contagem === undefined ? null : <Text style={[styles.navConta, { color: theme.tokens.text.muted }]}>{contagem}</Text>}
-    </Pressable>
-  );
-
-  const rodape = (
-    <View style={[styles.rodape, { borderTopColor: theme.tokens.border.subtle }]}>
-      {ativo ? (
-        <Pressable onPress={onOpenServers} style={styles.ativo} accessibilityRole="button" accessibilityLabel={rotuloAtivo}>
-          <View style={[styles.ponto, { backgroundColor: corAtivo }]} />
-          <Text style={[styles.ativoTxt, { color: theme.tokens.text.secondary }]} numberOfLines={activeError ? undefined : 1}>{activeError ? `${ativo.label}: ${activeError}` : ativo.label}</Text>
-        </Pressable>
-      ) : <View style={styles.ativo} />}
-      <Pressable onPress={openCosts} style={styles.icone} accessibilityRole="button" accessibilityLabel={m.nav_custos()}>
-        <Icon name="CircleDollarSign" size={20} color={theme.tokens.text.secondary} />
-      </Pressable>
-      <Pressable onPress={() => router.push('/reviews' as never)} style={styles.icone} accessibilityRole="button" accessibilityLabel={m.native_review_title()}>
-        <Icon name="GitPullRequest" size={20} color={theme.tokens.text.secondary} />
-      </Pressable>
-      <Pressable onPress={abrirConfig} style={styles.icone} accessibilityRole="button" accessibilityLabel={m.config_modal_titulo()}>
-        <Icon name="Settings" size={20} color={theme.tokens.text.secondary} />
-      </Pressable>
-    </View>
-  );
-
   // `noTopo`: com a busca aberta o teclado cobre a metade de baixo, e o aviso centrado sumia atrás dele.
   const vazio = (titulo: string | null, texto: string | null, noTopo = false, girando = false) => (
     <View style={[styles.empty, noTopo && styles.emptyTopo]}>
@@ -795,7 +694,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
 
   const bootWaiting = !ready && rows.length === 0;
   const machineErrors = byServer.filter((bucket) => machineNoticeVisible(bucket, noticeNow));
-  const machineStatus = home && !bootWaiting ? byServer.filter((bucket) => machineNoticeVisible(bucket, noticeNow) || (!bucket.error && !bucket.loaded)).map((bucket) => (
+  const machineStatus = !bootWaiting ? byServer.filter((bucket) => machineNoticeVisible(bucket, noticeNow) || (!bucket.error && !bucket.loaded)).map((bucket) => (
     <View key={bucket.server.id} style={styles.machineStatus}>
       {bucket.error ? (
         <Text style={styles.machineError} accessibilityRole="alert" selectable>
@@ -812,41 +711,33 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
 
   let corpo: ReactNode;
   if (bootWaiting) corpo = vazio(null, m.comum_carregando(), false, true);
-  else if ((home ? todos.length : servers.length) === 0) corpo = vazio(m.lista_nenhum_servidor(), m.lista_pareie_qr());
-  else if (conversas) {
-    corpo = <ConversationList header={itemNav('SquarePen', m.native_new_chat_title(), onNewConversation, undefined, true)} onClose={onClose} looks={looks} />;
-  } else if (loading && (home ? sections.length === 0 : rows.length === 0)) corpo = vazio(null, m.lista_carregando(), false, true);
+  else if (todos.length === 0) corpo = vazio(m.lista_nenhum_servidor(), m.lista_pareie_qr());
+  else if (loading && sections.length === 0) corpo = vazio(null, m.lista_carregando(), false, true);
   else {
     corpo = (
       <SectionList
         sections={sections}
-        ref={home ? homeList : undefined}
-        contentOffset={home ? initialHomeOffset : undefined}
-        onLayout={home ? restoreHomeOffset : undefined}
-        onContentSizeChange={home ? restoreHomeOffset : undefined}
-        onScroll={home ? ({ nativeEvent: { contentOffset } }) => {
+        ref={homeList}
+        contentOffset={initialHomeOffset}
+        onLayout={restoreHomeOffset}
+        onContentSizeChange={restoreHomeOffset}
+        onScroll={({ nativeEvent: { contentOffset } }) => {
           anchorsScrolled();
           const target = pendingHomeOffset.current;
           // A lista virtualizada pode ainda não ter altura para chegar à posição guardada.
           if (target && (Math.abs(contentOffset.x - target.x) >= 1 || Math.abs(contentOffset.y - target.y) >= 1)) return;
           pendingHomeOffset.current = null;
           homeView.contentOffset = contentOffset;
-        } : undefined}
-        onScrollBeginDrag={home ? ({ nativeEvent: { contentOffset } }) => {
+        }}
+        onScrollBeginDrag={({ nativeEvent: { contentOffset } }) => {
           pendingHomeOffset.current = null;
           homeView.contentOffset = contentOffset;
-        } : undefined}
-        scrollEventThrottle={home ? 16 : undefined}
+        }}
+        scrollEventThrottle={16}
         keyExtractor={(item) => `${item.serverId}::${item.name}`}
         // Sem cabeçalho fixo: o painel é vidro, e um cabeçalho fixo transparente deixaria as linhas
         // passarem por baixo do texto dele.
         stickySectionHeadersEnabled={false}
-        ListHeaderComponent={home ? null : (
-          <View style={styles.navs}>
-            {itemNav('SquarePen', m.native_new_chat_title(), onNewConversation, undefined, true)}
-            {itemNav('List', m.native_sidebar_all_sessions(), mostrarTodas, rows.length)}
-          </View>
-        )}
         renderSectionHeader={({ section }) => <SessionSectionHeader section={section} onToggle={alternarGrupo}
           move={machineIds.length > 1 ? machineEdges.get(section.id) : null} onMove={moverMaquina}
           menu={(header, actions, act) => (
@@ -861,11 +752,11 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
           return (
           <SessionSectionCard index={index} total={section.data.length} {...edge.card}>
             {head ? <GroupBlockHeader head={head} onToggle={alternarGrupo} colored={rowOptions.group_colors}
-              summary={rowOptions.collapsed_summary} anchorId={home && key === firstHead ? 'group-header' : null}
+              summary={rowOptions.collapsed_summary} anchorId={key === firstHead ? 'group-header' : null}
               onLongPress={tagEditor ? () => openGroupTag(tagEditor, head) : undefined} /> : null}
-            {head?.collapsed ? null : <GroupLineRow {...edge.line} view={rowView} compact={home}><TourAnchor id={home && section === sections[0] && index === 0 ? 'session-row' : null}><SessionRow
+            {head?.collapsed ? null : <GroupLineRow {...edge.line} view={rowView} compact><TourAnchor id={section === sections[0] && index === 0 ? 'session-row' : null}><SessionRow
               session={item}
-              compact={home}
+              compact
               // No topo as linhas vêm de máquinas diferentes, então dizem de qual são; no bloco do grupo, a de outra máquina também.
               mostrarServidor={todos.length > 1 && (modo !== 'server' || section.id.startsWith('state:') || item.serverId !== section.id)}
               onPress={abrir}
@@ -874,7 +765,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               onResume={retomar}
               onReopen={proprios.has(item.serverId) ? reopen : undefined}
               onDismiss={proprios.has(item.serverId) ? dismiss : undefined}
-              scheduledAnchor={home && key === firstScheduled}
+              scheduledAnchor={key === firstScheduled}
               crossBadgeText={crossBadges.get(pickKey(item.serverId, item.name))?.text}
               crossBadgeMachines={crossBadges.get(pickKey(item.serverId, item.name))?.machines}
               inGroup={!!inGroup}
@@ -885,7 +776,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
           </SessionSectionCard>
           );
         }}
-        ListEmptyComponent={home && (machineErrors.length || byServer.some((b) => !b.server.inviteEnded && !b.error && !b.loaded)) ? null
+        ListEmptyComponent={(machineErrors.length || byServer.some((b) => !b.server.inviteEnded && !b.error && !b.loaded)) ? null
           : activeChip ? vazio(m.chips_empty(), null, true)
           : busca ? vazio(m.lista_vazia_filtro(), null, true)
           : machinesAllDown(byServer) ? vazio(null, m.home_machines_offline())
@@ -903,12 +794,10 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   return (
     <>
       {/* Sem caixa: a lista fica direto sobre o fundo escolhido em Aparência, como no app de PC. */}
-      {/* A gaveta passa por baixo da barra de status e do indicador de início: a margem segura é daqui. */}
-      <View style={[styles.painel, !home && { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 8) }]}>
-        {home ? null : topo}
-        {conversas ? null : <View style={styles.buscaLinha}>{campoBusca}{collapseAllControl}{groupControl}</View>}
-        {conversas ? null : <FilterChips chips={chips} active={activeChip} onPick={setChip} anchorId={home ? 'filter-chips' : null} />}
-        {conversas ? null : buscarDentro}
+      <View style={styles.painel}>
+        <View style={styles.buscaLinha}>{campoBusca}{collapseAllControl}{groupControl}</View>
+        <FilterChips chips={chips} active={activeChip} onPick={setChip} anchorId="filter-chips" />
+        {buscarDentro}
         <NightStrip />
         {machineStatus}
         {keyringNotices}
@@ -917,7 +806,6 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         <IntegrationRequests byServer={byServer} />
         <OutboxRequests byServer={byServer} />
         <View style={styles.corpo}>{corpo}</View>
-        {home ? null : rodape}
       </View>
       {menu ? <SessionMenu {...handlersOf(menuNow ?? menu.session)} session={menuNow ?? menu.session} open={menu.open && !!menuNow} place={places.get(pickKey(menu.session.serverId, menu.session.name))}
         kids={menuKids} onClose={closeMenu} onDismissed={() => setMenu(null)} /> : null}
@@ -934,11 +822,6 @@ const styles = StyleSheet.create((theme) => ({
   painel: { flex: 1, paddingHorizontal: theme.base.space[2] },
   machineStatus: { paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5] },
   machineError: { color: theme.tokens.status.error, fontSize: theme.base.text.sm },
-  // Tudo alinha na mesma coluna de 12 pt das linhas: marca, ícones da navegação e marcas de estado.
-  topo: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 48, paddingLeft: theme.base.space[3] },
-  // encolhe a marca, não os botões: com texto ampliado o nome empurrava as ações para fora
-  marca: { flexShrink: 1, fontSize: theme.base.text.xl, fontWeight: theme.base.weight.bold },
-  topoAcoes: { flexDirection: 'row', alignItems: 'center', marginLeft: 'auto' },
   icone: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   buscaLinha: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], marginTop: theme.base.space[1], marginBottom: theme.base.space[2] },
   campo: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.lg, minHeight: 40 },
@@ -947,16 +830,6 @@ const styles = StyleSheet.create((theme) => ({
   input: { flex: 1, fontSize: theme.base.text.base, paddingVertical: theme.base.space[2] },
   corpo: { flex: 1 },
   listContent: { flexGrow: 1, paddingBottom: theme.base.space[2] },
-  navs: { paddingBottom: theme.base.space[2], gap: theme.base.space[0.5] },
-  nav: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], minHeight: 48, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.lg },
-  navIcone: { width: 22, alignItems: 'center' },
-  navTxt: { flexShrink: 1, fontSize: theme.base.text.base },
-  navAtual: { fontWeight: theme.base.weight.semibold },
-  navConta: { marginLeft: 'auto', fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] },
-  ponto: { width: 7, height: 7, borderRadius: theme.base.radius.xs },
-  rodape: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingTop: theme.base.space[1], paddingLeft: theme.base.space[3], borderTopWidth: StyleSheet.hairlineWidth },
-  ativo: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minWidth: 0, minHeight: 44 },
-  ativoTxt: { flexShrink: 1, fontSize: theme.base.text.sm },
   empty: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: theme.base.space[6], gap: theme.base.space[2] },
   emptyTopo: { flex: 0, justifyContent: 'flex-start', paddingTop: theme.base.space[4] },
   emptyTitle: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary, textAlign: 'center' },

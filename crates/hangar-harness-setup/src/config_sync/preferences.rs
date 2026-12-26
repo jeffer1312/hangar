@@ -4,7 +4,6 @@ pub const BOOLEAN: &[&str] = &[
     "notify_finished",
     "notify_dead",
     "automations",
-    "traduzir_pensamento",
     "codex_sync",
     "codex_extended_context",
     "codex_memory_import",

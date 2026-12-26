@@ -112,7 +112,7 @@ SHORTCUTS = json.dumps([
 R6 = {"shortcuts": SHORTCUTS, "load": "ok", "load_delay": 0.0, "save": "ok", "save_delay": 0.0}
 # Task 12 R7: campos do runtime_config das páginas Notificações e Anexos (tipo do backend), e as horas silenciosas.
 R7_TYPES = {"notify_finished": bool, "finish_min_seconds": int, "notify_dead": bool, "stall_seconds": int, "upload_retention_days": int,
-            "automations": bool, "mostrar_pensamento": bool, "traduzir_pensamento": bool, "editor": str, "jev_api_key": str,
+            "automations": bool, "mostrar_pensamento": bool, "editor": str, "jev_api_key": str,
             "jev_padrao": bool, "jev_texto_base_url": str, "jev_texto_api_key": str, "jev_texto_modelo": str, "jev_texto_cmd": str,
             "scan_roots": str,
             # Task 12 R9a: origens que podem abrir o terminal (Máquinas → detalhe → Avançado).
@@ -127,7 +127,7 @@ R7_TYPES = {"notify_finished": bool, "finish_min_seconds": int, "notify_dead": b
 # Segredo volta mascarado, como runtime_config.mascarar; a chave sintética daqui nunca vai para registro nem tela.
 R7_SECRETS = {"jev_api_key", "jev_texto_api_key", "groq_api_key", "llm_api_key", "llm_briefing_api_key", "elevenlabs_api_key"}
 R7 = {"values": {"notify_finished": True, "finish_min_seconds": 60, "notify_dead": True, "stall_seconds": 900, "upload_retention_days": 30,
-                 "automations": True, "mostrar_pensamento": False, "traduzir_pensamento": True, "editor": "code", "jev_api_key": "",
+                 "automations": True, "mostrar_pensamento": False, "editor": "code", "jev_api_key": "",
                  "jev_padrao": False, "jev_texto_base_url": "", "jev_texto_api_key": "sintetica-fixture-0000abcd", "jev_texto_modelo": "",
                  "jev_texto_cmd": "", "scan_roots": "/synthetic/projetos,/synthetic/pessoal/um-caminho-bem-comprido/que-nao-cabe-inteiro/na-linha",
                  "groq_api_key": "sintetica-fixture-voz-0000wxyz", "transcription_base_url": "", "transcription_model": "",
@@ -209,10 +209,9 @@ def restart_walk(pid, fail):
 
 
 R7_READ = {"port": 8765, "lan_bind_ip": "127.0.0.1", "server_id": "fixture", "public_url": "", "terminal_origem_ok": True,
-           "terminal_panel": True, "traducao_pensamento": False, "versao": "2026.09.24-sintetico"}
+           "terminal_panel": True, "versao": "2026.09.24-sintetico"}
 R7_ENV = [
     {"nome": "CP_AUTH_TOKEN", "valor": None, "definida": True, "segredo": True, "descricao": "auth_token", "alerta": None},
-    {"nome": "CP_VAPID_PRIVATE", "valor": None, "definida": False, "segredo": True, "descricao": "vapid_private", "alerta": None},
     {"nome": "CP_PORT", "valor": 8765, "definida": True, "segredo": False, "descricao": "port", "alerta": None},
     {"nome": "CP_RELOAD", "valor": False, "definida": True, "segredo": False, "descricao": "reload", "alerta": None},
     {"nome": "CP_PUBLIC_URL", "valor": "", "definida": False, "segredo": False, "descricao": "public_url", "alerta": None},

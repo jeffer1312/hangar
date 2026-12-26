@@ -5,7 +5,7 @@ use axum::{
     body::{Body, to_bytes},
     extract::Request,
     http::{HeaderMap, Method, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use hangar_api::chat::{ChatEvent, ChatKind};
 use serde_json::{Value, json};
@@ -23,10 +23,8 @@ pub fn matches(_method: &Method, path: &str) -> bool {
     matches!(
         path,
         "/api/tts"
-            | "/api/tts/narrar"
             | "/api/tts/voices"
             | "/api/tts/saldo"
-            | "/api/pensamento/pt"
             | "/api/config-sync/translate"
             | "/api/pair/task-suggestion"
     ) || path
@@ -124,10 +122,7 @@ async fn public_inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Resp
         );
     };
     if let Caller::Guest(grant) = &caller {
-        let chat = path == "/api/tts"
-            || path == "/api/tts/narrar"
-            || path == "/api/pensamento/pt"
-            || path.starts_with("/api/tts/audio/");
+        let chat = path == "/api/tts" || path.starts_with("/api/tts/audio/");
         // As vozes são o catálogo da leitura: o convidado com login escolhe a dele.
         let voice_catalog = path == "/api/tts/voices" && crate::login_guests::gate::login(&req).is_some();
         if !voice_catalog && (!grant.invite || !chat) {
@@ -179,8 +174,6 @@ async fn public_inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Resp
     }
     let schema = match path.as_str() {
         "/api/tts" => Schema::Synthesis,
-        "/api/tts/narrar" => Schema::Narration,
-        "/api/pensamento/pt" => Schema::Thought,
         "/api/config-sync/translate" => Schema::Translation,
         _ => Schema::Suggestion,
     };
@@ -219,43 +212,16 @@ async fn public_inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Resp
         Ok(c) => c,
         Err(e) => return failure(e),
     };
-    match path.as_str() {
-        "/api/tts/narrar" => match super::narration::narrate(
+    let (texts, error) = st
+        .speech
+        .translations
+        .translate(
             &config,
-            value["text"].as_str().unwrap(),
-            &strings(&value["code_blocks"]),
-            value["instruction"].as_str().unwrap(),
+            &strings(&value["texts"]),
+            value["lang"].as_str().unwrap(),
         )
-        .await
-        {
-            Ok(value) => json_response(StatusCode::OK, value),
-            Err(error) => failure(error),
-        },
-        "/api/pensamento/pt" => {
-            let texts: Vec<_> = strings(&value["textos"])
-                .into_iter()
-                .map(|text| text.chars().take(4000).collect())
-                .collect();
-            let translated = if config.boolean("traduzir_pensamento", true) {
-                st.speech.thought.translate(&config, &texts).await
-            } else {
-                texts
-            };
-            json_response(StatusCode::OK, json!({"textos":translated}))
-        }
-        _ => {
-            let (texts, error) = st
-                .speech
-                .translations
-                .translate(
-                    &config,
-                    &strings(&value["texts"]),
-                    value["lang"].as_str().unwrap(),
-                )
-                .await;
-            json_response(StatusCode::OK, json!({"texts":texts,"error":error}))
-        }
-    }
+        .await;
+    json_response(StatusCode::OK, json!({"texts":texts,"error":error}))
 }
 
 async fn body(req: Request, schema: Schema) -> Result<Value, Response> {

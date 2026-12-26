@@ -611,7 +611,7 @@ mod tests {
     /// Literal que tem a cara de evento sem ser um vai em `NOT_EVENTS`.
     #[test]
     fn telemetry_lists_know_every_name_the_clients_send() {
-        const NOT_EVENTS: &[&str] = &["lista.agrupar", "lista.organizar", "voice.motivo", "update.failed"];
+        const NOT_EVENTS: &[&str] = &["lista.agrupar", "voice.motivo", "update.failed"];
         const DROPPED: &[&str] = &["settings.snapshot", "machines.request_failed", "app.visible_time", "dictation.client_timing"];
         const FILE_SUFFIXES: &[&str] = &["ts", "tsx", "rs", "json", "css", "db", "main", "md"];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

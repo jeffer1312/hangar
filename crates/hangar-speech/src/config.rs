@@ -37,11 +37,6 @@ impl SpeechConfig {
         if values.get("groq_api_key").is_none() {
             values["groq_api_key"] = json!(environment(&["CP_GROQ_API_KEY", "GROQ_API_KEY"])?.unwrap_or_default());
         }
-        if values.get("traduzir_pensamento").is_none() {
-            let enabled = environment(&["CP_TRADUZIR_PENSAMENTO"])?.map_or(true, |v|
-                matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "t" | "yes" | "y" | "on"));
-            values["traduzir_pensamento"] = json!(enabled);
-        }
         let projects = environment(&["CP_PROJECTS_DIR"])?.filter(|v| !v.is_empty())
             .map(PathBuf::from).unwrap_or_else(|| claude_dir.join("projects"));
         let cache_dir = projects.parent().unwrap_or(claude_dir).join(".hangar-tts");
@@ -56,10 +51,6 @@ impl SpeechConfig {
         let Some(value) = self.values.get(key).and_then(hangar_core::orq_codec::integers::coerced_integer) else { return default };
         value.0.clamp(num_bigint::BigInt::from(i64::MIN), num_bigint::BigInt::from(i64::MAX))
             .to_string().parse().unwrap_or(default)
-    }
-
-    pub fn boolean(&self, key: &str, default: bool) -> bool {
-        self.values.get(key).and_then(Value::as_bool).unwrap_or(default)
     }
 
     /// A chave legada do áudio só pertence ao LLM quando ambos usam o mesmo serviço padrão.

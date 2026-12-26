@@ -10,15 +10,13 @@ const GLOBAL_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/engines"),
     ("GET", "/api/harness/codex/opcoes"),
     ("POST", "/api/ditado/relimpar"),
-    ("POST", "/api/pensamento/pt"),
     ("POST", "/api/tts"),
-    ("POST", "/api/tts/narrar"),
 ];
 const GLOBAL_PREFIXES: &[(&str, &str)] = &[("GET", "/api/tts/audio/")];
 // Alcançam outra sessão do dono ou abrem janela na tela dele; `share` deixaria o convidado
 // criar e revogar convites.
 const BLOCKED: &[&str] = &["pair", "group", "pair-remote", "unpair-remote", "group-message", "then", "orq", "bastao",
-    "open-terminal", "open-editor", "nav", "share", "pair-invite", "pair-accept", "pair-access", "pair-access-decline",
+    "open-editor", "nav", "share", "pair-invite", "pair-accept", "pair-access", "pair-access-decline",
     "org-share", "org-pair", "org-pair-request"];
 // Leituras do chat do nativo: quem só vê a sessão pareada não alcança arquivo, terminal nem git.
 const PAIR_READ: &[&str] = &["", "events", "history", "commands", "plan-preview", "subagents", "uploads",
@@ -85,7 +83,7 @@ pub(crate) fn allowed(method: &Method, raw: &str, parsed: Option<&SessionPath>, 
         return !grant.pair_roots.is_empty();
     }
     if has(GLOBAL_ROUTES, method, path) || GLOBAL_PREFIXES.iter().any(|(m, p)| *m == method && path.starts_with(p)) {
-        // Acesso vindo de par, mesmo completo, não gasta crédito do dono (TTS, ditado, pensamento).
+        // Acesso vindo de par, mesmo completo, não gasta crédito do dono (TTS, ditado).
         return grant.invite;
     }
     let Some(SessionPath { name, session, rest }) = parsed else { return false };

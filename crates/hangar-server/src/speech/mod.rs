@@ -1,6 +1,6 @@
-//! Leitura em voz alta, narração e os consumidores do cliente externo de texto.
+//! Leitura em voz alta e os consumidores do cliente externo de texto.
 pub use hangar_speech::{
-    SpeechError, body, config, narration, suggestion, text_client, thought, translations, tts,
+    SpeechError, body, config, suggestion, text_client, translations, tts,
 };
 pub mod http;
 pub(crate) use hangar_session_base::speech::history;
@@ -8,7 +8,6 @@ pub(crate) use hangar_session_base::speech::history;
 #[derive(Default)]
 pub struct Service {
     pub tts: tts::Service,
-    pub thought: thought::Service,
     pub translations: translations::Service,
 }
 

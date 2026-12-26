@@ -36,7 +36,6 @@ import {
   type Fundo,
   type HomeScreen,
   type Leitura,
-  type Organizar,
   type Tema,
 } from '../../src/stores/aparencia';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -94,7 +93,6 @@ export default function Aparencia() {
   const graficoTabela = useAparencia((s) => s.graficoTabela);
   const destaquePergunta = useAparencia((s) => s.destaquePergunta);
   const answerButtons = useAparencia((s) => s.answerButtons);
-  const organizar = useAparencia((s) => s.organizar);
   const homeScreen = useAparencia((s) => s.homeScreen);
   const placement = useTabletPrefs((s) => s.placement);
   const setPlacement = useTabletPrefs((s) => s.setPlacement);
@@ -199,10 +197,6 @@ export default function Aparencia() {
     { v: 'left', label: m.tablet_bar_left() },
     { v: 'bottom', label: m.tablet_bar_bottom() },
     { v: 'top', label: m.tablet_bar_top() },
-  ];
-  const ORGANIZAR: ReadonlyArray<Option<Organizar>> = [
-    { v: 'sessions', label: m.aparencia_organizar_sessoes_opcao() },
-    { v: 'conversations', label: m.aparencia_organizar_conversas_opcao() },
   ];
   const modo = c.dark ? 'dark' : 'light';
   const accents = c.dark ? ACCENTS_DARK : ACCENTS_LIGHT;
@@ -535,14 +529,6 @@ export default function Aparencia() {
             value={answerButtons}
             onChange={(v) => ap().setAnswerButtons(v)}
             label={m.mobile_settings_answer_buttons()}
-          />
-        </SettingsRow>
-        <SettingsRow title={m.aparencia_organizar_sessoes()} description={m.aparencia_organizar_dica()}>
-          <Segmented
-            options={ORGANIZAR}
-            value={organizar}
-            onChange={(v) => ap().setOrganizar(v)}
-            label={m.aparencia_organizar_sessoes()}
           />
         </SettingsRow>
         <IgnoredNotices />

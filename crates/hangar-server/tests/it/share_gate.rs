@@ -263,7 +263,7 @@ async fn other_session_and_unlisted_global_are_403() {
 async fn blocked_list() {
     let h = harness().await;
     let t = h.token("cc", Kind::Share);
-    for tail in ["pair", "pair-remote", "group-message", "orq/papel", "bastao", "open-terminal", "open-editor",
+    for tail in ["pair", "pair-remote", "group-message", "orq/papel", "bastao", "open-editor",
         "nav", "share", "pair-invite", "pair-accept"] {
         assert_eq!(status(&h, Method::POST, &format!("/api/sessions/cc/{tail}"), &t).await, 403, "{tail}");
     }
@@ -276,7 +276,7 @@ async fn chat_globals_pass() {
     let h = harness().await;
     let t = h.token("cc", Kind::Share);
     assert_eq!(status(&h, Method::GET, "/api/model-options", &t).await, 200);
-    assert_eq!(status(&h, Method::POST, "/api/pensamento/pt", &t).await, 200);
+    assert_eq!(status(&h, Method::POST, "/api/tts", &t).await, 200);
     assert_eq!(status(&h, Method::GET, "/api/tts/audio/abc", &t).await, 200);
 }
 

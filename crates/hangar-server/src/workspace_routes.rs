@@ -595,9 +595,6 @@ async fn run(
         .unwrap_or(Value::Null);
         result = json!({"commits":result,"ahead":summary["ahead"],"behind":summary["behind"]});
     }
-    if tail.starts_with("git/commit/") && tail.ends_with("/files") {
-        result = json!({"files":result});
-    }
     Ok(response(result, 200))
 }
 
@@ -671,12 +668,8 @@ fn map_operation(
             }
             "commit"
         }
-        "git/revert" => "revert_commit",
-        "git/cherry-pick" => "cherry_pick",
         "git/push" => "push",
-        "git/reset" => "reset_to",
         "git/branch" => "create_branch_at",
-        "git/tag" => "create_tag",
         "files/list" => {
             a.insert("path".into(), json!(q.get("path")));
             a.insert(
@@ -725,20 +718,9 @@ fn map_operation(
                 json!({"cwd":cwd,"jsonl":ctx["session"]["jsonl"].as_str()?,"path":path,"write":write}),
             );
         }
-        _ if tail.starts_with("git/commit/") => {
-            let p = tail.split('/').collect::<Vec<_>>();
-            a.insert("sha".into(), json!(p[2]));
-            match p[3] {
-                "files" => "commit_files",
-                "diff" => {
-                    a.insert("path".into(), json!(q.get("path")?));
-                    "commit_file_diff"
-                }
-                "diff-full" => "commit_diff",
-                "diff-worktree" => "diff_vs_worktree",
-                "branches" => "branches_containing",
-                _ => return None,
-            }
+        _ if tail.starts_with("git/commit/") && tail.ends_with("/diff-full") => {
+            a.insert("sha".into(), json!(tail.split('/').nth(2)?));
+            "commit_diff"
         }
         _ => return None,
     };

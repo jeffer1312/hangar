@@ -3239,7 +3239,7 @@ Do lado do Hangar (C6):
 - **Na subida do Hangar, todo rascunho pendente é recusado**: nenhuma tool espera por ele depois do
   reinício.
 - **Push sem conteúdo.** "Rascunho de WhatsApp aguardando aprovação", sem nome, número nem texto,
-  porque passa pelo Expo e pelo Web Push; mesmo caminho do pedido do cofre.
+  porque passa pelo Expo; mesmo caminho do pedido do cofre.
 
 Fora: PWA Svelte, áudio, imagem com miniatura, prévia de link, lista de transmissão e canal.
 
@@ -7290,6 +7290,8 @@ virando em 3 dias; a regra antiga escolhia B.
 Etapa histórica de 18/10/2026, substituída pela migração completa descrita em
 [Provedores e orquestração no Rust](#provedores-e-orquestração-no-rust).
 
+A rota saiu em 26/12/2026, sem app que a lesse: [O que só a web usava saiu](frontend.md#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
+
 Em 18/10/2026, `GET /api/orq/{exec_id}/conductor` passou a montar registro, sombra do Jev e eventos
 no `hangar-server`. O contrato foi congelado executando `orq_conductor.py` e `orq.py` do commit
 `70d0b9ef4`; os 93 casos, com o esperado escrito, moram em
@@ -8154,7 +8156,10 @@ descartava toda sugestão como `dictation_target_changed`, e a faixa nunca apare
 
 ## Leitura, narração e traduções no Rust (29/10/2026)
 
-**Regra.** As cinco rotas `/api/tts*`, `/api/pensamento/pt`,
+A tradução do raciocínio (`/api/pensamento/pt`) saiu em 26/12/2026:
+[Duas opções que não mudavam nada saíram](frontend.md#duas-opções-que-não-mudavam-nada-saíram-26122026).
+
+**Regra.** As rotas `/api/tts*`,
 `/api/config-sync/translate` e `/api/pair/task-suggestion` são atendidas em `speech/` no
 `hangar-server`. O Python não conserva os motores, handlers, schemas ou repasses dessas
 funções. O Connect já estava desativado; seus handlers e endpoints privados de voz saíram,
@@ -8164,9 +8169,7 @@ que o compartilhamento ainda usa tem responsabilidade própria.
 **Configuração.** O Rust lê `runtime-config.json` e os valores de ambiente que já existiam,
 sem buscar credenciais em uma rota interna. Narração e traduções funcionam independentemente
 do modo de organização do ditado. Endpoint próprio não herda a chave de outro serviço. A
-edição dos campos continua no escritor da configuração geral; a capacidade
-`somente_leitura.traducao_pensamento` é calculada no Rust sobre a resposta geral existente,
-sem uma chamada adicional ao Python. Mudar configuração vale no pedido seguinte.
+edição dos campos continua no escritor da configuração geral. Mudar configuração vale no pedido seguinte.
 
 **Equivalência.** Referências congeladas em `crates/hangar-server/tests/fixtures/speech/` e,
 as de preparo e comandos locais da síntese, em `crates/hangar-speech/tests/fixtures/`, capturadas dos helpers e handlers Python antes da remoção: 724 casos de preparo, 60 hashes,
@@ -8300,8 +8303,8 @@ largar a espera cancela o pedido na dona. Desde 27/11/2026 o prazo gravado é 90
 noutra máquina espera o clone e a abertura lá ([Balanceamento](#balanceamento-de-sessões-entre-máquinas-27112026)).
 
 **O que sai da máquina e quando a cópia tenta de novo.** O aviso de pedido do cofre leva o nome da
-senha (ou o rótulo do cadastro) e o `servidor::sessao` de quem pede aos provedores de push (Expo e
-Web Push); o valor nunca. A cópia diária que falha (máquina da cópia fora, chaveiro trancado) tenta
+senha (ou o rótulo do cadastro) e o `servidor::sessao` de quem pede ao provedor de push (o
+Expo); o valor nunca. A cópia diária que falha (máquina da cópia fora, chaveiro trancado) tenta
 de novo em 1 h, não no dia seguinte.
 
 **Windows: a chave no Gerenciador de Credenciais (12/11/2026).** No Windows a chave e o item da
@@ -9032,6 +9035,8 @@ versão que tem a rota, por isso o clique não guarda reserva própria. Marcaç�
 mostra o modal de novo. O nativo lê só o servidor local, como antes.
 
 ## Editor, shell e terminal externo no Rust (11/11/2026)
+
+O `/open-terminal` saiu em 26/12/2026: [O que só a web usava saiu](frontend.md#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
 
 As rotas `POST /api/sessions/{name}/open-editor`, `/shell` e `/open-terminal` são atendidas
 pelo `hangar-server`, com os efeitos no crate `hangar-session-tools`, sobre o `hangar-core`.

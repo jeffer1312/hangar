@@ -9,7 +9,7 @@ use axum::{
     body::to_bytes,
     extract::{ConnectInfo, Request, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -389,13 +389,13 @@ mod tests {
     #[test]
     fn the_expo_data_opens_the_card_by_its_key() {
         assert_eq!(notify(false, None).data("casa"), json!({"server": "casa", "session": "s0"}));
-        let vault = Opens::Vault { server_id: "outro-nome".into(), request_id: "r1".into() };
+        let vault = Opens::Vault { request_id: "r1".into() };
         assert_eq!(notify(true, Some(vault)).data("casa"), json!({"server": "casa", "server_id": "casa", "request_id": "r1"}));
-        let draft = Opens::WhatsAppDraft { server_id: "casa".into(), draft_id: "d1".into() };
+        let draft = Opens::WhatsAppDraft { draft_id: "d1".into() };
         assert_eq!(notify(true, Some(draft)).data("casa"), json!({"server": "casa", "server_id": "casa", "whatsapp_draft_id": "d1"}));
-        let bench = Opens::Bench { server_id: "casa".into(), run_id: "r-1".into() };
+        let bench = Opens::Bench { run_id: "r-1".into() };
         assert_eq!(notify(true, Some(bench)).data("casa"), json!({"server": "casa", "server_id": "casa", "bench_run_id": "r-1"}));
-        let night = Opens::Night { server_id: "casa".into(), report_id: "n-1".into() };
+        let night = Opens::Night { report_id: "n-1".into() };
         assert_eq!(notify(true, Some(night)).data("casa"), json!({"server": "casa", "server_id": "casa", "night_report_id": "n-1"}));
     }
 }

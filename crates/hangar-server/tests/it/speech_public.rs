@@ -498,11 +498,9 @@ async fn speech_preflight_is_rust_owned_without_the_python_upstream() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     for path in [
         "/api/tts",
-        "/api/tts/narrar",
         "/api/tts/voices",
         "/api/tts/saldo",
         "/api/tts/audio/invalid",
-        "/api/pensamento/pt",
         "/api/pair/task-suggestion",
         "/api/config-sync/translate",
     ] {

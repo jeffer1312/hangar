@@ -365,9 +365,51 @@ O que fica, e por quê:
 - **A porta do front (`CP_FRONT_PORT`).** O serviço antigo `hangar-frontend` também repassava a `/api`, e há celular
   pareado por ele. O `hangar-server` atende a porta, só com a API, e aposenta o serviço 10 min depois de pronto: antes disso,
   uma volta de versão deixaria a porta sem ninguém.
-- **Web push, as chaves dele e o que só a web usava em `packages/core` e `messages/`** saem num trabalho próprio.
+- **`GET /api/push/vapid`, que responde `{"key":""}`.** O resto do web push saiu em
+  [O que só a web usava saiu](#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
 
 Nenhuma atualização real foi feita com esta versão até o registro desta entrada.
+
+## O que só a web usava saiu do servidor e do core (26/12/2026)
+
+**Web push.** Saíram o envio (`push/webpush.rs`), as inscrições, as chaves VAPID, o `vapid-setup` dos instaladores e a
+nota de atualização dele. O aviso do iPhone e do Android nunca passou por ali: o app pede o token do Expo e o entrega em
+`POST /api/push/expo/subscribe` (`mobile/src/features/push/expoPush.ts`), e nenhum commit de `mobile/` ou de
+`desktop-native/` citou `/api/push/vapid` ou `/api/push/subscribe`. O silêncio por sessão e o horário de silêncio valiam
+para os dois canais e ficaram.
+
+**Página antiga ainda aberta no navegador.** Ela lê a chave antes de oferecer o aviso: vazia, trata o push como desligado
+(`GET /api/push/vapid` responde `{"key":""}` só por isso). A inscrição devolve 404, que ela pula. As chaves que já estão no
+`.env` ficam lá, sem uso.
+
+**Rotas que nenhum app chamava.** Narração guiada (`/api/tts/narrar`), terminal nativo (`open-terminal` e `CP_TERMINAL`),
+imagem de conversa do Arquivo, feed do condutor (`/api/orq/{id}/conductor`) e, no git da sessão, arquivos, diff, branches e
+comparação por commit, revert, cherry-pick, reset e tag. Abortar um cherry-pick ou revert em conflito continua.
+
+**Armadilha:** o desktop monta caminho por pedaços (`&["credenciais", "kimi", nome]`), e a busca pela rota inteira diz que
+ninguém a chama. Antes de apagar uma rota, procure também os pedaços dela em `desktop-native/src`.
+
+**O que ficou, por dúvida:** as rotas de plano (`plans`, `plan-pin`, `plan-step`, `plan-archive`), que uma versão antiga do
+app do celular chama; e `tool-progress`, em que o Computer Use grava.
+
+## Duas opções que não mudavam nada saíram (26/12/2026)
+
+O dono mandou apagar as duas, em vez de fazê-las funcionar.
+
+**Traduzir o raciocínio para português.** A opção do Avançado só mudava a rota `POST /api/pensamento/pt`, que nenhum app
+chamava desde a saída da web. Saíram a opção, a rota, a tradução (`hangar-speech/src/thought.rs`) e a linha só leitura
+"Tradução do raciocínio disponível". O raciocínio aparece como o agente escreveu.
+
+- **App já instalado com servidor novo:** `traduzir_pensamento` mandado em `/api/config` é ignorado sem erro, como toda
+  chave que o servidor não conhece; o campo não volta na resposta, e o app mostra a linha desligada.
+- **App novo com servidor antigo:** ele ainda manda `somente_leitura.traducao_pensamento`, que os dois apps escondem
+  (`READ_HIDDEN`), senão a linha apareceria com o nome cru.
+
+**Vista "Conversas" do celular.** A opção "Organizar sessões" da Aparência só valia na gaveta antiga, a variante `drawer` do
+`SessionList`, que nenhuma tela montava desde a gaveta nova (`DrawerMenu`). Saíram a opção, a variante, o
+`ConversationList` e o `mergeConversations` do core; o `SessionList` é só a lista da tela inicial. O modo Conversas do PC é
+outra peça e continua. O app deixou de mandar `list_organize` na telemetria, e o servidor e o painel continuam aceitando,
+porque versão antiga manda.
 
 ## Bolinha da linha "trabalhando" (22/12/2026)
 

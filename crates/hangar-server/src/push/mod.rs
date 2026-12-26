@@ -1,14 +1,13 @@
-//! Avisos de sessão pelos canais Web Push e Expo, com produtores e preferências compartilhados.
+//! Avisos de sessão no celular: quem produz, as preferências do dono e o que segura cada um. O envio é do `push_expo`.
 mod config;
 pub mod http;
 pub mod send;
 pub mod store;
 pub mod watch;
-pub mod webpush;
 
 pub use watch::{start, subscribe, TurnEvent};
 
-/// O ambiente do processo com as opções `CP_*` do `.env` do servidor (onde ficam as chaves VAPID).
+/// O ambiente do processo com as opções `CP_*` do `.env` do servidor.
 pub fn server_env() -> std::collections::BTreeMap<String, String> {
     let dotenv = crate::user_data::env_file(crate::session_open::cli::server_backend().as_deref())
         .inspect_err(|e| tracing::warn!(code = "user_data_env_unreadable", "push: .env dos dados do usuário ilegível, segue sem ele: {e}"))

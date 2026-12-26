@@ -4,8 +4,6 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy)]
 pub enum Schema {
     Synthesis,
-    Narration,
-    Thought,
     Translation,
     Suggestion,
 }
@@ -14,7 +12,7 @@ pub enum Schema {
 enum Kind {
     Text(usize, usize),
     Boolean,
-    Texts(usize, usize, usize),
+    Texts(usize, usize),
     Language,
 }
 
@@ -31,17 +29,11 @@ impl Schema {
                 ("confirm", Boolean, false),
                 ("instruction", Text(0, usize::MAX), false),
             ],
-            Self::Narration => &[
-                ("text", Text(1, 200_000), true),
-                ("code_blocks", Texts(0, usize::MAX, usize::MAX), false),
-                ("instruction", Text(1, 2000), true),
-            ],
-            Self::Thought => &[("textos", Texts(1, 20, 200_000), true)],
             Self::Translation => &[
                 ("lang", Language, true),
-                ("texts", Texts(0, 2000, 2000), true),
+                ("texts", Texts(2000, 2000), true),
             ],
-            Self::Suggestion => &[("sessions", Texts(0, usize::MAX, usize::MAX), true)],
+            Self::Suggestion => &[("sessions", Texts(usize::MAX, usize::MAX), true)],
         }
     }
 }
@@ -69,16 +61,6 @@ fn error(kind: &str, location: Value, input: &Value, context: Option<Value>) -> 
         "string_too_long" => format!(
             "String should have at most {} characters",
             context.as_ref().unwrap()["max_length"]
-        ),
-        "too_short" => format!(
-            "List should have at least {} item{} after validation, not {}",
-            context.as_ref().unwrap()["min_length"],
-            if context.as_ref().unwrap()["min_length"] == 1 {
-                ""
-            } else {
-                "s"
-            },
-            context.as_ref().unwrap()["actual_length"]
         ),
         "too_long" => format!(
             "List should have at most {} items after validation, not {}",
@@ -168,7 +150,7 @@ pub fn validate(schema: Schema, mut value: Value) -> Result<Value, Value> {
                     ));
                 }
             }
-            Kind::Texts(min, max, item_max) => match input.as_array() {
+            Kind::Texts(max, item_max) => match input.as_array() {
                 None => errors.push(error("list_type", location, &input, None)),
                 Some(items) => {
                     let before = errors.len();
@@ -182,10 +164,7 @@ pub fn validate(schema: Schema, mut value: Value) -> Result<Value, Value> {
                         );
                     }
                     // O Pydantic aplica o limite do container depois de validar seus itens.
-                    if errors.len() == before && items.len() < *min {
-                        errors.push(error("too_short", location, &input,
-                            Some(json!({"field_type":"List","min_length":min,"actual_length":items.len()}))));
-                    } else if items.len() > *max {
+                    if items.len() > *max {
                         errors.truncate(before);
                         errors.push(error("too_long", location, &input,
                             Some(json!({"field_type":"List","max_length":max,"actual_length":items.len()}))));

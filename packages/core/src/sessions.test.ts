@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Slot } from './sessions';
 import type { Server } from './servers';
 import type { SessionInfo } from './types';
-import { aggregateSessions, epocasDeRecriacao, machineNoticeVisible, machinesAllDown, nextNoticeEnd, OFFLINE_NOTICE_MS, patchSlot, splitHidden, sweepHidden, groupHideTargets, groupShowTargets } from './sessions';
+import { aggregateSessions, machineNoticeVisible, machinesAllDown, nextNoticeEnd, OFFLINE_NOTICE_MS, patchSlot, sweepHidden, groupHideTargets, groupShowTargets } from './sessions';
 
 const srv = (id: string): Server => ({ id, label: `srv-${id}`, baseUrl: `http://${id}`, token: 't' });
 const sess = (name: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
@@ -120,42 +120,6 @@ describe('aggregateSessions', () => {
   });
 });
 
-describe('epocasDeRecriacao', () => {
-  const zero = { vistas: new Map<string, string | null>(), sumidas: new Map<string, string | null>(), epochs: new Map<string, number>() };
-
-  it('sessão que some e volta com o mesmo nome e OUTRO transcript ganha época nova; as demais não mudam', () => {
-    const e1 = epocasDeRecriacao(zero, slots({ a: { sessions: [sess('x'), sess('y')], error: null } }));
-    expect(e1.epochs.size).toBe(0);                       // primeira lista: nada foi recriado
-    const e2 = epocasDeRecriacao(e1, slots({ a: { sessions: [sess('y')], error: null } }));
-    expect(e2.epochs.get('a::x')).toBeUndefined();        // sumir não é recriar
-    // Codex recém-criado ainda não tem thread: jsonl null. Diferente do da morta = recriada.
-    const e3 = epocasDeRecriacao(e2, slots({ a: { sessions: [sess('y'), sess('x', { jsonl: null })], error: null } }));
-    expect(e3.epochs.get('a::x')).toBe(1);
-    expect(e3.epochs.get('a::y')).toBeUndefined();
-    expect(e3.epochs).not.toBe(e2.epochs);                // reatribuído: quem lê num $derived acorda
-  });
-
-  it('sumiço passageiro (mesmo transcript ao voltar) não é recriação: o Chat não remonta', () => {
-    const e1 = epocasDeRecriacao(zero, slots({ a: { sessions: [sess('x')], error: null } }));
-    const e2 = epocasDeRecriacao(e1, slots({ a: { sessions: [], error: null } }));
-    const e3 = epocasDeRecriacao(e2, slots({ a: { sessions: [sess('x')], error: null } }));
-    expect(e3.epochs.size).toBe(0);
-    expect(e3.epochs).toBe(e1.epochs);
-    // A volta com o mesmo transcript esquece o sumiço: uma recriação de verdade depois ainda conta.
-    const e4 = epocasDeRecriacao(e3, slots({ a: { sessions: [], error: null } }));
-    const e5 = epocasDeRecriacao(e4, slots({ a: { sessions: [sess('x', { jsonl: '/j/x2.jsonl' })], error: null } }));
-    expect(e5.epochs.get('a::x')).toBe(1);
-  });
-
-  it('servidor offline guarda a última lista: não conta como sumiço nem como volta', () => {
-    const e1 = epocasDeRecriacao(zero, slots({ a: { sessions: [sess('x')], error: null } }));
-    const e2 = epocasDeRecriacao(e1, slots({ a: { sessions: [sess('x')], error: 'offline' } }));
-    const e3 = epocasDeRecriacao(e2, slots({ a: { sessions: [sess('x')], error: null } }));
-    expect(e3.epochs.size).toBe(0);
-    expect(e3.epochs).toBe(e1.epochs);
-  });
-});
-
 describe('sweepHidden', () => {
   const marca = new Map([['a::x', '/j/x.jsonl']]);
 
@@ -252,15 +216,6 @@ describe('aviso de máquina fora do ar', () => {
     expect(nextNoticeEnd(b, 0)).toBe(1_000 + OFFLINE_NOTICE_MS);
     expect(nextNoticeEnd(b, 1_000 + OFFLINE_NOTICE_MS)).toBe(10_000 + OFFLINE_NOTICE_MS);
     expect(nextNoticeEnd(b, 10_000 + OFFLINE_NOTICE_MS)).toBeNull();
-  });
-});
-
-describe('splitHidden', () => {
-  it('separa pelas linhas marcadas, preservando a ordem de cada grupo', () => {
-    const rows = [sess('a'), sess('b', { hidden_from_list: true }), sess('c', { hidden_from_list: false }), sess('d', { hidden_from_list: true })];
-    const { shown, hidden } = splitHidden(rows);
-    expect(shown.map((s) => s.name)).toEqual(['a', 'c']);
-    expect(hidden.map((s) => s.name)).toEqual(['b', 'd']);
   });
 });
 

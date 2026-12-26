@@ -9,24 +9,22 @@ import { useSettingsColors } from '../../src/features/config/colors';
 import { Icon } from '../../src/ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-const KEYS = ['automations', 'mostrar_pensamento', 'traduzir_pensamento', COMPACT_LIMIT_KEY, 'compactar_parada', 'compactar_parada_min_mil', 'editor'];
-// Do bloco só leitura, o que Servidores já mostra não se repete aqui.
-const READ_IN_MACHINES = ['port', 'lan_bind_ip', 'server_id', 'public_url', 'terminal_origem_ok'];
+const KEYS = ['automations', 'mostrar_pensamento', COMPACT_LIMIT_KEY, 'compactar_parada', 'compactar_parada_min_mil', 'editor'];
+// Do bloco só leitura, o que Servidores já mostra não se repete aqui. `traducao_pensamento` só vem de servidor antigo.
+const READ_HIDDEN = ['port', 'lan_bind_ip', 'server_id', 'public_url', 'terminal_origem_ok', 'traducao_pensamento'];
 const READ_LABELS: Record<string, () => string> = {
   terminal_panel: m.native_server_read_terminal_panel,
-  traducao_pensamento: m.native_server_read_traducao_pensamento,
   versao: m.native_server_read_versao,
 };
 // Códigos de descrição do `.env`; código fora daqui não vira texto nenhum e a linha fica só com o nome.
 const ENV_TEXT: Record<string, () => string> = {
-  terminal: m.config_server_env_terminal, pricing_offline: m.config_server_env_pricing_offline,
+  pricing_offline: m.config_server_env_pricing_offline,
   claude_config_dirs: m.config_server_env_claude_config_dirs, engines_file: m.config_server_env_engines_file,
   codex_sync_enabled: m.config_server_env_codex_sync_enabled, auto_resume: m.config_server_env_auto_resume,
   omp_plugin_sync: m.config_server_env_omp_plugin_sync, omp_claude_context: m.config_server_env_omp_claude_context,
   lan_bind_ip: m.config_server_env_lan_bind_ip, port: m.config_server_env_port, auth_token: m.config_server_env_auth_token,
   projects_dir: m.config_server_env_projects_dir, reload: m.config_server_env_reload, diag_term_input: m.config_server_env_diag_term_input,
   front_port: m.config_server_env_front_port, public_url: m.config_server_env_public_url, server_id: m.config_server_env_server_id,
-  vapid_public: m.config_server_env_vapid_public, vapid_private: m.config_server_env_vapid_private, vapid_subject: m.config_server_env_vapid_subject,
   stall_poll_seconds: m.config_server_env_stall_poll_seconds, omp_plugin_sync_interval: m.config_server_env_omp_plugin_sync_interval,
   sync: m.config_server_env_sync, sync_bootstrap: m.config_server_env_sync_bootstrap, sync_data: m.config_server_env_sync_data,
   sync_session_secret: m.config_server_env_sync_session_secret, sync_rate_max: m.config_server_env_sync_rate_max,
@@ -95,7 +93,7 @@ function Roots({ cfg }: { cfg: ServerConfig }) {
 function ReadOnly({ cfg }: { cfg: ServerConfig }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
-  const rows = Object.entries(cfg.read).filter(([k]) => !READ_IN_MACHINES.includes(k));
+  const rows = Object.entries(cfg.read).filter(([k]) => !READ_HIDDEN.includes(k));
   if (!rows.length) return null;
   return (
     <>

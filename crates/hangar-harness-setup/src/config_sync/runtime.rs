@@ -532,4 +532,17 @@ mod idle_compaction_tests {
         std::fs::write(home.join(".claude/settings.json"),"{").unwrap();
         assert!(config.state().unwrap()[AUTO_COMPACT_KEY]["erro"].is_string());
     }
+
+    /// App já instalado ainda manda `traduzir_pensamento`: o Salvar passa e grava só o resto.
+    #[test]
+    fn a_retired_key_from_an_old_app_is_ignored_without_failing_the_save() {
+        let tmp=tempfile::tempdir().unwrap();
+        let path=tmp.path().to_string_lossy().into_owned();
+        let config=RuntimeConfig::new(AccountEnvironment::from_pairs([("HOME",path.clone()),("USERPROFILE",path)])).unwrap();
+        std::fs::create_dir_all(config.path.parent().unwrap()).unwrap();
+        config.apply_checked(&settings(json!({"traduzir_pensamento":false,"notify_dead":false})),&BTreeSet::new()).unwrap();
+        config.apply_checked(&Map::new(),&BTreeSet::from(["traduzir_pensamento".to_owned()])).unwrap();
+        assert_eq!(Value::Object(config.read()),json!({"notify_dead":false}));
+        assert!(config.state().unwrap().get("traduzir_pensamento").is_none());
+    }
 }
