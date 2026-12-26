@@ -462,10 +462,8 @@ outros campos e o nome da sessão nunca são lidos.
 - O que foi capturado antes do aceite não entra, e a revogação apaga as linhas junto com a fila.
 
 Fora das linhas limpas acima, o pacote não inclui texto de conversa, erro livre, saída de comando, pilha (fora os endereços da queda nativa acima), caminhos, nomes de sessão,
-conta, modelo de motor ou máquina, credenciais, e-mails, endereços nem conteúdo de convidado. Os
-contadores antigos de avisos e quedas, sem horário comprovado, ficam fora (o de turnos voltou com a prova de
-horário e de dono descrita no `turn_finished`); as falhas do servidor
-saem pelos registros acima. O diário local,
+conta, modelo de motor ou máquina, credenciais, e-mails, endereços nem conteúdo de convidado. Avisos
+na tela e quedas não têm contador: as falhas do servidor saem pelos registros acima. O diário local,
 o log bruto e o envio manual de relatório continuam separados.
 
 ## Quando sai

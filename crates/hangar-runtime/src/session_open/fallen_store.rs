@@ -146,7 +146,6 @@ fn insert(home: &Path, name: &str, fallen: Fallen) {
 /// Grava só se o nome não foi fechado de propósito desde `since`. Conferido sob a trava do mapa: o `forget`
 /// marca antes de remover, então ou ele vê o registro e o tira, ou a gravação vê a marca e desiste.
 pub fn insert_unless_forgotten(home: &Path, name: &str, since: std::time::Instant, fallen: Fallen) -> bool {
-    let cause = fallen.problem();
     let (inserted, new) = with(home, |map| {
         if forgotten_since(name, since) { return ((false, false), false); }
         // O órfão do psmux guarda o pid que o Reabrir e o Dispensar encerram: a morte comum do pane não o troca.
@@ -156,15 +155,10 @@ pub fn insert_unless_forgotten(home: &Path, name: &str, since: std::time::Instan
         let changed = map.insert(name.to_owned(), fallen.clone()).as_ref() != Some(&fallen);
         ((true, changed), changed)
     });
-    // Só a queda nova: a mesma relida não conta de novo.
-    if new && let Some(telemetry) = crate::telemetry_hooks::installed() {
-        use hangar_telemetry::events::{Code, Dims, Event};
-        telemetry.count(Event::SessionFallen, Dims::new().with("cause", Code::fixed(cause)), 1);
-        // O contador não sai do aparelho; o registro leva a hora e o retrato da máquina (memória, swap, carga).
-        if let Some(health) = health_cause(&fallen.cause) {
-            crate::telemetry_hooks::report_health("terminal_fallen", health, hangar_usage_diary::Severity::Error, None,
-                vec![("provider", fallen.provider.name().to_owned()), ("surface", "terminal".to_owned())], None);
-        }
+    // Só a queda nova: a mesma relida não sai de novo.
+    if new && let Some(health) = health_cause(&fallen.cause) {
+        crate::telemetry_hooks::report_health("terminal_fallen", health, hangar_usage_diary::Severity::Error, None,
+            vec![("provider", fallen.provider.name().to_owned()), ("surface", "terminal".to_owned())], None);
     }
     inserted
 }

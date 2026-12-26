@@ -28,7 +28,7 @@ fn kimi_usage(input: i64, time: f64, model: &str) -> Value {
 #[test]
 fn omp_preserves_relative_id_final_model_and_all_message_deltas() {
     let mut fold = pi_start("omp");
-    feed(&mut fold, json!({"type":"message","message":{"usage":{"input":9,"output":true,"cacheRead":"１２","cacheWrite":2.9,"cost":{"total":999}}}}));
+    feed(&mut fold, json!({"type":"message","message":{"usage":{"input":9,"output":true,"cacheRead":"12","cacheWrite":2.9,"cost":{"total":999}}}}));
     feed(&mut fold, json!({"type":"model_change","model":"kimi-coding/novo/modelo"}));
     feed(&mut fold, json!({"type":"message","message":{"usage":{"input":"-3","output":4,"cacheRead":1,"cacheWrite":"invalid"}}}));
     feed(&mut fold, json!({"type":"session","cwd":"","timestamp":"invalid"}));
@@ -91,7 +91,7 @@ fn simple_folds_skip_missing_usage_or_timestamp_and_keep_zero_usage() {
 fn kimi_keeps_last_numeric_timestamp_model_alias_and_subagent_rule() {
     let mut fold = simple::new_kimi_fold(Path::new("wd/session_k/agents/agent-1/wire.jsonl"));
     for value in [json!({"type":"message","text":"usage.record","usage":{"inputOther":999}}),
-        json!({"type":"usage.record","time":1790769600123.5,"model":"moonshot/k3","usage":{"inputOther":"１２","output":true}}),
+        json!({"type":"usage.record","time":1790769600123.5,"model":"moonshot/k3","usage":{"inputOther":"12","output":true}}),
         json!({"type":"usage.record","time":"invalid","model":"","usage":{"inputOther":2.9,"inputCacheRead":5,"inputCacheCreation":6}})] {
         feed(&mut fold, value);
     }

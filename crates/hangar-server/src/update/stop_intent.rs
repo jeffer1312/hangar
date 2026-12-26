@@ -158,7 +158,6 @@ fn died_starting(trace: &Trace, life: Option<u32>, now: u64) -> bool {
 
 /// A queda na subida, com a causa do lançador ou do journal desde o nascimento dela e a etapa alcançada.
 fn remember_startup_death(trace: &Trace, journal: &SystemdJournal, panic: Option<String>, current_boot: Option<u64>) {
-    use hangar_telemetry::events::Code;
     let from_journal = journal.failed_result(trace.started.as_deref()).map(|result| hangar_restart_intent::journal_cause(&result));
     let resolved_exit = journal.exit().map(str::to_owned).or_else(|| trace.exit.clone());
     let inferred = infer_crash_cause(from_journal.as_deref(), Some(trace), resolved_exit.as_deref(), panic.as_deref(), current_boot);
@@ -168,9 +167,8 @@ fn remember_startup_death(trace: &Trace, journal: &SystemdJournal, panic: Option
     extra.extend(resolved_exit.map(|exit| ("exit", exit)));
     extra.extend(panic_at.map(|site| ("panic_at", site)));
     extra.extend(trace.health_reply.clone().map(|reply| ("health_reply", reply)));
-    PREVIOUS_EXITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Exit {
-        kind: Code::fixed("crash"), cause: Code::known(cause, EXIT_CAUSES), report: Some(Report { code: "server_exit", cause, severity: Severity::Error, extra, at }),
-    });
+    PREVIOUS_EXITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(Report { code: "server_exit", cause, severity: Severity::Error, extra, at });
 }
 
 /// Quando a vida anterior saiu, para o registro de saúde: a parada gravada; sem ela, esta subida, que viu a saída.
@@ -208,12 +206,6 @@ pub fn crash_cause(cause: Option<&str>, panic_at: Option<&str>) -> (&'static str
     (Code::known(cause, causes).as_str(), None)
 }
 
-const EXIT_KINDS: &[&str] = &["crash", "update", "requested"];
-/// Causas que as marcas, a parada e o journal (`journal_cause` do `hangar_restart_intent`) gravam; outra sai `other`.
-const EXIT_CAUSES: &[&str] = &["none", "package", "rollback", "checkout", "migrate", "restart_only", "dev_mode", "sigterm", "sigint",
-    "serve_failed", "out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
-    "ctrl_c", "ctrl_break", "ctrl_close", "ctrl_logoff", "ctrl_shutdown", "panic", "os_reboot", "launcher_gone", "launch_wait_failed"];
-
 /// O registro de saúde de uma saída: código de `events::HEALTH`, causa fechada, chaves próprias do retrato e quando
 /// a vida saiu.
 struct Report {
@@ -224,31 +216,22 @@ struct Report {
     at: Option<DateTime<chrono::FixedOffset>>,
 }
 
-struct Exit { kind: hangar_telemetry::events::Code, cause: hangar_telemetry::events::Code, report: Option<Report> }
-
 /// A saída da vida anterior espera a telemetria, que só abre depois da subida.
-static PREVIOUS_EXITS: std::sync::Mutex<Vec<Exit>> = std::sync::Mutex::new(Vec::new());
+static PREVIOUS_EXITS: std::sync::Mutex<Vec<Report>> = std::sync::Mutex::new(Vec::new());
 
 /// `seen`: o arquivo da subida da mesma vida; `exit`: a faixa do código de saída que o journal leu.
 fn remember_exits(lines: &[Value], panic: Option<&str>, at: Option<DateTime<chrono::FixedOffset>>, seen: Option<&Trace>,
     exit: Option<&'static str>, current_boot: Option<u64>) {
-    use hangar_telemetry::events::Code;
-    let exits = lines.iter().filter(|line| line["evento"] == "hangar_server.saida").map(|line| {
+    let reports = lines.iter().filter(|line| line["evento"] == "hangar_server.saida").filter_map(|line| {
         // O sinal chega como o tokio o nomeia (`SIGTERM`); as listas são minúsculas.
         let cause = line["causa"].as_str().map(str::to_ascii_lowercase);
-        let (report, counted_cause) = match line["tipo"].as_str() {
-            Some("crash") => {
-                let report = crash_report(cause.as_deref(), panic, at, seen, exit, current_boot);
-                let resolved = report.cause;
-                (Some(report), resolved.to_owned())
-            }
-            Some("requested") => (stop_report(cause.as_deref().unwrap_or("none"), at), cause.unwrap_or_else(|| "none".into())),
-            _ => (None, cause.unwrap_or_else(|| "none".into())),
-        };
-        Exit { kind: Code::known(line["tipo"].as_str().unwrap_or_default(), EXIT_KINDS),
-            cause: Code::known(&counted_cause, EXIT_CAUSES), report }
+        match line["tipo"].as_str() {
+            Some("crash") => Some(crash_report(cause.as_deref(), panic, at, seen, exit, current_boot)),
+            Some("requested") => stop_report(cause.as_deref().unwrap_or("none"), at),
+            _ => None,
+        }
     });
-    PREVIOUS_EXITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(exits);
+    PREVIOUS_EXITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(reports);
 }
 
 /// Causa inferida quando o journal (ausente no Windows) não informou: causa do lançador, código de saída
@@ -303,16 +286,11 @@ fn stop_report(cause: &str, at: Option<DateTime<chrono::FixedOffset>>) -> Option
         extra: vec![("stop_cause", Code::known(cause, STOP_CAUSES).as_str().to_owned())], at })
 }
 
-/// `server_exit` da vida anterior, uma vez: a lista se esvazia ao contar. A queda e a parada de fora também viram
-/// registro de saúde, com a hora em que a vida saiu.
-pub fn count_previous_exits(telemetry: &hangar_telemetry::Telemetry) {
-    use hangar_telemetry::events::{Dims, Event};
+/// A queda e a parada de fora da vida anterior viram registro de saúde, uma vez, com a hora em que a vida saiu.
+pub fn count_previous_exits() {
     let exits = std::mem::take(&mut *PREVIOUS_EXITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-    for Exit { kind, cause, report } in exits {
-        telemetry.count(Event::ServerExit, Dims::new().with("kind", kind).with("cause", cause), 1);
-        if let Some(Report { code, cause, severity, extra, at }) = report {
-            crate::telemetry_hooks::report_health(code, cause, severity, None, extra, at);
-        }
+    for Report { code, cause, severity, extra, at } in exits {
+        crate::telemetry_hooks::report_health(code, cause, severity, None, extra, at);
     }
 }
 

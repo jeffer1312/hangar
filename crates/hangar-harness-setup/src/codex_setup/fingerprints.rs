@@ -49,22 +49,13 @@ fn type_name(value: &Value) -> &'static str {
     }
 }
 fn keys(value: &Value) -> Result<Vec<String>, Error> {
-    match value {
-        Value::Object(map) => Ok(map.keys().cloned().collect()),
-        Value::String(text) => Ok(text.chars().map(|c| c.to_string()).collect()),
-        Value::Array(items) => items
-            .iter()
-            .map(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| error("TypeError", format!("argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",type_name(v))))
-            })
-            .collect(),
-        _ => Err(error(
+    let table = value.as_object().ok_or_else(|| {
+        error(
             "TypeError",
             format!("'{}' object is not iterable", type_name(value)),
-        )),
-    }
+        )
+    })?;
+    Ok(table.keys().cloned().collect())
 }
 fn records(path: &Path, windows: bool) -> Result<Vec<PathBuf>, Error> {
     let entries = match std::fs::read_dir(path) {

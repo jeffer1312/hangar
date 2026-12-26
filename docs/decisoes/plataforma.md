@@ -9978,9 +9978,8 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   `~/.hangar/telemetry-v3/queue/`. Antes da opção B só saía o final, porque hora a hora entregaria
   rotina e fuso. Na opção B o dia aberto sai a cada hora como parcial do mesmo `batch_id`, que o
   receptor troca até chegar o final (ver "Opção B, escopo 3").
-- **Revisão da spec.** `problem_shown` conta uma vez por problema, na passagem de esperando para
-  mostrado no portão da lista: o `admit` devolve `Show` a cada tique, e contar ali repetiria o
-  mesmo aviso a cada 1,5 s. `feature_used` sai de uma camada depois do handler, pelo modelo de rota
+- **Revisão da spec.** (`problem_shown` saiu em 26/12/2026, ver
+  [superado.md](superado.md#imitações-do-python-e-contagens-descartadas-até-26122026).) `feature_used` sai de uma camada depois do handler, pelo modelo de rota
   do axum (`MatchedPath`), só com resposta 2xx do dono; o `masked_route` do diário deixava passar
   pedaço de nome.
 - **Revisão do plano.** `feature_used` casa método + modelo de rota (a mesma rota com `GET` e

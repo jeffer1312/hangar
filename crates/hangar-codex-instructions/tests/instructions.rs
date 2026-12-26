@@ -108,11 +108,21 @@ fn record_discovery_and_errors_preserve_the_existing_contract() {
     assert!(
         matches!(projects::scopes(dir.path(), None, |_| Err(Error::Invalid("registro".into()))), Err(Error::Invalid(message)) if message == "registro")
     );
-    fs::write(dir.path().join("config.toml"), "projects = 1").unwrap();
     assert!(matches!(
-        projects::scopes(dir.path(), None, |_| unreachable!()),
+        projects::scopes(dir.path(), None, |_| Ok(json!({"alvo": 1}))),
         Err(Error::Invalid(_))
     ));
+    // O Codex só aceita tabela em `projects`.
+    for config in ["projects = 1", "projects = \"/x\"", "projects = [\"/x\"]"] {
+        fs::write(dir.path().join("config.toml"), config).unwrap();
+        assert!(
+            matches!(
+                projects::scopes(dir.path(), None, |_| unreachable!()),
+                Err(Error::Invalid(_))
+            ),
+            "{config}"
+        );
+    }
 }
 
 #[test]
