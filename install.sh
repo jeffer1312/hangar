@@ -1310,7 +1310,9 @@ mark_item_since hangar-send "$SEND_N" "sessões conversam entre si"
 # Sessões sobrevivendo a reboot: TPM + resurrect + continuum + um timer systemd que salva.
 # Fica DEPOIS dos serviços de propósito — é o único passo aqui que clona repositório de
 # terceiro (os plugins do tmux), então merece pergunta própria mesmo com --yes já dito.
-if [ -d "$HOME/.tmux/plugins/tmux-resurrect" ]; then
+if [ "$(uname -s)" = Darwin ]; then
+  nota "persistência de sessões pulada: o salvamento dela usa o systemd, que só o Linux tem"
+elif [ -d "$HOME/.tmux/plugins/tmux-resurrect" ]; then
   ./scripts/tmux-persist-setup.sh >/dev/null && ok "persistência de sessões atualizada" || erro "persistência de sessões falhou ao atualizar"
 elif [ "$UPDATE" = 1 ]; then
   :   # não instala coisa nova num --update; isso é decisão, não atualização
