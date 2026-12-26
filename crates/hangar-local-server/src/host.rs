@@ -47,7 +47,8 @@ pub struct ProcessInfo {
 
 pub trait Host {
     /// Roda `program` sem janela e com prazo; `Err` quando ele nem abriu.
-    fn run(&self, program: &str, args: &[&str]) -> std::io::Result<Output>;
+    fn run(&self, program: &str, args: &[&str]) -> std::io::Result<Output> { self.run_for(program, args, COMMAND_DEADLINE) }
+    fn run_for(&self, program: &str, args: &[&str], limit: Duration) -> std::io::Result<Output>;
     /// `GET http://127.0.0.1:<port><path>`; `None` quando ninguém aceitou a conexão.
     fn get(&self, port: u16, path: &str) -> Option<Reply>;
     fn processes(&self) -> Vec<ProcessInfo>;
@@ -67,7 +68,7 @@ pub trait Host {
 pub struct RealHost;
 
 impl Host for RealHost {
-    fn run(&self, program: &str, args: &[&str]) -> std::io::Result<Output> {
+    fn run_for(&self, program: &str, args: &[&str], limit: Duration) -> std::io::Result<Output> {
         let mut command = std::process::Command::new(program);
         command.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         #[cfg(windows)]
@@ -76,7 +77,7 @@ impl Host for RealHost {
         // Lidos em paralelo: um pipe cheio travaria o filho antes de ele sair.
         let stdout = Drain::start(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
         let stderr = Drain::start(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-        let deadline = Instant::now() + COMMAND_DEADLINE;
+        let deadline = Instant::now() + limit;
         let (code, timed_out) = loop {
             if let Some(status) = child.try_wait()? { break (status.code(), false); }
             if Instant::now() >= deadline {

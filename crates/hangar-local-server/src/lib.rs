@@ -42,6 +42,12 @@ const STEP: Duration = Duration::from_millis(100);
 /// Quanto `use_version` espera alguém responder na porta para conferir a versão.
 const VERSION_WAIT: Duration = Duration::from_secs(10);
 const VERSION_STEP: Duration = Duration::from_millis(500);
+/// Prazo do executor do reinício. Encerrado antes dos prazos dele, o serviço ficaria parado no meio.
+pub const RESTART_LIMIT: Duration = Duration::from_secs(720);
+/// Quanto `restart` espera o processo novo no macOS, que não tem o executor.
+const RESTART_WAIT: Duration = Duration::from_secs(90);
+/// O começo da linha em que o `hangar-server` chamado por comando diz por que falhou.
+pub const FAILURE_MARK: &str = "##HANGAR-FALHA##";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalState {
@@ -103,6 +109,8 @@ pub enum ActionError {
     /// A troca entrou, o passo seguinte falhou e o `current` não voltou: segue em `version`.
     CurrentLeftOn { version: String, cause: String },
     Command { code: Option<i32>, output: String },
+    /// O reinício foi pedido e o servidor novo não respondeu, ou o pedido foi recusado: o motivo.
+    RestartFailed(String),
     Io(std::io::Error),
 }
 
@@ -125,6 +133,7 @@ impl ActionError {
             ActionError::VersionMismatch(_) => "local_server_version_mismatch",
             ActionError::CurrentLeftOn { .. } => "local_server_current_left_on",
             ActionError::Command { .. } => "local_server_command_failed",
+            ActionError::RestartFailed(_) => "local_server_restart_failed",
             ActionError::Io(_) => "local_server_io",
         }
     }
@@ -133,12 +142,18 @@ impl ActionError {
     pub fn detail(&self) -> String {
         match self {
             ActionError::UnknownVersion(v) | ActionError::NoBinary(v) | ActionError::ServiceUnreadable(v)
-            | ActionError::CurrentChanged(v) | ActionError::VersionMismatch(v) => v.clone(),
+            | ActionError::CurrentChanged(v) | ActionError::VersionMismatch(v) | ActionError::RestartFailed(v) => v.clone(),
             ActionError::CurrentLeftOn { version, cause } => format!("{version}: {cause}"),
             ActionError::Command { code, output } => format!("{code:?}: {output}"),
             ActionError::Io(e) => e.to_string(),
             _ => String::new(),
         }
+    }
+}
+
+impl From<LockError> for ActionError {
+    fn from(error: LockError) -> ActionError {
+        match error { LockError::Locked => ActionError::Locked, LockError::Io(e) => ActionError::Io(e) }
     }
 }
 
@@ -308,6 +323,64 @@ impl<H: Host> LocalServer<H> {
         }
     }
 
+    /// Reinicia o serviço sem passar pelo servidor, que pode estar travado, e só volta com o processo
+    /// novo respondendo. Bloqueia por minutos.
+    pub fn restart(&self) -> Result<(), ActionError> {
+        let result = self.restart_checked();
+        self.record("restart", result.as_ref().err(), &[]);
+        result
+    }
+
+    fn restart_checked(&self) -> Result<(), ActionError> {
+        let service = self.service();
+        match service.state {
+            ServiceState::Missing => return Err(ActionError::NotInstalled),
+            ServiceState::Unreadable => return Err(ActionError::ServiceUnreadable(service.summary)),
+            _ => {}
+        }
+        match self.os {
+            Os::Linux | Os::Windows => self.restart_by_executor(),
+            Os::Macos => self.restart_by_launchd(service.main_pid),
+            Os::Other => Err(ActionError::Unsupported),
+        }
+    }
+
+    /// O mesmo executor do "Reiniciar" da tela, chamado daqui: ele segura a trava da atualização, marca a
+    /// parada como pedida, usa o script da versão no Windows e prova o processo novo.
+    fn restart_by_executor(&self) -> Result<(), ActionError> {
+        // Sem o `current` a máquina ainda se atualiza pelo motor git, que não usa esta trava nem este executor.
+        let current = link::real(&link::current(&self.hangar()))
+            .map_err(|e| ActionError::RestartFailed(format!("{}: {e}", link::current(&self.hangar()).display())))?;
+        drop(UpdateLock::try_acquire(&self.hangar())?);
+        let binary = versions::launch_binary(&self.home, &current, None, self.os == Os::Windows)
+            .map_err(|(_, path)| ActionError::RestartFailed(format!("sem hangar-server em {}", path.display())))?;
+        let (id, listen) = (format!("local-{}-{}", std::process::id(), self.host.now()), format!("127.0.0.1:{}", self.port));
+        let out = self.host.run_for(&binary.to_string_lossy(), &["update", "--restart", "--request-id", &id, "--listen", &listen], RESTART_LIMIT)
+            .map_err(ActionError::Io)?;
+        if out.code == Some(0) { return Ok(()); }
+        let reason = out.stdout.lines().find_map(|line| line.trim().strip_prefix(FAILURE_MARK)).map(|reason| reason.trim().to_owned());
+        // Servidor anterior a este botão não diz o motivo na saída, só no log dele.
+        Err(ActionError::RestartFailed(reason.unwrap_or_else(|| format!("hangar-server update {:?} (atualizacao-rust.log) {}{}",
+            out.code, out.stdout.trim(), out.stderr.trim()))))
+    }
+
+    fn restart_by_launchd(&self, before: Option<u32>) -> Result<(), ActionError> {
+        let target = service::launchd_target(&self.host).ok_or(ActionError::Unsupported)?;
+        let out = self.host.run_for("launchctl", &["kickstart", "-k", &target], RESTART_WAIT).map_err(ActionError::Io)?;
+        if out.code != Some(0) {
+            return Err(ActionError::Command { code: out.code, output: format!("{}{}", out.stdout, out.stderr).trim().to_owned() });
+        }
+        let (started, mut waited) = (Instant::now(), Duration::ZERO);
+        loop {
+            let service = self.service();
+            let renewed = service.main_pid.is_some() && service.main_pid != before;
+            if renewed && matches!(self.answer(), Answer::Hangar { .. }) { return Ok(()); }
+            if past(started, waited, RESTART_WAIT) { return Err(ActionError::RestartFailed(service.summary)); }
+            self.host.pause(VERSION_STEP);
+            waited += VERSION_STEP;
+        }
+    }
+
     /// Encerra quem segura a porta e os filhos dele, só se no momento ele ainda escuta nela, é do
     /// mesmo usuário e tem o nascimento lido no diagnóstico (o pid pode ter sido reusado). O
     /// nascimento é reconferido logo antes de cada sinal.
@@ -441,10 +514,7 @@ impl<H: Host> LocalServer<H> {
             return Err(ActionError::UnknownVersion(version.to_owned()));
         }
         if !versions::runnable(&hangar, version) { return Err(ActionError::NoBinary(version.to_owned())); }
-        let _lock = UpdateLock::try_acquire(&hangar).map_err(|e| match e {
-            LockError::Locked => ActionError::Locked,
-            LockError::Io(e) => ActionError::Io(e),
-        })?;
+        let _lock = UpdateLock::try_acquire(&hangar)?;
         if !matches!(self.answer(), Answer::Silent) { return Err(ActionError::ServerRunning); }
         let service = self.service_now();
         match service.state {
