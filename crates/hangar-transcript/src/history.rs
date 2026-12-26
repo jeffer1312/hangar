@@ -145,8 +145,8 @@ pub fn read_page<T>(req: &HistoryRequest, limit: Option<usize>, mut page: impl F
         let start_ts = if off == 0 || req.queue.is_none() { 0.0 } else { *start_ts.get_or_insert_with(|| transcript_start_ts(&req.jsonl)) };
         let parsed = Parsed { from: off, ..assemble_chunks(chunks.iter().rev().cloned().collect(), start_ts) };
         let unread = if off == 0 { 0.0 } else {
-            if times.is_none() { times = Some(UnreadTimes::read(&req.jsonl, off)?); }
-            times.as_ref().map_or(Ok(f64::INFINITY), |times| times.newest_before(off))?.max(parsed.unsure_until)
+            let times = match &mut times { Some(times) => times, none => none.insert(UnreadTimes::read(&req.jsonl, off)?) };
+            times.newest_before(off)?.max(parsed.unsure_until)
         };
         let (events, trusted) = settled(req, parsed, unread)?;
         let found = page(events, trusted);
@@ -717,8 +717,7 @@ fn tail_offset_in(f: &mut File, size: u64, window: u64) -> io::Result<u64> {
         return Ok(0);
     }
     f.seek(SeekFrom::Start(size - window))?;
-    let mut partial = Vec::new();
-    let n = BufReader::new(f).read_until(b'\n', &mut partial)?;
+    let n = BufReader::new(f).skip_until(b'\n')?;
     Ok((size - window + n as u64).min(size))
 }
 
@@ -995,9 +994,10 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         pi_head: None,
     };
     // Só a ausência é histórico vazio: um 200 vazio com ETag faria o aparelho apagar a conversa.
+    // Sumido depois de lida a parte nova, o vazio passaria pelo começo da conversa.
     let file = match File::open(&req.jsonl) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(chunk),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && end_at.is_none() => return Ok(chunk),
         Err(e) => return Err(e),
     };
     let cap = end_at
