@@ -9,6 +9,11 @@ pub struct Settings {
     pub port: String,
     pub front_port: String,
 }
+/// A porta de um proxy na frente do servidor, por onde o aparelho novo entra. A 5173 sobrou do serviço antigo da
+/// tela: quem a atende é o próprio servidor, e o firewall só libera a `CP_PORT`.
+pub(crate) fn proxy_port(front_port: &str) -> Option<u16> {
+    front_port.parse::<u16>().ok().filter(|port| !matches!(*port, 0 | crate::routes::VITE_PORT))
+}
 impl Settings {
     pub fn from_snapshot(snapshot: &SettingsSnapshot) -> Result<Self, String> {
         let value = |key, default: &str| snapshot.value(key).map(|value|value.unwrap_or_else(||default.into())).map_err(|_|format!("pairing_config_invalid: {key}"));
@@ -36,7 +41,7 @@ impl Settings {
     pub fn addresses(&self, lan_ip: &str) -> (String,String) {
         let host = if ["127.0.0.1","localhost","::1","0.0.0.0","auto"].contains(&self.bind.as_str()) {lan_ip} else {&self.bind};
         let api = format!("http://{host}:{}",self.port);
-        let front_port = if self.front_port == "0" {&self.port} else {&self.front_port};
+        let front_port = proxy_port(&self.front_port).map_or_else(||self.port.clone(),|port|port.to_string());
         let front = if self.public_url.is_empty() {format!("http://{host}:{front_port}")} else {self.public_url.trim_end_matches('/').into()};
         (front,api)
     }
@@ -101,9 +106,16 @@ mod tests {
 
     #[test]
     fn pairing_urls_encode_the_password() {
-        let local = Settings { public_url: String::new(), bind: "10.0.0.5".into(), token: "a+b&c%d#".into(), port: "8765".into(), front_port: "5173".into() };
-        assert_eq!(local.urls("ignored"), ("http://10.0.0.5:5173/?token=a%2Bb%26c%25d%23".into(), "http://10.0.0.5:8765/?token=a%2Bb%26c%25d%23".into()));
+        let local = Settings { public_url: String::new(), bind: "10.0.0.5".into(), token: "a+b&c%d#".into(), port: "8765".into(), front_port: "8080".into() };
+        assert_eq!(local.urls("ignored"), ("http://10.0.0.5:8080/?token=a%2Bb%26c%25d%23".into(), "http://10.0.0.5:8765/?token=a%2Bb%26c%25d%23".into()));
         let public = Settings { public_url: "https://casa.ts.net/".into(), ..local };
         assert_eq!(public.urls("ignored").1, "https://casa.ts.net/?token=a%2Bb%26c%25d%23&api=http://10.0.0.5:8765");
+    }
+
+    #[test]
+    fn pairing_skips_the_port_left_by_the_old_web_service() {
+        assert_eq!(["8080", "5173", "0", ""].map(super::proxy_port), [Some(8080), None, None, None]);
+        let left = Settings { public_url: String::new(), bind: "10.0.0.5".into(), token: "t".into(), port: "8765".into(), front_port: "5173".into() };
+        assert_eq!(left.addresses("ignored"), ("http://10.0.0.5:8765".into(), "http://10.0.0.5:8765".into()));
     }
 }

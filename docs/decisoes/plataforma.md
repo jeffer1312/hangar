@@ -771,6 +771,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   até a subida acabar. O Enviar não espera a subida: a mensagem não leva a gravação. No desktop, sessão desta
   máquina grava direto no disco, junto com os pedaços.
   [Medição](#áudio-inteiro-do-ditado-só-depois-do-texto-26122026).
+- **WAV PCM acima de 20 MiB vai em partes ao serviço compatível com OpenAI.** O corte cai no trecho mais silencioso perto
+  do ponto ideal, as partes vão uma por vez dentro do mesmo prazo do serviço e o texto volta na ordem. Parte em que ninguém
+  falou não é enviada. Parte com voz que falha, ou volta sem texto, falha o pedido com a causa: texto com buraco nunca sai
+  como completo. ElevenLabs, Whisper local e áudio que não é WAV PCM de 16 bits vão inteiros.
+  [Medição](#ditado-longo-em-partes-26122026).
 
 ### Conteúdo da conversa
 
@@ -798,8 +803,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nunca afrouxando o `/files/write`.
 - **HTML servido como arquivo executa isolado e sem o token na URL do documento interno.**
   Arquivos citados e uploads usam `file_response`; SVG/XML mantêm o MIME com scripts bloqueados.
-  O documento interno é um `data:`: no Expo ele abre pelo `DocumentWebView`, que aceita `data:` (a lista padrão da
-  lib deixa a página branca) e só abre outro app logo depois de um toque.
+  O Expo não abre esse quadro: baixa o original (`download=1`, token só no cabeçalho) e o mostra sem endereço, pelo
+  `HtmlDocument`. Arquivo que pinta com `var(--foreground)` sem defini-la recebe o tema do app; o resto fica como foi
+  desenhado, sobre branco. O filtro do `DocumentWebView` só deixa abrir outro app logo depois de um toque.
 - **Citação, elemento, sessão e modelo escolhidos vão no texto da mensagem, como blocos `<hangar-ref>`.** O transcript
   é a única fonte. Menção de sessão e de modelo acompanha a mensagem só com o nome dela ainda na frase. Três leitores seguem os mesmos casos (`packages/core/src/contextRefs.fixtures.json`):
   `packages/core`, `desktop-native/src/context_refs.rs` e `plugins/hangar`; formato novo muda os três e
@@ -4107,6 +4113,28 @@ não atrasa o texto. São dois ditados de um aparelho, não uma média; o ganho 
 - **Limites, que já existiam e a subida mais tardia alarga:** subida que falha depois de a mensagem ter sido entregue
   descarta a cópia do celular; envio que falha depois disso devolve o texto sem a gravação, que fica só nos anexos da
   sessão; app encerrado entre o texto e o fim da subida perde a gravação, e o texto fica.
+
+## Ditado longo em partes (26/12/2026)
+
+O ditado aceita 30 min, e o iPhone e o desktop gravam WAV PCM de 16 bits, 16 kHz, mono: 32 KB/s, ou 57,6 MB em 30 min. OpenAI,
+[OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/stt) e
+[Groq no plano grátis](https://console.groq.com/docs/speech-to-text) recusam arquivo acima de 25 MB (100 MB no plano pago do
+Groq), o que dá cerca de 13 min. Acima disso, quando os pedaços da fala falhavam e o arquivo inteiro assumia, a
+transcrição falhava sempre. O [ElevenLabs](https://elevenlabs.io/docs/api-reference/speech-to-text/convert) aceita até 5 GB e não
+precisa de divisão.
+
+- **20 MiB por parte**, uns 10 min: 30 min viram três partes de cerca de 19,2 MB. O OpenRouter também corta em 60 s o
+  processamento de cada pedido, e a parte menor ajuda nisso.
+- **As partes vão uma por vez**, no mesmo prazo por serviço e total de antes: três pedidos juntos viram 429 em servidor que
+  atende um só, e o 429 sem `retry-after` deixa o serviço uma hora de fora. Com o teto de 30 min escolhido são 600 s
+  por serviço e 1800 s no total: 57,6 MB cabem com uma subida de 0,8 Mbps, mais o tempo do serviço. O ditado sem sessão
+  continua limitado aos 180 s da rota pública, que pedem uns 2,6 Mbps só para a subida.
+- **Sem FFmpeg**: comprimir resolveria o tamanho, mas exigiria o conversor em toda máquina.
+- **Parte muda** (média de cada 200 ms até 100 de 32767, bem abaixo do piso de voz do app) não é enviada: voltaria sem
+  texto e derrubaria as outras. Ruído alto sem fala ainda pode falhar com `transcription_empty`.
+- **Limite no Android:** ele grava AAC, que não é dividido; pela conta, a 128 kbps passa de 25 MB depois de uns 26 min.
+
+Contas pelo formato do arquivo e limites lidos na documentação de cada serviço; nenhum ditado real longo foi enviado.
 
 ## Transcrição, organização do texto e leitura são capacidades separadas
 

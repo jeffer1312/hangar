@@ -16,6 +16,8 @@ mod conversation;
 mod delivery;
 mod editdiff;
 mod fileicons;
+#[cfg(target_os = "linux")]
+mod font_warmup;
 mod http_links;
 mod i18n;
 mod interaction;
@@ -372,6 +374,8 @@ fn main() {
     let mut rows = row_layout::load(appearance::get().tabs_full);
     rows.align(appearance::get().tabs_full, appearance::get().sidebar_compact);
     row_layout::set(rows, None);
+    #[cfg(target_os = "linux")]
+    font_warmup::warm_system_fonts();
     let app = gpui_kit::application().with_assets(AppAssets);
     // macOS entrega o link por aqui; Linux e Windows, pela linha de comando (acima).
     let browser_links = AppLinks(url_tx.clone());

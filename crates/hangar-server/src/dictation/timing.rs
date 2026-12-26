@@ -1,6 +1,6 @@
 //! `dictation.timing`: quanto cada etapa de um pedido de ditado levou, para achar onde vai o tempo
 //! entre parar de falar e o texto aparecer. Sem texto, chave nem caminho.
-use std::{cell::RefCell, future::Future, time::Duration};
+use std::{cell::RefCell, future::Future, ops::Range, time::Duration};
 
 use tokio::time::Instant;
 
@@ -53,18 +53,26 @@ pub(crate) fn audio_duration(content: &[u8]) -> Option<Duration> {
 }
 
 fn wav_duration(content: &[u8]) -> Option<Duration> {
+    let (fmt, data) = wav_chunks(content)?;
+    let rate = u32::from_le_bytes(content[fmt].get(8..12)?.try_into().ok()?);
+    (rate > 0).then(|| Duration::from_secs_f64(data.len() as f64 / f64::from(rate)))
+}
+
+/// Onde ficam, no WAV, o corpo do `fmt ` e as amostras.
+pub(crate) fn wav_chunks(content: &[u8]) -> Option<(Range<usize>, Range<usize>)> {
     if content.len() < 12 || &content[..4] != b"RIFF" || &content[8..12] != b"WAVE" { return None; }
     let bytes4 = |at: usize| at.checked_add(4).and_then(|end| content.get(at..end));
     let u32_at = |at: usize| bytes4(at).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    let (mut at, mut rate) = (12usize, None);
+    let (mut at, mut fmt) = (12usize, None);
     while let (Some(id), Some(size)) = (bytes4(at), at.checked_add(4).and_then(u32_at)) {
+        let start = at + 8;
+        let arrived = content.len() - start;
         match id {
-            b"fmt " => rate = at.checked_add(16).and_then(u32_at).filter(|r| *r > 0),
+            b"fmt " => fmt = Some(start..start + (size as usize).min(arrived)),
             b"data" => {
                 // Gravação ao vivo deixa o tamanho em aberto (0 ou 0xFFFFFFFF), e o envio cortado declara mais do que chegou.
-                let arrived = content.len().saturating_sub(at.saturating_add(8)) as u64;
-                let size = if size == 0 { arrived } else { u64::from(size).min(arrived) };
-                return rate.map(|rate| Duration::from_secs_f64(size as f64 / f64::from(rate)));
+                let size = if size == 0 { arrived } else { (size as usize).min(arrived) };
+                return fmt.map(|fmt| (fmt, start..start + size));
             }
             _ => {}
         }

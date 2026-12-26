@@ -352,12 +352,7 @@ pub fn ascii(text: &str) -> String {
 pub fn pairing_url(service: &Service) -> String {
     let public = service.value("CP_PUBLIC_URL");
     let base = if public.is_empty() {
-        let port = service
-            .value("CP_FRONT_PORT")
-            .parse::<u16>()
-            .ok()
-            .filter(|p| *p != 0)
-            .unwrap_or(service.port);
+        let port = super::pairing::proxy_port(&service.value("CP_FRONT_PORT")).unwrap_or(service.port);
         let bind = service.value("CP_LAN_BIND_IP");
         let host = if ["", "127.0.0.1", "localhost", "::1", "0.0.0.0", "::", "auto"]
             .contains(&bind.as_str())
