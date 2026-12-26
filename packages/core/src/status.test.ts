@@ -131,7 +131,7 @@ const BLOCKS = ['server', 'exits', 'update', 'machines', 'sessions', 'slow', 'ho
 
 const target = { id: 'b', label: 'Servidor B', baseUrl: 'https://b.test', token: 'token-b' };
 function stubSource(): EventSourceLike {
-  return { addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 };
+  return { addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 };
 }
 function setup(origin: string | null) {
   const create = vi.fn<ApiEnv['createEventSource']>(() => stubSource());

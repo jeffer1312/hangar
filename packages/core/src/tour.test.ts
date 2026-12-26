@@ -254,7 +254,7 @@ describe('rota', () => {
   beforeEach(() => {
     _limparEsfriamentoParaTestes();
     configureApi({ getBaseUrl: () => 'http://casa.test', getToken: () => 't', onUnauthorized: () => {}, origin: 'http://app.test',
-      createEventSource: () => ({ addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }) as unknown as EventSourceLike });
+      createEventSource: () => ({ addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }) as unknown as EventSourceLike });
   });
 
   it('lê e grava pelo mesmo caminho, mandando só o que acrescentar', async () => {

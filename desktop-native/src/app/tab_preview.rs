@@ -647,7 +647,7 @@ impl Hangar {
         let a = appearance::get();
         self.chat.settle_pending_pages();
         let stable = self.chat.take_unsynced();
-        let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, a.task_list, true));
+        let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look(a.tool_look, a.task_list));
         reconcile_group_keys(&self.conversation.items, &self.chat.events, &mut self.expanded, &mut self.capsule_filters, &mut self.group_anchors);
         self.sync_row_ids(Some(delta), cx);
         self.sync_transcript_question();
