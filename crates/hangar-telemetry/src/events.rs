@@ -264,7 +264,7 @@ pub const MOBILE_SCREENS: &[&str] = &[
     "night", "night-history", "night-list", "night-report", "reviews",
     "reviews.detail", "row-layout", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
     "s.files", "s.git", "s.loop", "s.machine-move", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
-    "s.terminal", "s.work-review", "search", "search-point", "slack.callback", "startup", "stats", "tours", "update-confirm", "whats-new",
+    "s.terminal", "s.work-review", "search", "search-point", "share-to", "slack.callback", "startup", "stats", "tours", "update-confirm", "whats-new",
 ];
 
 /// A tela do celular pela rota que o app grava na queda (`/s/[server]/[name]/activity` → `s.activity`).

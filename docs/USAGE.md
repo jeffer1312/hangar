@@ -395,6 +395,8 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   `https://openrouter.ai/api/v1`, sua chave e um modelo de transcrição do catálogo dele.
   **Testar com áudio** usa a configuração salva e mostra o texto ou o erro; o serviço pode cobrar
   essa chamada.
+- **Compartilhar para o Hangar (celular):** em outro app, toque em Compartilhar e escolha o Hangar. Em "Enviar para", toque na sessão ou em
+  "Nova conversa": a foto, o vídeo, o arquivo, o link ou o texto espera no campo, e só sai quando você enviar. No iPhone, precisa do app da App Store.
 - **Whisper local:** instale o [whisper.cpp](https://github.com/ggml-org/whisper.cpp) e obtenha um
   modelo pelos canais oficiais. No serviço local do Hangar, informe os caminhos do executável
   `whisper-server` e do modelo, o idioma e, se necessário, o caminho do FFmpeg. Esses arquivos
