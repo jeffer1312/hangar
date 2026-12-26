@@ -85,6 +85,7 @@ pub mod placement;
 pub mod session_sleep;
 pub mod session_visibility;
 pub mod hide_children;
+pub mod main_machine;
 pub mod notice_ignores;
 pub mod themes_routes;
 pub mod night;

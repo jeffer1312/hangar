@@ -1,0 +1,413 @@
+//! Duas e três máquinas de verdade, cada uma com a própria pasta pessoal e a própria porta: o que se muda numa vale nas outras.
+use std::{net::SocketAddr, path::{Path, PathBuf}, sync::Arc, time::Duration};
+
+use base64::Engine as _;
+use hangar_server::{
+    accounts::{AccountService, environment::AccountEnvironment},
+    groups::peers::{PeerBook, PeerClient},
+    main_machine::cycle::{relay, spawn, sync},
+    routes::AppState,
+};
+use reqwest::Method;
+use serde_json::{Value, json};
+use tokio::task::JoinHandle;
+
+const RULE: &str = "claude_instructions/rules/a.md";
+const LIMIT: Duration = Duration::from_secs(60);
+
+struct Running(JoinHandle<()>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct Machine {
+    home: tempfile::TempDir,
+    st: Arc<AppState>,
+    address: SocketAddr,
+    _server: Running,
+}
+
+impl Machine {
+    async fn new(id: &str) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".hangar/config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(home.path().join(".claude/rules")).unwrap();
+        std::fs::write(config.join(".env"), format!("CP_SERVER_ID={id}\n")).unwrap();
+        std::fs::write(config.join("peers.json"), "{}").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut st = crate::common::test_state(address, "fixture-internal", "fixture-owner");
+        st.accounts = AccountService::new(AccountEnvironment::for_home(home.path()));
+        st.hangar_dir = home.path().join(".hangar");
+        st.origins_home = home.path().to_path_buf();
+        st.peers = Arc::new(PeerClient::new(PeerBook::new(Some(config.join("peers.json")))));
+        st.set_server_id(id.into());
+        let st = Arc::new(st);
+        let router = hangar_server::routes::router(st.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        });
+        Self { home, st, address, _server: Running(server) }
+    }
+
+    fn knows(&self, others: &[(&str, SocketAddr)]) {
+        let peers: serde_json::Map<String, Value> = others
+            .iter()
+            .map(|(id, address)| ((*id).to_owned(), json!({"base_url": format!("http://{address}"), "token": "fixture-owner"})))
+            .collect();
+        std::fs::write(self.path(".hangar/config/peers.json"), Value::Object(peers).to_string()).unwrap();
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        self.home.path().join(path)
+    }
+
+    fn edit(&self, text: &str) {
+        std::fs::write(self.path(".claude/rules/a.md"), text).unwrap();
+    }
+
+    fn text(&self) -> Option<String> {
+        std::fs::read_to_string(self.path(".claude/rules/a.md")).ok()
+    }
+
+    fn prefer(&self, values: Value) {
+        std::fs::write(self.path(".claude/runtime-config.json"), values.to_string()).unwrap();
+    }
+
+    fn preferences(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.path(".claude/runtime-config.json")).unwrap()).unwrap()
+    }
+
+    async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+        let mut request = reqwest::Client::new().request(method, format!("http://{}{path}", self.address)).bearer_auth("fixture-owner");
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        (response.status().as_u16(), serde_json::from_slice(&response.bytes().await.unwrap()).unwrap_or_default())
+    }
+
+    async fn view(&self) -> Value {
+        let (status, view) = self.ask(Method::GET, "/api/main-machine", None).await;
+        assert_eq!(status, 200, "{view}");
+        view
+    }
+
+    async fn choose(&self, main: &str, apart: &[&str]) {
+        let (status, view) = self.ask(Method::PUT, "/api/main-machine", Some(json!({"main": main, "apart": apart, "known": 0}))).await;
+        assert_eq!((status, &view["choice"]["main"]), (200, &json!(main)));
+        relay(&self.st).await;
+    }
+
+    /// As rodadas que o ciclo faria em seguida, sem a espera entre elas.
+    async fn round(&self) {
+        for _ in 0..4 {
+            if !sync(&self.st).await {
+                return;
+            }
+        }
+        panic!("a rodada não assenta: {}", self.view().await);
+    }
+
+    /// O pacote da regra desta máquina, como outra o recebe.
+    async fn packed(&self) -> String {
+        let response = reqwest::Client::new()
+            .get(format!("http://{}/api/config-sync/bundle", self.address))
+            .query(&[("items", "claude_instructions"), ("keys", r#"{"claude_instructions":["rules/a.md"]}"#)])
+            .bearer_auth("fixture-owner")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        base64::engine::general_purpose::STANDARD.encode(response.bytes().await.unwrap())
+    }
+}
+
+/// Um endereço em que ninguém atende.
+async fn closed() -> SocketAddr {
+    tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap()
+}
+
+/// `a` é a principal; `b` e `c` seguem.
+async fn three() -> (Machine, Machine, Machine) {
+    let (a, b, c) = (Machine::new("a").await, Machine::new("b").await, Machine::new("c").await);
+    let all = [("a", a.address), ("b", b.address), ("c", c.address)];
+    for machine in [&a, &b, &c] {
+        machine.knows(&all);
+    }
+    a.choose("a", &[]).await;
+    (a, b, c)
+}
+
+async fn pair() -> (Machine, Machine) {
+    let (a, b) = (Machine::new("a").await, Machine::new("b").await);
+    a.knows(&[("b", b.address)]);
+    b.knows(&[("a", a.address)]);
+    a.choose("a", &[]).await;
+    (a, b)
+}
+
+fn found(dir: &Path, text: &str) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() { found(&path, text) } else { std::fs::read_to_string(&path).is_ok_and(|content| content == text) }
+    })
+}
+
+#[tokio::test]
+async fn a_change_on_any_machine_reaches_the_three() {
+    let (a, b, c) = three().await;
+    a.edit("1");
+    a.prefer(json!({"finish_min_seconds": 42}));
+    b.round().await;
+    c.round().await;
+    assert_eq!((b.text().as_deref(), c.text().as_deref()), (Some("1"), Some("1")));
+    assert_eq!(b.preferences()["finish_min_seconds"], 42);
+    b.edit("2");
+    b.prefer(json!({"finish_min_seconds": 50}));
+    b.round().await;
+    assert_eq!((a.text().as_deref(), &a.preferences()["finish_min_seconds"]), (Some("2"), &json!(50)));
+    c.round().await;
+    assert_eq!((c.text().as_deref(), &c.preferences()["finish_min_seconds"]), (Some("2"), &json!(50)));
+    let view = c.view().await;
+    assert_eq!((&view["role"], &view["machine"], &view["main_known"], &view["error"]), (&json!("follower"), &json!("c"), &json!(true), &Value::Null));
+    assert_eq!(view["steps"], json!({"settings": "done", "keys": "done", "rules": "done"}));
+    assert!(view["synced_at"].as_i64().is_some_and(|at| at > 0), "{view}");
+    assert_eq!((&view["conflicts"], &view["failures"]), (&json!([]), &json!([])));
+}
+
+#[tokio::test]
+async fn the_main_one_wins_when_both_changed_and_the_other_text_goes_to_the_backup() {
+    let (a, b) = pair().await;
+    a.edit("1");
+    b.round().await;
+    a.edit("da principal");
+    b.edit("da outra");
+    b.round().await;
+    assert_eq!((a.text().as_deref(), b.text().as_deref()), (Some("da principal"), Some("da principal")));
+    let view = b.view().await;
+    let conflict = &view["conflicts"][0];
+    assert_eq!(conflict["entry"], RULE);
+    assert!(found(Path::new(conflict["backup"].as_str().unwrap()), "da outra"), "{conflict}");
+    let at = conflict["at"].as_i64().unwrap();
+    let seen = |at: i64| Some(json!({"seen": [{"entry": RULE, "at": at}]}));
+    let kept = b.ask(Method::POST, "/api/main-machine/conflicts/seen", seen(at - 1)).await.1;
+    assert_eq!(kept["conflicts"].as_array().map(Vec::len), Some(1), "só o conflito que a pessoa viu sai");
+    let cleared = b.ask(Method::POST, "/api/main-machine/conflicts/seen", seen(at)).await.1;
+    assert_eq!(cleared["conflicts"], json!([]));
+}
+
+#[tokio::test]
+async fn an_edit_made_with_the_main_machine_off_goes_when_it_returns() {
+    let (a, b) = pair().await;
+    b.knows(&[("a", closed().await)]);
+    b.round().await;
+    assert_eq!(b.view().await["error"], "main_machine_main_unreachable", "nunca a alcançou");
+    b.knows(&[("a", a.address)]);
+    a.edit("1");
+    b.round().await;
+    b.knows(&[("a", closed().await)]);
+    b.edit("2");
+    b.round().await;
+    let view = b.view().await;
+    assert_eq!((&view["error"], &view["steps"]["rules"]), (&json!("main_machine_main_offline"), &json!("waiting")));
+    assert_eq!((a.text().as_deref(), b.text().as_deref()), (Some("1"), Some("2")));
+    b.knows(&[("a", a.address)]);
+    b.round().await;
+    assert_eq!(a.text().as_deref(), Some("2"));
+    assert_eq!(b.view().await["error"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_main_machine_reinstalled_with_the_same_name_erases_nothing() {
+    let (a, b) = pair().await;
+    a.edit("1");
+    b.round().await;
+    std::fs::remove_file(hangar_main_machine::state_path(a.home.path())).unwrap();
+    std::fs::remove_file(a.path(".claude/rules/a.md")).unwrap();
+    b.round().await;
+    assert_eq!((a.text(), b.text().as_deref()), (None, Some("1")));
+    assert_eq!(b.view().await["differences"], json!([{"entry": RULE, "kind": "only_here"}]));
+}
+
+#[tokio::test]
+async fn an_unreadable_file_on_either_side_changes_nothing_on_the_other() {
+    let (a, b) = pair().await;
+    a.prefer(json!({"finish_min_seconds": 42}));
+    b.round().await;
+    let broken = "{\"finish_min_seconds\": 4";
+    std::fs::write(a.path(".claude/runtime-config.json"), broken).unwrap();
+    b.round().await;
+    assert_eq!(b.preferences()["finish_min_seconds"], 42);
+    let view = b.view().await;
+    assert!(view["failures"].as_array().unwrap().iter().any(|row| row["entry"] == "hangar_prefs"), "{view}");
+    assert_eq!(view["steps"]["settings"], "failed");
+    a.prefer(json!({"finish_min_seconds": 43}));
+    std::fs::write(b.path(".claude/runtime-config.json"), broken).unwrap();
+    b.round().await;
+    assert_eq!(a.preferences()["finish_min_seconds"], 43);
+    assert_eq!(std::fs::read_to_string(b.path(".claude/runtime-config.json")).unwrap(), broken);
+}
+
+#[tokio::test]
+async fn what_changed_on_the_main_machine_after_the_decision_is_not_written_over() {
+    let (a, b) = pair().await;
+    a.edit("1");
+    b.round().await;
+    b.edit("2");
+    let bundle = b.packed().await;
+    let deposit = json!({"machine": "b", "version": "", "expected": {RULE: "o hash de antes"}, "bundle": bundle});
+    let (status, reply) = a.ask(Method::POST, "/api/main-machine/deposit", Some(deposit)).await;
+    assert_eq!((status, &reply["outcomes"]), (200, &json!({RULE: {"status": "stale"}})));
+    assert_eq!(reply["choice"]["main"], "a");
+    assert_eq!(a.text().as_deref(), Some("1"));
+}
+
+#[tokio::test]
+async fn only_what_travels_by_itself_enters_by_the_deposit() {
+    let (a, b) = pair().await;
+    b.edit("2");
+    let deposit = json!({"machine": "b", "expected": {"claude_skills/x": null}, "bundle": b.packed().await});
+    let (status, reply) = a.ask(Method::POST, "/api/main-machine/deposit", Some(deposit)).await;
+    assert_eq!((status, &reply["detail"]["code"]), (422, &json!("main_machine_not_automatic")));
+}
+
+#[tokio::test]
+async fn a_machine_that_was_off_when_the_main_one_changed_finds_the_new_one() {
+    let (a, b, c) = three().await;
+    a.edit("1");
+    b.round().await;
+    c.round().await;
+    let off = closed().await;
+    a.knows(&[("b", b.address), ("c", off)]);
+    b.knows(&[("a", a.address), ("c", off)]);
+    b.choose("b", &[]).await;
+    b.edit("2");
+    a.round().await;
+    assert_eq!(a.text().as_deref(), Some("2"), "a que era a principal agora segue");
+    assert_eq!(c.view().await["choice"]["main"], "a");
+    c.round().await;
+    assert_eq!(c.view().await["choice"]["main"], "b", "a antiga principal contou quem é a nova");
+    assert_eq!(c.text().as_deref(), Some("2"));
+}
+
+#[tokio::test]
+async fn an_old_backup_restored_on_the_main_machine_does_not_revert_the_others() {
+    let (a, b) = pair().await;
+    a.edit("1");
+    b.round().await;
+    let file = hangar_main_machine::state_path(a.home.path());
+    let state = std::fs::read(&file).unwrap();
+    a.edit("2");
+    b.round().await;
+    assert_eq!(b.text().as_deref(), Some("2"));
+    std::fs::write(&file, state).unwrap();
+    a.edit("1");
+    b.round().await;
+    assert_eq!((a.text().as_deref(), b.text().as_deref()), (Some("1"), Some("2")));
+    assert_eq!(b.view().await["differences"], json!([{"entry": RULE, "kind": "changed"}]));
+}
+
+#[tokio::test]
+async fn a_machine_kept_apart_neither_receives_nor_sends() {
+    let (a, b, c) = three().await;
+    a.choose("a", &["b"]).await;
+    a.edit("da principal");
+    b.edit("da separada");
+    let bundle = b.packed().await;
+    b.round().await;
+    c.round().await;
+    assert_eq!((a.text().as_deref(), b.text().as_deref(), c.text().as_deref()), (Some("da principal"), Some("da separada"), Some("da principal")));
+    assert_eq!(b.view().await["role"], "apart");
+    let (status, refused) = a.ask(Method::GET, "/api/main-machine/entries?machine=b&revision=", None).await;
+    assert_eq!((status, &refused["detail"]["code"]), (409, &json!("main_machine_apart")));
+    assert_eq!(refused["detail"]["params"]["choice"]["apart"], json!(["b"]), "quem pede aprende por aqui que ficou separada");
+    let deposit = json!({"machine": "b", "expected": {RULE: null}, "bundle": bundle});
+    assert_eq!(a.ask(Method::POST, "/api/main-machine/deposit", Some(deposit.clone())).await.1["detail"]["code"], "main_machine_apart");
+    assert_eq!(c.ask(Method::POST, "/api/main-machine/deposit", Some(deposit)).await.1["detail"]["code"], "main_machine_not_main");
+    assert_eq!(a.text().as_deref(), Some("da principal"));
+}
+
+#[tokio::test]
+async fn a_new_identifier_keeps_the_role_of_the_machine() {
+    let (a, b) = pair().await;
+    let rename = |to: &str| Some(json!({"identificador": to}));
+    // O anúncio do nome aos pares é outra história: aqui só a escolha.
+    a.knows(&[]);
+    assert_eq!(a.ask(Method::PUT, "/api/peers/identificador", rename("nova")).await.0, 200);
+    assert_eq!(a.view().await["role"], "main");
+    a.knows(&[("b", b.address)]);
+    relay(&a.st).await;
+    b.knows(&[("nova", a.address)]);
+    a.edit("1");
+    b.round().await;
+    assert_eq!(b.text().as_deref(), Some("1"));
+    a.choose("nova", &["b"]).await;
+    b.knows(&[]);
+    assert_eq!(b.ask(Method::PUT, "/api/peers/identificador", rename("outra")).await.0, 200);
+    let view = b.view().await;
+    assert_eq!((&view["role"], &view["choice"]["apart"]), (&json!("apart"), &json!(["outra"])));
+}
+
+#[tokio::test]
+async fn a_main_machine_without_the_route_asks_for_an_update() {
+    let b = Machine::new("b").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let old = axum::Router::new()
+        .fallback(|| async { (axum::http::StatusCode::NOT_FOUND, [("content-type", "application/json")], r#"{"detail":"Not Found"}"#) });
+    let _old = Running(tokio::spawn(async move { axum::serve(listener, old).await.unwrap() }));
+    b.knows(&[("a", address)]);
+    b.choose("a", &[]).await;
+    b.edit("1");
+    b.round().await;
+    let view = b.view().await;
+    assert_eq!((&view["error"], &view["steps"]["rules"]), (&json!("main_machine_outdated"), &json!("waiting")));
+    b.knows(&[]);
+    b.round().await;
+    let view = b.view().await;
+    assert_eq!((&view["error"], &view["main_known"]), (&json!("main_machine_not_linked"), &json!(false)));
+}
+
+#[tokio::test]
+async fn only_the_owner_touches_the_main_machine() {
+    let a = Machine::new("a").await;
+    let paths = [
+        (Method::GET, "/api/main-machine"),
+        (Method::PUT, "/api/main-machine"),
+        (Method::GET, "/api/main-machine/entries"),
+        (Method::POST, "/api/main-machine/deposit"),
+        (Method::POST, "/api/main-machine/wake"),
+        (Method::POST, "/api/main-machine/conflicts/seen"),
+    ];
+    for (method, path) in paths {
+        let request = reqwest::Client::new().request(method, format!("http://{}{path}", a.address)).json(&json!({"main": "a"}));
+        assert_eq!(request.send().await.unwrap().status(), 401, "{path}");
+    }
+    assert_eq!(a.view().await["choice"], Value::Null);
+    let (status, refused) = a.ask(Method::PUT, "/api/main-machine", Some(json!({"main": " "}))).await;
+    assert_eq!((status, &refused["detail"]["code"]), (422, &json!("main_machine_invalid")));
+}
+
+/// Com os ciclos de verdade: a principal acorda a outra, que traz sem esperar a volta.
+#[tokio::test]
+async fn the_main_machine_wakes_the_other_when_something_changes() {
+    let (a, b) = pair().await;
+    let mut changes = b.st.main_machine.changes();
+    let _running = [&a, &b].map(|machine| Running(spawn(machine.st.clone())));
+    for text in ["1", "2"] {
+        a.edit(text);
+        a.st.main_machine.wake();
+        tokio::time::timeout(LIMIT, async {
+            while b.text().as_deref() != Some(text) {
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("a mudança não chegou");
+    }
+}

@@ -1,7 +1,7 @@
 //! A aplicação pertence à tarefa do servidor, mesmo após desconexão do cliente.
 use super::{
     apply::Apply,
-    bundle::{Bundle, Error},
+    bundle::{Bundle, Error, Expected, Outcome},
     http,
 };
 use crate::{
@@ -15,9 +15,12 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use std::{convert::Infallible, net::SocketAddr, sync::Arc};
+use std::{collections::BTreeMap, convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
 
 static APPLYING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Menos que o prazo de quem espera a resposta em outra máquina.
+const PATIENCE: Duration = Duration::from_secs(10);
+pub(crate) const BUSY: &str = "config_sync_busy";
 
 #[cfg(test)]
 #[path = "apply_http_tests.rs"]
@@ -25,10 +28,14 @@ mod tests;
 
 fn busy() -> Error {
     Error::new(
-        "config_sync_busy",
+        BUSY,
         "outra aplicação está em andamento nesta máquina",
         json!({}),
     )
+}
+
+fn interrupted() -> Error {
+    Error::new("config_sync_failed", "falha ao aplicar a configuração", json!({}))
 }
 
 pub async fn handle(
@@ -108,14 +115,7 @@ async fn handle_inner(state: Arc<AppState>, peer: SocketAddr, request: Request) 
     if !stream {
         let task = tokio::spawn(async move { work(state, bundle, chosen, None, guard).await });
         return match task.await.unwrap_or_else(|_| {
-            Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Error::new(
-                    "config_sync_failed",
-                    "falha ao aplicar a configuração",
-                    json!({}),
-                ),
-            ))
+            Err((StatusCode::INTERNAL_SERVER_ERROR, interrupted()))
         }) {
             Ok(result) => json_response(StatusCode::OK, result),
             Err((status, error)) => http::failure(status, error),
@@ -175,6 +175,59 @@ impl Drop for FinalEvent {
     }
 }
 
+/// Aplica só as entradas de `expected`, na mesma vez da cópia manual. Devolve o que cada uma deu e a pasta do backup.
+pub(crate) async fn apply_entries(
+    state: Arc<AppState>,
+    bundle: Bundle,
+    expected: Expected,
+) -> Result<(BTreeMap<String, Outcome>, String), Error> {
+    let Ok(guard) = tokio::time::timeout(PATIENCE, APPLYING.lock()).await else { return Err(busy()) };
+    // Numa tarefa do servidor: quem pediu pode cair no meio da gravação.
+    let task = tokio::spawn(async move {
+        let _guard = guard;
+        let owner = state.clone();
+        let apply = tokio::task::spawn_blocking(move || prepare(&owner, bundle, None)).await.map_err(|_| interrupted())?;
+        let backups = apply.backups.to_string_lossy().into_owned();
+        let apply = super::apply_run::run_entries(apply, expected).await?;
+        // O mesmo que `POST /api/config` faz: o plugin do Claude só lê o ajuste do que foi publicado.
+        if matches!(apply.outcomes.get("hangar_prefs/claude_function_hooks"), Some(Outcome::Applied { .. })) {
+            tokio::spawn(super::state::publish_plugin(state));
+        }
+        Ok::<_, Error>((apply.outcomes, backups))
+    });
+    task.await.unwrap_or_else(|_| Err(interrupted()))
+}
+
+fn prepare(
+    state: &Arc<AppState>,
+    bundle: Bundle,
+    progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+) -> Apply {
+    let mut context = http::full_context(state);
+    context.progress = progress;
+    let stamp = format!(
+        "{}-{}",
+        chrono::Local::now().format("%Y%m%d-%H%M%S"),
+        crate::mods::state::random_hex(3)
+    );
+    let backups = std::path::Path::new(&context.roots.home)
+        .join(".hangar/config-sync/backups")
+        .join(stamp);
+    Apply {
+        context,
+        bundle,
+        backups,
+        programs: programs(&state.accounts.env),
+        report: Default::default(),
+        expected: None,
+        outcomes: Default::default(),
+        services: super::apply::Services {
+            accounts: state.accounts.clone(),
+            runtime_config: super::runtime::RuntimeConfig::from_state(state),
+        },
+    }
+}
+
 async fn work(
     state: Arc<AppState>,
     bundle: Bundle,
@@ -182,33 +235,10 @@ async fn work(
     progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     _guard: tokio::sync::MutexGuard<'static, ()>,
 ) -> Result<Value, (StatusCode, Error)> {
-    let mut context = http::full_context(&state);
-    context.progress = progress;
-    let stamp = format!(
-        "{}-{}",
-        chrono::Local::now().format("%Y%m%d-%H%M%S"),
-        crate::mods::state::random_hex(3)
-    );
-    let programs = programs(&state.accounts.env);
-    let backups = std::path::Path::new(&context.roots.home)
-        .join(".hangar/config-sync/backups")
-        .join(stamp);
-    let apply = Apply {
-        context,
-        bundle,
-        backups,
-        programs,
-        report: Default::default(),
-        expected: None,
-        outcomes: Default::default(),
-        services: super::apply::Services {
-            accounts: state.accounts.clone(),
-            runtime_config: super::runtime::RuntimeConfig::from_state(&state),
-        },
-    };
-    let mut result = super::apply_run::run_items(apply, &chosen)
-        .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = super::apply_run::run_items(prepare(&state, bundle, progress), &chosen).await;
+    // A cópia manual também muda o que viaja sozinho; na falha, parte pode ter sido gravada.
+    state.main_machine.wake();
+    let mut result = result.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let codex_enabled = result
         .services.runtime_config
         .as_ref()

@@ -214,30 +214,30 @@ Status: ready-for-agent
 - Modify: `crates/hangar-server/src/{lib.rs,routes.rs,owned_routes.rs,machine_peers/mod.rs}`, `crates/hangar-server/src/config_sync/apply_http.rs`,
   `crates/hangar-telemetry/src/events/catalog.rs`
 
-- [ ] **Step 1: Retrato barato** — `snapshot.rs` guarda os hashes dos itens automáticos e refaz só o item cujo arquivo mudou
+- [x] **Step 1: Retrato barato** — `snapshot.rs` guarda os hashes dos itens automáticos e refaz só o item cujo arquivo mudou
   (tamanho e data de cada arquivo). Gravação pelas rotas do Hangar acorda o ciclo na hora; edição feita fora aparece na volta de 60 s.
-- [ ] **Step 2: Aplicar sem HTTP** — extrair de `apply_http.rs` uma função `apply(state, bundle, items)` com a mesma trava `APPLYING`; a rota passa a chamá-la.
-- [ ] **Step 3: Rotas** — `GET /api/main-machine` (escolha, papel, por etapa `settings`/`keys`/`rules` o estado
+- [x] **Step 2: Aplicar sem HTTP** — extrair de `apply_http.rs` uma função `apply(state, bundle, items)` com a mesma trava `APPLYING`; a rota passa a chamá-la.
+- [x] **Step 3: Rotas** — `GET /api/main-machine` (escolha, papel, por etapa `settings`/`keys`/`rules` o estado
   `waiting|sending|done|failed`, última vez em dia, conflitos, código do erro, diferenças); `PUT /api/main-machine`
   (`{main, apart, known}` do dono ou `{main, apart, version}` de outra máquina); `POST /api/main-machine/conflicts/seen` ("Entendi");
   `GET /api/main-machine/entries?revision=` (`store_id`, `counter`, escolha, versão do app, hashes e liberadas; `{same: true}` com 200 se igual, porque o
   `PeerClient` trata 304 como recusa); `POST /api/main-machine/deposit`
   (pacote só com itens automáticos e o hash esperado de cada entrada; responde o resultado por entrada); `POST /api/main-machine/wake`.
-- [ ] **Step 4: Ciclo** — uma tarefa por servidor. Toda máquina repassa a escolha a todas. A principal acorda as outras quando a revisão muda. As
+- [x] **Step 4: Ciclo** — uma tarefa por servidor. Toda máquina repassa a escolha a todas. A principal acorda as outras quando a revisão muda. As
   que seguem: lê as entradas, decide pelo crate, traz por `GET /api/config-sync/bundle`, manda por `deposit`, grava a base.
   Chave e os serviços vinculados a ela vão no mesmo pacote.
   Todo item pedido leva a lista dele em `keys` (item sem lista vai inteiro), em lotes que caibam na URL. Itens automáticos só por
   `send_secret`. `worktrees` e `placement` vindos de versão mais antiga que a da principal são recusados: ela apagaria campo que não
   conhece. Uma rodada por vez; a separada não roda.
-- [ ] **Step 5: Identificador** — `PUT /api/peers/identificador` na principal ou numa separada regrava a escolha com o nome novo e carimbo novo, e repassa.
+- [x] **Step 5: Identificador** — `PUT /api/peers/identificador` na principal ou numa separada regrava a escolha com o nome novo e carimbo novo, e repassa.
   Escolha que aponta para um identificador que nenhuma máquina usa vale como sem escolha. Teste com a troca.
-- [ ] **Step 6: Falhas** — principal fora do ar é estado normal (espera); a que nunca foi alcançada daqui é "não alcança a principal". Token recusado, versão antiga (404 sem código) e item com erro
+- [x] **Step 6: Falhas** — principal fora do ar é estado normal (espera); a que nunca foi alcançada daqui é "não alcança a principal". Token recusado, versão antiga (404 sem código) e item com erro
   têm código próprio no estado e um aviso no log por causa, sem repetir a cada volta.
-- [ ] **Step 7: Testes de integração** — dois e três servidores: mudar na principal chega; mudar na outra chega em todas; as duas
+- [x] **Step 7: Testes de integração** — dois e três servidores: mudar na principal chega; mudar na outra chega em todas; as duas
   mudam e a principal vence com backup; principal fora e volta; principal reinstalada com o mesmo id não apaga nada;
   arquivo ilegível não apaga nada; edição no meio da aplicação não se perde; máquina desligada na
   troca de principal acha a nova; backup velho restaurado na principal não reverte as outras; a separada não recebe nem manda.
-- [ ] **Step 8: Commit** — `feat(main-machine): keep settings, keys and rules equal through the main machine`.
+- [x] **Step 8: Commit** — `feat(main-machine): keep settings, keys and rules equal through the main machine`.
 
 ### Task 4: Diferenças: mostrar, sincronizar e deixar assim
 

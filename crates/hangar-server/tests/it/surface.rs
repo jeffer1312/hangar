@@ -55,6 +55,7 @@ mod login_guests;
 #[cfg(unix)]
 mod login_guests_usage;
 mod machine_peers;
+mod main_machine;
 mod mcp_integrations;
 mod mermaid_routes;
 #[cfg(windows)]

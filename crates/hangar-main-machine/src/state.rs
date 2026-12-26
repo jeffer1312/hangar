@@ -45,11 +45,15 @@ pub struct State {
     pub ignored: BTreeMap<Entry, Pair>,
     pub applied: BTreeMap<Entry, u64>,
     pub conflicts: BTreeMap<Entry, Conflict>,
+    /// A última vez, em milissegundos, em que tudo daqui estava acertado com a principal.
+    pub synced_at: i64,
     /// Preferências que a pessoa devolveu ao padrão nesta máquina.
     pub resets: BTreeSet<Entry>,
     /// Daqui para baixo, só de quem é a principal.
     pub store_id: String,
     pub counter: u64,
+    /// O resumo do que o `counter` de agora conta.
+    pub counted: String,
     pub released: BTreeMap<Entry, Release>,
 }
 
@@ -75,6 +79,14 @@ impl State {
         }
         self.released.clear();
         self.counter += 1;
+    }
+
+    /// `view` resume o que esta máquina oferece agora: o `counter` só anda quando ele muda, também depois de reiniciar.
+    pub fn count(&mut self, view: &str) {
+        if self.counted != view {
+            self.counted = view.to_owned();
+            self.counter += 1;
+        }
     }
 
     pub fn release(&mut self, entry: &str, hash: Option<String>) -> u64 {
@@ -113,6 +125,13 @@ pub fn update_state<T>(home: &Path, change: impl FnOnce(&mut State) -> T) -> io:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_counter_moves_only_when_what_it_counts_changes() {
+        let home = tempfile::tempdir().unwrap();
+        let count = |view: &str| update_state(home.path(), |state| (state.count(view), state.counter).1).unwrap();
+        assert_eq!(["um", "um", "dois", "dois", "um"].map(count), [1, 1, 2, 2, 3], "relido do disco a cada vez");
+    }
 
     #[test]
     fn an_unreadable_state_is_an_error_and_stays_as_it_was() {
