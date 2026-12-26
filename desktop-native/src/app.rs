@@ -7206,10 +7206,8 @@ impl Hangar {
                 }
             },
             // Um lugar só para o cartão do Computer Use: em toda pele a chamada é uma linha própria (`conversation::opens_card`).
-            (_, Some(Item::Tool(tool))) => match self.render_linked_group(&id, &[tool], cx) {
-                Some(group) => group,
-                None => match self.render_computer_run(tool, window, cx) { Some(card) => card, None => self.render_tool(tool, &id, cx) },
-            },
+            (_, Some(Item::Tool(tool))) => self.render_linked_group(&id, &[tool], cx).or_else(|| self.render_computer_run(tool, window, cx))
+                .unwrap_or_else(|| self.render_tool(tool, &id, cx)),
             (_, Some(Item::Orphan(result))) => self.render_orphan(result, &id, cx),
             (_, Some(Item::Group { tools, .. })) => self.render_group(&id, &tools, cx),
             (_, Some(Item::Agents { tools, .. })) => self.render_linked_group(&id, &tools, cx).unwrap_or_else(|| self.render_agent_group(&id, &tools, window, cx)),

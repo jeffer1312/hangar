@@ -1,4 +1,5 @@
 import type { EtapaFerramenta } from './api';
+import { formatCountdown } from './format';
 import type { ChatEvent } from './types';
 import { m } from './paraglide/messages';
 
@@ -34,7 +35,9 @@ export function computerStopReason(result: string, isError: boolean): string | n
   if (text.startsWith('parou:')) return firstLine(text.slice('parou:'.length));
   const act = parseObject(text);
   if (typeof act?.['decisao'] !== 'string' || act['decisao'] === 'agiu') return null;
-  return typeof act['motivo'] === 'string' ? firstLine(act['motivo']) : '';
+  const reason = typeof act['motivo'] === 'string' ? firstLine(act['motivo']) : '';
+  // Só a decisão foi pedida: a chamada fez o que devia.
+  return reason === 'decidido, sem agir' ? null : reason;
 }
 
 function parseObject(text: string): Record<string, unknown> | null {
@@ -44,8 +47,7 @@ function parseObject(text: string): Record<string, unknown> | null {
 
 /** `m:ss`, como o relógio do cartão. */
 export function computerClock(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  return formatCountdown(Math.max(0, Math.floor(seconds)));
 }
 
 type Verb = () => string;

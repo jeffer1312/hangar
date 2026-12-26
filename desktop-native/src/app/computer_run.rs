@@ -226,7 +226,8 @@ pub(super) struct Run {
 fn same_step(a: &ComputerStep, b: &ComputerStep) -> bool { (a.t, a.phase, a.action, &a.target) == (b.t, b.phase, b.action, &b.target) }
 
 impl Run {
-    fn wants(&self, stage: Stage) -> bool { if stage == Stage::Live { !self.plain } else { self.settled != Some(stage) } }
+    /// Resposta vazia não encerra a leitura de quem roda: à espera de permissão, o arquivo ainda não existe.
+    fn wants(&self, stage: Stage) -> bool { if stage == Stage::Live { !self.plain || self.steps.is_empty() } else { self.settled != Some(stage) } }
 
     /// Guarda a resposta chegada em `now` e devolve se a linha muda.
     fn receive(&mut self, steps: Vec<ComputerStep>, stage: Stage, now: f64) -> bool {
@@ -278,6 +279,13 @@ fn clock_key(row: &str) -> String { format!("run-clock-{row}") }
 fn spin_key(row: &str) -> String { format!("run-spin-{row}") }
 
 impl Hangar {
+    /// À espera de permissão ou resposta o turno segue aberto, e a chamada pode estar agindo ao lado da que pergunta.
+    fn turn_open(&self) -> bool { matches!(self.chat.state.state.as_str(), "working" | "awaiting_input") }
+
+    fn computer_running(&self, call: usize) -> bool {
+        self.running(call) || self.turn_open() && self.conversation.nothing_said_after(call)
+    }
+
     /// Se a chamada `tool` é do Computer Use e está como cartão, e não no desenho comum.
     pub(super) fn computer_run_card(&self, tool: Tool) -> bool {
         self.chat.events.get(tool.call).filter(|call| conversation::is_computer_call(call)).and_then(|call| call.tool_use_id.as_deref())
@@ -293,7 +301,7 @@ impl Hangar {
         let machine = input("alvo");
         let goal = Some(input("texto")).filter(|goal| !goal.is_empty()).unwrap_or_else(|| input("intencao"));
         let result = tool.result.map(|i| &self.chat.events[i]);
-        let stage = match result { Some(_) => Stage::Answered, None if self.running(tool.call) => Stage::Live, None => Stage::Cut };
+        let stage = match result { Some(_) => Stage::Answered, None if self.computer_running(tool.call) => Stage::Live, None => Stage::Cut };
         let reason = match result {
             Some(result) => stop_reason(result.result.as_deref().unwrap_or_default(), result.is_error == Some(true)),
             None => (stage == Stage::Cut).then(String::new),
@@ -404,7 +412,9 @@ impl Hangar {
     fn computer_run_due(&mut self, id: &str, row: &str, stage: Stage) -> Due {
         // O relógio e o giro só têm lugar gravado enquanto a linha é desenhada: rolou para fora ou trocou de conversa, acabou.
         let (clock, spin) = (clock_key(row), spin_key(row));
-        let in_view = stage != Stage::Live || self.panes.any_in_view(&[clock.as_str(), spin.as_str()]);
+        // Ainda sem etapa, a linha é a comum e não tem esses lugares: vale a conversa aberta com o turno por acabar.
+        let waiting = self.computer_runs.get(id).is_some_and(|run| run.steps.is_empty()) && self.turn_open() && self.row_ids.iter().any(|id| id == row);
+        let in_view = stage != Stage::Live || waiting || self.panes.any_in_view(&[clock.as_str(), spin.as_str()]);
         // Sem foco o relógio também para: ninguém olha.
         let hidden = !chrome::window_active() || self.page_open();
         let Some(run) = self.computer_runs.get_mut(id).filter(|run| run.watching == Some(stage)) else { return Due::Stop };
@@ -419,7 +429,7 @@ impl Hangar {
             Ok(steps) => {
                 run.fails = 0;
                 let changed = run.receive(steps, stage, app_secs());
-                (changed, stage == Stage::Live && !run.plain)
+                (changed, stage == Stage::Live && run.wants(stage))
             }
             Err(_) => {
                 run.fails = run.fails.saturating_add(1);
@@ -551,7 +561,7 @@ mod tests {
         run.receive(Vec::new(), Stage::Live, 0.);
         assert!(shows_card(Some(&run), false), "a primeira resposta vazia ainda é a conexão");
         run.receive(Vec::new(), Stage::Live, 2.);
-        assert!(!shows_card(Some(&run), false) && !run.wants(Stage::Live));
+        assert!(!shows_card(Some(&run), false) && run.wants(Stage::Live), "à espera de permissão o arquivo ainda não existe");
         assert!(run.wants(Stage::Answered), "acabou: confere mais uma vez");
         run.receive(vec![click(1., "Voltar")], Stage::Answered, 4.);
         assert!(shows_card(Some(&run), false) && !run.wants(Stage::Answered));

@@ -122,7 +122,9 @@ pub fn stop_reason(result: &str, is_error: bool) -> Option<String> {
     if let Some(reason) = text.strip_prefix("parou:") { return Some(first_line(reason)); }
     let act = serde_json::from_str::<serde_json::Value>(text).ok()?;
     if act.get("decisao")?.as_str()? == "agiu" { return None; }
-    Some(act.get("motivo").and_then(|m| m.as_str()).map(first_line).unwrap_or_default())
+    let reason = act.get("motivo").and_then(|m| m.as_str()).map(first_line).unwrap_or_default();
+    // Só a decisão foi pedida: a chamada fez o que devia.
+    (reason != "decidido, sem agir").then_some(reason)
 }
 
 #[cfg(test)]
@@ -185,6 +187,7 @@ mod tests {
         assert_eq!(stop_reason("parou: a janela fechou\n1. x", false).as_deref(), Some("a janela fechou"));
         assert_eq!(stop_reason(r#"{"result":"parou: tempo esgotado"}"#, false).as_deref(), Some("tempo esgotado"));
         assert_eq!(stop_reason(r#"{"decisao":"agiu","motivo":null}"#, false), None);
+        assert_eq!(stop_reason(r#"{"decisao":"parou","motivo":"decidido, sem agir"}"#, false), None);
         assert_eq!(stop_reason(r#"{"result":"{\"decisao\":\"parou\",\"motivo\":\"sem ação\"}"}"#, false).as_deref(), Some("sem ação"));
         assert_eq!(stop_reason("cancelado\npelo usuário", true).as_deref(), Some("cancelado"));
     }

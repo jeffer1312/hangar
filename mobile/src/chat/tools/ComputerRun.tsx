@@ -1,9 +1,7 @@
 import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState, Pressable, Text, View } from 'react-native';
 import { useIsFocused } from 'expo-router';
-import Animated, {
-  cancelAnimation, Easing, FadeIn, FadeInDown, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming,
-} from 'react-native-reanimated';
+import Animated, { Easing, FadeIn, FadeInDown, useAnimatedStyle, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   computerClock, computerGoal, computerStepIcon, computerStepText, computerStopReason, formatDuration, getToolProgress, hasComputerSteps,
@@ -15,6 +13,7 @@ import { withAlpha } from '../../features/config/colors';
 import { DisclosureChevron } from '../../ui/DisclosureChevron';
 import { Icon, type IconName } from '../../ui/Icon';
 import { useOnScreen } from '../../ui/onScreen';
+import { useLoop } from '../../ui/useLoop';
 import { useNow } from '../../ui/useNow';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 
@@ -34,14 +33,7 @@ function Clock({ since }: { since: number }) {
 
 function Spinner() {
   const { theme } = useUnistyles();
-  const still = useReducedMotion();
-  const paused = useContext(WorkingMarkPaused);
-  const turn = useSharedValue(0);
-  useEffect(() => {
-    if (still || paused) return;
-    turn.value = withRepeat(withTiming(turn.value + 360, { duration: 900, easing: Easing.linear }), -1, false);
-    return () => cancelAnimation(turn);
-  }, [still, paused, turn]);
+  const { value: turn } = useLoop(true, 900, { to: 360 });
   const spin = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value}deg` }] }));
   return <Animated.View style={[styles.spinner, { borderColor: theme.tokens.accent.dim, borderTopColor: theme.tokens.accent.base }, spin]} />;
 }

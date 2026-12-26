@@ -12,7 +12,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
 };
-use hangar_api::computer_use;
+use hangar_api::computer_use::{self, ComputerPhase};
 use serde_json::{Value, json};
 
 use crate::{
@@ -70,12 +70,20 @@ pub fn parse_steps(bytes: &[u8], now: f64) -> Vec<Value> {
         }
     }
     let last = lines.len().saturating_sub(1);
-    let steps: Vec<Option<Value>> = lines.into_iter().enumerate()
+    let mut acting: Option<String> = None;
+    let mut steps: Vec<Option<Value>> = lines.into_iter().enumerate()
         .filter_map(|(i, line)| {
             let Some((t, message)) = line.and_then(step_line) else { return Some(None) };
             let phase = computer_use::phase(&message);
-            if phase.is_some() && i != 0 && i != last { return None; }
             let action = computer_use::action(&message);
+            // Ação recusada volta igual depois de só reler a tela; a repetida de propósito passa antes por uma decisão.
+            if action.is_some() {
+                if acting.as_ref() == Some(&message) { return None; }
+                acting = Some(message.clone());
+            } else if phase != Some(ComputerPhase::Reading) {
+                acting = None;
+            }
+            if phase.is_some() && i != 0 && i != last { return None; }
             let mut item = json!({"t": t, "message": message.chars().take(MESSAGE_CHARS).collect::<String>()});
             if phase.is_some() || action.is_some() {
                 let (action, target) = action.unzip();
@@ -89,7 +97,12 @@ pub fn parse_steps(bytes: &[u8], now: f64) -> Vec<Value> {
         })
         .collect();
     let skip = steps.len().saturating_sub(STEPS_KEPT);
-    steps.into_iter().skip(skip).flatten().collect()
+    // O relógio dos apps conta da primeira linha: ela fica mesmo quando as etapas passam do teto.
+    let start = match steps.first_mut() {
+        Some(first) if skip > 0 && first.as_ref().is_some_and(|step| step.get("phase").is_some()) => first.take(),
+        _ => None,
+    };
+    start.into_iter().chain(steps.into_iter().skip(skip).flatten()).collect()
 }
 
 fn step_line(line: &str) -> Option<(Value, String)> {
@@ -117,7 +130,7 @@ async fn serve_tool_progress(st: &AppState, name: &str, id: &str, headers: &Head
     }
     let file = st.hangar_dir.join("tool-progress").join(format!("{id}.jsonl"));
     match tokio::fs::read(&file).await {
-        Ok(bytes) => json_response(StatusCode::OK, Value::Array(parse_steps(&bytes, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())))),
+        Ok(bytes) => json_response(StatusCode::OK, Value::Array(parse_steps(&bytes, hangar_core::clock::wall_now()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => json_response(StatusCode::OK, json!([])),
         Err(_) => route_failed(st, headers, "rust.tool_progress_failed", name, "tool_progress_io", "as etapas da ferramenta não puderam ser lidas"),
     }

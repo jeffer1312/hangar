@@ -1,7 +1,5 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, View, useWindowDimensions } from 'react-native';
-import { useIsFocused } from 'expo-router';
-import { useReducedMotion } from 'react-native-reanimated';
+import { useMemo } from 'react';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { EtapaFerramenta } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -10,6 +8,7 @@ import { UserBubble } from '../../chat/UserBubble';
 import { superficie } from '../../theme/superficie';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useScriptStep } from './scriptStep';
+import { useStage } from './useStage';
 
 // Roteiro do `computer-steps`: as etapas entram uma a uma e, no fim, o cartão se recolhe numa linha.
 const CYCLE = 6.4;
@@ -32,22 +31,7 @@ const LINES: readonly { at: number; t: number; phase?: string; action?: string; 
 const STEPS = [...LINES.map((line) => line.at).filter((at) => at > 0), DONE];
 
 export function ComputerStepsAnimation({ width }: { width: number }) {
-  const reduced = useReducedMotion();
-  const paused = useContext(WorkingMarkPaused);
-  const focused = useIsFocused();
-  const stage = useRef<View>(null);
-  const window = useWindowDimensions();
-  const [visible, setVisible] = useState(false);
-  const [active, setActive] = useState(AppState.currentState === 'active');
-  useEffect(() => { const sub = AppState.addEventListener('change', (state) => setActive(state === 'active')); return () => sub.remove(); }, []);
-  useEffect(() => {
-    if (reduced || !focused || !active || paused) return;
-    const check = () => stage.current?.measureInWindow((_x, y, _w, height) => setVisible(height > 0 && y < window.height && y + height > 0));
-    check();
-    const timer = setInterval(check, 500);
-    return () => clearInterval(timer);
-  }, [reduced, focused, active, paused, window.height]);
-  const still = reduced || paused || !active || !focused || !visible;
+  const { stage, still } = useStage();
   const t = useScriptStep(STEPS, CYCLE, STILL, still);
   const done = t >= DONE;
   const shown = LINES.filter((line) => t >= line.at).length;

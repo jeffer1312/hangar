@@ -28,6 +28,7 @@ describe('Computer Use na conversa', () => {
     expect(computerStopReason(JSON.stringify({ result: 'parou: tempo esgotado' }), false)).toBe('tempo esgotado');
     expect(computerStopReason(JSON.stringify({ result: JSON.stringify({ decisao: 'parou', motivo: 'sem ação' }) }), false)).toBe('sem ação');
     expect(computerStopReason(JSON.stringify({ decisao: 'agiu', motivo: null }), false)).toBeNull();
+    expect(computerStopReason(JSON.stringify({ decisao: 'parou', motivo: 'decidido, sem agir' }), false)).toBeNull();
     expect(computerStopReason('cancelado\npelo usuário', true)).toBe('cancelado');
   });
 
