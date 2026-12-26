@@ -1,4 +1,5 @@
 //! A leitura dos subagentes no disco, um leitor por layout, sem o estado do servidor.
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -576,9 +577,34 @@ struct ClaudeDetail {
     live_names: bool,
 }
 
+thread_local! { static PEER_ASKED: Cell<bool> = const { Cell::new(false) } }
+
+/// No lugar de quem troca o pid pelo nome vivo: só anota que o leitor precisou do nome. O evento sem ele não é mostrado.
+fn note_peer(_pid: i64) -> Option<String> {
+    PEER_ASKED.set(true);
+    None
+}
+
 impl ClaudeDetail {
     fn new(capacity: usize) -> Self {
-        Self { cursor: Cursor::default(), parser: LineParser::new(Provider::Claude), events: VecDeque::new(), capacity, live_names: false }
+        let parser = LineParser::new(Provider::Claude).with_peer_resolver(note_peer);
+        Self { cursor: Cursor::default(), parser, events: VecDeque::new(), capacity, live_names: false }
+    }
+
+    /// Lê o que o arquivo cresceu e devolve o que ainda não terminou em `\n`.
+    fn grow(&mut self, f: &Path) -> std::io::Result<Vec<u8>> {
+        let (mut reader, restarted) = self.cursor.open(f)?;
+        if restarted { *self = Self { cursor: std::mem::take(&mut self.cursor), ..Self::new(self.capacity) }; }
+        let mut line = Vec::new();
+        while let Some(at) = self.cursor.next_line(&mut reader, &mut line)? {
+            for mut ev in self.parser.feed(&line, at) {
+                crate::transcript::finish(&mut ev);
+                if self.events.len() == self.capacity { self.events.pop_front(); }
+                self.events.push_back(clip_for_wire(ev));
+            }
+            self.live_names |= PEER_ASKED.take();
+        }
+        Ok(line)
     }
 }
 
@@ -606,33 +632,13 @@ fn claude_events(f: &Path, limit: usize) -> Option<Vec<ChatEvent>> {
     let mut detail = detail.lock().unwrap_or_else(PoisonError::into_inner);
     // Página maior que a guardada: os eventos mais antigos já saíram.
     if limit > detail.capacity { *detail = ClaudeDetail::new(limit); }
-    let ClaudeDetail { cursor, parser, events, capacity, live_names } = &mut *detail;
-    let (mut reader, restarted) = cursor.open(f).map_err(|e| unread(f, &e)).ok()?;
-    if restarted {
-        *parser = LineParser::new(Provider::Claude);
-        events.clear();
-        *live_names = false;
-    }
-    let mut line = Vec::new();
-    while let Some(at) = cursor.next_line(&mut reader, &mut line).map_err(|e| unread(f, &e)).ok()? {
-        *live_names |= names_a_live_session(&line);
-        for mut ev in parser.feed(&line, at) {
-            crate::transcript::finish(&mut ev);
-            if events.len() == *capacity { events.pop_front(); }
-            events.push_back(clip_for_wire(ev));
-        }
-    }
+    let line = detail.grow(f).map_err(|e| unread(f, &e)).ok()?;
     // Linha completa ainda sem `\n` aparece, e o leitor guardado não tem como desfazê-la depois.
-    if *live_names || matches!(decode_line(&line), Some(Value::Object(_))) {
+    if detail.live_names || matches!(decode_line(&line), Some(Value::Object(_))) {
         drop(detail);
         return whole();
     }
-    Some(events.iter().skip(events.len().saturating_sub(limit)).cloned().collect())
-}
-
-/// Linha de recado entre sessões, onde o leitor troca o pid pelo nome que a sessão tem agora.
-fn names_a_live_session(line: &[u8]) -> bool {
-    [&b"\"verifiedPeerPid\""[..], b"<cross-session-message"].iter().any(|mark| memchr::memmem::find(line, mark).is_some())
+    Some(detail.events.iter().skip(detail.events.len().saturating_sub(limit)).cloned().collect())
 }
 
 // ── Kimi ──────────────────────────────────────────────────────────────────────
@@ -1360,6 +1366,8 @@ mod tests {
             "message": {"id": format!("m{at}"), "role": "assistant", "model": "claude-x", "stop_reason": stop, "content": [block]}})
     }
 
+    const PEER_MESSAGE: &str = "<cross-session-message from=\"uds:/tmp/s/7.sock\" from-name=\"outra\">oi</cross-session-message>";
+
     /// Cada linha muda algo que o acumulado guarda; a repetida é a que o `--resume` regrava.
     fn conversation() -> Vec<Value> {
         let tool = |at, name: &str, input: Value| answer(at, "tool_use", json!({"type": "tool_use", "id": format!("t{at}"), "name": name, "input": input}));
@@ -1380,6 +1388,9 @@ mod tests {
             json!("linha que não é objeto"),
             user(10, json!([{"type": "text", "text": "[Request interrupted by user]"}])),
             tool(11, "Read", json!({"file_path": "/a"})),
+            // Ferramenta que cita um recado de outra sessão não é recado.
+            result(11, "t11", PEER_MESSAGE),
+            result(11, "t11", r#"{"origin":{"kind":"peer","body":"oi","verifiedPeerPid":7}}"#),
             undated,
         ]
     }
@@ -1400,6 +1411,26 @@ mod tests {
         let last = shown(&parent);
         assert_eq!(last[0][0]["toolCalls"], 4);
         assert!(last[1]["events"].as_array().unwrap().iter().any(|ev| ev["tool_use_id"] == "t7" && ev["result"] == "42"), "{last}");
+        let mut detail = ClaudeDetail::new(200);
+        detail.grow(&agent).unwrap();
+        assert!(!detail.live_names, "marca só citada não faz reler o arquivo");
+    }
+
+    #[test]
+    fn a_message_from_another_session_asks_for_its_live_name() {
+        let mut from_pid = user(20, json!("oi"));
+        from_pid["origin"] = json!({"kind": "peer", "body": "oi", "verifiedPeerPid": 7});
+        let queued = json!({"type": "queue-operation", "operation": "remove", "timestamp": "2026-12-26T10:00:21.000Z", "content": PEER_MESSAGE});
+        let blocked = json!({"type": "system", "timestamp": "2026-12-26T10:00:22.000Z",
+            "content": format!("UserPromptSubmit operation blocked by hook: x\n\nOriginal prompt: {PEER_MESSAGE}")});
+        for line in [from_pid, queued, blocked] {
+            let dir = tempfile::tempdir().unwrap();
+            let (_, agent) = place(dir.path());
+            append(&agent, format!("{}\n{line}\n", user(1, json!("faz"))).as_bytes());
+            let mut detail = ClaudeDetail::new(200);
+            detail.grow(&agent).unwrap();
+            assert!(detail.live_names, "{line}");
+        }
     }
 
     #[test]
