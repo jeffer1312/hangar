@@ -415,12 +415,13 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
 
 No diário de uso, 1.790 conexões SSE do iOS tinham mínimo de 508 ms e mediana de cerca de 535 ms, em toda rota; o desktop
 abria a conversa em 66 ms de mediana. O `react-native-sse` 1.2.1 espera `timeoutBeforeConnection` (500 ms por padrão) antes da
-primeira conexão, e o app não passava a opção. Conversa, lista, Status e toda reconexão pagavam a espera.
+primeira conexão, e o app não passava a opção. Conversa, lista, Status e toda reconexão que cria uma conexão nova pagavam a espera.
 
 Com zero a lib ainda abre por `setTimeout`, depois do tick em que os ouvintes são registrados, e `close()` cancela o timer.
 
 Medido em Node, com o `createEventSource` do app e a lib real sobre um `XMLHttpRequest` mínimo e um servidor SSE local; antes e
-depois alternados, 21 rodadas, mediana. Latência é o atraso do servidor até responder.
+depois alternados: mediana de 21 rodadas nos cenários de abrir e de cair, uma execução nos de troca e de servidor fora. Latência é
+o atraso do servidor até responder.
 
 | Cenário | Antes | Depois |
 |---|---|---|
@@ -436,7 +437,7 @@ Os eventos recebidos foram idênticos nos cenários de abrir, cair e servidor qu
 
 - **O atraso não freava a troca de conversas.** A tela solta só fecha o SSE 1 s depois (`releaseGraceMs` em `chat.ts`), mais que os
   500 ms: as 10 conexões já abriam. O que muda é que elas convivem por mais tempo.
-- **Custo aceito, só no extremo.** Com teto simulado de 6 conexões por servidor, 10 trocas em 1 s atrasaram o histórico da última
+- **Custo aceito, só no extremo.** Com teto simulado de 6 conexões por servidor (mediana de 7 rodadas), 10 trocas em 1 s atrasaram o histórico da última
   de 51 para 398 ms, com o primeiro evento igual (650 e 649 ms); com teto de 4, o histórico foi de 348 para 449 ms e o primeiro
   evento, de 900 para 850 ms. Com 4 trocas em 2 s, ou 3 em 1 s, o histórico não mudou e o primeiro evento caiu de 602 para 104 ms.
 - **Não medido no aparelho.** Os números são do transporte em Node; o ganho no iPhone sai do diário depois da OTA.
