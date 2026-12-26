@@ -67,7 +67,9 @@ function TabletTextScaleSync() {
 export default function Layout() {
   const router = useRouter();
   const segments = useSegments();
-  const withoutServer = segments[0] === 'login' || segments[0] === 'connect' || segments[0] === 'convite' || segments[0] === 'importar';
+  // Instalar e Ajuda abrem também no meio do cadastro, antes de existir máquina.
+  const withoutServer = segments[0] === 'login' || segments[0] === 'connect' || segments[0] === 'convite' || segments[0] === 'importar'
+    || segments[0] === 'install' || segments[0] === 'help';
   const pathname = usePathname();
   const params = useGlobalSearchParams<{ server?: string | string[]; name?: string | string[] }>();
   const tablet = useTabletLandscape();
@@ -300,7 +302,6 @@ export default function Layout() {
           <Stack.Screen name="config" options={{ headerShown: false }} />
           <Stack.Screen name="costs" options={{ presentation: 'card', headerShown: false }} />
           <Stack.Screen name="stats" options={{ presentation: 'card', headerShown: false }} />
-          {/* A borda esquerda do chat é o voltar do iOS; a gaveta abre mais para dentro (SessionsDrawer `edgeStart`). */}
           <Stack.Screen name="s/[server]/[name]/index" options={tablet ? { animation: 'none' } : {}} />
           {/* Página inteira, como a do T3: voltar pelo cabeçalho e pelo gesto. */}
           <Stack.Screen name="s/[server]/[name]/page" options={{ headerShown: false }} />

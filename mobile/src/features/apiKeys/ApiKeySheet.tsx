@@ -19,13 +19,17 @@ import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ALL_PROVIDERS, defaultNameForProvider, featureLabel, providerLabel } from './labels';
 
-const errMsg = (e: unknown) => (e instanceof Error && e.message ? e.message : m.erro_desconhecido());
+const errMsg = (e: unknown, provider: ApiKeyProvider) => {
+  if ((e as { code?: string } | null)?.code === 'api_key_rejected') return m.api_keys_rejected({ provider: providerLabel(provider) });
+  return e instanceof Error && e.message ? e.message : m.erro_desconhecido();
+};
 
 export function ApiKeySheet({
   server,
   entry,
   existing,
   bindFeature,
+  providers,
   onClose,
   onChanged,
 }: {
@@ -33,10 +37,12 @@ export function ApiKeySheet({
   entry: ApiKeyEntry | null;
   existing: ApiKeyEntry[];
   bindFeature?: ApiKeyFeature;
+  /** Os que o servidor aceita para o recurso: o mais antigo não conhece os novos. */
+  providers?: ApiKeyProvider[];
   onClose: () => void;
   onChanged: (snapshot: ApiKeysSnapshot) => void;
 }) {
-  const allowed = bindFeature ? API_KEY_FEATURE_PROVIDERS[bindFeature] : ALL_PROVIDERS;
+  const allowed = providers?.length ? providers : bindFeature ? API_KEY_FEATURE_PROVIDERS[bindFeature] : ALL_PROVIDERS;
   const [provider, setProvider] = useState<ApiKeyProvider>(entry?.provider ?? allowed[0]);
   const [name, setName] = useState(entry?.name ?? '');
   const [baseUrl, setBaseUrl] = useState(entry?.base_url ?? '');
@@ -65,7 +71,7 @@ export function ApiKeySheet({
       await work();
     } catch (e) {
       if (!alive.current) return;
-      setError(errMsg(e));
+      setError(errMsg(e, provider));
       haptic.error();
     } finally {
       if (alive.current) setBusy(false);

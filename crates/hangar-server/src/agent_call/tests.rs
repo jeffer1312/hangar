@@ -263,14 +263,9 @@ fn call_tmux_socket_is_per_server() {
 /// conexão e diz que não há sessão.
 #[cfg(unix)]
 fn fake_tmux(dir: &Path, port: u16) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let program = dir.join("tmux");
-    let staged = dir.join("tmux.tmp");
-    std::fs::write(&staged, format!("#!/bin/bash\nexec 3<>/dev/tcp/127.0.0.1/{port}\nprintf '%s\\0' \"$*\" >&3\nread -r -u 3\n\
-case \"$*\" in *has-session*) exit 1;; esac\n")).unwrap();
-    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // Renomeado depois de fechado: o exec de arquivo aberto para escrita dá ETXTBSY.
-    std::fs::rename(&staged, &program).unwrap();
+    crate::write_test_executable(&program, format!("#!/bin/bash\nexec 3<>/dev/tcp/127.0.0.1/{port}\nprintf '%s\\0' \"$*\" >&3\nread -r -u 3\n\
+case \"$*\" in *has-session*) exit 1;; esac\n"));
     program
 }
 

@@ -78,6 +78,7 @@ mod port_stop;
 mod port_tunnel;
 mod prewarm_routes;
 mod proxy;
+mod remote_browser;
 #[cfg(unix)]
 mod scope_retry;
 mod session_defaults;

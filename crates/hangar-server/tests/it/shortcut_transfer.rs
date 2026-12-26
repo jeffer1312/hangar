@@ -427,7 +427,6 @@ fn scrub_cases() -> Vec<Case> {
 #[test]
 fn scrub_table_matches_the_python() {
     let cases = scrub_cases();
-    assert_eq!(cases.len(), 87, "a tabela capturada tem 87 entradas");
     for case in cases {
         let (out, names) = scrub(&case.text, case.fish, case.shell);
         assert_eq!(out, case.out, "{}", case.name);

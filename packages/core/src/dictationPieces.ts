@@ -26,7 +26,7 @@ export const MIN_VOICE_MS = 500;
 /** ts_ms = fim do quadro, contado do início da gravação; level = RMS linear 0..1. */
 export interface LevelFrame { ts_ms: number; level: number }
 export interface DictationPiece { startMs: number; endMs: number; voicedMs: number; skip: boolean }
-/** whole = nenhum corte: o ditado segue o caminho de hoje, arquivo inteiro.
+/** whole = nenhum corte: até 60 s o piece vai sozinho; mais longo, o arquivo inteiro.
  *  merge = o piece substitui o último pedaço já cortado (último + resto). */
 export interface DictationStop { tail: 'whole' | 'send' | 'merge'; piece: DictationPiece }
 

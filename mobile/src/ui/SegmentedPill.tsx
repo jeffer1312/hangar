@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { haptic } from './haptics';
 import { EASE_OUT } from './motion';
 
-export interface Segment { id: string; label: string; selected: boolean; disabled?: boolean; hint?: string }
+export interface Segment { id: string; label: string; count?: number; selected: boolean; disabled?: boolean; hint?: string }
 
 // Faixa de 36: o toque completa os 44.
 const HIT = { top: 4, bottom: 4 };
@@ -31,11 +31,11 @@ export function SegmentedPill({ items, onPick, label, disabled = false, role = '
             if (role === 'radio') haptic.selection();
             onPick(it.id);
           }}
-          accessibilityRole={role} accessibilityLabel={it.label} accessibilityHint={it.hint}
+          accessibilityRole={role} accessibilityLabel={it.label} accessibilityHint={it.hint} accessibilityValue={it.count === undefined ? undefined : { text: String(it.count) }}
           accessibilityState={role === 'tab' ? { selected: it.selected, disabled: off } : { selected: it.selected, checked: it.selected, disabled: off }}
           style={[styles.segment, off && !it.selected && styles.off]}>
           <Text style={[styles.text, it.selected && { fontWeight: theme.base.weight.semibold, color: tone === 'accent' ? theme.ink.onAccent : theme.tokens.text.primary }]}
-            numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{it.label}</Text>
+            numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{it.label}{it.count === undefined ? null : ` ${it.count}`}</Text>
         </Pressable>;
       })}
     </View>

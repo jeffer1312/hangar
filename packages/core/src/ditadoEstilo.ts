@@ -31,13 +31,21 @@ export function dictationOrganizationOf(
   return campo.valor === 'none' || campo.valor === '' || campo.valor == null ? 'off' : 'unknown';
 }
 
+/** O maior teto que o servidor aceita, em minutos. */
+export const DICTATION_MAX_MINUTES = 30;
+/** O que o "+5 min" do último minuto acrescenta. */
+export const DICTATION_EXTRA_MINUTES = 5;
+
+/** Tempos oferecidos durante a gravação: menos os que a parariam na hora. */
+export const dictationLimitOptions = (elapsedMs: number): number[] => [5, 10, 15, 20, 30].filter((n) => n * 60_000 > elapsedMs);
+
 /** Teto da gravação do ditado (`dictation_max_minutes`, guardado no servidor): 0, vazio ou servidor
  *  anterior ao campo = 5 min; nunca acima de 30, o mesmo limite do servidor. */
 export function dictationCeilingMs(
   campos: Record<string, Pick<CampoConfig, 'valor'> | undefined> | undefined,
 ): number {
   const n = Number(campos?.dictation_max_minutes?.valor);
-  return (Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), 30) : 5) * 60_000;
+  return (Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), DICTATION_MAX_MINUTES) : 5) * 60_000;
 }
 
 /** O modo é da máquina da sessão: `s` nulo lê o servidor ativo. */

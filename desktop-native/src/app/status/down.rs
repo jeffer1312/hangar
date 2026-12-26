@@ -287,6 +287,18 @@ pub(super) fn local_server(home: &std::path::Path) -> (LocalServer, Option<Strin
     (server, issue)
 }
 
+/// Reinicia o servidor desta máquina pelo gerenciador de serviços; o erro já vem no texto da tela. Bloqueia por minutos.
+/// `port`: a da conexão do app. Diferente da do serviço, é um túnel ou outro servidor, e o reinício derrubaria o errado.
+pub(in crate::app) fn restart_local_server(port: Option<u16>) -> Result<(), String> {
+    let home = std::env::home_dir().ok_or_else(|| action_error_text("local_server_io", "HOME"))?;
+    let (server, issue) = local_server(&home);
+    if let Some(issue) = issue { return Err(action_error_text("port_doubtful", &issue)); }
+    if port != Some(server.port) {
+        return Err(fill(tr("status_down_error_other_port"), &[("port", &port.map_or_else(|| "?".to_owned(), |p| p.to_string())), ("service", &server.port.to_string())]));
+    }
+    server.restart().map_err(|e| action_error_text(e.code(), &e.detail()))
+}
+
 fn read(home: &std::path::Path) -> Probe {
     let (server, port_issue) = local_server(home);
     let state = server.probe();
@@ -907,7 +919,7 @@ mod tests {
         let codes = ["local_server_unsupported", "local_server_dev_mode", "local_server_not_installed", "local_server_service_unreadable",
             "update_locked", "local_server_running", "local_server_unknown_version", "local_server_no_binary", "local_server_holder_changed",
             "local_server_other_user", "local_server_terminate_refused", "local_server_port_still_held", "local_server_current_changed",
-            "local_server_version_mismatch", "local_server_command_failed", "local_server_io", "local_server_current_left_on"];
+            "local_server_version_mismatch", "local_server_command_failed", "local_server_io", "local_server_current_left_on", "local_server_restart_failed"];
         for code in codes {
             assert!(dicts.iter().all(|d| d.contains_key(&format!("native_status_down_error_{code}"))), "{code}");
         }

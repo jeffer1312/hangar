@@ -23,7 +23,7 @@
 
 use crate::{
     BackdropBlur, Bounds, MonochromeSprite, PaintSurface, PaintedPath, Point, PolychromeSprite, Quad,
-    ScaledPixels, Scene, Shadow, Size, SubpixelSprite, TransformationMatrix, Underline,
+    ScaledPixels, Scene, Shadow, SubpixelSprite, Underline,
 };
 use smallvec::SmallVec;
 
@@ -205,7 +205,7 @@ impl SceneDamage {
             &next.monochrome_sprites,
             5,
             |a, b| monochrome_sprites_equal(a, b) && (!strict || a.order == b.order),
-            |sprite| transformed_bounds(sprite.bounds, &sprite.transformation),
+            |sprite| sprite.transformation.transform_bounds(sprite.bounds),
             |sprite| sprite.order,
             &mut matched,
             &mut acc,
@@ -215,7 +215,7 @@ impl SceneDamage {
             &next.subpixel_sprites,
             6,
             |a, b| subpixel_sprites_equal(a, b) && (!strict || a.order == b.order),
-            |sprite| transformed_bounds(sprite.bounds, &sprite.transformation),
+            |sprite| sprite.transformation.transform_bounds(sprite.bounds),
             |sprite| sprite.order,
             &mut matched,
             &mut acc,
@@ -516,47 +516,12 @@ fn damage_reordered_pairs(mut matched: Vec<MatchedPair>, acc: &mut DamageRects) 
     }
 }
 
-/// Axis-aligned bounds of a sprite after its transformation, so rotated sprites
-/// damage their full painted extent.
-fn transformed_bounds(
-    bounds: Bounds<ScaledPixels>,
-    transform: &TransformationMatrix,
-) -> Bounds<ScaledPixels> {
-    let rotation_scale = transform.rotation_scale;
-    let translation = transform.translation;
-    let x0 = bounds.origin.x.0;
-    let y0 = bounds.origin.y.0;
-    let x1 = x0 + bounds.size.width.0;
-    let y1 = y0 + bounds.size.height.0;
-    let mut min = (f32::MAX, f32::MAX);
-    let mut max = (f32::MIN, f32::MIN);
-    for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-        // Matches the shader: transpose(rotation_scale) * position + translation.
-        let transformed_x = rotation_scale[0][0] * x + rotation_scale[1][0] * y + translation[0];
-        let transformed_y = rotation_scale[0][1] * x + rotation_scale[1][1] * y + translation[1];
-        min.0 = min.0.min(transformed_x);
-        min.1 = min.1.min(transformed_y);
-        max.0 = max.0.max(transformed_x);
-        max.1 = max.1.max(transformed_y);
-    }
-    Bounds {
-        origin: Point {
-            x: ScaledPixels(min.0),
-            y: ScaledPixels(min.1),
-        },
-        size: Size {
-            width: ScaledPixels(max.0 - min.0),
-            height: ScaledPixels(max.1 - min.1),
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        Background, ContentMask, Hsla, PaintSurface, PathBuilder, Primitive, Quad, Underline, point,
-        px, size,
+        Background, ContentMask, Hsla, PaintSurface, PathBuilder, Primitive, Quad, Size, Underline,
+        point, px, size,
     };
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {

@@ -127,7 +127,6 @@ it('estatísticas mostram seis respostas na ordem desktop e excluem grupos inter
   expect(cards[3].textContent).toContain(m.uso_resp_agente_custo_sub({ custo: 'US$ 4,00', n: '3' }));
   let index = -1; for (const label of labels) { const next = node.textContent!.indexOf(label); expect(next).toBeGreaterThan(index); index = next; }
   expect(cards[0].parentElement?.parentElement?.style.flexWrap).toBe('wrap');
-  expect(node.textContent).not.toContain(m.mobile_usage_most_loaded_plugin());
   net.usage.mockImplementation((_server: Server, period: string, filters: UsoFiltros) => Promise.resolve({ ...filters, applied: { period }, totals: zeroUso('totals'), by_skill: [zeroUso('empty')], by_agente: [zeroUso('empty')], by_tool: [zeroUso('empty')] }));
   await click(m.custos_atualizar());
   for (const label of labels) expect([...node.querySelectorAll('span')].find((span) => span.textContent === label)?.parentElement?.textContent).toBe(`${label}—`);
@@ -407,7 +406,6 @@ it('resumo distingue presença de cargas sem cartão extra e agente mostra token
   expect(card(m.uso_resp_plugin_skills()).textContent).toContain('heavy-plugin');
   expect(card(m.uso_resp_skill_usada()).textContent).toContain('loaded');
   expect(card(m.uso_resp_skill_usada()).textContent).toContain(m.uso_resp_grupo_vezes({ grupo: 'frequent', n: '60' }));
-  expect(node.textContent).not.toContain(m.mobile_usage_most_loaded_plugin());
   await click(m.uso_avancado()); await click(m.uso_aba_agentes());
   expect(node.textContent).toContain(`${m.uso_col_tok_chamada()}: 60`);
 });

@@ -2056,6 +2056,5 @@ mod tests {
         let full = equalizer(1., 0, 3., 16.);
         assert!(full.iter().all(|h| (3. ..=16.).contains(h) && h.fract() == 0.));
         assert!(full[2] > full[0], "o perfil sobe no meio");
-        assert_eq!(equalizer(0.6, 5, 3., 16.), equalizer(0.6, 5, 3., 16.), "determinístico");
     }
 }

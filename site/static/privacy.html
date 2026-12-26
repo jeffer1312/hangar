@@ -4,6 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hangar Privacy Policy</title>
+<meta name="description" content="How Hangar handles data: what stays on your machines, which services receive data and how to turn off the anonymous usage counts.">
+<link rel="canonical" href="https://hangar.dev.br/privacy">
+<link rel="alternate" hreflang="pt-BR" href="https://hangar.dev.br/privacidade">
+<link rel="alternate" hreflang="en" href="https://hangar.dev.br/privacy">
+<link rel="alternate" hreflang="x-default" href="https://hangar.dev.br/privacy">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Hangar">
+<meta property="og:url" content="https://hangar.dev.br/privacy">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="Hangar Privacy Policy">
+<meta property="og:description" content="How Hangar handles data: what stays on your machines, which services receive data and how to turn off the anonymous usage counts.">
+<meta property="og:image" content="https://hangar.dev.br/assets/media/og-card-en-v3.png">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.svg">
 <style>body{margin:0;background:#0A0B0C;color:#ECEBE6;font:17px/1.65 Geist,ui-sans-serif,system-ui,sans-serif}
 main{max-width:680px;margin:0 auto;padding:48px 16px 72px}
@@ -16,7 +29,7 @@ a{color:inherit}</style>
 <body>
 <main>
 <h1>Hangar Privacy Policy</h1>
-<p><small>Updated December 25, 2026 · <a href="/privacidade">Português</a></small></p>
+<p><small>Updated December 26, 2026 · <a href="/privacidade">Português</a></small></p>
 <p>Hangar is an app for controlling, from your phone, coding agents that run on your own servers. The developer does not receive your conversations or files. Developer services only come into the path in the cases described below: Hangar Connect, the anonymous usage counts and problem reports.</p>
 <h2>What stays on the device</h2>
 <p>Addresses and credentials of your servers, kept in the system's secure storage, and a device identifier created by the app.</p>
@@ -25,7 +38,8 @@ a{color:inherit}</style>
 <h2>AI services</h2>
 <p>Hangar is for talking to AI agents. What you send in a conversation (text, attachments, and dictation and voice audio) goes from the app to your server and, from there, to the AI service running that session: Anthropic (Claude), OpenAI (Codex, voice and transcription), Google (Gemini) or another provider you configured on your server, such as OpenRouter for transcription. This data is used only to produce the reply, transcription or voice you asked for. Before the first send, the app shows a notice with what goes and to whom, and only sends after you tap Continue. Each provider handles the data under its own policy, with protection equal to or greater than this policy. The Hangar developer does not receive or keep this content.</p>
 <h2>Hangar Connect (optional)</h2>
-<p>If you use Hangar Connect to sign in from any network, the app asks the developer's service where your machines are from the account name, and that service keeps your Connect account, the names of your machines and the devices you approved, and relays the connection through a tunnel. The connection stays encrypted all the way to your machine, which holds the certificate. Without Connect, the app talks straight to your server, over your LAN or your VPN.</p>
+<p>If you use Hangar Connect to sign in from any network, the app asks the developer's service where your machines are from the account name, and that service keeps your Connect account, its e-mail address, the names of your machines, the devices you approved, the last IP address of each and the sign-in log for 30 days, and relays the connection through a tunnel. The connection stays encrypted all the way to your machine, which holds the certificate. Without Connect, the app talks straight to your server, over your LAN or your VPN.</p>
+<p>The e-mail address is used to confirm the account, recover the password, tell you about changes to it and, only once per account, ask whether you managed to install Hangar on your computer, when the account was created on a phone and still has none. Resend delivers these messages. Deleting the account erases the address from the service database; backups and Resend's delivery log may keep it longer.</p>
 <h2>Anonymous usage counts</h2>
 <p>Anonymous usage counts come turned on: your server sends the developer usage and error counts, the preferences you chose, the machine state in ranges and the server warning and error log lines, cleaned by rules on the machine. The app shows a notice once with what goes and what never goes. To turn it off, use “Anonymous usage counts” in the machine settings: the server stops sending and sends a single anonymous note that you declined, with only kind, version, system and update channel. <code>HANGAR_TELEMETRY=0</code> or <code>DO_NOT_TRACK=1</code> in Hangar’s <code>.env</code> also turn it off, without that note. Turning it off does not delete what already arrived, which is kept for 400 days. Apart from Connect, the phone app does not talk to the developer: the counts leave from your server. Conversations, typed text, session names, accounts, machines and addresses never go. <a href="/en/telemetry">Full list of what is sent</a>.</p>
 <h2>Problem reports</h2>
