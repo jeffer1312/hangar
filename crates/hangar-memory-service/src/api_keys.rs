@@ -4,6 +4,7 @@
 
 pub mod check;
 pub mod routes;
+pub mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
