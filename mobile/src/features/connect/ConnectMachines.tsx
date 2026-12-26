@@ -25,6 +25,7 @@ import { TutorialLink } from '../tutorials/TutorialLink';
 import { LoginSubmit } from '../login/LoginFields';
 import { shareInstall } from '../demo/installLink';
 import { openDemo } from '../demo/openDemo';
+import { isDemoServer } from '../../net/demo';
 import { DemoButton, Step } from '../demo/parts';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
@@ -43,7 +44,7 @@ function confirm(title: string, body: string, label: string, onYes: () => void, 
 }
 
 /** Conta lida e sem computador: sem ele ninguém libera este celular, então a tela mostra como instalar. */
-const needsComputer = (s: ReturnType<typeof useConnect.getState>) => s.machines?.length === 0 && !s.machinesError && !s.deviceError
+const needsComputer = (s: ReturnType<typeof useConnect.getState>) => s.machines?.length === 0
   && (s.device?.status === 'pending' || s.device?.status === 'approved');
 
 export function ConnectMachines({ onDone }: { onDone: () => void }) {
@@ -57,7 +58,6 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
   const status = useConnect((s) => s.device?.status);
   // Pendente ou sem acesso, o serviço recusa o bilhete: entrar fica para depois da liberação.
   const blocked = status === 'pending' || status === 'revoked';
-  const noComputer = useConnect(needsComputer);
   const mounted = useRef(true);
   const refresh = () => {
     void useConnect.getState().refreshMachines();
@@ -86,6 +86,8 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
   const entered = () => { if (mounted.current) onDone(); };
   const waiting = machines?.filter((machine) => entries[machine.machine_id]?.phase === 'waiting') ?? [];
   const own = ownServers(servers);
+  // Computador que entrou pelo QR ou pelo endereço já tem o Hangar: só falta ligar o Connect nele.
+  const noComputer = useConnect(needsComputer) && own.every(isDemoServer);
   // Ligada, fora deste aparelho e sem pedido: vem marcada, e a pessoa tira a que não quer. Guardar só as desmarcadas
   // deixa marcada a máquina que liga depois.
   const [unpicked, setUnpicked] = useState<ReadonlySet<string>>(() => new Set());
@@ -238,6 +240,7 @@ function InstallFirst({ account }: { account: string }) {
   const c = useSettingsColors();
   const code = useInstallCode();
   const pending = useConnect((s) => s.device?.status === 'pending');
+  const deviceError = useConnect((s) => s.deviceError);
   const withoutServers = useServers((s) => s.servers.length === 0);
   return <>
     <View style={[styles.install, { borderColor: c.border }]}>
@@ -257,6 +260,7 @@ function InstallFirst({ account }: { account: string }) {
         <Text style={[styles.installText, styles.waitingText, { color: c.muted }]}>{m.connect_waiting_computer()}</Text>
       </View>
     </View>
+    <Notice text={deviceError} error />
     {withoutServers ? <DemoButton label={m.connect_demo_meanwhile()} onPress={() => openDemo(router)} /> : null}
     <DemoButton kind="link" label={m.demo_question()} onPress={() => router.push('/help' as never)} />
   </>;

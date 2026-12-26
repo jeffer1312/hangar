@@ -296,7 +296,7 @@ tailscale serve status         # mostra a URL exata
 - **iPhone:** [App Store](https://apps.apple.com/app/id6843352272).
 - **Android:** [Google Play](https://play.google.com/store/apps/details?id=br.dev.hangar). O .apk fora da loja continua no app do computador, em
   **Configurações › Instalar no celular**.
-- **Ainda sem o Hangar no computador:** toque em **Ver demonstração** na tela de entrada. É uma sessão de exemplo que roda no
+- **Ainda sem o Hangar no computador:** toque em **Experimentar a demonstração** na tela de entrada. É uma sessão de exemplo que roda no
   próprio celular, sem conta. A tela **Instalar no computador** traz o comando de cada sistema e manda o link para você.
 
 ## 4. Operar o chat

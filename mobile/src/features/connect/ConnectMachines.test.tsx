@@ -161,7 +161,7 @@ it('lista de máquinas com erro mostra "Tentar de novo", que relê a lista', asy
   machinesFail = false;
   await act(async () => retry!.click());
   await vi.waitFor(() => expect(button(m.mobile_machines_retry())).toBeUndefined());
-  expect(el.textContent).toContain(m.connect_install_missing());
+  expect(el.textContent).toContain(m.connect_machines_empty());
 });
 
 it('pendente mostra "Liberar este celular" com o código deste aparelho e não deixa pedir entrada', async () => {
@@ -189,6 +189,24 @@ describe('conta sem computador', () => {
     machinesFail = false;
     for (const fn of [mocks.push, mocks.replace, mocks.share]) fn.mockClear();
     mocks.vault.set('cp_connect_install_id_v1', 'a'.repeat(32));
+    for (const { id } of useServers.getState().servers) useServers.getState().remove(id);
+  });
+
+  it('com o computador já neste celular por outro caminho, fica a lista vazia', async () => {
+    useServers.getState().add({ baseUrl: 'http://pc.test:8765', token: 't', label: 'pc' });
+    await render();
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_machines_empty()));
+    expect(el.textContent).not.toContain(m.connect_install_missing());
+  });
+
+  it('a leitura que falha mostra o erro sem tirar os passos', async () => {
+    await render();
+    await shown();
+    machinesFail = true;
+    await act(async () => { await useConnect.getState().refreshMachines(); });
+    expect(button(m.mobile_machines_retry())).toBeTruthy();
+    expect(el.textContent).toContain(m.connect_install_missing());
+    expect(el.textContent).not.toContain(m.connect_release_waiting());
   });
 
   it('pendente mostra os passos e o código, não "Esperando liberação"', async () => {
@@ -226,11 +244,10 @@ describe('conta sem computador', () => {
   it('a demonstração só é oferecida a quem não tem servidor', async () => {
     await render();
     await shown();
-    expect(el.querySelector(`[aria-label="${m.connect_demo_meanwhile()}"]`)).toBeNull();
-    await act(async () => { for (const { id } of useServers.getState().servers) useServers.getState().remove(id); });
     await press(m.connect_demo_meanwhile());
     expect(hasDemo(useServers.getState().servers)).toBe(true);
     expect(mocks.replace).toHaveBeenCalledWith('/');
+    expect(el.querySelector(`[aria-label="${m.connect_demo_meanwhile()}"]`)).toBeNull();
   });
 
   it('o computador que entra na conta troca os passos pela lista, sem toque', async () => {
