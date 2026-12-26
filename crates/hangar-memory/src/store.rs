@@ -8,7 +8,7 @@ mod query;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -1507,11 +1507,11 @@ impl Store {
     /// Lista os IDs presentes como arquivos `.md` de conceito no working tree do bundle
     /// (na raiz e em subpastas OKF de 1 nível, como `decisions/`, `solutions/`, `notes/`, `sessions/`, `inbox/`).
     /// Link simbólico ou pasta com nome de nota também entra: quem lê diz que ela não serve.
-    pub(crate) fn active_ids(&self) -> Result<Vec<String>, Error> {
+    pub(crate) fn active_ids(&self) -> io::Result<Vec<String>> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         };
         let mut ids = Vec::new();
         for entry in entries {
@@ -1572,7 +1572,7 @@ impl Store {
         &self,
         override_note: Option<&Note>,
         exclude_id: Option<&str>,
-    ) -> Result<okf::RenderedIndexes, Error> {
+    ) -> io::Result<okf::RenderedIndexes> {
         let upsert = override_note.map(|n| vec![n.clone()]).unwrap_or_default();
         let remove = exclude_id.map(|id| vec![id.to_owned()]).unwrap_or_default();
         self.build_indexes_batch(&upsert, &remove)
@@ -1582,7 +1582,7 @@ impl Store {
         &self,
         upsert: &[Note],
         remove: &[String],
-    ) -> Result<okf::RenderedIndexes, Error> {
+    ) -> io::Result<okf::RenderedIndexes> {
         let skip: std::collections::HashSet<&str> = remove
             .iter()
             .map(String::as_str)
@@ -1629,14 +1629,14 @@ pub(crate) fn import_undone(store: &Store, id: &str, revision: u64) -> Result<bo
 pub(crate) fn current_revisions_snapshot(
     store: &Store,
 ) -> Result<std::collections::BTreeMap<String, u64>, Error> {
-    git::current_revisions_snapshot(&store.root)
+    Ok(git::current_revisions_snapshot(&store.root)?)
 }
 
 pub(crate) fn revisions(store: &Store, id: &str) -> Result<Vec<u64>, Error> {
-    git::revisions(&store.root, id)
+    Ok(git::revisions(&store.root, id)?)
 }
 
-pub(crate) fn private_directory(path: &Path) -> Result<(), Error> {
+pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
     reject_symlink(path)?;
     let mut options = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -1644,7 +1644,7 @@ pub(crate) fn private_directory(path: &Path) -> Result<(), Error> {
         use std::os::unix::fs::DirBuilderExt;
         options.mode(0o700);
     }
-    Ok(options.recursive(true).create(path)?)
+    options.recursive(true).create(path)
 }
 
 fn read_project_meta(root: &Path) -> (Option<String>, Option<String>) {
@@ -1711,12 +1711,12 @@ pub(crate) fn open_database(path: &Path, create: bool) -> Result<Connection, Err
     Ok(Connection::open_with_flags(path, flags)?)
 }
 
-pub(crate) fn reject_symlink(path: &Path) -> Result<(), Error> {
+pub(crate) fn reject_symlink(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_symlink() => Err(Error::Unavailable),
+        Ok(metadata) if metadata.is_symlink() => Err(io::Error::other("atalho no lugar de um arquivo da memória")),
         Ok(_) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
     }
 }
 

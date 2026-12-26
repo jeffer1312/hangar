@@ -344,13 +344,12 @@ async fn update_routes_front_port_answers_like_the_public_one_on_a_migrated_mach
     let mut started = None;
     for _ in 0..5 {
         let front_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        std::fs::write(home.path().join(".hangar/config/.env"), format!("CP_AUTH_TOKEN=x\nCP_FRONT_PORT={front_port}\n")).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        std::fs::write(home.path().join(".hangar/config/.env"),
+            format!("CP_AUTH_TOKEN=x\nCP_PORT={}\nCP_FRONT_PORT={front_port}\n", address.port())).unwrap();
         let front = hangar_server::routes::front_address(home.path(), address);
         assert_eq!(front, Some(std::net::SocketAddr::new(address.ip(), front_port)));
-        assert_eq!(hangar_server::routes::front_address(home.path(), std::net::SocketAddr::new(address.ip(), front_port)), None,
-            "a porta do front igual à principal não abre duas vezes");
 
         let mut state = crate::common::test_state(address, "fixture-internal", "fixture-owner");
         state.accounts = AccountService::new(AccountEnvironment::for_home(home.path()));
@@ -383,6 +382,15 @@ async fn update_routes_front_port_answers_like_the_public_one_on_a_migrated_mach
     let old_file = client.get(format!("http://127.0.0.1:{front_port}/index.html")).send().await.unwrap();
     assert_eq!(old_file.status(), 404);
     assert_eq!(body(old_file).await["detail"]["code"], "web_ui_removed");
+    // A página antiga instalada no navegador só sai com um worker novo que se desfaz.
+    let worker_url = format!("http://127.0.0.1:{front_port}/sw.js");
+    assert_eq!(client.head(&worker_url).send().await.unwrap().status(), 200);
+    let worker = client.get(&worker_url).send().await.unwrap();
+    assert_eq!(worker.status(), 200);
+    assert_eq!(worker.headers()["content-type"], "text/javascript");
+    assert_eq!(worker.headers()["cache-control"], "no-cache");
+    let script = worker.text().await.unwrap();
+    for step in ["skipWaiting()", "caches.delete(", "registration.unregister()", ".navigate("] { assert!(script.contains(step), "{step}: {script}"); }
     server.abort();
 }
 

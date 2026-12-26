@@ -75,7 +75,9 @@ const realFirstInput = vi.hoisted(() => ({ enabled: false, send: vi.fn(), steer:
 const voiceInput = vi.hoisted(() => ({ simulateRecorder: false, delayStop: false, stop: vi.fn(),
   startPending: null as Promise<void> | null, startError: null as Error | null, stopWithoutResult: false,
   stopPending: null as Promise<void> | null, finishStop: null as null | (() => void), finished: null as Promise<void> | null,
-  onFim: null as null | ((file: File, reason: MotivoFim, uri: string) => Promise<void>),
+  onFim: null as null | ((file: File, reason: MotivoFim, uri: string, stop?: undefined,
+    pieces?: import('../features/ditado/livePieces').PiecesHandle | null) => Promise<void>),
+  pieces: null as import('../features/ditado/livePieces').PiecesHandle | null, styleReady: false,
   finishRecording: null as null | ((reason: MotivoFim) => void), onStopError: null as null | ((e: Error) => void) }));
 vi.mock('expo-router', () => ({
   useFocusEffect: (effect: () => void | (() => void)) => useEffect(() => focusNavigation.focused ? effect() : undefined, [effect, focusNavigation.focused]),
@@ -272,7 +274,7 @@ vi.mock('../features/ditado/useDitado', () => ({ useDitado: (callbacks: {
   voiceInput.onStopError = callbacks.onErroParada ?? null;
   const finishRecording = (reason: MotivoFim) => {
     setRecording(false);
-    voiceInput.finished = callbacks.onFim(new File(['audio'], 'ditado.m4a', { type: 'audio/m4a' }), reason, 'file:///cache/ditado.m4a');
+    voiceInput.finished = callbacks.onFim(new File(['audio'], 'ditado.m4a', { type: 'audio/m4a' }), reason, 'file:///cache/ditado.m4a', undefined, voiceInput.pieces);
   };
   voiceInput.finishRecording = finishRecording;
   return { gravando: recording, rms: 0,
@@ -301,7 +303,7 @@ vi.mock('../features/ditado/useDitado', () => ({ useDitado: (callbacks: {
     },
   };
 } }));
-vi.mock('../features/ditado/ditadoEstiloStore', () => ({ dictationStyleStore: () => ({ getState: () => ({ pronto: false }) }) }));
+vi.mock('../features/ditado/ditadoEstiloStore', () => ({ dictationStyleStore: () => ({ getState: () => ({ pronto: voiceInput.styleReady, valor: 'prosa' }) }) }));
 vi.mock('./CommandSheet', async () => {
   const actual = await vi.importActual<typeof import('./CommandSheet')>('./CommandSheet');
   return { ...actual, CommandSheet: () => null,
@@ -402,7 +404,7 @@ import { NewConversation } from '../features/create/NewConversation';
 import { _resetNewConversationForTests, recoverAttempt, restoreAttempt, useNewConversation } from '../stores/newConversation';
 import { AccessibilityInfo, Alert } from 'react-native';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { retainDraftAttachment } from './draftAttachments';
+import { removeDraftAttachment, retainDraftAttachment } from './draftAttachments';
 import { chatStore, _resetChatsForTests } from '../stores/chat';
 import { useServers } from '../stores/servers';
 import { useMods } from '../stores/mods';
@@ -2474,6 +2476,53 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
       expect(realFirstInput.send).toHaveBeenCalledExactlyOnceWith(useServers.getState().servers.find((s) => s.id === 's1'), 'sess', `antes ${answer.text}`);
       expect(back.container.querySelector('textarea')!.value).toBe('');
     }
+  });
+
+  describe('em pedaços, com o áudio subindo depois do texto', () => {
+    const localCopy = 'file:///cache/ditado.m4a';
+    let upload: PromiseWithResolvers<{ path: string }>;
+    beforeEach(() => {
+      upload = Promise.withResolvers();
+      realFirstInput.upload.mockImplementationOnce(() => upload.promise);
+      realFirstInput.relimpar.mockReset().mockResolvedValueOnce({ text: answer.text, aviso: null, estilo_aplicado: 'prosa' });
+      vi.mocked(removeDraftAttachment).mockClear();
+      voiceInput.styleReady = true;
+      voiceInput.pieces = { result: Promise.resolve({ raw: answer.raw, aviso: '', count: 2 }), abort: () => {} };
+    });
+    afterEach(() => { voiceInput.styleReady = false; voiceInput.pieces = null; });
+
+    it('Enviar pendente sai com o texto, sem esperar o áudio, e a cópia local fica até a subida terminar', async () => {
+      const { container } = await start();
+      await act(async () => send(container).click());
+      await act(async () => { await voiceInput.finished; });
+      expect(realFirstInput.send).toHaveBeenCalledExactlyOnceWith(useServers.getState().servers.find((s) => s.id === 's1'), 'sess', answer.text);
+      expect(realFirstInput.upload).toHaveBeenCalledTimes(1);
+      expect(container.textContent).not.toContain('composer_voice_send_cancelled');
+      expect(removeDraftAttachment).not.toHaveBeenCalled();
+      await act(async () => upload.resolve({ path: answer.path }));
+      expect(removeDraftAttachment).toHaveBeenCalledExactlyOnceWith(localCopy);
+      expect(readDraft('s1', 'sess')?.recordings ?? []).toHaveLength(0);
+      expect(realFirstInput.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('ditado aplicado na volta à tela, com a subida em curso, não apaga a cópia local', async () => {
+      const { container } = await start();
+      await act(async () => {
+        focusNavigation.focused = false;
+        focusNavigation.listeners.get('blur')?.forEach((listener) => listener({ data: { closing: false } }));
+      });
+      await act(async () => { await voiceInput.finished; });
+      expect(readDictation('s1', 'sess')?.status).toBe('ready');
+      act(() => {
+        focusNavigation.focused = true;
+        chatStore('s1', 'sess').use.setState((s) => ({ draftUpdate: s.draftUpdate + 1 }));
+      });
+      expect(container.querySelector('textarea')!.value).toBe(answer.text);
+      expect(removeDraftAttachment).not.toHaveBeenCalled();
+      await act(async () => upload.resolve({ path: answer.path }));
+      expect(removeDraftAttachment).toHaveBeenCalledExactlyOnceWith(localCopy);
+      expect(readDraft('s1', 'sess')?.recordings).toHaveLength(1);
+    });
   });
 });
 

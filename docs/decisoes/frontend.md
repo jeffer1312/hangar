@@ -200,6 +200,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **As peças de Custos (pílulas, painel, trilho, cores das fatias) moram em `costs/ui.rs`.** `chart`, `card`, `stack_bar` e afins de
   `costs.rs` servem Estatísticas, Status, Worktrees e as miniaturas de novidade: mudar o visual deles muda essas telas.
   [Motivo](#peças-próprias-da-tela-de-custos-no-nativo-22122026).
+- **No Linux, as fontes do sistema são aquecidas em paralelo antes do `gpui_kit::application()`** (`font_warmup.rs`), com as
+  mesmas pastas, extensões e tabelas que o fontdb lê. Ao atualizar o `cosmic-text` ou o `fontdb`, confira se essa lista mudou.
+  [Medição](#fontes-do-sistema-aquecidas-antes-da-janela-no-linux-26122026).
 
 ### App Expo
 
@@ -282,6 +285,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `withoutApsEnvironment` tira o `aps-environment` de todo o resto, inclusive do IPA do SideStore. O JS não olha perfil, versão nem
   `extra`: pergunta à Apple antes de pedir permissão, e a recusa que cita `aps-environment` vira "indisponíveis" em Notificações. Por
   isso ligar o entitlement não subiu o `native-N`. [Motivo](#push-no-iphone-só-no-build-da-app-store-25122026).
+- **Conexão SSE do Expo nasce só em `createEventSource` (`mobile/src/net/sse.ts`), com `timeoutBeforeConnection: 0`.** O padrão do
+  `react-native-sse` segura cada conexão por meio segundo. Freio de reconexão é o backoff de quem consome, nunca esse atraso.
+  [Medição](#conexão-sse-do-celular-sem-meio-segundo-de-espera-26122026).
 - **O app Expo tem o TypeScript 7 instalado; o core fica no 6.** A checagem de tipos dos dois é do `tsrs`, não do `tsc`. No lock da
   raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
   [Motivo](#typescript-7-no-app-expo-25122026).
@@ -346,12 +352,65 @@ O que os clientes ouvem em `/events`:
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
 
+## Fontes do sistema aquecidas antes da janela no Linux (26/12/2026)
+
+O GPUI chama `cosmic_text::FontSystem::new()` na thread principal, antes da janela. O fontdb 0.23 abre cada fonte por mmap,
+em série, e com o cache de disco frio a leitura antecipada do kernel traz cerca de 650 MB para usar poucos KB de cada arquivo.
+O `font_warmup.rs` lê antes, em 8 threads, só o cabeçalho e as tabelas `name`, `OS/2` e `post`.
+
+Medidor à parte com `cosmic-text` 0.19 e o próprio `font_warmup.rs`, sete rodadas alternadas, NVMe, 954 arquivos e 1.020 fontes.
+O tempo é o do aquecimento somado ao da carga. "Frio" tira do cache só os arquivos de fonte; pastas e XML do fontconfig ficam:
+
+| Cache de disco | Sem aquecer | Aquecendo |
+|---|---|---|
+| Frio | mediana 708 ms (701 a 729) | 71 ms (71 a 76) |
+| Quente | 8,7 ms (8,5 a 9,7) | 11,7 ms (11,0 a 12,9) |
+
+- **As fontes carregadas são as mesmas**, com o mesmo hash de famílias, índice, nome PostScript e peso.
+- **Pastas pela configuração do fontconfig**, como no fontdb (a feature `fontconfig` vem ligada pelo `cosmic-text`).
+- **Atalho de pasta não é seguido.** O fontdb segue; fonte que só existe atrás de um atalho carrega como antes, sem o ganho.
+- **O vendor não mudou.**
+- **No app inteiro o ganho é de 2,6x.** `app.pronto` em release, com os outros PRs da mesma série: 978 ms antes e 372 ms depois com
+  as fontes fora do cache (cinco rodadas alternadas); quente, 254 e 258 ms (nove).
+
+## Conexão SSE do celular sem meio segundo de espera (26/12/2026)
+
+No diário de uso, 1.790 conexões SSE do iOS tinham mínimo de 508 ms e mediana de cerca de 535 ms, em toda rota; o desktop
+abria a conversa em 66 ms de mediana. O `react-native-sse` 1.2.1 espera `timeoutBeforeConnection` (500 ms por padrão) antes da
+primeira conexão, e o app não passava a opção. Conversa, lista, Status e toda reconexão que cria uma conexão nova pagavam a espera.
+
+Com zero a lib ainda abre por `setTimeout`, depois do tick em que os ouvintes são registrados, e `close()` cancela o timer.
+
+Medido em Node, com o `createEventSource` do app e a lib real sobre um `XMLHttpRequest` mínimo e um servidor SSE local; antes e
+depois alternados: mediana de 21 rodadas nos cenários de abrir e de cair, uma execução nos de troca e de servidor fora. Latência é
+o atraso do servidor até responder.
+
+| Cenário | Antes | Depois |
+|---|---|---|
+| Até o 1º evento, latência 0 | 503,4 ms | 2,9 ms |
+| Até o 1º evento, latência 50 ms | 552,9 ms | 52,2 ms |
+| Até o 1º evento, latência 300 ms | 803,5 ms | 303,1 ms |
+| Conexão cai e volta, com a espera de 3 s da conversa | 3.502 ms | 3.003 ms |
+| Servidor fora por 60 s, 5 conexões (porta fechada e 503) | 25 tentativas | 25 tentativas |
+| 10 trocas em 1 s, soltura de 1 s da conversa | 10 conexões, 6 ao mesmo tempo | 10 conexões, 10 ao mesmo tempo |
+| 10 trocas em 1 s, fechando na hora | 1 conexão | 10 conexões, 1 por vez |
+
+Os eventos recebidos foram idênticos nos cenários de abrir, cair e servidor que encerra a resposta.
+
+- **O atraso não freava a troca de conversas.** A tela solta só fecha o SSE 1 s depois (`releaseGraceMs` em `chat.ts`), mais que os
+  500 ms: as 10 conexões já abriam. O que muda é que elas convivem por mais tempo.
+- **Custo aceito, só no extremo.** Com teto simulado de 6 conexões por servidor (mediana de 7 rodadas), 10 trocas em 1 s atrasaram o histórico da última
+  de 51 para 398 ms, com o primeiro evento igual (650 e 649 ms); com teto de 4, o histórico foi de 348 para 449 ms e o primeiro
+  evento, de 900 para 850 ms. Com 4 trocas em 2 s, ou 3 em 1 s, o histórico não mudou e o primeiro evento caiu de 602 para 104 ms.
+- **Não medido no aparelho.** Os números são do transporte em Node; o ganho no iPhone sai do diário depois da OTA.
+
 ## A tela web foi removida (25/12/2026)
 
 Jefferson decidiu usar só o app do computador e o do celular. A tela no navegador passou a vir desligada
 ([números de uso](instalacao.md#tela-web-desligada-por-padrão-25122026)) e saiu do repositório quando o app do Android foi
 aprovado na loja: as fontes em `frontend/`, a rota `/api/web-ui`, o download da tela, o interruptor nos dois apps e os
-testes dela. Quem a tinha ligado a perde ao atualizar; a página guardada no navegador pode abrir por um tempo.
+testes dela. Quem a tinha ligado a perde ao atualizar; a página guardada no navegador se apaga na próxima abertura
+([motivo](instalacao.md#porta-do-front-e-página-antiga-depois-da-retirada-da-tela-26122026)).
 
 O que fica, e por quê:
 

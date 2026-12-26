@@ -4144,6 +4144,7 @@ dependencies = [
  "dirs 6.0.0",
  "embed-resource",
  "eventsource-stream",
+ "fontconfig-parser",
  "futures",
  "gpui",
  "gpui-kit",

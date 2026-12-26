@@ -200,7 +200,7 @@ hangar-send --memory history <id>
 hangar-send --memory save [--kind note|decision|solution|inbox] [--layer projeto|pessoal|conhecimento] [--topic <tema>] "<título>" "<texto>"
 hangar-send --memory edit <id> <revisão> [--kind note|decision|solution|inbox] "<título>" "<texto>"
 hangar-send --memory forget <id> <revisão>
-                                 memória privada desta sessão (beta, se ativada), em três camadas:
+                                 memória privada desta sessão (se ligada), em três camadas:
                                  o projeto, a Pessoal (vale em todo projeto e agente) e o Conhecimento
                                  (por tema; --topic obrigatório na nota nova). IDs das camadas vêm
                                  qualificados (pessoal:<id>, conhecimento:<tema>/<slug>).

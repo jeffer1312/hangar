@@ -21,11 +21,12 @@ vi.mock('../../stores/chat', () => ({ chatStore: () => ({ use: { setState: () =>
 // expo-file-system não carrega no node; a galeria só apaga a cópia local do ditado substituído.
 vi.mock('../../chat/draftAttachments', () => ({ removeDraftAttachment: vi.fn() }));
 
-import { applyReadyDictation, readDictation, readDraft, recoverDictation, setDictationInFlight, writeDictation, writeDraft } from '../../stores/drafts';
+import { applyReadyDictation, dictationAudioSaving, readDictation, readDraft, recoverDictation, setDictationInFlight, writeDictation, writeDraft } from '../../stores/drafts';
 import { dictateUpload, dictationAudio, runDictation } from './dictationRun';
 import { removeDraftAttachment } from '../../chat/draftAttachments';
 import { useDictationOrganizationStore } from './dictationOrganization';
 import type { PiecesHandle, PiecesText } from './livePieces';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const server = { id: 's1', label: 'A', baseUrl: 'https://a.test', token: 't' };
 const voice = (patch: Partial<DictationDraft> = {}): DictationDraft => ({
@@ -111,6 +112,57 @@ describe('runDictation com pedaços', () => {
     expect(removeDraftAttachment).toHaveBeenCalledExactlyOnceWith(localCopy);
   });
 
+  it('a subida só começa com o texto pronto e segue marcada até terminar', async () => {
+    let uploadsBeforeText = -1;
+    let textAtUpload: string | undefined;
+    core.relimpar.mockImplementationOnce(async () => {
+      uploadsBeforeText = core.upload.mock.calls.length;
+      return { text: 'ok', aviso: null, estilo_aplicado: 'prosa' };
+    });
+    const upload = Promise.withResolvers<{ path: string }>();
+    core.upload.mockImplementationOnce(() => { textAtUpload = readDraft('s1', 'sess')?.text; return upload.promise; });
+    draft();
+    const v = voice({ estilo: 'prosa' });
+    writeDictation('s1', 'sess', v);
+    const out = await runDictation(server, 's1', 'sess', v, { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ok', aviso: '' })) },
+      { isActive: () => true });
+    expect(uploadsBeforeText).toBe(0);
+    expect(textAtUpload).toBe('ok');
+    expect(dictationAudioSaving('v1')).toBe(true);
+    expect(removeDraftAttachment).not.toHaveBeenCalled();
+    upload.resolve({ path: '/up/sess/ditado.wav' });
+    await out.saved;
+    expect(dictationAudioSaving('v1')).toBe(false);
+  });
+
+  it.each([
+    ['termina', () => Promise.resolve({ path: '/up/sess/a.wav' })],
+    ['falha', () => Promise.reject(new Error('413: grande demais'))],
+  ])('outro ditado entra antes de o áudio do primeiro subir, e a subida %s: a gravação do primeiro fica no rascunho', async (outcome, settle) => {
+    const first = Promise.withResolvers<{ path: string }>();
+    core.upload.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ path: '/up/sess/b.wav' });
+    core.relimpar.mockResolvedValueOnce({ text: 'um', aviso: null, estilo_aplicado: 'prosa' })
+      .mockResolvedValueOnce({ text: 'dois', aviso: null, estilo_aplicado: 'prosa' });
+    draft();
+    const dictate = async (id: string) => {
+      const v = voice({ id, estilo: 'prosa', draftRevision: readDraft('s1', 'sess')!.revision });
+      writeDictation('s1', 'sess', v);
+      return runDictation(server, 's1', 'sess', v, { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ok', aviso: '' })) }, { isActive: () => true });
+    };
+    const a = await dictate('a');
+    const b = await dictate('b');
+    await b.saved;
+    expect(readDraft('s1', 'sess')).toMatchObject({ text: 'um dois', dictationId: 'b' });
+    settle().then(first.resolve, first.reject);
+    if (outcome === 'termina') {
+      await a.saved;
+      expect(readDraft('s1', 'sess')?.recordings?.map((r) => r.id).sort()).toEqual(['a', 'b']);
+    } else {
+      await expect(a.saved).rejects.toThrow('413: grande demais');
+      expect(readDictation('s1', 'sess')).toMatchObject({ id: 'a', status: 'applied', audio: { uri: localCopy } });
+    }
+  });
+
   it('subida que termina depois de o envio sair: o áudio não entra no rascunho vazio, a cópia sai e fica registrado', async () => {
     const upload = Promise.withResolvers<{ path: string }>();
     core.upload.mockReturnValueOnce(upload.promise);
@@ -177,11 +229,9 @@ describe('runDictation com pedaços', () => {
   });
 
   it.each([
-    ['um pedaço falhou', () => Promise.reject(new Error('503: provedor fora')), () => {}],
-    ['a organização falhou', () => Promise.resolve({ raw: 'cru', aviso: '' }), () => { core.relimpar.mockRejectedValueOnce(new Error('502: llm')); }],
-    ['o cru juntado veio vazio', () => Promise.resolve({ raw: '  ', aviso: '' }), () => {}],
-  ])('%s: aborta os pedaços e segue o caminho de hoje com o arquivo inteiro', async (_case, result, arrange) => {
-    arrange();
+    ['um pedaço falhou', () => Promise.reject(new Error('503: provedor fora'))],
+    ['o cru juntado veio vazio', () => Promise.resolve({ raw: '  ', aviso: '' })],
+  ])('%s: aborta os pedaços e segue o caminho de hoje com o arquivo inteiro', async (_case, result) => {
     core.upload.mockResolvedValueOnce({ path: '/up/sess/ditado.wav' });
     core.transcribe.mockResolvedValueOnce({ path: '/up/sess/ditado.wav', text: 'pelo arquivo', raw: 'pelo arquivo cru', aviso: null });
     const handle = pieces(result());
@@ -195,12 +245,47 @@ describe('runDictation com pedaços', () => {
     expect(out.saved).toBeUndefined();
   });
 
-  it('sem estilo escolhido nem lido do servidor: o arquivo inteiro deixa o servidor usar o estilo salvo', async () => {
+  it.each([
+    ['a rede caiu', () => Promise.reject(new TypeError('Network request failed')), 'erro',
+      () => `${m.native_dictation_organization_failed()} · Network request failed`],
+    ['o servidor respondeu erro', () => Promise.reject(Object.assign(new Error('fora do ar'), { status: 502 })), '502',
+      () => `${m.native_dictation_organization_failed()} · fora do ar`],
+    ['o servidor ainda sobe', () => Promise.reject(Object.assign(new Error('503: server_starting'), { status: 503, code: 'server_starting' })), '503',
+      () => `${m.native_dictation_organization_failed()} · ${m.native_server_starting()}`],
+    ['o prazo estourou', () => Promise.reject(new DOMException('timed out', 'TimeoutError')), 'timeout',
+      () => m.native_dictation_organization_timeout()],
+    ['o prazo estourou no React Native', () => Promise.reject(new DOMException('Aborted', 'AbortError')), 'timeout',
+      () => m.native_dictation_organization_timeout()],
+    ['a resposta veio sem texto', () => Promise.resolve({ text: ' ', aviso: null, estilo_aplicado: 'prosa' }), 'erro',
+      () => `${m.native_dictation_organization_failed()} · ${m.native_invalid_response()}`],
+  ])('organização que falha (%s): entrega o cru com a causa, sem transcrever de novo', async (_case, reply, codigo, warning) => {
+    core.upload.mockResolvedValueOnce({ path: '/up/sess/ditado.wav' });
+    core.relimpar.mockImplementationOnce(reply);
+    draft();
+    const v = voice({ estilo: 'prosa' });
+    writeDictation('s1', 'sess', v);
+    const out = await runDictation(server, 's1', 'sess', v,
+      { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ela trava. Não sei', aviso: 'reserva usada' })) },
+      { isActive: () => true, stoppedAt: 1_800_000_000_000 });
+    await out.saved;
+    expect(core.transcribe).not.toHaveBeenCalled();
+    expect(core.upload).toHaveBeenCalledTimes(1);
+    // `raw` e `applied` são o que a barra de versões usa para tentar o estilo de novo.
+    expect(out).toMatchObject({ text: 'ela trava. Não sei', raw: 'ela trava. Não sei', applied: 'cru', aviso: `reserva usada · ${warning()}` });
+    expect(readDraft('s1', 'sess')?.text).toBe('ela trava. Não sei');
+    expect(diag).toHaveBeenCalledWith(expect.objectContaining({ evento: 'dictation.organization_failed', nivel: 'aviso', codigo }));
+    expect(diag).toHaveBeenCalledWith(expect.objectContaining({ evento: 'dictation.client_timing', nivel: 'aviso',
+      detalhe: expect.stringContaining(' path=pieces pieces=1 ') }), 'https://a.test');
+    expect(diag).not.toHaveBeenCalledWith(expect.objectContaining({ evento: 'dictation.pieces_fallback' }));
+  });
+
+  it('sem estilo escolhido nem lido do servidor: vai ao arquivo inteiro sem esperar os pedaços, e o servidor usa o estilo salvo', async () => {
     core.upload.mockResolvedValueOnce({ path: '/up/sess/ditado.wav' });
     core.transcribe.mockResolvedValueOnce({ path: '/up/sess/ditado.wav', text: 'pelo arquivo', raw: 'cru', aviso: null });
-    const handle = pieces(Promise.resolve({ raw: 'cru', aviso: '' }));
+    const handle = pieces(new Promise(() => {}));
     writeDictation('s1', 'sess', voice());
     const out = await runDictation(server, 's1', 'sess', voice(), { file: wav(), pieces: handle }, { isActive: () => false });
+    expect(handle.abort).toHaveBeenCalled();
     expect(core.relimpar).not.toHaveBeenCalled();
     expect(core.transcribe).toHaveBeenCalledExactlyOnceWith(server, 'sess', 'ditado.wav', { limpar: true, estilo: undefined });
     expect(out).toMatchObject({ text: 'pelo arquivo' });
@@ -209,7 +294,8 @@ describe('runDictation com pedaços', () => {
   it('organização desligada no servidor: o cru juntado é o texto, sem chamar o relimpar', async () => {
     useDictationOrganizationStore.setState({ byServer: { s1: 'off' } });
     core.upload.mockResolvedValueOnce({ path: '/up/sess/ditado.wav' });
-    const v = voice({ estilo: 'prosa' });
+    // Estilo ainda não lido do servidor: sem organização, ele não faz falta.
+    const v = voice();
     writeDictation('s1', 'sess', v);
     const out = await runDictation(server, 's1', 'sess', v, { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ela trava. Não sei', aviso: '' })) },
       { isActive: () => false });
