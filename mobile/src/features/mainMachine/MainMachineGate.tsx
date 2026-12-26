@@ -84,6 +84,7 @@ function Question() {
   const servers = useServers((s) => s.servers);
   const reads = useMainMachine((s) => s.reads);
   const failed = useMainMachine((s) => s.failed);
+  const remembered = useMainMachine((s) => s.remembered);
 
   const [main, setMain] = useState<string | null>(null);
   const [apart, setApart] = useState<readonly string[]>([]);
@@ -93,9 +94,9 @@ function Question() {
   const [error, setError] = useState('');
   useMainMachineFollow(!away && phase !== 'done', phase === 'linking' ? SEND_READ_MS : WAIT_READ_MS, phase === 'linking');
 
-  const gate = useMemo(() => mainMachineGate(servers, reads), [servers, reads]);
-  const choice = useMemo(() => currentMainChoice(servers, reads), [servers, reads]);
-  const progress = useMemo(() => mainMachineProgress(servers, reads, failed), [servers, reads, failed]);
+  const gate = useMemo(() => mainMachineGate(servers, reads, remembered), [servers, reads, remembered]);
+  const choice = useMemo(() => currentMainChoice(servers, reads, remembered), [servers, reads, remembered]);
+  const progress = useMemo(() => mainMachineProgress(servers, reads, remembered, failed), [servers, reads, remembered, failed]);
   const { pace, settled } = usePace(progress, start);
   const ids = useMemo(() => gate.machines.map((machine) => machine.server), [gate]);
   const icons = useMachineIcons(ids);

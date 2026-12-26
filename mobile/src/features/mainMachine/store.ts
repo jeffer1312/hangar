@@ -1,12 +1,13 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import {
-  acknowledgeConflicts, chooseMain, currentMainChoice, leaveDifferences, mainMachineDifferences, mainMachineFailures, mainMachineGate, mainMachineSync,
-  MAIN_MACHINE_STEPS, ownUpdatableServers, readMainMachine, registrarDiag, settleMainMachine, syncDifferences, type DifferenceOption, type MachineFailure, type MainChoice,
+  acknowledgeConflicts, chooseMain, currentMainChoice, leaveDifferences, mainChoiceToRemember, mainMachineDifferences, mainMachineFailures, mainMachineGate, mainMachineSync,
+  MAIN_MACHINE_STEPS, ownUpdatableServers, parseMainChoice, readMainMachine, registrarDiag, settleMainMachine, syncDifferences, type DifferenceOption, type MachineFailure, type MainChoice,
   type MainMachineConflict, type MainMachineDifference, type MainMachineProgress, type MainMachineRead, type MainMachineReads, type MainMachineStepState,
   type MainMachineSteps, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { prefs } from '../../stores/prefs';
 import { useServers } from '../../stores/servers';
 
 /** O toque numa diferença: fica aqui para o andamento e o resultado continuarem depois de sair da página. */
@@ -25,6 +26,8 @@ export interface DifferenceTap {
 
 interface MainMachineState {
   reads: MainMachineReads;
+  /** A última escolha que este app viu: sem ela a pergunta volta quando só responde quem ainda não a recebeu. */
+  remembered: MainChoice | null;
   /** Da última gravação da escolha. */
   failed: readonly MachineFailure[];
   /** A pergunta obrigatória está na tela. */
@@ -37,8 +40,13 @@ interface MainMachineState {
   seenFailed: readonly MachineFailure[];
 }
 
-const EMPTY: MainMachineState = { reads: {}, failed: [], asking: false, saving: false, saveFailed: [], taps: {}, seenFailed: [] };
-export const useMainMachine = create<MainMachineState>(() => EMPTY);
+const CHOICE_KEY = 'mainMachine.choice';
+function savedChoice(): MainChoice | null {
+  try { return parseMainChoice(JSON.parse(prefs.getString(CHOICE_KEY) ?? 'null')); } catch { return null; }
+}
+
+const EMPTY: Omit<MainMachineState, 'remembered'> = { reads: {}, failed: [], asking: false, saving: false, saveFailed: [], taps: {}, seenFailed: [] };
+export const useMainMachine = create<MainMachineState>(() => ({ ...EMPTY, remembered: savedChoice() }));
 const get = useMainMachine.getState;
 const set = useMainMachine.setState;
 const servers = () => useServers.getState().servers;
@@ -50,14 +58,20 @@ const choiceOf = (read: MainMachineRead | undefined): MainChoice | null => (read
 
 /** `steady`: uma falta de resposta no meio do envio não vira "desligada". */
 function put(id: string, next: MainMachineRead, steady = false): void {
+  const was = get().remembered;
   set((state) => {
     const before = state.reads[id];
     // Leitura pedida antes de uma gravação chega depois dela com a escolha velha.
     const known = choiceOf(before);
     const stale = next.state === 'ok' && !!known && (next.view.choice?.stamp ?? 0) < known.stamp;
     if (stale || (steady && next.state === 'offline' && before?.state === 'ok')) return state;
-    return { reads: { ...state.reads, [id]: next } };
+    const reads = { ...state.reads, [id]: next };
+    const remembered = mainChoiceToRemember(servers(), reads, state.remembered);
+    // Toda leitura traz a escolha num objeto novo: só a que mudou conta, em disco e na tela.
+    return { reads, remembered: JSON.stringify(remembered) === JSON.stringify(state.remembered) ? state.remembered : remembered };
   });
+  const { remembered } = get();
+  if (remembered !== was) prefs.set(CHOICE_KEY, JSON.stringify(remembered));
 }
 
 async function readOne(server: Server, steady = false): Promise<void> {
@@ -107,7 +121,7 @@ async function ask(): Promise<void> {
     const key = machinesKey(servers());
     const list = ownUpdatableServers(servers());
     if (list.length < 2) return;
-    const chosen = () => currentMainChoice(servers(), get().reads) !== null;
+    const chosen = () => currentMainChoice(servers(), get().reads, get().remembered) !== null;
     let decide = () => {};
     const early = new Promise<void>((resolve) => { decide = resolve; });
     // Com a escolha já vista numa, a máquina desligada não segura a abertura.
@@ -115,7 +129,7 @@ async function ask(): Promise<void> {
     await Promise.race([early, all]);
     if (machinesKey(servers()) !== key) continue;
     if (chosen()) { void all.then(settle); return; }
-    if (mainMachineGate(servers(), get().reads).ask) {
+    if (mainMachineGate(servers(), get().reads, get().remembered).ask) {
       await new Promise<void>((resolve) => { answered = resolve; set({ asking: true }); });
     }
     return;
@@ -133,7 +147,7 @@ export function closeMainMachine(): void {
 export async function settle(): Promise<void> {
   const before = get().reads;
   try {
-    const outcome = await settleMainMachine(servers(), before);
+    const outcome = await settleMainMachine(servers(), before, get().remembered);
     if (!outcome) return;
     absorb(outcome.reads, before);
     set({ failed: outcome.failed });
@@ -150,7 +164,7 @@ export async function saveChoice(main: string, apart: readonly string[]): Promis
   set({ saving: true, saveFailed: [] });
   const before = get().reads;
   try {
-    const outcome = await chooseMain(servers(), before, main, apart);
+    const outcome = await chooseMain(servers(), before, get().remembered, main, apart);
     absorb(outcome.reads, before);
     if (outcome.choice) set({ failed: outcome.failed });
     else set({ saveFailed: outcome.failed });
@@ -276,9 +290,9 @@ export function useDifferenceCount(): number {
   return mainMachineDifferences(list, reads).length;
 }
 
-/** Zera entre testes. */
+/** Como ao abrir o app de novo: some o que estava na memória, fica o que foi gravado. */
 export function _resetMainMachineForTests(): void {
   answered = null;
   running = null;
-  set(EMPTY, true);
+  set({ ...EMPTY, remembered: savedChoice() }, true);
 }

@@ -14,9 +14,9 @@ vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths:
 vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View }));
 vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() }, Toaster: () => null }));
-vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, getBoolean: () => undefined, getNumber: () => undefined, set: () => {}, remove: () => {} }) }));
 
 import * as m from '@hangar/core/src/paraglide/messages';
+import { prefs } from '../../stores/prefs';
 import { useServers } from '../../stores/servers';
 import { fakeNetwork, fakeServer, type FakeMachine } from './fakeMachines.nativeSetup';
 import { MachineDifferences, MachineSync, useMainMachineOverview } from './Differences';
@@ -52,6 +52,7 @@ async function render(element: ReactElement) {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  prefs.clearAll();
   _resetMainMachineForTests();
   useServers.setState({ servers: [fakeServer('casa'), fakeServer('mesa')], activeId: 'casa', ready: true, vaultReadable: true, aviso: null });
   container = document.createElement('div');

@@ -32,7 +32,8 @@ export function useMainMachineOverview(): { servers: Server[]; progress: MainMac
   const reads = useMainMachine((s) => s.reads);
   const failed = useMainMachine((s) => s.failed);
   const taps = useMainMachine((s) => s.taps);
-  const progress = useMemo(() => mainMachineProgress(servers, reads, failed), [servers, reads, failed]);
+  const remembered = useMainMachine((s) => s.remembered);
+  const progress = useMemo(() => mainMachineProgress(servers, reads, remembered, failed), [servers, reads, remembered, failed]);
   const cards = useMemo(() => differenceCards(servers, reads, taps), [servers, reads, taps]);
   return { servers, progress, cards };
 }
@@ -282,7 +283,8 @@ export function MachineSync({ server, onNavigate }: { server: Server; onNavigate
   const reads = useMainMachine((s) => s.reads);
   const saving = useMainMachine((s) => s.saving);
   const saveFailed = useMainMachine((s) => s.saveFailed);
-  const gate = useMemo(() => mainMachineGate(servers, reads), [servers, reads]);
+  const remembered = useMainMachine((s) => s.remembered);
+  const gate = useMemo(() => mainMachineGate(servers, reads, remembered), [servers, reads, remembered]);
   const own = gate.machines.find((machine) => machine.server === server.id);
   if (!own || gate.machines.length < 2) return null;
   const machine = progress.machines.find((one) => one.server === server.id);

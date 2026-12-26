@@ -22,10 +22,10 @@ vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths:
 vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View }));
 vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() }, Toaster: () => null }));
-vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, getBoolean: () => undefined, getNumber: () => undefined, set: () => {}, remove: () => {} }) }));
 
 import { mainMachineLinkText } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { prefs } from '../../stores/prefs';
 import { useServers } from '../../stores/servers';
 import { fakeNetwork, fakeServer, STEPS_WAITING, type FakeMachine } from './fakeMachines.nativeSetup';
 import { MainMachineGate } from './MainMachineGate';
@@ -54,6 +54,7 @@ async function start(servers = [fakeServer('casa'), fakeServer('mesa')]) {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  prefs.clearAll();
   _resetMainMachineForTests();
   h.back = [];
   h.push.mockClear();
@@ -100,6 +101,22 @@ describe('a pergunta obrigatória', () => {
     const calls = fakeNetwork({ casa: { choice: { main: 'casa', apart: [], stamp: 10, origin: 'casa' } }, mesa: blank() });
     await start();
     await tick();
+    expect(container.textContent).toBe('');
+    expect(calls.find((call) => call.machine === 'mesa' && call.request === 'PUT /api/main-machine')?.body)
+      .toEqual({ main: 'casa', apart: [], version: { stamp: 10, origin: 'casa' } });
+  });
+
+  it('ao reabrir com a principal desligada, a escolha já vista dispensa a pergunta e vai a quem não a tem', async () => {
+    const choice = { main: 'casa', apart: [], stamp: 10, origin: 'casa' };
+    const servers = [fakeServer('casa', { lan: { url: '', id: 'casa' } }), fakeServer('mesa')];
+    fakeNetwork({ casa: { choice }, mesa: { ...blank(), hang: true } });
+    await start(servers);
+    _resetMainMachineForTests();
+    asked = false;
+    const calls = fakeNetwork({ mesa: blank() });
+    await start(servers);
+    await tick(1_000);
+    expect(asked).toBe(true);
     expect(container.textContent).toBe('');
     expect(calls.find((call) => call.machine === 'mesa' && call.request === 'PUT /api/main-machine')?.body)
       .toEqual({ main: 'casa', apart: [], version: { stamp: 10, origin: 'casa' } });
