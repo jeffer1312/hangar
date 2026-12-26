@@ -1875,11 +1875,16 @@ hora mais nova do que faltava era procurada no arquivo inteiro a cada volta; e q
 tinha lido, porque o Claude sem terminal não grava `turn_duration` e porque bastava uma linha fora de ordem por
 milissegundos na emenda. A página de 400 itens resumidos também cobria até 589 MB, e o app passou a pedir 100.
 
-Leitor sozinho, compilado para medir, uma leitura de cada no notebook, a partir de 400 eventos antes do fim: 100 itens
-resumidos levam 0,25, 0,26, 0,19, 0,38, 0,09 e 0,34 s em conversas de 920, 725, 287, 289, 55 e 564 MB (antes: 0,49, 0,45,
-1,47, 0,90, 0,31 e 1,02 s). Com 400 itens, o que os apps já instalados pedem: 3,56, 0,94, 0,40, 1,05, 0,29 e 1,21 s
-(antes: 4,99, 1,70, 1,27, 1,96, 0,67 e 0,78 s). Subir além das oito linhas de 70 MB da maior conversa ainda custa perto
-de 3 s por página, porque elas são relidas a cada pedido; guardar o texto já cortado delas evitaria isso.
+Leitor sozinho, antigo e novo alternados no notebook, mediana de 3, conversas de 920, 725, 287, 289, 55 e 564 MB, com a
+página resumida a partir de 400 eventos antes do fim:
+
+| Página | Antes, 400 itens | Agora, 400 itens | Agora, 100 itens |
+|---|---|---|---|
+| primeira | 7,52 · 3,57 · 2,11 · 2,60 · 0,80 · 2,24 s | 3,66 · 1,03 · 0,63 · 0,89 · 0,27 · 0,91 s | 0,23 · 0,26 · 0,21 · 0,25 · 0,13 · 0,21 s |
+| terceira | 7,74 · 7,74 · 1,73 · 3,06 · 0,91 · 4,00 s | 3,56 · 2,59 · 0,81 · 0,89 · 0,31 · 1,19 s | 2,96 · 0,55 · 0,29 · 0,87 · 0,23 · 0,65 s |
+
+Os apps já instalados pedem 400. Subir além das oito linhas de 70 MB da maior conversa ainda custa perto de 3 s por página,
+porque elas são relidas a cada pedido; guardar o texto já cortado delas evitaria isso.
 
 A primeira versão aceitava a janela só por ela conter o cursor e um item a mais. A revisão achou páginas diferentes da do
 histórico inteiro: linha regravada pelo `--resume` tomada por mensagem antiga, pedido barrado duas vezes que fazia a página
