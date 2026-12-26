@@ -1433,7 +1433,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         lifecycle_id: next.lifecycle_id || identity?.lifecycle_id, provider: next.provider || identity?.provider,
         headless: next.headless ?? identity?.headless };
     },
-    historyLoaded: () => baseLoaded,
+    // Com um trecho ainda por reler, uma fala antiga igual pode chegar depois do envio e passar por ele.
+    historyLoaded: () => baseLoaded && unprovenAfter === null,
     startQueueEdit(id: string, draft: string): string {
       const entry = queueEntries().find((e) => e.id === id);
       if (!entry) return draft;

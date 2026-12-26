@@ -3056,6 +3056,21 @@ describe('envio incerto que a conversa confirma', () => {
     expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'sim', submission: { status: 'unknown' } });
   });
 
+  test('envio com um trecho ainda por reler não se confirma pela fala antiga que a releitura traz', async () => {
+    historyResponses = [[ev({ id: 'a:1' })], [ev({ id: 'a:7' }), ev({ id: 'a:8', text: 'sim', ts: null }), ev({ id: 'a:9' })]];
+    stubInput(async () => { throw new TypeError('Network request failed'); });
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await tick();
+    created[0].trigger('message', JSON.stringify(ev({ id: 'a:9' })), 'a:9');
+    await expect(chat.send('sim')).rejects.toThrow(m.chat_envio_incerto());
+    registrarSucesso('srv1');
+    created[0].trigger('caught_up', '{}');
+    await tick();
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['a:7', 'a:8', 'a:9']);
+    expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'sim', submission: { status: 'unknown' } });
+  });
+
   test('envio igual ainda a caminho: a fala sem horário pode ser dele e não confirma', async () => {
     historyResponses = [[]];
     stubInput(async () => { throw new TypeError('Network request failed'); });
