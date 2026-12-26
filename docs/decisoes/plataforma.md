@@ -1941,12 +1941,13 @@ linhas iguais (o teto dele, então as antigas saíram).
 
 | 20 leituras seguidas na cópia quebrada | Antes | Depois |
 |---|---:|---:|
-| Primeira leitura | TODO-MEDIR | TODO-MEDIR |
-| Mediana das outras 19 | TODO-MEDIR | TODO-MEDIR |
-| CPU total (servidor e `git`) | TODO-MEDIR | TODO-MEDIR |
-| Arquivos regravados | TODO-MEDIR | TODO-MEDIR |
+| Primeira leitura | 229 ms | 7,8 ms |
+| Mediana das outras 19 | 218 ms | 0,03 ms |
+| CPU total (servidor e `git`) | 4.080 ms | 10 ms |
+| Catálogos regravados | 6 | 0 |
 
-As 20 leituras falham nos dois: o que muda é o custo de cada falha.
+Mediana de três execuções alternadas, cada uma numa cópia nova. As 20 leituras falham nos dois: o que muda é o custo de cada
+falha. As 1.332 notas do disco saíram idênticas.
 
 Limites: as linhas repetidas que já estão no `log.md` ficam. Reparado o Git à mão, a memória volta na tentativa seguinte, em até
 5 min.
