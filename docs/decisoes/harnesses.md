@@ -1718,18 +1718,20 @@ ou menos: ali nada se guarda, e cada uma lê sem esperar as outras. Contas difer
 - **O que passa.** Arquivo trocado por outro do mesmo tamanho com a data copiada do anterior: no Unix, só se gravado no
   lugar; fora dele, também na troca que herdar a data de criação. O botão Recarregar não apareceria; o do menu continua.
 
-Medido com o `hangar-session-base` em release, arquivos inventados do mesmo tamanho, 10 rajadas por rodada, mediana de 7
-rodadas. A CPU vem em degraus de 10 ms: leitura zero aparece como "abaixo de 10 ms". As marcas saíram idênticas: TODO-MEDIR.
+Medido com o `hangar-session-base` em release, arquivos inventados do mesmo tamanho, 10 rajadas por rodada, mediana de 14
+rodadas em duas execuções alternadas. A CPU vem em degraus de 10 ms e inclui a leitura da primeira rajada. As marcas saíram
+idênticas nos dois códigos.
 
 | Cenário | Sessões | CPU antes | CPU depois | Tempo de parede antes | Tempo de parede depois |
 |---|---:|---:|---:|---:|---:|
-| Nada muda | 6 | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR |
-| Nada muda | 50 | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR |
-| `.claude.json` regravado a cada 5 rajadas | 6 | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR |
-| `.claude.json` regravado a cada 5 rajadas | 50 | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR |
-| Regravado logo antes de cada rajada | 50 | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR |
+| Nada muda | 6 | 2.260 ms | 10 ms | 561 ms | 31 ms |
+| Nada muda | 50 | 88.740 ms | 50 ms | 6.351 ms | 76 ms |
+| `.claude.json` regravado a cada 5 rajadas | 6 | 2.310 ms | 30 ms | 580 ms | 44 ms |
+| `.claude.json` regravado a cada 5 rajadas | 50 | 90.890 ms | 50 ms | 6.423 ms | 31 ms |
+| Regravado logo antes de cada rajada | 50 | 89.320 ms | 89.700 ms | 6.535 ms | 6.544 ms |
 
-O ganho no servidor em uso: TODO-MEDIR.
+Antes, o custo crescia mais que o número de sessões: uma só gastava 70 ms nas 10 rajadas. O ganho no servidor em uso não foi
+medido.
 
 ## OpenCode com chat e terminal (23/12/2026)
 
