@@ -148,6 +148,11 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const problemSub = openQuestion && !fallen ? null : problemLabel(fallen ? s.problema : listOnlyProblem(s.problema));
   const sub = problemSub ?? kept?.text ?? null;
   const subKind = problemSub ? 'problem' : kept?.kind ?? null;
+  const asking = shownState(s) === 'awaiting_input';
+  // Com o estado já escrito no fim da linha, a segunda não o repete.
+  const waitLabel = asking && view.state !== 'text' ? m.home_sessions_awaiting() : null;
+  // A atividade guardada do turno contradiz quem espera.
+  const subText = waitLabel && subKind === 'working' ? null : sub;
   const shownName = trim ? trimGroupPrefix(s.name, groupCode) : s.name;
   // O nome forte é o da sessão aberta e o de quem espera você; o da parada recua para um tom mais baixo.
   const strongName = selected || waitsForUser(s);
@@ -220,17 +225,20 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       join: 'gap',
     };
   }
-  if (sub) {
+  if (waitLabel || subText) {
+    const subColor = subKind === 'question' && openQuestion ? (waitLabel ? theme.tokens.text.primary : theme.tokens.status.waiting) : null;
     parts.summary = {
       node: <Text
         style={[styles.sub, styles.subShrink, subKind === 'problem' ? { color: theme.tokens.pill.dead.fg }
-          : subKind === 'question' && openQuestion ? { color: theme.tokens.pill.input.fg }
+          : subColor ? { color: subColor }
           : subKind === 'working' && s.state === 'working' ? { color: theme.tokens.text.secondary, fontStyle: 'italic' }
           : { color: muted }]}
         numberOfLines={lookOf(view, 'summary') === 'two_lines' ? 2 : 1}
       >
-        {subKind === 'reply' ? '◆ ' : ''}
-        {sub}
+        {waitLabel ? <Text style={[styles.waitLabel, { color: theme.tokens.status.waiting }]}>{waitLabel}</Text> : null}
+        {waitLabel && subText ? ' · ' : ''}
+        {!waitLabel && subKind === 'reply' ? '◆ ' : ''}
+        {subText}
       </Text>,
       join: 'gap',
       block: true,
@@ -336,7 +344,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   // Estado fora da marca: no fim da linha do nome, como ponto ou como texto.
   const stateEnd = view.state === 'end' ? <StateDot state={shownState(s)} size={8} />
     : view.state === 'text' ? <Text style={[styles.metaTxt, {
-      color: s.limited || waitsForUser(s) ? theme.tokens.status.warning : s.state === 'working' ? theme.tokens.accent.base : muted,
+      color: s.limited ? theme.tokens.status.warning : waitsForUser(s) ? theme.tokens.status.waiting : s.state === 'working' ? theme.tokens.accent.base : muted,
     }]} numberOfLines={1}>{s.limited ? m.sessao_limite() : rotuloEstado(shownState(s))}</Text>
       : null;
   // Lista compacta: só a primeira faixa com conteúdo; a selecionada mostra o resto.
@@ -349,6 +357,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     onMenu(s);
   } : undefined;
+  const askFill = options.row_ask_fill && asking && !selected;
   const press = usePressScale(0.97, 180, 180);
   // kimi e antigravity sem id é estado NORMAL pré-1º prompt, e codex sem thread ainda está no startup:
   // a tela da conversa espera o vínculo sem herdar transcript de outra sessão
@@ -379,8 +388,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         acao(nativeEvent.actionName);
       }}
     >
-      <AskFill on={options.row_ask_fill && shownState(s) === 'awaiting_input' && !selected} />
-      {fora ? <View style={[styles.faixa, { backgroundColor: theme.tokens.accent.base }]} /> : null}
+      <AskFill on={askFill} />
+      {fora ? <View style={[styles.faixa, { backgroundColor: theme.tokens.accent.base }]} />
+        : askFill ? <View style={[styles.faixa, styles.faixaAsk, { backgroundColor: theme.tokens.status.waiting }]} /> : null}
       {view.mark === 'none' ? null : <View style={[styles.lead, view.mark === 'small' && styles.leadSmall]}>
         <SessionAvatar session={stateApart ? quiet : avatarSession} size={view.mark === 'small' ? 24 : 36} ctxPct={view.ring ? ctxPct : null} />
       </View>}
@@ -439,6 +449,7 @@ const styles = StyleSheet.create((theme) => ({
   sub: { fontSize: theme.base.text.sm, lineHeight: 20 },
   // Na coluna ele já cabe; posto numa linha com outras peças, é o resumo que encolhe.
   subShrink: { flexShrink: 1 },
+  waitLabel: { fontWeight: theme.base.weight.semibold },
   engine: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minWidth: 0, flexShrink: 0 },
   engineText: { fontWeight: theme.base.weight.semibold, flexShrink: 0 },
   metaRest: { flexShrink: 1 },
@@ -457,6 +468,7 @@ const styles = StyleSheet.create((theme) => ({
   // Recuada e com a faixa do grupo, como a linha de fora no app de PC.
   fora: { marginLeft: theme.base.space[2] },
   faixa: { position: 'absolute', left: 0, top: 6, bottom: 6, width: 2, borderRadius: 1 },
+  faixaAsk: { width: 3 },
   release: { minHeight: 24, justifyContent: 'center' },
   resume: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], marginTop: theme.base.space[1], minHeight: 32, alignSelf: 'flex-start' },
   fallenActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.base.space[4] },

@@ -177,7 +177,7 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
             <>
               {provider ? <ProviderGlyph provider={provider} size={18} /> : <Icon name="MessageCircle" size={18} color={muted} />}
               {estado && PILL_DO_ESTADO[estado] ? (
-                <View style={[styles.dot, { backgroundColor: theme.tokens.pill[PILL_DO_ESTADO[estado]].fg, borderColor: theme.tokens.bg.base }]} />
+                <View style={[styles.dot, { backgroundColor: estado === 'awaiting_input' ? theme.tokens.status.waiting : theme.tokens.pill[PILL_DO_ESTADO[estado]].fg, borderColor: theme.tokens.bg.base }]} />
               ) : null}
             </>
           ) : (

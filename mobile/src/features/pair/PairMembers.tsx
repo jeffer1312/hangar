@@ -25,7 +25,7 @@ export function PairMembers({ members, machines, picked, pickedNames, adding, bu
   const { theme } = useUnistyles();
   const stateDot = (state: State) => {
     if (state === 'working') return theme.tokens.accent.base;
-    if (state === 'awaiting_input') return theme.tokens.status.warning;
+    if (state === 'awaiting_input') return theme.tokens.status.waiting;
     if (state === 'dead') return theme.tokens.status.error;
     return theme.tokens.status.success;
   };

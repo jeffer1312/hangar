@@ -16,7 +16,8 @@ export interface ThemeTokens {
     border: string;
     shadow: string;
   };
-  status: { success: string; error: string; warning: string };
+  /** `waiting`: quem espera a pessoa, na mesma cor do desktop; `warning` fica para limite e contexto cheio. */
+  status: { success: string; error: string; warning: string; waiting: string };
   pill: Record<'working' | 'idle' | 'dead' | 'input', { bg: string; fg: string }>;
 }
 export const dark: ThemeTokens = {
@@ -41,7 +42,7 @@ export const dark: ThemeTokens = {
     border: 'rgba(255,255,255,0.10)',
     shadow: 'rgba(0,0,0,0.42)',
   },
-  status: { success: '#34c759', error: '#ff453a', warning: '#ff9f0a' },
+  status: { success: '#34c759', error: '#ff453a', warning: '#ff9f0a', waiting: '#45c8dc' },
   pill: {
     working: { bg: 'rgba(124,135,232,0.16)', fg: '#aab2f3' },
     idle: { bg: 'rgba(52,199,89,0.12)', fg: '#34c759' },
@@ -71,7 +72,7 @@ export const light: ThemeTokens = {
     border: 'rgba(40,32,28,0.10)',
     shadow: 'rgba(60,50,45,0.13)',
   },
-  status: { success: '#146c30', error: '#b3251c', warning: '#7a5408' },
+  status: { success: '#146c30', error: '#b3251c', warning: '#7a5408', waiting: '#0b7285' },
   pill: {
     working: { bg: 'rgba(91,106,208,0.14)', fg: '#4453b8' },
     idle: { bg: 'rgba(40,160,70,0.14)', fg: '#146c30' },

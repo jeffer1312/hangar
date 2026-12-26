@@ -4,10 +4,10 @@ import { rotuloEstado, type State } from '@hangar/core';
 
 // O `stateColors` do core devolve `var(--accent)` e afins — CSS custom property, que no React
 // Native vira cor inválida (o ponto sumia). Mesma correspondência, lida do tema do app.
-const TOKEN: Record<State, (t: { accent: { base: string }; status: { success: string; warning: string; error: string } }) => string> = {
+const TOKEN: Record<State, (t: { accent: { base: string }; status: { success: string; waiting: string; error: string } }) => string> = {
   working: (t) => t.accent.base,
   idle: (t) => t.status.success,
-  awaiting_input: (t) => t.status.warning,
+  awaiting_input: (t) => t.status.waiting,
   dead: (t) => t.status.error,
 };
 

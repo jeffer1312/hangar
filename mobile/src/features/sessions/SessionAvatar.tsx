@@ -29,7 +29,7 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   const working = state === 'working';
   const waiting = state === 'awaiting_input';
   const ready = state === 'idle';
-  const warning = waiting || (ready && limited);
+  const warning = ready && limited;
   const glyph = agentGlyph(session);
   const known = glyph && ['claude', 'codex', 'kimi', 'pi', 'omp', 'antigravity', 'opencode'].includes(glyph);
   const accent = theme.tokens.accent.base;
@@ -37,10 +37,10 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   const helper = subagentsRunning(session) ? 'bot' : session.helper;
   // O limite fica no selo, como no desktop: o robô só entra sem a ampulheta.
   const limitedBadge = ready && limited;
-  // O anel tracejado é de quem trabalha por ela com a sessão quieta: trabalhando, vale a animação dela; esperando ou no
-  // limite, o laranja.
+  // O anel tracejado é de quem trabalha por ela com a sessão quieta: trabalhando, vale a animação dela; esperando, a cor de
+  // quem espera; no limite, o laranja.
   // Sem estado (mostrado no fim da linha) não se sabe se ela trabalha, e o anel fica de fora.
-  const orbiting = !!helper && !!state && !working && !warning && size >= RING_MIN_SIZE;
+  const orbiting = !!helper && !!state && !working && !waiting && !warning && size >= RING_MIN_SIZE;
   const reduced = useReducedMotion();
   const paused = useContext(WorkingMarkPaused);
   const pulse = useSharedValue(0);
@@ -77,7 +77,7 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
             strokeDasharray={[dashStep * 0.54, dashStep * 0.46]} strokeLinecap="round" />
         </Svg>
       </Animated.View>
-        : <View testID="session-avatar-ring" style={[styles.ring, { borderRadius: size / 2, borderColor: warning ? theme.tokens.status.warning : working && reduced ? accent : theme.tokens.border.default }]} />}
+        : <View testID="session-avatar-ring" style={[styles.ring, { borderRadius: size / 2, borderColor: waiting ? theme.tokens.status.waiting : warning ? theme.tokens.status.warning : working && reduced ? accent : theme.tokens.border.default }]} />}
       {/* O arco cobre a borda (inset 1, 1.5 de largura), começando no topo. */}
       {ctxPct !== null ? <View testID="session-avatar-context" style={styles.context}>
         <ContextRing pct={ctxPct} size={size} stroke={2} compact={sessionCompactPct(session)} />
@@ -87,7 +87,10 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
       </Animated.View> : null}
       {known ? <ProviderGlyph provider={glyph} size={size * 20 / 36} inline color={glyph === 'codex' ? theme.tokens.text.primary : undefined} />
         : <HangarMark size={size * 20 / 36} color={theme.tokens.text.secondary} />}
-      {helper && !limitedBadge ? <View testID="session-avatar-subagents"
+      {/* Quem espera a pessoa vem antes de quem trabalha por ela: o canto é um só. */}
+      {waiting ? <View testID="session-avatar-badge" style={[styles.badge, size >= RING_MIN_SIZE && styles.badgeWaiting, { backgroundColor: theme.tokens.status.waiting, borderColor: theme.tokens.bg.base }]}>
+        <Icon name="MessageCircle" size={9} color={theme.tokens.bg.base} filled />
+      </View> : helper && !limitedBadge ? <View testID="session-avatar-subagents"
         style={[styles.badge, helper === 'bot' ? { backgroundColor: accent } : { backgroundColor: theme.tokens.bg.base, borderWidth: 1, borderColor: accent }]}>
         {helper === 'bot' ? <BotMark size={10} color={theme.tokens.bg.base} />
           : <ProviderGlyph provider={helper} size={9} inline color={helper === 'codex' ? theme.tokens.text.primary : undefined} />}
@@ -106,4 +109,6 @@ const styles = StyleSheet.create((theme) => ({
   context: { position: 'absolute', top: 0, left: 0 },
   dot: { position: 'absolute', top: -0.75, left: 15.5, width: 5, height: 5, borderRadius: theme.base.radius.full },
   badge: { position: 'absolute', right: -1, bottom: -1, width: 14, height: 14, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },
+  // A borda na cor do fundo separa o selo do anel, que tem a mesma cor.
+  badgeWaiting: { right: -2.5, bottom: -2.5, width: 17, height: 17, borderWidth: 1.5 },
 }));

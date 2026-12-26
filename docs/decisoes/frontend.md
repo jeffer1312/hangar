@@ -20,8 +20,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas; as linhas do grupo em árvore
   nascem ligadas.** As opções moram em `row_layout::ViewLayout.options` no nativo (barra lateral e
   Conversas todas, cada uma com as dela; abas quatro mais `hide_child_tags` e `hide_child_count`, só delas) e em
-  `stores/rowOptions.ts` no Expo; opção nova entra desligada, salvo mock aprovado que a traga ligada, com chave própria e
-  na telemetria. [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026) ·
+  `stores/rowOptions.ts` no Expo, onde `row_ask_fill` nasce ligada; opção nova entra desligada, salvo mock aprovado que a
+  traga ligada, com chave própria e na telemetria. [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026) ·
   [Árvore](#barra-lateral-em-árvore-e-conversas-com-vista-própria-23122026).
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa pelo renderizador de Markdown do cliente. Texto com
   `**` e `##` à mostra é bug, não estilo.
@@ -206,6 +206,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### App Expo
 
+- **Quem espera a pessoa tem cor própria, `status.waiting`, a mesma do desktop; `status.warning` fica para limite e contexto
+  cheio.** Na linha da sessão: balão no selo da marca (antes do robô e do logo da filha), "Esperando você" antes da resposta ou
+  da pergunta, e fundo e faixa na mesma cor. Ninguém muda de lugar. [Motivo](#quem-espera-você-na-lista-do-celular-26122026).
 - **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Visão geral, tours de área e
   dicas em `MOBILE_TOUR`/`mobileAreaSteps`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra
   com `useTourAnchor` e o balão é o `TourHost` (`mobile/src/features/tour/`). Os tours abrem pelo item Tours
@@ -443,6 +446,18 @@ editar, rodar, escrever). A mesma luz de 2,6 s atravessa o ícone e a palavra; n
   círculos animados. Sem pacote nativo novo, sai por OTA.
 - **Fora daqui:** listas, abas, agentes e a barra do rodapé do desktop seguem com a marca de arcos; em 12 a 14 px os
   pontos se juntam. O consumo de CPU não foi medido.
+
+## Quem espera você na lista do celular (26/12/2026)
+
+O dono mandou um print com seis sessões num grupo e disse que não sabia qual esperava resposta. A que esperava tinha só o anel
+laranja, e outra, já pronta, tinha o anel laranja pelo contexto cheio. O robô dos subagentes ocupava o canto da marca, e o fundo
+de destaque existia, mas nascia desligado.
+
+- **Escolha dele, entre dois desenhos feitos sobre o print:** marca, texto e fundo. O outro não tinha o fundo.
+- **Recusado:** um atalho "1 esperando você" embaixo da busca, que rolaria até a sessão.
+- **O balão vence o robô** porque o canto é um só; a etiqueta "3 subagentes" continua na linha.
+- **O fundo deixou de seguir "Destaque das perguntas"**, que agora vale só para a moldura da pergunta na conversa.
+- **Fora daqui:** os cartões de filhas dentro da conversa seguem em âmbar.
 
 ## Logo do agente da filha no selo (24/12/2026)
 
@@ -1107,7 +1122,7 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
 | `group_colors` | cor do grupo (automática pelo `gid` ou a da etiqueta) no ícone, no código e nas linhas do grupo | sim | sim | sim | sim |
 | `machine_remote_only` | etiqueta da máquina na linha só quando a sessão roda em outra máquina | sim | — (já é assim) | sim | sim |
 | `group_rows_trim` | dentro do bloco: nome sem o código do grupo, branch igual ao código, conta padrão e o selo do próprio grupo saem | sim | sim | sim | sim |
-| `row_ask_fill` | fundo de quem aguarda resposta: na linha da lista, o azul-petróleo da pergunta (`theme::waiting()`); nas abas, no trilho e na bandeja, `theme::ask_highlight()` | sim | sim | sim | sim |
+| `row_ask_fill` | fundo de quem aguarda resposta: na linha da lista, o azul-petróleo da pergunta (`theme::waiting()`; no Expo, `status.waiting`, também nas abas do tablet); nas abas, no trilho e na bandeja do nativo, `theme::ask_highlight()` | sim | sim | sim | sim, ligada de fábrica |
 | `collapsed_summary` | grupo recolhido mostra uma bolinha por membro, com o estado | sim | — | sim | sim |
 | `filter_chips` | chips de etiqueta de grupo e de máquina embaixo da busca | sim | — | sim | sim |
 | `row_compact` | uma linha por sessão, e a pergunta de quem espera; detalhes só na selecionada | sim | — | sim | sim |

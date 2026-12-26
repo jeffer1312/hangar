@@ -189,14 +189,15 @@ describe('SessionRow', () => {
   it.each([
     { state: 'working', question: undefined, label: '2 agentes · local_bash: conferindo o servidor', expected: '2 agentes · local_bash: conferindo o servidor', italic: true },
     { state: 'idle', question: 'Qual conta usar?', label: undefined, expected: 'Qual conta usar?', italic: false },
-    { state: 'awaiting_input', question: 'Pode continuar?', label: undefined, expected: 'Pode continuar?', italic: false },
+    { state: 'awaiting_input', question: 'Pode continuar?', label: undefined, expected: `${msg.home_sessions_awaiting()} · Pode continuar?`, italic: false },
   ] as const)('subtítulo preserva pergunta e atividade antes da resposta ($state, $expected)', async ({ state, question, label, expected, italic }) => {
     const { container, root } = await render({ ...base, name: 'api', state, question, label, last_reply: 'Resposta anterior' });
     try {
       const subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === expected);
       expect(subtitle).toBeDefined();
       expect(subtitle?.getAttribute('data-number-of-lines')).toBe('1');
-      expect(subtitle?.style.color).toBe(question ? useUnistyles().theme.tokens.pill.input.fg : useUnistyles().theme.tokens.text.secondary);
+      const { status, text } = useUnistyles().theme.tokens;
+      expect(subtitle?.style.color).toBe(state === 'awaiting_input' ? text.primary : question ? status.waiting : text.secondary);
       expect(subtitle?.style.fontStyle === 'italic').toBe(italic);
       expect(container.textContent).not.toContain('Resposta anterior');
       expect(container.textContent).not.toContain('◆');
@@ -663,11 +664,11 @@ describe('SessionRow', () => {
 
   it.each([
     { state: 'working', limited: false, ring: '#00f', badge: null, dot: true },
-    { state: 'awaiting_input', limited: false, ring: '#f90', badge: null, dot: false },
+    { state: 'awaiting_input', limited: false, ring: '#0cc', badge: 'bubble.left.fill', dot: false },
     { state: 'idle', limited: false, ring: '#ccc', badge: 'checkmark', dot: false },
     { state: 'idle', limited: true, ring: '#f90', badge: 'hourglass', dot: false },
     { state: 'working', limited: true, ring: '#00f', badge: null, dot: true },
-    { state: 'awaiting_input', limited: true, ring: '#f90', badge: null, dot: false },
+    { state: 'awaiting_input', limited: true, ring: '#0cc', badge: 'bubble.left.fill', dot: false },
     { state: 'dead', limited: true, ring: '#ccc', badge: null, dot: false },
   ] as const)('avatar para $state (limite=$limited) conserva estado e limite no VoiceOver', async ({ state, limited, ring, badge, dot }) => {
     Platform.OS = 'ios';
@@ -680,7 +681,7 @@ describe('SessionRow', () => {
       const seal = avatar?.querySelector<HTMLElement>('[data-testid="session-avatar-badge"]');
       if (badge) {
         expect(seal?.querySelector(`[data-symbol="${badge}"]`)).not.toBeNull();
-        expect(seal?.style.backgroundColor).toBe(limited ? '#f90' : '#0a0');
+        expect(seal?.style.backgroundColor).toBe(state === 'awaiting_input' ? '#0cc' : limited ? '#f90' : '#0a0');
       } else expect(seal).toBeNull();
       expect(avatar?.getAttribute('aria-hidden')).toBe('true');
       const lines = [...container.querySelectorAll('span')].map((el) => el.textContent);
@@ -859,10 +860,10 @@ describe('SessionRow', () => {
       await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'working', label: null, last_reply: null, jsonl: '/a.pb' });
       expect(container.textContent).toContain('◆ Pronto.');
 
-      // Pergunta aberta fica em destaque; respondida e mantida no vão perde o destaque âmbar.
+      // Pergunta aberta fica em destaque; respondida e mantida no vão perde o destaque.
       await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'awaiting_input', question: 'Confirmar?', jsonl: '/a.pb' });
-      subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === 'Confirmar?') as HTMLElement | undefined;
-      expect(subtitle?.style.color).toBe(useUnistyles().theme.tokens.pill.input.fg);
+      subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === `${msg.home_sessions_awaiting()} · Confirmar?`) as HTMLElement | undefined;
+      expect(subtitle?.style.color).toBe(useUnistyles().theme.tokens.text.primary);
       await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'working', question: null, label: null, jsonl: '/a.pb' });
       subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === 'Confirmar?') as HTMLElement | undefined;
       expect(subtitle).toBeDefined();
@@ -965,7 +966,8 @@ describe('melhorias opcionais da linha', () => {
     try { expect(picked.container.textContent).toContain('resposta pronta'); } finally { act(() => picked.root.unmount()); }
   });
 
-  it('quem aguarda ganha fundo na cor do destaque escolhido, só com a opção', async () => {
+  it('quem aguarda ganha fundo na cor de quem espera, só com a opção', async () => {
+    only();
     const session: AggSession = { ...base, name: 'api', state: 'awaiting_input', question: 'Posso seguir?' };
     const off = await render(session);
     try { expect(off.container.querySelector('[data-testid="ask-fill"]')).toBeNull(); } finally { act(() => off.root.unmount()); }
@@ -975,10 +977,19 @@ describe('melhorias opcionais da linha', () => {
       const fill = on.container.querySelector<HTMLElement>('[data-testid="ask-fill"]')!;
       expect(fill).not.toBeNull();
       const probe = document.createElement('span');
-      probe.style.backgroundColor = useUnistyles().theme.tokens.status.warning;
+      probe.style.backgroundColor = useUnistyles().theme.tokens.status.waiting;
       expect(fill.style.backgroundColor).toBe(probe.style.backgroundColor);
       expect(on.container.textContent).toContain('Posso seguir?');
     } finally { act(() => on.root.unmount()); }
+  });
+
+  it('parada com opções na resposta diz "Esperando você" antes da resposta e troca o robô pelo balão', async () => {
+    const { container, root } = await render({ ...base, name: 'api', provider: 'claude', state: 'idle', awaiting_reply: true, subagents_running: 1, last_reply: 'A ou B?' });
+    try {
+      expect(texts(container)).toContain(`${msg.home_sessions_awaiting()} · A ou B?`);
+      expect(container.querySelector('[data-testid="session-avatar-badge"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="session-avatar-subagents"]')).toBeNull();
+    } finally { act(() => root.unmount()); }
   });
 
   it('enxugar tira a conta padrão mesmo com etiqueta de conta, e decide pelo nome próprio, não pelo texto traduzido', async () => {
