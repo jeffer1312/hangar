@@ -455,11 +455,12 @@ async fn update_machine_steps_run_with_current_already_on_the_new_version() {
     assert_eq!(*steps.seen.lock().unwrap(), vec![real(&machine.layout.versions().join(NEW))]);
 }
 
-/// Segura o passo até o teste soltar: o executor "morre" com o passo no meio.
-struct Hangs(Mutex<std::sync::mpsc::Receiver<()>>);
+/// Avisa que o passo começou e o segura até o teste soltar: o executor "morre" com o passo no meio.
+struct Hangs { started: tokio::sync::mpsc::UnboundedSender<()>, held: Mutex<std::sync::mpsc::Receiver<()>> }
 impl StepRunner for Hangs {
     fn run(&self, _command: &str, _cwd: &Path) -> StepRun {
-        let _ = self.0.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        let _ = self.started.send(());
+        let _ = self.held.lock().unwrap().recv_timeout(Duration::from_secs(10));
         StepRun { code: Some(1), output: String::new() }
     }
 }
@@ -477,10 +478,13 @@ async fn update_killed_during_the_machine_steps_is_put_back_by_the_recovery() {
     let restart = FakeRestart::default();
     let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(served) };
     let (release_step, held) = std::sync::mpsc::channel();
+    let (started, mut step_started) = tokio::sync::mpsc::unbounded_channel();
     let job = machine.job(&release);
-    let killed = tokio::time::timeout(Duration::from_millis(1500),
-        run(&job, Arc::new(Hangs(Mutex::new(held))), &restart, &health, Arc::new(NeverInUse))).await;
-    assert!(killed.is_err(), "a rodada parou no passo");
+    tokio::select! {
+        outcome = run(&job, Arc::new(Hangs { started, held: Mutex::new(held) }), &restart, &health, Arc::new(NeverInUse)) =>
+            panic!("a rodada terminou sem parar no passo: {outcome:?}"),
+        started = step_started.recv() => assert!(started.is_some(), "o passo começou"),
+    }
     assert_eq!(machine.current(), real(&machine.layout.versions().join(NEW)), "a troca já aconteceu");
     let _ = release_step.send(());
 
