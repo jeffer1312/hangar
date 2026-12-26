@@ -258,6 +258,7 @@ export function ApiKeyPickerRow({
           entry={null}
           existing={snapshot?.keys ?? []}
           bindFeature={feature}
+          providers={allowed}
           onClose={() =>
             setCreating((cur) => (cur?.openedGen === creating.openedGen ? null : cur))
           }

@@ -594,6 +594,32 @@ mod tests {
         assert_eq!(book.arrival("b", t0), None);
     }
 
+    /// Num ângulo em que girar para o lado errado jogaria a área redesenhada para longe do giro.
+    #[test]
+    fn a_spinner_that_moves_repaints_where_it_was_and_where_it_is() {
+        use ::gpui::{AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask, Hsla, MonochromeSprite, Point, ScaledPixels, Scene,
+            SceneDamage, Size, TileId, TransformationMatrix, radians};
+        let at = |x: f32, y: f32| Point { x: ScaledPixels(x), y: ScaledPixels(y) };
+        let square = |x: f32, y: f32, side: f32| Bounds { origin: at(x, y), size: Size { width: ScaledPixels(side), height: ScaledPixels(side) } };
+        let scene = |y: f32| {
+            let mut scene = Scene::default();
+            scene.insert_primitive(MonochromeSprite {
+                order: 0,
+                animation: Default::default(),
+                tile: AtlasTile { texture_id: AtlasTextureId { index: 0, kind: AtlasTextureKind::Monochrome }, tile_id: TileId(0), padding: 0, bounds: Bounds::default() },
+                bounds: square(100., y, 12.),
+                content_mask: ContentMask { bounds: square(0., 0., 1000.) },
+                color: Hsla::default(),
+                transformation: TransformationMatrix::unit().translate(at(106., y + 6.)).rotate(radians(1.)).translate(at(-106., -y - 6.)),
+            });
+            scene.finish();
+            scene
+        };
+        let damage = SceneDamage::between_with_order_tolerance(&scene(200.), &scene(250.), true);
+        assert!(damage.contains_point(&at(106., 206.)), "o antigo não se apaga: {damage:?}");
+        assert!(damage.contains_point(&at(106., 256.)), "o novo não aparece: {damage:?}");
+    }
+
     #[test]
     fn pulse_ends() {
         assert!((pulse_wave(0.) - 0.).abs() < 1e-6 && (pulse_wave(0.5) - 1.).abs() < 1e-6);

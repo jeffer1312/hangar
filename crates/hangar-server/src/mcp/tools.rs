@@ -355,7 +355,7 @@ const VOICE_NEEDS_TARGET: &str = "quem chama (a voz ou o Assistente) não é uma
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScheduledTasks { action: String, #[serde(default)] id: Option<String>, #[serde(default)] revision: Option<u64>,
-    #[serde(default)] task: Option<Map<String, Value>>, #[serde(default)] request_id: Option<String> }
+    #[serde(default)] task: Option<Map<String, Value>>, #[serde(default)] request_id: Option<String>, #[serde(default)] repo: Option<String> }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -466,7 +466,7 @@ fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method
     let revision = || a.revision
         .ok_or_else(|| format!("scheduled_tasks {action}: informe `revision` (a da tarefa no `list`)"));
     Ok(match action {
-        "list" => (Method::GET, ROOT.to_owned(), None),
+        "list" => (Method::GET, format!("{ROOT}?webhooks=1"), None),
         "create" => {
             let mut task = a.task.clone().ok_or("scheduled_tasks create: informe `task` com name, prompt e schedule")?;
             if !task.contains_key("target") {
@@ -492,7 +492,12 @@ fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method
         "disable" => (Method::PATCH, format!("{ROOT}/{}/enabled", id()?), Some(json!({"enabled": false, "revision": revision()?}))),
         "delete" => (Method::DELETE, format!("{ROOT}/{}?revision={}", id()?, revision()?), None),
         "run" => (Method::POST, format!("{ROOT}/{}/run", id()?), None),
-        other => return Err(format!("scheduled_tasks: ação desconhecida `{other}` (list, create, update, enable, disable, delete, run)")),
+        "deliveries" => (Method::GET, format!("{ROOT}/{}/webhook/deliveries", id()?), None),
+        "connect_github" => {
+            let repo = a.repo.as_deref().filter(|repo| !repo.is_empty()).ok_or("scheduled_tasks connect_github: informe `repo` como dono/nome")?;
+            (Method::POST, format!("{ROOT}/{}/webhook/github", id()?), Some(json!({"repo": repo})))
+        }
+        other => return Err(format!("scheduled_tasks: ação desconhecida `{other}` (list, create, update, enable, disable, delete, run, deliveries, connect_github)")),
     })
 }
 
@@ -3405,7 +3410,7 @@ mod tests {
     fn scheduled_tasks_maps_each_action_to_its_route() {
         let call = |raw: Value, voice: bool| scheduled_request(serde_json::from_value(raw).unwrap(), "pai", voice)
             .map(|(method, path, body)| (method.to_string(), path, body));
-        assert_eq!(call(json!({"action": "list"}), false).unwrap(), ("GET".into(), "/api/scheduled-tasks".into(), None));
+        assert_eq!(call(json!({"action": "list"}), false).unwrap(), ("GET".into(), "/api/scheduled-tasks?webhooks=1".into(), None));
         let (_, _, body) = call(json!({"action": "create", "task": {"name": "n", "prompt": "p", "schedule": {"kind": "interval", "minutes": 5}},
             "request_id": "r1"}), false).unwrap();
         let body = body.unwrap();
@@ -3421,8 +3426,11 @@ mod tests {
             Some(json!({"enabled": true, "revision": 2, "creator": "pai", "confirm_paid": true})), "religar uma tarefa paga também pede o sim do dono");
         assert_eq!(call(json!({"action": "delete", "id": "t", "revision": 9}), false).unwrap().1, "/api/scheduled-tasks/t?revision=9");
         assert_eq!(call(json!({"action": "run", "id": "t"}), false).unwrap().1, "/api/scheduled-tasks/t/run");
+        assert_eq!(call(json!({"action": "deliveries", "id": "t"}), false).unwrap(), ("GET".into(), "/api/scheduled-tasks/t/webhook/deliveries".into(), None));
+        assert_eq!(call(json!({"action": "connect_github", "id": "t", "repo": "dono/repo"}), false).unwrap(),
+            ("POST".into(), "/api/scheduled-tasks/t/webhook/github".into(), Some(json!({"repo": "dono/repo"}))));
         for missing in [json!({"action": "delete", "id": "t"}), json!({"action": "run"}), json!({"action": "update", "id": "t", "revision": 1}),
-            json!({"action": "apagar"})] {
+            json!({"action": "connect_github", "id": "t"}), json!({"action": "apagar"})] {
             assert!(call(missing.clone(), false).is_err(), "{missing}");
         }
     }

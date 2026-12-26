@@ -133,7 +133,7 @@ function gatherGroups(sections: GrupoSessoes[], groupOf: ReadonlyMap<string, Glo
     const machines = new Set([...list.map((x) => `here:${x.serverId}`), ...g.members.flatMap((mb) => mb.kind === 'missing' ? [`id:${mb.server_id}`] : [])]).size;
     const id = `pair:${g.key}`;
     const collapsed = collapsedGroups.has(id);
-    const awaiting = list.filter((x) => shownState(x) === 'awaiting_input').length;
+    const awaiting = list.filter(waitsForUser).length;
     const { gid, tag, code } = looks?.get(rowKey(r)) ?? groupLookOf(list, identities, g.key);
     const head: GroupHead = { id, label: g.label, machines, size: list.length, awaiting, collapsed, gid, tag, code, members: list };
     heads.set(rowKey(r), head);
@@ -207,7 +207,7 @@ export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows,
     const collapsed = !!g.label && collapsedGroups.has(sessionGroupKey(mode, g.id));
     // o grupo recolhido ainda conta todos os membros
     const total = g.sessions.reduce((n, r) => { const h = gathered.heads.get(rowKey(r)); return n + (h?.collapsed ? h.size : 1); }, 0);
-    const awaiting = collapsed ? g.sessions.reduce((n, r) => { const h = gathered.heads.get(rowKey(r)); return n + (h?.collapsed ? h.awaiting : Number(!r.outside && awaits(r))); }, 0) : 0;
+    const awaiting = collapsed ? g.sessions.reduce((n, r) => { const h = gathered.heads.get(rowKey(r)); return n + (h?.collapsed ? h.awaiting : Number(!r.outside && waitsForUser(r))); }, 0) : 0;
     return { id: g.id, label: g.label, color: g.color, total, awaiting, collapsed, data: collapsed ? [] : g.sessions, heads: gathered.heads, rowGroups: gathered.rowGroups };
   });
   if (hiddenRows !== 'collapsed' && hiddenRows !== 'expanded') return out;

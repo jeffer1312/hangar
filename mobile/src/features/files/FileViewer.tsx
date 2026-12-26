@@ -2,7 +2,6 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Linking, Platform, Pressable, Text, View, ScrollView } from 'react-native';
 import type { ListRenderItemInfo } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { WebView } from 'react-native-webview';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import type { TextSelectionMenuConfig } from 'react-native-enriched-markdown';
 import type { FileContent, PathDiff, Server } from '@hangar/core';
@@ -10,6 +9,8 @@ import { fileKind, fileUrlNative, fileAuthHeader, mensagemDeErro } from '@hangar
 import * as m from '@hangar/core/src/paraglide/messages';
 import { EditDiff } from '../../chat/tools/EditDiff';
 import { PdfReader } from '../attachments/DocumentViewer';
+import { DocumentWebView } from '../attachments/DocumentWebView';
+import { HtmlDocument } from '../attachments/HtmlDocument';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { toast } from '../../ui/Toast';
 
@@ -103,23 +104,28 @@ function FileViewerContent({ path, conteudo, diff, loading, erro, escopo, onEsco
             {webErro}
           </Text>
         ) : null}
-        <WebView
-          source={{ uri, headers }}
-          style={styles.webview}
-          onLoadStart={() => {
-            setWebCarregando(true);
-          }}
-          onLoad={() => setWebCarregando(false)}
-          onError={(e) => {
-            setWebCarregando(false);
-            setWebErro(e.nativeEvent.description || m.arquivo_carregar_erro());
-          }}
-          onHttpError={(e) => {
-            setWebCarregando(false);
-            const descricao = e.nativeEvent.description;
-            setWebErro(descricao ? `HTTP ${e.nativeEvent.statusCode}: ${descricao}` : m.arquivo_carregar_erro());
-          }}
-        />
+        {kind === 'html' ? (
+          <HtmlDocument uri={uri} headers={headers} style={styles.webview}
+            onLoad={() => setWebCarregando(false)} onFail={(message) => { setWebCarregando(false); setWebErro(message); }} />
+        ) : (
+          <DocumentWebView
+            source={{ uri, headers }}
+            style={styles.webview}
+            onLoadStart={() => {
+              setWebCarregando(true);
+            }}
+            onLoad={() => setWebCarregando(false)}
+            onError={(e) => {
+              setWebCarregando(false);
+              setWebErro(e.nativeEvent.description || m.arquivo_carregar_erro());
+            }}
+            onHttpError={(e) => {
+              setWebCarregando(false);
+              const descricao = e.nativeEvent.description;
+              setWebErro(descricao ? `HTTP ${e.nativeEvent.statusCode}: ${descricao}` : m.arquivo_carregar_erro());
+            }}
+          />
+        )}
       </View>
     );
   }

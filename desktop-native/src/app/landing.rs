@@ -89,6 +89,8 @@ impl Hangar {
     pub(super) fn begin_opening(&mut self, home: Entity<NewSession>, text: String, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let (name, provider) = { let view = home.read(cx); (view.opening_name(), view.provider().to_owned()) };
         self.opening = Some(Opening { sent: text.clone(), text, files, name, provider, key: None });
+        self.stop_audio("dictation");
+        self.dictation.send_clips(&super::create::new_chat_key());
         self.composer.update(cx, |input, cx| input.set_value("", window, cx));
         if !cx.reduce_motion() { self.start_landing(home, window); }
     }
@@ -99,6 +101,7 @@ impl Hangar {
         self.landing = None;
         if self.composer.read(cx).value().is_empty() {
             self.restore_first_refs();
+            self.dictation.return_clips(&super::create::new_chat_key(), &super::create::new_chat_key(), &opening.text);
             self.composer.update(cx, |input, cx| input.set_value(opening.text, window, cx));
         }
         self.composer.update(cx, |input, cx| input.focus(window, cx));

@@ -190,7 +190,7 @@ describe('SessionPickerSheet', () => {
   it.each([
     ['working', null, '#00f', false],
     ['idle', 'Check', '#ccc', false],
-    ['awaiting_input', null, '#f90', false],
+    ['awaiting_input', 'MessageCircle', '#0cc', false],
     ['idle', 'Hourglass', '#f90', true],
   ] as const)('reusa a linha da home com estado %s (%s), atividade e metadados', async (state, mark, color, limited) => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 9, 18, 12));

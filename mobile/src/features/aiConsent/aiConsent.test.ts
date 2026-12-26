@@ -2,6 +2,8 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { _resetAiConsentForTests, answerAiConsent, currentAiConsentRequest, ensureAiConsent, hasAiConsent, registerAiConsentHost, requireAiConsent, subscribeAiConsent } from './aiConsent';
 
+import { DEMO_BASE_URL } from '../../net/demo';
+
 // O testSetup troca o portão por um que sempre aceita; aqui vale o de verdade.
 vi.unmock('./aiConsent');
 
@@ -105,4 +107,11 @@ test('requireAiConsent recusado falha com o motivo, para quem relata por exceç�
   const pending = requireAiConsent();
   answerAiConsent(currentAiConsentRequest()!, false);
   await expect(pending).rejects.toThrow(m.ai_consent_declined());
+});
+
+test('a demonstração dispensa o aviso sem valer como aceite para os outros servidores', () => {
+  expect(hasAiConsent(DEMO_BASE_URL)).toBe(true);
+  expect(hasAiConsent('http://pc.test:8765')).toBe(false);
+  expect(hasAiConsent()).toBe(false);
+  expect(disk.values.has('ai.consent.v1')).toBe(false);
 });

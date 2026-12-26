@@ -66,6 +66,8 @@ pub trait Service: Sync {
     fn start(&self) -> Result<(), String>;
     /// Tira o serviço legado do front (`vite preview`); sem ele, não faz nada.
     fn retire_front(&self) -> Result<(), String>;
+    /// Devolve o que o `retire_front` guardou; sem cópia guardada, não faz nada.
+    fn restore_front(&self) -> Result<(), String>;
 }
 
 pub enum Fetched {
@@ -115,7 +117,7 @@ pub enum Done {
     Data { name: String, copied: bool, linked: bool },
     Launcher { existed: bool },
     Current,
-    /// O serviço do front (`hangar-frontend`) tirado, quando existia; a volta não o devolve: a tela que ele servia acabou.
+    /// O serviço do front (`hangar-frontend`) tirado, quando existia; a volta só o devolve ao checkout que ainda tem a tela.
     Front,
     /// Arquivo gerado reescrito (unit, `.vbs`, `.cmd`, apontadores); `original` em base64, `None` = não existia.
     File { path: PathBuf, original: Option<String> },
@@ -676,7 +678,11 @@ fn revert(m: &Machine<'_>, done: &[Done]) -> Vec<String> {
                 }
             },
             Done::Current => if let Err(e) = super::remove_link(&current) { fail(format!("{} não saiu: {e}", current.display())); },
-            Done::Front => {}
+            // Checkout anterior à retirada da tela: o servidor dele não atende a porta do front. A falha aqui não segura a volta
+            // do servidor, que é o que a pessoa pediu.
+            Done::Front => if m.checkout.join("frontend").join("vite.config.ts").is_file() && let Err(e) = m.service.restore_front() {
+                tracing::warn!(code = "front_service_not_restored", "o serviço do front não voltou: {e}");
+            },
             Done::File { path, original } => {
                 let result = match original.as_deref().map(|o| base64::engine::general_purpose::STANDARD.decode(o)) {
                     Some(Ok(bytes)) => crate::runtime::queue::atomic_write(path, &bytes).map_err(|e| e.to_string()),
@@ -929,7 +935,25 @@ impl Service for SystemService {
     }
 
     fn retire_front(&self) -> Result<(), String> { self.run(&retire_front_command(self.windows, &self.checkout)) }
+    fn restore_front(&self) -> Result<(), String> { self.run(&restore_front_command(self.windows)) }
 }
+
+/// O `vite` servia a porta do front nesta máquina: há o serviço antigo no disco ou a cópia que o `retire_front`
+/// guardou. A máquina migrada fica de fora: nela a porta já era a do `.env`.
+pub(crate) fn vite_served_front(home: &Path) -> bool {
+    let mut files = if cfg!(windows) { vec![home.join("AppData/Local/hangar/hangar-frontend.vbs"), home.join(".hangar/hangar-frontend.task.xml")] }
+        else { vec![home.join(".config/systemd/user/hangar-frontend.service"), home.join(".hangar/hangar-frontend.service.pre-pacote")] };
+    if cfg!(unix) && let Some(config) = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty()) {
+        files.push(PathBuf::from(config).join("systemd/user/hangar-frontend.service"));
+    }
+    std::fs::symlink_metadata(crate::install_root::current(home)).is_err() && files.iter().any(|file| file.is_file())
+}
+
+/// A unit do front e a cópia dela, para o `sh`.
+const FRONT_UNIT: &str = "\"${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/hangar-frontend.service\"";
+const FRONT_UNIT_ASIDE: &str = "\"$HOME/.hangar/hangar-frontend.service.pre-pacote\"";
+/// A cópia da tarefa do front, para o PowerShell.
+const FRONT_TASK_ASIDE: &str = "(Join-Path $env:USERPROFILE '.hangar\\hangar-frontend.task.xml')";
 
 /// Tira o serviço legado do front (`vite preview`), quando existe: a porta dele é do servidor
 /// (`routes::front_address`). O original fica guardado em `~/.hangar`. `checkout`: de onde o vite roda.
@@ -940,13 +964,24 @@ pub fn retire_front_command(windows: bool, checkout: &Path) -> String {
         // pai dela, o processo não se identifica mais.
         return format!("powershell -NoProfile -ExecutionPolicy Bypass -Command \"{}\"", super::restart::guarded_ps(&format!(
             "$ErrorActionPreference = 'Stop'; if (Get-ScheduledTask -TaskName hangar-frontend -ErrorAction SilentlyContinue) {{ \
-                Export-ScheduledTask -TaskName hangar-frontend | Set-Content -Encoding Unicode -LiteralPath (Join-Path $env:USERPROFILE '.hangar\\hangar-frontend.task.xml'); \
+                Export-ScheduledTask -TaskName hangar-frontend | Set-Content -Encoding Unicode -LiteralPath {FRONT_TASK_ASIDE}; \
                 . '{helper}'; Stop-HangarFrontend '{}'; Stop-ScheduledTask -TaskName hangar-frontend; \
                 Unregister-ScheduledTask -TaskName hangar-frontend -Confirm:$false }}", ps_quote(checkout))));
     }
-    let unit = "\"${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/hangar-frontend.service\"";
-    format!("if [ -f {unit} ]; then systemctl --user disable --now hangar-frontend.service && mkdir -p \"$HOME/.hangar\" \
-        && mv {unit} \"$HOME/.hangar/hangar-frontend.service.pre-pacote\" && systemctl --user daemon-reload; fi")
+    format!("if [ -f {FRONT_UNIT} ]; then systemctl --user disable --now hangar-frontend.service && mkdir -p \"$HOME/.hangar\" \
+        && mv {FRONT_UNIT} {FRONT_UNIT_ASIDE} && systemctl --user daemon-reload; fi")
+}
+
+/// Desfaz o [`retire_front_command`] com a cópia guardada, quando ela existe.
+pub fn restore_front_command(windows: bool) -> String {
+    if windows {
+        return format!("powershell -NoProfile -ExecutionPolicy Bypass -Command \"{}\"", super::restart::guarded_ps(&format!(
+            "$ErrorActionPreference = 'Stop'; if (Test-Path -LiteralPath {FRONT_TASK_ASIDE}) {{ \
+                Register-ScheduledTask -TaskName hangar-frontend -Xml (Get-Content -Raw -LiteralPath {FRONT_TASK_ASIDE}) -Force | Out-Null; \
+                Remove-Item -LiteralPath {FRONT_TASK_ASIDE}; Start-ScheduledTask -TaskName hangar-frontend }}")));
+    }
+    format!("if [ -f {FRONT_UNIT_ASIDE} ]; then mv {FRONT_UNIT_ASIDE} {FRONT_UNIT} && systemctl --user daemon-reload \
+        && systemctl --user enable --now hangar-frontend.service; fi")
 }
 
 /// Depois que o servidor fica pronto, em segundo plano: a unit ou tarefa que ainda existir não serve mais
@@ -1155,6 +1190,7 @@ impl Service for Unused {
     fn stop(&self, _why: RestartIntent) -> Result<(), String> { Err("sem serviço".into()) }
     fn start(&self) -> Result<(), String> { Err("sem serviço".into()) }
     fn retire_front(&self) -> Result<(), String> { Err("sem serviço".into()) }
+    fn restore_front(&self) -> Result<(), String> { Err("sem serviço".into()) }
 }
 
 impl Fetcher for Unused {

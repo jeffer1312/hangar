@@ -9,8 +9,8 @@
 
 <p align="center">
   <b>All your coding agents in one hangar.</b><br />
-  Claude Code, Codex, Pi, omp, Kimi Code and OpenCode in one native window and on your phone.<br />
-  The agents keep running on your machines; Hangar is the control tower.
+  Control Claude Code, Codex, Antigravity, Pi, omp, Kimi Code and OpenCode in one native window and on your phone.<br />
+  The agents keep running on your machines; Hangar is the control tower. Free, open source and self-hosted.
 </p>
 
 <p align="center">
@@ -225,6 +225,9 @@ A consulta é passiva e não publica conteúdo.
 fuso do servidor; `POST` cria (o `request_id` opcional faz a repetição devolver a mesma tarefa)
 e `PUT /api/scheduled-tasks/{id}` edita com revisão. A mesma tarefa
 oferece `PATCH /enabled`, `POST /run` e `DELETE` para ativar/pausar, executar agora e excluir.
+Na tarefa que roda com webhook, `POST /webhook/rotate` troca o endereço e o segredo (devolvidos uma vez só), `POST /webhook/github`
+(`{"repo"}`) cadastra o webhook no repositório pelo `gh` da máquina e `GET /webhook/deliveries` traz os últimos 100 avisos. A lista só
+mostra essas tarefas com `?webhooks=1`.
 O app nativo e o app do celular apresentam a lista e o editor em Configurações > Tarefas agendadas.
 Veja [os horários, destinos e a retomada](docs/USAGE.md#tarefas-agendadas).
 

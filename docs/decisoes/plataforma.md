@@ -144,6 +144,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   rotas de mod. Contrato e motivo em
   [plataforma.md](#escritas-do-claude-no-hangar-server) e
   [fronteira](#perguntas-permissões-e-ciclo-de-vida-no-rust-fronteira-com-o-python).
+- **O registro da sessão (`session-specs/<chave>.json`) se reconhece pela chave, nunca pelo `name` gravado**, que pode ser de antes de
+  renomear; quem o lê põe o nome atual. [Motivo](#sessão-renomeada-logo-depois-de-aberta-26122026).
 - **Pergunta, permissão e menu exibidos levam `interaction_id`, e a resposta devolve o do cartão
   em que a pessoa agiu.** `/select`, `/select/submit` e `/answer` sem ID recebem 409
   `erro_interacao_sem_identidade`; ID de pergunta trocada ou de outra vida, 409
@@ -753,6 +755,22 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   a autenticação original da conta de destino, inclusive a assinatura OAuth. O SDK Claude acrescenta
   metadados de ambiente e identificação da conta; a captura não contém literalmente só o texto do Hangar.
   Contrato e prova em [plataforma.md](#organização-opcional-do-ditado-no-rust).
+- **No ditado em pedaços, organização que falha entrega o cru que o aparelho já tem.** Rede, HTTP, prazo ou resposta
+  sem texto no `/api/ditado/relimpar`: o app não volta ao arquivo inteiro; mostra a causa, marca a versão Cru e deixa os
+  estilos para tentar de novo. Voltam ao arquivo inteiro só o pedaço que falhou, o cru vazio e, com a organização
+  ligada, o estilo desconhecido, este conferido antes de esperar os pedaços. No celular, o pedaço único que já era a gravação
+  inteira e volta sem texto falha direto, sem subir e transcrever de novo. O resto vale no celular e no desktop. [Medição](#organização-que-falha-no-ditado-em-pedaços-26122026).
+- **Com a organização ligada, o texto cru entra no campo na hora e o organizado o troca no lugar.** Vale no celular e no
+  desktop, no ditado em pedaços com estilo conhecido. No desktop, o campo de uma pergunta e a mensagem da fila em edição
+  esperam o organizado, porque não guardam trecho para trocar. A troca é a mesma do menu de versão: só com o trecho daquele
+  ditado intacto. Trecho editado fica como está, sem aviso, e o organizado só se aplica pelo menu depois de desfeita a edição. O que foi digitado fora do trecho e
+  o cursor ficam no lugar, e o microfone já aceita outro ditado. O Enviar espera o organizado, salvo com o trecho editado, e a contagem do
+  envio automático só começa depois dele. Resposta atrasada acha o ditado pelo id: não muda texto que já saiu nem o ditado
+  seguinte. Fora da tela, no desktop o rascunho guardado recebe o cru e depois o organizado; no celular quem os recebe é o
+  ditado guardado, que entra na volta à tela ou, com o rascunho mudado, fica em "Recuperar". WAV PCM sem nenhum corte e de até 60 s
+  conta como um pedaço só: no celular sempre, no desktop só quando o cru entra antes (organização ligada, estilo conhecido e
+  fora do campo de pergunta). Mais longo sem corte, e o AAC do Android, seguem com o arquivo inteiro.
+  [Medição](#texto-cru-do-ditado-antes-do-organizado-26122026).
 - **Transcrição é do Rust; Enviar encerra o ditado.** Configuração local aponta para executável e
   modelo instalados pelo usuário na máquina do servidor selecionado. O Hangar inicia e encerra
   o whisper.cpp em loopback, sem instalar componentes. Texto, imagem, arquivo e ditado passam
@@ -760,6 +778,39 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   reorganização, catálogo e status/teste de provedores são atendidos só pelo Rust: as portas do
   Python não os repassam e não há motor STT de reserva. Contrato e evidência em
   [plataforma.md](#transcrição-no-rust-e-envio-encerra-o-ditado).
+- **O limite da gravação muda durante a fala e nunca joga áudio fora.** A escolha (5, 10, 15, 20 ou 30 min, só o que
+  ainda não passou) vale na hora e é salva em `dictation_max_minutes`; recusada pelo servidor, volta ao valor de antes com
+  aviso, salvo se a gravação já o passou. No celular o gravador nativo leva sempre 30 min, porque o sistema suspende os
+  timers do JS, e o limite escolhido é conferido no JS, também ao voltar para a frente. Bater no limite para, transcreve
+  tudo e, na conversa, oferece Continuar. Conversa nova, Assistente e pedido da Bancada param no limite e transcrevem sem esse
+  aviso. Conta como limite o tempo do gravador, que para junto com o microfone, nunca o relógio.
+  [Motivo](#limite-e-áudios-do-ditado-26122026).
+- **Cada ditado guarda o seu trecho do campo, e só sai do texto o que veio da fala.** O que entra por teclado, colar,
+  menção ou comando dentro do trecho é da pessoa e fica. A conta dos trechos mora em `packages/core/src/dictationSegments.ts`
+  e se repete no desktop, presas pelos casos de `dictationSegments.fixtures.json`: mudou uma, mude a outra e os casos.
+  Trecho que não se localiza com certeza (rascunho antigo, texto trocado por fora) só deixa tirar o áudio. Trocar a versão
+  mexe só no trecho daquele ditado e recusa quando ele foi editado.
+  [Motivo](#limite-e-áudios-do-ditado-26122026).
+- **Ditado em pedaços: o áudio inteiro só sobe pela rede depois do texto.** A subida começa quando pedaços e
+  organização terminam, ou na hora em que os pedaços falham e o arquivo inteiro assume. A cópia do celular fica
+  até a subida acabar. O Enviar não espera a subida: a mensagem não leva a gravação. No desktop, sessão desta
+  máquina grava direto no disco, junto com os pedaços.
+  [Medição](#áudio-inteiro-do-ditado-só-depois-do-texto-26122026).
+- **WAV PCM acima de 20 MiB vai em partes ao serviço compatível com OpenAI.** O corte cai no trecho mais silencioso perto
+  do ponto ideal, as partes vão uma por vez dentro do mesmo prazo do serviço e o texto volta na ordem. Parte em que ninguém
+  falou não é enviada. Parte com voz que falha, ou volta sem texto, falha o pedido com a causa: texto com buraco nunca sai
+  como completo. ElevenLabs, Whisper local e áudio que não é WAV PCM de 16 bits vão inteiros.
+  [Medição](#ditado-longo-em-partes-26122026).
+- **O modelo da transcrição sai da lista do próprio serviço, com o tempo medido neste servidor.** `transcription/models.rs` atende
+  `/api/transcription/models` (só o dono) para o primeiro serviço da fila. Preço só de modelo do OpenRouter cuja página diz
+  "/second": a API não diz a unidade, e o que está fora de `PRICED_PER_SECOND` fica sem preço. A medida chama o serviço direto,
+  fora da fila, para a falha de um modelo não pôr o serviço em espera de cota. Lista e medidas ficam em
+  `~/.hangar/transcription-models.json` pelo endereço do serviço, nunca pela chave. A lista guardada vale 6 h; serviço sem lista é
+  perguntado a cada leitura. A troca leva o serviço que a tela mostrava, e outro na frente da fila é 409, sem gravar. No serviço único, mudar de
+  provedor troca o modelo pelo padrão do novo. [Medição](#modelos-da-transcrição-e-chave-conferida-26122026).
+- **Chave de OpenRouter, OpenAI, Groq e ElevenLabs é conferida no provedor antes de gravar.** Só o 401 recusa
+  (`api_key_rejected`), salvo o de chave restrita sem a permissão consultada. Sem rede ou com outro status, grava. O pedido
+  sai antes da trava de escrita e só quando o segredo muda. [Medição](#modelos-da-transcrição-e-chave-conferida-26122026).
 
 ### Conteúdo da conversa
 
@@ -787,6 +838,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nunca afrouxando o `/files/write`.
 - **HTML servido como arquivo executa isolado e sem o token na URL do documento interno.**
   Arquivos citados e uploads usam `file_response`; SVG/XML mantêm o MIME com scripts bloqueados.
+  O Expo não abre esse quadro: baixa o original (`download=1`, token só no cabeçalho) e o mostra sem endereço, pelo
+  `HtmlDocument`. Arquivo que pinta com `var(--foreground)` sem defini-la recebe o tema do app; o resto fica como foi
+  desenhado, sobre branco. O filtro do `DocumentWebView` só deixa abrir outro app logo depois de um toque.
 - **Citação, elemento, sessão e modelo escolhidos vão no texto da mensagem, como blocos `<hangar-ref>`.** O transcript
   é a única fonte. Menção de sessão e de modelo acompanha a mensagem só com o nome dela ainda na frase. Três leitores seguem os mesmos casos (`packages/core/src/contextRefs.fixtures.json`):
   `packages/core`, `desktop-native/src/context_refs.rs` e `plugins/hangar`; formato novo muda os três e
@@ -820,6 +874,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   lido**: o já lido fica guardado e só é remontado quando o anterior muda algo nele (linha regravada pelo `--resume` ou
   nota do Claude com terminal). Página do app é pequena: cada item pode resumir dezenas de ferramentas. Pi, omp, Kimi,
   Antigravity e conversa vinda de outro agente continuam lidas inteiras. [Medição](#página-antiga-lida-do-fim-para-trás-25122026).
+- **O subagente do Claude é lido de onde a leitura parou, e o resultado tem de ser o da leitura do zero.** O resumo e o
+  detalhe guardam por arquivo a posição (`Cursor` em `subagents/read.rs`) e só avançam em linha terminada. Continuar exige
+  a prova de que o arquivo apenas cresceu; sem ela, recomeça. O que vem de fora do transcript (`.meta.json`, data do
+  arquivo, nome de outra sessão) não entra no que fica guardado. [Medição](#subagente-lido-de-onde-parou-26122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
@@ -938,8 +996,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   dele é cada máquina), puxado só com o ícone ativo: 10 s com o popover aberto, 25 s fechado (abaixo dos 30 s em que o produtor de lá para), 5 s na
   tela; o repasse espera até 25 s pelo primeiro retrato de lá e recusa o retrato que se diz desta máquina. O reinício recebe a intenção
   (`Restarter::restart(RestartIntent)`, `restart_service` do motor git), e quem de fato derruba o
-  servidor grava a marca antes (`update/stop_intent.rs`). Com o servidor parado, o nativo age pelo crate folha `hangar-local-server`, que guarda as
-  primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O ponto na linha
+  servidor grava a marca antes (`update/stop_intent.rs`). Com o servidor parado ou travado, o nativo age pelo crate folha `hangar-local-server`, que guarda as
+  primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O reinício dali chama o mesmo
+  executor (`hangar-server update --restart`), nunca o gerenciador direto, fora do macOS. O ponto na linha
   "Status" segue só o servidor. No Linux o disco da máquina vem do `statvfs` na casa e na pasta
   temporária, nunca da lista de montagens (mount FUSE parado trava a parada do servidor). [Decisão](#tela-de-status-17112026).
 - **Pasta `hangar-auth-*` só sai com o marcador `state.alive` velho e sem trava, ou, sem marcador,
@@ -1088,6 +1147,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
   locais. A falta de um índice completo e compatível mantém a busca por texto.
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
+- **Sem chave, a volta do índice por significado não abre projeto nenhum.** A chave é conferida uma vez, antes de montar os
+  lotes: montá-los relê as notas com as travas tomadas. [Medição](#volta-do-índice-sem-chave-26122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
   configuração e confirma exclusões. O agente fica preso à vida e ao projeto da própria sessão;
   o dono, pela página Memória (`POST /api/memory/place`), lê e edita as notas de qualquer projeto
@@ -1159,6 +1220,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   do projeto; a gravação confere a revisão.
   As referências do Git de uma nota saem de `read_packed_refs`, que só relê o arquivo quando o Git o troca.
   [Medição](#trava-da-memória-e-troca-de-conta-24122026).
+- **Histórico quebrado da memória não se conserta sozinho.** Todo comando Git dela sai de `command()` (`store/git.rs`), que
+  manda gravar objeto, ref e índice no disco. A operação pendente que não se conclui espera de 5 s a 5 min entre as
+  tentativas, com 503 na hora enquanto isso, e cada tentativa confere o último commit antes de reler notas ou regravar
+  arquivos. O motivo vai ao diário uma vez, e de novo só se mudar. Reparar o histórico é trabalho à mão, com o ok do dono.
+  [Motivo](#queda-da-máquina-e-o-git-da-memória-26122026).
 - **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
   varre o acervo antigo.** O lote da pausa (10 min sem escrita no transcript, 16 KB ou 96 eventos)
   só atualiza o resumo da sessão. O conhecimento durável sai de uma revisão à parte, no fim da conversa
@@ -1584,6 +1650,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   o do pedido, senão o da sessão que pede (`creator`), senão o `task_provider` (Claude, ou o Codex de assinatura se ele faltar, estiver deslogado ou logado por chave); sessão que cria, religa ou muda o horário de tarefa com agente cobrável por chave de API
   leva 409 `scheduled_paid_agent_unconfirmed` até repetir com `confirm_paid`, depois do sim do dono. Sem ler `CP_AUTOMACOES`, nada roda
   sozinho e a leitura insiste em segundo plano, sem esperar reinício.
+  Tarefa com webhook: o aviso é entrada da internet. A assinatura é conferida nesta máquina, sobre o corpo cru; o texto dele só entra
+  no pedido marcado como dado; segredo e endereço saem uma vez, só ao app do dono, nunca a pedido com `creator`. O serviço guarda
+  cifrado e só recebe a confirmação depois da gravação aqui. `next_run_at` dela é sempre a menor hora pendente de `webhook_deliveries`.
+  [Webhook](#tarefa-agendada-que-roda-quando-chega-um-webhook-26122026),
   [Regras](#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026),
   [destino e marca](#tarefas-agendadas-nome-da-conversa-marca-na-lista-e-destino-que-segue-a-sessão-06122026),
   [execução oculta](#tarefas-agendadas-ocultas-e-aviso-sob-demanda-18122026),
@@ -1686,6 +1756,95 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Organização que falha no ditado em pedaços (26/12/2026)
+
+Com os pedaços já transcritos, a falha do `/api/ditado/relimpar` jogava fora o cru: o app subia, transcrevia e organizava de
+novo o arquivo inteiro. Isso custava pelo menos mais uns 3 s, a mediana do caminho inteiro, e mais do que isso na rede ruim
+que tinha causado a falha. O estilo só era conferido depois do último pedaço: em 25/12/2026, dois ditados sem estilo
+conhecido esperaram 1304 e 752 ms por uma transcrição que foi repetida (diário dos aparelhos, `dictation.client_timing` e
+`dictation.pieces_fallback`).
+
+- **O diário separa os dois casos.** No celular, `dictation.organization_failed` (aviso) é o cru entregue e
+  `dictation.pieces_fallback` continua sendo a volta ao arquivo inteiro. No desktop, a linha `dictation.client_timing` do
+  `native.log` sai `nivel=aviso codigo=organization_failed`. Resposta HTTP entra só com o status: o corpo pode citar o texto.
+- **O prazo tem frase própria só no celular.** O desktop não distingue prazo de conexão perdida e mostra "Falha na conexão".
+- **O Enviar pendente não mudou.** No celular o aviso o cancela, como já fazia com a falha avisada pelo servidor; no desktop
+  o texto cru é enviado.
+
+## Subagente lido de onde parou (26/12/2026)
+
+O cache do resumo valia só para o arquivo parado: cada linha nova fazia reler o transcript do subagente do começo. Os
+clientes pedem a lista a cada 5 s (2,5 s com a gaveta aberta) e o detalhe a cada 2,5 s. Uma simulação sobre os transcripts
+de sete dias de uso, com um pedido a cada 5 s enquanto havia linha nova, deu 192 GB relidos para 3,5 GB de conteúdo.
+
+| Uma linha nova | Antes | Depois |
+|---|---:|---:|
+| Lista, subagente de 391 MB | 1.234 ms | 0,045 ms |
+| Lista, subagente de 78 MB | 181 ms | 0,046 ms |
+| Lista, subagente de 1,9 MB | 6,0 ms | 0,043 ms |
+| Detalhe, subagente de 391 MB | 2.658 ms | 0,70 ms |
+| Detalhe, subagente de 78 MB | 467 ms | 0,61 ms |
+| Detalhe, subagente de 1,9 MB | 14,3 ms | 0,54 ms |
+
+Cada número é a mediana de três execuções alternadas entre o código antigo e o novo, e cada execução, a mediana de sete
+rodadas numa cópia do arquivo. A primeira lista de cada arquivo continua lendo tudo (1.219 e 1.194 ms no de 391 MB), e o
+primeiro detalhe caiu de 2.609 para 1.371 ms, porque são menos passadas. As respostas saíram idênticas nos dois códigos, e
+386 subagentes reais crescendo aos pedaços deram 7.470 comparações com a leitura do zero sem diferença.
+
+- **A prova de que só cresceu tem três partes.** O nascimento do arquivo é o mesmo (outro posto no lugar tem o seu), ele está
+  maior que antes (data nova com o mesmo tamanho é regravação) e os últimos 4 KB lidos continuam iguais (cortado ou
+  regravado no lugar e já maior). São 4 KB porque o fim das linhas do Claude se repete: pasta, sessão, versão. Escapa a
+  edição no meio do arquivo que não mexa nesses 4 KB e venha junto de linhas novas: vale o texto antigo até recomeçar.
+  No Windows, o NTFS pode devolver a data de criação antiga a um arquivo apagado e recriado com o mesmo nome em até 15 s: aí
+  restam o tamanho e os 4 KB.
+- **Linha sem `\n` aparece como antes, mas não avança a posição.** No resumo ela entra numa cópia do acumulado. No detalhe o
+  leitor não tem cópia: se a linha já é um objeto completo, aquele pedido lê o arquivo inteiro.
+- **A primeira abertura do detalhe ainda lê o arquivo inteiro uma vez.** O descarte do que o `--resume` regravou depende das
+  linhas anteriores, e ler só o fim não garante a mesma página. Antes eram duas passadas; a do resumo agora aproveita a lista.
+- **Subagente com recado de outra sessão é relido inteiro a cada detalhe.** O nome no recado vem de fora do arquivo e
+  pode mudar: sai do pid de quem mandou e, quando esse processo morre, o recado passa a mostrar o título gravado nele.
+  Com o processo vivo, fica o nome da primeira consulta, mesmo que a sessão troque de nome.
+  Quem decide é o próprio leitor, na hora em que pede o nome de um pid: procurar a marca nos bytes da linha pegava também a
+  citada em saída de ferramenta, e o de 391 MB, com 63 citações e nenhum recado, era relido inteiro.
+- **Memória:** o resumo guarda 40 chamadas e 4 KB por arquivo, com o mesmo teto de arquivos de antes; o detalhe, os
+  últimos 1.000 eventos já cortados de cada um dos 4 últimos subagentes abertos, qualquer que seja a página pedida. "Mostrar
+  anteriores" pede 200, 400, 600… e não relê o arquivo até esse teto; página maior é lida inteira a cada pedido.
+- **Cada arquivo tem a sua trava.** Dois pedidos do mesmo subagente fazem uma leitura só; os de subagentes diferentes não se esperam.
+
+## Sessão renomeada logo depois de aberta (26/12/2026)
+
+Uma conversa do OpenCode, renomeada pela sugestão de nome 8 s depois de aberta, não foi para o Claude:
+`session_transfer_source_changed`. O `move_spec` achava a chave pela fotografia do restore, que é periódica e ainda não tinha a sessão,
+e o registro ficou com o nome antigo. A troca comparava os dois nomes e recusava. Seis das 25 sessões vivas da máquina
+estavam assim. A renomeação passou a usar a chave da própria sessão, e a troca de agente e a mudança de máquina deixaram de comparar o nome.
+
+## Limite e áudios do ditado (26/12/2026)
+
+Quem falava mais que o limite só descobria no corte, e tirar um áudio deixava no campo o texto que veio dele. O dono aprovou
+o mock das duas telas.
+
+- **Gravador do celular em 30 min.** O `expo-audio` 57.0.4 recebe a duração no `record({ forDuration })` e não a troca com a
+  gravação aberta. Com o limite escolhido ali, aumentar durante a fala não teria efeito. Com 30 min no nativo e o limite no JS, o app
+  suspenso para ao voltar para a frente ou, no pior caso, nos 30 min, e o que foi gravado além do limite é transcrito.
+- **Interrupção não é limite.** Uma ligação pausa o gravador e o relógio de parede segue; pelo relógio, 2 min de fala viravam "Parou
+  nos 10:00". O `durationMillis` do `getStatus()` guarda o tempo gravado enquanto há gravação, e zera no fim. No WAV do iPhone, o
+  tamanho do arquivo corrige a gravação que acabou com o app suspenso.
+- **Limite aceito: o prazo do servidor segue o limite salvo, não a duração do áudio.** O `dictation_limits` dá a cada serviço um
+  terço de `dictation_max_minutes` (100 s com 5 min). Uma gravação que passou dele com o app suspenso, até os 30 min, pode estourar
+  o prazo num serviço lento, e repetir falha igual enquanto o limite salvo for esse. O áudio fica guardado, e aumentar o limite
+  aumenta o prazo.
+- **Posições junto do texto a que se referem.** O rascunho guarda `spans` com o texto do campo. Quem grava só o texto (versão
+  anterior do app, outra tela) não os atualiza, e com o texto diferente o app deixa de localizar os trechos em vez de tirar
+  o pedaço errado.
+- **Edição vista como uma mudança só.** O campo entrega o texto novo, não a tecla. A diferença entre os dois textos vira uma
+  troca única: palavra trocada conta inteira como digitada, e inserção ou remoção que caberia em mais de um lugar vai para a
+  borda do ditado ou, sem borda, para o começo de palavra mais perto dela, sem partir a fala nem a palavra seguinte.
+- **Marca no próprio campo do celular.** O `TextInput` e o `PasteInput` aceitam o texto como filhos no lugar do `value`,
+  então o trecho é realçado sem trocar o componente. No Android os dois juntos são erro.
+
+Conferido lendo o código das bibliotecas e seguindo os casos à mão. Sem medição em aparelho: a vibração do último minuto no
+iPhone (o iOS pode calar a vibração enquanto o microfone grava), a parada com o Android suspenso e o realce durante a digitação.
 
 ## Arquivo sem espera por índice ausente no Windows (25/12/2026)
 
@@ -1900,6 +2059,40 @@ linhas vale só para o pedaço enviado, e o aviso aparece no fim. A queda (`SIGT
 compatível com a entrega desse corpo ao JavaScript, mas os endereços não foram traduzidos: a ligação é inferência. O
 tempo depois do corte não foi medido; o servidor ainda lê as linhas grandes do disco.
 
+## Volta do índice sem chave (26/12/2026)
+
+Com o servidor parado, o laço do índice por significado gastava perto de 0,5 s de CPU por volta sem nada ter mudado: 8 voltas
+em 150 s, porque os avisos de mudança também o acordam, além da espera de 30 s. Cada projeto tomava o `access.lock` e o
+`store.lock`. A mudança de 25/12 reduziu o que acorda o laço, não o custo da volta.
+
+A causa era a falta de chave. A escolha "texto e significado" estava ligada numa máquina sem chave OpenRouter vinculada (a
+tela recusa ligar sem ela, mas a escolha também vale quando chega de outra máquina do dono). Dos 56 projetos, 6 estavam vazios
+e os outros 50 seguiam pendentes, com 3.667 trechos por indexar e nenhum vetor. A cada volta `semantic::plan` remontava o
+próximo lote de cada um, cerca de 920 trechos de 530 notas relidos do disco, e só depois o laço via que não havia chave.
+
+Agora a chave é conferida uma vez no começo da volta e, sem ela, nenhum projeto é aberto. O vínculo no cadastro de chaves acorda
+o laço na hora; a entrada do cofre vale na volta seguinte, em até 30 s. O cofre que não responde em 1 s conta como sem chave
+naquela volta, como já contava, e é tentado de novo na próxima.
+
+Um carimbo do disco por projeto, para pular o que não mudou, foi escrito e retirado. Só o projeto completo era pulado, e aqui
+não havia nenhum com nota: a mediana sem chave ficou igual (320 e 322 ms, na mesma cópia da tabela abaixo). Com o índice
+completo ele baixava uma volta já curta, pouco para cerca de 100 linhas e uma revisão periódica.
+
+Na cópia da memória, sem o `git.pending` que outra correção trata, em 20 voltas de 30 s e 7 rodadas:
+
+| Caso | Mediana por volta, antes | Depois | CPU das 20 voltas, antes | Depois |
+|---|---|---|---|---|
+| Sem chave (o do servidor) | 331 ms | 0,3 ms | 6.480 ms | 10 ms |
+| Índice completo, com chave | 46 ms | 47 ms | 940 ms | 950 ms |
+
+O índice resultante (total e impressão digital por projeto) foi o mesmo nos dois códigos.
+
+Limite: sem chave, o índice que já esteve completo não é publicado de novo depois de uma exclusão, e o Sonho procura as notas
+parecidas só pelo texto. A gravação interrompida de um projeto espera o próximo acesso a ele, e não mais a volta de 30 s; o aviso de
+nota ilegível, também. Com a chave antiga no cofre, o aviso de mudança que cai numa volta em que o cofre demora mais de 1 s se
+perde, e o projeto em espera depois de falha segue a espera dele. A busca
+por texto não depende do laço.
+
 ## Lote vazio da memória não acorda o índice (25/12/2026)
 
 Com ninguém usando a máquina, a sincronização da memória gastava de 13 a 22 pontos percentuais de um núcleo (três
@@ -1909,6 +2102,55 @@ projetos: 85 passes por 49 projetos em 200 s, quando a volta normal de 30 s dari
 `access.lock`. Agora só acorda o lote que traz mudança (`Batch::has_changes`); o que mudar sem vir no
 lote (nota editada à mão, conflito que o lote vazio resolve) espera a volta de 30 s ou, em projeto com envio em espera
 depois de falha, o fim dessa espera (5 min a 6 h); até lá a busca dele segue por texto. Ganho estimado, não medido: 10 a 20 pontos de um núcleo e ~90% menos passes.
+
+## Queda da máquina e o Git da memória (26/12/2026)
+
+A máquina caiu em 24/12 e o Git da memória de um projeto (1.332 notas, 5.746 commits) ficou com cinco objetos e uma ref
+de 0 byte, todos gravados no mesmo instante; o ramo apontava para um deles. O Git não força objeto solto nem ref ao disco
+por padrão (`core.fsync` vale `committed,-loose-object`, e `committed` não inclui `reference`). Os arquivos das notas,
+gravados por `atomic_write`, estavam inteiros.
+
+A gravação seguinte falhou no commit e deixou `git.pending`. Como toda operação passa por `git::recover`, cada leitura relia
+as notas, regravava os catálogos e falhava no mesmo ponto: cerca de 5 recuperações por minuto, de 0,21 a 0,84 s, uns 16% do
+que o servidor gastava de CPU (parte do gasto dele, não 16% de um núcleo), 1.358 respostas 503 e o `log.md` tomado por 500
+linhas iguais (o teto dele, então as antigas saíram).
+
+- **O conserto automático do histórico ficou de fora.** Uma versão que voltava ao último commit íntegro do reflog e gravava o
+  disco por cima foi escrita e retirada na revisão, que achou oito defeitos. Entre eles: a base escolhida podia ter um
+  ancestral perdido, tirar a ref de uma revisão fazia a réplica trazer de volta a nota antiga, e o texto que só estava no
+  disco podia ser sobrescrito. O estrago é raro e as notas do disco estão inteiras: um erro ali custa mais que a espera. O
+  projeto fica sem memória até alguém reparar o Git à mão, com o ok do dono.
+- **Teste barato antes do trabalho:** `git cat-file -e HEAD^{tree}` falhou, como o `git commit`, com o commit ou a árvore
+  dele vazios, sem reler nota nem regravar arquivo.
+- **A espera é da operação pendente, não do projeto:** trocado ou apagado o `git.pending`, a tentativa seguinte é imediata e a
+  falha nova vai ao diário.
+- **`core.fsync=added,reference`:** `added` cobre objetos e índice, e `reference` não está em nenhum dos conjuntos menores que
+  `all`. Medido com `add`, `commit` e `update-ref` num repositório novo (Git 2.55, btrfs em SSD, três rodadas, mediana):
+
+  | `core.fsync` | Lote de 1.000 notas | Uma nota |
+  |---|---:|---:|
+  | padrão do Git | 0,14 s | 19,5 ms |
+  | `committed,reference` (sem o índice) | 2,63 s (1,51 a 4,25) | 15,4 ms |
+  | `added,reference` | 2,74 s (2,29 a 2,92) | 16,5 ms |
+  | `added,reference` com `fsyncMethod=batch` | 1,58 s (0,85 a 2,32) | 14,6 ms |
+
+  Na gravação de uma nota a diferença some na variação da medida; numa cópia do repositório do dono foi de uns 7 ms, numa
+  gravação de uns 300 ms. O lote só acontece na importação.
+- **`fsyncMethod=batch` ficou de fora**, mesmo cortando perto de metade do lote: a documentação do Git só promete a mesma
+  segurança em HFS+, APFS, NTFS e ReFS, e a máquina que perdeu os dados usa btrfs.
+
+| 20 leituras seguidas na cópia quebrada | Antes | Depois |
+|---|---:|---:|
+| Primeira leitura | 229 ms | 7,8 ms |
+| Mediana das outras 19 | 218 ms | 0,03 ms |
+| CPU total (servidor e `git`) | 4.080 ms | 10 ms |
+| Catálogos regravados | 6 | 0 |
+
+Mediana de três execuções alternadas, cada uma numa cópia nova. As 20 leituras falham nos dois: o que muda é o custo de cada
+falha. As 1.332 notas do disco saíram idênticas.
+
+Limites: as linhas repetidas que já estão no `log.md` ficam. Reparado o Git à mão, a memória volta na tentativa seguinte, em até
+5 min.
 
 ## Trava da memória e troca de conta (24/12/2026)
 
@@ -3914,6 +4156,100 @@ minuto, sem ampliar o prazo de produção.
 Na captura, o executável temporário podia falhar ao nascer durante outros spawns. A fixture
 Unix usa um link para um script imutável, com os parâmetros em arquivos separados, como o
 observador de terminal já fazia. A espera bloqueada usa um pipe, sem atraso artificial.
+
+## Áudio inteiro do ditado só depois do texto (26/12/2026)
+
+No ditado em pedaços, parar mandava o último pedaço e o arquivo inteiro ao mesmo tempo. Diário de uso de 21/12/2026,
+`dictation.client_timing` do celular contra o tempo da organização no servidor:
+
+| Ditado | Organização vista pelo celular | Organização no servidor | Total |
+|---|---|---|---|
+| 9 pedaços | 32.282 ms | 4.977 ms | 43.376 ms |
+| Outro, mesmo dia | 10.011 ms | 1.917 ms | — |
+
+No primeiro, o pedido pequeno da organização levou cerca de 15,6 s só para chegar, e a subida terminou uns 30 s depois
+do texto (`dictation.audio_unattached`): o arquivo tomava a banda. Em rede boa a subida leva de 60 a 530 ms, e adiá-la
+não atrasa o texto. São dois ditados de um aparelho, não uma média; o ganho em rede fraca ainda não foi medido.
+
+- **O Enviar não espera a subida, pedido durante o ditado ou depois do texto.** O texto da mensagem nunca leva o caminho
+  da gravação, nos dois clientes; esperar só atrasaria a mensagem na rede fraca. A gravação que ainda sobe não entra no
+  rascunho seguinte: fica nos anexos da sessão, e o diário registra `dictation.audio_unattached`.
+- **Dois ditados seguidos no mesmo rascunho:** o áudio do primeiro, que termina de subir depois do segundo, ainda entra
+  no rascunho dos dois.
+- **Aplicar na volta à tela um ditado cuja subida ainda corre não apaga a cópia do celular:** quem a solta é a subida.
+- **Limites, que já existiam e a subida mais tardia alarga:** subida que falha depois de a mensagem ter sido entregue
+  descarta a cópia do celular; envio que falha depois disso devolve o texto sem a gravação, que fica só nos anexos da
+  sessão; app encerrado entre o texto e o fim da subida perde a gravação, e o texto fica.
+
+## Texto cru do ditado antes do organizado (26/12/2026)
+
+Com o áudio já transcrito em pedaços, o texto ainda esperava a organização para aparecer. Medido no `dictation.client_timing`
+de 29 ditados em pedaços:
+
+| Etapa depois de parar | p50 | p90 | Máximo |
+|---|---:|---:|---:|
+| Último pedaço transcrito | 1.867 ms | — | — |
+| Organização | 1.631 ms | 3.883 ms | 32.282 ms |
+
+A segunda linha deixa de segurar o texto. O depois ainda não foi medido: na linha do diário, `last_piece_wait_ms`,
+`organize_ms` e o total continuam, para comparar.
+
+- **O áudio inteiro sobe depois do organizado, não do cru:** o pedido da organização ainda disputaria a banda.
+- **No celular, a troca não avança a revisão do rascunho.** O ditado seguinte e o Enviar pendente esperam o rascunho por ela; se
+  avançasse, o segundo ditado cairia em "Recuperar" e o Enviar seria cancelado sem ninguém ter mexido no texto.
+- **"Organizando" existe só em memória.** App encerrado no meio fica com o cru, e os estilos do menu fazem o pedido de novo.
+- **Falha da organização:** o cru fica com o aviso de sempre. No celular o aviso cancela o Enviar pendente; no desktop o cru é
+  enviado, como antes.
+- **Gravação sem corte como um pedaço só:** a regra de corte pede 8 s e uma pausa, então quem dita pouco esperava a subida do
+  arquivo e a organização juntas. Vai inteira mesmo com pouca voz, porque não há outro pedaço com a fala.
+- **Limite no celular:** tecla que o campo nativo ainda não entregou quando a troca chega traz de volta o texto com o cru. Nada do
+  digitado se perde, mas a troca se desfaz e o menu recusa outra versão até a edição ser desfeita.
+
+## Ditado longo em partes (26/12/2026)
+
+O ditado aceita 30 min, e o iPhone e o desktop gravam WAV PCM de 16 bits, 16 kHz, mono: 32 KB/s, ou 57,6 MB em 30 min. OpenAI,
+[OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/stt) e
+[Groq no plano grátis](https://console.groq.com/docs/speech-to-text) recusam arquivo acima de 25 MB (100 MB no plano pago do
+Groq), o que dá cerca de 13 min. Acima disso, quando os pedaços da fala falhavam e o arquivo inteiro assumia, a
+transcrição falhava sempre. O [ElevenLabs](https://elevenlabs.io/docs/api-reference/speech-to-text/convert) aceita até 5 GB e não
+precisa de divisão.
+
+- **20 MiB por parte**, uns 10 min: 30 min viram três partes de cerca de 19,2 MB. O OpenRouter também corta em 60 s o
+  processamento de cada pedido, e a parte menor ajuda nisso.
+- **As partes vão uma por vez**, no mesmo prazo por serviço e total de antes: três pedidos juntos viram 429 em servidor que
+  atende um só, e o 429 sem `retry-after` deixa o serviço uma hora de fora. Com o teto de 30 min escolhido são 600 s
+  por serviço e 1800 s no total: 57,6 MB cabem com uma subida de 0,8 Mbps, mais o tempo do serviço. O ditado sem sessão
+  continua limitado aos 180 s da rota pública, que pedem uns 2,6 Mbps só para a subida.
+- **Sem FFmpeg**: comprimir resolveria o tamanho, mas exigiria o conversor em toda máquina.
+- **Parte muda** (média de cada 200 ms até 100 de 32767, bem abaixo do piso de voz do app) não é enviada: voltaria sem
+  texto e derrubaria as outras. Ruído alto sem fala ainda pode falhar com `transcription_empty`.
+- **Limite no Android:** ele grava AAC, que não é dividido; pela conta, a 128 kbps passa de 25 MB depois de uns 26 min.
+
+Contas pelo formato do arquivo e limites lidos na documentação de cada serviço; nenhum ditado real longo foi enviado.
+
+## Modelos da transcrição e chave conferida (26/12/2026)
+
+O modelo era um campo de texto: nome errado só aparecia no ditado seguinte, e nada dizia qual era rápido ou barato.
+
+- **A unidade do preço varia.** `GET /models?output_modalities=transcription` do OpenRouter trouxe 45 modelos, 5 deles `:batch`.
+  `pricing.prompt` é por segundo na maioria (`0.000025` no `cohere/transcribe-2`), por hora nos dois `mai-transcribe` e no
+  `azure-llm-speech` e por token no `gpt-4o-transcribe`, sem campo que diga qual. A página de cada modelo mostra a unidade, e a
+  tabela veio dela.
+- **Os quatro sugeridos por hora de fala:** Cohere Transcribe 2, US$ 0,09 (o [anúncio da Cohere](https://cohere.com/blog/transcribe-2) dá
+  o mesmo valor por segundo); Voxtral Mini Transcribe 3.1, US$ 0,21 ([Mistral](https://docs.mistral.ai/inference/pricing), US$ 0,0035
+  por minuto); Whisper Large V3 Turbo, US$ 0,012 ([DeepInfra](https://deepinfra.com/openai/whisper-large-v3-turbo), US$ 0,0002 por minuto);
+  Voxtral Mini Transcribe, US$ 0,18, só na página do OpenRouter, porque a Mistral já não o lista. É o preço de entrada: outro provedor do mesmo
+  modelo pode cobrar mais (Groq e Prime Intellect, US$ 0,04 no Turbo).
+- **ElevenLabs tem lista fixa** (`scribe_v3`, `scribe_v2`, `scribe_v2_medical`), da
+  [página de modelos](https://elevenlabs.io/docs/overview/models). O `scribe_v1` está descontinuado e os de tempo real usam outra rota.
+- **Chave inválida respondeu 401 nos quatro provedores.** Chave restrita do ElevenLabs responde 401 com `missing_permissions`, e a da OpenAI, 403
+  com "Missing scopes": as duas ainda podem transcrever. O 403 nunca recusa: ele também sai por país, rede ou bloqueio, sem julgar a chave.
+- **OpenRouter entra pela fila, não por `groq_api_key`:** a tradução do pensamento usa essa chave no Groq. Por isso desvincular
+  o OpenRouter ou o ElevenLabs deixa essa chave no lugar, e o ditado volta a ela.
+  Excluir do cadastro a própria chave do Groq a tira também dali, salvo com outra igual cadastrada.
+
+Chaves inválidas testadas nos endereços reais. As respostas de chave restrita vêm de relatos públicos, que divergem entre 401 e 403 na OpenAI
+(os dois são aceitos); nenhuma chave dessas foi testada aqui.
 
 ## Transcrição, organização do texto e leitura são capacidades separadas
 
@@ -8791,8 +9127,9 @@ Não testado: renovação, a CA de produção e um nome que dependa só do curin
 
 ## Entrar pelo Connect e convidados pelo Connect (22/11/2026)
 
-O primeiro acesso do Expo e do nativo pede conta ou usuário e senha, sem endereço. Endereço e token, QR,
-convite e demonstração ficam em "Outras formas de entrar". O pedido veio do dono: "no Connect eu não
+O primeiro acesso do Expo e do nativo pede conta ou usuário e senha, sem endereço. Endereço e token, QR
+e convite ficam em "Outras formas de entrar"; a demonstração do Expo fica à mostra
+([motivo](frontend.md#demonstração-e-instalação-para-quem-só-tem-o-celular-26122026)). O pedido veio do dono: "no Connect eu não
 preciso informar a máquina" e "o convidado tem que entrar também".
 
 - **Um campo para os dois.** O cliente manda só o nome ao serviço (`POST /v1/lookup`), que responde
@@ -9718,6 +10055,14 @@ curvas, linha do tempo, cartões de máquina, barra dividida, colunas por hora e
   fica abaixo do core, só com std, serde, chrono e sysinfo, e nunca depende do `hangar-core` nem do
   `hangar-server`. "Reinstalar o serviço" abre o assistente de instalação, porque o
   `install-package` recusa máquina já instalada.
+- **Servidor travado também não atende o "Reiniciar"** (26/12/2026). O botão "Reiniciar pelo app do computador"
+  aparece quando o reinício normal do servidor desta máquina falha sem ser recusa, e roda
+  `hangar-server update --restart` da versão em uso como processo do app. Chamar `systemctl` ou as tarefas do
+  Windows direto repetiria a trava da atualização, a marca de parada pedida, o `windows-tasks.ps1` da versão e a
+  prova do processo novo, que o executor já faz; o motivo da falha sai na saída dele, na linha
+  `##HANGAR-FALHA##`. Conexão em porta diferente da do serviço é túnel ou servidor de teste, e o pedido é recusado: o
+  reinício derrubaria o servidor errado. Sem `~/.hangar/current` também recusa, porque o motor git não usa a trava. No macOS não há pacote nem reinício no executor (topologia manual): é
+  `launchctl kickstart -k` e a espera por outro pid respondendo, sem marca de parada pedida.
 - **O ponto na linha "Status" segue só o servidor** (vermelho parado, âmbar subindo, nada de pé):
   disco quase cheio ou máquina com versão antiga não são ação que falhou, e ficam dentro da tela.
 - **No Linux o disco da máquina é perguntado só na casa e na pasta temporária** (02/12/2026). O
@@ -11240,3 +11585,37 @@ ferramenta. Um turno relê a conversa inteira, em média 268 mil tokens por pedi
   outro agente leva o texto das mensagens sem o bloco. Par externo recebe o `send` com `notice` como recado comum. Turno só com
   texto pode acabar antes de ler o aviso entregue no meio, e ele abre outro, como já era. Voltar a uma versão anterior com avisos de
   conversa fechada guardados os descarta.
+
+## Tarefa agendada que roda quando chega um webhook (26/12/2026)
+
+Pedido do dono: o CI da `main` quebrou, um agente investiga e abre o PR do conserto, sem mesclar. Ele escolheu a versão que guarda
+o aviso com o PC desligado.
+
+- **O aviso passa pelo serviço do Hangar Connect, não pela ponte de porta local.** Na ponte, o TLS termina no PC: com ele desligado,
+  ninguém recebe. A tarefa usa um endereço do próprio serviço, sempre pela mesma rota, com o PC ligado ou não. As pontes continuam
+  como estavam.
+- **O serviço guarda sem poder ler.** O corpo é cifrado na chegada com a chave pública da máquina (X25519, HKDF-SHA256 e
+  ChaCha20-Poly1305) e sai por confirmação ou em 24 h. O token vai ao serviço só como SHA-256. O vetor
+  `crates/hangar-connect/fixtures/hook-sealed-vector.json` é o mesmo nos dois repositórios.
+- **Uma semente no chaveiro, nunca trocada calada.** Ela deriva a chave que abre os avisos e a que cifra o segredo no SQLite. Sumiu com
+  endereço gravado: erro na tela e "Trocar endereço e segredo". Chaveiro trancado não lista nem confirma: os avisos esperam no serviço.
+- **Espera longa, sem conexão aberta permanente.** `GET ?wait=25`, só com o Connect ligado, a automação ligada e ao menos um endereço. O
+  acerto dos endereços (criar o que falta, apagar o que sobra) sai da tabela de endereços, não do corpo da tarefa: tarefa ilegível
+  conserva o dela, e leitura que falha não apaga nada.
+- **Grava, depois confirma.** Assinatura, tarefa ligada, condições, repetição, junção e fila, nesta ordem, numa transação. O mesmo
+  aviso entregue duas vezes é reconhecido pelo SHA-256 do texto cifrado, porque o id do serviço pode voltar se o banco dele for
+  restaurado. A chave do remetente só é lembrada quando o aviso é aceito e é solta se a execução falhar de vez: o "Redeliver" do
+  GitHub recupera o aviso ignorado ou que falhou.
+- **A fila é a tabela de avisos.** Uma execução por vez, até 10 por hora e 100 esperando; as tentativas (1, 5 e 15 min) são do aviso.
+  `next_run_at` é recalculado dela em toda mudança, então não existe segunda conta para divergir.
+- **O texto de fora entra marcado.** Substituição em passada única, etiqueta com nome sorteado por execução, linha final dizendo que é
+  dado não confiável, e quebra do que ligaria comando, menção ou modo no agente. 32 KiB por valor e 96 KiB no pedido, com o corte
+  dito. Os hábitos da memória ignoram pedido com essa linha. É redução de risco, não barreira: a permissão da tarefa continua
+  decidindo o que o agente pode fazer.
+- **Agente cadastra sem ver o segredo.** `POST …/webhook/github` troca as credenciais e passa o segredo ao `gh` por stdin; a resposta traz só o
+  repositório e o id. Antes de trocar, confere se a conta do `gh` administra o repositório. A segunda vez atualiza o mesmo webhook.
+- **Credencial não fica gravada nem vai para a conversa.** Condição pode comparar um cabeçalho ou campo de credencial, como o token do
+  GitLab, mas ele sai do aviso antes da gravação, também da query. Pedido de agente recebe `•••` no valor da condição, e o servidor
+  recusa gravar essa máscara. O conteúdo do último aviso aceito fica 7 dias.
+- **App antigo não quebra.** O do celular não abre a lista com um `kind` desconhecido: sem `?webhooks=1`, a tarefa sai em `unreadable`.
+- **Limite conhecido.** Com o serviço fora do ar, o remetente não entrega, e o GitHub não reenvia sozinho.

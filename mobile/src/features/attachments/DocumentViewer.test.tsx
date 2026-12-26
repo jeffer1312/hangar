@@ -2,7 +2,7 @@
 import { act, createElement, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Platform } from 'react-native';
+import { Linking, Platform } from 'react-native';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -11,7 +11,8 @@ vi.mock('react-native', async (original) => {
   return { ...rn, Pressable: ({ accessibilityState, ...props }: ComponentProps<typeof rn.Pressable>) =>
     createElement(rn.Pressable, { ...props, 'aria-busy': accessibilityState?.busy }) };
 });
-const native = vi.hoisted(() => ({ download: vi.fn(), open: vi.fn(), move: vi.fn(), copy: vi.fn(), remove: vi.fn(), source: null as unknown, store: new Map<string, string>() }));
+type WebProps = { source: unknown; originWhitelist?: string[]; onShouldStartLoadWithRequest?: (r: { url: string }) => boolean };
+const native = vi.hoisted(() => ({ download: vi.fn(), open: vi.fn(), move: vi.fn(), copy: vi.fn(), remove: vi.fn(), source: null as unknown, web: null as WebProps | null, store: new Map<string, string>() }));
 vi.mock('expo-file-system', () => {
   class File {
     // O download da tarefa chama `native.download`, que o teste controla.
@@ -53,8 +54,9 @@ vi.mock('react-native-mmkv', () => ({
   }),
 }));
 vi.mock('expo-intent-launcher', () => ({ startActivityAsync: native.open }));
-vi.mock('react-native-webview', () => ({ WebView: ({ source }: { source: unknown }) => {
-  native.source = source;
+vi.mock('react-native-webview', () => ({ WebView: (props: WebProps) => {
+  native.source = props.source;
+  native.web = props;
   return createElement('div', { 'data-testid': 'webview' });
 } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
@@ -76,6 +78,7 @@ beforeEach(() => {
   native.download.mockReset().mockResolvedValue(undefined);
   native.open.mockReset().mockResolvedValue({ resultCode: 0 });
   native.source = null;
+  native.web = null;
   native.store.clear();
   // Sem rede: a conferência de um byte falha na hora e o download segue sem o tamanho.
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Network request failed')));
@@ -200,5 +203,63 @@ describe('DocumentViewer PDF', () => {
       expect(native.download).not.toHaveBeenCalled();
       expect(native.open).not.toHaveBeenCalled();
     } finally { act(() => root.unmount()); }
+  });
+});
+
+describe('DocumentViewer HTML', () => {
+  const page = { ...doc, uri: 'https://a.test/api/sessions/s/file?path=lista.html', name: 'lista.html', kind: 'html' as const };
+  const html = '<html><head></head><body><style>p{color:var(--foreground,#ddd)}</style><p>lista</p></body></html>';
+  async function open(response: Partial<Response>) {
+    const request = vi.fn().mockResolvedValue(response);
+    vi.stubGlobal('fetch', request);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(createElement(DocumentViewer, { doc: page, onClose: vi.fn() }));
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    return { container, request, close: () => { act(() => root.unmount()); container.remove(); } };
+  }
+
+  it('baixa o original com o token só no cabeçalho e o abre com as cores do app', async () => {
+    const { request, close } = await open({ ok: true, status: 200, text: async () => html });
+    try {
+      expect(request.mock.calls[0][0]).toBe(`${page.uri}&download=1`);
+      expect(request.mock.calls[0][1].headers).toEqual({ Authorization: 'Bearer token-a' });
+      const source = native.source as { html: string; uri?: string };
+      expect(source.uri).toBeUndefined();
+      expect(source.html).toContain('--foreground:');
+      expect(source.html).toContain('<p>lista</p>');
+      expect(source.html).not.toContain('token-a');
+    } finally { close(); }
+  });
+
+  it('resposta de erro aparece na tela', async () => {
+    const { container, close } = await open({ ok: false, status: 404 });
+    try {
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('HTTP 404');
+      expect(container.querySelector('[data-testid="webview"]')).toBeNull();
+    } finally { close(); }
+  });
+
+  it('só abre outro app depois de um toque', async () => {
+    const openURL = vi.spyOn(Linking, 'openURL').mockResolvedValue(true);
+    const { container, close } = await open({ ok: true, status: 200, text: async () => html });
+    try {
+      const loads = (url: string) => native.web!.onShouldStartLoadWithRequest!({ url });
+      const touch = () => act(() => { container.querySelector('[data-testid="webview"]')!.dispatchEvent(new Event('touchstart', { bubbles: true })); });
+      expect(native.web!.originWhitelist).toEqual(['*']);
+      expect(loads('about:blank')).toBe(true);
+      expect(loads('https://a.test/')).toBe(true);
+      expect(loads('mailto:a@a.test')).toBe(false);
+      expect(openURL).not.toHaveBeenCalled();
+      touch();
+      expect(loads('hangar://convite/x')).toBe(false);
+      expect(openURL).not.toHaveBeenCalled();
+      expect(loads('mailto:a@a.test')).toBe(false);
+      expect(loads('mailto:b@b.test')).toBe(false);
+      expect(openURL).toHaveBeenCalledExactlyOnceWith('mailto:a@a.test');
+    } finally { close(); openURL.mockRestore(); }
   });
 });

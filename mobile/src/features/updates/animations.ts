@@ -5,6 +5,7 @@ import { VisualPageAnimation } from './VisualPageAnimation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
 import { ScheduledHiddenAnimation } from './ScheduledHiddenAnimation';
 import { ScheduledSessionAnimation } from './ScheduledSessionAnimation';
+import { ScheduledWebhookAnimation } from './ScheduledWebhookAnimation';
 import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
 import { SlackAppAnimation } from './SlackAppAnimation';
@@ -40,6 +41,7 @@ import { ConnectDevicesAnimation } from './ConnectDevicesAnimation';
 import { ConversationGalleryAnimation } from './ConversationGalleryAnimation';
 import { DreamAnimation } from './DreamAnimation';
 import { FolderBranchAnimation } from './FolderBranchAnimation';
+import { GitPanelAnimation } from './GitPanelAnimation';
 import { HideFromListAnimation } from './HideFromListAnimation';
 import { ImageRevealAnimation } from './ImageRevealAnimation';
 import { LoginPasswordAnimation } from './LoginPasswordAnimation';
@@ -100,6 +102,7 @@ import { BenchDuelAnimation } from './BenchDuelAnimation';
 import { BenchRequestAnimation } from './BenchRequestAnimation';
 import { ModelMentionAnimation } from './ModelMentionAnimation';
 import { ActivityScreenAnimation } from './ActivityScreenAnimation';
+import { TranscriptionModelsAnimation } from './TranscriptionModelsAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -122,6 +125,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'scheduled-tasks': ScheduledTasksAnimation,
   'tarefas-agendadas-ocultas': ScheduledHiddenAnimation,
   'sessao-da-tarefa-agendada': ScheduledSessionAnimation,
+  'tarefa-por-webhook': ScheduledWebhookAnimation,
   'tarefas-de-todas-as-maquinas': ScheduledMachinesAnimation,
   'adormecer-ocultas': SleepHiddenAnimation,
   'avisos-do-claude': ClaudeNoticesAnimation,
@@ -129,6 +133,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'settings-groups': SettingsGroupsAnimation,
   'atualizacoes-e-manual': UpdatesManualAnimation,
   'branch-no-celular': FolderBranchAnimation,
+  'painel-git-do-celular': GitPanelAnimation,
   'cliproxy-assistente': CliproxyWizardAnimation,
   'velocidade-ultra-fast': SpeedChoiceAnimation,
   'atualizar-cliproxy': ProxyUpdateAnimation,
@@ -211,6 +216,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'modo-noite': NightModeAnimation,
   'modelo-com-arroba': ModelMentionAnimation,
   'atividade-do-celular': ActivityScreenAnimation,
+  'modelos-transcricao': TranscriptionModelsAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>
