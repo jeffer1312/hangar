@@ -292,6 +292,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Conexão SSE do Expo nasce só em `createEventSource` (`mobile/src/net/sse.ts`), com `timeoutBeforeConnection: 0`.** O padrão do
   `react-native-sse` segura cada conexão por meio segundo. Freio de reconexão é o backoff de quem consome, nunca esse atraso.
   [Medição](#conexão-sse-do-celular-sem-meio-segundo-de-espera-26122026).
+- **Demonstração do Expo (`net/demo.ts`) responde dentro do app, sem rede, e some quando entra máquina ou convite.** Só aparece a quem
+  não tem servidor. O texto nunca promete uso sem limite: diz para instalar no computador e usar as assinaturas da pessoa. Conta do
+  Connect sem computador mostra os passos de instalação, nunca "Esperando liberação": sem outro aparelho, não há quem libere.
+  [Motivo](#demonstração-e-instalação-para-quem-só-tem-o-celular-26122026).
 - **O app Expo tem o TypeScript 7 instalado; o core fica no 6.** A checagem de tipos dos dois é do `tsrs`, não do `tsc`. No lock da
   raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
   [Motivo](#typescript-7-no-app-expo-25122026).
@@ -2942,3 +2946,18 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   sai quando a versão usada trouxer a correção.
 - **`native-9` mantido no ajuste da pilha.** Ele não muda o contrato com o JS; quem tem o binário antigo segue recebendo OTA, sem ele.
 - **Sem prova ainda.** Em aparelho: os três. A transição presa não foi reproduzida; a causa vem do diário, do vídeo e do código.
+
+## Demonstração e instalação para quem só tem o celular (26/12/2026)
+
+- **Caso.** Quem baixava só o app criava a conta do Connect e parava. Das 6 contas criadas primeiro pelo celular, 1 ligou um
+  computador. As outras 5 confirmaram o e-mail e não voltaram depois da primeira hora. Contagem no banco do Connect em 26/12/2026, sem
+  as contas de teste; quatro das cinco são de iPhone e podem incluir revisores da Apple.
+- **Causa.** Depois do cadastro a tela dizia "Esperando liberação… toque em Liberar em qualquer aparelho", e a conta nova não tem outro
+  aparelho. Nada dizia que o Hangar roda no computador.
+- **Escolha.** A demonstração roda no próprio app, com respostas prontas: não gasta servidor nem chave de IA, e a pessoa escolhe,
+  aprova e vê o teste passar. Ficou fora um chat de IA no celular, porque não mostra o que o Hangar faz.
+- **Saiu de "Outras formas de entrar"** e fica à mostra na tela de entrada de quem não tem servidor. Chegou máquina ou convite, ela sai
+  sozinha da lista: misturada às sessões de verdade, confunde.
+- **Aviso de IA.** O envio por texto na demonstração não pede o consentimento, porque nada sai do aparelho. Ditado e anexo ainda pedem.
+- **Pendente.** Pergunta digitada na Ajuda, com conta grátis: depende da rota no `hangar-connect`.
+- **Sem prova ainda.** Em aparelho: o roteiro inteiro, a folha de compartilhar e a passagem de `/create` para Instalar no iPhone.

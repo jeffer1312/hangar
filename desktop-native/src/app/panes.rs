@@ -284,11 +284,15 @@ pub(super) fn cached_selectable(view: AnyView, style: StyleRefinement) -> AnyEle
 const ELAPSED_WIDTH: f32 = 52.;
 
 impl Hangar {
+    /// A lista em que os lugares de `area` ficam: os da conversa ao lado são do painel que a desenha.
+    fn mark_area(&self, area: Area) -> Area { if self.side_in_place() { Area::Side } else { area } }
+
     /// Todo lugar das áreas nasce aqui: a conversa ao lado é desenhada pelo painel, e os dela são dele, com chave própria,
     /// senão apagariam os da conversa principal.
     fn place(&self, area: Area, key: impl Into<SharedString>, draw: Floating) -> AnyElement {
         let key = key.into();
-        let (area, key) = if self.side_in_place() { (Area::Side, SharedString::from(format!("beside-{key}"))) } else { (area, key) };
+        let key = if self.side_in_place() { SharedString::from(format!("beside-{key}")) } else { key };
+        let area = self.mark_area(area);
         mark_place(self.panes.marks.clone(), area, key, draw).into_any_element()
     }
 
@@ -366,7 +370,7 @@ impl Hangar {
     /// As marcas são pintadas depois da área inteira: o que a área abre por cima do conteúdo põe isto como primeiro
     /// filho, ou elas aparecem sobre ele. Recorta as já gravadas; as de dentro de quem cobre vêm depois e ficam inteiras.
     pub(super) fn mark_cover(&self, area: Area) -> impl IntoElement + use<> {
-        let places = self.panes.marks.clone();
+        let (places, area) = (self.panes.marks.clone(), self.mark_area(area));
         canvas(move |cover, _, _| places.borrow_mut().retain_mut(|place| {
             if place.area != area { return true; }
             let clip = uncovered(place.at, place.clip, cover);

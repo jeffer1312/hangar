@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   keyboardListeners: new Set<() => void>(),
   retain: vi.fn(), release: vi.fn(), reopenAsk: vi.fn(), selectOption: vi.fn(), bodyMounts: 0,
   session: { serverId: 'srv', name: 'chat', provider: 'claude', tracked: true, state: 'idle', rename_suggestion: null as string | null, subagents_running: 0 },
+  server: { id: 'srv', label: 'local' } as { id: string; label: string; baseUrl?: string },
   subagents: [] as unknown[],
   activity: { agents: [] },
   router: { push: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), canGoBack: () => false, back: vi.fn() },
@@ -53,7 +54,7 @@ vi.mock('../stores/chat', () => {
   return { chatStore: () => chat, setChatsForeground: () => {}, syncChatTranscripts: () => {} };
 });
 vi.mock('../stores/servers', () => {
-  const state = { ready: true, servers: [{ id: 'srv', label: 'local' }], ensureActive: () => true, ensureOwnActive: () => {},
+  const state = { ready: true, servers: [h.server], ensureActive: () => true, ensureOwnActive: () => {},
     load: async () => {}, limparAviso: () => {}, aviso: null };
   return { useServers: Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state }) };
 });
@@ -186,6 +187,7 @@ vi.mock('./ChatBody', async (original) => {
 import ChatScreen from '../../app/s/[server]/[name]/index';
 import { ChatBody } from './ChatBody';
 import { chatStore } from '../stores/chat';
+import { DEMO_BASE_URL } from '../net/demo';
 import { _resetAskDraftsForTests, saveAskDraft } from '../features/ask/askDraft';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useTabletPrefs } from '../stores/tabletPrefs';
@@ -343,6 +345,28 @@ it.each([['codex', 'p2', true, true], ['antigravity', 'p2', false, true], ['anti
     expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('Permitir'))).toBe(shown);
   } finally {
     act(() => chat.use.setState({ askPayload: null, askOpen: false, stateEvent: { session: 'chat', state: 'idle' } as never }));
+  }
+});
+
+it('o cartão da demonstração fecha a conversa, some com a pergunta aberta e não existe fora dela', async () => {
+  const chat = chatStore('srv', 'chat');
+  const props: ChatBodyProps = { serverId: 'srv', name: 'chat', onBack: vi.fn(), deepStack: false };
+  const state = (event: object) => act(() => chat.use.setState({ stateEvent: { session: 'chat', ...event } as never }));
+  try {
+    await act(async () => root.render(createElement(ChatBody, props)));
+    expect(host.textContent).not.toContain(m.demo_done_title());
+
+    h.server.baseUrl = DEMO_BASE_URL;
+    await act(async () => root.render(createElement(ChatBody, { ...props, onBack: vi.fn() })));
+    expect(host.textContent).toContain(m.demo_done_title());
+    state({ state: 'working' });
+    expect(host.textContent).toContain(m.demo_example_title());
+    state({ state: 'awaiting_input', question: 'Posso rodar os testes?', options: ['Permitir', 'Negar'], interaction_id: 'x' });
+    expect(host.textContent).not.toContain(m.demo_done_title());
+    expect(host.textContent).not.toContain(m.demo_example_title());
+  } finally {
+    delete h.server.baseUrl;
+    state({ state: 'idle' });
   }
 });
 

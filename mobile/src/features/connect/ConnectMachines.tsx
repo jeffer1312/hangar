@@ -23,6 +23,10 @@ import { ComputerDetail } from './ComputerDetail';
 import { TourAnchor } from '../tour/TourAnchor';
 import { TutorialLink } from '../tutorials/TutorialLink';
 import { LoginSubmit } from '../login/LoginFields';
+import { shareInstall } from '../demo/installLink';
+import { openDemo } from '../demo/openDemo';
+import { isDemoServer } from '../../net/demo';
+import { DemoButton, Step } from '../demo/parts';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -69,6 +73,8 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
     const timer = setInterval(() => {
       if (AppState.currentState !== 'active') return;
       void useConnect.getState().refreshDevices();
+      // Sem computador na conta, é ele que a pessoa espera: a tela muda sozinha quando ele entra.
+      if (useConnect.getState().machines?.length === 0) void useConnect.getState().refreshMachines();
     }, DEVICES_REFRESH_MS);
     const clock = setInterval(() => { if (AppState.currentState === 'active') setClock(Date.now()); }, 60_000);
     return () => { clearInterval(timer); clearInterval(clock); };
@@ -76,6 +82,9 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
   const entered = () => { if (mounted.current) onDone(); };
   const waiting = machines?.filter((machine) => entries[machine.machine_id]?.phase === 'waiting') ?? [];
   const own = ownServers(servers);
+  // Conta lida e sem computador: sem ele ninguém libera este celular, então a tela mostra como instalar.
+  // Computador que entrou pelo QR ou pelo endereço já tem o Hangar: só falta ligar o Connect nele.
+  const noComputer = machines?.length === 0 && (status === 'pending' || status === 'approved') && own.every(isDemoServer);
   // Ligada, fora deste aparelho e sem pedido: vem marcada, e a pessoa tira a que não quer. Guardar só as desmarcadas
   // deixa marcada a máquina que liga depois.
   const [unpicked, setUnpicked] = useState<ReadonlySet<string>>(() => new Set());
@@ -118,7 +127,7 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
     </View>
     {/* O pedido esperando vem antes de tudo: quem pediu está com o celular na mão agora. */}
     {status === 'approved' ? <AccessRequests /> : null}
-    <DeviceState />
+    {noComputer ? <InstallFirst account={account} /> : <DeviceState />}
     {banner.shown ? <EmailBanner onAdd={editEmail} onLater={banner.later} /> : null}
     {/* Máquina sem a versão nova ainda pede a aprovação nela mesma. */}
     {waiting.map((machine) => <View key={machine.machine_id} style={styles.waiting}>
@@ -126,7 +135,7 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
       <View style={styles.waitingText}><Notice text={m.connect_waiting_notice({ name: machine.name })} /></View>
     </View>)}
     {status === 'approved' ? <AccountPhones /> : null}
-    <SectionCard icon="Laptop" title={m.connect_account_computers_title()} subtitle={m.connect_computers_hint()} count={machines
+    {noComputer ? null : <SectionCard icon="Laptop" title={m.connect_account_computers_title()} subtitle={m.connect_computers_hint()} count={machines
       ? m.connect_computers_count({ n: machines.length, online: machines.filter((machine) => machine.online).length }) : undefined}>
       {machines === null && !error ? <MachineRow title={loading ? m.mobile_machines_busy() : m.comum_carregando()} /> : null}
       {machines?.length === 0 ? <>
@@ -145,7 +154,7 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
         }
         return <MachineItem key={id} machine={machine} onOpen={() => setDetail(id)} />;
       })}
-    </SectionCard>
+    </SectionCard>}
     {choosable.length > 0 && !blocked ? <LoginSubmit label={enterLabel} blocked={!picked.length} onPress={enterPicked} /> : null}
     <Notice text={error} error />
     {/* Puxar para atualizar não se vê: o erro traz o caminho à mostra. */}
@@ -209,16 +218,56 @@ function DeviceState() {
   return null;
 }
 
-/** A liberação vale uma vez para a conta toda; o código deixa quem libera conferir que é este celular. */
-function ReleaseCard() {
-  const c = useSettingsColors();
-  const { theme } = useUnistyles();
+function useInstallCode() {
   const [code, setCode] = useState('');
   useEffect(() => {
     let alive = true;
     void readInstallCode().then((value) => { if (alive) setCode(value); });
     return () => { alive = false; };
   }, []);
+  return code;
+}
+
+// Lido letra a letra: o leitor de tela juntaria o código numa palavra.
+const spelled = (code: string) => code.replace('-', '').split('').join(' ');
+
+/** Os passos que faltam a quem criou a conta pelo celular. */
+function InstallFirst({ account }: { account: string }) {
+  const router = useRouter();
+  const c = useSettingsColors();
+  const code = useInstallCode();
+  const pending = useConnect((s) => s.device?.status === 'pending');
+  const deviceError = useConnect((s) => s.deviceError);
+  const withoutServers = useServers((s) => s.servers.length === 0);
+  return <>
+    <View style={[styles.install, { borderColor: c.border }]}>
+      <Text accessibilityRole="header" style={[styles.installTitle, { color: c.text }]}>{m.connect_install_missing()}</Text>
+      <Text style={[styles.installText, { color: c.muted }]}>{m.connect_install_missing_body()}</Text>
+      <Step n={1} done title={m.connect_step_account()} />
+      <Step n={2} title={m.connect_step_install()} text={m.connect_step_install_body()}>
+        <DemoButton kind="primary" icon="Share" label={m.install_send()} onPress={() => { void shareInstall(); }} />
+        <DemoButton kind="link" label={m.connect_step_command()} onPress={() => router.push('/install' as never)} />
+      </Step>
+      <Step n={3} title={m.connect_step_sign_in({ name: account })} text={m.connect_step_sign_in_body()} />
+      {pending ? <Step n={4} title={m.install_release_title()} text={m.connect_step_release_body()}>
+        {code ? <Text selectable accessibilityLabel={spelled(code)} style={[styles.installCode, { color: c.text }]}>{code}</Text> : null}
+      </Step> : null}
+      <View style={styles.installWait}>
+        <ActivityIndicator size="small" color={c.accent} />
+        <Text style={[styles.installText, styles.waitingText, { color: c.muted }]}>{m.connect_waiting_computer()}</Text>
+      </View>
+    </View>
+    <Notice text={deviceError} error />
+    {withoutServers ? <DemoButton label={m.connect_demo_meanwhile()} onPress={() => openDemo(router)} /> : null}
+    <DemoButton kind="link" label={m.demo_question()} onPress={() => router.push('/help' as never)} />
+  </>;
+}
+
+/** A liberação vale uma vez para a conta toda; o código deixa quem libera conferir que é este celular. */
+function ReleaseCard() {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const code = useInstallCode();
   const warn = theme.tokens.status.warning;
   return <View style={styles.release}>
     <Text accessibilityRole="header" style={[styles.releaseTitle, { color: c.text }]}>{m.connect_release_title()}</Text>
@@ -231,8 +280,7 @@ function ReleaseCard() {
     </View>
     {code ? <>
       <Text style={[styles.releaseHint, { color: c.muted }]}>{m.connect_release_code()}</Text>
-      {/* Lido letra a letra: o leitor de tela juntaria o código numa palavra. */}
-      <Text selectable accessibilityLabel={code.replace('-', '').split('').join(' ')} style={[styles.code, { color: c.text }]}>{code}</Text>
+      <Text selectable accessibilityLabel={spelled(code)} style={[styles.code, { color: c.text }]}>{code}</Text>
     </> : null}
   </View>;
 }
@@ -541,6 +589,11 @@ const styles = StyleSheet.create((theme) => ({
   waiting: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[4] },
   waitingText: { flex: 1, minWidth: 0 },
   release: { gap: theme.base.space[3] },
+  install: { gap: theme.base.space[4], padding: theme.base.space[4], borderRadius: theme.base.radius.lg, borderWidth: 1 },
+  installTitle: { ...theme.type.title },
+  installText: { fontSize: theme.base.text.sm, lineHeight: 21 },
+  installCode: { ...theme.type.title, fontFamily: theme.type.mono.fontFamily, letterSpacing: 2 },
+  installWait: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   releaseTitle: { ...theme.type.heading },
   releaseBox: { gap: theme.base.space[1.5], padding: theme.base.space[4], borderRadius: theme.base.radius.md, borderWidth: 1 },
   releaseHead: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
