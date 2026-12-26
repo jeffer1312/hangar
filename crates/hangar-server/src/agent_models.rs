@@ -201,14 +201,19 @@ fn by_provider(agent: &str, models: &[Value]) -> Vec<AgentAccount> {
         // O id do OpenCode já vem `provedor/modelo`.
         let provider = model["provider"].as_str().or_else(|| model["id"].as_str()?.split_once('/').map(|(provider, _)| provider)).unwrap_or_default();
         let at = out.iter().position(|(id, _)| *id == provider).unwrap_or_else(|| {
-            // Só o OpenCode diz o nome de exibição do provedor; dois provedores podem ter o mesmo.
+            // Só o OpenCode diz o nome de exibição do provedor.
             let label = model["offer"]["provider_name"].as_str().filter(|name| !name.is_empty()).unwrap_or(provider);
             out.push((provider, AgentAccount { provider: agent.into(), label: label.into(), ..Default::default() }));
             out.len() - 1
         });
         out[at].1.models.push(model_row(agent, model));
     }
-    out.into_iter().map(|(_, row)| row).collect()
+    // Dois provedores com o mesmo nome: o id diz qual é qual.
+    let names: Vec<String> = out.iter().map(|(_, row)| row.label.clone()).collect();
+    out.into_iter().map(|(id, mut row)| {
+        if names.iter().filter(|name| **name == row.label).count() > 1 { row.label = format!("{} · {id}", row.label); }
+        row
+    }).collect()
 }
 
 fn model_row(agent: &str, model: &Value) -> AgentModel {
@@ -328,11 +333,11 @@ mod tests {
     }
 
     #[test]
-    fn opencode_rows_show_the_provider_name_and_stay_apart_by_its_id() {
+    fn opencode_rows_show_the_provider_name_and_the_id_only_when_it_repeats() {
         let model = |id: &str, name: &str| json!({"id": id, "offer": {"provider": id.split('/').next(), "provider_name": name, "same": "m"}});
         let rows = rows(&account("opencode"), &[model("venice/m", "Venice AI"), model("a/m", "Igual"), model("b/m", "Igual")]);
         assert_eq!(rows.iter().map(|row| (row.label.as_str(), row.models[0].id.as_str())).collect::<Vec<_>>(),
-            [("Venice AI", "venice/m"), ("Igual", "a/m"), ("Igual", "b/m")]);
+            [("Venice AI", "venice/m"), ("Igual · a", "a/m"), ("Igual · b", "b/m")]);
     }
 
     #[test]

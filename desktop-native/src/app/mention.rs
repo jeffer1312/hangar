@@ -179,6 +179,8 @@ impl Mention {
         self.query.clear();
         self.result = None;
         self.glide.reset();
+        // A escolha volta ao primeiro item, e ele tem de estar à vista.
+        self.scroll.set_offset(Point::default());
         if let Some(task) = self.task.take() { task.abort(); }
     }
 
@@ -243,6 +245,8 @@ impl AssistantMention {
         self.query.clear();
         self.pick = 0;
         self.glide.reset();
+        // A escolha volta ao primeiro item, e ele tem de estar à vista.
+        self.scroll.set_offset(Point::default());
     }
 
     fn prune_tracking(&mut self) {
@@ -302,6 +306,7 @@ impl AssistantMention {
         self.range = Some(range);
         self.query = query;
         self.pick = 0;
+        self.scroll.set_offset(Point::default());
         true
     }
 }
