@@ -13,7 +13,7 @@ principal e o aviso; `packages/core` junta os estados das máquinas; nativo e Ex
 
 **Tech Stack:** Rust (`crates/`), GPUI (`desktop-native/`), Expo (`mobile/`), `packages/core`, `messages/*.json`.
 
-**Mock (visual aprovado em 26/12/2026; os checks de quem recebe entraram depois, a pedido do dono, e esperam o ok dele antes das Tasks 6 e 7):** `docs/mocks/2026-12-26-maquina-principal/mock.html` (`?m=desk` e `?m=mob`; abre no navegador e
+**Mock aprovado (26/12/2026, já com os checks de quem recebe):** `docs/mocks/2026-12-26-maquina-principal/mock.html` (`?m=desk` e `?m=mob`; abre no navegador e
 roda sozinho), `folha-desktop.webp` e `folha-celular.webp`. A faixa de legenda, a câmera do desktop e os nomes das máquinas são só do vídeo.
 
 **Decisões do dono (26/12/2026):**
