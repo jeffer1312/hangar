@@ -17,10 +17,12 @@ interface Props {
   serverId: string;
   name: string;
   onOpenSettings: (which: 'mode' | 'account' | 'usage') => void;
+  /** Ausente para convidado, que não tem o Git da sessão: ali pasta e branch abrem o uso. */
+  onOpenRepo?: (which: RepoPlace) => void;
 }
+export type RepoPlace = 'files' | 'branches' | 'changes';
 
-// O chat usa uma folha só, a dos ajustes.
-export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
+export function ComposerStatusLine({ serverId, name, onOpenSettings, onOpenRepo }: Props) {
   const { theme } = useUnistyles();
   const { fontScale } = useWindowDimensions();
   const chat = chatStore(serverId, name);
@@ -37,9 +39,10 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
   const tone = (pct: number, compact?: number) => contextColor(theme, pct, compact, theme.tokens.text.muted);
   const muted = theme.tokens.text.muted;
   const openUsage = () => onOpenSettings('usage');
+  const openRepo = (which: RepoPlace) => onOpenRepo ? () => onOpenRepo(which) : openUsage;
   const items: { key: string; node: ReactNode; spoken: string; shrink?: boolean; onPress: () => void }[] = [];
   if (status.folder) {
-    items.push({ key: 'folder', spoken: status.folder, shrink: true, onPress: openUsage, node: (
+    items.push({ key: 'folder', spoken: status.folder, shrink: true, onPress: openRepo('files'), node: (
       <>
         <Icon name="Folder" size={12} color={muted} />
         <Text style={[styles.text, styles.shrinkText, { color: muted }]} numberOfLines={1} ellipsizeMode="tail">{status.folder}</Text>
@@ -47,7 +50,7 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
     ) });
   }
   if (status.branch) {
-    items.push({ key: 'branch', spoken: status.branch, shrink: true, onPress: openUsage, node: (
+    items.push({ key: 'branch', spoken: status.branch, shrink: true, onPress: openRepo('branches'), node: (
       <>
         <Icon name="GitBranch" size={12} color={muted} />
         <Text style={[styles.text, styles.shrinkText, { color: muted }]} numberOfLines={1} ellipsizeMode="tail">{status.branch}</Text>
@@ -56,7 +59,7 @@ export function ComposerStatusLine({ serverId, name, onOpenSettings }: Props) {
   }
   if (status.added || status.removed) {
     const diff = [status.added ? `+${status.added}` : '', status.removed ? `−${status.removed}` : ''].filter(Boolean).join(' ');
-    items.push({ key: 'diff', spoken: diff, onPress: openUsage, node: (
+    items.push({ key: 'diff', spoken: diff, onPress: openRepo('changes'), node: (
       <Text style={styles.text} numberOfLines={1} ellipsizeMode="tail">
         {status.added ? <Text style={{ color: theme.tokens.status.success }} numberOfLines={1} ellipsizeMode="tail">+{status.added}</Text> : null}
         {status.added && status.removed ? ' ' : ''}

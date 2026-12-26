@@ -28,9 +28,11 @@ export function useDetailSlide({ open, sliding, onClosed }: { open: boolean; sli
   const closed = useRef(onClosed);
   useEffect(() => { closed.current = onClosed; }, [onClosed]);
   const onLayout = useCallback((e: LayoutChangeEvent) => {
-    width.value = e.nativeEvent.layout.width;
+    // `width.value` relido aqui ainda é a largura de antes.
+    const measured = e.nativeEvent.layout.width;
+    width.value = measured;
     // Fora da tela é a largura nova: com a antiga, girar o aparelho deixaria a lista recuada.
-    if (!shown.current) x.value = width.value;
+    if (!shown.current) x.value = measured;
   }, [width, x]);
   const finish = useCallback(() => { closing.current = false; shown.current = false; closed.current(); }, []);
   const release = useCallback(() => { closing.current = false; }, []);
