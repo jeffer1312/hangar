@@ -1,0 +1,60 @@
+name: tmp macOS Node proof
+on:
+  push:
+    branches: [fix/macos-node-install]
+jobs:
+  linux-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/test-install-pacote.sh
+      - if: always()
+        run: ./scripts/test-services-launchd.sh
+      - if: always()
+        run: ./scripts/test-install-app.sh
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Limpa o ambiente
+        run: |
+          cat > /tmp/clean <<'EOF'
+          #!/bin/bash
+          exec env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=xterm LANG=en_US.UTF-8 TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@"
+          EOF
+          chmod +x /tmp/clean
+          ls -la ~/.fnm ~/.local/share/fnm "$HOME/Library/Application Support/fnm" 2>&1 || true
+          /tmp/clean bash -c 'command -v node brew tmux claude git unzip' || true
+      - name: Antes (install.sh da main)
+        continue-on-error: true
+        run: |
+          git show origin/main:install.sh > install-main.sh; chmod +x install-main.sh
+          /tmp/clean ./install-main.sh --yes --tailscale=nao --sem-nativo </dev/null
+      - name: Depois (install.sh do PR)
+        id: depois
+        run: /tmp/clean ./install.sh --yes --tailscale=nao --sem-nativo </dev/null
+      - name: Confere
+        if: always()
+        run: |
+          rm -f install-main.sh
+          set -x
+          ls -la ~/.local/share/fnm ~/.local/share/fnm/aliases/default/bin/ || true
+          tail -15 ~/.zshrc || true
+          /tmp/clean zsh -ic 'command -v node; node --version'
+          /tmp/clean bash scripts/services-launchd.sh --status || true
+          /tmp/clean bash scripts/services-launchd.sh --ativo
+          grep -A1 '<key>PATH' ~/Library/LaunchAgents/br.dev.hangar.backend.plist
+          curl -s -i http://127.0.0.1:8765/ | head -5
+          grep -q "fnm/aliases/default/bin" ~/Library/LaunchAgents/br.dev.hangar.backend.plist
+      - name: Terminal novo não muda o serviço
+        if: always()
+        run: |
+          before=$(shasum ~/Library/LaunchAgents/br.dev.hangar.backend.plist)
+          /tmp/clean zsh -ic 'command -v node; bash scripts/services-launchd.sh'
+          [ "$before" = "$(shasum ~/Library/LaunchAgents/br.dev.hangar.backend.plist)" ]
