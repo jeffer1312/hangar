@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import { machineNoticeVisible, machinesAllDown, rotuloEstado, shownState, type AggSession } from '@hangar/core';
@@ -9,6 +10,8 @@ import { orderRanks } from '../sessions/manualOrder';
 import { useSessions } from '../../stores/sessions';
 import { useListedRows } from '../sessions/useListedRows';
 import { useServers } from '../../stores/servers';
+import { hasDemo } from '../../net/demo';
+import { DemoStrip, HelpRow } from '../demo/DemoStrip';
 import { useIdentities } from '../pair/identities';
 import { VaultRequestsButton } from '../vault/VaultRequests';
 import { IntegrationRequestsButton } from '../integrations/IntegrationRequests';
@@ -46,6 +49,8 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   const noticeNow = useNoticeClock(byServer);
   const servers = useServers(s => s.servers);
   const activeId = useServers(s => s.activeId);
+  const router = useRouter();
+  const demo = hasDemo(servers);
   const crossMachine = rows.some(s => s.pair_owner || s.pair_peers?.some(p => p.includes('::')));
   const identityServers = useMemo(() => crossMachine ? servers : [], [crossMachine, servers]);
   const { identities } = useIdentities(identityServers);
@@ -80,13 +85,14 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
 
   if ((horizontal && collapsed) || (placement === 'bottom' && keyboardVisible)) return null;
   const rail = placement === 'left' && collapsed;
+  const wide = placement === 'left' && !rail;
   const notices = byServer.filter(b => machineNoticeVisible(b, noticeNow));
   const allDown = machinesAllDown(byServer);
   const isSelected = (s: AggSession) => s.serverId === selected?.serverId && s.name === selected?.name;
   // Mesma regra da lista do celular: convite e sessão de fora não abrem revisão.
   const reviewOf = (s: AggSession) => !s.outside && servers.some(x => x.id === s.serverId && !x.invite) ? onWorkReview : undefined;
   const sessionItem = (s: AggSession, code?: string | null) => {
-    if (placement === 'left' && !rail) return <SessionRow key={keyOf(s)} session={s} mostrarServidor compact selected={isSelected(s)} onPress={onPick} onWorkReview={reviewOf(s)}
+    if (wide) return <SessionRow key={keyOf(s)} session={s} mostrarServidor compact selected={isSelected(s)} onPress={onPick} onWorkReview={reviewOf(s)}
       onMenu={openMenu} childrenCount={childCounts.get(keyOf(s)) ?? 0} inGroup={code !== undefined} groupCode={code ?? null} hereServerId={activeId ?? undefined} />;
     if (rail) return (
       <SessionSubagents key={keyOf(s)} session={s}>{(shown, subagentsText) =>
@@ -121,10 +127,12 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
 
   return (
     <Glass variant="panel" style={[styles.bar, horizontal ? [styles.horizontal, tabsDetail === 'full' && styles.fullHorizontal] : rail ? styles.rail : styles.left]}>
+      {demo && wide ? <DemoStrip /> : null}
       <FlatList key={horizontal ? 'horizontal' : 'vertical'} data={items} horizontal={horizontal}
         style={styles.list} contentContainerStyle={[styles.items, horizontal && styles.horizontalItems]}
         keyExtractor={item => item.kind === 'single' ? keyOf(item.session) : item.key}
         renderItem={renderItem} showsHorizontalScrollIndicator={false} showsVerticalScrollIndicator={false}
+        ListFooterComponent={demo && wide ? <HelpRow /> : null}
         ListEmptyComponent={<View style={styles.emptyState}>
           {/* Todas fora com aviso vermelho na tela: o aviso já explica a lista vazia. */}
           {loading ? <ActivityIndicator animating={!paused} accessibilityLabel={m.lista_carregando()} /> : allDown && notices.length ? null :
@@ -137,6 +145,15 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
           </Text>)}
         </View>} />
       <View style={[styles.controls, horizontal && styles.horizontalControls]}>
+        {/* No trilho e nas abas só cabem os ícones. */}
+        {demo && !wide ? <>
+          <Pressable onPress={() => router.push('/install' as never)} style={styles.control} accessibilityRole="button" accessibilityLabel={m.install_title()}>
+            <Icon name="Download" size={20} color={theme.tokens.accent.base} />
+          </Pressable>
+          <Pressable onPress={() => router.push('/help' as never)} style={styles.control} accessibilityRole="button" accessibilityLabel={m.help_title()}>
+            <Icon name="CircleHelp" size={20} />
+          </Pressable>
+        </> : null}
         <VaultRequestsButton style={styles.control} />
         <IntegrationRequestsButton style={styles.control} />
         <OutboxRequestsButton style={styles.control} />

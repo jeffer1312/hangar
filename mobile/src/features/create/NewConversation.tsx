@@ -19,6 +19,7 @@ import { AttachSheet } from '../../ui/AttachSheet';
 import { usePressScale } from '../../ui/pressScale';
 import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill';
 import { withoutUpload } from '../../stores/drafts';
+import { isDemoServer } from '../../net/demo';
 import {
   AttachmentStrip, createAttachmentSlot, dropCopy, updateSlot, useComposerAttachments, type AttachmentSlot,
 } from '../attachments/composerAttachments';
@@ -448,7 +449,7 @@ export function NewConversation({
               accessibilityLabel={dictation.gravando ? m.composer_parar_gravacao() : m.composer_gravar_audio()}
               accessibilityState={{ disabled: dictation.transcribing || busy, busy: dictation.transcribing }}
               disabled={dictation.transcribing || busy}
-              onPress={() => { home.onNewConversation(false); void dictation.toggle(); }}>
+              onPress={() => { home.onNewConversation(false); if (!isDemoServer(server)) void dictation.toggle(); }}>
               {dictation.transcribing ? <ActivityIndicator size="small" />
                 : <Icon name={dictation.gravando ? 'Square' : 'Mic'} size={20} color={theme.tokens.text.secondary} />}
             </Pressable>

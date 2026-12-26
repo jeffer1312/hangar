@@ -103,6 +103,8 @@ const soComando = (texto: string) => {
   return slashTokenAt(t, t.length)?.whole === true;
 };
 
+const canSendTo = (serverId: string) => hasAiConsent(useServers.getState().servers.find((s) => s.id === serverId)?.baseUrl);
+
 // Chamado depois que o rascunho largou a cópia: falhar aqui deixa só um arquivo órfão na pasta do app.
 function dropCopy(uri: string): void {
   try { removeDraftAttachment(uri); } catch { /* sem perda de dado */ }
@@ -845,7 +847,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     if (queueEdit) {
       if (!canUpdateQueueEdit(text, queueEdit.refs)) return;
       // O texto editado é o que o agente recebe quando a fila andar.
-      if (!hasAiConsent() && !(await ensureAiConsent())) return;
+      if (!canSendTo(origin.serverId) && !(await ensureAiConsent())) return;
       await chat.submitQueueEdit(text);
       return;
     }
@@ -856,7 +858,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     if (!trimmed && !hasAttach && !sentRefs.length) return;
     if (submissionBlocksSend) return;
     if (sendingRef.current || sending || uploading) return;
-    if (!hasAiConsent()) {
+    if (!canSendTo(origin.serverId)) {
       if (!(await ensureAiConsent()) || !mountedRef.current || !activeRef.current) return;
       // Com a folha aberta o campo pode ter mudado: vai o que está na tela no toque em Continuar.
       trimmed = textRef.current.trim();
@@ -1645,7 +1647,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       if (voiceReady) setError((current) => current || m.composer_voice_send_cancelled());
       return;
     }
-    if (!hasAiConsent() && !(await ensureAiConsent())) return;
+    if (!canSendTo(origin.serverId) && !(await ensureAiConsent())) return;
     const value = textRef.current;
     if (!value.trim() || value.trimStart().startsWith('/') || blockedRef.current || !persistText(value)) {
       if (voiceReady) setError((current) => current || m.composer_voice_send_cancelled());
@@ -1909,7 +1911,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   // Comando sem argumento sai na hora, como o PWA: sem eco na conversa nem rascunho.
   const runCommand = useCallback(async (cmd: string) => {
-    if (!hasAiConsent() && !(await ensureAiConsent())) return;
+    if (!canSendTo(origin.serverId) && !(await ensureAiConsent())) return;
     if (soComando(textRef.current)) replaceText('');
     const btw = isClaude ? sideQuestionOf(cmd) : null;
     if (btw !== null) { setSideQuestion(btw); return; }

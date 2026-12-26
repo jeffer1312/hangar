@@ -58,7 +58,11 @@ export function ConnectHero({ notice, onCreate, onLogin }: { notice?: string; on
   return <View style={[styles.card, { borderColor: c.border }]}>
     <ConnectMark />
     <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.connect_title()}</Text>
-    <Text style={[styles.subtitle, { color: c.muted }]}>{m.connect_hero_subtitle()}</Text>
+    <Text style={[styles.subtitle, { color: c.muted }]}>{m.connect_hero_phone_subtitle()}</Text>
+    <View style={[styles.needs, { backgroundColor: c.accentDim }]}>
+      <Icon name="Laptop" size={20} color={c.accentText} />
+      <Text style={[styles.perkText, { color: c.text }]}><Text style={styles.needsStrong}>{m.connect_needs_computer()}</Text>{` ${m.connect_needs_computer_body()}`}</Text>
+    </View>
     <View style={[styles.badge, { backgroundColor: c.accentDim }]}><Text style={[styles.badgeText, { color: c.accentText }]}>{m.connect_free()}</Text></View>
     {notice ? <Text accessibilityRole="alert" style={[styles.notice, { color: theme.tokens.status.error }]}>{notice}</Text> : null}
     <View style={styles.perks}>
@@ -81,6 +85,8 @@ const styles = StyleSheet.create((theme) => ({
   card: { alignItems: 'center', gap: theme.base.space[3], padding: theme.base.space[5], borderRadius: theme.base.radius.lg, borderWidth: 1 },
   title: { fontSize: theme.base.text.xl, fontWeight: theme.base.weight.bold },
   subtitle: { fontSize: theme.base.text.base, textAlign: 'center', lineHeight: 22 },
+  needs: { alignSelf: 'stretch', flexDirection: 'row', gap: theme.base.space[3], padding: theme.base.space[3], borderRadius: theme.base.radius.md },
+  needsStrong: { fontWeight: theme.base.weight.bold },
   badge: { borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1] },
   badgeText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
   notice: { fontSize: theme.base.text.sm, textAlign: 'center' },

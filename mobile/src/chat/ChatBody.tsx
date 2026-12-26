@@ -6,6 +6,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { chatStore } from '../stores/chat';
 import { useServers } from '../stores/servers';
+import { isDemoBusy, isDemoReply, isDemoServer } from '../net/demo';
+import { DemoCard } from '../features/demo/DemoCard';
 import { useSessions } from '../stores/sessions';
 import { confirmFirstInput, readFirstInput, useNewConversation } from '../stores/newConversation';
 import { ChatHeader } from './ChatHeader';
@@ -155,6 +157,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const ownDescription = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.description?.trim() ?? '');
   // A rota da descrição é só do dono.
   const owner = useServers((s) => s.servers.some((x) => x.id === serverId && !x.invite && !x.removed));
+  const isDemo = useServers((s) => s.servers.some((x) => x.id === serverId && isDemoServer(x)));
   // Sem mods, a conversa passa sob o vidro; com eles, a lista precisa parar antes da faixa.
   const [dockH, setDockH] = useState(0);
   const [modsH, setModsH] = useState(0);
@@ -682,7 +685,11 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // O plano vem antes das ações: a pessoa lê o que vai aprovar. Sem ações, fica só o plano.
   const planPending = stateEvent?.claude_plan_pending;
   const actionablePlan = ofBench ? null : decidablePlan;
-  const optionsSlot = showOptions || planPending || actionablePlan || aviso || nightAsk ? (
+  const lastEvent = events.at(-1);
+  // Entre um passo e outro do roteiro o cartão piscaria.
+  const demoCard = isDemo && !askOpen && stateEvent && stateEvent.state !== 'awaiting_input' && !isDemoBusy(name)
+    ? <DemoCard working={stateEvent.state === 'working'} replyId={lastEvent && isDemoReply(lastEvent) ? lastEvent.id : null} /> : null;
+  const optionsSlot = showOptions || planPending || actionablePlan || aviso || nightAsk || demoCard ? (
     <View style={styles.slot}>
       {nightAsk ? <NightAskCountdown serverId={serverId} name={name} /> : null}
       {planPending ? (
@@ -698,6 +705,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         <OptionButtons key={optionRequest.generation} question={stateEvent!.question!} options={stateEvent!.options!} interactionId={stateEvent!.interaction_id} onSelect={handleSelectOption} onCancel={handleCancelOptions} onSubmit={handleSubmitOptions} />
       ) : null}
       {aviso ? <Text style={styles.aviso} accessibilityRole="alert">{aviso}</Text> : null}
+      {demoCard}
     </View>
   ) : undefined;
   // Antes da thread o SSE da conversa ainda não publica o problema; a lista (repetida a cada 2 s) sim.
