@@ -86,7 +86,9 @@ pub fn lease_when_free(path: &std::path::Path) -> std::sync::Arc<hangar_server::
 pub fn write_executable(path: &std::path::Path, content: impl AsRef<[u8]>) {
     let source = path.with_extension("conteudo");
     std::fs::write(&source, content).unwrap();
-    let status = std::process::Command::new("install").arg("-m").arg("755").arg(&source).arg(path).status().unwrap();
+    // Teste que roda sem programas no `PATH` também grava executável.
+    let programs = format!("{}:/usr/bin:/bin", std::env::var("PATH").unwrap_or_default());
+    let status = std::process::Command::new("install").env("PATH", programs).arg("-m").arg("755").arg(&source).arg(path).status().unwrap();
     assert!(status.success(), "install não gravou {}", path.display());
     std::fs::remove_file(&source).unwrap();
 }

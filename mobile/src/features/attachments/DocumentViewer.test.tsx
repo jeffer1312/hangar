@@ -207,20 +207,51 @@ describe('DocumentViewer PDF', () => {
 });
 
 describe('DocumentViewer HTML', () => {
-  it('carrega o quadro data: em que o servidor entrega a página e só abre outro app depois de um toque', () => {
-    const openURL = vi.spyOn(Linking, 'openURL').mockResolvedValue(true);
+  const page = { ...doc, uri: 'https://a.test/api/sessions/s/file?path=lista.html', name: 'lista.html', kind: 'html' as const };
+  const html = '<html><head></head><body><style>p{color:var(--foreground,#ddd)}</style><p>lista</p></body></html>';
+  async function open(response: Partial<Response>) {
+    const request = vi.fn().mockResolvedValue(response);
+    vi.stubGlobal('fetch', request);
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
-    const page = { ...doc, uri: 'https://a.test/api/sessions/s/file?path=lista.html', name: 'lista.html', kind: 'html' as const };
-    act(() => root.render(createElement(DocumentViewer, { doc: page, onClose: vi.fn() })));
+    await act(async () => {
+      root.render(createElement(DocumentViewer, { doc: page, onClose: vi.fn() }));
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    return { container, request, close: () => { act(() => root.unmount()); container.remove(); } };
+  }
+
+  it('baixa o original com o token só no cabeçalho e o abre com as cores do app', async () => {
+    const { request, close } = await open({ ok: true, status: 200, text: async () => html });
+    try {
+      expect(request.mock.calls[0][0]).toBe(`${page.uri}&download=1`);
+      expect(request.mock.calls[0][1].headers).toEqual({ Authorization: 'Bearer token-a' });
+      const source = native.source as { html: string; uri?: string };
+      expect(source.uri).toBeUndefined();
+      expect(source.html).toContain('--foreground:');
+      expect(source.html).toContain('<p>lista</p>');
+      expect(source.html).not.toContain('token-a');
+    } finally { close(); }
+  });
+
+  it('resposta de erro aparece na tela', async () => {
+    const { container, close } = await open({ ok: false, status: 404 });
+    try {
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('HTTP 404');
+      expect(container.querySelector('[data-testid="webview"]')).toBeNull();
+    } finally { close(); }
+  });
+
+  it('só abre outro app depois de um toque', async () => {
+    const openURL = vi.spyOn(Linking, 'openURL').mockResolvedValue(true);
+    const { container, close } = await open({ ok: true, status: 200, text: async () => html });
     try {
       const loads = (url: string) => native.web!.onShouldStartLoadWithRequest!({ url });
       const touch = () => act(() => { container.querySelector('[data-testid="webview"]')!.dispatchEvent(new Event('touchstart', { bubbles: true })); });
       expect(native.web!.originWhitelist).toEqual(['*']);
-      expect(loads(page.uri)).toBe(true);
-      expect(loads('data:text/html;charset=utf-8;base64,PGgxPg==')).toBe(true);
-      expect(loads('about:srcdoc')).toBe(true);
+      expect(loads('about:blank')).toBe(true);
+      expect(loads('https://a.test/')).toBe(true);
       expect(loads('mailto:a@a.test')).toBe(false);
       expect(openURL).not.toHaveBeenCalled();
       touch();
@@ -229,6 +260,6 @@ describe('DocumentViewer HTML', () => {
       expect(loads('mailto:a@a.test')).toBe(false);
       expect(loads('mailto:b@b.test')).toBe(false);
       expect(openURL).toHaveBeenCalledExactlyOnceWith('mailto:a@a.test');
-    } finally { act(() => root.unmount()); container.remove(); openURL.mockRestore(); }
+    } finally { close(); openURL.mockRestore(); }
   });
 });

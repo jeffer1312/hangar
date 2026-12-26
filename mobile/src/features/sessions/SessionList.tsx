@@ -64,6 +64,8 @@ import { pickKey } from '../pair/groupPairs';
 import { useIdentities } from '../pair/identities';
 import { ConversationList } from './ConversationList';
 import { NightStrip } from '../night/NightStrip';
+import { DemoStrip, HelpRow } from '../demo/DemoStrip';
+import { hasDemo } from '../../net/demo';
 import { KeyringNotice } from './KeyringNotice';
 import { LoginExpiringNotice } from './LoginExpiringNotice';
 import { VaultRequests } from '../vault/VaultRequests';
@@ -117,6 +119,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     () => (!ready && savedTodos.length === 0 && byServer.length > 0 ? byServer.map((b) => b.server) : savedTodos),
     [ready, savedTodos, byServer],
   );
+  const demo = hasDemo(todos);
   const liveServers = useMemo(() => ownServers(savedTodos), [savedTodos]);
   // O resumo da coordenadora na lista depende do Beta de cada servidor; os do snapshot de boot não têm token.
   useEffect(() => {
@@ -893,6 +896,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
             <Text style={styles.emptyTitle}>{m.lista_nenhuma_ativa()}</Text>
             <FirstChatTutorial />
           </View>}
+        ListFooterComponent={demo && !busca ? <HelpRow onLeave={onClose} /> : null}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
@@ -910,6 +914,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         {conversas ? null : <FilterChips chips={chips} active={activeChip} onPick={setChip} anchorId={home ? 'filter-chips' : null} />}
         {conversas ? null : buscarDentro}
         <NightStrip />
+        {demo ? <DemoStrip onLeave={onClose} /> : null}
         {machineStatus}
         {keyringNotices}
         {loginNotices}

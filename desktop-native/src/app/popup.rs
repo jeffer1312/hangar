@@ -469,7 +469,7 @@ pub(crate) fn title(text: String, key: Option<&'static str>) -> Div {
 pub(super) const INSET: f32 = 4.;
 
 /// Filete de borda a borda entre seções; o recuo negativo desfaz o do cartão.
-pub(super) fn separator() -> Div { div().h(px(1.)).mx(px(-INSET)).my(px(2.)).bg(theme::border()) }
+pub(super) fn separator() -> Div { div().h(px(1.)).flex_shrink_0().mx(px(-INSET)).my(px(2.)).bg(theme::border()) }
 
 /// Tecla de atalho dentro de uma linha do popover.
 pub(super) fn key_hint(keys: &'static str) -> Div {

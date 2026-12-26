@@ -25,11 +25,16 @@ const HANGAR_TOOLS: [(&str, HangarToolKind); 22] = [
     ("help_comment", HangarToolKind::Act),
 ];
 
-/// O que a chamada faz; `None` = não é tool do Hangar. `action` é o argumento de mesmo nome: listar a agenda só lê.
+/// O que a chamada faz; `None` = não é tool do Hangar. `action` é o argumento de mesmo nome: listar a agenda só lê, e os
+/// avisos de webhook são texto de quem os mandou.
 #[must_use]
 pub fn hangar_tool_kind(name: &str, action: Option<&str>) -> Option<HangarToolKind> {
     let kind = HANGAR_TOOLS.iter().find(|(tool, _)| *tool == name)?.1;
-    Some(if name == "scheduled_tasks" && action == Some("list") { HangarToolKind::Read } else { kind })
+    Some(match (name, action) {
+        ("scheduled_tasks", Some("list")) => HangarToolKind::Read,
+        ("scheduled_tasks", Some("deliveries")) => HangarToolKind::External,
+        _ => kind,
+    })
 }
 
 /// Trecho mais curto que isso casaria com quase qualquer mensagem do dono.
@@ -96,11 +101,18 @@ pub fn help_order_quoted(tool: &str, quote: &str, args: &serde_json::Map<String,
 
 #[cfg(test)]
 mod tests {
-    use super::help_order_quoted;
+    use super::{HangarToolKind, hangar_tool_kind, help_order_quoted};
     use serde_json::json;
 
     fn args(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
         value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn webhook_notices_are_third_party_text() {
+        assert_eq!(hangar_tool_kind("scheduled_tasks", Some("list")), Some(HangarToolKind::Read));
+        assert_eq!(hangar_tool_kind("scheduled_tasks", Some("deliveries")), Some(HangarToolKind::External));
+        assert_eq!(hangar_tool_kind("scheduled_tasks", Some("connect_github")), Some(HangarToolKind::Act));
     }
 
     #[test]

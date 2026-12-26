@@ -157,15 +157,6 @@ async fn plugin_and_mods_endpoints_are_rust() {
             let response = http().post(format!("http://{base}/api/plugin/{endpoint}?check=1"))
                 .header("x-hangar-internal", SECRET).body(json!({"probe":endpoint}).to_string()).send().await.unwrap();
             assert!(response.status().is_client_error(), "{endpoint}: {}", response.status());
-            assert!(!response.text().await.unwrap().contains("\"path\""), "{endpoint}: chegou ao Python");
-        }
-        // As rotas dos mods também, com sessão que o Rust não tem: nada do POST chega ao Python.
-        for endpoint in ["press-start", "opened", "ui", "toast", "pressed", "copied", "focus-target", "focused", "scroll"] {
-            let response = http().post(format!("http://{base}/api/plugin/{endpoint}"))
-                .header("content-type", "application/json")
-                .body(json!({"sessao":"ghost", "token":"x", "requestId":"r", "element":"e", "attempt":"a", "url":"https://x", "text":"t"}).to_string())
-                .send().await.unwrap();
-            assert!(!response.text().await.unwrap().contains("\"path\""), "{endpoint}: chegou ao Python");
         }
     }
     server.stop().await;

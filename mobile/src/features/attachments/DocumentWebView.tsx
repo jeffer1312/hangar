@@ -5,8 +5,8 @@ import { openPageLink } from '../../chat/tools/pageGesture';
 
 type Props = Omit<WebViewProps, 'originWhitelist' | 'onShouldStartLoadWithRequest' | 'setSupportMultipleWindows'>;
 
-// Arquivo HTML ou PDF servido pelo servidor. O HTML vem num quadro `data:`, que a lista padrão da lib barra; e com
-// lista menor que '*' a lib abriria o resto no sistema sem toque, em qualquer esquema.
+// Arquivo HTML ou PDF aberto no app. Com lista menor que '*' a lib abriria no sistema, sem toque, o que ficasse de fora
+// dela, em qualquer esquema; o filtro abaixo decide.
 export function DocumentWebView(props: Props) {
   const touchedAt = useRef(0);
   const loads = useCallback(({ url }: { url: string }) => {

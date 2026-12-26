@@ -164,6 +164,9 @@ pub(crate) use rename_suggest::{Strip as RenameStrip, beta_rename_strip, rename_
 pub(crate) use session_description::{LINE_HEIGHT as DESCRIPTION_LINE_HEIGHT, description_button, description_edit_line, description_line};
 pub(crate) use controls::{SPEED_TIERS, speed_label, speed_texts};
 pub(crate) use settings::{segments_preview, settings_groups_preview};
+pub(crate) use server_config::{ModelFace as TranscriptionModelFace, ModelTime as TranscriptionModelTime, measure_button as transcription_measure_button,
+    model_button as transcription_model_button, model_row as transcription_model_row, models_bar as transcription_models_bar,
+    models_controls as transcription_models_controls, models_head as transcription_models_head, models_narrow as transcription_models_narrow, models_table as transcription_models_table};
 pub(crate) use settings::{bench_duel_view, bench_pill_view, bench_verdict_card_view};
 pub(crate) use whatsapp::{ConnectedFacts as WhatsAppConnected, connected_summary as whatsapp_connected_summary, pair_card as whatsapp_pair_card,
     qr_row as whatsapp_qr_row, risk_box as whatsapp_risk_box, usage_box as whatsapp_usage_box, agent_stat_tiles as whatsapp_agent_stat_tiles,
@@ -774,6 +777,9 @@ enum Payload {
     Terminal(terminal::Reply),
     // O caminho do áudio que este pedido guardou nos anexos, também quando a transcrição falhou.
     Dictation(u64, Option<String>, Result<Value, Failure>),
+    // O cru do ditado, que entra sem esperar a organização, e depois o organizado dele (id da gravação).
+    DictationRaw(u64, Value),
+    DictationOrganized(u64, Value),
     // Ditado em pedaços: a subida do arquivo inteiro terminou depois do texto (id da gravação).
     DictationSaved(u64, Result<String, Failure>),
     // Aba Atividade: a conta de subagentes no disco e a lista da aba.
@@ -2459,6 +2465,8 @@ impl Hangar {
         if !self.active_invite() {
             #[cfg(debug_assertions)]
             self.open_settings_from_env(cx);
+            #[cfg(debug_assertions)]
+            self.dictation_from_env(window, cx);
             self.refresh_default_account(cx);
             self.schedule_account_refresh(cx);
             // O rascunho é deste servidor: na troca ele morre, no "Reconectar" ao mesmo ele fica.
@@ -3133,6 +3141,8 @@ impl Hangar {
             Payload::VoiceGate(server, body, accounts) => { self.receive_voice_gate(server, body, accounts, window, cx); return; }
             Payload::VoiceMemory(server, seq, list) => { self.receive_voice_memory(server, seq, list, cx); return; }
             Payload::VoiceModels(seq, result) => { self.receive_organizer_models(seq, result, window, cx); return; }
+            // O cru já está no rascunho: trocar de servidor não pode deixá-lo esperando para sempre.
+            Payload::DictationOrganized(id, value) => { self.receive_organized(id, value, window, cx); return; }
             // A junção só soma: a resposta de um servidor que já saiu também vale.
             Payload::TourProgress(result) => { self.receive_tour_progress(envelope.connection, result, cx); return; }
             Payload::PrefetchHistory(req_id, key, limit, result) => {
@@ -4240,14 +4250,16 @@ impl Hangar {
             Payload::Activity(reply) => { self.receive_activity(reply, cx); return; }
             Payload::TabPreview(reply) => { self.receive_tab_preview(reply, window, cx); return; }
             Payload::Dictation(seq, path, result) => {
-                // Ditado da prévia da aba: a transcrição entra no compositor dela, com a conversa dela no lugar.
-                if self.dictation_in_tab_preview(cx) {
-                    self.with_tab_preview_slot(cx, |this, cx| this.receive_dictation(seq, path, result, window, cx));
-                } else { self.receive_dictation(seq, path, result, window, cx); }
+                self.in_dictation_slot(cx, |this, cx| this.receive_dictation(seq, path, result, false, window, cx));
+                return;
+            }
+            Payload::DictationRaw(seq, value) => {
+                self.in_dictation_slot(cx, |this, cx| this.receive_raw(seq, value, window, cx));
                 return;
             }
             Payload::DictationSaved(id, saved) => {
                 self.dictation.saved(id, saved);
+                self.release_audio();
                 self.notify_areas(panes::AreaSet::BOTTOM, cx);
                 return;
             }
@@ -4259,7 +4271,7 @@ impl Hangar {
                 | Payload::UploadsDone(..) | Payload::AssistantUploadsDone(..) | Payload::Saved(..) | Payload::SaveProgress(..) | Payload::UploadProgress(..) | Payload::PageOpened(..) | Payload::ConnectionNotSaved(..) | Payload::Reply(..) | Payload::HeadlessPlan(..)
                 | Payload::AppearanceSaved(..) | Payload::RowLayoutSaved(..) | Payload::Backdrop(..) | Payload::BackdropPicked(..) | Payload::BackdropRemoved(..)
                 | Payload::Remote(..) | Payload::Route(..) | Payload::Keyring(..) | Payload::Presence(..) | Payload::Voice(..) | Payload::VoiceGate(..) | Payload::VoiceMemory(..) | Payload::VoiceModels(..) | Payload::QueueJev(..)
-                | Payload::Mermaid(..) | Payload::TourProgress(..) | Payload::PrefetchHistory(..) => unreachable!(),
+                | Payload::Mermaid(..) | Payload::DictationOrganized(..) | Payload::TourProgress(..) | Payload::PrefetchHistory(..) => unreachable!(),
         }
         // A queda vale para o ícone com as configurações fechadas: a lista é quem a mostra primeiro.
         if !is_chat && !self.window_tray.hidden && self.status_down_sync() {
@@ -4365,6 +4377,7 @@ impl Hangar {
         if result.is_ok() || confirmed {
             // Entregue: as letras deste texto não voltam mais; as de outro, ainda esperando a vez, ficam.
             if self.sent_picks.get(&key).is_some_and(|(field, _)| *field == draft) { self.sent_picks.remove(&key); }
+            self.dictation.settle_clips(&key, &draft);
             // O que saiu do campo no Enter já não está nele: o que estiver lá agora é texto novo, mesmo que igual.
             self.clear_sent(&key, history, typed.is_none().then_some(&draft), &text, window, cx);
             // Quem esperava este envio sai agora, na ordem em que foi mandado.
@@ -4422,8 +4435,10 @@ impl Hangar {
     /// religada) fica como está, e o de antes não se perde.
     pub(super) fn move_field_state(&mut self, from: &SessionKey, to: &SessionKey) {
         let mut moved_uploads = false;
+        self.dictation.move_sent(from, to);
         if !self.drafts.contains_key(to) {
             if let Some(draft) = self.drafts.remove(from) { self.drafts.insert(to.clone(), draft); }
+            self.dictation.move_clips(from, to);
             self.rekey_context_refs(from, to);
         }
         if !self.attachments.contains_key(to) {
@@ -4513,6 +4528,8 @@ impl Hangar {
         if let Some((on, _)) = self.sidebar.grouping.send_to_group.as_mut().filter(|(on, _)| *on == from) { *on = to.clone(); }
         if let Some(drawer) = self.footer_drawer.remove(&from) { self.footer_drawer.insert(to.clone(), drawer); }
         self.drafts.remove(&from);
+        self.dictation.move_clips(&from, &to);
+        self.dictation.move_sent(&from, &to);
         let draft = self.composer_draft(cx);
         self.drafts.insert(to, draft);
         Some(from)
@@ -5476,6 +5493,7 @@ impl Hangar {
             if self.drafts.get(key).is_some_and(|saved| saved == draft) { self.drafts.remove(key); }
             let current = self.selected_key().as_ref() == Some(key);
             if current && !draft.is_empty() && self.composer.read(cx).value().as_ref() == draft {
+                self.dictation.drop_clips(key);
                 self.composer.update(cx, |input, cx| input.set_value("", window, cx));
             }
         }
@@ -5588,7 +5606,7 @@ impl Hangar {
 
     /// `queue_only`: o Ctrl+Enter com "Na conversa" escolhido deixa a mensagem no painel "Na fila".
     fn submit_as(&mut self, steer: bool, confirmed: bool, queue_only: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.defer_dictation_send(steer, queue_only, cx) { return; }
+        if self.defer_dictation_send(steer, queue_only, window, cx) { return; }
         // Em edição, o Enter e o Enviar atualizam a mensagem da fila em vez de mandar outra.
         if self.selected.is_some() && self.queue_edit_active() { self.submit_queue_edit(window, cx); return; }
         if self.selected.is_none() && self.reopen.is_some() { self.send_reopen(window, cx); return; }
@@ -5708,6 +5726,8 @@ impl Hangar {
     fn clear_sent_field(&mut self, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_input_history_nav(&key.server, &key.name);
         self.drafts.remove(key);
+        self.stop_audio("dictation");
+        self.dictation.send_clips(key);
         // A resposta das letras saiu com o texto: o destaque some e o que for digitado depois não é tomado por ela.
         if let Some(picks) = self.lettered_picks.remove(key) {
             let field = self.composer.read(cx).value().to_string();
@@ -5723,6 +5743,7 @@ impl Hangar {
         let rest = if current { self.composer.read(cx).value().to_string() } else { self.drafts.get(key).cloned().unwrap_or_default() };
         if !rest.trim().is_empty() { texts.push(rest); }
         let merged = texts.join("\n");
+        self.dictation.return_clips(key, key, &merged);
         if current { self.composer.update(cx, |input, cx| input.set_value(merged, window, cx)); }
         else { self.drafts.insert(key.clone(), merged); }
         // Sem as letras de volta, o próximo toque poria a resposta de novo na frente da que voltou.
@@ -8581,11 +8602,12 @@ impl Hangar {
             self.composer_placeholder = placeholder.clone();
             self.composer.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
         }
+        self.mark_dictation(cx);
         let editing = readable && self.queue_edit_active();
         let steer_text = readable && has_input && !editing && (provider == "codex" || provider == "antigravity" || headless) && self.chat.state.state == "working"
             && self.selected_key().is_none_or(|key| self.group_targets(&key, "").is_none());
         // Só o anexo espera o envio em voo; texto sai do campo e vai na vez dele.
-        let blocked = self.dictation.send_pending() || if reopen { resuming || self.reopen_blocked(cx) } else if new_chat { !can_create } else { sending && attached || uploading.is_some() || !self.can_send() };
+        let blocked = self.send_waits_here(cx) || if reopen { resuming || self.reopen_blocked(cx) } else if new_chat { !can_create } else { sending && attached || uploading.is_some() || !self.can_send() };
         let can_stop = self.can_interrupt();
         let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
         let paste_target = cx.entity().downgrade();
@@ -8610,6 +8632,7 @@ impl Hangar {
                 .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
                     if !preview { return this.escape(window, cx); }
                     this.enter_tab_preview_event(window, cx);
+                    if this.close_clip_ask(cx) { cx.stop_propagation(); return; }
                     // Na prévia o Esc fecha o que é do campo dela (confirmação, menção, sugestões, edição da fila) e, sem
                     // nada disso, a própria prévia: nunca interrompe sessão nem fecha painel da principal.
                     if this.confirm.is_some() || this.mention_is_open(cx) || !this.visible_suggestions(cx).is_empty() || this.queue_edit_active() {
@@ -8628,6 +8651,8 @@ impl Hangar {
         let floating: Vec<AnyElement> = confirm.map(|el| chrome::popover(el, false)).into_iter()
             .chain((!suggestions.is_empty()).then(|| chrome::popover(self.render_suggestions(&suggestions, cx), false)))
             .chain(self.render_mentions(window, cx))
+            // Os tempos e avatares animados da barra acima do campo são pintados depois da área, por cima do cartão.
+            .map(|el| div().relative().max_w_full().child(self.mark_cover(panes::Area::Bottom)).child(el).into_any_element())
             .collect();
         let tag_card = self.render_tag_card(window, cx);
         let status = self.status();
@@ -8926,6 +8951,7 @@ impl Hangar {
         else if self.queue_edit_active() { self.finish_queue_edit(window, cx); }
         else if self.close_popups() {}
         else if self.side_menu_escape(cx) {}
+        else if self.close_clip_ask(cx) {}
         else if self.escape_dictation() {}
         else if self.owner_ask_armed_reply(cx).is_some() { self.owner_ask_armed = None; }
         else if self.can_interrupt() {
@@ -12490,6 +12516,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::COMPANY { self.open_settings(settings::Page::Company, window, cx); }
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
         if note.anchor == crate::tour::anchors::API_KEYS { self.open_settings(settings::Page::ApiKeys, window, cx); }
+        if note.anchor == crate::tour::anchors::TRANSCRIPTION_MODELS { self.open_settings(settings::Page::Voice, window, cx); }
         if note.anchor == crate::tour::anchors::WHATSAPP_NUMBERS { self.open_settings(settings::Page::WhatsApp, window, cx); }
         if note.anchor == crate::tour::anchors::BENCH { self.open_settings(settings::Page::Bench, window, cx); }
         if note.anchor == crate::tour::anchors::BENCH_DUEL { self.show_bench_duel(window, cx); }

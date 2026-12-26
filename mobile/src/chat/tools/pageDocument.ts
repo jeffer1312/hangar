@@ -3,24 +3,14 @@ import * as Clipboard from 'expo-clipboard';
 import type { WebView } from 'react-native-webview';
 import { useUnistyles } from 'react-native-unistyles';
 import {
-  baseOf, fetchPageSource, fileAuthHeader, pageFetchState, pageUrls, themedPageDocument, themeVariables, type HtmlPageRef, type PageFetchState, type ThemeTokens,
+  baseOf, fetchPageSource, fileAuthHeader, pageFetchState, pageUrls, themedPageDocument, themeVariables, type HtmlPageRef, type PageFetchState,
 } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { openPageLink, showError, takeGesture } from './pageGesture';
+import { tokenVars } from './pageTheme';
 import { withDeviceViewport } from './pageViewport';
 
 export type ThemeParams = { theme: 'dark' | 'light'; styles: { variables: Record<string, string> } };
-
-// Nome da variável da página → token do app (o mesmo mapa da PWA). As fontes são as que o app usa: a do sistema e,
-// no código, a mono do tema do app.
-const tokenVars = (t: ThemeTokens, fontMono: string): Record<string, string> => ({
-  '--font-sans': 'system-ui, -apple-system, sans-serif', '--font-mono': `${fontMono}, ui-monospace, monospace`,
-  '--background': t.bg.base, '--foreground': t.text.primary, '--muted-foreground': t.text.muted, '--surface': t.bg.surface,
-  '--border': t.border.default, '--accent': t.accent.base, '--accent-foreground': t.text.inverse,
-  '--danger': t.status.error, '--warning': t.status.warning, '--success': t.status.success,
-  '--code-background': t.bg.base, '--chart-1': t.chart[0], '--chart-2': t.chart[1], '--chart-3': t.chart[2],
-  '--chart-4': t.chart[3],
-});
 
 const applyScript = (p: ThemeParams) => `window.__hangarApply&&window.__hangarApply(${JSON.stringify(p)});true`;
 

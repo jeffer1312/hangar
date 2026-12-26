@@ -203,11 +203,8 @@ async fn cleanup_known_repo_is_safe_when_another_discovery_root_is_missing() {
             ("CP_SCAN_ROOTS".into(),format!("{},{}",root.display(),root.join("unavailable").display())),
         ].into()));
     let mux = home.join(if cfg!(windows) { "mux.cmd" } else { "mux" });
-    std::fs::write(&mux, if cfg!(windows) { "@echo off\r\nexit /b 0\r\n" } else { "#!/bin/sh\nexit 0\n" }).unwrap();
-    #[cfg(unix)] {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&mux, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    #[cfg(windows)] std::fs::write(&mux, "@echo off\r\nexit /b 0\r\n").unwrap();
+    #[cfg(unix)] crate::write_executable(&mux, "#!/bin/sh\nexit 0\n");
     let mut env = ListEnv::from_env();
     env.dirs = hangar_server::list::bridge::parse_dirs(&crate::fake::dirs_json(&home));
     env.mux = Mux::with_program(&mux, Duration::from_secs(5));
@@ -1352,8 +1349,8 @@ async fn manual_delete_refuses_unknown_terminal_inventory() {
     } else {
         format!("#!/bin/sh\n[ \"$1\" = list-panes ] || exit 0\n[ -e '{}' ] && exit 1\n: > '{}'\nexit 0\n",called.display(),called.display())
     };
-    std::fs::write(&missing,script).unwrap();
-    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&missing,std::fs::Permissions::from_mode(0o700)).unwrap(); }
+    #[cfg(windows)] std::fs::write(&missing,script).unwrap();
+    #[cfg(unix)] crate::write_executable(&missing,script);
     let f=workspace_fixture::fixture_with_mux(&root,Some(home.path()),Some(&missing)).await;
     let path=root.join("repo-wt");
     let body=serde_json::json!({"repo":root.join("repo"),"path":path,"confirm":true});

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
-import { createScheduledTask, deleteScheduledTask, deleteUnreadableTask, getScheduledTasks, runScheduledTask, setScheduledTaskEnabled, updateScheduledTask, validateScheduledTask, taskDateToInstant, taskDateParts, reuseUnchangedTasks, scheduledBadgeTime, type ScheduledTask, type ScheduledTaskInput } from './scheduledTasks';
+import { createScheduledTask, deleteScheduledTask, deleteUnreadableTask, getScheduledTasks, getTaskDeliveries, rotateTaskWebhook, runScheduledTask, setScheduledTaskEnabled, updateScheduledTask, validateScheduledTask, taskDateToInstant, taskDateParts, reuseUnchangedTasks, scheduledBadgeTime, type ScheduledTask, type ScheduledTaskInput } from './scheduledTasks';
 
 const server = { id: 'test', label: 'Servidor', baseUrl: 'https://tasks.test', token: 'owner' };
 const input: ScheduledTaskInput = { name: 'revisar', prompt: 'revisar projeto', enabled: true,
@@ -14,7 +14,9 @@ afterEach(() => { vi.restoreAllMocks(); _resetApiEnvForTests(); });
 it('envia revisão e identidade da conversa sem perder o servidor escolhido', async () => {
   const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
   const calls = [
-    [() => getScheduledTasks(server), 'GET', '/api/scheduled-tasks', undefined],
+    [() => getScheduledTasks(server), 'GET', '/api/scheduled-tasks?webhooks=1', undefined],
+    [() => rotateTaskWebhook(server, 'a/b'), 'POST', '/api/scheduled-tasks/a%2Fb/webhook/rotate', undefined],
+    [() => getTaskDeliveries(server, 'a/b'), 'GET', '/api/scheduled-tasks/a%2Fb/webhook/deliveries', undefined],
     [() => createScheduledTask(server, input), 'POST', '/api/scheduled-tasks', input],
     [() => createScheduledTask(server, { ...input, request_id: 'pedido-1' }), 'POST', '/api/scheduled-tasks', { ...input, request_id: 'pedido-1' }],
     [() => updateScheduledTask(server, 'a/b', 8, input), 'PUT', '/api/scheduled-tasks/a%2Fb', { ...input, revision: 8 }],

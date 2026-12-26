@@ -23,8 +23,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   da versão: tirar um dos dois para a atualização de quem está no git. Os arquivos da tela que já estão nas releases
   ficam, para servidor antigo. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
 - **A porta do front (`CP_FRONT_PORT`) é do `hangar-server`, na máquina migrada e no checkout, só com a API.** Há celular pareado
-  por ela. O servidor aposenta o serviço `hangar-frontend` 10 min depois de pronto, fora da prova do Atualizar e do `deploy.sh`; o instalador não cria o serviço, não grava a chave nova
-  nem apaga a que existe. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
+  por ela. No checkout com o serviço antigo da tela no disco, ou com a cópia dele em `~/.hangar`, a porta é a 5173, seja qual for a
+  chave: o `vite` só atendia essa. Chave vazia ou 0 desliga a porta. Só o servidor na `CP_PORT` do `.env` instalado (8765 sem a chave) atende a porta do front, e só quem a
+  atende aposenta o serviço `hangar-frontend`, 10 min depois de pronto, fora da prova do Atualizar e do `deploy.sh`; o instalador não cria o serviço, não grava a chave nova
+  nem apaga a que existe. O QR e o endereço de pareamento saem pela `CP_PORT` quando a chave é 5173; outro valor é um proxy na frente e continua valendo. A volta da migração
+  devolve o serviço só ao checkout que ainda tem `frontend/vite.config.ts`. [Motivo](frontend.md#a-tela-web-foi-removida-25122026),
+  [ajuste](#porta-do-front-e-página-antiga-depois-da-retirada-da-tela-26122026).
+- **`GET /sw.js` responde um worker que se desfaz, sem senha.** 404 não tira o que o navegador já registrou.
+  [Motivo](#porta-do-front-e-página-antiga-depois-da-retirada-da-tela-26122026).
 - **Instalador com portão de prova por etapa**: essencial que falha para na hora; extra opcional
   que falha entra na lista e o fim nunca diz "Pronto". Nada é dado como feito sem prova.
 - **O backend escuta em `0.0.0.0` por padrão**, gravado pelo instalador e pelo `--update`/
@@ -281,6 +287,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   dividem os executáveis de integração (`scripts/rust-pr-tests.py integration`), e cada um compila e roda os
   seus; `[[test]]` novo entra sozinho na divisão. Evidência em
   [Integração do servidor compilada em cada parte](#integração-do-servidor-compilada-em-cada-parte-25122026).
+  Os outros crates rodam no `server-crates`, em duas partes quando o PR recompila a base (`hangar-session-base`).
+  No Linux o CI roda 8 testes do servidor ao mesmo tempo (`RUST_TEST_THREADS`), e o Vitest do core e do Expo deixa as
+  mensagens compiladas do Paraglide por conta do Node (`server.deps.external`): teste novo aguenta outros em volta e não
+  depende de porta repetida, socket ou trava soltos no mesmo instante. Evidência em
+  [Oito testes ao mesmo tempo e mensagens fora do Vitest](#oito-testes-ao-mesmo-tempo-e-mensagens-fora-do-vitest-26122026).
   As suítes inteiras do servidor (Linux e
   Windows) e do Expo rodam no push da main e do canal. Mudança no próprio Portão também exercita
   na `beta` os jobs usados pelo PR. Evidência em
@@ -589,6 +600,25 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `"mode": "package"`, também rodando de um checkout. No Linux e no macOS o servidor abre o Codex
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
+
+## Porta do front e página antiga depois da retirada da tela (26/12/2026)
+
+Revisão do código depois da [retirada da tela web](frontend.md#a-tela-web-foi-removida-25122026); nenhuma destas falhas foi
+reproduzida numa máquina.
+
+- **Página instalada no navegador.** A tela registrava `/sw.js` no escopo `/` e guardava os arquivos. Com 404 ali o navegador
+  mantém o worker registrado, e a página antiga abria para sempre. O worker novo apaga os caches, tira o registro e recarrega as
+  páginas abertas, sem a âncora do endereço: as telas eram `#/…`, e navegar para a mesma âncora não recarrega.
+- **5173 fixa.** O `vite.config.ts` tinha `port: 5173` com `strictPort`, e o `CP_FRONT_PORT` só montava o QR (`6af6076ff`). Com
+  um Caddy na 8080 repassando para a 5173, o servidor tentava a 8080, que é do Caddy, e aposentava o serviço da 5173. O sinal é o
+  serviço no disco ou a cópia guardada. A máquina com `~/.hangar/current` fica de fora: nela o servidor já atendia o `CP_FRONT_PORT`.
+- **Segundo servidor.** Aberto à mão noutra porta com a mesma HOME, ele abria a porta do front e aposentava o serviço da máquina.
+- **QR.** O servidor atende a 5173 e a `CP_PORT`, mas o firewall só libera a segunda: o aparelho novo não conectava.
+- **Volta da migração.** O checkout parado antes da retirada tem um servidor que não atende a porta do front sem o `current`:
+  sem o serviço, a volta a deixaria sem ninguém.
+
+**Fica de fora:** o checkout com `CP_FRONT_PORT` diferente de 5173 que migra para o pacote passa a atender só a do `.env`; e, no
+Windows, o `install.ps1 -Update` tira a tarefa e o `.vbs` sem guardar cópia, então ali só sobra o `.env` como sinal.
 
 ## Tela web desligada por padrão (25/12/2026)
 
@@ -2128,6 +2158,43 @@ O Windows segue com o sccache direto: o Cargo não executa script de shell como 
 intermediário não executar ou perder variáveis, o script avisa e usa o sccache direto. A primeira execução da
 `main` depois do merge recompila tudo uma vez, e só depois dela o PR passa a acertar. A taxa no CI ainda não foi
 medida.
+
+## Oito testes ao mesmo tempo e mensagens fora do Vitest (26/12/2026)
+
+Dez rodadas de cada parte no `ubuntu-latest` de 4 núcleos, só a execução, sem compilar. Antes: `main` em 4237e2365 (run
+51925767042). Depois: runs 51934854564, 51937774847, 51943601688 e 51948132412.
+
+| Parte | Antes | Depois |
+|---|---|---|
+| `it` | 235 s | 107 s |
+| `it_domain` | 163 s | 85 s |
+| `it_surface` | 85 s | 95 s |
+| Unidade do servidor | 37 s | 24 s |
+| Outros crates | 236 s | 195 s |
+| Expo, fatias 1 e 2 | 278 e 258 s | 122 e 75 s |
+| `@hangar/core` | 112 s | 24 s |
+
+- **Threads.** O teste do servidor quase sempre espera um processo ou a rede. Com 16 o ganho sobre 8 foi pequeno (130 s
+  contra 155 s no `it`). Windows e macOS seguem no padrão: não foram medidos.
+- **Divisão.** Os testes do navegador remoto foram do `it`, o mais longo, para o `it_surface`, o mais curto.
+- **Mensagens.** O Vitest reescrevia e avaliava os 20 MB compilados pelo Paraglide a cada arquivo de teste.
+- **Avisos de terceiros.** A conferência levava 1,7 min dentro do job `native` (4,9 min) sem depender da compilação; virou
+  o job `native-notices`, que o `merge-gate` também exige.
+- **O que as 8 threads revelaram.** Entre o `fork` e o `exec`, o processo que um teste abre herda os arquivos dos outros:
+  script recém-gravado dá ETXTBSY, socket e trava fechados seguem ocupados. Script de teste sai por
+  `write_test_executable`/`write_executable`; o resto espera o recurso ou não depende de ele estar solto. Cache por
+  endereço também misturava testes, porque a porta se repete.
+- **Um teste segurava os outros crates por 46 s**: o pid 101 do cenário existia no runner, e o fechamento esperava aquele
+  processo sair.
+- **`server-crates` em duas partes.** Era o job mais longo: no run 51969377294, 10 min 39 s, com 286 s compilando e 232 s
+  rodando os executáveis um depois do outro. Dividido, deu 5 min 27 s e 5 min 16 s (run 51971136122). A divisão só entra quando o
+  PR recompila a base dos crates.
+- **O que ainda segura o Portão é compilar.** Sem fila, a mediana de 14 PRs que recompilam quase tudo era 10,1 min. Este PR
+  deu 9,6 e 11,1 min antes da divisão e 9,7 depois. A biblioteca do `hangar-server` leva 240 s no runner e compila em
+  quatro jobs, agora os mais longos. No perfil do rustc, metade do tempo é descobrir quais versões de cada função
+  genérica gerar, espalhado, sem um tipo que domine.
+- **Tentado e descartado:** passar as tarefas do Tokio por `Box` tirou 30% das versões geradas (507.748 para 352.885) e
+  não encurtou a compilação (143 s antes, 158 s depois, na mesma máquina). O caminho que resta é dividir o crate.
 
 ## Integração do servidor compilada em cada parte (25/12/2026)
 

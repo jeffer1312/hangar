@@ -10,7 +10,7 @@ import { Platform } from 'react-native';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 vi.mock('react-native-webview', () => ({
-  WebView: (props: any) => (((globalThis as any).__webviewSource = props.source), ((globalThis as any).__webviewLoads = props.onShouldStartLoadWithRequest), React.createElement(
+  WebView: (props: any) => (((globalThis as any).__webviewSource = props.source), React.createElement(
     React.Fragment,
     null,
     React.createElement(
@@ -59,15 +59,16 @@ const content = {
   digest: 'digest',
 };
 
-function renderViewer() {
+// A imagem abre direto na WebView nos dois sistemas; o HTML passa antes pelo download do original.
+function renderViewer(path = 'foto.png') {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(
       React.createElement(FileViewer, {
-        path: 'README.html',
-        conteudo: content,
+        path,
+        conteudo: path === content.path ? content : null,
         diff: null,
         loading: false,
         erro: null,
@@ -106,9 +107,15 @@ describe('FileViewer — erros de documento', () => {
     root.unmount();
   });
 
-  it('HTML aceita o quadro data: em que o servidor entrega a página', () => {
-    const { root } = renderViewer();
-    expect((globalThis as any).__webviewLoads({ url: 'data:text/html;base64,PGgxPg==' })).toBe(true);
+  it('HTML abre o original baixado, com o token só no cabeçalho', async () => {
+    const request = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => content.text });
+    vi.stubGlobal('fetch', request);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const { root } = renderViewer(content.path);
+    await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+    expect(request.mock.calls[0][0]).toBe('http://127.0.0.1:8765/api/sessions/fixture-files/file?path=README.html&download=1');
+    expect(request.mock.calls[0][1].headers).toEqual({ Authorization: 'Bearer token-de-teste' });
+    expect((globalThis as any).__webviewSource.html).toContain(content.text);
     act(() => root.unmount());
   });
 

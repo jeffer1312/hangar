@@ -134,7 +134,7 @@ it.each(['gpt-6-1-sol', 'GPT-6', 'openai', 'codex'])('motor Claude %s mostra Ope
 });
 
 it.each([
-  { state: 'awaiting_input', limited: false, dot: false, badge: false, warning: true },
+  { state: 'awaiting_input', limited: false, dot: false, badge: true, waiting: true, icon: 'bubble.left.fill' },
   { state: 'idle', limited: false, dot: false, badge: true, icon: 'checkmark' },
   { state: 'idle', limited: true, dot: false, badge: true, warning: true, icon: 'hourglass' },
   { state: 'dead', limited: false, dot: false, badge: false },
@@ -148,7 +148,7 @@ it.each([
   const { theme } = useUnistyles();
   const ring = avatar()?.querySelector<HTMLElement>('[data-testid="session-avatar-ring"]');
   const probe = document.createElement('div');
-  probe.style.borderColor = 'warning' in expected ? theme.tokens.status.warning : theme.tokens.border.default;
+  probe.style.borderColor = 'waiting' in expected ? theme.tokens.status.waiting : 'warning' in expected ? theme.tokens.status.warning : theme.tokens.border.default;
   expect(ring?.style.borderColor).toBe(probe.style.borderColor);
   if ('icon' in expected) expect(avatar()?.querySelector(`[data-symbol="${expected.icon}"]`)).not.toBeNull();
   expect(title()?.getAttribute('aria-label')).toContain(rotuloEstado(state));
@@ -178,7 +178,7 @@ it('trabalhando mostra a marca do Hangar girando no lugar do avatar; parada volt
 it.each([
   { state: 'working', word: false },
   { state: 'idle', word: false },
-  { state: 'awaiting_input', word: true, warning: true },
+  { state: 'awaiting_input', word: true, waiting: true },
   { state: 'dead', word: true },
 ] as const)('estado $state: sem pílula; só aguardando e encerrada viram palavra antes do destino', ({ state, word, ...expected }) => {
   store.rows = [{ ...session, provider: 'claude', cwd: '/home/u/hangar-voz' }];
@@ -189,10 +189,10 @@ it.each([
   const visible = host.textContent ?? '';
   if (word) expect(visible).toContain(`${rotuloEstado(state)} · hangar-voz @ casa`);
   else expect(visible).not.toContain(rotuloEstado(state));
-  if ('warning' in expected) {
+  if ('waiting' in expected) {
     const { theme } = useUnistyles();
     const probe = document.createElement('div');
-    probe.style.color = theme.tokens.status.warning;
+    probe.style.color = theme.tokens.status.waiting;
     expect(marker?.style.color).toBe(probe.style.color);
   }
   expect(title()?.getAttribute('aria-label')).toContain(rotuloEstado(state));
