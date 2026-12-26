@@ -201,7 +201,7 @@ pub(super) async fn receive(
     if !forgotten {
         super::super::usage::unrecorded(st);
     }
-    // O aviso faz o índice reler todos os projetos: por lote vazio, seria uma releitura por vínculo a cada volta.
+    // O aviso faz o índice conferir todos os projetos e reler os que mudaram: o lote vazio não traz o que conferir.
     if changes {
         st.embeddings.changed();
     }

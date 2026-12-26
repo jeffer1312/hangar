@@ -379,23 +379,27 @@ impl Store {
         )
     }
 
-    /// Os dois carimbos acima com o nome, o tamanho e o mtime de cada arquivo de nota, onde a edição
-    /// à mão aparece. Só lê metadados e dispensa a trava; `None` se uma pasta não puder ser listada.
+    /// O que os dois carimbos acima conferem e mais o nome, o tamanho e o mtime de cada nota, onde a
+    /// edição à mão aparece. Só lê metadados e dispensa a trava; `None` se uma pasta não puder ser listada.
     pub fn disk_stamp(&self) -> Option<u64> {
         let mut hasher = DefaultHasher::new();
-        (self.status_stamp(), self.notes_stamp()).hash(&mut hasher);
+        for file in [index::FILE, "vectors.sqlite3"] {
+            path_stamp(&self.runtime_dir().join(file)).hash(&mut hasher);
+        }
         let mut folders = vec![self.root.clone()];
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(&folder).ok()? {
                 let entry = entry.ok()?;
-                if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                let name = entry.file_name();
+                let Some(name) = name.to_str().filter(|name| !name.starts_with('.')) else {
                     continue;
-                }
-                let path = entry.path();
-                (&path, path_stamp(&path)).hash(&mut hasher);
-                // As notas ficam na raiz ou numa subpasta dela, nunca mais fundo.
-                if folder == self.root && entry.file_type().ok()?.is_dir() {
-                    folders.push(path);
+                };
+                // As pastas de [Self::active_ids]: as notas ficam na raiz ou numa subpasta dela.
+                if name.ends_with(".md") {
+                    let path = entry.path();
+                    (&path, path_stamp(&path)).hash(&mut hasher);
+                } else if folder == self.root && valid_segment(name) && entry.file_type().ok()?.is_dir() {
+                    folders.push(entry.path());
                 }
             }
         }
@@ -413,6 +417,15 @@ impl Store {
 
     pub(crate) fn unreadable_locked(&self) -> Result<Vec<Unreadable>, Error> {
         index::with_connection(self, |db| index::unreadable(db))
+    }
+
+    /// Alguma nota ficou de fora por uma falha que pode passar sem nada mudar no disco.
+    ///
+    /// # Errors
+    /// Os mesmos de [Self::unreadable_notes].
+    pub fn has_passing_fault(&self) -> Result<bool, Error> {
+        let _lock = self.lock()?;
+        index::with_connection(self, |db| index::has_passing_fault(db))
     }
 
     /// Lê a nota separando o defeito do arquivo dela da falha do bundle inteiro, que segue erro.

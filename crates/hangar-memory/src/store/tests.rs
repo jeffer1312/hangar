@@ -1080,6 +1080,12 @@ fn the_disk_stamp_sees_a_hand_edit_and_ignores_reads() {
     let after = store.disk_stamp();
     assert_ne!(after, stamp);
 
+    // Fora das pastas de notas nada conta.
+    std::fs::create_dir(dir.path().join("Rascunhos")).unwrap();
+    std::fs::write(dir.path().join("Rascunhos/c.md"), "Solta").unwrap();
+    std::fs::write(dir.path().join("notes/anexo.txt"), "Solto").unwrap();
+    assert_eq!(store.disk_stamp(), after);
+
     std::fs::remove_file(dir.path().join("a.md")).unwrap();
     assert_ne!(store.disk_stamp(), after);
 }

@@ -646,6 +646,44 @@ async fn memory_embedding_idle_pass_skips_the_project_until_the_disk_changes() {
     assert!(mark.exists());
     pass(REVIEW_EVERY.as_secs()).await;
     assert!(!mark.exists(), "a revisão completa não aconteceu");
+
+    let kept = || st.embeddings.reviewed.lock().unwrap().contains_key(&id);
+    assert!(kept());
+    let project = with_project(&st, generation, &id, &grant, |store| Ok(store.path().to_owned()));
+    std::fs::remove_dir_all(project.unwrap()).unwrap();
+    pass(31).await;
+    assert!(!kept(), "o projeto apagado continuou guardado");
+    worker.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn memory_embedding_idle_pass_keeps_reviewing_a_note_that_failed_in_passing() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = Arc::new(setup(dir.path()));
+    let note = create(&st, "entrega");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    let pass = |seconds| tokio::time::sleep(Duration::from_secs(seconds));
+    let worker = spawn(st.clone());
+    pass(100).await;
+    // Um atalho no lugar da pasta da nota é a falha sem carimbo que dá para provocar sem depender do usuário.
+    with_project(&st, generation, &id, &grant, |store| {
+        let folder = store.path().join(note.split_once('/').unwrap().0);
+        let moved = store.path().join(".fora");
+        std::fs::rename(&folder, &moved)?;
+        std::os::unix::fs::symlink(&moved, &folder)?;
+        assert!(store.current_notes()?.is_empty());
+        assert!(store.has_passing_fault()?);
+        Ok(())
+    })
+    .unwrap();
+    pass(100).await;
+    let mark = marker_path(&st, &grant);
+    Marker::default().write(&mark).unwrap();
+    pass(31).await;
+    assert!(!mark.exists(), "a nota que pode voltar sozinha esperou a revisão completa");
     worker.abort();
 }
 

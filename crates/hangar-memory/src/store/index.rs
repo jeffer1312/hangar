@@ -155,6 +155,10 @@ pub(super) fn unreadable(db: &Connection) -> Result<Vec<Unreadable>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
+pub(super) fn has_passing_fault(db: &Connection) -> Result<bool, Error> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM unreadable WHERE stamp IS NULL)", [], |row| row.get(0))?)
+}
+
 /// Lê a nota do disco. A ilegível sai da busca e fica anotada com o motivo, sem derrubar as outras.
 pub(super) fn read_or_mark(
     db: &Connection,

@@ -1893,23 +1893,24 @@ tempo depois do corte não foi medido; o servidor ainda lê as linhas grandes do
 
 ## Projeto parado fora da volta do índice (26/12/2026)
 
-Com o servidor parado, o laço do índice por significado relia cerca de 55 projetos a cada volta: 8 voltas em 150 s, perto de
-0,5 s de CPU cada, sem nada ter mudado, e cada projeto tomava o `access.lock` e o `store.lock`. A mudança de 25/12
-reduziu o que acorda o laço, não o custo da volta.
+Com o servidor parado, o laço do índice por significado relia os 52 projetos a cada volta: 8 voltas em 150 s (os avisos de
+mudança também acordam o laço, além da espera de 30 s), perto de 0,5 s de CPU cada, sem nada ter mudado neles, e cada projeto
+tomava o `access.lock` e o `store.lock`. A mudança de 25/12 reduziu o que acorda o laço, não o custo da volta.
 
 Agora o projeto achado completo guarda o carimbo do disco, tirado antes da leitura, e a volta o pula enquanto ele não mudar.
 O `index.md` e os dois bancos (`notes_stamp` e `status_stamp`) não bastam: a edição à mão não mexe em nenhum deles. Por
-isso `disk_stamp` soma o nome, o tamanho e o mtime de cada arquivo da raiz e das subpastas. O carimbo também vale quando
-um aviso acorda o laço, e a troca do aceite ou da geração da configuração obriga a rever.
+isso `disk_stamp` soma o nome, o tamanho e o mtime de cada `.md` da raiz e das pastas de notas. O carimbo também vale quando
+um aviso acorda o laço, e a troca do aceite ou da geração da configuração obriga a rever. O projeto com nota ilegível por
+falha que pode passar sozinha (sem carimbo em `unreadable`) não é guardado: ela volta sem mudar o disco.
 
-A lista e os metadados das 3.250 notas de 52 projetos levaram de 6 a 8 ms num script Python à parte.
+Conferir as 3.250 notas dos 52 projetos custa cerca de 10 ms de CPU por volta.
 Na cópia da memória, com 20 voltas de 30 s (uma delas a revisão completa) e 7 rodadas: CPU TODO-MEDIR antes e TODO-MEDIR
 depois; mediana por volta TODO-MEDIR antes e TODO-MEDIR depois. O índice resultante (nota, total e impressão digital por
 projeto) foi TODO-MEDIR nos dois, e a nota regravada à mão foi publicada na volta TODO-MEDIR.
 
-Limite: a falha passageira de leitura de uma nota e a referência do Git trocada por fora não mudam o carimbo. Se ninguém
-consultar o projeto, elas esperam a revisão de 10 min, e não mais os 30 s. A busca não devolve índice velho por isso: ela
-confere as revisões na hora e, na dúvida, usa o texto.
+Limite: a referência do Git trocada por fora e a sincronização que falhou antes de gravar arquivos não mudam o carimbo. Se
+ninguém consultar o projeto, elas esperam a revisão de 10 min, e não mais os 30 s. A busca não devolve índice velho por
+isso: ela confere as revisões na hora e, na dúvida, usa o texto.
 
 ## Lote vazio da memória não acorda o índice (25/12/2026)
 
