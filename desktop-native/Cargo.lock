@@ -4233,7 +4233,6 @@ dependencies = [
 name = "hangar-workspace"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "hangar-api",
  "libc",
  "rayon",

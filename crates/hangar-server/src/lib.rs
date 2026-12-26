@@ -163,17 +163,6 @@ pub const INTERNAL_PROTOCOL: u32 = 113;
 pub use hangar_core::net::http_client;
 pub(crate) use hangar_core::net::{AbortOnDrop, nodelay};
 
-/// Lê o cano até o fim ou erro: quem segura a outra ponta fechou.
-pub async fn parent_gone<R: tokio::io::AsyncRead + Unpin>(mut pipe: R) {
-    use tokio::io::AsyncReadExt;
-    let mut buf = [0u8; 64];
-    while let Ok(n) = pipe.read(&mut buf).await {
-        if n == 0 {
-            return;
-        }
-    }
-}
-
 /// O que pede a parada ordenada: sinal do sistema (systemd, Ctrl+C, fechamento no Windows). O stdin
 /// não diz nada: sob o systemd é `/dev/null` e acabaria na hora. Os tratadores entram na chamada,
 /// não no primeiro `await`: sinal que chega antes de o servidor atender ainda é parada pedida.
@@ -224,14 +213,6 @@ fn shutdown_signal() -> impl std::future::Future<Output = &'static str> + Send +
 
 /// `routes::serve` até `stop` terminar. Sem esperar as conexões abertas: SSE nunca fecha sozinho.
 /// `Ok(())` só quando parou por `stop`.
-pub async fn serve_until(
-    listener: tokio::net::TcpListener,
-    cfg: config::Config,
-    stop: impl std::future::Future<Output = ()>,
-) -> std::io::Result<()> {
-    serve_until_with_state(listener, routes::AppState::new(cfg), stop).await
-}
-
 pub async fn serve_until_with_state(
     listener: tokio::net::TcpListener,
     state: routes::AppState,

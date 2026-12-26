@@ -228,7 +228,7 @@ export function TerminalMirror({ serverId, name, aviso }: Props) {
         <Pressable
           onPress={() => submitDraft(true)}
           disabled={!draft || busy}
-          style={[styles.sendBtn, styles.sendPrimary, { backgroundColor: theme.tokens.accent.base, opacity: !draft || busy ? 0.5 : 1 }]}
+          style={[styles.sendBtn, { backgroundColor: theme.tokens.accent.base, opacity: !draft || busy ? 0.5 : 1 }]}
           accessibilityLabel={m.term_enviar_com_enter()}
           accessibilityRole="button"
         >
@@ -377,7 +377,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sendPrimary: {},
   sendText: {
     fontSize: theme.base.text.sm,
     fontWeight: theme.base.weight.semibold,

@@ -681,27 +681,3 @@ pub(crate) async fn versions(st: &crate::routes::AppState, s: &Scrubber) -> Vers
     let (claude, mux, os) = tokio::join!(claude, mux, os);
     Versions { claude, mux, os, ..Versions::local() }
 }
-
-#[cfg(test)]
-mod exit_tests {
-    use super::*;
-
-    /// O motivo da saída da vida anterior entra nos reinícios do pacote, com tipo, causa e versões.
-    #[test]
-    fn exit_line_is_listed_among_the_restarts() {
-        let dir = tempfile::tempdir().unwrap();
-        let now = Local::now();
-        let ts = (now - chrono::TimeDelta::hours(1)).to_rfc3339();
-        let file = dir.path().join(format!("diario/servidor-rust/uso-{}.jsonl", now.format("%Y-%m-%d")));
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, format!("{}\n", json!({"ts": ts, "evento": "hangar_server.saida", "nivel": "aviso", "tipo": "update",
-            "causa": "package", "de": "0.1.0.9000", "para": "0.1.0.9010"}))).unwrap();
-        let scrubber = Scrubber::new(Some("/home/fulano".into()), None);
-        let Diary { restarts, .. } = read_diary(&diary_files(dir.path()), now, &scrubber);
-        assert_eq!(restarts.len(), 1);
-        let line = restarts[0].restart_line();
-        assert!(line.contains("hangar_server.saida aviso") && line.contains("tipo=update") && line.contains("causa=package")
-            && line.contains("de=0.1.0.9000") && line.contains("para=0.1.0.9010"), "{line}");
-    }
-}
-

@@ -1319,7 +1319,7 @@ fn indexed_record(home: &Path, codex_home: &Path, thread: &str, require_records:
         "thread-{}.json",
         hex_digest(ring::digest::digest(&ring::digest::SHA256, key.as_bytes()))
     );
-    let raw = match hangar_core::fs::read_replaced(&store(home).join("indexes").join(name)) {
+    let raw = match hangar_conversation_transfer::read_index(&store(home).join("indexes").join(name)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         other => other?,
     };

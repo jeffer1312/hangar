@@ -171,8 +171,6 @@ impl Sync {
         path: &str,
         body: &Value,
         user: Option<&str>,
-        now: f64,
-        ip: &str,
         entropy: fn(usize) -> Vec<u8>,
     ) -> Result<Value> {
         match (method, path) {
@@ -188,7 +186,6 @@ impl Sync {
             }
             ("POST", "register") => self.diary.trace("sync.cadastrar", || self.register(body, entropy)),
             ("GET", "prelogin") => self.prelogin(user.unwrap_or_default()),
-            ("POST", "login") => self.login(body, now, ip).map(|(value, ..)| value),
             ("POST", "logout") => { self.diary.event("sync.logout"); Ok(json!({"ok":true})) },
             ("GET", "vault") => {
                 // Ilegível aqui: o `authenticate` já resolveu o nome pelo cofre antigo.

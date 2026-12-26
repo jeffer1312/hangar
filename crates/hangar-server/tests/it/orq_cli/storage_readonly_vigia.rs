@@ -1,14 +1,11 @@
 //! Provas CLI de armazenamento (`podar`, `prune-archive`, `proof` com SIGHUP),
 //! proteção read-only (`provider-info read-only` + `bwrap`) e `vigia.sh`.
-//! Portadas de `backend/tests/{test_orq_storage_cli,test_orq_readonly,test_orq_vigia}.py`.
 
 use super::harness::*;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-
-// ── test_orq_storage_cli.py ─────────────────────────────────────────────────
 
 fn make_storage_run(home: &Path, name: &str, ended: bool) -> PathBuf {
     let path = home.join(".hangar/orq").join(name);
@@ -68,7 +65,7 @@ fn storage_cli_podar_prune_archive_and_proof_sighup() {
     assert!(broken.join("target/output").exists());
     run_orq_ok(&env2, &["prune-archive", "--apply", "--receipt"]);
 
-    // 3. SIGHUP on CLI stops proof child and cleans ORQ_PROOF_ROOT (pure /bin/sh, no Python).
+    // 3. SIGHUP on CLI stops proof child and cleans ORQ_PROOF_ROOT (pure /bin/sh).
     let tmp3 = tempfile::tempdir().unwrap();
     let home3 = tmp3.path().join("home");
     std::fs::create_dir_all(&home3).unwrap();
@@ -111,8 +108,6 @@ fn storage_cli_podar_prune_archive_and_proof_sighup() {
     }
     assert!(!alive, "processo filho {child_pid} sobreviveu ao SIGHUP");
 }
-
-// ── test_orq_readonly.py ────────────────────────────────────────────────────
 
 fn prepare_readonly(cwd: &Path, home: Option<&Path>, env: Option<&EnvMap>) -> Result<Vec<String>, String> {
     let mut map = serde_json::Map::new();
@@ -241,7 +236,7 @@ fn readonly_bwrap_blocks_writes_to_worktree_and_git_while_allowing_report_and_cl
     let report = tmp.path().join("report.txt");
     let copy = tmp.path().join("copy");
 
-    // Pure /bin/sh probe (no Python).
+    // Pure /bin/sh probe.
     let probe = r#"
 set -eu
 source=$1; gitdir=$2; common=$3; report=$4; copy=$5; snap=$6
@@ -277,8 +272,6 @@ printf 'verified' > "$report"
     assert_eq!(std::fs::read_to_string(&source).unwrap(), "original");
     assert_eq!(std::fs::read_to_string(&report).unwrap(), "verified");
 }
-
-// ── test_orq_vigia.py ───────────────────────────────────────────────────────
 
 const VIGIA_CURL: &str = r#"#!/bin/sh
 for a; do url=$a; done

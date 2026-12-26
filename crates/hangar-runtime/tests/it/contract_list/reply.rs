@@ -1,4 +1,5 @@
 //! A lista montada no Rust contra as entradas e saídas gravadas do Python (`gen_list.py`).
+use super::sanitize;
 use crate::common;
 
 use std::path::Path;
@@ -7,11 +8,6 @@ use common::golden;
 use hangar_api::session::SessionRow;
 use hangar_runtime::list::reply::ReplyCache;
 use serde_json::Value;
-
-/// `sanitize_cwd` (registry.py:209) para a pasta do caso, que não termina em separador.
-fn sanitize(path: &str) -> String {
-    path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
-}
 
 /// Troca os marcadores das convenções do golden pela pasta do caso.
 fn placed(v: &Value, root: &Path) -> Value {

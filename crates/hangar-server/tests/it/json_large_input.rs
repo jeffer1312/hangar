@@ -37,17 +37,10 @@ fn json_deep_typed_http_error_never_aborts() {
 #[tokio::test]
 #[ignore = "erro HTTP profundo executado em subprocesso"]
 async fn json_deep_typed_http_child() {
-    use hangar_server::{accounts::{AccountService, environment::AccountEnvironment},
-        auth::TrustedHosts, config::Config, routes::AppState};
+    use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
     let home = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture-internal".into(), auth_token: "fixture-owner".into(),
-        log_path: None, trusted: TrustedHosts::parse("127.0.0.1"),
-    });
-    state.accounts = AccountService::new(AccountEnvironment::from_pairs([
-        ("HOME", home.path().to_str().unwrap()), ("USERPROFILE", home.path().to_str().unwrap()),
-    ]));
+    let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture-internal", "fixture-owner");
+    state.accounts = AccountService::new(AccountEnvironment::for_home(home.path()));
     let nested = format!("{}0{}", "[".repeat(10000), "]".repeat(10000));
     let input = format!("{{\"mtime\":0,\"extra\":{nested}}}");
     let request = axum::http::Request::builder().method("POST")

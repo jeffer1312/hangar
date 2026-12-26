@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { ChatEvent, ToolFamily } from '@hangar/core';
 import orb from '../../../packages/core/src/workingOrb.fixtures.json';
-import { subagentRunning, turnStart, workActivity, workingLabel } from './liveWork';
+import { turnStart, workActivity, workingLabel } from './liveWork';
 
 test('rótulo do terminal: texto, o tempo que o terminal já conta e os tokens', () => {
   expect(workingLabel('Sketching… (6s · esc to interrupt)')).toEqual({ text: 'Sketching…', elapsed: '6s', detail: null });
@@ -29,11 +29,4 @@ test('começo do turno: o mais novo entre o envio gravado e a virada vista; fila
   expect(turnStart([ev('u1', 100)], 150_000)).toBe(150_000);
   expect(turnStart([ev('u1', 100), ev('queued-1', 200)], null)).toBe(100_000);
   expect(turnStart([], null)).toBeNull();
-});
-
-test('subagente: o próprio arquivo vence o pai; ilegível não afirma estado', () => {
-  expect(subagentRunning({ finished: true }, true)).toBe(false);
-  expect(subagentRunning({}, false)).toBe(false);
-  expect(subagentRunning({}, null)).toBeNull();
-  expect(subagentRunning({ ilegivel: true, finished: false }, true)).toBeNull();
 });

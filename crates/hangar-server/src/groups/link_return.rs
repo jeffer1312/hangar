@@ -811,11 +811,6 @@ fn reask(link: &LinkReturn, row: &SessionRow) -> Reask {
 }
 
 /// Só a pergunta (`Question`) convida o pai a responder; menu, plano e permissão são do dono.
-fn question_message(child: &str, id: &str, row: &SessionRow, kind: Option<&InteractionKind>, relay: bool, reask: Reask,
-    context: Option<&str>) -> String {
-    question_message_for(child, id, row, kind, relay, reask, context, false)
-}
-
 fn question_message_for(child: &str, id: &str, row: &SessionRow, kind: Option<&InteractionKind>, relay: bool, reask: Reask,
     context: Option<&str>, beta: bool) -> String {
     let prefix = if beta {
@@ -1006,10 +1001,6 @@ fn relay_answer_text(child: &str, closure: Option<&Closure>) -> String {
 }
 
 /// Recado ao pai sem pergunta de repasse aberta (pai Codex, pai livre, ou sem a marca).
-fn answered_message(child: &str, id: &str, closure: Option<&Closure>) -> String {
-    answered_message_for(child, id, closure, false)
-}
-
 fn answered_message_for(child: &str, id: &str, closure: Option<&Closure>, beta: bool) -> String {
     let what = match closure {
         Some(Closure::Answer(answer)) => format!("foi respondida pelo dono na filha: {}", answer.trim_end_matches('.')),
@@ -1179,11 +1170,6 @@ fn read_turn_with(mut read: impl FnMut(usize) -> io::Result<Vec<ChatEvent>>, fil
         }
     }
     Ok(Err(events))
-}
-
-#[cfg(test)]
-fn read_turn(read: impl FnMut(usize) -> io::Result<Vec<ChatEvent>>, file_len: u64, max_read: u64) -> io::Result<Result<Turn, Vec<ChatEvent>>> {
-    read_turn_with(read, file_len, max_read, false)
 }
 
 /// O que a leitura do fim da conversa da filha achou.
@@ -1439,10 +1425,6 @@ fn unanswered_key(events: &[ChatEvent]) -> String {
 }
 
 /// O pai pediu e espera: resposta descartada vira um aviso curto, não silêncio.
-fn not_returned(child: &str, why: &str) -> String {
-    not_returned_for(child, why, false)
-}
-
 fn not_returned_for(child: &str, why: &str, beta: bool) -> String {
     let body = format!("(a resposta não voltou sozinha: {why}; abra a conversa de {child})");
     if beta {
@@ -1458,10 +1440,6 @@ const CUT: &str = "\n(cortado; o resto pela tool child_status, offset ";
 pub(super) fn is_cut(text: &str) -> bool { text.contains(CUT) }
 
 /// `key` vai no corte: a página seguinte pedida com ela não junta o pedaço de outra resposta.
-fn message(child: &str, answer: &str, key: &str) -> String {
-    message_for(child, answer, key, false)
-}
-
 fn message_for(child: &str, answer: &str, key: &str, beta: bool) -> String {
     let body = if answer.chars().count() <= MAX_CHARS {
         answer.to_owned()
@@ -1533,11 +1511,6 @@ fn read_history_with(provider: Provider, jsonl: &Path, max_read: u64, known: Opt
         None => TurnRead::Unchecked(tail),
     };
     Ok((read, Some(scanned)))
-}
-
-#[cfg(test)]
-fn read_history(provider: Provider, jsonl: &Path, max_read: u64, known: Option<&Scanned>) -> io::Result<(TurnRead, Option<Scanned>)> {
-    read_history_with(provider, jsonl, max_read, known, false)
 }
 
 /// Pedido achado pela varredura, por filha, para a resposta (`last_reply_at`) e o transcript em que foi achado. O
@@ -1897,10 +1870,6 @@ const UNCHECKED_KEY: &str = "sem-conferir:";
 
 /// Resposta pedida pelo pai e descartada vira aviso, com a mesma identidade: avisa uma vez e não relê.
 /// `allow` só é consultado com resposta inteira ou aviso de turno não conferido (conta no limite quando deixa passar).
-fn reply(child: &str, found: Result<(&str, String), Refusal>, allow: impl FnOnce() -> bool) -> Option<Reply> {
-    reply_for(child, found, allow, false)
-}
-
 fn reply_for(child: &str, found: Result<(&str, String), Refusal>, allow: impl FnOnce() -> bool, beta: bool) -> Option<Reply> {
     let limited = |key| Reply { text: not_returned_for(child, "respostas demais em 10 minutos, parece um laço entre vocês", beta), key, dropped: Some(RATE_LIMITED) };
     match found {
@@ -1970,7 +1939,7 @@ mod tests {
         assert!(!passes(&remote, asked("[de: pai] faz isso")), "o homônimo daqui não é o pai");
         assert_eq!(signed("f", &remote), "lab::f");
         assert_eq!(signed("f", &check()), "f", "o pai daqui lê o nome cru");
-        let Reply { text, .. } = reply(&signed("f", &remote), Ok(("feito", "k".into())), || true).unwrap();
+        let Reply { text, .. } = reply_for(&signed("f", &remote), Ok(("feito", "k".into())), || true, false).unwrap();
         assert_eq!(text, "[de: lab::f] feito");
     }
 
@@ -2086,12 +2055,12 @@ mod tests {
 
     #[test]
     fn child_answer_joins_the_parent_turn_but_a_notice_stays_queued() {
-        let answer = reply("lab::f", Ok(("feito", "k".into())), || true).unwrap().remote_input();
+        let answer = reply_for("lab::f", Ok(("feito", "k".into())), || true, false).unwrap().remote_input();
         assert_eq!(answer["text"], "[de: lab::f] feito");
         assert_eq!(answer["delivery"], "conversation");
         assert!(answer.get("steer").is_none());
 
-        let notice = reply("lab::f", Err(Refusal::NoAnswer("k".into())), || true).unwrap().remote_input();
+        let notice = reply_for("lab::f", Err(Refusal::NoAnswer("k".into())), || true, false).unwrap().remote_input();
         assert!(notice.get("delivery").is_none());
         assert!(notice.get("steer").is_none());
     }
@@ -2222,7 +2191,7 @@ mod tests {
             let mut events = asked("[de: pai] x");
             events[3] = error.clone();
             assert_eq!(decide(&c, &turn(events.clone(), false)), Err(Refusal::ApiError));
-            assert!(reply("f", Err(Refusal::ApiError), || true).is_none(), "nem aviso de sem resposta");
+            assert!(reply_for("f", Err(Refusal::ApiError), || true, false).is_none(), "nem aviso de sem resposta");
             let back = decide(&check(), &turn(events, false)).map(|(a, _)| a.to_owned());
             assert_eq!(back, Ok(error.text.unwrap()), "sem o continue, o pai recebe o erro");
         }
@@ -2289,7 +2258,7 @@ mod tests {
         long.extend(std::iter::repeat_n(ev(ChatKind::ToolResult, ""), 500));
         long.extend([error(), ev(ChatKind::UserMsg, hangar_auto_continue::text::TRANSIENT), ev(ChatKind::AssistantMsg, "feito")]);
         let read = |limit: usize| Ok(long[long.len().saturating_sub(limit)..].to_vec());
-        let found = read_turn(read, 1024, MAX_READ).unwrap().unwrap();
+        let found = read_turn_with(read, 1024, MAX_READ, false).unwrap().unwrap();
         assert_eq!(decide(&c, &found).map(|(a, _)| a), Ok("feito"));
     }
 
@@ -2329,18 +2298,18 @@ mod tests {
         all.push(ev(ChatKind::AssistantMsg, "feito"));
         let mut asked_for = Vec::new();
         let read = |limit: usize| { asked_for.push(limit); Ok(all[all.len().saturating_sub(limit)..].to_vec()) };
-        let found = read_turn(read, 1024, MAX_READ).unwrap().unwrap();
+        let found = read_turn_with(read, 1024, MAX_READ, false).unwrap().unwrap();
         assert_eq!(asked_for, WINDOWS);
         assert!(found.whole);
         assert_eq!(decide(&check(), &found).map(|(a, _)| a), Ok("feito"));
         // Arquivo maior que o teto e nenhuma pergunta na janela: turno desconhecido, nunca "não pedido" calado.
         let tools = vec![ev(ChatKind::ToolResult, ""); 5000];
         let capped = |limit: usize| Ok(tools[..limit.min(4000)].to_vec());
-        assert!(read_turn(capped, MAX_READ + 1, MAX_READ).unwrap().is_err());
+        assert!(read_turn_with(capped, MAX_READ + 1, MAX_READ, false).unwrap().is_err());
         // Conversa curta lida inteira para na primeira janela.
         let mut calls = 0;
         let short = |_: usize| { calls += 1; Ok(asked("[de: pai] x")) };
-        assert!(read_turn(short, 10, MAX_READ).unwrap().unwrap().whole);
+        assert!(read_turn_with(short, 10, MAX_READ, false).unwrap().unwrap().whole);
         assert_eq!(calls, 1);
     }
 
@@ -2379,13 +2348,13 @@ mod tests {
     #[test]
     fn a_claude_request_behind_the_cap_is_found_by_the_backward_scan() {
         let (_dir, path) = transcript(claude_turn(Some("[de: pai] tira os prints"), 20));
-        let turn = found(read_history(Provider::Claude, &path, SMALL_CAP, None).unwrap().0);
+        let turn = found(read_history_with(Provider::Claude, &path, SMALL_CAP, None, false).unwrap().0);
         assert!(!turn.whole);
         assert!(turn.events.len() < 20, "só a cauda e o pedido, nunca o meio do turno");
         assert_eq!(decide(&check(), &turn).map(|(a, _)| a), Ok("pronto"));
         // A varredura para no último pedido: o dado à mão na filha não vira o do pai de antes dele.
         let (_dir, path) = transcript(claude_turn(Some("tira os prints"), 20));
-        assert_eq!(decide(&check(), &found(read_history(Provider::Claude, &path, SMALL_CAP, None).unwrap().0)), Err(Refusal::NotAsked));
+        assert_eq!(decide(&check(), &found(read_history_with(Provider::Claude, &path, SMALL_CAP, None, false).unwrap().0)), Err(Refusal::NotAsked));
     }
 
     #[test]
@@ -2399,7 +2368,7 @@ mod tests {
             "payload": {"type": "function_call_output", "call_id": format!("c{i}"), "output": "x".repeat(1024)}})));
         lines.push(message(30, "assistant", "output_text", "pronto"));
         let (_dir, path) = transcript(lines);
-        let turn = found(read_history(Provider::Codex, &path, SMALL_CAP, None).unwrap().0);
+        let turn = found(read_history_with(Provider::Codex, &path, SMALL_CAP, None, false).unwrap().0);
         assert_eq!(decide(&check(), &turn).map(|(a, _)| a), Ok("pronto"));
     }
 
@@ -2429,13 +2398,13 @@ mod tests {
     #[test]
     fn a_turn_whose_request_is_not_found_tells_the_parent_once() {
         let (_dir, path) = transcript(claude_turn(None, 20).split_off(2));
-        let (TurnRead::Unchecked(tail), Some(None)) = read_history(Provider::Claude, &path, SMALL_CAP, None).unwrap() else { panic!("sem pedido no arquivo") };
+        let (TurnRead::Unchecked(tail), Some(None)) = read_history_with(Provider::Claude, &path, SMALL_CAP, None, false).unwrap() else { panic!("sem pedido no arquivo") };
         let Refusal::Unchecked(key) = unchecked(&check(), &tail) else { panic!("aviso ao pai") };
         assert!(key.starts_with(UNCHECKED_KEY), "{key}");
-        let notice = reply("f", Err(Refusal::Unchecked(key.clone())), || true).unwrap();
+        let notice = reply_for("f", Err(Refusal::Unchecked(key.clone())), || true, false).unwrap();
         assert_eq!(notice.text, "[de: f] a resposta de f não pôde ser conferida: turno longo demais; veja a conversa dela");
         assert_eq!((notice.key.as_str(), notice.dropped), (key.as_str(), Some(UNCHECKED)));
-        let limited = reply("f", Err(Refusal::Unchecked(key.clone())), || false).unwrap();
+        let limited = reply_for("f", Err(Refusal::Unchecked(key.clone())), || false, false).unwrap();
         assert_eq!((limited.key.as_str(), limited.dropped), (key.as_str(), Some(RATE_LIMITED)), "o aviso também respeita o limite");
         // Gravado o aviso, a mesma resposta relida não avisa de novo.
         let told = Check { link: Some(LinkReturn { linked_at: NOW - 600.0, returned_key: Some(key), ..LinkReturn::default() }), ..check() };
@@ -2462,19 +2431,19 @@ mod tests {
             link: Some(LinkReturn { linked_at: NOW - MAX_AGE - 100.0, ..LinkReturn::default() }), ..check() };
         assert_eq!(unchecked(&old, &tail), Refusal::TooOld);
         let (_dir, path) = transcript(claude_turn(Some("[de: pai] x"), 20));
-        assert!(matches!(read_history(Provider::Pi, &path, SMALL_CAP, None).unwrap(), (TurnRead::Unknown("no_scan"), None)), "Pi fica no diário");
+        assert!(matches!(read_history_with(Provider::Pi, &path, SMALL_CAP, None, false).unwrap(), (TurnRead::Unknown("no_scan"), None)), "Pi fica no diário");
         // Transcript sumido não é turno longo: fica no diário, sem aviso ao pai.
         let gone = path.with_file_name("sumiu.jsonl");
-        assert!(matches!(read_history(Provider::Claude, &gone, SMALL_CAP, None).unwrap(), (TurnRead::Unknown("transcript_gone"), None)));
+        assert!(matches!(read_history_with(Provider::Claude, &gone, SMALL_CAP, None, false).unwrap(), (TurnRead::Unknown("transcript_gone"), None)));
     }
 
     /// Pedido além do alcance da varredura (`SCAN_REACH` tetos) não é procurado mais longe; o achado volta guardado.
     #[test]
     fn the_scan_stops_at_its_reach_and_a_known_scan_is_reused() {
         let (_dir, path) = transcript(claude_turn(Some("[de: pai] tira os prints"), 40));
-        assert!(matches!(read_history(Provider::Claude, &path, SMALL_CAP, None).unwrap(), (TurnRead::Unchecked(_), Some(None))));
+        assert!(matches!(read_history_with(Provider::Claude, &path, SMALL_CAP, None, false).unwrap(), (TurnRead::Unchecked(_), Some(None))));
         let asked = ev(ChatKind::UserMsg, "[de: pai] tira os prints");
-        let (read, scanned) = read_history(Provider::Claude, &path, SMALL_CAP, Some(&Some(asked.clone()))).unwrap();
+        let (read, scanned) = read_history_with(Provider::Claude, &path, SMALL_CAP, Some(&Some(asked.clone())), false).unwrap();
         assert_eq!(scanned, Some(Some(asked)), "a varredura guardada não se refaz");
         assert_eq!(decide(&check(), &found(read)).map(|(a, _)| a), Ok("pronto"));
     }
@@ -2517,7 +2486,7 @@ mod tests {
         let mut tool = asked("[de: pai] x");
         tool.push(ev(ChatKind::ToolUse, ""));
         let Err(Refusal::NoAnswer(key)) = decide(&check(), &turn(tool.clone(), false)) else { panic!("esperava NoAnswer") };
-        let notice = reply("f", Err(Refusal::NoAnswer(key.clone())), || panic!("sem resposta não conta no limite")).unwrap();
+        let notice = reply_for("f", Err(Refusal::NoAnswer(key.clone())), || panic!("sem resposta não conta no limite"), false).unwrap();
         assert_eq!(notice.key, key);
         assert_eq!(notice.dropped, Some(NO_ANSWER));
         assert!(notice.text.starts_with("[de: f] (a resposta não voltou sozinha: "), "{}", notice.text);
@@ -2531,14 +2500,14 @@ mod tests {
         assert_eq!(decide(&notified, &turn(answered, false)).map(|(a, _)| a), Ok("feito agora"));
 
         // Limite estourado: a resposta não vai, o aviso vai com a identidade dela.
-        let limited = reply("f", Ok(("texto", "k1".to_owned())), || false).unwrap();
+        let limited = reply_for("f", Ok(("texto", "k1".to_owned())), || false, false).unwrap();
         assert_eq!((limited.key.as_str(), limited.dropped), ("k1", Some(RATE_LIMITED)));
         assert!(!limited.text.contains("texto"));
-        let ok = reply("f", Ok(("texto", "k1".to_owned())), || true).unwrap();
+        let ok = reply_for("f", Ok(("texto", "k1".to_owned())), || true, false).unwrap();
         assert_eq!(ok, Reply { text: "[de: f] texto".into(), key: "k1".into(), dropped: None });
         // Velha demais, não pedida ou já devolvida: nada vai ao pai.
         for refusal in [Refusal::TooOld, Refusal::NotAsked, Refusal::AlreadyReturned] {
-            assert!(reply("f", Err(refusal), || true).is_none());
+            assert!(reply_for("f", Err(refusal), || true, false).is_none());
         }
     }
 
@@ -2686,7 +2655,7 @@ mod tests {
     fn a_long_question_is_cut_at_300_chars() {
         let long = "é".repeat(ASK_CHARS + 10);
         let row = waiting("q1", &long, &[]);
-        let text = question_message("f", "q1", &row, Some(&InteractionKind::Question), true, Reask::New, None);
+        let text = question_message_for("f", "q1", &row, Some(&InteractionKind::Question), true, Reask::New, None, false);
         assert!(text.contains(&format!("{}…", "é".repeat(ASK_CHARS))), "{text}");
         assert!(!text.contains(&"é".repeat(ASK_CHARS + 1)));
     }
@@ -2698,9 +2667,9 @@ mod tests {
         row.ask_form = Some(serde_json::json!({"interaction_id": "q1", "tool_use_id": "toolu_1", "questions": [{"header": "h",
             "question": "Qual fica?", "options": [{"label": "A", "description": "como em /tmp/m/02-b.png"}, {"label": "B", "description": ""}]}]}));
         let context = format!("Mock: /tmp/m/01-a.png e (/tmp/m/02-b.png).\n{}", "x".repeat(CONTEXT_CHARS));
-        let text = question_message("f", "q1", &row, Some(&InteractionKind::Question), false, Reask::New, Some(&context));
+        let text = question_message_for("f", "q1", &row, Some(&InteractionKind::Question), false, Reask::New, Some(&context), false);
         assert!(text.contains("dentro da pergunta não aparecem):\n/tmp/m/01-a.png\n/tmp/m/02-b.png\nResponda com child_answer"), "{text}");
-        let plain = question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), false, Reask::New, Some("sem arquivo /tmp/a.rs"));
+        let plain = question_message_for("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), false, Reask::New, Some("sem arquivo /tmp/a.rs"), false);
         assert!(!plain.contains("Arquivos que a filha citou"), "{plain}");
     }
 
@@ -2711,14 +2680,14 @@ mod tests {
         let mut row = asking("q1", "toolu_1");
         row.ask_form = Some(serde_json::json!({"interaction_id": "q1", "tool_use_id": "toolu_1", "questions": [{"header": "h",
             "question": "Qual pasta?", "options": [{"label": "src", "description": "o código"}, {"label": "docs", "description": " "}]}]}));
-        let text = question_message("f", "q1", &row, question, false, Reask::New, Some("Achei duas pastas.\nA src tem o código."));
+        let text = question_message_for("f", "q1", &row, question, false, Reask::New, Some("Achei duas pastas.\nA src tem o código."), false);
         assert!(text.starts_with("[de: f] pergunta (interaction_id q1): Qual pasta?\n1. src — o código\n2. docs\n\
             Contexto da filha:\nAchei duas pastas.\nA src tem o código.\nResponda com child_answer (alvo f, interaction_id q1)."), "{text}");
         let long = "é".repeat(CONTEXT_CHARS + 5);
-        let cut = question_message("f", "q1", &row, question, false, Reask::New, Some(&long));
+        let cut = question_message_for("f", "q1", &row, question, false, Reask::New, Some(&long), false);
         assert!(cut.contains(&format!("…{}", "é".repeat(CONTEXT_CHARS))) && !cut.contains(&"é".repeat(CONTEXT_CHARS + 1)), "{cut}");
         assert_eq!(tail("começo\nmeio\nfim da explicação", 20), "…fim da explicação");
-        assert!(!question_message("f", "q1", &row, question, false, Reask::New, Some("  ")).contains("Contexto da filha"));
+        assert!(!question_message_for("f", "q1", &row, question, false, Reask::New, Some("  "), false).contains("Contexto da filha"));
         // A decisão usa o texto lido para esta interação, nunca o de outra.
         let mut w = Watcher::default();
         w.question_context.insert("f".into(), ("q0".into(), Some("de outra pergunta".into())));
@@ -2938,13 +2907,13 @@ mod tests {
 
     #[test]
     fn the_notice_names_the_relay_source_by_the_call() {
-        let text = question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), true, Reask::New, None);
+        let text = question_message_for("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), true, Reask::New, None, false);
         assert!(text.ends_with("\nSe for perguntar ao dono, use AskUserQuestion com metadata {source: \"hangar-child:toolu_1\"} e leve na \
             pergunta o contexto da filha (o texto dela antes da pergunta e a descrição de cada opção), não só um resumo."), "{text}");
         // Sem a chamada não há como casar o repasse: a linha não sai.
-        assert!(!question_message("f", "q1", &waiting("q1", "x", &[]), Some(&InteractionKind::Question), true, Reask::New, None).contains("metadata"));
+        assert!(!question_message_for("f", "q1", &waiting("q1", "x", &[]), Some(&InteractionKind::Question), true, Reask::New, None, false).contains("metadata"));
         // Pai sem `AskUserQuestion` (Codex, Pi, omp, Kimi): a linha não sai.
-        assert!(!question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), false, Reask::New, None).contains("metadata"));
+        assert!(!question_message_for("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), false, Reask::New, None, false).contains("metadata"));
         let mut w = Watcher::default();
         let QuestionStep::Send(text) = settled_step(&asking("q1", "toolu_1"), Some(&InteractionKind::Question), Instant::now()) else { panic!("esperava Send") };
         assert!(!text.contains("metadata"), "pai fora de `claude_parents`: {text}");
@@ -3048,9 +3017,9 @@ mod tests {
         let typed = "User has answered your questions: \"Seguir?\"=\"The user doesn't want to proceed with this tool use\".";
         assert_eq!(refused(result("t1", typed)), Some(Closure::Answer(typed.into())));
         assert_eq!(relay_answer_text("f", Some(&Closure::Declined)), "Encerrada na filha f sem resposta. Não repita nem mande à filha.");
-        assert_eq!(answered_message("f", "q1", Some(&Closure::Declined)),
+        assert_eq!(answered_message_for("f", "q1", Some(&Closure::Declined), false),
             "[de: f] a pergunta (interaction_id q1) foi encerrada na filha sem resposta. Não responda nem repita.");
-        assert_eq!(answered_message("f", "q1", Some(&Closure::Secret)),
+        assert_eq!(answered_message_for("f", "q1", Some(&Closure::Secret), false),
             "[de: f] a pergunta (interaction_id q1) foi respondida pelo dono na filha (resposta omitida: pergunta secreta). Não responda nem repita.");
     }
 
@@ -3163,7 +3132,7 @@ mod tests {
         assert_eq!(relay_answer_text("f", Some(&Closure::Secret)),
             "Respondida pelo dono na filha f (resposta omitida: pergunta secreta). Não repita nem mande à filha.");
         assert_eq!(plain("a\u{1b}b\nc\td\re"), "a b\nc\td e");
-        assert_eq!(answered_message("f", "q1", Some(&Closure::Answer("src.".into()))),
+        assert_eq!(answered_message_for("f", "q1", Some(&Closure::Answer("src.".into())), false),
             "[de: f] a pergunta (interaction_id q1) foi respondida pelo dono na filha: src. Não responda nem repita.");
     }
 
@@ -3180,9 +3149,9 @@ mod tests {
 
     #[test]
     fn answer_is_cut() {
-        assert_eq!(message("f", "oi", "k1"), "[de: f] oi");
+        assert_eq!(message_for("f", "oi", "k1", false), "[de: f] oi");
         let long = "é".repeat(MAX_CHARS + 5);
-        let cut = message("f", &long, "k1");
+        let cut = message_for("f", &long, "k1", false);
         assert!(cut.starts_with(&format!("[de: f] {}", "é".repeat(MAX_CHARS))));
         assert!(cut.ends_with("(cortado; o resto pela tool child_status, offset 8000, answer_key k1)"), "{cut}");
     }

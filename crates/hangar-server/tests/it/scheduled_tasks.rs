@@ -2,8 +2,6 @@ use std::sync::Arc;
 
 use hangar_server::{
     accounts::{AccountService, environment::AccountEnvironment},
-    auth::TrustedHosts,
-    config::Config,
     routes::AppState,
 };
 use serde_json::{Value, json};
@@ -38,13 +36,7 @@ impl Fixture {
         let home = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: address,
-            internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state(address, "fixture-internal", "fixture-owner");
         state.accounts = AccountService::new(AccountEnvironment::from_map(
             [
                 ("HOME".into(), home.path().to_string_lossy().into_owned()),
@@ -350,13 +342,7 @@ async fn scheduled_routes_bound_writer_refuses_another_life_before_queueing() {
     let registry = crate::session_write_input::registry().await;
     crate::session_write_input::open_headless(&registry, directory.path(), "same-name", "written")
         .await;
-    let state = AppState::new(Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture-internal".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture-internal", "fixture-owner");
     assert!(state.state.runtime.set(registry).is_ok());
     let (status, body) = hangar_server::session_write::input::write_bound_input(
         &state,
@@ -390,13 +376,7 @@ async fn scheduled_routes_bound_writer_refuses_another_life_before_queueing() {
 async fn scheduled_follow_without_a_session_or_conversation_fails_before_writing() {
     let directory = tempfile::tempdir().unwrap();
     let registry = crate::session_write_input::registry().await;
-    let mut state = AppState::new(Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture-internal".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture-internal", "fixture-owner");
     state.accounts = AccountService::new(AccountEnvironment::from_map(
         [("HOME".into(), directory.path().to_string_lossy().into_owned())].into(),
     ));
@@ -475,13 +455,7 @@ async fn scheduled_routes_bound_writer_refuses_the_conversation_after_clear_in_t
     let registry = crate::session_write_input::registry().await;
     crate::session_write_input::open_headless(&registry, directory.path(), "same-name", "written")
         .await;
-    let mut state = AppState::new(Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture-internal".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture-internal", "fixture-owner");
     state.side.locate = Arc::new(CurrentConversation("after-clear"));
     assert!(state.state.runtime.set(registry).is_ok());
     let (status, body) = hangar_server::session_write::input::write_bound_input(
@@ -546,13 +520,7 @@ async fn scheduled_routes_create_with_the_same_request_id_returns_the_first_task
 async fn scheduled_routes_verified_guest_never_lists_even_with_forwarded_owner_bearer() {
     use axum::extract::{ConnectInfo, State};
     use hangar_server::share::caller::{Caller, GuestGrant};
-    let state = AppState::new(Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture-internal".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture-internal", "fixture-owner");
     let mut request = axum::extract::Request::builder()
         .uri("/api/scheduled-tasks")
         .header("authorization", "Bearer fixture-owner")
@@ -668,16 +636,7 @@ async fn scheduled_regression_bound_sleep_queue_cannot_bypass_a_closed_ingress()
     use hangar_server::runtime::gateway::RuntimeRegistry;
     use std::time::Duration;
     let home = tempfile::tempdir().unwrap();
-    let env = AccountEnvironment::from_map(
-        [
-            ("HOME".into(), home.path().to_string_lossy().into_owned()),
-            (
-                "USERPROFILE".into(),
-                home.path().to_string_lossy().into_owned(),
-            ),
-        ]
-        .into(),
-    );
+    let env = AccountEnvironment::for_home(home.path());
     let directory = home.path().join(".hangar/codex-sessions");
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("sleeping.json"),json!({"name":"sleeping","key":"old-life","headless":true,"asleep":{"wake_surface":"headless","since":1.0}}).to_string()).unwrap();
@@ -692,13 +651,7 @@ async fn scheduled_regression_bound_sleep_queue_cannot_bypass_a_closed_ingress()
         .await
         .unwrap();
     registry.wake("sleeping", "old-life");
-    let mut state = AppState::new(Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture-internal".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture-internal", "fixture-owner");
     state.write_gate_wait = Duration::ZERO;
     assert!(state.state.runtime.set(registry.clone()).is_ok());
     let (status, _) = hangar_server::session_write::input::write_bound_input(
@@ -783,13 +736,7 @@ async fn scheduled_regression_due_task_waits_for_the_actual_restore_barrier() {
         .await
         .unwrap();
     *clock.0.lock().unwrap() = now + chrono::Duration::hours(2);
-    let mut state = AppState::new(Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        internal_secret: "fixture-internal".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture-internal", "fixture-owner");
     state.accounts = AccountService::new(AccountEnvironment::from_map(
         [
             ("HOME".into(), home.path().to_string_lossy().into_owned()),
@@ -863,17 +810,8 @@ impl GuestServer {
         std::fs::create_dir_all(root.join("proj")).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: address,
-            internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        let path = home.path().to_string_lossy().into_owned();
-        state.accounts = AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), path.clone()), ("USERPROFILE".into(), path)].into(),
-        ));
+        let mut state = crate::common::test_state(address, "fixture-internal", "fixture-owner");
+        state.accounts = AccountService::new(AccountEnvironment::for_home(home.path()));
         let service = Service::new(Settings {
             guests: home.path().join(".claude/guests.json"),
             vault: home.path().join("vault.json"),
@@ -1029,26 +967,12 @@ async fn scheduled_routes_list_the_unreadable_task_apart_and_delete_it_without_r
     assert_eq!((ids(&list, "tasks"), ids(&list, "unreadable")), (vec![json!(owner_id)], vec![]));
 }
 
-/// Repete o teste num processo com HOME próprio: a abertura lê o ambiente do processo.
-#[cfg(unix)]
-fn isolated(test: &str) -> bool {
-    if std::env::var("SCHEDULED_GUEST_CHILD").as_deref() == Ok(test) {
-        return false;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", test, "--nocapture"]).env_clear().env("SCHEDULED_GUEST_CHILD", test)
-        .env("HOME", dir.path()).env("USERPROFILE", dir.path()).env("TMPDIR", dir.path()).env("PATH", "/usr/bin:/bin");
-    let output = command.output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    true
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn scheduled_guest_conversation_opens_as_the_guest_and_not_after_removal() {
     use reqwest::Method;
-    if isolated("scheduled_tasks::scheduled_guest_conversation_opens_as_the_guest_and_not_after_removal") {
+    // A abertura lê o ambiente do processo.
+    if crate::run_in_clean_process("scheduled_tasks::scheduled_guest_conversation_opens_as_the_guest_and_not_after_removal") {
         return;
     }
     let server = GuestServer::start().await;

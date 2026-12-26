@@ -1998,30 +1998,15 @@ pub(super) fn segments_with_hints(id: &'static str, labels: &[String], hints: &[
 pub(super) fn segments_where<T: 'static>(id: &'static str, labels: &[String], hints: &[String], selected: usize, enabled: &[bool], locked: bool,
     off_note: String, pick: impl Fn(&mut T, usize, &mut Window, &mut Context<T>) + Clone + 'static, cx: &mut Context<T>)
     -> AnyElement {
-    segments_with(id, labels, hints, selected, enabled, locked, off_note, pick, false, cx)
-}
-
-/// O mesmo seletor na largura do pai, com as opções do mesmo tamanho.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn segments_fill<T: 'static>(id: &'static str, labels: &[String], hints: &[String], selected: usize, enabled: &[bool], locked: bool,
-    off_note: String, pick: impl Fn(&mut T, usize, &mut Window, &mut Context<T>) + Clone + 'static, cx: &mut Context<T>)
-    -> AnyElement {
-    segments_with(id, labels, hints, selected, enabled, locked, off_note, pick, true, cx)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn segments_with<T: 'static>(id: &'static str, labels: &[String], hints: &[String], selected: usize, enabled: &[bool], locked: bool,
-    off_note: String, pick: impl Fn(&mut T, usize, &mut Window, &mut Context<T>) + Clone + 'static, fill: bool, cx: &mut Context<T>)
-    -> AnyElement {
     let count = labels.len();
     let any = enabled.iter().any(|on| *on);
-    segments_row(fill).when(locked, |el| el.opacity(0.6))
+    segments_row(false).when(locked, |el| el.opacity(0.6))
         .children(labels.iter().enumerate().map(|(n, label)| {
             // Opção que ainda não chegou não mostra escolha nenhuma: o padrão do web pareceria o estado do app.
             let on = n == selected && (any || locked);
             let enabled = !locked && enabled.get(n).copied().unwrap_or(false);
             let pick = pick.clone();
-            segment_button(id, n, count, label, on, enabled, fill, cx)
+            segment_button(id, n, count, label, on, enabled, false, cx)
                 .when(!enabled && any && !locked, |el| el.tooltip(off_note.clone()))
                 .when_some(hints.get(n).filter(|_| enabled), |el, hint| el.tooltip(hint.clone()).accessibility_label(hint.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| if enabled && !on { pick(this, n, window, cx) }))

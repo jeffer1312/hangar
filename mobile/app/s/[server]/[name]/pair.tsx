@@ -41,7 +41,6 @@ export default function PairSheet() {
   const { identities, loading: identitiesLoading } = useIdentities(servers);
   const groupRows = useMemo(
     () => allRows.filter((row) => row.serverId === serverId && (row.name === name || peers.includes(row.name))),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [allRows, serverId, name, peersKey],
   );
   const header = pairHeaderLabel(name, groupRows);
@@ -50,7 +49,6 @@ export default function PairSheet() {
   const [sessions, setSessions] = useState<Awaited<ReturnType<typeof fetchSessionsForServer>>>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [routeMissing, setRouteMissing] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [task, setTask] = useState('');
   const [adding, setAdding] = useState(false);
@@ -92,13 +90,11 @@ export default function PairSheet() {
     setContractError('');
 
     if (!routeServer) {
-      setRouteMissing(true);
       setLoading(false);
       setFeedLoading(false);
       setContractLoading(false);
       return;
     }
-    setRouteMissing(false);
 
     const server = routeServer;
     const controller = new AbortController();
@@ -148,7 +144,6 @@ export default function PairSheet() {
       if (epoch.current === currentEpoch) epoch.current += 1;
     };
     // peersKey é a chave primitiva: o store cria um array novo a cada poll.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, routeServer, name, peersKey]);
 
   // Candidatas: a lista lida desta máquina e as listas já abertas das outras, nunca uma leitura por máquina.
@@ -273,7 +268,7 @@ export default function PairSheet() {
     );
   }
 
-  if (routeMissing || !routeServer) {
+  if (!routeServer) {
     return (
       <>
         <Stack.Screen options={sheetOptions} />

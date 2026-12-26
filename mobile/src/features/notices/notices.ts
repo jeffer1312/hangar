@@ -117,15 +117,10 @@ function absorb(latest: Latest, ev: ChatEvent): boolean {
   return true;
 }
 
-/** Por aviso, a tentativa de maior `attempt`; nela, o resultado vence o andamento. */
-export function fixStates(events: readonly ChatEvent[]): Map<string, FixState> {
-  return fixTracker()(events);
-}
-
 /**
- * O mesmo cálculo para uma lista que cresce: com os eventos de antes iguais, lê só os novos. Devolve o mesmo mapa
- * enquanto nenhum conserto muda, para a lista não redesenhar as linhas. `revision` muda quando a lista troca ou tira
- * eventos no meio: aí relê tudo.
+ * Por aviso, a tentativa de maior `attempt`; nela, o resultado vence o andamento. A lista cresce: com os eventos de antes
+ * iguais, lê só os novos. Devolve o mesmo mapa enquanto nenhum conserto muda, para a lista não redesenhar as linhas.
+ * `revision` muda quando a lista troca ou tira eventos no meio: aí relê tudo.
  */
 export function fixTracker(): (events: readonly ChatEvent[], revision?: number) => Map<string, FixState> {
   let seen: readonly ChatEvent[] = [];

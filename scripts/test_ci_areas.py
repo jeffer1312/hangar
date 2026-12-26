@@ -120,9 +120,10 @@ class WorkflowAreas(unittest.TestCase):
                 self.assertEqual(output.split(), expected.split())
 
     def test_search_fixtures_run_the_crate_that_also_reads_them(self):
-        selected = areas("crates/hangar-server/tests/fixtures/search/index_lifecycle.json").get("rust_packages", "").split()
-        self.assertIn("hangar-search", selected)
-        self.assertIn("hangar-server", selected)
+        for path in ("fixtures/search/index_lifecycle.json", "it/common/search_home.rs"):
+            selected = areas(f"crates/hangar-server/tests/{path}").get("rust_packages", "").split()
+            self.assertIn("hangar-search", selected)
+            self.assertIn("hangar-server", selected)
 
     def test_usage_limit_fixtures_run_the_crate_that_also_reads_them(self):
         selected = areas("crates/hangar-server/tests/it/fixtures/usage_limit/claude_old_cli.jsonl").get("rust_packages", "").split()

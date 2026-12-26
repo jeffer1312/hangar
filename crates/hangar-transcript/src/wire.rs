@@ -1,13 +1,20 @@
 //! O evento como vai para os aparelhos: texto gigante sai só com o começo e o aviso do corte.
 //! Quem lê a conversa por dentro (transferência, busca, memória) usa o evento inteiro.
+use std::borrow::Cow;
+
 use hangar_api::chat::ChatEvent;
 use serde_json::Value;
+
+use crate::{py, pyjson};
 
 /// Teto de cada texto da chamada e do resultado, em bytes. Folgado: arquivo de código comum chega inteiro.
 // ponytail: o teto é por texto, não pela página; um teto do lote inteiro se muitos eventos chegarem perto dele.
 const WIRE_TEXT_MAX: usize = 128 * 1024;
 /// Teto da soma das linhas do `patch`, que leva os dois lados da edição.
 const WIRE_PATCH_MAX: usize = 4 * WIRE_TEXT_MAX;
+/// Texto de ferramenta maior que isto já é cortado na linha crua, sem montar o resto na memória.
+const GIANT_TEXT: usize = 1024 * 1024;
+const NOTICE_END: &str = " KB. O conteúdo inteiro está na conversa original, no computador.]";
 
 /// `text` fica inteiro: os clientes casam a mensagem enviada com a gravada pelo texto dela.
 pub fn clip_for_wire(mut event: ChatEvent) -> ChatEvent {
@@ -39,11 +46,96 @@ fn clip_value(value: &mut Value) {
 }
 
 fn clip_text(text: &mut String) {
-    if text.len() <= WIRE_TEXT_MAX { return; }
-    let total_kb = text.len() / 1024;
+    // Já cortado na linha crua: o aviso traz o tamanho original.
+    let clipped = text.len() < WIRE_TEXT_MAX + 256 && text.ends_with(NOTICE_END);
+    if text.len() > WIRE_TEXT_MAX && !clipped { cut_text(text, text.len()); }
+}
+
+fn cut_text(text: &mut String, total: usize) {
     text.truncate(text.floor_char_boundary(WIRE_TEXT_MAX));
     text.shrink_to_fit();
-    text.push_str(&format!("\n\n[cortado pelo Hangar: aqui só o começo, de {total_kb} KB. O conteúdo inteiro está na conversa original, no computador.]"));
+    text.push_str(&format!("\n\n[cortado pelo Hangar: aqui só o começo, de {}{NOTICE_END}", total / 1024));
+}
+
+/// Campos do `toolUseResult` que o chat não lê ou mostra como um texto só; os outros precisam chegar inteiros ao parser.
+const RESULT_BODIES: [&str; 4] = ["content", "originalFile", "oldString", "newString"];
+
+/// A linha do Claude com os textos gigantes de ferramenta já como `clip_for_wire` os deixaria. Só para quem manda ao
+/// aparelho. Linha comum, ou fora do formato esperado, volta como veio.
+pub(crate) fn shrink_line(line: &str) -> Cow<'_, str> {
+    if line.len() <= GIANT_TEXT { return Cow::Borrowed(line); }
+    shrink(line).map_or(Cow::Borrowed(line), Cow::Owned)
+}
+
+fn shrink(line: &str) -> Option<String> {
+    let bytes = line.as_bytes();
+    let (mut out, mut copied) = (String::new(), 0);
+    let (mut at, mut depth, mut key) = (0, 0usize, "");
+    // Profundidade da chave que abriu a entrada (`message.content[].input`) ou o resultado da ferramenta.
+    let (mut input, mut result) = (None, None);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.checked_sub(1)?,
+            b'"' => {
+                let start = at + 1;
+                let mut end = start;
+                loop {
+                    end += memchr::memchr2(b'"', b'\\', bytes.get(end..)?)?;
+                    if bytes[end] == b'"' { break; }
+                    end += 2;
+                }
+                let text = line.get(start..end)?;
+                at = end + 1;
+                if bytes[at..].iter().find(|b| !b.is_ascii_whitespace()) == Some(&b':') {
+                    key = text;
+                    if input.is_none_or(|opened| depth <= opened) { input = (depth == 4 && key == "input").then_some(depth); }
+                    if result.is_none_or(|opened| depth <= opened) { result = (depth == 1 && key == "toolUseResult").then_some(depth); }
+                } else if text.len() > GIANT_TEXT && (input.is_some() || result.is_some() && RESULT_BODIES.contains(&key)) {
+                    out.push_str(&line[copied..start - 1]);
+                    out.push_str(&serde_json::to_string(&clip_literal(text)?).ok()?);
+                    copied = at;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    if copied == 0 { return None; }
+    out.push_str(&line[copied..]);
+    Some(out)
+}
+
+/// O texto entre aspas do JSON, cortado, com o tamanho que ele teria decodificado.
+fn clip_literal(raw: &str) -> Option<String> {
+    // Um byte decodificado ocupa no máximo seis no JSON (`\u0000`).
+    const HEAD: usize = 6 * WIRE_TEXT_MAX + 64;
+    let unit = |at: usize| {
+        let digits = raw.get(at..at + 6)?.strip_prefix("\\u")?;
+        digits.bytes().all(|b| b.is_ascii_hexdigit()).then(|| u32::from_str_radix(digits, 16).ok()).flatten()
+    };
+    let (mut total, mut head, mut next) = (raw.len(), raw.floor_char_boundary(HEAD), 0);
+    for at in memchr::memchr_iter(b'\\', raw.as_bytes()) {
+        if at < next { continue; }
+        let (taken, decoded) = if raw.as_bytes().get(at + 1) != Some(&b'u') { (2, 1) } else {
+            match unit(at)? {
+                0..0x80 => (6, 1),
+                0x80..0x800 => (6, 2),
+                0xD800..0xDC00 if unit(at + 6).is_some_and(|low| (0xDC00..0xE000).contains(&low)) => (12, 4),
+                // Inclusive a metade solta de um par, que vira U+FFFD.
+                _ => (6, 3),
+            }
+        };
+        next = at + taken;
+        total -= taken - decoded;
+        // O corte não pode partir a sequência.
+        if at < head && next > head { head = next; }
+    }
+    let Some(Value::String(mut text)) = pyjson::loads_lossless(&format!("\"{}\"", raw.get(..head)?)) else { return None };
+    py::scrub_str(&mut text);
+    cut_text(&mut text, total);
+    Some(text)
 }
 
 #[cfg(test)]
@@ -69,6 +161,41 @@ mod tests {
             assert!(notice.contains("[cortado pelo Hangar"), "{notice}");
         }
         assert_eq!((&input["file_path"], &input["replace_all"]), (&json!("/a.txt"), &json!(true)));
+    }
+
+    fn sent(line: &str) -> Vec<ChatEvent> {
+        let value = pyjson::loads_lossless(line).unwrap();
+        clip_page(crate::parse_claude_object(value.as_object().unwrap()))
+    }
+
+    #[test]
+    fn a_shrunk_line_sends_the_same_events_as_the_whole_one() {
+        // Os ciclos têm tamanhos ímpares para o corte cair em lugares diferentes de cada sequência.
+        for cycle in ["linha\\n\\\"aspas\\\" \\\\ ", "a\\u0000\\u0001", "é\\u00e9€\\u20ac", "😀\\ud83d\\ude00x", "\\ud800solto", "texto puro, sem escape "] {
+            let body = cycle.repeat(GIANT_TEXT / cycle.len() + 7);
+            let call = format!(r#"{{"type":"assistant","uuid":"w","timestamp":"2026-10-23T12:00:02Z","message":{{"id":"m","role":"assistant","content":[{{"type":"text","text":"antes"}},{{"type":"tool_use","id":"t","name":"Edit","input":{{"file_path":"/a","edits":[{{"new_string":"{body}"}}],"replace_all":true}},"caller":{{"type":"direct"}}}}]}},"cwd":"/x"}}"#);
+            let result = format!(r#"{{"type":"user","uuid":"r","isVirtual":true,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t","content":""}}]}},"toolUseResult":{{"type":"create","content":"{body}","structuredPatch":[]}}}}"#);
+            for line in [call, result] {
+                let small = shrink_line(&line);
+                assert!(small.len() < 7 * WIRE_TEXT_MAX, "{cycle}: {}", small.len());
+                assert_eq!(sent(&small), sent(&line), "{cycle}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_tool_bodies_are_shrunk() {
+        let big = "a".repeat(GIANT_TEXT + 1);
+        for line in [
+            json!({"type":"user","uuid":"u","message":{"role":"user","content":big}}),
+            json!({"type":"assistant","uuid":"a","message":{"content":[{"type":"text","text":big}]}}),
+            json!({"type":"user","uuid":"o","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"ok"}]},"toolUseResult":{"stdout":big}}),
+            json!({"type":"user","uuid":"p","message":{"content":[]},"toolUseResult":{"structuredPatch":[{"oldStart":1,"newStart":1,"lines":[big]}]}}),
+        ] {
+            assert!(matches!(shrink_line(&line.to_string()), Cow::Borrowed(_)));
+        }
+        let cut_short = format!(r#"{{"message":{{"content":[{{"input":{{"content":"{big}"#);
+        assert!(matches!(shrink_line(&cut_short), Cow::Borrowed(_)), "linha pela metade fica com o parser");
     }
 
     #[test]

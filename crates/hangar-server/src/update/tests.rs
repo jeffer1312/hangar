@@ -520,24 +520,28 @@ async fn update_sha_mismatch_changes_nothing() {
         (Value::from("pronto"), Value::from(false), Value::from(false), Value::from(true)));
 }
 
-#[tokio::test]
-async fn update_machine_step_failing_changes_nothing() {
+/// Rodada inteira com o pacote novo de `command`. Devolve o desfecho, a máquina, o `current` de antes e os reinícios.
+async fn round(command: &str, restart: FakeRestart, reading: impl Fn(usize) -> Reading + Send + Sync + 'static) -> (Outcome, Machine, PathBuf, usize) {
     let fake = FakeRelease::new().await;
     let machine = Machine::new();
     let old = machine.current();
-    let (bytes, _) = new_package(&machine, "fail");
+    let (bytes, _) = new_package(&machine, command);
     fake.publish(NEW, &bytes, None);
     let release = fake.release();
-    let restart = FakeRestart::default();
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|_| rust(7, OLD)) };
-
+    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(reading) };
     let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    (outcome, machine, old, restart.count.load(Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn update_machine_step_failing_changes_nothing() {
+    let (outcome, machine, old, restarts) = round("fail", FakeRestart::default(), |_| rust(7, OLD)).await;
 
     let Outcome::Failed { voltou, no_ar, erro } = outcome else { panic!("{outcome:?}") };
     assert!(!voltou && no_ar);
     assert!(erro.contains("o instalador quebrou"), "a marca do instalador vai ao erro: {erro}");
     assert_eq!(machine.current(), old);
-    assert_eq!(restart.count.load(Ordering::SeqCst), 0);
+    assert_eq!(restarts, 0);
     assert!(machine.applied().is_empty(), "passo que falhou não entra no registro");
     let state = machine.state();
     assert!(state["passo_falhou"].as_str().is_some_and(|id| !id.is_empty()), "a rodada grava qual passo falhou: {state:?}");
@@ -586,25 +590,16 @@ async fn update_machine_step_that_restarted_the_server_restarts_on_the_way_back(
 
 #[tokio::test]
 async fn update_health_failing_after_swap_swaps_back() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let old = machine.current();
-    let (bytes, _) = new_package(&machine, "touch {proof}");
-    fake.publish(NEW, &bytes, None);
-    let release = fake.release();
-    let restart = FakeRestart::default();
     // Antes: o servidor de antes; 1º reinício: ninguém; 2º (a volta): o de antes de novo.
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|n| match n {
+    let (outcome, machine, old, restarts) = round("touch {proof}", FakeRestart::default(), |n| match n {
         1 => Reading::Down("connection refused".into()),
         n => served(n),
-    }) };
-
-    let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    }).await;
 
     let Outcome::Failed { voltou, no_ar, .. } = outcome else { panic!("{outcome:?}") };
     assert!(voltou && no_ar);
     assert_eq!(machine.current(), old, "o current volta");
-    assert_eq!(restart.count.load(Ordering::SeqCst), 2, "reinicia de novo na volta");
+    assert_eq!(restarts, 2, "reinicia de novo na volta");
     let state = machine.state();
     assert_eq!((state["voltou"].clone(), state["no_ar"].clone(), state["ok"].clone()), (Value::from(true), Value::from(true), Value::from(false)));
     // O passo de máquina desta rodada continua registrado, e o aviso diz qual.
@@ -614,20 +609,11 @@ async fn update_health_failing_after_swap_swaps_back() {
 
 #[tokio::test]
 async fn update_old_server_answering_after_restart_fails_even_without_a_known_pid() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let old = machine.current();
-    let (bytes, _) = new_package(&machine, "touch {proof}");
-    fake.publish(NEW, &bytes, None);
-    let release = fake.release();
-    let restart = FakeRestart::default();
     // Antes do reinício ninguém diz o pid; depois, um processo novo, mas da versão de antes.
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|n| match n {
+    let (outcome, machine, old, _) = round("touch {proof}", FakeRestart::default(), |n| match n {
         0 => Reading::Down("sem health".into()),
         n => rust(100 + n as u32, OLD),
-    }) };
-
-    let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    }).await;
 
     let Outcome::Failed { voltou, erro, .. } = outcome else { panic!("{outcome:?}") };
     assert!(voltou && erro.contains(&format!("commit-{OLD}")), "{erro}");
@@ -804,15 +790,7 @@ async fn update_download_and_extraction_failures_change_nothing() {
 
 #[tokio::test]
 async fn update_same_pid_after_restart_is_a_failure() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let (bytes, _) = new_package(&machine, "touch {proof}");
-    fake.publish(NEW, &bytes, None);
-    let release = fake.release();
-    let restart = FakeRestart::default();
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|_| rust(42, NEW)) };
-
-    let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    let (outcome, ..) = round("touch {proof}", FakeRestart::default(), |_| rust(42, NEW)).await;
 
     // A volta também só ouve a versão nova: não há como dizer que a anterior voltou.
     assert!(matches!(outcome, Outcome::Failed { voltou: false, no_ar: true, .. }), "{outcome:?}");
@@ -820,21 +798,12 @@ async fn update_same_pid_after_restart_is_a_failure() {
 
 #[tokio::test]
 async fn update_roll_back_says_voltou_only_with_the_previous_version_answering() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let old = machine.current();
-    let (bytes, _) = new_package(&machine, "touch {proof}");
-    fake.publish(NEW, &bytes, None);
-    let release = fake.release();
-    let restart = FakeRestart::default();
     // 1º reinício: ninguém; depois da volta, outro processo, mas ainda da versão nova.
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|n| match n {
+    let (outcome, machine, old, _) = round("touch {proof}", FakeRestart::default(), |n| match n {
         0 => rust(100, OLD),
         1 => Reading::Down("connection refused".into()),
         n => rust(100 + n as u32, NEW),
-    }) };
-
-    let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    }).await;
 
     let Outcome::Failed { voltou, no_ar, erro } = outcome else { panic!("{outcome:?}") };
     assert!(!voltou && no_ar, "{erro}");
@@ -871,15 +840,7 @@ fn update_lock_held_for_an_instant_is_not_busy() {
 
 #[tokio::test]
 async fn update_state_fields_match_the_python_engine() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let (bytes, _) = new_package(&machine, "fail");
-    fake.publish(NEW, &bytes, None);
-    let release = fake.release();
-    let restart = FakeRestart::default();
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|_| rust(1, OLD)) };
-
-    run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    let (_, machine, ..) = round("fail", FakeRestart::default(), |_| rust(1, OLD)).await;
 
     // `_base()` do Python: `<CLAUDE_CONFIG_DIR>/.hangar-update/estado.json`.
     let path = machine.home.path().join(".claude/.hangar-update/estado.json");
@@ -1175,19 +1136,11 @@ async fn update_http_health_tells_the_server_from_another_program_and_down() {
 
 #[tokio::test]
 async fn update_manual_install_swaps_without_restart_and_says_so() {
-    let fake = FakeRelease::new().await;
-    let machine = Machine::new();
-    let (bytes, _) = new_package(&machine, "touch {proof}");
-    fake.publish(NEW, &bytes, None);
-    let release = fake.release();
-    let restart = FakeRestart { manual: true, ..FakeRestart::default() };
     // O servidor de antes segue no ar: a prova de vida reprovaria.
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|_| rust(7, OLD)) };
-
-    let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+    let (outcome, machine, _, restarts) = round("touch {proof}", FakeRestart { manual: true, ..FakeRestart::default() }, |_| rust(7, OLD)).await;
 
     assert_eq!(outcome, Outcome::UpdatedManual { version: NEW.into() });
-    assert_eq!(restart.count.load(Ordering::SeqCst), 0);
+    assert_eq!(restarts, 0);
     assert_eq!(machine.current(), real(&machine.layout.versions().join(NEW)));
     let state = machine.state();
     assert_eq!((state["fase"].clone(), state["ok"].clone(), state["reiniciar_manual"].clone()), ("pronto".into(), true.into(), true.into()));

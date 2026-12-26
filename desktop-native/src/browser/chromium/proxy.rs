@@ -59,7 +59,7 @@ pub async fn serve(mut stream: TcpStream, ws_key: &str, key: String, requests: a
     let accept = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
         ws::accept_key(ws_key));
     if tokio::io::AsyncWriteExt::write_all(&mut stream, accept.as_bytes()).await.is_err() { return; }
-    if let Err(e) = run(&mut stream, port, target).await { eprintln!("[nav] cliente CDP de {key} caiu: {e}"); }
+    if let Err(e) = run(&mut stream, port, target).await { eprintln!("[nav] cliente CDP de {key} caiu: {e:?}"); }
 }
 
 /// Liga o cliente ao pipe, repassa e, na saída por qualquer motivo, solta as sessões dele.
@@ -235,27 +235,8 @@ fn reply(id: &Value, session: Option<&str>, result: Result<Value, String>) -> St
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    fn client_frame(opcode: u8, data: &[u8]) -> Vec<u8> {
-        let mut wire = vec![0x80 | opcode];
-        match data.len() {
-            n if n < 126 => wire.push(0x80 | n as u8),
-            n => { wire.push(0x80 | 126); wire.extend_from_slice(&(n as u16).to_be_bytes()); }
-        }
-        wire.extend_from_slice(&[0, 0, 0, 0]);
-        wire.extend_from_slice(data);
-        wire
-    }
-
-    async fn server_text(socket: &mut (impl AsyncRead + Unpin)) -> (u8, Value) {
-        let mut head = [0; 2];
-        socket.read_exact(&mut head).await.unwrap();
-        let len = match head[1] & 127 { 126 => usize::from(socket.read_u16().await.unwrap()), n => usize::from(n) };
-        let mut data = vec![0; len];
-        socket.read_exact(&mut data).await.unwrap();
-        (head[0] & 15, serde_json::from_slice(&data).unwrap_or(Value::Null))
-    }
+    use tokio::io::AsyncWriteExt;
+    use crate::ws::{client_frame, server_text};
 
     /// O que o proxy escreve no pipe, lido numa thread (o leitor do pipe bloqueia).
     fn sent(reader: std::io::PipeReader) -> async_channel::Receiver<Value> {
@@ -276,7 +257,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("o proxy nao escreveu no pipe").unwrap()
     }
 
-    async fn send(client: &mut (impl AsyncWrite + Unpin), v: Value) { client.write_all(&client_frame(1, v.to_string().as_bytes())).await.unwrap(); }
+    async fn send(client: &mut (impl AsyncWrite + Unpin), v: Value) { client.write_all(&client_frame(1, v.to_string().as_bytes()).unwrap()).await.unwrap(); }
 
     /// Liga o cliente à página `T` como o `connectOverCDP` faz, respondendo pelo Chromium; devolve a sessão `C1`.
     async fn connect(port: &Port, pipe: &async_channel::Receiver<Value>, client: &mut (impl AsyncRead + AsyncWrite + Unpin)) {
@@ -333,7 +314,7 @@ mod tests {
         assert!(server_text(&mut client).await.1["error"]["message"].as_str().unwrap().contains("Network.getCookies"));
         assert!(pipe.try_recv().is_err());
 
-        client.write_all(&client_frame(8, &1000u16.to_be_bytes())).await.unwrap();
+        client.write_all(&client_frame(8, &1000u16.to_be_bytes()).unwrap()).await.unwrap();
         assert_eq!(server_text(&mut client).await.0, 8);
         relay.await.unwrap().unwrap();
         // Saída: as sessões do cliente se soltam, a página fica.

@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState, type ReactNode } from 'react';
-import { Animated, Pressable, Switch, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { useCallback, useRef, type ReactNode } from 'react';
+import { Animated, Pressable, Switch, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { MenuView } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -9,19 +9,12 @@ import { useSettingsColors } from '../config/colors';
 
 // Linhas da página Memória no mesmo desenho da `MachineRow`: nome à esquerda, valor atual à direita.
 
-/** Linha de estado do sonho sob a descrição; `active` = o projeto que está sonhando agora. */
-export type RowStatus = { text: string; active?: boolean };
-
-function Texts({ title, description, error, status, page }: { title: string; description?: string; error?: string; status?: RowStatus; page?: boolean }) {
+function Texts({ title, description, error, page }: { title: string; description?: string; error?: string; page?: boolean }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   return <View style={styles.texts}>
     <Text style={[page ? styles.pageLabel : styles.label, { color: c.text }]}>{title}</Text>
     {description ? <Text style={[styles.description, { color: c.muted }]}>{description}</Text> : null}
-    {status ? <View style={styles.status}>
-      {status.active ? <Pulse size={7} /> : null}
-      <Text style={[styles.description, styles.flex, { color: status.active ? c.accentText : c.muted }]}>{status.text}</Text>
-    </View> : null}
     {error ? <Text selectable style={[styles.description, { color: theme.tokens.status.error }]}>{error}</Text> : null}
   </View>;
 }
@@ -79,40 +72,14 @@ export function PickerRow({ title, value, description, error, options, disabled,
   </MenuView>;
 }
 
-/**
- * Campo editado no lugar; grava ao sair do campo, só quando o texto mudou. Terminada a gravação, aceita ou não,
- * o campo volta a mostrar o valor do servidor (`onCommit` só responde depois de reler).
- */
-export function FieldRow({ title, description, value, onCommit, disabled, ...input }: Omit<TextInputProps, 'value' | 'onChangeText'> & {
-  title: string; description?: string; value: string; disabled?: boolean; onCommit: (text: string) => boolean | Promise<boolean>;
+export function TapRow({ title, description, leading, onPress }: {
+  title: string; description?: string; leading?: ReactNode; onPress: () => void;
 }) {
   const c = useSettingsColors();
-  // `null` = mostra o valor do servidor; texto = o que a pessoa digitou e ainda não foi resolvido.
-  const [draft, setDraft] = useState<string | null>(null);
-  const commit = async () => {
-    if (draft !== null && draft !== value) await onCommit(draft);
-    setDraft(null);
-  };
-  return <View style={[styles.row, { borderTopColor: c.border }]}>
-    <Texts title={title} description={description} />
-    <TextInput {...input} value={draft ?? value} onChangeText={setDraft} onEndEditing={() => void commit()} editable={!disabled}
-      autoCapitalize="none" autoCorrect={false} returnKeyType="done" accessibilityLabel={title} accessibilityHint={description}
-      placeholderTextColor={c.faint} style={[styles.input, { color: c.text }]} />
-  </View>;
-}
-
-export function TapRow({ title, value, description, error, status, leading, onPress, disabled, children }: {
-  title: string; value?: string; description?: string; error?: string; status?: RowStatus; leading?: ReactNode;
-  onPress: () => void; disabled?: boolean; children?: ReactNode;
-}) {
-  const c = useSettingsColors();
-  return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityValue={value ? { text: value } : undefined}
-    accessibilityHint={hintOf(description, hintOf(status?.text, error))} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
-    style={({ pressed }) => [styles.row, { borderTopColor: c.border, opacity: disabled ? 0.5 : 1 }, pressed && { backgroundColor: c.hover }]}>
+  return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={hintOf(description)} onPress={onPress}
+    style={({ pressed }) => [styles.row, { borderTopColor: c.border }, pressed && { backgroundColor: c.hover }]}>
     {leading ? <View style={styles.leading}>{leading}</View> : null}
-    <Texts title={title} description={description} error={error} status={status} />
-    {children}
-    {value ? <Text style={[styles.value, { color: c.muted }]} numberOfLines={1}>{value}</Text> : null}
+    <Texts title={title} description={description} />
     <Icon name="ChevronRight" size={17} color={c.faint} />
   </Pressable>;
 }
@@ -144,8 +111,6 @@ export function ActionRow({ title, description, action, onAction, disabled }: {
 
 const styles = StyleSheet.create((theme) => ({
   body: { fontSize: theme.base.text.sm },
-  flex: { flexShrink: 1 },
-  status: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   leading: { width: 20, alignItems: 'center' },
   button: { minWidth: 44, minHeight: 44, justifyContent: 'center', alignItems: 'flex-end' },
   row: { minHeight: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[3], gap: theme.base.space[3], borderTopWidth: 1 },
@@ -156,5 +121,4 @@ const styles = StyleSheet.create((theme) => ({
   pageValue: { fontSize: theme.base.text.sm, maxWidth: '45%', flexShrink: 1, textAlign: 'right' },
   description: { fontSize: theme.base.text.xs, lineHeight: 19 },
   value: { fontSize: theme.base.text.sm, maxWidth: '45%', flexShrink: 1, textAlign: 'right' },
-  input: { minWidth: 80, maxWidth: '45%', minHeight: 44, fontSize: theme.base.text.base, textAlign: 'right', paddingVertical: theme.base.space[2] },
 }));

@@ -36,25 +36,8 @@ fn read_optional_json(path: &Path) -> Result<Value, &'static str> {
     }
 }
 
-/// Configuração do Jev do servidor; `HANGAR_SCHEDULED_JEV_URL` troca o endereço em provas isoladas
-/// usando chave fictícia (nunca encaminha a chave real do dono para um endereço sobrescrito).
+/// Configuração do Jev do servidor.
 pub(crate) async fn config(st: &AppState) -> Result<Option<jev::Config>, &'static str> {
-    let override_url = st
-        .accounts
-        .env
-        .base
-        .get("HANGAR_SCHEDULED_JEV_URL")
-        .cloned()
-        .or_else(|| std::env::var("HANGAR_SCHEDULED_JEV_URL").ok())
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    if let Some(url) = override_url {
-        return Ok(Some(jev::Config {
-            key: "scheduled-proof".into(),
-            url,
-            model: jev::TYPESAFE_MODEL.into(),
-        }));
-    }
     let (home, dir, key) = (
         st.voice.home().to_owned(),
         st.voice.claude_dir().to_owned(),
@@ -69,8 +52,8 @@ pub(crate) async fn config(st: &AppState) -> Result<Option<jev::Config>, &'stati
     .map_err(|_| "jev_config_task_failed")?
 }
 
-/// Retorna `(state, questions, truncated)`: `truncated == true` quando `task_prompt` ou `reply` excederam o teto.
-pub fn build_request(task_name: &str, task_prompt: &str, reply: &str) -> (Value, Value, bool) {
+/// Retorna `(state, questions)`: `state["truncated"]` é `true` quando `task_prompt` ou `reply` excederam o teto.
+pub fn build_request(task_name: &str, task_prompt: &str, reply: &str) -> (Value, Value) {
     let prompt_truncated = task_prompt.chars().count() > PROMPT_MAX_CHARS;
     let prompt: String = task_prompt.chars().take(PROMPT_MAX_CHARS).collect();
     let reply_chars: Vec<char> = reply.chars().collect();
@@ -78,12 +61,11 @@ pub fn build_request(task_name: &str, task_prompt: &str, reply: &str) -> (Value,
     let reply_tail: String = reply_chars[reply_chars.len().saturating_sub(REPLY_TAIL_CHARS)..]
         .iter()
         .collect();
-    let truncated = prompt_truncated || reply_truncated;
     let state = json!({
         "task_name": task_name.chars().take(120).collect::<String>(),
         "task_prompt": prompt,
         "agent_reply": reply_tail,
-        "truncated": truncated,
+        "truncated": prompt_truncated || reply_truncated,
     });
     let action_instructions = format!(
         "Uma tarefa agendada rodou oculta em segundo plano e o agente acabou de concluir o turno com agent_reply. \
@@ -113,7 +95,7 @@ pub fn build_request(task_name: &str, task_prompt: &str, reply: &str) -> (Value,
             }
         }
     });
-    (state, questions, truncated)
+    (state, questions)
 }
 
 /// `Ok(true)` = manter silenciosa; `Ok(false)` = revelar e avisar; `Err` = resposta incompleta.
@@ -170,7 +152,7 @@ pub async fn triage(
         }
     };
     // Texto longo não revela por si: o Jev julga a parte visível, e as instruções explicam o `truncated`.
-    let (state, questions, _) = build_request(task_name, task_prompt, reply);
+    let (state, questions) = build_request(task_name, task_prompt, reply);
     let result = tokio::time::timeout(JEV_TIMEOUT, jev::ask_with_timeout(&cfg, &state.to_string(), &questions, JEV_TIMEOUT)).await;
     match result {
         Ok(Ok(answers)) => match decide(&answers) {
@@ -254,7 +236,7 @@ mod tests {
 
     #[test]
     fn action_instructions_name_the_silent_reply_the_prompt_asks_for() {
-        let (_, questions, _) = build_request("Backup", "Verifique o backup", "OK");
+        let (_, questions) = build_request("Backup", "Verifique o backup", "OK");
         let instructions = questions["action"]["instructions"].as_str().unwrap();
         assert!(instructions.contains(super::super::watch::SILENT_REPLY));
         assert!(instructions.contains("truncated"), "o Jev precisa saber que o texto pode vir cortado");
@@ -263,14 +245,13 @@ mod tests {
     #[test]
     fn request_keeps_the_tail_of_long_replies() {
         let reply = format!("{}FINAL-ERROR-LINE", "x".repeat(REPLY_TAIL_CHARS + 500));
-        let (state, questions, truncated) = build_request("Backup", "Verifique o backup", &reply);
-        assert!(truncated);
+        let (state, questions) = build_request("Backup", "Verifique o backup", &reply);
         assert_eq!(state["truncated"], true);
         assert!(state["agent_reply"].as_str().unwrap().ends_with("FINAL-ERROR-LINE"));
         assert_eq!(state["agent_reply"].as_str().unwrap().chars().count(), REPLY_TAIL_CHARS);
         assert!(questions["action"]["criteria"]["silent"].is_string());
         assert!(questions["problem"]["criteria"]["yes"].is_string());
-        let (_, _, short_truncated) = build_request("Backup", "Verifique o backup", "Tudo ok.");
-        assert!(!short_truncated);
+        let (short, _) = build_request("Backup", "Verifique o backup", "Tudo ok.");
+        assert_eq!(short["truncated"], false);
     }
 }

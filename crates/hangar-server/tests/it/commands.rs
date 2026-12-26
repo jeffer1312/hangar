@@ -1,3 +1,4 @@
+use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
 use hangar_server::commands::cache::{Cache, Probe, ProbeResult};
 use hangar_server::commands::{Catalog, CommandInfo};
 use serde::Deserialize;
@@ -154,7 +155,6 @@ async fn commands_probe_is_shared_and_its_cache_survives_restart() {
 }
 
 fn native_probe(root: &Path, mode: &str) -> hangar_server::commands::probe::NativeProbe {
-    use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
     let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let target = bin.join(if cfg!(windows) {
@@ -395,14 +395,26 @@ async fn commands_native_probe_correlates_initialize_and_ends_its_process_tree()
     }
 }
 
+fn accounts_without_cli(home: &Path) -> AccountService {
+    let home = home.to_string_lossy().into_owned();
+    AccountService::new(AccountEnvironment::from_map(std::collections::BTreeMap::from([
+        ("HOME".into(), home.clone()),
+        ("USERPROFILE".into(), home),
+        // Sem CLI: a resposta não pode esperar a sondagem, sai com a lista do disco.
+        ("PATH".into(), String::new()),
+    ])))
+}
+
+async fn serve(home: &Path) -> std::net::SocketAddr {
+    let mut state = hangar_server::routes::AppState::new(super::fake::config("127.0.0.1"));
+    state.accounts = accounts_without_cli(home);
+    state.groups = None;
+    state.share = None;
+    super::fake::spawn_state(state).await
+}
+
 #[tokio::test]
 async fn commands_http_is_owned_by_rust_and_reads_the_headless_project() {
-    use hangar_server::{
-        accounts::{AccountService, environment::AccountEnvironment},
-        auth::TrustedHosts,
-        config::Config,
-        routes::AppState,
-    };
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
     fs::create_dir_all(project.join(".claude/commands")).unwrap();
@@ -417,53 +429,19 @@ async fn commands_http_is_owned_by_rust_and_reads_the_headless_project() {
         serde_json::json!({"name":"s","session_id":"fixture","cwd":project}).to_string(),
     )
     .unwrap();
-    let cfg = Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        auth_token: "commands-owner".into(),
-        internal_secret: "commands-private".into(),
-        trusted: TrustedHosts::parse("127.0.0.1"),
-        log_path: None,
-    };
-    let mut state = AppState::new(cfg);
-    state.accounts = AccountService::new(AccountEnvironment::from_map(
-        std::collections::BTreeMap::from([
-            ("HOME".into(), root.path().to_string_lossy().into_owned()),
-            (
-                "USERPROFILE".into(),
-                root.path().to_string_lossy().into_owned(),
-            ),
-            ("PATH".into(), String::new()),
-        ]),
-    ));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    state.groups = None;
-    state.share = None;
-    let task = tokio::spawn(async move {
-        hangar_server::routes::serve_with_state(listener, state)
-            .await
-            .unwrap();
-    });
-    let result = async {
-        let response = super::fake::client()
-            .get(format!("http://{address}/api/sessions/s/commands"))
-            .bearer_auth("commands-owner")
-            .send()
-            .await?;
-        let status = response.status();
-        let bytes = response.bytes().await?;
-        Ok::<_, reqwest::Error>((status, bytes))
-    }
-    .await;
-    task.abort();
-    let _ = task.await;
-    let (status, bytes) = result.unwrap();
+    let address = serve(root.path()).await;
+    let response = super::fake::client()
+        .get(format!("http://{address}/api/sessions/s/commands"))
+        .bearer_auth(super::fake::OWNER)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(
-        status,
+        response.status(),
         reqwest::StatusCode::OK,
         "a rota Claude deve funcionar sem backend Python"
     );
-    let commands: Vec<CommandInfo> = serde_json::from_slice(&bytes).unwrap();
+    let commands: Vec<CommandInfo> = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
     let local = commands
         .iter()
         .find(|c| c.name == "local")
@@ -474,12 +452,6 @@ async fn commands_http_is_owned_by_rust_and_reads_the_headless_project() {
 
 #[tokio::test]
 async fn commands_new_chat_route_needs_no_session_and_validates_folder_and_account() {
-    use hangar_server::{
-        accounts::{AccountService, environment::AccountEnvironment},
-        auth::TrustedHosts,
-        config::Config,
-        routes::AppState,
-    };
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
     fs::create_dir_all(project.join(".claude/commands")).unwrap();
@@ -495,40 +467,13 @@ async fn commands_new_chat_route_needs_no_session_and_validates_folder_and_accou
         "---\nname: global-skill\ndescription: Skill da conta\n---\n",
     )
     .unwrap();
-    let cfg = Config {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        auth_token: "commands-owner".into(),
-        internal_secret: "commands-private".into(),
-        trusted: TrustedHosts::parse("127.0.0.1"),
-        log_path: None,
-    };
-    let mut state = AppState::new(cfg);
-    state.accounts = AccountService::new(AccountEnvironment::from_map(
-        std::collections::BTreeMap::from([
-            ("HOME".into(), root.path().to_string_lossy().into_owned()),
-            (
-                "USERPROFILE".into(),
-                root.path().to_string_lossy().into_owned(),
-            ),
-            // Sem CLI: a resposta não pode esperar a sondagem, sai com a lista do disco.
-            ("PATH".into(), String::new()),
-        ]),
-    ));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    state.groups = None;
-    state.share = None;
-    let task = tokio::spawn(async move {
-        hangar_server::routes::serve_with_state(listener, state)
-            .await
-            .unwrap();
-    });
+    let address = serve(root.path()).await;
     let url = format!("http://{address}/api/claude/commands");
     let get = |query: Vec<(&'static str, String)>, token: bool| {
         let query = form_urlencoded::Serializer::new(String::new()).extend_pairs(&query).finish();
         let mut request = super::fake::client().get(format!("{url}?{query}"));
         if token {
-            request = request.bearer_auth("commands-owner");
+            request = request.bearer_auth(super::fake::OWNER);
         }
         async move {
             let response = request.send().await?;
@@ -578,8 +523,6 @@ async fn commands_new_chat_route_needs_no_session_and_validates_folder_and_accou
         Ok::<_, reqwest::Error>(())
     }
     .await;
-    task.abort();
-    let _ = task.await;
     result.unwrap();
 }
 
@@ -668,26 +611,14 @@ fn commands_frontmatter_updates_and_directory_changes_are_visible() {
 
 #[tokio::test]
 async fn commands_headless_keeps_reload_despite_cli_tui_flag_and_filters_session_choices() {
-    use hangar_server::{
-        accounts::{AccountService, environment::AccountEnvironment},
-        commands::{Context, Service},
-    };
+    use hangar_server::commands::{Context, Service};
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
     let account = root.path().join("account");
     fs::create_dir_all(project.join(".claude/commands")).unwrap();
     fs::create_dir_all(&account).unwrap();
     fs::write(project.join(".claude/commands/falar.md"), "texto").unwrap();
-    let accounts = AccountService::new(AccountEnvironment::from_map(
-        std::collections::BTreeMap::from([
-            ("HOME".into(), root.path().to_string_lossy().into_owned()),
-            (
-                "USERPROFILE".into(),
-                root.path().to_string_lossy().into_owned(),
-            ),
-            ("PATH".into(), String::new()),
-        ]),
-    ));
+    let accounts = accounts_without_cli(root.path());
     let metadata = serde_json::json!({"cwd":project,"config_dir":account,"claude_settings":{"skillOverrides":{"falar":"off"},"enabledPlugins":{"tools@market":false}}});
     let view = serde_json::json!({"alive":false,"commands":[{"name":"usage"},"lixo",{}, {"name":"reload-plugins"},{"name":"doctor"},{"name":"falar"},{"name":"tools:deploy"}],"terminal_commands":["doctor","color","reload-plugins"]});
     let commands = Arc::new(Service::default())

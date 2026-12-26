@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactNode } from 'react';
+import '../../tests/integrationsScreen.nativeSetup';
+import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Alert } from 'react-native';
@@ -35,14 +36,11 @@ vi.mock('react-native', async (original) => {
       createElement('textarea', { value: value ?? '', 'aria-label': accessibilityLabel, readOnly: true }),
   };
 });
-vi.mock('expo-router', () => ({ Stack: { Screen: () => null } }));
-vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('expo-linking', () => ({ openURL: vi.fn(async () => true) }));
 vi.mock('../../stores/oauthPending', () => ({
   rememberPendingOAuth: vi.fn(),
   onOAuthFinished: (listener: (serverId: string) => void) => { mocks.oauthFinished.add(listener); return () => { mocks.oauthFinished.delete(listener); }; },
 }));
-vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
   // A seção das outras máquinas lê a própria rota; sem máquina, ela some.
@@ -57,15 +55,6 @@ vi.mock('@hangar/core', async (original) => ({
   deleteIntegration: mocks.deleteIntegration,
   registrarDiag: mocks.registrarDiag,
 }));
-vi.mock('../machines/parts', () => ({
-  MachineSheet: ({ title, children }: { title: string; children: ReactNode }) =>
-    createElement('section', { 'aria-label': title }, children),
-  Notice: ({ text }: { text: string }) => (text ? createElement('div', { role: 'alert' }, text) : null),
-}));
-vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {}, deleteItemAsync: async () => {} }));
-vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
-vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {}, remove: () => {} }) }));
-vi.mock('../../ui/Icon', () => ({ Icon: ({ name }: { name: string }) => createElement('i', { 'data-icon': name }), isIconName: () => true }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn(), aviso: vi.fn() } }));
 
 const srv = { id: 'a', label: 'a', baseUrl: 'https://a.test', token: 't' };

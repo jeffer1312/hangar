@@ -48,8 +48,7 @@ MOBILE_CONFIG = ("mobile/package.json", "mobile/package-lock.json", "mobile/babe
 CI_ALL = (".github/workflows/ci.yml", "scripts/gate-areas.py", "scripts/test_ci_areas.py")
 CI_OMP = ("plugins/hangar/", "scripts/omp/", "scripts/pi/", "scripts/tests/", "scripts/test-omp-extensions.mjs") + NODE
 CI_CORE = ("packages/", "crates/hangar-api/tests/fixtures/status.json",
-           "plugins/hangar/hooks/contextRefs.ts", "plugins/hangar/hooks/contextRefs.fixtures.ts",
-           "scripts/test-i18n-compile.mjs") + NODE + INLANG
+           "plugins/hangar/hooks/contextRefs.ts", "scripts/test-i18n-compile.mjs") + NODE + INLANG
 CI_STATUSLINE = (".node-version", "scripts/configure-statusline.cjs", "scripts/test-configure-statusline.cjs")
 
 
@@ -118,6 +117,7 @@ SHARED_FIXTURES = {
     # Os cenários da abertura: o hangar-runtime também os lê, e entra por depender do lançador.
     "crates/hangar-server/src/session_open/cases.rs": "hangar-terminal-launch",
     "crates/hangar-server/tests/fixtures/search/": "hangar-search",
+    "crates/hangar-server/tests/it/common/search_home.rs": "hangar-search",
     "crates/hangar-server/tests/it/fixtures/usage_limit/": "hangar-limit-switch",
 }
 

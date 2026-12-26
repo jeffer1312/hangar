@@ -3,7 +3,6 @@ use axum::{
     Router,
     routing::post,
 };
-use hangar_server::{auth::TrustedHosts, config::Config, routes::AppState};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -51,13 +50,7 @@ pub(crate) async fn organize_text(
         "ditado_estilo":"limpar"}});
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config {
-        listen: addr,
-        internal_secret: "dictation-secret".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(addr, "dictation-secret", "fixture-owner");
     // O `dictation.timing` do relimpar não pode cair no diário da máquina.
     let home = tempfile::tempdir().unwrap();
     state.accounts = super::dictation_timing::isolated_accounts(home.path());
@@ -154,13 +147,7 @@ async fn organize_against(base_url: &str, mode: &str, raw: &str) -> Value {
 async fn post_organize(config: Value, body: Value) -> Value {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config {
-        listen: addr,
-        internal_secret: "dictation-secret".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(addr, "dictation-secret", "fixture-owner");
     let home = tempfile::tempdir().unwrap();
     state.accounts = super::dictation_timing::isolated_accounts(home.path());
     super::dictation_timing::configure(&state, &config);

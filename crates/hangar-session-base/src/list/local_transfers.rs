@@ -214,8 +214,11 @@ impl Reader {
     }
 
     fn read_index(&self, name: &str) -> Result<Vec<String>, String> {
-        // O índice ausente é o caso comum: a leitura simples não espera por ele no Windows.
-        let raw = match std::fs::read(self.base.join("indexes").join(format!("{name}.json"))) {
+        let path = self.base.join("indexes").join(format!("{name}.json"));
+        // O índice ausente é o caso comum: nenhuma das duas leituras espera por ele no Windows. O `session` também
+        // é trocado fora do `Store`, onde a trava do `read_index` não alcança.
+        let read = if name.starts_with("session-") { std::fs::read(&path) } else { hangar_conversation_transfer::read_index(&path) };
+        let raw = match read {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(_) => return Err("transfer_index_unreadable".into()),

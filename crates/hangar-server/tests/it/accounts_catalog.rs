@@ -1,18 +1,11 @@
 //! Contrato HTTP do catálogo.
-use hangar_server::{auth::TrustedHosts, config::Config, routes::AppState};
 
 #[tokio::test]
 async fn owner_catalog_answers() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let root = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(Config {
-        listen: addr,
-        internal_secret: "contract-internal".into(),
-        auth_token: "contract-only".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(addr, "contract-internal", "contract-only");
     state.accounts = isolated_service(root.path());
     // A limpeza de worktrees leria a config da HOME real na subida.
     state.origins_home = root.path().to_path_buf();
@@ -47,13 +40,7 @@ fn catalog_and_native_login_routes_belong_to_rust() {
 fn isolated_service(home: &std::path::Path) -> hangar_server::accounts::AccountService {
     use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
     hangar_server::accounts::quotas::disable_open_network_read();
-    AccountService::new(AccountEnvironment::from_map(
-        [
-            ("HOME".into(), home.to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-        ]
-        .into(),
-    ))
+    AccountService::new(AccountEnvironment::for_home(home))
 }
 
 #[test]
@@ -197,51 +184,8 @@ fn active_fixed_and_broken_links_cannot_be_removed_or_recreated() {
 }
 
 #[test]
-fn additional_environment_drops_identity_but_default_preserves_it() {
-    use hangar_server::accounts::{Provider, environment::AccountEnvironment};
-    let root = tempfile::tempdir().unwrap();
-    let mut service = isolated_service(root.path());
-    let mut base = service.env.base.clone();
-    for name in [
-        "OPENAI_API_KEY",
-        "CODEX_AUTH_TOKEN",
-        "CHATGPT_ACCESS_SECRET",
-        "OPENAI_BASE_URL",
-        "CODEX_SQLITE_HOME",
-        "XDG_CACHE_HOME",
-    ] {
-        base.insert(name.into(), "synthetic".into());
-    }
-    base.insert("PATH".into(), "programs".into());
-    base.insert(
-        "CODEX_HOME".into(),
-        root.path().join("captured").to_string_lossy().into(),
-    );
-    service.env = AccountEnvironment::from_map(base);
-    let default = service.resolve(Provider::Codex, "default").unwrap();
-    assert_eq!(default.home, root.path().join("captured"));
-    assert!(service.env.codex(&default).contains_key("OPENAI_API_KEY"));
-    let extra = service
-        .create(Provider::Codex, "extra", |_| Ok(()))
-        .unwrap();
-    let env = service.env.codex(&extra);
-    for name in [
-        "OPENAI_API_KEY",
-        "CODEX_AUTH_TOKEN",
-        "CHATGPT_ACCESS_SECRET",
-        "OPENAI_BASE_URL",
-        "CODEX_SQLITE_HOME",
-        "XDG_CACHE_HOME",
-    ] {
-        assert!(!env.contains_key(name), "variável herdada: {name}");
-    }
-    assert_eq!(env["PATH"], "programs");
-    assert_eq!(env["CODEX_HOME"], extra.home.to_string_lossy());
-}
-
-#[test]
 fn environment_matches_shared_python_golden() {
-    use hangar_server::accounts::{catalog::Account, environment::AccountEnvironment};
+    use hangar_server::accounts::{Provider, catalog::Account, environment::AccountEnvironment};
     use std::collections::BTreeMap;
     let root = tempfile::tempdir().unwrap();
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
@@ -267,15 +211,22 @@ fn environment_matches_shared_python_golden() {
             })
             .collect()
     };
-    let environment = AccountEnvironment::from_map(materialize("base"));
+    let mut service = isolated_service(root.path());
+    service.env = AccountEnvironment::from_map(materialize("base"));
+    let default = service.resolve(Provider::Codex, "default").unwrap();
+    assert_eq!(default.home, root.path().join("captured"));
+    let extra = service
+        .create(Provider::Codex, "extra", |_| Ok(()))
+        .unwrap();
+    assert!(!extra.is_default);
     for (id, is_default, golden) in [("default", true, "default"), ("extra", false, "additional")] {
         let home = if is_default {
-            environment.codex_default.clone()
+            service.env.codex_default.clone()
         } else {
             root.path().join(".codex-extra")
         };
         assert_eq!(
-            environment.codex(&Account {
+            service.env.codex(&Account {
                 id: id.into(),
                 home,
                 is_default
@@ -677,13 +628,7 @@ async fn accounts_named_like_subroutes_reach_deletion() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let root = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(Config {
-        listen: addr,
-        internal_secret: "contract-internal".into(),
-        auth_token: "contract-only".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(addr, "contract-internal", "contract-only");
     state.accounts = isolated_service(root.path());
     for name in ["login", "prepare", "rate-limit-reset"] {
         state
@@ -721,13 +666,7 @@ async fn account_failure_reaches_the_exportable_journal() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let root = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(Config {
-        listen: addr,
-        internal_secret: "contract-internal".into(),
-        auth_token: "contract-only".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(addr, "contract-internal", "contract-only");
     let journal = tempfile::tempdir().unwrap();
     state.diag = state.diag.clone().with_diary(Some(journal.path().to_owned()));
     state.accounts = isolated_service(root.path());

@@ -24,6 +24,7 @@ vi.mock('../login/syncCrypto', () => ({ syncCrypto: {} }));
 import { LegacySheet } from './LegacySheet';
 import { syncFailureText } from '../login/addressSignIn';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 
 const casa: Server = { id: 'casa', label: 'fixture-casa', baseUrl: 'https://casa.test', token: 'owner-casa' };
 const lia = { user: 'lia.costa', password: 'fixture-lia-pw', seesOwner: false, ownerSees: true,
@@ -40,7 +41,7 @@ const click = async (label: string) => {
 async function type(label: string, value: string) {
   const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect(input, label).toBeTruthy();
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => setFieldValue(input, value));
 }
 const session = (remove: LegacySession['remove'], skipped = 0): LegacySession => ({ hub: casa.baseUrl, users: [lia.user], skipped,
   plan: (_user, mine, name) => legacyGuestPlan(lia, [casa], mine, name), remove, close: vi.fn(async () => {}) });

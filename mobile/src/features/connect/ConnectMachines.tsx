@@ -194,7 +194,6 @@ function EmailBanner({ onAdd, onLater }: { onAdd: () => void; onLater: () => voi
 
 /** Este aparelho na conta: esperando a liberação, sem acesso, ou o erro que impediu saber. */
 function DeviceState() {
-  const c = useSettingsColors();
   const status = useConnect((s) => s.device?.status);
   const error = useConnect((s) => s.deviceError);
   const tap = (work: () => Promise<void>) => () => { haptic.selection(); void work(); };

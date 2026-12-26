@@ -908,10 +908,7 @@ mod tests {
     }
     fn logged_out_service() -> (tempfile::TempDir, AccountService, AccountKey) {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().to_string_lossy().into_owned();
-        let service = AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-        ));
+        let service = AccountService::new(AccountEnvironment::for_home(root.path()));
         let account = service.create(Provider::Claude, "work", |_| Ok(())).unwrap();
         let key = AccountKey::new(Provider::Claude, &account.home).unwrap();
         (root, service, key)
@@ -1258,10 +1255,7 @@ mod tests {
     #[tokio::test]
     async fn recovery_serializes_with_new_login_and_preserves_current_attempt() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().to_string_lossy().into_owned();
-        let service = AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-        ));
+        let service = AccountService::new(AccountEnvironment::for_home(root.path()));
         let account = service.create(Provider::Claude, "work", |_| Ok(())).unwrap();
         let key = AccountKey::new(Provider::Claude, &account.home).unwrap();
         let record = service.login_record(&key).unwrap();
@@ -1308,10 +1302,7 @@ mod tests {
     #[tokio::test]
     async fn new_login_replaces_abandoned_attempt() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().to_string_lossy().into_owned();
-        let service = AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-        ));
+        let service = AccountService::new(AccountEnvironment::for_home(root.path()));
         let account = service
             .create(Provider::Claude, "work", |_| Ok(()))
             .unwrap();
@@ -1691,10 +1682,7 @@ mod tests {
     #[tokio::test]
     async fn one_unrecoverable_login_does_not_block_the_others() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().to_string_lossy().into_owned();
-        let service = AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-        ));
+        let service = AccountService::new(AccountEnvironment::for_home(root.path()));
         let broken = service.create(Provider::Claude, "broken", |_| Ok(())).unwrap();
         let healthy = service.create(Provider::Claude, "healthy", |_| Ok(())).unwrap();
         let broken_record = service

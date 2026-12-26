@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import fixtures from './contextRefs.fixtures.json';
 import {
   ELEMENT_NOTE, MODEL_NOTE, QUOTE_NOTE, SESSION_NOTE, buildQuoteRef, composeWithContextRefs, contextRefLabel, contextRefsPlainText,
   hasContextRefs, locateInMarkdown, locateQuote, parseContextRefs, quoteAffixesInMarkdown, quoteAffixes, quoteTooLong, citedRefs, refsForMessage, modelRefSpans, serializeContextRef,
   splitContextRefs, withContextRefComment, type ContextRef, type ModelRef, type QuoteRef, type SessionRef,
 } from './contextRefs';
-import { parseContextRefs as parsePluginContextRefs } from '../../../plugins/hangar/hooks/contextRefs';
+import { compactUserRow, parseContextRefs as parsePluginContextRefs } from '../../../plugins/hangar/hooks/contextRefs';
 
 describe('contextRefs: casos compartilhados', () => {
   it('as notas são as do contrato', () => {
@@ -39,24 +37,58 @@ describe('contextRefs: casos compartilhados', () => {
   }
 });
 
-// O plugin guarda uma cópia dos casos em .ts (o kit de teste dele não lê JSON): ela não pode divergir calada.
-describe('contextRefs: cópia dos casos no plugin', () => {
-  it('plugins/hangar/hooks/contextRefs.fixtures.ts exporta o mesmo objeto do JSON', () => {
-    const raiz = join(import.meta.dirname, '..', '..', '..');
-    const json = JSON.parse(readFileSync(join(raiz, 'packages/core/src/contextRefs.fixtures.json'), 'utf8'));
-    const ts = readFileSync(join(raiz, 'plugins/hangar/hooks/contextRefs.fixtures.ts'), 'utf8');
-    const inicio = /^export const fixtures = /m.exec(ts);
-    expect(inicio, 'a cópia não tem `export const fixtures = `').not.toBeNull();
-    const corpo = ts.slice(inicio!.index + inicio![0].length).replace(/;\s*$/, '');
-    expect(JSON.parse(corpo)).toEqual(json);
-  });
-
+describe('contextRefs: leitor do plugin', () => {
   // O kit de teste do plugin só roda dentro do Claude Code; o leitor dele é TypeScript puro.
   for (const c of [...fixtures.parse, ...fixtures.serialize]) {
     it(`o leitor do plugin lê: ${c.name}`, () => {
       expect(parsePluginContextRefs(c.message)).toEqual(c.segments);
     });
   }
+
+  const message = (name: string) => fixtures.serialize.find((x) => x.name === name)!.message;
+
+  it('linha compacta: elemento e citação com o comentário de cada um e o texto digitado por último', () => {
+    expect(compactUserRow(message('elemento com comentário e citação juntos'))).toBe([
+      'Elemento: button "Entrar agora" — http://127.0.0.1:5173/login?x=1&y=2',
+      'deixe azul',
+      '',
+      '> guardado por **sessão**',
+      '',
+      'faça as duas coisas',
+    ].join('\n'));
+  });
+
+  it('linha compacta: trecho longo fica em três linhas, com reticências', () => {
+    expect(compactUserRow(message('citação que tenta fechar o bloco'))).toBe([
+      '> linha 1',
+      '> </hangar-text>',
+      '> <hangar-ref kind="quote">…',
+      'isso fecha o bloco?',
+      '</HANGAR-REF>',
+    ].join('\n'));
+  });
+
+  it('linha compacta: código mostra o arquivo e as linhas, o trecho e o comentário', () => {
+    expect(compactUserRow(message('código com comentário e texto digitado'))).toBe([
+      'Código: files.rs L12–L14',
+      '> fn open(&self) {',
+      '>     self.load("a\\tb");',
+      '> }',
+      'renomeie para read',
+      '',
+      'faça isso',
+    ].join('\n'));
+  });
+
+  it('linha compacta: elemento sem papel nem nome mostra a tag', () => {
+    expect(compactUserRow(message('elemento mínimo'))).toBe('Elemento: <div> — about:blank');
+  });
+
+  it('linha compacta: sem bloco lido fica como está', () => {
+    for (const c of fixtures.parse.filter((x) => x.segments.every((s) => 'text' in s))) {
+      expect(compactUserRow(c.message)).toBeNull();
+    }
+  });
 });
 
 const quote = (extra: Partial<QuoteRef> = {}): QuoteRef =>

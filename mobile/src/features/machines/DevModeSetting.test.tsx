@@ -21,6 +21,7 @@ vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => unde
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
 import { DevModeSetting } from './DevModeSetting';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 
 const server = { id: 'dev-a', label: 'fixture-dev', baseUrl: 'https://dev-mode.test', token: 'secret-d' };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
@@ -34,13 +35,7 @@ const posts = () => mocks.fetch.mock.calls.filter(([, init]) => init?.method ===
 const confirm = () => mocks.alert.mock.calls.at(-1)![2].find((b: { style?: string }) => b.style !== 'cancel').onPress as () => void;
 const tick = (ms = 2000) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const render = () => act(async () => root.render(<DevModeSetting server={server} />));
-async function type(value: string) {
-  const input = folder()!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-}
+const type = (value: string) => act(async () => setFieldValue(folder()!, value));
 beforeEach(() => {
   vi.useFakeTimers(); mocks.fetch.mockReset(); mocks.alert.mockReset();
   configureApi({ getBaseUrl: () => 'https://wrong.test', getToken: () => 'wrong', origin: null, onUnauthorized: vi.fn(), createEventSource: vi.fn() });

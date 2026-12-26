@@ -10,11 +10,8 @@ use crate::session_write_unowned::{BLIND, GUEST, Rig};
 fn detail(code: &str, msg: &str) -> Value { json!({"detail": {"code": code, "params": {}, "msg": msg}}) }
 
 async fn call(rig: &Rig, method: reqwest::Method, path: &str, token: &str) -> (u16, Value) {
-    let response = client().request(method, format!("http://{}/api/sessions/{path}", rig.server)).header("content-type", "application/json")
-        .bearer_auth(token).body("{}").send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(client().request(method, format!("http://{}/api/sessions/{path}", rig.server)).header("content-type", "application/json")
+        .bearer_auth(token).body("{}")).await
 }
 
 async fn get(rig: &Rig, path: &str) -> (u16, Value) { call(rig, reqwest::Method::GET, path, OWNER).await }

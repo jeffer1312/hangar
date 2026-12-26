@@ -36,6 +36,7 @@ import { useConnect } from '../connect/connectStore';
 import { GuestsPage } from './GuestsPage';
 import { toast } from '../../ui/Toast';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 
 const casa: Server = { id: 'casa', label: 'fixture-casa', baseUrl: 'https://casa.test', token: 'owner-casa' };
 const pc2: Server = { id: 'pc2', label: 'fixture-pc2', baseUrl: 'https://pc2.test', token: 'owner-pc2' };
@@ -65,7 +66,7 @@ const click = async (label: string) => {
 async function type(label: string, value: string) {
   const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect(input, label).toBeTruthy();
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => setFieldValue(input, value));
 }
 const posted = (origin: string, path: string) => calls.filter((c) => c.origin === origin && c.method === 'POST' && c.path === path);
 

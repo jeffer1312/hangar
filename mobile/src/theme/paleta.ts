@@ -38,7 +38,7 @@ const NEUTRO: Record<Modo, (t: ThemeTokens) => ThemeTokens> = {
     fillSubtle: 'rgba(235,235,235,0.055)',
     text: { primary: '#d6d6d6', secondary: '#a0a0a0', muted: '#8a8a8a', inverse: '#171717' },
     bubbleUser: '#2b2b2b',
-    glass: { ...t.glass, panelRgb: [28, 28, 28], rgb: [38, 38, 38], solidRgb: [23, 23, 23] },
+    glass: { ...t.glass, panelRgb: [28, 28, 28], rgb: [38, 38, 38] },
   }),
   light: (t) => ({
     ...t,
@@ -48,7 +48,7 @@ const NEUTRO: Record<Modo, (t: ThemeTokens) => ThemeTokens> = {
     fillSubtle: 'rgba(43,43,43,0.055)',
     text: { primary: '#2b2b2b', secondary: '#5e5e5e', muted: '#6f6f6f', inverse: '#ffffff' },
     bubbleUser: '#e8e8e8',
-    glass: { ...t.glass, panelRgb: [255, 255, 255], rgb: [255, 255, 255], solidRgb: [255, 255, 255] },
+    glass: { ...t.glass, panelRgb: [255, 255, 255], rgb: [255, 255, 255] },
   }),
 };
 

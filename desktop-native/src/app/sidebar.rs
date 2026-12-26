@@ -619,11 +619,6 @@ impl<'a> ChipFilter<'a> {
     }
 }
 
-/// A linha fica com o chip (`ChipFilter::keeps`); sem chip, todas.
-pub(super) fn chip_keeps(chip: Option<&str>, server: &str, tag: Option<&str>) -> bool {
-    chip.is_none_or(|chip| ChipFilter::parse(chip).keeps(server, tag))
-}
-
 /// A etiqueta do grupo da linha, pelo modelo global; linha fora dele (máquina de convite) usa a própria.
 fn row_tag<'a>(looks: &'a super::grouping::Looks, server: &str, s: &'a SessionInfo) -> Option<&'a str> {
     looks.by.get(&Target::new(server, &s.name)).and_then(|l| l.tag.as_ref()?.label.as_deref())
@@ -2837,7 +2832,7 @@ impl Hangar {
 mod tests {
     // Sem glob: o `test` do gpui_kit, que o `super::*` traz, esconderia o `#[test]` da linguagem.
     use super::{BranchList, HashSet, SessionInfo, first_line, has_git, layout, machine_split, rail_label, row_server_visible, save_json};
-    use super::{HIDDEN_GROUP, MachineList, RAIL_KEY, chip_keeps, collapse_all_collapses, collapse_all_keys, group_tag_offered, sections, set_all_collapsed, tag_chips};
+    use super::{ChipFilter, HIDDEN_GROUP, MachineList, RAIL_KEY, collapse_all_collapses, collapse_all_keys, group_tag_offered, sections, set_all_collapsed, tag_chips};
 
     #[test]
     fn layout_moves_hidden_sessions_to_the_final_group_and_keeps_the_open_one_in_tabs() {
@@ -3307,13 +3302,13 @@ mod tests {
     }
 
     #[test]
-    fn a_chip_keeps_its_machine_or_its_tag_and_no_chip_keeps_everything() {
-        assert!(chip_keeps(None, "nb", None));
-        assert!(chip_keeps(Some("machine:nb"), "nb", None));
-        assert!(!chip_keeps(Some("machine:nb"), "dp", Some("nb")), "a etiqueta não se confunde com a máquina");
-        assert!(chip_keeps(Some("tag:tela"), "dp", Some(" Tela ")), "a etiqueta vale em qualquer máquina, sem diferenciar maiúscula");
-        assert!(!chip_keeps(Some("tag:tela"), "nb", Some("api")));
-        assert!(!chip_keeps(Some("tag:tela"), "nb", None));
+    fn a_chip_keeps_its_machine_or_its_tag() {
+        let keeps = |chip: &str, server: &str, tag: Option<&str>| ChipFilter::parse(chip).keeps(server, tag);
+        assert!(keeps("machine:nb", "nb", None));
+        assert!(!keeps("machine:nb", "dp", Some("nb")), "a etiqueta não se confunde com a máquina");
+        assert!(keeps("tag:tela", "dp", Some(" Tela ")), "a etiqueta vale em qualquer máquina, sem diferenciar maiúscula");
+        assert!(!keeps("tag:tela", "nb", Some("api")));
+        assert!(!keeps("tag:tela", "nb", None));
     }
 
     #[test]

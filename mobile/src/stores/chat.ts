@@ -106,7 +106,6 @@ export interface ChatState {
   // real chega ou quando a sessão sai de working.
   preview: string;
   previewMd: boolean;
-  previewFull: boolean;
   // Raciocínio em voo (SSE `pensamento`, Claude sem terminal) e a chamada cujo pedido ainda está
   // sendo escrito (SSE `ferramenta`). Quem os tira de cena é o bloco real do transcript; o "" do
   // servidor chega antes dele, então só agenda a saída.
@@ -213,7 +212,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     commandOutput: {},
     preview: '',
     previewMd: false,
-    previewFull: false,
     pensamento: '',
     ferramenta: null,
     turnSeen: null,
@@ -318,7 +316,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   const pluginToastsSeen = new Set<string>();
   // Um setState por token re-renderizava a conversa a cada caractere: o primeiro sai na hora, o resto
   // junta num quadro.
-  let previewQueued: { preview: string; previewMd: boolean; previewFull: boolean } | null = null;
+  let previewQueued: { preview: string; previewMd: boolean } | null = null;
   let previewFlushTimer: ReturnType<typeof setTimeout> | undefined;
   const PREVIEW_FRAME_MS = 50;
   function currentPreview(): string {
@@ -332,7 +330,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     useChatStore.setState(patch);
     previewFlushTimer = setTimeout(flushPreview, PREVIEW_FRAME_MS);
   }
-  function publishPreview(patch: { preview: string; previewMd: boolean; previewFull: boolean }): void {
+  function publishPreview(patch: { preview: string; previewMd: boolean }): void {
     previewQueued = patch;
     if (previewFlushTimer === undefined) flushPreview();
   }
@@ -348,7 +346,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     dropQueuedPreview();
     previewMd = false;
     previewFull = false;
-    useChatStore.setState({ preview: '', previewMd: false, previewFull: false });
+    useChatStore.setState({ preview: '', previewMd: false });
   }
   function dropPreviewSoon(): void {
     if (previewDropTimer !== undefined || !currentPreview()) return;
@@ -1007,7 +1005,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         cancelPreviewDrop();
         previewMd = !!ev.md;
         previewFull = !!ev.full;
-        publishPreview({ preview: t, previewMd: !!ev.md, previewFull: !!ev.full });
+        publishPreview({ preview: t, previewMd: !!ev.md });
       } catch {
         quadroFalhou('preview');
         // frame ilegível: mantém o último bom
@@ -1160,7 +1158,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         stats: null,
         preview: '',
         previewMd: false,
-        previewFull: false,
         askPayload: null,
         livePages: [],
         askOpen: false,
@@ -1349,7 +1346,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       stats: null,
       preview: '',
       previewMd: false,
-      previewFull: false,
       askPayload: null,
       livePages: [],
       askOpen: false,

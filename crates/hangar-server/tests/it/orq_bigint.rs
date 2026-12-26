@@ -395,7 +395,7 @@ async fn python_large_task_http_details_preserve_complete_numeric_payload() {
     use hangar_server::{
         accounts::environment::AccountEnvironment, config::Config, routes::AppState,
     };
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::sync::Arc;
     let tmp = tempfile::tempdir().unwrap();
     let config = Config::from_lookup(|key| match key {
         "HANGAR_SERVER_LISTEN" => Some("127.0.0.1:18765".into()),
@@ -405,13 +405,7 @@ async fn python_large_task_http_details_preserve_complete_numeric_payload() {
     })
     .unwrap();
     let mut state = AppState::new(config);
-    state.accounts.env = AccountEnvironment::from_map(BTreeMap::from([
-        ("HOME".into(), tmp.path().to_string_lossy().into_owned()),
-        (
-            "USERPROFILE".into(),
-            tmp.path().to_string_lossy().into_owned(),
-        ),
-    ]));
+    state.accounts.env = AccountEnvironment::for_home(tmp.path());
     let state = Arc::new(state);
     let dir = tmp.path().join(".hangar/orq/run");
     std::fs::create_dir_all(&dir).unwrap();

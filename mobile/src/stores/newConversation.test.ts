@@ -57,13 +57,6 @@ const serverA = { id: 'server-a', label: 'A', baseUrl: 'http://a', token: 'secre
 const serverB = { id: 'server-b', label: 'B', baseUrl: 'http://b', token: 'secret-b' };
 const input = { body: { cwd: '/repo/mobile', provider: 'codex' as const }, text: 'oi' };
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (cause: unknown) => void;
-  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-  return { promise, resolve, reject };
-}
-
 async function settle() {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 }
@@ -105,7 +98,7 @@ describe('newConversation', () => {
   });
 
   it('persiste body, destino, nome e texto antes do POST e nunca grava token', async () => {
-    const create = deferred<SessionInfo>();
+    const create = Promise.withResolvers<SessionInfo>();
     calls.create.mockReturnValue(create.promise);
     void beginAttempt('server-a', input);
     await settle();
@@ -152,7 +145,7 @@ describe('newConversation', () => {
   });
 
   it('dois toques e remontagem durante a criação disparam um único POST', async () => {
-    const create = deferred<SessionInfo>();
+    const create = Promise.withResolvers<SessionInfo>();
     calls.create.mockReturnValue(create.promise);
     const first = beginAttempt('server-a', input);
     const second = beginAttempt('server-a', { ...input, text: 'outro' });
@@ -282,7 +275,7 @@ describe('newConversation', () => {
   });
 
   it('nome explícito é gravado antes do POST e não ganha sufixo nem troca após conflito', async () => {
-    const create = deferred<SessionInfo>();
+    const create = Promise.withResolvers<SessionInfo>();
     calls.create.mockReturnValue(create.promise);
     calls.sessions.mockResolvedValue([{ name: 'meu-nome', state: 'idle' }]);
     void beginAttempt('server-a', { ...input, body: { ...input.body, name: ' meu-nome ' } });
@@ -372,7 +365,7 @@ describe('newConversation', () => {
   });
 
   it('destino fica congelado no servidor capturado; troca de máquina não recebe o resultado', async () => {
-    const create = deferred<SessionInfo>();
+    const create = Promise.withResolvers<SessionInfo>();
     calls.create.mockReturnValue(create.promise);
     void beginAttempt('server-a', input);
     await settle();
@@ -393,7 +386,7 @@ describe('newConversation', () => {
     discardAttempt('server-a', old.id);
     expect(memory.has('create.attempt.v1:server-a')).toBe(false);
 
-    const create = deferred<SessionInfo>();
+    const create = Promise.withResolvers<SessionInfo>();
     calls.create.mockReturnValue(create.promise);
     void beginAttempt('server-a', { ...input, text: 'nova' });
     await settle();
@@ -601,7 +594,7 @@ describe('primeiro input', () => {
   });
 
   it('persiste sessão antes do input; dois toques usam snapshot único e só ACK permite finalizar', async () => {
-    const ack = deferred<void>();
+    const ack = Promise.withResolvers<void>();
     calls.send.mockImplementation(() => {
       expect(stored()).toMatchObject({ phase: 'sending', sessionName: attempt()!.sessionName, text: 'oi' });
       expect(JSON.parse(memory.get(`draft.v1:server-a::${attempt()!.sessionName}`)!).submission)
@@ -759,7 +752,7 @@ describe('primeiro input', () => {
     const created = attempt()!;
     calls.send.mockRejectedValueOnce(new TypeError('offline'));
     await sendFirstInput('server-a', created.id);
-    const history = deferred<[]>();
+    const history = Promise.withResolvers<[]>();
     calls.history.mockReturnValueOnce(history.promise);
     const recovery = recoverAttempt('server-a');
     expect(abandonUnknownAttempt('server-a', created.id)).toBe(false);
@@ -847,7 +840,7 @@ describe('primeiro input', () => {
     await beginAttempt('server-a', input);
     const created = attempt()!;
     expect(readDraft('server-a', created.sessionName!)?.text).toBe('oi');
-    const ack = deferred<void>();
+    const ack = Promise.withResolvers<void>();
     calls.send.mockReturnValue(ack.promise);
     const sending = sendFirstInput('server-a', created.id);
     const current = readDraft('server-a', created.sessionName!)!;

@@ -562,9 +562,8 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
 - **Pele Terminal** (no nativo, **Aparência → Chamadas de ferramenta → Terminal**): fica parecida com o Claude Code. O texto do agente abre com uma bolinha e cada chamada
   com a bolinha do estado dela (cor de destaque rodando, verde concluída, vermelha com erro); edição
   aparece como **Update** e ferramenta de MCP como `servidor - ferramenta (MCP)`, e as chamadas dos
-  servidores criados por plugin ficam à vista, fora da dobra. Enquanto o modelo pensa, a linha
-  mostra o cérebro e **Pensando** com um brilho que percorre o texto (parado com movimento
-  reduzido); o raciocínio terminado também abre com o cérebro, em todas as peles.
+  servidores criados por plugin ficam à vista, fora da dobra. O raciocínio terminado
+  abre com o cérebro, em todas as peles.
 - **Página em tela cheia:** a página HTML que o agente mostra na conversa tem o botão de tela cheia
   (no app do celular, abre numa tela própria). O diálogo tem zoom de 50% a 200%
   pelos botões, **Ctrl+roda** ou **Ctrl+=/-/0** (no app, pinça); a página continua viva e

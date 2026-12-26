@@ -111,9 +111,7 @@ export function Lightbox({
   };
   // Trocar de mídia na galeria não herda o zoom da anterior; abrir ou fechar por qualquer caminho também não.
   // Antes da pintura: a mídia nova nunca aparece um quadro com o zoom da anterior.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(reset, [uri, visible]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => { natW.value = 0; natH.value = 0; }, [uri]);
 
   const handleClose = () => {

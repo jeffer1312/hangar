@@ -41,7 +41,7 @@ use tempfile::TempDir;
 use tokio::sync::{Mutex as AsyncMutex, RwLock};
 use zeroize::Zeroizing;
 
-use crate::fake::{OWNER, client, config};
+use crate::fake::{AliveLife, OfflineTs, OWNER, client, config, share_state};
 
 fn fixture_mcp_bin() -> PathBuf {
     let bin = Path::new(env!("CARGO_BIN_EXE_hangar-server"))
@@ -942,34 +942,12 @@ async fn admin_routes_and_callback_reject_strangers_guests_and_guest_port() {
     let (_, share_guest_token) = share_store
         .create_redeemed("s0", Some("k:L-s0".into()), hangar_server::share::store::Kind::Share)
         .unwrap();
-    struct AliveLife;
-    impl hangar_server::share::life::LifeProbe for AliveLife {
-        fn birth<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<u64>> { Box::pin(async { Some(1) }) }
-        fn has_session<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<bool>> { Box::pin(async { Some(true) }) }
-        fn sidecar(&self, name: &str) -> Option<(String, bool)> { Some((format!("L-{name}"), false)) }
-        fn sidecar_exists(&self, _name: &str) -> bool { false }
-    }
-    struct DummyTs;
-    impl hangar_server::share::tunnel::Tailscale for DummyTs {
-        fn run<'a>(&'a self, _args: &'a [&'a str]) -> BoxFuture<'a, Result<hangar_server::share::tunnel::Output, String>> {
-            Box::pin(async { Err("offline".into()) })
-        }
-        fn needs_operator(&self) -> bool { false }
-    }
-    let facts = Arc::new(hangar_server::share::life::LifeFacts::default());
-    facts.apply_transfer_snapshot(Default::default(), Default::default());
-    let share_state = Arc::new(hangar_server::share::ShareState { access_requests: Default::default(),
-        store: share_store,
-        pairs: hangar_server::share::pairs::PairStore::open(share_dir.path().join("pairs.json")),
-        lives: hangar_server::share::life::Lives::new(Arc::new(AliveLife), facts),
-        tailscale: Arc::new(DummyTs),
-        tunnel: Default::default(),
-        connect: None,
-    });
+    let share_pairs = hangar_server::share::pairs::PairStore::open(share_dir.path().join("pairs.json"));
+    let share = share_state(share_store, share_pairs, Arc::new(AliveLife), Arc::new(OfflineTs));
     let mut guest_cfg = config("127.0.0.1");
     guest_cfg.listen = addr;
     let (mut g_state, _) = build_isolated_state(&share_dir, guest_cfg, Arc::new(MemoryKeyStore::new()));
-    g_state.share = Some(share_state);
+    g_state.share = Some(share);
     let g_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let guest_addr = g_listener.local_addr().unwrap();
     let g_app = hangar_server::routes::guest_router(Arc::new(g_state))
@@ -1425,33 +1403,8 @@ async fn oauth_flow_uses_bound_local_port_handoff_browser_callback_test_and_expi
     let (_, guest_tok) = share_store
         .create_redeemed("s0", Some("k:L-s0".into()), hangar_server::share::store::Kind::Share)
         .unwrap();
-    struct AliveLife;
-    impl hangar_server::share::life::LifeProbe for AliveLife {
-        fn birth<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<u64>> { Box::pin(async { Some(1) }) }
-        fn has_session<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<bool>> { Box::pin(async { Some(true) }) }
-        fn sidecar(&self, name: &str) -> Option<(String, bool)> { Some((format!("L-{name}"), false)) }
-        fn sidecar_exists(&self, _name: &str) -> bool { false }
-    }
-    struct DummyTs;
-    impl hangar_server::share::tunnel::Tailscale for DummyTs {
-        fn run<'a>(&'a self, _args: &'a [&'a str]) -> BoxFuture<'a, Result<hangar_server::share::tunnel::Output, String>> {
-            Box::pin(async { Err("offline".into()) })
-        }
-        fn needs_operator(&self) -> bool { false }
-    }
-    let oauth_facts = Arc::new(hangar_server::share::life::LifeFacts::default());
-    oauth_facts.apply_transfer_snapshot(Default::default(), Default::default());
-    state.share = Some(Arc::new(hangar_server::share::ShareState { access_requests: Default::default(),
-        store: share_store,
-        pairs: hangar_server::share::pairs::PairStore::open(dir.path().join("pairs.json")),
-        lives: hangar_server::share::life::Lives::new(
-            Arc::new(AliveLife),
-            oauth_facts,
-        ),
-        tailscale: Arc::new(DummyTs),
-        tunnel: Default::default(),
-        connect: None,
-    }));
+    let share_pairs = hangar_server::share::pairs::PairStore::open(dir.path().join("pairs.json"));
+    state.share = Some(share_state(share_store, share_pairs, Arc::new(AliveLife), Arc::new(OfflineTs)));
 
     let (mut guest_state, _) = build_isolated_state(&dir, config("127.0.0.1"), Arc::new(MemoryKeyStore::new()));
     guest_state.share = state.share.clone();
@@ -1752,21 +1705,20 @@ async fn approvals_decisions_and_cancel_work_and_persist_allow_always() {
     let (st_t, _, _) = call_owner(srv.addr, Method::POST, "/api/integrations/fixture-app/test", None).await;
     assert_eq!(st_t, 200);
 
-    // 1. allow_once + interação obsoleta (409).
-    let w_once = srv
-        .state
-        .integrations
-        .approvals
-        .open_request(OpenApprovalRequest {
-            origin: "sessao-1".into(),
-            session_key: "sk-1".into(),
+    let open = |origin: &str, session_key: &str, preview: &str, reason: &str| {
+        srv.state.integrations.approvals.open_request(OpenApprovalRequest {
+            origin: origin.into(),
+            session_key: session_key.into(),
             integration_id: "fixture-app".into(),
             integration_name: "Fixture App".into(),
             tool: "write_action".into(),
-            arguments_preview: r#"{"payload":"a"}"#.into(),
-            reason: "Escrever teste".into(),
+            arguments_preview: preview.into(),
+            reason: reason.into(),
         })
-        .unwrap();
+    };
+
+    // 1. allow_once + interação obsoleta (409).
+    let w_once = open("sessao-1", "sk-1", r#"{"payload":"a"}"#, "Escrever teste").unwrap();
     let card_once = w_once.card().clone();
     let (st_stale, _, _) = call_owner(
         srv.addr,
@@ -1789,20 +1741,7 @@ async fn approvals_decisions_and_cancel_work_and_persist_allow_always() {
     assert_eq!(w_once.wait().await, ApprovalResolution::AllowOnce);
 
     // 2. allow_always persiste em allowed_tools e muda effective_access no GET /tools.
-    let w_always = srv
-        .state
-        .integrations
-        .approvals
-        .open_request(OpenApprovalRequest {
-            origin: "sessao-1".into(),
-            session_key: "sk-1".into(),
-            integration_id: "fixture-app".into(),
-            integration_name: "Fixture App".into(),
-            tool: "write_action".into(),
-            arguments_preview: "{}".into(),
-            reason: "Liberar sempre".into(),
-        })
-        .unwrap();
+    let w_always = open("sessao-1", "sk-1", "{}", "Liberar sempre").unwrap();
     let card_always = w_always.card().clone();
     let (st_always, _, _) = call_owner(
         srv.addr,
@@ -1826,20 +1765,7 @@ async fn approvals_decisions_and_cancel_work_and_persist_allow_always() {
     );
 
     // 3. deny gera cooldown na sessão.
-    let w_deny = srv
-        .state
-        .integrations
-        .approvals
-        .open_request(OpenApprovalRequest {
-            origin: "sessao-1".into(),
-            session_key: "sk-1".into(),
-            integration_id: "fixture-app".into(),
-            integration_name: "Fixture App".into(),
-            tool: "write_action".into(),
-            arguments_preview: "{}".into(),
-            reason: "Negar".into(),
-        })
-        .unwrap();
+    let w_deny = open("sessao-1", "sk-1", "{}", "Negar").unwrap();
     let card_deny = w_deny.card().clone();
     let (st_deny, _, _) = call_owner(
         srv.addr,
@@ -1851,32 +1777,11 @@ async fn approvals_decisions_and_cancel_work_and_persist_allow_always() {
     assert_eq!(st_deny, 200);
     assert_eq!(w_deny.wait().await, ApprovalResolution::Denied);
 
-    let cooldown_res = srv.state.integrations.approvals.open_request(OpenApprovalRequest {
-        origin: "sessao-1".into(),
-        session_key: "sk-1".into(),
-        integration_id: "fixture-app".into(),
-        integration_name: "Fixture App".into(),
-        tool: "write_action".into(),
-        arguments_preview: "{}".into(),
-        reason: "Repetir".into(),
-    });
+    let cooldown_res = open("sessao-1", "sk-1", "{}", "Repetir");
     assert!(matches!(cooldown_res, Err(hangar_integrations::ApprovalError::Cooldown)));
 
     // 4. DELETE cancela pedido e segundo DELETE dá 404.
-    let w_cancel = srv
-        .state
-        .integrations
-        .approvals
-        .open_request(OpenApprovalRequest {
-            origin: "sessao-2".into(),
-            session_key: "sk-2".into(),
-            integration_id: "fixture-app".into(),
-            integration_name: "Fixture App".into(),
-            tool: "write_action".into(),
-            arguments_preview: "{}".into(),
-            reason: "Cancelar".into(),
-        })
-        .unwrap();
+    let w_cancel = open("sessao-2", "sk-2", "{}", "Cancelar").unwrap();
     let cancel_id = w_cancel.card().id.clone();
     let (st_del, _, _) = call_owner(
         srv.addr,
@@ -1907,11 +1812,8 @@ async fn approvals_sse_publishes_to_owner_only_and_never_to_share_guest() {
     use hangar_server::list::facts::FactsClient;
     use hangar_server::list::mux::Mux;
     use hangar_server::list::procs::{ChildrenMap, ProcessView};
-    use hangar_server::share::ShareState;
-    use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
     use hangar_server::share::pairs::PairStore;
     use hangar_server::share::store::{Kind, ShareStore};
-    use hangar_server::share::tunnel::{Output, Tailscale};
 
     struct DummyProcs;
     impl ProcessView for DummyProcs {
@@ -1922,38 +1824,13 @@ async fn approvals_sse_publishes_to_owner_only_and_never_to_share_guest() {
         fn start_time(&self, _pid: i64) -> Option<f64> { None }
         fn fds(&self, _pid: i64) -> Vec<PathBuf> { Vec::new() }
     }
-    struct DummyLife;
-    impl LifeProbe for DummyLife {
-        fn birth<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<u64>> { Box::pin(async { Some(1) }) }
-        fn has_session<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<bool>> { Box::pin(async { Some(true) }) }
-        fn sidecar(&self, name: &str) -> Option<(String, bool)> { Some((format!("L-{name}"), false)) }
-        fn sidecar_exists(&self, _name: &str) -> bool { false }
-    }
-    struct DummyTs;
-    impl Tailscale for DummyTs {
-        fn run<'a>(&'a self, _args: &'a [&'a str]) -> BoxFuture<'a, Result<Output, String>> {
-            Box::pin(async { Err("offline".into()) })
-        }
-        fn needs_operator(&self) -> bool { false }
-    }
 
     tokio::time::timeout(Duration::from_secs(30), async {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let script = crate::list_support::sessions(root, 1);
     let home = root.join("home");
-    let dirs = parse_dirs(
-        &json!({
-            "home": home,
-            "claude": home.join(".claude"),
-            "codex_home": home.join(".codex"),
-            "pi_sessions": home.join(".pi/agent/sessions"),
-            "omp_config": home.join(".omp"),
-            "omp_agent": home.join(".omp/agent"),
-            "kimi_home": home.join(".kimi-code")
-        })
-        .to_string(),
-    );
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
 
     let owner_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let owner_addr = owner_listener.local_addr().unwrap();
@@ -1975,16 +1852,7 @@ async fn approvals_sse_publishes_to_owner_only_and_never_to_share_guest() {
     let (_, guest_token) = share_store
         .create_redeemed("s0", Some("k:L-s0".into()), Kind::Share)
         .unwrap();
-    let facts = Arc::new(LifeFacts::default());
-    facts.apply_transfer_snapshot(Default::default(), Default::default());
-    let share = Arc::new(ShareState { access_requests: Default::default(),
-        store: share_store,
-        pairs: PairStore::open(root.join("pairs.json")),
-        lives: Lives::new(Arc::new(DummyLife), facts),
-        tailscale: Arc::new(DummyTs),
-        tunnel: Default::default(),
-        connect: None,
-    });
+    let share = share_state(share_store, PairStore::open(root.join("pairs.json")), Arc::new(AliveLife), Arc::new(OfflineTs));
     list.set_shares(share.clone());
     state.list = list.clone();
     state.side.locate = Arc::new(hangar_server::locate::ListLocate { list });

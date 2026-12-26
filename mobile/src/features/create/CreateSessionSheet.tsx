@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback, useRef, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useCallback, useRef, type ComponentProps } from 'react';
 import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { AccessibilityInfo, ActivityIndicator, AppState, BackHandler, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
@@ -81,16 +81,14 @@ function PanelSelect({
   value,
   options,
   onChange,
-  placeholder,
 }: {
   value: string;
   options: { value: string; label: string; hint?: string }[];
   onChange: (v: string) => void;
-  placeholder?: string;
 }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<View>(null);
-  const label = options.find((o) => o.value === value)?.label ?? placeholder ?? '—';
+  const label = options.find((o) => o.value === value)?.label ?? '—';
   return <>
     <Pressable ref={anchor} onPress={() => setOpen(true)} style={styles.selectBtn} accessibilityRole="button" accessibilityLabel={label}>
       <Text style={styles.selectTxt} numberOfLines={1}>{label}</Text>

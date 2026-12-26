@@ -3335,9 +3335,8 @@ da TUI. A fronteira com o Python está em
 
 - **Adotar, não abrir.** A vigia (`Watcher` em `codex_terminal.rs`) adota pelo sidecar e pelo
   pane: endpoint de loopback, `app_pid`, chave e geração conferidos antes de conectar. Nada ali sobe
-  app-server; abrir sessão nova segue no lançador Python. A posse é anunciada na saúde
-  (`table::owned_modes` inclui Codex com terminal) e avisada ao hub (`codex_terminal_owned`), que
-  passa a servir o feed do runtime em vez do `Monitor`.
+  app-server; abrir sessão nova segue no lançador Python. A posse é avisada ao
+  hub (`codex_terminal_owned`), que passa a servir o feed do runtime em vez do `Monitor`.
 - **Primeiro envio sem rollout.** Thread recém-criada sem turno não tem rollout e o `thread/resume`
   responde `no rollout found for thread id`; o primeiro envio vai mesmo assim, depois de conferir
   conexão e identidade, e a assinatura é retomada com espera crescente. Thread inválida, processo

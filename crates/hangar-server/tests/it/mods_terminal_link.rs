@@ -13,7 +13,7 @@ use mods_support::pane::{Effect::*, FakePane, view};
 async fn the_link_takes_the_app_requests_to_the_click() {
     let mods = Mods::default();
     let pane = Arc::new(FakePane::new(&mods, "t", "tmux-01-tres-paineis-150"));
-    let link = TerminalLink::new("t".into(), 1, pane.clone(), mods.clone(), Limits::quick());
+    let link = TerminalLink::anchored("t".into(), 1, pane.clone(), mods.clone(), Limits::quick(), Default::default());
     mods.attach_terminal("t", "proc-t", 1, link.clone());
     mods.terminal_ui("t", view(&[("pm-mock-pm", "xx-00000", "pm-a", "xxxxx"), ("pm-mock-mr", "MR ●2", "mr-a", "xxxxx"),
         ("pm-mock-jenkins", "Jenkins", "jenkins-a", "xxxxx")]));
@@ -33,7 +33,7 @@ async fn the_link_takes_the_app_requests_to_the_click() {
 async fn a_request_without_time_does_nothing_in_the_mod() {
     let mods = Mods::default();
     let pane = Arc::new(FakePane::new(&mods, "t", "tmux-01-tres-paineis-150"));
-    let link = TerminalLink::new("t".into(), 1, pane.clone(), mods.clone(), Limits::quick());
+    let link = TerminalLink::anchored("t".into(), 1, pane.clone(), mods.clone(), Limits::quick(), Default::default());
     mods.attach_terminal("t", "proc-t", 1, link.clone());
     mods.terminal_ui("t", view(&[("pm-mock-pm", "xx-00000", "pm-a", "xxxxx"), ("pm-mock-mr", "MR ●2", "mr-a", "xxxxx")]));
     let result = link.call(ModsCall::Show { site: "pm-mock-mr".into() }, Instant::now() + Duration::from_millis(300)).await;
@@ -47,7 +47,7 @@ async fn a_request_without_time_does_nothing_in_the_mod() {
 async fn a_terminal_leaving_during_a_click_gets_the_floor_after_it() {
     let mods = Mods::default();
     let pane = Arc::new(FakePane::new(&mods, "t", "tmux-01-tres-paineis-150"));
-    let link = TerminalLink::new("t".into(), 1, pane.clone(), mods.clone(), Limits::quick());
+    let link = TerminalLink::anchored("t".into(), 1, pane.clone(), mods.clone(), Limits::quick(), Default::default());
     mods.attach_terminal("t", "proc-t", 1, link.clone());
     mods.terminal_ui("t", view(&[("pm-mock-pm", "xx-00000", "pm-a", "xxxxx"), ("pm-mock-mr", "MR ●2", "mr-a", "xxxxx"),
         ("pm-mock-jenkins", "Jenkins", "jenkins-a", "xxxxx")]));
@@ -73,9 +73,9 @@ async fn a_terminal_leaving_during_a_click_gets_the_floor_after_it() {
 async fn the_link_of_a_replaced_life_reads_nothing() {
     let mods = Mods::default();
     let pane = Arc::new(FakePane::new(&mods, "t", "tmux-02-apos-clicar-mr-150"));
-    let old = TerminalLink::new("t".into(), 1, pane.clone(), mods.clone(), Limits::quick());
+    let old = TerminalLink::anchored("t".into(), 1, pane.clone(), mods.clone(), Limits::quick(), Default::default());
     mods.attach_terminal("t", "proc-t", 1, old.clone());
-    let new = TerminalLink::new("t".into(), 2, pane.clone(), mods.clone(), Limits::quick());
+    let new = TerminalLink::anchored("t".into(), 2, pane.clone(), mods.clone(), Limits::quick(), Default::default());
     mods.attach_terminal("t", "proc-t", 2, new.clone());
     mods.terminal_ui("t", view(&[("pm-mock-pm", "xx-00000", "pm-a", "xxxxx"), ("pm-mock-mr", "MR ●2", "mr-a", "xxxxx"),
         ("pm-mock-jenkins", "Jenkins", "jenkins-a", "xxxxx")]));
@@ -166,7 +166,7 @@ while True:
             created: fields.next().unwrap().parse().unwrap(), mux_argv: vec!["tmux".into(), "-L".into(), label.clone()], windows: false, clipboard_lock_path: None };
         let driver = Arc::new(TerminalDriver::new(binding.clone(), Arc::new(Facts), Arc::new(ProcessIo::default()), InputLimits::default()));
         let mods = Mods::default();
-        let link = TerminalLink::new("test".into(), 1, Arc::new(DriverPane(driver)), mods.clone(), Limits::default());
+        let link = TerminalLink::anchored("test".into(), 1, Arc::new(DriverPane(driver)), mods.clone(), Limits::default(), Default::default());
         mods.attach_terminal("test", "proc-test", 1, link.clone());
         link.watch(&binding.mux_argv);
         let mut client = std::process::Command::new("python3").arg("-c").arg(CLIENT).arg(&label).spawn().unwrap();

@@ -1,7 +1,7 @@
 //! Servidor parado (spec, bloco "Servidor parado"; mock, estado "Servidor parado"). Com o servidor selecionado
 //! nesta máquina fora do ar, a página Status lê o serviço pelo `hangar-local-server` e oferece subir e consertar;
 //! servidor de outra máquina fora só ganha o aviso, sem Subir. Leitura e ações rodam fora da thread da janela.
-use hangar_local_server::{DEFAULT_PORT, Failure as LocalFailure, Listeners, LocalServer, LocalState, Os, PortHolder, Versions};
+use hangar_local_server::{Failure as LocalFailure, Listeners, LocalServer, LocalState, Os, PortHolder, Versions};
 
 use super::*;
 use super::super::device::DeviceReply;
@@ -75,7 +75,6 @@ pub(in crate::app) enum LocalReply {
 }
 
 struct Local {
-    port: u16,
     probe: Option<Probe>,
     tried: bool,
     /// Uma ação roda; o painel mostra a subida até a primeira leitura depois dela.
@@ -359,8 +358,7 @@ impl Hangar {
             (None, Some(_)) => self.device.status.down = None,
             (Some((key, _)), Some(open)) if open == key => return false,
             (Some((key, loopback)), _) => {
-                let port = url::Url::parse(&key).ok().and_then(|url| url.port_or_known_default()).unwrap_or(DEFAULT_PORT);
-                let local = loopback.then(|| Local { port, probe: None, tried: false, busy: false, error: None, generation: 0, task: None });
+                let local = loopback.then(|| Local { probe: None, tried: false, busy: false, error: None, generation: 0, task: None });
                 self.device.status.down = Some(Down { key, local, tick: None });
                 if loopback { self.local_run(None); }
             }
@@ -413,8 +411,6 @@ impl Hangar {
             }
             LocalReply::Probe(probe) => {
                 back = probe.state == LocalState::Running && local.probe.as_ref().is_none_or(|p| p.state != LocalState::Running);
-                // A do serviço, que o "Ver processos…" também lê.
-                local.port = probe.port;
                 local.probe = Some(*probe);
                 local.busy = false;
             }
@@ -477,7 +473,7 @@ impl Hangar {
     /// "Ver processos…": quem escuta na porta agora. O diálogo abre lendo; a leitura roda fora da thread da janela.
     fn show_listeners(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::WindowExt;
-        let Some(port) = self.local_mut().map(|local| local.port) else { return };
+        let Some(port) = self.local_probe().map(|probe| probe.port) else { return };
         let read: std::rc::Rc<std::cell::RefCell<Option<Listeners>>> = Default::default();
         match std::env::home_dir() {
             Some(home) => {

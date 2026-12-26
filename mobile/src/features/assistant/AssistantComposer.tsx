@@ -136,7 +136,7 @@ export function AssistantComposer({ server, sending, onSend }: {
       </ComposerBox>
     </ComposerDock>
     <DictationStyleMenu open={styleOpen} onClose={() => setStyleOpen(false)} server={server} />
-    <AttachSheet open={attachOpen} onClose={() => setAttachOpen(false)} onPick={pick} multiple onError={setAttachError}
+    <AttachSheet open={attachOpen} onClose={() => setAttachOpen(false)} onPick={pick} onError={setAttachError}
       onPaste={() => pasteClipboard((pasted) => setText((current) => current + pasted))}
       dictationStyle={{ label: styleLabel, onPress: () => setStyleOpen(true) }} />
   </>;

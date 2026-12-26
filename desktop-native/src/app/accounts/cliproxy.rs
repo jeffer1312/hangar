@@ -1,15 +1,13 @@
 //! Assistente do CLIProxyAPI: instalar (ou aproveitar o proxy que já existe), conectar a conta ChatGPT ou Claude pelo
 //! login do proxy e criar o modelo do Claude Code. Cada resposta traz o número da vez: a de outra vez não mexe nesta.
 use super::*;
-use super::keys::{engine_id, field, help, provider_badge, tone};
+use super::keys::{engine_id, field, help, logo_badge, tone};
 use crate::app::settings::Disclosure;
 use gpui_kit::component::{IndexPath, radio::Radio, select::{Select, SelectEvent, SelectState}, searchable_list::SearchableVec,
     stepper::{Stepper, StepperItem}, switch::Switch};
 
 mod relay;
 
-/// O endereço do catálogo: só dá a cor e as letras do selo.
-const BADGE_URL: &str = "http://127.0.0.1:8317";
 /// As quatro etapas do instalador, na ordem do `step` do servidor.
 const INSTALL_STEPS: [(&str, &str); 4] = [("download", "cliproxy_wizard_item_download"), ("config", "cliproxy_wizard_item_config"),
     ("service", "cliproxy_wizard_item_service"), ("start", "cliproxy_wizard_item_start")];
@@ -796,7 +794,7 @@ impl Hangar {
     pub(super) fn render_cliproxy_wizard(&self, cx: &mut Context<Self>) -> Option<Div> {
         let w = self.accounts.cliproxy.as_ref()?;
         let head = div().flex().items_start().gap(px(12.))
-            .child(provider_badge(BADGE_URL, "CLIProxyAPI", 40.))
+            .child(logo_badge("", "CLIProxyAPI", 40.))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(tr("cliproxy_wizard_title")))
                 .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("cliproxy_wizard_subtitle"))))

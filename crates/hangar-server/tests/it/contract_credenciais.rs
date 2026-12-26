@@ -8,7 +8,6 @@ mod contract_credenciais_cases;
 
 use axum::Router;
 use contract_credenciais_cases::{CASES, Case};
-use hangar_server::{auth::TrustedHosts, config::Config, routes::AppState};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
@@ -103,13 +102,7 @@ async fn run(case: &Case) -> Answer {
         executable(&bin.join("codex"), FAKE_CODEX);
     }
     let state = |listen| {
-        let mut state = AppState::new(Config {
-            listen,
-            internal_secret: "contract-internal".into(),
-            auth_token: "contract-only".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state(listen, "contract-internal", "contract-only");
         // Sem isto, a limpeza de worktrees do servidor lê as configurações do HOME real.
         state.origins_home = home.clone();
         state.accounts = hangar_server::accounts::AccountService::new(
@@ -216,13 +209,7 @@ async fn quota_routes_answer_from_cache_while_a_read_is_slow() {
         json!({"lenta":{"base_url":format!("http://{source_addr}/v1"),"api_key":"k","model":"m"}}).to_string()).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config {
-        listen: addr,
-        internal_secret: "contract-internal".into(),
-        auth_token: "contract-only".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(addr, "contract-internal", "contract-only");
     let home_text = home.to_string_lossy().into_owned();
     state.accounts = hangar_server::accounts::AccountService::new(
         hangar_server::accounts::environment::AccountEnvironment::from_map([

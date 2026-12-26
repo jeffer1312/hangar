@@ -22,33 +22,20 @@ async fn health_answers_without_token_and_with_cors() {
     assert_eq!(v["ok"], true);
     assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(v["protocol"], hangar_server::INTERNAL_PROTOCOL);
-    // A saúde anuncia também a posse dos provedores migrados, com e sem terminal.
-    assert_eq!(v["owns"], serde_json::json!([
-        {"provider": "claude", "headless": true}, {"provider": "claude", "headless": false},
-        {"provider": "codex", "headless": true}, {"provider": "codex", "headless": false},
-        {"provider": "pi", "headless": false}, {"provider": "omp", "headless": false},
-        {"provider": "kimi", "headless": false},
-        {"provider": "antigravity", "headless": true}, {"provider": "antigravity", "headless": false},
-        {"provider": "opencode", "headless": true}, {"provider": "opencode", "headless": false}]));
     assert!(v.get("terminal_address").is_none(), "{v}");
-    assert!(v["groups"].is_boolean(), "{v}");
 }
 
 #[tokio::test]
-async fn closed_stdin_stops_the_server() {
+async fn a_requested_stop_ends_the_server() {
     // Porta pública nova a cada tentativa: em paralelo, outro teste pode estar na porta da ponte do
     // plugin (127.0.0.1 na mesma porta), e aí o servidor sai com `AddrInUse` antes de atender.
     let mut started = None;
     for _ in 0..5 {
         let listener = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        // O duplex faz o papel de quem segura o cano: soltar a ponta de escrita pede a parada.
-        let (parent, child_stdin) = tokio::io::duplex(64);
-        let server = tokio::spawn(hangar_server::serve_until(
-            listener,
-            config("127.0.0.1"),
-            hangar_server::parent_gone(child_stdin),
-        ));
+        let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
+        let state = hangar_server::routes::AppState::new(config("127.0.0.1"));
+        let server = tokio::spawn(hangar_server::serve_until_with_state(listener, state, async { let _ = stopping.await; }));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let health = loop {
             if server.is_finished() {
@@ -63,7 +50,7 @@ async fn closed_stdin_stops_the_server() {
         match health {
             Some(r) => {
                 assert_eq!(r.status(), 200);
-                started = Some((addr, parent, server));
+                started = Some((addr, stop, server));
                 break;
             }
             None => {
@@ -72,12 +59,12 @@ async fn closed_stdin_stops_the_server() {
             }
         }
     }
-    let (addr, parent, server) = started.expect("nenhuma porta livre para a ponte");
+    let (addr, stop, server) = started.expect("nenhuma porta livre para a ponte");
     let plugin = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, addr.port()));
     assert_eq!(client().get(format!("http://{plugin}/api/sessions")).send().await.unwrap().status(), 404);
-    drop(parent);
+    stop.send(()).unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(5), server).await.expect("parou em 5 s");
-    assert!(ended.unwrap().is_ok(), "fim pelo cano é saída limpa");
+    assert!(ended.unwrap().is_ok(), "parada pedida é saída limpa");
     crate::assert_closed(addr, "a porta pública").await;
     crate::assert_closed(plugin, "a ponte do plugin").await;
 }

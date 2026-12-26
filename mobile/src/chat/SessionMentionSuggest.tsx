@@ -163,7 +163,7 @@ function ModelRow({ choice, onPick }: { choice: ModelMention; onPick?: (choice: 
       <Text style={[styles.modelAgent, { color: theme.tokens.text.primary }]} numberOfLines={1}>{agent}</Text>
       <Text style={[styles.modelAccount, { color: choice.auto ? theme.tokens.text.muted : theme.tokens.text.secondary }]} numberOfLines={1}>{account}</Text>
       {pct === null ? null : <>
-        <ContextRing pct={pct} size={14} showValue={false} tint={theme.tokens.accent.base} />
+        <ContextRing pct={pct} size={14} tint={theme.tokens.accent.base} />
         <Text style={[styles.modelPct, { color: theme.tokens.text.muted }]}>{`${pct}%`}</Text>
       </>}
     </Pressable>

@@ -95,57 +95,35 @@ async fn terminal_runtime_gateway_opens_without_cano_and_fences_generation() {
 
 /// Registro com um cano Claude falso que só aceita entradas; a política aponta para uma porta fechada.
 async fn opened(dir:&std::path::Path) -> (Arc<RuntimeRegistry>,serde_json::Value,tokio::task::JoinHandle<()>) {
-    use hangar_server::runtime::protocol::*;
-    use serde_json::json;
-    use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let cano = tokio::spawn(async move {
-        let (stream,_) = listener.accept().await.unwrap();
-        let mut reader = BufReader::new(stream);
-        let mut header = String::new(); reader.read_line(&mut header).await.unwrap();
-        let snapshot = json!({"type":"cano_snapshot","versao":2,"pid":42,"init":null,"aberto":false,
-            "pendentes":[],"ultimo_result":null,"rate_limit":null,"stderr_tail":[],"saiu":null,"inflight":{}});
-        reader.get_mut().write_all(format!("{snapshot}\n").as_bytes()).await.unwrap();
-        let mut raw = String::new();
-        while reader.read_line(&mut raw).await.unwrap_or(0) > 0 { raw.clear(); }
-    });
-    let registry = crate::runtime_open::with_hubs(RuntimeRegistry::new("instance-test".into()).with_processes(Arc::new(crate::runtime_open::RecipeProcesses("sid-1"))));
-    let target = RuntimeTarget { key:"key".into(),generation:1,name:"session".into(),provider:"claude".into(),
-        metadata:json!({"name":"session","headless":true,"session_id":"sid-1","initialized":true}),
-        binding:CanoBinding { pid:42,escuta:format!("tcp:{address}"),token:"secret-test".into(),versao:2 },
-        lease_path:dir.join("key.lock"),state_path:dir.join("key.queue-state.json"),projection_dir:dir.join("projection"),
-        transcript:dir.join("chat.jsonl"),created:0.0 };
-    let ready = registry.open(target).await.unwrap();
-    (registry,ready,cano)
+    opened_with(dir,"",tokio::sync::mpsc::unbounded_channel().0).await
 }
 
 /// O mesmo registro de `opened`, com o cano falso devolvendo cada linha que recebe.
 async fn opened_recording(dir:&std::path::Path) -> (Arc<RuntimeRegistry>,tokio::sync::mpsc::UnboundedReceiver<String>,tokio::task::JoinHandle<()>) {
-    use hangar_server::runtime::protocol::*;
-    use serde_json::json;
+    let (lines,received) = tokio::sync::mpsc::unbounded_channel();
+    let (registry,_,cano) = opened_with(dir,"",lines).await;
+    (registry,received,cano)
+}
+
+/// `extra` sai logo depois do retrato, na mesma escrita; `lines` recebe o que o ator manda.
+async fn opened_with(dir:&std::path::Path,extra:&str,lines:tokio::sync::mpsc::UnboundedSender<String>) -> (Arc<RuntimeRegistry>,serde_json::Value,tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let (lines,received) = tokio::sync::mpsc::unbounded_channel();
+    let snapshot = serde_json::json!({"type":"cano_snapshot","versao":2,"pid":42,"init":null,"aberto":false,
+        "pendentes":[],"ultimo_result":null,"rate_limit":null,"stderr_tail":[],"saiu":null,"inflight":{}});
+    let greeting = format!("{snapshot}\n{extra}");
     let cano = tokio::spawn(async move {
         let (stream,_) = listener.accept().await.unwrap();
         let mut reader = BufReader::new(stream);
         let mut header = String::new(); reader.read_line(&mut header).await.unwrap();
-        let snapshot = json!({"type":"cano_snapshot","versao":2,"pid":42,"init":null,"aberto":false,
-            "pendentes":[],"ultimo_result":null,"rate_limit":null,"stderr_tail":[],"saiu":null,"inflight":{}});
-        reader.get_mut().write_all(format!("{snapshot}\n").as_bytes()).await.unwrap();
+        reader.get_mut().write_all(greeting.as_bytes()).await.unwrap();
         let mut raw = String::new();
         while reader.read_line(&mut raw).await.unwrap_or(0) > 0 { let _ = lines.send(std::mem::take(&mut raw)); }
     });
-    let registry = crate::runtime_open::with_hubs(RuntimeRegistry::new("instance-test".into()).with_processes(Arc::new(crate::runtime_open::RecipeProcesses("sid-1"))));
-    let target = RuntimeTarget { key:"key".into(),generation:1,name:"session".into(),provider:"claude".into(),
-        metadata:json!({"name":"session","headless":true,"session_id":"sid-1","initialized":true}),
-        binding:CanoBinding { pid:42,escuta:format!("tcp:{address}"),token:"secret-test".into(),versao:2 },
-        lease_path:dir.join("key.lock"),state_path:dir.join("key.queue-state.json"),projection_dir:dir.join("projection"),
-        transcript:dir.join("chat.jsonl"),created:0.0 };
-    registry.open(target).await.unwrap();
-    (registry,received,cano)
+    let registry = crate::runtime_open::registry().await;
+    let ready = registry.open(crate::runtime_open::target(dir,format!("tcp:{address}"),true)).await.unwrap();
+    (registry,ready,cano)
 }
 
 /// A primeira linha recebida pelo cano que traz um dos textos, até o prazo.
@@ -241,30 +219,10 @@ async fn an_actor_that_ended_with_an_error_is_released_and_leaves_the_others_alo
 
 #[tokio::test]
 async fn one_bad_message_from_the_cli_does_not_end_the_actor() {
-    use hangar_server::runtime::protocol::*;
     use serde_json::json;
-    use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
     let dir = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let cano = tokio::spawn(async move {
-        let (stream,_) = listener.accept().await.unwrap();
-        let mut reader = BufReader::new(stream);
-        let mut header = String::new(); reader.read_line(&mut header).await.unwrap();
-        let snapshot = json!({"type":"cano_snapshot","versao":2,"pid":42,"init":null,"aberto":false,
-            "pendentes":[],"ultimo_result":null,"rate_limit":null,"stderr_tail":[],"saiu":null,"inflight":{}});
-        let bad = json!({"type":"cano_output","frame":json!({"type":"control_response","response":{"request_id":null}}).to_string()});
-        reader.get_mut().write_all(format!("{snapshot}\n{bad}\n").as_bytes()).await.unwrap();
-        let mut raw = String::new();
-        while reader.read_line(&mut raw).await.unwrap_or(0) > 0 { raw.clear(); }
-    });
-    let registry = crate::runtime_open::with_hubs(RuntimeRegistry::new("instance-test".into()).with_processes(Arc::new(crate::runtime_open::RecipeProcesses("sid-1"))));
-    let target = RuntimeTarget { key:"key".into(),generation:1,name:"session".into(),provider:"claude".into(),
-        metadata:json!({"name":"session","headless":true,"session_id":"sid-1","initialized":true}),
-        binding:CanoBinding { pid:42,escuta:format!("tcp:{address}"),token:"secret-test".into(),versao:2 },
-        lease_path:dir.path().join("key.lock"),state_path:dir.path().join("key.queue-state.json"),projection_dir:dir.path().join("projection"),
-        transcript:dir.path().join("chat.jsonl"),created:0.0 };
-    registry.open(target).await.unwrap();
+    let bad = json!({"type":"cano_output","frame":json!({"type":"control_response","response":{"request_id":null}}).to_string()});
+    let (registry,_,cano) = opened_with(dir.path(),&format!("{bad}\n"),tokio::sync::mpsc::unbounded_channel().0).await;
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(registry.snapshots().await.unwrap().len(),1,"o ator segue vivo depois da mensagem ruim");
     registry.close("key",1).await.unwrap();

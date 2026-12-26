@@ -37,13 +37,6 @@ falhou=0
 # 31/08/2026 — os padroes e a allowlist acompanham o texto novo.)
 allow=(
   '`- [ ] **Step N: …**`'                      # formato literal que o planprog.py casa por regex
-  '(the word is literal here)'                 # o mesmo formato, enunciado no plano
-  'Task with Steps on one side'                # descreve os DOIS formatos, superpowers x mattpocock
-  "it's a Step"                                # a definicao de "step" (camada de baixo)
-  'the word `Step` there is literal'           # a excecao declarada da barra de progresso
-  'the word `Step` by regex'                   # a mesma excecao, dita no roteador
-  'There is no "correction commit"'            # a frase que ANUNCIA que nao existe
-  'there is no "correction commit"'
   'Steps:'                                     # rotulo de campo do template da receita (revisor-receita.md)
 )
 
@@ -158,7 +151,7 @@ for f in "${arquivos[@]}"; do
   while IFS= read -r alvo; do
     [ -z "$alvo" ] && continue
     case "$alvo" in licoes.md|registro.md|regras.md) continue ;; esac
-    if [ ! -f "references/$alvo" ] && [ ! -f "$alvo" ] && [ ! -f "references/modelos/$alvo" ]; then
+    if [ ! -f "references/$alvo" ] && [ ! -f "$alvo" ]; then
       echo
       echo "✗ $f aponta para \`$alvo\`, que nao existe."
       falhou=1

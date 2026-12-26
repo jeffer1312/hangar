@@ -224,7 +224,7 @@ fn load(media: Media) -> Result<Loaded, MediaError> {
 
 /// Confere, abre e lê `path` fora do runtime async; só a transcrição (`transcription::routes::transcribe_here` no
 /// servidor) espera aqui. A foto vira bloco de imagem; o áudio, texto; com o tipo do arquivo que abriu.
-pub(crate) async fn reply<T, F>(dir: PathBuf, path: String, transcribe: T) -> Result<(MediaKind, CallToolResult), MediaError>
+pub(crate) async fn reply<T, F>(dir: PathBuf, path: String, transcribe: T) -> Result<CallToolResult, MediaError>
 where
     T: FnOnce(bytes::Bytes, String) -> F,
     F: Future<Output = Result<Transcription, TranscriptionError>>,
@@ -286,7 +286,7 @@ fn slack_error(error: SlackFileError) -> MediaError {
 /// O anexo `file_id` do Slack `config`, conferido e baixado como o arquivo do disco: a foto reduzida vira imagem, o áudio
 /// vai à transcrição.
 pub(crate) async fn slack_reply<T, F>(clients: &McpClientManager, config: &IntegrationConfig, file_id: &str, transcribe: T)
-    -> Result<(MediaKind, CallToolResult), MediaError>
+    -> Result<CallToolResult, MediaError>
 where
     T: FnOnce(bytes::Bytes, String) -> F,
     F: Future<Output = Result<Transcription, TranscriptionError>>,
@@ -314,7 +314,7 @@ where
 }
 
 /// A mídia lida vira resposta: a foto, bloco de imagem; o áudio, o texto da transcrição.
-async fn answer<T, F>(loaded: Loaded, transcribe: T) -> Result<(MediaKind, CallToolResult), MediaError>
+async fn answer<T, F>(loaded: Loaded, transcribe: T) -> Result<CallToolResult, MediaError>
 where
     T: FnOnce(bytes::Bytes, String) -> F,
     F: Future<Output = Result<Transcription, TranscriptionError>>,
@@ -322,7 +322,7 @@ where
     match loaded {
         Loaded::Image { data, mime } => {
             let data = base64::engine::general_purpose::STANDARD.encode(data);
-            Ok((MediaKind::Image, CallToolResult::success(vec![ContentBlock::image(data, mime)])))
+            Ok(CallToolResult::success(vec![ContentBlock::image(data, mime)]))
         }
         Loaded::Audio { data, name } => {
             let heard = transcribe(bytes::Bytes::from(data), name).await.map_err(|e| not_transcribed(e.code, e.detail))?;
@@ -330,7 +330,7 @@ where
             if heard.text.trim().is_empty() {
                 return Err(not_transcribed(EMPTY_TRANSCRIPT.into(), "a transcrição veio vazia".into()));
             }
-            Ok((MediaKind::Audio, dict(json!({"transcript": heard.text, "provider": heard.provider}))))
+            Ok(dict(json!({"transcript": heard.text, "provider": heard.provider})))
         }
     }
 }
@@ -450,13 +450,12 @@ mod tests {
         let (_home, dir) = folder();
         std::fs::write(dir.join("foto.png"), png()).unwrap();
         let called = AtomicBool::new(false);
-        let (kind, result) = reply(dir, "foto.png".into(), |_, _| {
+        let result = reply(dir, "foto.png".into(), |_, _| {
             called.store(true, Ordering::SeqCst);
             async { Err(TranscriptionError { status: 500, code: "x".into(), detail: "x".into() }) }
         })
         .await
         .unwrap();
-        assert_eq!(kind, MediaKind::Image);
         assert!(!called.load(Ordering::SeqCst));
         let ContentBlock::Image(image) = &result.content[0] else { panic!("esperava imagem: {:?}", result.content) };
         assert_eq!(image.mime_type, "image/png");
@@ -468,13 +467,12 @@ mod tests {
         let (_home, dir) = folder();
         std::fs::write(dir.join("voz.ogg"), b"OggS-audio").unwrap();
         let path = dir.join("voz.ogg").to_str().unwrap().to_owned();
-        let (kind, result) = reply(dir, path, |bytes, name| async move {
+        let result = reply(dir, path, |bytes, name| async move {
             assert_eq!((&bytes[..], name.as_str()), (&b"OggS-audio"[..], "voz.ogg"));
             Ok(Transcription { text: "baixa o preço para 90".into(), provider: "Whisper".into(), kind: "whisper", aviso: None })
         })
         .await
         .unwrap();
-        assert_eq!(kind, MediaKind::Audio);
         assert_eq!(result.structured_content, Some(json!({"transcript": "baixa o preço para 90", "provider": "Whisper"})));
     }
 
@@ -482,7 +480,7 @@ mod tests {
     async fn an_opus_voice_note_goes_to_the_transcription_named_ogg() {
         let (_home, dir) = folder();
         std::fs::write(dir.join("voz.OPUS"), b"OggS-audio").unwrap();
-        let (_, result) = reply(dir, "voz.OPUS".into(), |_, name| async move {
+        let result = reply(dir, "voz.OPUS".into(), |_, name| async move {
             assert_eq!(name, "voz.ogg");
             Ok(Transcription { text: "oi".into(), provider: "Whisper".into(), kind: "whisper", aviso: None })
         })
@@ -497,12 +495,12 @@ mod tests {
         let (_home, dir) = folder();
         std::fs::write(dir.join("voz.ogg"), b"OggS-audio").unwrap();
         std::os::unix::fs::symlink(dir.join("voz.ogg"), dir.join("foto.jpg")).unwrap();
-        let (kind, _) = reply(dir, "foto.jpg".into(), |_, _| async {
+        let result = reply(dir, "foto.jpg".into(), |_, _| async {
             Ok(Transcription { text: "oi".into(), provider: "Whisper".into(), kind: "whisper", aviso: None })
         })
         .await
         .unwrap();
-        assert_eq!(kind, MediaKind::Audio, "o áudio ouvido pelo apelido .jpg é o que apaga a falha");
+        assert_eq!(result.structured_content, Some(json!({"transcript": "oi", "provider": "Whisper"})), "o áudio ouvido pelo apelido .jpg é o que apaga a falha");
     }
 
     #[cfg(unix)]

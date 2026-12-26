@@ -1,5 +1,5 @@
 //! Contratos de convidados.
-use hangar_server::{auth::TrustedHosts, config::Config, routes::AppState};
+use hangar_server::routes::AppState;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -27,21 +27,7 @@ fn memory_rules_out_tokens_while_the_file_stays_the_same() {
 
 #[tokio::test]
 async fn login_guests_public_gate_denies_owner_routes_before_upstream() {
-    use hangar_server::login_guests::{Service, Settings};
-    let home = crate::physical_tempdir();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config { listen:address,
-        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
-        trusted:TrustedHosts::parse("127.0.0.1") });
-    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
-        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
-        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
-    service.store.create("Ana", home.path().to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
-    state.share = None;
-    state.login_guests = Arc::new(service);
-    let task=tokio::spawn(async move { axum::serve(listener,hangar_server::routes::router(Arc::new(state))
-        .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
+    let (address, task) = serve_ana(false).await;
     let client=reqwest::Client::new();
     for path in ["/api/config", "/api/peers", "/api/sessions/owner/share", "/api/push/vapid", "/api/push/settings", "/api/push/subscribe", "/api/push/mute", "/api/push/quiet-hours", "/api/push/expo/subscribe"] {
         let response=client.get(format!("http://{address}{path}")).bearer_auth("guest").send().await.unwrap();
@@ -60,21 +46,7 @@ async fn login_guests_public_gate_denies_owner_routes_before_upstream() {
 /// o porteiro do login não pode barrá-lo antes da rota.
 #[tokio::test]
 async fn login_guest_dictation_reaches_the_handler() {
-    use hangar_server::login_guests::{Service, Settings};
-    let home = crate::physical_tempdir();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config { listen:address,
-        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
-        trusted:TrustedHosts::parse("127.0.0.1") });
-    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
-        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
-        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
-    service.store.create("Ana", home.path().to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
-    state.share = None;
-    state.login_guests = Arc::new(service);
-    let task=tokio::spawn(async move { axum::serve(listener,hangar_server::routes::router(Arc::new(state))
-        .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
+    let (address, task) = serve_ana(false).await;
     let response=reqwest::Client::new().post(format!("http://{address}/api/dictation/transcribe")).bearer_auth("guest")
         .header("content-type","application/octet-stream").body(Vec::<u8>::new()).send().await.unwrap();
     let status=response.status().as_u16();
@@ -89,21 +61,7 @@ async fn login_guest_dictation_reaches_the_handler() {
 /// pelo porteiro do login (`login_guests/gate.rs` `check` → `deny`), que a remoção não pode perder.
 #[tokio::test]
 async fn login_guest_write_outside_its_reach_is_the_rust_403() {
-    use hangar_server::login_guests::{Service, Settings};
-    let home = crate::physical_tempdir();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config { listen:address,
-        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
-        trusted:TrustedHosts::parse("127.0.0.1") });
-    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
-        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
-        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
-    service.store.create("Ana", home.path().to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
-    state.share = None;
-    state.login_guests = Arc::new(service);
-    let task=tokio::spawn(async move { axum::serve(listener,hangar_server::routes::router(Arc::new(state))
-        .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
+    let (address, task) = serve_ana(false).await;
     let client=reqwest::Client::new();
     for route in ["keys", "term-input", "select", "select/submit", "answer", "interrupt", "steer", "model", "codex/mode", "question/skip", "codex/plan/implement"] {
         let response=client.post(format!("http://{address}/api/sessions/do-dono/{route}")).bearer_auth("guest")
@@ -122,21 +80,7 @@ async fn login_guest_write_outside_its_reach_is_the_rust_403() {
 /// W-09 do convidado com login: o porteiro dele não deixa o `whoami` passar (fora do alcance), antes da rota.
 #[tokio::test]
 async fn login_guest_whoami_is_the_rust_403() {
-    use hangar_server::login_guests::{Service, Settings};
-    let home = crate::physical_tempdir();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config { listen:address,
-        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
-        trusted:TrustedHosts::parse("127.0.0.1") });
-    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
-        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
-        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
-    service.store.create("Ana", home.path().to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
-    state.share = None;
-    state.login_guests = Arc::new(service);
-    let task=tokio::spawn(async move { axum::serve(listener,hangar_server::routes::router(Arc::new(state))
-        .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
+    let (address, task) = serve_ana(false).await;
     let response=reqwest::Client::new().get(format!("http://{address}/api/whoami")).bearer_auth("guest")
         .header("x-hangar-session","ana").send().await.unwrap();
     assert_eq!(response.status().as_u16(),403);
@@ -151,9 +95,7 @@ async fn serve_ana(sees_owner: bool) -> (std::net::SocketAddr, tokio::task::Join
     let home = crate::physical_tempdir();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config { listen:address,
-        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
-        trusted:TrustedHosts::parse("127.0.0.1") });
+    let mut state = crate::common::test_state(address, "fixture", "owner");
     let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
         runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
         secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
@@ -257,7 +199,7 @@ async fn login_guests_terminal_closes_after_login_revocation() {
     std::fs::write(home.join(".hangar/config/.env"),"CP_PUBLIC_URL=https://public.example:8443\nCP_TERM_ORIGINS=https://extra.example\n").unwrap();
     std::fs::write(home.join(".hangar/config/peers.json"),r#"{"peers":{"peer":{"base_url":"https://peer.example:8443","enabled":false}}}"#).unwrap();
     let mut state=AppState::new(crate::fake::config(""));
-    state.accounts=AccountService::new(AccountEnvironment::from_map([("HOME".into(),home.to_string_lossy().into_owned()),("USERPROFILE".into(),home.to_string_lossy().into_owned())].into()));
+    state.accounts=AccountService::new(AccountEnvironment::for_home(&home));
     state.term=Arc::new(Terms::new(TermConfig{program:program.clone().into_os_string(),..TermConfig::default()}));
     state.list=Arc::new(ListBridge::new(ListEnv{mux:Mux::with_program(&program,Duration::from_secs(5)),capture_program:program.into_os_string(),procs:Arc::new(hangar_server::list::procs::SystemProcs::default()),dirs:parse_dirs(&json!({"home":home,"claude":claude,"codex_home":home.join(".codex"),"pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),"omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")}).to_string())},FactsClient::new()));
     let service=Service::new(Settings{guests:claude.join("guests.json"),vault:home.join("vault.json"),runtime_config:claude.join("runtime-config.json"),sync_enabled:false,bootstrap:String::new(),secret:vec![1],secure:false,rate_max:10.into(),rate_window:300.into()});

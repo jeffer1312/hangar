@@ -3,10 +3,8 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use axum::{body::Body, extract::ConnectInfo, http::Request};
 use hangar_server::{
     accounts::{AccountService, environment::AccountEnvironment},
-    auth::TrustedHosts,
-    config::Config,
     dictation::catalog::Models,
-    routes::{AppState, router},
+    routes::router,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -50,10 +48,7 @@ async fn claude_creation_catalog_ignores_legacy_cache_and_refreshes_explicitly()
         "ts": 4102444800u64, "resp": {"models":[{"id":"stale-model"}]}
     }).to_string()).unwrap();
     let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let mut state = AppState::new(Config {
-        listen: address, internal_secret: "internal".into(),
-        auth_token: "owner".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(address, "internal", "owner");
     state.accounts = AccountService::new(scene.service.env.clone());
     let app = router(Arc::new(state));
     for (suffix, expected) in [("", "new-model"), ("", "new-model"), ("&refresh=1", "refreshed-model")] {

@@ -712,23 +712,20 @@ it('cache perdido medido sem tarifa mostra traço em vez de custo zero', async (
   expect(line?.textContent).not.toContain('US$');
 });
 
-it('áreas mostram o ranking do período sem montar lista diária ou mais 171', async () => {
+it('áreas mostram o ranking do período', async () => {
   useServers.setState({ servers: [a] });
   net.usage.mockImplementation((_server: Server, period: string, filters: UsoFiltros) => Promise.resolve({ ...usage(period, filters), by_area: [
     { ...zeroUso('back'), input: 153_583_509, cost: 91.96 },
     { ...zeroUso('front'), output: 43, cache_read: 7, cost: 2.5 },
-  ], by_area_dia: Array.from({ length: 191 }, (_, index) => ({ ...zeroUso(`2026-09-17|daily-area-${index}`), input: 10, cost: 1 })) }));
+  ] }));
   await render(CostsSpendTab);
   const areas = panel(m.uso_graf_areas())!;
-  expect(areas.textContent).not.toContain('2026-09-17');
-  expect(areas.textContent).not.toContain('daily-area-');
-  expect(areas.querySelector(`button[aria-label="${m.uso_mostrar_mais({ n: 171 })}"]`)).toBeNull();
   expect(areas.querySelector('[aria-label^="front. US$ 2,50. 50 "]')).toBeTruthy();
   expect(areas.querySelector('[aria-label^="back. US$ 91,96. "]')).toBeTruthy();
 });
 
 it('áreas sem tarifa mantêm traço e anunciam os tokens além do nome', async () => {
-  net.usage.mockImplementation((_server: Server, period: string, filters: UsoFiltros) => Promise.resolve({ ...usage(period, filters), by_area: [{ ...skill, key: 'front', cost: 0 }], by_area_dia: [{ ...skill, key: '2026-10-01|front', cost: 0 }] }));
+  net.usage.mockImplementation((_server: Server, period: string, filters: UsoFiltros) => Promise.resolve({ ...usage(period, filters), by_area: [{ ...skill, key: 'front', cost: 0 }] }));
   await render(CostsSpendTab);
   const areas = panel(m.uso_graf_areas())!;
   const area = areas.querySelector('[aria-label^="front."]');

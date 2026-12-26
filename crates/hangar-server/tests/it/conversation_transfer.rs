@@ -137,15 +137,7 @@ async fn transfer_route_publishes_imported_thread_and_restores_source_on_import_
                 .with_processes(Arc::new(hangar_server::list::procs::SystemProcs::default()))
         })
         .await;
-        registry.bind_watcher(Arc::new(
-            Watcher::new(WatchConfig {
-                home: fx.home.clone(),
-                queue_dir: fx.queue.clone(),
-                mux: Mux::with_program(&fx.tmux, Duration::from_secs(5)),
-                mux_program: fx.tmux.clone().into_os_string(),
-            })
-            .with_scope_probe(Vec::new),
-        ));
+        registry.bind_watcher(fx_watcher(&fx));
         if terminal {
             registry
                 .adopt_claude_terminal("s1")

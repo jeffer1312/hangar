@@ -1,21 +1,17 @@
 //! Túnel de porta (`GET /api/port-tunnel`) pelo listener de verdade: eco, recusas antes do aperto de
 //! mão, a porta do convidado sem túnel e o aparelho revogado que derruba o túnel aberto.
 use crate::connect_port::{free_port, wait_up};
-use crate::fake::{Fake, OWNER, client, config, spawn_fake, spawn_state_for};
+use crate::fake::{AliveLife, Fake, OWNER, client, config, share_state, spawn_fake, spawn_state_for};
 
-use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
 use hangar_server::connect::devices::Store;
 use hangar_server::routes::{AppState, guest_router};
-use hangar_server::share::ShareState;
 use hangar_server::share::gate::GuestConn;
-use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
 use hangar_server::share::pairs::PairStore;
 use hangar_server::share::store::{Kind, ShareStore};
 use hangar_server::share::tunnel::Real;
@@ -212,30 +208,12 @@ async fn device_token_opens_the_tunnel_and_revoking_it_closes_the_tunnel() {
     assert_eq!(next(&mut ws, Duration::from_secs(12)).await, None, "o túnel ficou aberto depois de revogado");
 }
 
-/// Toda sessão é viva, com a chave `L-<nome>`.
-struct Alive;
-
-impl LifeProbe for Alive {
-    fn birth<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<u64>> { Box::pin(async { None }) }
-    fn has_session<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<bool>> { Box::pin(async { Some(true) }) }
-    fn sidecar(&self, name: &str) -> Option<(String, bool)> { Some((format!("L-{name}"), false)) }
-    fn sidecar_exists(&self, _name: &str) -> bool { false }
-}
-
 /// A 8766 não tem a rota: o porteiro recusa o caminho fora do convite, e nada chega à porta.
 #[tokio::test]
 async fn guest_port_has_no_tunnel() {
     let dir = tempfile::tempdir().unwrap();
-    let facts = Arc::new(LifeFacts::default());
-    facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
-    let share = Arc::new(ShareState { access_requests: Default::default(),
-        store: ShareStore::open(dir.path().join("shares.json"), Arc::new(|| 100.0)),
-        pairs: PairStore::open(dir.path().join("external_pairs.json")),
-        lives: Lives::new(Arc::new(Alive), facts),
-        tailscale: Arc::new(Real),
-        tunnel: Default::default(),
-        connect: None,
-    });
+    let share = share_state(ShareStore::open(dir.path().join("shares.json"), Arc::new(|| 100.0)),
+        PairStore::open(dir.path().join("external_pairs.json")), Arc::new(AliveLife), Arc::new(Real));
     let invite = share.store.create_redeemed("s0", Some("k:L-s0".into()), Kind::Share).unwrap().1;
     let (python, _) = spawn_fake().await;
     let mut state = AppState::new(config("127.0.0.1"));

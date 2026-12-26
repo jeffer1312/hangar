@@ -168,16 +168,14 @@ async fn session_catalog(
     st: &Arc<AppState>,
     row: &SessionRow,
     pid: Option<u32>,
-) -> Result<(Value, PathBuf), ModelError> {
+) -> Result<Value, ModelError> {
     let config = config_dir(st, pid).await;
-    let c = config.clone();
     let jsonl = row.jsonl.clone().unwrap_or_default();
-    let value = tokio::task::spawn_blocking(move || pure::pi_catalog(&jsonl, &c))
+    tokio::task::spawn_blocking(move || pure::pi_catalog(&jsonl, &config))
         .await
         .ok()
         .flatten()
-        .ok_or_else(|| catalog_error(&row.provider))?;
-    Ok((value, config))
+        .ok_or_else(|| catalog_error(&row.provider))
 }
 async fn global_catalog(
     st: &Arc<AppState>,
@@ -358,7 +356,7 @@ async fn session(st: &Arc<AppState>, request: Request) -> Result<Value, ModelErr
         let (row, pid) = discovered(st, &name).await?;
         validate_kind(&row, provider)?;
         if provider == "pi" {
-            return Ok(pure::pi_response(&session_catalog(st, &row, pid).await?.0));
+            return Ok(pure::pi_response(&session_catalog(st, &row, pid).await?));
         }
         if provider == "antigravity" {
             if row.headless { return headless_agy(st, &name, None).await; }
@@ -427,7 +425,7 @@ async fn session(st: &Arc<AppState>, request: Request) -> Result<Value, ModelErr
    return driver::agy_switch(&io,id,timing).await;
   }
   if provider=="pi"{
-   let (catalog,_)=session_catalog(&st,&current,pid).await?;let mut commands=vec![];
+   let catalog=session_catalog(&st,&current,pid).await?;let mut commands=vec![];
    let model=body["model"].as_str().filter(|v|!v.is_empty());let selected=body["provider"].as_str().filter(|v|!v.is_empty());let effort=body["effort"].as_str().filter(|v|!v.is_empty());
    if let Some(model)=model{let provider=selected.ok_or_else(||ModelError::text(422,"provider obrigatorio junto com model"))?;pure::check_pi(&catalog,provider,model)?;commands.push(pure::model_command(provider,model)?);}
    if let Some(effort)=effort{commands.push(pure::think_command(effort)?);}

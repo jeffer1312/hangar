@@ -1,8 +1,9 @@
 use super::*;
-use std::{io::Read, sync::Mutex};
+use std::sync::Mutex;
 
 const STYLES: [&str; 3] = ["limpar", "prosa", "briefing"];
 /// Teto da configuração `dictation_max_minutes` (30 min): o WAV de teste não passa disso.
+#[cfg(test)]
 const PCM_LIMIT: usize = pcm_limit(30 * 60);
 const fn pcm_limit(seconds: u64) -> usize { 16_000 * 2 * seconds as usize }
 const SILENCE: Duration = Duration::from_secs(2);
@@ -150,7 +151,6 @@ struct Recorder {
     stream: Option<cpal::Stream>,
     failed: Arc<std::sync::atomic::AtomicBool>,
     pcm: Arc<Mutex<Vec<u8>>>,
-    playback: Option<Instant>,
     sampled: usize,
     last_signal: (f32, f32),
     last_pcm_at: Option<Instant>,
@@ -158,16 +158,8 @@ struct Recorder {
 
 impl Recorder {
     fn start(limit: usize) -> Result<Self, Failure> {
-        let mut recorder = Self { stream: None, failed: Default::default(), pcm: Default::default(), playback: None,
+        let mut recorder = Self { stream: None, failed: Default::default(), pcm: Default::default(),
             sampled: 0, last_signal: (0., 0.), last_pcm_at: None };
-        if let Some(path) = std::env::var_os("HANGAR_NATIVE_DICTATION_WAV") {
-            let mut bytes = Vec::new();
-            std::fs::File::open(path).and_then(|file| file.take((PCM_LIMIT + 4097) as u64).read_to_end(&mut bytes))
-                .map_err(|_| Failure::local("dictation_wav_error"))?;
-            *recorder.pcm.lock().unwrap() = wav_pcm(&bytes).ok_or_else(|| Failure::local("dictation_wav_error"))?.to_vec();
-            recorder.playback = Some(Instant::now());
-            return Ok(recorder);
-        }
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
         let device = cpal::default_host().default_input_device().ok_or_else(|| Failure::local("dictation_no_microphone"))?;
         let config = device.default_input_config().map_err(|error| {
@@ -219,7 +211,7 @@ impl Recorder {
 
     fn signal(&mut self) -> (f32, f32) {
         let bytes = self.pcm.lock().unwrap();
-        let end = self.playback.map(|start| (start.elapsed().as_millis() as usize * 32).min(bytes.len())).unwrap_or(bytes.len()) & !1;
+        let end = bytes.len() & !1;
         let start = self.sampled.min(end);
         self.sampled = end;
         // O sistema entrega blocos; um intervalo sem bloco ainda é áudio recente, mas uma captura travada não é fala eterna.
@@ -260,6 +252,7 @@ pub(super) fn wav(pcm: &[u8]) -> Vec<u8> {
     bytes
 }
 
+#[cfg(test)]
 fn wav_pcm(bytes: &[u8]) -> Option<&[u8]> {
     if bytes.len() > PCM_LIMIT + 4096 || bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" { return None; }
     let (mut offset, mut format, mut data) = (12usize, false, None);
@@ -1974,7 +1967,7 @@ mod tests {
         let mut pcm = vec![0; 3203];
         pcm[3201] = 128;
         let mut recorder = Recorder { stream: None, failed: Default::default(), pcm: std::sync::Arc::new(std::sync::Mutex::new(pcm)),
-            playback: None, sampled: 0, last_signal: (0., 0.), last_pcm_at: None };
+            sampled: 0, last_signal: (0., 0.), last_pcm_at: None };
         assert_eq!(recorder.signal().0, 1.);
         recorder.last_pcm_at = Some(Instant::now() - Duration::from_millis(200));
         assert_eq!(recorder.signal(), (0., 0.));
@@ -2005,7 +1998,7 @@ mod tests {
         let other = Some((1, "http://m/".to_owned(), "y".to_owned()));
         state.owner = origin.clone();
         state.target = Some(target("x", "k:1"));
-        state.recorder = Some(Recorder { stream: None, failed: Default::default(), pcm: Default::default(), playback: None,
+        state.recorder = Some(Recorder { stream: None, failed: Default::default(), pcm: Default::default(),
             sampled: 0, last_signal: (0., 0.), last_pcm_at: None });
         assert_eq!(state.on_leave(&origin, 1), OnLeave::Keep, "na própria sessão nada muda");
         assert_eq!(state.on_leave(&other, 1), OnLeave::Stop, "gravando: para e transcreve para a origem");
@@ -2170,7 +2163,7 @@ mod tests {
         let ok = state.saved_audio_target(true, Some(target("x", "k:1")), "ditado-3.wav");
         assert_eq!(ok.map(|t| t.key.name).as_deref(), Ok("x"));
         assert_eq!(state.saved_audio_target(true, None, "ditado-3.wav").err(), Some(tr("attach_audio_session_changed")));
-        state.recorder = Some(Recorder { stream: None, failed: Default::default(), pcm: Default::default(), playback: None,
+        state.recorder = Some(Recorder { stream: None, failed: Default::default(), pcm: Default::default(),
             sampled: 0, last_signal: (0., 0.), last_pcm_at: None });
         assert_eq!(state.saved_audio_target(true, Some(target("x", "k:1")), "ditado-3.wav").err(),
             Some(tr_shared("composer_aguarde_transcricao", &[])), "gravando: o ditado em curso não é trocado");

@@ -178,11 +178,8 @@ impl Asked {
 /// `wanted`, uma descoberta nova (como o `_cached_info_sync`).
 pub(crate) async fn providers(st: &AppState, wanted: &[String]) -> Result<BTreeMap<String, String>, Value> {
     let failed = |e: crate::list::bridge::ListError| list_unavailable(e.code);
-    // Pela ponte do Python, a descoberta local basta: o retrato pediria os fatos a ele.
-    let pick = |r: &hangar_api::session::SessionRow| (r.name.clone(), r.provider.clone());
-    let mut found: BTreeMap<String, String> = if super::bridge::current().is_some() {
-        st.list.discover(None).await.map_err(failed)?.iter().map(pick).collect()
-    } else { st.list.snapshot().await.map_err(failed)?.rows.iter().map(pick).collect() };
+    let mut found: BTreeMap<String, String> =
+        st.list.snapshot().await.map_err(failed)?.rows.iter().map(|r| (r.name.clone(), r.provider.clone())).collect();
     if wanted.iter().any(|n| !found.contains_key(n)) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         found.extend(st.list.discover(Some(now)).await.map_err(failed)?.iter().map(|r| (r.name.clone(), r.provider.clone())));
@@ -386,7 +383,7 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
 }
 
 /// A tarefa da filha já aberta: com a linha de filha na frente quando o provedor devolve a resposta sozinho,
-/// como na abertura (`session_open::prefix_child_line`); sem ela, como recado do pai.
+/// como na abertura (`session_open::prefix_child_line_for`); sem ela, como recado do pai.
 async fn deliver_linked_task(st: &AppState, parent: &str, children: &[String], harness: &BTreeMap<String, String>, prompt: &str) -> Vec<Value> {
     let mut failed = Vec::new();
     let verified = crate::coordination_beta::enabled(st);

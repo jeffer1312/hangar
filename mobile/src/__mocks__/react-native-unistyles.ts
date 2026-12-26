@@ -11,8 +11,6 @@ const mockTheme: any = {
     glass: {
       rgb: [38, 36, 44],
       panelRgb: [26, 24, 29],
-      solidRgb: [24, 23, 28],
-      bgAlpha: 0.46,
       solidAlpha: 0.94,
       panelAlpha: 0.86,
       modalAlpha: 0.93,

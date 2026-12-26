@@ -34,11 +34,7 @@ impl Drop for AbortOnDrop {
 impl TerminalLink {
     /// `life` é a vida com que a sessão é ligada (`Mods::attach_terminal`): o clique, a leitura do painel na
     /// frente e o vigia só leem e escrevem o registro dessa vida.
-    pub fn new(name: String, life: u64, pane: Arc<dyn Pane>, mods: Mods, limits: Limits) -> Arc<Self> {
-        Self::anchored(name, life, pane, mods, limits, ModsAnchor::default())
-    }
-
-    /// `new` com a âncora do executor do terminal (`TerminalHandle::anchor`), que o elo mantém em dia.
+    /// `anchor` é a âncora do executor do terminal (`TerminalHandle::anchor`), que o elo mantém em dia.
     pub fn anchored(name: String, life: u64, pane: Arc<dyn Pane>, mods: Mods, limits: Limits, anchor: ModsAnchor) -> Arc<Self> {
         Arc::new(Self { parts: Parts { name, pane, mods, limits, busy: Arc::default(), life, clicked: Arc::default() }, watch: Mutex::new(None), anchor })
     }

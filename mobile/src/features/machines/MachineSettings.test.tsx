@@ -44,6 +44,7 @@ import MachineRoute from '../../../app/config/maquina';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 
 const machine = { id: 'own-a', label: 'fixture-name', baseUrl: 'http://10.0.0.2:8765', token: 'secret-a' };
 const config = { campos: { term_origins: { valor: 'http://old.test', origem: 'app', definido: true } }, somente_leitura: { lan_bind_ip: '0.0.0.0', port: 8765, public_url: 'https://public.test' } };
@@ -64,10 +65,7 @@ async function click(label: string) {
 async function type(label: string, value: string) {
   const input = container.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect(input, label).toBeTruthy();
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  await act(async () => setFieldValue(input, value));
 }
 const calls = (path: string) => mocks.fetch.mock.calls.filter(([url]) => String(url).includes(path));
 

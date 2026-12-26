@@ -1,6 +1,5 @@
 //! A borda HTTP pública da leitura em voz alta.
 use std::{
-    collections::BTreeMap,
     net::SocketAddr,
     sync::Arc,
     time::{Duration, UNIX_EPOCH},
@@ -8,8 +7,6 @@ use std::{
 
 use hangar_server::{
     accounts::{AccountService, environment::AccountEnvironment},
-    auth::TrustedHosts,
-    config::Config,
     list::{
         bridge::{ListBridge, ListEnv, parse_dirs},
         facts::FactsClient,
@@ -70,18 +67,9 @@ impl Server {
         std::fs::write(&mux, "@echo off\r\nexit /b 0\r\n").unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: address,
-            internal_secret: "fixture-private".into(),
-            auth_token: "fixture-owner".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state(address, "fixture-private", "fixture-owner");
         state.hangar_dir = home.join(".hangar");
-        state.accounts = AccountService::new(AccountEnvironment::from_map(BTreeMap::from([
-            ("HOME".into(), home.to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-        ])));
+        state.accounts = AccountService::new(AccountEnvironment::for_home(&home));
         state.list = Arc::new(ListBridge::new(ListEnv { mux:Mux::with_program(&mux,Duration::from_secs(2)), capture_program:mux.into_os_string(),
             procs:Arc::new(SystemProcs::default()), dirs:parse_dirs(&json!({"home":home,"claude":claude,"codex_home":home.join(".codex"),
                 "pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),"omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")}).to_string()) },

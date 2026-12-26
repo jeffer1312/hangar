@@ -537,8 +537,7 @@ pub(crate) fn test_state(home: &std::path::Path, consent: bool) -> Arc<AppState>
 
 #[cfg(test)]
 fn test_app_state(home: &std::path::Path, consent: bool) -> AppState {
-    let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
-        auth_token: "owner".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
+    let mut st = AppState::new(crate::config::test_config("s", "owner"));
     st.telemetry = Some(test_telemetry(home, consent));
     st
 }

@@ -71,12 +71,6 @@ describe('runDictation', () => {
 });
 
 describe('runDictation com pedaços', () => {
-  const deferred = <T,>() => {
-    let resolve!: (v: T) => void;
-    let reject!: (e: Error) => void;
-    const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-    return { promise, resolve, reject };
-  };
   const pieces = (text: Promise<Omit<PiecesText, 'count'>>) => {
     const result = text.then((r) => ({ count: 1, ...r }));
     result.catch(() => {});
@@ -95,14 +89,14 @@ describe('runDictation com pedaços', () => {
   const localCopy = 'file:///doc/draft-attachments/1-1.m4a';
 
   it('organiza o cru juntado uma vez, sem esperar a subida; o caminho do áudio entra depois do texto', async () => {
-    const upload = deferred<{ path: string }>();
+    const upload = Promise.withResolvers<{ path: string }>();
     core.upload.mockReturnValueOnce(upload.promise);
     core.relimpar.mockResolvedValueOnce({ text: ' Ela trava. Não sei. ', aviso: 'organização parcial', estilo_aplicado: 'prosa' });
     draft();
     const v = voice({ estilo: 'prosa' });
     writeDictation('s1', 'sess', v);
     const out = await runDictation(server, 's1', 'sess', v,
-      { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ela trava. Não sei', aviso: 'reserva usada', provider: 'Groq' })) },
+      { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ela trava. Não sei', aviso: 'reserva usada' })) },
       { isActive: () => true });
     expect(core.relimpar).toHaveBeenCalledExactlyOnceWith('ela trava. Não sei', 'prosa', server, { session: 'sess' });
     expect(core.transcribe).not.toHaveBeenCalled();
@@ -118,7 +112,7 @@ describe('runDictation com pedaços', () => {
   });
 
   it('subida que termina depois de o envio sair: o áudio não entra no rascunho vazio, a cópia sai e fica registrado', async () => {
-    const upload = deferred<{ path: string }>();
+    const upload = Promise.withResolvers<{ path: string }>();
     core.upload.mockReturnValueOnce(upload.promise);
     core.relimpar.mockResolvedValueOnce({ text: 'ok', aviso: null, estilo_aplicado: 'prosa' });
     draft();
@@ -167,7 +161,7 @@ describe('runDictation com pedaços', () => {
   });
 
   it('ditado que fica para recuperar recebe o caminho guardado quando a subida termina', async () => {
-    const upload = deferred<{ path: string }>();
+    const upload = Promise.withResolvers<{ path: string }>();
     core.upload.mockReturnValueOnce(upload.promise);
     core.relimpar.mockResolvedValueOnce({ text: 'ok', aviso: null, estilo_aplicado: 'limpar' });
     const v = voice({ estilo: 'limpar' });

@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-/* Variantes e animações dos componentes do shadcn (shadcn/dist/tailwind.css), copiadas para não instalar o CLI. */
+/* Variantes data-* do shadcn (shadcn/dist/tailwind.css), copiadas para não instalar o CLI: só as que as telas usam.
+   Outra que faltar cai na variante nativa do Tailwind, que não casa com o data-state do radix. */
 @import "./styles/shadcn.css";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
@@ -14,13 +15,11 @@
   --background: #121013;
   --foreground: #ece6e8;
   --card: #1a171c;
-  --card-foreground: #ece6e8;
   --popover: #221e24;
   --popover-foreground: #ece6e8;
   --primary: #7c87e8;
   --primary-foreground: #0c0a11;
   --secondary: #262127;
-  --secondary-foreground: #ece6e8;
   --muted: #221e24;
   --muted-foreground: #a9a0a4;
   --faint: #857c81;
@@ -35,11 +34,6 @@
   --ring: #7c87e8;
   --grid: rgba(255, 248, 244, 0.06);
   --radius: 0.75rem;
-  --chart-1: #d97757;
-  --chart-2: #8b5cf6;
-  --chart-3: #10a37f;
-  --chart-4: #4f8fe0;
-  --chart-5: #c08a1c;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --sl: env(safe-area-inset-left, 0px);
   --sr: env(safe-area-inset-right, 0px);
@@ -54,13 +48,11 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-faint: var(--faint);
@@ -73,12 +65,6 @@
   --color-border-strong: var(--border-strong);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --color-grid: var(--grid);
-  --color-chart-1: var(--chart-1);
-  --color-chart-2: var(--chart-2);
-  --color-chart-3: var(--chart-3);
-  --color-chart-4: var(--chart-4);
-  --color-chart-5: var(--chart-5);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);

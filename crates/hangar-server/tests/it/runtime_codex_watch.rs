@@ -66,6 +66,14 @@ impl Fixture {
     fn queue_json(&self,key:&str) -> Value { serde_json::to_value(hangar_server::runtime::queue::load_state(&self.queue_state(key)).unwrap().unwrap()).unwrap() }
     fn queue_exists(&self,key:&str) -> bool { hangar_server::runtime::queue::try_state_exists(&self.queue_state(key)).unwrap() }
     fn queue_state(&self,key:&str) -> PathBuf { self.queue.join("runtime").join(format!("{key}.json")) }
+    /// Fila da chave deixada por outra vida, de geração e `codex_life` dados.
+    fn old_queue(&self,key:&str,name:&str,generation:u64,life:Value) {
+        let path = self.queue_state(key);
+        let _lease = hangar_server::runtime::queue::acquire_lease(&path.with_extension("lock")).unwrap();
+        let mut store = hangar_server::runtime::queue::Store::open(&path,&self.queue,
+            hangar_server::runtime::queue::State::new(key,generation,name,Vec::new())).unwrap();
+        store.exec(generation,"life",CLOCK,Action::AdvanceLifecycle { generation,state:json!({"codex_life":life,"name":name}) }).unwrap();
+    }
     pub(crate) fn meta(&self,name:&str,endpoint:&str,app_pid:Option<u32>,tui:&Child) -> Value {
         json!({"name":name,"provider":"codex","thread_id":"thread-1","rollout_path":null,"cwd":self.root,"model":null,"effort":null,
             "endpoint":endpoint,"app_pid":app_pid,"tui_pid":tui.id(),"codex_home":self.root.join("codex-home")})
@@ -293,7 +301,7 @@ async fn text_to_a_codex_terminal_still_opening_waits_in_the_rust_queue() {
     let registry = registry().await;
     let watcher = fx.watcher();
     registry.bind_watcher(watcher.clone());
-    let (_,server) = serve_owner(registry.clone()).await;
+    let server = serve_owner(registry.clone()).await;
     // Teto abaixo dos 120 s que a abertura da TUI pode levar.
     let (status,body) = tokio::time::timeout(Duration::from_secs(60),
         post_owner(server,"cx-new","input",r#"{"text":"oi antes da TUI","steer":true}"#)).await.expect("responde sem esperar a TUI");
@@ -320,7 +328,7 @@ async fn text_to_a_launching_codex_terminal_waits_in_the_rust_queue() {
     fx.put_sidecar("cx-l",json!({"name":"cx-l","provider":"codex","launching":true,"key":"k-l","cwd":fx.root}));
     let registry = registry().await;
     registry.bind_watcher(fx.watcher());
-    let (_,server) = serve_owner(registry).await;
+    let server = serve_owner(registry).await;
     let (status,body) = post_owner(server,"cx-l","input",r#"{"text":"durante a importação"}"#).await;
     assert_eq!((status,body["delivered"].clone()),(200,json!(false)),"{body}");
     assert!(queued(&fx,"k-l","durante a importação"),"{}",fx.queue_json("k-l"));
@@ -335,7 +343,7 @@ async fn a_codex_terminal_still_opening_refuses_what_is_not_text_and_reports_a_s
     fx.pane_key("k-new");
     let registry = registry().await;
     registry.bind_watcher(fx.watcher());
-    let (_,server) = serve_owner(registry).await;
+    let server = serve_owner(registry).await;
     for (route,body) in [("interrupt","{}"),("input",r#"{"text":"/compact"}"#)] {
         let (status,reply) = post_owner(server,"cx-new",route,body).await;
         assert_eq!((status,reply["detail"]["code"].as_str()),(409,Some("codex_terminal_starting")),"{route}: {reply}");
@@ -352,19 +360,10 @@ async fn text_to_an_opening_codex_whose_queue_belongs_to_an_old_life_is_a_coded_
     let fx = fixture();
     fx.panes_born(&[("cx-new","%7",now_s())]);
     fx.pane_key("k-old");
-    {
-        let path = fx.queue_state("k-old");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let lease = hangar_server::runtime::queue::acquire_lease(&path.with_extension("lock")).unwrap();
-        let mut store = hangar_server::runtime::queue::Store::open(&path,&fx.queue,
-            hangar_server::runtime::queue::State::new("k-old",3,"cx-new",Vec::new())).unwrap();
-        store.exec(3,"life",CLOCK,Action::AdvanceLifecycle { generation:3,
-            state:json!({"codex_life":{"created":1,"tui_pid":1,"endpoint":"ws://127.0.0.1:1","app_pid":1},"name":"cx-new"}) }).unwrap();
-        drop(lease);
-    }
+    fx.old_queue("k-old","cx-new",3,json!({"created":1,"tui_pid":1,"endpoint":"ws://127.0.0.1:1","app_pid":1}));
     let registry = registry().await;
     registry.bind_watcher(fx.watcher());
-    let (_,server) = serve_owner(registry).await;
+    let server = serve_owner(registry).await;
     let answered = tokio::time::timeout(Duration::from_secs(10),post_owner(server,"cx-new","input",r#"{"text":"oi"}"#)).await
         .expect("responde sem laço");
     assert_eq!((answered.0,answered.1["detail"]["code"].as_str()),(503,Some("codex_terminal_adopted_meanwhile")),"{}",answered.1);
@@ -409,7 +408,7 @@ async fn limits_of_a_rust_codex_that_cannot_open_answers_its_code() {
     registry.bind_watcher(fx.watcher());
     // Sem terminal parado e sem `cwd`: o Rust é o dono e não consegue abrir.
     fx.put_sidecar("cx-h",json!({"name":"cx-h","provider":"codex","headless":true,"key":"k-h","thread_id":"t"}));
-    let (_,server) = serve_owner(registry).await;
+    let server = serve_owner(registry).await;
     let response = crate::fake::client().get(format!("http://{server}/api/sessions/cx-h/limits"))
         .header("authorization",format!("Bearer {}",crate::fake::OWNER)).send().await.unwrap();
     assert_eq!(response.status().as_u16(),503);
@@ -668,15 +667,7 @@ async fn another_tui_with_an_inherited_key_gets_a_fresh_queue() {
     let server = fake_app_server(true).await;
     let (mut app,mut tui) = (app_server_process(&server.endpoint),tui());
     // Fila de outra vida de mesmo nome e mesma chave (o `sessions.save` conserva a chave).
-    {
-        let path = fx.queue_state("old-key");
-        let lease = hangar_server::runtime::queue::acquire_lease(&path.with_extension("lock")).unwrap();
-        let mut store = hangar_server::runtime::queue::Store::open(&path,&fx.queue,
-            hangar_server::runtime::queue::State::new("old-key",3,"cx-proof",Vec::new())).unwrap();
-        store.exec(3,"life",CLOCK,Action::AdvanceLifecycle { generation:3,
-            state:json!({"codex_life":{"created":1,"tui_pid":1,"endpoint":"ws://127.0.0.1:1","app_pid":1},"name":"cx-proof"}) }).unwrap();
-        drop(lease);
-    }
+    fx.old_queue("old-key","cx-proof",3,json!({"created":1,"tui_pid":1,"endpoint":"ws://127.0.0.1:1","app_pid":1}));
     let mut meta = fx.meta("cx-proof",&server.endpoint,Some(app.id()),&tui);
     meta["key"] = json!("old-key");
     fx.put_sidecar("cx-proof",meta);
@@ -859,13 +850,7 @@ async fn a_failure_after_the_kill_puts_the_terminal_mode_back_and_leaves_no_head
     // Lançador presente (a volta existe antes do kill) e um `codex` que não sobe: o sem terminal falha.
     crate::write_executable(&bin.join("hangar-server"),"#!/bin/sh\nexit 0\n");
     crate::write_executable(&bin.join("codex"),"#!/bin/sh\nexit 1\n");
-    // tmux falso que derruba os processos do pane no kill-session (o SIGHUP de verdade) e não cria sessão.
-    let tmux = fx.root.join("tmux-relaunch");
-    let p = fx.panes.display();
-    crate::write_executable(&tmux,format!("#!/bin/sh\nP='{p}'\ncase \"$1\" in\n  list-panes) cat \"$P\";;\n  \
-        has-session) n=\"${{3#=}}\"; grep -q \"^$n\t\" \"$P\";;\n  \
-        kill-session) n=\"${{3#=}}\"; for p in $(cat \"$P.pids\"); do pkill -P $p; kill $p; done 2>/dev/null; grep -v \"^$n\t\" \"$P\" > \"$P.new\"; mv \"$P.new\" \"$P\";;\n  \
-        display-message) printf 'cx-proof\t%%7\t1700000000\\n';;\n  *) exit 1;;\nesac\n"));
+    let tmux = relaunch_tmux(&fx);
     let watcher = Arc::new(Watcher::new(WatchConfig { home:fx.home.clone(),queue_dir:fx.queue.clone(),
         mux:Mux::with_program(&tmux,Duration::from_secs(5)),mux_program:tmux.clone().into_os_string() }));
     registry.bind_watcher(watcher.clone());
@@ -1044,17 +1029,46 @@ async fn to_headless_brings_up_the_headless_with_the_read_mode_restores_plan_and
     reaper.join().unwrap();
 }
 
+/// `cx-h` sem terminal e parado, com a chave dada e o `codex` falso no PATH. Devolve o log dos métodos dele.
+fn park_headless(fx:&Fixture,key:&str) -> PathBuf {
+    let log = fx.root.join("codex-methods.jsonl");
+    fake_headless_codex(&fx.root.join("bin"),&log);
+    let rollout = fx.root.join("rollout.jsonl");
+    std::fs::write(&rollout,"{}\n").unwrap();
+    fx.put_sidecar("cx-h",json!({"name":"cx-h","provider":"codex","headless":true,"key":key,"thread_id":"thread-1",
+        "rollout_path":rollout,"cwd":fx.root,"codex_home":fx.home.join(".codex"),"permission_mode":"Full Access","model":"gpt-test"}));
+    log
+}
+
+/// O `cx-h` de `park_headless` aberto aqui; devolve também o pid do cano.
+async fn live_headless(key:&str) -> (Fixture,Arc<RuntimeRegistry>,u32) {
+    crate::use_cano_bin();
+    let fx = fixture();
+    let registry = relaunch_registry(&fx).await;
+    park_headless(&fx,key);
+    registry.bind_watcher(fx.watcher());
+    assert_eq!(registry.restart_codex("cx-h").await.expect("Codex sem terminal do Rust").unwrap(),json!({"ok":true}));
+    assert!(registry.owns_codex_headless("cx-h").await);
+    let cano = fx.sidecar("cx-h").unwrap()["cano"]["pid"].as_u64().map(|pid|pid as u32).expect("cano gravado");
+    (fx,registry,cano)
+}
+
+/// O `DELETE` com o token dado encerra a vida inteira do `cx-h`: ator, cano, sidecar e fila.
+async fn delete_closes_live_headless(fx:&Fixture,registry:&RuntimeRegistry,server:std::net::SocketAddr,token:&str,key:&str,cano:u32) {
+    let response = crate::fake::client().delete(format!("http://{server}/api/sessions/cx-h")).bearer_auth(token).send().await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    assert!(!registry.owns_codex_headless("cx-h").await,"o ator saiu");
+    assert!(hangar_server::runtime::process::liveness(cano,key)!=hangar_server::runtime::process::Liveness::Ours,"o cano morreu");
+    assert!(fx.sidecar("cx-h").is_none());
+    assert!(!fx.queue_exists(key),"a fila da chave saiu");
+}
+
 #[tokio::test]
 async fn switching_a_headless_codex_to_headless_changes_nothing() {
     crate::use_cano_bin();
     let fx = fixture();
     let registry = relaunch_registry(&fx).await;
-    let log = fx.root.join("codex-methods.jsonl");
-    fake_headless_codex(&fx.root.join("bin"),&log);
-    let rollout = fx.root.join("rollout.jsonl");
-    std::fs::write(&rollout,"{}\n").unwrap();
-    fx.put_sidecar("cx-h",json!({"name":"cx-h","provider":"codex","headless":true,"key":"k-same","thread_id":"thread-1",
-        "rollout_path":rollout,"cwd":fx.root,"codex_home":fx.home.join(".codex"),"permission_mode":"Full Access","model":"gpt-test"}));
+    park_headless(&fx,"k-same");
     let watcher = fx.watcher();
     registry.bind_watcher(watcher.clone());
     let same = || watcher.switch_mode(&registry,"cx-h",false,PermissionRead::Known("Full Access".into()));
@@ -1072,13 +1086,7 @@ async fn a_parked_headless_codex_is_opened_here_instead_of_going_to_python() {
     crate::use_cano_bin();
     let fx = fixture();
     let registry = relaunch_registry(&fx).await;
-    let bin = fx.root.join("bin");
-    let log = fx.root.join("codex-methods.jsonl");
-    fake_headless_codex(&bin,&log);
-    let rollout = fx.root.join("rollout.jsonl");
-    std::fs::write(&rollout,"{}\n").unwrap();
-    fx.put_sidecar("cx-h",json!({"name":"cx-h","provider":"codex","headless":true,"key":"k-parked","thread_id":"thread-1",
-        "rollout_path":rollout,"cwd":fx.root,"codex_home":fx.home.join(".codex"),"permission_mode":"Full Access","model":"gpt-test"}));
+    park_headless(&fx,"k-parked");
     let watcher = fx.watcher();
     registry.bind_watcher(watcher.clone());
     assert!(!registry.owns_codex_headless("cx-h").await);
@@ -1097,55 +1105,19 @@ async fn a_parked_headless_codex_is_opened_here_instead_of_going_to_python() {
 /// sidecar e fila saem; o Python não recebe nada.
 #[tokio::test]
 async fn delete_r1_3_codex_headless_with_a_live_actor_closes_in_rust() {
-    crate::use_cano_bin();
-    let fx = fixture();
-    let registry = relaunch_registry(&fx).await;
-    let bin = fx.root.join("bin");
-    let log = fx.root.join("codex-methods.jsonl");
-    fake_headless_codex(&bin,&log);
-    let rollout = fx.root.join("rollout.jsonl");
-    std::fs::write(&rollout,"{}\n").unwrap();
-    fx.put_sidecar("cx-h",json!({"name":"cx-h","provider":"codex","headless":true,"key":"k-live","thread_id":"thread-1",
-        "rollout_path":rollout,"cwd":fx.root,"codex_home":fx.home.join(".codex"),"permission_mode":"Full Access","model":"gpt-test"}));
-    registry.bind_watcher(fx.watcher());
-    assert_eq!(registry.restart_codex("cx-h").await.expect("Codex sem terminal do Rust").unwrap(),json!({"ok":true}));
-    assert!(registry.owns_codex_headless("cx-h").await);
-    let cano = fx.sidecar("cx-h").unwrap()["cano"]["pid"].as_u64().map(|pid|pid as u32).expect("cano gravado");
-    let (_, server) = serve_owner(registry.clone()).await;
-    let response = crate::fake::client().delete(format!("http://{server}/api/sessions/cx-h")).bearer_auth(crate::fake::OWNER).send().await.unwrap();
-    assert_eq!(response.status().as_u16(), 200);
-    assert!(!registry.owns_codex_headless("cx-h").await,"o ator saiu");
-    assert!(hangar_server::runtime::process::liveness(cano,"k-live")!=hangar_server::runtime::process::Liveness::Ours,"o cano morreu");
-    assert!(fx.sidecar("cx-h").is_none());
-    assert!(!fx.queue_exists("k-live"),"a fila da chave saiu");
+    let (fx,registry,cano) = live_headless("k-live").await;
+    let server = serve_owner(registry.clone()).await;
+    delete_closes_live_headless(&fx,&registry,server,crate::fake::OWNER,"k-live",cano).await;
 }
 
 /// R1-01 (decisões 1 e 3): o convidado com conta fecha o Codex sem terminal com ator vivo aqui pelo
 /// fechamento do dono: o ator sai, o cano morre, sidecar e fila também, e o Python não recebe nada.
 #[tokio::test]
 async fn delete_r1_01_login_guest_closes_a_live_codex_headless() {
-    crate::use_cano_bin();
-    let fx = fixture();
-    let registry = relaunch_registry(&fx).await;
-    let bin = fx.root.join("bin");
-    let log = fx.root.join("codex-methods.jsonl");
-    fake_headless_codex(&bin,&log);
-    let rollout = fx.root.join("rollout.jsonl");
-    std::fs::write(&rollout,"{}\n").unwrap();
-    fx.put_sidecar("cx-h",json!({"name":"cx-h","provider":"codex","headless":true,"key":"k-guest","thread_id":"thread-1",
-        "rollout_path":rollout,"cwd":fx.root,"codex_home":fx.home.join(".codex"),"permission_mode":"Full Access","model":"gpt-test"}));
-    registry.bind_watcher(fx.watcher());
-    assert_eq!(registry.restart_codex("cx-h").await.expect("Codex sem terminal do Rust").unwrap(),json!({"ok":true}));
-    assert!(registry.owns_codex_headless("cx-h").await);
-    let cano = fx.sidecar("cx-h").unwrap()["cano"]["pid"].as_u64().map(|pid|pid as u32).expect("cano gravado");
-    let (_, server, token) = serve_guest(registry.clone(), &fx.home, &fx.root.join("claude"), &fx.tmux).await;
+    let (fx,registry,cano) = live_headless("k-guest").await;
+    let (server, token) = serve_guest(registry.clone(), &fx.home, &fx.root.join("claude"), &fx.tmux).await;
     crate::session_close_by_name::guest_owns(&fx.home, "cx-h");
-    let response = crate::fake::client().delete(format!("http://{server}/api/sessions/cx-h")).bearer_auth(token).send().await.unwrap();
-    assert_eq!(response.status().as_u16(), 200);
-    assert!(!registry.owns_codex_headless("cx-h").await,"o ator saiu");
-    assert!(hangar_server::runtime::process::liveness(cano,"k-guest")!=hangar_server::runtime::process::Liveness::Ours,"o cano morreu");
-    assert!(fx.sidecar("cx-h").is_none());
-    assert!(!fx.queue_exists("k-guest"),"a fila da chave saiu");
+    delete_closes_live_headless(&fx,&registry,server,token,"k-guest",cano).await;
 }
 
 #[tokio::test]
@@ -1195,18 +1167,17 @@ async fn unreadable_sidecar_refuses_the_close_and_never_reaches_python() {
     let refused = registry.kill_codex_terminal("cx-proof").await.expect("sidecar presente").unwrap_err();
     assert_eq!(refused.code,"close_sidecar_unreadable");
     assert!(std::fs::read_to_string(&fx.panes).unwrap().starts_with("cx-proof\t"),"nada foi encerrado");
-    let (_, server) = serve_owner(registry.clone()).await;
+    let server = serve_owner(registry.clone()).await;
     let (status, body) = delete_session(server, "cx-proof").await;
     assert_eq!(status, 500);
     assert_eq!(body["detail"]["code"], "close_sidecar_unreadable", "{body}");
 }
 
-/// Servidor com o registro (e a vigia ligada nele), diante de um Python falso.
-pub(crate) async fn serve_owner(registry: Arc<hangar_server::runtime::gateway::RuntimeRegistry>) -> (Arc<crate::fake::Fake>, std::net::SocketAddr) {
-    let (python, _) = crate::fake::spawn_fake().await;
+/// Servidor com o registro (e a vigia ligada nele).
+pub(crate) async fn serve_owner(registry: Arc<hangar_server::runtime::gateway::RuntimeRegistry>) -> std::net::SocketAddr {
     let state = hangar_server::routes::AppState::new(crate::fake::config("127.0.0.1"));
     assert!(state.state.runtime.set(registry).is_ok());
-    (python, crate::fake::spawn_state(state).await)
+    crate::fake::spawn_state(state).await
 }
 
 async fn delete_session(server: std::net::SocketAddr, name: &str) -> (u16, Value) {
@@ -1238,7 +1209,7 @@ async fn owner_delete_closes_in_rust_with_then_and_closed_name_and_never_reaches
     let chain = claude.join(".hangar-chain/cx-proof.json");
     std::fs::create_dir_all(chain.parent().unwrap()).unwrap();
     std::fs::write(&chain, r#"{"target":"outra","text":"oi"}"#).unwrap();
-    let (_, server) = serve_owner_in(registry.clone(), &fx).await;
+    let (server, _) = serve_in(registry.clone(), &fx.home, &fx.root.join("claude"), &fx.tmux, false).await;
     let (status, body) = delete_session(server, "cx-proof").await;
     assert_eq!((status, body), (200, json!({"ok": true, "warning": null})));
     assert!(!registry.owns_codex_terminal("cx-proof"));
@@ -1267,7 +1238,7 @@ async fn delete_r1_01_login_guest_closes_an_adopted_codex_terminal() {
     registry.bind_watcher(watcher.clone());
     watcher.round(&registry).await;
     assert!(registry.owns_codex_terminal("cx-proof"));
-    let (_, server, token) = serve_guest(registry.clone(), &fx.home, &fx.root.join("claude"), &fx.tmux).await;
+    let (server, token) = serve_guest(registry.clone(), &fx.home, &fx.root.join("claude"), &fx.tmux).await;
     crate::session_close_by_name::guest_owns(&fx.home, "cx-proof");
     let response = crate::fake::client().delete(format!("http://{server}/api/sessions/cx-proof")).bearer_auth(token).send().await.unwrap();
     let status = response.status().as_u16();
@@ -1280,22 +1251,16 @@ async fn delete_r1_01_login_guest_closes_an_adopted_codex_terminal() {
     finish(&mut [&mut app,&mut tui]);
 }
 
-/// `serve_owner` com a lista e a conta nas pastas da prova: o `then` e o nome fechado caem nelas.
-async fn serve_owner_in(registry: Arc<RuntimeRegistry>, fx: &Fixture) -> (Arc<crate::fake::Fake>, std::net::SocketAddr) {
-    let (python, server, _) = serve_in(registry, &fx.home, &fx.root.join("claude"), &fx.tmux, false).await;
-    (python, server)
-}
-
-/// `serve_owner_in` com o convidado com conta que vê as sessões sem dono, e sem convites; devolve o
+/// `serve_in` com o convidado com conta que vê as sessões sem dono, e sem convites; devolve o
 /// token dele.
 pub(crate) async fn serve_guest(registry: Arc<RuntimeRegistry>, home: &std::path::Path, claude: &std::path::Path, tmux: &std::path::Path)
-    -> (Arc<crate::fake::Fake>, std::net::SocketAddr, &'static str) {
+    -> (std::net::SocketAddr, &'static str) {
     serve_in(registry, home, claude, tmux, true).await
 }
 
+/// O servidor com a lista e a conta nas pastas da prova: o `then` e o nome fechado caem nelas.
 async fn serve_in(registry: Arc<RuntimeRegistry>, home: &std::path::Path, claude: &std::path::Path, tmux: &std::path::Path, guest: bool)
-    -> (Arc<crate::fake::Fake>, std::net::SocketAddr, &'static str) {
-    let (python, _) = crate::fake::spawn_fake().await;
+    -> (std::net::SocketAddr, &'static str) {
     let mut state = hangar_server::routes::AppState::new(crate::fake::config("127.0.0.1"));
     let (home_text, claude) = (home.to_string_lossy().into_owned(), claude.to_string_lossy().into_owned());
     state.accounts = hangar_server::accounts::AccountService::new(AccountEnvironment::from_map(
@@ -1313,7 +1278,7 @@ async fn serve_in(registry: Arc<RuntimeRegistry>, home: &std::path::Path, claude
         crate::session_close_by_name::login_guest(&mut state, home)
     } else { crate::fake::OWNER };
     assert!(state.state.runtime.set(registry).is_ok());
-    (python, crate::fake::spawn_state(state).await, token)
+    (crate::fake::spawn_state(state).await, token)
 }
 
 /// O fechamento não depende mais do segredo interno virar cabeçalho: nada segue ao Python.
@@ -1355,7 +1320,7 @@ async fn owner_delete_that_fails_in_rust_answers_its_code_and_never_reaches_pyth
     let registry = registry().await;
     registry.bind_watcher(watcher.clone());
     watcher.round(&registry).await;
-    let (_, server) = serve_owner(registry.clone()).await;
+    let server = serve_owner(registry.clone()).await;
     let (status, body) = delete_session(server, "cx-proof").await;
     assert_eq!((status, body["detail"]["code"].as_str()), (500, Some("close_kill_survived")));
     assert!(registry.owns_codex_terminal("cx-proof"),"nada foi encerrado");
@@ -1401,7 +1366,7 @@ async fn implementing_the_plan_is_answered_in_the_rust_through_the_pane_lock() {
     let menu = "• Plano pronto\n\n  Implement this plan?\n\n› 1. Yes, implement this plan\n  2. No, stay in Plan mode\n\n  Press enter to confirm or esc to go back\n";
     std::fs::write(fx.panes.with_extension("screen"),menu).unwrap();
     std::fs::write(fx.panes.with_extension("after"),"• Implementando o plano\n\n› \n").unwrap();
-    let (_, server_addr) = serve_owner(registry.clone()).await;
+    let server_addr = serve_owner(registry.clone()).await;
     let post = || crate::fake::client().post(format!("http://{server_addr}/api/sessions/cx-proof/codex/plan/implement"))
         .header("authorization", format!("Bearer {}", crate::fake::OWNER)).send();
     let response = post().await.unwrap();
@@ -1461,15 +1426,7 @@ async fn a_new_pane_life_without_tui_pid_on_either_side_gets_a_fresh_queue() {
     let server = fake_app_server(true).await;
     let (mut app,mut tui) = (app_server_process(&server.endpoint),tui());
     // Vida anterior de mesmo nome e chave, sem pid da TUI (o `null == null` que no Windows herdava a fila).
-    {
-        let path = fx.queue_state("old-key");
-        let lease = hangar_server::runtime::queue::acquire_lease(&path.with_extension("lock")).unwrap();
-        let mut store = hangar_server::runtime::queue::Store::open(&path,&fx.queue,
-            hangar_server::runtime::queue::State::new("old-key",2,"cx-proof",Vec::new())).unwrap();
-        store.exec(2,"life",CLOCK,Action::AdvanceLifecycle { generation:2,
-            state:json!({"codex_life":{"created":1_700_000_000u64,"pane":"%7","tui_pid":null,"endpoint":server.endpoint,"app_pid":app.id()},"name":"cx-proof"}) }).unwrap();
-        drop(lease);
-    }
+    fx.old_queue("old-key","cx-proof",2,json!({"created":1_700_000_000u64,"pane":"%7","tui_pid":null,"endpoint":server.endpoint,"app_pid":app.id()}));
     let mut meta = fx.meta("cx-proof",&server.endpoint,Some(app.id()),&tui);
     meta["key"] = json!("old-key");
     meta["tui_pid"] = Value::Null;
@@ -1530,18 +1487,8 @@ async fn owner_broadcast_answers_the_rust_code_for_a_codex_terminal_it_cannot_ad
     fx.put_sidecar("cx-proof",fx.meta("cx-proof",&server_app.endpoint,Some(app.id()),&tui));
     let registry = registry().await;
     registry.bind_watcher(fx.watcher());
-    let mut state = hangar_server::routes::AppState::new(crate::fake::config("127.0.0.1"));
     // A lista do teste: o multiplexador do fixture (nenhum pane) e pastas de sessão vazias, que respondem.
-    let home = &fx.home;
-    let dirs = hangar_server::list::bridge::parse_dirs(&serde_json::json!({"home": home, "claude": home.join(".claude"),
-        "codex_home": home.join(".codex"), "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-        "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string());
-    state.list = Arc::new(hangar_server::list::bridge::ListBridge::new(hangar_server::list::bridge::ListEnv {
-        mux: Mux::with_program(&fx.tmux, Duration::from_secs(5)), capture_program: fx.tmux.clone().into_os_string(),
-        procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs },
-        hangar_server::list::facts::FactsClient::new()));
-    assert!(state.state.runtime.set(registry.clone()).is_ok());
-    let server = crate::fake::spawn_state(state).await;
+    let (server, _) = serve_in(registry, &fx.home, &fx.home.join(".claude"), &fx.tmux, false).await;
     let response = crate::fake::client().post(format!("http://{server}/api/broadcast"))
         .header("authorization", format!("Bearer {}", crate::fake::OWNER)).header("content-type","application/json")
         .body(json!({"names":["cx-proof","claude-x"],"text":"oi"}).to_string()).send().await.unwrap();
@@ -1661,7 +1608,7 @@ async fn clear_of_a_headless_codex_opens_a_new_thread_without_turn_start() {
         assert!(Instant::now() < ready_until,"o Codex terminou de abrir");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let (_,server) = serve_owner(registry.clone()).await;
+    let server = serve_owner(registry.clone()).await;
     let generation = fx.queue_json("k-clear")["generation"].as_u64().unwrap();
     let handle = registry.handle("k-clear",generation).await.unwrap();
     let hold = handle.hold_turns().await.unwrap();
@@ -1785,14 +1732,9 @@ async fn codex_headless_sleeps_and_open_parked_wakes() {
     use hangar_server::runtime::gateway::ASLEEP_WAKING;
     crate::use_cano_bin();
     let fx = fixture();
-    let log = fx.root.join("codex-methods.jsonl");
     std::fs::create_dir_all(fx.root.join("bin")).unwrap();
-    fake_headless_codex(&fx.root.join("bin"),&log);
+    let log = park_headless(&fx,"k-sleep");
     let registry = sleep_registry(&fx).await;
-    let rollout = fx.root.join("rollout.jsonl");
-    std::fs::write(&rollout,"{}\n").unwrap();
-    fx.put_sidecar("cx-h",json!({"name":"cx-h","provider":"codex","headless":true,"key":"k-sleep","thread_id":"thread-1",
-        "rollout_path":rollout,"cwd":fx.root,"codex_home":fx.home.join(".codex"),"permission_mode":"Full Access","model":"gpt-test"}));
     registry.bind_watcher(fx.watcher());
     assert!(matches!(registry.adopt_now("cx-h").await,Some(Ok(()))));
     let ready_until = Instant::now() + Duration::from_secs(5);
@@ -1848,18 +1790,7 @@ async fn codex_terminal_sleeps_and_wakes_in_terminal() {
     use hangar_server::runtime::gateway::ASLEEP_WAKING;
     let fx = fixture();
     let (first,second) = (fake_app_server(true).await,fake_app_server(true).await);
-    let (app,tui) = (app_server_process(&first.endpoint),tui());
-    let (app_pid,tui_pid) = (app.id(),tui.id());
-    fx.put_sidecar("cx-proof",sleepy_meta(&fx,&first.endpoint,&app,&tui));
-    std::fs::write(&fx.panes,format!("cx-proof\t1\t{tui_pid}\t/w\t%7\t\tcodex\t1700000000\t0\t0\n")).unwrap();
-    std::fs::write(fx.panes.with_extension("pids"),format!("{app_pid} {tui_pid}")).unwrap();
-    let reaper = reap(vec![app,tui]);
-    let registry = sleep_registry(&fx).await;
-    let watcher = relaunch_watcher(&fx,&waking_tmux(&fx,&second.endpoint,"Approve for me"));
-    registry.bind_watcher(watcher.clone());
-    watcher.round(&registry).await;
-    assert!(registry.owns_codex_terminal("cx-proof"));
-    let key = key_of(&fx.sidecar("cx-proof").unwrap());
+    let (registry,watcher,key,app_pid,reaper) = sleepy_terminal(&fx,&first,&second.endpoint,"Approve for me",None).await;
     let generation = fx.queue_json(&key)["generation"].as_u64().unwrap();
 
     assert!(sleep_until(&watcher,&registry,"cx-proof").await,"parada, sem nada em aberto e sem ninguém olhando: adormece");
@@ -1936,19 +1867,8 @@ async fn codex_terminal_sleeps_and_wakes_in_terminal() {
 async fn codex_terminal_lowered_by_the_app_wakes_in_ask() {
     let fx = fixture();
     let (first,second) = (fake_app_server(true).await,fake_app_server(true).await);
-    let (app,tui) = (app_server_process(&first.endpoint),tui());
-    let (app_pid,tui_pid) = (app.id(),tui.id());
-    fx.put_sidecar("cx-proof",sleepy_meta(&fx,&first.endpoint,&app,&tui));
     let turn = json!({"timestamp":"2026-01-01T00:00:00.000Z","type":"turn_context","payload":{"approval_policy":"never","sandbox_policy":{"type":"danger-full-access"}}});
-    std::fs::write(fx.root.join("rollout.jsonl"),format!("{turn}\n")).unwrap();
-    std::fs::write(&fx.panes,format!("cx-proof\t1\t{tui_pid}\t/w\t%7\t\tcodex\t1700000000\t0\t0\n")).unwrap();
-    std::fs::write(fx.panes.with_extension("pids"),format!("{app_pid} {tui_pid}")).unwrap();
-    let reaper = reap(vec![app,tui]);
-    let registry = sleep_registry(&fx).await;
-    let watcher = relaunch_watcher(&fx,&waking_tmux(&fx,&second.endpoint,"Ask for approval"));
-    registry.bind_watcher(watcher.clone());
-    watcher.round(&registry).await;
-    let key = key_of(&fx.sidecar("cx-proof").unwrap());
+    let (registry,watcher,key,app_pid,reaper) = sleepy_terminal(&fx,&first,&second.endpoint,"Ask for approval",Some(&format!("{turn}\n"))).await;
     // O que a troca pelo app (`POST /codex-permissions` no terminal) grava depois do seletor confirmar.
     assert!(hangar_server::runtime::codex_sidecar::remember_permission(&fx.sidecar_dir(),"cx-proof",&key,app_pid,"Ask for approval").unwrap());
     assert!(!hangar_server::runtime::codex_sidecar::remember_permission(&fx.sidecar_dir(),"cx-proof",&key,app_pid + 1,"Full Access").unwrap(),"outra vida não grava");
@@ -2016,7 +1936,7 @@ async fn codex_sleep_gives_up_mid_turn() {
     watcher.round(&registry).await;
     assert!(registry.owns_codex_terminal("cx-proof"));
     // Turno aberto: o app-server aceita o `turn/start` e nunca o encerra.
-    let (_python,addr) = serve_owner(registry.clone()).await;
+    let addr = serve_owner(registry.clone()).await;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let (status,body) = post_owner(addr,"cx-proof","input",r#"{"text":"trabalhe"}"#).await;
@@ -2079,7 +1999,7 @@ async fn reading_an_asleep_codex_answers_from_its_file_and_wakes_nothing() {
     let registry = sleep_registry(&fx).await;
     let watcher = relaunch_watcher(&fx,&waking_tmux(&fx,&server.endpoint,"Approve for me"));
     registry.bind_watcher(watcher);
-    let (_,addr) = serve_owner(registry.clone()).await;
+    let addr = serve_owner(registry.clone()).await;
     let get = |route:&'static str| async move {
         let response = crate::fake::client().get(format!("http://{addr}/api/sessions/cx-proof/{route}"))
             .header("authorization",format!("Bearer {}",crate::fake::OWNER)).send().await.unwrap();
@@ -2102,18 +2022,18 @@ async fn reading_an_asleep_codex_answers_from_its_file_and_wakes_nothing() {
     assert_eq!(fx.sidecar("cx-proof").unwrap(),meta);
 }
 
-/// Codex com terminal adotado e pronto para adormecer, com o rollout dado. Devolve chave, pid do app-server e
-/// o colhedor dos processos do pane.
-async fn sleepy_terminal(fx:&Fixture,server:&crate::runtime_open::FakeAppServer,rollout:&str) -> (Arc<RuntimeRegistry>,Arc<Watcher>,String,u32,std::thread::JoinHandle<()>) {
+/// Codex com terminal adotado e pronto para adormecer; sem `rollout`, o de `sleepy_meta`. Acorda em
+/// `wake_endpoint`, no modo `mode`. Devolve chave, pid do app-server e o colhedor dos processos do pane.
+async fn sleepy_terminal(fx:&Fixture,server:&crate::runtime_open::FakeAppServer,wake_endpoint:&str,mode:&str,rollout:Option<&str>) -> (Arc<RuntimeRegistry>,Arc<Watcher>,String,u32,std::thread::JoinHandle<()>) {
     let (app,tui) = (app_server_process(&server.endpoint),tui());
     let (app_pid,tui_pid) = (app.id(),tui.id());
     fx.put_sidecar("cx-proof",sleepy_meta(fx,&server.endpoint,&app,&tui));
-    std::fs::write(fx.root.join("rollout.jsonl"),rollout).unwrap();
+    if let Some(rollout) = rollout { std::fs::write(fx.root.join("rollout.jsonl"),rollout).unwrap(); }
     std::fs::write(&fx.panes,format!("cx-proof\t1\t{tui_pid}\t/w\t%7\t\tcodex\t1700000000\t0\t0\n")).unwrap();
     std::fs::write(fx.panes.with_extension("pids"),format!("{app_pid} {tui_pid}")).unwrap();
     let reaper = reap(vec![app,tui]);
     let registry = sleep_registry(fx).await;
-    let watcher = relaunch_watcher(fx,&waking_tmux(fx,&server.endpoint,"Ask for approval"));
+    let watcher = relaunch_watcher(fx,&waking_tmux(fx,wake_endpoint,mode));
     registry.bind_watcher(watcher.clone());
     watcher.round(&registry).await;
     assert!(registry.owns_codex_terminal("cx-proof"));
@@ -2127,7 +2047,7 @@ async fn sleepy_terminal(fx:&Fixture,server:&crate::runtime_open::FakeAppServer,
 async fn codex_terminal_with_an_unknown_permission_does_not_sleep() {
     let fx = fixture();
     let server = fake_app_server(true).await;
-    let (registry,watcher,key,app_pid,reaper) = sleepy_terminal(&fx,&server,"").await;
+    let (registry,watcher,key,app_pid,reaper) = sleepy_terminal(&fx,&server,&server.endpoint,"Ask for approval",Some("")).await;
     let remember = |mode:&str|hangar_server::runtime::codex_sidecar::remember_permission(&fx.sidecar_dir(),"cx-proof",&key,app_pid,mode).unwrap();
     assert!(remember("Custom (config.toml)"));
     let meta = fx.sidecar("cx-proof").unwrap();
@@ -2150,7 +2070,7 @@ async fn codex_terminal_sleeps_only_when_nobody_attached_after_the_last_turn() {
     let server = fake_app_server(true).await;
     // Rodada às 2026-01-01T00:00:00Z (1767225600), em Ask: a hora vem da linha, não do arquivo.
     let turn = json!({"timestamp":"2026-01-01T00:00:00.000Z","type":"turn_context","payload":{"approval_policy":"on-request","sandbox_policy":{"type":"read-only"}}});
-    let (registry,watcher,_,_,reaper) = sleepy_terminal(&fx,&server,&format!("{turn}\n")).await;
+    let (registry,watcher,_,_,reaper) = sleepy_terminal(&fx,&server,&server.endpoint,"Ask for approval",Some(&format!("{turn}\n"))).await;
     std::fs::write(fx.panes.with_extension("nosessions"),"").unwrap();
     assert!(!sleep_until(&watcher,&registry,"cx-proof").await,"sem a hora da ligação: não adormece");
     std::fs::remove_file(fx.panes.with_extension("nosessions")).unwrap();
@@ -2174,7 +2094,7 @@ async fn codex_terminal_turn_without_time_does_not_sleep() {
     let server = fake_app_server(true).await;
     let turn = json!({"type":"turn_context","payload":{"approval_policy":"on-request","sandbox_policy":{"type":"read-only"}}});
     // O colhedor não é esperado: sem adormecer, os processos do pane só saem no prazo dele.
-    let (registry,watcher,_,_,_reaper) = sleepy_terminal(&fx,&server,&format!("{turn}\n")).await;
+    let (registry,watcher,_,_,_reaper) = sleepy_terminal(&fx,&server,&server.endpoint,"Ask for approval",Some(&format!("{turn}\n"))).await;
     assert!(!sleep_until(&watcher,&registry,"cx-proof").await,"rodada sem hora: não adormece");
     assert!(registry.owns_codex_terminal("cx-proof") && fx.sidecar("cx-proof").unwrap().get("asleep").is_none());
 }
@@ -2190,7 +2110,7 @@ async fn reading_a_codex_route_of_an_asleep_claude_wakes_nothing() {
     std::fs::write(dir.join("cl.json"),meta.to_string()).unwrap();
     let registry = sleep_registry(&fx).await;
     registry.bind_watcher(fx.watcher());
-    let (_,addr) = serve_owner(registry.clone()).await;
+    let addr = serve_owner(registry.clone()).await;
     for (route,code) in [("models",Some("erro_models_so_codex")),("commands",None),("limits",Some("erro_limits_so_codex")),("codex-permissions",Some("erro_permissao_so_codex"))] {
         let response = crate::fake::client().get(format!("http://{addr}/api/sessions/cl/{route}"))
             .header("authorization",format!("Bearer {}",crate::fake::OWNER)).send().await.unwrap();

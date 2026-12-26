@@ -4,11 +4,7 @@ use axum::{
     Router,
     routing::post,
 };
-use hangar_server::{
-    auth::TrustedHosts,
-    config::Config,
-    routes::{AppState, router},
-};
+use hangar_server::routes::{AppState, router};
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -42,13 +38,7 @@ async fn dictation_public_characterized_contract() {
     let temp = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut state = AppState::new(Config {
-        listen: addr,
-        internal_secret: "fixture-private".into(),
-        auth_token: "fixture-owner".into(),
-        log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1"),
-    });
+    let mut state = crate::common::test_state(addr, "fixture-private", "fixture-owner");
     state.hangar_dir = temp.path().to_owned();
     state.accounts = super::dictation_timing::isolated_accounts(temp.path());
     let state = Arc::new(state);
@@ -150,13 +140,7 @@ impl PublicServer {
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: addr,
-            internal_secret: "private".into(),
-            auth_token: "owner".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state(addr, "private", "owner");
         state.hangar_dir = directory.path().to_owned();
         let home = tempfile::tempdir().unwrap();
         state.accounts = super::dictation_timing::isolated_accounts(home.path());

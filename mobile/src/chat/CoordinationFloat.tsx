@@ -795,7 +795,6 @@ export const CoordinationFloat = memo(function CoordinationFloat({
 const styles = StyleSheet.create((theme) => ({
   anchor: {
     position: 'absolute',
-    left: theme.base.space[6],
     zIndex: 8,
   },
   pill: {

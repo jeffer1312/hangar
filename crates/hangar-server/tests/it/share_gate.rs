@@ -2,7 +2,7 @@
 //! Fora daqui: a porta do dono que não passa pelo porteiro, CP_PORT=8766, porta ocupada no boot e
 //! o socket principal são do listener (Task 6); `guest_of` sem scope é coisa do Python; vida
 //! recriada e cache de antes da troca de modo estão em `share_life.rs`.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,9 +18,9 @@ use axum::routing::{any, get};
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use hangar_server::share::ShareState;
-use hangar_server::share::caller::{Caller, GuestGrant, guest_allowed, path_session};
+use hangar_server::share::caller::{Caller, GuestGrant, SessionPath, guest_allowed};
 use hangar_server::share::gate::{Gate, GuestConn, guard};
-use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
+use hangar_server::share::life::LifeProbe;
 use hangar_server::share::pairs::PairStore;
 use hangar_server::share::store::{Kind, ShareStore};
 use hangar_server::share::tunnel::Real;
@@ -136,16 +136,8 @@ async fn harness() -> H {
     for (name, key) in [("cc", "L1"), ("dd", "L1"), ("yy", "L2")] {
         probe.keys.lock().unwrap().insert(name.into(), key.into());
     }
-    let facts = Arc::new(LifeFacts::default());
-    facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
-    let share = Arc::new(ShareState { access_requests: Default::default(),
-        store: ShareStore::open(dir.path().join("shares.json"), Arc::new(|| 100.0)),
-        pairs: PairStore::open(dir.path().join("external_pairs.json")),
-        lives: Lives::new(probe.clone(), facts),
-        tailscale: Arc::new(Real),
-        tunnel: Default::default(),
-        connect: None,
-    });
+    let share = crate::fake::share_state(ShareStore::open(dir.path().join("shares.json"), Arc::new(|| 100.0)),
+        PairStore::open(dir.path().join("external_pairs.json")), probe.clone(), Arc::new(Real));
     let gate = Arc::new(Gate { share: share.clone(), watch_every: Duration::from_millis(50) });
     let app = Router::new()
         .route("/api/sessions/events", get(events))
@@ -384,6 +376,11 @@ async fn pair_reads_only_what_is_listed() {
         ("/api/sessions/yy/shortcut-terminals", 403), ("/api/sessions/yy/transcript-image", 200)] {
         assert_eq!(status(&h, Method::GET, path, &p).await, want, "{path}");
     }
+}
+
+/// Sessão que a rota nomeia (o terminal `term-X/term` conta como X); `None` fora de sessão.
+fn path_session(path: &str) -> Option<String> {
+    SessionPath::parse(path).map(|p| p.session)
 }
 
 #[test]
