@@ -215,7 +215,7 @@ describe('runDictation com pedaços', () => {
     writeDictation('s1', 'sess', v);
     const out = await runDictation(server, 's1', 'sess', v,
       { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ela trava. Não sei', aviso: 'reserva usada' })) },
-      { isActive: () => true, stoppedAt: Date.now() });
+      { isActive: () => true, stoppedAt: 1_800_000_000_000 });
     await out.saved;
     expect(core.transcribe).not.toHaveBeenCalled();
     expect(core.upload).toHaveBeenCalledTimes(1);
