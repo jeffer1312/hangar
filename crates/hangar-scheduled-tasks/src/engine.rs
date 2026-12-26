@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
 use crate::model::unbind_clear;
-use crate::{Attempt, Error, Outcome, Schedule, Status, Store, Target, Task, TaskInput, TaskPatch, Unreadable, Visibility};
+use crate::{Arrival, Attempt, DeliveryRow, Dropped, Endpoint, EndpointRow, Error, GithubHook, Outcome, Schedule, Status, Store, Target, Task, TaskInput, TaskPatch, Unreadable, Visibility};
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -129,7 +129,17 @@ impl Engine {
         }
     }
     /// A repetição responde antes de conferir o destino, que pode ter mudado desde a primeira criação.
-    pub async fn create_as(&self, mut input: TaskInput, request_id: Option<&str>, guest: Option<&str>) -> Result<Task, Error> {
+    pub async fn create_as(&self, input: TaskInput, request_id: Option<&str>, guest: Option<&str>) -> Result<Task, Error> {
+        self.create_task(input, request_id, guest, None).await
+    }
+    /// `webhook`: `Store::create_task`.
+    pub async fn create_task(
+        &self,
+        mut input: TaskInput,
+        request_id: Option<&str>,
+        guest: Option<&str>,
+        webhook: Option<(String, Endpoint)>,
+    ) -> Result<Task, Error> {
         if let Some(task) = self.created_by(&input, request_id, guest).await? {
             return Ok(task);
         }
@@ -137,7 +147,10 @@ impl Engine {
         self.prepare(&mut input, guest.as_deref()).await?;
         let (now, zone) = (self.now(), self.timezone);
         let created = self
-            .blocking(move |store| store.create_as(input, request_id.as_deref(), guest.as_deref(), now, &zone))
+            .blocking(move |store| {
+                let webhook = webhook.as_ref().map(|(id, endpoint)| (id.as_str(), endpoint));
+                store.create_task(input, request_id.as_deref(), guest.as_deref(), webhook, now, &zone)
+            })
             .await;
         self.mutated(created).await
     }
@@ -149,6 +162,10 @@ impl Engine {
     }
     /// A edição traz só o que muda; o resto vem da tarefa gravada nessa mesma revisão.
     pub async fn update(&self, id: &str, patch: TaskPatch, revision: u64) -> Result<Task, Error> {
+        self.update_task(id, patch, revision, None).await
+    }
+    /// `endpoint`: `Store::update_task`.
+    pub async fn update_task(&self, id: &str, patch: TaskPatch, revision: u64, endpoint: Option<Endpoint>) -> Result<Task, Error> {
         let key = id.to_owned();
         let stored = self.blocking(move |store| store.get(&key)).await?;
         if stored.revision != revision {
@@ -170,7 +187,7 @@ impl Engine {
             self.prepare(&mut input, stored.guest.as_deref()).await?;
         }
         let (key, now, zone) = (id.to_owned(), self.now(), self.timezone);
-        let updated = self.blocking(move |store| store.update(&key, input, !retarget, revision, now, &zone)).await;
+        let updated = self.blocking(move |store| store.update_task(&key, input, !retarget, revision, endpoint.as_ref(), now, &zone)).await;
         self.mutated(updated).await
     }
     pub async fn set_enabled(&self, id: &str, enabled: bool, revision: u64) -> Result<Task, Error> {
@@ -188,8 +205,49 @@ impl Engine {
         let deleted = self.blocking(move |store| store.delete_unreadable(&key)).await;
         self.mutated(deleted).await
     }
+    pub async fn endpoints(&self) -> Result<Vec<EndpointRow>, Error> {
+        self.blocking(Store::endpoints).await
+    }
+    pub async fn rotate_endpoint(&self, id: &str, endpoint: Endpoint) -> Result<(), Error> {
+        let (key, now) = (id.to_owned(), self.now());
+        self.blocking(move |store| store.rotate_endpoint(&key, &endpoint, now)).await
+    }
+    pub async fn set_endpoint_problem(&self, id: &str, problem: Option<&'static str>) -> Result<(), Error> {
+        let key = id.to_owned();
+        self.blocking(move |store| store.set_endpoint_problem(&key, problem)).await
+    }
+    pub async fn set_endpoint_github(&self, id: &str, github: GithubHook) -> Result<(), Error> {
+        let key = id.to_owned();
+        self.blocking(move |store| store.set_endpoint_github(&key, &github)).await
+    }
+    pub async fn deliveries(&self, id: &str) -> Result<Vec<DeliveryRow>, Error> {
+        let key = id.to_owned();
+        self.blocking(move |store| store.deliveries(&key)).await
+    }
+    /// `Store::accept`, com a decifragem de `arrivals` fora das threads do servidor. Só com `Ok` as entregas podem ser
+    /// confirmadas ao serviço.
+    pub async fn accept(
+        &self,
+        arrivals: impl FnOnce() -> Vec<Arrival> + Send + 'static,
+        unseal: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + 'static,
+    ) -> Result<(), Error> {
+        let now = self.now();
+        if self.blocking(move |store| store.accept(&arrivals(), &unseal, now)).await? {
+            self.publish_change().await;
+        }
+        Ok(())
+    }
+    pub async fn expire_notices(&self) -> Result<(), Error> {
+        let now = self.now();
+        self.blocking(move |store| store.expire_notices(now)).await
+    }
+    pub async fn note_dropped(&self, dropped: Vec<(String, Dropped)>) -> Result<(), Error> {
+        let now = self.now();
+        self.blocking(move |store| dropped.iter().try_for_each(|(id, totals)| store.note_dropped(id, totals, now).map(drop))).await
+    }
     pub async fn recover(&self) -> Result<(), Error> {
-        let recovered = self.blocking(Store::recover).await;
+        let now = self.now();
+        let recovered = self.blocking(move |store| store.recover(now)).await;
         self.mutated(recovered).await
     }
     pub async fn reserve(&self, id: &str, manual: bool) -> Result<Attempt, Error> {

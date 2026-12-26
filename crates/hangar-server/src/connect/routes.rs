@@ -581,8 +581,12 @@ async fn forget(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<
     }
     st.connect_previews.close();
     st.webhooks.set_hook_host(None);
-    let supervisor = st.connect_supervisor.clone();
-    let outcome = tokio::spawn(async move { supervisor.forget().await }).await;
+    let (supervisor, state) = (st.connect_supervisor.clone(), st.clone());
+    let outcome = tokio::spawn(async move {
+        let _addresses = crate::scheduled_tasks::webhook::leave(&state).await;
+        supervisor.forget().await
+    })
+    .await;
     finished(&st, &headers, outcome)
 }
 

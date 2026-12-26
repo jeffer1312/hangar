@@ -230,6 +230,9 @@ pub const SERVER_CODES: &[&str] = &[
 /// Os `code = "…"` dos `tracing::warn!`/`error!` dos crates: só eles saem em `server_warn`, nunca a mensagem.
 pub const WARN_CODES: &[&str] = &[
     "bench_available_failed", "bench_bind_failed", "bench_restoration_timeout",
+    // Por que a busca dos avisos de webhook parou (`scheduled_tasks/webhook.rs`).
+    "address_taken", "connect_off", "hook_quota", "keyring_locked", "keyring_lost", "keyring_unavailable", "keyring_unsupported",
+    "machine_pending", "machine_refused", "service_busy", "service_failed", "service_old", "service_unreachable",
     "access_line_body_unreadable", "account_order_unavailable", "account_order_unreadable", "account_reconcile_warning", "account_release_kill_failed",
     "account_release_moved", "account_release_mux", "account_unlock_failed", "account_usage_task_failed",
     "agent_models_unavailable", "agy_account_check_failed", "agy_cli_home_failed", "agy_cli_home_not_removed", "agy_footer_unreadable", "agy_hooks_after_login_failed", "agy_live_task_failed",
@@ -401,7 +404,7 @@ pub const WARN_CODES: &[&str] = &[
     "scheduled_hidden_expired", "scheduled_hidden_mark_failed", "scheduled_hidden_store_failed",
     "scheduled_hidden_store_unreadable", "scheduled_hidden_transcript_failed", "scheduled_jev_failed",
     "scheduled_push_unavailable", "scheduled_restoration_timeout",
-    "scheduled_specs_unreadable", "scheduled_store_task_failed", "scheduled_task_unreadable", "scheduled_timezone_fallback", "selection_unproved", "server_life_held",
+    "scheduled_specs_unreadable", "scheduled_store_task_failed", "scheduled_task_unreadable", "scheduled_tasks_unavailable", "scheduled_timezone_fallback", "selection_unproved", "server_life_held",
     "server_ready_failed", "server_ready_late", "server_stop_record_failed", "session_effort_transcript_unreadable", "session_effort_unmatched", "session_hidden_store_failed", "session_patch_stale",
     "session_restore_undecided", "session_restore_unreadable", "session_restore_unwritten", "session_spec_unwritten", "session_spec_reread_failed", "settings_snapshot_unreadable",
     "session_transfer_invalid_record", "share_pairs_cleanup_failed", "share_store_failed", "shortcut_verify_kill_failed",

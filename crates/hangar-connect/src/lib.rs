@@ -9,6 +9,7 @@ pub mod binaries;
 pub mod config;
 pub mod devices;
 pub mod guests;
+pub mod inbox;
 pub mod peers;
 pub mod preview;
 pub mod state;

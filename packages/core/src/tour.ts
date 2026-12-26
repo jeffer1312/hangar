@@ -171,6 +171,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'scheduled-badge', anchor: 'scheduled-badge', need: 'none', screen: 'home' },
   // O filtro de máquina só aparece com mais de uma máquina ligada.
   { id: 'scheduled-machines', anchor: 'scheduled-machines', need: 'none', screen: 'settings' },
+  // O gatilho por webhook mora dentro do editor: a dica aponta o botão que o abre.
+  { id: 'scheduled-webhook', anchor: 'scheduled-new', need: 'none', screen: 'settings' },
   // Mudar de máquina mora no ⋯ da conversa: só aparece para quem tem outra máquina no app.
   { id: 'session-machine-move', anchor: 'chat-machine-move', need: 'none', screen: 'chat' },
   // Os anéis da lateral também servem para trocar a máquina exibida.
