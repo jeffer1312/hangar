@@ -193,6 +193,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **As peças de Custos (pílulas, painel, trilho, cores das fatias) moram em `costs/ui.rs`.** `chart`, `card`, `stack_bar` e afins de
   `costs.rs` servem Estatísticas, Status, Worktrees e as miniaturas de novidade: mudar o visual deles muda essas telas.
   [Motivo](#peças-próprias-da-tela-de-custos-no-nativo-22122026).
+- **No Linux, as fontes do sistema são aquecidas em paralelo antes do `gpui_kit::application()`** (`font_warmup.rs`), com as
+  mesmas pastas, extensões e tabelas que o fontdb lê. Ao atualizar o `cosmic-text` ou o `fontdb`, confira se essa lista mudou.
+  [Medição](#fontes-do-sistema-aquecidas-antes-da-janela-no-linux-26122026).
 
 ### App Expo
 
@@ -407,6 +410,26 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Fontes do sistema aquecidas antes da janela no Linux (26/12/2026)
+
+O GPUI chama `cosmic_text::FontSystem::new()` na thread principal, antes da janela. O fontdb 0.23 abre cada fonte por mmap,
+em série, e com o cache de disco frio a leitura antecipada do kernel traz cerca de 650 MB para usar poucos KB de cada arquivo.
+O `font_warmup.rs` lê antes, em 8 threads, só o cabeçalho e as tabelas `name`, `OS/2` e `post`.
+
+Medidor à parte com `cosmic-text` 0.19, sete rodadas alternadas, NVMe, 1.051 arquivos e 1.020 fontes. O tempo é o do
+aquecimento somado ao da carga:
+
+| Cache de disco | Sem aquecer | Aquecendo |
+|---|---|---|
+| Frio | mediana 777 ms (772 a 796) | 75 ms (73 a 79) |
+| Quente | 9 ms (8 a 11) | 10 ms (10 a 11), dos quais 1 a 2 ms do aquecimento |
+
+- **As fontes carregadas são as mesmas**, com o mesmo hash de famílias, índice, nome PostScript e peso.
+- **Pastas pela configuração do fontconfig**, como no fontdb (a feature `fontconfig` vem ligada pelo `cosmic-text`). O medidor
+  usava as quatro pastas fixas, que nesta máquina são as mesmas; o custo de ler a configuração não está na tabela.
+- **Atalho de pasta não é seguido.** O fontdb segue; fonte que só existe atrás de um atalho carrega como antes, sem o ganho.
+- **O vendor não mudou.** O tempo até a janela no app inteiro não foi medido.
 
 ## Bolinha da linha "trabalhando" (22/12/2026)
 
