@@ -278,20 +278,20 @@ Status: ready-for-agent
 - Create: `desktop-native/src/api/main_machine.rs`
 - Modify: `desktop-native/src/api/mod.rs`, `mobile/src/features/machines/api.ts`, `messages/pt.json`, `messages/en.json`
 
-- [ ] **Step 1: Quando perguntar** — `mainMachineGate(servers, reads)`: duas ou mais máquinas próprias (sem convite, sem demonstração,
+- [x] **Step 1: Quando perguntar** — `mainMachineGate(servers, reads)`: duas ou mais máquinas próprias (sem convite, sem demonstração,
   sem desativada), nenhuma com escolha e pelo menos uma escolhível. Diz por máquina: escolhível, desligada, token recusado ou desatualizada.
-- [ ] **Step 2: Gravar** — `chooseMain(main, apart)` grava em toda máquina própria que responde e, onde falta, liga cada uma à principal com
+- [x] **Step 2: Gravar** — `chooseMain(main, apart)` grava em toda máquina própria que responde e, onde falta, liga cada uma à principal com
   `POST /api/peers`. Hoje essa chamada só existe em `mobile/src/features/machines/api.ts` (`registerPeer`, `registerBoth`) e em
   `desktop-native/src/app/machines/add.rs`: a do Expo desce para o core. Ligação que já existe não é regravada, porque trocar o
   endereço derruba a rota do Connect. `peerSecret` e `ownerAddress` descem junto. Máquina que entrou pelo Connect só tem credencial de aparelho, que
   nunca vira credencial de outra máquina: ela aparece como "Falta ligar", com o botão que abre o fluxo atual de Máquinas.
-- [ ] **Step 3: Quem chegou depois** — máquina própria que responde sem a escolha, com uma mais velha, ou sem ligação com a principal, recebe as duas do app
+- [x] **Step 3: Quem chegou depois** — máquina própria que responde sem a escolha, com uma mais velha, ou sem ligação com a principal, recebe as duas do app
   sozinha, sem perguntar de novo: a que estava desligada na hora e a adicionada depois. Chamado ao abrir o app e ao adicionar máquina.
-- [ ] **Step 4: Juntar** — etapas das três linhas e estado por máquina para a animação; diferenças de todas as máquinas numa lista só, pela entrada.
-- [ ] **Step 5: Repetir no nativo** com os mesmos casos, em `packages/core/src/mainMachine.fixtures.json` lido pelos dois.
-- [ ] **Step 6: Textos** — os do mock, em pt e en, mais os de falha: "Não deu para gravar em {machines}. Tentar de novo" e "{machine} não recebeu: {reason}"; "Apagado em {machine}", "Apagar em todas",
+- [x] **Step 4: Juntar** — etapas das três linhas e estado por máquina para a animação; diferenças de todas as máquinas numa lista só, pela entrada.
+- [x] **Step 5: Repetir no nativo** com os mesmos casos, em `packages/core/src/mainMachine.fixtures.json` lido pelos dois.
+- [x] **Step 6: Textos** — os do mock, em pt e en, mais os de falha: "Não deu para gravar em {machines}. Tentar de novo" e "{machine} não recebeu: {reason}"; "Apagado em {machine}", "Apagar em todas",
   "Trazer de volta" e "Manter"; "Falta ligar"; o da principal inalcançável dos dois lados.
-- [ ] **Step 7: Commit** — `feat(core): decide when to ask for the main machine`.
+- [x] **Step 7: Commit** — `feat(core): decide when to ask for the main machine`.
 
 ### Task 6: Nativo
 
