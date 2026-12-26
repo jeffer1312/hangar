@@ -21,6 +21,8 @@ struct FakeService {
     intents: Mutex<Vec<RestartIntent>>,
     /// Quantas vezes o serviço do front saiu, à parte das paradas e subidas do backend.
     fronts: AtomicUsize,
+    /// Quantas vezes a volta devolveu o serviço do front.
+    fronts_back: AtomicUsize,
     starts: Arc<AtomicUsize>,
     fail_start: bool,
     fail_restop: bool,
@@ -40,6 +42,10 @@ impl Service for FakeService {
     }
     fn retire_front(&self) -> Result<(), String> {
         self.fronts.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn restore_front(&self) -> Result<(), String> {
+        self.fronts_back.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
     fn start(&self) -> Result<(), String> {
@@ -636,9 +642,27 @@ fn migrate_windows_shortcuts_go_through_the_current_of_the_profile() {
     assert_eq!(retarget(cmd, r"D:\outro\scripts\", "X", true), None);
 }
 
-/// O comando real que tira o serviço do front, num shell com `systemctl` falso.
+/// O checkout parado antes da retirada da tela volta com o serviço dela; o novo não tem o que servir.
+#[tokio::test]
+async fn migrate_undo_returns_the_front_service_only_to_a_checkout_that_still_has_the_web_ui() {
+    for web_ui in [true, false] {
+        let b = Box_::new();
+        if web_ui {
+            std::fs::create_dir_all(b.checkout.join("frontend")).unwrap();
+            std::fs::write(b.checkout.join("frontend/vite.config.ts"), "").unwrap();
+        }
+        let (service, fetcher) = (FakeService::default(), FakeFetcher::default());
+        migrate(&b.machine(&service, &fetcher), &health(&service, true), false).await.unwrap();
+        assert_eq!(service.fronts_back.load(Ordering::SeqCst), 0);
+        let service = FakeService::default();
+        undo(&b.machine(&service, &fetcher), &health(&service, true)).await.unwrap();
+        assert_eq!(service.fronts_back.load(Ordering::SeqCst), usize::from(web_ui), "web_ui={web_ui}");
+    }
+}
+
+/// Os comandos reais que tiram e devolvem o serviço do front, num shell com `systemctl` falso.
 #[test]
-fn migrate_retire_front_command_moves_the_unit_aside() {
+fn migrate_front_commands_move_the_unit_aside_and_back() {
     let home = tempfile::tempdir().unwrap();
     let bin = home.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -647,16 +671,22 @@ fn migrate_retire_front_command_moves_the_unit_aside() {
     let unit = home.path().join(".config/systemd/user/hangar-frontend.service");
     std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
     std::fs::write(&unit, "[Service]\nExecStart=npm run preview\n").unwrap();
-    let run = || std::process::Command::new("sh").arg("-c").arg(retire_front_command(false, Path::new("/x")))
+    let run = |command: String| std::process::Command::new("sh").arg("-c").arg(command)
         .env_clear().env("HOME", home.path()).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).status().unwrap();
 
-    assert!(run().success());
+    let retire = || retire_front_command(false, Path::new("/x"));
+    assert!(run(retire()).success());
     assert!(!unit.exists());
     let aside = home.path().join(".hangar/hangar-frontend.service.pre-pacote");
     assert_eq!(std::fs::read_to_string(&aside).unwrap(), "[Service]\nExecStart=npm run preview\n");
-    assert!(run().success(), "sem a unit, nada a fazer");
+    assert!(run(retire()).success(), "sem a unit, nada a fazer");
+    assert!(run(restore_front_command(false)).success());
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), "[Service]\nExecStart=npm run preview\n");
+    assert!(!aside.exists());
+    assert!(run(restore_front_command(false)).success(), "sem a cópia, nada a fazer");
     let calls = std::fs::read_to_string(home.path().join("calls")).unwrap();
-    assert_eq!(calls.lines().collect::<Vec<_>>(), ["--user disable --now hangar-frontend.service", "--user daemon-reload"]);
+    assert_eq!(calls.lines().collect::<Vec<_>>(), ["--user disable --now hangar-frontend.service", "--user daemon-reload",
+        "--user daemon-reload", "--user enable --now hangar-frontend.service"]);
 }
 
 /// O aviso da migração: migrada vale o aceite; não migrada com o passo já rodado volta mesmo aceita (a migração

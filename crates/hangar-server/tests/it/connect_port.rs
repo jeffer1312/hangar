@@ -201,6 +201,47 @@ fn front_port_never_takes_the_connect_port() {
     assert_eq!(front_address(home.path(), listen), None);
 }
 
+/// O `vite` atendia sempre a 5173, e o `CP_FRONT_PORT` de quem tinha um proxy na frente era a porta do proxy.
+#[test]
+fn a_checkout_with_the_old_front_service_answers_the_vite_port() {
+    let home = tempfile::tempdir().unwrap();
+    let hangar = home.path().join(".hangar");
+    std::fs::create_dir_all(hangar.join("config")).unwrap();
+    let (service, aside) = if cfg!(windows) { ("AppData/Local/hangar/hangar-frontend.vbs", "hangar-frontend.task.xml") }
+        else { (".config/systemd/user/hangar-frontend.service", "hangar-frontend.service.pre-pacote") };
+    let (service, aside) = (home.path().join(service), hangar.join(aside));
+    std::fs::create_dir_all(service.parent().unwrap()).unwrap();
+    std::fs::write(&service, "").unwrap();
+    let front = |env: &str| {
+        std::fs::write(hangar.join("config/.env"), env).unwrap();
+        front_address(home.path(), "127.0.0.1:8765".parse().unwrap()).map(|addr| addr.port())
+    };
+    for env in ["CP_FRONT_PORT=8080\n", "CP_FRONT_PORT=\n", ""] { assert_eq!(front(env), Some(5173), "{env:?}"); }
+    std::fs::rename(&service, &aside).unwrap();
+    assert_eq!(front("CP_FRONT_PORT=8080\n"), Some(5173), "aposentado, o serviço ainda diz qual era a porta");
+    std::fs::create_dir(hangar.join("current")).unwrap();
+    assert_eq!(front("CP_FRONT_PORT=8080\n"), Some(8080), "a máquina migrada segue na porta do .env");
+    std::fs::remove_dir(hangar.join("current")).unwrap();
+    std::fs::remove_file(&aside).unwrap();
+    assert_eq!((front("CP_FRONT_PORT=8080\n"), front("")), (Some(8080), None), "sem o serviço antigo vale o .env");
+}
+
+/// O segundo servidor aberto à mão na mesma HOME: sem a porta do front, ele também não aposenta o serviço.
+#[test]
+fn only_the_installed_server_takes_the_front_port() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".hangar/config")).unwrap();
+    let front = |env: &str, port: u16| {
+        std::fs::write(home.path().join(".hangar/config/.env"), env).unwrap();
+        front_address(home.path(), SocketAddr::from(([127, 0, 0, 1], port))).map(|addr| addr.port())
+    };
+    assert_eq!(front("CP_FRONT_PORT=5173\n", 8765), Some(5173));
+    assert_eq!(front("CP_FRONT_PORT=5173\n", 8799), None);
+    assert_eq!(front("CP_PORT=8799\nCP_FRONT_PORT=5173\n", 8799), Some(5173));
+    assert_eq!(front("CP_PORT=8799\nCP_FRONT_PORT=5173\n", 8765), None);
+    assert_eq!(front("CP_PORT=5173\nCP_FRONT_PORT=5173\n", 5173), None, "a porta do front igual à principal não abre duas vezes");
+}
+
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<u8>>>);
 

@@ -682,12 +682,18 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     result
 }
 
+/// A porta fixa do `vite preview`; no serviço antigo da tela o `CP_FRONT_PORT` só montava o endereço do QR.
+pub(crate) const VITE_PORT: u16 = 5173;
+
 /// A porta do front (`CP_FRONT_PORT`) de quem servia a tela pelo `vite preview`, que também repassava a
 /// API: o aparelho pareado por ela e o `tailscale serve` apontado para ela seguem atendidos.
 pub fn front_address(home: &std::path::Path, listen: SocketAddr) -> Option<SocketAddr> {
     let backend = crate::install_root::root(home).map(|root| root.join("backend"));
-    let port = crate::user_data::env_port(home, backend.as_deref(), "CP_FRONT_PORT")
-        .inspect_err(|e| tracing::warn!("porta do front ilegível: {e}")).ok().flatten()?;
+    let env_port = |key: &str| crate::user_data::env_port(home, backend.as_deref(), key)
+        .inspect_err(|e| tracing::warn!("porta do front ilegível: {e}")).ok();
+    // Um segundo servidor na mesma HOME não toma a porta do servidor da máquina.
+    if env_port("CP_PORT")?.unwrap_or(8765) != listen.port() { return None; }
+    let port = if crate::update::migrate::vite_served_front(home) { VITE_PORT } else { env_port("CP_FRONT_PORT").flatten()? };
     // Se o front ganhasse a porta, o Caddy entregaria a internet com o par real, que é local.
     if port == crate::connect::CONNECT_PORT {
         tracing::warn!(code = "front_port_is_connect", port, "CP_FRONT_PORT é a porta do Connect: a porta do front fica fechada");
@@ -1746,14 +1752,28 @@ pub(crate) fn outside_api(path: &str) -> bool {
         .any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
 }
 
+/// O navegador que instalou a página antiga só a larga com um worker novo: 404 em `/sw.js` mantém o registrado.
+/// Sem o `#`, a navegação recarrega a página em vez de só trocar a âncora.
+const RETIRED_WORKER: &str = "addEventListener('install', () => skipWaiting());
+addEventListener('activate', event => event.waitUntil((async () => {
+  for (const key of await caches.keys()) await caches.delete(key);
+  await registration.unregister();
+  for (const page of await clients.matchAll({ type: 'window' })) page.navigate(page.url.split('#')[0]).catch(() => {});
+})()));
+";
+
 /// Fora da API o 404 sai antes da conferência da senha, que contaria a visita do navegador como tentativa errada.
 async fn without_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     if !outside_api(req.uri().path()) { return pass_any(State(st), ConnectInfo(peer), req).await; }
     if let Some(response) = crate::share::gate::preflight(&req) { return response; }
     const GONE: &str = "O Hangar não tem mais tela no navegador: use o app do computador ou do celular.";
-    // O Atualizar do checkout, inclusive o de versões antigas, só aceita o servidor novo com 2xx em `/`.
-    let mut response = if req.uri().path() == "/" && matches!(*req.method(), Method::GET | Method::HEAD) { GONE.into_response() }
-        else { crate::session_write::detail(StatusCode::NOT_FOUND, "web_ui_removed", GONE, serde_json::json!({})) };
+    let read = matches!(*req.method(), Method::GET | Method::HEAD);
+    let mut response = match req.uri().path() {
+        // O Atualizar do checkout, inclusive o de versões antigas, só aceita o servidor novo com 2xx em `/`.
+        "/" if read => GONE.into_response(),
+        "/sw.js" if read => ([(header::CONTENT_TYPE, "text/javascript"), (header::CACHE_CONTROL, "no-cache")], RETIRED_WORKER).into_response(),
+        _ => crate::session_write::detail(StatusCode::NOT_FOUND, "web_ui_removed", GONE, serde_json::json!({})),
+    };
     cors(req.headers(), response.headers_mut());
     response
 }
