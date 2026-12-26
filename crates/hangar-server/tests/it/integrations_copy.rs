@@ -666,9 +666,10 @@ async fn integrations_copy_deleted_copies_leave_no_trace() {
         assert_eq!(status, 200, "{body}");
         m.dona.state.integrations.oauth.refresh_access_token(SLACK).await.unwrap();
         let members = || m.dona.state.integrations.registry.get(SLACK).unwrap().unwrap().login_members;
-        eventually(&m.dona, "o destino sai do grupo de login", || async { !members().contains(&"destino".to_owned()) }).await;
-        let item = view(&m.dona, SLACK).await;
-        assert!(item["copies"].as_array().is_none_or(Vec::is_empty), "{item}");
+        // São duas gravações, o grupo e depois o registro das cópias: só vale quando as duas terminaram.
+        eventually(&m.dona, "o destino sai do grupo de login e do registro das cópias", || async {
+            !members().contains(&"destino".to_owned()) && view(&m.dona, SLACK).await["copies"].as_array().is_none_or(Vec::is_empty)
+        }).await;
     })
     .await
     .expect("prazo do teste");
