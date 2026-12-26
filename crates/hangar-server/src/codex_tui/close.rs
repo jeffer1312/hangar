@@ -113,20 +113,21 @@ fn terminate(pid: u32, endpoint: &str) -> bool {
     true
 }
 
-/// O lançador morto por fora leva o app-server pelo Job; vivo (ou sem Job), só o `TerminateProcess`.
-/// `false` quando o processo não saiu dentro do prazo.
+/// O lançador morto por fora leva o app-server pelo Job; vivo (ou sem Job), sai a árvore: com o Codex do npm
+/// o pid é o do `cmd.exe`, e quem escuta é neto dele. `false` quando o processo não saiu dentro do prazo.
 #[cfg(windows)]
 fn terminate(pid: u32, _endpoint: &str) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
     // SAFETY: o pid foi conferido como o app-server deste endereço logo acima; o handle é fechado aqui.
     unsafe {
-        let process = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
         if process.is_null() {
             // Sem handle: o processo já saiu entre a conferência e aqui (ou não é mais abrível).
             return app_server_gone(pid);
         }
-        TerminateProcess(process, 1);
+        // Quem decide é a espera: a recusa aqui aparece como processo ainda vivo.
+        let _ = crate::runtime::process::terminate(pid);
         let gone = WaitForSingleObject(process, 5_000) == WAIT_OBJECT_0;
         CloseHandle(process);
         gone
@@ -259,26 +260,48 @@ mod tests {
         assert_eq!(delete(&no_token, "codex-proj").await, Deleted::Unreachable);
     }
 
-    /// No Windows o app-server vivo daquele endereço sai pelo `TerminateProcess` antes do arquivo sumir.
+    /// Sobe `command` como o app-server da sessão, encerra pela limpeza local e só volta com a árvore toda
+    /// fora: a saída fecha quando o último processo que a herdou sai.
     #[cfg(windows)]
-    #[test]
-    fn the_live_app_server_of_that_address_is_terminated_on_windows() {
+    fn closes_the_whole_tree(mut command: std::process::Command, endpoint: &str) {
+        use std::io::{BufRead, BufReader, Read};
+        use std::process::Stdio;
         let dir = tempfile::tempdir().unwrap();
-        let endpoint = "ws://127.0.0.1:65000";
-        // O PowerShell junta os argumentos do `-Command`: o `#` faz do resto um comentário, e o argv
-        // continua com `app-server` e o endereço como palavras.
-        let mut server = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", "Start-Sleep", "60", "#", "app-server", endpoint])
-            .spawn()
-            .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while app_server(server.id(), endpoint) != AppServer::Ours && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let mut server = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut output = BufReader::new(server.stdout.take().unwrap());
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "pronto");
         assert_eq!(app_server(server.id(), endpoint), AppServer::Ours);
+        assert_eq!(app_server(server.id(), endpoint.strip_suffix('0').unwrap()), AppServer::Foreign);
         put(dir.path(), json!({"name": "codex-proj", "endpoint": endpoint, "app_pid": server.id(), "key": "k"}));
         local(dir.path(), "codex-proj").unwrap();
         assert!(server.try_wait().unwrap().is_some(), "o app-server saiu antes de o arquivo sumir");
         assert!(!codex_sidecar::path(dir.path(), "codex-proj").exists());
+        output.read_to_string(&mut line).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_live_app_server_of_that_address_is_terminated_on_windows() {
+        let endpoint = "ws://127.0.0.1:65000";
+        // O PowerShell junta os argumentos do `-Command`: o `#` faz do resto um comentário, e o argv
+        // continua com `app-server` e o endereço como palavras.
+        let mut command = std::process::Command::new("powershell");
+        command.args(["-NoProfile", "-Command", "'pronto';", "[void][Console]::In.ReadLine()", "#", "app-server", endpoint]);
+        closes_the_whole_tree(command, endpoint);
+    }
+
+    /// O `codex.cmd` do npm: o pid é o do `cmd.exe`, e o filho sai junto.
+    #[cfg(windows)]
+    #[test]
+    fn the_npm_shim_is_recognized_and_leaves_with_its_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = "ws://127.0.0.1:65010";
+        let shim = dir.path().join("codex.cmd");
+        std::fs::write(&shim, "@powershell -NoProfile -Command \"'pronto'; [void][Console]::In.ReadLine()\"\r\n").unwrap();
+        let mut command = std::process::Command::new(&shim);
+        command.args(["app-server", "--listen", endpoint, "--ws-auth", "capability-token", "-c", "approval_policy=\"never\""]);
+        closes_the_whole_tree(command, endpoint);
     }
 }
