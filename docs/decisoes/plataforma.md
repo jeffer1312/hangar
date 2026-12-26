@@ -1160,6 +1160,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   do projeto; a gravação confere a revisão.
   As referências do Git de uma nota saem de `read_packed_refs`, que só relê o arquivo quando o Git o troca.
   [Medição](#trava-da-memória-e-troca-de-conta-24122026).
+- **No Git da memória, a nota no disco é a verdade.** Todo comando sai de `command()` (`store/git.rs`), que manda gravar
+  objeto e ref no disco. Só com o último commit ilegível a recuperação volta ao último íntegro do reflog e grava por cima
+  o que está no disco; ela só apaga objeto de 0 byte. A recuperação que falha vai ao diário uma vez e espera de 5 s a 5 min
+  antes de tentar de novo, com 503 na hora enquanto isso.
+  [Motivo](#queda-da-máquina-e-o-git-da-memória-26122026).
 - **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
   varre o acervo antigo.** O lote da pausa (10 min sem escrita no transcript, 16 KB ou 96 eventos)
   só atualiza o resumo da sessão. O conhecimento durável sai de uma revisão à parte, no fim da conversa
@@ -1897,6 +1902,41 @@ projetos: 85 passes por 49 projetos em 200 s, quando a volta normal de 30 s dari
 `access.lock`. Agora só acorda o lote que traz mudança (`Batch::has_changes`); o que mudar sem vir no
 lote (nota editada à mão, conflito que o lote vazio resolve) espera a volta de 30 s ou, em projeto com envio em espera
 depois de falha, o fim dessa espera (5 min a 6 h); até lá a busca dele segue por texto. Ganho estimado, não medido: 10 a 20 pontos de um núcleo e ~90% menos passes.
+
+## Queda da máquina e o Git da memória (26/12/2026)
+
+A máquina caiu em 24/12 e o Git da memória de um projeto (1.332 notas, 5.746 commits) ficou com cinco objetos e uma ref
+de 0 byte, todos gravados no mesmo instante; o ramo apontava para um deles. O Git não força objeto solto nem ref ao disco
+por padrão (`core.fsync` vale `committed,-loose-object`, e `committed` não inclui `reference`). Os arquivos das notas,
+gravados por `atomic_write`, estavam inteiros.
+
+A gravação seguinte falhou no commit e deixou `git.pending`. Como toda operação passa por `git::recover`, cada leitura relia
+as notas, regravava os catálogos e falhava no mesmo ponto: cerca de 5 recuperações por minuto, de 0,21 a 0,84 s, uns 16% da
+CPU do servidor, 1.358 respostas 503 e o `log.md` tomado por 500 linhas iguais (o teto dele, então as antigas saíram).
+
+- **Custo do fsync:** `add`, `commit` e `update-ref` numa cópia do repositório, 20 gravações por rodada, três rodadas, btrfs em
+  SSD: mediana de 9,4 a 9,9 ms sem ele e de 16,5 a 16,8 ms com `committed,reference`. São 7 ms numa gravação de uns 300 ms.
+  `core.fsyncMethod=batch` pouparia 2 ms e ficou de fora.
+- **Conserto:** a mesma sequência com o Git direto, na cópia quebrada, levou 180 ms; os arquivos ficaram idênticos, a
+  ref vazia voltou a apontar para a nota dela, e `git fsck` e `git gc` passaram.
+- **O objeto de 0 byte sai sem cópia.** Não há o que guardar, e enquanto existe o Git o toma por gravado e não escreve o
+  conteúdo de novo. Objeto com conteúdo nunca é apagado, mesmo estragado.
+- **O índice do Git é refeito**, porque aponta para os objetos perdidos e o `git add` pula o arquivo que ele dá por igual.
+- **Ref cujo commit se perdeu:** a da revisão que está no disco passa ao commit do conserto; a de exclusão e a de
+  desfazimento são refeitas, senão a nota voltaria. A versão anterior cujo texto só existia no commit perdido sai do
+  histórico e é contada em `lost_versions`, no aviso `memory_git_repaired`.
+- **O ramo é a última coisa gravada:** uma queda no meio do conserto o recomeça.
+- **Sem commit íntegro nas últimas 64 posições do reflog, falha.** Recomeçar o histórico do zero esconderia a perda.
+
+| 20 leituras seguidas na cópia quebrada | Antes | Depois |
+|---|---:|---:|
+| Primeira leitura | TODO-MEDIR | TODO-MEDIR |
+| Mediana das outras 19 | TODO-MEDIR | TODO-MEDIR |
+| CPU total (servidor e `git`) | TODO-MEDIR | TODO-MEDIR |
+| Leituras que falharam | TODO-MEDIR | TODO-MEDIR |
+
+Limites: as linhas repetidas que já estão no `log.md` ficam. Com o último commit legível, um objeto vazio mais antigo não é
+procurado.
 
 ## Trava da memória e troca de conta (24/12/2026)
 

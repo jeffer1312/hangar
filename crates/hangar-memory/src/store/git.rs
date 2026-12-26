@@ -6,11 +6,13 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
 use hangar_core::fs::atomic_write;
+use hangar_core::warn_limit;
+use hangar_dream::secrets::scrub;
 use serde::{Deserialize, Serialize};
 
 use super::{Note, RUNTIME_DIR, Store, okf, private_directory, reject_symlink, valid_id};
@@ -18,6 +20,11 @@ use crate::Error;
 
 const MAX_BLOB_BYTES: usize = 128 * 1024;
 const PENDING: &str = "git.pending";
+const MAIN: &str = "refs/heads/main";
+/// Posições do reflog conferidas: uma queda só alcança os últimos segundos de gravação.
+const REFLOG_DEPTH: usize = 64;
+const RETRY_FIRST: Duration = Duration::from_secs(5);
+const RETRY_MAX: Duration = Duration::from_secs(300);
 const GITIGNORE: &str = "\
 .hangar/
 *.tmp*
@@ -32,14 +39,53 @@ enum PendingOp {
     UndoBatch { batch: String, items: Vec<(String, u64)> },
 }
 
+/// Uma recuperação que falhou: a mesma operação pendente só é tentada de novo depois de `wait`.
+pub(super) struct Retry {
+    pending: FileStamp,
+    at: Instant,
+    pub(super) wait: Duration,
+}
+
+/// Pelo caminho da operação pendente. Toda leitura da memória passa pela recuperação, com a trava.
+pub(super) fn retries() -> MutexGuard<'static, HashMap<PathBuf, Retry>> {
+    static RETRIES: LazyLock<Mutex<HashMap<PathBuf, Retry>>> = LazyLock::new(Mutex::default);
+    RETRIES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Conclui uma operação interrompida entre a gravação do working tree e a atualização da ref Git.
 pub(crate) fn recover(store: &Store) -> Result<(), Error> {
     let path = pending_path(&store.root)?;
     if !path.try_exists()? {
         return Ok(());
     }
+    let pending = FileStamp::of(&fs::metadata(&path)?);
+    let last = retries()
+        .get(&path)
+        .filter(|retry| retry.pending == pending)
+        .map(|retry| (retry.at, retry.wait));
+    if last.is_some_and(|(at, wait)| at.elapsed() < wait) {
+        return Err(Error::Unavailable);
+    }
+    if let Err(error) = resume(store, &path) {
+        let wait = last.map_or(RETRY_FIRST, |(_, wait)| (wait * 2).min(RETRY_MAX));
+        retries().insert(path, Retry { pending, at: Instant::now(), wait });
+        if last.is_none() {
+            tracing::warn!(
+                code = "memory_git_recover_failed",
+                project = store.project_id().unwrap_or_default(),
+                retry_secs = wait.as_secs(),
+                "a gravação interrompida não pôde ser concluída; a memória do projeto fica indisponível até uma tentativa dar certo"
+            );
+        }
+        return Err(error);
+    }
+    retries().remove(&path);
+    Ok(())
+}
+
+fn resume(store: &Store, path: &Path) -> Result<(), Error> {
     let pending: PendingOp =
-        serde_json::from_slice(&fs::read(&path)?).map_err(|_| Error::Unavailable)?;
+        serde_json::from_slice(&fs::read(path)?).map_err(|_| Error::Unavailable)?;
     match &pending {
         PendingOp::Write { note, .. } => {
             clear_stale_git_locks(
@@ -48,7 +94,7 @@ pub(crate) fn recover(store: &Store) -> Result<(), Error> {
             )?;
         }
         PendingOp::WriteBatch { notes, .. } => {
-            clear_stale_git_locks(&store.root, "refs/heads/main")?;
+            clear_stale_git_locks(&store.root, MAIN)?;
             for note in notes {
                 clear_stale_git_locks(
                     &store.root,
@@ -66,7 +112,7 @@ pub(crate) fn recover(store: &Store) -> Result<(), Error> {
             )?;
         }
         PendingOp::UndoBatch { items, .. } => {
-            clear_stale_git_locks(&store.root, "refs/heads/main")?;
+            clear_stale_git_locks(&store.root, MAIN)?;
             for (id, revision) in items {
                 clear_stale_git_locks(
                     &store.root,
@@ -75,6 +121,7 @@ pub(crate) fn recover(store: &Store) -> Result<(), Error> {
             }
         }
     }
+    repair(store)?;
     match pending {
         PendingOp::Write { note, is_create } => {
             let indexes = store.build_indexes(Some(&note), None)?;
@@ -101,8 +148,153 @@ pub(crate) fn recover(store: &Store) -> Result<(), Error> {
             apply_undo_batch(&store.root, &batch, &items, &indexes)?;
         }
     }
-    fs::remove_file(&path)?;
+    fs::remove_file(path)?;
     Ok(())
+}
+
+/// Com o último commit ilegível depois de uma queda, volta ao último íntegro do reflog e grava sobre ele
+/// o que está no disco: as notas são a verdade, e o Git só as acompanha.
+fn repair(store: &Store) -> Result<(), Error> {
+    let root = &store.root;
+    match read_ref(root, MAIN) {
+        // Repositório ainda sem commit.
+        Ok(None) => return Ok(()),
+        Ok(Some(sha)) if probe(root, &["ls-tree", "-r", &sha])? => return Ok(()),
+        Ok(Some(_)) | Err(_) => {}
+    }
+    let git_dir = root.join(".git");
+    let objects = remove_empty_objects(&git_dir)?;
+    let base = last_intact(root)?;
+    // O índice antigo aponta para objetos perdidos, e o `add` não regrava arquivo que ele dá por igual.
+    run(root, &["read-tree", &base])?;
+    run(root, &["add", "-u"])?;
+    let notes: String = store
+        .active_ids()?
+        .iter()
+        .map(|id| format!("{id}.md"))
+        .filter(|name| fs::symlink_metadata(root.join(name)).is_ok_and(|meta| meta.is_file()))
+        .map(|name| name + "\n")
+        .collect();
+    if !notes.is_empty() {
+        run_with_stdin(root, &["add", "--pathspec-from-file=-"], notes.as_bytes())?;
+    }
+    let tree = run_str(root, &["write-tree"])?;
+    let mut head = commit_tree(root, &tree, &base, "memory(recover): working tree after a crash")?;
+
+    let log = run_str(root, &["log", "--format=%H %s", &base])?;
+    let known: BTreeSet<&str> = log.lines().filter_map(|line| line.split(' ').next()).collect();
+    let by_subject: HashMap<&str, &str> = log
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(sha, subject)| (subject, sha))
+        .collect();
+    let packed = read_packed_refs(root)?;
+    let (mut refs, mut lost) = (0, 0);
+    let mut names = collect_loose_note_refs(root)?;
+    // Em ordem, a exclusão vem antes das revisões da mesma nota, de onde ela tira o número.
+    names.sort_unstable();
+    for name in names {
+        let path = git_dir.join(&name);
+        let text = String::from_utf8_lossy(&fs::read(&path)?).trim().to_owned();
+        if known.contains(text.as_str()) || (is_valid_sha(&text) && is_intact(root, &text)?) {
+            continue;
+        }
+        let target = match parse_note_ref(&name) {
+            None => continue,
+            Some(_) if packed.contains_key(&name) => {
+                fs::remove_file(&path)?;
+                refs += 1;
+                continue;
+            }
+            Some(ParsedNoteRef::Rev(id, revision)) => {
+                let file = super::read_note_file(&root.join(format!("{id}.md")), id, Some(revision));
+                let subject = format!("memory(write): {id} r{revision}");
+                match file {
+                    Ok(_) => Some(head.clone()),
+                    Err(_) => by_subject.get(subject.as_str()).map(|sha| (*sha).to_owned()),
+                }
+            }
+            Some(ParsedNoteRef::Undone(..)) => Some(head.clone()),
+            // A revisão excluída é lida do assunto do commit.
+            Some(ParsedNoteRef::Deleted(id)) => {
+                let revision = revisions(root, id)?.first().copied().unwrap_or_default();
+                head = commit_tree(root, &tree, &head, &format!("memory(delete): {id} r{revision}"))?;
+                Some(head.clone())
+            }
+        };
+        match target {
+            Some(sha) => {
+                put_ref(&git_dir, &name, &sha)?;
+                refs += 1;
+            }
+            // Versão anterior cujo texto só existia no commit perdido.
+            None => {
+                fs::remove_file(&path)?;
+                lost += 1;
+            }
+        }
+    }
+    // Por último: até aqui o commit segue ilegível, e uma nova queda recomeça o conserto.
+    put_ref(&git_dir, MAIN, &head)?;
+    tracing::warn!(
+        code = "memory_git_repaired",
+        project = store.project_id().unwrap_or_default(),
+        objects,
+        refs,
+        lost_versions = lost,
+        "o último commit da memória não podia ser lido; o Git voltou ao último íntegro e recebeu as notas do disco"
+    );
+    Ok(())
+}
+
+/// Tira os objetos soltos de 0 byte: não guardam nada, e o Git os toma por já gravados.
+fn remove_empty_objects(git_dir: &Path) -> Result<usize, Error> {
+    let mut removed = 0;
+    for dir in fs::read_dir(git_dir.join("objects"))? {
+        let dir = dir?;
+        if dir.file_name().len() != 2 || !dir.file_type()?.is_dir() {
+            continue;
+        }
+        for object in fs::read_dir(dir.path())? {
+            let object = object?;
+            let meta = object.metadata()?;
+            if meta.is_file() && meta.len() == 0 {
+                fs::remove_file(object.path())?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
+fn last_intact(root: &Path) -> Result<String, Error> {
+    let reflog = fs::read(root.join(".git/logs").join(MAIN)).unwrap_or_default();
+    for line in String::from_utf8_lossy(&reflog).lines().rev().take(REFLOG_DEPTH) {
+        if let Some(sha) = line.split(' ').nth(1).filter(|sha| is_valid_sha(sha))
+            && is_intact(root, sha)?
+        {
+            return Ok(sha.to_owned());
+        }
+    }
+    Err(failed(root, "reflog", "nenhum commit íntegro no fim do reflog"))
+}
+
+/// Se o commit e tudo o que ele guarda existem e conferem com o próprio hash.
+fn is_intact(root: &Path, sha: &str) -> Result<bool, Error> {
+    probe(root, &["rev-list", "--verify-objects", "--quiet", "--max-count=1", sha])
+}
+
+fn commit_tree(root: &Path, tree: &str, parent: &str, message: &str) -> Result<String, Error> {
+    let sha = run_str(root, &["commit-tree", tree.trim(), "-p", parent, "-m", message])?;
+    Ok(sha.trim().to_owned())
+}
+
+/// Troca a ref de uma vez, sem o Git, que recusa a que está vazia. O provisório fica fora de `refs/`,
+/// onde um resto dele passaria por revisão.
+fn put_ref(git_dir: &Path, name: &str, sha: &str) -> Result<(), Error> {
+    let staged = git_dir.join("hangar-ref");
+    atomic_write(&staged, format!("{sha}\n").as_bytes())?;
+    Ok(fs::rename(&staged, git_dir.join(name))?)
 }
 
 /// Publica uma revisão de nota no bundle OKF e grava o commit + ref de revisão no Git local.
@@ -677,7 +869,7 @@ fn clear_stale_git_locks(root: &Path, target_ref: &str) -> Result<(), Error> {
     for rel in [
         "index.lock".to_owned(),
         "HEAD.lock".to_owned(),
-        "refs/heads/main.lock".to_owned(),
+        format!("{MAIN}.lock"),
         format!("{target_ref}.lock"),
     ] {
         let lock = git_dir.join(rel);
@@ -687,6 +879,12 @@ fn clear_stale_git_locks(root: &Path, target_ref: &str) -> Result<(), Error> {
             Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(err) => return Err(err.into()),
         }
+    }
+    // O `update-ref` recusa a ref que a queda deixou vazia, e a operação refeita a publica de novo. A do
+    // ramo fica para o conserto: sem ela, o histórico recomeçaria do zero.
+    let target = git_dir.join(target_ref);
+    if target_ref != MAIN && fs::metadata(&target).is_ok_and(|meta| meta.is_file() && meta.len() == 0) {
+        fs::remove_file(&target)?;
     }
     Ok(())
 }
@@ -714,6 +912,9 @@ fn command(root: &Path) -> Command {
             "core.autocrlf=false",
             "-c",
             "core.quotepath=false",
+            // Sem isto, uma queda deixa com 0 byte o objeto e a ref recém-gravados.
+            "-c",
+            "core.fsync=committed,reference",
         ]);
     for key in [
         "GIT_CONFIG",
@@ -731,10 +932,26 @@ fn command(root: &Path) -> Command {
     cmd
 }
 
+/// O motivo que o Git deu vai ao diário. A recuperação que se repete não o repete.
+fn failed(root: &Path, step: &str, detail: &str) -> Error {
+    let repeated = pending_path(root).is_ok_and(|path| retries().contains_key(&path));
+    let project = root.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    if !repeated && warn_limit::allow(Some(project), &format!("memory_git_failed:{step}")) {
+        let detail: String = scrub(detail.trim()).chars().take(400).collect();
+        tracing::warn!(code = "memory_git_failed", project, step, %detail, "o Git da memória recusou a operação");
+    }
+    Error::Unavailable
+}
+
+/// Só a resposta: aqui a recusa do Git não é falha.
+fn probe(root: &Path, args: &[&str]) -> Result<bool, Error> {
+    Ok(command(root).args(args).output()?.status.success())
+}
+
 fn run(root: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
     let output = command(root).args(args).output()?;
     if !output.status.success() {
-        return Err(Error::Unavailable);
+        return Err(failed(root, args[0], &String::from_utf8_lossy(&output.stderr)));
     }
     Ok(output.stdout)
 }
@@ -751,7 +968,7 @@ fn run_with_stdin(root: &Path, args: &[&str], stdin_bytes: &[u8]) -> Result<Vec<
     }
     let output = child.wait_with_output()?;
     if !output.status.success() {
-        return Err(Error::Unavailable);
+        return Err(failed(root, args[0], &String::from_utf8_lossy(&output.stderr)));
     }
     Ok(output.stdout)
 }
@@ -791,15 +1008,15 @@ fn ensure_repo(root: &Path) -> Result<(), Error> {
 /// Referências empacotadas: nome completo e o commit dela, em ordem, para achar as de uma nota pelo prefixo.
 type PackedRefs = Arc<BTreeMap<String, String>>;
 
-/// O que muda quando o Git troca o arquivo: ele grava ao lado e renomeia por cima.
+/// O que muda quando o arquivo é trocado: quem grava escreve ao lado e renomeia por cima.
 #[derive(Clone, PartialEq)]
-struct PackedStamp {
+struct FileStamp {
     len: u64,
     modified: Option<SystemTime>,
     file: (u64, u64),
 }
 
-impl PackedStamp {
+impl FileStamp {
     fn of(meta: &fs::Metadata) -> Self {
         #[cfg(unix)]
         let file = {
@@ -814,7 +1031,7 @@ impl PackedStamp {
 
 // Cada nota lida consulta as referências dela mais de uma vez, com as travas da memória tomadas: reler o
 // arquivo inteiro a cada consulta pararia quem espera por elas.
-static PACKED: LazyLock<Mutex<HashMap<PathBuf, (PackedStamp, PackedRefs)>>> = LazyLock::new(Mutex::default);
+static PACKED: LazyLock<Mutex<HashMap<PathBuf, (FileStamp, PackedRefs)>>> = LazyLock::new(Mutex::default);
 
 fn read_packed_refs(root: &Path) -> Result<PackedRefs, Error> {
     let path = root.join(".git/packed-refs");
@@ -822,7 +1039,7 @@ fn read_packed_refs(root: &Path) -> Result<PackedRefs, Error> {
     let cache = || PACKED.lock().unwrap_or_else(PoisonError::into_inner);
     // O carimbo vem antes da leitura: uma troca no meio deixa o guardado velho, nunca adiantado.
     let stamp = match fs::metadata(&path) {
-        Ok(meta) => PackedStamp::of(&meta),
+        Ok(meta) => FileStamp::of(&meta),
         Err(err) if err.kind() == ErrorKind::NotFound => {
             cache().remove(&path);
             return Ok(PackedRefs::default());

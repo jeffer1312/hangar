@@ -557,6 +557,121 @@ fn git_recovery_completes_interrupted_writes_deletes_and_ignores_ref_locks() {
     assert!(!dir.path().join(".hangar/git.pending").exists());
 }
 
+fn git_ok(root: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn loose_objects(root: &std::path::Path) -> std::collections::BTreeSet<std::path::PathBuf> {
+    std::fs::read_dir(root.join(".git/objects"))
+        .unwrap()
+        .map(|dir| dir.unwrap().path())
+        .filter(|dir| dir.file_name().unwrap().len() == 2)
+        .flat_map(|dir| std::fs::read_dir(dir).unwrap().map(|object| object.unwrap().path()))
+        .collect()
+}
+
+/// O que a queda da máquina deixa de um arquivo que não foi para o disco.
+fn emptied_by_a_crash(path: &std::path::Path) {
+    std::fs::remove_file(path).unwrap();
+    std::fs::write(path, "").unwrap();
+}
+
+#[test]
+fn a_crash_that_empties_the_last_commits_keeps_every_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = Store::new(root);
+    store.save(draft("antiga", 0, "Azul")).unwrap();
+    store.save(draft("nova", 0, "Verde")).unwrap();
+    store.save(draft("fora", 0, "Cinza")).unwrap();
+    let durable = loose_objects(root);
+    store.save(draft("nova", 1, "Roxo")).unwrap();
+    store.save(draft("recente", 0, "Preto")).unwrap();
+    store.delete("fora", 1).unwrap();
+    for object in loose_objects(root).difference(&durable) {
+        emptied_by_a_crash(object);
+    }
+    // A ref da nova/2 chegou ao disco e aponta para um commit perdido; as outras duas ficaram vazias.
+    let refs = root.join(".git/refs/hangar/notes");
+    emptied_by_a_crash(&refs.join("recente/rev/1"));
+    emptied_by_a_crash(&refs.join("fora/deleted"));
+
+    assert!(store.save(draft("depois", 0, "Branco")).is_err());
+    let store = Store::new(root);
+    for (id, revision, body) in
+        [("antiga", 1, "Azul"), ("nova", 2, "Roxo"), ("recente", 1, "Preto"), ("depois", 1, "Branco")]
+    {
+        let note = store.get(id).unwrap();
+        assert_eq!((note.revision, note.body.as_str()), (revision, body), "{id}");
+        assert_eq!(super::read_committed_revision(&store, id, revision).unwrap().body, body, "{id}");
+    }
+    assert_eq!(store.history("nova").unwrap()[1].body, "Verde");
+    assert!(store.is_deleted("fora").unwrap());
+    assert_eq!(super::git::deleted_revision(root, "fora").unwrap(), Some(1));
+    assert!(!root.join(".hangar/git.pending").exists());
+    git_ok(root, &["fsck", "--full", "--no-reflogs"]);
+    assert_eq!(store.save(draft("nova", 2, "Amarelo")).unwrap().revision, 3);
+}
+
+#[test]
+fn an_empty_ref_does_not_stop_the_interrupted_write() {
+    for (empty, commits) in [("refs/heads/main", "4"), ("refs/hangar/notes/nota/rev/2", "3")] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let store = Store::new(root);
+        store.save(draft("nota", 0, "Versão 1")).unwrap();
+        let second = store.save(draft("nota", 1, "Versão 2")).unwrap();
+        // Queda logo depois do commit, antes de a operação pendente sair.
+        let pending = serde_json::json!({ "Write": { "note": second, "is_create": false } });
+        std::fs::write(root.join(".hangar/git.pending"), pending.to_string()).unwrap();
+        emptied_by_a_crash(&root.join(".git").join(empty));
+
+        assert_eq!(store.get("nota").unwrap().body, "Versão 2", "{empty}");
+        assert!(!root.join(".hangar/git.pending").exists());
+        assert_eq!(store.history("nota").unwrap().len(), 2);
+        assert_eq!(git_ok(root, &["rev-list", "--count", "HEAD"]), commits, "{empty}");
+        let log = std::fs::read_to_string(root.join("log.md")).unwrap();
+        assert_eq!(log.matches("(rev 2)").count(), 1, "a operação refeita não repete a linha");
+    }
+}
+
+#[test]
+fn a_recovery_without_an_intact_commit_waits_before_trying_again() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = Store::new(root);
+    store.save(draft("nota", 0, "Azul")).unwrap();
+    let head = git_ok(root, &["rev-parse", "HEAD"]);
+    let object = root.join(".git/objects").join(&head[..2]).join(&head[2..]);
+    let bytes = std::fs::read(&object).unwrap();
+    emptied_by_a_crash(&object);
+    std::fs::remove_dir_all(root.join(".git/logs")).unwrap();
+    assert!(store.save(draft("outra", 0, "Verde")).is_err());
+    let log = std::fs::read(root.join("log.md")).unwrap();
+    assert!(matches!(store.get("nota"), Err(Error::Unavailable)));
+    assert_eq!(std::fs::read(root.join("log.md")).unwrap(), log);
+
+    let pending = root.join(".hangar/git.pending");
+    let set_wait = |wait| super::git::retries().get_mut(&pending).unwrap().wait = wait;
+    set_wait(Duration::from_secs(3600));
+    std::fs::write(&object, bytes).unwrap();
+    assert!(matches!(store.get("nota"), Err(Error::Unavailable)), "dentro da espera não tenta");
+    set_wait(Duration::ZERO);
+    assert_eq!(store.get("nota").unwrap().body, "Azul");
+    assert_eq!(store.get("outra").unwrap().body, "Verde");
+    assert!(!super::git::retries().contains_key(&pending));
+}
+
 #[test]
 fn local_search_handles_natural_phrases_plurals_typos_and_confidence() {
     let dir = tempfile::tempdir().unwrap();
