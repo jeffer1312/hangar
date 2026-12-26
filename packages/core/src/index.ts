@@ -139,6 +139,7 @@ export * from './placement';
 export * from './orgs';
 export * from './webhooks';
 export * from './apiKeys';
+export * from './transcriptionModels';
 export * from './openCodeModels';
 export * from './openCodeOffers';
 export * from './modelPicker';

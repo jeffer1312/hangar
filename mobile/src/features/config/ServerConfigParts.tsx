@@ -91,8 +91,10 @@ export function Chip({ text, tone = 'muted' }: { text: string; tone?: 'muted' | 
   return <View style={[styles.chip, { backgroundColor: bg }]}><Text style={[styles.chipText, { color: fg }]}>{text}</Text></View>;
 }
 
-/** Abre e fecha um trecho, como o `<details>` do web. */
-export function Disclosure({ open, label, onChange, small }: { open: boolean; label: string; onChange: (open: boolean) => void; small?: boolean }) {
+/** Abre e fecha um trecho, como o `<details>` do web. `vertical`: a seta aponta para onde a lista cresce. */
+export function Disclosure({ open, label, onChange, small, vertical }: {
+  open: boolean; label: string; onChange: (open: boolean) => void; small?: boolean; vertical?: boolean;
+}) {
   const c = useSettingsColors();
   return (
     <Pressable
@@ -103,7 +105,7 @@ export function Disclosure({ open, label, onChange, small }: { open: boolean; la
       hitSlop={8}
       style={styles.disclosure}
     >
-      <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={small ? 13 : 15} color={c.accentText} />
+      <Icon name={vertical ? (open ? 'ChevronUp' : 'ChevronDown') : open ? 'ChevronDown' : 'ChevronRight'} size={small ? 13 : 15} color={c.accentText} />
       <Text style={[small ? styles.disclosureSmall : styles.disclosureText, { color: c.accentText }]}>{label}</Text>
     </Pressable>
   );

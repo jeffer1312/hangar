@@ -1,4 +1,5 @@
 pub mod model;
+pub(crate) mod models;
 mod cloud;
 pub mod service;
 mod quota;
@@ -13,3 +14,6 @@ mod tests;
 
 #[cfg(test)]
 mod configuration_tests;
+
+#[cfg(test)]
+mod models_tests;

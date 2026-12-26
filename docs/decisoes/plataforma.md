@@ -801,6 +801,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   falou não é enviada. Parte com voz que falha, ou volta sem texto, falha o pedido com a causa: texto com buraco nunca sai
   como completo. ElevenLabs, Whisper local e áudio que não é WAV PCM de 16 bits vão inteiros.
   [Medição](#ditado-longo-em-partes-26122026).
+- **O modelo da transcrição sai da lista do próprio serviço, com o tempo medido neste servidor.** `transcription/models.rs` atende
+  `/api/transcription/models` (só o dono) para o primeiro serviço da fila. Preço só de modelo do OpenRouter cuja página diz
+  "/second": a API não diz a unidade, e o que está fora de `PRICED_PER_SECOND` fica sem preço. A medida chama o serviço direto,
+  fora da fila, para a falha de um modelo não pôr o serviço em espera de cota. Lista e medidas ficam em
+  `~/.hangar/transcription-models.json` pelo endereço do serviço, nunca pela chave. A lista guardada vale 6 h; serviço sem lista é
+  perguntado a cada leitura. A troca leva o serviço que a tela mostrava, e outro na frente da fila é 409, sem gravar. No serviço único, mudar de
+  provedor troca o modelo pelo padrão do novo. [Medição](#modelos-da-transcrição-e-chave-conferida-26122026).
+- **Chave de OpenRouter, OpenAI, Groq e ElevenLabs é conferida no provedor antes de gravar.** Só o 401 recusa
+  (`api_key_rejected`), salvo o de chave restrita sem a permissão consultada. Sem rede ou com outro status, grava. O pedido
+  sai antes da trava de escrita e só quando o segredo muda. [Medição](#modelos-da-transcrição-e-chave-conferida-26122026).
 
 ### Conteúdo da conversa
 
@@ -4211,6 +4221,30 @@ precisa de divisão.
 - **Limite no Android:** ele grava AAC, que não é dividido; pela conta, a 128 kbps passa de 25 MB depois de uns 26 min.
 
 Contas pelo formato do arquivo e limites lidos na documentação de cada serviço; nenhum ditado real longo foi enviado.
+
+## Modelos da transcrição e chave conferida (26/12/2026)
+
+O modelo era um campo de texto: nome errado só aparecia no ditado seguinte, e nada dizia qual era rápido ou barato.
+
+- **A unidade do preço varia.** `GET /models?output_modalities=transcription` do OpenRouter trouxe 45 modelos, 5 deles `:batch`.
+  `pricing.prompt` é por segundo na maioria (`0.000025` no `cohere/transcribe-2`), por hora nos dois `mai-transcribe` e no
+  `azure-llm-speech` e por token no `gpt-4o-transcribe`, sem campo que diga qual. A página de cada modelo mostra a unidade, e a
+  tabela veio dela.
+- **Os quatro sugeridos por hora de fala:** Cohere Transcribe 2, US$ 0,09 (o [anúncio da Cohere](https://cohere.com/blog/transcribe-2) dá
+  o mesmo valor por segundo); Voxtral Mini Transcribe 3.1, US$ 0,21 ([Mistral](https://docs.mistral.ai/inference/pricing), US$ 0,0035
+  por minuto); Whisper Large V3 Turbo, US$ 0,012 ([DeepInfra](https://deepinfra.com/openai/whisper-large-v3-turbo), US$ 0,0002 por minuto);
+  Voxtral Mini Transcribe, US$ 0,18, só na página do OpenRouter, porque a Mistral já não o lista. É o preço de entrada: outro provedor do mesmo
+  modelo pode cobrar mais (Groq e Prime Intellect, US$ 0,04 no Turbo).
+- **ElevenLabs tem lista fixa** (`scribe_v3`, `scribe_v2`, `scribe_v2_medical`), da
+  [página de modelos](https://elevenlabs.io/docs/overview/models). O `scribe_v1` está descontinuado e os de tempo real usam outra rota.
+- **Chave inválida respondeu 401 nos quatro provedores.** Chave restrita do ElevenLabs responde 401 com `missing_permissions`, e a da OpenAI, 403
+  com "Missing scopes": as duas ainda podem transcrever. O 403 nunca recusa: ele também sai por país, rede ou bloqueio, sem julgar a chave.
+- **OpenRouter entra pela fila, não por `groq_api_key`:** a tradução do pensamento usa essa chave no Groq. Por isso desvincular
+  o OpenRouter ou o ElevenLabs deixa essa chave no lugar, e o ditado volta a ela.
+  Excluir do cadastro a própria chave do Groq a tira também dali, salvo com outra igual cadastrada.
+
+Chaves inválidas testadas nos endereços reais. As respostas de chave restrita vêm de relatos públicos, que divergem entre 401 e 403 na OpenAI
+(os dois são aceitos); nenhuma chave dessas foi testada aqui.
 
 ## Transcrição, organização do texto e leitura são capacidades separadas
 

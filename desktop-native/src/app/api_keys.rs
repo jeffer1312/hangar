@@ -116,6 +116,7 @@ impl Feature {
             ],
             Self::VoiceTranscription => &[
                 Provider::Groq,
+                Provider::Openrouter,
                 Provider::Openai,
                 Provider::Elevenlabs,
                 Provider::Custom,
@@ -189,6 +190,9 @@ pub(super) struct Snapshot {
     pub(super) keys: Vec<Entry>,
     #[serde(default)]
     pub(super) bindings: BTreeMap<Feature, Option<String>>,
+    /// Provedores que este servidor aceita em cada recurso; o servidor antigo aceita menos que a tabela do app.
+    #[serde(default)]
+    compatibility: BTreeMap<String, Vec<String>>,
 }
 
 impl Snapshot {
@@ -198,7 +202,7 @@ impl Snapshot {
     }
 
     pub(super) fn compatible(&self, feature: Feature) -> Vec<Entry> {
-        let allowed = feature.allowed();
+        let allowed = allowed_providers(Some(feature), Some(self));
         self.keys
             .iter()
             .filter(|k| allowed.contains(&k.provider))
@@ -233,14 +237,33 @@ pub(super) struct ApiKeysState {
     pub(super) error_feature: Option<Feature>,
 }
 
-fn default_provider_for(feature: Option<Feature>) -> Provider {
+fn parse_snapshot(value: Value) -> Result<Snapshot, Failure> {
+    serde_json::from_value(value).map_err(|_| Failure {
+        status: None,
+        detail: tr("invalid_response"),
+        retry_after: None,
+        uncertain: false,
+        code: None,
+    })
+}
+
+fn default_provider_for(feature: Option<Feature>, snapshot: Option<&Snapshot>) -> Provider {
     feature
-        .and_then(|f| f.allowed().first().copied())
+        .and_then(|_| allowed_providers(feature, snapshot).first().copied())
         .unwrap_or(Provider::Openrouter)
 }
 
-fn allowed_providers(feature: Option<Feature>) -> &'static [Provider] {
-    feature.map(Feature::allowed).unwrap_or(&Provider::ALL)
+fn allowed_providers(feature: Option<Feature>, snapshot: Option<&Snapshot>) -> Vec<Provider> {
+    let Some(feature) = feature else {
+        return Provider::ALL.to_vec();
+    };
+    match snapshot.and_then(|s| s.compatibility.get(feature.as_str())) {
+        Some(names) => names
+            .iter()
+            .filter_map(|name| Provider::ALL.into_iter().find(|p| p.as_str() == name))
+            .collect(),
+        None => feature.allowed().to_vec(),
+    }
 }
 
 fn format_usages(usages: &[Feature]) -> String {
@@ -284,7 +307,7 @@ impl ApiKeyForm {
         let provider = editing
             .as_ref()
             .map(|e| e.provider)
-            .unwrap_or_else(|| default_provider_for(bind_feature));
+            .unwrap_or_else(|| default_provider_for(bind_feature, existing.as_ref()));
         let default_name = existing
             .as_ref()
             .map(|snap| snap.default_name_for(provider))
@@ -386,7 +409,8 @@ impl ApiKeyForm {
         let provider = self.provider;
         let bind_feature = self.bind_feature;
         let on_saved = self.on_saved.clone();
-        let hangar = self.hangar.clone();
+        let runtime = self.runtime.clone();
+        let form = cx.entity().downgrade();
 
         let body = if editing_id.is_some() {
             let mut map = serde_json::Map::new();
@@ -419,30 +443,19 @@ impl ApiKeyForm {
             Value::Object(map)
         };
 
-        run(
-            &self.runtime,
-            async move {
-                if let Some(id) = editing_id {
-                    api.server_send(reqwest::Method::PATCH, &["api-keys", &id], Some(body), 15)
-                        .await
-                } else {
-                    api.server_send(reqwest::Method::POST, &["api-keys"], Some(body), 15)
-                        .await
-                }
-            },
-            window,
-            cx,
-            move |this: &mut Self, result, window, cx| {
-                this.saving = false;
-                match result.and_then(|v| {
-                    serde_json::from_value::<Snapshot>(v).map_err(|_| Failure {
-                        status: None,
-                        detail: tr("invalid_response"),
-                        retry_after: None,
-                        uncertain: false,
-                        code: None,
-                    })
-                }) {
+        let request = async move {
+            if let Some(id) = editing_id {
+                api.server_send(reqwest::Method::PATCH, &["api-keys", &id], Some(body), 15)
+                    .await
+            } else {
+                api.server_send(reqwest::Method::POST, &["api-keys"], Some(body), 15)
+                    .await
+            }
+        };
+        // A volta é do Hangar, não do formulário: fechar o diálogo no meio não pode deixar as chaves ocupadas.
+        let _ = self.hangar.update(cx, |_, cx| {
+            run(&runtime, request, window, cx, move |h: &mut Hangar, result, window, cx| {
+                match result.and_then(parse_snapshot) {
                     Ok(snapshot) => {
                         let notice = match bind_feature {
                             Some(feature) => tr_shared(
@@ -451,34 +464,34 @@ impl ApiKeyForm {
                             ),
                             None => tr_shared("api_keys_saved_notice", &[]),
                         };
-                        let applied = hangar
-                            .update(cx, |h, cx| {
-                                h.finish_api_key_mutation_ok(
-                                    conn,
-                                    op_gen,
-                                    snapshot,
-                                    Some(notice),
-                                    window,
-                                    cx,
-                                )
-                            })
-                            .unwrap_or(false);
-                        if applied {
-                            if let Some(cb) = &on_saved {
-                                cb(window, cx);
-                            }
+                        if h.finish_api_key_mutation_ok(conn, op_gen, snapshot, Some(notice), window, cx)
+                            && let Some(cb) = on_saved
+                        {
+                            window.defer(cx, move |window, cx| cb(window, cx));
                         }
-                        window.close_dialog(cx);
+                        if form.upgrade().is_some() {
+                            window.close_dialog(cx);
+                        }
                     }
                     Err(error) => {
-                        let _ = hangar.update(cx, |h, cx| {
-                            h.finish_api_key_mutation_err(conn, op_gen, None, None, cx);
-                        });
-                        this.error = Some(Hangar::fetch_failure(&error));
+                        let text = if error.code.as_deref() == Some("api_key_rejected") {
+                            tr_shared("api_keys_rejected", &[("provider", &provider.label())])
+                        } else {
+                            Hangar::fetch_failure(&error)
+                        };
+                        // Com o diálogo já fechado, a falha aparece no seletor ou na página das chaves.
+                        let closed = form
+                            .update(cx, |form, cx| {
+                                form.saving = false;
+                                form.error = Some(text.clone());
+                                cx.notify();
+                            })
+                            .is_err();
+                        h.finish_api_key_mutation_err(conn, op_gen, closed.then_some(text), bind_feature, cx);
                     }
                 }
-            },
-        );
+            });
+        });
         cx.notify();
     }
 }
@@ -486,7 +499,7 @@ impl ApiKeyForm {
 impl Render for ApiKeyForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let off = self.saving;
-        let allowed = allowed_providers(self.bind_feature);
+        let allowed = allowed_providers(self.bind_feature, self.existing.as_ref());
         let editing = self.editing.clone();
         let provider = self.provider;
         let field = |label: String, control: AnyElement| {
@@ -527,7 +540,7 @@ impl Render for ApiKeyForm {
                 )
                 .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
                     let mut menu = sidebar::menu_style(menu).min_w(px(260.));
-                    for &p in allowed {
+                    for &p in &allowed {
                         let weak = weak.clone();
                         menu = menu.item(
                             PopupMenuItem::new(p.label())
@@ -610,7 +623,7 @@ impl Render for ApiKeyForm {
                 el.child(muted(tr_shared("api_keys_name_rename_hint", &[])).text_size(px(12.)))
             })
             .children(rotate_notice)
-            .children(self.error.clone().map(|err| alert("api-key-form-error", err)))
+            .children(self.error.clone().map(|err| alert_banner("api-key-form-error", err)))
             .child(
                 div()
                     .flex()
@@ -665,49 +678,36 @@ impl ApiKeyDeleteDialog {
         self.error = None;
         let api = self.api.clone();
         let id = self.entry.id.clone();
-        let hangar = self.hangar.clone();
-        run(
-            &self.runtime,
-            async move {
-                api.server_send(reqwest::Method::DELETE, &["api-keys", &id], None, 15)
-                    .await
-            },
-            window,
-            cx,
-            move |this: &mut Self, result, window, cx| {
-                this.deleting = false;
-                match result.and_then(|v| {
-                    serde_json::from_value::<Snapshot>(v).map_err(|_| Failure {
-                        status: None,
-                        detail: tr("invalid_response"),
-                        retry_after: None,
-                        uncertain: false,
-                        code: None,
-                    })
-                }) {
+        let runtime = self.runtime.clone();
+        let dialog = cx.entity().downgrade();
+        let request = async move {
+            api.server_send(reqwest::Method::DELETE, &["api-keys", &id], None, 15)
+                .await
+        };
+        let _ = self.hangar.update(cx, |_, cx| {
+            run(&runtime, request, window, cx, move |h: &mut Hangar, result, window, cx| {
+                match result.and_then(parse_snapshot) {
                     Ok(snapshot) => {
                         let notice = tr_shared("api_keys_deleted_notice", &[]);
-                        let _ = hangar.update(cx, |h, cx| {
-                            h.finish_api_key_mutation_ok(
-                                conn,
-                                op_gen,
-                                snapshot,
-                                Some(notice),
-                                window,
-                                cx,
-                            );
-                        });
-                        window.close_dialog(cx);
+                        h.finish_api_key_mutation_ok(conn, op_gen, snapshot, Some(notice), window, cx);
+                        if dialog.upgrade().is_some() {
+                            window.close_dialog(cx);
+                        }
                     }
                     Err(error) => {
-                        let _ = hangar.update(cx, |h, cx| {
-                            h.finish_api_key_mutation_err(conn, op_gen, None, None, cx);
-                        });
-                        this.error = Some(Hangar::fetch_failure(&error));
+                        let text = Hangar::fetch_failure(&error);
+                        let closed = dialog
+                            .update(cx, |dialog, cx| {
+                                dialog.deleting = false;
+                                dialog.error = Some(text.clone());
+                                cx.notify();
+                            })
+                            .is_err();
+                        h.finish_api_key_mutation_err(conn, op_gen, closed.then_some(text), None, cx);
                     }
                 }
-            },
-        );
+            });
+        });
         cx.notify();
     }
 }
@@ -917,15 +917,7 @@ impl Hangar {
                     return;
                 }
                 this.api_keys.loading = false;
-                match result.and_then(|v| {
-                    serde_json::from_value::<Snapshot>(v).map_err(|_| Failure {
-                        status: None,
-                        detail: tr("invalid_response"),
-                        retry_after: None,
-                        uncertain: false,
-                        code: None,
-                    })
-                }) {
+                match result.and_then(parse_snapshot) {
                     Ok(snapshot) => {
                         this.api_keys.unsupported = false;
                         this.api_keys.snapshot = Some(Ok(snapshot));
@@ -994,6 +986,8 @@ impl Hangar {
             )
         });
         let first = form.read(cx).secret.clone();
+        #[cfg(debug_assertions)]
+        let demo = form.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             popup::dialog(dialog)
                 .w(px(460.))
@@ -1003,6 +997,17 @@ impl Hangar {
         window.on_next_frame(move |window, cx| {
             first.update(cx, |input, cx| input.focus(window, cx))
         });
+        // Só para fotografar: a galeria salva uma chave falsa, e a fixture a recusa.
+        #[cfg(debug_assertions)]
+        if std::env::var("HANGAR_TRANSCRIPTION_MODELS_DEMO").as_deref() == Ok("key-rejected") {
+            window.defer(cx, move |window, cx| {
+                demo.update(cx, |form, cx| {
+                    form.set_provider(Provider::Openrouter, window, cx);
+                    form.secret.update(cx, |input, cx| input.set_value("chave-de-exemplo-2026", window, cx));
+                    form.save(window, cx);
+                })
+            });
+        }
     }
 
     fn open_api_key_delete(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
@@ -1060,15 +1065,7 @@ impl Hangar {
             window,
             cx,
             move |this: &mut Self, result, window, cx| {
-                match result.and_then(|v| {
-                    serde_json::from_value::<Snapshot>(v).map_err(|_| Failure {
-                        status: None,
-                        detail: tr("invalid_response"),
-                        retry_after: None,
-                        uncertain: false,
-                        code: None,
-                    })
-                }) {
+                match result.and_then(parse_snapshot) {
                     Ok(snapshot) => {
                         let notice = tr_shared(
                             if unbinding {
@@ -1169,7 +1166,7 @@ impl Hangar {
         let load_error = here.and_then(|r| r.as_ref().err()).cloned();
         let snapshot = here.and_then(|r| r.as_ref().ok());
         let loading = self.api.is_some() && (self.api_keys.loading || here.is_none());
-        let multi = feature.allowed().len() > 1;
+        let multi = allowed_providers(Some(feature), snapshot).len() > 1;
         let bound = snapshot.and_then(|s| s.bound_entry(feature));
         let label = bound.map(|e| e.option_label(multi));
         let short = bound.map(|e| format!("{} ••••{}", e.name, e.tail));
@@ -1191,11 +1188,12 @@ impl Hangar {
         let has_load_error = here.is_some_and(|r| r.is_err());
         let current_id = snapshot.and_then(|s| s.bound_entry(feature)).map(|e| e.id.clone());
         let compat = snapshot.map(|s| s.compatible(feature)).unwrap_or_default();
-        let multi = feature.allowed().len() > 1;
-        let add_label = if feature.allowed().len() == 1 {
+        let allowed = allowed_providers(Some(feature), snapshot);
+        let multi = allowed.len() > 1;
+        let add_label = if allowed.len() == 1 {
             tr_shared(
                 "api_keys_add_provider_inline",
-                &[("provider", &feature.allowed()[0].label())],
+                &[("provider", &allowed[0].label())],
             )
         } else {
             tr_shared("api_keys_add_inline", &[])
@@ -1535,5 +1533,20 @@ impl Hangar {
         };
 
         SettingsPage::new(header, body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Feature, Provider, Snapshot, allowed_providers, default_provider_for};
+
+    #[test]
+    fn the_server_says_which_providers_each_feature_takes() {
+        let old: Snapshot = serde_json::from_value(serde_json::json!({"keys": [], "bindings": {},
+            "compatibility": {"voice_transcription": ["groq", "novo", "openai"]}})).unwrap();
+        let voice = Some(Feature::VoiceTranscription);
+        assert_eq!(allowed_providers(voice, Some(&old)), [Provider::Groq, Provider::Openai], "o que o app não conhece fica de fora");
+        assert_eq!(default_provider_for(voice, Some(&old)), Provider::Groq);
+        assert!(allowed_providers(voice, Some(&Snapshot::default())).contains(&Provider::Openrouter), "sem a tabela, vale a do app");
     }
 }

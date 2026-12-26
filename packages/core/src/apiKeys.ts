@@ -70,7 +70,7 @@ export const API_KEY_FEATURE_PROVIDERS: Record<ApiKeyFeature, ApiKeyProvider[]> 
   memory_dream: ['anthropic'],
   jev_main: ['typesafe', 'openrouter'],
   jev_aux: ['openrouter', 'openai', 'groq', 'custom'],
-  voice_transcription: ['groq', 'openai', 'elevenlabs', 'custom'],
+  voice_transcription: ['groq', 'openrouter', 'openai', 'elevenlabs', 'custom'],
   voice_org: ['openrouter', 'openai', 'groq', 'custom'],
   voice_briefing: ['openrouter', 'openai', 'groq', 'custom'],
   voice_tts: ['elevenlabs'],

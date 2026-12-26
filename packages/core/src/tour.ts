@@ -143,6 +143,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'limit_switch', anchor: 'settings-limit-switch', need: 'none', screen: 'settings' },
   // Toque longo na conta abre a ordem dela: gesto que ninguém descobre sozinho.
   { id: 'account-order', anchor: 'account-order', need: 'none', screen: 'settings' },
+  // Medir parece um teste do microfone: a dica diz que compara o tempo dos modelos.
+  { id: 'transcription-models', anchor: 'transcription-models', need: 'none', screen: 'settings' },
   { id: 'assistant-engines', anchor: 'settings-assistant-engines', need: 'none', screen: 'settings' },
   { id: 'memory-habits', anchor: 'settings-memory-habits', need: 'none', screen: 'settings' },
   { id: 'memory-team', anchor: 'settings-memory-team', need: 'none', screen: 'settings' },

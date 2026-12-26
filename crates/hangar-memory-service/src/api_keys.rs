@@ -2,6 +2,7 @@
 //! Cada entrada guarda o provedor, o rótulo, o segredo e (só em `custom`) a URL base;
 //! as telas filtram por compatibilidade de provedor e apontam para a entrada pelo `id`.
 
+pub mod check;
 pub mod routes;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +22,8 @@ const VERSION: u32 = 1;
 const MAX_KEYS: usize = 64;
 const MAX_NAME_CHARS: usize = 80;
 const MAX_STT_QUEUE: usize = 10;
+/// O modelo da transcrição pelo OpenRouter enquanto ninguém escolheu outro.
+pub const OPENROUTER_STT_MODEL: &str = "cohere/transcribe-2";
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -158,6 +161,7 @@ impl Feature {
                 Provider::Custom,
             ],
             Self::VoiceTranscription => &[
+                Provider::Openrouter,
                 Provider::Groq,
                 Provider::Openai,
                 Provider::Elevenlabs,
@@ -237,6 +241,12 @@ pub struct PendingPropagation {
     pub removed_stt_keys: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub updated_stt_keys: BTreeSet<String>,
+    /// O serviço desvinculado morava só na fila: os campos antigos guardam a chave de outro.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_legacy_stt: bool,
+    /// A chave excluída ainda estava nos campos antigos, sem outra igual no cadastro.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub drop_legacy_stt: bool,
 }
 
 impl PendingPropagation {
@@ -256,6 +266,8 @@ impl PendingPropagation {
         self.replaced_stt_keys.clear();
         self.removed_stt_keys.clear();
         self.updated_stt_keys.clear();
+        self.keep_legacy_stt = false;
+        self.drop_legacy_stt = false;
     }
 }
 
@@ -287,6 +299,8 @@ pub enum Error {
     Invalid(&'static str, String),
     NotFound,
     Incompatible,
+    /// O provedor recusou a chave.
+    Rejected,
     Io(String),
 }
 
@@ -296,6 +310,7 @@ impl std::fmt::Display for Error {
             Self::Invalid(_, msg) | Self::Io(msg) => f.write_str(msg),
             Self::NotFound => f.write_str("chave não encontrada"),
             Self::Incompatible => f.write_str("provedor incompatível com este recurso"),
+            Self::Rejected => f.write_str("o provedor recusou esta chave"),
         }
     }
 }
@@ -834,8 +849,7 @@ pub fn reconcile_runtime_changes(
         let Some(entry) = doc.keys.iter().find(|k| &k.id == bound_id) else {
             continue;
         };
-        // ElevenLabs STT mora em `transcription_providers`, não em `groq_api_key`.
-        if feature == Feature::VoiceTranscription && entry.provider == Provider::Elevenlabs {
+        if feature == Feature::VoiceTranscription && queue_only(entry.provider) {
             continue;
         }
         let current = saved
@@ -860,7 +874,7 @@ pub fn reconcile_runtime_changes(
                     })
                 });
                 let non_empty = items.is_some_and(|list| !list.is_empty());
-                if (entry.provider == Provider::Elevenlabs || non_empty) && !has_linked {
+                if (queue_only(entry.provider) || non_empty) && !has_linked {
                     doc.bindings.remove(&Feature::VoiceTranscription);
                     dirty = true;
                 }
@@ -873,8 +887,14 @@ pub fn reconcile_runtime_changes(
     Ok(())
 }
 
+/// Serviço que mora em `transcription_providers`: `groq_api_key` também serve à tradução, que é do Groq.
+fn queue_only(provider: Provider) -> bool {
+    matches!(provider, Provider::Elevenlabs | Provider::Openrouter)
+}
+
 fn default_stt_model(provider: Provider) -> &'static str {
     match provider {
+        Provider::Openrouter => OPENROUTER_STT_MODEL,
         // O transcritor usa `whisper-large-v3` (Groq) quando `model` está vazio; OpenAI exige um modelo compatível.
         Provider::Openai => "whisper-1",
         _ => "",
@@ -898,7 +918,7 @@ fn apply_stt_queue_pending(list: &mut Vec<Value>, doc: &ApiKeysDoc) -> bool {
                 if entry.provider != Provider::Elevenlabs {
                     cloned["base_url"] = json!(entry.provider.effective_base_url(&entry.base_url));
                 }
-                if entry.provider == Provider::Openai
+                if matches!(entry.provider, Provider::Openai | Provider::Openrouter)
                     && cloned.get("model").and_then(Value::as_str).unwrap_or("").trim().is_empty()
                 {
                     cloned["model"] = json!(default_stt_model(entry.provider));
@@ -954,7 +974,7 @@ fn upsert_stt_queue_item(list: &mut Vec<Value>, entry: &ApiKeyEntry) {
         item["base_url"] = json!(base_url);
         item["api_key"] = json!(entry.secret);
         item["api_key_id"] = json!(entry.id);
-        if entry.provider == Provider::Openai
+        if matches!(entry.provider, Provider::Openai | Provider::Openrouter)
             && item.get("model").and_then(Value::as_str).unwrap_or("").trim().is_empty()
         {
             item["model"] = json!(default_stt_model(entry.provider));
@@ -1032,9 +1052,25 @@ fn propagate_features(
                     .cloned()
                     .unwrap_or_default();
                 let queue_active = !list.is_empty();
+                // O modelo de um serviço não existe no outro; corrigir o endereço da mesma chave não é trocar de serviço.
+                let groq = Provider::Groq.default_base_url();
+                let saved_url = normalize_url(values.get("transcription_base_url").and_then(Value::as_str).unwrap_or(""));
+                let saved_url = if saved_url.is_empty() { groq } else { saved_url.as_str() };
+                let clear_legacy = match bound {
+                    Some(entry) => doc.pending.drop_legacy_stt && queue_only(entry.provider),
+                    None => doc.pending.drop_legacy_stt || !doc.pending.keep_legacy_stt,
+                };
+                let moved = match bound {
+                    Some(entry) if !queue_only(entry.provider) => !doc.pending.updated_stt_keys.contains(&entry.id)
+                        && entry.provider.effective_base_url(&entry.base_url) != saved_url,
+                    _ => clear_legacy && saved_url != groq,
+                };
+                if moved {
+                    rt_remove.insert("transcription_model".into());
+                }
 
                 if let Some(entry) = bound {
-                    if entry.provider == Provider::Elevenlabs || queue_active {
+                    if queue_only(entry.provider) || queue_active {
                         upsert_stt_queue_item(&mut list, entry);
                         rt_changes.insert("transcription_providers".into(), Value::Array(list));
                     }
@@ -1054,7 +1090,7 @@ fn propagate_features(
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .trim();
-                            if current_model.is_empty() || current_model == "whisper-large-v3" {
+                            if moved || current_model.is_empty() || current_model == "whisper-large-v3" {
                                 rt_changes.insert(
                                     "transcription_model".into(),
                                     json!(default_stt_model(Provider::Openai)),
@@ -1070,7 +1106,8 @@ fn propagate_features(
                         }
                         _ => {}
                     }
-                } else {
+                }
+                if clear_legacy {
                     rt_remove.insert("groq_api_key".into());
                     rt_remove.insert("transcription_base_url".into());
                 }
@@ -1165,7 +1202,7 @@ fn preflight_propagation(st: &MemoryState, doc: &ApiKeysDoc) -> Result<(), Error
                     .cloned()
                     .unwrap_or_default();
                 apply_stt_queue_pending(&mut simulated, doc);
-                if entry.provider == Provider::Elevenlabs || !simulated.is_empty() {
+                if queue_only(entry.provider) || !simulated.is_empty() {
                     upsert_stt_queue_item(&mut simulated, entry);
                     if simulated.len() > MAX_STT_QUEUE {
                         return Err(Error::Invalid(
@@ -1222,6 +1259,7 @@ fn apply_binding_transition(
         doc.pending.activate_voice_org = true;
     }
     if feature == Feature::VoiceTranscription {
+        doc.pending.keep_legacy_stt = next_id.is_none() && previous_provider.is_some_and(queue_only);
         if let Some(old_id) = previous_id {
             if Some(old_id.as_str()) != next_id {
                 if let Some(new_id) = next_id.filter(|_| previous_provider == next_provider) {
@@ -1233,6 +1271,19 @@ fn apply_binding_transition(
             }
         }
     }
+}
+
+fn valid_secret(secret: &str) -> bool {
+    !secret.is_empty() && !secret.contains('•') && !secret.chars().any(char::is_whitespace)
+}
+
+/// O segredo de uma edição, só quando ele de fato muda: é o que vale conferir no provedor.
+fn changed_secret(st: &MemoryState, id: &str, secret: Option<&str>) -> Result<Option<(Provider, String)>, Error> {
+    let Some(secret) = secret.map(str::trim).filter(|secret| valid_secret(secret)) else { return Ok(None) };
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let doc = load_migrated_locked(st)?;
+    let entry = doc.keys.iter().find(|k| k.id == id).ok_or(Error::NotFound)?;
+    Ok((secret != entry.masked() && secret != entry.secret).then(|| (entry.provider, secret.to_owned())))
 }
 
 #[derive(Deserialize)]
@@ -1255,7 +1306,7 @@ pub fn create(st: &MemoryState, req: CreateRequest) -> Result<(String, Value), E
         return Err(Error::Invalid("api_keys_limit", "limite máximo de chaves atingido".into()));
     }
     let secret = req.secret.trim();
-    if secret.is_empty() || secret.contains('•') || secret.chars().any(char::is_whitespace) {
+    if !valid_secret(secret) {
         return Err(Error::Invalid("api_key_invalid_secret", "informe uma chave de API válida".into()));
     }
     if req.provider == Provider::Openrouter && req.bind_feature == Some(Feature::MemorySemantic) && !valid_semantic_secret(secret) {
@@ -1408,10 +1459,14 @@ pub fn delete(st: &MemoryState, id: &str) -> Result<Value, Error> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc = load_migrated_locked(st)?;
 
-    let before = doc.keys.len();
-    doc.keys.retain(|k| k.id != id);
-    if doc.keys.len() == before {
-        return Err(Error::NotFound);
+    let index = doc.keys.iter().position(|k| k.id == id).ok_or(Error::NotFound)?;
+    let ApiKeyEntry { provider, secret, .. } = doc.keys.remove(index);
+    let runtime = st.host.runtime_config().map_err(Error::Io)?;
+    let legacy = runtime.get("groq_api_key").and_then(Value::as_str).unwrap_or("").trim();
+    // Sem isto, o ditado voltaria a uma chave que a pessoa apagou.
+    if !legacy.is_empty() && legacy == secret.trim() && !doc.keys.iter().any(|k| k.secret.trim() == legacy) {
+        doc.pending.drop_legacy_stt = true;
+        doc.pending.features.insert(Feature::VoiceTranscription);
     }
 
     let affected: Vec<Feature> = doc
@@ -1426,6 +1481,9 @@ pub fn delete(st: &MemoryState, id: &str) -> Result<Value, Error> {
         doc.pending.features.insert(f);
         if f == Feature::JevMain {
             doc.pending.clear_jev_endpoint = true;
+        }
+        if f == Feature::VoiceTranscription {
+            doc.pending.keep_legacy_stt = queue_only(provider);
         }
     }
     doc.pending.removed_stt_keys.insert(id.to_owned());

@@ -22,6 +22,8 @@ impl Default for TranscriptionService {
 }
 
 impl TranscriptionService {
+    pub(super) fn client(&self) -> &reqwest::Client { &self.client }
+
     /// Recupera a posse antes de atender pedidos, inclusive em um servidor sem atividade.
     pub async fn recover_on_startup(&self, home: &std::path::Path) {
         self.local.recover_registered(&home.join(".hangar/transcription-wait.json").to_string_lossy()).await;

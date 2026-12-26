@@ -3,6 +3,7 @@
     "_justificativas": {
       "Georgia": "Nome da fonte com serifa do título da folha de ferramenta no iOS (mobile/src/chat/tools/ToolSheetParts.tsx). É nome de fonte, não texto de tela.",
       "Haiku": "Nome do modelo Claude no seletor de modelo do Assistente (AssistantPage.tsx), como Opus e Sonnet. É nome de produto, não texto de tela.",
+      "Whisper Large V3 Turbo": "Nome de modelo de transcrição na animação da novidade (TranscriptionModelsAnimation.tsx). É nome de produto, não texto de tela. Vale para 'Cohere Transcribe 2', 'Voxtral Mini Transcribe' e 'Voxtral Mini Transcribe 3.1'",
       "Slack": "Nome do app de integração na lista do Assistente (AssistantPage.tsx). É marca, não texto de tela.",
       "Gmail": "Nome do app de integração na lista do Assistente (AssistantPage.tsx). É marca, não texto de tela.",
       "Sentry": "Nome do app de integração na lista do Assistente (AssistantPage.tsx). É marca, não texto de tela.",
@@ -208,6 +209,10 @@
   "accounts.google.com",
   "Foundation",
   "Haiku",
+  "Whisper Large V3 Turbo",
+  "Cohere Transcribe 2",
+  "Voxtral Mini Transcribe",
+  "Voxtral Mini Transcribe 3.1",
   "Slack",
   "Gmail",
   "Sentry",

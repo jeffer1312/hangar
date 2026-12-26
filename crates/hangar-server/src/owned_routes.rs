@@ -348,7 +348,8 @@ mod tests {
             (Method::GET, "/"), (Method::HEAD, "/assets/app.js"),
             (Method::POST, "/api/dictation/transcribe"), (Method::POST, "/api/ditado/relimpar"),
             (Method::GET, "/api/dictation/models"), (Method::GET, "/api/transcription/providers/status"),
-            (Method::POST, "/api/transcription/providers/x/test"),
+            (Method::POST, "/api/transcription/providers/x/test"), (Method::GET, "/api/transcription/models"),
+            (Method::POST, "/api/transcription/models/select"), (Method::POST, "/api/transcription/models/measure"),
         ] {
             assert!(rust_route(&method, path), "rota migrada ainda marcada como Python: {method} {path}");
         }
