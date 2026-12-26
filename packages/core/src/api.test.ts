@@ -1214,7 +1214,7 @@ describe('transcribeUploaded', () => {
     }
   });
 
-  it('espera da mídia pergunta uma última vez quando o app volta com o prazo vencido', async () => {
+  it('espera da mídia ainda pergunta quando o app volta com o prazo vencido', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       let calls = 0;

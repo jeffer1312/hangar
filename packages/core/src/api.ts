@@ -917,13 +917,18 @@ export async function waitUploadMediaForServer(
   // Sinal sem motivo (polyfill antigo) ainda tem que chegar como AbortError a quem decide pelo nome.
   const cancelled = () => signal?.reason ?? new DOMException(undefined, 'AbortError');
   // Cada pedido fica no servidor até a mídia ficar pronta ou ~45 s; só a falha espera do lado de cá.
-  // O app suspenso volta com o prazo vencido e a mídia pronta: um último pedido decide.
-  for (let late = false; !late;) {
-    late = Date.now() >= deadline;
+  // O app suspenso volta com o prazo vencido, a mídia pronta e a rede ainda religando: mais um minuto, uma vez.
+  let extended = false;
+  for (;;) {
+    if (Date.now() >= deadline) {
+      if (extended) return null;
+      extended = true;
+      deadline = Date.now() + 60_000;
+    }
     if (signal?.aborted) throw cancelled();
     // O teto vale para o pedido e para a pausa, não só para o começo de cada volta.
     const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/upload-media?id=${encodeURIComponent(mediaId)}`, {
-      signal: comTeto(signal, late ? 10_000 : Math.max(1, Math.min(60_000, deadline - Date.now()))),
+      signal: comTeto(signal, Math.max(1, Math.min(60_000, deadline - Date.now()))),
     }, s, false, false).catch(() => null);
     // 4xx (sem registro, sem acesso, convite encerrado) não muda tentando de novo; rede caída, 5xx,
     // 408 e 429 passam (app em segundo plano, troca de rede) enquanto o servidor guarda o resultado.
@@ -933,7 +938,7 @@ export async function waitUploadMediaForServer(
     if (body?.status === 'done') return { frames: body.frames ?? [], transcript: body.transcript ?? '' };
     if (body?.status === 'pending') {
       deadline = Date.now() + MEDIA_UNANSWERED_MS;
-      late = false;
+      extended = false;
       continue;
     }
     const left = deadline - Date.now();
@@ -945,7 +950,6 @@ export async function waitUploadMediaForServer(
       });
     }
   }
-  return null;
 }
 
 // Opções do ditado que viajam na query do /transcribe. `estilo` é o que a PILL mostrava na hora de

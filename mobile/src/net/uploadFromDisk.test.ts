@@ -94,28 +94,31 @@ describe('sendFromDisk', () => {
   const untilAborted = (_url: string, options: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
     options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
   });
+  const stalled = (failed: (e: unknown) => void, signal?: AbortSignal) =>
+    sendFromDisk('file:///docs/pacote.zip')(URL_UPLOAD, { method: 'POST', headers: {}, signal }).catch(failed);
 
   it('no iOS, arquivo que sumiu falha antes do envio nativo, que fecharia o app', async () => {
     device.OS = 'ios';
     native.exists = false;
-    await expect(sendFromDisk('file:///docs/pacote.zip')(URL_UPLOAD, { method: 'POST', headers: {} }))
-      .rejects.toThrow(m.native_attach_read_failed({ name: 'pacote.zip' }));
+    const headers = { 'X-Filename': encodeURIComponent('férias.zip') };
+    await expect(sendFromDisk('file:///docs/123-1.zip')(URL_UPLOAD, { method: 'POST', headers }))
+      .rejects.toThrow(m.native_attach_read_failed({ name: 'férias.zip' }));
     expect(native.upload).not.toHaveBeenCalled();
   });
 
-  it('no iOS, o envio parado só desiste com o app na frente, e o progresso recomeça a conta', async () => {
+  it('no iOS, o envio parado desiste depois de 30 s seguidos com o app na frente, sem olhar o prazo de quem chamou', async () => {
     vi.useFakeTimers();
     device.OS = 'ios';
-    device.state = 'background';
     native.upload.mockImplementation(untilAborted);
     const failed = vi.fn();
-    const reply = sendFromDisk('file:///docs/pacote.zip')(URL_UPLOAD, { method: 'POST', headers: {} }).catch(failed);
+    const late = new AbortController();
+    const reply = stalled(failed, late.signal);
     await vi.waitFor(() => expect(native.upload).toHaveBeenCalled());
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
-    expect(failed).not.toHaveBeenCalled();
-    device.state = 'active';
+    late.abort(new DOMException('prazo', 'TimeoutError'));
     await vi.advanceTimersByTimeAsync(20_000);
-    native.upload.mock.calls[0][1].onProgress();
+    device.state = 'background';
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    device.state = 'active';
     await vi.advanceTimersByTimeAsync(20_000);
     expect(failed).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(20_000);
@@ -123,23 +126,20 @@ describe('sendFromDisk', () => {
     expect(failed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: m.attachment_upload_interrupted() }));
   });
 
-  it('no iOS, o prazo corrido não derruba o envio, e o cancelamento de quem chamou sim', async () => {
+  it('no iOS, o envio na fila espera enquanto outro anda', async () => {
     vi.useFakeTimers();
     device.OS = 'ios';
     native.upload.mockImplementation(untilAborted);
-    const send = (signal: AbortSignal) => sendFromDisk('file:///docs/pacote.zip')(URL_UPLOAD, { method: 'POST', headers: {}, signal });
-    const late = new AbortController();
-    const first = send(late.signal);
-    first.catch(() => {});
-    await vi.waitFor(() => expect(native.upload).toHaveBeenCalledTimes(1));
-    late.abort(new DOMException('prazo', 'TimeoutError'));
-    expect(native.upload.mock.calls[0][1].signal.aborted).toBe(false);
-
-    const removed = new AbortController();
-    const reason = new DOMException('removido', 'AbortError');
-    const second = send(removed.signal);
+    const failed = vi.fn();
+    const replies = [stalled(failed), stalled(failed)];
     await vi.waitFor(() => expect(native.upload).toHaveBeenCalledTimes(2));
-    removed.abort(reason);
-    await expect(second).rejects.toBe(reason);
+    for (let i = 0; i < 4; i += 1) {
+      await vi.advanceTimersByTimeAsync(20_000);
+      native.upload.mock.calls[0][1].onProgress();
+    }
+    expect(failed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(90_000);
+    await Promise.all(replies);
+    expect(failed).toHaveBeenCalledTimes(2);
   });
 });
