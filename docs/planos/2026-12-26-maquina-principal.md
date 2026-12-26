@@ -225,6 +225,7 @@ Status: ready-for-agent
   (pacote só com itens automáticos e o hash esperado de cada entrada; responde o resultado por entrada); `POST /api/main-machine/wake`.
 - [ ] **Step 4: Ciclo** — uma tarefa por servidor. Toda máquina repassa a escolha a todas. A principal acorda as outras quando a revisão muda. As
   que seguem: lê as entradas, decide pelo crate, traz por `GET /api/config-sync/bundle`, manda por `deposit`, grava a base.
+  Chave e os serviços vinculados a ela vão no mesmo pacote.
   Todo item pedido leva a lista dele em `keys` (item sem lista vai inteiro), em lotes que caibam na URL. Itens automáticos só por
   `send_secret`. `worktrees` e `placement` vindos de versão mais antiga que a da principal são recusados: ela apagaria campo que não
   conhece. Uma rodada por vez; a separada não roda.
