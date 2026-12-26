@@ -62,10 +62,6 @@ impl SpeechConfig {
         self.values.get(key).and_then(Value::as_bool).unwrap_or(default)
     }
 
-    pub fn thought_available(&self) -> bool {
-        self.boolean("traduzir_pensamento", true) && !self.text_provider().1.is_empty()
-    }
-
     /// A chave legada do áudio só pertence ao LLM quando ambos usam o mesmo serviço padrão.
     pub fn text_provider(&self) -> (String, String, String) {
         let configured = self.string("llm_base_url");

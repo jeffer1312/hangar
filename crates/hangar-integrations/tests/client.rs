@@ -309,17 +309,14 @@ async fn spawn_http_mcp_server(state: AuthGateState) -> (SocketAddr, tokio::task
         .await
         .expect("bind porta loopback");
     let addr = listener.local_addr().expect("ler porta local");
-    let config = StreamableHttpServerConfig::default()
-        .with_allowed_hosts(["127.0.0.1", "localhost"])
-        .disable_allowed_hosts();
+    let config = StreamableHttpServerConfig::default().disable_allowed_hosts();
     let service = StreamableHttpService::new(
         || Ok(HttpFixtureHandler),
         Arc::new(LocalSessionManager::default()),
         config,
     );
     let router = Router::new()
-        .route_service("/mcp", service.clone())
-        .route_service("/mcp/", service)
+        .route_service("/mcp", service)
         .layer(axum::middleware::from_fn_with_state(state, auth_gate));
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;

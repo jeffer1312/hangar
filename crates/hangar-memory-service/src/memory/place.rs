@@ -49,11 +49,6 @@ enum PlaceRequest {
         offset: usize,
         limit: Option<usize>,
     },
-    Search {
-        #[serde(default)]
-        query: String,
-        limit: Option<usize>,
-    },
     Read {
         id: String,
     },
@@ -304,13 +299,6 @@ impl Job<'_> {
         let which = self.place.layer();
         Ok(match request {
             PlaceRequest::List { sort, kind, query, offset, limit } => self.list(sort, kind, &query, offset, limit)?,
-            PlaceRequest::Search { query, limit } => {
-                let clamped = limit.unwrap_or(10).clamp(1, store::PAGE_MAX);
-                let local = self.store.search_local_bounded(&query, clamped, clamped)?;
-                let mut result = embedding::local_results(local, &query, limit);
-                self.finish_notes(&mut result, None)?;
-                result
-            }
             PlaceRequest::Read { id } => self.read(id)?,
             PlaceRequest::History { id } => self.note_action(Action::History { id })?,
             PlaceRequest::Save { mut note } => {

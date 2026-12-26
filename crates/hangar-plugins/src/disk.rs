@@ -1,7 +1,6 @@
 //! Leitura do estado dos plugins no disco da pasta principal, sem executar git nem a CLI.
 use std::cell::OnceCell;
 use std::collections::HashMap;
-use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
@@ -39,17 +38,11 @@ pub struct CliInstalled {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
-    pub install_path: Option<String>,
-    #[serde(default)]
     pub installed_at: Option<String>,
     #[serde(default)]
     pub last_updated: Option<String>,
     #[serde(default)]
     pub notes: Vec<String>,
-    #[serde(default)]
-    pub note_details: Option<Value>,
-    #[serde(default)]
-    pub project_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,14 +59,6 @@ impl AutoUpdateError {
         }
     }
 }
-
-impl fmt::Display for AutoUpdateError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.code())
-    }
-}
-
-impl std::error::Error for AutoUpdateError {}
 
 /// Junta o `plugin list --json` (só escopo `user`) ao que o disco da pasta principal diz. Arquivo
 /// ausente ou ilegível nunca derruba a lista: o que dependia dele sai desconhecido.

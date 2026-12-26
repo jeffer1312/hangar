@@ -221,7 +221,7 @@ pub fn plugins(env: &AccountEnvironment) -> Result<Value, String> {
         )
     })
 }
-pub fn kimi_hooks(env: &AccountEnvironment, _repo: &Path) -> Result<Value, String> {
+pub fn kimi_hooks(env: &AccountEnvironment) -> Result<Value, String> {
     let data = read_toml(&super::files::directory(env, "kimi").join("config.toml"))?;
     let hooks = data.get("hooks").and_then(toml::Value::as_array);
     let missing = super::kimi_hooks::ENTRIES.iter().filter(|&&(event, matcher, mode)| {

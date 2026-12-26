@@ -1260,12 +1260,6 @@ impl Mods {
         });
     }
 
-    /// O alvo armado agora; só os testes perguntam.
-    #[doc(hidden)]
-    pub fn armed_focus(&self, name: &str) -> Option<String> {
-        Some(self.inner.lock().unwrap().sessions.get(name)?.terminal.as_ref()?.focus.as_ref()?.attempt.clone())
-    }
-
     /// A reescrita só troca por outro elemento do mesmo mod e nunca numa parada do motor (sem `plugin`);
     /// uma por alvo armado ((r), (t)).
     pub fn focus_target(&self, name: &str, request_id: &str, plugin: Option<&str>, element: Option<&str>) -> FocusTarget {

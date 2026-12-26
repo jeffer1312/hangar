@@ -105,7 +105,7 @@ fn blocks(raw: &str, count: usize) -> Option<Vec<Range<usize>>> {
 }
 
 /// Instala o que falta e conserta o que existe (`harness-setup`, reparo `hooks-kimi`).
-pub fn sync(env: &AccountEnvironment, _repo: &Path) -> Result<Vec<String>, String> {
+pub fn sync(env: &AccountEnvironment) -> Result<Vec<String>, String> {
     sync_impl(env, true)
 }
 

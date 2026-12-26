@@ -8,10 +8,6 @@ use std::path::Path;
 
 pub const AUX: [&str;4] = ["jev_aux_base_url","jev_aux_api_key","jev_aux_modelo","jev_aux_esforco"];
 
-pub fn read_object(path:&Path)->Result<Map<String,Value>,String> {
-    read_object_typed(path).map_err(|(_, msg)| msg)
-}
-
 pub(super) fn read_object_typed(path:&Path)->Result<Map<String,Value>,(WarnCause, String)> {
     let raw=match std::fs::read(path) {
         Ok(raw)=>raw,

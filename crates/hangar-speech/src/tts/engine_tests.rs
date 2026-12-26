@@ -976,9 +976,9 @@ async fn missing_credentials_and_empty_remote_audio_have_the_original_statuses()
     use axum::response::IntoResponse;
     let dir = tempfile::tempdir().unwrap();
     let mut c = config(dir.path());
-    assert_eq!(voices(&c).await.unwrap_err().status, 503);
-    assert_eq!(balance(&c).await.unwrap_err().status, 503);
     let service = Service::default();
+    assert_eq!(service.voices(&c).await.unwrap_err().status, 503);
+    assert_eq!(service.balance(&c).await.unwrap_err().status, 503);
     assert_eq!(
         service
             .synthesize(&c, "oi", "", "elevenlabs", "")

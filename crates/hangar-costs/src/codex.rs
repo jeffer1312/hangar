@@ -438,10 +438,6 @@ impl Fold for CodexFold {
     }
 }
 
-pub fn session_rows(ix: &Index, rollout: &Path, areas: &AreaMap) -> Option<Vec<UsageRow>> {
-    try_session_rows(ix, rollout, areas).ok()
-}
-
 pub fn try_session_rows(ix: &Index, rollout: &Path, areas: &AreaMap) -> Result<Vec<UsageRow>, IndexError> {
     // A varredura grava o caminho canônico (`rollout_owners`): outro texto viraria uma segunda
     // entrada avulsa do mesmo arquivo, que a varredura nunca absorve.

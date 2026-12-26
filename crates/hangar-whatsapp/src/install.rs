@@ -258,12 +258,12 @@ pub fn spawn(installer: &Installer, kind: &'static str, ctx: Context, mode: Mode
 }
 
 /// Começa em segundo plano a tarefa da vez guardada (`install` ou `update`); `mode` e `expected` (a tag que o dono
-/// confirmou, [`update_expecting`]) só valem para `update`.
+/// confirmou, [`update`]) só valem para `update`.
 pub fn begin(reservation: Reservation, ctx: Context, mode: Mode, expected: Option<String>) {
     let kind = reservation.kind();
     drop(reservation.start(move |progress| async move {
         match kind {
-            "update" => update_expecting(&ctx, mode, expected.as_deref(), &*progress).await,
+            "update" => update(&ctx, mode, expected.as_deref(), &*progress).await,
             _ => install(&ctx, &*progress).await,
         }
     }));
@@ -324,21 +324,10 @@ pub async fn install(ctx: &Context, progress: &(dyn Fn(Step) + Send + Sync)) -> 
     Ok(Outcome::Installed)
 }
 
-/// Baixa (se preciso), confere a API e registra o serviço sem subir o programa. É a etapa da migração de
-/// dados, feita à mão pelo operador: instala sem subir, importa os dados e então sobe por [`start`].
-/// Nenhuma rota do Hangar chama esta etapa.
+/// Baixa (se preciso), confere a API e registra o serviço sem subir o programa. Devolve também a versão do
+/// `--version`, quando o programa acabou de ser baixado e conferido.
 ///
-/// No Windows, registrar a tarefa interrompe o programa que já roda da pasta do serviço, e nada sobe de
-/// novo: o serviço só sobe depois, por [`start`].
-///
-/// # Errors
-///
-/// Falha do download, da conferência do `--version`, do registro da instalação ou do serviço.
-pub async fn install_stopped(ctx: &Context, progress: &(dyn Fn(Step) + Send + Sync)) -> Result<Installed, Failure> {
-    prepare(ctx, progress).await.map(|(installed, _)| installed)
-}
-
-/// [`install_stopped`] com a versão do `--version`, quando o programa acabou de ser baixado e conferido.
+/// No Windows, registrar a tarefa interrompe o programa que já roda da pasta do serviço, e nada sobe de novo.
 async fn prepare(ctx: &Context, progress: &(dyn Fn(Step) + Send + Sync)) -> Result<(Installed, Option<String>), Failure> {
     let (installed, checked) = match current(&ctx.paths) {
         Some(found) => (found, None),
@@ -355,19 +344,6 @@ async fn prepare(ctx: &Context, progress: &(dyn Fn(Step) + Send + Sync)) -> Resu
     write_record(&ctx.paths, &installed)?;
     service::install(&ctx.paths.home, &ctx.paths.service, &ctx.service(&installed.binary)).await?;
     Ok((installed, checked))
-}
-
-/// Sobe o serviço já instalado e espera ele responder: o fim da migração de dados feita à mão pelo
-/// operador, depois de [`install_stopped`] e da importação. Nenhuma rota do Hangar chama esta etapa.
-///
-/// # Errors
-///
-/// `whatsapp_not_installed` sem instalação; falha do gerenciador de serviços ou da subida.
-pub async fn start(ctx: &Context) -> Result<(), Failure> {
-    let installed = current(&ctx.paths).ok_or_else(not_installed)?;
-    let version = release::check(&installed.binary).await?;
-    service::start(&ctx.paths.home, &SERVICE).await?;
-    wait_up(&Client::new(ctx.paths.data.clone()), &version, None, None).await
 }
 
 /// A última procura de atualização gravada, ou `None` sem arquivo legível.
@@ -418,6 +394,9 @@ pub async fn auto_wants(ctx: &Context) -> AutoPlan {
 /// pula a tag que a última procura já viu parar na confirmação ou falhar ([`Outcome::Skipped`]). Quando a
 /// procura no GitHub responde, o resultado fica em `update-check.json`.
 ///
+/// `expected` é a tag que o dono viu ao confirmar: a confirmação vale só para ela, e uma release mais nova que
+/// apareceu no meio volta a perguntar ([`Mode::Manual`]).
+///
 /// # Errors
 ///
 /// `whatsapp_not_installed`; falha do download, da conferência ou da subida (com a volta tentada);
@@ -425,17 +404,7 @@ pub async fn auto_wants(ctx: &Context) -> AutoPlan {
 /// `whatsapp_update_restored` quando a nova não respondeu e a cópia dos dados que ela gravou nesta tentativa e a
 /// anterior voltaram ([`Mode::Confirmed`]); `whatsapp_update_data_migrated` quando a nova já abriu os dados e ficou
 /// registrada.
-pub async fn update(ctx: &Context, mode: Mode, progress: &(dyn Fn(Step) + Send + Sync)) -> Result<Outcome, Failure> {
-    update_expecting(ctx, mode, None, progress).await
-}
-
-/// [`update`] com a tag que o dono viu ao confirmar: a confirmação vale só para ela, e uma release mais nova que
-/// apareceu no meio volta a perguntar ([`Mode::Manual`]).
-///
-/// # Errors
-///
-/// As de [`update`].
-pub async fn update_expecting(ctx: &Context, mode: Mode, expected: Option<&str>, progress: &(dyn Fn(Step) + Send + Sync)) -> Result<Outcome, Failure> {
+pub async fn update(ctx: &Context, mode: Mode, expected: Option<&str>, progress: &(dyn Fn(Step) + Send + Sync)) -> Result<Outcome, Failure> {
     current(&ctx.paths).ok_or_else(not_installed)?;
     recover(ctx).await?;
     progress(Step::Download);
@@ -1675,7 +1644,7 @@ mod tests {
         let (_dir, ctx, binary, _) = installed_with(&["v0.2.0", "v0.1.0"], axum::Router::new()).await;
         fake_program(&binary, "0.1.0", None, None);
         fake_program(&ctx.paths.service.join("bin/0.2.0/hangar-whatsapp"), "0.2.0", Some(2), Some(1));
-        assert_eq!(update_expecting(&ctx, Mode::Confirmed, Some("v0.1.5"), &|_| {}).await, Ok(Outcome::NeedsConfirm));
+        assert_eq!(update(&ctx, Mode::Confirmed, Some("v0.1.5"), &|_| {}).await, Ok(Outcome::NeedsConfirm));
         assert_eq!(current(&ctx.paths).map(|c| c.tag).as_deref(), Some("v0.1.0"));
     }
 
@@ -1689,7 +1658,7 @@ mod tests {
         write_db_file(&name, "vazio");
         write_db_file(&at, "migrated");
         write_pending(&ctx.paths, &[Stuck { name, at }]).unwrap();
-        let refused = update(&ctx, Mode::Manual, &|_| {}).await.unwrap_err();
+        let refused = update(&ctx, Mode::Manual, None, &|_| {}).await.unwrap_err();
         assert_eq!(refused.code, RESTORE_PENDING);
         assert!(refused.detail.contains("messages.db.migrated"), "{}", refused.detail);
         assert!(ctx.paths.restore_pending().exists());
@@ -1833,7 +1802,7 @@ mod tests {
         std::fs::write(ctx.paths.data.join("control.key"), hangar_managed_binary::hex::encode(&key)).unwrap();
         std::fs::write(ctx.paths.data.join("control.json"),
             json!({"version": 1, "api": 1, "port": port, "pid": std::process::id()}).to_string()).unwrap();
-        assert_eq!(update(&ctx, Mode::Manual, &|_| {}).await, Ok(Outcome::AlreadyLatest));
+        assert_eq!(update(&ctx, Mode::Manual, None, &|_| {}).await, Ok(Outcome::AlreadyLatest));
         assert_eq!(current(&ctx.paths), Some(Installed { tag: "v0.1.0".into(), binary }), "o registro não mudou");
     }
 
@@ -1842,7 +1811,7 @@ mod tests {
     #[tokio::test]
     async fn the_installed_release_that_does_not_answer_is_not_already_the_latest() {
         let (_dir, ctx, binary, _) = installed_latest(axum::Router::new()).await;
-        let got = update(&ctx, Mode::Manual, &|_| {}).await;
+        let got = update(&ctx, Mode::Manual, None, &|_| {}).await;
         assert_eq!(got.map_err(|f| f.code), Err("whatsapp_version_unreadable"));
         assert_eq!(current(&ctx.paths), Some(Installed { tag: "v0.1.0".into(), binary }), "o registro não mudou");
     }
@@ -1854,7 +1823,7 @@ mod tests {
         let (_dir, ctx, binary, _) = installed_latest(axum::Router::new()).await;
         let failed = Some(CheckFailure { tag: "v0.1.0".into(), code: "whatsapp_not_started".into() });
         write_update_check(&ctx.paths, &UpdateCheck { latest: "v0.1.0".into(), migration: true, checked_at: "x".into(), failed, last_error: None }).unwrap();
-        assert_eq!(update(&ctx, Mode::Auto, &|_| {}).await, Ok(Outcome::AlreadyLatest));
+        assert_eq!(update(&ctx, Mode::Auto, None, &|_| {}).await, Ok(Outcome::AlreadyLatest));
         assert_eq!(current(&ctx.paths), Some(Installed { tag: "v0.1.0".into(), binary }), "o registro não mudou");
         let check = read_update_check(&ctx.paths).unwrap();
         assert_eq!((check.latest.as_str(), check.migration, check.failed), ("v0.1.0", false, None));
@@ -1874,7 +1843,7 @@ mod tests {
             for mode in [Mode::Auto, Mode::Manual] {
                 let _ = std::fs::remove_file(ctx.paths.update_check());
                 fake_program(&downloaded, "0.2.0", schema, data);
-                assert_eq!(update(&ctx, mode, &|_| {}).await, Ok(Outcome::NeedsConfirm), "{mode:?} {schema:?} {data:?}");
+                assert_eq!(update(&ctx, mode, None, &|_| {}).await, Ok(Outcome::NeedsConfirm), "{mode:?} {schema:?} {data:?}");
                 assert_eq!(current(&ctx.paths), Some(Installed { tag: "v0.1.0".into(), binary: binary.clone() }), "{mode:?}");
                 // O programa já estava na pasta antes da procura (o GitHub de mentira não serve download): não é desta chamada.
                 assert!(downloaded.exists(), "{mode:?}: o programa que já estava na pasta saiu");
@@ -1898,7 +1867,7 @@ mod tests {
         let download = Some(CheckFailure { tag: "v0.2.0".into(), code: release::CODES.download_failed.into() });
         // Sem o programa na pasta, o download vai ao GitHub de mentira, que não serve nada.
         for _ in 0..2 {
-            let got = update(&ctx, Mode::Auto, &|_| {}).await;
+            let got = update(&ctx, Mode::Auto, None, &|_| {}).await;
             assert_eq!(got.map_err(|f| f.code), Err(release::CODES.download_failed), "a segunda passada tenta de novo");
             let check = read_update_check(&ctx.paths).unwrap();
             assert_eq!((check.latest.as_str(), check.migration, &check.failed, &check.last_error), ("v0.2.0", true, &None, &download),
@@ -1906,7 +1875,7 @@ mod tests {
         }
         assert!(matches!(auto_wants(&ctx).await, AutoPlan::Switch { .. }));
         fake_program(&ctx.paths.service.join("bin/0.2.0/hangar-whatsapp"), "0.2.0", Some(2), Some(1));
-        assert_eq!(update(&ctx, Mode::Manual, &|_| {}).await, Ok(Outcome::NeedsConfirm));
+        assert_eq!(update(&ctx, Mode::Manual, None, &|_| {}).await, Ok(Outcome::NeedsConfirm));
         let check = read_update_check(&ctx.paths).unwrap();
         assert_eq!((check.migration, check.failed, check.last_error), (true, None, None));
     }
@@ -1997,13 +1966,13 @@ mod tests {
                 continue;
             }
             assert_eq!(plan, AutoPlan::Done(AutoUpdate { from: "v0.1.0".into(), to: "v0.2.0".into(), result: Ok(Outcome::Skipped) }), "{migration} {failed:?}");
-            assert_eq!(update(&ctx, Mode::Auto, &|_| {}).await, Ok(Outcome::Skipped), "na vez, a mesma regra");
+            assert_eq!(update(&ctx, Mode::Auto, None, &|_| {}).await, Ok(Outcome::Skipped), "na vez, a mesma regra");
             assert!(!downloaded.parent().unwrap().exists(), "o relógio baixou a tag que ia parar");
             let check = read_update_check(&ctx.paths).unwrap();
             assert_eq!((check.latest.as_str(), check.migration, &check.failed), ("v0.2.0", migration, &failed));
             assert_ne!(check.checked_at, "x", "a hora da procura não andou");
             fake_program(&downloaded, "0.2.0", Some(2), Some(1));
-            assert_eq!(update(&ctx, Mode::Manual, &|_| {}).await, Ok(Outcome::NeedsConfirm), "{migration} {failed:?}");
+            assert_eq!(update(&ctx, Mode::Manual, None, &|_| {}).await, Ok(Outcome::NeedsConfirm), "{migration} {failed:?}");
             assert_eq!(current(&ctx.paths), Some(Installed { tag: "v0.1.0".into(), binary }));
         }
     }

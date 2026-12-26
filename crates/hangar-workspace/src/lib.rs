@@ -97,22 +97,6 @@ pub enum Operation {
         cwd: String,
         branch: String,
     },
-    CreateWorktree {
-        cwd: String,
-        branch: String,
-        name: String,
-        allowed_root: String,
-        #[serde(default)]
-        new_branch: bool,
-        #[serde(default)]
-        base: Option<String>,
-    },
-    RemoveWorktree {
-        cwd: String,
-        path: String,
-        #[serde(default)]
-        force: bool,
-    },
     GitAction {
         cwd: String,
         action: String,
@@ -129,9 +113,6 @@ pub enum Operation {
         desde: f64,
         #[serde(default = "fourteen")]
         n: usize,
-    },
-    AssignLanes {
-        commits: Vec<Value>,
     },
     ChangedFiles {
         cwd: String,
@@ -323,27 +304,6 @@ pub enum Operation {
     ListRoots {
         roots: Vec<String>,
     },
-    CitationCwds {
-        jsonl: String,
-        needles: Vec<String>,
-        #[serde(default)]
-        rows: Option<Vec<String>>,
-    },
-    CitedElsewhere {
-        jsonl: String,
-        path: String,
-        #[serde(default)]
-        rows: Option<Vec<String>>,
-    },
-    FindElsewhere {
-        jsonl: String,
-        cwd: Option<String>,
-        path: String,
-        worked: Vec<String>,
-        siblings: bool,
-        #[serde(default)]
-        rows: Option<Vec<String>>,
-    },
     ResolveCited {
         cwd: String,
         jsonl: String,
@@ -353,26 +313,6 @@ pub enum Operation {
         #[serde(default)]
         rows: Option<Vec<String>>,
     },
-    ListWorktrees {
-        cwds: Vec<String>,
-        sessions: Vec<worktrees::Session>,
-        #[serde(default)]
-        roots: Option<Vec<String>>,
-        #[serde(default)]
-        repo: Option<String>,
-        #[serde(default = "yes")]
-        measure: bool,
-        #[serde(default)]
-        project_bases: Vec<String>,
-    },
-    WorktreeStatus {
-        path: String,
-        sessions: Vec<worktrees::Session>,
-        #[serde(default = "yes")]
-        measure: bool,
-        #[serde(default)]
-        project_bases: Vec<String>,
-    },
 }
 
 impl Operation {
@@ -380,8 +320,6 @@ impl Operation {
         matches!(
             self,
             Self::SwitchBranch { .. }
-                | Self::CreateWorktree { .. }
-                | Self::RemoveWorktree { .. }
                 | Self::DiscardFile { .. }
                 | Self::RevertCommit { .. }
                 | Self::CherryPick { .. }
@@ -407,53 +345,15 @@ impl Operation {
 pub fn execute(op: Operation) -> Result<Value> {
     use Operation::*;
     match op {
-        ListWorktrees {
-            cwds,
-            sessions,
-            roots,
-            repo,
-            measure,
-            project_bases,
-        } => Ok(worktrees::list_all(
-            &cwds,
-            &sessions,
-            roots.as_deref(),
-            repo.as_deref(),
-            measure,
-            &project_bases,
-        )),
-        WorktreeStatus {
-            path,
-            sessions,
-            measure,
-            project_bases,
-        } => Ok(worktrees::status_of(&path, &sessions, measure, &project_bases)),
         HeadInfo { cwd } => Ok(json!(git::head_info(cwd.as_deref()))),
         BranchOf { cwd } => Ok(json!(git::head_info(cwd.as_deref()).0)),
         GitSummary { cwd } => Ok(git::summary(cwd.as_deref(), false)),
         GitDiffstat { cwd } => Ok(git::summary(cwd.as_deref(), true)),
         ListBranches { cwd } => git::branches_with_upstreams(Path::new(&cwd)),
         SwitchBranch { cwd, branch } => git::switch(Path::new(&cwd), &branch),
-        CreateWorktree {
-            cwd,
-            branch,
-            name,
-            allowed_root,
-            new_branch,
-            base,
-        } => git::create_worktree(
-            Path::new(&cwd),
-            &branch,
-            &name,
-            Path::new(&allowed_root),
-            new_branch,
-            base.as_deref(),
-        ),
-        RemoveWorktree { cwd, path, force } => git::remove_worktree(Path::new(&cwd), &path, force),
         GitAction { cwd, action } => git::action(Path::new(&cwd), &action),
         GitLog { cwd, n, grep } => git::log(Path::new(&cwd), n, grep.as_deref()),
         GitLogSince { cwd, desde, n } => Ok(git::log_since(Path::new(&cwd), desde, n)),
-        AssignLanes { commits } => Ok(git::lanes(commits)),
         ChangedFiles { cwd } => git::changed(Path::new(&cwd)),
         AlteredRepos { dirs, jsonl } => altered_repos::altered(&dirs, jsonl.as_deref()),
         FileDiff { cwd, path } => git::file_diff(Path::new(&cwd), &path),
@@ -593,34 +493,6 @@ pub fn execute(op: Operation) -> Result<Value> {
         TrashPath { cwd, path } => files::trash(Path::new(&cwd), &path),
         CreatePath { cwd, path, name, dir } => files::create(Path::new(&cwd), path.as_deref(), &name, dir),
         ListRoots { roots } => files::roots(&roots),
-        CitationCwds {
-            jsonl,
-            needles,
-            rows,
-        } => Ok(citations::cwds(transcript(&jsonl, &rows), &needles)),
-        CitedElsewhere { jsonl, path, rows } => {
-            Ok(citations::elsewhere(transcript(&jsonl, &rows), &path))
-        }
-        FindElsewhere {
-            jsonl,
-            cwd,
-            path,
-            worked,
-            siblings,
-            rows,
-        } => {
-            let jsonl = transcript(&jsonl, &rows);
-            let result = if let Some(cwd) = cwd {
-                citations::find_elsewhere(jsonl, Path::new(&cwd), &path, &worked, siblings)
-            } else {
-                citations::elsewhere(jsonl, &path)[0]
-                    .as_array()
-                    .and_then(|a| a.first())
-                    .and_then(Value::as_str)
-                    .map(PathBuf::from)
-            };
-            Ok(json!(result.map(|p| p.to_string_lossy().into_owned())))
-        }
         ResolveCited {
             cwd,
             jsonl,

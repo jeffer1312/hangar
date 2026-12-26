@@ -845,7 +845,7 @@ async fn a_passing_failure_in_the_depot_holds_back_nothing_that_came_after_it() 
     let import = |machine: &Machine| {
         let preview = hangar_memory::portable::preview("# Origem\nTexto").unwrap();
         let (digest, id) = (preview.digest.clone(), preview.entries[0].id.clone());
-        let batch = hangar_memory::portable::import(&machine.store(), preview, &digest, vec![id.clone()]).unwrap().0;
+        let batch = hangar_memory::portable::import_notes(&machine.store(), preview, &digest, vec![id.clone()]).unwrap().batch;
         (batch, id)
     };
     let (first, _) = import(&a);

@@ -543,7 +543,7 @@ mod tests {
             ..Default::default() };
         let (_tx, rx) = channel(Some(native));
         let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), None);
-        let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0), question: None,
+        let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0),
             questions: vec![json!({"id":"ask:b","interaction_id":"b","questions":[{"question":"Pasta?","options":[]}]}),
                 json!({"id":"perm:a","interaction_id":"a","questions":[],"tool":"Bash"})], suggestion: "".into() };
         feed.plugin_reading = Some(PluginReading { binding, facts: Ok(local) });

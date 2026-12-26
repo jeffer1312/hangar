@@ -10,8 +10,8 @@ use std::net::SocketAddr;
 #[test]
 fn telemetry_every_failure_that_ends_a_call_has_a_voice_end_name() {
     use hangar_telemetry::events::VOICE_ENDS;
-    let ending = [VoiceFailure::Microphone, VoiceFailure::Speaker, VoiceFailure::AppServer, VoiceFailure::Realtime("x".into()),
-        VoiceFailure::Network, VoiceFailure::Timeout, VoiceFailure::AudioStopped, VoiceFailure::Closed, VoiceFailure::AudioLostEnded];
+    let ending = [VoiceFailure::AppServer, VoiceFailure::Realtime("x".into()),
+        VoiceFailure::Network, VoiceFailure::Timeout, VoiceFailure::Closed, VoiceFailure::AudioLostEnded];
     for failure in &ending {
         assert!(VOICE_ENDS.contains(&failure_text(failure).0), "{failure:?}");
     }
@@ -164,12 +164,13 @@ async fn launch_full(caps: &[&str], peers: Option<Value>, audio_grace: Duration,
     let caps: Vec<String> = caps.iter().map(|c| (*c).to_owned()).collect();
     let (spawn, seen, push) = fake_app_server();
     let (tx, events) = async_channel::unbounded();
-    let options = CallOptions { voice: None, context: "ctx".into(), cwd: None, target: "hangar".into(), organizer: ModeModels::default(),
-        tools: tools_for(&caps), handoff_same_thread: true, voice_dir: dir.path().join("voz"), audio_grace,
+    let options = CallOptions { voice: None, context: "ctx".into(), target: "hangar".into(), organizer: ModeModels::default(),
+        tools: tools_for(&caps), voice_dir: dir.path().join("voz"), audio_grace,
         hangar_mcp: Some(json!({"enabled": true, "url": format!("http://{addr}/mcp/"), "http_headers": {"X-Hangar-Voice": "n.sig"}})),
         command_limit: crate::call::COMMAND_LIMIT, result_silence: crate::organizer::RESULT_SILENCE, style: Default::default(), guest_root: None };
     let voice = Voice::start(options, spawn, tx);
-    let (link, device) = DeviceLink::channel(caps, Some(Screen { server: String::new(), name: "hangar".into() }));
+    let (link, (out, device)) = (DeviceLink::default(), mpsc::unbounded_channel());
+    link.replace_owner(out, caps, Some(Screen { server: String::new(), name: "hangar".into() }));
     let diag = DiagClient::new();
     let (to_ctl, from_device) = mpsc::unbounded_channel();
     let jev = jev::Config { key: "k".into(), url: format!("http://{addr}/jev"), model: "jev-test".into() };

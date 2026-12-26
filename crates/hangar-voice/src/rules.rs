@@ -228,9 +228,6 @@ pub fn question_answer(events: &[(String, String, String)]) -> Option<(String, S
     Some((last.0.clone(), replies.iter().map(|(_, _, t)| t.as_str()).collect::<Vec<_>>().join("\n\n")))
 }
 
-/// Quanto o fim do turno espera pela última `assistant_msg` antes de falar o que já tem.
-pub const REPLY_WAIT: Duration = Duration::from_millis(1500);
-
 /// O que o resultado diz quando a sessão parou esperando o usuário: a pergunta, ou o fim da última resposta.
 pub fn waiting_text(questions: &[&str], reply: Option<&str>) -> String {
     let asked = questions.iter().map(|q| q.trim()).filter(|q| !q.is_empty()).collect::<Vec<_>>().join(" ");
@@ -241,8 +238,6 @@ pub fn waiting_text(questions: &[&str], reply: Option<&str>) -> String {
     if detail.is_empty() { "A sessão está esperando uma resposta ou aprovação no chat.".to_owned() }
     else { format!("A sessão está esperando sua resposta: {detail}") }
 }
-
-pub fn went_idle(was_working: bool, state: &str) -> bool { was_working && state != "working" }
 
 pub fn send_reply(session: &str, result: &Result<Delivery, String>) -> Value {
     match result {
@@ -573,14 +568,6 @@ mod tests {
         let text = waiting_text(&[], Some(&long));
         assert!(text.ends_with("fim") && text.chars().count() < 660);
         assert!(waiting_text(&[], None).contains("no chat"));
-    }
-
-    #[test]
-    fn went_idle_only_from_working() {
-        assert!(went_idle(true, "idle"));
-        assert!(went_idle(true, "awaiting_input"));
-        assert!(!went_idle(false, "idle"));
-        assert!(!went_idle(true, "working"));
     }
 
     #[test]

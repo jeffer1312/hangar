@@ -28,7 +28,6 @@ pub struct PluginFacts {
     pub plugin_state: Option<PluginState>,
     pub waiter_open: bool,
     pub heartbeat_age_ms: Option<u64>,
-    pub question: Option<Value>,
     pub questions: Vec<Value>,
     pub suggestion: String,
 }
@@ -146,7 +145,6 @@ pub struct StateFacts {
     /// Quanto faltava da janela de troca terminal ⇄ sem terminal quando o Python enviou.
     pub in_transfer_ms: u64,
     pub transfer_active: bool,
-    pub permission_op: bool,
 }
 
 /// Fatos e o instante em que chegaram aqui: as idades contam a partir dele.
@@ -279,7 +277,7 @@ mod tests {
             waiter_open: false, heartbeat_age_ms: Some(30_000),
             question: Some(Question { id: "q".into(), questions: Value::Null, tool: None, resumo: None, seen_age_ms: 30_000 }),
             suggestion: String::new(), body_columns: None, band_anchor: None, in_transfer_ms: 4_000,
-            transfer_active: false, permission_op: false }
+            transfer_active: false }
     }
 
     #[test]
@@ -305,7 +303,7 @@ mod tests {
         let t0 = Instant::now();
         let between = Received { facts: Arc::new(StateFacts { plugin_state: state.clone(), heartbeat_age_ms: Some(2_000), ..facts(1) }), at: t0 };
         assert_eq!(between.plugin_state(t0).map(|p| p.state.as_str()), Some("idle"));
-        let local = PluginFacts { plugin_state: state.clone(), waiter_open: false, heartbeat_age_ms: Some(2_000), question: None, questions: vec![], suggestion: String::new() };
+        let local = PluginFacts { plugin_state: state.clone(), waiter_open: false, heartbeat_age_ms: Some(2_000), questions: vec![], suggestion: String::new() };
         assert_eq!(local.state().as_deref(), Some("idle"));
         // Plugin que sumiu (sem batida recente): o estado velho deixa de valer.
         let gone = PluginFacts { heartbeat_age_ms: Some(60_000), ..local };

@@ -48,7 +48,6 @@ fn attach_then_band_and_panes_with_full_props() {
     assert_eq!(render["request"]["props"], json!({"hasSurvey": false, "isWorking": false, "bodyColumns": 110, "maxRows": 30,
         "scroll": {"offset": 0, "bodyRows": 30}, "view": {}}));
     assert_eq!(request(&out, "ui_panes")["request"]["client_id"], "hangar");
-    assert!(surface.is_ready());
 }
 
 #[test]
@@ -135,7 +134,6 @@ fn responses_from_another_life_are_ignored() {
     assert!(surface.owns(&RequestId::String("ui:a:1".into())));
     assert!(!surface.owns(&RequestId::String("ui:ab:1".into())), "prefixo inteiro, não começo de outro");
     assert!(surface.on_response(&foreign, &json!({"subtype": "success", "response": {"surfaces": ["desktop"]}}), 0.1).is_empty());
-    assert!(!surface.is_ready());
 }
 
 #[test]
@@ -148,7 +146,6 @@ fn refused_attach_turns_off_and_clears() {
     let render = request(&out, "ui_render");
     assert_eq!(published(&out).unwrap()["panes"][0]["id"], "p");
     let out = surface.on_response(&id, &json!({"subtype": "error", "request_id": attach["request_id"], "error": "desconhecido"}), 0.1);
-    assert!(!surface.is_ready());
     let view = published(&out).unwrap();
     assert_eq!((view["panes"].clone(), view["shown_id"].clone()), (json!([]), Value::Null));
     assert!(ok(&mut surface, &render, json!({"tree": {"type": "Text"}}), 0.2).is_empty(), "desenho em voo não volta depois de desligar");
@@ -173,7 +170,6 @@ fn silent_attach_retries_then_turns_off_and_clears() {
     assert_eq!(attaches, vec![16.0, 33.0, 52.0]);
     let (at, view) = off.expect("esgotadas as tentativas, desliga");
     assert_eq!(at, 67.0);
-    assert!(!surface.is_ready());
     assert_eq!((view["panes"].clone(), view["shown_id"].clone()), (json!([]), Value::Null));
     assert!(ok(&mut surface, &render, json!({"tree": {"type": "Text"}}), 67.1).is_empty(), "desenho em voo não volta depois de desligar");
     assert_eq!(surface.deadline(), None);
@@ -184,11 +180,10 @@ fn attach_retry_that_answers_turns_on() {
     let mut surface = Surface::new("ui:u".into());
     let first = request(&surface.start(0.0), "ui_attach");
     assert!(writes(&surface.tick(15.0)).is_empty(), "espera 1 s antes de ligar de novo");
-    assert!(surface.deadline() == Some(16.0) && !surface.is_ready());
+    assert_eq!(surface.deadline(), Some(16.0));
     let again = request(&surface.tick(16.0), "ui_attach");
     assert_ne!(again["request_id"], first["request_id"]);
     let out = ok(&mut surface, &again, json!({"surfaces": ["desktop"]}), 16.5);
-    assert!(surface.is_ready());
     assert_eq!(request(&out, "ui_render")["request"]["instance_id"], BAND_SITE);
 }
 
@@ -420,7 +415,8 @@ fn exit_fails_pending_calls() {
     assert_eq!(code(reply_of(&out, 9)), "erro_mod_clique_sem_resposta");
     let view = published(&out).unwrap();
     assert!(view["above"].is_null() && view["panes"] == json!([]));
-    assert!(!surface.is_ready());
+    let late = panes(json!([{"id": "p", "title": "P", "plugin": "m"}]), "p");
+    assert!(surface.on_notice(&late, 1.1).is_empty(), "rol atrasado não reabre painel depois da saída");
 }
 
 #[test]

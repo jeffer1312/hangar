@@ -21,32 +21,8 @@ pub enum Registered {
 }
 
 /// Roda na subida, no relógio de 1 h, depois de criar alvo e depois de trocar o binário. `hyprland` só é
-/// perguntado sem alvo cadastrado, antes da trava; `jev` dá o env do Jev, lido sob a trava. Falha vai ao
-/// diário com código.
-pub fn register(
-    paths: &Paths,
-    hyprland: impl FnOnce() -> bool,
-    jev: impl FnOnce() -> Result<Map<String, Value>, Error>,
-    diary: Option<&Path>,
-) -> Result<Registered, Error> {
-    register_with(paths, crate::supported(), hyprland, jev, diary)
-}
-
-fn register_with(
-    paths: &Paths,
-    supported: bool,
-    hyprland: impl FnOnce() -> bool,
-    jev: impl FnOnce() -> Result<Map<String, Value>, Error>,
-    diary: Option<&Path>,
-) -> Result<Registered, Error> {
-    let outcome = register_on(paths, supported, cfg!(windows), hyprland, jev);
-    if let Err(error) = &outcome {
-        register_failed(error, diary);
-    }
-    outcome
-}
-
-/// `register` sem o diário: quem tenta de novo decide quando a falha vai a ele.
+/// perguntado sem alvo cadastrado, antes da trava; `jev` dá o env do Jev, lido sob a trava. Quem tenta
+/// de novo decide quando a falha vai ao diário (`register_failed`).
 pub fn try_register(
     paths: &Paths,
     hyprland: impl FnOnce() -> bool,
@@ -184,7 +160,11 @@ mod tests {
         }
 
         fn run(&self, hyprland: bool) -> Result<Registered, Error> {
-            register_with(&self.paths, true, || hyprland, || Ok(jev()), Some(&self.diary()))
+            let outcome = register_on(&self.paths, true, cfg!(windows), || hyprland, || Ok(jev()));
+            if let Err(error) = &outcome {
+                register_failed(error, Some(&self.diary()));
+            }
+            outcome
         }
 
         fn diary(&self) -> std::path::PathBuf {
@@ -276,7 +256,7 @@ mod tests {
         let home = Home::new();
         home.target("b");
         let first = home.target("a");
-        let outcome = register_with(&home.paths, true, || -> bool { panic!("Hyprland perguntado com alvo") }, || Ok(jev()), None).unwrap();
+        let outcome = register_on(&home.paths, true, cfg!(windows), || -> bool { panic!("Hyprland perguntado com alvo") }, || Ok(jev())).unwrap();
         assert_eq!(outcome, Registered::Written);
         let wanted = json!({"command": home.binary(), "args": [], "env": {
             "HCC_AGENT_CONFIG": first, "HCC_AGENTS_DIR": home.agents_dir(), "TYPESAFE_API_KEY": "fixture-key"}});
@@ -448,7 +428,7 @@ mod tests {
         // Exercita o caminho real da trava ocupada no `.claude.json`.
         let _held = hangar_core::config_lock::lock_config(&home.paths.main_file()).unwrap();
         let fast = Paths { lock_wait: std::time::Duration::from_millis(10), ..home.paths.clone() };
-        let err = register_with(&fast, true, || false, || Ok(jev()), None).unwrap_err();
+        let err = register_on(&fast, true, cfg!(windows), || false, || Ok(jev())).unwrap_err();
         assert_eq!(err.warn_cause().as_str(), "lock_busy");
         drop(_held);
 
@@ -486,7 +466,7 @@ mod tests {
             assert!(!lock.exists(), "Hyprland sondado com a trava do .claude.json tomada");
             true
         };
-        assert_eq!(register_with(&home.paths, true, asked, || Ok(jev()), None).unwrap(), Registered::Written);
+        assert_eq!(register_on(&home.paths, true, cfg!(windows), asked, || Ok(jev())).unwrap(), Registered::Written);
     }
 
     /// Pasta de uma instância morta não é Hyprland: sem alvo, nada é registrado.
@@ -594,7 +574,7 @@ mod tests {
             let home = Home::new();
             home.target("a");
             std::fs::write(home.paths.main_file(), &bytes).unwrap();
-            if register_with(&home.paths, true, || false, || Ok(jev()), None).is_err() {
+            if register_on(&home.paths, true, cfg!(windows), || false, || Ok(jev())).is_err() {
                 prop_assert_eq!(std::fs::read(home.paths.main_file()).unwrap(), bytes);
             }
         }

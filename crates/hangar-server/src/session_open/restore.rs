@@ -637,7 +637,7 @@ impl Resume for LiveResume<'_> {
 pub(crate) async fn continue_after_reboot(resume: &dyn Resume, ledger: &std::sync::Mutex<Ledger>, name: &str, boot: u64) -> bool {
     let key = format!("boot:{boot}");
     let lock = || ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let allowed = lock().allow(name, Source::Reboot, &key, StopKind::Other, resume.now());
+    let allowed = lock().allow(name, &key, StopKind::Other, resume.now());
     if let Err(cap) = allowed {
         resume.diary(name, &format!("auto_continue_capped:{}", cap.code()), "continuar depois do reboot: um teto do registro barrou");
         return false;

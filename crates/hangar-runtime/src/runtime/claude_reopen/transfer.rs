@@ -193,19 +193,15 @@ pub(super) fn origin_metadata(
 fn strip_inline_from_normalized_line(line: &str) -> Result<String, TransferError> {
     let mut row: Value = serde_json::from_str(line)
         .map_err(|_| error("session_transfer_history_invalid"))?;
-    if row["type"] == "user" {
-        if let Some(text) = row["portable_text"].as_str() {
-            let stripped = hangar_conversation_transfer::strip_inline_dossier(text);
-            row["portable_text"] = Value::String(stripped);
-        }
-        if let Some(blocks) = row["message"]["content"].as_array_mut() {
-            for block in blocks {
-                if block["type"] == "text"
-                    && let Some(text) = block["text"].as_str()
-                {
-                    let stripped = hangar_conversation_transfer::strip_inline_dossier(text);
-                    block["text"] = Value::String(stripped);
-                }
+    if row["type"] == "user"
+        && let Some(blocks) = row["message"]["content"].as_array_mut()
+    {
+        for block in blocks {
+            if block["type"] == "text"
+                && let Some(text) = block["text"].as_str()
+            {
+                let stripped = hangar_conversation_transfer::strip_inline_dossier(text);
+                block["text"] = Value::String(stripped);
             }
         }
     }
@@ -902,7 +898,6 @@ struct ImportClient {
     drain: tokio::task::JoinHandle<()>,
     store: Store,
     record: TransferRecord,
-    service: AccountService,
     models: Arc<crate::dictation::catalog::Models>,
     account_home: PathBuf,
     // O catálogo de modelos muda com a versão do cliente; vale a do Codex que importa.
@@ -920,7 +915,6 @@ impl NativeImport for ImportClient {
     async fn raw_model(&mut self, config: &Value, model: &str) -> Result<Value, TransferError> {
         self.models
             .raw_model(
-                &self.service,
                 &self.account_home,
                 config,
                 model,
@@ -1082,7 +1076,6 @@ impl ImportClient {
             drain,
             store,
             record: record.clone(),
-            service,
             models,
             account_home: account.home.clone(),
             codex_version,

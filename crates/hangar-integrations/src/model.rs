@@ -211,12 +211,6 @@ impl IntegrationConfig {
         self.auth.normalize();
     }
 
-    /// Consome a configuração e retorna a cópia normalizada.
-    pub fn normalized(mut self) -> Self {
-        self.normalize();
-        self
-    }
-
     /// Valida todos os campos de configuração antes de persistir em `config.json`.
     ///
     /// # Errors

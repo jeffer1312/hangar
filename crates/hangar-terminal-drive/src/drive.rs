@@ -151,7 +151,6 @@ fn composer_for(provider: hangar_transcript::Provider, frame: &OtherFrame) -> Op
     let pane = CapturedPane {
         text: &frame.text,
         typed: frame.typed.as_deref(),
-        styled: frame.styled.as_deref(),
         editor: frame.editor.as_deref(),
     };
     hangar_other_terminal_policy::composer(provider, pane).map(|composer| ComposerSnapshot {
@@ -1964,10 +1963,7 @@ pub async fn control(
     let guarded = matches!(
         kind,
         "select"
-            | "select_submit"
-            | "select/submit"
             | "submit_selected"
-            | "answer"
             | "answer_questions"
     );
     let expected = if guarded {
@@ -2005,12 +2001,12 @@ pub async fn control(
                 agy_select_question(&mut context, payload, false).await
             }
             "select" => pi_select(&mut context, payload).await,
-            "select_submit" | "select/submit" | "submit_selected"
+            "submit_selected"
                 if target.provider == hangar_transcript::Provider::Kimi =>
             {
                 kimi_answer(&mut context, payload, true).await
             }
-            "select_submit" | "select/submit" | "submit_selected"
+            "submit_selected"
                 if target.provider == hangar_transcript::Provider::Antigravity
                     && context
                         .expected
@@ -2019,20 +2015,20 @@ pub async fn control(
             {
                 agy_select_question(&mut context, payload, true).await
             }
-            "select_submit" | "select/submit" | "submit_selected" => {
+            "submit_selected" => {
                 generic_select(&mut context, payload, true).await
             }
-            "answer" | "answer_questions"
+            "answer_questions"
                 if target.provider == hangar_transcript::Provider::Kimi =>
             {
                 kimi_answer(&mut context, payload, false).await
             }
-            "answer" | "answer_questions"
+            "answer_questions"
                 if target.provider == hangar_transcript::Provider::Antigravity =>
             {
                 agy_answer(&mut context, payload).await
             }
-            "answer" | "answer_questions" => pi_answer(&mut context, payload).await,
+            "answer_questions" => pi_answer(&mut context, payload).await,
             "interrupt" => {
                 context.write("Escape", false, false).await?;
                 if payload["clear"] == true {
@@ -2041,7 +2037,7 @@ pub async fn control(
                 }
                 Ok(context.reply(RuntimeDisposition::Accepted, json!({"ok":true})))
             }
-            "keys" | "key" | "navigation_key" | "interactive_key" => {
+            "navigation_key" | "interactive_key" => {
                 let key = payload["key"]
                     .as_str()
                     .and_then(|key| {
@@ -2054,7 +2050,7 @@ pub async fn control(
                 context.write(key, false, false).await?;
                 Ok(context.reply(RuntimeDisposition::Accepted, json!({"ok":true})))
             }
-            "term_input" | "term-input" | "terminal_input" => {
+            "terminal_input" => {
                 if let Some(key) = payload["key"].as_str() {
                     let key = allowed_key(key, true).ok_or_else(|| failure("key_not_allowed"))?;
                     context.write(key, false, false).await?;
@@ -2081,7 +2077,7 @@ pub async fn control(
             {
                 kimi_permission(&mut context, payload, kind == "set_permission_mode").await
             }
-            "steer" | "steer_queue" | "steer_entry" => {
+            "steer" | "steer_queue" => {
                 let (hint, key) = steer_key(target.provider);
                 // O quadro guardado pode ser de antes de a mensagem entrar na fila da TUI: relê antes de concluir.
                 let waiting = |frame: &Result<OtherFrame, RuntimeError>| {

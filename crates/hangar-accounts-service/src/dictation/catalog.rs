@@ -469,7 +469,6 @@ impl Models {
     }
     pub async fn raw_model(
         &self,
-        service: &AccountService,
         home: &Path,
         config: &Value,
         slug: &str,
@@ -542,7 +541,6 @@ impl Models {
         {
             return Err("session_transfer_model_capacity_unknown");
         }
-        let _ = service;
         Ok(model)
     }
 }

@@ -50,6 +50,9 @@ pub fn nth_render(name: &str, instance: &str, n: usize) -> Value {
         .unwrap_or_else(|| panic!("{name}: só há {} respostas ao desenho de {instance}, faltou a {n}", answers.len()))
 }
 
+/// A tentativa de foco armada agora na sessão.
+pub fn armed_focus(mods: &Mods, name: &str) -> Option<String> { mods.focus_target(name, "", None, None).attempt }
+
 /// Todo o texto dos filhos de uma árvore, na ordem do documento.
 pub fn texts(node: &Value) -> String {
     match node {

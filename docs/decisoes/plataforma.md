@@ -816,7 +816,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Página antiga do `/history` é lida do fim para trás, em janelas que crescem (`read_page`).** Ela só sai da leitura
   parcial quando é, comprovadamente, a mesma do histórico inteiro: todos os itens mais novos que a maior hora das linhas não
   lidas (`newest_before`), nenhum trecho de ferramentas começado antes, nenhum resultado sem a chamada, nem nota ou boletim
-  que dependa do começo de um turno não lido. Sem a prova a janela cresce, até a conversa inteira. Pi, omp, Kimi,
+  que dependa do começo de um turno não lido. Sem a prova a janela dobra, até a conversa inteira, e **só o pedaço novo é
+  lido**: o já lido fica guardado e só é remontado quando o anterior muda algo nele (linha regravada pelo `--resume` ou
+  nota do Claude com terminal). Página do app é pequena: cada item pode resumir dezenas de ferramentas. Pi, omp, Kimi,
   Antigravity e conversa vinda de outro agente continuam lidas inteiras. [Medição](#página-antiga-lida-do-fim-para-trás-25122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
@@ -1864,9 +1866,22 @@ Cada página antiga relia o transcript do começo. No notebook, uma leitura de c
 de 1 s. Na de 897 MB, abrir com as gravações gigantes dentro da janela levava de 12,7 a 16,5 s: são oito linhas de 70 MB
 (o Claude grava cada `Write` na chamada e de novo no `toolUseResult`), montadas inteiras para mandar 128 KB de cada.
 
-A janela começa em quatro vezes o `limit` e quadruplica, relendo o fim a cada volta: no pior caso, com a página no começo
-da conversa, a leitura passa um pouco da de antes. Guardar a posição de cada evento no servidor evitaria isso, mas criaria
-um índice para manter em dia. O ganho depois da mudança ainda não foi medido.
+A primeira publicação (0.1.0.16915) relia o fim a cada volta e **não ficou mais rápida**: das 18 conversas medidas no
+notebook, 15 pioraram. Na de 918 MB, uma página lia 2.952 MB. Três causas: a janela crescia até oito vezes de uma vez; a
+hora mais nova do que faltava era procurada no arquivo inteiro a cada volta; e quase toda volta remontava do zero o que já
+tinha lido, porque o Claude sem terminal não grava `turn_duration` e porque bastava uma linha fora de ordem por
+milissegundos na emenda. A página de 400 itens resumidos também cobria até 589 MB, e o app passou a pedir 100.
+
+Leitor sozinho, antigo e novo alternados no notebook, mediana de 3, conversas de 920, 725, 287, 289, 55 e 564 MB, com a
+página resumida a partir de 400 eventos antes do fim:
+
+| Página | Antes, 400 itens | Agora, 400 itens | Agora, 100 itens |
+|---|---|---|---|
+| primeira | 7,52 · 3,57 · 2,11 · 2,60 · 0,80 · 2,24 s | 3,66 · 1,03 · 0,63 · 0,89 · 0,27 · 0,91 s | 0,23 · 0,26 · 0,21 · 0,25 · 0,13 · 0,21 s |
+| terceira | 7,74 · 7,74 · 1,73 · 3,06 · 0,91 · 4,00 s | 3,56 · 2,59 · 0,81 · 0,89 · 0,31 · 1,19 s | 2,96 · 0,55 · 0,29 · 0,87 · 0,23 · 0,65 s |
+
+Os apps já instalados pedem 400. Subir além das oito linhas de 70 MB da maior conversa ainda custa perto de 3 s por página,
+porque elas são relidas a cada pedido; guardar o texto já cortado delas evitaria isso.
 
 A primeira versão aceitava a janela só por ela conter o cursor e um item a mais. A revisão achou páginas diferentes da do
 histórico inteiro: linha regravada pelo `--resume` tomada por mensagem antiga, pedido barrado duas vezes que fazia a página
@@ -8332,7 +8347,7 @@ script é conferido cru, com as barras invertidas do Windows) e depois de um her
 como argumento a outro programa continua livre, e no `grep`/`rg`/`sed`/`awk`/`Select-String` o
 primeiro operando é o padrão de busca: procurar o texto `vault-files` no código passa, mas o caminho
 num `-Path`/`-f`, ou citado fora do padrão, conta como leitura. No Claude o filtro do hook passa de
-`Bash` a `Bash|PowerShell|Read|Grep`, e o `sync_hook` tira o hook do bloco de filtro antigo, mesmo
+`Bash` a `Bash|PowerShell|Read|Grep`, e o `sync_hook_any` tira o hook do bloco de filtro antigo, mesmo
 dividido com outro hook, para a conta já instalada receber o filtro novo. O Kimi recebe só a regra do
 `Bash` (o filtro dele continua `Bash`); o Codex fica de fora até o guarda dele sair do
 `guard_tmux.py`. **Limite:** é a lista de leitores óbvios. Passam `sudo -u <usuário> cat`,
@@ -10763,7 +10778,7 @@ Decisão aprovada pelo dono:
 - **Tabela dedicada `journal` + FTS5 no `assistant.sqlite3`:** colunas escalares indexadas (`journal_open_updated`, `journal_updated`, `journal_status_updated`, `journal_topic_updated`) e `journal_fts` (`unicode61 remove_diacritics 2`) mantido por gatilhos SQLite, garantindo leitura em O(1) do índice do prompt e busca em O(log N) sem carregar blobs JSON.
 - **Registro automático pelo servidor:** `record_done_with` e `write_card` gravam entradas no diário na mesma chamada fora do executor, e `journal::card_changed` atualiza o estado/desfecho em um savepoint isolado dentro da transação de cada transição de cartão (`start`, `send`, falha, vencimento, substituição, ocultar/restaurar) para que falha do diário nunca reverta a ação principal.
 - **Índice curto + 3 tools:** o prompt recebe até 15 linhas (`JOURNAL_INDEX_MAX`) priorizando itens `open`/`waiting_session` (omitindo `target` e `outcome` quando `contains_third_party = true`); `assistant_journal_search` busca via FTS5 devolvendo apenas metadados seguros (sem `target`/`outcome` de terceiros e sem contaminar a rodada); `assistant_journal_read` abre os detalhes completos e dispara `round.mark_third_party_read()` quando `contains_third_party == true`; `assistant_journal_update` permite anotar `status`, `findings` e `next_step` (com `contains_third_party` irreversível via `MAX`) e devolve apenas confirmação estruturada sem expor texto livre anterior.
-- **Retenção:** `start_round` poda itens encerrados (`done`/`failed`) após 30 dias e aplica teto duro de 60 dias para qualquer entrada.
+- **Retenção:** `start_round_from` poda itens encerrados (`done`/`failed`) após 30 dias e aplica teto duro de 60 dias para qualquer entrada.
 
 ## Assistente guarda fatos duráveis conferidos no Hangar na camada Conhecimento (20/12/2026)
 

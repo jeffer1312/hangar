@@ -42,11 +42,6 @@ pub fn id_of(account: &Account) -> String {
     }
 }
 
-/// Lista os ids conhecidos do Antigravity nesta máquina (`default` + nomes das contas adicionais).
-pub fn known_account_ids(home: &Path) -> Vec<String> {
-    paths::known_accounts(home).iter().map(id_of).collect()
-}
-
 /// Resolve um argumento `conta` do Antigravity (nome da conta, `default`, pasta `.antigravity-<nome>` ou caminho
 /// absoluto) para `Ok(None)` (conta padrão `~/.gemini`) ou `Ok(Some(dir))` (conta adicional).
 /// Nome desconhecido devolve erro listando todas as opções existentes nesta máquina.

@@ -154,14 +154,6 @@ impl Drop for Process {
         }
     }
 }
-pub async fn limited_output(
-    command: Command,
-    directory: tempfile::TempDir,
-    input: &str,
-    budget: Duration,
-) -> Result<Vec<u8>, &'static str> {
-    limited_output_guarded(command, directory, input, budget, None).await
-}
 pub async fn limited_output_guarded(
     command: Command,
     directory: tempfile::TempDir,

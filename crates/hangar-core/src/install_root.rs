@@ -58,22 +58,6 @@ pub fn python_exe(root: &Path, windows: bool) -> PathBuf {
     if embedded.exists() { embedded } else { venv }
 }
 
-/// O backend da versão para onde o `current` aponta agora, pelo caminho real: o processo de pé nunca
-/// carrega arquivo da versão seguinte depois da troca. O erro leva o caminho que faltou.
-pub fn backend_command(home: &Path, args: &[String], windows: bool) -> Result<std::process::Command, (&'static str, PathBuf)> {
-    let no_current = || ("launch_no_current", current(home));
-    let real = std::fs::canonicalize(current(home)).map_err(|_| no_current())?;
-    // O Python não entende o `\\?\` que o `canonicalize` do Windows devolve.
-    let real = crate::fs::without_verbatim(real);
-    let python = python_exe(&real, windows);
-    if !python.is_file() { return Err(("launch_no_python", python)); }
-    let mut command = std::process::Command::new(python);
-    // Sem `PYTHONPYCACHEPREFIX`: o pacote leva os `.pyc` em `unchecked-hash`, que o Python só lê, e o
-    // prefixo os faria ignorar e recompilar tudo fora da versão.
-    command.args(["-m", "app.main"]).args(args).current_dir(real.join("backend"));
-    Ok(command)
-}
-
 /// O que o lançador sobe.
 #[derive(Debug)]
 pub enum Backend {
@@ -93,6 +77,7 @@ pub fn backend(home: &Path, args: &[String], windows: bool, explicit: Option<&st
 /// sozinho: o lançador as põe no log da tarefa e no stderr, onde o serviço as guarda.
 pub fn backend_noted(home: &Path, args: &[String], windows: bool, explicit: Option<&std::ffi::OsStr>, notes: &mut Vec<String>) -> Result<Backend, (&'static str, PathBuf)> {
     let real = match std::fs::canonicalize(current(home)) {
+        // O Python não entende o `\\?\` que o `canonicalize` do Windows devolve.
         Ok(real) => crate::fs::without_verbatim(real),
         Err(error) => {
             let found = checkout(home).ok_or(("launch_no_current", current(home)))?;
@@ -118,6 +103,8 @@ pub fn backend_noted(home: &Path, args: &[String], windows: bool, explicit: Opti
         let python = python_exe(&real, windows);
         if !python.is_file() { return Err(("launch_no_python", python)); }
         let mut command = std::process::Command::new(python);
+        // Sem `PYTHONPYCACHEPREFIX`: o pacote leva os `.pyc` em `unchecked-hash`, que o Python só lê, e o
+        // prefixo os faria ignorar e recompilar tudo fora da versão.
         command.args(["-m", "app.main"]).args(args).current_dir(real.join("backend"));
         return Ok(Backend::Python(command));
     }
@@ -311,20 +298,6 @@ mod tests {
         std::fs::remove_file(crate::paths::pointer(&home)).unwrap();
         std::fs::remove_file(new.join("manifest.json")).unwrap();
         assert_eq!(checkout_from(exe, &home), None);
-    }
-
-    /// O pacote leva os `.pyc` prontos: com `PYTHONPYCACHEPREFIX` o Python os ignora e recompila tudo.
-    #[cfg(unix)]
-    #[test]
-    fn the_launcher_uses_the_shipped_bytecode() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
-        let real = home.join(".hangar/versions/1.0.0.5");
-        std::fs::create_dir_all(real.join("python/bin")).unwrap();
-        std::fs::write(real.join("python/bin/python3"), "").unwrap();
-        std::os::unix::fs::symlink(&real, current(home)).unwrap();
-        let command = super::backend_command(home, &[], false).unwrap();
-        assert!(command.get_envs().all(|(key, _)| key != "PYTHONPYCACHEPREFIX"), "{command:?}");
     }
 
     #[cfg(unix)]

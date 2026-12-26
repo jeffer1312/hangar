@@ -74,7 +74,6 @@ fn reauthorization_on_either_side_changes_the_channel_and_invalidates_old_messag
     let fresh = notebook
         .card(second.machine(), second.peer(), second.scope())
         .unwrap();
-    assert_ne!(second.fingerprint(), fresh.fingerprint());
     assert_ne!(channel(&first, &fresh).unwrap(), old.channel);
     assert_ne!(
         desktop.mailbox(&first, &fresh).unwrap(),

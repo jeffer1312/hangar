@@ -1,7 +1,6 @@
 //! Observador tmux com tela-sombra VT100 em memória: streaming `%output` sem `capture-pane` a cada rodada.
 use hangar_core::terminal_state::{self, PaneAnalysis};
 use hangar_terminal_shadow::{DEFAULT_SCROLLBACK, SeedModes, ShadowScreen, unescape_tmux_output};
-use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, VecDeque}, path::PathBuf, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Duration};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, process::{Child, ChildStdin, ChildStdout, Command},
     sync::{Mutex, mpsc, oneshot, watch}, time::{Instant, timeout}};
@@ -12,31 +11,25 @@ const MAX_ACTORS: usize = 64;
 const MAX_CONSUMERS: usize = 256;
 static NEXT_COMMAND: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct CaptureRequest {
     pub consumer: String,
     pub name: String,
     pub provider: String,
     pub binding: String,
     pub target: String,
-    pub started: f64,
     pub lines: u32,
     pub colors: bool,
     pub join: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct CaptureResult {
-    pub binding: String,
-    pub started: f64,
     pub text: String,
     pub analysis: PaneAnalysis,
-    /// Quem era o pane nesta leitura; fora do JSON, que segue como era.
-    #[serde(skip)]
+    /// Quem era o pane nesta leitura.
     pub pane: Option<PaneIdentity>,
     /// Revisão do canal `watch` da tela-sombra no instante em que este quadro foi lido.
-    #[serde(skip)]
     pub shadow_revision: u64,
 }
 
@@ -379,11 +372,6 @@ impl TerminalPool {
         }
         timeout(Duration::from_millis(100), receive).await.ok()?.ok()?
     }
-    /// Adquire o observador e devolve o canal `watch` acordado a cada delta de `%output` ou mudança de layout.
-    pub async fn watch(&self, request: CaptureRequest) -> Result<watch::Receiver<u64>> {
-        self.acquire(request.clone()).await?;
-        self.subscribe(&request).await.ok_or(TerminalError("terminal observer closed"))
-    }
     pub async fn capture(&self, request: CaptureRequest) -> Result<CaptureResult> {
         let (reply, receive) = oneshot::channel();
         self.enqueue(&request, Request::Capture(request.clone(), reply)).await?;
@@ -427,7 +415,7 @@ impl TerminalPool {
 }
 fn validate(r: &CaptureRequest) -> Result<()> {
     let bounded = |s: &str, max: usize| !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control);
-    if !bounded(&r.consumer, 256) || !bounded(&r.binding, 1024) || !bounded(&r.target, 256) || !r.started.is_finite() || r.lines > 10000
+    if !bounded(&r.consumer, 256) || !bounded(&r.binding, 1024) || !bounded(&r.target, 256) || r.lines > 10000
         || !matches!(r.provider.as_str(), "claude" | "codex" | "pi" | "omp" | "kimi" | "antigravity" | "opencode") || !bounded(&r.name, 64)
         || !r.name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
         return Err(TerminalError("invalid capture request"));
@@ -768,7 +756,7 @@ impl Observer {
             let text = shadow.render(request.lines, request.colors, request.join);
             let analysis = terminal_state::analyze(&text);
             let shadow_revision = *self.changes.borrow();
-            return Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision });
+            return Ok(CaptureResult { text, analysis, pane, shadow_revision });
         }
         self.capture(key, request).await
     }
@@ -813,7 +801,7 @@ impl Observer {
             let text = shadow.render(request.lines, request.colors, request.join);
             let analysis = terminal_state::analyze(&text);
             let shadow_revision = *self.changes.borrow();
-            return Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision });
+            return Ok(CaptureResult { text, analysis, pane, shadow_revision });
         }
         if within_budget && !self.shadow_disabled && !alt_needs_direct {
             // Qualquer `%output`/`%pause`/aviso entre o quadro de `info()` (incluindo eventos
@@ -839,7 +827,7 @@ impl Observer {
                     self.notify_change();
                     let shadow_revision = *self.changes.borrow();
                     let analysis = terminal_state::analyze(&text);
-                    return Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision });
+                    return Ok(CaptureResult { text, analysis, pane, shadow_revision });
                 }
                 if !dirty {
                     self.shadow_dirty = false;
@@ -857,7 +845,7 @@ impl Observer {
         let text = self.command(format!("capture-pane -p {}{}-t {} -S -{}\n", if request.colors { "-e " } else { "" }, if request.join { "-J " } else { "" }, quote(&info.id), request.lines)).await?;
         let shadow_revision = *self.changes.borrow();
         let analysis = terminal_state::analyze(&text);
-        Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision })
+        Ok(CaptureResult { text, analysis, pane, shadow_revision })
     }
     async fn stop(&mut self) {
         self.pane = None; self.shadow = None; self.shadow_life = None; self.events.clear();

@@ -196,7 +196,6 @@ fn checked_single_rollout_keeps_row_order_generation_and_existing_scope() {
         [("gpt-6-sol", 80, 5, 20), ("tiny", 200, 6, 0)]);
     assert!(index.generation() > before);
     let unchanged = index.generation();
-    assert_eq!(codex::session_rows(&index, &path, &areas).unwrap(), rows);
     assert_eq!(codex::try_session_rows(&index, &path, &areas).unwrap(), rows);
     assert_eq!(index.generation(), unchanged);
     // A varredura grava pelo caminho canônico (`rollout_owners`), como o custo avulso.
@@ -227,7 +226,6 @@ fn checked_single_rollout_returns_disk_error_when_index_directory_disappears() {
     std::fs::remove_dir_all(&index_dir).unwrap();
     std::fs::write(&index_dir, b"bloqueio").unwrap();
     assert!(matches!(codex::try_session_rows(&index, &path, &areas), Err(IndexError::NoDisk)));
-    assert!(codex::session_rows(&index, &path, &areas).is_none());
 }
 
 #[test]
@@ -240,7 +238,6 @@ fn checked_single_rollout_returns_error_when_rollout_disappears_after_indexing()
     assert!(!codex::try_session_rows(&index, &path, &areas).unwrap().is_empty());
     std::fs::remove_file(&path).unwrap();
     assert!(matches!(codex::try_session_rows(&index, &path, &areas), Err(IndexError::NoDisk)));
-    assert!(codex::session_rows(&index, &path, &areas).is_none());
 }
 
 #[test]
@@ -252,7 +249,6 @@ fn checked_single_rollout_preserves_reader_panic_error() {
     let index = Index::open(&dir.path().join("index")).unwrap();
     let result = codex::try_session_rows(&index, &path, &areas);
     assert!(matches!(result, Err(IndexError::ReaderPanic)), "{result:?}");
-    assert!(codex::session_rows(&index, &path, &areas).is_none());
 }
 
 #[test]
@@ -269,7 +265,6 @@ fn checked_single_rollout_preserves_index_read_error() {
     drop(conn);
     let result = codex::try_session_rows(&index, &path, &areas);
     assert!(matches!(result, Err(IndexError::Sqlite(rusqlite::Error::InvalidQuery))), "{result:?}");
-    assert!(codex::session_rows(&index, &path, &areas).is_none());
 }
 
 fn claude_response(id: &str, usage: serde_json::Value) -> String {

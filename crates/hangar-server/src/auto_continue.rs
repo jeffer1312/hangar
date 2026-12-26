@@ -496,7 +496,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let ledger = Mutex::new(Ledger::load(ledger::path(home.path())));
         for (key, at) in [("a", 0.0), ("b", 60.0)] { lock(&ledger).record("s", Source::Transient, key, StopKind::Network, at); }
-        let third = || lock(&ledger).allow("s", Source::Transient, "c", StopKind::Network, 120.0);
+        let third = || lock(&ledger).allow("s", "c", StopKind::Network, 120.0);
         assert_eq!(third(), Err(Cap::Chain));
         for relay in ["[de: outra] continua", "[painel: grupo de trabalho] entrou", "[grupo: x] marco", text::TRANSIENT, text::LIMIT] {
             person_wrote(&ledger, "s", relay);

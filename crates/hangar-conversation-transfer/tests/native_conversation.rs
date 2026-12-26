@@ -1,5 +1,5 @@
 use hangar_conversation_transfer::{
-    ConversationSource, ImportBoundary, Store, TransferPhase, TransferRecord, digest,
+    ConversationSource, DossierHeader, ImportBoundary, Store, TransferPhase, TransferRecord, digest,
 };
 use serde_json::json;
 
@@ -71,9 +71,8 @@ fn composed_history_survives_a_second_provider_switch_without_the_first_injected
         json!({"uuid":"claude-answer","type":"assistant","parentUuid":"claude-user","message":{"role":"assistant","content":[{"type":"text","text":"Continuação no Claude"}]}}),
     ].iter().map(|row|format!("{row}\n")).collect::<Vec<_>>();
     let raw = hangar_conversation_transfer::compose_snapshot(&rows).unwrap();
-    let context =
-        hangar_conversation_transfer::portable_context(&raw, "/archive/second-switch.jsonl", 16000)
-            .unwrap();
+    let header = DossierHeader { source_path: "/archive/second-switch.jsonl".into(), ..DossierHeader::default() };
+    let context = hangar_conversation_transfer::portable_dossier(&raw, &header, 16000).unwrap();
     let encoded = serde_json::to_string(&context.items).unwrap();
     assert!(encoded.contains("Pedido original do Antigravity que não coube na primeira seleção"));
     assert!(encoded.contains("Resposta original do Antigravity"));

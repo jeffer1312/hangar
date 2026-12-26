@@ -1,5 +1,5 @@
 //! Instalação dos hooks nas contas concretas, sob uma trava compartilhada.
-use std::{collections::BTreeSet, fs, path::Path, sync::Mutex};
+use std::{collections::BTreeSet, fs, sync::Mutex};
 
 use serde_json::{Value, json};
 
@@ -8,14 +8,14 @@ use hangar_accounts_service::accounts::{AccountService, Provider};
 pub(super) use hangar_harness_hooks::tokens;
 
 pub use hangar_harness_hooks::{
-    MARKER_HOOKS, hangar_program, reconcile, refers, refers_platform, remove_hook, runs_subcommand,
-    safe_command, sync_hook, sync_hook_any,
+    MARKER_HOOKS, hangar_program, reconcile, refers_platform, remove_hook, runs_subcommand,
+    safe_command, sync_hook_any,
 };
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-pub fn sync(service: &AccountService, repo: &Path) -> Value {
-    sync_report(service, repo).0
+pub fn sync(service: &AccountService) -> Value {
+    sync_report(service).0
 }
 
 fn installer_script(name: &str) -> Option<&'static str> {
@@ -34,23 +34,21 @@ fn installer_script(name: &str) -> Option<&'static str> {
 
 pub fn sync_installer(
     service: &AccountService,
-    repo: &Path,
     name: &str,
 ) -> Result<Value, Vec<String>> {
-    sync_installers(service, repo, &[name])
+    sync_installers(service, &[name])
 }
 
 /// Vários instaladores numa passada: cada `settings.json` é lido e gravado uma vez.
 pub fn sync_installers(
     service: &AccountService,
-    repo: &Path,
     names: &[&str],
 ) -> Result<Value, Vec<String>> {
     let scripts = names
         .iter()
         .map(|name| installer_script(name).ok_or_else(|| vec![format!("instalador de hook desconhecido: {name}")]))
         .collect::<Result<Vec<_>, _>>()?;
-    let (changes, errors) = sync_report_selected(service, repo, Some(&scripts));
+    let (changes, errors) = sync_report_selected(service, Some(&scripts));
     if errors.is_empty() {
         Ok(changes)
     } else {
@@ -58,16 +56,14 @@ pub fn sync_installers(
     }
 }
 
-pub(super) fn sync_report(service: &AccountService, repo: &Path) -> (Value, Vec<String>) {
-    sync_report_selected(service, repo, None)
+pub(super) fn sync_report(service: &AccountService) -> (Value, Vec<String>) {
+    sync_report_selected(service, None)
 }
 
 fn sync_report_selected(
     service: &AccountService,
-    repo: &Path,
     selected: Option<&[&str]>,
 ) -> (Value, Vec<String>) {
-    let _ = repo;
     let enabled = |script: &str| selected.is_none_or(|selected| selected.contains(&script));
     let mut errors = Vec::new();
     let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());

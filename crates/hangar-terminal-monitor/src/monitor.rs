@@ -38,7 +38,6 @@ pub struct CaptureFailed { pub code: String, pub attempt: Option<u32> }
 /// Fatos do Python valendo agora.
 #[derive(Clone, Debug, Default)]
 pub struct RoundFacts {
-    pub alive: bool,
     pub plugin_state: Option<String>,
     /// Quando o plugin mandou `plugin_state`, em segundos desde a época (o relógio do marcador dos hooks).
     pub plugin_state_at: Option<f64>,
@@ -50,7 +49,6 @@ pub struct RoundFacts {
     /// O plano do `ExitPlanMode` cujo diálogo o pane mostra (`claude_plan_pending`).
     pub plan_pending: Option<serde_json::Map<String, Value>>,
     pub in_transfer: bool,
-    pub permission_op: bool,
     pub permission_uncertain: bool,
     pub permission_revision: Option<permission::MemoryRevision>,
     /// A sugestão do plugin; `None` sem fato nenhum (nada muda).
@@ -66,13 +64,11 @@ impl RoundFacts {
     pub fn from_received(r: Option<&Received>, now: Instant, unavailable: Option<String>) -> Self {
         let Some(r) = r else { return Self { unavailable, ..Self::default() } };
         Self {
-            alive: r.alive(now),
             plugin_state: r.plugin_state(now).map(|p| p.state.clone()),
             plugin_state_at: r.plugin_state_age(now).map(|age| wall_now() - age.as_secs_f64()),
             question: r.question(now).map(|q| json!({"id": q.id, "questions": q.questions, "tool": q.tool, "resumo": q.resumo})),
             questions: Vec::new(), binding: None, native_selector: None, plan_pending: None,
             in_transfer: r.in_transfer(now),
-            permission_op: r.facts.permission_op,
             permission_uncertain: false, permission_revision: None,
             suggestion: Some(r.facts.suggestion.clone()),
             unavailable,
@@ -168,7 +164,7 @@ pub fn wall_now() -> f64 {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Exit { Dead, Closed }
 
-enum Step { Exit(Exit), Again, Sleep, Wait { alive: bool } }
+enum Step { Exit(Exit), Again, Sleep, Wait }
 
 #[derive(Default)]
 struct Memory {
@@ -176,7 +172,9 @@ struct Memory {
     /// Último evento publicado, com os shells reduzidos aos pids (o tempo deles corre sozinho).
     key: Option<StateEvent>,
     last: Option<StateEvent>,
-    permission: permission::Watch,
+    /// `(modo, previous_non_plan)` da última leitura confirmada; durante a operação preserva o modo até o
+    /// executor terminar.
+    permission: Option<(String, String)>,
     permission_revision: Option<permission::MemoryRevision>,
     /// Em falha da observação: a tentativa do pool já conferida com `has-session`.
     failure: Option<Option<u32>>,
@@ -235,7 +233,7 @@ impl<S: Sources> Monitor<S> {
                 Step::Exit(exit) => Some(exit),
                 Step::Again => None,
                 Step::Sleep => self.idle(None, &runtime, &hub).await,
-                Step::Wait { .. } => self.idle(Some(notified.as_mut()), &runtime, &hub).await,
+                Step::Wait => self.idle(Some(notified.as_mut()), &runtime, &hub).await,
             };
             if let Some(exit) = exit {
                 return exit;
@@ -402,7 +400,7 @@ impl<S: Sources> Monitor<S> {
             self.mem = Memory { binding: facts.binding.clone(), ..Default::default() };
         }
         if facts.permission_uncertain || self.mem.permission_revision != facts.permission_revision {
-            self.mem.permission = permission::Watch::default();
+            self.mem.permission = None;
             self.mem.permission_revision = facts.permission_revision;
         }
         // A sugestão sai quando muda, mesmo com o estado parado.
@@ -463,7 +461,7 @@ impl<S: Sources> Monitor<S> {
     async fn fail(&mut self, problem: &str, detail: String, facts: &RoundFacts) -> Step {
         // A prévia fica com o texto que tinha e espera a próxima rodada boa.
         self.mem.preview.fast = false;
-        let mode = self.mem.permission.current.as_ref().map(|(mode, _)| mode.clone());
+        let mode = self.mem.permission.as_ref().map(|(mode, _)| mode.clone());
         if self.mem.last.as_ref().is_some_and(|l| l.problema_detalhe.as_deref() == Some(detail.as_str()) && l.claude_permission_mode == mode) {
             return Step::Sleep;
         }
@@ -502,10 +500,10 @@ impl<S: Sources> Monitor<S> {
             let key = sid.clone().unwrap_or_else(|| name.clone());
             // A operação pode terminar depois dos fatos; cada quadro valida sua revisão.
             match self.src.observe_permission(&key, observed).await {
-                Ok(answer) => self.mem.permission.answered(&key, observed, facts.permission_op, answer),
+                Ok(answer) => self.mem.permission = Some(answer),
                 Err(code) => {
                     if matches!(code.as_str(), "permission_capture_stale" | "permission_mode_unknown") {
-                        self.mem.permission = permission::Watch::default();
+                        self.mem.permission = None;
                     }
                     if hangar_core::warn_limit::allow(Some(&name), PERMISSION_FAILED) {
                         tracing::warn!(session = name.as_str(), code = PERMISSION_FAILED, detail = code.as_str(), "estado: permission.observe falhou");
@@ -529,13 +527,13 @@ impl<S: Sources> Monitor<S> {
             open_question: files.open_question, plugin_question: selector, plugin_state: facts.plugin_state,
             hook_state, hook_grace: Some(HOOK_GRACE), status_line: files.status_line,
         };
-        let (reduced, diagnostic) = terminal_state::reduce_analysis(frame.analysis, std::mem::take(&mut self.mem.reducer), reducer_facts);
+        let (reduced, divergence) = terminal_state::reduce_analysis(frame.analysis, std::mem::take(&mut self.mem.reducer), reducer_facts);
         self.mem.reducer = reduced.memory;
-        if let Some((plugin, pane)) = diagnostic.divergence {
+        if let Some((plugin, pane)) = divergence {
             tracing::info!(session = name.as_str(), code = "state_plugin_diverged", plugin, pane, "estado: o plugin corrigiu o pane");
         }
         let a = reduced.analysis;
-        let (mode, previous) = self.mem.permission.current.clone().unzip();
+        let (mode, previous) = self.mem.permission.clone().unzip();
         let loop_info = files.loop_info.unwrap_or_default();
         // O problema do runtime entra na chave: muda o evento mesmo com a tela parada. O de tela (mensagem presa)
         // vence o diagnóstico daqui, que o portão da saída esconderia.
@@ -563,7 +561,7 @@ impl<S: Sources> Monitor<S> {
         }
         if self.src.epoch() != epoch { return Step::Again; }
         if let Some(step) = self.publish(event).await { return step; }
-        Step::Wait { alive: facts.alive }
+        Step::Wait
     }
 }
 
@@ -770,7 +768,6 @@ mod tests {
         // Spinner parado: STALE_LIMIT rodadas iguais viram idle. Com o plugin vivo acordando, as
         // rodadas acordadas contam igual às do relógio, e o idle chega antes de 3 × POLL.
         let fake = Fake::new(vec![Ok(SPINNER)]);
-        fake.facts.lock().unwrap().alive = true;
         let task = tokio::spawn(Monitor::new(fake.clone()).run());
         for _ in 0..4 {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -781,7 +778,6 @@ mod tests {
         assert_eq!(fake.states(), ["working", "idle"]);
         assert_eq!(fake.events.lock().unwrap()[1].0, 4, "idle na 4ª rodada, como o Python");
         // O Store pode abrir a primeira pergunta sem long-poll anterior.
-        fake.facts.lock().unwrap().alive = false;
         tokio::time::sleep(POLL).await;
         let before = fake.rounds();
         fake.wake.notify_waiters();

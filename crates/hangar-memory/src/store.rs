@@ -877,7 +877,7 @@ impl Store {
 
     /// A criação exige revisão zero. Uma revisão obsoleta retorna [Error::Conflict].
     pub fn save(&self, draft: Draft) -> Result<Note, Error> {
-        self.write(draft, false, Vec::new())
+        self.write(draft, Vec::new())
     }
 
     /// Vincula a revisão às versões lidas sem copiar referências de arquivo ou tarefas.
@@ -890,7 +890,7 @@ impl Store {
             return Err(Error::Invalid);
         }
         versions.sort_unstable();
-        self.write(draft, false, versions)
+        self.write(draft, versions)
     }
 
     pub(crate) fn import_batch(&self, batch: &str, drafts: Vec<Draft>) -> Result<Vec<Note>, Error> {
@@ -1147,12 +1147,7 @@ impl Store {
             && git::revisions(&self.root, id)?.is_empty())
     }
 
-    fn write(
-        &self,
-        draft: Draft,
-        importing: bool,
-        reviewed_versions: Vec<String>,
-    ) -> Result<Note, Error> {
+    fn write(&self, draft: Draft, reviewed_versions: Vec<String>) -> Result<Note, Error> {
         let _lock = self.lock()?;
         let id = match draft.id {
             Some(id) => id,
@@ -1168,11 +1163,7 @@ impl Store {
             .copied()
             .unwrap_or_default();
         let undone = current > 0 && git::import_undone(&self.root, &id, current)?;
-        let allowed = if importing {
-            current == 0 || undone
-        } else {
-            !undone && draft.expected_revision == current
-        };
+        let allowed = !undone && draft.expected_revision == current;
         if !allowed || (current > 0 && crate::replica::has_conflict(self, &id)?) {
             return Err(Error::Conflict);
         }
@@ -1192,11 +1183,7 @@ impl Store {
             backlinks: Vec::new(),
         };
         sanitize(&mut note)?;
-        if current > 0
-            && !importing
-            && note.kind == Kind::Summary
-            && is_dream_note_id(&note.id)
-        {
+        if current > 0 && note.kind == Kind::Summary && is_dream_note_id(&note.id) {
             let previous = read_revision(self, &note.id, current)?;
             // Fixar a síntese não torna as mesmas fontes pendentes em outra máquina.
             if previous.kind == note.kind

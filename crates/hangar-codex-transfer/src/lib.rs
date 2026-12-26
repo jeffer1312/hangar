@@ -655,13 +655,6 @@ mod tests {
                     }
                     Ok(json!({}))
                 }
-                // Os catálogos locais podem superar a janela mesmo com um histórico curto.
-                "skills/list" => Ok(json!({"data":[{"cwd":self.cwd,"skills":[{
-                    "enabled":true,"name":"local","description":"Descrição da skill. ".repeat(40_000)
-                }],"errors":[]}]})),
-                "mcpServerStatus/list" => Ok(json!({"data":[{
-                    "runtimeStatus":"connected","tools":{"local":{"description":"Descrição de ferramenta. ".repeat(40_000)}}
-                }],"nextCursor":null})),
                 "thread/inject_items" => {
                     use std::io::Write;
                     assert_eq!(

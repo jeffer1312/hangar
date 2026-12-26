@@ -1103,7 +1103,7 @@ async fn execute_search(
 ) -> Result<Value, Error> {
     enum Step {
         Done(Value),
-        Escalate(hangar_memory::store::LocalSearch),
+        Escalate,
     }
 
     let available = !agent && embedding::available(&st).await;
@@ -1140,7 +1140,7 @@ async fn execute_search(
                 }
                 let local = store.search_local_bounded(&query_local, clamped, candidates)?;
                 if !local.confident && can_escalate {
-                    return Ok(Step::Escalate(local));
+                    return Ok(Step::Escalate);
                 }
                 let mut result = embedding::local_results(local, &query_local, limit);
                 if agent {
@@ -1163,7 +1163,7 @@ async fn execute_search(
 
     let mut result = match step {
         Step::Done(result) => result,
-        Step::Escalate(local) => {
+        Step::Escalate => {
             let vector = embedding::query(
                 &st,
                 &authorized,
@@ -1193,7 +1193,7 @@ async fn execute_search(
                         return Err(Error::UnknownProject);
                     }
                     let mut result =
-                        embedding::results_with_local(&state, store, &query, limit, local, vector)?;
+                        embedding::results_with_local(&state, store, &query, limit, vector)?;
                     if agent {
                         layers::append_search(&root, &query, clamped, &mut result)?;
                     }

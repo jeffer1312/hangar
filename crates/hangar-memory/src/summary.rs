@@ -222,7 +222,6 @@ pub struct Capture {
     cursor: Option<Cursor>,
     events: Vec<Event>,
     bytes: usize,
-    observed: Option<String>,
     more: bool,
     /// Horário do primeiro e do último evento do lote, para medir a atividade da revisão durável.
     first_ts: Option<f64>,
@@ -261,7 +260,6 @@ impl Capture {
             cursor: None,
             events: Vec::new(),
             bytes: 0,
-            observed: None,
             more: false,
             first_ts: None,
             last_ts: None,
@@ -333,7 +331,6 @@ impl Capture {
             let (part, tail) = remaining.split_at(end);
             remaining = tail;
             let event_id = format!("{id}#{start}");
-            self.observed = Some(event_id.clone());
             if let Some(cursor) = &self.cursor {
                 if cursor.matches(source, Some(start)) {
                     self.cursor = None;
@@ -568,29 +565,6 @@ impl Capture {
         }
         if skipped.since == since {
             self.cursor = Some(skipped.cursor.into());
-        }
-        Ok(())
-    }
-
-    /// Registra apenas o ID observado. A última posição resumida acompanha a revisão em Markdown.
-    ///
-    /// # Errors
-    /// Retorna erro se não puder proteger ou gravar o marcador.
-    pub fn checkpoint(&self, hangar_dir: &Path) -> Result<(), Error> {
-        let Some(last) = &self.observed else {
-            return Ok(());
-        };
-        let dir = hangar_dir.join("memory/observed");
-        if dir.is_symlink() {
-            return Err(Error::Unavailable);
-        }
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join(&self.key_hash);
-        if path.is_symlink() {
-            return Err(Error::Unavailable);
-        }
-        if !path.try_exists()? || std::fs::read(&path)? != last.as_bytes() {
-            atomic_write(&path, last.as_bytes())?;
         }
         Ok(())
     }
@@ -1248,23 +1222,6 @@ pub fn excluded(hangar_dir: &Path, life: &str) -> bool {
         || dir.is_symlink()
         || !matches!(std::fs::symlink_metadata(dir.join(exclusion_key(life))),
                   Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-}
-
-/// Marca sem copiar o nome, o transcript ou a identidade do convidado.
-///
-/// # Errors
-/// Recusa identidade ausente e falhas ao persistir a exclusão.
-pub fn exclude(hangar_dir: &Path, life: &str) -> Result<(), Error> {
-    if life.is_empty() {
-        return Err(Error::UnknownProject);
-    }
-    let dir = hangar_dir.join("memory/excluded");
-    if hangar_dir.join("memory").is_symlink() || dir.is_symlink() {
-        return Err(Error::Unavailable);
-    }
-    std::fs::create_dir_all(&dir)?;
-    atomic_write(&dir.join(exclusion_key(life)), b"1")?;
-    Ok(())
 }
 
 pub(crate) fn extract_json_object(raw: &str) -> &str {
