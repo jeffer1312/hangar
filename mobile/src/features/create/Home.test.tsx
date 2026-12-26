@@ -49,7 +49,8 @@ vi.mock('../voice/LiveVoiceChatButton', () => ({ LiveVoiceChatButton: () => null
 vi.mock('../status/HealthIcon', () => ({ HealthIcon: () => null }));
 // O botão do Assistente tem testes próprios e pergunta às máquinas; aqui só a navegação da inicial.
 vi.mock('../assistant/AssistantButton', () => ({ AssistantButton: () => null }));
-vi.mock('../sessions/SessionList', () => ({ SessionList: ({ variant }: { variant?: string }) => React.createElement('div', { 'data-list': variant }) }));
+vi.mock('../sessions/SessionList', () => ({ SessionList: ({ variant, onClose }: { variant?: string; onClose: () => void }) => React.createElement('div', { 'data-list': variant },
+  React.createElement('button', { 'aria-label': 'leave-list', onClick: onClose })) }));
 vi.mock('../sessions/ServerSheet', () => ({ ServerSheet: () => null }));
 vi.mock('../sessions/SessionsDrawer', () => ({
   SessionsDrawer: ({ ref, children }: { ref: React.RefObject<unknown>; children: ReactNode }) => {
@@ -152,6 +153,14 @@ describe('inicial Expo', () => {
     await act(async () => click('Sessões'));
     expect(mode()).toBe('sessions');
     expect(calls.dismiss).toHaveBeenCalled();
+  });
+
+  it('sair da lista para outra tela fecha o teclado', async () => {
+    await act(async () => root.render(React.createElement(Index)));
+    expect(calls.dismiss).not.toHaveBeenCalled();
+    await act(async () => click('leave-list'));
+    expect(calls.dismiss).toHaveBeenCalledTimes(1);
+    expect(calls.closeDrawer).toHaveBeenCalledTimes(1);
   });
 
   it('preferência Nova conversa e botão voltar Android respeitam foco da rota', async () => {

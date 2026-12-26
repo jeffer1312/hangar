@@ -899,6 +899,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         ListFooterComponent={demo && !busca ? <HelpRow onLeave={onClose} /> : null}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       />
     );

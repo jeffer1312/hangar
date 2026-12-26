@@ -87,6 +87,7 @@ export function Pagina<T>({
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       /> : <Scroll
         ref={scroll}
         stickyHeaderIndices={stickyHeaderIndices}

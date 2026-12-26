@@ -247,6 +247,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Alvo de toque mínimo 44×44 pt; visual menor ganha `hitSlop`.
   - Voltar e setas são `Icon` (`ChevronLeft`…), nunca caractere (‹ ▸).
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
+  - Lista ou formulário com campo de texto na tela leva `keyboardDismissMode="on-drag"` junto do `keyboardShouldPersistTaps="handled"`, menos
+    a rolagem de dentro do próprio campo, as faixas coladas nele e o terminal. A lista de sessões solta o foco antes de abrir outra tela.
+    [Motivo](#teclado-do-celular-fecha-ao-arrastar-26122026).
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
   - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat, rota em `formSheet` e "Enviar para" (`/share-to`), que fecha
     com X porque a pessoa veio de outro app, usam cabeçalho local.
@@ -370,6 +373,16 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Teclado do celular fecha ao arrastar (26/12/2026)
+
+Print do dono na lista de sessões: com a busca focada, o teclado cobria meia tela e não havia como fechá-lo. Com
+`keyboardShouldPersistTaps="handled"`, tocar numa linha não fecha o teclado, abre a sessão; e quase toda a lista é linha. A conversa, a
+busca e a criação de sessão já fechavam ao arrastar; a lista de sessões e cerca de 30 telas, não.
+
+- **Foco solto antes de navegar.** Abrir uma sessão deixava a busca focada atrás da conversa, e o iPhone pode devolver o teclado na
+  volta. Lido no código, não medido no aparelho.
+- **Sem botão de fechar:** o arrasto resolve sem peça nova na tela.
 
 ## Fontes do sistema aquecidas antes da janela no Linux (26/12/2026)
 

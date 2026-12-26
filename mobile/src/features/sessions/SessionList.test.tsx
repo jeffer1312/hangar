@@ -148,7 +148,8 @@ vi.mock('react-native', async (original) => {
   TextInput: ({ value, onChangeText, accessibilityLabel }: { value: string; onChangeText: (value: string) => void; accessibilityLabel: string }) =>
     React.createElement('input', { value, 'aria-label': accessibilityLabel, onInput: (event: React.FormEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value) }),
   SectionList: ({ ref, sections, ListHeaderComponent, ListEmptyComponent, ListFooterComponent, renderSectionHeader, renderSectionFooter, renderItem,
-    contentOffset, onScroll, onScrollBeginDrag, onLayout, onContentSizeChange }: {
+    contentOffset, onScroll, onScrollBeginDrag, onLayout, onContentSizeChange, keyboardDismissMode }: {
+    keyboardDismissMode?: string;
     ref?: React.Ref<{ getScrollResponder: () => { scrollTo: (offset: { x: number; y: number; animated: boolean }) => void } }>;
     sections: Section[]; ListHeaderComponent: React.ReactNode; ListEmptyComponent: React.ReactNode; ListFooterComponent?: React.ReactNode;
     contentOffset?: { x: number; y: number };
@@ -183,7 +184,7 @@ vi.mock('react-native', async (original) => {
       calls.listLayout?.(viewport.current);
       calls.listContentSize?.(height.current);
     }, []);
-    return React.createElement('div', { ref: list, 'data-native-list': true,
+    return React.createElement('div', { ref: list, 'data-native-list': true, 'data-keyboard-dismiss': keyboardDismissMode,
       onTouchStart: () => onScrollBeginDrag?.({ nativeEvent: { contentOffset: { x: list.current!.scrollLeft, y: list.current!.scrollTop } } }),
       onScroll: (event: React.UIEvent<HTMLDivElement>) => onScroll?.({ nativeEvent: {
         contentOffset: { x: event.currentTarget.scrollLeft, y: event.currentTarget.scrollTop },
@@ -320,6 +321,11 @@ describe('SessionList', () => {
     await act(async () => deep!.click());
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(calls.push).toHaveBeenCalledExactlyOnceWith('/search?q=a%20b');
+  });
+
+  it.each(['home', 'drawer'] as const)('%s: arrastar a lista fecha o teclado da busca', async (variant) => {
+    await mount({ variant });
+    expect(container.querySelector('[data-native-list]')!.getAttribute('data-keyboard-dismiss')).toBe('on-drag');
   });
 
   it.each(['sessions', 'conversations'] as const)('Custos fecha a gaveta e abre página inteira no modo %s', async (mode) => {
