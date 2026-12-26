@@ -186,14 +186,14 @@ fn spoken_text(value: &Value) -> &str { value.get("text").and_then(Value::as_str
 
 impl Dictation {
     /// O ditado em curso virou texto: vai para os áudios do rascunho `key`, no lugar `at` do texto `text`. Sem chave
-    /// (o campo não guarda rascunho agora) o texto entra e o áudio não fica.
-    pub(super) fn keep_clip(&mut self, key: Option<SessionKey>, text: &str, at: Range<usize>, value: Value) -> Splice {
+    /// (o campo não guarda rascunho agora) o texto entra e o áudio não fica. `organizing`: é o cru, e o organizado ainda vem.
+    pub(super) fn keep_clip(&mut self, key: Option<SessionKey>, text: &str, at: Range<usize>, value: Value, organizing: bool) -> Splice {
         let audio = std::mem::take(&mut self.audio);
         let file_name = self.file_name.take();
         let pcm = audio.lock().unwrap().len().saturating_sub(44);
         let mut clip = Clip { id: self.seq, number: 0, seconds: (file_name.is_none() && pcm > 0).then(|| pcm as f64 / pcm_limit(1) as f64), audio, file_name,
             server_path: self.server_path.take(), upload: self.upload.take().map(|upload| upload.id), target: self.target.clone(),
-            snapshot: self.snapshot.clone(), result: Value::Null, versions: HashMap::new(), organizing: std::mem::take(&mut self.raw_first) };
+            snapshot: self.snapshot.clone(), result: Value::Null, versions: HashMap::new(), organizing };
         clip.remember_versions(&value);
         clip.result = value;
         let stopped_at = self.stopped_at.take();
@@ -332,12 +332,10 @@ impl Hangar {
     /// Os trechos seguem o texto do campo, de onde quer que a mudança venha.
     pub(in crate::app) fn follow_dictation(&mut self, cx: &mut Context<Self>) {
         let mut shown = self.follow_clips(cx);
-        // Trecho editado ou tirado: não há mais o que o Enviar esperar, e a pessoa confere antes de mandar.
-        if self.send_waits_here(cx) && !self.dictation.recording() && !self.dictation.processing()
-            && !self.dictation_key().is_some_and(|key| self.dictation.organizing(&key)) {
-            self.dictation.cancel_pending_send();
-            self.dictation.error = Some(tr("dictation_send_changed"));
-            shown = true;
+        if self.dictation.send_pending() {
+            let organizing = self.dictation_key().is_some_and(|key| self.dictation.organizing(&key));
+            let (owner, draft) = (self.dictation_owner(cx), self.composer.read(cx).value());
+            shown |= self.dictation.drop_changed_send(&owner, &draft, organizing);
         }
         // A prévia é desenhada na raiz, fora da área de baixo.
         if shown { if self.in_tab_preview { cx.notify(); } else { self.redraw(panes::Area::Bottom, cx); } }
@@ -507,7 +505,7 @@ impl Hangar {
             self.with_bound_conversation(&owner, cx, |this, cx| this.finish_organized(key, id, value, window, cx));
         } else if self.dictation.seq == id && self.dictation.processing() {
             // O cru não entrou (`receive_raw`): vai direto o organizado.
-            self.in_dictation_slot(cx, |this, cx| this.receive_dictation(id, None, Ok(value), window, cx));
+            self.in_dictation_slot(cx, |this, cx| this.receive_dictation(id, None, Ok(value), false, window, cx));
         }
         cx.notify();
     }
@@ -687,17 +685,16 @@ mod tests {
         *state.audio.lock().unwrap() = vec![0; 44 + 32_000 * 9];
         state.snapshot = Some(crate::api::DictationOptions { mode: "harness".into(), ..Default::default() });
         let now = state.clips.get(key).map(|draft| draft.field.text.clone()).unwrap_or_default();
-        state.keep_clip(Some(key.clone()), &now, now.len()..now.len(), json!({"text": text, "raw": format!("é {text}"), "estilo_aplicado": "limpar"}));
+        state.keep_clip(Some(key.clone()), &now, now.len()..now.len(), json!({"text": text, "raw": format!("é {text}"), "estilo_aplicado": "limpar"}), false);
         state.seq
     }
 
     /// O cru de um ditado no fim do rascunho, com o organizado ainda por vir.
     fn dictate_raw(state: &mut Dictation, key: &SessionKey, text: &str) -> u64 {
         state.seq += 1;
-        state.raw_first = true;
         state.snapshot = Some(crate::api::DictationOptions { mode: "harness".into(), ..Default::default() });
         let now = state.clips.get(key).map(|draft| draft.field.text.clone()).unwrap_or_default();
-        state.keep_clip(Some(key.clone()), &now, now.len()..now.len(), json!({"text": text, "raw": text, "estilo_aplicado": "cru"}));
+        state.keep_clip(Some(key.clone()), &now, now.len()..now.len(), json!({"text": text, "raw": text, "estilo_aplicado": "cru"}), true);
         state.seq
     }
 

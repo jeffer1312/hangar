@@ -4247,7 +4247,7 @@ impl Hangar {
             Payload::Activity(reply) => { self.receive_activity(reply, cx); return; }
             Payload::TabPreview(reply) => { self.receive_tab_preview(reply, window, cx); return; }
             Payload::Dictation(seq, path, result) => {
-                self.in_dictation_slot(cx, |this, cx| this.receive_dictation(seq, path, result, window, cx));
+                self.in_dictation_slot(cx, |this, cx| this.receive_dictation(seq, path, result, false, window, cx));
                 return;
             }
             Payload::DictationRaw(seq, value) => {
@@ -5603,7 +5603,7 @@ impl Hangar {
 
     /// `queue_only`: o Ctrl+Enter com "Na conversa" escolhido deixa a mensagem no painel "Na fila".
     fn submit_as(&mut self, steer: bool, confirmed: bool, queue_only: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.defer_dictation_send(steer, queue_only, cx) { return; }
+        if self.defer_dictation_send(steer, queue_only, window, cx) { return; }
         // Em edição, o Enter e o Enviar atualizam a mensagem da fila em vez de mandar outra.
         if self.selected.is_some() && self.queue_edit_active() { self.submit_queue_edit(window, cx); return; }
         if self.selected.is_none() && self.reopen.is_some() { self.send_reopen(window, cx); return; }
@@ -8604,7 +8604,7 @@ impl Hangar {
         let steer_text = readable && has_input && !editing && (provider == "codex" || provider == "antigravity" || headless) && self.chat.state.state == "working"
             && self.selected_key().is_none_or(|key| self.group_targets(&key, "").is_none());
         // Só o anexo espera o envio em voo; texto sai do campo e vai na vez dele.
-        let blocked = self.dictation.send_pending() || if reopen { resuming || self.reopen_blocked(cx) } else if new_chat { !can_create } else { sending && attached || uploading.is_some() || !self.can_send() };
+        let blocked = self.send_waits_here(cx) || if reopen { resuming || self.reopen_blocked(cx) } else if new_chat { !can_create } else { sending && attached || uploading.is_some() || !self.can_send() };
         let can_stop = self.can_interrupt();
         let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
         let paste_target = cx.entity().downgrade();

@@ -316,6 +316,17 @@ describe('runDictation com pedaços', () => {
     expect(out.saved).toBeUndefined();
   });
 
+  it('gravação inteira num pedaço só e sem fala: falha direto, sem subir nem transcrever de novo', async () => {
+    const empty = Object.assign(new Error('502: sem texto'), { status: 502, code: 'transcription_empty' });
+    const v = voice({ estilo: 'prosa' });
+    writeDictation('s1', 'sess', v);
+    await expect(runDictation(server, 's1', 'sess', v, { file: wav(), pieces: { ...pieces(Promise.reject(empty)), whole: true } },
+      { isActive: () => true })).rejects.toThrow(m.composer_transcricao_vazia());
+    expect(core.upload).not.toHaveBeenCalled();
+    expect(core.transcribe).not.toHaveBeenCalled();
+    expect(readDictation('s1', 'sess')).toMatchObject({ status: 'failed', audio: { uri: localCopy } });
+  });
+
   it.each([
     ['a rede caiu', () => Promise.reject(new TypeError('Network request failed')), 'erro',
       () => `${m.native_dictation_organization_failed()} · Network request failed`],

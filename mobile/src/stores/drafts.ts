@@ -150,6 +150,15 @@ export function withDictationVersion(draft: ConversationDraft, id: string, appli
       ? { ...d, ...(field ? { applied } : {}), versions: { ...d.versions, [applied]: text }, issue: issue || undefined } : d)) };
 }
 
+/** O mesmo ponto do texto depois de o cru dar lugar ao organizado; dentro do trecho trocado, o fim dele. */
+export function placeAfterSwap(at: number, before: ConversationDraft, after: ConversationDraft): number {
+  const old = segmentsOf(before).filter((s) => s.start < at).pop();
+  const now = old && segmentsOf(after).find((s) => s.id === old.id);
+  if (!now) return at;
+  if (at >= old.end) return now.end + at - old.end;
+  return before.text.slice(old.start, old.end) === after.text.slice(now.start, now.end) ? now.start + at - old.start : now.end;
+}
+
 type Dictated = Pick<ConversationDraft, 'recordings' | 'dictations'>;
 /** Número do ditado na mensagem; rascunho de antes dele conta pela ordem dos áudios. */
 export const dictationNumber = (draft: Dictated, id: string): number =>

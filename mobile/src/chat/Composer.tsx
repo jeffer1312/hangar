@@ -13,7 +13,7 @@ import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitt
 import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
-import { clearDraft, clearRecoverableDraft, dictationNumber, draftOfAnotherSession, intactDictation, joinDrafts, joinedSegments, keepRecoverable, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, segmentsOf, spansFor, pendingMediaUpload, reusableUploadPath, withDictationVersion, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, dictationOrganizing, organizingDictations, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
+import { clearDraft, clearRecoverableDraft, dictationNumber, draftOfAnotherSession, intactDictation, joinDrafts, joinedSegments, keepRecoverable, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, segmentsOf, spansFor, pendingMediaUpload, reusableUploadPath, withDictationVersion, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, dictationOrganizing, organizingDictations, placeAfterSwap, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
 import { useServers } from '../stores/servers';
 import { useAgentModels } from '../stores/agentModels';
 import { useHandsFree } from '../stores/handsFree';
@@ -148,15 +148,6 @@ type VoiceSendIntent = { mode: 'send' | 'steer'; draft: ConversationDraft; serve
 type DictatedDraft = Pick<ConversationDraft, 'text' | 'recordings' | 'spans' | 'dictations'>;
 const dictatedOf = (draft: ConversationDraft | null): DictatedDraft | null =>
   (draft && (draft.recordings?.length || draft.spans) ? draft : null);
-
-// O mesmo ponto do texto depois de o cru dar lugar ao organizado; dentro do trecho trocado, o fim dele.
-function placeAfterSwap(at: number, before: ConversationDraft, after: ConversationDraft): number {
-  const old = segmentsOf(before).filter((s) => s.start < at).pop();
-  const now = old && segmentsOf(after).find((s) => s.id === old.id);
-  if (!now) return at;
-  if (at >= old.end) return now.end + at - old.end;
-  return before.text.slice(old.start, old.end) === after.text.slice(now.start, now.end) ? now.start + at - old.start : now.end;
-}
 
 export function Composer({ serverId, name, draft, returned, onReturnedAdopted, settingsRequest, onSettingsRequestConsumed, firstInputId, firstInputSent = false, sessionProvider, headless = false, onStop, stopping = false, queuePanel: queueList }: Props) {
   const { theme } = useUnistyles();
@@ -452,8 +443,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         return;
       }
       if (draftOfAnotherSession(latest, transcriptRef.current, lifeRef.current)) return;
-      const organizeIssue = latest.dictations?.find((d) => d.issue && prior?.dictations?.some((p) => p.id === d.id && !p.issue))?.issue;
-      if (organizeIssue) addError(organizeIssue);
       const unchanged = textRef.current === (draftRef.current?.text ?? '');
       draftRef.current = latest;
       syncDictated(latest);
@@ -462,16 +451,24 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       if (unchanged) {
         textRef.current = latest.text;
         setText(latest.text);
-        // Só o organizado muda o texto sem avançar a revisão: o cursor da pessoa não sai do lugar.
-        const at = selectionRef.current;
-        if (at && prior && latest.revision === prior.revision && latest.text !== prior.text) {
-          setSelection({ start: placeAfterSwap(at.start, prior, latest), end: placeAfterSwap(at.end, prior, latest) });
+        // Só o organizado muda o texto sem avançar a revisão: o cursor da pessoa não sai do lugar, e o Desfazer de outro
+        // ditado continua valendo, já com o texto trocado.
+        if (prior && latest.revision === prior.revision && latest.text !== prior.text) {
+          const at = selectionRef.current;
+          if (at) setSelection({ start: placeAfterSwap(at.start, prior, latest), end: placeAfterSwap(at.end, prior, latest) });
+          const swapped = (latest.dictations ?? []).filter((d) => {
+            const old = prior.dictations?.find((p) => p.id === d.id);
+            return old && old.versions[old.applied] !== d.versions[d.applied];
+          });
+          setRemoved((current) => (current?.text === prior.text ? { ...current, text: latest.text,
+            before: swapped.reduce((before, d) => withDictationVersion(before, d.id, d.applied, d.versions[d.applied]!, d.issue), current.before) }
+            : current));
         }
       }
     } catch (e) {
       setDraftIssue(e instanceof Error ? e.message : m.draft_read_error());
     }
-  }, [draftUpdate, origin, setPendingAttachments, syncDictated, addError]);
+  }, [draftUpdate, origin, setPendingAttachments, syncDictated]);
 
   const handleRecoverSubmission = useCallback(() => {
     if (isSubmitting(origin.serverId, origin.name) || !submission
@@ -1143,7 +1140,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         isActive: () => mountedRef.current && activeRef.current && !blockedRef.current && navigation.isFocused()
           && generation === activityGenerationRef.current
           // Com o guardado, não com o de antes da fala: o ditado anterior pode ter sido organizado durante esta.
-          && textRef.current.trim() === (draftRef.current?.text ?? '').trim()
+          // Sem rascunho nesta tela, o guardado é da sessão anterior de mesmo nome.
+          && textRef.current.trim() === draftRef.current?.text.trim()
           && (voice.transcript === null || voice.transcript === transcriptRef.current),
       });
       if (aviso || !completed.draft) cancelVoiceSend(!aviso);
@@ -1179,7 +1177,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         saved.catch((e: unknown) => {
           const msg = e instanceof Error ? e.message : m.composer_falha_transcricao();
           if (!mountedRef.current) { toast.erro(msg); return; }
-          setError((current) => current && current !== msg ? `${current} · ${msg}` : msg);
+          addError(msg);
         });
       } else if (completed.draft && !completed.dictation && voice.audio) dropCopy(voice.audio.uri);
     } catch (e) {
@@ -1289,6 +1287,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       const style = dictationStyleStore(server).getState();
       recordingTargetRef.current = { server: { ...server }, snapshot,
         generation: activityGenerationRef.current, estilo: style.pronto ? style.valor : undefined };
+      // O Enviar que esperava o organizado do ditado anterior não vale para este.
+      cancelVoiceSend();
       voiceSendRef.current = null;
       versionRequestRef.current++;
       closeDictation();
@@ -1308,7 +1308,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       micStartingRef.current = false;
       if (mountedRef.current) setMicStarting(false);
     }
-  }, [gravando, iniciar, parar, autoN, cancelarAuto, dictation, origin, persistText, closeDictation]);
+  }, [gravando, iniciar, parar, autoN, cancelarAuto, dictation, origin, persistText, closeDictation, cancelVoiceSend]);
 
   const handleUndo = useCallback(() => {
     if (!undo) return;

@@ -26,7 +26,7 @@ export interface GrowingFile {
 /** `count`: pedaços transcritos (os de pouca voz não contam). */
 export interface PiecesText { raw: string; aviso: string; count: number }
 /** Pedaços entregues ao parar. `abort` cancela os que ainda estão em voo. */
-export interface PiecesHandle { result: Promise<PiecesText>; abort(): void }
+export interface PiecesHandle { result: Promise<PiecesText>; abort(): void; /** O pedaço é a gravação inteira. */ whole?: boolean }
 
 export interface LivePieces {
   /** Um quadro do medidor: `tsMs` desde o início da gravação, `level` RMS linear 0..1. */
@@ -200,7 +200,7 @@ export function startLivePieces(opts: {
       }, (e: unknown) => { run.abort(); throw e; });
       // Quem recebe decide; sem isto, um resultado ignorado (cancelar) vira rejeição solta.
       result.catch(() => {});
-      return { result, abort: () => run.abort() };
+      return { result, abort: () => run.abort(), whole: stop.tail === 'whole' };
     },
   };
 }

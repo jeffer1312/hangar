@@ -85,7 +85,7 @@ async function joinPieces(server: Server, voice: DictationDraft, pieces: PiecesH
   // Para o diário: quando o último pedaço voltou.
   const piecesAt = Date.now();
   const raw = transcribed.raw.trim();
-  if (!raw) throw new Error('pieces_empty');
+  if (!raw) throw Object.assign(new Error('pieces_empty'), { code: 'transcription_empty' });
   return { raw, aviso: transcribed.aviso, style, count: transcribed.count, piecesAt };
 }
 
@@ -185,6 +185,8 @@ export async function runDictation(server: Server, serverId: string, name: strin
         clock.enter('transcribe');
         const joined = await joinPieces(server, voice, pieces).catch((e: unknown) => {
           pieces.abort();
+          // O pedaço já era a gravação inteira: transcrevê-la de novo daria o mesmo vazio.
+          if (pieces.whole && (e as { code?: unknown } | null)?.code === 'transcription_empty') throw new Error(m.composer_transcricao_vazia());
           registrarDiag({ evento: 'dictation.pieces_fallback', nivel: 'aviso', codigo: 'pieces_failed',
             detalhe: e instanceof Error ? e.message : undefined });
           return null;

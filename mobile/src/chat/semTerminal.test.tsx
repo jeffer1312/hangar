@@ -235,7 +235,7 @@ beforeEach(() => {
 });
 afterEach(() => { _limparEsfriamentoParaTestes(); _resetRotasForTests(); });
 
-const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless' | 'subagent' | 'linked_by'> & { serverId: string; state?: SessionInfo['state'] })[], byServerRecord: {},
+const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' | 'jsonl' | 'pair_peers' | 'provider' | 'orq_arbiter' | 'conta' | 'engine' | 'headless' | 'subagent' | 'linked_by' | 'lifecycle_id'> & { serverId: string; state?: SessionInfo['state'] })[], byServerRecord: {},
   holders: 0, retain: () => { sessionsState.holders++; return () => { sessionsState.holders--; }; } }));
 
 // Composer isolado: sem picker, pills, ditado nem store real — só o que decide o botão Parar.
@@ -2481,6 +2481,19 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
     }
   });
 
+  it('sessão sem transcript recriada durante a transcrição não recebe o texto da anterior', async () => {
+    sessionsState.rows = [{ serverId: 's1', name: 'sess', lifecycle_id: 'k:antiga' }];
+    const request = pendingTranscription();
+    const { container, root } = await start('abc');
+    await act(async () => voiceInput.finishRecording!('botao'));
+    sessionsState.rows = [{ serverId: 's1', name: 'sess', lifecycle_id: 'k:nova' }];
+    await act(async () => root.render(createElement(Composer, props)));
+    expect(container.querySelector('textarea')!.value).toBe('');
+    await complete(request);
+    expect(container.querySelector('textarea')!.value).toBe('');
+    expect(readDictation('s1', 'sess')).toMatchObject({ status: 'ready', text: answer.text });
+  });
+
   describe('em pedaços, com o áudio subindo depois do texto', () => {
     const localCopy = 'file:///cache/ditado.m4a';
     let upload: PromiseWithResolvers<{ path: string }>;
@@ -2530,6 +2543,41 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
         expect(container.textContent).toContain('fora do ar');
       }
       expect(container.textContent).not.toContain('composer_voice_send_cancelled');
+    });
+
+    it('microfone com o Enviar esperando cancela o envio e devolve o botão depois do segundo ditado', async () => {
+      realFirstInput.relimpar.mockReset().mockImplementationOnce(() => new Promise(() => {}))
+        .mockResolvedValueOnce({ text: 'segundo', aviso: null, estilo_aplicado: 'prosa' });
+      const { container } = await start();
+      const finish = () => act(async () => { voiceInput.finishRecording!('botao'); await voiceInput.finished; });
+      await finish();
+      await act(async () => send(container).click());
+      await act(async () => button(container, 'composer_gravar_audio')!.click());
+      expect(container.textContent).toContain('composer_voice_send_cancelled');
+      await finish();
+      expect(container.querySelector('textarea')!.value).toBe(`${answer.raw} segundo`);
+      expect(send(container).disabled).toBe(false);
+      expect(realFirstInput.send).not.toHaveBeenCalled();
+    });
+
+    it('organizado que chega depois de tirar outro ditado mantém o Desfazer, já com o texto trocado', async () => {
+      const reply = Promise.withResolvers<{ text: string; aviso: null; estilo_aplicado: string }>();
+      realFirstInput.relimpar.mockImplementationOnce(() => reply.promise);
+      const { container } = await start();
+      const field = container.querySelector('textarea')!;
+      const finish = () => act(async () => { voiceInput.finishRecording!('botao'); await voiceInput.finished; });
+      await finish();
+      await act(async () => upload.resolve({ path: answer.path }));
+      await act(async () => button(container, 'composer_gravar_audio')!.click());
+      await finish();
+      expect(field.value).toBe(`${answer.text} ${answer.raw}`);
+      await act(async () => button(container, m.dictation_remove_audio_n({ n: 1 }))!.click());
+      await act(async () => button(container, m.dictation_remove_both())!.click());
+      expect(field.value).toBe(answer.raw);
+      await act(async () => reply.resolve({ text: 'segundo', aviso: null, estilo_aplicado: 'prosa' }));
+      expect(field.value).toBe('segundo');
+      await act(async () => button(container, m.comum_desfazer())!.click());
+      expect(field.value).toBe(`${answer.text} segundo`);
     });
 
     it('ditado aplicado na volta à tela, com a subida em curso, não apaga a cópia local', async () => {
