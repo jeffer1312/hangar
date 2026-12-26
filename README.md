@@ -57,8 +57,8 @@ If you have none, Hangar installs Claude Code.
 
 ### macOS
 
-The app can't install the server on macOS yet. Run this in the terminal (it needs `git`); it also puts
-Hangar in `~/Applications`:
+The app can't install the server on macOS yet. Run this in the terminal (it needs `git` and
+Node 20+); it also puts Hangar in `~/Applications`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jeffer1312/hangar/main/bootstrap.sh | bash
@@ -187,10 +187,11 @@ permissions.
   it on networks you trust.
 - Never expose the main port (8765) through a router port-forward or a public tunnel. Away from home,
   use Hangar Connect or Tailscale.
-- Hangar Connect is optional. It relays traffic through the project's server, encrypted all the way to
-  your computer, and each new device has to be approved.
-- Sharing a session creates a one-time link that opens in the other person's Hangar app. Share only
-  with people you trust: that session can run commands on your machine.
+- Hangar Connect is optional. It relays encrypted traffic through the project's server, which doesn't
+  read it, and each new device has to be approved. A compromised relay is outside that guarantee.
+- Sharing a session creates a one-time link that opens in the other person's Hangar app. Over the
+  internet it needs Tailscale, which publishes a separate guest port (8766) that refuses your token.
+  Share only with people you trust: that session can run commands on your machine.
 - Keep tokens, cookies and provider keys out of screenshots and issues.
 
 ## Development
@@ -198,7 +199,8 @@ permissions.
 ```bash
 # Server on loopback
 scripts/cargo-pinned build -p hangar-server
-CP_AUTH_TOKEN="$(openssl rand -hex 24)" CP_LAN_BIND_IP=127.0.0.1 ./scripts/hangar-server-command
+CP_RUST_SERVER_BIN="$PWD/crates/target/debug/hangar-server" \
+  CP_AUTH_TOKEN="$(openssl rand -hex 24)" CP_LAN_BIND_IP=127.0.0.1 ./scripts/hangar-server-command
 
 # Desktop app
 cargo run --manifest-path desktop-native/Cargo.toml
