@@ -611,7 +611,7 @@ impl Hangar {
         if self.device.notes_loading { return; }
         self.device.notes_loading = true;
         cx.notify();
-        crate::update::confirm::load_then_open(api, &self.runtime, window, cx, move |this, state, notes, window, cx| {
+        crate::update::confirm::load_then_open(api, None, &self.runtime, window, cx, move |this, state, notes, window, cx| {
             this.device.notes_loading = false;
             cx.notify();
             let weak = cx.entity().downgrade();
@@ -1133,7 +1133,7 @@ impl Hangar {
             crate::update::AppCheck::Never => (None, theme::muted()),
             crate::update::AppCheck::Checking => (Some(tr("settings_about_searching")), theme::muted()),
             crate::update::AppCheck::UpToDate => (Some(tr("settings_about_app_up_to_date")), theme::muted()),
-            crate::update::AppCheck::Available(version) => (Some(tr("app_update_available").replace("{version}", version)), theme::text()),
+            crate::update::AppCheck::Available(text) => (Some(text.clone()), theme::text()),
             crate::update::AppCheck::Failed(reason) => (Some(tr("settings_about_failed").replace("{reason}", reason)), theme::danger_text()),
             // A procura respondeu, só não há app da branch: não é falha de conexão, e o app atual continua.
             crate::update::AppCheck::NoRelease(text) => (Some(text.clone()), theme::danger_text()),
