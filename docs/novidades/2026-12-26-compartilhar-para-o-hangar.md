@@ -4,7 +4,7 @@ tipo: novo
 onde: celular
 experimente: Numa foto, toque em Compartilhar e escolha o Hangar.
 animacao: compartilhar-para-o-hangar
-app: 27
+app: 28
 ---
 
 O Hangar agora aparece no Compartilhar do celular. Escolha a conversa, ou comece uma nova, e a foto, o vídeo, o arquivo, o link ou o texto já espera no campo de mensagem.
