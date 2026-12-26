@@ -136,6 +136,27 @@ describe('native-4: tablet, ditado em segundo plano e push', () => {
     }
   }, 60_000);
 
+  it('Android recebe do Compartilhar um arquivo ou vários, de qualquer tipo', () => {
+    const activity = AndroidConfig.Manifest.getMainActivityOrThrow(native.manifest);
+    for (const action of ['android.intent.action.SEND', 'android.intent.action.SEND_MULTIPLE']) {
+      const filter = activity['intent-filter']?.find((f) => f.action?.some((a) => a.$['android:name'] === action));
+      expect(filter?.data?.map((d) => d.$['android:mimeType'])).toEqual(['*/*']);
+    }
+  });
+
+  it('a extensão do Compartilhar no iOS sai só no perfil da App Store', async () => {
+    const { build } = easConfig as { build: Record<string, { env?: Record<string, string> }> };
+    expect(Object.keys(build).filter((name) => build[name].env?.HANGAR_IOS_SHARE)).toEqual(['production']);
+    const groups = 'com.apple.security.application-groups';
+    expect(native.entitlements).not.toHaveProperty(groups);
+    vi.stubEnv('HANGAR_IOS_SHARE', '1');
+    try {
+      expect((await generatedNative(['ios'])).entitlements[groups]).toEqual(['group.com.hangar.mobile']);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
   it('lê o google-services.json do ambiente do EAS', () => {
     const previous = process.env.GOOGLE_SERVICES_JSON;
     process.env.GOOGLE_SERVICES_JSON = '/tmp/x.json';
