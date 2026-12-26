@@ -287,6 +287,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   dividem os executáveis de integração (`scripts/rust-pr-tests.py integration`), e cada um compila e roda os
   seus; `[[test]]` novo entra sozinho na divisão. Evidência em
   [Integração do servidor compilada em cada parte](#integração-do-servidor-compilada-em-cada-parte-25122026).
+  Os outros crates rodam no `server-crates`, em duas partes quando o PR recompila a base (`hangar-session-base`).
   No Linux o CI roda 8 testes do servidor ao mesmo tempo (`RUST_TEST_THREADS`), e o Vitest do core e do Expo deixa as
   mensagens compiladas do Paraglide por conta do Node (`server.deps.external`): teste novo aguenta outros em volta e não
   depende de porta repetida, socket ou trava soltos no mesmo instante. Evidência em
@@ -2186,9 +2187,13 @@ Dez rodadas de cada parte no `ubuntu-latest` de 4 núcleos, só a execução, se
   endereço também misturava testes, porque a porta se repete.
 - **Um teste segurava os outros crates por 46 s**: o pid 101 do cenário existia no runner, e o fechamento esperava aquele
   processo sair.
-- **O que ainda segura o Portão é compilar.** Sem fila, este PR levou perto de 9,6 min; a mediana de 14 PRs parecidos era
-  10,1. A biblioteca do `hangar-server` leva 240 s no runner e compila em quatro jobs. No perfil do rustc, metade do
-  tempo é descobrir quais versões de cada função genérica gerar, espalhado, sem um tipo que domine.
+- **`server-crates` em duas partes.** Era o job mais longo: no run 51969377294, 10 min 39 s, com 286 s compilando e 232 s
+  rodando os executáveis um depois do outro. Dividido, deu 5 min 27 s e 5 min 16 s (run 51971136122). A divisão só entra quando o
+  PR recompila a base dos crates.
+- **O que ainda segura o Portão é compilar.** Sem fila, a mediana de 14 PRs que recompilam quase tudo era 10,1 min. Este PR
+  deu 9,6 e 11,1 min antes da divisão e 9,7 depois. A biblioteca do `hangar-server` leva 240 s no runner e compila em
+  quatro jobs, agora os mais longos. No perfil do rustc, metade do tempo é descobrir quais versões de cada função
+  genérica gerar, espalhado, sem um tipo que domine.
 - **Tentado e descartado:** passar as tarefas do Tokio por `Box` tirou 30% das versões geradas (507.748 para 352.885) e
   não encurtou a compilação (143 s antes, 158 s depois, na mesma máquina). O caminho que resta é dividir o crate.
 
