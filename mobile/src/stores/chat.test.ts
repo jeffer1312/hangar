@@ -2632,15 +2632,16 @@ describe('primeiro plano', () => {
   });
 
   describe('reenvio curto da conexão sem cursor', () => {
-    const line = (n: number) => ev({ id: `s:${n}`, kind: 'assistant_msg', text: `linha ${n}` });
+    const line = (id: number | string) => ev({ id: typeof id === 'number' ? `s:${id}` : id, kind: 'assistant_msg', text: `linha ${id}` });
     const shown = (chat: ReturnType<typeof chatStore>) => chat.use.getState().events.map((e) => e.id);
-    async function opened(...ids: number[]) {
+    async function opened(...ids: (number | string)[]) {
       const requests = fetchManual();
       const chat = chatStore('srv1', 'sess');
       chat.retain();
       requests[0].responder(ids.map(line), { etag: '"v1"' });
       await vi.advanceTimersByTimeAsync(0);
-      return { requests, chat, send: (n: number) => created.at(-1)!.trigger('message', JSON.stringify(line(n)), `s:${n}`) };
+      const send = (id: number | string, at = `s:${id}`) => created.at(-1)!.trigger('message', JSON.stringify(line(id)), at);
+      return { requests, chat, send };
     }
     beforeEach(() => { vi.useFakeTimers(); });
     afterEach(() => { vi.useRealTimers(); });
@@ -2705,6 +2706,71 @@ describe('primeiro plano', () => {
       requests[1].responder([7, 8, 9].map(line));
       await vi.advanceTimersByTimeAsync(0);
       expect(shown(chat)).toEqual(['s:7', 's:8', 's:9']);
+      chat.release();
+    });
+
+    test('nota local e bolha da fila no fim da tela saem com a troca da lista e não viram cursor da parte antiga', async () => {
+      const { requests, chat, send } = await opened(1, 2, 'local-nota', 'queued-q');
+      send(9);
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([7, 8, 9].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:7', 's:8', 's:9']);
+      chat.loadOlder();
+      expect(new URL(requests[2].url).searchParams.get('before')).toBe('s:7');
+      chat.release();
+    });
+
+    test('id que o transcript repete não prova alcance; quem decide é o evento seguinte', async () => {
+      const { requests, chat, send } = await opened('held:a', 1, 2);
+      send('held:a', 's:4');
+      send(5);
+      created[0].trigger('caught_up', '{}');
+      expect(requests).toHaveLength(2);
+      chat.release();
+
+      const reached = chatStore('srv1', 'alcança');
+      reached.retain();
+      requests[2].responder(['held:a', 1, 2].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      send('held:a', 's:1');
+      send(2);
+      created.at(-1)!.trigger('caught_up', '{}');
+      expect(requests).toHaveLength(3);
+      reached.release();
+    });
+
+    test('id repetido no fim da tela não esconde que a cauda nova ficou além dela', async () => {
+      const { requests, chat, send } = await opened(1, 2, 'held:a');
+      send(9);
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([7, 'held:a', 9].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:7', 'held:a', 's:9']);
+      chat.release();
+    });
+
+    test('/clear entre o histórico e a conexão mostra só a conversa nova', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send('nova:1', 'nova:1');
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder(['nova:1', 'nova:2'].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['nova:1', 'nova:2']);
+      chat.release();
+    });
+
+    test('releitura que segue falhando espera cada vez mais', async () => {
+      const { requests, chat } = await opened(1, 2);
+      created[0].trigger('caught_up', '{}');
+      for (const wait of [3_000, 6_000, 12_000, 24_000, 30_000, 30_000]) {
+        const before = requests.length;
+        requests.at(-1)!.responder([], { status: 500 });
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(requests).toHaveLength(before);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(requests).toHaveLength(before + 1);
+      }
       chat.release();
     });
 

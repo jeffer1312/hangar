@@ -254,9 +254,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - "Ferramentas na conversa" (⋯ e Aparência) tira os resumos na hora, sem mexer no ponto de leitura; a linha ao vivo fica.
   - As marcas das mensagens da pessoa aparecem só com a rolagem dela e somem 2 s depois; a conversa que anda sozinha não as mostra.
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
-  - Toda leitura da cauda guarda o ETag, a de abertura também, e a conexão sem cursor pede só 32 linhas (`backfill`). Se o
-    primeiro evento delas ainda não está na tela, a cauda é relida pelo ETag no `caught_up`: sem essa releitura o reenvio curto
-    abre buraco. [Medição](#abrir-e-voltar-à-conversa-baixando-menos-no-celular-26122026).
+  - Toda leitura da cauda guarda o ETag, a de abertura também, e a conexão sem cursor pede só 32 linhas (`backfill`). Só
+    dispensa releitura o reenvio cujo primeiro evento que marca posição já está na tela (fila, nota local e ids que o transcript
+    repete não marcam: `UNANCHORED_ID`). Se ele é novo, ou se nenhum veio, a cauda é relida pelo ETag no `caught_up`, senão o
+    reenvio curto abre buraco. [Medição](#abrir-e-voltar-à-conversa-baixando-menos-no-celular-26122026).
 - **Atividade do Expo: a lista fica montada e o detalhe entra por cima dela.** Coberta, a lista sai do leitor de tela
   (`aria-hidden`) e para as animações; o tempo que corre mora num componente próprio (`Elapsed`), para o segundo não
   redesenhar a lista. Na coluna do tablet o detalhe só troca de lugar.
@@ -2835,10 +2836,14 @@ A carga de abertura descartava o ETag, então a primeira volta do fundo baixava 
 conexão sem cursor recebia 200 linhas, sem gzip, que o histórico acabara de trazer.
 
 - **ETag desde a abertura.** `loadHistory` lê por `getHistoryDesde`, sem validador, e guarda o que veio; a volta recebe 304.
-- **Reenvio de 32 linhas, com prova.** Se o primeiro evento do reenvio já está na tela, ele alcançou o histórico e nada ficou no
-  meio. Sem essa prova (mais linhas gravadas que o reenvio, ou nenhuma delas com evento), o `caught_up` dispara a releitura da
-  cauda com o ETag. A dívida sobrevive à queda da conexão e à releitura que falha. O nativo relê sempre; aqui a releitura custa
-  dados móveis, por isso só sem prova.
+- **Reenvio de 32 linhas, com prova.** Se o primeiro evento do reenvio que marca posição já está na tela, ele alcançou o histórico
+  e nada ficou no meio. Não marcam posição a bolha da fila, a nota local e os ids que o transcript repete em linhas novas
+  (`held:`, `delivery:` e `repl-eval:`, o `is_dedup_id` do servidor): esses são pulados. Quando esse primeiro evento é novo, ou
+  nenhum veio, o `caught_up` dispara a releitura da cauda com o ETag. A dívida sobrevive à queda da conexão e à releitura que
+  falha, repetida com espera de 3 s que dobra até 30 s. O nativo relê sempre; aqui a releitura custa dados móveis, por isso só
+  sem prova.
+- **Cauda que nem chega ao que a tela tinha.** A lista é trocada pela do servidor, sem nota local nem bolha da fila que ele não
+  devolveu: a sobra virava o cursor da parte antiga, e o buraco ficava.
 - **Por que 32 e não os 16 do nativo.** Em 39 conversas Claude reais, com a conexão 1 s depois do histórico e instantes sorteados
   com o agente trabalhando, 16 linhas pedem a cauda inteira de novo em 12% das aberturas e 32 em 5%. Média baixada depois do
   histórico, trabalhando: 14 KB com 32 linhas, 80 KB com 200; parada: 3,6 e 51 KB.
@@ -2858,10 +2863,12 @@ das reais; antes e depois alternados, mediana de 7. Bytes baixados, com cabeçal
 | 300 linhas gravadas antes de conectar | buraco de 25 eventos | completa | buraco de 42 | completa |
 
 No cenário das 50 linhas o tempo de depois vai até a conversa ficar completa; o estado ao vivo chega antes (2,42 s no p50 e
-3,54 s no p90). A lista final (ids, ordem e
-conteúdo) foi idêntica em todos os cenários, menos no de 300 linhas, em que a de antes ficava com um buraco para sempre.
+3,54 s no p90). A lista final (ids, ordem e conteúdo) foi idêntica em todos os cenários da tabela, menos no de 300 linhas, em que a
+de antes ficava com um buraco para sempre. Com 2.000 linhas o buraco de antes era de 441 eventos no p50 e 756 no p90, e a de agora
+fica completa, também com nota local e bolha da fila no fim da tela. Com um id repetido como primeiro evento do reenvio a conversa
+também fica completa, por uma releitura.
 
-- **Custo aceito.** Quando o reenvio não alcança, a cauda inteira vem de novo: cerca de 55 KB a mais no p50.
+- **Custo aceito.** Quando o reenvio não alcança, a cauda inteira vem de novo: cerca de 55 KB a mais no p50 e 122 KB no p90.
 - **A volta com linhas novas não mudou:** o ETag não serve e a cauda inteira vem. Baixar só a diferença pediria rota nova.
 - **Não medido no aparelho**, nem em provedor que não seja o Claude.
 

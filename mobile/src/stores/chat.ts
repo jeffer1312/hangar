@@ -86,6 +86,9 @@ import { WORK_PAGE, workKey, type WorkDetails } from '../chat/tools/workDetail';
 export const TAIL_FIRST = 400;
 // Reenvio da conexão sem cursor: o histórico acabou de vir, então bastam linhas que o alcancem.
 const SHORT_REPLAY_LINES = 32;
+// Ids que não marcam posição no transcript: a fila e a nota local não são dele, e os outros ele repete em linhas
+// novas (`is_dedup_id` no servidor).
+const UNANCHORED_ID = /^(queued-|local-|held:|delivery:|repl-eval:)/;
 
 const SSE_RETRY_MIN_MS = 3_000;
 // Nos testes a soltura fecha na hora (eles conferem o fechamento logo depois); o teste da espera a liga.
@@ -249,6 +252,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let etag: string | null = null;
   // Último evento que a tela tinha ao pedir o reenvio curto, enquanto não há prova de que ele o alcançou.
   let unprovenAfter: string | null = null;
+  // Espera própria da releitura que falha: `retryDelay` volta ao mínimo a cada conexão aberta.
+  let gapRetryDelay = SSE_RETRY_MIN_MS;
   let foreground = foregroundAtual;
   // Com base carregada a volta pede só a cauda; sem ela (primeira carga falhou, reset) recarrega tudo.
   let baseLoaded = false;
@@ -519,8 +524,12 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         lastEventId = null;
         applied = null;
         olderIds.clear();
-        const merged = mergeHistoryWithLiveRetiring(r.eventos, gap ? atual.slice((idIndex.get(edge) ?? -1) + 1) : atual,
-          { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
+        // No buraco, o que já estava na tela só fica se o servidor o devolveu: a sobra viraria cursor da parte antiga.
+        const had = new Set([...cachedEvents].map((event) => event.id));
+        const returned = new Set(r.eventos.map((event) => event.id));
+        const merged = mergeHistoryWithLiveRetiring(r.eventos,
+          gap ? atual.filter((event) => returned.has(event.id) || !had.has(event.id)) : atual,
+          { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: gap });
         for (const id of merged.retired) retiredQueuedIds.add(id);
         aplicarEvents(merged.events);
         useChatStore.setState({ olderFailed: '', olderDone: false });
@@ -858,11 +867,14 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       return;
     }
 
-    const lastShown = useChatStore.getState().events.findLast((e) => !e.id.startsWith('queued-') && !e.id.startsWith('local-'))?.id;
+    const lastShown = useChatStore.getState().events.findLast((e) => !UNANCHORED_ID.test(e.id))?.id;
     const shortReplay = !lastEventId && baseLoaded && lastShown !== undefined;
     // Primeiro quadro já na tela = o reenvio alcançou o histórico. Só vale se nada entrou depois de uma falta anterior.
     let proving = shortReplay && (unprovenAfter === null || unprovenAfter === lastShown);
-    if (shortReplay) unprovenAfter ??= lastShown;
+    if (shortReplay && unprovenAfter === null) {
+      unprovenAfter = lastShown;
+      gapRetryDelay = SSE_RETRY_MIN_MS;
+    }
     const opened = openingChat({
       provider: identity?.provider ?? undefined,
       surface: identity?.headless === undefined ? undefined : identity.headless ? 'headless' : 'terminal',
@@ -914,7 +926,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const own = transcript && !ev.id.startsWith('queued-') && !ev.id.startsWith('local-');
         const wire = wirePosition(e.lastEventId);
         const pos = own ? wire : null;
-        if (proving && own) {
+        if (proving && transcript && !UNANCHORED_ID.test(ev.id)) {
           proving = false;
           if (idIndex.has(ev.id)) unprovenAfter = null;
         }
@@ -947,7 +959,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const closeGap = () => {
       if (es !== source || unprovenAfter === null) return;
       void syncTail().then(() => {
-        if (es === source && alive && foreground && unprovenAfter !== null) retryTimer = setTimeout(closeGap, SSE_RETRY_MIN_MS);
+        if (es !== source || !alive || !foreground || unprovenAfter === null) return;
+        retryTimer = setTimeout(closeGap, gapRetryDelay);
+        gapRetryDelay = Math.min(gapRetryDelay * 2, SSE_RETRY_MAX_MS);
       });
     };
     es.addEventListener('caught_up', closeGap);
@@ -1162,7 +1176,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       applied = null;
       etag = null;
       unprovenAfter = null;
-      proving = false;
       baseLoaded = false;
       replaceOnHistory = false;
       resetAt = Date.now();
