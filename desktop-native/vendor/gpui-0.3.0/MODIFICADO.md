@@ -12,7 +12,8 @@ O renderer usa essas regiões em uma etapa posterior. Sem suporte no renderer, `
 `src/scene_damage.rs` (novo), `src/window.rs`, `src/platform.rs` e `src/scene.rs` foram portados do PR #62455 de
 zed-industries/zed (`d9c29a3`, Apache-2.0): a janela compara a cena nova com a anterior, pula a apresentação quando
 nada mudou e entrega a região mudada ao renderer (`PlatformWindow::draw_with_damage`). Os desfoques entram na
-comparação. Ligado por padrão; `GPUI_EXPERIMENTAL_PRESENT_SKIP=0`, `GPUI_EXPERIMENTAL_PARTIAL_RENDER=0` e
+comparação. O dano do sprite girado sai de `TransformationMatrix::transform_bounds`: a conta do PR transpunha a matriz de
+novo, e o `Spinner` que saía ou entrava num ângulo qualquer nem se apagava nem aparecia (teste em `desktop-native/src/motion.rs`). Ligado por padrão; `GPUI_EXPERIMENTAL_PRESENT_SKIP=0`, `GPUI_EXPERIMENTAL_PARTIAL_RENDER=0` e
 `GPUI_EXPERIMENTAL_ORDER_TOLERANT_DAMAGE=0` desligam cada parte.
 `Window::text_input_focused` expõe se o foco está num campo de texto, para teclas como Home/End decidirem se são dele.
 
