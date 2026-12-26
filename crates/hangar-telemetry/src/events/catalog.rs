@@ -295,7 +295,7 @@ pub const WARN_CODES: &[&str] = &[
     "external_pairs_quarantine_failed", "external_pairs_unreadable", "fallen_journal_failed",
     "fallen_journal_silent", "fallen_journal_timeout", "fallen_mux_unknown", "fallen_row_invalid",
     "fallen_spec_unreadable", "fallen_unreadable", "fallen_unwritten", "file_page_not_saved", "footer_focus_kept",
-    "front_port_is_connect", "git_summary_failed", "give_up_queue_io", "give_up_unproved_queue_io",
+    "front_port_is_connect", "front_port_other_server", "front_service_not_restored", "git_summary_failed", "give_up_queue_io", "give_up_unproved_queue_io",
     "groups_applied_unreadable", "groups_contract_archive_failed", "groups_contract_merge_failed",
     "groups_contract_unreadable", "groups_convert_not_confirmed", "groups_convert_old_version",
     "groups_convert_pair_differs", "groups_convert_pair_gone", "groups_convert_store_failed",
