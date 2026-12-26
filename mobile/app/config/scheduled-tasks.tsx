@@ -2,8 +2,8 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { Alert, RefreshControl } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
-import { createScheduledTask, deleteScheduledTask, deleteUnreadableTask, getScheduledTasks, machineLabel, reuseUnchangedTasks, runScheduledTask, serverColor, setScheduledTaskEnabled, tagHex, updateScheduledTask,
-  type ScheduledTask, type ScheduledTaskInput, type ScheduledTasksList, type Server, type UnreadableTask } from '@hangar/core';
+import { createScheduledTask, rotateTaskWebhook, deleteScheduledTask, deleteUnreadableTask, getScheduledTasks, machineLabel, reuseUnchangedTasks, runScheduledTask, serverColor, setScheduledTaskEnabled, tagHex, updateScheduledTask,
+  type SavedScheduledTask, type ScheduledTask, type ScheduledTaskInput, type ScheduledTasksList, type Server, type UnreadableTask, type WebhookCredentials } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { Segmented } from '../../src/features/config/Segmented';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
@@ -12,6 +12,8 @@ import { Notice } from '../../src/features/machines/parts';
 import { SettingRow } from '../../src/features/create/SettingRow';
 import { TaskRow, UnreadableTaskRow, type TaskMachine } from '../../src/features/scheduledTasks/TaskRow';
 import { TaskEditor } from '../../src/features/scheduledTasks/TaskEditor';
+import { WebhookCredentialsPage, WebhookDeliveriesPage } from '../../src/features/scheduledTasks/WebhookPages';
+import { capabilityText } from '../../src/features/scheduledTasks/webhookText';
 import { scheduledError } from '../../src/features/scheduledTasks/errors';
 import { MACHINE_ICON_NAME } from '../../src/features/tags/tagVisuals';
 import { TourAnchor } from '../../src/features/tour/TourAnchor';
@@ -25,6 +27,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 type Filter = 'all' | 'on' | 'off';
 // `requestId` vale para toda a vida do editor de criação: a nova tentativa após resposta perdida não duplica.
 type Editing = { task?: ScheduledTask; serverId: string; requestId?: string };
+// As credenciais ficam só na memória desta tela: o servidor não as repete.
+type WebhookView = { serverId: string; task: ScheduledTask; credentials?: WebhookCredentials };
 // Cada máquina responde sozinha; o erro de leitura conserva a última lista para um editor aberto não perder o servidor.
 // `offline`: a máquina não respondeu; com status HTTP ela respondeu e recusou.
 type Slot = { data: ScheduledTasksList | null; error: string; offline: boolean; loading: boolean; clockOffset: number };
@@ -52,6 +56,7 @@ export default function ScheduledTasks() {
   const [filter, setFilter] = useState<Filter>('all');
   const [machineFilter, setMachineFilter] = useState(params.server ?? ALL);
   const [editor, setEditor] = useState<Editing | null>(null);
+  const [webhookView, setWebhookView] = useState<WebhookView | null>(null);
   const [notice, setNotice] = useState('');
   const install = useCallback((id: string, value: ScheduledTasksList) => setSlots((p) => ({ ...p, [id]: {
     data: { ...value, tasks: reuseUnchangedTasks(p[id]?.data?.tasks, value.tasks) }, error: '', offline: false, loading: false, clockOffset: Date.parse(value.server_time) - Date.now(),
@@ -87,10 +92,25 @@ export default function ScheduledTasks() {
   ]), [act]);
   const removeTask = useCallback((task: ScheduledTask, serverId: string) => confirmDelete(serverId, (s) => deleteScheduledTask(s, task.id, task.revision)), [confirmDelete]);
   const removeUnreadable = useCallback((row: UnreadableTask, serverId: string) => confirmDelete(serverId, (s) => deleteUnreadableTask(s, row.id)), [confirmDelete]);
-  const openTask = useCallback((task: ScheduledTask, serverId: string) => {
-    if (task.last_session) router.push(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(task.last_session)}` as never);
-  }, [router]);
+  const openSession = useCallback((serverId: string, name: string) => router.push(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}` as never), [router]);
+  const openTask = useCallback((task: ScheduledTask, serverId: string) => { if (task.last_session) openSession(serverId, task.last_session); }, [openSession]);
+  const showDeliveries = useCallback((task: ScheduledTask, serverId: string) => setWebhookView({ task, serverId }), []);
+  const rotateTask = useCallback((task: ScheduledTask, serverId: string) => Alert.alert(m.scheduled_webhook_rotate_title(), m.scheduled_webhook_rotate_body(), [
+    { text: m.scheduled_cancel(), style: 'cancel' },
+    { text: m.scheduled_webhook_rotate_confirm(), style: 'destructive', onPress: () => void act(serverId, async (s) => {
+      const { credentials } = await rotateTaskWebhook(s, task.id);
+      setWebhookView({ task, serverId, credentials });
+    }) },
+  ]), [act]);
   if (!servers.length) return <Pagina><Stack.Screen options={{ title: m.scheduled_title() }} /><InfoNotice text={m.scheduled_load_failed()} /></Pagina>;
+
+  const webhookServer = webhookView ? byId(webhookView.serverId) : undefined;
+  if (webhookView && webhookServer) {
+    const { task, credentials } = webhookView;
+    const onSession = (name: string) => { if (credentials) setWebhookView(null); openSession(webhookServer.id, name); };
+    return credentials ? <WebhookCredentialsPage server={webhookServer} task={task} credentials={credentials} onDone={() => setWebhookView(null)} onSession={onSession} />
+      : <WebhookDeliveriesPage server={webhookServer} task={task} timezone={slots[webhookServer.id]?.data?.timezone ?? 'UTC'} onClose={() => setWebhookView(null)} onSession={onSession} />;
+  }
 
   const editorServer = editor ? byId(editor.serverId) : undefined;
   const editorData = editor ? slots[editor.serverId]?.data : null;
@@ -98,12 +118,15 @@ export default function ScheduledTasks() {
     // A resposta que chega depois de trocar de editor não mexe no que está aberto agora.
     const save = async (input: ScheduledTaskInput) => {
       const opened = editor;
+      let saved: SavedScheduledTask;
       if (opened.task) {
         // Destino que a pessoa não mexeu fica fora: o servidor mantém o que a execução seguiu.
         const { target, ...rest } = input;
-        await updateScheduledTask(editorServer, opened.task.id, opened.task.revision, target === opened.task.target ? rest : input);
+        saved = await updateScheduledTask(editorServer, opened.task.id, opened.task.revision, target === opened.task.target ? rest : input);
       }
-      else await createScheduledTask(editorServer, { ...input, request_id: opened.requestId });
+      else saved = await createScheduledTask(editorServer, { ...input, request_id: opened.requestId });
+      const { credentials, ...task } = saved;
+      if (credentials) setWebhookView({ serverId: editorServer.id, task, credentials });
       setEditor((cur) => (cur === opened ? null : cur)); setNotice(opened.task ? m.scheduled_saved() : m.scheduled_created()); void load(editorServer);
     };
     const reload = async () => {
@@ -117,6 +140,7 @@ export default function ScheduledTasks() {
     };
     return <TaskEditor key={editor.task ? `${editor.serverId}:${editor.task.id}:${editor.task.revision}` : 'new'} server={editorServer} timezone={editorData.timezone}
       clockOffset={slots[editor.serverId]?.clockOffset ?? 0} task={editor.task} onSave={save} onClose={() => setEditor(null)} onReload={reload}
+      webhooks={editorData.webhook}
       machines={servers.map((s) => ({ id: s.id, label: machines.get(s.id)?.label ?? s.label, disabled: !slots[s.id]?.data }))}
       onMachine={editor.task ? undefined : (serverId) => setEditor((cur) => (cur && !cur.task ? { ...cur, serverId } : cur))} />;
   }
@@ -145,7 +169,9 @@ export default function ScheduledTasks() {
     {zones.length === 1 ? <MachineHelp>{m.scheduled_timezone({ timezone: zones[0] })}</MachineHelp> : null}
     {ready.filter(({ slot }) => slot.data!.automatic === false).map(({ server }) =>
       <Notice key={`auto:${server.id}`} text={servers.length > 1 ? `${label(server)}: ${m.scheduled_automatic_off()}` : m.scheduled_automatic_off()} error />)}
-    <MachineGroup><MachineRow title={m.scheduled_new()} action disabled={!newOn || busy} onPress={() => { if (newOn) { setNotice(''); setEditor({ serverId: newOn, requestId: newId() }); } }} /></MachineGroup>
+    {ready.filter(({ slot }) => slot.data!.webhook?.available === false && slot.data!.automatic !== false && slot.data!.tasks.some((task) => task.schedule.kind === 'webhook')).map(({ server, slot }) =>
+      <Notice key={`webhook:${server.id}`} text={`${label(server)}: ${capabilityText(slot.data!.webhook!.reason)}`} error />)}
+    <TourAnchor id="scheduled-new"><MachineGroup><MachineRow title={m.scheduled_new()} action disabled={!newOn || busy} onPress={() => { if (newOn) { setNotice(''); setEditor({ serverId: newOn, requestId: newId() }); } }} /></MachineGroup></TourAnchor>
     <Segmented<Filter> label={m.scheduled_title()} value={filter} minHeight={44} onChange={setFilter} options={[
       { v: 'all', label: m.scheduled_all() }, { v: 'on', label: m.scheduled_active() }, { v: 'off', label: m.scheduled_paused() },
     ]} />
@@ -158,7 +184,7 @@ export default function ScheduledTasks() {
     {loading && !ready.length && !failed.length ? <InfoNotice text={m.scheduled_loading()} />
       : ready.length && !rows.length && !unreadable.length ? <InfoNotice text={`${m.scheduled_empty()} · ${m.scheduled_empty_hint()}`} /> : null}
     {rows.length || unreadable.length ? <MachineGroup>{rows.map(({ server, task, timezone }) => <TaskRow key={`${server.id}:${task.id}`} task={task} timezone={timezone}
-      machine={machines.get(server.id)} disabled={busy} onEdit={editTask} onRun={runTask} onDelete={removeTask} onToggle={toggleTask} onOpen={openTask} />)}
+      machine={machines.get(server.id)} disabled={busy} onEdit={editTask} onRun={runTask} onDelete={removeTask} onToggle={toggleTask} onOpen={openTask} onDeliveries={showDeliveries} onRotate={rotateTask} />)}
       {unreadable.map(({ server, row }) => <UnreadableTaskRow key={`${server.id}:${row.id}`} row={row} machine={machines.get(server.id)} disabled={busy} onDelete={removeUnreadable} />)}</MachineGroup> : null}
     <MachineHelp>{m.scheduled_runs_closed()}</MachineHelp>
   </Pagina>;

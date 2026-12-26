@@ -1,7 +1,7 @@
 //! Tarefa agendada oculta que conclui em silêncio e só sobe à lista quando precisa avisar.
 use std::time::Instant;
 
-use gpui_kit::{component::switch::Switch, *};
+use gpui_kit::{assets::IconName, component::switch::Switch, *};
 
 use crate::{app, i18n::tr_shared, theme};
 
@@ -37,6 +37,7 @@ pub(super) fn render(
         .child(div().flex_1().min_w_0().child(app::scheduled_row_text(
             t("news_scheduled_backup_name"),
             t("news_scheduled_backup_prompt"),
+            IconName::Clock,
             schedule,
             t("scheduled_news_next"),
             t("scheduled_status_sent"),
