@@ -68,7 +68,7 @@ pub fn parse_pi_object(value: &Value) -> Vec<ChatEvent> {
 }
 
 /// A mensagem fica retida só até a próxima linha válida ou o fim do lote.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PiStream { held: Vec<ChatEvent>, id: String }
 
 impl PiStream {

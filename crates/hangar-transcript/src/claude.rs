@@ -78,10 +78,20 @@ pub(crate) const WINDOW_S: f64 = 60.0;
 pub struct RewriteFilter {
     max: f64,
     recent: HashMap<(String, String), f64>,
+    /// Hora e marca da última linha, quando ela é das que o filtro compara e passou.
+    last_kept: Option<(f64, u64)>,
+}
+
+fn mark_of(fp: &(String, String)) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    fp.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl RewriteFilter {
     pub fn keep(&mut self, obj: &Map<String, Value>) -> bool {
+        self.last_kept = None;
         if !matches!(obj.get("type").and_then(Value::as_str), Some("user" | "assistant")) {
             return true;
         }
@@ -97,6 +107,7 @@ impl RewriteFilter {
         if self.recent.contains_key(&fp) {
             return false;
         }
+        self.last_kept = Some((ts, mark_of(&fp)));
         self.recent.insert(fp, ts);
         if ts > self.max {
             self.max = ts;
@@ -111,6 +122,14 @@ impl RewriteFilter {
         self.max
     }
 
+    pub(crate) fn last_kept(&self) -> Option<(f64, u64)> {
+        self.last_kept
+    }
+
+    pub(crate) fn recent_marks(&self) -> impl Iterator<Item = u64> + '_ {
+        self.recent.keys().map(mark_of)
+    }
+
     /// Estado para continuar o filtro noutra leitura do mesmo arquivo (o índice lê aos pedaços).
     pub fn to_state(&self) -> String {
         let recent: Vec<(&str, &str, f64)> = self.recent.iter().map(|((t, h), ts)| (t.as_str(), h.as_str(), *ts)).collect();
@@ -121,7 +140,7 @@ impl RewriteFilter {
         #[derive(serde::Deserialize)]
         struct Saved { max: f64, recent: Vec<(String, String, f64)> }
         let saved: Saved = serde_json::from_str(state).ok()?;
-        Some(Self { max: saved.max, recent: saved.recent.into_iter().map(|(t, h, ts)| ((t, h), ts)).collect() })
+        Some(Self { max: saved.max, recent: saved.recent.into_iter().map(|(t, h, ts)| ((t, h), ts)).collect(), last_kept: None })
     }
 }
 
@@ -238,7 +257,7 @@ impl CompactSize {
 
 /// Avisos da CLI que o terminal mostra e o transcript grava, como no Claude sem terminal.
 /// Só linhas `"entrypoint":"cli"`: as do sem terminal (`sdk-cli`) já viram nota pelo ator.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct NoticeFold {
     /// Já viu um começo ou fim de turno, ou leu do começo do arquivo: lido a partir do meio, a 2ª falha viraria
     /// uma "primeira" com outro id. Não volta a falso.
@@ -261,6 +280,7 @@ pub(crate) struct NoticeFold {
     skipped_retry: bool,
 }
 
+#[derive(Clone)]
 struct DeferredHookFailure {
     uid: String,
     name: String,
@@ -270,6 +290,7 @@ struct DeferredHookFailure {
     emit: bool,
 }
 
+#[derive(Clone)]
 struct HookFails {
     id: String,
     detail: String,
@@ -362,6 +383,11 @@ impl NoticeFold {
     /// Está num turno que começou antes da leitura e que, lido do começo, teria mais notas.
     pub(crate) fn misses_notes(&self) -> bool {
         self.skipped_retry && !self.synced
+    }
+
+    /// Alguma nota desta leitura depende de linhas de antes dela.
+    pub(crate) fn guessed_turn(&self) -> bool {
+        self.skipped_retry
     }
 
     pub(crate) fn file_start(&mut self) {
