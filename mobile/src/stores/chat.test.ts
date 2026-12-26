@@ -1311,7 +1311,7 @@ test('loadOlder pede a página antes do primeiro evento e para no começo da con
   await tick();
   await tick();
   expect(pages[0].searchParams.get('before')).toBe('t:5');
-  expect(pages[0].searchParams.get('limit')).toBe('400');
+  expect(pages[0].searchParams.get('limit')).toBe('100');
   expect(pages[0].searchParams.get('work')).toBe('summary');
   expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:3', 't:4', 't:5', 't:6']);
   expect(chat.use.getState().olderLoading).toBe(false);

@@ -2,7 +2,7 @@
 # Backend do Hangar como LaunchAgent do macOS: o par do services-setup.sh, que é só do Linux.
 #
 # Sobe no login, volta sozinho quando cai e não leva as sessões junto quando reinicia. Só o
-# backend: no macOS ele mesmo serve a interface (frontend/dist) no 8765.
+# backend, na 8765.
 #
 # Uso:
 #   ./scripts/services-launchd.sh             # instala e sobe (idempotente; só reinicia se o plist mudou)

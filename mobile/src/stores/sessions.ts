@@ -17,8 +17,7 @@ import { holdDiagUploads } from '../net/diagHold';
 import { clearBootSnapshot, loadBootSnapshot, saveBootSnapshot, type BootSnapshot, type SnapshotStorage } from './bootSnapshot';
 import { raceWarmProbe } from './warmResumeProbe';
 
-// Store vivo da lista de sessões — porte de frontend/src/lib/sessionsStore.svelte.ts
-// para zustand. Um EventSource por servidor, refcount compartilhado, agregação via
+// Store vivo da lista de sessões. Um EventSource por servidor, refcount compartilhado, agregação via
 // aggregateSessions (pura).
 //
 // Watchdog: o adapter mobile/src/net/sse.ts JÁ tem watchdog de 25s (fecha + onerror type

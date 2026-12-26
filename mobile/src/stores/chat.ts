@@ -72,8 +72,7 @@ import { hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent'
 import { reloadVisual } from '../features/visual/store';
 import { WORK_PAGE, workKey, type WorkDetails } from '../chat/tools/workDetail';
 
-// Store vivo do chat de UMA sessão — porte do núcleo de frontend/src/screens/Chat.svelte
-// para zustand. Histórico janelado (cauda primeiro), merge SSE com dedup por id, preview ao
+// Store vivo do chat de UMA sessão. Histórico janelado (cauda primeiro), merge SSE com dedup por id, preview ao
 // vivo full-replace, watchdog/reconexão.
 //
 // Watchdog: fica NO ADAPTER (mobile/src/net/sse.ts) — ele fecha o stream após 25s sem evento
@@ -558,7 +557,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   // A parte antiga sobe em páginas, como no desktop: o transcript inteiro de uma conversa longa travava o celular.
   // Com cada trecho de ferramentas resumido: páginas só de chamadas não traziam conversa nenhuma ao subir.
-  const OLDER_PAGE = 400;
+  // Cada item pode resumir dezenas de ferramentas: página maior fazia o servidor ler centenas de MB.
+  const OLDER_PAGE = 100;
   function loadOlder(): void {
     const { olderLoading, olderFailed, olderDone } = useChatStore.getState();
     if (olderLoading || olderDone || olderFailed === 'unjoinable' || !alive || !foreground) return;

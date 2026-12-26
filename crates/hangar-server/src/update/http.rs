@@ -538,11 +538,11 @@ mod tests {
 
     fn manifest(version: &str, channel: &str) -> Manifest {
         Manifest { version: version.into(), commit: "abc123".into(), channel: channel.into(), protocol: 89, api: 4, os: "linux-x86_64".into(),
-            dist_key: None, boot: None, files: BTreeMap::new() }
+            boot: None, files: BTreeMap::new() }
     }
 
     fn entry(version: &str, api: u32) -> PlatformEntry {
-        PlatformEntry { version: version.into(), asset: "a.tar.gz".into(), sha256: "0".repeat(64), protocol: 89, api, commit: "def".into(), dist_key: None, notes: None }
+        PlatformEntry { version: version.into(), asset: "a.tar.gz".into(), sha256: "0".repeat(64), protocol: 89, api, commit: "def".into(), notes: None }
     }
 
     /// Todos os campos que algum cliente lê (`packages/core/src/types.ts` `Atualizacao`,

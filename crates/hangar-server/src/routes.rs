@@ -682,12 +682,11 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     result
 }
 
-/// A porta do front (`CP_FRONT_PORT`) de quem servia a tela pelo `vite preview`: na máquina migrada
-/// (pacote ou modo desenvolvedor) esta porta entrega a mesma tela e a mesma API, e o navegador
-/// guarda o que já tinha nessa origem. Máquina no git segue com o `vite`.
+/// A porta do front (`CP_FRONT_PORT`) de quem servia a tela pelo `vite preview`, que também repassava a
+/// API: o aparelho pareado por ela e o `tailscale serve` apontado para ela seguem atendidos.
 pub fn front_address(home: &std::path::Path, listen: SocketAddr) -> Option<SocketAddr> {
-    if std::fs::symlink_metadata(crate::install_root::current(home)).is_err() { return None; }
-    let port = crate::user_data::env_port(home, None, "CP_FRONT_PORT")
+    let backend = crate::install_root::root(home).map(|root| root.join("backend"));
+    let port = crate::user_data::env_port(home, backend.as_deref(), "CP_FRONT_PORT")
         .inspect_err(|e| tracing::warn!("porta do front ilegível: {e}")).ok().flatten()?;
     // Se o front ganhasse a porta, o Caddy entregaria a internet com o par real, que é local.
     if port == crate::connect::CONNECT_PORT {
@@ -719,7 +718,7 @@ where F: FnMut(SocketAddr) -> Fut, Fut: std::future::Future<Output = std::io::Re
     }
 }
 
-/// Liga quando a porta solta: o `vite` que a migração desligou pode ainda segurá-la por instantes.
+/// Liga quando a porta solta: o `vite` legado pode ainda segurá-la por instantes.
 async fn bind_when_free(addr: SocketAddr) -> TcpListener {
     let mut warned = false;
     loop {
@@ -1446,8 +1445,6 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .merge(crate::integrations::http::router(state.clone()))
         // Relatório de diagnóstico: só o dono; o preflight do CORS cai no caminho sem rota.
         .route("/api/diag/report", axum::routing::post(crate::diag_report::report_route).options(pass_any))
-        // Tela web ligada ou não: só o dono, nunca repassado.
-        .route("/api/web-ui", get(crate::ui::setting).put(crate::ui::setting))
         // Consentimento do relatório automático da atualização: só o dono, nunca repassado.
         .route("/api/auto-report", get(crate::diag_report::auto::setting).put(crate::diag_report::auto::setting))
         // Telemetria anônima: a escolha e o dono comum entre as máquinas; só o dono, nunca repassado.
@@ -1462,8 +1459,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/update/accept", axum::routing::post(crate::update::http::accept))
         // Canal de testes: canal publicado no pacote ou branch do checkout.
         .route("/api/update-channel", axum::routing::any(crate::update::git_engine::http::channel))
-        // A tela web é servida aqui; o que não é dela leva o 404 ou a recusa do caminho sem rota.
-        .fallback(crate::ui::fallback)
+        .fallback(without_route)
         .with_state(state.clone())
         .merge(owner_share_router(&state, pair))
         .layer(axum::middleware::from_fn(request_auth))
@@ -1740,6 +1736,26 @@ fn login_catalog_read(req: &Request) -> bool {
     req.extensions().get::<crate::login_guests::gate::Login>().is_some()
         && req.method() == Method::GET
         && matches!(req.uri().path(), "/api/engines" | "/api/providers" | "/api/model-options")
+}
+
+/// Caminho que não é da API nem das páginas do servidor: o `/` de um navegador, um favorito da tela antiga.
+pub(crate) fn outside_api(path: &str) -> bool {
+    let decoded = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
+    let path = decoded.as_ref();
+    !["/api", "/internal", "/__hangar_server", "/mcp", "/convite", "/par", "/docs", "/redoc", "/openapi.json"].iter()
+        .any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
+}
+
+/// Fora da API o 404 sai antes da conferência da senha, que contaria a visita do navegador como tentativa errada.
+async fn without_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    if !outside_api(req.uri().path()) { return pass_any(State(st), ConnectInfo(peer), req).await; }
+    if let Some(response) = crate::share::gate::preflight(&req) { return response; }
+    const GONE: &str = "O Hangar não tem mais tela no navegador: use o app do computador ou do celular.";
+    // O Atualizar do checkout, inclusive o de versões antigas, só aceita o servidor novo com 2xx em `/`.
+    let mut response = if req.uri().path() == "/" && matches!(*req.method(), Method::GET | Method::HEAD) { GONE.into_response() }
+        else { crate::session_write::detail(StatusCode::NOT_FOUND, "web_ui_removed", GONE, serde_json::json!({})) };
+    cors(req.headers(), response.headers_mut());
+    response
 }
 
 pub(crate) async fn pass_any(

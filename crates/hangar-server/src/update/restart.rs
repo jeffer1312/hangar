@@ -73,11 +73,7 @@ impl SystemRestarter {
     fn command(&self, scripts: Option<&Path>) -> Result<Option<String>, String> {
         Ok(Some(match self.topology {
             Topology::Manual => return Ok(None),
-            // O backend por último: sem escopo próprio, o reinício dele leva quem pediu junto.
-            Topology::Systemd => {
-                let front = unit_exists(&*self.runner, &self.home, "hangar-frontend.service");
-                format!("systemctl --user restart {}hangar-backend.service", if front { "hangar-frontend.service " } else { "" })
-            }
+            Topology::Systemd => "systemctl --user restart hangar-backend.service".to_owned(),
             // O `windows-tasks.ps1` da versão para onde o `current` aponta agora (a troca já
             // aconteceu): derruba os processos das tarefas e as sobe de novo, sem o instalador. O
             // checkout pode trazer um script anterior ao servidor de pé, que não o reconheceria.
@@ -89,8 +85,8 @@ impl SystemRestarter {
                 // O PowerShell fecha a string em qualquer aspa simples tipográfica também.
                 let quote = |p: &Path| p.display().to_string().chars()
                     .flat_map(|c| if matches!(c, '\'' | '‘' | '’' | '‚' | '‛') { vec![c, c] } else { vec![c] }).collect::<String>();
-                format!("powershell -NoProfile -ExecutionPolicy Bypass -Command \"{}\"", guarded_ps(&format!(". '{}'; Restart-HangarTasks '{}' {} {}",
-                    quote(&helper), quote(&root), self.port, front_port(&self.home, &root)?)))
+                format!("powershell -NoProfile -ExecutionPolicy Bypass -Command \"{}\"", guarded_ps(&format!(". '{}'; Restart-HangarTasks '{}' {} 0",
+                    quote(&helper), quote(&root), self.port)))
             }
         }))
     }
@@ -103,10 +99,7 @@ pub(crate) fn guarded_ps(script: &str) -> String {
     format!("try {{ {script} }} catch {{ Write-Output ($_ | Out-String); exit 1 }}")
 }
 
-/// `CP_FRONT_PORT` do `.env` dos dados do usuário; 0 sem a tarefa do front.
-fn front_port(home: &Path, root: &Path) -> Result<u16, String> { Ok(env_port(home, root, "CP_FRONT_PORT")?.unwrap_or(0)) }
-
-/// Uma porta (`CP_PORT`, `CP_FRONT_PORT`) do `.env` dos dados do usuário da instalação em `root`.
+/// Uma porta (`CP_PORT`) do `.env` dos dados do usuário da instalação em `root`.
 pub(crate) fn env_port(home: &Path, root: &Path, key: &str) -> Result<Option<u16>, String> {
     crate::user_data::env_port(home, Some(&root.join("backend")), key)
 }
@@ -247,13 +240,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_systemd_restart_takes_the_frontend_first_when_it_exists() {
+    async fn update_systemd_restart_only_takes_the_backend() {
         let dir = tempfile::tempdir().unwrap();
-        let both = script(|_| code(0, ""));
-        restarter(Topology::Systemd, both.clone(), dir.path()).restart(why()).await.unwrap();
-        assert_eq!(both.ran.lock().unwrap().last().unwrap(), "systemctl --user restart hangar-frontend.service hangar-backend.service");
-
-        let backend = script(|c| code(if c.contains("list-unit-files hangar-frontend") { 1 } else { 0 }, ""));
+        let backend = script(|_| code(0, ""));
         restarter(Topology::Systemd, backend.clone(), dir.path()).restart(why()).await.unwrap();
         assert_eq!(backend.ran.lock().unwrap().last().unwrap(), "systemctl --user restart hangar-backend.service");
 
@@ -262,15 +251,12 @@ mod tests {
         assert!(error.contains("Access denied"), "{error}");
     }
 
-    /// `~/.hangar/current` para a versão nova, com `CP_FRONT_PORT` no `.env` dos dados do usuário.
+    /// `~/.hangar/current` para a versão nova.
     fn windows_home(name: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let version = dir.path().join(".hangar/versions").join(name);
         std::fs::create_dir_all(&version).unwrap();
         crate::update::swap(&crate::update::Layout::new(dir.path()), &version).unwrap();
-        let config = dir.path().join(".hangar/config");
-        std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(config.join(".env"), "CP_AUTH_TOKEN=x\nCP_FRONT_PORT=5173\n").unwrap();
         let real = crate::list::links::without_verbatim(std::fs::canonicalize(&version).unwrap());
         (dir, real)
     }
@@ -282,7 +268,7 @@ mod tests {
         restarter(Topology::Windows, runner.clone(), dir.path()).restart(why()).await.unwrap();
         let helper = root.join("scripts").join("windows-tasks.ps1");
         assert_eq!(runner.ran.lock().unwrap().as_slice(), [format!(
-            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"try {{ . '{}'; Restart-HangarTasks '{}' 8765 5173 }} catch {{ Write-Output ($_ | Out-String); exit 1 }}\"",
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"try {{ . '{}'; Restart-HangarTasks '{}' 8765 0 }} catch {{ Write-Output ($_ | Out-String); exit 1 }}\"",
             helper.display(), root.display())]);
     }
 
@@ -299,7 +285,7 @@ mod tests {
         restarter(Topology::Windows, runner.clone(), dir.path()).restart(why().with_scripts(Some(version.clone()))).await.unwrap();
         let helper = version.join("scripts").join("windows-tasks.ps1");
         assert_eq!(runner.ran.lock().unwrap().as_slice(), [format!(
-            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"try {{ . '{}'; Restart-HangarTasks '{}' 8765 5173 }} catch {{ Write-Output ($_ | Out-String); exit 1 }}\"",
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"try {{ . '{}'; Restart-HangarTasks '{}' 8765 0 }} catch {{ Write-Output ($_ | Out-String); exit 1 }}\"",
             helper.display(), checkout.display())]);
     }
 
@@ -351,22 +337,6 @@ mod tests {
                 .restart(why()).await.unwrap_err();
             assert!(error.contains("saiu com None"), "{output}: {error}");
         }
-    }
-
-    #[tokio::test]
-    async fn update_windows_restart_reads_the_front_port_like_the_env_and_refuses_a_bad_one() {
-        let (dir, _root) = windows_home("0.1.0.11");
-        let env = dir.path().join(".hangar/config/.env");
-        std::fs::write(&env, "CP_FRONT_PORT='5174'  # o front\n").unwrap();
-        let runner = script(|_| code(0, ""));
-        restarter(Topology::Windows, runner.clone(), dir.path()).restart(why()).await.unwrap();
-        assert!(runner.ran.lock().unwrap()[0].contains(" 8765 5174 } catch "), "{:?}", runner.ran.lock().unwrap());
-
-        std::fs::write(&env, "CP_FRONT_PORT=cinco\n").unwrap();
-        let runner = script(|_| code(0, ""));
-        let error = restarter(Topology::Windows, runner.clone(), dir.path()).restart(why()).await.unwrap_err();
-        assert!(error.contains("CP_FRONT_PORT"), "{error}");
-        assert!(runner.ran.lock().unwrap().is_empty(), "porta ilegível não vira 0 calada");
     }
 
     #[tokio::test]
