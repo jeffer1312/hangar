@@ -2275,7 +2275,7 @@ Num Mac sem Node, o `install.sh` parava em "faltam: Node 20+". O instalador do f
 ele, põe o fnm na pasta do Homebrew, enquanto o comando seguinte chamava `~/.local/share/fnm/fnm`. Medido num runner
 `macos-15-intel` limpo (PATH só do sistema, fnm 1.39.0): a versão da `main` parou na etapa 1 com "Checking
 availability of Homebrew (brew)... Missing!"; com `--install-dir` e `--force-install` o Node 22 entrou e o servidor
-subiu (runs 52014223368 e o seguinte da branch `fix/macos-node-install`). O runner Apple Silicon não ficou disponível.
+subiu (runs 52014223368 e 52018639506). O Apple Silicon não foi medido: o runner não ficou disponível.
 
 - **A raiz é a que o fnm já usa.** Ele prefere `~/.local/share/fnm` assim que ela existe: criá-la numa máquina com
   `~/.fnm` esconderia as versões e o default que a pessoa tinha.
