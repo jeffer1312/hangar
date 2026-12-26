@@ -195,7 +195,7 @@ fn audio_that_fits_or_is_not_pcm_wav_is_sent_as_it_came() {
 
 /// Duas partes: só a primeira começa com o byte 1.
 fn two_part_wav() -> Bytes {
-    let mut samples = vec![0; super::audio::CLOUD_PART_MAX + 1024 * 1024];
+    let mut samples = vec![8; super::audio::CLOUD_PART_MAX + 1024 * 1024];
     samples[0] = 1;
     long_wav(16_000, &samples)
 }
@@ -206,19 +206,29 @@ async fn is_first_part(req: Request<Body>) -> bool {
     body[wav + 44] == 1
 }
 
+#[test]
+fn long_wav_leaves_out_only_the_part_nobody_spoke_in() {
+    const MAX: usize = 5000;
+    // Fala até a metade; depois, só o ruído do microfone.
+    let samples: Vec<u8> = (0..6000i16).flat_map(|i| (if i < 3000 { 2000 } else { i % 7 }).to_le_bytes()).collect();
+    let parts = super::audio::split_wav(long_wav(100, &samples), MAX);
+    let spoken: usize = parts.iter().map(|part| part.windows(2).filter(|s| *s == 2000i16.to_le_bytes()).count()).sum();
+    assert!(parts.len() < 4, "a parte muda não vai");
+    assert_eq!(spoken, 3000, "a fala vai inteira");
+    let mute = long_wav(100, &[0; 12000]);
+    assert_eq!(super::audio::split_wav(mute.clone(), MAX), [mute], "tudo mudo: quem decide é o serviço");
+}
+
 #[tokio::test]
-async fn long_dictation_is_joined_in_order_even_when_the_last_part_answers_first() {
-    let second_arrived = Arc::new(tokio::sync::Notify::new());
+async fn long_dictation_sends_one_part_at_a_time_and_joins_them_in_order() {
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (url, task) = endpoint(Router::new().route("/audio/transcriptions", post(move |req: Request<Body>| {
-        let second_arrived = second_arrived.clone();
+        let busy = busy.clone();
         async move {
-            if is_first_part(req).await {
-                second_arrived.notified().await;
-                "{\"text\":\"Começo da fala.\"}"
-            } else {
-                second_arrived.notify_one();
-                "{\"text\":\"Fim da fala.\"}"
-            }
+            if busy.swap(true, std::sync::atomic::Ordering::SeqCst) { return StatusCode::TOO_MANY_REQUESTS.into_response(); }
+            let first = is_first_part(req).await;
+            busy.store(false, std::sync::atomic::Ordering::SeqCst);
+            if first { "{\"text\":\"Começo da fala.\"}".into_response() } else { "{\"text\":\"Fim da fala.\"}".into_response() }
         }
     }))).await;
     let provider = ProviderConfig { kind: "openai".into(), base_url: url, ..Default::default() };

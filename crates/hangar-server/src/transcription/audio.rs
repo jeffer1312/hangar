@@ -19,6 +19,13 @@ fn loudness(samples: &[u8]) -> u64 {
     samples.chunks_exact(2).map(|s| u64::from(i16::from_le_bytes([s[0], s[1]]).unsigned_abs())).sum()
 }
 
+/// Bem abaixo da fala mais baixa que o app reconhece como voz: só microfone aberto sem ninguém falando.
+const SILENCE_MEAN: u64 = 100;
+
+fn silent(samples: &[u8], frame: usize) -> bool {
+    samples.chunks(frame).all(|samples| loudness(samples) <= SILENCE_MEAN * (samples.len() as u64 / 2))
+}
+
 fn wav_part(fmt: &[u8; 16], samples: &[u8]) -> Bytes {
     let mut part = Vec::with_capacity(WAV_HEADER + samples.len());
     part.extend_from_slice(b"RIFF");
@@ -33,7 +40,8 @@ fn wav_part(fmt: &[u8; 16], samples: &[u8]) -> Bytes {
 }
 
 /// WAV PCM acima de `max` sai em partes de tamanho parecido, na ordem, cada corte no trecho mais silencioso em volta
-/// do ponto ideal, para não partir palavra. O que cabe, ou não é WAV PCM, sai como entrou.
+/// do ponto ideal, para não partir palavra. O que cabe, ou não é WAV PCM, sai como entrou. Parte muda não sai: o serviço
+/// a devolve sem texto, e isso derrubaria as outras.
 pub(crate) fn split_wav(content: Bytes, max: usize) -> Vec<Bytes> {
     if content.len() <= max { return vec![content]; }
     let Some((fmt, data)) = pcm16(&content) else { return vec![content] };
@@ -52,7 +60,9 @@ pub(crate) fn split_wav(content: Bytes, max: usize) -> Vec<Bytes> {
         cuts.push(from + quietest * frame + frame / 2 / block * block);
     }
     cuts.push(samples.len());
-    cuts.windows(2).map(|cut| wav_part(&fmt, &samples[cut[0]..cut[1]])).collect()
+    let parts: Vec<_> = cuts.windows(2).map(|cut| &samples[cut[0]..cut[1]]).filter(|part| !silent(part, frame))
+        .map(|part| wav_part(&fmt, part)).collect();
+    if parts.is_empty() { vec![content] } else { parts }
 }
 
 fn pcm_wav(content: &[u8]) -> bool {
