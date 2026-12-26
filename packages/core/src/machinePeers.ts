@@ -83,5 +83,9 @@ export async function ownerAddress(server: Server, signal: AbortSignal): Promise
   return checkedMachineUrl(address.url);
 }
 
-/** A senha do dono, se este aparelho a tem. Token de aparelho é deste aparelho: gravado no `peers.json` de outra máquina, viraria credencial dela. */
-export const peerSecret = (server: Server): string | undefined => (server.credential === 'device' ? server.ownerToken : server.token);
+/** A senha do dono, se este aparelho a tem. Token de aparelho é deste aparelho: gravado no `peers.json` de outra máquina, viraria credencial dela.
+ *  A máquina importada chega sem `credential`; no endereço do Connect o token dela só pode ser o de um aparelho. */
+export function peerSecret(server: Server): string | undefined {
+  if (server.credential === 'device') return server.ownerToken;
+  return new URL(server.baseUrl).hostname.replace(/\.$/, '').endsWith('.hangar.dev.br') ? undefined : server.token;
+}

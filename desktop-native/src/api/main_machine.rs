@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 use url::{Host, Url};
 
 use super::{Api, Failure, route_missing};
-use crate::{app::ServerEntry, i18n::{tr, tr_shared}};
+use crate::{app::ServerEntry, i18n::{tr, tr_shared, tr_web}};
 
 /// `main` e `apart` são identificadores de máquina. Entre duas escolhas vale a de maior `stamp`, e no empate a de maior `origin`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Choice {
     pub main: String,
     #[serde(default)]
@@ -54,7 +54,9 @@ pub(crate) enum SyncState { Sending, Done, Failed }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct FailureRow { entry: String, #[serde(default)] name: Option<String>, code: String }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-struct ConflictRow { entry: String, #[serde(default)] name: Option<String>, at: i64, #[serde(default)] backup: String }
+struct ConflictRow { entry: String, #[serde(default)] name: Option<String>, at: i64, #[serde(default)] backup: String,
+    /// `both`, `first`, `release` ou `delete`; o servidor antigo não diz.
+    #[serde(default)] reason: Option<String> }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct DifferenceRow { entry: String, #[serde(default)] name: Option<String>, kind: Kind, #[serde(default)] can_delete: bool,
     /// Igual em duas máquinas: o mesmo conteúdo. `None`: não existe nela, ou o servidor não disse.
@@ -146,9 +148,23 @@ fn text(key: &str) -> String { tr_shared(key, &[]) }
 /// O que houve e o que fazer. Código que o app não conhece leva a frase geral, nunca o código cru.
 fn code_text(code: &str) -> String { text(code_key(code).unwrap_or("main_machine_err_failed")) }
 
+/// `code_text` para o que a pessoa mandou enviar: o servidor não repete o toque, e a frase não pode prometer isso.
+fn tap_text(code: &str) -> String {
+    text(match code_key(code).unwrap_or("main_machine_err_failed") {
+        "main_machine_err_failed" => "main_machine_tap_failed",
+        "main_machine_err_changed" => "main_machine_tap_changed",
+        "main_machine_err_busy" => "main_machine_tap_busy",
+        "main_machine_err_main_offline" => "main_machine_tap_main_offline",
+        "main_machine_err_settling" => "main_machine_tap_settling",
+        other => other,
+    })
+}
+
 fn lost(error: &Failure) -> bool { error.status.is_none() && matches!(error.detail.as_str(), "network_error" | "delivery_uncertain") }
 
-fn reason_of(error: &Failure) -> String {
+fn reason_of(error: &Failure) -> String { reason_with(error, code_text) }
+
+fn reason_with(error: &Failure, code_text: fn(&str) -> String) -> String {
     if let Some(code) = error.code.as_deref().filter(|code| code_key(code).is_some()) { return code_text(code); }
     if matches!(error.status, Some(401 | 403)) { return text("main_machine_refused"); }
     if route_missing(error) { return text("main_machine_outdated"); }
@@ -221,16 +237,22 @@ fn machines_of<'a>(servers: &'a [ServerEntry], reads: &'a Reads) -> Vec<Machine<
     machines
 }
 
-/// A escolha em vigor. A que aponta para uma máquina que ninguém conhece vale como nenhuma.
-pub(crate) fn current_choice<'a>(servers: &'a [ServerEntry], reads: &'a Reads) -> Option<&'a Choice> {
+/// A escolha em vigor. A que aponta para uma máquina que ninguém conhece vale como nenhuma. `remembered` é a última que este app viu
+/// (`choice_to_remember`): só com quem não a recebeu no ar, é ela que evita perguntar de novo.
+pub(crate) fn current_choice<'a>(servers: &'a [ServerEntry], reads: &'a Reads, remembered: Option<&'a Choice>) -> Option<&'a Choice> {
     let views: Vec<&View> = machines_of(servers, reads).into_iter().filter_map(|machine| machine.view).collect();
-    let choice = views.iter().filter_map(|view| view.choice.as_ref()).reduce(|best, choice| if choice.newer(best) { choice } else { best })?;
-    if choice.main.is_empty() { return None; }
+    let newest = views.iter().filter_map(|view| view.choice.as_ref()).reduce(|best, choice| if choice.newer(best) { choice } else { best });
     let id_of = |entry: &'a ServerEntry| reads.get(&entry.id).and_then(Read::view).map_or_else(|| known_id(entry), |view| view.machine.as_str());
     // Só com a separada no ar, ela pode não ter a ligação: o app ainda reconhece a principal desligada pelo nome.
-    let known = servers.iter().any(|entry| own(entry) && id_of(entry) == choice.main)
-        || views.iter().any(|view| view.main_known && view.choice.as_ref().is_some_and(|theirs| theirs.main == choice.main));
-    known.then_some(choice)
+    let known = |choice: &Choice| !choice.main.is_empty() && (servers.iter().any(|entry| own(entry) && id_of(entry) == choice.main)
+        || views.iter().any(|view| view.main_known && view.choice.as_ref().is_some_and(|theirs| theirs.main == choice.main)));
+    remembered.filter(|choice| newest.is_none_or(|newest| choice.newer(newest)) && known(choice)).or_else(|| newest.filter(|choice| known(choice)))
+}
+
+/// O que guardar em disco a cada leitura e gravação, para passar como `remembered`. Sem escolha à vista, a guardada fica: a que
+/// deixou de valer já não conta em `current_choice`.
+pub(crate) fn choice_to_remember(servers: &[ServerEntry], reads: &Reads, remembered: Option<&Choice>) -> Option<Choice> {
+    current_choice(servers, reads, remembered).or(remembered).cloned()
 }
 
 // ---- Quando perguntar ----
@@ -271,10 +293,10 @@ fn gate_machine(machine: Machine) -> GateMachine {
 }
 
 /// A pergunta obrigatória: só com todas já lidas, para não perguntar o que uma delas ia responder.
-pub(crate) fn gate(servers: &[ServerEntry], reads: &Reads) -> Gate {
+pub(crate) fn gate(servers: &[ServerEntry], reads: &Reads, remembered: Option<&Choice>) -> Gate {
     let machines: Vec<GateMachine> = machines_of(servers, reads).into_iter().map(gate_machine).collect();
     let ask = machines.len() > 1 && machines.iter().all(|machine| machine.status != Status::Reading)
-        && machines.iter().any(GateMachine::choosable) && current_choice(servers, reads).is_none();
+        && machines.iter().any(GateMachine::choosable) && current_choice(servers, reads, remembered).is_none();
     Gate { ask, machines }
 }
 
@@ -404,11 +426,11 @@ async fn deliver(servers: &[ServerEntry], mut reads: Reads, choice: Choice) -> O
 }
 
 /// O pedido à principal escolhida, ou por que ela não pode ser.
-fn choice_body(servers: &[ServerEntry], reads: &Reads, main: &str, apart: &[String]) -> Result<Value, Vec<MachineFailure>> {
+fn choice_body(servers: &[ServerEntry], reads: &Reads, remembered: Option<&Choice>, main: &str, apart: &[String]) -> Result<Value, Vec<MachineFailure>> {
     let machines = machines_of(servers, reads);
     let target = machines.iter().copied().find(|machine| machine.entry.id == main).ok_or_else(Vec::new)?;
     if target.view.is_none_or(|view| view.machine.is_empty()) { return Err(vec![MachineFailure::new(target.entry, gate_machine(target).text)]); }
-    let known = machines.iter().filter_map(|machine| Some(machine.view?.choice.as_ref()?.stamp)).max().unwrap_or(0).max(0);
+    let known = machines.iter().filter_map(|machine| Some(machine.view?.choice.as_ref()?.stamp)).chain(remembered.map(|choice| choice.stamp)).max().unwrap_or(0).max(0);
     let ids: Vec<&str> = machines.iter().filter(|machine| !machine.id.is_empty() && machine.id != target.id && apart.contains(&machine.entry.id))
         .map(|machine| machine.id).collect();
     Ok(json!({"main": target.id, "apart": ids, "known": known}))
@@ -416,9 +438,9 @@ fn choice_body(servers: &[ServerEntry], reads: &Reads, main: &str, apart: &[Stri
 
 /// Grava a escolha na principal e, com o mesmo carimbo, em toda outra que responde; liga à principal as que recebem.
 /// `main` e `apart` são `ServerEntry::id` (`GateMachine::server`).
-pub(crate) async fn choose_main(servers: &[ServerEntry], mut reads: Reads, main: &str, apart: &[String]) -> Outcome {
+pub(crate) async fn choose_main(servers: &[ServerEntry], mut reads: Reads, remembered: Option<&Choice>, main: &str, apart: &[String]) -> Outcome {
     let Some(entry) = servers.iter().find(|entry| entry.id == main) else { return Outcome { choice: None, reads, failed: Vec::new() } };
-    let body = match choice_body(servers, &reads, main, apart) { Ok(body) => body, Err(failed) => return Outcome { choice: None, reads, failed } };
+    let body = match choice_body(servers, &reads, remembered, main, apart) { Ok(body) => body, Err(failed) => return Outcome { choice: None, reads, failed } };
     let saved = ask(entry, Method::PUT, &[], body).await.and_then(parse)
         .and_then(|view| view.choice.clone().map(|choice| (view, choice)).ok_or_else(|| Failure::local("invalid_response")));
     match saved {
@@ -432,8 +454,8 @@ pub(crate) async fn choose_main(servers: &[ServerEntry], mut reads: Reads, main:
 
 /// Quem chegou depois: a que responde sem a escolha, com uma mais velha ou sem ligação com a principal recebe as duas, sem
 /// perguntar. Ao abrir o app e ao adicionar máquina. `None`: ainda não há escolha.
-pub(crate) async fn settle(servers: &[ServerEntry], reads: Reads) -> Option<Outcome> {
-    let choice = current_choice(servers, &reads)?.clone();
+pub(crate) async fn settle(servers: &[ServerEntry], reads: Reads, remembered: Option<&Choice>) -> Option<Outcome> {
+    let choice = current_choice(servers, &reads, remembered)?.clone();
     Some(deliver(servers, reads, choice).await)
 }
 
@@ -512,8 +534,8 @@ fn machine_progress(machine: Machine, choice: &Choice, failed: &[MachineFailure]
 }
 
 /// `failed` é o da gravação (`Outcome::failed`); a releitura seguinte o vence.
-pub(crate) fn progress(servers: &[ServerEntry], reads: &Reads, failed: &[MachineFailure]) -> Progress {
-    let Some(choice) = current_choice(servers, reads) else {
+pub(crate) fn progress(servers: &[ServerEntry], reads: &Reads, remembered: Option<&Choice>, failed: &[MachineFailure]) -> Progress {
+    let Some(choice) = current_choice(servers, reads, remembered) else {
         return Progress { choice: None, machines: Vec::new(), steps: Steps::default(), finished: false };
     };
     let known = machines_of(servers, reads);
@@ -610,7 +632,8 @@ pub(crate) fn entry_name(entry: &str, name: Option<&str>) -> String {
     let item = item_of(entry);
     if let Some(name) = name.filter(|name| !name.is_empty() && item != "claude_hooks") { return name.to_owned(); }
     let key = entry[item.len()..].strip_prefix('/').unwrap_or_default();
-    if key.is_empty() { return item.to_owned(); }
+    // O item inteiro, quando o arquivo dele não se lê.
+    if key.is_empty() { return tr_web(&format!("shared_config_item_{item}"), &HashMap::new()).unwrap_or_else(|| item.to_owned()); }
     if let Some(path) = key.strip_prefix("ref:") { return readable_path(path); }
     let known = |found: Option<&str>| found.map_or_else(|| key.to_owned(), text);
     let without = |prefix: &str| key.strip_prefix(prefix).unwrap_or(key).to_owned();
@@ -724,9 +747,11 @@ pub(crate) fn sync_of(servers: &[ServerEntry], reads: &Reads, entry: &str) -> Op
         for row in view.syncs.iter().filter(|row| row.entry == entry && (row.state != SyncState::Done || !differs)) {
             let sync = sync.get_or_insert_with(|| Sync { state: SyncState::Done, failures: Vec::new() });
             if row.state == SyncState::Failed {
-                let detail = row.detail.as_deref().filter(|detail| !detail.is_empty())
-                    .map(|detail| tr_shared("main_machine_failure_detail", &[("detail", detail)])).unwrap_or_default();
-                sync.failures.push(MachineFailure { detail, ..MachineFailure::new(machine.entry, code_text(row.code.as_deref().unwrap_or_default())) });
+                let code = row.code.as_deref().unwrap_or_default();
+                // No script diferente, o `detail` é o caminho dele, e não a resposta de um programa.
+                let key = if code == "config_sync_script_differs" { "main_machine_failure_script" } else { "main_machine_failure_detail" };
+                let detail = row.detail.as_deref().filter(|detail| !detail.is_empty()).map(|detail| tr_shared(key, &[("detail", detail)])).unwrap_or_default();
+                sync.failures.push(MachineFailure { detail, ..MachineFailure::new(machine.entry, tap_text(code)) });
             }
             sync.state = match (sync.state, row.state) {
                 (SyncState::Sending, _) | (_, SyncState::Sending) => SyncState::Sending,
@@ -797,7 +822,7 @@ fn merged(id: &str, given: Option<&str>, found: &[Found], main: &str, sync: Opti
 
 /// Uma linha por entrada, juntando as máquinas que a veem diferente da principal.
 pub(crate) fn differences(servers: &[ServerEntry], reads: &Reads) -> Vec<Difference> {
-    let Some(choice) = current_choice(servers, reads) else { return Vec::new() };
+    let Some(choice) = current_choice(servers, reads, None) else { return Vec::new() };
     let machines = machines_of(servers, reads);
     // Fora da lista do app, o identificador dela.
     let main = machines.iter().find(|machine| machine.id == choice.main).map_or(choice.main.as_str(), |machine| machine.entry.label.as_str());
@@ -820,7 +845,7 @@ pub(crate) fn manual_text(item: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Conflict { pub server: String, pub machine: String, pub entry: String, pub at: i64, pub name: String, pub text: String, pub backup: String }
 
-/// O que mudou dos dois lados e perdeu para a principal, até o "Entendi".
+/// O que foi trocado ou apagado numa máquina sem ela ter mandado, até o "Entendi".
 pub(crate) fn conflicts(servers: &[ServerEntry], reads: &Reads) -> Vec<Conflict> {
     let mut conflicts = Vec::new();
     for Machine { entry, view, .. } in machines_of(servers, reads) {
@@ -829,8 +854,14 @@ pub(crate) fn conflicts(servers: &[ServerEntry], reads: &Reads) -> Vec<Conflict>
             let name = entry_name(&row.entry, row.name.as_deref());
             let backup = if row.backup.is_empty() { String::new() }
                 else { tr_shared("main_machine_conflict_backup", &[("machine", machine), ("path", row.backup.as_str())]) };
+            let key = match row.reason.as_deref() {
+                Some("first") => "main_machine_conflict_first",
+                Some("release") => "main_machine_conflict_release",
+                Some("delete") => "main_machine_conflict_delete",
+                _ => "main_machine_conflict",
+            };
             conflicts.push(Conflict { server: entry.id.clone(), machine: machine.to_owned(), entry: row.entry.clone(), at: row.at,
-                text: tr_shared("main_machine_conflict", &[("name", name.as_str()), ("machine", machine)]), name, backup });
+                text: tr_shared(key, &[("name", name.as_str()), ("machine", machine)]), name, backup });
         }
     }
     conflicts
@@ -884,7 +915,7 @@ async fn tap_each(servers: &[ServerEntry], kind: Tap, picks: Vec<(&str, Value)>)
     for (entry, result) in entries.into_iter().zip(join_all(jobs).await) {
         match result {
             Ok(read) => reply.reads.extend(read.map(|read| (entry.id.clone(), read))),
-            Err(error) => reply.failed.push(MachineFailure::new(entry, reason_of(&error))),
+            Err(error) => reply.failed.push(MachineFailure::new(entry, reason_with(&error, tap_text))),
         }
     }
     reply
@@ -965,11 +996,14 @@ mod tests {
     fn asks_only_when_nobody_answers_for_the_main_as_in_core() {
         for case in list(&fixtures()["gates"]) {
             let (servers, reads) = setup(&case["machines"]);
-            let gate = gate(&servers, &reads);
+            let remembered: Option<Choice> = serde_json::from_value(case["remembered"].clone()).unwrap();
+            let gate = gate(&servers, &reads, remembered.as_ref());
             let statuses: Vec<Value> = gate.machines.iter().map(|machine| json!([machine.server, status_name(machine.status)])).collect();
             assert_eq!(json!(statuses), case["statuses"], "{}", case["name"]);
             assert_eq!(json!(gate.ask), case["ask"], "{}", case["name"]);
-            assert_eq!(json!(current_choice(&servers, &reads).map(|choice| &choice.main)), case["main"], "{}", case["name"]);
+            assert_eq!(json!(current_choice(&servers, &reads, remembered.as_ref()).map(|choice| &choice.main)), case["main"], "{}", case["name"]);
+            let kept = if case["main"].is_null() { &case["remembered"]["main"] } else { &case["main"] };
+            assert_eq!(json!(choice_to_remember(&servers, &reads, remembered.as_ref()).map(|choice| choice.main)), *kept, "{}", case["name"]);
         }
     }
 
@@ -982,7 +1016,8 @@ mod tests {
             let (servers, reads) = setup(&case["machines"]);
             let failed: Vec<MachineFailure> = case["failed"].as_array().into_iter().flatten()
                 .map(|row| MachineFailure { server: word(&row[0]), name: word(&row[0]), reason: word(&row[1]), detail: String::new() }).collect();
-            let progress = progress(&servers, &reads, &failed);
+            let remembered: Option<Choice> = serde_json::from_value(case["remembered"].clone()).unwrap();
+            let progress = progress(&servers, &reads, remembered.as_ref(), &failed);
             let rows: Vec<Value> = progress.machines.iter().map(|machine| {
                 let role = match machine.role { MachineRole::Main => "main", MachineRole::Receives => "receives", MachineRole::Apart => "apart" };
                 let state = match machine.state {
@@ -1041,6 +1076,16 @@ mod tests {
             assert_eq!(entry_name(case["entry"].as_str().unwrap(), case["name"].as_str()), said(&case["text"]), "{}", case["entry"]);
         }
         for (code, key) in all["codes"].as_object().unwrap() { assert_eq!(code_text(code), said(&json!([key])), "{code}"); }
+        for (code, key) in all["tap_codes"].as_object().unwrap() { assert_eq!(tap_text(code), said(&json!([key])), "{code}"); }
+    }
+
+    #[test]
+    fn each_conflict_says_why_as_in_core() {
+        for case in list(&fixtures()["conflicts"]) {
+            let (servers, reads) = setup(&case["machines"]);
+            let found: Vec<String> = conflicts(&servers, &reads).into_iter().map(|conflict| conflict.text).collect();
+            assert_eq!(found, list(&case["texts"]).iter().map(said).collect::<Vec<_>>());
+        }
     }
 
     /// A credencial do Connect é deste aparelho: noutra máquina, viraria credencial dela.
@@ -1119,7 +1164,7 @@ mod tests {
         let servers = [casa.entry.clone(), mesa.entry.clone(), sala.entry.clone()];
         let mut old = blank("mesa");
         old["choice"] = json!({"main": "velha", "apart": [], "stamp": 7, "origin": "velha"});
-        let outcome = choose_main(&servers, reads(&[blank("casa"), old, blank("sala")]), "casa", &["sala".to_owned()]).await;
+        let outcome = choose_main(&servers, reads(&[blank("casa"), old, blank("sala")]), None, "casa", &["sala".to_owned()]).await;
 
         assert_eq!(outcome.failed, []);
         assert_eq!(outcome.choice.as_ref().map(|choice| choice.stamp), Some(11));
@@ -1132,7 +1177,7 @@ mod tests {
         ]);
         // A separada só guarda a escolha.
         assert_eq!(sala.lines(), ["PUT /api/main-machine"]);
-        assert!(!gate(&servers, &outcome.reads).ask);
+        assert!(!gate(&servers, &outcome.reads, None).ask);
     }
 
     #[tokio::test]
@@ -1140,7 +1185,7 @@ mod tests {
         let casa = Fake::start("casa", view("casa"), vec![("PUT /api/main-machine", "503 Service Unavailable", refusal("main_machine_unavailable"))]).await;
         let mesa = Fake::start("mesa", view("mesa"), vec![]).await;
         let servers = [casa.entry.clone(), mesa.entry.clone()];
-        let outcome = choose_main(&servers, reads(&[blank("casa"), blank("mesa")]), "casa", &[]).await;
+        let outcome = choose_main(&servers, reads(&[blank("casa"), blank("mesa")]), None, "casa", &[]).await;
         assert_eq!(outcome.choice, None);
         assert_eq!(outcome.failed, [MachineFailure::new(&casa.entry, text("main_machine_err_unavailable"))]);
         assert_eq!(mesa.lines(), [""; 0]);
@@ -1151,13 +1196,30 @@ mod tests {
         let casa = Fake::start("casa", view("casa"), vec![]).await;
         let mesa = Fake::start("mesa", view("mesa"), vec![("GET /api/peers", "200 OK", json!([{"id": "casa", "base_url": "https://other-path.test", "token": "***"}]))]).await;
         let servers = [casa.entry.clone(), mesa.entry.clone()];
-        let outcome = settle(&servers, reads(&[view("casa"), blank("mesa")])).await.unwrap();
+        let outcome = settle(&servers, reads(&[view("casa"), blank("mesa")]), None).await.unwrap();
         assert_eq!(outcome.failed, []);
         let sent: Vec<_> = mesa.lines().into_iter().filter(|request| request != "GET /api/alcance").collect();
         assert_eq!(sent, ["GET /api/peers", "PUT /api/main-machine"]);
         // A principal ganha o caminho de volta, sem PUT: a escolha dela já é a em vigor.
         assert_eq!(casa.lines(), ["GET /api/peers", "POST /api/peers"]);
-        assert_eq!(settle(&servers, reads(&[blank("casa"), blank("mesa")])).await, None);
+        assert_eq!(settle(&servers, reads(&[blank("casa"), blank("mesa")]), None).await, None);
+    }
+
+    #[tokio::test]
+    async fn the_remembered_choice_reaches_who_missed_it_while_the_main_is_off() {
+        let mesa = Fake::start("mesa", view("mesa"), vec![]).await;
+        let casa = ServerEntry { id: "casa".into(), label: "casa".into(), address: "http://192.0.2.1:8765".into(), token: "token-casa".into(),
+            lan: Some(super::super::route::Lan { url: String::new(), id: "casa".into() }), ..Default::default() };
+        let mut before = reads(&[blank("mesa")]);
+        before.insert("casa".into(), Read::Offline);
+        let remembered = Choice { main: "casa".into(), apart: vec![], stamp: 11, origin: "casa".into() };
+        let outcome = settle(&[casa, mesa.entry.clone()], before, Some(&remembered)).await.unwrap();
+        assert_eq!(outcome.failed, []);
+        assert_eq!(mesa.sent(), [
+            ("GET /api/peers".to_owned(), Value::Null),
+            ("POST /api/peers".to_owned(), json!({"id": "casa", "base_url": "http://192.0.2.1:8765", "token": "token-casa"})),
+            ("PUT /api/main-machine".to_owned(), json!({"main": "casa", "apart": [], "version": {"stamp": 11, "origin": "casa"}})),
+        ]);
     }
 
     #[tokio::test]
@@ -1195,7 +1257,7 @@ mod tests {
         ]);
         assert_eq!(torre.sent()[0].1, json!({"entries": [{"entry": "claude_skills/skills/c", "keep": "here"}]}));
         assert_eq!(reply.reads.keys().collect::<Vec<_>>(), ["mesa"]);
-        assert_eq!(reply.failed, [MachineFailure::new(&torre.entry, text("main_machine_err_busy"))]);
+        assert_eq!(reply.failed, [MachineFailure::new(&torre.entry, text("main_machine_tap_busy"))]);
 
         let left = leave_differences(&servers, &found[1..2]).await;
         assert_eq!(left.failed, []);

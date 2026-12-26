@@ -1,7 +1,7 @@
 // A máquina principal vista do app: quando perguntar, gravar a escolha em todas e juntar o que cada uma responde.
 // O nativo repete a regra em `desktop-native/src/api/main_machine.rs`; os casos dos dois moram em `mainMachine.fixtures.json`.
 import { apiFetchForServer, isNoResponse } from './api';
-import { configSyncPath } from './configSync';
+import { configSyncItemLabel, configSyncPath, type ConfigSyncItem } from './configSync';
 import { registrar as registerDiagnostic } from './diag';
 import { isOwnMachine } from './machineImport';
 import { ownerAddress, peerSecret, readMachinePeers, registerPeer, type MachinePeer } from './machinePeers';
@@ -30,7 +30,8 @@ export interface MainMachineView {
   syncedAt: number | null;
   error: string | null;
   failures: (EntryRow & { code: string })[];
-  conflicts: (EntryRow & { at: number; backup: string })[];
+  /** `reason`: `both`, `first`, `release` ou `delete`. */
+  conflicts: (EntryRow & { at: number; backup: string; reason: string })[];
   /** `version` igual em duas máquinas: o mesmo conteúdo. `null`: não existe nela, ou o servidor não disse. */
   differences: (EntryRow & { kind: DifferenceKind; canDelete: boolean; version: string | null })[];
   syncs: { id: string; entry: string; state: 'sending' | 'done' | 'failed'; code?: string; detail?: string }[];
@@ -47,7 +48,8 @@ type Fields = Record<string, unknown>;
 const object = (value: unknown): value is Fields => !!value && typeof value === 'object' && !Array.isArray(value);
 const KINDS: readonly unknown[] = ['only_here', 'only_main', 'changed', 'gone_here', 'gone_main'];
 
-function parseChoice(value: unknown): MainChoice | null {
+/** A escolha como veio da rede ou do disco; `null`: não é uma. */
+export function parseMainChoice(value: unknown): MainChoice | null {
   if (!object(value) || typeof value.main !== 'string' || typeof value.stamp !== 'number') return null;
   const apart = Array.isArray(value.apart) ? value.apart.filter((id): id is string => typeof id === 'string') : [];
   return { main: value.main, apart, stamp: value.stamp, origin: typeof value.origin === 'string' ? value.origin : '' };
@@ -68,7 +70,7 @@ const named = (row: Fields): EntryRow => ({ entry: row.entry as string, ...(type
 
 export function parseMainMachine(data: unknown): MainMachineView | null {
   if (!object(data) || typeof data.machine !== 'string') return null;
-  const choice = data.choice == null ? null : parseChoice(data.choice);
+  const choice = data.choice == null ? null : parseMainChoice(data.choice);
   if (data.choice != null && !choice) return null;
   const steps = object(data.steps) ? data.steps : {};
   return {
@@ -80,7 +82,8 @@ export function parseMainMachine(data: unknown): MainMachineView | null {
     error: typeof data.error === 'string' ? data.error : null,
     failures: rows(data.failures, (row) => typeof row.code === 'string' ? { ...named(row), code: row.code } : null),
     conflicts: rows(data.conflicts, (row) => typeof row.at === 'number'
-      ? { ...named(row), at: row.at, backup: typeof row.backup === 'string' ? row.backup : '' } : null),
+      ? { ...named(row), at: row.at, backup: typeof row.backup === 'string' ? row.backup : '',
+        reason: typeof row.reason === 'string' ? row.reason : 'both' } : null),
     differences: rows(data.differences, (row) => KINDS.includes(row.kind)
       ? { ...named(row), kind: row.kind as DifferenceKind, canDelete: row.can_delete === true, version: typeof row.version === 'string' ? row.version : null } : null),
     syncs: rows(data.syncs, (row) => typeof row.id === 'string' && (row.state === 'sending' || row.state === 'done' || row.state === 'failed')
@@ -156,18 +159,36 @@ export function mainMachineCodeText(code: string): string {
   return (own(CODES, code) ?? m.main_machine_err_failed)();
 }
 
+/** As frases que prometem nova tentativa, para o toque da pessoa: o servidor não o repete. */
+const TAP_TEXT = new Map<() => string, () => string>([
+  [m.main_machine_err_failed, m.main_machine_tap_failed],
+  [m.main_machine_err_changed, m.main_machine_tap_changed],
+  [m.main_machine_err_busy, m.main_machine_tap_busy],
+  [m.main_machine_err_main_offline, m.main_machine_tap_main_offline],
+  [m.main_machine_err_settling, m.main_machine_tap_settling],
+]);
+
+/** `mainMachineCodeText` para o que a pessoa mandou enviar. */
+export function mainMachineTapText(code: string): string {
+  const general = own(CODES, code) ?? m.main_machine_err_failed;
+  return (TAP_TEXT.get(general) ?? general)();
+}
+
 const errorFields = (error: unknown): { status?: unknown; code?: unknown; invalid?: unknown } =>
   (error && typeof error === 'object' ? error as { status?: unknown; code?: unknown; invalid?: unknown } : {});
 
-function reasonOf(error: unknown): string {
+/** O cliente recusa a máquina que não provou quem é com um 409 dele: ninguém respondeu, quase sempre porque está desligada. */
+const unproven = (error: unknown): boolean => errorFields(error).code === 'server_identity_unconfirmed';
+
+function reasonOf(error: unknown, codeText: (code: string) => string = mainMachineCodeText): string {
   const { status, code } = errorFields(error);
-  if (typeof code === 'string' && own(CODES, code)) return mainMachineCodeText(code);
+  if (typeof code === 'string' && own(CODES, code)) return codeText(code);
   if (status === 401 || status === 403) return m.main_machine_refused();
   if (isMissingRoute(error)) return m.main_machine_outdated();
-  if (isNoResponse(error)) return m.main_machine_err_no_answer();
+  if (unproven(error) || isNoResponse(error)) return m.main_machine_err_no_answer();
   if (error instanceof SyntaxError) return m.mobile_machines_invalid_response();
   // O cliente põe o status na frente da frase do servidor.
-  return error instanceof Error && error.message ? error.message.replace(/^\d{3}: /, '') : m.main_machine_err_failed();
+  return error instanceof Error && error.message ? error.message.replace(/^\d{3}: /, '') : codeText('');
 }
 
 const invalidReply = () => Object.assign(new Error(m.mobile_machines_invalid_response()), { invalid: true });
@@ -176,7 +197,7 @@ function failedRead(error: unknown): MainMachineRead {
   const { status, invalid } = errorFields(error);
   if (status === 401 || status === 403) return { state: 'refused' };
   if (isMissingRoute(error)) return { state: 'outdated' };
-  if (status === undefined && !(error instanceof SyntaxError) && !invalid) return { state: 'offline' };
+  if (unproven(error) || (status === undefined && !(error instanceof SyntaxError) && !invalid)) return { state: 'offline' };
   return { state: 'failed', reason: reasonOf(error) };
 }
 
@@ -186,8 +207,17 @@ function failedRead(error: unknown): MainMachineRead {
 const READ_MS = 15_000;
 const WRITE_MS = 20_000;
 
+async function request(server: Server, path: string, init?: RequestInit): Promise<unknown> {
+  try { return await apiFetchForServer<unknown>(server, `/api/main-machine${path}`, init, init ? WRITE_MS : READ_MS, true); }
+  catch (error) {
+    if (errorFields(error).status !== undefined || error instanceof SyntaxError) throw error;
+    // O prazo estourado chega com um texto fixo, fora do idioma do app.
+    throw new Error(m.main_machine_err_no_answer(), { cause: error });
+  }
+}
+
 async function call(server: Server, path: string, init?: RequestInit): Promise<MainMachineView> {
-  const view = parseMainMachine(await apiFetchForServer<unknown>(server, `/api/main-machine${path}`, init, init ? WRITE_MS : READ_MS, true));
+  const view = parseMainMachine(await request(server, path, init));
   if (!view) throw invalidReply();
   return view;
 }
@@ -225,16 +255,23 @@ function machinesOf(servers: readonly Server[], reads: MainMachineReads): Machin
 
 const newer = (a: MainChoice, b: MainChoice): boolean => a.stamp > b.stamp || (a.stamp === b.stamp && a.origin > b.origin);
 
-/** A escolha em vigor. A que aponta para uma máquina que ninguém conhece vale como nenhuma. */
-export function currentMainChoice(servers: readonly Server[], reads: MainMachineReads): MainChoice | null {
+/** A escolha em vigor. A que aponta para uma máquina que ninguém conhece vale como nenhuma. `remembered` é a última que este app viu
+ *  (`mainChoiceToRemember`): só com quem não a recebeu no ar, é ela que evita perguntar de novo. */
+export function currentMainChoice(servers: readonly Server[], reads: MainMachineReads, remembered: MainChoice | null): MainChoice | null {
   const views = machinesOf(servers, reads).flatMap(({ view }) => view ? [view] : []);
   const idOf = (server: Server): string => { const read = reads[server.id]; return read?.state === 'ok' ? read.view.machine : knownId(server); };
-  const choice = views.reduce<MainChoice | null>((best, view) => view.choice && (!best || newer(view.choice, best)) ? view.choice : best, null);
-  if (!choice?.main) return null;
+  const newest = views.reduce<MainChoice | null>((best, view) => view.choice && (!best || newer(view.choice, best)) ? view.choice : best, null);
   // Só com a separada no ar, ela pode não ter a ligação: o app ainda reconhece a principal desligada pelo nome.
-  const known = servers.some((server) => isOwnMachine(server) && idOf(server) === choice.main)
-    || views.some((view) => view.mainKnown && view.choice?.main === choice.main);
-  return known ? choice : null;
+  const known = (choice: MainChoice) => choice.main !== '' && (servers.some((server) => isOwnMachine(server) && idOf(server) === choice.main)
+    || views.some((view) => view.mainKnown && view.choice?.main === choice.main));
+  if (remembered && (!newest || newer(remembered, newest)) && known(remembered)) return remembered;
+  return newest && known(newest) ? newest : null;
+}
+
+/** O que guardar em disco a cada leitura e gravação, para passar como `remembered`; `parseMainChoice` lê de volta. Sem escolha à vista, a
+ *  guardada fica: a que deixou de valer já não conta em `currentMainChoice`. */
+export function mainChoiceToRemember(servers: readonly Server[], reads: MainMachineReads, remembered: MainChoice | null): MainChoice | null {
+  return currentMainChoice(servers, reads, remembered) ?? remembered;
 }
 
 // ---- Quando perguntar ----
@@ -271,10 +308,10 @@ function gateMachine({ server, id, read, view }: Machine): GateMachine {
 }
 
 /** A pergunta obrigatória: só com todas já lidas, para não perguntar o que uma delas ia responder. */
-export function mainMachineGate(servers: readonly Server[], reads: MainMachineReads): MainMachineGate {
+export function mainMachineGate(servers: readonly Server[], reads: MainMachineReads, remembered: MainChoice | null): MainMachineGate {
   const machines = machinesOf(servers, reads).map(gateMachine);
   const ask = machines.length > 1 && machines.every((machine) => machine.status !== 'reading')
-    && machines.some((machine) => machine.choosable) && !currentMainChoice(servers, reads);
+    && machines.some((machine) => machine.choosable) && !currentMainChoice(servers, reads, remembered);
   return { ask, machines };
 }
 
@@ -345,11 +382,11 @@ async function deliver(servers: readonly Server[], reads: MainMachineReads, choi
 
 /** Grava a escolha na principal e, com o mesmo carimbo, em toda outra que responde; liga à principal as que recebem.
  *  `main` e `apart` são ids de servidor do app (`GateMachine.server`). */
-export async function chooseMain(servers: readonly Server[], reads: MainMachineReads, main: string, apart: readonly string[]): Promise<MainMachineOutcome> {
+export async function chooseMain(servers: readonly Server[], reads: MainMachineReads, remembered: MainChoice | null, main: string, apart: readonly string[]): Promise<MainMachineOutcome> {
   const machines = machinesOf(servers, reads);
   const target = machines.find((machine) => machine.server.id === main);
   if (!target?.view?.machine) return { choice: null, reads, failed: target ? [failureOf(target.server, gateMachine(target).text)] : [] };
-  const known = Math.max(0, ...machines.map((machine) => machine.view?.choice?.stamp ?? 0));
+  const known = Math.max(0, remembered?.stamp ?? 0, ...machines.map((machine) => machine.view?.choice?.stamp ?? 0));
   const ids = machines.filter((machine) => machine.id && machine !== target && apart.includes(machine.server.id)).map((machine) => machine.id);
   let view: MainMachineView;
   try { view = await call(target.server, '', send('PUT', { main: target.id, apart: ids, known })); }
@@ -360,8 +397,8 @@ export async function chooseMain(servers: readonly Server[], reads: MainMachineR
 
 /** Quem chegou depois: a que responde sem a escolha, com uma mais velha ou sem ligação com a principal recebe as duas, sem perguntar.
  *  Ao abrir o app e ao adicionar máquina. `null`: ainda não há escolha. */
-export async function settleMainMachine(servers: readonly Server[], reads: MainMachineReads): Promise<MainMachineOutcome | null> {
-  const choice = currentMainChoice(servers, reads);
+export async function settleMainMachine(servers: readonly Server[], reads: MainMachineReads, remembered: MainChoice | null): Promise<MainMachineOutcome | null> {
+  const choice = currentMainChoice(servers, reads, remembered);
   return choice && deliver(servers, reads, choice);
 }
 
@@ -423,8 +460,8 @@ const counts = (machine: MachineProgress): boolean => ['waiting', 'sending', 'do
   || (machine.state === 'failed' && Object.values(machine.steps).includes('failed'));
 
 /** `failed` é o da gravação (`MainMachineOutcome.failed`); a releitura seguinte o vence. */
-export function mainMachineProgress(servers: readonly Server[], reads: MainMachineReads, failed: readonly MachineFailure[] = []): MainMachineProgress {
-  const choice = currentMainChoice(servers, reads);
+export function mainMachineProgress(servers: readonly Server[], reads: MainMachineReads, remembered: MainChoice | null, failed: readonly MachineFailure[]): MainMachineProgress {
+  const choice = currentMainChoice(servers, reads, remembered);
   if (!choice) return { choice, machines: [], steps: steps('waiting'), finished: false };
   const known = machinesOf(servers, reads);
   const cut = known.filter(({ view }) => view?.error === 'main_machine_main_unreachable').map(({ server }) => server.label);
@@ -502,7 +539,8 @@ export function mainMachineEntryName(entry: string, name?: string): string {
   const item = itemOf(entry);
   if (name && item !== 'claude_hooks') return name;
   const key = entry.slice(item.length + 1);
-  if (!key) return item;
+  // O item inteiro, quando o arquivo dele não se lê.
+  if (!key) return configSyncItemLabel(item as ConfigSyncItem);
   if (key.startsWith('ref:')) return configSyncPath(key.slice(4));
   switch (item) {
     case 'hangar_prefs': return own(PREFS, key)?.() ?? key;
@@ -579,6 +617,10 @@ const NEW: Record<string, (p: { machine: string }) => string> = {
   hangar_settings: m.main_machine_new_hangar_settings,
 };
 
+/** No script diferente, o `detail` é o caminho dele, e não a resposta de um programa. */
+const detailText = (code: string | undefined, detail: string): string =>
+  (code === 'config_sync_script_differs' ? m.main_machine_failure_script : m.main_machine_failure_detail)({ detail });
+
 /** O envio de uma entrada, visto em todas as máquinas; `null`: ninguém mandou. Serve também depois que a diferença já saiu da lista. */
 export function mainMachineSync(servers: readonly Server[], reads: MainMachineReads, entry: string): DifferenceSync | null {
   // Terminado numa máquina que ainda a vê diferente: é um envio antigo.
@@ -586,7 +628,7 @@ export function mainMachineSync(servers: readonly Server[], reads: MainMachineRe
     .filter((sync) => sync.entry === entry && (sync.state !== 'done' || !view?.differences.some((one) => one.entry === entry))).map((sync) => ({ server, sync })));
   if (!found.length) return null;
   const failures = found.filter(({ sync }) => sync.state === 'failed').map(({ server, sync }) => ({
-    ...failureOf(server, mainMachineCodeText(sync.code ?? '')), ...(sync.detail ? { detail: m.main_machine_failure_detail({ detail: sync.detail }) } : {}),
+    ...failureOf(server, mainMachineTapText(sync.code ?? '')), ...(sync.detail ? { detail: detailText(sync.code, sync.detail) } : {}),
   }));
   return { failures, state: found.some(({ sync }) => sync.state === 'sending') ? 'sending' : failures.length ? 'failed' : 'done' };
 }
@@ -637,7 +679,7 @@ function mainName(machines: Machine[], choice: MainChoice): string {
 
 /** Uma linha por entrada, juntando as máquinas que a veem diferente da principal. */
 export function mainMachineDifferences(servers: readonly Server[], reads: MainMachineReads): MainMachineDifference[] {
-  const choice = currentMainChoice(servers, reads);
+  const choice = currentMainChoice(servers, reads, null);
   if (!choice) return [];
   const machines = machinesOf(servers, reads);
   const entries = new Map<string, { name?: string; found: Found[] }>();
@@ -660,12 +702,18 @@ export function mainMachineManualText(item: string): string {
 
 export interface MainMachineConflict { server: string; machine: string; entry: string; at: number; name: string; text: string; backup: string }
 
-/** O que mudou dos dois lados e perdeu para a principal, até o "Entendi". */
+const CONFLICTS: Record<string, (p: { name: string; machine: string }) => string> = {
+  first: m.main_machine_conflict_first,
+  release: m.main_machine_conflict_release,
+  delete: m.main_machine_conflict_delete,
+};
+
+/** O que foi trocado ou apagado numa máquina sem ela ter mandado, até o "Entendi". */
 export function mainMachineConflicts(servers: readonly Server[], reads: MainMachineReads): MainMachineConflict[] {
-  return machinesOf(servers, reads).flatMap(({ server, view }) => (view?.conflicts ?? []).map(({ entry, name: given, at, backup }) => {
+  return machinesOf(servers, reads).flatMap(({ server, view }) => (view?.conflicts ?? []).map(({ entry, name: given, at, backup, reason }) => {
     const name = mainMachineEntryName(entry, given);
     const machine = server.label;
-    return { server: server.id, machine, entry, at, name, text: m.main_machine_conflict({ name, machine }),
+    return { server: server.id, machine, entry, at, name, text: (own(CONFLICTS, reason) ?? m.main_machine_conflict)({ name, machine }),
       backup: backup ? m.main_machine_conflict_backup({ machine, path: backup }) : '' };
   }));
 }
@@ -691,7 +739,7 @@ async function toEach<T>(servers: readonly Server[], picks: readonly (T & { serv
     try {
       const read = await ask(server, mine);
       if (read) reads[server.id] = read;
-    } catch (error) { failed.push(failureOf(server, reasonOf(error))); }
+    } catch (error) { failed.push(failureOf(server, reasonOf(error, mainMachineTapText))); }
   }));
   return { reads, failed };
 }
@@ -699,8 +747,7 @@ async function toEach<T>(servers: readonly Server[], picks: readonly (T & { serv
 /** "Sincronizar", "Apagar em todas", "Trazer de volta", "Manter": uma ou várias. O andamento sai em `mainMachineSync`. */
 export function syncDifferences(servers: readonly Server[], picks: readonly { entry: string; option: DifferenceOption }[]): Promise<MainMachineReply> {
   return toEach(servers, picks.map(({ entry, option }) => ({ entry, keep: option.keep, server: option.server })), async (server, mine) => {
-    await apiFetchForServer<unknown>(server, '/api/main-machine/differences/sync',
-      send('POST', { entries: mine.map(({ entry, keep }) => ({ entry, keep })) }), WRITE_MS, true);
+    await request(server, '/differences/sync', send('POST', { entries: mine.map(({ entry, keep }) => ({ entry, keep })) }));
     // A releitura já traz o envio andando; se ela falhar, a volta seguinte da tela mostra.
     const read = await readMainMachine(server);
     return read.state === 'ok' ? read : null;
