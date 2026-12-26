@@ -1,0 +1,125 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// `item/chave`; só `item` fala do item inteiro.
+pub type Entry = String;
+/// Os hashes daqui e da principal; `None` é o lado que não tem a entrada.
+pub type Pair = (Option<String>, Option<String>);
+
+/// Os dois lados quando ficaram acertados. São dois porque o destino pode gravar diferente do que recebeu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agreed {
+    pub here: String,
+    pub main: String,
+}
+
+/// Entrada que a pessoa mandou para todas; sem `hash`, mandou apagar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Release {
+    pub hash: Option<String>,
+    pub number: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    pub at: i64,
+    pub backup: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    pub main: String,
+    pub main_store: String,
+    pub main_counter: u64,
+    /// A principal voltou no tempo (backup antigo): até a pessoa escolher, nada vem dela sozinho.
+    pub rewound: bool,
+    /// Itens cuja primeira comparação com esta principal já terminou.
+    pub first_done: BTreeSet<String>,
+    pub base: BTreeMap<Entry, Agreed>,
+    /// Só existiam aqui na primeira vez: esperam o toque.
+    pub held: BTreeSet<Entry>,
+    pub ignored: BTreeMap<Entry, Pair>,
+    pub applied: BTreeMap<Entry, u64>,
+    pub conflicts: BTreeMap<Entry, Conflict>,
+    /// Preferências que a pessoa devolveu ao padrão nesta máquina.
+    pub resets: BTreeSet<Entry>,
+    /// Daqui para baixo, só de quem é a principal.
+    pub store_id: String,
+    pub counter: u64,
+    pub released: BTreeMap<Entry, Release>,
+}
+
+impl State {
+    pub fn agree(&mut self, entry: &str, here: String, main: String) {
+        self.held.remove(entry);
+        self.ignored.remove(entry);
+        self.base.insert(entry.to_owned(), Agreed { here, main });
+    }
+
+    pub fn forget(&mut self, entry: &str) {
+        self.base.remove(entry);
+        self.held.remove(entry);
+        self.ignored.remove(entry);
+    }
+
+    /// Esta máquina virou a principal. `fresh_id` só entra se ela nunca foi.
+    pub fn become_main(&mut self, fresh_id: impl FnOnce() -> String) {
+        if self.store_id.is_empty() {
+            self.store_id = fresh_id();
+        }
+        self.released.clear();
+        self.counter += 1;
+    }
+
+    pub fn release(&mut self, entry: &str, hash: Option<String>) -> u64 {
+        self.counter += 1;
+        self.released.insert(entry.to_owned(), Release { hash, number: self.counter });
+        self.counter
+    }
+}
+
+pub fn state_path(home: &Path) -> PathBuf {
+    home.join(".hangar").join("main-machine").join("state.json")
+}
+
+/// Ilegível é erro: um estado vazio no lugar dele faria tudo recomeçar como primeira vez.
+pub fn load_state(home: &Path) -> io::Result<State> {
+    match hangar_core::fs::read_replaced(&state_path(home)) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(State::default()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Lê, muda e grava sob a mesma trava; sem mudança, o arquivo fica como está.
+pub fn update_state<T>(home: &Path, change: impl FnOnce(&mut State) -> T) -> io::Result<T> {
+    let file = state_path(home);
+    let _lock = hangar_core::fs::lock_file_with_parent(&file.with_extension("lock"))?;
+    let before = load_state(home)?;
+    let mut state = before.clone();
+    let result = change(&mut state);
+    if state != before {
+        hangar_core::fs::atomic_write(&file, &serde_json::to_vec(&state)?)?;
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_state_is_an_error_and_stays_as_it_was() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(load_state(home.path()).unwrap(), State::default());
+        update_state(home.path(), |state| state.agree("engines/x", "a".into(), "a".into())).unwrap();
+        assert!(load_state(home.path()).unwrap().base.contains_key("engines/x"));
+        std::fs::write(state_path(home.path()), b"{").unwrap();
+        assert!(update_state(home.path(), |state| state.rewound = true).is_err());
+        assert_eq!(std::fs::read(state_path(home.path())).unwrap(), b"{");
+    }
+}

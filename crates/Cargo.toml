@@ -58,6 +58,7 @@ members = [
     "hangar-limit-switch",
     "hangar-local-server",
     "hangar-machine-move",
+    "hangar-main-machine",
     "hangar-managed-binary",
     "hangar-mcp-stdio",
     "hangar-memory",

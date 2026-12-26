@@ -2205,6 +2205,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-main-machine"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hangar-managed-binary"
 version = "0.1.0"
 dependencies = [
