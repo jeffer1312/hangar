@@ -95,8 +95,6 @@ struct Rules {
     path: Vec<(usize, usize, &'static str)>,
     /// D3: o comando sai com o código da tabela e uma só linha `hangar-conta:` em português.
     d3: Vec<usize>,
-    /// D6: avisos de memória sem ordem, e as `.drift/memory.N` comparadas pelo conteúdo.
-    d6: bool,
 }
 
 struct Scenario { build: Build, steps: Vec<Step>, env: Vec<(&'static str, &'static str)>, rules: Rules }
@@ -483,9 +481,9 @@ fn scenario(name: &str) -> Scenario {
             mkdirs(&h.join(".claude-conta2/skills")); }, vec![cli(&PREP)]),
         "drift_slot_dead_link_file" => sc(|h| { casa(h); conta(h, "conta2"); mkdirs(&h.join(".claude/hooks"));
             ln(&h.join(".claude-conta2/.drift/hooks.1"), h.join("nada")); put(&h.join(".claude-conta2/hooks"), "meu"); }, vec![cli(&PREP)]),
-        "drift_slot_dead_link_dir" => with_path(d2(sc(|h| { casa(h); conta(h, "conta2");
+        "drift_slot_dead_link_dir" => sc(|h| { casa(h); conta(h, "conta2");
             ln(&h.join(".claude-conta2/.drift/skills.1"), h.join("nada")); put(&h.join(".claude-conta2/skills/a.md"), "meu"); },
-            vec![cli(&PREP)]), 0, 0, FAILED, ""), 0, 0, "<HOME>/.claude-conta2/.drift/skills.1"),
+            vec![cli(&PREP)]),
         "drift_unicode_digit" => sc(|h| {
             casa(h);
             conta(h, "conta2");
@@ -518,21 +516,17 @@ fn scenario(name: &str) -> Scenario {
             }
         }, vec![cli(&PREP)]),
         "fifo_goes_to_drift" => sc(|h| { casa(h); conta(h, "conta2"); fifo(&h.join(".claude-conta2/CLAUDE.md")); }, vec![cli(&PREP)]),
-        "memory_cases" => {
-            let mut s = sc(|h| {
-                casa(h);
-                conta(h, "conta2");
-                mkdirs(&h.join(".claude/projects/-sem-memoria"));
-                put(&h.join(".claude/projects/-link-errado/memory/MEMORY.md"), "le");
-                put(&h.join(".claude/projects/-arquivo/memory/MEMORY.md"), "ar");
-                mkdirs(&h.join("outro"));
-                ln(&h.join(".claude-conta2/projects/-link-errado/memory"), h.join("outro"));
-                put(&h.join(".claude-conta2/projects/-arquivo/memory"), "x");
-                put(&h.join(".claude-conta2/projects/-removido/memory/MEMORY.md"), "fica");
-            }, vec![cli(&PREP), cli(&PREP)]);
-            s.rules.d6 = true;
-            s
-        }
+        "memory_cases" => sc(|h| {
+            casa(h);
+            conta(h, "conta2");
+            mkdirs(&h.join(".claude/projects/-sem-memoria"));
+            put(&h.join(".claude/projects/-link-errado/memory/MEMORY.md"), "le");
+            put(&h.join(".claude/projects/-arquivo/memory/MEMORY.md"), "ar");
+            mkdirs(&h.join("outro"));
+            ln(&h.join(".claude-conta2/projects/-link-errado/memory"), h.join("outro"));
+            put(&h.join(".claude-conta2/projects/-arquivo/memory"), "x");
+            put(&h.join(".claude-conta2/projects/-removido/memory/MEMORY.md"), "fica");
+        }, vec![cli(&PREP), cli(&PREP)]),
         "memory_local_project_is_file" => with_path(d2(sc(|h| { casa(h); conta(h, "conta2"); put(&h.join(".claude-conta2/projects/-tmp-x"), "x"); },
             vec![cli(&PREP)]), 0, 0, NOT_SYNCED, ""), 0, 0, "<HOME>/.claude-conta2/projects/-tmp-x"),
         "shared_pending_marker" => sc(|h| { casa(h); conta(h, "conta2"); put(&h.join(".claude/.hangar-account-pending"), ""); },
@@ -551,21 +545,17 @@ fn scenario(name: &str) -> Scenario {
             mkdirs(&h.join(".claude-conta2/.claude.json.lock"));
             put(&h.join(".claude-conta2/mcp-needs-auth-cache.json"), r#"{"conta": 1}"#);
         }, vec![cli(&PREP)]),
-        // B3 (mantido): a memória de todos os projetos divide o mesmo teto da gaveta.
-        "b3_memory_shared_bucket" => {
-            let mut s = sc(|h| {
-                casa(h);
-                conta(h, "conta2");
-                for (i, p) in ["-p1", "-p2", "-p3", "-p4"].iter().enumerate() {
-                    put(&h.join(format!(".claude/projects/{p}/memory/MEMORY.md")), *p);
-                    let local = h.join(format!(".claude-conta2/projects/{p}/memory"));
-                    put(&local.join("MEMORY.md"), format!("local {p}"));
-                    mtime(&local, 1_900_000_000 + i as i64);
-                }
-            }, vec![cli(&PREP)]);
-            s.rules.d6 = true;
-            s
-        }
+        // B3: cada projeto tem o nome dele na gaveta de memória, e o teto conta por projeto.
+        "b3_memory_shared_bucket" => sc(|h| {
+            casa(h);
+            conta(h, "conta2");
+            for (i, p) in ["-p1", "-p2", "-p3", "-p4"].iter().enumerate() {
+                put(&h.join(format!(".claude/projects/{p}/memory/MEMORY.md")), *p);
+                let local = h.join(format!(".claude-conta2/projects/{p}/memory"));
+                put(&local.join("MEMORY.md"), format!("local {p}"));
+                mtime(&local, 1_900_000_000 + i as i64);
+            }
+        }, vec![cli(&PREP)]),
         "prep_ignores_claude_config_dir" => Scenario { env: vec![("CLAUDE_CONFIG_DIR", "<HOME>/outra")], ..sc(|h| {
             casa(h);
             conta(h, "conta2");
@@ -970,10 +960,6 @@ fn compare_step(name: &str, i: usize, want: &Value, got: &Value, rules: &Rules) 
             lines[*line] = format!("{prefix}<ERRO>{suffix}");
         }
     }
-    if rules.d6 {
-        want_err.sort();
-        got_err.sort();
-    }
     assert_eq!(want_err, got_err, "{name}[{i}] {}: stderr", want["args"]);
 }
 
@@ -986,8 +972,7 @@ fn check(name: &str) {
         compare_step(name, i, want, got, &rules);
     });
     assert_eq!(want_steps.len(), got.steps.len(), "{name}: passos");
-    let (want_tree, got_tree) = if rules.d6 { (d6_tree(&expected["tree"]), d6_tree(&got.tree)) } else { (expected["tree"].clone(), got.tree.clone()) };
-    assert_tree(name, &want_tree, &got_tree);
+    assert_tree(name, &expected["tree"], &got.tree);
     assert_eq!(expected["diary"], json!(got.diary), "{name}: diário");
     one_operation_per_run(name, &got.raw_diary);
 }

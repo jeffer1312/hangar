@@ -96,7 +96,7 @@ describe('runDictation com pedaços', () => {
     const v = voice({ estilo: 'prosa' });
     writeDictation('s1', 'sess', v);
     const out = await runDictation(server, 's1', 'sess', v,
-      { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ela trava. Não sei', aviso: 'reserva usada', provider: 'Groq' })) },
+      { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ela trava. Não sei', aviso: 'reserva usada' })) },
       { isActive: () => true });
     expect(core.relimpar).toHaveBeenCalledExactlyOnceWith('ela trava. Não sei', 'prosa', server, { session: 'sess' });
     expect(core.transcribe).not.toHaveBeenCalled();

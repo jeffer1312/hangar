@@ -22,16 +22,6 @@ export type FirstConversationEvent =
   | { type: 'send_rejected' }
   | { type: 'send_unknown' };
 
-export type FirstConversationEffect = 'create' | 'send' | 'recover' | 'none';
-
-// Só draft cria e só created envia; fases incertas nunca repetem o POST, só consultam.
-export function firstConversationEffect(phase: FirstConversationPhase): FirstConversationEffect {
-  if (phase === 'draft') return 'create';
-  if (phase === 'created') return 'send';
-  if (phase === 'create_unknown' || phase === 'send_unknown') return 'recover';
-  return 'none';
-}
-
 // Evento fora da fase devolve a MESMA tentativa: quem chama compara referência para saber que nada mudou.
 export function transitionFirstConversation(
   attempt: FirstConversationAttempt, event: FirstConversationEvent,

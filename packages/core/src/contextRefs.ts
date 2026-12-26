@@ -7,7 +7,6 @@ import { reconcileSessionMentions } from './sessionMentions';
 
 export const CONTEXT_REF_MAX_TEXT = 8000;
 export const CONTEXT_REF_MAX_COMMENT = 8000;
-export const CONTEXT_REF_MAX_HTML = 4000;
 export const CONTEXT_REF_AFFIX = 32;
 
 export const QUOTE_NOTE =

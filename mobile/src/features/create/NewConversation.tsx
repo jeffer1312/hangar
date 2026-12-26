@@ -541,7 +541,6 @@ export function NewConversation({
         open={attachMenuOpen}
         onClose={() => setAttachMenuOpen(false)}
         onPick={pick}
-        multiple
         onError={setAttachError}
         onPaste={() => pasteClipboard((pasted) => setText((current) => current + pasted))}
         dictationStyle={{ label: dictationStyle, onPress: () => setStyleMenuOpen(true) }}

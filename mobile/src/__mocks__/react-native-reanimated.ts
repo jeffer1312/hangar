@@ -7,12 +7,6 @@ export const useSharedValue = (v: any) => useRef({ value: v }).current;
 export const useDerivedValue = (fn: () => any) => ({ value: fn() });
 export const useAnimatedStyle = (fn: () => any) => fn();
 export const useAnimatedProps = (fn: () => any) => fn();
-export const useAnimatedScrollHandler = (handler: any) => (event: any) => {
-  const payload = event?.nativeEvent ?? event;
-  if (typeof handler === 'function') handler(payload);
-  else handler?.onScroll?.(payload);
-};
-export const Extrapolation = { CLAMP: 'clamp', EXTEND: 'extend', IDENTITY: 'identity' } as const;
 export const useReducedMotion = () => true;
 export const useAnimatedReaction = () => {};
 export const useFrameCallback = () => ({ setActive: () => {} });

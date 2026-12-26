@@ -3,7 +3,7 @@
 //! ao abrir e recarregar a página; falha da leitura vai ao log, só a ação que falha vira aviso.
 use super::*;
 use super::cliproxy::{ItemState, code_text, step_item};
-use super::keys::provider_badge;
+use super::keys::logo_badge;
 
 /// Quanto o "atualizado" fica na tela antes de sumir.
 const DONE_FOR: Duration = Duration::from_secs(4);
@@ -374,7 +374,7 @@ pub(crate) fn proxy_card_view(view: &CardView, actions: Vec<AnyElement>, body: O
         .children(view.sessions.filter(|n| *n > 0).map(|n| count(n, "cliproxy_card_sessions_one", "cliproxy_card_sessions_many")));
     // Sem largura para nome, selos e botões na mesma linha, os botões descem: o texto nunca fica por baixo deles.
     let head = div().flex().flex_wrap().items_center().gap(px(12.))
-        .child(provider_badge("http://127.0.0.1:8317", "CLIProxyAPI", 36.))
+        .child(logo_badge("", "CLIProxyAPI", 36.))
         .child(div().flex_1().min_w(px(240.)).flex().flex_col().gap(px(5.)).child(title).child(meta))
         .child(div().flex_shrink_0().flex().items_center().gap(px(8.)).children(actions));
     settings_box().p(px(16.)).gap(px(12.)).child(head).children(body)

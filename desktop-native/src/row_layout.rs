@@ -217,7 +217,6 @@ pub struct ViewLayout {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RowLayout {
-    pub version: u32,
     pub sidebar: ViewLayout,
     pub conversations: ViewLayout,
     pub tabs: ViewLayout,
@@ -231,8 +230,6 @@ pub enum Refusal { NameAlwaysShows, NameStaysInTab, PlateTakesMachineAndAccount,
 /// O que mudou, para a peça piscar: a geração refaz a animação a cada troca, mesmo da mesma peça.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Change { pub piece: Option<ItemKind>, pub generation: u64 }
-
-const VERSION: u32 = 1;
 
 /// Linhas que a pessoa acrescenta na barra lateral, nesta ordem.
 pub const EXTRA_LINES: [Slot; 2] = [Slot::Line4, Slot::Line5];
@@ -503,12 +500,11 @@ impl ViewLayout {
             slots.iter_mut().find(|(s, _)| *s == first).expect("primeira faixa").1.insert(0, Item::Name);
             seen.insert(ItemKind::Name);
         }
-        let strays: Vec<Item> = slots.iter_mut().find(|(s, _)| *s == Slot::Plate).map(|(_, items)| {
+        let mut strays: Vec<Item> = slots.iter_mut().find(|(s, _)| *s == Slot::Plate).map(|(_, items)| {
             let (keep, out) = std::mem::take(items).into_iter().partition(|i| matches!(i.kind(), ItemKind::Machine | ItemKind::Account));
             *items = keep;
             out
         }).unwrap_or_default();
-        let mut strays = strays;
         // Arquivo editado à mão com linha lotada: o que passa do limite vai para Ocultos.
         for (slot, items) in slots.iter_mut().filter(|(s, _)| *s != Slot::Hidden) {
             let mut seen = 0;
@@ -538,7 +534,7 @@ impl ViewLayout {
 
 impl RowLayout {
     pub fn default_for(tabs_full: bool) -> Self {
-        Self { version: VERSION, sidebar: ViewLayout::sidebar_default(), conversations: ViewLayout::conversations_default(), tabs: ViewLayout::tabs_default(tabs_full), tabs_below_saved: None }
+        Self { sidebar: ViewLayout::sidebar_default(), conversations: ViewLayout::conversations_default(), tabs: ViewLayout::tabs_default(tabs_full), tabs_below_saved: None }
     }
 
     pub fn view(&self, view: View) -> &ViewLayout {
@@ -623,7 +619,7 @@ impl RowLayout {
         // Arquivo de antes da vista Conversas: ela começa igual à barra lateral que a pessoa montou.
         let sidebar = view("sidebar", View::Sidebar, &fallback.sidebar);
         let conversations = value.get("conversations").map_or_else(|| sidebar.clone(), |x| ViewLayout::from_value(x, View::Conversations, &fallback.conversations));
-        let mut layout = Self { version: VERSION, sidebar, conversations,
+        let mut layout = Self { sidebar, conversations,
             tabs: view("tabs", View::Tabs, &fallback.tabs), tabs_below_saved: saved };
         layout.align_tabs(tabs_full);
         layout
@@ -774,9 +770,8 @@ mod tests {
 
     #[test]
     fn piece_groups_list_every_piece_once() {
-        let mut listed: Vec<ItemKind> = PIECE_GROUPS.iter().flat_map(|(_, kinds)| kinds.iter().copied()).collect();
+        let listed: Vec<ItemKind> = PIECE_GROUPS.iter().flat_map(|(_, kinds)| kinds.iter().copied()).collect();
         assert_eq!(listed.len(), ItemKind::ALL.len() - 2, "todas menos o nome e o espaço");
-        listed.dedup();
         for kind in ItemKind::ALL.into_iter().filter(|k| !matches!(k, ItemKind::Name | ItemKind::Spacer)) {
             assert_eq!(listed.iter().filter(|k| **k == kind).count(), 1, "{kind:?}");
         }

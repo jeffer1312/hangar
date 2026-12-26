@@ -28,7 +28,7 @@ export interface BenchRunSummary {
   total: number; done: number; failed: number; running: BenchRunning[]; cost_usd: number; estimate_usd: number | null;
   /** Parte do gasto não tem preço conhecido: `cost_usd` é o mínimo. */
   cost_partial?: boolean;
-  competitors: BenchCompetitor[]; cases: number; env: string; error: string | null;
+  competitors: BenchCompetitor[]; cases: number; error: string | null;
   paused: BenchPaused[];
   /** Agentes que o dono tirou no meio: o que já fizeram continua valendo. */
   dropped: string[];
@@ -63,20 +63,19 @@ export interface BenchVerdict {
   n_paired: number; differ: number; graded_a: number; total_a: number; graded_b: number; total_b: number;
   cost_a: number | null; cost_b: number | null; time_a: number | null; time_b: number | null;
 }
-export interface BenchVerdicts { all: BenchVerdict | null; front: BenchVerdict | null; back: BenchVerdict | null }
 export interface BenchExec {
-  exec_id: string; case: string; competitor: string; state: BenchExecState; pct: number | null; ok: number | null; total: number | null;
-  regressions: number; cost_usd: number | null; agent_s: number | null;
+  exec_id: string; case: string; competitor: string; state: BenchExecState; pct: number | null;
+  cost_usd: number | null; agent_s: number | null;
 }
-export interface BenchCaseInfo { case: string; title: string; repo: string; category: string | null }
+export interface BenchCaseInfo { case: string; title: string; category: string | null }
 export interface BenchHoldoutRow { id: string; name: string; mean_pct: number | null; graded: number; executions: number }
 export interface BenchHoldout { cases: number; competitors: BenchHoldoutRow[] }
 export interface BenchRunDetail {
-  summary: BenchRunSummary; verdict: BenchVerdicts; execs: BenchExec[]; cases: BenchCaseInfo[];
+  summary: BenchRunSummary; verdict: { all: BenchVerdict | null }; execs: BenchExec[]; cases: BenchCaseInfo[];
   /** Casos em que todos os que tiveram nota erraram os mesmos testes. */
   suspect: string[]; holdout: BenchHoldout | null;
 }
-export interface BenchReviewItem { case: string; test: string; title: string; repo: string; category: string | null; failed_by: string[] }
+export interface BenchReviewItem { case: string; test: string; title: string; category: string | null; failed_by: string[] }
 export interface BenchSuiteCases { suite: { path: string; name: string }; run_id: string | null; review: BenchReviewItem[] }
 export interface BenchHiddenFile { path: string; text: string; truncated: boolean }
 export interface BenchCaseDetail { id: string; prompt: string; interface: string | null; hidden: BenchHiddenFile[] }
@@ -112,7 +111,7 @@ function summary(o: Obj): BenchRunSummary {
     running: list(o.running, (r) => ({ exec_id: str(r.exec_id), case: str(r.case), competitor: str(r.competitor), since_ts: num(r.since_ts), session: str(r.session) || null })),
     cost_usd: num(o.cost_usd) ?? 0, cost_partial: o.cost_partial === true, estimate_usd: num(o.estimate_usd),
     competitors: list(o.competitors, (c) => ({ id: str(c.id), name: str(c.name), harness: str(c.harness) || null, effort: str(c.effort) || null, ...('mean_pct' in c ? { mean_pct: num(c.mean_pct) } : {}) })),
-    cases: count(o.cases), env: str(o.env), error: textOrJson(o.error),
+    cases: count(o.cases), error: textOrJson(o.error),
     paused: list(o.paused, (p) => ({ competitor: str(p.competitor), reason: str(p.reason), since_ts: num(p.since_ts) })).filter((p) => p.competitor),
     dropped: strs(o.dropped), capped: o.capped === true,
     ...('verdict' in o ? { verdict: verdict(o.verdict) } : {}),
@@ -165,12 +164,12 @@ export function parseBenchRunDetail(raw: unknown): BenchRunDetail {
   } : null;
   return {
     summary: summary(obj(o.summary)),
-    verdict: { all: verdict(verdicts.all), front: verdict(verdicts.front), back: verdict(verdicts.back) },
+    verdict: { all: verdict(verdicts.all) },
     execs: list(o.execs, (e) => ({
       exec_id: str(e.exec_id), case: str(e.case), competitor: str(e.competitor), state: oneOf(e.state, EXEC_STATES, 'unknown'),
-      pct: num(e.pct), ok: num(e.ok), total: num(e.total), regressions: count(e.regressions), cost_usd: num(e.cost_usd), agent_s: num(e.agent_s),
+      pct: num(e.pct), cost_usd: num(e.cost_usd), agent_s: num(e.agent_s),
     })),
-    cases: list(o.cases, (c) => ({ case: str(c.case), title: str(c.title), repo: str(c.repo), category: str(c.category) || null })),
+    cases: list(o.cases, (c) => ({ case: str(c.case), title: str(c.title), category: str(c.category) || null })),
     suspect: list(obj(o.report).suspect_tests, (s) => ({ case: str(s.case), tests: strs(s.tests) })).filter((s) => s.case && s.tests.length).map((s) => s.case),
     holdout,
   };
@@ -183,7 +182,7 @@ export function parseBenchSuiteCases(raw: unknown): BenchSuiteCases {
     suite: { path: str(suite.path), name: str(suite.name) },
     run_id: str(obj(o.run).run_id) || null,
     review: list(o.review, (r) => ({
-      case: str(r.case), test: str(r.test), title: str(r.title), repo: str(r.repo), category: str(r.category) || null, failed_by: strs(r.failed_by),
+      case: str(r.case), test: str(r.test), title: str(r.title), category: str(r.category) || null, failed_by: strs(r.failed_by),
     })).filter((r) => r.case && r.test),
   };
 }
@@ -367,7 +366,7 @@ export function benchCompetitorIds(detail: BenchRunDetail): string[] {
 }
 
 /** As repetições de um agente numa tarefa numa célula só, como o relatório do servidor: a nota é a média das que têm
- * nota, as regressões a maior, o custo a soma e o tempo a média. Uma execução só fica como veio. */
+ * nota, o custo a soma e o tempo a média. Uma execução só fica como veio. */
 export function benchMergedExec(detail: BenchRunDetail, kase: string, competitor: string): BenchExec | null {
   const runs = detail.execs.filter((e) => e.case === kase && e.competitor === competitor);
   if (runs.length <= 1) return runs[0] ?? null;
@@ -375,8 +374,7 @@ export function benchMergedExec(detail: BenchRunDetail, kase: string, competitor
   const costs = runs.flatMap((e) => (e.cost_usd === null ? [] : [e.cost_usd]));
   return {
     ...(withGrade[0] ?? runs[0]),
-    pct: meanTenths(withGrade.map((e) => graded(e)!)), ok: null, total: null,
-    regressions: withGrade.reduce((worst, e) => Math.max(worst, e.regressions), 0),
+    pct: meanTenths(withGrade.map((e) => graded(e)!)),
     cost_usd: costs.length ? costs.reduce((s, c) => s + c, 0) : null,
     agent_s: mean(withGrade.flatMap((e) => (e.agent_s === null ? [] : [e.agent_s]))),
   };
@@ -407,7 +405,7 @@ export interface BenchCaseGroups { differ: BenchCaseRow[]; same: BenchCaseRow[];
  *  e outro caiu conta como diferente; a que um agente nem chegou a fazer não entra na conta por ele. */
 export function benchCaseGroups(detail: BenchRunDetail, ids: string[]): BenchCaseGroups {
   const cases = [...detail.cases];
-  for (const e of detail.execs) if (!cases.some((c) => c.case === e.case)) cases.push({ case: e.case, title: '', repo: '', category: null });
+  for (const e of detail.execs) if (!cases.some((c) => c.case === e.case)) cases.push({ case: e.case, title: '', category: null });
   const groups: BenchCaseGroups = { differ: [], same: [], none: [] };
   // Dentro das diferentes, primeiro as que têm nota de todos.
   const dropped: BenchCaseRow[] = [];

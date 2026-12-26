@@ -646,8 +646,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const [caret, setCaret] = useState<{ start: number; end: number } | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const autoAlvoRef = useRef<number>(0);
-  const autoTextoRef = useRef<string>('');
 
   const limparUndo = useCallback(() => {
     setUndo(null);
@@ -663,7 +661,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       autoTimerRef.current = null;
     }
     if (mountedRef.current) setAutoN(null);
-    autoAlvoRef.current = 0;
   }, []);
 
   useEffect(() => {
@@ -708,7 +705,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       setText(draft);
       setSelection({ start: draft.length, end: draft.length });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft]);
   // Adota por identidade (o mesmo texto devolvido duas vezes entra as duas); o ref segura a
   // remontagem dupla do StrictMode antes de o pai limpar.
@@ -722,7 +718,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     setText(next);
     setSelection({ start: returned.text.length, end: returned.text.length });
     onReturnedAdopted?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [returned]);
   // Repetir um envio recusado com anexo já enviado gera o mesmo texto: o snapshot não bloqueia.
   const submissionBlocksSend = !!submission
@@ -1002,8 +997,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       cancelarAuto();
       const generation = activityGenerationRef.current;
       const revision = draftRef.current?.revision;
-      autoTextoRef.current = textoParaEnviar;
-      autoAlvoRef.current = Date.now() + 3000;
+      const deadline = Date.now() + 3000;
       setAutoN(3);
       autoTimerRef.current = setInterval(() => {
         if (!mountedRef.current || !activeRef.current || generation !== activityGenerationRef.current
@@ -1011,10 +1005,10 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
           cancelarAuto();
           return;
         }
-        const rest = autoAlvoRef.current - Date.now();
+        const rest = deadline - Date.now();
         if (rest <= 0) {
           cancelarAuto();
-          const typed = autoTextoRef.current.trim();
+          const typed = textoParaEnviar.trim();
           // Mesmo caminho do botão Enviar: as citações da bandeja vão na frente e saem dela só se
           // o envio der certo. Comando de barra não leva citação.
           const sentRefs = refsForMessage(contextRefsSnapshot(refsKey), typed);
@@ -2135,7 +2129,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         open={attachMenuOpen}
         onClose={() => setAttachMenuOpen(false)}
         onPick={handlePicked}
-        multiple
         onError={setError}
         onPaste={() => { void handleClipboardPaste(); }}
         onSessionAttachments={() => router.push(`/s/${origin.serverId}/${origin.name}/attachments` as never)}

@@ -28,7 +28,7 @@ fn transfer_rows_not_classified() {
     orq.state = "working".into();
     let facts = ListFacts { overrides: vec![troca, fim], frozen: HashSet::from(["troca".into()]), orq: vec![orq],
         owners: HashMap::from([("a".into(), "ana".into())]), unknown: false, ..Default::default() };
-    let (work, aside) = facts::apply(vec![row("troca", "codex"), row("a", "claude"), row("fim", "codex")], &facts, true);
+    let (work, aside) = facts::apply(vec![row("troca", "codex"), row("a", "claude"), row("fim", "codex")], &facts);
     let names = |v: &[SessionRow]| v.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
     // Só as linhas fora de troca e de orquestração vão à classificação e à decoração.
     assert_eq!(names(&work), ["a", "fim"]);
@@ -44,6 +44,6 @@ fn transfer_rows_not_classified() {
 fn terminal_actor_state_does_not_replace_codex() {
     let st: facts::RowState = serde_json::from_value(state("working")).unwrap();
     let facts = known(Arc::new(HashMap::from([("cx".into(), st)])));
-    let (work, _) = facts::apply(vec![row("cx", "codex")], &facts, true);
+    let (work, _) = facts::apply(vec![row("cx", "codex")], &facts);
     assert_eq!((work[0].status_line.as_deref(), work[0].last_activity), (None, None));
 }

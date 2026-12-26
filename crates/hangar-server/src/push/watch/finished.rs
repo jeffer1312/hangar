@@ -189,7 +189,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use serde_json::json;
-    struct Fake { provider: String, extra: Value, scenario: String, reads:Mutex<usize>, failed_read:usize, failures:Mutex<Vec<String>>, rechecks:usize, advance_marker:bool, series: Mutex<std::collections::BTreeMap<String,f64>>, sleeps: Mutex<Vec<f64>>, notices: Mutex<Vec<Value>> }
+    struct Fake { provider: String, extra: Value, scenario: String, reads:Mutex<usize>, series: Mutex<std::collections::BTreeMap<String,f64>>, sleeps: Mutex<Vec<f64>>, notices: Mutex<Vec<Value>> }
     impl Sources for Fake {
         fn question(&self, _: &SessionRow) -> Option<String> { None }
         fn pane<'a>(&'a self, _: &'a SessionRow) -> BoxFuture<'a,Result<crate::terminal_state::PaneAnalysis,&'static str>> { Box::pin(async { unreachable!() }) }
@@ -199,24 +199,22 @@ mod tests {
     impl FinishSources for Fake {
         fn marker(&self, _: &str) -> Option<(String,f64)> {
             if self.scenario=="subagent_woke" && self.sleeps.lock().unwrap().len()>1 { return Some(("working".into(),1120.0)); }
-            Some((if self.scenario=="working" {"working"} else {"idle"}.into(), if self.scenario=="short" {1010.0} else if self.scenario=="new_idle" {1101.0} else {1100.0 + if self.advance_marker {self.sleeps.lock().unwrap().iter().filter(|duration|**duration==5.0).count() as f64} else {0.0}}))
+            Some(("idle".into(), if self.scenario=="short" {1010.0} else {1100.0}))
         }
         fn same_series(&self, sid: &str, started:f64) -> bool {self.series.lock().unwrap().get(sid)==Some(&started)}
         fn consume(&self,sid:&str,started:f64)->bool {let mut series=self.series.lock().unwrap();if series.get(sid)!=Some(&started){return false;}series.remove(sid);true}
         fn row<'a>(&'a self,_:&'a str)->BoxFuture<'a,Result<Option<SessionRow>,String>> {Box::pin(async move {
             let read={let mut reads=self.reads.lock().unwrap();*reads+=1;*reads};
-            if read==self.failed_read {return Err("push_list_unavailable".into());}
-            if self.scenario=="new_series_during_list" {self.series.lock().unwrap().insert("sid".into(),999.0);}
-            if self.scenario=="gone_before_send"&&read>1 || self.scenario=="appeared_before_send"&&read==1 {return Ok(None);}
+            if self.scenario=="appeared_before_send"&&read==1 {return Ok(None);}
             let mut row = json!({"name":"session","provider":self.provider,"jsonl":"fixture.jsonl"});
             if let (Some(row), Some(extra)) = (row.as_object_mut(), self.extra.as_object()) { row.extend(extra.clone()); }
             if self.scenario=="subagent_fell" && read>2 {row["subagents_running"]=json!(0);}
             Ok(Some(serde_json::from_value(row).unwrap()))
         })}
-        fn kimi_working(&self,_:&SessionRow)->bool {self.sleeps.lock().unwrap().iter().filter(|duration|**duration==5.0).count()<self.rechecks}
-        fn settings(&self)->Result<(Value,Value),String> {Ok((json!(self.scenario!="disabled"),json!(45)))}
+        fn kimi_working(&self,_:&SessionRow)->bool {false}
+        fn settings(&self)->Result<(Value,Value),String> {Ok((json!(true),json!(45)))}
         fn notify_finished(&self,name:&str,_started:f64){self.notices.lock().unwrap().push(json!([name]));}
-        fn failure(&self,_:&str,code:&str){self.failures.lock().unwrap().push(code.into());}
+        fn failure(&self,_:&str,_:&str){}
     }
     #[tokio::test]
     async fn guest_push_watch_finished_discovers_terminal_after_settle() {
@@ -232,7 +230,7 @@ mod tests {
                 ("USERPROFILE".into(), home.path().to_string_lossy().into_owned()),
             ].into());
             let state = std::sync::Arc::new(state);
-            let source = std::sync::Arc::new(Fake {provider:provider.into(),extra:json!({}),scenario:"appeared_before_send".into(),reads:Mutex::default(),failed_read:0,failures:Mutex::default(),rechecks:0,advance_marker:false,series:Mutex::new([("sid".into(),1000.0)].into()),sleeps:Mutex::default(),notices:Mutex::default()});
+            let source = std::sync::Arc::new(Fake {provider:provider.into(),extra:json!({}),scenario:"appeared_before_send".into(),reads:Mutex::default(),series:Mutex::new([("sid".into(),1000.0)].into()),sleeps:Mutex::default(),notices:Mutex::default()});
             let watch = std::sync::Arc::new(super::super::Watch {
                 finish_source: Some(source.clone()), sender: super::super::Sender::new(state.clone(), Default::default()),
                 config: crate::config_sync::runtime::RuntimeConfig::from_state(&state).unwrap(),
@@ -249,7 +247,7 @@ mod tests {
     }
 
     fn fake(provider: &str, extra: Value, scenario: &str) -> std::sync::Arc<Fake> {
-        std::sync::Arc::new(Fake {provider:provider.into(),extra,scenario:scenario.into(),reads:Mutex::default(),failed_read:0,failures:Mutex::default(),rechecks:0,advance_marker:false,series:Mutex::new([("sid".into(),1000.0)].into()),sleeps:Mutex::default(),notices:Mutex::default()})
+        std::sync::Arc::new(Fake {provider:provider.into(),extra,scenario:scenario.into(),reads:Mutex::default(),series:Mutex::new([("sid".into(),1000.0)].into()),sleeps:Mutex::default(),notices:Mutex::default()})
     }
 
     fn watch_with(source: std::sync::Arc<Fake>, home: &std::path::Path) -> std::sync::Arc<super::super::Watch> {

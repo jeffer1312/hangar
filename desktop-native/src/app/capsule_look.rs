@@ -318,12 +318,6 @@ pub(super) fn collect_reasoning_with_live(events: &[ChatEvent], parts: &[Tool], 
     chunks.join("\n\n")
 }
 
-/// Junta todos os pensamentos não vazios do grupo para o botão "Copiar raciocínio".
-#[cfg(test)]
-pub(super) fn collect_reasoning_text(events: &[ChatEvent], parts: &[Tool]) -> String {
-    collect_reasoning_with_live(events, parts, None)
-}
-
 /// Se o bloco (ou um pensamento dentro dele) nasce aberto ou fechado, combinando a preferência `thinking_collapsed`
 /// com o clique da pessoa.
 pub(super) fn capsule_is_open(toggled: bool) -> bool {
@@ -1030,7 +1024,7 @@ impl Hangar {
 mod tests {
     use super::{
         CapsuleFilter, default_capsule_filter,
-        ChatEvent, Tool, action_kind, action_runs, run_label, capsule_headline, capsule_meta_items, collect_reasoning_text,
+        ChatEvent, Tool, action_kind, action_runs, run_label, capsule_headline, capsule_meta_items, collect_reasoning_with_live,
         format_step_offset, live_preview, split_thought_headline, summarize_capsule,
     };
     use serde_json::json;
@@ -1190,7 +1184,7 @@ mod tests {
             Tool { call: 2, result: None },
             Tool { call: 3, result: None },
         ];
-        assert_eq!(collect_reasoning_text(&events, &parts), "First thought\n\nSecond thought");
+        assert_eq!(collect_reasoning_with_live(&events, &parts, None), "First thought\n\nSecond thought");
     }
 
     #[test]

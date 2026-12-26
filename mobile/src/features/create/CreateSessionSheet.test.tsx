@@ -103,7 +103,6 @@ vi.mock('../ditado/EstiloPill', () => ({
   DictationStyleMenu: ({ open }: { open: boolean }) => open ? createElement('div', { role: 'dialog', 'aria-label': 'ditado_estilo_titulo' }) : null,
   useDictationStyleLabel: () => 'estilo',
 }));
-vi.mock('../usage/HomeUsageCard', async (original) => ({ ...await original<object>(), HomeUsageCard: () => createElement('div', { 'data-home-usage': true }) }));
 vi.mock('../../ui/AttachSheet', () => ({ AttachSheet: ({ open, onPick, onClose }: { open: boolean; onPick: (attachment: unknown) => void; onClose: () => void }) => open ? createElement('div', null,
   createElement('button', { 'aria-label': 'pick-fixture', onClick: () => { onPick({ uri: 'file:///fixture.png', name: 'fixture.png', mime: 'image/png', kind: 'image' }); onClose(); } }),
   createElement('button', { 'aria-label': 'pick-second', onClick: () => { onPick({ uri: 'file:///second.zip', name: 'second.zip', mime: 'application/zip', kind: 'file' }); onClose(); } }),
@@ -1320,7 +1319,7 @@ describe('CreateSessionSheet Codex', () => {
     expect(container.textContent).toContain('native_network_error');
   });
 
-  it('home mantém campo, anexo e destino montados entre lista e criação, sem o cartão de uso', async () => {
+  it('home mantém campo, anexo e destino montados entre lista e criação', async () => {
     const container = document.createElement('div');
     const root = createRoot(container);
     let focusRequest = 0;
@@ -1335,10 +1334,7 @@ describe('CreateSessionSheet Codex', () => {
     focusRequest++;
     await show('newConversation');
     expect(focus).toHaveBeenCalledTimes(1);
-    // O uso saiu da tela inicial: fica no ícone de custos do cabeçalho.
-    expect(container.querySelector('[data-home-usage]')).toBeNull();
     await act(async () => type(container, 'kept-draft'));
-    expect(container.querySelector('[data-home-usage]')).toBeNull();
     await act(async () => button(container, 'composer_adicionar_ao_chat')!.click());
     await act(async () => button(container, 'pick-fixture')!.click());
     expect(container.textContent).toContain('fixture.png');

@@ -35,7 +35,6 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
     setFeito(null);
     return () => { epoca.current += 1; };
     // A lista de sessões muda a cada atualização: só abrir (ou trocar de sessão/máquina) zera o formulário.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [!!target, target?.server.id, target?.name]);
 
   const vivas = (target?.sessions ?? []).filter((s) => s.state !== 'dead' && !s.outside);

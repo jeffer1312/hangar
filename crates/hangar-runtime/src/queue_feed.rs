@@ -8,14 +8,10 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
-#[cfg(test)]
-use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::Notify;
 
 use crate::queue_confirm::{self, ConfirmGate, DrainResult, FeedTarget, GateClock, WaitOutcome};
 use crate::runtime::gateway::RuntimeRegistry;
-#[cfg(test)]
-use crate::side::Out;
 use crate::side::{Binding, Hub};
 use crate::tail::Watchers;
 use crate::transcript::history::{entry_event, from_current_session, is_local_output, transcript_start_ts};
@@ -121,17 +117,6 @@ pub(crate) struct QueueFrame {
 /// Relógio de parede em segundos, o `time.time()` do Python.
 pub fn wall_now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
-}
-
-/// Quadro do leitor do transcript que pede a confirmação da fila do Codex: `user_msg` desta geração,
-/// ou atraso no canal (pode ter perdido um).
-#[cfg(test)]
-pub(crate) fn confirm_signal(out: &Result<Out, RecvError>, generation: u64) -> bool {
-    match out {
-        Ok(Out::Tail(g, frame)) => *g == generation && queue_confirm::user_msg_text(frame).is_some(),
-        Err(RecvError::Lagged(_)) => true,
-        _ => false,
-    }
 }
 
 /// Batimento: relê mesmo sem aviso do observador da pasta (aviso perdido, observador que não armou).
@@ -505,21 +490,6 @@ mod tests {
         }
     }
 
-    /// Codex sem terminal: cada `user_msg` que o leitor do transcript desta geração manda pede a
-    /// confirmação da fila; resposta, geração anterior ou outro evento não.
-    #[test]
-    fn codex_confirms_on_a_user_message_of_its_own_generation() {
-        use crate::side::Out;
-        use crate::tail::sse_frame;
-        let user = sse_frame("message", r#"{"kind":"user_msg","id":"u1","text":"oi"}"#, Some("k:10"));
-        let answer = sse_frame("message", r#"{"kind":"assistant_msg","id":"a1","text":"user_msg"}"#, Some("k:20"));
-        assert!(confirm_signal(&Ok(Out::Tail(3, user.clone())), 3));
-        assert!(!confirm_signal(&Ok(Out::Tail(2, user.clone())), 3));
-        assert!(!confirm_signal(&Ok(Out::Tail(3, answer)), 3));
-        assert!(!confirm_signal(&Ok(Out::Side(user)), 3));
-        assert!(confirm_signal(&Err(tokio::sync::broadcast::error::RecvError::Lagged(4)), 3));
-    }
-
     /// Transcript que ainda não nasceu é espera calada; pasta da conversa sumida (conta trocada) é erro
     /// para o diário; a primeira linha com relógio vira o corte.
     #[test]
@@ -749,14 +719,23 @@ mod tests {
 
     #[test]
     fn drain_tail_signals_confirm_trigger_for_user_msg_of_current_generation() {
-        let (tx, rx) = tokio::sync::broadcast::channel(8);
-        let mut tail = Some(rx);
-        let mut gate = ConfirmGate::default();
-        let frame = b"event: message\r\ndata: {\"kind\":\"user_msg\",\"id\":\"u1\",\"text\":\"oi\"}\r\n\r\n".to_vec();
-        tx.send(Out::Tail(3, frame.into())).unwrap();
-        match queue_confirm::drain_tail(&mut tail, 3, &mut gate, Duration::from_millis(50)) {
-            DrainResult::Ok { confirm_trigger, .. } => assert!(confirm_trigger),
-            DrainResult::Closed => panic!("canal não deveria estar fechado"),
-        }
+        use crate::{side::Out, tail::sse_frame};
+        // Quadro do leitor do transcript que pede a confirmação da fila do Codex: `user_msg` desta geração, ou atraso
+        // no canal (pode ter perdido um).
+        let trigger = |capacity: usize, frames: Vec<Out>| {
+            let (tx, rx) = tokio::sync::broadcast::channel(capacity);
+            for frame in frames { assert!(tx.send(frame).is_ok()); }
+            match queue_confirm::drain_tail(&mut Some(rx), 3, &mut ConfirmGate::default(), Duration::from_millis(50)) {
+                DrainResult::Ok { confirm_trigger, .. } => confirm_trigger,
+                DrainResult::Closed => panic!("canal não deveria estar fechado"),
+            }
+        };
+        let user = sse_frame("message", r#"{"kind":"user_msg","id":"u1","text":"oi"}"#, Some("k:10"));
+        let answer = sse_frame("message", r#"{"kind":"assistant_msg","id":"a1","text":"user_msg"}"#, Some("k:20"));
+        assert!(trigger(8, vec![Out::Tail(3, user.clone())]));
+        assert!(!trigger(8, vec![Out::Tail(2, user.clone())]));
+        assert!(!trigger(8, vec![Out::Tail(3, answer.clone())]));
+        assert!(!trigger(8, vec![Out::Side(user)]));
+        assert!(trigger(1, vec![Out::Tail(3, answer.clone()), Out::Tail(3, answer)]), "atraso no canal");
     }
 }

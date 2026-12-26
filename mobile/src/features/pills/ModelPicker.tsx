@@ -27,7 +27,7 @@ export interface PickerTab { id: string; blocked?: string | null }
 export function pickerRow(agent: string, item: PillMenuItem): PickerRow {
   const id = modelItemKey(item);
   const group = item.provider ?? (agent === 'pi' || agent === 'omp' || agent === 'kimi' ? id.slice(0, Math.max(0, id.indexOf('/'))) || undefined : undefined);
-  return { agent, id, label: item.label, hint: item.hint === id ? undefined : item.hint, group, free: item.free, offer: item.offer, selected: !!item.selected, disabled: !!item.unavailable };
+  return { agent, id, label: item.label, hint: item.hint === id ? undefined : item.hint, group, free: item.free, offer: item.offer, selected: !!item.selected };
 }
 
 const tabName = (id: string) => id === PICKER_FAVORITES ? m.native_picker_favorites()

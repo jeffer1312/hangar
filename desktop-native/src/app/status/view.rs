@@ -75,16 +75,14 @@ fn legend_item(color: Hsla, round: bool, label: String, extra: Option<String>) -
         .children(extra.map(|extra| div().text_color(theme::faint()).child(extra)))
 }
 
-/// Barra dividida: alta com o valor dentro do pedaço largo, ou fina.
-fn seg_bar(id: &str, segs: &[Seg], tall: bool) -> Div {
+/// Barra dividida, fina.
+fn seg_bar(id: &str, segs: &[Seg]) -> Div {
     let total: f32 = segs.iter().map(|s| s.weight).sum();
-    div().flex().gap(px(2.)).h(px(if tall { 28. } else { 8. })).rounded(px(if tall { 6. } else { 4. })).overflow_hidden()
+    div().flex().gap(px(2.)).h(px(8.)).rounded(px(4.)).overflow_hidden()
         .when(total <= 0., |el| el.bg(theme::border()))
         .children(segs.iter().enumerate().filter(|(_, s)| s.weight > 0. && total > 0.).map(|(i, s)| {
             let piece = div().id(SharedString::from(format!("{id}-{i}"))).h_full().min_w(px(3.)).flex_basis(px(0.)).flex_grow(s.weight / total)
-                .bg(series(s.slot)).flex().items_center().overflow_hidden()
-                .when(tall, |el| el.pl(px(7.)).children(s.inside.clone().map(|text| div().whitespace_nowrap().text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD).text_color(theme::on_press()).child(text))));
+                .bg(series(s.slot)).flex().items_center().overflow_hidden();
             tip(piece, s.tip.clone())
         }))
 }
@@ -935,7 +933,7 @@ fn status_host(h: &Host, flash: bool) -> Div {
         .child(div().w(px(104.)).flex_shrink_0().text_right().whitespace_nowrap().child(m.figure.clone())), m.tip.clone()));
     card(flash).child(card_head(tr("status_host_title"), Some(h.hint.clone()))).children(meters)
         .child(div().mt(px(10.)).text_size(px(12.)).text_color(theme::muted()).child(tr("status_disk_usage")))
-        .child(div().mt(px(6.)).child(seg_bar("status-disk", &h.disk, false)))
+        .child(div().mt(px(6.)).child(seg_bar("status-disk", &h.disk)))
         .child(legend().mt(px(8.)).children(h.disk.iter().map(|seg| legend_item(series(seg.slot), false, seg.label.clone(), seg.count.clone()))))
 }
 

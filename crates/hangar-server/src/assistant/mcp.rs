@@ -761,7 +761,7 @@ impl Handler {
                 };
                 // Sem isso a rodada que não posta termina "Nada novo." escondendo o áudio que não ouviu.
                 super::media::note_read(&st.assistant, &round.id, &file, reply.as_ref().map(|_| ()));
-                reply.map(|(_, result)| result).map_err(|error| {
+                reply.map_err(|error| {
                     match &error {
                         MediaError::Refused { code, io, .. } => {
                             tracing::warn!(code = "assistant_media_refused", round = %round.id, reason = %code, kind = io.map(tracing::field::debug),
@@ -1523,7 +1523,7 @@ impl Handler {
         if reply.is_ok() {
             st.assistant.media_read(&round.id, &config.id, file_id);
         }
-        reply.map(|(_, result)| result).map_err(|error| {
+        reply.map_err(|error| {
             let code = error.code();
             tracing::warn!(code = "assistant_media_refused", round = %round.id, reason = %code, integration = %config.id, "o anexo do Slack não abriu");
             if super::media::unread(code) {

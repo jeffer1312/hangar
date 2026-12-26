@@ -121,29 +121,6 @@ fn terminal_thinking_fold(key: String, summary: String,
         .on_click(on_click).into_any_element()
 }
 
-/// Raciocínio chegando na pele Terminal: "brain Pensando" com o brilho do T3 e, embaixo, o texto alinhado ao rótulo.
-fn terminal_live_thinking(view: &Entity<TextViewState>, focus: Option<AnyElement>, cx: &App) -> Div {
-    div().flex().flex_col().gap(px(4.))
-        .child(div().flex().pl(px(INDENT - 8.)).child(chrome::thinking_label_row(tr("thinking_live").into(), focus)))
-        .child(div().pl(px(INDENT - 8. + chrome::THINKING_ICON + chrome::THINKING_GAP)).text_color(theme::muted())
-            .child(thinking_markdown(view, cx)))
-}
-
-pub(super) fn live_thinking_content(
-    look: appearance::ToolLook,
-    view: &Entity<TextViewState>,
-    focus: Option<AnyElement>,
-    cx: &App,
-) -> AnyElement {
-    if look == appearance::ToolLook::Terminal { return terminal_live_thinking(view, focus, cx).into_any_element(); }
-    div().flex().flex_col().gap_1().px_3().py_2()
-        .child(div().flex().items_center().gap(px(6.)).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent())
-            .child(chrome::small_icon(IconName::Brain, 14., theme::accent()))
-            .child(tr("thinking_live")))
-        .child(chat_text(view, cx).text_sm().text_color(theme::muted()))
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod interaction_tests;
 

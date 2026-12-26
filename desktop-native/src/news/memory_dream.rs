@@ -45,13 +45,13 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let (running, done) = (phase == Phase::Running, phase == Phase::Done);
     // Depois do sonho as conversas novas zeram: elas contam a partir da última rodada.
     let facts = dream::facts(MACHINES.into(), if done { 0 } else { NEW_SESSIONS }, done.then(|| (tr("since_now"), COST_USD)));
-    let picker = dream::mode_picker(ID, "key", false, None::<fn(&'static str, &mut Window, &mut App)>, cx);
+    let picker = dream::mode_picker(ID, "key", cx);
     let run = dream::run_button(SharedString::from(format!("dream-run-{ID}")), false).outline().disabled(running).tab_stop(false);
     let row = dream::row_frame(ID)
-        .child(dream::row_head(PROJECT.into(), true, facts, dream::project_switch(ID, PROJECT, true, false).tab_stop(false)))
-        .child(dream::row_bar(picker, None, run, done.then(|| dream::changes_button(ID).tab_stop(false)),
-            done.then(|| dream::undo_button(ID, false).tab_stop(false))));
-    let head = dream::projects_head(dream::refresh_button(false).tab_stop(false),
+        .child(dream::row_head(PROJECT.into(), facts, dream::project_switch(ID, PROJECT, true).tab_stop(false)))
+        .child(dream::row_bar(picker, run, done.then(|| dream::changes_button(ID).tab_stop(false)),
+            done.then(|| dream::undo_button(ID).tab_stop(false))));
+    let head = dream::projects_head(dream::refresh_button().tab_stop(false),
         Some(dream::run_button("news-dream-run-all", running).primary().disabled(running).tab_stop(false)));
     // A lista abre num diálogo na página; aqui fica embaixo da linha, com a altura já reservada.
     let changes = div().flex().flex_col().gap(px(4.)).opacity(if done { 1. } else { 0. })

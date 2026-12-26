@@ -5,13 +5,10 @@ use crate::{
 };
 use chrono::NaiveTime;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub(super) async fn delivery_lock() -> tokio::sync::MutexGuard<'static, ()> {
     LOCK.lock().await
-}
-pub fn dir(claude: &Path) -> PathBuf {
-    claude.join(".hangar-push")
 }
 type Result<T> = std::result::Result<T, &'static str>;
 fn read_json(path: &Path, empty: Value) -> Result<Value> {

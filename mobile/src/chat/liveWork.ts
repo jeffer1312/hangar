@@ -1,4 +1,4 @@
-import { reachedAgent, type ChatEvent, type SubagentRun, type ToolFamily } from '@hangar/core';
+import { reachedAgent, type ChatEvent, type ToolFamily } from '@hangar/core';
 import type { OrbActivity } from '../ui/orbFrame';
 
 const TOOL_ACTIVITY: Record<ToolFamily, OrbActivity> = {
@@ -42,11 +42,4 @@ export function turnStart(events: ChatEvent[], seenMs: number | null): number | 
   }
   if (sent === null) return seenMs;
   return seenMs === null ? sent : Math.max(sent, seenMs);
-}
-
-// O subagente ainda roda? Kimi e Pi dizem no arquivo do filho (`finished`); no Claude vale o
-// transcript do pai. null = não dá pra saber (ilegível, ou só o disco o conhece).
-export function subagentRunning(detail: Pick<SubagentRun, 'finished' | 'ilegivel'>, paiRodando: boolean | null): boolean | null {
-  if (detail.ilegivel) return null;
-  return detail.finished !== undefined ? !detail.finished : paiRodando;
 }

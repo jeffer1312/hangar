@@ -259,7 +259,7 @@ pub async fn serve(mut stream: TcpStream, ws_key: &str, key: String, requests: a
         ws::accept_key(ws_key));
     if tokio::io::AsyncWriteExt::write_all(&mut stream, accept.as_bytes()).await.is_ok()
         && let Err(e) = pump(&mut stream, &key, received, &requests).await {
-        eprintln!("[nav] tela remota de {key} caiu: {e}");
+        eprintln!("[nav] tela remota de {key} caiu: {e:?}");
     }
     let _ = requests.send(Request::Unwatch { key, id }).await;
 }

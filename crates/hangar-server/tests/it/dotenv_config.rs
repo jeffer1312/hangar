@@ -11,12 +11,12 @@ fn captured_environment_and_user_file_follow_settings_precedence() {
         "CHANNEL=file\ncp_server_id=${CHANNEL}\n",
     )
     .unwrap();
-    let read = |environment| {
-        hangar_server::machine_peers::config_value_with_environment(
+    let read = |environment: &std::collections::BTreeMap<String, String>| {
+        hangar_server::machine_peers::config_value_with_settings_environment(
             &home,
             Some(&backend),
             "CP_SERVER_ID",
-            environment,
+            &hangar_server::machine_peers::dotenv::SettingsEnvironment::from_pairs(environment.clone()),
         )
     };
     assert_eq!(read(&environment).unwrap().as_deref(), Some("file"));
@@ -45,7 +45,8 @@ proptest::proptest! {
 #[ignore = "auxiliar de ambiente inválido, chamado em processo isolado"]
 fn invalid_environment_helper() {
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
-    let result = hangar_server::machine_peers::config_value(&home, None, "CP_SERVER_ID");
+    let result = hangar_server::machine_peers::config_value_with_settings_environment(
+        &home, None, "CP_SERVER_ID", &hangar_server::machine_peers::dotenv::SettingsEnvironment::capture());
     assert!(
         result.is_err(),
         "a chave relevante fora de UTF-8 deve ser recusada sem distinção de caixa"

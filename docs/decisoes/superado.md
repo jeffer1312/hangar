@@ -302,9 +302,23 @@ sessão pela porta do Connect), com a falha no diário como `grupos.entrega_adia
 adiado contava como entregue em `failed`/`pulados`.
 
 Saiu quando o Rust passou a atender sozinho o texto para sessão sem entrada nele: a entrega adiada
-roda em processo (`groups/bridge.rs`), e as chaves `deliveries`/`hangar_deliveries` deixaram o
+passou a rodar em processo ([também superada](#entrega-de-grupo-adiada-para-depois-da-rota-repassada-pelo-python)), e as chaves `deliveries`/`hangar_deliveries` deixaram o
 contrato interno (protocolo 107). O que vale hoje está em
 [plataforma.md](plataforma.md#o-rust-atende-sozinho-o-que-ainda-repassava-com-trabalho-real-10112026).
+
+## Entrega de grupo adiada para depois da rota repassada pelo Python
+
+Enquanto o Python repassava ao Rust as rotas de grupo da porta do Connect (8768), o recado a uma
+sessão sem entrada no Rust não era digitado dentro do pedido: saía depois da rota, em processo
+(`deliver_deferred`, em `groups/bridge.rs`), na ordem por sessão e com as sessões em paralelo. Pela
+porta do Connect cada sessão tinha 3 s; pela ponte do Python (`group.leave`), o que sobrava de 75 s
+desde o começo do pedido. Quem não recebeu entrava em `failed`/`pulados` (como `servidor::sessão`)
+ou no `warning`, e no diário como `rust.groups_deferred_failed` ou
+`rust.groups_bridge_delivery_failed`. O prazo largava a espera sem cancelar a entrega.
+
+O repasse parou em 16/11/2026, com a saída do Python: as rotas `/api/groups/*` são atendidas direto
+pelo roteador do Rust, e o mecanismo ficou sem chamador até ser apagado. O prazo de 3 s por sessão
+no `deliver` continua, em `groups/fed_notice.rs` (`session_wait`).
 
 ## Configurações do nativo ocupam a largura do painel (27/11/2026)
 

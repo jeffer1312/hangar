@@ -12,7 +12,7 @@ use std::time::Duration;
 use hangar_server::runtime::gateway::RuntimeRegistry;
 use hangar_server::runtime::protocol::{CanoBinding, RuntimeTarget};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[derive(Default)]
 struct Inner {
@@ -39,7 +39,6 @@ impl Sink {
     fn failed(&self, name: &str, error: impl std::fmt::Display) { self.0.lock().unwrap().errors.push(format!("{name}: {error}")); }
     pub fn texts(&self, name: &str) -> Vec<String> { self.read().texts.get(name).cloned().unwrap_or_default() }
     pub fn count(&self, name: &str) -> usize { self.texts(name).len() }
-    pub fn total(&self) -> usize { self.read().texts.values().map(Vec::len).sum() }
     pub fn last(&self, name: &str) -> Option<String> { self.texts(name).pop() }
     /// Todos os recados, `(sessão, texto)`, na ordem de chegada.
     pub fn order(&self) -> Vec<(String, String)> { self.read().order.clone() }
@@ -110,14 +109,13 @@ impl Sink {
     }
 }
 
-/// Registro do runtime com a política falsa que as aberturas pedem e o processo do cano conhecido.
+/// Registro do runtime com o processo do cano conhecido.
 pub async fn registry() -> RuntimeRegistry {
     RuntimeRegistry::new("instance-test".into())
         .with_processes(Arc::new(RecipeProcesses("sid-1")))
 }
 
-/// Cano 42 com o `claude` 43 da conversa dada (`--session-id`). Mora aqui para o módulo servir também
-/// à prova de orquestração (`examples/orq_contract`), que o inclui pelo caminho.
+/// Cano 42 com o `claude` 43 da conversa dada (`--session-id`).
 pub struct RecipeProcesses(pub &'static str);
 impl hangar_server::list::procs::ProcessView for RecipeProcesses {
     fn children(&self,_:Duration)->std::io::Result<Arc<hangar_server::list::procs::ChildrenMap>> {Ok(Arc::new(std::collections::HashMap::from([(42,vec![43])]))) }
@@ -129,32 +127,4 @@ impl hangar_server::list::procs::ProcessView for RecipeProcesses {
         let argv=match pid {42=>vec!["hangar-cano".into()],43=>vec!["claude".into(),"--session-id".into(),self.0.into()],_=>return Err(std::io::ErrorKind::NotFound.into())};
         Ok(hangar_server::list::procs::ProcessRecipe {pid,birth:1000.0,executable:if pid==42 {"/fixture/hangar-cano".into()} else {"/fixture/claude".into()},cwd:std::env::temp_dir(),argv,environ:vec!["HOME=/fixture".into()],cgroup:None})
     }
-}
-
-pub async fn policy() -> std::net::SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else { return };
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stream);
-                loop {
-                    let mut length = 0usize;
-                    loop {
-                        let mut line = String::new();
-                        if reader.read_line(&mut line).await.unwrap_or(0) == 0 { return; }
-                        if line == "\r\n" { break; }
-                        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") { length = value.trim().parse().unwrap(); }
-                    }
-                    let mut body = vec![0; length];
-                    reader.read_exact(&mut body).await.unwrap();
-                    let reply = json!({"ok":true,"data":{}}).to_string();
-                    let response = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{reply}", reply.len());
-                    reader.get_mut().write_all(response.as_bytes()).await.unwrap();
-                }
-            });
-        }
-    });
-    address
 }

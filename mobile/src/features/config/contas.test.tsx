@@ -110,7 +110,6 @@ vi.mock('@hangar/core/src/paraglide/messages', async original => ({
   comum_carregando: () => 'Carregando…',
   maquinas_titulo: () => 'Máquinas',
   maquinas_vazio: () => 'Nenhuma máquina',
-  contas_email_plano: ({ email, max }: { email: string; max: string }) => `${email} · ${max}`,
   contas_nao_conectada: () => 'Não está conectada',
   codex_ui_unknown: () => 'Autenticação indisponível',
   codex_ui_account: () => 'Conta do Codex',

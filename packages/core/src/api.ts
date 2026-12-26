@@ -16,7 +16,6 @@ import {
 import type { ExternalPair } from './externalPairs';
 import type { TagsChange, TagsDoc } from './tags';
 import type { GroupTag, PairLevel, SessionHandoff } from './types';
-import type { CotaContaResumo } from './cotaResumo';
 import type { Shortcut, ProjectShortcut, ProjectShortcuts } from './shortcuts';
 import type { UsoFiltros, UsoReport } from './uso';
 import type { ModelOffer } from './openCodeOffers';
@@ -501,8 +500,6 @@ export function integrationsFetchForServer<T>(s: Server, path: string, init?: Re
   return apiFetchForServer<T>(s, path, init, timeoutMs);
 }
 
-export { recentFailures, type RecentFailure };
-
 /** Teto do texto da pessoa no relatório; acima disso o servidor responde 422. */
 export const DIAG_REPORT_TEXT_MAX = 2000;
 
@@ -849,7 +846,7 @@ export async function getHistoryTailCached(
 }
 
 // Upload/transcrição pra sessão de um servidor específico — o composer COMPLETO do card do
-// board/canvas (mesmos endpoints/headers dos uploadFile/transcribeFile do servidor ativo; aqui
+// board/canvas (mesmos endpoints/headers dos uploadFile/transcribeUploaded do servidor ativo; aqui
 // baseUrl+token vêm do Server dono do card, que pode não ser o ativo).
 export async function uploadFileForServer(
   s: Server,
@@ -987,13 +984,13 @@ export async function transcribeUploadedForServer(
     method: 'POST',
     // Corpo vazio: o `apiFetchRes` poria `application/json` por padrão, e não há JSON nenhum aqui.
     headers: { 'Content-Type': 'application/octet-stream' },
-    signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),   // mesmo teto do transcribeFile (ver o comentário lá)
+    signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
   }, s);
   if (!res.ok) throw Object.assign(new Error(`${res.status}: ${await errorDetail(res)}`), { status: res.status });
   return res.json() as Promise<TranscribeResult>;
 }
 
-// `limpar` monta a MESMA query do transcribeFile (?limpar=1), de propósito: é o mesmo botão de
+// `limpar` monta a MESMA query do transcribeUploaded (?limpar=1), de propósito: é o mesmo botão de
 // microfone, e ditar num card não pode devolver texto pior que ditar no chat. Só o mic manda o
 // flag — áudio anexado (arquivo de até 10min) não paga a limpeza, mesma regra do backend.
 // O `aviso` vem junto porque a limpeza pode desistir e devolver o cru (LLM fora do ar, resposta
@@ -1012,7 +1009,7 @@ export async function transcribeFileForServer(
       'X-Filename': encodeURIComponent(file.name || 'audio.webm'),
     },
     body: file,
-    signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),   // mesmo teto do transcribeFile (ver o comentário lá)
+    signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
   }, s);
   if (!res.ok) throw new Error(`${res.status}: ${await errorDetail(res)}`);
   return res.json() as Promise<TranscribeResult>;
@@ -1141,11 +1138,6 @@ export function listClaudeConfigsForServer(server: Server): Promise<ConfigDirInf
 
 export function getClaudeAccountSuggestion(): Promise<{ path: string }> {
   return apiFetch<{ path: string }>('/api/cotas/sugestao');
-}
-
-/** Cota de cada credencial do servidor ativo (backend/app/cotas.py). Ver `cotaResumo`. */
-export function listarCotasResumo(): Promise<CotaContaResumo[]> {
-  return apiFetch<CotaContaResumo[]>('/api/cotas');
 }
 
 export interface CreateSessionBody {
@@ -2088,12 +2080,6 @@ export function worktreeTitle(w: WorktreeStatus): string {
   const base = w.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || w.path;
   if (worktreeIsAgent(w) && w.branch && !w.branch.startsWith('worktree-agent-')) return w.branch;
   return base;
-}
-
-export function createWorktreeForServer(server: Server, body: {
-  repo: string; branch: string; name: string; new_branch?: boolean; base?: string | null; fetch?: boolean;
-}): Promise<{ path: string }> {
-  return apiFetchForServer(server, '/api/worktrees/create', { method: 'POST', body: JSON.stringify(body) }, FOLDER_ACTION_MS);
 }
 
 /** O lote de mescladas: o que entra na confirmação (com o que cada uma perde) e o que fica de fora
@@ -3709,39 +3695,6 @@ export function uploadFile(
   });
 }
 
-/**
- * Envia os bytes de um áudio para a sessão: o backend salva na pasta de anexos e transcreve num
- * round-trip, devolvendo `{ path, text }`. O ditado do composer não usa mais este caminho (sobe com
- * `uploadFile` e transcreve com `transcribeUploaded`); fica para quem manda áudio sem precisar do
- * caminho antes. `limpar: true` pede `?limpar=1` e devolve também `raw` e `aviso`.
- */
-export async function transcribeFile(
-  name: string,
-  file: File,
-  opts?: OpcoesTranscribe,
-  server?: Server | null,
-): Promise<TranscribeResult> {
-  const base = server ? baseOf(server) : apiEnv().getBaseUrl();
-  const qs = queryTranscribe(opts);
-  const res = await fetch(`${base}/api/sessions/${encodeURIComponent(name)}/transcribe${qs}`, {
-    method: 'POST',
-    headers: {
-      ...fileAuthHeader(server ?? undefined),
-      'Content-Type': file.type || 'application/octet-stream',
-      'X-Filename': encodeURIComponent(file.name || 'audio.webm'),
-    },
-    body: file,
-    // Teto de 5 MINUTOS, não de 2: o backend pode gastar 120s na Whisper MAIS 120s na limpeza do
-    // briefing (narrar._TRAVAS_POR_ESTILO), e o teto antigo de 120s abortava a requisição com o
-    // trabalho ainda em curso — a pessoa perdia o ditado inteiro por causa do relógio do navegador.
-    // Continua havendo teto: sem ele, rede caída deixa o composer preso em "transcrevendo…" pra
-    // sempre. Quem estourar aqui ainda tem o áudio guardado pra tentar de novo (Composer).
-    signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
-  });
-  await ensureOk(res, server);
-  return res.json() as Promise<TranscribeResult>;
-}
-
 /** `transcribeUploadedForServer` pelo servidor da sessão aberta no chat (ou o ativo). */
 export async function transcribeUploaded(
   name: string,
@@ -3764,7 +3717,7 @@ export async function transcribeUploaded(
  * rodou e devolveu o cru em `raw`, então trocar de estilo custa só a limpeza (~1-16s conforme o
  * provedor, contra isso MAIS a transcrição inteira). `session` diz a conversa de destino: no modo
  * `harness` é dela a conta que organiza, e sem ela o servidor volta o cru com aviso.
- * `aviso` não-nulo = a limpeza desistiu e voltou o cru, mesmo contrato do transcribeFile.
+ * `aviso` não-nulo = a limpeza desistiu e voltou o cru, mesmo contrato do transcribeUploaded.
  */
 /** Escolhas de organização que o `/transcribe` recebe na query; o relimpar as aceita no corpo. */
 export type DictationTarget = {
@@ -3784,7 +3737,7 @@ export async function relimparDitado(
     method: 'POST',
     // JSON.stringify omite as chaves undefined: o corpo antigo continua igual sem `target`.
     body: JSON.stringify({ texto, estilo, ...target }),
-    // Mesmo motivo do teto do transcribeFile, sem a parcela da Whisper: o briefing pode gastar 120s
+    // Teto sem a parcela da Whisper: o briefing pode gastar 120s
     // no servidor (narrar._TRAVAS_POR_ESTILO) e abortar antes disso perderia a limpeza já em curso.
     signal: AbortSignal.timeout(180_000),
   });
@@ -4578,10 +4531,6 @@ export interface ResumoDiag {
   ultimas: LinhaDiag[];
 }
 
-export function getDiagResumo(): Promise<ResumoDiag> {
-  return apiFetch('/api/diag');
-}
-
 /** Baixa o diário como arquivo. Sai da máquina só aqui, e por ação de quem usa. */
 /** Sem prazo fixo: o diário inteiro pode ter vários MB e vir devagar pela VPN. `server`: o do seletor; sem ele, o ativo. */
 export async function baixarDiag(server?: Server): Promise<Blob> {
@@ -5282,8 +5231,6 @@ export function revokeAllShares(name: string, server?: Server | null): Promise<{
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/share`, { method: 'DELETE' });
 }
 
-export interface ConnectPreviewState { port: number; host: string; entered: boolean; expires_at: number }
-
 /** Prévia de porta pelo Connect: `url` abre uma vez só. A primeira da máquina reinicia o `frpc` e o Caddy e
  * espera o site abrir de fora; quem pede pelo próprio Connect perde a conexão ali, e por isso tenta mais uma vez. */
 export async function openConnectPreview(server: Server, port: number): Promise<{ url: string }> {
@@ -5296,14 +5243,6 @@ export async function openConnectPreview(server: Server, port: number): Promise<
     await new Promise((resolve) => setTimeout(resolve, 10_000));
     return open();
   }
-}
-
-export function closeConnectPreview(server: Server): Promise<{ ok: boolean }> {
-  return apiFetchForServer(server, '/api/connect/preview', { method: 'DELETE' });
-}
-
-export function connectPreviewState(server: Server): Promise<{ preview: ConnectPreviewState | null }> {
-  return apiFetchForServer(server, '/api/connect/preview');
 }
 
 // Stream da lista de um convite caiu: 410 aqui é o dono ter encerrado, e o gancho do `apiFetchRes`

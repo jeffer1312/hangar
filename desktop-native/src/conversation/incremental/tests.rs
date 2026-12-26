@@ -341,7 +341,6 @@ fn exercise(sequence: Vec<ChatEvent>) {
             events.push(event.clone());
             let delta = state.update(&events, stable, view);
             check(&state, &events, view);
-            assert_eq!(delta.previous_len, old.len());
             assert_eq!(&old[..delta.from], &state.items[..delta.from], "prefixo declarado intacto mudou");
             assert_eq!(&old_content[..delta.from], &row_content(&state.items, &events)[..delta.from], "conteúdo fora da invalidação mudou");
         }

@@ -12,7 +12,7 @@ export function useReviewResource<T>(key: string, load: (signal: AbortSignal, pu
   const [state, setState] = useState<{ key: string; data?: T; loading: boolean; error: string }>({ key, loading: true, error: '' });
   const refresh = useCallback(async () => {
     const expected = scope.current;
-    if (!expected.active || AppState.currentState !== 'active') return undefined;
+    if (!expected.active || AppState.currentState !== 'active') return;
     request.current?.abort();
     const controller = new AbortController(); request.current = controller;
     const attempt = ++seq.current;
@@ -24,10 +24,8 @@ export function useReviewResource<T>(key: string, load: (signal: AbortSignal, pu
         if (current()) setState({ key: expected.key, data: partial, loading: true, error: '' });
       });
       if (current()) setState({ key: expected.key, data, loading: false, error: '' });
-      return current() ? data : undefined;
     } catch (error) {
       if (current()) setState((previous) => ({ ...previous, loading: false, error: error instanceof Error ? error.message : String(error) }));
-      return undefined;
     } finally {
       if (seq.current === attempt) pending.current = false;
     }

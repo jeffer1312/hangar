@@ -1,7 +1,7 @@
 //! Apagar outra máquina da conta também a tira do `peers.json` desta, e a lista dos aparelhos diz qual
 //! credencial foi dada a qual máquina. Serviço falso em porta livre; nada toca o serviço real nem espera relógio.
 use crate::connect_peers::{holds_the_key, linked_as};
-use crate::fake::{Fake, OWNER, client, config, spawn_fake, spawn_state};
+use crate::fake::{OWNER, client, config, spawn_state};
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -53,7 +53,6 @@ struct Machine {
     main: SocketAddr,
     store: Arc<Store>,
     account: Arc<Account>,
-    _python: Arc<Fake>,
     dir: tempfile::TempDir,
 }
 
@@ -82,7 +81,6 @@ async fn machine() -> Machine {
     std::fs::create_dir_all(&settings).unwrap();
     std::fs::write(settings.join("peers.json"), "{}").unwrap();
     std::fs::write(settings.join(".env"), "").unwrap();
-    let (python, _) = spawn_fake().await;
     let mut app = AppState::with_server_id(config("127.0.0.1"), "pc-a".to_owned());
     let root = dir.path().to_str().unwrap();
     app.accounts = AccountService::new(AccountEnvironment::from_pairs([("HOME", root), ("USERPROFILE", root)]));
@@ -90,7 +88,7 @@ async fn machine() -> Machine {
     app.connect_devices = store.clone();
     app.connect_supervisor = Arc::new(Supervisor::new(connect_dir, dir.path().join("logs"), store.clone(), 1));
     let main = spawn_state(app).await;
-    Machine { main, store, account, _python: python, dir }
+    Machine { main, store, account, dir }
 }
 
 /// A entrada que a ligação pela conta grava para `pc-b`, com a chave do identificador dela (`notebook`), não do nome na conta.

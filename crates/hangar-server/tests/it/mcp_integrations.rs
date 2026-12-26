@@ -2,17 +2,16 @@
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Request, State};
+use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use futures_util::future::BoxFuture;
 use hangar_integrations::{
     AuthConfig, IntegrationConfig, IntegrationSecrets, MAX_RESPONSE_BYTES, MemoryKeyStore,
@@ -282,14 +281,9 @@ impl Drop for MockMcpServer {
 struct MockExpiredOAuthState {
     base_url: Arc<String>,
     token_calls: Arc<AtomicUsize>,
-    reject_with_invalid_grant: Arc<AtomicBool>,
 }
 
-async fn mock_oauth_auth_mw(
-    State(state): State<MockExpiredOAuthState>,
-    _req: Request,
-    _next: Next,
-) -> Response {
+async fn mock_oauth_mcp(State(state): State<MockExpiredOAuthState>) -> Response {
     let mut resp = (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     let header_val = format!(
         r#"Bearer resource_metadata="{}/.well-known/oauth-protected-resource""#,
@@ -334,20 +328,16 @@ async fn mock_oauth_token(
     _body: Bytes,
 ) -> Response {
     state.token_calls.fetch_add(1, Ordering::SeqCst);
-    if state.reject_with_invalid_grant.load(Ordering::SeqCst) {
-        (
-            StatusCode::BAD_REQUEST,
-            [(header::CONTENT_TYPE, "application/json")],
-            serde_json::to_vec(&json!({
-                "error": "invalid_grant",
-                "error_description": "refresh revogado"
-            }))
-            .unwrap(),
-        )
-            .into_response()
-    } else {
-        (StatusCode::INTERNAL_SERVER_ERROR, "unexpected").into_response()
-    }
+    (
+        StatusCode::BAD_REQUEST,
+        [(header::CONTENT_TYPE, "application/json")],
+        serde_json::to_vec(&json!({
+            "error": "invalid_grant",
+            "error_description": "refresh revogado"
+        }))
+        .unwrap(),
+    )
+        .into_response()
 }
 
 struct MockExpiredOAuthServer {
@@ -364,25 +354,9 @@ impl MockExpiredOAuthServer {
         let state = MockExpiredOAuthState {
             base_url: Arc::new(format!("http://{addr}")),
             token_calls: token_calls.clone(),
-            reject_with_invalid_grant: Arc::new(AtomicBool::new(true)),
         };
-        let mcp_service = StreamableHttpService::new(
-            || {
-                Ok(MockMcpHandler {
-                    hooks: MockMcpHooks::default(),
-                })
-            },
-            LocalSessionManager::default().into(),
-            StreamableHttpServerConfig::default(),
-        );
-        let protected = Router::new()
-            .nest_service("/mcp", mcp_service)
-            .route_layer(axum::middleware::from_fn_with_state(
-                state.clone(),
-                mock_oauth_auth_mw,
-            ));
         let app = Router::new()
-            .merge(protected)
+            .route("/mcp", any(mock_oauth_mcp))
             .route("/.well-known/oauth-protected-resource", get(mock_oauth_prm))
             .route(
                 "/.well-known/oauth-authorization-server",

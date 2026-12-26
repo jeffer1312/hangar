@@ -42,7 +42,6 @@ export function useLoaded<T>(key: string | null, load: () => Promise<T>): Loaded
     );
     return () => { alive = false; };
     // `load` muda a cada render; quem decide a leitura é a chave.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, tries]);
   const retry = useCallback(() => { if (key) stale(key); setTries((n) => n + 1); }, [key]);
   const known = key ? lastGood<T>(key) : undefined;

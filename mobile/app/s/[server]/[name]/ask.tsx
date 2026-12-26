@@ -83,7 +83,6 @@ export default function AskSheet() {
       mounted.current = false;
       chat.closeAsk();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat]);
 
   // resposta dada pelo terminal, /clear, ou sucesso -> store fecha e folha sai da pilha
