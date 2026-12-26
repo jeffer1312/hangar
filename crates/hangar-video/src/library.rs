@@ -50,7 +50,6 @@ pub(crate) fn candidates(os: Os, explicit: Option<OsString>, exe_dir: Option<&Pa
 /// A libmpv carregada e as funções dela. Nunca é descarregada enquanto um player a usa: cada um guarda o `Arc`.
 pub struct Library {
     pub(crate) api: ffi::Api,
-    path: PathBuf,
     _lib: libloading::Library,
 }
 
@@ -66,9 +65,6 @@ impl Library {
         *shared = Some(lib.clone());
         Ok(lib)
     }
-
-    /// Caminho ou nome por onde ela foi achada, para o diário.
-    pub fn path(&self) -> &Path { &self.path }
 
     fn load(candidates: &[PathBuf]) -> Result<Library, VideoError> {
         let mut tried = Vec::new();
@@ -88,7 +84,7 @@ impl Library {
                 tried.push(format!("{}: client API {}.{}, need 2.x", path.display(), version >> 16, version & 0xffff));
                 continue;
             }
-            return Ok(Library { api, path: path.clone(), _lib: lib });
+            return Ok(Library { api, _lib: lib });
         }
         Err(VideoError::Unavailable(if tried.is_empty() { "no candidate for this system".into() } else { tried.join("; ") }))
     }

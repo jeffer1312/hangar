@@ -2,14 +2,14 @@ use super::*;
 #[test]
 fn op081_rejects_duplicates_and_non_objects() {
     assert_eq!(
-        parse_record("{\"a\":1,\"a\":2}").unwrap_err(),
-        "JSON contém chaves repetidas"
+        io::parse("{\"a\":1,\"a\":2}").unwrap_err(),
+        "Registro JSON inválido"
     );
     assert_eq!(
-        parse_record("[]").unwrap_err(),
+        io::parse("[]").unwrap_err(),
         "Registro deve ser um objeto"
     );
-    assert_eq!(parse_record("{").unwrap_err(), "Registro JSON inválido");
+    assert_eq!(io::parse("{").unwrap_err(), "Registro JSON inválido");
 }
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -324,7 +324,7 @@ async fn contract_case(selected: &str) {
 }
 proptest::proptest! {
  #[test]
- fn arbitrary_json_and_origins_never_panic(s in ".{0,1024}") {let _=parse_record(&s);let _=model::identity(&s);let _=model::spec(&s);}
+ fn arbitrary_json_and_origins_never_panic(s in ".{0,1024}") {let _=io::parse(&s);let _=model::identity(&s);let _=model::spec(&s);}
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use hangar_api::assistant::{AgentMessage, FollowUpEvent, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
-use hangar_assistant::{Dispatcher, Error, Host, HostFuture, MESSAGES_MAX, NewFollowUp, Refused, Store};
+use hangar_assistant::{Dispatcher, Error, Host, HostFuture, MESSAGES_MAX, NewFollowUp, Refused, RoundOutcome, Store};
 use hangar_scheduled_tasks::zone_or_utc;
 use tokio::sync::{Semaphore, mpsc};
 
@@ -47,7 +47,7 @@ impl Host for FakeHost {
                 panic!("host quebrado no meio da rodada");
             }
             self.gate.acquire().await.unwrap().forget();
-            self.store.finish_round(&round.id, RoundStatus::Done, None, Vec::new(), self.now)
+            self.store.finish_round_with(&round.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), self.now)
         })
     }
     fn refuse_messages(&self, messages: Vec<AgentMessage>) {
@@ -85,8 +85,8 @@ async fn no_more_calls(calls: &mut mpsc::UnboundedReceiver<Call>) {
 #[tokio::test(start_paused = true)]
 async fn dispatcher_boot_after_missed_times_runs_one_catchup_since_the_last_round() {
     let mut s = setup(at("2026-12-15T10:00:00-03:00"));
-    let last = s.store.start_round(RoundTrigger::Schedule, None, at("2026-12-14T19:59:00-03:00")).unwrap();
-    s.store.finish_round(&last.id, RoundStatus::Done, None, Vec::new(), at("2026-12-14T20:00:00-03:00")).unwrap();
+    let last = s.store.start_round_from(RoundTrigger::Schedule, None, None, at("2026-12-14T19:59:00-03:00")).unwrap();
+    s.store.finish_round_with(&last.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), at("2026-12-14T20:00:00-03:00")).unwrap();
     s.gate.add_permits(10);
     let (_handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
     tokio::spawn(dispatcher.run());
@@ -147,8 +147,8 @@ async fn dispatcher_runs_nothing_outside_the_beta() {
     let mut s = setup(at("2026-12-15T10:00:00-03:00"));
     s.store.save_settings(Settings { enabled: true, beta: false, ..Settings::default() }, at("2026-12-15T10:00:00-03:00")).unwrap();
     // Uma rodada perdida e um pedido do dono: ligado, os dois rodariam.
-    let last = s.store.start_round(RoundTrigger::Schedule, None, at("2026-12-14T19:59:00-03:00")).unwrap();
-    s.store.finish_round(&last.id, RoundStatus::Done, None, Vec::new(), at("2026-12-14T20:00:00-03:00")).unwrap();
+    let last = s.store.start_round_from(RoundTrigger::Schedule, None, None, at("2026-12-14T19:59:00-03:00")).unwrap();
+    s.store.finish_round_with(&last.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), at("2026-12-14T20:00:00-03:00")).unwrap();
     s.gate.add_permits(10);
     let (handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
     tokio::spawn(dispatcher.run());
@@ -161,10 +161,10 @@ async fn dispatcher_runs_nothing_outside_the_beta() {
 #[tokio::test(start_paused = true)]
 async fn dispatcher_owner_round_does_not_shrink_the_next_scheduled_window() {
     let mut s = setup(at("2026-12-15T11:00:20-03:00"));
-    let scheduled = s.store.start_round(RoundTrigger::Schedule, None, at("2026-12-15T08:00:00-03:00")).unwrap();
-    s.store.finish_round(&scheduled.id, RoundStatus::Done, None, Vec::new(), at("2026-12-15T08:05:00-03:00")).unwrap();
-    let owner = s.store.start_round(RoundTrigger::Owner, None, at("2026-12-15T10:00:00-03:00")).unwrap();
-    s.store.finish_round(&owner.id, RoundStatus::Done, None, Vec::new(), at("2026-12-15T10:01:00-03:00")).unwrap();
+    let scheduled = s.store.start_round_from(RoundTrigger::Schedule, None, None, at("2026-12-15T08:00:00-03:00")).unwrap();
+    s.store.finish_round_with(&scheduled.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), at("2026-12-15T08:05:00-03:00")).unwrap();
+    let owner = s.store.start_round_from(RoundTrigger::Owner, None, None, at("2026-12-15T10:00:00-03:00")).unwrap();
+    s.store.finish_round_with(&owner.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), at("2026-12-15T10:01:00-03:00")).unwrap();
     s.gate.add_permits(10);
     let (_handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
     tokio::spawn(dispatcher.run());
@@ -366,8 +366,8 @@ async fn dispatcher_third_party_messages_run_in_a_round_of_their_own() {
 #[tokio::test(start_paused = true)]
 async fn dispatcher_scheduled_round_leaves_third_party_messages_for_their_own_round() {
     let mut s = setup(at("2026-12-15T11:00:20-03:00"));
-    let scheduled = s.store.start_round(RoundTrigger::Schedule, None, at("2026-12-15T08:00:00-03:00")).unwrap();
-    s.store.finish_round(&scheduled.id, RoundStatus::Done, None, Vec::new(), at("2026-12-15T08:05:00-03:00")).unwrap();
+    let scheduled = s.store.start_round_from(RoundTrigger::Schedule, None, None, at("2026-12-15T08:00:00-03:00")).unwrap();
+    s.store.finish_round_with(&scheduled.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), at("2026-12-15T08:05:00-03:00")).unwrap();
     let (handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
     handle.enqueue_message(message(19, "resuma o dia")).unwrap();
     handle.enqueue_message(owner_message(18, "e a agenda?")).unwrap();
@@ -386,9 +386,9 @@ async fn dispatcher_scheduled_round_leaves_third_party_messages_for_their_own_ro
 async fn dispatcher_followup_runs_after_the_owner_and_does_not_move_since() {
     let now = at("2026-12-15T09:00:00-03:00");
     let mut s = setup(now);
-    let last = s.store.start_round(RoundTrigger::Schedule, None, at("2026-12-15T07:59:00-03:00")).unwrap();
+    let last = s.store.start_round_from(RoundTrigger::Schedule, None, None, at("2026-12-15T07:59:00-03:00")).unwrap();
     let since = at("2026-12-15T08:00:00-03:00");
-    s.store.finish_round(&last.id, RoundStatus::Done, None, Vec::new(), since).unwrap();
+    s.store.finish_round_with(&last.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), since).unwrap();
     let follow = s.store.track_session(NewFollowUp { session: "api".into(), ..NewFollowUp::default() }, now).unwrap().unwrap();
     s.store.queue_followup(&follow.id, FollowUpEvent::Finished, "reply:1", true, now).unwrap();
     s.gate.add_permits(10);

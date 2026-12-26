@@ -146,7 +146,7 @@ fn h74_h75_kimi_old_entries_collapse_into_one_per_event() {
     raw += "\n[[hooks]]\nevent = \"Stop\"\ncommand = 'notifier --fim'\n\n# fim do arquivo\n[outra]\nx = 1\n";
     fs::write(&path, &raw).unwrap();
     let env = kimi_env(root.path());
-    assert_eq!(kimi_hooks::sync(&env, root.path()).unwrap().len(), 1);
+    assert_eq!(kimi_hooks::sync(&env).unwrap().len(), 1);
     let first = fs::read_to_string(&path).unwrap();
     let data: toml::Value = toml::from_str(&first).unwrap();
     let hooks = data["hooks"].as_array().unwrap();
@@ -161,7 +161,7 @@ fn h74_h75_kimi_old_entries_collapse_into_one_per_event() {
     assert!(first.starts_with("# minha config\ndefault_model = 'k2'\n\n[providers.x]\nbase_url = 'y'\n"), "{first}");
     assert!(first.contains("command = 'notifier --fim'") && first.contains("# fim do arquivo\n[outra]\nx = 1\n"), "{first}");
     assert_eq!(fs::read_to_string(path.with_file_name("config.toml.bak-hangar")).unwrap(), raw);
-    assert!(kimi_hooks::sync(&env, root.path()).unwrap().is_empty());
+    assert!(kimi_hooks::sync(&env).unwrap().is_empty());
 }
 
 /// O comando nativo de antes (`hangar-server`, `hangar-server-command`) é reconhecido como nosso e
@@ -176,7 +176,7 @@ fn h74_kimi_native_commands_follow_the_hook_program() {
     fs::copy(std::env::current_exe().unwrap(), &launcher).unwrap();
     fs::write(&path, "[[hooks]]\nevent = 'Stop'\ncommand = '\"/h/.hangar/current/scripts/hangar-server-command\" kimi-state-hook'\ntimeout = 5\n").unwrap();
     let env = kimi_env(root.path());
-    kimi_hooks::sync(&env, root.path()).unwrap();
+    kimi_hooks::sync(&env).unwrap();
     let text = fs::read_to_string(&path).unwrap();
     assert!(!text.contains("hangar-server-command"), "{text}");
     let data: toml::Value = toml::from_str(&text).unwrap();
@@ -211,11 +211,11 @@ fn kimi_guard_without_matcher_does_not_get_a_second_one() {
     let path = root.path().join(".kimi-code/config.toml");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "[[hooks]]\nevent = 'PreToolUse'\ncommand = 'python /v/backend/hooks/guard_tmux.py'\n").unwrap();
-    kimi_hooks::sync(&kimi_env(root.path()), root.path()).unwrap();
+    kimi_hooks::sync(&kimi_env(root.path())).unwrap();
     let data: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     let guards = data["hooks"].as_array().unwrap().iter().filter(|h| h["command"].as_str().unwrap().ends_with("guard-tmux")).count();
     assert_eq!(guards, 1);
-    assert!(kimi_hooks::sync(&kimi_env(root.path()), root.path()).unwrap().is_empty());
+    assert!(kimi_hooks::sync(&kimi_env(root.path())).unwrap().is_empty());
 }
 
 /// A lista "do Hangar" da exportação é fixa e cobre os subcomandos, o guarda e os

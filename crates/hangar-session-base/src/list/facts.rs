@@ -237,10 +237,16 @@ mod tests {
             "opções sem o ID delas não respondem; ID de outra pergunta também não");
     }
 
+    /// Sem registro ilegível, ninguém ganha problema e o que a linha já tinha fica.
     #[test]
-    fn transfers_never_read_do_not_mark_unrelated_rows() {
+    fn rows_without_an_unreadable_transfer_keep_their_own_problem() {
         let row = |v: Value| serde_json::from_value::<SessionRow>(v).unwrap();
-        let mut rows = vec![row(json!({"name": "c", "provider": "claude"}))];
+        let mut rows = vec![row(json!({"name": "c", "provider": "claude"})), row(json!({"name": "x", "provider": "codex"})),
+            row(json!({"name": "p", "provider": "pi"})), row(json!({"name": "o", "provider": "omp", "problema": "list_runtime_unavailable"}))];
+        let good = ListFacts { unknown: false, ..Default::default() };
+        mark_stale(&mut rows, &good);
+        let got: Vec<_> = rows.iter().map(|r| r.problema.as_deref()).collect();
+        assert_eq!(got, [None, None, None, Some("list_runtime_unavailable")]);
         mark_stale(&mut rows, &ListFacts::default());
         assert_eq!(rows[0].problema, None, "transferências nunca lidas não marcam quem não tem nada com elas");
         assert_eq!(apply(vec![row(json!({"name": "c", "provider": "claude"}))], &ListFacts::default()).0[0].problema, None);

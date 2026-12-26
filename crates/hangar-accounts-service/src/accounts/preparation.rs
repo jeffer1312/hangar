@@ -18,7 +18,6 @@ pub trait CodexSetup: Send + Sync {
     fn update(self: Arc<Self>, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>>;
     fn repair(self: Arc<Self>, account: Account) -> futures_util::future::BoxFuture<'static, Result<Option<bool>, String>>;
     fn project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>>;
-    fn status(&self) -> Result<Value, String>;
     fn inherit(self: Arc<Self>, account: Account, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>>;
     fn trust_project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>>;
     /// Uma abertura passou: a manutenção ao fundo confere se a fonte mudou.
@@ -100,7 +99,7 @@ impl AccountService {
     ) -> Result<Value, AccountError> {
         let deadline = tokio::time::Instant::now() + budget;
         let prepared = Self::prepared(account);
-        let mut status = self.prepare(account, bridge.clone(), false, None).await?;
+        let mut status = self.prepare(account, bridge.clone(), false).await?;
         // Só a primeira vez de uma conta segura a abertura; depois, o preparo segue ao fundo.
         if prepared {
             if let Ok(setup) = self.codex_preparation_service() { setup.wake(); }
@@ -292,14 +291,13 @@ impl AccountService {
         account: &Account,
         bridge: AccountsBridge,
         force: bool,
-        cwd: Option<String>,
     ) -> Result<Value, AccountError> {
-        self.begin(account, bridge, force, false, cwd).await
+        self.begin(account, bridge, force, false).await
     }
     /// Refaz a conta pronta sem forçar a rodada da padrão, e volta quando terminar.
     pub async fn refresh(&self, account: &Account, bridge: AccountsBridge) -> Result<Value, AccountError> {
         let key = AccountKey::new(Provider::Codex, &account.home).map_err(|_| AccountError::io())?;
-        self.begin(account, bridge.clone(), false, true, None).await?;
+        self.begin(account, bridge.clone(), false, true).await?;
         while self.preparations.lock().unwrap().get(&key).is_some_and(|state| state.running) {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -316,19 +314,7 @@ impl AccountService {
         bridge: AccountsBridge,
         force: bool,
         refresh: bool,
-        cwd: Option<String>,
     ) -> Result<Value, AccountError> {
-        if cwd
-            .as_ref()
-            .is_some_and(|value| !Path::new(value).is_absolute() || !Path::new(value).is_dir())
-        {
-            return Err(AccountError::new(
-                400,
-                "account_prepare_cwd_invalid",
-                "pasta de trabalho inválida",
-                json!({}),
-            ));
-        }
         let key =
             AccountKey::new(Provider::Codex, &account.home).map_err(|_| AccountError::io())?;
         let guard = self
@@ -378,7 +364,7 @@ impl AccountService {
         tokio::spawn(async move {
             let _guard = guard;
             let result = service
-                .run_preparation(Provider::Codex, &account, &bridge, false, force, cwd)
+                .run_preparation(Provider::Codex, &account, &bridge, false, force, None)
                 .await
                 .unwrap_or_else(|_| failed("account_prepare_failed"));
             service

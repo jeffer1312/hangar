@@ -12,7 +12,6 @@ use std::{
 };
 
 pub type Apply = hangar_config_bundle::apply::Apply<Services>;
-pub use hangar_config_bundle::apply::escapes;
 
 pub struct Services {
     pub accounts: hangar_accounts_service::accounts::AccountService,

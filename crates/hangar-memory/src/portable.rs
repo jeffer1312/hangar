@@ -241,19 +241,6 @@ pub struct Imported {
     pub skipped_notes: Vec<SkippedNote>,
 }
 
-/// Como [import_notes], só com o lote e a contagem.
-///
-/// # Errors
-/// Os de [import_notes].
-pub fn import(
-    store: &Store,
-    preview: Preview,
-    digest: &str,
-    selected: Vec<String>,
-) -> Result<(String, usize), Error> {
-    import_notes(store, preview, digest, selected).map(|done| (done.batch, done.imported))
-}
-
 /// Importa só as notas marcadas. A mesma origem e o mesmo texto geram a mesma identidade.
 ///
 /// # Errors
@@ -628,7 +615,7 @@ mod tests {
     fn apply(store: &Store, data: Preview) -> Result<(String, usize), Error> {
         let digest = data.digest.clone();
         let selected = data.entries.iter().map(|entry| entry.id.clone()).collect();
-        import(store, data, &digest, selected)
+        import_notes(store, data, &digest, selected).map(|done| (done.batch, done.imported))
     }
 
     #[test]
@@ -807,7 +794,7 @@ mod tests {
         assert!(!first.entries[0].body.contains("rascunho"));
         let digest = first.digest.clone();
         assert!(
-            import(
+            import_notes(
                 &store,
                 preview("# Outra").unwrap(),
                 &digest,
@@ -815,12 +802,12 @@ mod tests {
             )
             .is_err()
         );
-        let (batch, count) = import(&store, first, &digest, selected.clone()).unwrap();
-        assert_eq!(count, 1);
+        let done = import_notes(&store, first, &digest, selected.clone()).unwrap();
+        assert_eq!(done.imported, 1);
         assert_eq!(
-            import(&store, preview(md).unwrap(), &digest, selected.clone())
+            import_notes(&store, preview(md).unwrap(), &digest, selected.clone())
                 .unwrap()
-                .1,
+                .imported,
             0
         );
         let exported = export(&store).unwrap();
@@ -835,7 +822,7 @@ mod tests {
                 ..Draft::default()
             })
             .unwrap();
-        assert!(matches!(undo(&store, &batch), Err(Error::Conflict)));
+        assert!(matches!(undo(&store, &done.batch), Err(Error::Conflict)));
         assert_eq!(store.get(&changed.id).unwrap().body, "Validar antes.");
     }
 }
@@ -849,7 +836,7 @@ mod okf_tests {
     fn apply(store: &Store, data: Preview) -> Result<(String, usize), Error> {
         let digest = data.digest.clone();
         let selected = data.entries.iter().map(|entry| entry.id.clone()).collect();
-        import(store, data, &digest, selected)
+        import_notes(store, data, &digest, selected).map(|done| (done.batch, done.imported))
     }
 
     fn bundle(links: bool) -> Vec<u8> {
@@ -1001,7 +988,7 @@ mod okf_tests {
             .filter(|e| titles.contains(&e.title.as_str()))
             .map(|e| e.id.clone())
             .collect();
-        import(store, data, &digest, selected).unwrap().1
+        import_notes(store, data, &digest, selected).unwrap().imported
     }
 
     #[test]
@@ -1177,13 +1164,13 @@ mod okf_tests {
             .iter()
             .map(|entry| entry.id.clone())
             .collect();
-        let (batch, total) = import(&store, preview, &digest, ids.clone()).unwrap();
-        assert_eq!(total, 2);
+        let done = import_notes(&store, preview, &digest, ids.clone()).unwrap();
+        assert_eq!(done.imported, 2);
         let first = store.get(&ids[0]).unwrap();
         assert_eq!(first.kind, Kind::Decision);
         assert_eq!(first.links, vec![ids[1].clone()]);
         assert!(first.body.contains(&format!("[Segunda](/{}.md)", ids[1])));
-        undo(&store, &batch).unwrap();
+        undo(&store, &done.batch).unwrap();
         assert!(store.current_notes().unwrap().is_empty());
     }
 
@@ -1215,8 +1202,7 @@ mod okf_tests {
         assert_eq!(preview.entries.len(), 2);
         let digest = preview.digest.clone();
         let selected: Vec<_> = preview.entries.iter().map(|e| e.id.clone()).collect();
-        let (_, imported) = import(&dst, preview, &digest, selected).unwrap();
-        assert_eq!(imported, 2);
+        assert_eq!(import_notes(&dst, preview, &digest, selected).unwrap().imported, 2);
         let notes = dst.current_notes().unwrap();
         let derivada = notes.iter().find(|n| n.title == "Derivada").unwrap();
         let base = notes.iter().find(|n| n.title == "Base").unwrap();
@@ -1253,8 +1239,7 @@ mod okf_tests {
         assert_eq!(data.entries.len(), 2);
         let digest = data.digest.clone();
         let selected: Vec<_> = data.entries.iter().map(|e| e.id.clone()).collect();
-        let (_, imported) = import(&dst, data, &digest, selected).unwrap();
-        assert_eq!(imported, 2);
+        assert_eq!(import_notes(&dst, data, &digest, selected).unwrap().imported, 2);
         let notes = dst.current_notes().unwrap();
         let interna = notes.iter().find(|n| n.title == "Interna").unwrap();
         let comum = notes.iter().find(|n| n.title == "Comum").unwrap();

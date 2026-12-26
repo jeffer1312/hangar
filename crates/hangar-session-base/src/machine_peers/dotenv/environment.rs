@@ -32,12 +32,6 @@ impl SettingsEnvironment {
     pub fn file_value(&self, raw:&str, key:&str)->Option<String> {
         super::file_settings(raw,&self.exact).remove(&key.to_lowercase()).flatten()
     }
-    /// Para consumidores que já validaram os nomes relevantes; `value` conserva a recusa UTF-8.
-    pub fn settings(&self,raw:&str)->BTreeMap<String,Option<String>> {
-        let mut values=super::file_settings(raw,&self.exact);
-        values.extend(self.effective.iter().map(|(name,value)|(name.clone(),Some(value.clone()))));
-        values
-    }
     /// Interpolação usa grafia exata; o valor final usa a última entrada sem distinção de caixa.
     pub fn value(&self,raw:&str,key:&str)->Result<Option<String>,String> {
         let normalized=key.to_lowercase();

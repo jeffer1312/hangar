@@ -218,7 +218,6 @@ hangar-webrtc = { path = "hangar-webrtc" }
 hangar-status = { path = "hangar-status" }
 hangar-local-server = { path = "hangar-local-server" }
 hangar-quota-priority = { path = "hangar-quota-priority" }
-hangar-video = { path = "hangar-video" }
 hangar-guest-accounts = { path = "hangar-guest-accounts" }
 hangar-connect-client = { path = "hangar-connect-client" }
 hangar-antigravity = { path = "hangar-antigravity" }

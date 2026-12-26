@@ -82,14 +82,6 @@ pub fn parse_version(text:&str)->Option<(u64,u64,u64)> {
     Some((major,minor,number(&patch[..patch.bytes().take_while(u8::is_ascii_digit).count()])?))
 }
 
-pub fn publish(home:&Path,repo:Option<&Path>,port:u16,secret:&str,enabled:bool)->Result<(),Error> {
-    let directory=home.join(".hangar");
-    let address=publish_address(&directory,port,secret);
-    // O endereço e a lista são independentes: uma falha não conserva o interruptor antigo.
-    publish_directories(&directory.join("plugin-dir"),repo,enabled)?;
-    address
-}
-
 /// `plugin.json`: onde a ponte atende e a chave desta máquina.
 fn publish_address(directory:&Path,port:u16,secret:&str)->Result<(),Error> {
     let machine=json!({"url":format!("http://127.0.0.1:{port}/api/plugin"),"chave":machine_key(if secret.is_empty(){"hangar"}else{secret})});

@@ -1259,9 +1259,6 @@ async fn memory_place_owner_lists_reads_pins_and_forgets_a_project_without_a_ses
     let never = place_post(&api, ask(json!({"action":"list","sort":"never"})), None, false, StatusCode::OK).await;
     assert_eq!(never["total"], 2);
     assert!(never["notes"].as_array().unwrap().iter().all(|n| n["id"] != cache.as_str()));
-    let found = place_post(&api, ask(json!({"action":"search","query":"Cache"})), None, false, StatusCode::OK).await;
-    assert_eq!(found["notes"][0]["id"], cache);
-    assert_eq!(found["notes"][0]["uses"]["reads"], 1);
     let queried = place_post(&api, ask(json!({"action":"list","query":"Cache"})), None, false, StatusCode::OK).await;
     assert_eq!((&queried["notes"][0]["id"], &queried["total_capped"]), (&json!(cache), &json!(false)));
 
@@ -1391,7 +1388,6 @@ async fn memory_place_refuses_agents_in_every_action_and_other_devices_for_team_
     let place = format!("projeto:{project}");
     let actions = [
         json!({"action":"list"}),
-        json!({"action":"search","query":"Fila"}),
         json!({"action":"read","id":"notes/fila"}),
         json!({"action":"history","id":"notes/fila"}),
         json!({"action":"save","note":{"title":"X","body":"Y"}}),

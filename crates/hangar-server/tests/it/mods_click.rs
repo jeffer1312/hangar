@@ -360,7 +360,7 @@ async fn keyboard_reaches_the_pane_presses_and_comes_back() {
     keyboard_to_mr(&pane);
     press(&mods, &pane, "pm-mock-mr", "mr-a").await.unwrap();
     assert_eq!(keys(&pane), ["C-x Tab", "C-x Tab", "C-x Tab", "Tab", "Enter", "C-x Tab", "C-x Tab"]);
-    assert_eq!(mods.armed_focus(S), None, "o alvo é desarmado no fim");
+    assert_eq!(mods_support::armed_focus(&mods, S), None, "o alvo é desarmado no fim");
 }
 
 /// Com o plugin, a limpeza volta ao prompt pelo pedido a ele: nenhum `ctrl+x tab` depois do `Enter`, e a aba
@@ -512,7 +512,7 @@ async fn the_keyboard_never_starts_without_time_for_the_enter() {
     let result = run(&mods, &pane, Instant::now() + Duration::from_millis(500), press_call("pm-mock-mr", "mr-a")).await;
     assert_eq!(code(result), "erro_mod_clique_sem_resposta");
     assert!(keys(&pane).is_empty(), "{:?}", pane.actions());
-    assert_eq!(mods.armed_focus(S), None);
+    assert_eq!(mods_support::armed_focus(&mods, S), None);
 }
 
 #[tokio::test]
@@ -526,12 +526,12 @@ async fn a_cut_in_the_middle_of_the_keyboard_goes_back_and_disarms() {
     pane.stall_on("keys Tab");
     let (task, _answer) = click::spawn(parts(&mods, &pane), press_call("pm-mock-mr", "mr-a"), far());
     until(|| keys(&pane).contains(&"Tab".to_string())).await;
-    assert!(mods.armed_focus(S).is_some() && pane.held());
+    assert!(mods_support::armed_focus(&mods, S).is_some() && pane.held());
     // A tarefa some com o teclado no painel e o alvo armado: a limpeza volta ao prompt e desarma.
     task.abort();
     until(|| !pane.held()).await;
     assert_eq!(keys(&pane), ["C-x Tab", "C-x Tab", "C-x Tab", "Tab", "C-x Tab", "C-x Tab"]);
-    assert_eq!(mods.armed_focus(S), None, "o próximo ctrl+x tab da pessoa não é reescrito");
+    assert_eq!(mods_support::armed_focus(&mods, S), None, "o próximo ctrl+x tab da pessoa não é reescrito");
 }
 
 /// O espelho `pm()` com a árvore do painel do MR trocada.
@@ -638,7 +638,7 @@ async fn a_failed_return_keeps_the_pane_held() {
     assert!(renewal_after_enter(&pane) >= click::UNDO_MAX.as_millis() as u64);
     assert!(pane.held(), "o teclado ficou num painel: a fila não pode entregar");
     assert!(!pane.log().contains(&"release".to_string()), "{:?}", pane.log());
-    assert_eq!(mods.armed_focus(S), None);
+    assert_eq!(mods_support::armed_focus(&mods, S), None);
 }
 
 #[tokio::test]
@@ -711,9 +711,9 @@ async fn a_late_band_focus_refuses_instead_of_pressing_with_the_focus_ahead() {
     let late = {
         let mods = mods.clone();
         tokio::spawn(async move {
-            until(|| mods.armed_focus(S).is_some()).await;
+            until(|| mods_support::armed_focus(&mods, S).is_some()).await;
             tokio::time::sleep(Duration::from_millis(150)).await;
-            if let Some(attempt) = mods.armed_focus(S) { mods.focused(S, &attempt, "above-prompt", None, Some("pm-abrir"), false); }
+            if let Some(attempt) = mods_support::armed_focus(&mods, S) { mods.focused(S, &attempt, "above-prompt", None, Some("pm-abrir"), false); }
         })
     };
     assert_eq!(code(press(&mods, &pane, "above-prompt", "pm-abrir").await), "erro_mod_clique_sem_resposta");

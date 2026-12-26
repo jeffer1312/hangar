@@ -213,20 +213,8 @@ pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>
 /// curso não relê o arquivo inteiro quando a cauda não tem o que procura.
 pub fn tail_events(provider: Provider, jsonl: &Path, window: u64) -> io::Result<Vec<ChatEvent>> {
     let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue: None, limit: None, tail_window: window };
-    let (_, parsed) = read_window(&req, window.max(1))?;
+    let parsed = parse_from(&req, tail_offset(jsonl, window.max(1)), 0.0, false)?;
     Ok(parsed.items.into_iter().map(|(_, _, _, ev)| ev).collect())
-}
-
-/// Os últimos `window` bytes a partir da primeira linha inteira, com a fila juntada; devolve onde a leitura começou.
-/// O relógio do começo do transcript só serve à fila: sem ela, não é lido.
-fn read_window(req: &HistoryRequest, window: u64) -> io::Result<(u64, Parsed)> {
-    let off = tail_offset(&req.jsonl, window);
-    let start = if off > 0 && req.queue.is_some() { transcript_start_ts(&req.jsonl) } else { 0.0 };
-    let mut parsed = parse_from(req, off, start, false)?;
-    if let Some(queue) = &req.queue {
-        merge_queue(queue, &mut parsed)?;
-    }
-    Ok((off, parsed))
 }
 
 fn sort_items(items: &mut [(f64, bool, u64, ChatEvent)]) {

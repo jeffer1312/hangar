@@ -20,7 +20,7 @@ use crate::protocol::{
     AbsenceNotice, ClientMessage, DiscoveryInfo, ExternalPane, GroupSummary, PROTOCOL_VERSION, SERVER_CAPABILITIES,
     ServerMessage, SessionSummary, ToastKind, UiPolicy,
 };
-use crate::transport::{ChannelStream, ListenAddress, Listener};
+use crate::transport::{ChannelStream, Listener};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const INITIAL_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -410,13 +410,12 @@ impl ChannelHub {
         if !tokens_equal(self.token.as_bytes(), token.as_bytes()) {
             return Err(("unauthorized", "token recusado".into()));
         }
-        let client_id = clean_id(&client_id).ok_or(("invalid_handshake", "client_id inválido".into()))?;
+        clean_id(&client_id).ok_or(("invalid_handshake", "client_id inválido".into()))?;
         let plugin_id = clean_id(&plugin_id).ok_or(("invalid_handshake", "plugin_id inválido".into()))?;
         if let Some(Err(error)) = absence.as_ref().map(validate_absence) {
             return Err(("invalid_absence", error.to_string()));
         }
         Ok(Registration {
-            _client_id: client_id,
             plugin_id,
             subscribe: subscribe.into_iter().collect(),
             ui_policy,
@@ -529,7 +528,6 @@ impl ChannelHub {
 }
 
 struct Registration {
-    _client_id: String,
     plugin_id: String,
     subscribe: HashSet<String>,
     ui_policy: UiPolicy,
@@ -540,7 +538,6 @@ struct Registration {
 /// Servidor IPC em execução com limpeza automática de `ext-channel.json` e do socket no encerramento.
 pub struct ExtChannelHandle {
     hub: ChannelHub,
-    address: ListenAddress,
     home: PathBuf,
     shutdown_tx: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
@@ -553,42 +550,16 @@ impl ExtChannelHandle {
     ///
     /// Devolve [`ChannelError::Io`] se não conseguir abrir o socket/pipe ou gravar o arquivo de descoberta.
     pub fn start(home: PathBuf, token: impl Into<String>, sink: Arc<dyn ExtSink>, floats: FloatBoard) -> Result<Self, ChannelError> {
-        let listener = Listener::bind(&home)?;
-        Self::start_with_listener(home, listener, token, sink, floats, true)
-    }
-
-    #[cfg(unix)]
-    #[doc(hidden)]
-    pub fn start_unix_at(
-        home: PathBuf,
-        socket_path: PathBuf,
-        token: impl Into<String>,
-        sink: Arc<dyn ExtSink>,
-        floats: FloatBoard,
-    ) -> Result<Self, ChannelError> {
-        let listener = Listener::bind_at(socket_path)?;
-        Self::start_with_listener(home, listener, token, sink, floats, true)
-    }
-
-    fn start_with_listener(
-        home: PathBuf,
-        mut listener: Listener,
-        token: impl Into<String>,
-        sink: Arc<dyn ExtSink>,
-        floats: FloatBoard,
-        publish_discovery: bool,
-    ) -> Result<Self, ChannelError> {
+        let mut listener = Listener::bind(&home)?;
         let address = listener.address().clone();
-        if publish_discovery {
-            let info = DiscoveryInfo {
-                version: PROTOCOL_VERSION,
-                transport: address.transport.clone(),
-                address: address.address.clone(),
-                pid: std::process::id(),
-                started_at: hangar_core::clock::wall_now(),
-            };
-            write_discovery(&home, &info)?;
-        }
+        let info = DiscoveryInfo {
+            version: PROTOCOL_VERSION,
+            transport: address.transport,
+            address: address.address,
+            pid: std::process::id(),
+            started_at: hangar_core::clock::wall_now(),
+        };
+        write_discovery(&home, &info)?;
         let hub = ChannelHub::new(token, sink, floats);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let accept_hub = hub.clone();
@@ -623,17 +594,12 @@ impl ExtChannelHandle {
             }).await;
             connections.abort_all();
         });
-        Ok(Self { hub, address, home, shutdown_tx, task })
+        Ok(Self { hub, home, shutdown_tx, task })
     }
 
     /// Hub compartilhado para publicar eventos e consultar assinantes ativos.
     pub fn hub(&self) -> &ChannelHub {
         &self.hub
-    }
-
-    /// Endereço escutado pelo canal.
-    pub fn address(&self) -> &ListenAddress {
-        &self.address
     }
 
     /// Encerra o listener IPC, fecha conexões ativas e remove `~/.hangar/run/ext-channel.json` (e o socket Unix ao soltar o listener).
@@ -821,15 +787,16 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let sink = Arc::new(FakeSink::default());
         let handle = ExtChannelHandle::start(home.path().to_path_buf(), "tok", sink, FloatBoard::default()).unwrap();
-        let discovery = crate::discovery::read_discovery(home.path()).unwrap().expect("discovery");
+        let path = crate::discovery::discovery_path(home.path());
+        let discovery: DiscoveryInfo = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(discovery.transport, "unix");
-        let mut stream = crate::transport::connect_unix(Path::new(&discovery.address)).await.unwrap();
+        let mut stream = tokio::net::UnixStream::connect(&discovery.address).await.unwrap();
         write_frame(&mut stream, &register("tok", "plug", &[], None, None)).await.unwrap();
         let reply: ServerMessage = read_frame(&mut stream).await.unwrap().unwrap();
         assert!(matches!(reply, ServerMessage::Registered { .. }));
         drop(stream);
         handle.shutdown().await;
-        assert_eq!(crate::discovery::read_discovery(home.path()).unwrap(), None);
+        assert!(!path.exists());
         assert!(!Path::new(&discovery.address).exists());
     }
 

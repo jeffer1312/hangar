@@ -42,21 +42,6 @@ pub fn write_discovery(home: &Path, info: &DiscoveryInfo) -> io::Result<()> {
     Ok(())
 }
 
-/// Lê `~/.hangar/run/ext-channel.json`; devolve `Ok(None)` quando o arquivo não existe.
-///
-/// # Errors
-///
-/// Devolve [`io::Error`] em falha de leitura ou JSON inválido.
-pub fn read_discovery(home: &Path) -> io::Result<Option<DiscoveryInfo>> {
-    let bytes = match std::fs::read(discovery_path(home)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let info = serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    Ok(Some(info))
-}
-
 /// Remove `~/.hangar/run/ext-channel.json` (melhor esforço no desligamento do servidor).
 pub fn remove_discovery(home: &Path) {
     let _ = std::fs::remove_file(discovery_path(home));
@@ -97,7 +82,6 @@ mod tests {
     #[test]
     fn discovery_roundtrip_and_removal() {
         let home = tempfile::tempdir().expect("tempdir");
-        assert_eq!(read_discovery(home.path()).expect("missing"), None);
 
         let info = DiscoveryInfo {
             version: 1,
@@ -107,7 +91,8 @@ mod tests {
             started_at: 1_700_000_000.0,
         };
         write_discovery(home.path(), &info).expect("write");
-        assert_eq!(read_discovery(home.path()).expect("read"), Some(info));
+        let saved = std::fs::read(discovery_path(home.path())).expect("read");
+        assert_eq!(serde_json::from_slice::<DiscoveryInfo>(&saved).expect("json"), info);
 
         #[cfg(unix)]
         {
@@ -117,6 +102,6 @@ mod tests {
         }
 
         remove_discovery(home.path());
-        assert_eq!(read_discovery(home.path()).expect("removed"), None);
+        assert!(!discovery_path(home.path()).exists());
     }
 }

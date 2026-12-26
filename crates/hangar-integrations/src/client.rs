@@ -151,8 +151,6 @@ impl From<SecretStoreError> for ClientError {
 pub struct McpCallOutput {
     pub text: String,
     pub is_error: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub structured_content: Option<serde_json::Value>,
 }
 
 /// Gerenciador de conexões MCP sob demanda para transportes `stdio` e Streamable HTTP.
@@ -2100,7 +2098,6 @@ fn extract_call_output(result: CallToolResult) -> McpCallOutput {
     McpCallOutput {
         text,
         is_error: result.is_error.unwrap_or(false),
-        structured_content: result.structured_content,
     }
 }
 

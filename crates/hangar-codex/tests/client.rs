@@ -112,26 +112,6 @@ async fn oversized_line_closes_the_connection() {
 }
 
 #[tokio::test]
-async fn websocket_transport() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        use futures_util::{SinkExt,StreamExt};
-        let (stream,_) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        while let Some(Ok(message)) = ws.next().await {
-            let Ok(text) = message.to_text() else { continue };
-            let msg:Value = serde_json::from_str(text).unwrap();
-            let reply = json!({"id":msg["id"],"result":{"userAgent":"x/0.159.3 (y)"}});
-            ws.send(tokio_tungstenite::tungstenite::Message::text(reply.to_string())).await.unwrap();
-        }
-    });
-    let (client,_incoming) = Client::connect_ws(&format!("ws://{address}")).await.unwrap();
-    let init:InitializeResponse = client.request(ClientRequest::Initialize(Default::default()),Duration::from_secs(5)).await.unwrap();
-    assert_eq!(init.user_agent,"x/0.159.3 (y)");
-}
-
-#[tokio::test]
 async fn request_with_invalid_id_is_rejected() {
     let (ours,theirs) = tokio::io::duplex(1 << 16);
     let (r,w) = tokio::io::split(ours);
@@ -202,7 +182,6 @@ async fn raw_websocket_refuses_wss_before_opening_a_connection() {
     let (listener,url) = raw_listener().await;
     let wss = url.replacen("ws://","wss://",1);
     assert!(matches!(connect_raw_ws(&wss).await,Err(ClientError::Io(_))),"wss aceito por um transporte sem TLS");
-    assert!(matches!(Client::connect_ws(&wss).await,Err(ClientError::Io(_))),"connect_ws aceitou wss");
     assert!(tokio::time::timeout(Duration::from_millis(200),listener.accept()).await.is_err(),"conexão aberta antes da recusa");
 }
 

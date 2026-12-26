@@ -518,22 +518,6 @@ fn branch_name_ok(cwd: &Path, name: &str) -> Result<bool> {
     }
     Ok(command(cwd, &["check-ref-format", "--branch", name])?.code == 0)
 }
-pub fn create_worktree(
-    cwd: &Path,
-    branch: &str,
-    name: &str,
-    root: &Path,
-    new_branch: bool,
-    base: Option<&str>,
-) -> Result<Value> {
-    create_worktree_at(cwd, branch, name, root, new_branch, base, &default_location()?)
-}
-
-/// A pasta das worktrees novas, pela configuração do usuário deste processo.
-fn default_location() -> Result<PathBuf> {
-    let home = crate::home().ok_or_else(|| error(503, "pasta pessoal indisponível"))?;
-    crate::worktree_settings::load_default()?.location_path(&home)
-}
 
 /// A localização é recebida pela API para manter o estado e os testes isolados por servidor.
 pub fn create_worktree_at(

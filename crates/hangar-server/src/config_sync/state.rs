@@ -32,9 +32,8 @@ impl Actions for NativeActions {
 
     fn hook(&self, name: &'static str) -> Step<'_> {
         let accounts = self.state.accounts.clone();
-        let repo = self.repo.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || crate::harness_setup::hooks::sync_installer(&accounts, &repo, name))
+            tokio::task::spawn_blocking(move || crate::harness_setup::hooks::sync_installer(&accounts, name))
                 .await.map_err(|_| "falha ao instalar os hooks do Hangar".to_owned())?
                 .map_err(|errors| errors.join("\n"))
         })

@@ -735,7 +735,7 @@ async fn finish_login(
 ) -> Result<OAuthCallbackResult, OAuthError> {
     let (code, state_param) = simulate_browser_authorize(authorize_url).await;
     oauth
-        .handle_callback(&state_param, Some(&code), None, None)
+        .handle_callback(&state_param, Some(&code), None)
         .await
 }
 
@@ -1637,7 +1637,7 @@ async fn state_security_single_use_entropy_expiry_and_provider_error() {
     // State desconhecido falha.
     assert_eq!(
         oauth
-            .handle_callback("desconhecido", Some("c"), None, None)
+            .handle_callback("desconhecido", Some("c"), None)
             .await,
         Err(OAuthError::InvalidState)
     );
@@ -1648,7 +1648,6 @@ async fn state_security_single_use_entropy_expiry_and_provider_error() {
             &state_param,
             None,
             Some("access_denied"),
-            Some("usuario recusou"),
         )
         .await;
     assert_eq!(
@@ -1662,7 +1661,7 @@ async fn state_security_single_use_entropy_expiry_and_provider_error() {
     let (code, _) = simulate_browser_authorize(&authorize_url).await;
     assert_eq!(
         oauth
-            .handle_callback(&state_param, Some(&code), None, None)
+            .handle_callback(&state_param, Some(&code), None)
             .await,
         Err(OAuthError::InvalidState)
     );
@@ -1671,12 +1670,12 @@ async fn state_security_single_use_entropy_expiry_and_provider_error() {
     let auth2 = start_desktop(&oauth, "sec-test").await;
     let (code2, state2) = simulate_browser_authorize(&auth2).await;
     oauth
-        .handle_callback(&state2, Some(&code2), None, None)
+        .handle_callback(&state2, Some(&code2), None)
         .await
         .unwrap();
     assert_eq!(
         oauth
-            .handle_callback(&state2, Some(&code2), None, None)
+            .handle_callback(&state2, Some(&code2), None)
             .await,
         Err(OAuthError::InvalidState)
     );
@@ -1688,7 +1687,7 @@ async fn state_security_single_use_entropy_expiry_and_provider_error() {
     let state3 = query_params(&auth3).remove("state").unwrap();
     assert_eq!(
         expired_mgr
-            .handle_callback(&state3, Some("qualquer"), None, None)
+            .handle_callback(&state3, Some("qualquer"), None)
             .await,
         Err(OAuthError::ExpiredState)
     );
@@ -2003,7 +2002,7 @@ async fn refresh_preserves_non_rotating_token_marks_missing_rt_expired_and_redac
     let leak_auth_url = start_desktop(&oauth, "leak-check").await;
     let leak_state = query_params(&leak_auth_url).remove("state").unwrap();
     let err = oauth
-        .handle_callback(&leak_state, Some(code_sentinel), None, None)
+        .handle_callback(&leak_state, Some(code_sentinel), None)
         .await
         .unwrap_err();
     let rendered = format!("{err} | {err:?}");
@@ -2388,7 +2387,7 @@ async fn oauth_sends_canonical_rfc8707_resource_across_authorize_exchange_and_re
     );
 
     oauth
-        .handle_callback(&state_param, Some(&code), None, None)
+        .handle_callback(&state_param, Some(&code), None)
         .await
         .unwrap();
     oauth.refresh_access_token("res-bound").await.unwrap();
@@ -2517,7 +2516,7 @@ async fn oauth_callback_aborts_without_persisting_if_target_config_changes_in_fl
     let oauth_bg = oauth.clone();
     let cb_task = tokio::spawn(async move {
         oauth_bg
-            .handle_callback(&state_param, Some(&code), None, None)
+            .handle_callback(&state_param, Some(&code), None)
             .await
     });
 
@@ -2774,7 +2773,7 @@ async fn oauth_streams_and_rejects_oversized_chunked_response_without_content_le
     let (code, state_param) = simulate_browser_authorize(&authorize_url).await;
     let token_err = tokio::time::timeout(
         Duration::from_secs(3),
-        oauth.handle_callback(&state_param, Some(&code), None, None),
+        oauth.handle_callback(&state_param, Some(&code), None),
     )
     .await
     .expect("corte incremental do /token não pode aguardar EOF")
@@ -2879,16 +2878,15 @@ async fn oauth_sanitizes_provider_error_descriptions_and_unknown_codes_across_fl
     assert!(!reg_text.contains(UNKNOWN_CODE));
     assert!(reg_text.contains("HTTP 400"));
 
-    // 2) Erro no callback direto sanitiza error_description e código desconhecido.
+    // 2) Erro no callback direto sanitiza código desconhecido.
     dcr_error.store(false, Ordering::SeqCst);
     let authorize_url = start_desktop(&oauth, "err-sanitized").await;
     let state_cb = query_params(&authorize_url).get("state").cloned().unwrap();
     let cb_err = oauth
-        .handle_callback(&state_cb, None, Some(UNKNOWN_CODE), Some(LEAK_SENTINEL))
+        .handle_callback(&state_cb, None, Some(UNKNOWN_CODE))
         .await
         .unwrap_err();
     let cb_text = format!("{cb_err} | {cb_err:?}");
-    assert!(!cb_text.contains(LEAK_SENTINEL));
     assert!(!cb_text.contains(UNKNOWN_CODE));
 
     // 3) Erro na troca /token com código conhecido ignora error_description.
@@ -3316,7 +3314,7 @@ async fn hangar_app_callback_exchanges_without_secret_and_stores_the_slack_user_
     let oauth = slack_app_manager(&env, addr);
 
     let (state, challenge) = start_slack_app_login(&oauth, "slack").await;
-    let result = oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+    let result = oauth.handle_callback(&state, Some("slack-code"), None).await.unwrap();
     assert_eq!(result.integration_id, "slack");
     assert_eq!(result.status, IntegrationStatus::Ready);
 
@@ -3361,7 +3359,7 @@ async fn hangar_app_callback_answers_ready_without_waiting_for_a_slow_auth_test(
     let (state, _) = start_slack_app_login(&oauth, "slack").await;
 
     // Os clientes dão 30 s ao pedido inteiro; o callback não pode gastar isso esperando o rótulo.
-    let result = tokio::time::timeout(Duration::from_secs(15), oauth.handle_callback(&state, Some("slack-code"), None, None))
+    let result = tokio::time::timeout(Duration::from_secs(15), oauth.handle_callback(&state, Some("slack-code"), None))
         .await
         .expect("o callback responde antes do prazo dos clientes")
         .unwrap();
@@ -3380,7 +3378,7 @@ async fn hangar_app_callback_surfaces_slack_ok_false_without_storing_tokens() {
     let oauth = slack_app_manager(&env, addr);
 
     let (state, _) = start_slack_app_login(&oauth, "slack").await;
-    let err = oauth.handle_callback(&state, Some("codigo-recusado"), None, None).await.unwrap_err();
+    let err = oauth.handle_callback(&state, Some("codigo-recusado"), None).await.unwrap_err();
     assert!(matches!(err, OAuthError::ProviderError { .. }), "{err:?}");
     assert!(!err.to_string().contains("codigo-recusado"));
     let stored = env.secrets.get("slack").await.unwrap();
@@ -3397,7 +3395,7 @@ async fn hangar_app_refresh_rotates_the_token_and_expired_refresh_asks_to_reconn
     env.registry.create(cfg.clone()).unwrap();
     let oauth = slack_app_manager(&env, addr);
     let (state, _) = start_slack_app_login(&oauth, "slack").await;
-    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+    oauth.handle_callback(&state, Some("slack-code"), None).await.unwrap();
 
     assert_eq!(oauth.refresh_access_token("slack").await.unwrap(), "xoxp-2");
     let form = slack.lock().unwrap().token_forms.last().cloned().unwrap();
@@ -3433,7 +3431,7 @@ async fn hangar_app_refresh_that_fails_for_a_while_keeps_the_login_and_is_not_an
     env.registry.create(cfg.clone()).unwrap();
     let oauth = slack_app_manager(&env, addr);
     let (state, _) = start_slack_app_login(&oauth, "slack").await;
-    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+    oauth.handle_callback(&state, Some("slack-code"), None).await.unwrap();
 
     for (status, body) in [
         (StatusCode::OK, json!({ "ok": false, "error": "internal_error" })),
@@ -3464,7 +3462,7 @@ async fn token_refused_by_the_provider_marks_the_login_expired_only_while_it_is_
     env.registry.create(cfg.clone()).unwrap();
     let oauth = slack_app_manager(&env, addr);
     let (state, _) = start_slack_app_login(&oauth, "slack").await;
-    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+    oauth.handle_callback(&state, Some("slack-code"), None).await.unwrap();
 
     TokenRefresher::mark_rejected(&oauth, "slack", "xoxp-de-antes-da-reconexao").await;
     let stored = env.secrets.get("slack").await.unwrap().unwrap();
@@ -3519,7 +3517,7 @@ async fn late_auth_test_of_an_older_login_does_not_overwrite_the_newer_account_n
     let (state, _) = start_slack_app_login(&oauth, "slack").await;
     let callback = tokio::spawn({
         let oauth = oauth.clone();
-        async move { oauth.handle_callback(&state, Some("slack-code"), None, None).await }
+        async move { oauth.handle_callback(&state, Some("slack-code"), None).await }
     });
     tokio::time::timeout(Duration::from_secs(10), arrived.notified()).await.expect("o login não chegou ao auth.test");
     relogin_as(&env, "xoxp-novo", "Nova · eu").await;
@@ -3658,7 +3656,7 @@ async fn google_app_logged_in(id: &str) -> (TestEnv, OAuthManager, FakeGoogleSta
     env.registry.create(gmail_app_config(id)).unwrap();
     let oauth = google_app_manager(&env, &base, Some(GOOGLE_APP_SECRET));
     let (state, _) = start_google_app_login(&oauth, id).await;
-    oauth.handle_callback(&state, Some("google-code"), None, None).await.unwrap();
+    oauth.handle_callback(&state, Some("google-code"), None).await.unwrap();
     (env, oauth, google, base)
 }
 
@@ -3710,7 +3708,7 @@ async fn google_app_callback_exchanges_with_the_build_secret_and_names_the_accou
     let oauth = google_app_manager(&env, &base, Some(GOOGLE_APP_SECRET));
 
     let (state, challenge) = start_google_app_login(&oauth, "gmail").await;
-    let result = oauth.handle_callback(&state, Some("google-code"), None, None).await.unwrap();
+    let result = oauth.handle_callback(&state, Some("google-code"), None).await.unwrap();
     assert_eq!(result.status, IntegrationStatus::Ready);
 
     let form = google.lock().unwrap().token_forms[0].clone();
@@ -3779,7 +3777,7 @@ async fn google_app_login_works_without_userinfo_and_the_test_fills_the_email_la
     let oauth = Arc::new(google_app_manager(&env, &base, Some(GOOGLE_APP_SECRET)));
     let (state, _) = start_google_app_login(&oauth, "gmail").await;
 
-    let result = oauth.handle_callback(&state, Some("google-code"), None, None).await.unwrap();
+    let result = oauth.handle_callback(&state, Some("google-code"), None).await.unwrap();
     assert_eq!(result.status, IntegrationStatus::Ready, "userinfo fora do ar não derruba o login");
     let stored = env.secrets.get("gmail").await.unwrap().unwrap();
     assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::Ready);
@@ -3866,7 +3864,7 @@ async fn google_app_reconnect_drops_the_previous_account_name() {
 
     google.lock().unwrap().userinfo_down = true;
     let (state, _) = start_google_app_login(&oauth, "gmail").await;
-    oauth.handle_callback(&state, Some("google-code"), None, None).await.unwrap();
+    oauth.handle_callback(&state, Some("google-code"), None).await.unwrap();
     assert_eq!(
         env.registry.get("gmail").unwrap().unwrap().account_label,
         None,
@@ -3943,7 +3941,7 @@ async fn every_new_token_gets_a_higher_generation_and_the_copies_hear_of_it() {
     oauth.set_login_sync(copies.clone());
 
     let (state, _) = start_slack_app_login(&oauth, "slack").await;
-    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+    oauth.handle_callback(&state, Some("slack-code"), None).await.unwrap();
     let stored = env.secrets.get("slack").await.unwrap().unwrap();
     assert_eq!(generation_of(&stored), Some((1, "maquina-a".to_owned())), "o login entra no grupo como geração 1");
     assert_eq!(*copies.renewed.lock().unwrap(), ["slack"]);
@@ -3964,7 +3962,7 @@ async fn refused_renewal_takes_the_newer_token_of_a_copy_before_asking_to_reconn
     let copies = Arc::new(FakeCopies::default());
     oauth.set_login_sync(copies.clone());
     let (state, _) = start_slack_app_login(&oauth, "slack").await;
-    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+    oauth.handle_callback(&state, Some("slack-code"), None).await.unwrap();
 
     // Outra cópia já renovou com o refresh que esta ainda tem: o provedor recusa o daqui.
     slack.lock().unwrap().refresh_error = Some("invalid_refresh_token");
@@ -3992,7 +3990,7 @@ async fn a_copy_that_already_renewed_spares_the_provider() {
     let copies = Arc::new(FakeCopies::default());
     oauth.set_login_sync(copies.clone());
     let (state, _) = start_slack_app_login(&oauth, "slack").await;
-    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+    oauth.handle_callback(&state, Some("slack-code"), None).await.unwrap();
     let forms = slack.lock().unwrap().token_forms.len();
 
     copies.renewed_first.store(true, Ordering::SeqCst);
@@ -4012,7 +4010,7 @@ async fn a_new_login_goes_past_the_generation_the_group_knows() {
     oauth.set_login_sync(copies.clone());
 
     let (state, _) = start_slack_app_login(&oauth, "slack").await;
-    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+    oauth.handle_callback(&state, Some("slack-code"), None).await.unwrap();
     let stored = env.secrets.get("slack").await.unwrap().unwrap();
     assert_eq!(generation_of(&stored), Some((51, "maquina-a".to_owned())));
 }

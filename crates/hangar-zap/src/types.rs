@@ -9,35 +9,19 @@ use serde::{Deserialize, Serialize};
 pub struct Status {
     #[serde(rename = "conectado")]
     pub connected: bool,
-    /// O que chegou com a conta fora já foi gravado.
-    #[serde(rename = "sincronizado")]
-    pub synced: bool,
     /// O JID de telefone da conta; vazio sem sessão.
     pub jid: String,
 }
 
-/// `GET /api/perfil`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct Profile {
-    pub jid: String,
-    #[serde(rename = "nome")]
-    pub name: String,
-}
-
-/// `GET /api/estado`: a conexão e, com a conta sem sessão, o pareamento em andamento.
+/// `GET /api/estado`: com a conta sem sessão, o pareamento em andamento.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Connection {
-    #[serde(rename = "conectado")]
-    pub connected: bool,
-    #[serde(rename = "eu")]
-    pub jid: String,
     #[serde(rename = "pareamento")]
     pub pairing: Option<PairingState>,
 }
 
-/// O pareamento da conta sem sessão: em `GET /api/estado` e no evento `pareamento`.
+/// O pareamento da conta sem sessão: em `GET /api/estado`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct PairingState {
@@ -190,8 +174,6 @@ pub struct AgentRequest {
     pub kind: String,
     #[serde(rename = "texto")]
     pub text: String,
-    #[serde(rename = "mencaoDireta")]
-    pub direct_mention: bool,
     /// Segundos Unix: a hora da mensagem, que na ocorrência do `/automacao` separa o pedido novo que reaproveitou o `seq`.
     #[serde(rename = "em")]
     pub at: i64,
@@ -229,8 +211,6 @@ pub struct AgentOccurrence {
     /// O começo do texto do pedido.
     #[serde(rename = "descricao")]
     pub text: String,
-    #[serde(rename = "erro")]
-    pub error: String,
     /// Do pedido, a hora da mensagem em segundos Unix: separa o pedido novo que reaproveitou o `seq`.
     #[serde(rename = "em")]
     pub at: i64,
@@ -252,9 +232,6 @@ impl AgentOccurrence {
 #[serde(default)]
 pub struct SentMessage {
     pub id: String,
-    /// RFC 3339.
-    #[serde(rename = "em")]
-    pub at: String,
 }
 
 /// Como acabou o `POST /agente/ligar`.
@@ -327,8 +304,6 @@ pub struct ChatMessage {
     #[serde(rename = "conversa")]
     pub chat: String,
     pub id: String,
-    #[serde(rename = "remetente")]
-    pub sender: String,
     #[serde(rename = "autor")]
     pub author: String,
     #[serde(rename = "deMim")]
@@ -348,9 +323,9 @@ pub struct ChatMessage {
     #[serde(rename = "apagada")]
     pub deleted: bool,
     #[serde(rename = "reacoes")]
-    pub reactions: Vec<Reaction>,
+    pub reactions: Vec<serde_json::Value>,
     #[serde(rename = "votos")]
-    pub votes: Vec<Vote>,
+    pub votes: Vec<serde_json::Value>,
 }
 
 impl ChatMessage {
@@ -369,26 +344,10 @@ impl ChatMessage {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct Reaction {
-    #[serde(rename = "remetente")]
-    pub sender: String,
-    pub emoji: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct Vote {
-    #[serde(rename = "votante")]
-    pub voter: String,
-}
-
-/// Evento de `GET /eventos`, tipado só nos que o Hangar usa.
+/// Evento de `GET /eventos`, tipado só no que o Hangar usa.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ZapEvent {
     Message(Box<ChatMessage>),
-    Pairing(PairingState),
     /// Outro evento (ou um conhecido com payload que não se lê): só acorda.
     Other(String),
 }
@@ -396,12 +355,10 @@ pub enum ZapEvent {
 impl ZapEvent {
     /// O evento pelo nome da linha `event:` e o texto das linhas `data:`.
     pub(crate) fn parse(name: &str, data: &str) -> Self {
-        let parsed = match name {
-            "mensagem" => serde_json::from_str(data).map(|m| Self::Message(Box::new(m))),
-            "pareamento" => serde_json::from_str(data).map(Self::Pairing),
-            _ => return Self::Other(name.to_owned()),
-        };
-        parsed.unwrap_or_else(|error| {
+        if name != "mensagem" {
+            return Self::Other(name.to_owned());
+        }
+        serde_json::from_str(data).map(|m| Self::Message(Box::new(m))).unwrap_or_else(|error| {
             tracing::warn!("evento {name} do zap com payload que não se lê: {error}");
             Self::Other(name.to_owned())
         })

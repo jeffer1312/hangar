@@ -307,8 +307,6 @@ pub fn prefix_model(model: &str, prefix: &str) -> Result<String,String> {
     Ok(format!("{prefix}/{model}"))
 }
 
-pub fn list_accounts(accounts: &AccountService) -> Result<Vec<Value>, String> { Ok(list_with_bindings(accounts, false)?.0) }
-
 /// As contas para o seletor e, em frases, o que ficou de fora e por quê.
 pub fn list_accounts_with_problems(accounts: &AccountService) -> Result<(Vec<Value>, Vec<String>), String> { list_with_bindings(accounts, false) }
 

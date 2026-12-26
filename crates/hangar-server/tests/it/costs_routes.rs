@@ -767,7 +767,7 @@ async fn cached_report_is_invalidated_by_single_session_index_write() {
     }})).unwrap();
     let collector = h.collector.clone();
     tokio::task::spawn_blocking(move || {
-        assert!(hangar_server::costs::codex::session_rows(collector.index().unwrap(), &rollout, collector.areas()).is_some());
+        assert!(hangar_server::costs::codex::try_session_rows(collector.index().unwrap(), &rollout, collector.areas()).is_ok());
     }).await.unwrap();
     assert!(h.collector.data_version() > version);
     let after = h.ready().await;

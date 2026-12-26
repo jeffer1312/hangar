@@ -280,11 +280,6 @@ pub fn forget_notes(root: &Path, place: &str, ids: &[String]) -> Result<(), Erro
     remove_notes(&dir, place, &ids)
 }
 
-/// Última ação de agente no projeto, em segundos Unix.
-pub fn last_used(root: &Path, project: &str) -> Option<i64> {
-    last_used_all(root).ok()?.get(project).copied()
-}
-
 /// Última ação de agente de cada projeto, em segundos Unix.
 ///
 /// # Errors

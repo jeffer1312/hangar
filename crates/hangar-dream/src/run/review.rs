@@ -405,23 +405,6 @@ pub async fn analyze_full(
     parse_reply_with(sources, catalog, &reply.text)
 }
 
-/// Compatibilidade com chamadores que só precisam do texto de revisão.
-///
-/// # Errors
-/// Retorna os mesmos erros de [analyze_full] e recusa a resposta sem nenhum item válido.
-pub async fn analyze(
-    sources: &BTreeMap<String, Source>,
-    workdir: &Path,
-    payer: &Payer<'_>,
-    cap_usd: f64,
-    model: &dyn Model,
-) -> Result<String, DreamError> {
-    Ok(analyze_full(sources, None, workdir, payer, cap_usd, model)
-        .await?
-        .accepted()?
-        .summary_markdown)
-}
-
 /// Valida a resposta JSON do modelo (aceitando tanto `{"actions":...,"findings":...}` quanto o
 /// formato legado de array `[...]`), item por item: o inválido sai sozinho, com o motivo em
 /// `dropped` e na síntese, e os outros valem.
@@ -1028,9 +1011,10 @@ mod tests {
         let good =
             ModelReply(r#"[{"kind":"conflict","ids":["a","b"],"detail":"Conferir a data."}]"#);
         let paid = payer();
-        let result = analyze(&sources, temp.path(), &paid, 1.0, &good)
+        let result = analyze_full(&sources, None, temp.path(), &paid, 1.0, &good)
             .await
-            .unwrap();
+            .unwrap()
+            .summary_markdown;
         assert!(
             result.contains("Contradição")
                 && result.contains("[a](/a.md)")
@@ -1039,12 +1023,10 @@ mod tests {
         assert!(result.contains("v2") && result.contains("Conferir a data."));
         assert_eq!(paid.spent().key_usd, 0.25);
         let missing = ModelReply(r#"[{"kind":"decision","ids":["c"],"detail":"Mudança."}]"#);
+        let refused = analyze_full(&sources, None, temp.path(), &payer(), 1.0, &missing).await.unwrap();
+        assert!(refused.refused.is_some());
         assert!(matches!(
-            analyze(&sources, temp.path(), &payer(), 1.0, &missing).await,
-            Err(DreamError::Rejected(_))
-        ));
-        assert!(matches!(
-            analyze(&sources, temp.path(), &payer(), 0.0, &good).await,
+            analyze_full(&sources, None, temp.path(), &payer(), 0.0, &good).await,
             Err(DreamError::Deferred)
         ));
     }

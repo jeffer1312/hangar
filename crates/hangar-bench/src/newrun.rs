@@ -48,18 +48,9 @@ pub(crate) fn competitors_file(root: &Path, file: Option<&Path>) -> PathBuf {
     file.map_or_else(|| root.join("competitors.toml"), Path::to_owned)
 }
 
-/// As rodadas da suíte (pelo caminho canônico).
-fn runs_of_suite(root: &Path, suite: &Path) -> BTreeSet<String> {
-    start::runs_of(root, suite).into_iter().map(|(run_id, _)| run_id).collect()
-}
-
-/// `GET competitors`: a lista do arquivo, os ambientes que cada um aceita e se já tem execução com nota na suíte.
-pub(crate) fn competitors(root: &Path, file: Option<&Path>, suite: Option<&Path>) -> Value {
+/// `GET competitors`: a lista do arquivo, os ambientes que cada um aceita e se já entrou em alguma rodada.
+pub(crate) fn competitors(root: &Path, file: Option<&Path>) -> Value {
     let file = competitors_file(root, file);
-    let ran: BTreeSet<String> = suite.map_or_else(BTreeSet::new, |suite| {
-        let runs = runs_of_suite(root, suite);
-        estimate::load_history(root, None).into_iter().filter(|past| past.graded && runs.contains(&past.run_id)).map(|past| past.competitor).collect()
-    });
     let ran_any = crate::roster::ran_ids(root);
     let (list, error) = match Competitor::load_all(&file) {
         Ok(list) => (list, None),
@@ -73,7 +64,7 @@ pub(crate) fn competitors(root: &Path, file: Option<&Path>, suite: Option<&Path>
             // O caminho inteiro, como a lista de contas o dá: `~` só este servidor sabe expandir.
             let account = competitor.account.as_deref().map(driver::expand_home);
             json!({"id": competitor.id, "name": competitor.name, "harness": competitor.harness, "model": competitor.model, "effort": competitor.effort,
-                "account": account, "engine": competitor.engine, "envs": envs, "ran_suite": ran.contains(&competitor.id),
+                "account": account, "engine": competitor.engine, "envs": envs,
                 "ran": ran_any.contains(&competitor.id)})
         })
         .collect();
@@ -359,9 +350,7 @@ mod tests {
         let account = &out["accounts"][0];
         assert_eq!((&account["pct_now"], &account["points_per_usd"], &account["pct_after"], &account["competitors"]),
             (&json!(30.0), &json!(0.5), &json!(32.0), &json!(["demo-a", "demo-b"])), "{out}");
-        let listed = competitors(&root, request.competitors_file.as_deref(), Some(&request.suite));
-        let ran: Vec<(&str, bool)> = listed["competitors"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap(), c["ran_suite"] == true)).collect();
-        assert_eq!(ran, [("demo-a", true), ("demo-b", false), ("demo-c", false)]);
+        let listed = competitors(&root, request.competitors_file.as_deref());
         assert_eq!(listed["competitors"][0]["envs"], json!(["clean", "user_no_memory", "user"]));
         assert_eq!((&listed["competitors"][0]["ran"], &listed["competitors"][1]["ran"]), (&json!(true), &json!(false)), "tirar só quem nunca rodou");
         let wide = estimate(&root, &EstimateRequest { parallel: Some(8), ..request.clone() }, &pricing, quotas(30.0)).unwrap();

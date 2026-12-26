@@ -17,10 +17,10 @@ fn env(home: &Path, extra: &[(&str, String)]) -> AccountEnvironment {
     AccountEnvironment::from_map(map)
 }
 
-fn claude_home(root: &Path) -> (AccountService, PathBuf, PathBuf) {
+fn claude_home(root: &Path) -> (AccountService, PathBuf) {
     let claude = root.join(".claude");
     fs::create_dir_all(&claude).unwrap();
-    (AccountService::new(env(root, &[])), claude.join("settings.json"), root.join("repo"))
+    (AccountService::new(env(root, &[])), claude.join("settings.json"))
 }
 
 fn read(path: &Path) -> Value {
@@ -40,7 +40,7 @@ fn ours(data: &Value, event: &str, script: &str) -> Vec<String> {
         .into_iter()
         .flatten()
         .flat_map(|block| block["hooks"].as_array().cloned().unwrap_or_default())
-        .filter(|hook| hooks::refers(&hook["command"], script, true))
+        .filter(|hook| hooks::refers_platform(&hook["command"], script, true, cfg!(windows)))
         .map(|hook| hook["command"].as_str().unwrap().to_owned())
         .collect()
 }
@@ -49,11 +49,11 @@ fn ours(data: &Value, event: &str, script: &str) -> Vec<String> {
 fn askq_is_installed_on_the_three_events_from_missing_or_empty_settings() {
     for seed in [None, Some(""), Some("  \n")] {
         let root = tempfile::tempdir().unwrap();
-        let (service, settings, repo) = claude_home(root.path());
+        let (service, settings) = claude_home(root.path());
         if let Some(text) = seed {
             fs::write(&settings, text).unwrap();
         }
-        hooks::sync_installer(&service, &repo, "ensure_askq_hook_installed").unwrap();
+        hooks::sync_installer(&service, "ensure_askq_hook_installed").unwrap();
         let data = read(&settings);
         let expected = format!("{} || exit 0", command(root.path(), "askq-capture"));
         for event in ["PreToolUse", "PostToolUse", "PostToolUseFailure"] {
@@ -65,10 +65,10 @@ fn askq_is_installed_on_the_three_events_from_missing_or_empty_settings() {
 #[test]
 fn foreign_hooks_and_keys_survive_and_the_second_run_changes_nothing() {
     let root = tempfile::tempdir().unwrap();
-    let (service, settings, repo) = claude_home(root.path());
+    let (service, settings) = claude_home(root.path());
     fs::write(&settings, json!({"model": "x", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]}]}}).to_string()).unwrap();
     for name in ["ensure_askq_hook_installed", "ensure_state_hooks_installed"] {
-        hooks::sync_installer(&service, &repo, name).unwrap();
+        hooks::sync_installer(&service, name).unwrap();
     }
     let first = fs::read(&settings).unwrap();
     let data = read(&settings);
@@ -77,7 +77,7 @@ fn foreign_hooks_and_keys_survive_and_the_second_run_changes_nothing() {
     assert_eq!(ours(&data, "PreToolUse", "askq-capture").len(), 1);
     assert_eq!(ours(&data, "PreToolUse", "state-hook").len(), 1);
     for name in ["ensure_askq_hook_installed", "ensure_state_hooks_installed"] {
-        assert_eq!(hooks::sync_installer(&service, &repo, name).unwrap(), json!({"claude": []}), "{name}");
+        assert_eq!(hooks::sync_installer(&service, name).unwrap(), json!({"claude": []}), "{name}");
     }
     assert_eq!(fs::read(&settings).unwrap(), first);
 }
@@ -86,10 +86,10 @@ fn foreign_hooks_and_keys_survive_and_the_second_run_changes_nothing() {
 fn broken_settings_are_left_byte_for_byte_and_the_error_returns() {
     for raw in ["{x", "[1]", "{\"hooks\": []}"] {
         let root = tempfile::tempdir().unwrap();
-        let (service, settings, repo) = claude_home(root.path());
+        let (service, settings) = claude_home(root.path());
         fs::write(&settings, raw).unwrap();
         for name in ["ensure_askq_hook_installed", "ensure_state_hooks_installed", "ensure_pair_hook_installed"] {
-            assert!(hooks::sync_installer(&service, &repo, name).is_err(), "{raw} {name}");
+            assert!(hooks::sync_installer(&service, name).is_err(), "{raw} {name}");
         }
         assert_eq!(fs::read_to_string(&settings).unwrap(), raw);
     }
@@ -98,10 +98,10 @@ fn broken_settings_are_left_byte_for_byte_and_the_error_returns() {
 #[test]
 fn state_hook_covers_six_events_and_warns_only_where_stdout_reaches_the_model() {
     let root = tempfile::tempdir().unwrap();
-    let (service, settings, repo) = claude_home(root.path());
+    let (service, settings) = claude_home(root.path());
     // A entrada Python antiga vira o subcomando no lugar.
     fs::write(&settings, json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python3 /x/backend/hooks/state_hook.py"}]}]}}).to_string()).unwrap();
-    hooks::sync_installer(&service, &repo, "ensure_state_hooks_installed").unwrap();
+    hooks::sync_installer(&service, "ensure_state_hooks_installed").unwrap();
     let data = read(&settings);
     let base = command(root.path(), "state-hook");
     for event in ["PreToolUse", "PostToolUse", "Notification", "Stop"] {
@@ -121,7 +121,7 @@ fn state_hook_covers_six_events_and_warns_only_where_stdout_reaches_the_model() 
 #[test]
 fn preview_and_nav_land_once_and_the_subagent_hook_leaves() {
     let root = tempfile::tempdir().unwrap();
-    let (service, settings, repo) = claude_home(root.path());
+    let (service, settings) = claude_home(root.path());
     let personal = json!({"hooks": [{"type": "command", "command": "notify-send fim"}]});
     fs::write(&settings, json!({"hooks": {
         "SubagentStart": [{"hooks": [{"type": "command", "command": "\"/p/python3\" \"/p/backend/hooks/subagent_hook.py\" || exit 0"}]}],
@@ -132,18 +132,18 @@ fn preview_and_nav_land_once_and_the_subagent_hook_leaves() {
         ("ensure_nav_hook_installed", "nav-hook", vec!["UserPromptSubmit"]),
     ];
     for name in ["ensure_preview_hook_installed", "ensure_subagent_hook_installed", "ensure_nav_hook_installed"] {
-        hooks::sync_installer(&service, &repo, name).unwrap();
+        hooks::sync_installer(&service, name).unwrap();
     }
     let data = read(&settings);
     for (name, mode, events) in &cases {
         for event in events {
             assert_eq!(ours(&data, event, mode).len(), 1, "{mode} {event}");
         }
-        assert_eq!(hooks::sync_installer(&service, &repo, name).unwrap(), json!({"claude": []}), "{name}");
+        assert_eq!(hooks::sync_installer(&service, name).unwrap(), json!({"claude": []}), "{name}");
     }
     assert!(data["hooks"].get("SubagentStart").is_none(), "{data}");
     assert_eq!(data["hooks"]["SubagentStop"], json!([personal]));
-    assert_eq!(hooks::sync_installer(&service, &repo, "ensure_subagent_hook_installed").unwrap(), json!({"claude": []}));
+    assert_eq!(hooks::sync_installer(&service, "ensure_subagent_hook_installed").unwrap(), json!({"claude": []}));
     assert!(!fs::read_to_string(&settings).unwrap().contains("subagent_hook"));
 }
 
@@ -152,20 +152,20 @@ fn preview_and_nav_land_once_and_the_subagent_hook_leaves() {
 #[test]
 fn startup_repairs_an_existing_python_guard_but_never_installs_one() {
     let root = tempfile::tempdir().unwrap();
-    let (service, settings, repo) = claude_home(root.path());
+    let (service, settings) = claude_home(root.path());
     let old = format!("\"{0}/.hangar/current/python/bin/python3\" \"{0}/.claude/hooks/guard_tmux.py\"", root.path().display());
     fs::write(&settings, json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": old}]}]}}).to_string()).unwrap();
     let names: Vec<&str> = hangar_harness_setup::config_sync::after::HOOKS.iter().copied()
         .filter(|name| *name != "ensure_guard_hooks_installed").collect();
-    hooks::sync_installers(&service, &repo, &names).unwrap();
+    hooks::sync_installers(&service, &names).unwrap();
     let data = read(&settings);
     assert!(ours(&data, "PreToolUse", "guard_tmux.py").is_empty(), "{data}");
     let guard: Vec<_> = data["hooks"]["PreToolUse"].as_array().unwrap().iter()
-        .filter(|block| hooks::refers(&block["hooks"][0]["command"], "guard-tmux", true)).cloned().collect();
+        .filter(|block| hooks::refers_platform(&block["hooks"][0]["command"], "guard-tmux", true, cfg!(windows))).cloned().collect();
     assert_eq!(guard, vec![json!({"matcher": hangar_harness_hooks::GUARD_MATCHER, "hooks": [{"type": "command", "command": command(root.path(), "guard-tmux")}]})]);
     let fresh = tempfile::tempdir().unwrap();
-    let (service, settings, repo) = claude_home(fresh.path());
-    hooks::sync_installers(&service, &repo, &names).unwrap();
+    let (service, settings) = claude_home(fresh.path());
+    hooks::sync_installers(&service, &names).unwrap();
     assert!(!fs::read_to_string(&settings).unwrap().contains("guard-tmux"));
 }
 
@@ -174,7 +174,7 @@ fn startup_repairs_an_existing_python_guard_but_never_installs_one() {
 #[test]
 fn hooks_call_the_hooks_copy_when_the_package_installed_the_launcher() {
     let root = tempfile::tempdir().unwrap();
-    let (service, settings, repo) = claude_home(root.path());
+    let (service, settings) = claude_home(root.path());
     let bin = root.path().join(".hangar").join("bin");
     let launcher = bin.join(if cfg!(windows) { "hangar-launcher.exe" } else { "hangar-launcher" });
     let copy = bin.join(if cfg!(windows) { "hangar-hooks.exe" } else { "hangar-hooks" });
@@ -183,7 +183,7 @@ fn hooks_call_the_hooks_copy_when_the_package_installed_the_launcher() {
     fs::copy(std::env::current_exe().unwrap(), &launcher).unwrap();
     let before = format!("\"{}\" state-hook || exit 0", launcher.display());
     fs::write(&settings, json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": before}]}]}}).to_string()).unwrap();
-    hooks::sync_installers(&service, &repo, &["ensure_state_hooks_installed", "ensure_pair_hook_installed", "ensure_guard_hooks_installed"]).unwrap();
+    hooks::sync_installers(&service, &["ensure_state_hooks_installed", "ensure_pair_hook_installed", "ensure_guard_hooks_installed"]).unwrap();
     assert_eq!(fs::read(&copy).unwrap(), fs::read(&launcher).unwrap(), "a cópia é este servidor");
     let data = read(&settings);
     let quoted = format!("\"{}\" ", copy.display());
@@ -199,16 +199,16 @@ fn hooks_call_the_hooks_copy_when_the_package_installed_the_launcher() {
 #[test]
 fn shared_config_hooks_item_runs_the_seven_installers_with_the_subcommands() {
     let root = tempfile::tempdir().unwrap();
-    let (service, settings, repo) = claude_home(root.path());
+    let (service, settings) = claude_home(root.path());
     let old = format!("python3 \"{}/.claude/hooks/guard_tmux.py\"", root.path().display());
     fs::write(&settings, json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": old}]}]}}).to_string()).unwrap();
     let names = hangar_harness_setup::config_sync::after::HOOKS;
     assert_eq!(names.len(), 7);
-    hooks::sync_installers(&service, &repo, names).unwrap();
+    hooks::sync_installers(&service, names).unwrap();
     let data = read(&settings);
     assert!(ours(&data, "PreToolUse", "guard_tmux.py").is_empty(), "{data}");
     let guard: Vec<_> = data["hooks"]["PreToolUse"].as_array().unwrap().iter()
-        .filter(|block| hooks::refers(&block["hooks"][0]["command"], "guard-tmux", true)).cloned().collect();
+        .filter(|block| hooks::refers_platform(&block["hooks"][0]["command"], "guard-tmux", true, cfg!(windows))).cloned().collect();
     assert_eq!(guard, vec![json!({"matcher": hangar_harness_hooks::GUARD_MATCHER, "hooks": [{"type": "command", "command": command(root.path(), "guard-tmux")}]})]);
     assert_eq!(ours(&data, "Stop", "state-hook"), vec![format!("{} || exit 0", command(root.path(), "state-hook"))]);
     assert_eq!(ours(&data, "MessageDisplay", "preview-hook"), vec![format!("{} || exit 0", command(root.path(), "preview-hook"))]);
@@ -216,7 +216,7 @@ fn shared_config_hooks_item_runs_the_seven_installers_with_the_subcommands() {
     assert_eq!(ours(&data, "UserPromptSubmit", "nav-hook").len(), 1);
     assert_eq!(ours(&data, "SessionStart", "pair-context").len(), 1);
     assert!(data["hooks"].get("SubagentStart").is_none() && data["hooks"].get("SubagentStop").is_none(), "{data}");
-    let changes = hooks::sync_installers(&service, &repo, names).unwrap();
+    let changes = hooks::sync_installers(&service, names).unwrap();
     assert_eq!(changes["claude"], json!([]), "a segunda passada não muda nada: {changes}");
 }
 
@@ -241,7 +241,6 @@ fn pair_context_replaces_the_old_script_in_every_account_and_the_base() {
     fs::write(marked.join(".hangar-conta"), "").unwrap();
     fs::write(legacy.join(".credentials.json"), "{}").unwrap();
     fs::create_dir_all(legacy.join("projects")).unwrap();
-    let repo = root.path().join("repo");
     let exe = hangar_harness_setup::codex_setup::hook_command::hook_server(root.path()).unwrap();
     let expected = json!([{"matcher": "startup|resume|clear|compact", "hooks": [{"type": "command",
         "command": format!("\"{}\" pair-context \"{}\" || exit 0", exe.display(), base.join(".hangar-pair").display())}]}]);
@@ -249,11 +248,11 @@ fn pair_context_replaces_the_old_script_in_every_account_and_the_base() {
     let listed = AccountService::new(env(root.path(), &[("CP_CLAUDE_CONFIG_DIRS", format!("f:{}", fixed.display()))]));
     // A lista fixa vem antes: no catálogo ela substitui a varredura, e a conta marcada ainda precisa receber.
     for (service, dirs) in [(&listed, vec![&base, &fixed, &marked]), (&scanned, vec![&base, &marked, &legacy])] {
-        hooks::sync_installer(service, &repo, "ensure_pair_hook_installed").unwrap();
+        hooks::sync_installer(service, "ensure_pair_hook_installed").unwrap();
         for dir in dirs {
             assert_eq!(read(&dir.join("settings.json"))["hooks"]["SessionStart"], expected, "{}", dir.display());
         }
-        assert_eq!(hooks::sync_installer(service, &repo, "ensure_pair_hook_installed").unwrap(), json!({"claude": []}));
+        assert_eq!(hooks::sync_installer(service, "ensure_pair_hook_installed").unwrap(), json!({"claude": []}));
     }
 }
 
@@ -272,7 +271,7 @@ fn codex_hooks_append_after_the_existing_groups_and_settle() {
     let pre = data["hooks"]["PreToolUse"].as_array().unwrap();
     assert_eq!((&pre[0], &pre[1]), (&review, &rtk));
     assert_eq!(pre.len(), 3, "{data}");
-    assert!(pre[2]["matcher"] == "Bash" && hooks::refers(&pre[2]["hooks"][0]["command"], "guard-tmux", true));
+    assert!(pre[2]["matcher"] == "Bash" && hooks::refers_platform(&pre[2]["hooks"][0]["command"], "guard-tmux", true, cfg!(windows)));
     // O hook de estado não entra mais no Codex; Stop recebe apenas o gate de coordenação (`coord-stop-hook`).
     for event in ["SessionStart", "PostToolUse"] {
         assert!(data["hooks"].get(event).is_none(), "{event}: {data}");

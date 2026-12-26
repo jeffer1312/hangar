@@ -36,11 +36,9 @@ pub struct Pair {
     /// Por que a cópia em HTML não saiu (o par fica só com os prints).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html_error: Option<String>,
-    /// Largura e altura da janela em que a página foi vista, em pixels CSS.
+    /// Largura da janela em que a página foi vista, em pixels CSS.
     #[serde(default)]
     pub vw: u32,
-    #[serde(default)]
-    pub vh: u32,
     /// Quantos elementos a comparação em HTML marcou, por tipo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html_changes: Option<crate::html_diff::HtmlCounts>,
@@ -68,7 +66,6 @@ pub struct CompleteMeta<'a> {
     pub before_masks: &'a ViewportMasks,
     pub after_masks: &'a ViewportMasks,
     pub vw: u32,
-    pub vh: u32,
     pub html_error: Option<&'a str>,
 }
 
@@ -218,15 +215,8 @@ impl Store {
     /// vida do nome quando o print começou; encerrada, nada é publicado.
     pub fn complete(&self, name: &str, id: &str, url: &str, source: &str, created_at: u64, life: u64) -> io::Result<Pair> {
         let none = ViewportMasks::default();
-        self.complete_captured(name, CompleteMeta { id, url, source, created_at, life, before_masks: &none, after_masks: &none, vw: 0, vh: 0, html_error: None }, true)?
+        self.complete_captured(name, CompleteMeta { id, url, source, created_at, life, before_masks: &none, after_masks: &none, vw: 0, html_error: None }, true)?
             .ok_or_else(|| io::Error::other("par inesperado descartado"))
-    }
-
-    /// Como `complete`, mas quando a diferença dá 0% (sem regiões mudadas) descarta o par sem publicar nem podar e
-    /// devolve `Ok(None)`.
-    pub fn complete_if_changed(&self, name: &str, id: &str, url: &str, source: &str, created_at: u64, life: u64) -> io::Result<Option<Pair>> {
-        let none = ViewportMasks::default();
-        self.complete_captured(name, CompleteMeta { id, url, source, created_at, life, before_masks: &none, after_masks: &none, vw: 0, vh: 0, html_error: None }, false)
     }
 
     /// Conclui um par com máscaras automáticas medidas na viewport (ex.: selo de dev do Next.js) e controle sobre manter
@@ -236,7 +226,7 @@ impl Store {
             width: 0, height: 0, before_bytes: size(&self.file(name, meta.id, "before")?), after_bytes: size(&self.file(name, meta.id, "after")?),
             changed: 0.0, regions: Vec::new(), masks: Vec::new(),
             html: meta.html_error.is_none() && self.doc(name, meta.id, "before.html")?.exists() && self.doc(name, meta.id, "after.html")?.exists(),
-            html_error: meta.html_error.map(str::to_owned), vw: meta.vw, vh: meta.vh, html_changes: None };
+            html_error: meta.html_error.map(str::to_owned), vw: meta.vw, html_changes: None };
         if pair.html {
             pair.html_changes = read::<crate::html_diff::HtmlDiff>(&self.doc(name, meta.id, "html-diff.json")?).map(|d| d.counts());
         }
@@ -551,19 +541,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_owned());
         let life = store.life("s");
+        let none = ViewportMasks::default();
+        let complete = |id: &str, created_at: u64, life: u64| store.complete_captured("s", CompleteMeta { id, url: "u", source: "auto", created_at, life,
+            before_masks: &none, after_masks: &none, vw: 0, html_error: None }, false);
         store.save("s", "1-0", "before", &png([255, 255, 255, 255])).unwrap();
         store.save("s", "1-0", "after", &png([255, 255, 255, 255])).unwrap();
-        assert_eq!(store.complete_if_changed("s", "1-0", "u", "auto", 1, life).unwrap(), None);
+        assert_eq!(complete("1-0", 1, life).unwrap(), None);
         assert!(store.list("s").is_empty());
         assert!(!dir.path().join(folder("s")).exists(), "par de 0% descartado não deixa pasta vazia");
 
         // Com um par anterior real, o de 0% sai sem mexer nele.
         store.save("s", "2-0", "before", &png([255, 255, 255, 255])).unwrap();
         store.save("s", "2-0", "after", &png([0, 0, 0, 255])).unwrap();
-        let kept = store.complete_if_changed("s", "2-0", "u", "auto", 2, store.life("s")).unwrap().unwrap();
+        let kept = complete("2-0", 2, store.life("s")).unwrap().unwrap();
         store.save("s", "3-0", "before", &png([0, 0, 0, 255])).unwrap();
         store.save("s", "3-0", "after", &png([0, 0, 0, 255])).unwrap();
-        assert_eq!(store.complete_if_changed("s", "3-0", "u", "auto", 3, store.life("s")).unwrap(), None);
+        assert_eq!(complete("3-0", 3, store.life("s")).unwrap(), None);
         assert_eq!(store.list("s"), vec![kept]);
         assert!(!store.dir("s", "3-0").unwrap().exists());
 
@@ -572,7 +565,7 @@ mod tests {
         store.forget("s").unwrap();
         store.save("s", "4-0", "before", &png([10, 10, 10, 255])).unwrap();
         store.save("s", "4-0", "after", &png([10, 10, 10, 255])).unwrap();
-        assert_eq!(store.complete_if_changed("s", "4-0", "u", "auto", 4, ended_life).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(complete("4-0", 4, ended_life).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert!(store.dir("s", "4-0").unwrap().exists(), "vida encerrada não apaga pasta da nova vida");
     }
 
@@ -595,7 +588,7 @@ mod tests {
         let before_masks = ViewportMasks { width: 100.0, height: 50.0, rects: vec![[4.0, 38.0, 30.0, 10.0]] };
         let after_masks = ViewportMasks { width: 100.0, height: 50.0, rects: vec![[4.0, 38.0, 10.0, 10.0]] };
         let meta = CompleteMeta { id: "1-0", url: "u", source: "auto", created_at: 1, life: store.life("s"),
-            before_masks: &before_masks, after_masks: &after_masks, vw: 100, vh: 50, html_error: None };
+            before_masks: &before_masks, after_masks: &after_masks, vw: 100, html_error: None };
         assert_eq!(store.complete_captured("s", meta, false).unwrap(), None, "só o selo mudou: descarta como 0%");
         assert!(store.list("s").is_empty());
 
@@ -604,7 +597,7 @@ mod tests {
         store.save("s", "2-0", "before", &encode(&before_img)).unwrap();
         store.save("s", "2-0", "after", &encode(&after_img)).unwrap();
         let meta = CompleteMeta { id: "2-0", url: "u", source: "auto", created_at: 2, life: store.life("s"),
-            before_masks: &before_masks, after_masks: &after_masks, vw: 100, vh: 50, html_error: None };
+            before_masks: &before_masks, after_masks: &after_masks, vw: 100, html_error: None };
         let kept = store.complete_captured("s", meta, false).unwrap().unwrap();
         assert_eq!(kept.masks, vec![Rect { x: 8, y: 76, w: 60, h: 20 }]);
         assert_eq!(kept.regions, vec![Rect { x: 100, y: 10, w: 40, h: 20 }]);
@@ -645,10 +638,10 @@ mod tests {
             store.save("s", id, "after", &blue).unwrap();
             for kind in docs { store.save_doc("s", id, kind, b"<p>x</p>").unwrap(); }
             let meta = CompleteMeta { id, url: "u", source: "tool", created_at: 1, life: store.life("s"), before_masks: &none,
-                after_masks: &none, vw: 1280, vh: 800, html_error: None };
+                after_masks: &none, vw: 1280, html_error: None };
             let pair = store.complete_captured("s", meta, true).unwrap().unwrap();
             assert_eq!(pair.html, docs.len() == 2, "{id}");
-            assert_eq!((pair.vw, pair.vh), (1280, 800));
+            assert_eq!(pair.vw, 1280);
         }
         assert!(store.doc("s", "1-0", "../pair.json").is_err(), "lista fechada de arquivos");
     }

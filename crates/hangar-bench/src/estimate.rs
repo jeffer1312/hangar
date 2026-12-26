@@ -25,7 +25,6 @@ pub(crate) struct Past {
     pub graded: bool,
     /// `[input, cache_read, cache_write, output]`.
     pub tokens: Option<[i64; 4]>,
-    pub run_id: String,
     pub agent_s: Option<u64>,
     /// O id da lista de cotas da conta que a sessão usou.
     pub account: Option<String>,
@@ -65,10 +64,9 @@ pub(crate) struct Estimate {
 }
 
 impl Past {
-    fn of(exec: Exec, run_id: String) -> Self {
+    fn of(exec: Exec) -> Self {
         Self {
             graded: graded(&exec.status),
-            run_id,
             agent_s: exec.agent_s,
             account: exec.account,
             case: exec.case,
@@ -90,7 +88,7 @@ pub(crate) fn load_history(bench_root: &Path, skip: Option<&str>) -> Vec<Past> {
             let Ok(text) = std::fs::read_to_string(exec.path().join("record.json")) else { continue };
             let Ok(record) = serde_json::from_str::<Value>(&text) else { continue };
             if let Some(exec) = report::parse_record(&record) {
-                out.push(Past::of(exec, run_id.clone()));
+                out.push(Past::of(exec));
             }
         }
     }
@@ -222,7 +220,7 @@ mod tests {
     }
 
     fn past(case: &str, competitor: &str, model: &str, usd: Option<f64>, tokens: Option<[i64; 4]>) -> Past {
-        Past { case: case.into(), competitor: competitor.into(), model: model.into(), usd, graded: true, tokens, run_id: String::new(), agent_s: None, account: None }
+        Past { case: case.into(), competitor: competitor.into(), model: model.into(), usd, graded: true, tokens, agent_s: None, account: None }
     }
 
     fn pricing() -> (tempfile::TempDir, Pricing) {
@@ -307,7 +305,6 @@ mod tests {
         write("atual", "A__cc", json!({"case": "A", "competitor": {"id": "cc", "model": "m"}, "cost": {"usd": 99.0}}));
         let mut history = load_history(dir.path(), Some("atual"));
         history.sort_by(|a, b| a.case.cmp(&b.case));
-        let of_pilot = |past: Past| Past { run_id: "piloto2".into(), ..past };
-        assert_eq!(history, [of_pilot(past("A", "cc", "m", Some(1.58), Some([1, 2, 3, 4]))), of_pilot(Past { graded: false, ..past("B", "cc", "m", None, None) })]);
+        assert_eq!(history, [past("A", "cc", "m", Some(1.58), Some([1, 2, 3, 4])), Past { graded: false, ..past("B", "cc", "m", None, None) }]);
     }
 }

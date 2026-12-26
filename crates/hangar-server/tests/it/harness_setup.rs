@@ -265,7 +265,7 @@ fn hooks_keep_partial_success_when_one_provider_fails() {
     fs::write(root.path().join(".kimi-code/config.toml"), "[").unwrap();
     fs::create_dir_all(&env.codex_default).unwrap();
     let service = AccountService::new(env);
-    let result = harness_setup::sync_hooks(&service, &root.path().join("repo"));
+    let result = harness_setup::sync_hooks(&service);
     assert_eq!(result["kimi"], json!([]));
     assert!(result.get("errors").is_none());
     assert!(!result["codex"].as_array().unwrap().is_empty());

@@ -344,7 +344,7 @@ async fn terminal_input_plugin_user_fast_lane_keeps_user_draft_and_avoids_captur
  services.facts.lock().unwrap().plugin_user=true;
  *services.reply.lock().unwrap()=PluginReply::Accepted;
  let initial=services.facts.lock().unwrap().clone();
- let result=driver(io.clone(),services.clone()).prompt_with_facts("mensagem da fila","fast-1",Some(initial)).await;
+ let NoKeysOutcome::Done(result)=driver(io.clone(),services.clone()).prompt_without_keys("mensagem da fila","fast-1",initial).await else {panic!("o fast-lane precisa concluir sem o composer")};
  assert_eq!(result.disposition,Disposition::Accepted);
  assert!(result.consumed);
  assert_eq!(result.draft,None);
@@ -382,7 +382,7 @@ async fn terminal_input_plugin_user_pre_write_error_defers_without_unknown() {
  services.inner.facts.lock().unwrap().plugin_live=true;
  services.inner.facts.lock().unwrap().plugin_user=true;
  let initial=services.inner.facts.lock().unwrap().clone();
- let result=driver(io.clone(),services).prompt_with_facts("mensagem","pre-write-err",Some(initial)).await;
+ let NoKeysOutcome::Done(result)=driver(io.clone(),services).prompt_without_keys("mensagem","pre-write-err",initial).await else {panic!("erro pré-escrita não cai no composer")};
  assert_eq!(result.disposition,Disposition::Deferred,"erro pré-escrita nunca ergue terminal_write_barrier");
  assert_eq!(result.stage,DeliveryStage::Identity);
  assert_eq!(result.code,"terminal_conversation_changed");

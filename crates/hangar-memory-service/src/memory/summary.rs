@@ -693,7 +693,6 @@ async fn read(
     let (session, provider, sid) = (row.name.clone(), row.provider.clone(), conversation.clone());
     let (authorized, project, batch, rejected, early) = tokio::task::spawn_blocking(move || {
         let (_, (rejected, early)) = in_scope(&directory, &authorized, Some(&project), |store| {
-            batch.checkpoint(&directory)?;
             let rejected = batch.rejected(&directory)?;
             // Recusado quando ainda cabia mais e cheio depois, o lote não muda de novo: segue para o
             // próximo sem outra chamada, em vez de prender a conversa nele.

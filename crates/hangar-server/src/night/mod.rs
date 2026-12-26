@@ -296,8 +296,8 @@ fn conversation(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().map(c
 async fn install_guard(st: &AppState) -> Result<(), Response> {
     let accounts = st.accounts.clone();
     let guarded = tokio::task::spawn_blocking(move || {
-        let repo = crate::install_root::root(&accounts.env.home).ok_or_else(|| vec!["raiz da instalação não encontrada".to_owned()])?;
-        crate::harness_setup::sync_guards(&accounts, &repo)
+        crate::install_root::root(&accounts.env.home).ok_or_else(|| vec!["raiz da instalação não encontrada".to_owned()])?;
+        crate::harness_setup::sync_guards(&accounts)
     }).await;
     if matches!(guarded, Ok(Ok(()))) { return Ok(()); }
     tracing::warn!(code = "night_guard_failed", ?guarded, "modo noite: a trava dos agentes não foi instalada");

@@ -13,7 +13,7 @@ use axum::routing::get;
 use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{Message, MessageKind, RoundStatus, RoundTrigger, Settings, Status};
-use hangar_assistant::{Next, next_round};
+use hangar_assistant::{Next, RoundOutcome, next_round};
 use hangar_integrations::{
     AuthConfig, DiscoveredTool, IntegrationConfig, IntegrationSecrets, MemoryKeyStore, OAuthTokens, PermissionPolicy, Transport,
 };
@@ -180,8 +180,8 @@ async fn assistant_enable_beta_back_on_counts_as_turning_on_again() {
     let days_ago = Utc.with_ymd_and_hms(2026, 12, 11, 20, 0, 0).unwrap();
     let on = Settings { enabled: true, beta: false, enabled_at: Some("2026-12-10T09:00:00Z".into()), ..Settings::default() };
     store.save_settings(on, days_ago).unwrap();
-    let last = store.start_round(RoundTrigger::Schedule, None, days_ago).unwrap();
-    let last = store.finish_round(&last.id, RoundStatus::Done, None, Vec::new(), days_ago + chrono::Duration::minutes(1)).unwrap();
+    let last = store.start_round_from(RoundTrigger::Schedule, None, None, days_ago).unwrap();
+    let last = store.finish_round_with(&last.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), days_ago + chrono::Duration::minutes(1)).unwrap();
 
     let saved = set_beta(&state, &store, true, now()).unwrap();
 

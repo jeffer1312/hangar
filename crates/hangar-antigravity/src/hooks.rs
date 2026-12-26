@@ -57,15 +57,6 @@ pub fn install(path: &Path, state: &str, guard: &str) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// Tira só a entrada do Hangar; `true` quando havia.
-pub fn uninstall(path: &Path) -> Result<bool, Error> {
-    let _guard = HOOKS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut doc = read(path)?;
-    if doc.remove(ENTRY).is_none() { return Ok(false); }
-    write(path, &doc)?;
-    Ok(true)
-}
-
 fn read(path: &Path) -> Result<Map<String, Value>, Error> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -121,13 +112,11 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_is_created_and_uninstall_leaves_the_others() {
+    fn a_missing_file_is_created_with_the_hangar_entry() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config/hooks.json");
         assert!(install(&path, "cmd", "guard").unwrap());
-        assert!(uninstall(&path).unwrap());
         let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(doc, json!({}));
-        assert!(!uninstall(&path).unwrap());
+        assert_eq!(doc, json!({ "hangar": entry("cmd", "guard") }));
     }
 }

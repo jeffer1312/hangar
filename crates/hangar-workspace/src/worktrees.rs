@@ -814,7 +814,6 @@ pub fn status(
     json!({
         "path": path, "repo": main, "exists": exists, "branch": branch, "base": base,
         "main_branch": repo.main_branch, "head": head,
-        "merge_method": if ancestor { Some("ancestor") } else if equivalence.merged { Some("equivalent") } else if external.merged { Some("pull_request") } else { None },
         "equivalent_commits":equivalence.commits,
         "merge_problem": external.problem,
         // Leitura que falhou deixa dirty/ignored zerados: a situação nunca pode parecer segura.

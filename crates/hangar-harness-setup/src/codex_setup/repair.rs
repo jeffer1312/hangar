@@ -65,8 +65,7 @@ pub struct NativeActions {
     native: Option<Native>,
 }
 impl NativeActions {
-    /// `_repo`: os hooks do Codex não saem mais da raiz da instalação, e sim do lançador estável.
-    pub fn new(env:AccountEnvironment,account:PathBuf,_repo:PathBuf)->Self {
+    pub fn new(env:AccountEnvironment,account:PathBuf)->Self {
         Self{env,account,native:None}
     }
 }

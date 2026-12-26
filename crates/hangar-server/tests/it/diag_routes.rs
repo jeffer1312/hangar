@@ -63,22 +63,19 @@ async fn owner_post_writes_the_screen_line_of_the_day() {
     assert_eq!(std::fs::read_to_string(f.today()).unwrap(), text);
 }
 
-/// D-15, D-16: o resumo traz os números e as últimas linhas; `ultimas` que não é inteiro é 422.
+/// D-15, D-16: o resumo traz os números e as últimas linhas.
 #[tokio::test(flavor = "multi_thread")]
-async fn summary_counts_files_and_validates_the_count() {
+async fn summary_counts_files_and_lists_the_newest_first() {
     let f = Fixture::start().await;
     let (status, empty) = json_of(f.request(reqwest::Method::GET, "/api/diag", true).send().await.unwrap()).await;
     assert_eq!((status, empty), (200, json!({"dias": 0, "bytes": 0, "arquivos": [], "dias_guardados": 7, "ultimas": []})));
     let batch = json!([{"evento": "a", "seq": 1}, {"evento": "b", "seq": 2}]);
     f.request(reqwest::Method::POST, "/api/diag", true).json(&batch).send().await.unwrap();
-    let (status, summary) = json_of(f.request(reqwest::Method::GET, "/api/diag?ultimas=1", true).send().await.unwrap()).await;
+    let (status, summary) = json_of(f.request(reqwest::Method::GET, "/api/diag", true).send().await.unwrap()).await;
     assert_eq!(status, 200);
     assert_eq!((&summary["dias"], &summary["dias_guardados"]), (&json!(1), &json!(7)));
-    assert_eq!(summary["ultimas"].as_array().unwrap().len(), 1);
+    assert_eq!(summary["ultimas"].as_array().unwrap().len(), 2);
     assert_eq!(summary["ultimas"][0]["evento"], "b");
-    let (status, refused) = json_of(f.request(reqwest::Method::GET, "/api/diag?ultimas=abc", true).send().await.unwrap()).await;
-    assert_eq!((status, refused), (422, json!({"detail": [{"type": "int_parsing", "loc": ["query", "ultimas"],
-        "msg": "Input should be a valid integer, unable to parse string as an integer", "input": "abc"}]})));
 }
 
 /// D-17, D-19, D-21: o download leva o cabeçalho da máquina sem `python`, com a versão do servidor em

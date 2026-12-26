@@ -1,7 +1,7 @@
 mod environment;
 pub use environment::{SettingsEnvironment, SettingsSnapshot};
 mod read;
-pub use read::{file_settings, resolve, settings};
+pub use read::file_settings;
 // Edição de atribuições sem reformatar comentários, espaços ou valores multilinha alheios.
 use std::collections::HashSet;
 
@@ -178,9 +178,4 @@ pub fn replace(raw: &str, values: &[(&str, &str)]) -> String {
         }
     }
     output
-}
-
-/// Leitura das chaves de canal; a escrita remove aspas delas, mas o arquivo inicial pode usá-las.
-pub fn value(raw: &str, key: &str) -> Option<String> {
-    resolve(raw, &Default::default()).remove(key).flatten()
 }

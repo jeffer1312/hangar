@@ -136,18 +136,6 @@ impl TaskPatch {
         }
     }
 }
-impl From<TaskInput> for TaskPatch {
-    fn from(input: TaskInput) -> Self {
-        Self {
-            name: Some(input.name),
-            prompt: Some(input.prompt),
-            enabled: Some(input.enabled),
-            schedule: Some(input.schedule),
-            target: Some(input.target),
-            visibility: Some(input.visibility),
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct Outcome {

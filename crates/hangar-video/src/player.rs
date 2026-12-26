@@ -264,11 +264,6 @@ impl Player {
         self.command(&["seek", &format!("{seconds:.3}"), "relative"]);
     }
 
-    pub fn set_volume(&self, volume: f64) {
-        if !volume.is_finite() { return; }
-        self.command(&["set", "volume", &format!("{:.0}", volume.clamp(0., 100.))]);
-    }
-
     /// Quem soma é o núcleo (`add volume`, preso entre 0 e o `volume-max`): dois passos antes de o estado novo chegar
     /// valem dois. Subir tira o mudo.
     pub fn change_volume(&self, delta: f64) {
@@ -287,8 +282,6 @@ impl Player {
 
     /// Volta ao começo no fim do arquivo, sem parar (`loop-file`): a prévia de uma novidade toca em laço.
     pub fn set_looping(&self, looping: bool) { self.command(&["set", "loop-file", if looping { "inf" } else { "no" }]); }
-
-    pub fn stop(&self) { self.command(&["stop"]); }
 
     fn command(&self, args: &[&str]) {
         let Ok(args) = args.iter().map(|arg| CString::new(*arg)).collect::<Result<Vec<_>, _>>() else { return };

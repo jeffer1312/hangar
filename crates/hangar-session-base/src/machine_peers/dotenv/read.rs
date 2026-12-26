@@ -170,14 +170,7 @@ fn ordered(raw: &str, environment: &BTreeMap<String, String>) -> Vec<(String, Op
     }
     values
 }
-/// Como dotenv_values: o arquivo anterior vence o ambiente dentro de `${...}`.
-pub fn resolve(
-    raw: &str,
-    environment: &BTreeMap<String, String>,
-) -> BTreeMap<String, Option<String>> {
-    ordered(raw, environment).into_iter().collect()
-}
-/// Valores do arquivo como Settings os lê, antes de aplicar overrides do ambiente.
+/// Valores do arquivo como Settings os lê (o arquivo anterior vence o ambiente dentro de `${...}`), antes de aplicar overrides do ambiente.
 pub fn file_settings(
     raw: &str,
     environment: &BTreeMap<String, String>,
@@ -187,17 +180,4 @@ pub fn file_settings(
         .into_iter()
         .map(|(key, value)| (key.to_lowercase(), value))
         .collect()
-}
-/// Como Settings: sem distinção de caixa, ambiente vence o valor final do arquivo.
-pub fn settings(
-    raw: &str,
-    environment: &BTreeMap<String, String>,
-) -> BTreeMap<String, Option<String>> {
-    let mut values = file_settings(raw, environment);
-    values.extend(
-        environment
-            .iter()
-            .map(|(key, value)| (key.to_lowercase(), Some(value.clone()))),
-    );
-    values
 }

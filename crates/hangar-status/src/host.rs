@@ -27,8 +27,6 @@ pub struct HostReader {
 }
 
 impl HostReader {
-    pub fn new() -> Self { Self::default() }
-
     /// Lê a máquina com o disco da partição da casa do usuário e da pasta temporária. `None` quando
     /// não há casa ou nenhum disco a contém: sem disco não há bloco.
     pub fn read(&mut self, dir_hangar: DirSize, dir_build_cache: DirSize) -> Option<HostBlock> {
@@ -224,7 +222,7 @@ mod tests {
     fn host_reading_is_within_ranges() {
         let home = tempfile::tempdir().unwrap();
         let temp = tempfile::tempdir().unwrap();
-        let mut reader = HostReader::new();
+        let mut reader = HostReader::default();
         let host = reader.read_at(home.path(), temp.path(), NONE, NONE).expect("disco da pasta");
         assert_eq!(host.cpu_pct, None, "a primeira leitura da CPU não tem base");
         let second = reader.read_at(home.path(), temp.path(), NONE, NONE).expect("a segunda leitura atualiza o mesmo leitor");

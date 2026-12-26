@@ -288,7 +288,7 @@ async fn board_action_recovery_never_takes_a_session_assigned_to_another_ticket(
     bench.engine.ledger.reserve(old,&json!({"connector":"prova","ticket_id":"t-1","stage":"planejamento"})).unwrap();
     bench.engine.ledger.record(old,hangar_ticket_actions::Status::Uncertain,Some("assigned"),None).unwrap();
     std::fs::write(bench.dir.path().join("assigned.json"),json!({"key":"other-ticket-life","messages":[]}).to_string()).unwrap();
-    bench.engine.store.link("prova","t-2",hangar_mission::store::Link {key:"T-2".into(),title:"Outro ticket".into(),url:"https://example.invalid/T-2".into(),session:"assigned".into()}).unwrap();
+    bench.engine.store.link_owner("prova","t-2",hangar_mission::store::Link {key:"T-2".into(),title:"Outro ticket".into(),url:"https://example.invalid/T-2".into(),session:"assigned".into()},None,&[]).unwrap();
     let id="ffffffffffffffffffffffffffffffff";
     bench.send("POST","/api/mission/actions","owner",json!({"attempt":id,"connector":"prova","ticket_id":"t-1","stage":"planejamento","confirm_retry":true})).await;
     let attempt=bench.finish(id).await;
