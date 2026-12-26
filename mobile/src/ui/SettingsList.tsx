@@ -30,7 +30,7 @@ export function SettingsList({ items, onPick, searchable = true, comfortable = f
         accessibilityLabel={m.native_ctl_search()} placeholderTextColor={theme.tokens.text.muted}
         autoCorrect={false} autoCapitalize="none" returnKeyType="search" style={[styles.searchInput, comfortable && styles.comfortableSearchInput]} />
     </View> : null}
-    {visible.length ? <ScrollView style={comfortable ? styles.comfortableList : styles.list} keyboardShouldPersistTaps="handled" nestedScrollEnabled accessibilityRole="radiogroup">
+    {visible.length ? <ScrollView style={comfortable ? styles.comfortableList : styles.list} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" nestedScrollEnabled accessibilityRole="radiogroup">
       {visible.map((it) => <Pressable key={it.id} onPress={() => onPick(it.id)} disabled={it.disabled}
         style={({ pressed }) => [styles.row, comfortable && styles.comfortableRow, { backgroundColor: it.selected ? theme.tokens.accent.dim : pressed ? theme.tokens.fillSubtle : 'transparent' }, it.disabled && styles.disabled]}
         accessibilityRole="radio" accessibilityLabel={it.label} accessibilityHint={it.hint}
