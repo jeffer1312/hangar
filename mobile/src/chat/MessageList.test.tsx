@@ -24,6 +24,8 @@ vi.mock('@hangar/core/src/paraglide/messages', async (original) => ({
   ),
   native_queue_discard_message: ({ text }: { text: string }) => `native_queue_discard_message:${text}`,
 }));
+const keyboard = vi.hoisted(() => ({ dismiss: vi.fn(async () => {}) }));
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardController: keyboard }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {}, remove: () => {} }) }));
 const servers = vi.hoisted(() => ({ servers: [
   { id: 'a', label: 'a', baseUrl: 'http://10.0.0.1:8765', token: 'token-a' },
@@ -331,7 +333,9 @@ it('linha nova não puxa ao fim enquanto o dedo arrasta, mesmo perto do fim', ()
   };
   act(() => vi.advanceTimersByTime(300));
   list.scrollToEnd.mockClear();
+  keyboard.dismiss.mockClear();
   act(() => latestList().onScrollBeginDrag?.(at(1600)));
+  expect(keyboard.dismiss).toHaveBeenCalledTimes(1);
   addRow('during-drag');
   expect(list.scrollToEnd).not.toHaveBeenCalled();
   act(() => latestList().onScroll(at(1590))); // Ainda dentro da faixa do fim, com o dedo na tela.

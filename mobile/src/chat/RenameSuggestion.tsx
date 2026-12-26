@@ -7,6 +7,7 @@ import { dismissRenameSuggestion, renameSession, requestRenameSuggestion, reques
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useAparencia } from '../stores/aparencia';
 import { beginVisualRename } from '../features/visual/entries';
+import { moveDrafts } from '../stores/drafts';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
 import { toast } from '../ui/Toast';
@@ -68,6 +69,7 @@ export const RenameSuggestion = memo(function RenameSuggestion({ serverId, name,
         toast.ok(r.name);
         useAparencia.getState().renameInOrder(`${serverId}::${name}`, `${serverId}::${r.name}`);
         finishVisualRename(r.name);
+        try { moveDrafts(serverId, name, r.name); } catch (e) { toast.erro(messageOf(e)); }
         // `replace`, como a troca de sessão: a conversa de nome antigo não fica na pilha.
         if (r.name !== name) router.replace(`/s/${serverId}/${r.name}` as never);
         // A descrição sugerida só entra na sessão que ainda não tem uma. Depois do nome, sem segurar a troca de tela;

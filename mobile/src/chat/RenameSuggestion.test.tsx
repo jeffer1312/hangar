@@ -29,6 +29,7 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 
 const { RenameSuggestion } = await import('./RenameSuggestion');
+const { readDraft, writeDraft } = await import('../stores/drafts');
 
 let host: HTMLDivElement;
 let root: Root;
@@ -59,6 +60,15 @@ it('mostra a descrição sugerida e, ao renomear, grava a descrição no nome no
   expect(h.toast.ok).toHaveBeenCalledWith('tela-login');
   expect(h.router.replace).toHaveBeenCalledWith('/s/srv/tela-login');
   expect(h.renameInOrder).toHaveBeenCalledWith('srv::sessao', 'srv::tela-login');
+});
+
+it('o rascunho, com o áudio que ele leva, vai para o nome novo', async () => {
+  const voice = { uri: 'file:///voice.wav', name: 'ditado.wav', mime: 'audio/wav', kind: 'file' as const, voiceId: '1-a' };
+  writeDraft('srv', 'sessao', { version: 1, text: '', revision: 1, transcript: null, attachments: [voice], submission: null });
+  render();
+  await act(async () => applyButton().click());
+  expect(readDraft('srv', 'tela-login')?.attachments).toEqual([voice]);
+  expect(readDraft('srv', 'sessao')).toBeNull();
 });
 
 it('sessão que já tem descrição não mostra nem grava a sugerida', async () => {
