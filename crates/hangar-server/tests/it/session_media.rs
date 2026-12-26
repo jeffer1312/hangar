@@ -101,6 +101,46 @@ async fn tool_progress_reads_steps_of_unknown_session_too() {
 }
 
 #[tokio::test]
+async fn tool_progress_reads_computer_use_steps_and_keeps_only_the_edge_phases() {
+    let scene = Scene::new().await;
+    let line = |t: i32, message: &str| format!("{}\n", json!({"t": t, "message": message}));
+    let text = [line(1, "conectando ao computador"), line(2, "lendo a tela"), line(3, "mouse 'botão Voltar' click (63,758)"),
+        line(4, "decidindo o próximo passo"), line(5, "lendo a tela")].concat();
+    std::fs::write(scene.progress_file("toolu_steps"), text).unwrap();
+    let (status, mut body) = scene.get("/api/sessions/s/tool-progress/toolu_steps").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for item in body.as_array_mut().unwrap() {
+        let item = item.as_object_mut().unwrap();
+        assert!(item.remove("age_s").unwrap().as_f64().unwrap() > 0.0);
+        item.remove("message");
+    }
+    assert_eq!(body, json!([{"t": 1, "phase": "connecting"}, {"t": 3, "action": "click", "target": "botão Voltar"}, {"t": 5, "phase": "reading"}]));
+}
+
+#[tokio::test]
+async fn tool_progress_counts_a_refused_action_once_and_a_decided_repeat_twice() {
+    let scene = Scene::new().await;
+    let click = "mouse 'Salvar' click (1,2)";
+    let messages = ["conectando ao computador", click, "lendo a tela", click, "decidindo o próximo passo", click, "keys Tab", "lendo a tela", "keys Tab"];
+    let text: String = messages.iter().enumerate().map(|(t, message)| format!("{}\n", json!({"t": t, "message": message}))).collect();
+    std::fs::write(scene.progress_file("toolu_retry"), text).unwrap();
+    let (_, body) = scene.get("/api/sessions/s/tool-progress/toolu_retry").await;
+    let times: Vec<i64> = body.as_array().unwrap().iter().filter(|s| s.get("action").is_some()).map(|s| s["t"].as_i64().unwrap()).collect();
+    assert_eq!(times, [1, 5, 6]);
+}
+
+#[tokio::test]
+async fn tool_progress_keeps_the_start_of_a_very_long_computer_run() {
+    let scene = Scene::new().await;
+    let mut text = format!("{}\n", json!({"t": 1, "message": "conectando ao computador"}));
+    for i in 0..250 { text.push_str(&format!("{}\n", json!({"t": i + 2, "message": format!("mouse 'item {i}' click (1,2)")}))); }
+    std::fs::write(scene.progress_file("toolu_many"), text).unwrap();
+    let (_, body) = scene.get("/api/sessions/s/tool-progress/toolu_many").await;
+    let items = body.as_array().unwrap();
+    assert_eq!((items[0]["t"].as_i64(), items[1]["target"].as_str(), items.last().unwrap()["target"].as_str()), (Some(1), Some("item 50"), Some("item 249")));
+}
+
+#[tokio::test]
 async fn tool_progress_without_file_is_empty() {
     let scene = Scene::new().await;
     let (status, body) = scene.get("/api/sessions/s/tool-progress/toolu_nada").await;

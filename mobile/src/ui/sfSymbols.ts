@@ -6,6 +6,7 @@ import type { IconName } from './Icon';
 // do expo-symbols): nome que o aparelho não tem desenha vazio, sem cair no Lucide.
 export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   Activity: 'waveform.path.ecg',
+  AppWindow: 'macwindow',
   ArrowDown: 'arrow.down',
   ArrowLeft: 'arrow.left',
   ArrowLeftRight: 'arrow.left.arrow.right',
@@ -123,6 +124,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   MicOff: 'mic.slash',
   Minimize2: 'arrow.down.right.and.arrow.up.left',
   Monitor: 'desktopcomputer',
+  MousePointerClick: 'cursorarrow.click',
   MemoryStick: 'memorychip',
   Moon: 'moon',
   Network: 'network',
@@ -168,6 +170,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   Star: 'star',
   Tag: 'tag',
   Terminal: 'terminal',
+  TextCursorInput: 'character.cursor.ibeam',
   Ticket: 'ticket',
   Trash2: 'trash',
   TrendingDown: 'chart.line.downtrend.xyaxis',

@@ -607,9 +607,11 @@ impl Hangar {
         self.deactivate_capsule_scrolls(row);
         let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool));
         let open = capsule_is_open(self.expanded.contains(row));
-        let live = parts.last().is_some_and(|t| self.running(t.call));
         let is_last_group = self.live_group_at()
             .is_some_and(|at| matches!(&self.prefix_items()[at], Item::Group { id, .. } if id == row));
+        // Com um cartão depois dele (o Computer Use), o trecho já respondido acabou: quem está vivo é o cartão.
+        let live = parts.last().is_some_and(|t| self.running(t.call)
+            && (is_last_group || t.result.is_none() && self.chat.events[t.call].kind == "tool_use"));
         let absorbed_live = live && is_last_group && !self.chat.live_thinking.trim().is_empty();
         // Só o pensamento gravado abre as abas (`has_both`): contar o ao vivo esconderia as ações sem aba para voltar.
         let filter = self.capsule_filters.get(row).copied()

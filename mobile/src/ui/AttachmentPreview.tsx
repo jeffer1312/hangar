@@ -1,6 +1,7 @@
 import { Pressable, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Image } from 'expo-image';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { fmtBytes } from '@hangar/core';
 import { Icon } from './Icon';
 import { superficie } from '../theme/superficie';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -26,7 +27,7 @@ export function AttachmentPreview({ attachment, onRemove, disabled, style }: {
       <View style={styles.info}>
         <Text style={[styles.name, { color: theme.tokens.text.primary }]} numberOfLines={1}>{attachment.name}</Text>
         {attachment.size ? (
-          <Text style={[styles.meta, { color: theme.tokens.text.muted }]}>{Math.round(attachment.size / 1024)} KB</Text>
+          <Text style={[styles.meta, { color: theme.tokens.text.muted }]}>{fmtBytes(attachment.size)}</Text>
         ) : null}
       </View>
       <Pressable
