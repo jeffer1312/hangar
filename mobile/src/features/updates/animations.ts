@@ -5,6 +5,7 @@ import { VisualPageAnimation } from './VisualPageAnimation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
 import { ScheduledHiddenAnimation } from './ScheduledHiddenAnimation';
 import { ScheduledSessionAnimation } from './ScheduledSessionAnimation';
+import { ScheduledWebhookAnimation } from './ScheduledWebhookAnimation';
 import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
 import { SlackAppAnimation } from './SlackAppAnimation';
@@ -123,6 +124,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'scheduled-tasks': ScheduledTasksAnimation,
   'tarefas-agendadas-ocultas': ScheduledHiddenAnimation,
   'sessao-da-tarefa-agendada': ScheduledSessionAnimation,
+  'tarefa-por-webhook': ScheduledWebhookAnimation,
   'tarefas-de-todas-as-maquinas': ScheduledMachinesAnimation,
   'adormecer-ocultas': SleepHiddenAnimation,
   'avisos-do-claude': ClaudeNoticesAnimation,

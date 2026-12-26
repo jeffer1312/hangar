@@ -118,6 +118,11 @@ pub fn run_program(command: &mut Command, timeout: Duration) -> Result<Output> {
     run_with_deadline(command, None, Some(timeout))
 }
 
+/// `input` vai pela entrada padrão: segredo na linha de comando apareceria na lista de processos.
+pub fn run_program_with_input(command: &mut Command, input: &[u8], timeout: Duration) -> Result<Output> {
+    run_with_deadline(command, Some(input), Some(timeout))
+}
+
 fn run_with_deadline(
     command: &mut Command,
     stdin_bytes: Option<&[u8]>,

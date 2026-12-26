@@ -20,12 +20,15 @@ pub(in crate::app) struct Editor {
     request_id: Option<String>,
     revision: u64,
     name: Entity<InputState>,
-    prompt: Entity<TextareaState>,
+    pub(super) prompt: Entity<TextareaState>,
     date: Entity<DatePickerState>,
     time: Entity<TimeFieldState>,
     interval: Entity<InputState>,
     unit: u64,
     kind: &'static str,
+    pub(super) webhook: webhook::Form,
+    /// Ausente: o servidor é anterior ao gatilho por webhook.
+    webhooks: Option<webhook::Capability>,
     weekdays: Vec<usize>,
     enabled: bool,
     visibility: &'static str,
@@ -55,6 +58,7 @@ impl Editor {
         timezone: String,
         server_time: String,
         sessions: Option<Result<Vec<Value>, String>>,
+        webhooks: Option<webhook::Capability>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -82,8 +86,11 @@ impl Editor {
         let kind = match schedule["kind"].as_str() {
             Some("once") => "once",
             Some("interval") => "interval",
+            Some("webhook") => "webhook",
             _ => "weekly",
         };
+        let webhook = if kind == "webhook" { schedule.clone() } else { webhook::ci_failed() };
+        let webhook = webhook::Form::new(&webhook, window, cx);
         let once = schedule["at"]
             .as_str()
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
@@ -158,6 +165,8 @@ impl Editor {
             ),
             unit: 1,
             kind,
+            webhook,
+            webhooks,
             weekdays,
             enabled: task.as_ref().is_none_or(|t| t.enabled),
             visibility,
@@ -238,6 +247,14 @@ impl Editor {
                 // O servidor valida o futuro com o relógio dele; o relógio deste aparelho pode estar adiantado.
                 json!({"kind":"once", "at":at.to_rfc3339()})
             }
+            "webhook" => {
+                let mut schedule = self.webhook.trigger(cx);
+                if let Some(invalid) = webhook::invalid(&schedule) {
+                    return Err(t(invalid));
+                }
+                schedule["kind"] = json!("webhook");
+                schedule
+            }
             _ => {
                 json!({"kind":"weekly", "time":time.strftime("%H:%M").to_string(), "weekdays":self.weekdays})
             }
@@ -282,12 +299,12 @@ impl Editor {
                             reqwest::Method::PUT,
                             &["scheduled-tasks", &id],
                             Some(body),
-                            30,
+                            60,
                         )
                         .await
                     }
                     None => {
-                        api.server_send(reqwest::Method::POST, &["scheduled-tasks"], Some(body), 30)
+                        api.server_send(reqwest::Method::POST, &["scheduled-tasks"], Some(body), 60)
                             .await
                     }
                 }
@@ -297,8 +314,9 @@ impl Editor {
             |this, result, window, cx| {
                 this.saving = false;
                 match result {
-                    Ok(value) => match serde_json::from_value::<Task>(value) {
-                        Ok(task) => {
+                    Ok(mut value) => match (value.get_mut("credentials").map(Value::take), serde_json::from_value::<Task>(value)) {
+                        (credentials, Ok(task)) => {
+                            let credentials = credentials.and_then(|c| serde_json::from_value::<webhook::Credentials>(c).ok());
                             // A identidade do destino devolvida pelo servidor prevalece sobre a seleção inicial.
                             this.target = task.target.clone();
                             let created = this.id.is_none();
@@ -310,10 +328,19 @@ impl Editor {
                                     "scheduled_saved"
                                 }));
                                 page.load(window, cx);
+                                if let Some(credentials) = credentials {
+                                    page.show_credentials(task, credentials, window, cx);
+                                } else if created && task.schedule["kind"] == "webhook" {
+                                    // A repetição de um pedido cuja resposta se perdeu traz a tarefa sem elas.
+                                    let page = cx.entity().downgrade();
+                                    window.on_next_frame(move |window, cx| {
+                                        let _ = page.update(cx, |page, cx| page.confirm_rotate(task, "scheduled_webhook_credentials_lost", window, cx));
+                                    });
+                                }
                             });
                             window.close_dialog(cx);
                         }
-                        Err(_) => this.error = Some(tr("invalid_response")),
+                        (_, Err(_)) => this.error = Some(tr("invalid_response")),
                     },
                     Err(error) => {
                         this.conflict = error.status == Some(409)
@@ -326,6 +353,20 @@ impl Editor {
                 }
             },
         );
+        cx.notify();
+    }
+
+    /// Quem começa pelo webhook sem ter escrito nada recebe o exemplo do CI, que mostra como o aviso entra no pedido.
+    fn pick_kind(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.kind = kind;
+        if kind == "webhook" && self.id.is_none() && self.webhook.github {
+            if self.name.read(cx).value().trim().is_empty() {
+                self.name.update(cx, |input, cx| input.set_value(t("scheduled_webhook_default_name"), window, cx));
+            }
+            if self.prompt.read(cx).value().trim().is_empty() {
+                self.prompt.update(cx, |input, cx| input.set_value(webhook::default_prompt(), window, cx));
+            }
+        }
         cx.notify();
     }
 
@@ -385,13 +426,14 @@ impl Editor {
         if page.entity_id() == self.page.entity_id() || self.id.is_some() {
             return;
         }
-        let Some((api, connection, timezone, sessions, machine, name)) = ({
+        let Some((api, connection, timezone, webhooks, sessions, machine, name)) = ({
             let state = page.read(cx);
             state.snapshot.as_ref().map(|snapshot| {
                 (
                     state.api.clone(),
                     state.connection,
                     snapshot.timezone.clone(),
+                    snapshot.webhook.clone(),
                     state.sessions.clone(),
                     state.key.clone(),
                     state.name.clone(),
@@ -410,6 +452,7 @@ impl Editor {
         self.page = page.downgrade();
         (self.api, self.connection, self.timezone, self.sessions) = (api, connection, timezone, sessions);
         (self.machine, self.machine_name) = (machine, name);
+        self.webhooks = webhooks;
         self.target = if self.target["kind"] == "session" {
             json!({"kind":"session"})
         } else {
@@ -528,12 +571,15 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let off = self.saving;
-        let kinds = [
+        let mut kinds = vec![
             ("once", "scheduled_once"),
             ("weekly", "scheduled_weekly"),
             ("interval", "scheduled_interval"),
         ];
-        let choose_kind = div().flex().gap_1().children(kinds.map(|(kind, key)| {
+        if self.webhooks.is_some() || self.kind == "webhook" {
+            kinds.push(("webhook", "scheduled_webhook"));
+        }
+        let choose_kind = div().flex().gap_1().children(kinds.into_iter().map(|(kind, key)| {
             Button::new(key)
                 .outline()
                 .small()
@@ -541,10 +587,7 @@ impl Render for Editor {
                 .selected(self.kind == kind)
                 .label(t(key))
                 .disabled(off)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.kind = kind;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_kind(kind, window, cx)))
         }));
         let mut when = div()
             .flex()
@@ -600,6 +643,8 @@ impl Render for Editor {
                         }),
                     ),
                 );
+        } else if self.kind == "webhook" {
+            when = when.child(self.webhook.render(self.webhooks.as_ref(), off, cx));
         } else {
             when = when.child(
                 div()
@@ -617,10 +662,12 @@ impl Render for Editor {
                     ))),
             );
         }
-        when = when.child(muted(tr_shared(
-            "scheduled_timezone",
-            &[("timezone", &self.timezone)],
-        )));
+        if self.kind != "webhook" {
+            when = when.child(muted(tr_shared(
+                "scheduled_timezone",
+                &[("timezone", &self.timezone)],
+            )));
+        }
         let new_target = self.target["kind"] == "new";
         let where_to = div().flex().gap_2().children(
             [
@@ -746,6 +793,7 @@ impl Render for Editor {
                     .aria_label(t("scheduled_prompt"))
                     .into_any_element(),
             ))
+            .when(self.kind == "webhook", |el| el.child(self.webhook.chips(off, cx)))
             .child(when)
             .child(
                 div()
@@ -814,7 +862,7 @@ impl Render for Editor {
     }
 }
 
-fn field(key: &'static str, control: AnyElement) -> AnyElement {
+pub(super) fn field(key: &'static str, control: AnyElement) -> AnyElement {
     div()
         .flex()
         .flex_col()

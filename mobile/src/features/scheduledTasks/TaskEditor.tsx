@@ -6,7 +6,7 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { fetchSessionsForServer, getCodexAccountsForServer, getProvidersForServer, listClaudeConfigsForServer,
   getSessionDefaultsForServer, modelOptionsForServer, providerName, CREATE_SESSION_PROVIDERS, taskDateParts, taskDateToInstant, validateScheduledTask,
   type ConfigDirInfo, type CodexAccount, type ModelOption, type Provider, type ScheduledTask, type ScheduledTaskInput,
-  type Server, type SessionInfo, type TaskLaunch, type TaskTarget, type TaskValidation, type TaskVisibility } from '@hangar/core';
+  type Server, type SessionInfo, type TaskLaunch, type TaskTarget, type TaskValidation, type TaskVisibility, type WebhookCapability, type WebhookTrigger, ciFailedTrigger } from '@hangar/core';
 import { isUnlisted } from '../bench/listedSessions';
 import { Pagina } from '../config/Pagina';
 import { Segmented } from '../config/Segmented';
@@ -16,20 +16,25 @@ import { SettingRow } from '../create/SettingRow';
 import { CwdPicker } from '../create/CwdPicker';
 import { HeaderBack } from '../../ui/glassHeader';
 import { WeekdayChips } from './WeekdayChips';
+import { WebhookFields } from './WebhookFields';
+import { defaultPrompt } from './webhookText';
 import { scheduledError } from './errors';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 
 const validations: Record<TaskValidation, () => string> = { name: m.scheduled_invalid_name, prompt: m.scheduled_invalid_prompt,
   days: m.scheduled_invalid_days, time: m.scheduled_invalid_time, interval: m.scheduled_invalid_interval,
-  date: m.scheduled_invalid_date, folder: m.scheduled_invalid_folder, session: m.scheduled_select_session };
+  date: m.scheduled_invalid_date, folder: m.scheduled_invalid_folder, session: m.scheduled_select_session,
+  conditions: m.scheduled_webhook_invalid_conditions, signature: m.scheduled_webhook_invalid_signature, coalesce: m.scheduled_webhook_invalid_join };
 
 type Accounts = Array<{ id: string; label: string; disabled?: boolean }>;
 type Machine = { id: string; label: string; disabled?: boolean };
 /** `machines` e `onMachine`: só a tarefa nova escolhe a máquina; a existente fica na dela. */
-export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, clockOffset = 0, machines = [], onMachine }: {
+export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, clockOffset = 0, machines = [], onMachine, webhooks }: {
   server: Server; timezone: string; task?: ScheduledTask; onSave: (input: ScheduledTaskInput) => Promise<void>;
   onClose: () => void; onReload: () => Promise<void>; clockOffset?: number; machines?: Machine[]; onMachine?: (id: string) => void;
+  /** Ausente: o servidor é anterior ao gatilho por webhook. */
+  webhooks?: WebhookCapability;
 }) {
   const navigation = useNavigation();
   const [name, setName] = useState(task?.name ?? '');
@@ -42,6 +47,11 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
   const [date, setDate] = useState(once.date);
   const [time, setTime] = useState(task?.schedule.kind === 'weekly' ? task.schedule.time : once.time);
   const [interval, setInterval] = useState(String(task?.schedule.kind === 'interval' ? task.schedule.minutes : 60));
+  const [webhook, setWebhook] = useState<WebhookTrigger>(() => {
+    if (task?.schedule.kind !== 'webhook') return ciFailedTrigger();
+    const { kind: _, ...trigger } = task.schedule;
+    return trigger;
+  });
   const [unit, setUnit] = useState<'minutes' | 'hours'>('minutes');
   const [target, setTarget] = useState<TaskTarget>(task?.target ?? { kind: 'new', launch: {}, worktree: false });
   const [launch, setLaunch] = useState<TaskLaunch>(task?.target.kind === 'new' ? task.target.launch : {});
@@ -115,6 +125,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     if (lock.current || waitingCatalog) return;
     const schedule = kind === 'weekly' ? { kind, time, weekdays: days } as const
       : kind === 'interval' ? { kind, minutes: Number(interval) * (unit === 'hours' ? 60 : 1) } as const
+      : kind === 'webhook' ? { kind, ...webhook } as const
       : { kind: 'once' as const, at: task?.schedule.kind === 'once' && date === once.date && time === once.time
         ? task.schedule.at : taskDateToInstant(date, time, timezone) ?? '' };
     const input: ScheduledTaskInput = { name: name.trim(), prompt: prompt.trim(), enabled, schedule,
@@ -134,6 +145,13 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     lock.current = true; setBusy(true);
     void onReload().catch((e) => setError(scheduledError(e))).finally(() => { lock.current = false; setBusy(false); });
   });
+  // Quem começa pelo webhook sem ter escrito nada recebe o exemplo do CI, que mostra como o aviso entra no pedido.
+  const pickKind = (next: typeof kind) => {
+    change(setKind)(next);
+    if (next !== 'webhook' || task || webhook.source !== 'github') return;
+    if (!name.trim()) setName(m.scheduled_webhook_default_name());
+    if (!prompt.trim()) setPrompt(defaultPrompt());
+  };
   // Conta e modelo só existem no provedor mostrado: escolher um fixa esse provedor.
   const pinProvider = (value: string): Partial<TaskLaunch> => value && !launch.provider ? { provider } : {};
   // Destino, pasta e catálogo são da máquina: outra máquina começa o destino do zero.
@@ -162,18 +180,19 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
       <MachineField label={m.scheduled_prompt()} value={prompt} onChangeText={change(setPrompt)} placeholder={m.scheduled_prompt_hint()} stacked multiline editable={!busy} />
     </MachineGroup>
     <MachineHelp>{m.scheduled_when()}</MachineHelp>
-    <Segmented label={m.scheduled_when()} value={kind} disabled={busy} onChange={change(setKind)} minHeight={44} options={[
+    <Segmented label={m.scheduled_when()} value={kind} disabled={busy} onChange={pickKind} minHeight={44} options={[
       { v: 'once', label: m.scheduled_once() }, { v: 'weekly', label: m.scheduled_weekly() }, { v: 'interval', label: m.scheduled_interval() },
+      ...(webhooks || kind === 'webhook' ? [{ v: 'webhook' as const, label: m.scheduled_webhook() }] : []),
     ]} />
     {kind === 'weekly' ? <WeekdayChips value={days} onChange={change(setDays)} disabled={busy} label={m.scheduled_weekdays()} /> : null}
-    <MachineGroup>
+    {kind === 'webhook' ? <WebhookFields value={webhook} onChange={change(setWebhook)} disabled={busy} capability={webhooks} /> : <MachineGroup>
       {kind === 'once' ? <MachineField label={m.scheduled_date()} value={date} onChangeText={(value) => { const digits = value.replace(/\D/g, '').slice(0, 8); change(setDate)([digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean).join('/')); }} placeholder={m.scheduled_date_hint()} keyboardType="number-pad" maxLength={10} editable={!busy} /> : null}
       {kind !== 'interval' ? <MachineField label={m.scheduled_time()} value={time} onChangeText={(value) => { const digits = value.replace(/\D/g, '').slice(0, 4); change(setTime)([digits.slice(0, 2), digits.slice(2)].filter(Boolean).join(':')); }} placeholder={m.scheduled_time_hint()} keyboardType="number-pad" maxLength={5} editable={!busy} /> : <>
         <MachineField label={m.scheduled_every()} value={interval} onChangeText={change(setInterval)} keyboardType="number-pad" editable={!busy} />
         <SettingRow icon="Clock" label={m.scheduled_interval()} value={unit === 'minutes' ? m.scheduled_minutes() : m.scheduled_hours()} disabled={busy}
           actions={[{ id: 'minutes', title: m.scheduled_minutes() }, { id: 'hours', title: m.scheduled_hours() }]} onAction={(v) => change(setUnit)(v as 'minutes' | 'hours')} />
       </>}
-    </MachineGroup>
+    </MachineGroup>}
     <MachineGroup><SettingRow icon="MessageCircle" label={m.scheduled_where()} value={target.kind === 'new' ? m.scheduled_target_new() : m.scheduled_target_session()} disabled={busy}
       actions={[{ id: 'new', title: m.scheduled_target_new() }, { id: 'session', title: m.scheduled_target_session() }]}
       onAction={(v) => change(setTarget)(v === 'new' ? { kind: 'new', launch, worktree } : { kind: 'session', name: '' })} /></MachineGroup>

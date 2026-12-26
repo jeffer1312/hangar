@@ -40,7 +40,7 @@ fn task(id: &str, machine: (IconName, Hsla, String), name: String, prompt: Strin
     app::scheduled_row_frame(SharedString::from(format!("news-machines-row-{id}")))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(8.))
             .child(app::scheduled_machine_label(format!("news-machines-label-{id}"), icon, color, machine, zone))
-            .child(app::scheduled_row_text(name, prompt, schedule, next, t("scheduled_status_sent"), true)))
+            .child(app::scheduled_row_text(name, prompt, IconName::Clock, schedule, next, t("scheduled_status_sent"), true)))
         .child(Switch::new(SharedString::from(format!("news-machines-enabled-{id}"))).checked(true).tab_stop(false))
 }
 

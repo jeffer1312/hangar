@@ -1639,6 +1639,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   o do pedido, senão o da sessão que pede (`creator`), senão o `task_provider` (Claude, ou o Codex de assinatura se ele faltar, estiver deslogado ou logado por chave); sessão que cria, religa ou muda o horário de tarefa com agente cobrável por chave de API
   leva 409 `scheduled_paid_agent_unconfirmed` até repetir com `confirm_paid`, depois do sim do dono. Sem ler `CP_AUTOMACOES`, nada roda
   sozinho e a leitura insiste em segundo plano, sem esperar reinício.
+  Tarefa com webhook: o aviso é entrada da internet. A assinatura é conferida nesta máquina, sobre o corpo cru; o texto dele só entra
+  no pedido marcado como dado; segredo e endereço saem uma vez, só ao app do dono, nunca a pedido com `creator`. O serviço guarda
+  cifrado e só recebe a confirmação depois da gravação aqui. `next_run_at` dela é sempre a menor hora pendente de `webhook_deliveries`.
+  [Webhook](#tarefa-agendada-que-roda-quando-chega-um-webhook-26122026),
   [Regras](#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026),
   [destino e marca](#tarefas-agendadas-nome-da-conversa-marca-na-lista-e-destino-que-segue-a-sessão-06122026),
   [execução oculta](#tarefas-agendadas-ocultas-e-aviso-sob-demanda-18122026),
@@ -11534,3 +11538,37 @@ ferramenta. Um turno relê a conversa inteira, em média 268 mil tokens por pedi
   outro agente leva o texto das mensagens sem o bloco. Par externo recebe o `send` com `notice` como recado comum. Turno só com
   texto pode acabar antes de ler o aviso entregue no meio, e ele abre outro, como já era. Voltar a uma versão anterior com avisos de
   conversa fechada guardados os descarta.
+
+## Tarefa agendada que roda quando chega um webhook (26/12/2026)
+
+Pedido do dono: o CI da `main` quebrou, um agente investiga e abre o PR do conserto, sem mesclar. Ele escolheu a versão que guarda
+o aviso com o PC desligado.
+
+- **O aviso passa pelo serviço do Hangar Connect, não pela ponte de porta local.** Na ponte, o TLS termina no PC: com ele desligado,
+  ninguém recebe. A tarefa usa um endereço do próprio serviço, sempre pela mesma rota, com o PC ligado ou não. As pontes continuam
+  como estavam.
+- **O serviço guarda sem poder ler.** O corpo é cifrado na chegada com a chave pública da máquina (X25519, HKDF-SHA256 e
+  ChaCha20-Poly1305) e sai por confirmação ou em 24 h. O token vai ao serviço só como SHA-256. O vetor
+  `crates/hangar-connect/fixtures/hook-sealed-vector.json` é o mesmo nos dois repositórios.
+- **Uma semente no chaveiro, nunca trocada calada.** Ela deriva a chave que abre os avisos e a que cifra o segredo no SQLite. Sumiu com
+  endereço gravado: erro na tela e "Trocar endereço e segredo". Chaveiro trancado não lista nem confirma: os avisos esperam no serviço.
+- **Espera longa, sem conexão aberta permanente.** `GET ?wait=25`, só com o Connect ligado, a automação ligada e ao menos um endereço. O
+  acerto dos endereços (criar o que falta, apagar o que sobra) sai da tabela de endereços, não do corpo da tarefa: tarefa ilegível
+  conserva o dela, e leitura que falha não apaga nada.
+- **Grava, depois confirma.** Assinatura, tarefa ligada, condições, repetição, junção e fila, nesta ordem, numa transação. O mesmo
+  aviso entregue duas vezes é reconhecido pelo SHA-256 do texto cifrado, porque o id do serviço pode voltar se o banco dele for
+  restaurado. A chave do remetente só é lembrada quando o aviso é aceito e é solta se a execução falhar de vez: o "Redeliver" do
+  GitHub recupera o aviso ignorado ou que falhou.
+- **A fila é a tabela de avisos.** Uma execução por vez, até 10 por hora e 100 esperando; as tentativas (1, 5 e 15 min) são do aviso.
+  `next_run_at` é recalculado dela em toda mudança, então não existe segunda conta para divergir.
+- **O texto de fora entra marcado.** Substituição em passada única, etiqueta com nome sorteado por execução, linha final dizendo que é
+  dado não confiável, e quebra do que ligaria comando, menção ou modo no agente. 32 KiB por valor e 96 KiB no pedido, com o corte
+  dito. Os hábitos da memória ignoram pedido com essa linha. É redução de risco, não barreira: a permissão da tarefa continua
+  decidindo o que o agente pode fazer.
+- **Agente cadastra sem ver o segredo.** `POST …/webhook/github` troca as credenciais e passa o segredo ao `gh` por stdin; a resposta traz só o
+  repositório e o id. Antes de trocar, confere se a conta do `gh` administra o repositório. A segunda vez atualiza o mesmo webhook.
+- **Credencial não fica gravada nem vai para a conversa.** Condição pode comparar um cabeçalho ou campo de credencial, como o token do
+  GitLab, mas ele sai do aviso antes da gravação, também da query. Pedido de agente recebe `•••` no valor da condição, e o servidor
+  recusa gravar essa máscara. O conteúdo do último aviso aceito fica 7 dias.
+- **App antigo não quebra.** O do celular não abre a lista com um `kind` desconhecido: sem `?webhooks=1`, a tarefa sai em `unreadable`.
+- **Limite conhecido.** Com o serviço fora do ar, o remetente não entrega, e o GitHub não reenvia sozinho.

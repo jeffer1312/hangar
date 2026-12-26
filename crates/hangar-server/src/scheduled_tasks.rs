@@ -1,6 +1,7 @@
 //! Ligação do agendador com a identidade do dono e os serviços de sessão do servidor.
 pub mod jev;
 pub mod watch;
+pub(crate) mod webhook;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -12,8 +13,8 @@ use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use chrono_tz::Tz;
 use hangar_scheduled_tasks::{
-    DispatchHandle, Dispatcher, Engine, Error, Host, HostFuture, Outcome, Status, Store,
-    SystemClock, Target, Task, TaskInput, TaskPatch,
+    DispatchHandle, Dispatcher, Engine, Error, Host, HostFuture, Outcome, Schedule, Status, Store,
+    SystemClock, Target, Task, TaskInput, TaskPatch, Unreadable,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,6 +43,7 @@ pub struct Service {
     dispatch: std::sync::OnceLock<DispatchHandle>,
     opened: Mutex<Opened>,
     pub(crate) tracker: Arc<watch::Tracker>,
+    intake: webhook::Intake,
 }
 impl Service {
     /// Costura para servidor isolado, sem inicializar produtores, sessões ou hooks da máquina.
@@ -51,6 +53,7 @@ impl Service {
             dispatch: std::sync::OnceLock::new(),
             opened: Mutex::default(),
             tracker: Arc::default(),
+            intake: webhook::Intake::default(),
         }
     }
 
@@ -174,15 +177,16 @@ pub async fn run_after_restoration(state: Arc<AppState>, restoration: crate::sta
     };
     // Sem ler a escolha do dono nada roda sozinho, só o "Executar agora"; a leitura insiste até conseguir.
     let automatic = automatic_setting(&state);
-    let (handle, dispatcher) = Dispatcher::new(engine, automatic.unwrap_or(false));
+    let (handle, dispatcher) = Dispatcher::new(engine.clone(), automatic.unwrap_or(false));
     if state.scheduled_tasks.dispatch.set(handle.clone()).is_err() {
         return;
     }
     state.list.set_scheduled(state.scheduled_tasks.clone());
+    let intake = webhook::run(state.clone(), engine, handle.clone());
     if automatic.is_some() {
-        dispatcher.run().await;
+        tokio::join!(dispatcher.run(), intake);
     } else {
-        tokio::join!(dispatcher.run(), set_automatic_when_readable(&handle, || automatic_setting(&state)));
+        tokio::join!(dispatcher.run(), intake, set_automatic_when_readable(&handle, || automatic_setting(&state)));
     }
 }
 
@@ -1156,7 +1160,11 @@ fn error(error: Error) -> Response {
         json!({"detail":{"code":error.code,"msg":error.message}}),
     )
 }
-fn task_value(task: Task) -> Value {
+/// `agent`: quem lê é uma conversa, e o valor de condição sobre credencial ficaria nela.
+fn task_value(mut task: Task, agent: bool) -> Value {
+    if agent {
+        task.input.schedule.hide_secrets();
+    }
     let guest = task.guest.clone();
     let mut value = serde_json::to_value(task).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
@@ -1195,6 +1203,18 @@ pub fn router() -> axum::Router<Arc<AppState>> {
             "/api/scheduled-tasks/{id}/run",
             axum::routing::post(run).options(run),
         )
+        .route(
+            "/api/scheduled-tasks/{id}/webhook/rotate",
+            axum::routing::post(webhook_rotate).options(webhook_rotate),
+        )
+        .route(
+            "/api/scheduled-tasks/{id}/webhook/github",
+            axum::routing::post(webhook_github).options(webhook_github),
+        )
+        .route(
+            "/api/scheduled-tasks/{id}/webhook/deliveries",
+            axum::routing::get(webhook_deliveries).options(webhook_deliveries),
+        )
 }
 
 pub async fn collection(
@@ -1227,6 +1247,15 @@ pub async fn run(
     req: Request,
 ) -> Response {
     serve(state, peer, Some(id), Some("run"), req).await
+}
+async fn webhook_rotate(State(state): State<Arc<AppState>>, Path(id): Path<String>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    serve(state, peer, Some(id), Some("webhook/rotate"), req).await
+}
+async fn webhook_github(State(state): State<Arc<AppState>>, Path(id): Path<String>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    serve(state, peer, Some(id), Some("webhook/github"), req).await
+}
+async fn webhook_deliveries(State(state): State<Arc<AppState>>, Path(id): Path<String>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    serve(state, peer, Some(id), Some("webhook/deliveries"), req).await
 }
 async fn serve(
     state: Arc<AppState>,
@@ -1289,12 +1318,44 @@ async fn inner(
             .find(|(key, _)| key == "revision")
             .and_then(|(_, value)| value.parse::<u64>().ok())
     });
+    let reads_webhooks = req.uri().query().is_some_and(|query| form_urlencoded::parse(query.as_bytes()).any(|(key, value)| key == "webhooks" && value == "1"));
+    let session = hangar_core::agent_headers::header(req.headers(), "x-hangar-session").map(|name| String::from_utf8_lossy(name).into_owned());
     if matches!(method, Method::GET | Method::HEAD) && id.is_none() {
         // O dono vê todas; o convidado, só as dele.
-        let (tasks, mut unreadable) = engine.list_all().await?;
-        let tasks = tasks.into_iter().filter(|task| guest_id.is_none() || task.guest.as_deref() == guest_id);
+        let (mut tasks, mut unreadable) = engine.list_all().await?;
+        tasks.retain(|task| guest_id.is_none() || task.guest.as_deref() == guest_id);
         unreadable.retain(|row| guest_id.is_none() || row.guest.as_deref() == guest_id);
-        let mut body = json!({"tasks":tasks.map(task_value).collect::<Vec<_>>(),"unreadable":unreadable,"server_time":engine.now().to_rfc3339(),"timezone":engine.timezone.name()});
+        let mut endpoints = Vec::new();
+        if tasks.iter().any(|task| task.input.schedule.webhook().is_some()) {
+            if reads_webhooks {
+                endpoints = engine.endpoints().await?;
+            } else {
+                // O app anterior ao webhook quebra, ou mostra outro horário, com um gatilho que não conhece.
+                let (hidden, known): (Vec<Task>, Vec<Task>) = tasks.into_iter().partition(|task| task.input.schedule.webhook().is_some());
+                tasks = known;
+                unreadable.extend(hidden.into_iter().map(|task| Unreadable {
+                    id: task.id,
+                    reason: "Esta tarefa roda por webhook. Atualize o app para vê-la e editá-la.".into(),
+                    name: Some(task.input.name),
+                    guest: None,
+                }));
+            }
+        }
+        let tasks: Vec<Value> = tasks
+            .into_iter()
+            .map(|task| {
+                let endpoint = endpoints.iter().find(|row| row.task_id == task.id).map(webhook::row_value);
+                let mut value = task_value(task, session.is_some());
+                if let Some(endpoint) = endpoint {
+                    value["webhook"] = endpoint;
+                }
+                value
+            })
+            .collect();
+        let mut body = json!({"tasks":tasks,"unreadable":unreadable,"server_time":engine.now().to_rfc3339(),"timezone":engine.timezone.name()});
+        if guest_id.is_none() {
+            body["webhook"] = webhook::capability(&state, state.scheduled_tasks.dispatch.get()).await;
+        }
         // Só depois de o despachante nascer.
         if let Some(dispatch) = state.scheduled_tasks.dispatch.get() {
             body["automatic"] = json!(dispatch.automatic());
@@ -1311,12 +1372,50 @@ async fn inner(
         let id = id
             .as_deref()
             .ok_or_else(|| Error::invalid("Identificador ausente."))?;
-        match revision {
-            Some(revision) => engine.delete(id, revision).await?,
+        // A que esta versão não lê também pode ter endereço no serviço.
+        let stored = engine.get(id).await.ok();
+        let addressed = stored.as_ref().is_none_or(|task| task.input.schedule.webhook().is_some());
+        match (revision, stored) {
+            (Some(revision), _) => engine.delete(id, revision).await?,
+            // O app antigo recebe a de webhook como ilegível e a apaga sem a revisão.
+            (None, Some(task)) if addressed => engine.delete(id, task.revision).await?,
             // Sem revisão, só a linha que esta versão não lê; a legível é recusada.
-            None => engine.delete_unreadable(id).await?,
+            (None, _) => engine.delete_unreadable(id).await?,
+        }
+        if addressed {
+            state.scheduled_tasks.intake.wake();
         }
         return Ok((StatusCode::OK, json!({"ok":true})));
+    }
+    if let Some(verb) = action.and_then(|action| action.strip_prefix("webhook/")) {
+        webhook::owner_only(&state, guest.as_ref(), session.as_deref()).await?;
+        let id = id.as_deref().unwrap_or_default();
+        let value = match verb {
+            "deliveries" => webhook::deliveries(&engine, id).await?,
+            "rotate" if session.is_some() => {
+                // O segredo novo sairia na conversa.
+                return Err(Error {
+                    status: 403,
+                    code: "scheduled_webhook_app_only",
+                    message: "Trocar o endereço e o segredo é pelo app do dono. Para cadastrar no GitHub, use connect-github.".into(),
+                });
+            }
+            "rotate" => {
+                let (state, engine, id) = (state.clone(), engine.clone(), id.to_owned());
+                webhook::to_the_end(async move { webhook::rotated(&state, &engine, &id).await }).await?
+            }
+            _ => {
+                #[derive(Deserialize)]
+                struct Repo {
+                    repo: String,
+                }
+                let bytes = to_bytes(req.into_body(), 4096).await.map_err(|_| Error::invalid("Pedido grande demais."))?;
+                let Repo { repo } = serde_json::from_slice(&bytes).map_err(|_| Error::invalid("Informe `repo` como dono/nome."))?;
+                let (state, engine, id) = (state.clone(), engine.clone(), id.to_owned());
+                webhook::to_the_end(async move { webhook::connect_github(&state, &engine, &id, repo.trim()).await }).await?
+            }
+        };
+        return Ok((StatusCode::OK, value));
     }
     if action == Some("run") {
         let bytes = to_bytes(req.into_body(), 1024)
@@ -1350,6 +1449,7 @@ async fn inner(
             revision: u64,
         }
         let asked = asked_by(&mut body)?;
+        let agent = asked.is_some() || session.is_some();
         let patch: Enabled = serde_json::from_value(body)
             .map_err(|_| Error::invalid("Informe enabled e revision."))?;
         if patch.enabled && asked.is_some() {
@@ -1362,6 +1462,7 @@ async fn inner(
                 engine
                     .set_enabled(id.as_deref().unwrap_or_default(), patch.enabled, patch.revision)
                     .await?,
+                agent,
             ),
         ));
     }
@@ -1381,25 +1482,36 @@ async fn inner(
         Some(_) => None,
     };
     let asked = asked_by(&mut body)?;
-    let task = if method == Method::POST {
+    let caller = asked.as_ref().and_then(|asked| asked.session.as_deref()).or(session.as_deref());
+    let (task, credentials) = if method == Method::POST {
         let mut input: TaskInput = serde_json::from_value(body).map_err(|_| {
             Error::invalid("Informe todos os campos da tarefa no formato esperado.")
         })?;
+        let by_webhook = input.schedule.webhook().is_some();
+        if by_webhook {
+            webhook::owner_only(&state, guest.as_ref(), caller).await?;
+        }
         // A repetição não depende de a sessão que pediu ainda existir.
         match engine.created_by(&input, request_id.as_deref(), guest_id).await? {
-            Some(task) => task,
+            Some(task) => (task, None),
             None => {
                 settle_agent(&state, &mut input.target, asked.as_ref(), guest.as_ref()).await?;
                 confirm_agent(&state, &input.target, asked.as_ref(), guest.as_ref()).await?;
-                engine
-                    .create_as(input, request_id.as_deref(), guest_id)
-                    .await?
+                if by_webhook {
+                    let (state, engine) = (state.clone(), engine.clone());
+                    webhook::to_the_end(async move { webhook::create(&state, &engine, input, request_id.as_deref()).await }).await?
+                } else {
+                    (engine.create_as(input, request_id.as_deref(), guest_id).await?, None)
+                }
             }
         }
     } else {
         // A edição pode trazer só o que muda: o agente não precisa reenviar a tarefa inteira.
         let mut patch: TaskPatch = serde_json::from_value(body)
             .map_err(|_| Error::invalid("Os campos da edição não estão no formato esperado."))?;
+        if matches!(patch.schedule, Some(Schedule::Webhook(_))) {
+            webhook::owner_only(&state, guest.as_ref(), caller).await?;
+        }
         if let Some(target) = &mut patch.target {
             settle_agent(&state, target, asked.as_ref(), guest.as_ref()).await?;
             confirm_agent(&state, target, asked.as_ref(), guest.as_ref()).await?;
@@ -1408,17 +1520,21 @@ async fn inner(
             let stored = engine.get(id.as_deref().unwrap_or_default()).await?;
             confirm_agent(&state, &stored.input.target, asked.as_ref(), guest.as_ref()).await?;
         }
-        engine
-            .update(id.as_deref().unwrap_or_default(), patch, revision)
-            .await?
+        let (state, engine, id) = (state.clone(), engine.clone(), id.unwrap_or_default());
+        webhook::to_the_end(async move { webhook::update(&state, &engine, &id, patch, revision).await }).await?
     };
+    let mut value = task_value(task, asked.is_some() || session.is_some());
+    // Pedido de agente não recebe o segredo: ele ficaria na conversa.
+    if let Some(credentials) = credentials.filter(|_| asked.is_none()) {
+        value["credentials"] = credentials;
+    }
     Ok((
         if method == Method::POST {
             StatusCode::CREATED
         } else {
             StatusCode::OK
         },
-        task_value(task),
+        value,
     ))
 }
 
@@ -1447,7 +1563,7 @@ mod tests {
     /// A tarefa antiga só com a opção exclusiva sai com o agente dito, e a sem nenhuma continua sem.
     #[test]
     fn an_old_task_leaves_with_the_agent_its_options_decide() {
-        let shown = |launch: Value| task_value(task("a", true, None, json!({"kind": "new", "launch": launch, "worktree": false})))["target"]["launch"]["provider"].clone();
+        let shown = |launch: Value| task_value(task("a", true, None, json!({"kind": "new", "launch": launch, "worktree": false})), false)["target"]["launch"]["provider"].clone();
         assert_eq!(shown(json!({"cwd": "/w", "codex_account": "trabalho"})), "codex");
         assert_eq!(shown(json!({"cwd": "/w"})), Value::Null);
     }

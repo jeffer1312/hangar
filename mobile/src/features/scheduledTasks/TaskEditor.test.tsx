@@ -3,7 +3,7 @@ import './TaskEditor.nativeSetup';
 import { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest';
-import { configureApi, updateScheduledTask, _limparEsfriamentoParaTestes, type ScheduledTask, type ScheduledTaskInput } from '@hangar/core';
+import { ciFailedTrigger, configureApi, otherTrigger, updateScheduledTask, _limparEsfriamentoParaTestes, type ScheduledTask, type ScheduledTaskInput } from '@hangar/core';
 import { _resetApiEnvForTests } from '../../../../packages/core/src/apiEnv';
 import { useServers } from '../../stores/servers';
 import { _resetDiagForTests } from '../../../../packages/core/src/diag';
@@ -223,6 +223,47 @@ it('edita o nome de Once encerrado preservando o offset e os segundos originais'
   await act(async () => save().click());
   expect(writes).toHaveLength(1);
   expect(writes[0]).toMatchObject({ name: 'nome-editado', schedule: { kind: 'once', at }, revision: 3, target: { session_key: 'vida-original' } });
+});
+
+it('sem o campo webhook do servidor, o gatilho não aparece', async () => {
+  await mount();
+  expect(host.textContent).not.toContain(m.scheduled_webhook());
+});
+
+const mountNew = async (saved: ScheduledTaskInput[], webhooks = { available: true, reason: null as string | null }) => act(async () => root.render(createElement(TaskEditor, {
+  server, timezone: 'America/Sao_Paulo', webhooks, onSave: async (input) => { saved.push(input); }, onReload: reload, onClose: close })));
+const press = async (label: string) => act(async () => [...host.querySelectorAll<HTMLElement>('button, [role="radio"], [role="switch"]')]
+  .find((b) => b.textContent === label || b.getAttribute('aria-label') === label)!.click());
+
+it('o webhook começa pelo aviso do CI, com o pedido que leva o link e o commit', async () => {
+  const saved: ScheduledTaskInput[] = [];
+  await mountNew(saved);
+  await press(m.scheduled_webhook());
+  await pick(m.scheduled_where(), m.scheduled_target_session());
+  await pick(m.scheduled_session(), 'destino');
+  await press(m.scheduled_create());
+  expect(saved[0]).toMatchObject({ name: m.scheduled_webhook_default_name(), schedule: { kind: 'webhook', ...ciFailedTrigger() } });
+  expect(saved[0].prompt).toContain('{{body.workflow_run.html_url}}');
+});
+
+it('outro serviço pede o próprio cabeçalho e o campo que identifica o repetido', async () => {
+  const saved: ScheduledTaskInput[] = [];
+  await mountNew(saved, { available: false, reason: 'connect_unlinked' });
+  await press(m.scheduled_webhook());
+  expect(host.textContent).toContain(m.scheduled_webhook_off_connect());
+  await pick(m.scheduled_webhook_source(), m.scheduled_webhook_other());
+  await pick(m.scheduled_webhook_join(), m.scheduled_webhook_join_minutes({ minutes: 5 }));
+  await pick(m.scheduled_where(), m.scheduled_target_session());
+  await pick(m.scheduled_session(), 'destino');
+  await press(m.scheduled_create());
+  expect(saved).toHaveLength(0);
+  expect(alerts()).toContain(m.scheduled_webhook_invalid_join());
+  await act(async () => {
+    const field = host.querySelector<HTMLInputElement>(`[aria-label="${m.scheduled_webhook_join_field()}"]`)!;
+    field.value = 'body.id'; field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await press(m.scheduled_create());
+  expect(saved[0].schedule).toEqual({ kind: 'webhook', ...otherTrigger(), coalesce: { key: 'body.id', minutes: 5 } });
 });
 
 const pick = async (row: string, item: string) => {

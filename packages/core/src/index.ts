@@ -114,6 +114,7 @@ export * from './loginExpiring';
 export * from './plugins';
 
 export * from './scheduledTasks';
+export * from './webhookTrigger';
 export * from './bench';
 export * from './benchDuel';
 export * from './benchRequest';

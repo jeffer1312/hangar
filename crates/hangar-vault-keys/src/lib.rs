@@ -8,7 +8,7 @@ mod key;
 pub use key::CredentialManager;
 #[cfg(target_os = "linux")]
 pub use key::SecretService;
-pub use key::{KEY_LEN, Key, KeyError, KeyStore, create, memory_key, open, system};
+pub use key::{KEY_LEN, Key, KeyError, KeyStore, create, memory_key, open, system, webhook_key};
 
 #[cfg(test)]
 mod tests;

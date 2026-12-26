@@ -5,6 +5,43 @@ use super::model::{self, Activity, Approvals, Comment, Detail, Job, Merge, Provi
 use crate::Failure;
 use serde_json::Value;
 
+/// Se a conta do `gh` desta máquina administra o repositório, que é o que o cadastro de webhook exige.
+///
+/// # Errors
+///
+/// O `gh` não está instalado, não respondeu ou não leu o repositório.
+pub async fn administers(repo: &str) -> Result<bool, Failure> {
+    let args = vec!["api".into(), format!("repos/{repo}"), "--jq".into(), ".permissions.admin".into()];
+    Ok(cli::run(Cli::Gh, args, cli::READ).await?.trim() == "true")
+}
+
+/// Cadastra um webhook no repositório, ou atualiza o `known`, e devolve o id. O segredo vai pela entrada padrão.
+///
+/// # Errors
+///
+/// O `gh` falhou ou respondeu fora da forma.
+pub async fn save_webhook(repo: &str, known: Option<u64>, events: &[String], url: &str, secret: Option<&str>) -> Result<u64, Failure> {
+    let mut config = serde_json::json!({"url": url, "content_type": "json", "insecure_ssl": "0"});
+    if let Some(secret) = secret {
+        config["secret"] = secret.into();
+    }
+    let body = serde_json::json!({"active": true, "events": events, "config": config}).to_string().into_bytes();
+    let send = |method: &str, path: String| {
+        let args = ["api", "--method", method, &path, "--input", "-", "--jq", ".id"].map(str::to_owned).to_vec();
+        cli::run_with_input(Cli::Gh, args, body.clone(), cli::WRITE)
+    };
+    let create = || send("POST", format!("repos/{repo}/hooks"));
+    let answer = match known {
+        // Apagado à mão no GitHub: nasce outro.
+        Some(hook) => match send("PATCH", format!("repos/{repo}/hooks/{hook}")).await {
+            Err(failure) if failure.message.contains("HTTP 404") => create().await?,
+            answer => answer?,
+        },
+        None => create().await?,
+    };
+    answer.trim().parse().map_err(|_| Failure::new("bad_answer", "o GitHub respondeu fora da forma"))
+}
+
 /// Campos de um PR para a lista e o chip.
 const FRAGMENT: &str = r#"fragment pr on PullRequest {
   number title url isDraft headRefName baseRefName mergeable reviewDecision state

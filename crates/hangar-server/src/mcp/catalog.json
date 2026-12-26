@@ -1341,7 +1341,7 @@
  },
  {
   "name": "scheduled_tasks",
-  "description": "Gerencia tarefas agendadas desta máquina (`list`, `create`, `update`, `enable`, `disable`, `delete`, `run`) para sessão viva ou conversa nova, com controle de concorrência por `revision` e `request_id`. Formato de `schedule` e `target`: `hangar_help(topic=\"scheduled_tasks\")`.",
+  "description": "Gerencia tarefas agendadas desta máquina (`list`, `create`, `update`, `enable`, `disable`, `delete`, `run`; por webhook, `deliveries` e `connect_github`) para sessão viva ou conversa nova, numa hora marcada ou quando chega um webhook, com controle de concorrência por `revision` e `request_id`. Formato de `schedule` e `target`: `hangar_help(topic=\"scheduled_tasks\")`.",
   "inputSchema": {
    "properties": {
     "action": {
@@ -1352,7 +1352,9 @@
       "enable",
       "disable",
       "delete",
-      "run"
+      "run",
+      "deliveries",
+      "connect_github"
      ],
      "title": "Action",
      "type": "string"
@@ -1368,6 +1370,19 @@
      ],
      "default": null,
      "title": "Id"
+    },
+    "repo": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Só em `connect_github`: dono/nome no GitHub.",
+     "title": "Repo"
     },
     "revision": {
      "anyOf": [

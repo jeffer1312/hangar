@@ -79,6 +79,7 @@ mod scheduled_tasks;
 mod scheduled_hidden;
 mod scheduled_machines;
 mod scheduled_session;
+mod scheduled_webhook;
 mod hide_from_list;
 mod group_tags;
 mod health_icon;
@@ -192,6 +193,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "scheduled-tasks" => Some(scheduled_tasks::render),
         "tarefas-agendadas-ocultas" => Some(scheduled_hidden::render),
         "sessao-da-tarefa-agendada" => Some(scheduled_session::render),
+        "tarefa-por-webhook" => Some(scheduled_webhook::render),
         "tarefas-de-todas-as-maquinas" => Some(scheduled_machines::render),
         "settings-groups" => Some(settings_groups::render),
         "atualizacoes-e-manual" => Some(updates_manual::render),

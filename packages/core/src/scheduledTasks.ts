@@ -1,7 +1,9 @@
 import { apiFetchForServer, type CreateSessionBody } from './api';
 import type { Server } from './servers';
+import { validateWebhook, type TaskWebhook, type WebhookCapability, type WebhookCredentials, type WebhookDelivery, type WebhookTrigger } from './webhookTrigger';
 
-export type TaskSchedule = { kind: 'once'; at: string } | { kind: 'weekly'; time: string; weekdays: number[] } | { kind: 'interval'; minutes: number };
+export type TaskSchedule = { kind: 'once'; at: string } | { kind: 'weekly'; time: string; weekdays: number[] } | { kind: 'interval'; minutes: number }
+  | ({ kind: 'webhook' } & WebhookTrigger);
 /** O que a tarefa guarda da abertura: a mesma lista de `SCHEDULED_LAUNCH` (crates/hangar-session-open-fields), conferida lá. */
 export const SCHEDULED_LAUNCH_FIELDS = ['cwd', 'provider', 'config_dir', 'codex_account', 'engine', 'engine_account', 'model', 'effort', 'service_tier',
   'permission_mode', 'subagent_model', 'claude_customizations', 'jev', 'code_mode', 'omp_profile', 'read_only', 'headless'] as const;
@@ -12,19 +14,26 @@ export interface ScheduledTaskInput { name: string; prompt: string; enabled: boo
 export interface ScheduledTask extends ScheduledTaskInput {
   id: string; revision: number; next_run_at: string | null; last_run_at: string | null;
   last_status: 'never' | 'dispatching' | 'sent' | 'failed' | 'uncertain' | 'skipped';
-  last_error: string | null; last_session: string | null;
+  last_error: string | null; last_session: string | null; webhook?: TaskWebhook;
 }
+/** A resposta de criar ou editar; `credentials` vem uma vez só, quando o endereço ou o segredo nasceu neste pedido. */
+export type SavedScheduledTask = ScheduledTask & { credentials?: WebhookCredentials };
 /** Tarefa gravada por outra versão, que este servidor não consegue ler: só dá para apagar. */
 export interface UnreadableTask { id: string; reason: string; name?: string }
 /** `automatic: false`: a máquina só executa pelo botão. Servidor antigo não manda `automatic` nem `unreadable`. */
-export interface ScheduledTasksList { tasks: ScheduledTask[]; unreadable?: UnreadableTask[]; server_time: string; timezone: string; automatic?: boolean }
+export interface ScheduledTasksList { tasks: ScheduledTask[]; unreadable?: UnreadableTask[]; server_time: string; timezone: string; automatic?: boolean; webhook?: WebhookCapability }
 const root = '/api/scheduled-tasks';
 const taskPath = (id: string) => `${root}/${encodeURIComponent(id)}`;
-export const getScheduledTasks = (server: Server) => apiFetchForServer<ScheduledTasksList>(server, root);
+/** O endereço nasce no Connect antes da resposta, e as credenciais só vêm nela: desistir cedo as perde. */
+const SLOW = 60_000;
+// Sem `webhooks=1`, o servidor esconde a tarefa com webhook: o app antigo quebra com ela.
+export const getScheduledTasks = (server: Server) => apiFetchForServer<ScheduledTasksList>(server, `${root}?webhooks=1`);
+export const rotateTaskWebhook = (server: Server, id: string) => apiFetchForServer<{ credentials: WebhookCredentials }>(server, `${taskPath(id)}/webhook/rotate`, { method: 'POST' }, SLOW);
+export const getTaskDeliveries = (server: Server, id: string) => apiFetchForServer<{ deliveries: WebhookDelivery[] }>(server, `${taskPath(id)}/webhook/deliveries`);
 /** `request_id` repetido devolve a tarefa já criada: a nova tentativa após resposta perdida não duplica. */
-export const createScheduledTask = (server: Server, input: ScheduledTaskInput & { request_id?: string }) => apiFetchForServer<ScheduledTask>(server, root, { method: 'POST', body: JSON.stringify(input) });
+export const createScheduledTask = (server: Server, input: ScheduledTaskInput & { request_id?: string }) => apiFetchForServer<SavedScheduledTask>(server, root, { method: 'POST', body: JSON.stringify(input) }, SLOW);
 // Sem `target`, vale o destino gravado agora: a execução pode tê-lo seguido sem subir a revisão.
-export const updateScheduledTask = (server: Server, id: string, revision: number, input: Omit<ScheduledTaskInput, 'target'> & Partial<Pick<ScheduledTaskInput, 'target'>>) => apiFetchForServer<ScheduledTask>(server, taskPath(id), { method: 'PUT', body: JSON.stringify({ ...input, revision }) });
+export const updateScheduledTask = (server: Server, id: string, revision: number, input: Omit<ScheduledTaskInput, 'target'> & Partial<Pick<ScheduledTaskInput, 'target'>>) => apiFetchForServer<SavedScheduledTask>(server, taskPath(id), { method: 'PUT', body: JSON.stringify({ ...input, revision }) }, SLOW);
 export const setScheduledTaskEnabled = (server: Server, id: string, revision: number, enabled: boolean) => apiFetchForServer<ScheduledTask>(server, `${taskPath(id)}/enabled`, { method: 'PATCH', body: JSON.stringify({ enabled, revision }) });
 export const runScheduledTask = (server: Server, id: string) => apiFetchForServer<{ ok: true }>(server, `${taskPath(id)}/run`, { method: 'POST' });
 export const deleteScheduledTask = (server: Server, id: string, revision: number) => apiFetchForServer<void>(server, `${taskPath(id)}?revision=${revision}`, { method: 'DELETE' });
@@ -41,7 +50,7 @@ export function reuseUnchangedTasks(prev: readonly ScheduledTask[] | undefined, 
   });
 }
 
-export type TaskValidation = 'name' | 'prompt' | 'days' | 'time' | 'interval' | 'date' | 'folder' | 'session';
+export type TaskValidation = 'name' | 'prompt' | 'days' | 'time' | 'interval' | 'date' | 'folder' | 'session' | 'conditions' | 'signature' | 'coalesce';
 const validTime = (time: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
 function validInstant(at: string): boolean {
   const match = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(at);
@@ -58,6 +67,9 @@ export function validateScheduledTask(task: ScheduledTaskInput, now = Date.now()
     if (!validTime(s.time)) return 'time';
   } else if (s.kind === 'interval') {
     if (!Number.isSafeInteger(s.minutes) || s.minutes < 1) return 'interval';
+  } else if (s.kind === 'webhook') {
+    const invalid = validateWebhook(s);
+    if (invalid) return invalid;
   } else {
     const unchanged = original?.schedule.kind === 'once' && original.schedule.at === s.at;
     if (!validInstant(s.at) || (!unchanged && Date.parse(s.at) <= now)) return 'date';
