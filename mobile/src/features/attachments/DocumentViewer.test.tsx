@@ -2,7 +2,7 @@
 import { act, createElement, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Platform } from 'react-native';
+import { Linking, Platform } from 'react-native';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -11,7 +11,8 @@ vi.mock('react-native', async (original) => {
   return { ...rn, Pressable: ({ accessibilityState, ...props }: ComponentProps<typeof rn.Pressable>) =>
     createElement(rn.Pressable, { ...props, 'aria-busy': accessibilityState?.busy }) };
 });
-const native = vi.hoisted(() => ({ download: vi.fn(), open: vi.fn(), move: vi.fn(), copy: vi.fn(), remove: vi.fn(), source: null as unknown, origins: [] as string[], store: new Map<string, string>() }));
+type WebProps = { source: unknown; originWhitelist?: string[]; onShouldStartLoadWithRequest?: (r: { url: string; navigationType: string }) => boolean };
+const native = vi.hoisted(() => ({ download: vi.fn(), open: vi.fn(), move: vi.fn(), copy: vi.fn(), remove: vi.fn(), source: null as unknown, web: null as WebProps | null, store: new Map<string, string>() }));
 vi.mock('expo-file-system', () => {
   class File {
     // O download da tarefa chama `native.download`, que o teste controla.
@@ -53,9 +54,9 @@ vi.mock('react-native-mmkv', () => ({
   }),
 }));
 vi.mock('expo-intent-launcher', () => ({ startActivityAsync: native.open }));
-vi.mock('react-native-webview', () => ({ WebView: ({ source, originWhitelist = ['http://*', 'https://*'] }: { source: unknown; originWhitelist?: string[] }) => {
-  native.source = source;
-  native.origins = originWhitelist;
+vi.mock('react-native-webview', () => ({ WebView: (props: WebProps) => {
+  native.source = props.source;
+  native.web = props;
   return createElement('div', { 'data-testid': 'webview' });
 } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
@@ -77,7 +78,7 @@ beforeEach(() => {
   native.download.mockReset().mockResolvedValue(undefined);
   native.open.mockReset().mockResolvedValue({ resultCode: 0 });
   native.source = null;
-  native.origins = [];
+  native.web = null;
   native.store.clear();
   // Sem rede: a conferência de um byte falha na hora e o download segue sem o tamanho.
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Network request failed')));
@@ -206,17 +207,22 @@ describe('DocumentViewer PDF', () => {
 });
 
 describe('DocumentViewer HTML', () => {
-  it.each(['ios', 'android'] as const)('%s deixa carregar o quadro data: em que o servidor entrega a página', (platform) => {
-    Platform.OS = platform;
+  it('carrega o quadro data: em que o servidor entrega a página e não deixa a página abrir outro app sozinha', () => {
+    const openURL = vi.spyOn(Linking, 'openURL').mockResolvedValue(true);
     const root = createRoot(document.createElement('div'));
     const page = { ...doc, uri: 'https://a.test/api/sessions/s/file?path=lista.html', name: 'lista.html', kind: 'html' as const };
     act(() => root.render(createElement(DocumentViewer, { doc: page, onClose: vi.fn() })));
     try {
-      const loads = (url: string) => native.origins.some((origin) => url.startsWith(origin.replace('*', '')));
-      expect(native.source).toEqual({ uri: page.uri, headers: page.headers });
+      const loads = (url: string, navigationType = 'other') => native.web!.onShouldStartLoadWithRequest!({ url, navigationType });
+      expect(native.web!.originWhitelist).toEqual(['*']);
       expect(loads(page.uri)).toBe(true);
       expect(loads('data:text/html;charset=utf-8;base64,PGgxPg==')).toBe(true);
-      expect(loads('file:///data/segredo')).toBe(false);
-    } finally { act(() => root.unmount()); }
+      expect(loads('about:srcdoc')).toBe(true);
+      expect(loads('tel:123')).toBe(false);
+      expect(loads('hangar://convite/x', 'click')).toBe(false);
+      expect(openURL).not.toHaveBeenCalled();
+      expect(loads('mailto:a@a.test', 'click')).toBe(false);
+      expect(openURL).toHaveBeenCalledExactlyOnceWith('mailto:a@a.test');
+    } finally { act(() => root.unmount()); openURL.mockRestore(); }
   });
 });

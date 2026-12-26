@@ -10,7 +10,7 @@ import { Platform } from 'react-native';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 vi.mock('react-native-webview', () => ({
-  WebView: (props: any) => (((globalThis as any).__webviewSource = props.source), ((globalThis as any).__webviewOrigins = props.originWhitelist), React.createElement(
+  WebView: (props: any) => (((globalThis as any).__webviewSource = props.source), ((globalThis as any).__webviewLoads = props.onShouldStartLoadWithRequest), React.createElement(
     React.Fragment,
     null,
     React.createElement(
@@ -108,7 +108,7 @@ describe('FileViewer — erros de documento', () => {
 
   it('HTML aceita o quadro data: em que o servidor entrega a página', () => {
     const { root } = renderViewer();
-    expect((globalThis as any).__webviewOrigins).toContain('data:*');
+    expect((globalThis as any).__webviewLoads({ url: 'data:text/html;base64,PGgxPg==', navigationType: 'other' })).toBe(true);
     act(() => root.unmount());
   });
 
