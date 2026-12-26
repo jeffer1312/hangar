@@ -17,7 +17,7 @@ export function MachineSheet({ title, onClose, onCloseTap, children, open = true
   const insets = useSafeAreaInsets();
   return <Sheet open={open} sizes={['large']} scrollable onDismiss={onClose}>
     <KeyboardAvoidingView automaticOffset behavior="padding" style={{ flex: 1 }}>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]}>
+      <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]}>
         <MachineSheetHeading title={title} onClose={onCloseTap ?? onClose} />
         {children}
       </ScrollView>

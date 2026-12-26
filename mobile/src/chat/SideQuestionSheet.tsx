@@ -91,7 +91,7 @@ export function SideQuestionSheet({ open, serverId, name, question, onClose }: {
         <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.btw_dica()}</Text>
         <ScrollView ref={scroll} style={styles.list} contentContainerStyle={styles.listContent}
                     onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: false })}
-                    keyboardShouldPersistTaps="handled">
+                    keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           {items === null ? (
             <ActivityIndicator color={theme.tokens.text.secondary} />
           ) : items.length === 0 && !inFlight ? (
