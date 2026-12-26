@@ -47,7 +47,7 @@ describe('readIncomingShare', () => {
 
   it('no Android usa a cópia resolvida, com o endereço que o app consegue abrir', async () => {
     system.raw = [{ value: 'content://fotos/1', shareType: 'image', mimeType: 'image/*' }];
-    system.resolve.mockResolvedValue([{ contentUri: 'file:/data/cache/IMG_1.jpg', contentMimeType: 'image/jpeg', originalName: 'IMG_1.jpg', contentSize: 0 }]);
+    system.resolve.mockResolvedValue([{ value: 'content://fotos/1', contentUri: 'file:/data/cache/IMG_1.jpg', contentMimeType: 'image/jpeg', originalName: 'IMG_1.jpg', contentSize: 0 }]);
     expect((await readIncomingShare())?.files).toEqual([
       { uri: 'file:///data/cache/IMG_1.jpg', name: 'IMG_1.jpg', mime: 'image/jpeg', kind: 'image', size: 12 },
     ]);
@@ -55,7 +55,7 @@ describe('readIncomingShare', () => {
 
   it('CSV do Android, que chega marcado como texto, é arquivo', async () => {
     system.raw = [{ value: 'content://docs/vendas', shareType: 'text', mimeType: 'text/csv' }];
-    system.resolve.mockResolvedValue([{ contentUri: 'file:/data/cache/vendas.csv', contentMimeType: 'text/csv', originalName: 'vendas.csv' }]);
+    system.resolve.mockResolvedValue([{ value: 'content://docs/vendas', contentUri: 'file:/data/cache/vendas.csv', contentMimeType: 'text/csv', originalName: 'vendas.csv' }]);
     expect(await readIncomingShare()).toMatchObject({ text: '', files: [{ name: 'vendas.csv', kind: 'file' }] });
   });
 
@@ -79,10 +79,16 @@ describe('readIncomingShare', () => {
 
   it('cópia que falhou no Android é falha de leitura, não anexo quebrado', async () => {
     system.raw = [{ value: 'content://nuvem/1', shareType: 'file', mimeType: 'application/pdf' }];
-    system.resolve.mockResolvedValue([{ contentUri: 'file:/data/cache/a.pdf', contentMimeType: 'application/pdf', originalName: 'a.pdf' }]);
+    system.resolve.mockResolvedValue([{ value: 'content://nuvem/1', contentUri: 'file:/data/cache/a.pdf', contentMimeType: 'application/pdf', originalName: 'a.pdf' }]);
     system.missing.add('file:///data/cache/a.pdf');
     await expect(readIncomingShare()).rejects.toThrow('shared_file_unreadable');
   });
+});
+
+it('a cópia de um compartilhamento que chegou no meio não vira anexo do primeiro', async () => {
+  system.raw = [{ value: 'content://fotos/1', shareType: 'image', mimeType: 'image/jpeg' }];
+  system.resolve.mockResolvedValue([{ value: 'content://fotos/2', contentUri: 'file:/data/cache/IMG_2.jpg', contentMimeType: 'image/jpeg', originalName: 'IMG_2.jpg' }]);
+  await expect(readIncomingShare()).rejects.toThrow('shared_file_unreadable');
 });
 
 describe('keepSharedFile', () => {
