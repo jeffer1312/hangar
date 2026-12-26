@@ -6,8 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { chatStore } from '../stores/chat';
 import { useServers } from '../stores/servers';
-import { isDemoBusy, isDemoReply, isDemoServer } from '../net/demo';
-import { DemoCard } from '../features/demo/DemoCard';
+import { useDemoCard } from '../features/demo/useDemoCard';
 import { useSessions } from '../stores/sessions';
 import { confirmFirstInput, readFirstInput, useNewConversation } from '../stores/newConversation';
 import { ChatHeader } from './ChatHeader';
@@ -157,7 +156,6 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const ownDescription = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.description?.trim() ?? '');
   // A rota da descrição é só do dono.
   const owner = useServers((s) => s.servers.some((x) => x.id === serverId && !x.invite && !x.removed));
-  const isDemo = useServers((s) => s.servers.some((x) => x.id === serverId && isDemoServer(x)));
   // Sem mods, a conversa passa sob o vidro; com eles, a lista precisa parar antes da faixa.
   const [dockH, setDockH] = useState(0);
   const [modsH, setModsH] = useState(0);
@@ -685,10 +683,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // O plano vem antes das ações: a pessoa lê o que vai aprovar. Sem ações, fica só o plano.
   const planPending = stateEvent?.claude_plan_pending;
   const actionablePlan = ofBench ? null : decidablePlan;
-  const lastEvent = events.at(-1);
-  // Entre um passo e outro do roteiro o cartão piscaria.
-  const demoCard = isDemo && !askOpen && stateEvent && stateEvent.state !== 'awaiting_input' && !isDemoBusy(name)
-    ? <DemoCard working={stateEvent.state === 'working'} replyId={lastEvent && isDemoReply(lastEvent) ? lastEvent.id : null} /> : null;
+  const demoCard = useDemoCard(serverId, name, stateEvent, askOpen, events.at(-1));
   const optionsSlot = showOptions || planPending || actionablePlan || aviso || nightAsk || demoCard ? (
     <View style={styles.slot}>
       {nightAsk ? <NightAskCountdown serverId={serverId} name={name} /> : null}

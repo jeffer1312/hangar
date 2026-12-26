@@ -1,5 +1,6 @@
 import { Share } from 'react-native';
 import { toast } from '../../ui/Toast';
+import { errorText } from '../../net/errorText';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export type InstallOs = 'windows' | 'unix';
@@ -15,5 +16,5 @@ export async function shareInstall(os?: InstallOs) {
   const systems: InstallOs[] = os ? [os] : ['windows', 'unix'];
   const message = [m.install_share({ link: 'https://hangar.dev.br' }), ...systems.map((item) => `${installOsLabel(item)}:\n${INSTALL_COMMAND[item]}`)].join('\n\n');
   try { await Share.share({ message }); }
-  catch (error) { toast.erro(error instanceof Error ? error.message : String(error)); }
+  catch (error) { toast.erro(errorText(error)); }
 }

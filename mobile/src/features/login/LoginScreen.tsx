@@ -139,11 +139,7 @@ export function LoginScreen() {
           </Pressable>
         </View>
         <View style={styles.others}>
-          {withoutServers ? <Pressable accessibilityRole="button" accessibilityLabel={m.mobile_demo_open()} accessibilityHint={m.mobile_demo_open_hint()}
-            style={[styles.otherBtn, styles.demo]} onPress={() => openDemo(router)}>
-            <Text style={styles.otherText}>{m.mobile_demo_open()}</Text>
-            <Text style={styles.demoHint}>{m.mobile_demo_open_hint()}</Text>
-          </Pressable> : null}
+          {withoutServers ? <Other label={m.mobile_demo_open()} hint={m.mobile_demo_open_hint()} onPress={() => openDemo(router)} /> : null}
           <TutorialLink topic="tutorial-connect" />
           <Pressable accessibilityRole="button" accessibilityLabel={m.login_other_ways()} accessibilityState={{ expanded: others }}
             style={styles.othersToggle} onPress={() => setOthers(!others)}>
@@ -184,10 +180,11 @@ export function LoginScreen() {
   );
 }
 
-function Other({ label, onPress, expanded }: { label: string; onPress: () => void; expanded?: boolean }) {
-  return <Pressable style={styles.otherBtn} onPress={onPress} accessibilityRole="button" accessibilityLabel={label}
-    accessibilityState={expanded === undefined ? undefined : { expanded }}>
+function Other({ label, hint, onPress, expanded }: { label: string; hint?: string; onPress: () => void; expanded?: boolean }) {
+  return <Pressable style={[styles.otherBtn, hint ? styles.demo : null]} onPress={onPress} accessibilityRole="button" accessibilityLabel={label}
+    accessibilityHint={hint} accessibilityState={expanded === undefined ? undefined : { expanded }}>
     <Text style={styles.otherText}>{label}</Text>
+    {hint ? <Text style={styles.demoHint}>{hint}</Text> : null}
   </Pressable>;
 }
 

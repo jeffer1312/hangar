@@ -1,9 +1,10 @@
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useSettingsColors } from '../config/colors';
 import { superficie } from '../../theme/superficie';
 import { HangarMark } from '../../ui/HangarMark';
+import { Icon } from '../../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Aviso no topo da lista; `onLeave` fecha a gaveta que a mostra. */
@@ -20,6 +21,20 @@ export function DemoStrip({ onLeave }: { onLeave?: () => void }) {
       </View>
     </Pressable>
   </View>;
+}
+
+/** No trilho e nas abas do tablet só cabem os ícones. */
+export function DemoIcons({ style }: { style: StyleProp<ViewStyle> }) {
+  const router = useRouter();
+  const { theme } = useUnistyles();
+  return <>
+    <Pressable onPress={() => router.push('/install' as never)} style={style} accessibilityRole="button" accessibilityLabel={m.install_title()}>
+      <Icon name="Download" size={20} color={theme.tokens.accent.base} />
+    </Pressable>
+    <Pressable onPress={() => router.push('/help' as never)} style={style} accessibilityRole="button" accessibilityLabel={m.help_title()}>
+      <Icon name="CircleHelp" size={20} />
+    </Pressable>
+  </>;
 }
 
 /** Rodapé da lista. Não é sessão: sem contagem no título. */

@@ -43,10 +43,6 @@ function confirm(title: string, body: string, label: string, onYes: () => void, 
   ]);
 }
 
-/** Conta lida e sem computador: sem ele ninguém libera este celular, então a tela mostra como instalar. */
-const needsComputer = (s: ReturnType<typeof useConnect.getState>) => s.machines?.length === 0
-  && (s.device?.status === 'pending' || s.device?.status === 'approved');
-
 export function ConnectMachines({ onDone }: { onDone: () => void }) {
   const c = useSettingsColors();
   const machines = useConnect((s) => s.machines);
@@ -86,8 +82,9 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
   const entered = () => { if (mounted.current) onDone(); };
   const waiting = machines?.filter((machine) => entries[machine.machine_id]?.phase === 'waiting') ?? [];
   const own = ownServers(servers);
+  // Conta lida e sem computador: sem ele ninguém libera este celular, então a tela mostra como instalar.
   // Computador que entrou pelo QR ou pelo endereço já tem o Hangar: só falta ligar o Connect nele.
-  const noComputer = useConnect(needsComputer) && own.every(isDemoServer);
+  const noComputer = machines?.length === 0 && (status === 'pending' || status === 'approved') && own.every(isDemoServer);
   // Ligada, fora deste aparelho e sem pedido: vem marcada, e a pessoa tira a que não quer. Guardar só as desmarcadas
   // deixa marcada a máquina que liga depois.
   const [unpicked, setUnpicked] = useState<ReadonlySet<string>>(() => new Set());

@@ -24,7 +24,8 @@ interface DemoText {
 }
 const TEXTS: Record<'pt' | 'en', DemoText> = data;
 
-type Stage = 'asking' | 'editing' | 'permission' | 'testing' | 'done' | 'denied';
+/** A pergunta que o roteiro espera; `null` quando nenhuma. */
+type Stage = 'asking' | 'permission' | null;
 interface DemoSession {
   info: SessionInfo;
   events: ChatEvent[];
@@ -53,7 +54,7 @@ function demo(): Demo {
     const session: DemoSession = {
       info: { ...rest, state: 'idle', headless: true, tracked: true, last_activity: now() - ago } as SessionInfo,
       events: chat.map(({ ago: at, ...event }) => ({ ...event, id: nextId(), ts: now() - at }) as ChatEvent),
-      stage: state === 'awaiting_input' ? 'asking' : 'done', final: '', timers: new Set(),
+      stage: state === 'awaiting_input' ? 'asking' : null, final: '', timers: new Set(),
     };
     setLive(session, state === 'awaiting_input'
       ? { state: 'awaiting_input', question: text.ask.question, options: text.ask.options.map((option) => option.label), interaction_id: ASK_ID }
@@ -178,7 +179,7 @@ function choose(session: DemoSession, index: number): boolean {
   if (session.stage === 'asking') {
     const option = ask.options[index];
     if (!option) return false;
-    session.stage = 'editing';
+    session.stage = null;
     session.final = option.final;
     later(session, STEP_MS, () => {
       record(session, { kind: 'tool_result', tool_use_id: 'demo-edit', result: edit.result });
@@ -193,17 +194,15 @@ function choose(session: DemoSession, index: number): boolean {
     return true;
   }
   if (session.stage !== 'permission' || index < 0 || index > 1) return false;
+  session.stage = null;
   if (index === 1) {
-    session.stage = 'denied';
     record(session, { kind: 'assistant_msg', text: denied });
     move(session, { state: 'idle' });
     return true;
   }
-  session.stage = 'testing';
   later(session, STEP_MS, () => {
     record(session, { kind: 'tool_result', tool_use_id: 'demo-test', result: test.result });
     record(session, { kind: 'assistant_msg', text: session.final });
-    session.stage = 'done';
     move(session, { state: 'idle' });
   });
   record(session, { kind: 'tool_use', tool_name: 'Bash', tool_use_id: 'demo-test', tool_input: { command: test.command } });
@@ -216,7 +215,7 @@ function stop(session: DemoSession) {
   if (session.stage === 'permission') { choose(session, 1); return; }
   if (session.info.state === 'idle') return;
   if (session.stage === 'asking') publish(session.info.name, 'ask_question', null);
-  session.stage = 'done';
+  session.stage = null;
   record(session, { kind: 'notice', text: 'interrupted' });
   move(session, { state: 'idle' });
 }
@@ -238,15 +237,16 @@ function answer(session: DemoSession, action: 'answer' | 'select', body: DemoBod
   const { question, options, interaction_id } = session.info;
   const stale = () => json({ detail: demo().text.answered }, 409);
   if (!interaction_id || body.interaction_id !== interaction_id) return stale();
+  const pick = (index: number) => (choose(session, index) ? json({ ok: true }) : stale());
+  if (action === 'select') return pick((body.option ?? 0) - 1);
   const given = body.answers?.[0];
-  if (action === 'answer' && given?.kind !== 'option') {
+  if (given?.kind !== 'option') {
     // Identidade nova: a folha sai e a mesma pergunta continua nos botões da conversa, embaixo da resposta.
     move(session, { state: 'awaiting_input', question, options, interaction_id: nextId() });
     reply(session, given?.kind === 'text' ? given.value : undefined);
     return json({ ok: true });
   }
-  const index = action === 'select' ? (body.option ?? 0) - 1 : given?.kind === 'option' ? given.indices[0] ?? -1 : -1;
-  return choose(session, index) ? json({ ok: true }) : stale();
+  return pick(given.indices[0] ?? -1);
 }
 
 function route(path: string, init?: RequestInit): Response {

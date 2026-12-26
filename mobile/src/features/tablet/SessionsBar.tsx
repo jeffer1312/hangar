@@ -1,6 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import { machineNoticeVisible, machinesAllDown, rotuloEstado, shownState, type AggSession } from '@hangar/core';
@@ -11,7 +10,7 @@ import { useSessions } from '../../stores/sessions';
 import { useListedRows } from '../sessions/useListedRows';
 import { useServers } from '../../stores/servers';
 import { hasDemo } from '../../net/demo';
-import { DemoStrip, HelpRow } from '../demo/DemoStrip';
+import { DemoIcons, DemoStrip, HelpRow } from '../demo/DemoStrip';
 import { useIdentities } from '../pair/identities';
 import { VaultRequestsButton } from '../vault/VaultRequests';
 import { IntegrationRequestsButton } from '../integrations/IntegrationRequests';
@@ -49,7 +48,6 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   const noticeNow = useNoticeClock(byServer);
   const servers = useServers(s => s.servers);
   const activeId = useServers(s => s.activeId);
-  const router = useRouter();
   const demo = hasDemo(servers);
   const crossMachine = rows.some(s => s.pair_owner || s.pair_peers?.some(p => p.includes('::')));
   const identityServers = useMemo(() => crossMachine ? servers : [], [crossMachine, servers]);
@@ -145,15 +143,7 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
           </Text>)}
         </View>} />
       <View style={[styles.controls, horizontal && styles.horizontalControls]}>
-        {/* No trilho e nas abas só cabem os ícones. */}
-        {demo && !wide ? <>
-          <Pressable onPress={() => router.push('/install' as never)} style={styles.control} accessibilityRole="button" accessibilityLabel={m.install_title()}>
-            <Icon name="Download" size={20} color={theme.tokens.accent.base} />
-          </Pressable>
-          <Pressable onPress={() => router.push('/help' as never)} style={styles.control} accessibilityRole="button" accessibilityLabel={m.help_title()}>
-            <Icon name="CircleHelp" size={20} />
-          </Pressable>
-        </> : null}
+        {demo && !wide ? <DemoIcons style={styles.control} /> : null}
         <VaultRequestsButton style={styles.control} />
         <IntegrationRequestsButton style={styles.control} />
         <OutboxRequestsButton style={styles.control} />
