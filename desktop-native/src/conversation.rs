@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value};
-use crate::{api::dto::ChatEvent, appearance::{ThinkingTools, ToolLook}};
+use crate::{api::dto::ChatEvent, appearance::ToolLook};
 
 pub mod incremental;
 mod mid_turn;
@@ -13,38 +13,25 @@ pub enum Item {
     Group { id: String, tools: Vec<Tool> },
     /// Subagentes lançados juntos, depois que o último termina.
     Agents { id: String, tools: Vec<Tool> },
-    Thinking { id: String, parts: Vec<usize> },
     Orphan(usize),
     /// Bloco de progresso da lista de tarefas, no lugar da última chamada TaskCreate/TaskUpdate.
     /// A lista vem dobrada aqui: o desenho só a lê.
     Tasks { id: String, tasks: Vec<Task> },
 }
 
-/// Escolhas de Aparência que mudam quais linhas a conversa tem. `merge_thinking` (visual Árvore): raciocínio e
-/// chamadas seguidas viram um grupo só, de qualquer tamanho, e o `thinking` deixa de valer. `every_run_groups` (visual
-/// Terminal): chamadas seguidas viram grupo de qualquer tamanho, para a linha dobrada somá-las como o Claude Code.
-/// `thinking_capsule`: agrupa pensamentos e chamadas intercaladas do turno num grupo quando há pelo menos um pensamento.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct View { pub thinking: ThinkingTools, pub tasks: bool, pub merge_thinking: bool, pub every_run_groups: bool, pub thinking_capsule: bool, pub filter_child_chatter: bool, pub show_internal: bool }
-
-impl Default for View {
-    fn default() -> Self { Self { thinking: ThinkingTools::Search, tasks: false, merge_thinking: false, every_run_groups: false, thinking_capsule: false, filter_child_chatter: false, show_internal: false } }
-}
+/// Escolhas de Aparência que mudam quais linhas a conversa tem. Pensamentos e chamadas intercaladas do turno formam um
+/// grupo em todo visual. `merge_thinking` (visual Árvore): chamadas seguidas viram grupo de qualquer tamanho.
+/// `every_run_groups` (visual Terminal): idem, para a linha dobrada somá-las como o Claude Code.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct View { pub tasks: bool, pub merge_thinking: bool, pub every_run_groups: bool, pub filter_child_chatter: bool, pub show_internal: bool }
 
 impl View {
     /// As linhas que cada visual de ferramentas pede; a conversa principal, a prévia da aba e o subagente montam por aqui.
-    pub fn for_look(look: ToolLook, thinking: ThinkingTools, tasks: bool) -> Self {
-        Self::for_look_with_capsule(look, thinking, tasks, false)
-    }
-
-    /// Igual a `for_look`, informando explicitamente se "Agrupar pensamento" (cápsula de turno) está ligado.
-    pub fn for_look_with_capsule(look: ToolLook, thinking: ThinkingTools, tasks: bool, thinking_capsule: bool) -> Self {
+    pub fn for_look(look: ToolLook, tasks: bool) -> Self {
         Self {
-            thinking,
             tasks,
             merge_thinking: look == ToolLook::Tree,
             every_run_groups: matches!(look, ToolLook::Terminal | ToolLook::ClaudeDesktop),
-            thinking_capsule,
             filter_child_chatter: false,
             show_internal: false,
         }
@@ -70,7 +57,7 @@ impl Item {
     pub fn id(&self, events: &[ChatEvent]) -> String {
         match self {
             Item::Event(i) | Item::Orphan(i) | Item::Tool(Tool { call: i, .. }) => events[*i].id.clone(),
-            Item::Group { id, .. } | Item::Agents { id, .. } | Item::Thinking { id, .. } | Item::Tasks { id, .. } => id.clone(),
+            Item::Group { id, .. } | Item::Agents { id, .. } | Item::Tasks { id, .. } => id.clone(),
         }
     }
 }
@@ -228,11 +215,6 @@ fn tool_key(event: &ChatEvent) -> Option<&str> {
     event.tool_use_id.as_deref().map(str::trim).filter(|id| !id.is_empty())
 }
 
-/// Busca na web e o carregador de ferramentas que costuma vir antes dela.
-pub fn is_search(name: Option<&str>) -> bool {
-    matches!(name, Some("WebSearch" | "WebFetch" | "ToolSearch"))
-}
-
 fn is_task_call(name: Option<&str>) -> bool { matches!(name, Some("TaskCreate" | "TaskUpdate" | "TodoWrite")) }
 
 pub(crate) fn is_codex_agent_spawn(name: Option<&str>) -> bool {
@@ -383,17 +365,6 @@ pub(crate) fn opens_card(events: &[ChatEvent], tool: Tool) -> bool {
     is_agent_call(name) || is_page_call(name) || linked_call(events, tool).is_some()
 }
 
-// Como no web: as chamadas de tarefa nunca entram no pensamento, nem no "Tudo"; o bloco de tarefas as substitui.
-// A página publicada também não: ela existe para ser vista.
-fn joins_thinking(mode: ThinkingTools, name: Option<&str>) -> bool {
-    match mode {
-        ThinkingTools::None => false,
-        _ if is_task_call(name) || is_page_call(name) => false,
-        ThinkingTools::All => true,
-        ThinkingTools::Search => is_search(name),
-    }
-}
-
 /// Pairs each tool_result with the earliest earlier tool_use still without a result under the
 /// same tool_use_id; a result never binds to a call that comes after it.
 pub fn pair_results(events: &[ChatEvent]) -> (HashMap<usize, usize>, HashSet<usize>) {
@@ -428,9 +399,9 @@ pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<I
     build_with_children(events, view, pinned, &HashSet::new())
 }
 
-/// Com a cápsula ligada, o pensamento vazio não aparece em estilo nenhum.
-fn dropped_thinking(event: &ChatEvent, view: View) -> bool {
-    view.thinking_capsule && event.kind == "thinking" && !event.is_progress_update() && !is_visible_thinking(event)
+/// O pensamento vazio não aparece em estilo nenhum.
+fn dropped_thinking(event: &ChatEvent) -> bool {
+    event.kind == "thinking" && !event.is_progress_update() && !is_visible_thinking(event)
 }
 
 /// O que separa dois subagentes em lotes diferentes: qualquer coisa que aparece entre eles.
@@ -492,25 +463,18 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
     let turn = if view.filter_child_chatter { mid_turn::MidTurn::of(events, known_children) } else { Default::default() };
     let hidden: Vec<bool> = events.iter().enumerate().map(|(i, event)| hidden_message(event, view, known_children) || turn.holds(i, false)).collect();
     let mut batches = AgentBatches::default();
-    for (i, event) in events.iter().enumerate() { batches.push(i, event, hidden[i] || dropped_thinking(event, view), orphans.contains(&i)); }
+    for (i, event) in events.iter().enumerate() { batches.push(i, event, hidden[i] || dropped_thinking(event), orphans.contains(&i)); }
     let held = batches.held(pinned);
     let mut items = Vec::new();
     let mut run: Vec<Tool> = Vec::new();
-    let mut thinking: Vec<usize> = Vec::new();
     // Posição e id do bloco de tarefas: onde estava a última chamada de tarefa, com o id da primeira.
     let mut tasks: Option<(usize, String)> = None;
-    let merge = view.merge_thinking || view.thinking_capsule;
     let flush_run = |run: &mut Vec<Tool>, items: &mut Vec<Item>| {
-        let has_thinking = view.thinking_capsule && has_visible_thinking(events, run);
+        let has_thinking = has_visible_thinking(events, run);
         if run.len() >= GROUP_MIN || (view.merge_thinking || view.every_run_groups || has_thinking) && !run.is_empty() {
             let id = format!("g-{}", events[run[0].call].id);
             items.push(Item::Group { id, tools: std::mem::take(run) });
         } else { items.extend(run.drain(..).map(Item::Tool)); }
-    };
-    let flush_thinking = |thinking: &mut Vec<usize>, items: &mut Vec<Item>| {
-        if let Some(&first) = thinking.first() {
-            items.push(Item::Thinking { id: format!("p-{}", events[first].id), parts: std::mem::take(thinking) });
-        }
     };
     for (i, event) in events.iter().enumerate() {
         if pinned.contains(&i) || batches.is_held(i, &held) { continue; }
@@ -518,29 +482,22 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
             "tool_result" if !orphans.contains(&i) => continue,
             // Sinal sintético de fim de tarefa em segundo plano: não é saída de ferramenta.
             "tool_result" if tool_key(event).is_some_and(|key| key.starts_with("task:")) => continue,
-            // Na Árvore ou com a cápsula de turno ligada, o raciocínio entra no grupo junto das chamadas.
-            // Com cápsula ligada, pensamento vazio (ex.: bloco redacted) é descartado em todos os estilos.
+            // O raciocínio entra no grupo junto das chamadas; o vazio (ex.: bloco redacted) é descartado.
             "thinking" if event.is_progress_update() => {}
-            "thinking" if merge => {
-                if is_visible_thinking(event) || (view.merge_thinking && !view.thinking_capsule) {
-                    run.push(Tool { call: i, result: None });
-                }
+            "thinking" => {
+                if is_visible_thinking(event) { run.push(Tool { call: i, result: None }); }
                 continue;
             }
-            "thinking" => { flush_run(&mut run, &mut items); thinking.push(i); continue; }
             "tool_use" if view.tasks && is_task_call(event.tool_name.as_deref()) => {
-                flush_thinking(&mut thinking, &mut items);
                 flush_run(&mut run, &mut items);
                 let id = tasks.take().map_or_else(|| format!("tasks-{}", event.id), |(_, id)| id);
                 tasks = Some((items.len(), id));
                 continue;
             }
-            "tool_use" if !thinking.is_empty() && joins_thinking(view.thinking, event.tool_name.as_deref()) && !is_linked_call(event) => { thinking.push(i); continue; }
             _ => {}
         }
         // O que não aparece também não parte o grupo: sem isto, chamadas vizinhas na tela viravam uma linha cada.
         if hidden[i] { continue; }
-        flush_thinking(&mut thinking, &mut items);
         if event.kind == "tool_use" {
             let tool = Tool { call: i, result: paired.get(&i).copied() };
             if opens_card(events, tool) {
@@ -553,7 +510,6 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
         items.push(if event.kind == "tool_result" { Item::Orphan(i) } else { Item::Event(i) });
     }
     flush_run(&mut run, &mut items);
-    flush_thinking(&mut thinking, &mut items);
     if let Some((at, id)) = tasks {
         let tasks = fold_tasks(events, &paired);
         if !tasks.is_empty() {
@@ -1069,7 +1025,7 @@ pub enum Family { Read, Search, Edit, Create, Run, Other }
 pub fn family(name: Option<&str>) -> Family {
     match name.unwrap_or("") {
         "Read" | "NotebookRead" => Family::Read,
-        // Mesma lista do `is_search`, mais Grep e Glob: o carregador de ferramentas é busca também aqui.
+        // O carregador de ferramentas é busca também aqui.
         "Grep" | "Glob" | "WebSearch" | "WebFetch" | "ToolSearch" => Family::Search,
         "Edit" | "MultiEdit" | "NotebookEdit" => Family::Edit,
         "Write" => Family::Create,
@@ -1241,7 +1197,7 @@ mod tests {
         assert!(matches!(&items[0], Item::Group { tools, .. } if tools.len() == 3));
         assert_eq!(items[1], Item::Tool(Tool { call: 3, result: None }));
         let events = vec![ev("thinking", "t1"), call("h", "1", PAGE)];
-        let items = super::build(&events, View { thinking: ThinkingTools::All, ..View::default() }, &HashSet::new());
+        let items = build(&events);
         assert_eq!(items[1], Item::Tool(Tool { call: 1, result: None }));
     }
 
@@ -1335,16 +1291,11 @@ mod tests {
     }
 
     #[test]
-    fn thinking_mode_decides_which_calls_fold_in() {
+    fn task_calls_stay_out_of_the_thinking_group() {
         let events = vec![ev("thinking", "t1"), call("s", "1", "WebSearch"), call("b", "2", "Bash"), call("k", "3", "TaskCreate")];
-        let parts = |mode| match &super::build(&events, View { thinking: mode, ..View::default() }, &HashSet::new())[0] {
-            Item::Thinking { parts, .. } => parts.clone(),
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(parts(ThinkingTools::None), vec![0]);
-        assert_eq!(parts(ThinkingTools::Search), vec![0, 1]);
-        // Tudo leva o Bash, mas nunca a chamada de tarefa.
-        assert_eq!(parts(ThinkingTools::All), vec![0, 1, 2]);
+        let tool = |call| Tool { call, result: None };
+        assert_eq!(super::build(&events, View { tasks: true, ..View::default() }, &HashSet::new())[0],
+            Item::Group { id: "g-t1".into(), tools: vec![tool(0), tool(1), tool(2)] });
     }
 
     #[test]
@@ -1352,8 +1303,7 @@ mod tests {
         let events = vec![ev("thinking", "t"), call("s", "1", "WebSearch"), result("r", "1"), ev("assistant_msg", "a"),
             call("b", "2", "Bash"), call("g", "3", "Agent"), ev("thinking", "t2")];
         let tool = |call, result| Tool { call, result };
-        // O "Nada" do pensamento não vale na Árvore: o raciocínio entra no grupo de qualquer jeito.
-        let view = View { thinking: ThinkingTools::None, merge_thinking: true, ..View::default() };
+        let view = View { merge_thinking: true, ..View::default() };
         assert_eq!(super::build(&events, view, &HashSet::new()), vec![
             Item::Group { id: "g-t".into(), tools: vec![tool(0, None), tool(1, Some(2))] }, Item::Event(3),
             Item::Group { id: "g-b".into(), tools: vec![tool(4, None)] }, Item::Tool(tool(5, None)),
@@ -1362,14 +1312,15 @@ mod tests {
     }
 
     #[test]
-    fn terminal_groups_runs_of_any_size_but_thinking_still_splits_them() {
-        let events = vec![call("a", "1", "Bash"), call("b", "2", "Read"), ev("thinking", "t"), call("c", "3", "Bash")];
+    fn terminal_groups_runs_of_any_size_with_the_thinking_inside() {
+        let events = vec![call("a", "1", "Bash"), call("b", "2", "Read"), ev("thinking", "t"), call("c", "3", "Bash"),
+            ev("assistant_msg", "m"), call("d", "4", "Bash")];
         let tool = |call| Tool { call, result: None };
         let view = View { every_run_groups: true, ..View::default() };
         assert_eq!(super::build(&events, view, &HashSet::new()), vec![
-            Item::Group { id: "g-a".into(), tools: vec![tool(0), tool(1)] },
-            Item::Thinking { id: "p-t".into(), parts: vec![2] },
-            Item::Group { id: "g-c".into(), tools: vec![tool(3)] },
+            Item::Group { id: "g-a".into(), tools: vec![tool(0), tool(1), tool(2), tool(3)] },
+            Item::Event(4),
+            Item::Group { id: "g-d".into(), tools: vec![tool(5)] },
         ]);
     }
 
@@ -1402,13 +1353,11 @@ mod tests {
         let events = vec![call("a", "1", "Bash"), call("b", "2", "Read"), call("g", "3", "Agent"), call("c", "4", "Grep"),
             ev("thinking", "t"), call("d", "5", "Bash")];
         let tool = |call| Tool { call, result: None };
-        let view = View::for_look(crate::appearance::ToolLook::ClaudeDesktop, ThinkingTools::Search, false);
+        let view = View::for_look(crate::appearance::ToolLook::ClaudeDesktop, false);
         assert_eq!(super::build(&events, view, &HashSet::new()), vec![
             Item::Group { id: "g-a".into(), tools: vec![tool(0), tool(1)] },
             Item::Tool(tool(2)),
-            Item::Group { id: "g-c".into(), tools: vec![tool(3)] },
-            Item::Thinking { id: "p-t".into(), parts: vec![4] },
-            Item::Group { id: "g-d".into(), tools: vec![tool(5)] },
+            Item::Group { id: "g-c".into(), tools: vec![tool(3), tool(4), tool(5)] },
         ]);
     }
 
@@ -1458,7 +1407,7 @@ mod tests {
             call("b2", "b2", "Read"), answered("rb2", "b2", "ok"),
             call("b3", "b3", "Bash"), answered("rb3", "b3", "ok"),
         ];
-        let view = View::for_look(ToolLook::Terminal, ThinkingTools::Search, true);
+        let view = View::for_look(ToolLook::Terminal, true);
         let items = super::build(&events, view, &HashSet::new());
         // Sempre no fim absoluto, abaixo da mensagem `u2` e do grupo final de ações (`b2`, `b3`).
         assert!(matches!(items.as_slice(), [
@@ -1569,11 +1518,11 @@ mod tests {
     }
 
     #[test]
-    fn a_progress_update_is_speech_and_stays_out_of_the_thinking_block() {
+    fn a_progress_update_is_speech_and_stays_out_of_the_thinking_group() {
         let say = |id: &str, text: &str, progress_update| ChatEvent { text: Some(text.into()), progress_update, ..ev("thinking", id) };
         let events = vec![say("t1", "hm", None), say("u", "Publicado.", Some(true)), say("t2", " ", Some(true))];
-        assert_eq!(build(&events), vec![Item::Thinking { id: "p-t1".into(), parts: vec![0] }, Item::Event(1),
-            Item::Thinking { id: "p-t2".into(), parts: vec![2] }]);
+        assert_eq!(build(&events), vec![Item::Group { id: "g-t1".into(), tools: vec![Tool { call: 0, result: None }] }, Item::Event(1)],
+            "o pensamento vazio não aparece");
         let note = say("c", "[coord-interno] aguardando a filha", Some(true));
         assert!(hidden_message(&note, View::default(), &HashSet::new()));
         assert!(!hidden_message(&note, View::default().with_internal_replies(true), &HashSet::new()));
@@ -1583,11 +1532,10 @@ mod tests {
     }
 
     #[test]
-    fn thinking_swallows_search_but_not_bash() {
+    fn thinking_and_the_calls_around_it_share_one_group() {
         let events = vec![ev("thinking", "t1"), call("s", "1", "WebSearch"), ev("thinking", "t2"), call("b", "2", "Bash")];
-        let items = build(&events);
-        assert_eq!(items[0], Item::Thinking { id: "p-t1".into(), parts: vec![0, 1, 2] });
-        assert_eq!(items[1], Item::Tool(Tool { call: 3, result: None }));
+        let tools = (0..4).map(|call| Tool { call, result: None }).collect();
+        assert_eq!(build(&events), vec![Item::Group { id: "g-t1".into(), tools }]);
     }
 
     #[test]
@@ -1776,7 +1724,7 @@ mod tests {
             })),
             answered("r1", "t1", "OK"),
         ];
-        let items = super::build(&events, View::for_look(ToolLook::Chips, ThinkingTools::Search, true), &HashSet::new());
+        let items = super::build(&events, View::for_look(ToolLook::Chips, true), &HashSet::new());
         assert_eq!(items.len(), 1);
         let Item::Tasks { tasks, .. } = &items[0] else { panic!("esperava Item::Tasks, veio {:?}", items[0]) };
         assert_eq!(tasks.len(), 4);
@@ -1794,11 +1742,11 @@ mod tests {
     }
 
     #[test]
-    fn blank_thinking_does_not_become_phantom_tool_in_capsule_view() {
+    fn blank_thinking_does_not_become_phantom_tool() {
         let blank = ChatEvent { kind: "thinking".into(), id: "t0".into(), text: Some("   \n ".into()), ..Default::default() };
         let events = vec![blank.clone(), call("c1", "k1", "Read"), answered("r1", "k1", "ok")];
         for look in [ToolLook::Classic, ToolLook::Chips, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop] {
-            let view = View::for_look_with_capsule(look, ThinkingTools::Search, false, true);
+            let view = View::for_look(look, false);
             let only_blank = super::build(std::slice::from_ref(&blank), view, &HashSet::new());
             assert!(only_blank.is_empty(), "pensamento vazio não pode virar item em {look:?}");
             let with_call = super::build(&events, view, &HashSet::new());
@@ -1839,7 +1787,7 @@ mod tests {
             ChatEvent { kind: "assistant_msg".into(), id: "a2".into(), text: Some("Resposta verificada ao dono.".into()), ..Default::default() },
         ];
         let known: HashSet<String> = ["dev-web".to_owned()].into_iter().collect();
-        let view = View::for_look_with_capsule(ToolLook::Classic, ThinkingTools::Search, false, true).with_child_filter(true);
+        let view = View::for_look(ToolLook::Classic, false).with_child_filter(true);
         let built = super::build_with_children(&events, view, &HashSet::new(), &known);
         let ids: Vec<String> = built.iter().map(|i| i.id(&events)).collect();
         assert_eq!(ids, vec!["u1", "c1", "u3", "u4", "a2"]);

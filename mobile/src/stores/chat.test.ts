@@ -54,7 +54,6 @@ function fakeCreateEventSource(url: string): unknown {
     addEventListener(type: string, fn: (e: never) => void) {
       (fake.listeners[type] ??= []).push(fn as never);
     },
-    removeEventListener() {},
     close: fake.close,
     // setter do store escreve AQUI; fake.fail() lê daqui
     get onerror() {

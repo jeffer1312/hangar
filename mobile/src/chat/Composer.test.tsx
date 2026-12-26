@@ -154,7 +154,7 @@ async function autocorrectSend(hasAttachment: boolean) {
   const real = await vi.importActual<typeof import('../stores/chat')>('../stores/chat');
   h.chat = real.chatStore('srv', 'sess');
   configureApi({ getBaseUrl: () => h.server.baseUrl, getToken: () => h.server.token, onUnauthorized: () => {}, origin: null,
-    createEventSource: () => ({ addEventListener() {}, removeEventListener() {}, close() {},
+    createEventSource: () => ({ addEventListener() {}, close() {},
       onerror: null, onopen: null, readyState: 1 }) });
   let acknowledge!: (response: Response) => void;
   const input = vi.fn((_url: string, _options?: RequestInit) => new Promise<Response>((resolve) => { acknowledge = resolve; }));
@@ -262,7 +262,7 @@ it.each(['', 'Confira este trecho'])('limpa o campo após enviar citação com c
   real._resetChatsForTests();
   h.chat = real.chatStore('srv', 'sess');
   configureApi({ getBaseUrl: () => h.server.baseUrl, getToken: () => h.server.token, onUnauthorized: () => {}, origin: null,
-    createEventSource: () => ({ addEventListener() {}, removeEventListener() {}, close() {},
+    createEventSource: () => ({ addEventListener() {}, close() {},
       onerror: null, onopen: null, readyState: 1 }) });
   let acknowledge!: () => void;
   const input = vi.fn((_url: string, _options?: RequestInit) => new Promise<Response>((resolve) => { acknowledge = () => resolve(new Response('{}')); }));

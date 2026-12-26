@@ -25,7 +25,7 @@ beforeEach(() => {
     getToken: () => 'other-tok',
     onUnauthorized: () => {},
     origin: 'https://app.test',
-    createEventSource: () => ({ addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }) as unknown as EventSourceLike,
+    createEventSource: () => ({ addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }) as unknown as EventSourceLike,
   });
 });
 

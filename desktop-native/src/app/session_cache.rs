@@ -48,7 +48,6 @@ impl SessionCacheKey {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct AppearanceStamp {
     pub tool_look: appearance::ToolLook,
-    pub thinking_tools: appearance::ThinkingTools,
     pub task_list: bool,
     pub table_chart: bool,
     pub reading: appearance::Reading,
@@ -62,7 +61,6 @@ impl AppearanceStamp {
         let a = appearance::get();
         Self {
             tool_look: a.tool_look,
-            thinking_tools: a.thinking_tools,
             task_list: a.task_list,
             table_chart: a.table_chart,
             reading: a.effective_reading(),
@@ -74,7 +72,6 @@ impl AppearanceStamp {
 
     pub(super) fn needs_resync(&self, other: &Self) -> bool {
         self.tool_look != other.tool_look
-            || self.thinking_tools != other.thinking_tools
             || self.task_list != other.task_list
             || self.table_chart != other.table_chart
     }
@@ -576,7 +573,6 @@ mod tests {
             viewport_width: 1280.,
             appearance: AppearanceStamp {
                 tool_look: appearance::ToolLook::Chips,
-                thinking_tools: appearance::ThinkingTools::None,
                 task_list: true,
                 table_chart: true,
                 reading: appearance::Reading::Auto,

@@ -469,7 +469,7 @@ describe('ações e atualização da conversa na rota', () => {
     vi.mocked(implementCodexPlan).mockClear();
     vi.mocked(setPermissionMode).mockClear();
     configureApi({ getBaseUrl: () => 'http://unused', getToken: () => '', onUnauthorized: () => {}, origin: null,
-      createEventSource: () => ({ addEventListener: () => {}, removeEventListener: () => {}, close: () => {},
+      createEventSource: () => ({ addEventListener: () => {}, close: () => {},
         onerror: null, onopen: null, readyState: 1 }) });
   });
   afterEach(() => { _resetChatsForTests(); chatRow.extra = {}; vi.useRealTimers(); });
@@ -779,7 +779,7 @@ describe('ações e atualização da conversa na rota', () => {
     configureApi({ getBaseUrl: () => 'http://unused', getToken: () => '', onUnauthorized: () => {}, origin: null,
       createEventSource: () => ({
         addEventListener: (type, callback) => { (listeners[type] ??= []).push(callback); },
-        removeEventListener: () => {}, close: () => {}, onerror: null, onopen: null, readyState: 1,
+        close: () => {}, onerror: null, onopen: null, readyState: 1,
       }) });
     realFirstInput.history.mockResolvedValue(Array.from({ length: 400 }, (_, i) => ({
       id: `history:${i}`, kind: i % 2 ? 'assistant_msg' : 'user_msg', text: `histórico ${i}`, ts: 1_700_000_000,

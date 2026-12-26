@@ -54,7 +54,7 @@ beforeEach(() => {
   nativeSheet.finishDismiss = null;
   useMods.setState({ visible: false });
   configureApi({ getBaseUrl: () => 'http://wrong-server', getToken: () => 'wrong-token', onUnauthorized: () => {}, origin: null,
-    createEventSource: () => ({ addEventListener: () => {}, removeEventListener: () => {}, close: () => {}, onerror: null, onopen: null, readyState: 1 }),
+    createEventSource: () => ({ addEventListener: () => {}, close: () => {}, onerror: null, onopen: null, readyState: 1 }),
   });
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 })));
   vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);

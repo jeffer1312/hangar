@@ -1,5 +1,5 @@
 use super::Incremental;
-use crate::{api::dto::ChatEvent, appearance::{ThinkingTools, ToolLook}, conversation::{self, Item, View}};
+use crate::{api::dto::ChatEvent, appearance::ToolLook, conversation::{self, Item, Tool, View}};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -292,13 +292,9 @@ fn teammate_woken_by_send_message_runs_again_and_ignores_the_late_idle() {
 }
 
 fn views() -> Vec<View> {
-    [ThinkingTools::None, ThinkingTools::Search, ThinkingTools::All].into_iter().flat_map(|thinking| {
-        [false, true].into_iter().flat_map(move |tasks| {
-            [false, true].into_iter().flat_map(move |capsule| {
-                [ToolLook::Classic, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop].into_iter()
-                    .map(move |look| View::for_look_with_capsule(look, thinking, tasks, capsule))
-            })
-        })
+    [false, true].into_iter().flat_map(|tasks| {
+        [ToolLook::Classic, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop].into_iter()
+            .map(move |look| View::for_look(look, tasks))
     }).collect()
 }
 
@@ -322,7 +318,6 @@ fn row_content(items: &[Item], events: &[ChatEvent]) -> Vec<Vec<ChatEvent>> {
             Item::Event(i) | Item::Orphan(i) => vec![*i],
             Item::Tool(tool) => vec![tool.call],
             Item::Group { tools, .. } | Item::Agents { tools, .. } => tools.iter().map(|tool| tool.call).collect(),
-            Item::Thinking { parts, .. } => parts.clone(),
             Item::Tasks { .. } => Vec::new(),
         };
         calls.into_iter().flat_map(|i| std::iter::once(events[i].clone())
@@ -438,18 +433,16 @@ fn what_shows_between_two_agents_splits_the_batch_and_a_hidden_message_does_not(
 }
 
 #[test]
-fn an_empty_thought_the_capsule_drops_and_a_repeated_call_keep_the_batch_whole() {
+fn an_empty_thought_and_a_repeated_call_keep_the_batch_whole() {
     let empty = event(json!({"id":"t","kind":"thinking","text":" "}));
-    let run = |events: Vec<ChatEvent>, capsule: bool| {
+    let run = |events: Vec<ChatEvent>| {
         exercise(events.clone());
         let mut state = Incremental::default();
-        state.update(&events, 0, View::for_look_with_capsule(ToolLook::Classic, ThinkingTools::None, false, capsule));
+        state.update(&events, 0, View::default());
         batches(&state)
     };
-    let around = vec![agent("a"), empty, agent("b"), answer("a"), answer("b")];
-    assert_eq!(run(around.clone(), true), [vec![0, 2]]);
-    assert_eq!(run(around, false), [vec![0], vec![2]], "sem a cápsula ele aparece entre os dois");
-    assert_eq!(run(vec![agent("a"), agent("a"), agent("b"), answer("a"), answer("a"), answer("b")], true), [vec![0, 2]]);
+    assert_eq!(run(vec![agent("a"), empty, agent("b"), answer("a"), answer("b")]), [vec![0, 2]]);
+    assert_eq!(run(vec![agent("a"), agent("a"), agent("b"), answer("a"), answer("a"), answer("b")]), [vec![0, 2]]);
 }
 
 #[test]
@@ -636,8 +629,8 @@ fn chat_reconciliation_merge_and_reset_keep_indices_and_derived_content() {
 }
 
 #[test]
-fn late_result_invalidates_thinking_content_even_when_item_is_equal() {
-    let view = View { thinking: ThinkingTools::All, ..View::default() };
+fn late_result_rebuilds_the_group_that_holds_the_thinking() {
+    let view = View::default();
     let mut events = vec![
         event(json!({"id":"before","kind":"user_msg","text":"Começar"})),
         event(json!({"id":"think","kind":"thinking","text":"Raciocínio"})),
@@ -646,11 +639,10 @@ fn late_result_invalidates_thinking_content_even_when_item_is_equal() {
     ];
     let mut state = Incremental::default();
     state.update(&events, 0, view);
-    let old = state.items.clone();
     events.push(event(json!({"id":"late","kind":"tool_result","tool_use_id":"r","result":"Resultado tardio"})));
     let delta = state.update(&events, 4, view);
     check(&state, &events, view);
-    assert_eq!(old, state.items);
+    assert_eq!(state.items[1], Item::Group { id: "g-think".into(), tools: vec![Tool { call: 1, result: None }, Tool { call: 2, result: Some(4) }] });
     assert_eq!(delta.from, 1);
     assert_eq!(state.paired.get(&2), Some(&4));
 }

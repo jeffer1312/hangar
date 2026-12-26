@@ -46,10 +46,6 @@ class DemoEventSource implements EventSourceLike {
     this.listeners.set(type, set.add(fn));
   }
 
-  removeEventListener(type: string, fn: Listener) {
-    this.listeners.get(type)?.delete(fn);
-  }
-
   close() {
     this.readyState = 2;
     clearInterval(this.ping);

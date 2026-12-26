@@ -55,7 +55,7 @@ function response(data: unknown, status = 200): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => data } as Response;
 }
 
-function fakeCreateEventSource(url: string, opts: { withCredentials: boolean; headers?: Record<string, string> }): FakeES & { addEventListener: any; removeEventListener: any; close: any; onerror: any; onopen: any; readyState: number } {
+function fakeCreateEventSource(url: string, opts: { withCredentials: boolean; headers?: Record<string, string> }): FakeES & { addEventListener: any; close: any; onerror: any; onopen: any; readyState: number } {
   const fake: FakeES = {
     url,
     opts,
@@ -71,7 +71,6 @@ function fakeCreateEventSource(url: string, opts: { withCredentials: boolean; he
     addEventListener(type: string, fn: (e: { data: string }) => void) {
       (fake.listeners[type] ??= []).push(fn);
     },
-    removeEventListener() {},
     close: fake.close,
     get onerror() { return fake.onerror; },
     set onerror(fn: ((e: unknown) => void) | null) { fake.onerror = fn; },
@@ -81,7 +80,7 @@ function fakeCreateEventSource(url: string, opts: { withCredentials: boolean; he
     trigger: fake.trigger.bind(fake),
     listeners: fake.listeners,
     opts: fake.opts,
-  } as unknown as FakeES & { addEventListener: any; removeEventListener: any; close: any; onerror: any; onopen: any; readyState: number };
+  } as unknown as FakeES & { addEventListener: any; close: any; onerror: any; onopen: any; readyState: number };
   created.push(wrapper as unknown as FakeES);
   return wrapper as any;
 }

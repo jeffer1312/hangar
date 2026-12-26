@@ -11,7 +11,7 @@ function overwriteGetLocale(fn: () => 'en' | 'pt') {
 }
 import { configureApi } from './apiEnv';
 // `getHistoryDesde` veio da main junto com o histórico condicional (304 + ETag).
-import { getConfig, getConfigForServer, patchConfig, patchConfigForServer, getHistory, getHistoryDesde, getHistoryPage, getWorkDetail, isAbortError, transcribeUploadedForServer, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
+import { getConfig, getConfigForServer, patchConfigForServer, getHistory, getHistoryDesde, getHistoryPage, getWorkDetail, isAbortError, transcribeUploadedForServer, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
 import { createLoopForServer, createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
 import { mensagemDeErro, formataErro } from './errosApi';
@@ -187,7 +187,7 @@ it('lista do `/` da conversa por nascer vai à máquina escolhida, só com as es
 });
 let onUnauthorizedSpy: ReturnType<typeof vi.fn<() => void>>;
 function stubEventSource() {
-  return { addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 } as unknown as import('./apiEnv').EventSourceLike;
+  return { addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 } as unknown as import('./apiEnv').EventSourceLike;
 }
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -364,16 +364,12 @@ describe('chamada a outro servidor tem prazo', () => {
 // atrás de VPN não recusa conexão e o socket pendurava a folha de Configurações pra sempre.
 describe('config global tem prazo (round 4)', () => {
 
-  it('getConfig e patchConfig globais mandam signal por padrão', async () => {
-    // Response nova por chamada: reusar o MESMO objeto faria o 2º res.json() estourar
-    // ("Body has already been read").
+  it('getConfig global manda signal por padrão', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({ campos: {}, somente_leitura: {} }), { status: 200 }),
     );
     await getConfig();
     expect(fetchMock.mock.calls[0][1]).toHaveProperty('signal');
-    await patchConfig({ automations: false });
-    expect(fetchMock.mock.calls[1][1]).toHaveProperty('signal');
   });
 });
 

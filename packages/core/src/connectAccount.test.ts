@@ -695,7 +695,7 @@ describe('signInAnywhere', () => {
 
 describe('avisos de máquina da conta', () => {
   it('abre o stream do serviço só com o token da conta', () => {
-    const create = vi.fn(() => ({ addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }));
+    const create = vi.fn(() => ({ addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }));
     configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized, origin: null, createEventSource: create });
     openMachineEvents({ serviceUrl: `${SERVICE}/`, token: 'account-token', device: { id: 'd1', secret: 's1' } });
     expect(create).toHaveBeenCalledWith(`${SERVICE}/v1/machines/events`,

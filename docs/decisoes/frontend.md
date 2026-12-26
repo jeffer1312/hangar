@@ -390,6 +390,21 @@ ninguém a chama. Antes de apagar uma rota, procure também os pedaços dela em 
 **O que ficou, por dúvida:** as rotas de plano (`plans`, `plan-pin`, `plan-step`, `plan-archive`), que uma versão antiga do
 app do celular chama; `/api/pensamento/pt`, que tem opção nas configurações; e `tool-progress`, em que o Computer Use grava.
 
+## Código sem uso nos dois apps (26/12/2026)
+
+**Saiu.** No nativo, o [bloco de pensamento separado](superado.md#bloco-de-pensamento-separado-na-conversa-do-nativo-26122026)
+e a posição de aba empilhada nas contas de rolagem: todo grupo tem aba da mãe. No Expo, o `removeEventListener` da conexão ao
+vivo (quem encerra chama `close()`), o estilo de ditado sem servidor (com o `patchConfig` do core, que só ele chamava) e o
+`expo-status-bar`. Ele tem código nativo só no Android, que só age com a opção do plugin dele, nunca usada aqui: por isso o
+`native-N` não subiu, e o pacote some do binário no próximo build que houver. No `shell/`, a receita de empacotar com o
+`electron-builder`, que o dono mandou tirar; a janela Electron e o que o `hangar-preview` usa continuam.
+
+**O que ficou, por dúvida:**
+
+- **O desenho de abas empilhadas em `render_tab_groups`.** Ele ainda aparece por um instante ao trocar de servidor, quando a aba
+  da mãe não tem foco registrado.
+- **A proteção de `PortTunnelView` nulo.** No `npm run web` do Expo, `requireNativeView` lança erro já no import da tela.
+
 ## Bolinha da linha "trabalhando" (22/12/2026)
 
 O dono pediu a ideia do Thinking Orbs (github.com/Jakubantalik/thinking-orbs, MIT) com a marca do Hangar. A primeira fusão,

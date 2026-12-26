@@ -212,116 +212,73 @@ vi.mock('@hangar/core', async (original) => ({
   placementSuggestionFor: calls.placement,
   placementRuleOfferFor: calls.ruleOffer,
 }));
-vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), codex_ui_account: () => 'codex_ui_account', codex_ui_login_error: () => 'codex_ui_login_error',
-  codex_ui_prepare_error: () => 'codex_ui_prepare_error', codex_ui_unknown: () => 'codex_ui_unknown',
-  codex_ui_abrindo_sessao: () => 'codex_ui_abrindo_sessao',
-  criar_subagente: () => 'criar_subagente', criar_subagente_padrao: () => 'criar_subagente_padrao',
-  criar_subagente_ajuda: () => 'criar_subagente_ajuda',
-  composer_esforco: () => 'composer_esforco', composer_modelo: () => 'composer_modelo',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(),
+  criar_subagente_padrao: () => 'criar_subagente_padrao',
+  composer_modelo: () => 'composer_modelo',
   comum_carregando: () => 'comum_carregando', comum_conta_claude: () => 'comum_conta_claude',
-  comum_motor: () => 'comum_motor', comum_nome: () => 'comum_nome', comum_provider: () => 'comum_provider', nova_conversa_opcoes_fechar: () => 'nova_conversa_opcoes_fechar',
-  contas_nao_conectada: () => 'contas_nao_conectada', cota_conta_parada: () => 'cota_conta_parada',
-  cota_precisa_entrar: () => 'cota_precisa_entrar', cota_sem_cota: () => 'cota_sem_cota',
-  criar_abre_padrao: ({ erro }: { erro: string }) => `criar_abre_padrao:${erro}`, criar_avancado: () => 'criar_avancado',
+  comum_nome: () => 'comum_nome',
+  criar_abre_padrao: ({ erro }: { erro: string }) => `criar_abre_padrao:${erro}`,
   native_create_default_failed: ({ erro }: { erro: string }) => `default_failed:${erro}`,
-  criar_caminho_placeholder: () => 'criar_caminho_placeholder', criar_claude_sua_conta: () => 'criar_claude_sua_conta',
-  criar_conta_aria: () => 'criar_conta_aria', criar_criando: () => 'criar_criando', criar_ja_existe: () => 'criar_ja_existe',
-  criar_lista_reduzida: () => 'criar_lista_reduzida', criar_modelos_erro: () => 'criar_modelos_erro',
-  criar_nome_placeholder: () => 'criar_nome_placeholder', criar_outra_pasta: () => 'criar_outra_pasta',
-  criar_padrao: () => 'criar_padrao', criar_padrao_modo: ({ modo }: { modo: string }) => `criar_padrao_modo:${modo}`, criar_permissao: () => 'criar_permissao', criar_permissao_padrao: () => 'criar_permissao_padrao',
-  criar_raciocinio: () => 'criar_raciocinio', criar_retomar: () => 'criar_retomar', criar_retomar_acao: () => 'criar_retomar_acao',
-  criar_retomar_escolha: () => 'criar_retomar_escolha', criar_sessao_erro: () => 'criar_sessao_erro', criar_usar: () => 'criar_usar',
-  criar_verificando: () => 'criar_verificando', criar_sessao: () => 'criar_sessao', sessao_nova: () => 'sessao_nova',
-  switcher_atual: () => 'switcher_atual',
+  criar_claude_sua_conta: () => 'criar_claude_sua_conta',
+  criar_padrao: () => 'criar_padrao', criar_padrao_modo: ({ modo }: { modo: string }) => `criar_padrao_modo:${modo}`, criar_permissao: () => 'criar_permissao',
+  criar_retomar: () => 'criar_retomar', criar_retomar_acao: () => 'criar_retomar_acao',
+  criar_retomar_escolha: () => 'criar_retomar_escolha',
   criar_projeto_indisponivel: () => 'projeto_indisponivel', criar_projeto_salvar_erro: () => 'projeto_salvar_erro',
-  criar_motores_erro: () => 'motores_erro', servidor_nao_existe: () => 'servidor_nao_existe',
-  arquivo_carregando: () => 'carregando', arquivo_carregar_raizes_erro: () => 'raizes_erro',
-  arquivo_sem_raizes: () => 'sem_raizes', arquivo_buscar_pasta: () => 'buscar_pasta',
-  arquivo_sem_subpastas: () => 'sem_subpastas', arquivo_sem_resultados: () => 'sem_resultados',
-  arquivo_usar_pasta: () => 'usar_pasta', arquivo_abrir: ({ nome }: { nome: string }) => `abrir:${nome}`,
-  arquivo_ler_falhou: () => 'ler_falhou', arquivo_pasta_nao_encontrada: () => 'pasta_nao_encontrada',
-  arquivo_sem_permissao: () => 'sem_permissao', arquivo_ilegivel: () => 'ilegivel',
-  arquivo_raiz_nao_liberada: () => 'raiz_nao_liberada', arquivo_caminho_invalido: () => 'caminho_invalido',
+  arquivo_abrir: ({ nome }: { nome: string }) => `abrir:${nome}`,
+  arquivo_sem_permissao: () => 'sem_permissao',
   native_create_provider_missing: ({ p }: { p: string }) => `native_create_provider_missing:${p}`,
   native_create_provider_execution_denied: ({ p }: { p: string }) => `native_create_provider_execution_denied:${p}`,
-  native_create_roots: () => 'native_create_roots', native_create_roots_failed: () => 'native_create_roots_failed',
-  native_create_search: () => 'native_create_search', native_create_path: () => 'native_create_path',
+  native_create_search: () => 'native_create_search',
   native_create_use_folder: () => 'native_create_use_folder', native_create_computer_folder: () => 'native_create_computer_folder',
-  native_create_no_subfolders: () => 'native_create_no_subfolders', native_create_no_results: () => 'native_create_no_results',
-  native_create_open: ({ nome }: { nome: string }) => `native_create_open:${nome}`, native_create_use: () => 'native_create_use',
+  native_create_no_subfolders: () => 'native_create_no_subfolders',
   native_new_chat_recent_aria: ({ path }: { path: string }) => `native_new_chat_recent_aria:${path}`,
-  native_create_path_placeholder: () => 'native_create_path_placeholder', native_create_path_aria: () => 'native_create_path_aria',
-  native_retry: () => 'native_retry', cota_conta_no_limite: ({ janela }: { janela: string }) => `cota_conta_no_limite:${janela}`,
-  new_chat_account_switched: ({ conta }: { conta: string }) => `new_chat_account_switched:${conta}`,
+  native_retry: () => 'native_retry',
   new_chat_account_force_note: ({ conta, pct, janela, destino }: Record<string, string>) => `force_note:${conta}:${pct}:${janela}:${destino}`,
   new_chat_account_force_action: ({ conta }: { conta: string }) => `force_action:${conta}`,
   new_chat_account_forced_note: ({ conta, pct, janela }: Record<string, string>) => `forced_note:${conta}:${pct}:${janela}`,
   comum_desfazer: () => 'comum_desfazer',
   cota_janela_7d: () => 'na_semana', cota_janela_5h: () => 'nas_5h', cota_janela_outra: ({ janela }: { janela: string }) => `na_janela:${janela}`,
-  native_dictation_active: () => 'native_dictation_active', native_dictation_level: () => 'native_dictation_level',
-  native_dictation_cancel: () => 'native_dictation_cancel',
   nova_conversa_placeholder: () => 'nova_conversa_placeholder', nova_conversa_enviar: () => 'nova_conversa_enviar',
-  native_new_chat_folder: () => 'native_new_chat_folder', native_empty_chat_hint: () => 'native_empty_chat_hint',
-  native_new_chat_no_project: () => 'native_new_chat_no_project', native_new_chat_no_project_hint: () => 'native_new_chat_no_project_hint',
-  nova_conversa_opcoes: () => 'nova_conversa_opcoes', nova_conversa_sem_destino: () => 'nova_conversa_sem_destino',
-  nova_conversa_destino_hint: () => 'nova_conversa_destino_hint', nova_conversa_config_hint: () => 'nova_conversa_config_hint',
+  native_new_chat_folder: () => 'native_new_chat_folder',
+  nova_conversa_sem_destino: () => 'nova_conversa_sem_destino',
   nova_conversa_guardada: () => 'nova_conversa_guardada', nova_conversa_abrir: () => 'nova_conversa_abrir',
   nova_conversa_reenviar: () => 'nova_conversa_reenviar', nova_conversa_conferir: () => 'nova_conversa_conferir',
   new_conversation_received_messages: () => 'new_conversation_received_messages',
   new_conversation_no_received_messages: () => 'new_conversation_no_received_messages',
-  nova_conversa_adotar: () => 'nova_conversa_adotar', nova_conversa_descartar: () => 'nova_conversa_descartar',
-  nova_conversa_nome_automatico: () => 'nova_conversa_nome_automatico',
-  nova_conversa_retomada_selecionada: () => 'nova_conversa_retomada_selecionada',
-  nova_conversa_criacao_incerta: () => 'nova_conversa_criacao_incerta', nova_conversa_envio_incerto: () => 'nova_conversa_envio_incerto',
+  nova_conversa_descartar: () => 'nova_conversa_descartar',
+  nova_conversa_criacao_incerta: () => 'nova_conversa_criacao_incerta',
   criar_sessao_recuperacao_nao_vazia: () => 'criar_sessao_recuperacao_nao_vazia',
-  nova_conversa_salvar_erro: () => 'nova_conversa_salvar_erro', nova_conversa_servidor_ausente: () => 'nova_conversa_servidor_ausente',
-  nova_conversa_resultado_salvar_erro: () => 'nova_conversa_resultado_salvar_erro',
-  nova_conversa_envio_recusado: ({ erro }: { erro: string }) => `nova_conversa_envio_recusado:${erro}`,
   nova_conversa_envio_conferir_erro: ({ erro }: { erro: string }) => `nova_conversa_envio_conferir_erro:${erro}`,
   // Chaves das peças do redesign (caixa de envio, anexo, ditado, uso, menu do chip): devolvem o próprio nome.
   ...Object.fromEntries((
-    'board_arquivo board_falha_upload board_imagem board_remover_anexo chat_envio_incerto chat_historico_sem_resposta chat_nao_carregou_historico ' +
-    'chat_servidor_removido composer_adicionar_ao_chat composer_adicionar_arquivos composer_anexar_arquivo composer_camera composer_ditado_indisponivel ' +
-    'composer_ditado_interrompido composer_falha_gravacao composer_falha_transcricao composer_fotos composer_gravar_audio composer_mensagem_para ' +
-    'composer_mic_style_hint composer_parar_gravacao composer_sem_acesso_camera composer_sem_acesso_fotos composer_sem_acesso_mic ' +
-    'composer_submission_recover_first composer_transcrevendo_audio composer_transcrever_de_novo composer_transcricao_vazia criar_mais_opcoes ' +
-    'criar_modo_exec criar_modo_exec_headless criar_modo_exec_headless_resumo criar_modo_exec_headless_resumo_codex criar_modo_exec_tmux ' +
-    'criar_modo_exec_tmux_resumo criar_modo_exec_tmux_resumo_codex ctx_anexos_da_sessao ditado_estilo_titulo draft_clear_error draft_invalid ' +
-    'draft_read_error draft_write_error home_usage_30d home_usage_7d home_usage_active_days home_usage_activity home_usage_show_activity home_usage_hide_activity home_usage_all home_usage_cost ' +
-    'home_usage_day home_usage_empty home_usage_load_failed home_usage_method home_usage_model_count home_usage_models home_usage_overview ' +
-    'home_usage_partial home_usage_partial_short home_usage_period_unsupported home_usage_sessions home_usage_today home_usage_tokens home_usage_top_model home_usage_warming ' +
-    'home_usage_warming_timeout native_close native_create_checkout_branch native_create_checkout_current native_create_checkout_failed ' +
-    'native_create_checkout_loading native_create_checkout_worktree ' +
-    'native_create_codex_account native_loading native_new_chat_machine native_network_error criar_providers_erro ' +
-    'native_new_chat_no_accounts nova_conversa_anexo_falhou nova_conversa_candidata nova_conversa_conferir_erro nova_conversa_criando ' +
-    'nova_conversa_nao_encontrada nova_conversa_nome_conflito nova_conversa_so_terminal nova_conversa_tentativa_invalida sync_retry ' +
-    'worktree_menu_pill_nova worktree_menu_pill_existente worktree_menu_nome_sessao ' +
-    'worktree_menu_titulo worktree_menu_pasta worktree_menu_pasta_dica worktree_menu_nova worktree_menu_nova_dica worktree_menu_existente ' +
-    'worktree_menu_existentes worktree_menu_uma worktree_menu_n worktree_menu_n_em_uso worktree_menu_nenhuma worktree_menu_em_uso ' +
-    'worktree_menu_buscar worktree_menu_no_match native_create_checkout_dirty native_folder_git_branch_entry ' +
-    'worktree_menu_ocupada worktree_menu_parte_de worktree_menu_branch worktree_menu_ja_existe worktree_menu_ja_aberta worktree_menu_pasta_destino ' +
-    'worktree_nova_so_remoto worktree_subagentes worktree_parada_dias worktree_dias_atras ' +
-    'native_new_chat_recents native_new_chat_hero native_new_chat_hero_in native_new_chat_no_project_line native_new_chat_choose_folder native_new_chat_start_without_project native_new_chat_on_machine ' +
-    'native_new_chat_place_new native_new_chat_place_here ' +
-    'native_new_chat_machine_menu_title native_new_chat_machine_demo native_new_chat_machine_demo_hint native_new_chat_machine_offline native_new_chat_machine_more ' +
+    'board_arquivo board_imagem board_remover_anexo ' +
+    'composer_adicionar_ao_chat ' +
+    'composer_gravar_audio ' +
+    'composer_parar_gravacao ' +
+    'criar_mais_opcoes ' +
+    'criar_modo_exec criar_modo_exec_headless criar_modo_exec_tmux ' +
+    'ditado_estilo_titulo ' +
+    'native_close native_create_checkout_branch native_create_checkout_current ' +
+    'native_create_codex_account native_new_chat_machine native_network_error ' +
+    'worktree_menu_branch worktree_menu_ja_aberta ' +
+    'native_new_chat_recents ' +
     'native_new_chat_machine_suggested native_placement_rule_offer native_placement_rule_open ' +
-    'native_create_copies_1 native_create_copies native_create_use_named native_where_new native_where_existing ' +
-    'composer_session_settings composer_session_settings_hint native_ctl_model_title native_ctl_no_results ' +
-    'model_picker_search native_picker_favorites native_picker_favorite native_picker_unfavorite native_picker_no_favorites native_picker_no_reasoning ' +
-    'comum_nenhum_modelo native_new_chat_reasoning native_ctl_loading native_ctl_retry native_ctl_failed ' +
-    'native_ctl_fast native_ctl_fast_on native_ctl_fast_off native_ctl_fast_hint native_ctl_fast_unavailable ' +
-    'native_ctl_speed native_ctl_speed_normal native_ctl_speed_ultrafast native_ctl_speed_normal_hint native_ctl_speed_fast_hint ' +
-    'native_ctl_speed_ultrafast_hint native_ctl_speed_ultrafast_unavailable cliproxy_bound_account cliproxy_no_bound_account ' +
-    'cliproxy_choose_connected_account conta_cota_sem_leitura ' +
-    'reasoning_level_none reasoning_level_minimal reasoning_level_low reasoning_level_medium reasoning_level_high reasoning_level_xhigh reasoning_level_max reasoning_level_ultra ' +
-    'native_kimi_mode_manual native_kimi_mode_yolo native_kimi_mode_auto native_mode_plan native_mode_manual native_mode_auto native_mode_acceptEdits native_mode_bypassPermissions native_mode_dontAsk chat_mode_plan config_motores_modelo_padrao ' +
-    'codex_contexto_titulo codex_contexto_padrao codex_contexto_salvando comum_falha_aplicar config_server_tentar_de_novo home_new_conversation ' +
-    'tags_apply_all tags_apply_ok tags_apply_offline tags_apply_old tags_apply_absent tags_apply_failed tags_apply_retry tags_saving tags_apply_needs_default ' +
+    'native_create_use_named native_where_new native_where_existing ' +
+    'composer_session_settings ' +
+    'model_picker_search native_picker_favorites ' +
+    'native_new_chat_reasoning ' +
+    'native_ctl_fast ' +
+    'native_ctl_speed_normal native_ctl_speed_ultrafast ' +
+    'native_ctl_speed_ultrafast_unavailable cliproxy_bound_account ' +
+    'reasoning_level_high ' +
+    'native_mode_plan native_mode_manual native_mode_bypassPermissions config_motores_modelo_padrao ' +
+    'codex_contexto_titulo home_new_conversation ' +
+    'tags_apply_all tags_apply_ok tags_apply_needs_default ' +
     'native_create_provider_aria native_create_default_for_harness native_claude_provider_picker native_voice_models_refresh ' +
-    'mobile_picker_use_default mobile_picker_default_saved mobile_picker_model_missing mobile_reasoning_extra permission_account_default subagent_section ' +
-    'criar_criar criar_agente comum_voltar comum_cancelar criar_escolher_pasta native_create_worktrees native_create_worktrees_merged native_create_worktree_session ' +
-    'mobile_create_antigravity_account mobile_antigravity_default_account mobile_antigravity_signed_in mobile_antigravity_login_unknown ' +
-    'mobile_antigravity_accounts_error mobile_antigravity_sign_in_first mobile_antigravity_signed_out mobile_antigravity_terms_create_hint erro_agy_ausente ' +
+    'mobile_picker_default_saved mobile_picker_model_missing mobile_reasoning_extra permission_account_default ' +
+    'criar_criar comum_voltar comum_cancelar criar_escolher_pasta native_create_worktrees native_create_worktrees_merged ' +
+    'mobile_create_antigravity_account mobile_antigravity_default_account ' +
+    'mobile_antigravity_sign_in_first mobile_antigravity_terms_create_hint ' +
     'mobile_antigravity_extra_headless_only'
   ).split(' ').map((k) => [k, () => k])) }));
 
