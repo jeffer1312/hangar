@@ -457,7 +457,9 @@ de destaque existia, mas nascia desligado.
 - **Recusado:** um atalho "1 esperando você" embaixo da busca, que rolaria até a sessão.
 - **O balão vence o robô** porque o canto é um só; a etiqueta "3 subagentes" continua na linha.
 - **O fundo deixou de seguir "Destaque das perguntas"**, que agora vale só para a moldura da pergunta na conversa.
-- **Fora daqui:** os cartões de filhas dentro da conversa seguem em âmbar.
+- **Pergunta aberta com o turno andando** (`pending_questions`) também ganha o texto e o fundo; a marca segue girando, porque a
+  sessão trabalha de fato.
+- **Fora daqui:** a linha do subagente dentro da conversa segue em âmbar.
 
 ## Logo do agente da filha no selo (24/12/2026)
 

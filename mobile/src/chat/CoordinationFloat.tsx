@@ -227,7 +227,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
     signalColor = theme.tokens.status.error;
   } else if (questionCount > 0) {
     signalText = questionCount === 1 ? m.coord_pill_question_one() : m.coord_pill_question_many({ n: String(questionCount) });
-    signalColor = theme.tokens.status.warning;
+    signalColor = theme.tokens.status.waiting;
   } else if (workingChildren.length > 0) {
     signalText = workingChildren.length === 1
       ? m.coord_pill_working_one()
@@ -287,7 +287,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
       : !isOpen(selectedLive)
         ? theme.tokens.text.muted
         : waitsForUser(selectedLive)
-          ? theme.tokens.status.warning
+          ? theme.tokens.status.waiting
           : selectedLive.state === 'idle'
             ? theme.tokens.status.success
             : theme.tokens.accent.base;
@@ -305,7 +305,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
     subDotColor = theme.tokens.text.muted;
   } else if (questionChild) {
     subText = m.coord_panel_status_child_question({ name: questionChild.displayName });
-    subDotColor = theme.tokens.status.warning;
+    subDotColor = theme.tokens.status.waiting;
   } else if (workingChildren.length > 0) {
     subText = workingChildren.length === 1
       ? m.coord_panel_status_child_working({ name: workingChildren[0].displayName })
@@ -369,7 +369,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
               borderColor: errorCount > 0
                 ? theme.tokens.status.error
                 : questionCount > 0
-                  ? theme.tokens.status.warning
+                  ? theme.tokens.status.waiting
                   : theme.tokens.border.default,
             },
           ]}
@@ -688,7 +688,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
                     const iconColor = alert === 'error'
                       ? theme.tokens.status.error
                       : alert === 'question'
-                        ? theme.tokens.status.warning
+                        ? theme.tokens.status.waiting
                         : item.kind === 'to_child' || isDirect
                           ? theme.tokens.accent.base
                           : isReturn

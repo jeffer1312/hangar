@@ -29,7 +29,6 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   const working = state === 'working';
   const waiting = state === 'awaiting_input';
   const ready = state === 'idle';
-  const warning = ready && limited;
   const glyph = agentGlyph(session);
   const known = glyph && ['claude', 'codex', 'kimi', 'pi', 'omp', 'antigravity', 'opencode'].includes(glyph);
   const accent = theme.tokens.accent.base;
@@ -40,7 +39,7 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
   // O anel tracejado é de quem trabalha por ela com a sessão quieta: trabalhando, vale a animação dela; esperando, a cor de
   // quem espera; no limite, o laranja.
   // Sem estado (mostrado no fim da linha) não se sabe se ela trabalha, e o anel fica de fora.
-  const orbiting = !!helper && !!state && !working && !waiting && !warning && size >= RING_MIN_SIZE;
+  const orbiting = !!helper && !!state && !working && !waiting && !limitedBadge && size >= RING_MIN_SIZE;
   const reduced = useReducedMotion();
   const paused = useContext(WorkingMarkPaused);
   const pulse = useSharedValue(0);
@@ -77,7 +76,7 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
             strokeDasharray={[dashStep * 0.54, dashStep * 0.46]} strokeLinecap="round" />
         </Svg>
       </Animated.View>
-        : <View testID="session-avatar-ring" style={[styles.ring, { borderRadius: size / 2, borderColor: waiting ? theme.tokens.status.waiting : warning ? theme.tokens.status.warning : working && reduced ? accent : theme.tokens.border.default }]} />}
+        : <View testID="session-avatar-ring" style={[styles.ring, { borderRadius: size / 2, borderColor: waiting ? theme.tokens.status.waiting : limitedBadge ? theme.tokens.status.warning : working && reduced ? accent : theme.tokens.border.default }]} />}
       {/* O arco cobre a borda (inset 1, 1.5 de largura), começando no topo. */}
       {ctxPct !== null ? <View testID="session-avatar-context" style={styles.context}>
         <ContextRing pct={ctxPct} size={size} stroke={2} compact={sessionCompactPct(session)} />

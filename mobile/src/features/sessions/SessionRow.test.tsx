@@ -992,6 +992,25 @@ describe('melhorias opcionais da linha', () => {
     } finally { act(() => root.unmount()); }
   });
 
+  it('pergunta aberta no meio do turno também ganha o texto e o fundo', async () => {
+    only('row_ask_fill');
+    const { container, root } = await render({ ...base, name: 'api', state: 'working', pending_questions: 1 });
+    try {
+      expect(texts(container)).toContain(msg.home_sessions_awaiting());
+      expect(container.querySelector('[data-testid="ask-fill"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('pergunta já respondida não volta como o pedido de agora', async () => {
+    const asked: AggSession = { ...base, name: 'api', state: 'awaiting_input', question: 'Confirmar?', jsonl: '/a.jsonl' };
+    trackSessionSummaries([asked], new Set([asked.serverId]), new Set([asked.serverId]));
+    const { container, root } = await render({ ...asked, question: null });
+    try {
+      expect(texts(container)).toContain(msg.home_sessions_awaiting());
+      expect(container.textContent).not.toContain('Confirmar?');
+    } finally { act(() => root.unmount()); }
+  });
+
   it('enxugar tira a conta padrão mesmo com etiqueta de conta, e decide pelo nome próprio, não pelo texto traduzido', async () => {
     only('group_rows_trim');
     const props = { inGroup: true, groupCode: 'ABC-12' };

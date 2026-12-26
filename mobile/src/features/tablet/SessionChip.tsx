@@ -131,7 +131,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
       </Pressable>
     ) : <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, reviewBadge.tone) }]}>{reviewBadge.text}</Text>) : null}
   </View>, join: 'gap' };
-  if (pendingQuestions > 0) parts.questions = { node: <Text style={styles.pending}>{`? ${pendingQuestions}`}</Text>, join: 'gap' };
+  if (pendingQuestions > 0) parts.questions = { node: <Text style={[styles.pending, { color: [session, ...children].some(waitsForUser) ? theme.tokens.status.waiting : theme.tokens.status.warning }]}>{`? ${pendingQuestions}`}</Text>, join: 'gap' };
   if (folder && folder !== session.name) parts.folder = labeled('Folder', folder, lookOf(view, 'folder'));
   const branchLook = lookOf(view, 'branch');
   if (branch) parts.branch = labeled('GitBranch', branch, branchLook === 'auto' ? (session.worktree ? 'icon_and_name' : 'name_only') : branchLook);
@@ -213,9 +213,9 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
     <View testID="session-tab" style={styles.slot}>
       <View testID={tint ? 'group-color' : undefined} style={[styles.tab, full && styles.fullTab, {
         backgroundColor: on || grouped ? superficie(theme, 0.8) : 'transparent',
-        borderColor: on ? theme.tokens.accent.base : children.some(waits) ? theme.tokens.status.warning : tint ?? theme.tokens.border.default,
+        borderColor: on ? theme.tokens.accent.base : children.some(waitsForUser) ? theme.tokens.status.waiting : children.some(waits) ? theme.tokens.status.warning : tint ?? theme.tokens.border.default,
       }]}>
-        <AskFill on={options.row_ask_fill && shownState(session) === 'awaiting_input' && !on} />
+        <AskFill on={options.row_ask_fill && waitsForUser(session) && !on} />
         <View style={styles.body}>
           <Pressable onPress={() => pick(session)} onLongPress={() => showName(session)} accessibilityRole="button"
             accessibilityState={{ selected: on }} accessibilityLabel={tabLabel}
@@ -288,7 +288,7 @@ const styles = StyleSheet.create((theme) => ({
   text: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
   title: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   titleName: { flexShrink: 1 },
-  pending: { flexShrink: 0, fontSize: theme.base.text.xxs, color: theme.tokens.status.warning },
+  pending: { flexShrink: 0, fontSize: theme.base.text.xxs },
   review: { flexShrink: 1, maxWidth: 96, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold },
   reviewTarget: { flexShrink: 1, maxWidth: 96 },
   subagents: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5], flexShrink: 1, maxWidth: 96 },

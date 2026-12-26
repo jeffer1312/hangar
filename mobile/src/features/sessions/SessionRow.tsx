@@ -148,14 +148,13 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const problemSub = openQuestion && !fallen ? null : problemLabel(fallen ? s.problema : listOnlyProblem(s.problema));
   const sub = problemSub ?? kept?.text ?? null;
   const subKind = problemSub ? 'problem' : kept?.kind ?? null;
-  const asking = shownState(s) === 'awaiting_input';
-  // Com o estado já escrito no fim da linha, a segunda não o repete.
-  const waitLabel = asking && view.state !== 'text' ? m.home_sessions_awaiting() : null;
-  // A atividade guardada do turno contradiz quem espera.
-  const subText = waitLabel && subKind === 'working' ? null : sub;
+  const asking = !fallen && waitsForUser(s);
+  // Já escrito no fim da linha, não se repete; no limite ou trabalhando, o fim diz outra coisa.
+  const saidAtEnd = view.state === 'text' && !s.limited && shownState(s) === 'awaiting_input';
+  const waitLabel = asking && !saidAtEnd ? m.home_sessions_awaiting() : null;
   const shownName = trim ? trimGroupPrefix(s.name, groupCode) : s.name;
   // O nome forte é o da sessão aberta e o de quem espera você; o da parada recua para um tom mais baixo.
-  const strongName = selected || waitsForUser(s);
+  const strongName = selected || asking;
   const engineLabel = !orq && s.provider === 'claude' ? s.engine : null;
   const providerLabel = orq ? null : [providerName(s.provider), engineLabel].filter(Boolean).join(', ');
   const accountGuess = accountChip(s.conta);
@@ -198,7 +197,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     },
   };
   if (s.headless === true) parts.no_terminal = { node: <HeadlessSignal />, join: 'gap' };
-  if (pendingQuestions > 0) parts.questions = { node: <Chip tone="warning">{`? ${pendingQuestions}`}</Chip>, join: 'gap', chip: true };
+  if (pendingQuestions > 0) parts.questions = { node: <Chip tone="waiting">{`? ${pendingQuestions}`}</Chip>, join: 'gap', chip: true };
   const badgeChips = [
     orq ? <Chip key="orq">{m.orq_row_badge()}</Chip> : null,
     hiddenBadge && isHiddenRow(s) ? <Chip key="hidden" icon="EyeOff">{m.session_hidden_badge()}</Chip> : null,
@@ -225,20 +224,19 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       join: 'gap',
     };
   }
-  if (waitLabel || subText) {
-    const subColor = subKind === 'question' && openQuestion ? (waitLabel ? theme.tokens.text.primary : theme.tokens.status.waiting) : null;
+  if (waitLabel || sub) {
     parts.summary = {
       node: <Text
         style={[styles.sub, styles.subShrink, subKind === 'problem' ? { color: theme.tokens.pill.dead.fg }
-          : subColor ? { color: subColor }
+          : subKind === 'question' && openQuestion ? { color: waitLabel ? theme.tokens.text.primary : theme.tokens.status.waiting }
           : subKind === 'working' && s.state === 'working' ? { color: theme.tokens.text.secondary, fontStyle: 'italic' }
           : { color: muted }]}
         numberOfLines={lookOf(view, 'summary') === 'two_lines' ? 2 : 1}
       >
         {waitLabel ? <Text style={[styles.waitLabel, { color: theme.tokens.status.waiting }]}>{waitLabel}</Text> : null}
-        {waitLabel && subText ? ' · ' : ''}
+        {waitLabel && sub ? ' · ' : ''}
         {!waitLabel && subKind === 'reply' ? '◆ ' : ''}
-        {subText}
+        {sub}
       </Text>,
       join: 'gap',
       block: true,
@@ -344,7 +342,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   // Estado fora da marca: no fim da linha do nome, como ponto ou como texto.
   const stateEnd = view.state === 'end' ? <StateDot state={shownState(s)} size={8} />
     : view.state === 'text' ? <Text style={[styles.metaTxt, {
-      color: s.limited ? theme.tokens.status.warning : waitsForUser(s) ? theme.tokens.status.waiting : s.state === 'working' ? theme.tokens.accent.base : muted,
+      color: s.limited ? theme.tokens.status.warning : asking ? theme.tokens.status.waiting : s.state === 'working' ? theme.tokens.accent.base : muted,
     }]} numberOfLines={1}>{s.limited ? m.sessao_limite() : rotuloEstado(shownState(s))}</Text>
       : null;
   // Lista compacta: só a primeira faixa com conteúdo; a selecionada mostra o resto.

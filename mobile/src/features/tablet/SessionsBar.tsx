@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useKeyboardState } from 'react-native-keyboard-controller';
-import { machineNoticeVisible, machinesAllDown, rotuloEstado, type AggSession } from '@hangar/core';
+import { machineNoticeVisible, machinesAllDown, rotuloEstado, shownState, type AggSession } from '@hangar/core';
 import { useTabletPrefs, type SessionsBarPlacement } from '../../stores/tabletPrefs';
 import { useAparencia } from '../../stores/aparencia';
 import { orderRanks } from '../sessions/manualOrder';
@@ -91,10 +91,10 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
     if (rail) return (
       <SessionSubagents key={keyOf(s)} session={s}>{(shown, subagentsText) =>
         <Pressable onPress={() => onPick(s)} accessibilityRole="button"
-          accessibilityLabel={`${s.name}, ${s.serverLabel}, ${rotuloEstado(s.state)}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${subagentsText}`} accessibilityState={{ selected: isSelected(s) }}
+          accessibilityLabel={`${s.name}, ${s.serverLabel}, ${rotuloEstado(shownState(s))}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${subagentsText}`} accessibilityState={{ selected: isSelected(s) }}
           style={({ pressed }) => [styles.railItem, { backgroundColor: isSelected(s) || pressed ? superficie(theme, 0.8) : 'transparent' }]}>
           <SessionAvatar session={shown} size={30} />
-          <View style={styles.dot}><StateDot state={s.state} size={6} /></View>
+          <View style={styles.dot}><StateDot state={shownState(s)} size={6} /></View>
         </Pressable>}</SessionSubagents>
     );
     return <SessionChip key={keyOf(s)} session={s} selected={selected} full={tabsDetail === 'full'} onPick={onPick} onWorkReview={reviewOf(s)} childrenCount={childCounts.get(keyOf(s)) ?? 0} />;

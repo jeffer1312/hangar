@@ -1,5 +1,5 @@
 import {
-  activeChildrenByParent, freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey, shownState,
+  activeChildrenByParent, freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey, shownState, waitsForUser,
   type AggSession, type KeptRowSummary, type RowSummary, type RowSummaryOptions,
 } from '@hangar/core';
 import { useCoordinationBeta } from '../../stores/coordinationBeta';
@@ -47,7 +47,8 @@ export function readSessionSummary(session: AggSession, options: { current_tool:
   if (session.state === 'dead' || isFallenSession(session)) return null;
   const summaryOpts = summaryOptions(session, options);
   const fresh = freshRowSummary(session, summaryOpts);
-  if (waitingNow(session, summaryOpts)) return fresh;
+  // Ao lado de "Esperando você", a guardada (atividade ou pergunta já respondida) passaria pelo pedido de agora.
+  if (waitingNow(session, summaryOpts) || waitsForUser(session)) return fresh;
   return readRowSummary(kept, rowSummaryKey(session), session.jsonl, fresh, clearSignal(session));
 }
 
