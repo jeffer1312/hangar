@@ -391,7 +391,7 @@ busca e a criação de sessão já fechavam ao arrastar; a lista de sessões e c
   do arrasto, como o React Native já faz no Android, e vale para toda rolagem sem mexer nas telas. O campo de uma página HTML fica fora do React Native:
   na conversa, o `KeyboardController.dismiss()` o solta. Tela com `KeyboardAwareScrollView` leva `disableScrollOnKeyboardHide`, senão a volta da
   rolagem durante a descida briga com o dedo. O sumiço sem animação tem relatos no
-  iOS 26 fora do React Native ([#53626](https://github.com/facebook/react-native/issues/53626)). A descida pelo ajuste ainda não foi vista em aparelho.
+  iOS 26 fora do React Native ([#53626](https://github.com/facebook/react-native/issues/53626)). Com o ajuste, o dono viu a descida animada no iPhone dele.
 - **Sem botão de fechar:** o arrasto resolve sem peça nova na tela.
 
 ## Fontes do sistema aquecidas antes da janela no Linux (26/12/2026)
