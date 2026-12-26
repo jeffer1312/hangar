@@ -474,7 +474,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   400 `erro_subagente_sem_link`) e fica na máquina da criadora. A marca mora em `~/.hangar/link-subagents.json`, vai na
   linha da sessão só enquanto ela tem pai (órfã volta à lista) e segue renomeação e fechamento. Renomeado, a linha leva
   `opened_as`, o nome da abertura, que é o da chamada na conversa do pai. Quem a abre é a linha dela na
-  conversa do pai; fora da lista, é sessão completa. A web, sem essa linha, continua a listá-la.
+  conversa do pai; fora da lista, é sessão completa.
   [Motivo](#modelo-chamado-na-frase-vira-subagente-23122026).
 
 ### Rede, Connect e convidados
@@ -519,8 +519,6 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   sai quando a pessoa adiciona de novo a mesma máquina e ela responde: entrada criada pelo app no mesmo endereço,
   adição que falhou e convite não a tiram. Arquivo que não abriu por inteiro nunca é regravado: a
   gravação recusa e a leitura se repete (2 s crescendo até 1 min).
-  Na web a mesma regra vale para o `cp_servers`, com o aviso na página Máquinas e só o campo no diário, uma vez; lista inteira quebrada vai para `cp_servers_unread` antes de a
-  nova ser gravada, e sair da conta apaga as duas.
   Na sessão, só o campo ilegível se perde e a linha fica como problema; evento da conversa e mensagem do
   Assistente viram um aviso no lugar deles, e o cursor passa por eles. Em tela que soma leituras (Contas,
   conta da sessão, tarefa agendada, Integrações, Git), a que falhou vira aviso com o motivo e não esconde nem
@@ -572,7 +570,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#compartilhar-sessão-a-porta-do-convidado-é-a-única-na-internet).
 - **Link de convite pela internet só aparece conferido de fora.** A criação (Rust) espera o nome no
   DNS público e a página do Funnel ou do Connect igual à de `127.0.0.1:8766`; não abriu, revoga e responde 409
-  `share_reach_failed` com a etapa. Nativo e PWA não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](#link-de-convite-só-aparece-conferido-de-fora).
+  `share_reach_failed` com a etapa. Os apps não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](#link-de-convite-só-aparece-conferido-de-fora).
 - **Par externo: o token de entrada é a raiz `Share` de `kind: "pair"`, o de saída mora
   em `external_pairs.json`; os dois arquivos são só do Rust.** A pessoa da empresa mora no registro do
   convite (`shares.json`, campo `person`) e sai com ele
@@ -760,7 +758,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   o whisper.cpp em loopback, sem instalar componentes. Texto, imagem, arquivo e ditado passam
   pela mesma parada, esperando transcrição e organização antes de enviar. Ditado sem sessão,
   reorganização, catálogo e status/teste de provedores são atendidos só pelo Rust: as portas do
-  Python não os repassam e não há motor STT de reserva. A tela web segue a mesma regra. Contrato e evidência em
+  Python não os repassam e não há motor STT de reserva. Contrato e evidência em
   [plataforma.md](#transcrição-no-rust-e-envio-encerra-o-ditado).
 
 ### Conteúdo da conversa
@@ -774,11 +772,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   prefixo. O aparelho da última mensagem de cada sessão fica em `~/.hangar/origem-ultima.json`, que
   não se consome: as ferramentas o leem no meio do turno (`origin::last_device`, uma hora).
   `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o celular
-  abre pelo túnel de portas quando a porta está na lista da sessão (senão avisa), a versão web só
-  oferece o botão rodando na máquina da sessão, e a tool diz à sessão quando o dono está no celular;
+  abre pelo túnel de portas quando a porta está na lista da sessão (senão avisa), e a tool diz à sessão quando o dono está no celular;
   `browser_open` avisa que ele não vê o navegador. Com o navegador da sessão no app de outra máquina, o
   `browser_open` (e o `goto`, também pelo `hangar-preview`) abre o rascunho do `html_render` por uma porta local só dele
-  (`draft_port`), que o túnel de portas alcança, e recusa com o motivo a porta do servidor e o IP de rede. Celular e web mostram os arquivos do
+  (`draft_port`), que o túnel de portas alcança, e recusa com o motivo a porta do servidor e o IP de rede. O celular mostra os arquivos do
   `SendUserFile` e as imagens citadas numa pergunta; a rota `/file` também aceita o caminho
   citado na pergunta ainda aberta. O recado de pergunta de filha leva os caminhos que ela
   citou. Evidência em [plataforma.md](#origem-da-mensagem-do-dono-14122026).
@@ -819,12 +816,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Página antiga do `/history` é lida do fim para trás, em janelas que crescem (`read_page`).** Ela só sai da leitura
   parcial quando é, comprovadamente, a mesma do histórico inteiro: todos os itens mais novos que a maior hora das linhas não
   lidas (`newest_before`), nenhum trecho de ferramentas começado antes, nenhum resultado sem a chamada, nem nota ou boletim
-  que dependa do começo de um turno não lido. Sem a prova a janela cresce, até a conversa inteira. Pi, omp, Kimi,
+  que dependa do começo de um turno não lido. Sem a prova a janela dobra, até a conversa inteira, e **só o pedaço novo é
+  lido**: o já lido fica guardado e só é remontado quando o anterior muda algo nele (linha regravada pelo `--resume` ou
+  nota do Claude com terminal). Página do app é pequena: cada item pode resumir dezenas de ferramentas. Pi, omp, Kimi,
   Antigravity e conversa vinda de outro agente continuam lidas inteiras. [Medição](#página-antiga-lida-do-fim-para-trás-25122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
-  (PWA `srcdoc` com fetch autenticado, casca `blob:`, nativo em contexto de navegador próprio).
+  (casca `blob:`; no nativo, contexto de navegador próprio).
   Limpeza só pela varredura contra a lista; conjunto incerto não apaga nada. A fonte exibida,
   copiada ou salva vem do servidor, sem o que ele injetou; link da página e do chat passam pela
   mesma `links::open_link`. Ao conectar, o aparelho recebe de novo só as páginas que ainda não têm
@@ -1867,9 +1866,22 @@ Cada página antiga relia o transcript do começo. No notebook, uma leitura de c
 de 1 s. Na de 897 MB, abrir com as gravações gigantes dentro da janela levava de 12,7 a 16,5 s: são oito linhas de 70 MB
 (o Claude grava cada `Write` na chamada e de novo no `toolUseResult`), montadas inteiras para mandar 128 KB de cada.
 
-A janela começa em quatro vezes o `limit` e quadruplica, relendo o fim a cada volta: no pior caso, com a página no começo
-da conversa, a leitura passa um pouco da de antes. Guardar a posição de cada evento no servidor evitaria isso, mas criaria
-um índice para manter em dia. O ganho depois da mudança ainda não foi medido.
+A primeira publicação (0.1.0.16915) relia o fim a cada volta e **não ficou mais rápida**: das 18 conversas medidas no
+notebook, 15 pioraram. Na de 918 MB, uma página lia 2.952 MB. Três causas: a janela crescia até oito vezes de uma vez; a
+hora mais nova do que faltava era procurada no arquivo inteiro a cada volta; e quase toda volta remontava do zero o que já
+tinha lido, porque o Claude sem terminal não grava `turn_duration` e porque bastava uma linha fora de ordem por
+milissegundos na emenda. A página de 400 itens resumidos também cobria até 589 MB, e o app passou a pedir 100.
+
+Leitor sozinho, antigo e novo alternados no notebook, mediana de 3, conversas de 920, 725, 287, 289, 55 e 564 MB, com a
+página resumida a partir de 400 eventos antes do fim:
+
+| Página | Antes, 400 itens | Agora, 400 itens | Agora, 100 itens |
+|---|---|---|---|
+| primeira | 7,52 · 3,57 · 2,11 · 2,60 · 0,80 · 2,24 s | 3,66 · 1,03 · 0,63 · 0,89 · 0,27 · 0,91 s | 0,23 · 0,26 · 0,21 · 0,25 · 0,13 · 0,21 s |
+| terceira | 7,74 · 7,74 · 1,73 · 3,06 · 0,91 · 4,00 s | 3,56 · 2,59 · 0,81 · 0,89 · 0,31 · 1,19 s | 2,96 · 0,55 · 0,29 · 0,87 · 0,23 · 0,65 s |
+
+Os apps já instalados pedem 400. Subir além das oito linhas de 70 MB da maior conversa ainda custa perto de 3 s por página,
+porque elas são relidas a cada pedido; guardar o texto já cortado delas evitaria isso.
 
 A primeira versão aceitava a janela só por ela conter o cursor e um item a mais. A revisão achou páginas diferentes da do
 histórico inteiro: linha regravada pelo `--resume` tomada por mensagem antiga, pedido barrado duas vezes que fazia a página

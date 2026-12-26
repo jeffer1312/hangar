@@ -17,7 +17,7 @@ fn manifest(files: &[(&str, &str)]) -> String {
         files.iter().map(|(p, s)| (p.to_string(), serde_json::Value::from(*s))).collect();
     serde_json::json!({
         "version": "0.1.0.5", "commit": "abc", "channel": "latest", "protocol": 1, "api": 1,
-        "os": "linux-x86_64", "dist_key": null, "files": files,
+        "os": "linux-x86_64", "files": files,
     })
     .to_string()
 }

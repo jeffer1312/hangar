@@ -126,7 +126,7 @@ impl Service {
         )
     }
     pub fn preflight(&self) -> Result<Value, String> {
-        let missing = ["git", "node", "npm"]
+        let missing = ["git"]
             .into_iter()
             .filter(|name| self.binary(name).is_none())
             .map(str::to_owned)
@@ -467,7 +467,6 @@ impl Service {
                 };
                 state.warn(&format!("app nativo nao atualizou: {why}"));
             }
-            let _ = std::fs::remove_dir_all(self.root.join("frontend/.dist-velho"));
             state.write(json!({"fase":"pronto","ok":true,"texto":"Atualizado"}));
         } else {
             state.write(json!({"fase":"pronto","ok":false,"voltou":false,"no_ar":true,"pid":owner,"erro":"a atualizacao foi interrompida — o processo que a executava nao existe mais"}));

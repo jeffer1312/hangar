@@ -9,14 +9,18 @@
     "test": "flock -w 900 /tmp/hangar-verificacao.lock vitest run",
     "check": "flock -w 900 /tmp/hangar-verificacao.lock tsrs --noEmit -p tsconfig.json",
     "i18n:compile": "node ../../scripts/i18n-compile.mjs compile --project ../../project.inlang --outdir ./src/paraglide --strategy baseLocale --output-structure locale-modules",
+    "icons": "node scripts/geraFileIcons.mjs",
     "pretest": "npm run i18n:compile",
     "precheck": "npm run i18n:compile"
   },
+  "//happy-dom": "Quem usa são os testes do app (mobile/), que o acham no node_modules da raiz: o npm ci seletivo do CI só instala o que este workspace pede.",
   "devDependencies": {
     "tsrs": "7.1.0",
     "typescript": "~6.0.2",
     "vitest": "^4.1.9",
     "@types/node": "^24.13.2",
-    "@inlang/paraglide-js": "^2.23.2"
+    "@inlang/paraglide-js": "^2.23.2",
+    "material-icon-theme": "^5.38.1",
+    "happy-dom": "^20.11.1"
   }
 }

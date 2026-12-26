@@ -1,4 +1,4 @@
-# CI: provas de extensões OMP (Node), typechecks/vitest/build do frontend e statusline.
+# CI: provas de extensões OMP (Node), typecheck e vitest do @hangar/core e statusline.
 name: CI
 
 on:
@@ -20,7 +20,7 @@ jobs:
       contents: read
     outputs:
       omp: ${{ steps.areas.outputs.omp }}
-      frontend: ${{ steps.areas.outputs.frontend }}
+      core: ${{ steps.areas.outputs.core }}
       statusline: ${{ steps.areas.outputs.statusline }}
     steps:
       - uses: actions/checkout@v4
@@ -96,10 +96,9 @@ jobs:
           test -d "$HOME/.omp/natives" || echo "::warning::~/.omp/natives não foi pré-extraído pelo aquecimento do OMP"
       - run: node --test scripts/test-omp-extensions.mjs
 
-  # Typechecks e suíte do @hangar/core em paralelo com as duas fatias do frontend.
-  frontend-check:
+  core:
     needs: areas
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.frontend == 'true') }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.core == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -110,141 +109,33 @@ jobs:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: package-lock.json
-      - run: npm ci --workspace=@hangar/core --workspace=frontend
+      # Seletivo: sem o `--workspace` este passo baixaria o toolchain do React Native à toa, e por isso
+      # também não é o `npm run check` da raiz, que cobre o app.
+      - run: npm ci --workspace=@hangar/core
       - run: npm run check -w @hangar/core
-      - run: npm run check -w frontend
       - run: node scripts/test-i18n-compile.mjs
+      # O vitest.config limita a 2 forks para várias suítes locais não encherem a RAM; o runner tem 4 vCPUs.
       - run: npm run test -w @hangar/core -- --maxWorkers=4
 
-  frontend:
-    needs: areas
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.frontend == 'true') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    runs-on: ubuntu-latest
-    # So roda teste/build — nao escreve nada no repo. Declarado explicito pra nao herdar
-    # o padrao do repositorio, que pode ser write.
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: package-lock.json
-      # Roda na RAIZ (o lockfile é um só), mas SELETIVO: o app nativo é workspace — precisa ser,
-      # senão o EAS Build não detecta o monorepo —, e sem os dois `--workspace` este passo baixaria
-      # o toolchain do React Native à toa. Medido: 170 pacotes com os flags, contra ~700 sem eles.
-      #
-      # Por workspace também nos passos abaixo, e NÃO `npm run check`/`npm test` da raiz: os da raiz
-      # cobrem as três interfaces, app nativo incluído, e falham de propósito quando as dependências
-      # dele não estão instaladas — que é sempre o caso aqui, por causa do `npm ci` seletivo acima.
-      # Aqui a lista é explícita: o CI compila front e backend, e o app é assunto do Expo.
-      - run: npm ci --workspace=@hangar/core --workspace=frontend
-      # Os vitest.config limitam a 2 forks para várias suítes locais não encherem a RAM; o runner roda só
-      # esta e tem 4 vCPUs, como o scripts/verificar-local.
-      - run: npm run test -w frontend -- --maxWorkers=4 --shard=${{ matrix.shard }}/2
-
-  # Build em job proprio: teste vermelho no `frontend` nao pode segurar a tela publicada, senao
-  # quem atualiza recebe o codigo novo com a tela do ultimo commit verde.
-  dist:
-    needs: areas
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.frontend == 'true') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - run: npm ci --workspace=@hangar/core --workspace=frontend
-      - run: npm run build -w frontend
-      # Vira o dist que o instalador baixa em vez de compilar na maquina de quem instala — que e o
-      # passo mais lento e o mais fragil (dois bugs de `--silent` em agosto/2026 morreram ai).
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dist
-          path: frontend/dist
-          retention-days: 1
-
-  # Publica o dist numa release FIXA (`dist-latest`), reescrita a cada push na main. Job separado
-  # do `dist` de proposito: os outros jobs sao `contents: read` e devem continuar sendo — so
-  # este escreve. Nao roda em pull_request (nao ha o que publicar de um fork, e o token la e read).
-  publica-dist:
-    needs: dist
-    # A beta só alimenta a `dist-commits`: o pacote dela aponta para a tela pela chave das fontes.
-    # O skip de areas num push é herdado pelos dependentes. A publicação usa o resultado de dist.
-    if: ${{ !cancelled() && needs.dist.result == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+  # Não há mais tela a publicar, mas a atualização automática do motor git só anda quando o
+  # `frontend-dist.sha` é o do topo da main, e a tag dá nome à versão no `git describe`. O tar que já
+  # está na release fica: servidor antigo com a tela ligada ainda o baixa.
+  publish-main-sha:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      # O checkout só dá as árvores das fontes para a chave da `dist-commits`.
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist
-      # Dois arquivos, e o `.sha` existe pra o instalador NAO baixar 5MB a toa: ele le o sha
-      # (200 bytes), compara com o proprio HEAD e so entao baixa o tar. Dist de outro commit
-      # serve tela velha contra API nova, e esse defeito e mudo.
       - run: |
-          tar -czf frontend-dist.tar.gz -C dist .
-          echo "${{ github.sha }}" > frontend-dist.sha
-      # `--clobber` porque a release e reescrita; `create ... || true` porque ela so nao existe na
-      # primeira vez. tar.gz e nao zip: o Windows 10+ ja traz `tar.exe`, entao os dois instaladores
-      # extraem com o MESMO comando.
-      - if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view dist-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create dist-latest --repo "$GITHUB_REPOSITORY" --latest=false \
-                 --title 'frontend compilado (topo da main)' \
-                 --notes 'Reescrita a cada push na main. O instalador baixa daqui em vez de compilar na maquina.'
-          gh release upload dist-latest frontend-dist.tar.gz frontend-dist.sha \
-            --repo "$GITHUB_REPOSITORY" --clobber
-          # A tag anda junto: `git describe --match dist-latest` na maquina e o que da nome a versao.
+          echo "$GITHUB_SHA" > frontend-dist.sha
+          gh release upload dist-latest frontend-dist.sha --repo "$GITHUB_REPOSITORY" --clobber
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/dist-latest" \
-            -f sha="${{ github.sha }}" -F force=true >/dev/null
-      # A mesma tela pela chave das fontes (`_chave_da_tela` no atualizar.py faz a mesma conta):
-      # o atualizador que para num commit do meio, sem build próprio aqui, acha a tela de qualquer
-      # commit com as mesmas fontes. Ficam as 50 chaves mais novas.
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          c="${{ github.sha }}"
-          chave=$(git rev-parse "$c:frontend" "$c:packages" "$c:messages" "$c:project.inlang" "$c:package.json" "$c:package-lock.json" | sha256sum | cut -d' ' -f1)
-          nome="frontend-dist-$chave.tar.gz"
-          gh release view dist-commits --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create dist-commits --repo "$GITHUB_REPOSITORY" --latest=false \
-                 --title 'frontend compilado por chave das fontes' \
-                 --notes 'frontend-dist-<chave>.tar.gz: chave = sha256 das arvores frontend, packages, messages, project.inlang e de package.json e package-lock.json da raiz no commit. O atualizador baixa daqui quando para antes do topo.'
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/dist-commits" --jq .id)
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$id/assets" > assets.json
-          # Só pula com os DOIS: sem o `.sha256` o motor nunca aceita a chave, então reenvia o par.
-          if jq -e --arg n "$nome" 'add | (any(.name == $n) and any(.name == ($n + ".sha256")))' assets.json >/dev/null; then
-            echo "chave $chave já publicada"
-          else
-            cp frontend-dist.tar.gz "$nome"
-            sha256sum "$nome" > "$nome.sha256"
-            gh release upload dist-commits "$nome" "$nome.sha256" --repo "$GITHUB_REPOSITORY" --clobber
-          fi
-          jq -r --arg n "$nome" 'add | map(select((.name | endswith(".tar.gz")) and .name != $n))
-                 | sort_by(.created_at) | reverse | .[49:][] | .name' assets.json \
-            | while read -r velho; do
-                gh release delete-asset dist-commits "$velho" --repo "$GITHUB_REPOSITORY" -y || true
-                gh release delete-asset dist-commits "$velho.sha256" --repo "$GITHUB_REPOSITORY" -y || true
-              done
+            -f sha="$GITHUB_SHA" -F force=true >/dev/null
 
   ci-gate:
-    needs: [areas, omp, frontend-check, frontend, dist, statusline]
+    needs: [areas, omp, core, statusline]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions: {}
@@ -252,12 +143,10 @@ jobs:
       - env:
           AREAS: ${{ needs.areas.result }}
           OMP_ON: ${{ needs.areas.outputs.omp }}
-          FRONTEND_ON: ${{ needs.areas.outputs.frontend }}
+          CORE_ON: ${{ needs.areas.outputs.core }}
           STATUSLINE_ON: ${{ needs.areas.outputs.statusline }}
           OMP: ${{ needs.omp.result }}
-          FRONTEND_CHECK: ${{ needs.frontend-check.result }}
-          FRONTEND: ${{ needs.frontend.result }}
-          DIST: ${{ needs.dist.result }}
+          CORE: ${{ needs.core.result }}
           STATUSLINE: ${{ needs.statusline.result }}
         run: |
           set -u
@@ -271,8 +160,6 @@ jobs:
             esac
           }
           check omp "$OMP_ON" "$OMP"
-          check frontend-check "$FRONTEND_ON" "$FRONTEND_CHECK"
-          check frontend "$FRONTEND_ON" "$FRONTEND"
-          check dist "$FRONTEND_ON" "$DIST"
+          check core "$CORE_ON" "$CORE"
           check statusline "$STATUSLINE_ON" "$STATUSLINE"
           exit "$failed"

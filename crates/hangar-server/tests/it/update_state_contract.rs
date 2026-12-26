@@ -89,7 +89,7 @@ fn update_state_checkout_returns_failure_without_reusing_previous_success() {
     std::fs::create_dir_all(&service.state_dir).unwrap();
     let original = br#"{"ok":true,"extra":"\ud800"}"#;
     std::fs::write(service.state().path(), original).unwrap();
-    for result in [service.execute_restart(1, "fixture", &Unused), service.execute(1, &Unused, None)] {
+    for result in [service.execute_restart(1, "fixture"), service.execute(1, &Unused, None)] {
         assert_eq!(result["ok"], false);
         assert_eq!(result["fase"], "pronto");
         assert_eq!(result["erro"], "update_state_invalid_unicode: texto contém surrogate Unicode isolado");
