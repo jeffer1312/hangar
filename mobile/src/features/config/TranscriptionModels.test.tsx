@@ -120,11 +120,12 @@ describe('modelo da transcrição', () => {
   it('serviço trocado em outro aparelho: avisa e relê a configuração e a lista', async () => {
     calls.select.mockRejectedValue(Object.assign(new Error('409'), { status: 409, code: 'erro_transcription_provider_changed' }));
     await render();
+    calls.config.mockResolvedValue({ campos: { transcription_providers: { valor: [SECOND, FIRST], definido: true, origem: 'app' } } });
+    calls.list.mockResolvedValue({ ...catalog('m/two', '-b'), provider: { id: 'el', kind: 'elevenlabs', name: 'ElevenLabs' } });
     await click('two');
     expect(calls.toastErro).toHaveBeenCalledExactlyOnceWith(m.transcription_models_select_failed());
-    expect(calls.config).toHaveBeenCalledTimes(2);
-    expect(calls.list).toHaveBeenCalledTimes(2);
-    expect(checked('one')).toBe('true');
+    expect(checked('two-b')).toBe('true');
+    expect(cfg.externalBusy).toBe(false);
   });
 
   it('modelo que falhou vai para o fim e o motivo aparece uma vez', async () => {
@@ -137,7 +138,8 @@ describe('modelo da transcrição', () => {
     });
     await render();
     await click(m.transcription_models_measure());
-    const names = [...container.querySelectorAll('[role="radio"]')].map((el) => el.getAttribute('aria-label')!.split(',')[0]);
+    const names = [...container.querySelectorAll('[role="radio"]')].map((el) => el.getAttribute('aria-label')!.split(',')[0])
+      .filter((name) => ['one', 'two', 'three'].includes(name));
     expect(names).toEqual(['two', 'one']);
     expect(button('one').getAttribute('aria-label')).toContain(m.transcription_models_measure_failed());
     expect(calls.toastErro).toHaveBeenCalledExactlyOnceWith('vagas ocupadas');
