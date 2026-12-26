@@ -30,7 +30,6 @@ impl Records for ServerRecords {
     fn archive_record(&self, home: &Path, codex_home: &Path, thread: &str) -> io::Result<Option<Value>> {
         transfer::archive_record(home, codex_home, thread)
     }
-    fn load_record(&self, home: &Path, id: &str) -> io::Result<Option<Value>> { transfer::load_record(home, id) }
     fn verify_boundary(&self, record: &Value, path: &Path, owner_home: &Path) -> io::Result<()> {
         transfer::verify_boundary(record, path, owner_home)
     }
@@ -39,9 +38,6 @@ impl Records for ServerRecords {
     }
     fn archived_claude_tail(&self, record: &Value, path: &Path, home: &Path, limit: usize) -> io::Result<Vec<ChatEvent>> {
         transfer::archived_claude_tail(record, path, home, limit)
-    }
-    fn historical_image(&self, record: &Value, event_id: &str, index: i64) -> io::Result<Option<(Vec<u8>, String)>> {
-        transfer::historical_image(record, event_id, index)
     }
     fn pi_account(&self, env: &AccountEnvironment, provider: &str) -> Option<String> {
         crate::provider_accounts::pi_account(env, Some(provider))

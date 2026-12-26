@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activePaneId, applyPluginUiDelta, buttonControl, followLocalTab, hoverProps, inputControl, isHoverScope, isMissingRoute, isPluginServerFailure, pluginFailureText, tabFollowsServer, decodeRaster, inkColor, isEmptyBand, parsePluginToast, parsePluginUi, textOf, type PluginElement } from './pluginUi';
+import { activePaneId, applyPluginUiDelta, buttonControl, followLocalTab, inputControl, isMissingRoute, isPluginServerFailure, pluginFailureText, tabFollowsServer, decodeRaster, inkColor, isEmptyBand, parsePluginToast, parsePluginUi, textOf, type PluginElement } from './pluginUi';
 import { mensagemDeErro } from './errosApi';
 import amostras from './__fixtures__/plugin-ui-arvores.json';
 
@@ -211,24 +211,6 @@ describe('frase da falha numa rota de mod', () => {
 });
 
 describe('hover', () => {
-  it('Box com key é escopo; sem key ou outro tipo, não', () => {
-    expect(isHoverScope(amostras.hoverV29 as unknown as PluginElement)).toBe(true);
-    expect(isHoverScope({ type: 'Box', props: {} })).toBe(false);
-    expect(isHoverScope({ type: 'Text', props: { key: 'x' } })).toBe(false);
-  });
-
-  it('com o escopo aceso, o hover do nó vence as props; apagado, as props valem', () => {
-    const cartao = amostras.hoverV29.children[1] as unknown as PluginElement;
-    expect(hoverProps(cartao, false).display).toBe('none');
-    expect(hoverProps(cartao, true).display).toBe('flex');
-    expect(hoverProps(cartao, true).position).toBe('absolute');
-  });
-
-  it('hover com scope (grupo entre lugares) fica para depois: o nó segue sem hover', () => {
-    const v30 = { type: 'Text', hover: { scope: 'vitrine-V30', color: '#e8a33d' } } as PluginElement;
-    expect(hoverProps(v30, true)).toEqual({});
-  });
-
   it('inputControl só para Input com key em texto e o mod do press', () => {
     expect(inputControl(amostras.campoV18 as unknown as PluginElement)).toEqual({ plugin: 'vitrine', key: 'V18-campo' });
     expect(inputControl({ type: 'Input', props: { key: 'V18-campo' } })).toBeNull();

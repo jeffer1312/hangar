@@ -15,7 +15,6 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("2026-10-02-codex-mcp-hangar-headers", "O MCP hangar no Codex volta a saber de qual sessão vem cada chamada"),
     ("2026-10-03-claude-to-codex-transfer", "O seletor de contas permite continuar a sessão Claude no Codex"),
     ("2026-10-09-python3-antes-da-loja", "No Windows, os hooks em Python do Claude voltam a rodar"),
-    ("2026-10-10-chaves-do-push-no-celular", "As notificações no celular voltam a funcionar"),
     ("2026-10-10-recado-entre-sessoes-sem-aprovacao", "Mandar recado para outra sessão deixa de pedir aprovação no Claude"),
     ("2026-10-12-mcp-hangar-leva-o-jev-da-sessao", "As ferramentas do navegador ganham o objetivo do Jev nas sessões abertas com ele"),
     ("2026-10-21-orq-durable-cleanup", "Orquestrações encerradas liberam builds e caches, preservando os relatórios"),
@@ -95,12 +94,6 @@ fn rewritten_commands_use_the_hangar_server_subcommands() {
                "2026-10-12-mcp-hangar-leva-o-jev-da-sessao", "2026-10-30-mcp-hangar-prazo-longo"] {
         assert!(command(&posix, id).starts_with("scripts/hangar-server-command mcp-register"), "{id}");
     }
-    let push = "2026-10-10-chaves-do-push-no-celular";
-    assert!(command(&posix, push).starts_with("scripts/hangar-server-command vapid-setup"));
-    assert!(command(&windows, push).contains("hangar-server.exe vapid-setup"));
-    // A prova do push não depende de onde o `.env` mora (pacote ou checkout).
-    let proof = posix.iter().find(|step| step.id == push).unwrap().proof.clone();
-    assert_eq!(proof, vec![format!("~/.hangar/passos/{push}")]);
     for steps in [&posix, &windows] {
         let prune = steps.iter().find(|step| step.id == "2026-10-21-orq-durable-cleanup").unwrap();
         assert!(prune.command.contains("orq-prune-request-v1") && prune.machine && prune.destructive);

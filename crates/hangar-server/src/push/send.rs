@@ -1,10 +1,9 @@
-//! Decisão e envio pelos dois canais, Web Push e Expo:
+//! Decisão e envio dos avisos ao celular, pelo Expo:
 //! mudo por sessão, horário de silêncio, convidado escondido e dono no PC seguram todo tipo de aviso; com a Nova coordenação, a filha
 //! só deixa de mandar o que chega sozinho à coordenadora;
 //! "aguardando" quase juntos viram um aviso só.
 use crate::coordination_beta::{ChildNotice, speaks_through_parent};
-use super::{store, webpush};
-use serde_json::{Value, json};
+use super::store;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -12,16 +11,9 @@ use std::time::Duration;
 
 /// Janela em que vários "aguardando" viram um aviso agregado.
 pub const COALESCE: Duration = Duration::from_secs(2);
-/// Tag constante: o service worker troca o card agregado em vez de empilhar.
-pub const COALESCE_TAG: &str = "cp-awaiting-coalesced";
 const ASSISTANT_SESSION: &str = "assistant";
-/// Tag própria: o aviso do Assistente troca o anterior dele, nunca o de uma sessão chamada "assistant".
-const ASSISTANT_TAG: &str = "cp-assistant";
 const BENCH_SESSION: &str = "bench";
-/// O fim da rodada seguinte troca o aviso da anterior.
-const BENCH_TAG: &str = "cp-bench";
 const NIGHT_SESSION: &str = "night";
-const NIGHT_TAG: &str = "cp-night";
 
 /// As frases do `push._MSG`; idioma desconhecido cai no pt (inscrição antiga).
 pub fn msg(locale: &str, key: &str) -> &'static str {
@@ -190,7 +182,7 @@ fn fill_template(template: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
-/// Pergunta longa estoura o payload do Web Push (~4 KB) e o aviso some: corta como o `summary`.
+/// Pergunta longa não cabe no aviso do celular: corta como o `summary`.
 fn clip(text: &str) -> String {
     if text.chars().count() <= 160 {
         return text.to_owned();
@@ -211,7 +203,7 @@ pub enum Notice {
         reason: String,
     },
     /// Pedido do cofre esperando o dono; `label` é o nome da senha ou o rótulo do cadastro, nunca o valor.
-    VaultRequest { server_id: String, request_id: String, origin: String, label: String },
+    VaultRequest { origin: String, label: String },
     /// A frase do Assistente ao fim da rodada.
     Assistant(String),
     /// Aviso de uma tarefa agendada oculta que pediu atenção do dono.
@@ -240,7 +232,7 @@ impl Notice {
                 "" => reason.clone(),
                 text => text.replace("{reason}", reason),
             },
-            Self::VaultRequest { origin, label, .. } => clip(&msg(locale, "cofre_pedido").replace("{origin}", origin).replace("{label}", label)),
+            Self::VaultRequest { origin, label } => clip(&msg(locale, "cofre_pedido").replace("{origin}", origin).replace("{label}", label)),
             Self::Assistant(text) => clip(&plain(text)),
             Self::Scheduled(Some(reason)) => clip(reason),
             Self::Scheduled(None) => msg(locale, "tarefa_aviso").to_owned(),
@@ -268,16 +260,16 @@ fn plain(text: &str) -> String {
         .join("\n")
 }
 
-/// O cartão que o aviso abre no app, com o id da máquina que o criou.
+/// O cartão que o aviso abre no app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Opens {
-    Vault { server_id: String, request_id: String },
-    WhatsAppDraft { server_id: String, draft_id: String },
-    Assistant { server_id: String, message_id: String },
+    Vault { request_id: String },
+    WhatsAppDraft { draft_id: String },
+    Assistant { message_id: String },
     /// O fim de uma rodada da bancada: o app abre a página da bancada da máquina.
-    Bench { server_id: String, run_id: String },
+    Bench { run_id: String },
     /// O relatório do modo noite.
-    Night { server_id: String, report_id: String },
+    Night { report_id: String },
 }
 
 impl Opens {
@@ -294,32 +286,22 @@ impl Opens {
 
     pub fn id(&self) -> &str {
         match self {
-            Self::Vault { request_id: id, .. }
-            | Self::WhatsAppDraft { draft_id: id, .. }
-            | Self::Assistant { message_id: id, .. }
-            | Self::Bench { run_id: id, .. }
-            | Self::Night { report_id: id, .. } => id,
-        }
-    }
-
-    fn server_id(&self) -> &str {
-        match self {
-            Self::Vault { server_id, .. }
-            | Self::WhatsAppDraft { server_id, .. }
-            | Self::Assistant { server_id, .. }
-            | Self::Bench { server_id, .. }
-            | Self::Night { server_id, .. } => server_id,
+            Self::Vault { request_id: id }
+            | Self::WhatsAppDraft { draft_id: id }
+            | Self::Assistant { message_id: id }
+            | Self::Bench { run_id: id }
+            | Self::Night { report_id: id } => id,
         }
     }
 }
 
-/// Um aviso pronto para os canais: o que muda por idioma é calculado por inscrição.
+/// Um aviso pronto para o envio: o que muda por idioma é calculado por aparelho.
 pub struct Outgoing {
     pub session: String,
     pub body: Box<dyn Fn(&str) -> String + Send + Sync>,
     pub title: Option<Box<dyn Fn(&str) -> String + Send + Sync>>,
-    pub tag: Option<&'static str>,
-    pub url: Option<String>,
+    /// Abre a lista de sessões, e não a conversa.
+    pub list: bool,
     pub opens: Option<Opens>,
 }
 
@@ -329,46 +311,42 @@ impl Outgoing {
             session: session.to_owned(),
             body: Box::new(move |l| notice.body(l)),
             title: None,
-            tag: None,
-            url: None,
+            list: false,
             opens: None,
         }
     }
 
-    /// Pedido do cofre: título fixo e `url` `/` (o Expo abre a lista, onde o cartão está).
-    pub fn vault_request(session: &str, server_id: String, request_id: String, origin: String, label: String) -> Self {
-        let notice = Notice::VaultRequest { server_id: server_id.clone(), request_id: request_id.clone(), origin, label };
+    /// Pedido do cofre: título fixo, e abre a lista, onde o cartão está.
+    pub fn vault_request(session: &str, request_id: String, origin: String, label: String) -> Self {
+        let notice = Notice::VaultRequest { origin, label };
         Self { session: session.to_owned(), body: Box::new(move |l| notice.body(l)), title: Some(Box::new(|l| msg(l, "cofre").to_owned())),
-            tag: None, url: Some("/".to_owned()), opens: Some(Opens::Vault { server_id, request_id }) }
+            list: true, opens: Some(Opens::Vault { request_id }) }
     }
 
-    /// Rascunho de WhatsApp: frase fixa, sem conversa, número nem texto (passa por Expo e Web Push); `url` `/`, onde o
-    /// cartão está.
-    pub fn whatsapp_draft(session: &str, server_id: String, draft_id: String) -> Self {
+    /// Rascunho de WhatsApp: frase fixa, sem conversa, número nem texto (passa pelo Expo); abre a lista, onde o cartão está.
+    pub fn whatsapp_draft(session: &str, draft_id: String) -> Self {
         Self { session: session.to_owned(), body: Box::new(|l| msg(l, "whatsapp_draft").to_owned()),
-            title: Some(Box::new(|l| msg(l, "whatsapp").to_owned())), tag: None, url: Some("/".to_owned()),
-            opens: Some(Opens::WhatsAppDraft { server_id, draft_id }) }
+            title: Some(Box::new(|l| msg(l, "whatsapp").to_owned())), list: true, opens: Some(Opens::WhatsAppDraft { draft_id }) }
     }
 
-    /// Mensagem do Assistente: sem sessão; a `tag` fixa faz o aviso novo trocar o anterior no service worker.
-    pub fn assistant(server_id: String, message_id: String, text: String) -> Self {
+    /// Mensagem do Assistente: sem sessão.
+    pub fn assistant(message_id: String, text: String) -> Self {
         let notice = Notice::Assistant(text);
         Self { session: ASSISTANT_SESSION.to_owned(), body: Box::new(move |l| notice.body(l)),
-            title: Some(Box::new(|l| msg(l, "assistente").to_owned())), tag: Some(ASSISTANT_TAG), url: Some("/".to_owned()),
-            opens: Some(Opens::Assistant { server_id, message_id }) }
+            title: Some(Box::new(|l| msg(l, "assistente").to_owned())), list: true, opens: Some(Opens::Assistant { message_id }) }
     }
 
     /// Fim da rodada da bancada, sem sessão; o app abre a página da bancada pelo `bench_run_id`.
-    pub fn bench(server_id: String, end: hangar_bench::Finished) -> Self {
+    pub fn bench(end: hangar_bench::Finished) -> Self {
         let run_id = end.run_id.clone();
         Self { session: BENCH_SESSION.to_owned(), body: Box::new(move |l| clip(&bench_body(l, &end))), title: Some(Box::new(|l| msg(l, "bancada").to_owned())),
-            tag: Some(BENCH_TAG), url: Some("/".to_owned()), opens: Some(Opens::Bench { server_id, run_id }) }
+            list: true, opens: Some(Opens::Bench { run_id }) }
     }
 
     /// Fim do modo noite, sem sessão e sem conteúdo: o app abre o relatório pelo id.
-    pub fn night(server_id: String, report_id: String) -> Self {
+    pub fn night(report_id: String) -> Self {
         Self { session: NIGHT_SESSION.to_owned(), body: Box::new(|l| msg(l, "noite_acabou").to_owned()), title: Some(Box::new(|l| msg(l, "noite").to_owned())),
-            tag: Some(NIGHT_TAG), url: Some("/".to_owned()), opens: Some(Opens::Night { server_id, report_id }) }
+            list: true, opens: Some(Opens::Night { report_id }) }
     }
 
     /// Várias sessões no mesmo ciclo: "N sessões aguardando: a, b", abre a lista.
@@ -380,8 +358,7 @@ impl Outgoing {
             session: joined,
             body: Box::new(move |l| format!("{}: {j2}", msg(l, "sessoes").replace("{n}", &n2))),
             title: Some(Box::new(move |l| msg(l, "sessoes").replace("{n}", &n))),
-            tag: Some(COALESCE_TAG),
-            url: Some("/".to_owned()),
+            list: true,
             opens: None,
         }
     }
@@ -390,46 +367,6 @@ impl Outgoing {
         self.title
             .as_ref()
             .map_or_else(|| self.session.clone(), |t| t(locale))
-    }
-
-    /// O JSON que o service worker lê.
-    pub fn payload(&self, entry: &Value) -> Result<Value, &'static str> {
-        use crate::orchestration::{codec::python_string, truthy};
-        let object = entry.as_object().ok_or("push_subscription_invalid")?;
-        let locale_value = object.get("locale").filter(|value| truthy(value));
-        if locale_value.is_some_and(|value| value.is_array() || value.is_object()) {
-            return Err("push_subscription_invalid");
-        }
-        let label = object
-            .get("label")
-            .filter(|value| truthy(value))
-            .map(python_string)
-            .unwrap_or_else(|| "claude".into());
-        let locale = locale_value.and_then(Value::as_str).unwrap_or("pt");
-        let url = self.url.clone().unwrap_or_else(|| {
-            format!(
-                "/?server={}&session={}",
-                object
-                    .get("serverId")
-                    .map(python_string)
-                    .unwrap_or_default(),
-                self.session
-            )
-        });
-        let mut p = json!({"title": format!("{label} · {}", self.title_suffix(locale)), "body": (self.body)(locale), "session": self.session, "url": url});
-        if let Some(tag) = self.tag {
-            p["tag"] = json!(tag);
-        }
-        if let Some(opens) = &self.opens {
-            // O id que o cliente conhece para esta máquina é o da inscrição.
-            let server = entry["serverId"].as_str().filter(|s| !s.is_empty()).unwrap_or(opens.server_id());
-            if let Opens::Vault { request_id, .. } = opens {
-                p["url"] = json!(format!("/?server={server}&vault_request={request_id}"));
-            }
-            p["server_id"] = json!(server);
-            p[opens.data_key()] = json!(opens.id());
-        }
-        Ok(p)
     }
 }
 
@@ -468,30 +405,18 @@ impl Gate {
 
 pub struct Sender {
     st: Arc<crate::routes::AppState>,
-    env: BTreeMap<String, String>,
     dir: PathBuf,
     pending: Mutex<Option<BTreeMap<String, Option<String>>>>,
 }
 
 impl Sender {
     pub fn from_state(st: Arc<crate::routes::AppState>) -> Result<Arc<Self>, &'static str> {
-        let config = super::config::Frozen::from_state(&st)?;
+        let dir = super::config::storage_dir(&st)?;
         Ok(Arc::new(Self {
             st,
-            env: config.env,
-            dir: config.dir,
+            dir,
             pending: Mutex::new(None),
         }))
-    }
-    #[cfg(test)]
-    pub fn new(st: Arc<crate::routes::AppState>, env: BTreeMap<String, String>) -> Arc<Self> {
-        let config = super::config::Frozen::from_state(&st).expect("configuração isolada de prova");
-        Arc::new(Self {
-            st,
-            env,
-            dir: config.dir,
-            pending: Mutex::new(None),
-        })
     }
     fn dir(&self) -> PathBuf {
         self.dir.clone()
@@ -590,15 +515,15 @@ impl Sender {
     }
 
     /// Pedido do cofre esperando o dono.
-    pub fn vault_request(self: &Arc<Self>, session: &str, server_id: String, request_id: String, origin: String, label: String) {
+    pub fn vault_request(self: &Arc<Self>, session: &str, request_id: String, origin: String, label: String) {
         self.st.scheduled_tasks.reveal_if_tracked(&self.st, session);
-        self.urgent(Outgoing::vault_request(session, server_id, request_id, origin, label), AtNight::Card, "preferências incompatíveis; aviso do cofre segurado");
+        self.urgent(Outgoing::vault_request(session, request_id, origin, label), AtNight::Card, "preferências incompatíveis; aviso do cofre segurado");
     }
 
     /// Rascunho de WhatsApp esperando o dono.
-    pub fn whatsapp_draft(self: &Arc<Self>, session: &str, server_id: String, draft_id: String) {
+    pub fn whatsapp_draft(self: &Arc<Self>, session: &str, draft_id: String) {
         self.st.scheduled_tasks.reveal_if_tracked(&self.st, session);
-        self.urgent(Outgoing::whatsapp_draft(session, server_id, draft_id), AtNight::Card, "preferências incompatíveis; aviso do rascunho de WhatsApp segurado");
+        self.urgent(Outgoing::whatsapp_draft(session, draft_id), AtNight::Card, "preferências incompatíveis; aviso do rascunho de WhatsApp segurado");
     }
 
     /// Tarefa agendada oculta que precisou falar com o dono: respeita o horário de silêncio e abre a conversa no app.
@@ -607,19 +532,19 @@ impl Sender {
     }
 
     /// Mensagem do Assistente ao fim da rodada.
-    pub fn assistant(self: &Arc<Self>, server_id: &str, message_id: &str, text: &str) {
-        let out = Outgoing::assistant(server_id.to_owned(), message_id.to_owned(), text.to_owned());
+    pub fn assistant(self: &Arc<Self>, message_id: &str, text: &str) {
+        let out = Outgoing::assistant(message_id.to_owned(), text.to_owned());
         self.urgent(out, AtNight::Machine, "preferências incompatíveis; aviso do Assistente segurado");
     }
 
     /// Fim da rodada da bancada.
-    pub fn bench(self: &Arc<Self>, server_id: &str, end: hangar_bench::Finished) {
-        self.urgent(Outgoing::bench(server_id.to_owned(), end), AtNight::Machine, "preferências incompatíveis; aviso da bancada segurado");
+    pub fn bench(self: &Arc<Self>, end: hangar_bench::Finished) {
+        self.urgent(Outgoing::bench(end), AtNight::Machine, "preferências incompatíveis; aviso da bancada segurado");
     }
 
     /// Fim do modo noite.
-    pub fn night(self: &Arc<Self>, server_id: &str, report_id: &str) {
-        self.urgent(Outgoing::night(server_id.to_owned(), report_id.to_owned()), AtNight::Passes, "preferências incompatíveis; aviso do modo noite segurado");
+    pub fn night(self: &Arc<Self>, report_id: &str) {
+        self.urgent(Outgoing::night(report_id.to_owned()), AtNight::Passes, "preferências incompatíveis; aviso do modo noite segurado");
     }
 
     /// O horário de silêncio vale agora. Preferência ilegível fica para o envio, que a relata.
@@ -709,8 +634,6 @@ impl Sender {
         self.broadcast(out).await;
     }
 
-    /// Expo primeiro e por conta própria (não depende do VAPID); depois cada inscrição do Web Push,
-    /// podando as mortas.
     pub async fn broadcast(&self, out: Outgoing) {
         let pick = |f: &dyn Fn(&str) -> String| (f("pt"), f("en"));
         crate::push_expo::send(
@@ -718,122 +641,9 @@ impl Sender {
             &out.session,
             pick(&|l| out.title_suffix(l)),
             pick(&*out.body),
-            out.url.as_deref() == Some("/"),
+            out.list,
             out.opens.clone(),
         );
-        let Some(vapid) = webpush::vapid(&self.env) else {
-            // Sem chave o Web Push está desligado; chave pública presente e par inválido é falha.
-            if !webpush::public_key(&self.env).is_empty() {
-                self.st.diag.report(
-                    "rust.push_web_failed",
-                    "push",
-                    "push_vapid_invalid",
-                    "chave VAPID inválida; Web Push não saiu",
-                );
-            }
-            return;
-        };
-        let delivery = store::delivery_lock().await;
-        let dir = self.dir();
-        let read_dir = dir.clone();
-        let subs = match tokio::task::spawn_blocking(move || store::subs(&read_dir))
-            .await
-            .unwrap_or(Err("push_store_unreadable"))
-        {
-            Ok(subs) => subs,
-            Err(code) => {
-                self.st.diag.report(
-                    "rust.push_web_failed",
-                    "push",
-                    code,
-                    "inscrições ilegíveis; Web Push não saiu",
-                );
-                return;
-            }
-        };
-        if subs.is_empty() {
-            return;
-        }
-        static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-        let Some(client) = CLIENT.get_or_init(|| {
-            crate::http_client()
-                .timeout(Duration::from_secs(10))
-                .build()
-                .ok()
-        }) else {
-            crate::orchestration::codec::discard(Value::Array(subs));
-            self.st.diag.report(
-                "rust.push_web_failed",
-                "push",
-                "push_client_invalid",
-                "cliente Web Push indisponível; inscrições preservadas",
-            );
-            return;
-        };
-        let mut dead = Vec::new();
-        let mut invalid = None;
-        for entry in &subs {
-            let value = match out.payload(entry) {
-                Ok(value) => value,
-                Err(code) => {
-                    invalid = Some(code);
-                    break;
-                }
-            };
-            let payload = crate::orchestration::codec::dumps_utf8(&value);
-            crate::orchestration::codec::discard(value);
-            let payload = match payload {
-                Ok(payload) => payload,
-                Err(_) => {
-                    self.st.diag.report(
-                        "rust.push_web_failed",
-                        "push",
-                        "push_encoding_invalid",
-                        "aviso incompatível com UTF-8; inscrição preservada",
-                    );
-                    continue;
-                }
-            };
-            match webpush::send(client, &vapid, &entry["subscription"], payload.as_bytes()).await {
-                webpush::Sent::Ok => {}
-                webpush::Sent::Gone => dead.extend(
-                    entry["subscription"]["endpoint"]
-                        .as_str()
-                        .map(str::to_owned),
-                ),
-                webpush::Sent::Failed(code) => self.st.diag.report(
-                    "rust.push_web_failed",
-                    "push",
-                    code,
-                    "aviso Web Push não saiu; a inscrição fica",
-                ),
-            }
-        }
-        crate::orchestration::codec::discard(Value::Array(subs));
-        if let Some(code) = invalid {
-            self.st.diag.report(
-                "rust.push_web_failed",
-                "push",
-                code,
-                "inscrição incompatível; poda não aplicada",
-            );
-            return;
-        }
-
-        if !dead.is_empty() {
-            let dir2 = dir.clone();
-            if !matches!(
-                tokio::task::spawn_blocking(move || store::prune_locked(&delivery, &dir2, &dead)).await,
-                Ok(Ok(()))
-            ) {
-                self.st.diag.report(
-                    "rust.push_web_failed",
-                    "push",
-                    "push_store_unwritable",
-                    "inscrição morta não saiu do arquivo",
-                );
-            }
-        }
     }
 }
 

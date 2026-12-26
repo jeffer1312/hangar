@@ -135,19 +135,6 @@ export function sendsDirect(s: ShortcutSendText): boolean {
   return s.send_direct !== false;
 }
 
-// `boolean`, não type guard: com guard, o `if (runsInHangar(s)) return;` estreita `s` pra `never`
-// no resto da função.
-export function runsInHangar(s: ShortcutSendText | ShortcutShell): boolean {
-  return s.type === 'shell' && s.runs_in === 'hangar';
-}
-
-/** Identidade da cópia No Hangar: global = `global:<id>`; do projeto = `project:<chave do repo>:<id>`
- * (o mesmo id em repositórios diferentes não pode dividir uma cópia). */
-export function hangarKeyOf(scope: ShortcutScope, id: string, projectKey?: string): string {
-  return scope === 'project' ? `project:${projectKey ?? ''}:${id}` : `global:${id}`;
-}
-export function hangarHome(s: ShortcutShell): boolean { return s.hangar_home !== false; }
-export function answersInApp(s: ShortcutShell): boolean { return s.answer_in_app !== false; }
 
 /** Credencial que a importação deixou em branco (`⟦SEGREDO:<nome>⟧` no comando ou texto): o
  * atalho fica salvo mas não roda até alguém preencher. Devolve o nome, ou null. */

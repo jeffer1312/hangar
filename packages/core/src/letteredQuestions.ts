@@ -78,10 +78,6 @@ function continuesOption(letters: readonly string[], markdown: string, from: num
   return next === null || (last !== undefined && next.charCodeAt(0) === last.charCodeAt(0) + 1);
 }
 
-export function parseLettered(markdown: string): LetteredQuestion[] {
-  return letteredCuts(markdown).map(([, question]) => question);
-}
-
 /**
  * Cada pergunta com o fim do trecho dela na fonte: depois da última opção e das linhas que a continuam, até a
  * linha em branco ou a próxima pergunta. A conversa põe as letras ali, logo abaixo da pergunta.

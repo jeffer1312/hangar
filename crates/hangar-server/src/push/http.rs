@@ -15,7 +15,6 @@ use crate::http_cors::{internal_error, json_guarded};
 use std::{net::SocketAddr, sync::Arc};
 const ROUTES: &[(&str, &str)] = &[
     ("/api/push/vapid", "GET"),
-    ("/api/push/subscribe", "POST"),
     ("/api/push/settings", "GET"),
     ("/api/push/mute", "POST"),
     ("/api/push/quiet-hours", "POST"),
@@ -64,7 +63,6 @@ async fn admit(st: &Arc<AppState>, peer: SocketAddr, mut req: Request) -> Respon
         return response;
     }
     let schema = match path.as_str() {
-        "/api/push/subscribe" => Some("PushSubscribeBody"),
         "/api/push/mute" => Some("PushMuteBody"),
         "/api/push/quiet-hours" => Some("PushQuietHoursBody"),
         _ => None,
@@ -90,8 +88,12 @@ async fn admit(st: &Arc<AppState>, peer: SocketAddr, mut req: Request) -> Respon
     if let Err(response) = crate::routes::owner_gate(st, peer, &req).await {
         return response;
     }
-    let config = match super::config::Frozen::from_state(st) {
-        Ok(config) => config,
+    // Tela web antiga guardada no navegador ainda pergunta: chave vazia é "push desligado" para ela.
+    if path == "/api/push/vapid" {
+        return json_guarded(StatusCode::OK, json!({"key":""}));
+    }
+    let dir = match super::config::storage_dir(st) {
+        Ok(dir) => dir,
         Err(code) => {
             return json_guarded(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -99,10 +101,6 @@ async fn admit(st: &Arc<AppState>, peer: SocketAddr, mut req: Request) -> Respon
             );
         }
     };
-    let dir = config.dir;
-    if path == "/api/push/vapid" {
-        return json_guarded(StatusCode::OK, json!({"key":config.env["CP_VAPID_PUBLIC"]}));
-    }
     if path == "/api/push/settings" {
         return match tokio::task::spawn_blocking(move || store::settings(&dir)).await {
             Ok(Ok(value)) => json_guarded(StatusCode::OK, value),
@@ -135,25 +133,10 @@ async fn admit(st: &Arc<AppState>, peer: SocketAddr, mut req: Request) -> Respon
         Ok(value) => value,
         Err(failure) => return json_guarded(StatusCode::from_u16(failure.status).unwrap(), failure.body),
     };
-    if path == "/api/push/subscribe"
-        && let Err(detail) = store::validate_subscription(&normalized["subscription"])
-    {
-        codec::discard(normalized);
-        return json_guarded(StatusCode::BAD_REQUEST, json!({"detail":detail}));
-    }
     let operation = path.clone();
-    // A espera da trava não pode ocupar o pool usado pelo envio para ler e podar.
-    let guard = store::delivery_lock().await;
+    let guard = store::write_lock().await;
     let result = tokio::task::spawn_blocking(move || {
         let result = match operation.as_str() {
-            "/api/push/subscribe" => store::add_locked(
-                &guard,
-                &dir,
-                codec::clone_value(&normalized["subscription"]),
-                normalized["label"].as_str().unwrap(),
-                normalized["serverId"].as_str().unwrap(),
-                normalized["locale"].as_str().unwrap_or("en"),
-            ),
             "/api/push/mute" => store::set_muted_locked(
                 &guard,
                 &dir,
@@ -186,14 +169,6 @@ async fn admit(st: &Arc<AppState>, peer: SocketAddr, mut req: Request) -> Respon
                 json!({"detail":{"code":"push_settings_invalid"}}),
             )
         }
-        Err("push_store_encoding") if path == "/api/push/subscribe" => json_guarded(
-            StatusCode::BAD_REQUEST,
-            json!({"detail":"push_encoding_invalid"}),
-        ),
-        Err("subscription sem endpoint") => json_guarded(
-            StatusCode::BAD_REQUEST,
-            json!({"detail":"subscription sem endpoint"}),
-        ),
         Err("horario invalido (use HH:MM)") => json_guarded(
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({"detail":"horario invalido (use HH:MM)"}),
@@ -233,29 +208,6 @@ mod tests {
             (r.status().as_u16(), r.json::<Value>().await.unwrap())
         };
 
-        let sub = json!({"subscription": {"endpoint": "https://push.example/e1", "keys": {"p256dh": "x", "auth": "y"}}, "label": "Casa", "serverId": "s1"});
-        assert_eq!(
-            answer(post("/api/push/subscribe", sub).await.unwrap()).await,
-            (200, json!({"ok": true}))
-        );
-        let saved: Value =
-            serde_json::from_slice(&std::fs::read(claude.join(".hangar-push/subs.json")).unwrap())
-                .unwrap();
-        assert_eq!(
-            saved,
-            json!([{"subscription": {"endpoint": "https://push.example/e1", "keys": {"p256dh": "x", "auth": "y"}},
-            "label": "Casa", "serverId": "s1", "locale": "en"}])
-        );
-        let (status, _) = answer(
-            post(
-                "/api/push/subscribe",
-                json!({"subscription": {}, "label": "Casa", "serverId": "s1"}),
-            )
-            .await
-            .unwrap(),
-        )
-        .await;
-        assert_eq!(status, 400);
         let (status, _) = answer(
             post(
                 "/api/push/mute",
@@ -322,7 +274,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(vapid.status().as_u16(), 200);
-        assert!(vapid.json::<Value>().await.unwrap()["key"].is_string());
+        assert_eq!(vapid.json::<Value>().await.unwrap(), json!({"key": ""}));
+        assert_eq!(post("/api/push/subscribe", json!({})).await.unwrap().status().as_u16(), 404);
         server.abort();
     }
 }

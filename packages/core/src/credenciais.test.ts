@@ -12,9 +12,9 @@ import { getCredentialsForServer, listarCredenciais, getCodexAccountsForServer, 
   prepareCodexAccountForServer, getCodexPreparationForServer, startCodexAccountLoginForServer,
   getCodexAccountLoginForServer, cancelCodexAccountLoginForServer, deleteCodexAccountForServer,
   consumeCodexRateLimitResetForServer,
-  createSessionForServer, createSession,
+  createSessionForServer,
   modelOptionsForServer, modelOptions, getArchiveHistory, getArchivePorCwd, resumeArchivedConversation,
-  passarBastao, errorDetail, mergedTranscripts, accountDeletedNotice,
+  errorDetail, mergedTranscripts, accountDeletedNotice,
   setEngineModel, setServiceTier, setModelEffort, setModoExecucao, recarregarSessao, setSessionEngineAccount,
   setSessionAccount, setPermissionMode } from './api';
 import * as m from './paraglide/messages';
@@ -73,16 +73,14 @@ describe('autenticação explícita', () => {
 });
 
 describe('contas e servidor explícito', () => {
-  it.each(['active', 'server', 'baton'])('mostra avisos sem perder a sessão criada (%s)', async (source) => {
+  it('mostra avisos sem perder a sessão criada', async () => {
     const warnings = ['preferencia-nao-salva'];
     const notify = vi.fn();
     configureApi({ getBaseUrl: () => 'https://a.test', getToken: () => 'token-a',
       onUnauthorized: unauthorized, onSessionWarnings: notify, origin: null,
       createEventSource: () => { throw new Error('unused'); } });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ name: 'created', avisos: warnings }));
-    const result = source === 'active' ? await createSession('created')
-      : source === 'server' ? await createSessionForServer(server, { name: 'created', provider: 'codex' })
-        : await passarBastao('origin', { name: 'created' }, server);
+    const result = await createSessionForServer(server, { name: 'created', provider: 'codex' });
     expect(result.name).toBe('created');
     expect(notify).toHaveBeenCalledWith(warnings);
   });
@@ -113,7 +111,7 @@ describe('contas e servidor explícito', () => {
       onUnauthorized: unauthorized, onSessionWarnings: () => { throw new Error('display failed'); }, origin: null,
       createEventSource: () => { throw new Error('unused'); } });
     const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ name: 'created', avisos: ['preferencia-nao-salva'] }));
-    await expect(createSession('created')).resolves.toMatchObject({ name: 'created' });
+    await expect(createSessionForServer(server, { name: 'created', provider: 'codex' })).resolves.toMatchObject({ name: 'created' });
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalled();
   });
@@ -231,34 +229,28 @@ describe('contas e servidor explícito', () => {
     expect(unauthorized).toHaveBeenCalledOnce();
   });
 
-  it('criação posicional e explícita compartilham corpo e preservam o legado', async () => {
+  it('a conta do Codex só vai na criação de sessão Codex', async () => {
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
-    await createSession('chat', '/repo', null, 'codex', null, 'model', 'low', null, null, 'work');
-    const body = JSON.parse(fetcher.mock.calls[0][1]?.body as string);
-    expect(body.codex_account).toBe('work');
-    await createSessionForServer(server, body);
-    expect(fetcher.mock.calls[1][1]?.body).toBe(fetcher.mock.calls[0][1]?.body);
+    await createSessionForServer(server, { name: 'chat', provider: 'codex', codex_account: 'work' });
+    expect(JSON.parse(fetcher.mock.calls[0][1]?.body as string).codex_account).toBe('work');
     await createSessionForServer(server, { name: 'claude', provider: 'claude', codex_account: 'work' });
-    expect(JSON.parse(fetcher.mock.calls[2][1]?.body as string)).not.toHaveProperty('codex_account');
-    await createSession('old');
-    expect(JSON.parse(fetcher.mock.calls[3][1]?.body as string)).toEqual({ name: 'old', config_dir: null, engine: null, model: null, effort: null, remember_provider: true });
+    expect(JSON.parse(fetcher.mock.calls[1][1]?.body as string)).not.toHaveProperty('codex_account');
   });
 
-  it('catálogo, Arquivo e bastão carregam a conta', async () => {
+  it('catálogo e Arquivo carregam a conta', async () => {
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([]));
     await modelOptionsForServer(server, 'codex', null, null, 'work');
     await getArchivePorCwd('/repo a', null, 'codex', 'work', server);
     await getArchiveHistory('project /', 'sid /', 5, null, 'codex', 'work', server);
     await resumeArchivedConversation('project /', 'sid /', null, null, 'codex', 'work', server);
-    await passarBastao('old', { name: 'new', provider: 'codex', codex_account: 'work' });
     expect(fetcher.mock.calls[0][0]).toBe('https://b.test/api/model-options?provider=codex&codex_account=work');
     expect(fetcher.mock.calls[1][0]).toBe('https://b.test/api/archive-por-cwd?cwd=%2Frepo+a&provider=codex&codex_account=work');
     expect(fetcher.mock.calls[2][0]).toBe('https://b.test/api/archive/project%20%2F/sid%20%2F/history?tail=5&provider=codex&codex_account=work');
-    for (const i of [3, 4]) expect(JSON.parse(fetcher.mock.calls[i][1]?.body as string).codex_account).toBe('work');
+    expect(JSON.parse(fetcher.mock.calls[3][1]?.body as string).codex_account).toBe('work');
     await modelOptions('claude');
     await getArchiveHistory('p', 's');
-    expect(fetcher.mock.calls[5][0]).toBe('https://a.test/api/model-options?provider=claude');
-    expect(fetcher.mock.calls[6][0]).toBe('https://a.test/api/archive/p/s/history');
+    expect(fetcher.mock.calls[4][0]).toBe('https://a.test/api/model-options?provider=claude');
+    expect(fetcher.mock.calls[5][0]).toBe('https://a.test/api/archive/p/s/history');
   });
 
   it('traduz erros do corpo, detail e avisos sem vazar código desconhecido', async () => {

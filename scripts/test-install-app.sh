@@ -161,7 +161,6 @@ expect_no "feliz: ask_extra responde não (persistência)" "$S/log/scripts" 'tmu
 expect_no "feliz: --sem-nativo não roda o install-native" "$S/log/scripts" 'install-native'
 expect_no "feliz: --tailscale=nao não cria etapa" "$S/out" '^##HANGAR-PASSO## tailscale'
 expect_no "feliz: nenhum Python nem uv" "$S/log/calls" '^(python3|uv) '
-expect_line "feliz: push pelo hangar-server, com a raiz do checkout" "$S/log/server" "^vapid-setup --root $R$"
 before "$S/log/scripts" 'install-server-binaries' 'install-hangar-send' && pass "feliz: binários antes do resto" || flunk "feliz: binários antes do resto" "$S/log/scripts"
 expect_line "feliz: passos marcados pela raiz do checkout" "$S/log/server" "^install-package --mark-steps --root $R$"
 expect_line "feliz: fumaça pelo hangar-server" "$S/log/server" '^install-token$'
@@ -251,23 +250,13 @@ expect_line "fumaça-falha: etapa final falhou" "$S/out" '^##HANGAR-PASSO## fina
 if before "$S/out" '^##HANGAR-ERRO## inesperado$' '^##HANGAR-FALHA## o hangar-server não executa'; then pass "fumaça-falha: fail sem código sai inesperado, antes da FALHA"; else flunk "fumaça-falha: fail sem código sai inesperado, antes da FALHA" "$S/out"; fi
 expect_eq "fumaça-falha: FIM falhou é a última linha" "$(last_line "$S/out")" '##HANGAR-FIM## falhou'
 
-# --- Caso: chaves do push não geradas: pendência com o comando, sem parar a instalação ---
-new_sandbox vapid-falha
-: > "$S/server-fails-vapid-setup"
-run_install "$S/out" "${APP_ARGS[@]}"; rc=$?
-expect_line "vapid-falha: pendência push com o comando" "$S/out" "^##HANGAR-PENDENCIA## push .*vapid-setup --root"
-expect_line "vapid-falha: a instalação chega à fumaça" "$S/log/server" '^install-token$'
-expect_eq "vapid-falha: FIM pendente" "$(last_line "$S/out")" '##HANGAR-FIM## pendente'
-
 # --- Caso: binário anterior ao código no --update do checkout: aviso com o motivo, não falha ---
 new_sandbox binario-antigo
 run_install "$S/out" "${APP_ARGS[@]}"
-: > "$S/server-old-vapid-setup"; : > "$S/server-old-install-token"
+: > "$S/server-old-install-token"
 run_install "$S/out2" "${APP_ARGS[@]}" --update; rc=$?
 expect_eq "binário-antigo: --update sai 0" "$rc" 0
-expect_line "binário-antigo: o aviso diz o motivo" "$S/out2" "anterior a este código \\(não tem 'vapid-setup'\\)"
 expect_line "binário-antigo: a fumaça avisa" "$S/out2" "anterior a este código \\(não tem 'install-token'\\)"
-expect_no "binário-antigo: sem pendência do push" "$S/out2" '^##HANGAR-PENDENCIA## push'
 expect_no "binário-antigo: sem FIM falhou" "$S/out2" '^##HANGAR-FIM## falhou'
 # Na instalação nova o binário veio com o código: a falta é erro.
 new_sandbox binario-antigo-novo

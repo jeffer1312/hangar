@@ -1,5 +1,5 @@
-//! R8: `GET /api/archive/{project}/{session_id}/history` e `.../transcript-image/{uuid}/{idx}` no Rust,
-//! comparados com a captura do Python (`tests/fixtures/search/contract/archive/`) sobre o HOME real de
+//! R8: `GET /api/archive/{project}/{session_id}/history` no Rust,
+//! comparado com a captura do Python (`tests/fixtures/search/contract/archive/`) sobre o HOME real de
 //! `tests/fixtures/search/home/`.
 use hangar_server::routes::router;
 use serde_json::{Value, json};
@@ -9,7 +9,6 @@ const OWNER: &str = "dono-de-teste";
 const SECRET: &str = "interno-de-teste";
 const NORMAL: (&str, &str) = ("-home-jefferson-Projetos-hangar-computer-control-9c0b634f-t1", "0cc60e6c-eafc-4915-9936-f0c7b81191d9");
 const LONG: (&str, &str) = ("-home-jefferson", "42a7c450-7f7e-4fd7-84ed-ee699d11098d");
-const IMAGE_UUID: &str = "e73695a8-1a12-41dd-a965-b6f7bb44f09d";
 const CODEX_A: &str = "01a05511-e980-71b3-93a9-befda5704b20";
 const CODEX_B: &str = "01a0d000-f6ac-74e3-b19b-98d42af1a712";
 
@@ -95,7 +94,7 @@ async fn assert_case(h: &Harness, case: &str, path: &str) {
     assert_eq!(without_account_msg(body), without_account_msg(want["body"].clone()), "{case} {path}");
 }
 
-/// ARQ-01: sem token o Rust recusa com 401; com `?token=` atende as duas rotas.
+/// ARQ-01: sem token o Rust recusa com 401; com `?token=` atende.
 #[tokio::test]
 async fn arq01_owner_only_and_query_token_is_accepted() {
     let h = Harness::new().await;
@@ -105,9 +104,6 @@ async fn arq01_owner_only_and_query_token_is_accepted() {
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["detail"]["code"], "erro_nao_autorizado");
     let response = h.client.get(h.url(&format!("{path}?token={OWNER}"))).send().await.unwrap();
-    assert_eq!(response.status(), 200);
-    let image = format!("/api/archive/{}/{}/transcript-image/{IMAGE_UUID}/0?token={OWNER}", LONG.0, LONG.1);
-    let response = h.client.get(h.url(&image)).send().await.unwrap();
     assert_eq!(response.status(), 200);
 }
 
@@ -205,51 +201,6 @@ async fn arq54_tail_drops_repeated_held_entries() {
     let (status, body) = h.get(&history("-tmp-cx-probe-work", "f8f12de6-7941-4bd0-8f0c-02bc0b4b7f53", "?tail=5")).await;
     assert_eq!(status, 200);
     assert_eq!(body, capture("history.json")["held"]["body"]);
-}
-
-fn image(project: &str, sid: &str, uuid: &str, idx: &str, query: &str) -> String {
-    format!("/api/archive/{project}/{sid}/transcript-image/{uuid}/{idx}{query}")
-}
-
-async fn assert_image(h: &Harness, case: &str, path: &str) {
-    let want = &capture("image.json")[case];
-    let response = h.client.get(h.url(path)).bearer_auth(OWNER).send().await.unwrap();
-    assert_eq!(response.status().as_u16(), want["status"].as_u64().unwrap() as u16, "{case}");
-    if want["status"] == 200 {
-        let headers = response.headers().clone();
-        let raw = response.bytes().await.unwrap();
-        let sha: String = ring::digest::digest(&ring::digest::SHA256, &raw).as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        let got = json!({"sha256": sha, "len": raw.len(), "media_type": headers["content-type"].to_str().unwrap(),
-            "cache_control": headers["cache-control"].to_str().unwrap()});
-        assert_eq!(got, want["body"], "{case}");
-    } else {
-        let body: Value = response.json().await.unwrap();
-        assert_eq!(body, want["body"], "{case}");
-    }
-}
-
-/// ARQ-46: bytes, tipo e cache imutável; 404 de conversa e de imagem; 422 para `idx` que não é inteiro.
-#[tokio::test]
-async fn arq46_image_bytes_and_errors() {
-    let h = Harness::new().await;
-    let a_dir = h.dir(".claude-b");
-    for (case, path) in [
-        ("ok_idx0", image(LONG.0, LONG.1, IMAGE_UUID, "0", "")),
-        ("idx1", image(LONG.0, LONG.1, IMAGE_UUID, "1", "")),
-        ("idx_neg", image(LONG.0, LONG.1, IMAGE_UUID, "-1", "")),
-        ("uuid_missing", image(LONG.0, LONG.1, "nao-existe", "0", "")),
-        ("uuid_no_image", image(NORMAL.0, NORMAL.1, "dd7ece7e-9d51-4d61-9243-44cc7fbc8840", "0", "")),
-        ("bad_project", image("..x", LONG.1, IMAGE_UUID, "0", "")),
-        ("missing", image(LONG.0, "00000000-0000-4000-8000-000000000000", IMAGE_UUID, "0", "")),
-        ("config_b", image(LONG.0, LONG.1, IMAGE_UUID, "0", &format!("?config_dir={a_dir}"))),
-        ("bad_config", image(LONG.0, LONG.1, IMAGE_UUID, "0", "?config_dir=/nao/conta")),
-        ("codex_no_image", image("x", CODEX_A, "nao", "0", "?provider=codex")),
-    ] {
-        assert_image(&h, case, &path).await;
-    }
-    let (status, body) = h.get(&image(LONG.0, LONG.1, IMAGE_UUID, "a", "")).await;
-    assert_eq!(status, 422);
-    assert_eq!(body["detail"][0]["loc"], json!(["path", "idx"]));
 }
 
 // A transferência Claude→Codex não tem caso real: o caso é o `joined` de
@@ -376,62 +327,6 @@ async fn prv21_invalid_transfer_history_is_409() {
     assert_case(&h, &format!("codex|{CODEX_B}"), &history("x", CODEX_B, "?provider=codex")).await;
 }
 
-/// ARQ-45 (`historical_image`): no rollout transferido a imagem vem da origem congelada pelo id da
-/// transferência; outro id não procura no rollout.
-#[tokio::test]
-async fn arq45_transferred_rollout_image_comes_from_the_frozen_source() {
-    let h = Harness::new().await;
-    let j = joined(&h);
-    let id = format!("transfer:{TRANSFER}:claude:{}", j.collision);
-    let response = h.client.get(h.url(&image("x", THREAD, &id, "0", "?provider=codex"))).bearer_auth(OWNER).send().await.unwrap();
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.headers()["content-type"], "image/webp");
-    assert_eq!(response.headers()["cache-control"], "max-age=31536000, immutable");
-    assert_eq!(&response.bytes().await.unwrap()[..], FROZEN_IMAGE);
-    for (uuid, idx) in [(id.as_str(), "1"), ("nao", "0")] {
-        let (status, body) = h.get(&image("x", THREAD, uuid, idx, "?provider=codex")).await;
-        assert_eq!((status, body["detail"]["code"].clone()), (404, json!("erro_imagem_nao_encontrada")), "{uuid}");
-    }
-}
-
-/// ARQ-44 (`archived_image` e os três `test_archive_image_legacy_url_*`): a imagem `transfer:` vai pelo
-/// registro e pela thread exata, na conta registrada, segue o rollout movido para `archived_sessions` da
-/// mesma conta e recusa prefixo alterado.
-#[tokio::test]
-async fn arq44_transfer_image_by_record() {
-    let h = Harness::new().await;
-    assert_image(&h, "transfer_prefix", &image(LONG.0, LONG.1, "transfer:abc:claude:x", "0", "")).await;
-    let absent = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    for uuid in [format!("transfer:{absent}:claude:u1"), format!("transfer:{absent}:codex:u1")] {
-        let (status, body) = h.get(&image("x", CODEX_A, &uuid, "0", "?provider=codex")).await;
-        assert_eq!((status, body["detail"]["code"].clone()), (404, json!("erro_imagem_nao_encontrada")), "{uuid}");
-    }
-    let j = joined(&h);
-    let id = format!("transfer:{TRANSFER}:claude:{}", j.collision);
-    let url = image("project", THREAD, &id, "0", "");
-    let response = h.client.get(h.url(&url)).bearer_auth(OWNER).send().await.unwrap();
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.headers()["content-type"], "image/webp");
-    assert_eq!(&response.bytes().await.unwrap()[..], FROZEN_IMAGE);
-    let (status, body) = h.get(&image("project", "different-thread", &id, "0", "")).await;
-    assert_eq!((status, body["detail"]["code"].clone()), (404, json!("erro_imagem_nao_encontrada")));
-    let (status, body) = h.get(&format!("{url}?codex_account=other")).await;
-    assert_eq!((status, body["detail"]["code"].clone(), body["detail"]["params"].clone()),
-        (409, json!("codex_account_archive_mismatch"), json!({"account_id": "other", "origin_account": "default"})));
-    // O movimento nativo para `archived_sessions` da mesma conta.
-    let moved = h.home.join(".codex/archived_sessions").join(j.rollout.file_name().unwrap());
-    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
-    std::fs::rename(&j.rollout, &moved).unwrap();
-    assert_eq!(h.client.get(h.url(&url)).bearer_auth(OWNER).send().await.unwrap().status(), 200);
-    rewrite_prefix(&moved);
-    let (status, body) = h.get(&url).await;
-    assert_eq!((status, body["detail"]["code"].clone()), (409, json!("session_transfer_history_invalid")));
-    // Registro ilegível é o 404 de conversa, como o `ValueError` do `load_transfer`.
-    std::fs::write(&j.record, "{}").unwrap();
-    let (status, body) = h.get(&url).await;
-    assert_eq!((status, body["detail"]["code"].clone()), (404, json!("erro_nao_encontrado")));
-}
-
 /// O status de cada falha fica como era, mas a causa real vai ao diário, uma vez por arquivo.
 #[cfg(unix)]
 #[tokio::test]
@@ -458,14 +353,8 @@ async fn archive_history_failures_keep_the_status_and_write_the_cause_once() {
     for _ in 0..2 {
         assert_eq!(h.get(&history("x", THREAD, "?provider=codex")).await.0, 409);
     }
-    // Registro ilegível: o 404 de conversa, com a causa no diário.
-    std::fs::write(&j.record, "{}").unwrap();
-    let id = format!("transfer:{TRANSFER}:claude:{}", j.collision);
-    for _ in 0..2 {
-        assert_eq!(h.get(&image("project", THREAD, &id, "0", "")).await.0, 404);
-    }
     let causes = h.reported("arquivo.transferencia_ilegivel");
-    assert_eq!(causes.len(), 2, "uma por fonte, não por pedido: {causes:?}");
+    assert_eq!(causes.len(), 1, "uma por fonte, não por pedido: {causes:?}");
     assert!(causes.iter().all(|c| c.len() > TRANSFER.len()), "{causes:?}");
 }
 
@@ -527,12 +416,11 @@ async fn prv19_same_codex_sid_in_two_accounts_needs_the_account() {
     assert_eq!(status, 200, "{body}");
 }
 
-/// O histórico e a imagem levam CORS como o resto das rotas do Rust, também no 422: com `Origin`, `*`.
+/// O histórico leva CORS como o resto das rotas do Rust, também no 422: com `Origin`, `*`.
 #[tokio::test]
-async fn history_and_image_answer_with_cors() {
+async fn history_answers_with_cors() {
     let h = Harness::new().await;
-    for (path, status) in [(history(NORMAL.0, NORMAL.1, ""), 200), (image(LONG.0, LONG.1, IMAGE_UUID, "0", ""), 200),
-        (history(NORMAL.0, NORMAL.1, "?tail=abc"), 422), (image(LONG.0, LONG.1, IMAGE_UUID, "a", ""), 422)] {
+    for (path, status) in [(history(NORMAL.0, NORMAL.1, ""), 200), (history(NORMAL.0, NORMAL.1, "?tail=abc"), 422)] {
         let response = h.client.get(h.url(&path)).bearer_auth(OWNER).header("origin", "http://app.local").send().await.unwrap();
         assert_eq!(response.status(), status, "{path}");
         assert_eq!(response.headers().get("access-control-allow-origin").map(|v| v.to_str().unwrap()), Some("*"), "{path}");
