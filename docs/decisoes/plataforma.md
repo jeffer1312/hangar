@@ -331,6 +331,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Claude é gravado só pelo Rust, sob a trava `<nome>.lock`; leitura de sidecar passa por
   `hangar_core::fs::read_replaced`, que no Windows espera a troca em andamento. Evidência em
   [plataforma.md](#o-python-fora-do-arquivo-de-estado-da-fila).
+- **Consulta por conversa a índice de transferência usa `hangar_conversation_transfer::read_index`, nunca
+  `read_replaced`.** Só o `Store` grava `native`, `thread` e `life`, sob a trava que essa leitura respeita, então
+  o índice ausente não espera; o `session` também muda ao renomear a sessão e segue com a espera.
+  [Medição](#arquivo-sem-espera-por-índice-ausente-no-windows-25122026).
 - **O lote de preparo e despacho da fila grava sem fsync.** `Prepare`, `BindDispatch` e `BeginDispatch`
   saem numa transação SQLite em `synchronous = NORMAL` antes dos bytes irem ao agente; `FULL` fica para
   `flush_slot`, o fechamento do WAL e a migração (barreira antes de apagar os arquivos legados). Risco aceito:
@@ -1683,6 +1687,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Arquivo sem espera por índice ausente no Windows (25/12/2026)
+
+O Arquivo procura, para cada conversa, o índice que diz se ela veio de uma transferência. O `read_replaced` trata
+arquivo ausente como troca em andamento e espera 50 ms no Windows: uma vez por conversa do Claude e duas por
+conversa do Codex. Medido no mesmo runner `windows-latest` (run 51814202081), 200 consultas a índice ausente levavam
+10,2 s e passaram a 3,3 ms; no Linux, 0,5 ms antes e depois. A medição é da consulta, não da rota inteira. A trava vale
+dentro do processo. Com dois servidores na mesma pasta de usuário, no Windows, a consulta feita no instante em que o outro
+troca o índice da mesma conversa pode não o achar: a conversa aparece como não transferida ou, se estiver sendo transferida
+de novo ali, sai sem o histórico anterior. Aceito, porque exige os dois mexendo na mesma conversa no mesmo instante.
 
 ## Duelo de layout é rodada às cegas e sem nota (23/12/2026)
 
