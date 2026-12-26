@@ -77,7 +77,7 @@ function Write-Good { param([string]$Msg) Write-Host "ok  $Msg" -ForegroundColor
 # Por isso os dois canos sao lidos do processo como TEXTO normal, que e o que a gente quer ler, e
 # nunca passam pelo PowerShell. $global:UltimoExit guarda o codigo pra quem precisa decidir por ele.
 # Num processo com prazo (30 s, o mesmo do Tmux-ComPrazo do install.ps1): o psmux ja travou em comando
-# simples, e um tmux que nao volta segurava a etapa 5b do instalador sem nada na tela. No estouro a
+# simples, e um tmux que nao volta segurava a etapa 4b do instalador sem nada na tela. No estouro a
 # arvore inteira e morta e o programa nao e chamado de novo nesta execucao.
 $script:nativoTravou = @{}
 function Invoke-Nativo {

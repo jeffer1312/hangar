@@ -18,7 +18,8 @@ flunk() { echo "FAIL $1"; fail=1; }
 expect_line() { if grep -Fqx -- "$3" "$2" 2>/dev/null; then pass "$1"; else flunk "$1 (sem a linha '$3')"; sed 's/^/     | /' "$2" 2>/dev/null; fi; }
 expect_no()   { if grep -Eq -- "$3" "$2" 2>/dev/null; then flunk "$1 (achou /$3/)"; else pass "$1"; fi; }
 
-# sandbox <nome> <migrada 0|1> [opções; padrão --backend-only, SEM_OPCOES=1 roda sem nenhuma]:
+# sandbox <nome> <migrada 0|1> [opções; padrão --backend-only, SEM_OPCOES=1 roda sem nenhuma];
+# FRONT_LEGADO=1 deixa a unit do serviço de tela antigo:
 # repositório falso com o script, HOME e programas falsos. PACOTE_REPO=1 faz o repositório ser um
 # pacote extraído (manifest.json, sem .git).
 sandbox() {
@@ -50,6 +51,7 @@ sandbox() {
     [ "${BOOT_DIRECT:-0}" = 1 ] && printf '{\n  "boot": "direct",\n  "version": "0.1.0.5"\n}\n' > "$H/.hangar/versions/0.1.0.5/manifest.json"
     printf 'CP_AUTH_TOKEN=novo\nCP_FRONT_PORT=5173\n' > "$H/.hangar/config/.env"
   fi
+  [ "${FRONT_LEGADO:-0}" = 1 ] && printf '[Service]\nExecStart=npm run preview\n' > "$H/.config/systemd/user/hangar-frontend.service"
   RC=0
   ( cd "$R" && env -i HOME="$H" USER=teste PATH="$B:$S/sys" bash scripts/services-setup.sh "$@" >"$S/out" 2>&1 ) || RC=$?
   [ "${ESPERA_FALHA:-0}" = 1 ] || [ "$RC" = 0 ] || { flunk "$nome: o script falhou"; sed 's/^/     | /' "$S/out"; }
@@ -69,7 +71,7 @@ expect_line "migrada: espera crescente até 10 min" "$UNIT" "RestartMaxDelaySec=
 expect_line "migrada: parada protegida" "$UNIT" "TimeoutStopSec=120"
 expect_line "migrada: o cgroup sai junto" "$UNIT" "KillMode=control-group"
 expect_line "migrada: lançador velho fica sem versão com bin/" "$H/.hangar/bin/hangar-launcher" '#!/bin/sh'
-expect_no "migrada: CP_FRONT_PORT saiu do .env novo" "$H/.hangar/config/.env" 'CP_FRONT_PORT'
+expect_line "migrada: CP_FRONT_PORT continua no .env" "$H/.hangar/config/.env" 'CP_FRONT_PORT=5173'
 expect_line "migrada: o .env velho não foi tocado" "$R/backend/.env" 'CP_AUTH_TOKEN=velho'
 
 # Decisão 7: o checkout sobe o hangar-server pela mesma escolha de binário do CLI.
@@ -78,6 +80,14 @@ expect_line "checkout-rust: no backend do checkout" "$UNIT" "WorkingDirectory=$R
 expect_line "checkout-rust: unit no hangar-server" "$UNIT" "ExecStart=\"$R/scripts/hangar-server-command\""
 # Checkout: o binário pode ser de antes do aviso ao systemd; fica simple.
 expect_line "checkout-rust: Type=simple" "$UNIT" "Type=simple"
+
+# Serviço de tela antigo: quem o tira é o servidor, depois; aqui a porta dele fica no .env.
+FRONT_LEGADO=1 sandbox front-legado 0
+[ -e "$H/.config/systemd/user/hangar-frontend.service" ] && pass "front-legado: a unit fica para o servidor tirar" || flunk "front-legado: a unit fica para o servidor tirar"
+expect_no "front-legado: serviço não parado aqui" "$S/calls" 'hangar-frontend.service'
+expect_line "front-legado: porta gravada" "$R/backend/.env" 'CP_FRONT_PORT=5173'
+expect_line "front-legado: senha intacta" "$R/backend/.env" 'CP_AUTH_TOKEN=velho'
+expect_no "checkout-rust: sem serviço antigo, sem porta" "$ROOT/checkout-rust/repo/backend/.env" 'CP_FRONT_PORT'
 
 # Decisão 1: o lançador estável é renovado com o hangar-server da versão em uso.
 VERSAO_COM_BIN=1 BOOT_DIRECT=1 sandbox renova 1
@@ -88,13 +98,10 @@ expect_line "renova: só o processo principal avisa" "$UNIT" "NotifyAccess=main"
 expect_line "renova: watchdog" "$UNIT" "WatchdogSec=60"
 expect_line "renova: subida lenta mas viva não é morta" "$UNIT" "TimeoutStartSec=300"
 
-# Instalação nova pelo pacote: sem npm, sem --backend-only, sem pergunta; o backend serve a tela.
+# Instalação nova pelo pacote: sem npm, sem --backend-only, sem pergunta.
 PACOTE_REPO=1 SEM_OPCOES=1 sandbox pacote 1 </dev/null
 expect_line "pacote: unit chama o lançador" "$UNIT" "ExecStart=\"$H/.hangar/bin/hangar-launcher\" launch backend"
-expect_no "pacote: sem unit do front" "$H/.config/systemd/user/hangar-frontend.service" '.'
-expect_no "pacote: não pede npm" "$S/out" 'npm nao encontrado|node_modules'
 [ -e "$H/.config/systemd/user/hangar-frontend.service" ] && flunk "pacote: unit do front criada" || pass "pacote: unit do front não criada"
-expect_no "pacote: sem dica do npm run dev" "$S/out" 'npm --prefix frontend'
 expect_no "pacote: sem caminho relativo do checkout" "$S/out" '\./scripts/services-setup\.sh'
 expect_line "pacote: dica pelo current" "$S/out" '  • Status:   ~/.hangar/current/scripts/services-setup.sh --status'
 

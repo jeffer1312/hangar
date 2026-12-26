@@ -157,19 +157,6 @@ class CheckRules(unittest.TestCase):
         code, output = self.check()
         self.assertEqual(code, 0, output)
 
-    def test_a_new_web_screen_is_refused_and_an_edited_one_passes(self):
-        self.refused("frontend/src/components/New.svelte", "<p>oi</p>\n" * 5, "WEB")
-        self.passes("frontend/src/components/New.svelte", "<p>tchau</p>\n")
-
-    def test_a_moved_web_screen_passes(self):
-        self.put("frontend/src/Old.svelte", "".join(f"<p>{n}</p>\n" for n in range(20)))
-        self.commit("old")
-        self.base = self.git("rev-parse", "HEAD").strip()
-        (self.repo / "frontend/src/screens").mkdir()
-        self.git("mv", "frontend/src/Old.svelte", "frontend/src/screens/Old.svelte")
-        self.commit("move")
-        self.assertEqual(self.check()[0], 0)
-
     def test_the_old_name_in_code_is_refused(self):
         self.refused("crates/hangar-core/src/lib.rs", 'const DIR: &str = ".claude-pocket";\n', "NOME_ANTIGO")
 
@@ -226,8 +213,8 @@ class CheckRules(unittest.TestCase):
         self.passes("crates/hangar-server/src/accounts/tests.rs", 'assert_eq!(args[0], "new-session");\n')
 
     def test_the_mark_copied_from_the_help_does_not_authorize(self):
-        self.put("frontend/src/New.svelte", "<p>oi</p>\n")
-        self.commit("add\n\nHANGAR_WEB_AUTORIZADO: <motivo>")
+        self.put("mobile/app/a.tsx", "import { View, KeyboardAvoidingView } from 'react-native';\n")
+        self.commit("add\n\nHANGAR_TECLADO_AUTORIZADO: <motivo>")
         self.assertEqual(self.check()[0], 1)
 
     def rebase_on(self, name, text):
@@ -326,10 +313,10 @@ class CheckRules(unittest.TestCase):
         self.assertEqual(self.check()[0], 2)
 
     def test_real_clock_in_js_test_without_fake_timers_is_refused(self):
-        self.refused("frontend/src/a.test.ts", "const now = Date.now();\n", "TESTE_RELOGIO")
+        self.refused("packages/core/src/a.test.ts", "const now = Date.now();\n", "TESTE_RELOGIO")
 
     def test_real_clock_in_js_test_with_fake_timers_passes(self):
-        self.passes("frontend/src/b.test.ts", "vi.useFakeTimers();\nvi.setSystemTime(1000);\nconst now = Date.now();\n")
+        self.passes("packages/core/src/b.test.ts", "vi.useFakeTimers();\nvi.setSystemTime(1000);\nconst now = Date.now();\n")
 
     def test_real_clock_in_rust_cfg_test_is_refused_but_production_passes(self):
         self.passes("crates/hangar-core/src/clock.rs", "fn prod() { let _ = chrono::Utc::now(); }\n")
@@ -350,7 +337,7 @@ class CheckRules(unittest.TestCase):
         self.refused("crates/hangar-core/tests/timing.rs", "assert!(started.elapsed() < Duration::from_secs(1));\n", "TESTE_WALL_CLOCK")
 
     def test_skipped_or_bare_ignored_tests_are_refused_but_reasoned_ignore_passes(self):
-        self.refused("frontend/src/s.test.ts", "it.skip('broken', () => {});\n", "TESTE_SKIP")
+        self.refused("packages/core/src/s.test.ts", "it.skip('broken', () => {});\n", "TESTE_SKIP")
         self.refused("crates/hangar-core/tests/ig.rs", "#[ignore]\n#[test]\nfn t() {}\n", "TESTE_SKIP")
         self.refused("crates/hangar-core/tests/ig2.rs", '#[ignore()]\n#[test]\nfn t() {}\n', "TESTE_SKIP")
         self.refused("crates/hangar-core/tests/ig3.rs", '#[ignore = ""]\n#[test]\nfn t() {}\n', "TESTE_SKIP")
@@ -381,9 +368,9 @@ class CheckRules(unittest.TestCase):
         self.passes("mobile/src/zero.test.tsx", "setTimeout(() => emit('x', 1), 0);\n")
         self.refused("mobile/src/multi.test.tsx", "setTimeout(() => {\n  done();\n}, 50);\n", "TESTE_SLEEP")
         self.refused("mobile/src/comma.test.tsx", "setTimeout(() => fn(a, b), 50);\n", "TESTE_SLEEP")
-        self.refused("frontend/src/partial.test.svelte.ts",
+        self.refused("packages/core/src/partial.test.ts",
                      "vi.useFakeTimers({ toFake: ['setInterval'] });\nconst t = Date.now();\n", "TESTE_RELOGIO")
-        self.passes("frontend/src/partial_ok.test.svelte.ts",
+        self.passes("packages/core/src/partial_ok.test.ts",
                     "vi.useFakeTimers({ toFake: ['Date'] });\nconst t = Date.now();\n")
 
     def test_while_elapsed_deadline_passes_and_vendor_is_excluded(self):
@@ -391,9 +378,9 @@ class CheckRules(unittest.TestCase):
         self.passes("desktop-native/vendor/gpui/tests/a.rs", "fn t() { std::thread::sleep(Duration::from_millis(10)); }\n")
 
     def test_inline_comment_and_removing_safe_context_do_not_false_positive(self):
-        self.passes("frontend/src/inline.test.ts", "const fixed = 1000; // sem Date.now()\n")
-        self.rebase_on("frontend/src/rem.test.ts", "vi.useFakeTimers();\nconst a = Date.now();\n")
-        self.passes("frontend/src/rem.test.ts", "const a = Date.now();\n")
+        self.passes("packages/core/src/inline.test.ts", "const fixed = 1000; // sem Date.now()\n")
+        self.rebase_on("packages/core/src/rem.test.ts", "vi.useFakeTimers();\nconst a = Date.now();\n")
+        self.passes("packages/core/src/rem.test.ts", "const a = Date.now();\n")
 
     def test_multiline_assert_elapsed_is_refused_while_loop_still_passes(self):
         self.refused(
@@ -439,7 +426,7 @@ class CheckRules(unittest.TestCase):
 
     def test_js_fake_timers_exemption_stays_scoped_to_test_or_before_each(self):
         self.refused(
-            "frontend/src/scoped.test.ts",
+            "packages/core/src/scoped.test.ts",
             "describe('s', () => {\n"
             "  afterEach(() => vi.useRealTimers());\n"
             "  it('fake', () => { vi.useFakeTimers(); vi.setSystemTime(1000); expect(Date.now()).toBe(1000); });\n"
@@ -448,7 +435,7 @@ class CheckRules(unittest.TestCase):
             "TESTE_RELOGIO",
         )
         self.passes(
-            "frontend/src/scoped_before_each.test.ts",
+            "packages/core/src/scoped_before_each.test.ts",
             "describe('s', () => {\n"
             "  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1000); });\n"
             "  it('a', () => { expect(Date.now()).toBe(1000); });\n"
@@ -492,8 +479,8 @@ class CheckRules(unittest.TestCase):
         )
 
     def test_a_comment_in_the_middle_of_a_call_does_not_hide_it(self):
-        self.refused("frontend/src/split.test.ts", "const t = new Date( // agora\n);\n", "TESTE_RELOGIO")
-        self.refused("frontend/src/split2.test.ts", "setTimeout // espera\n(done, 50);\n", "TESTE_SLEEP")
+        self.refused("packages/core/src/split.test.ts", "const t = new Date( // agora\n);\n", "TESTE_RELOGIO")
+        self.refused("packages/core/src/split2.test.ts", "setTimeout // espera\n(done, 50);\n", "TESTE_SLEEP")
         self.refused("crates/hangar-core/tests/split.rs",
                      "assert!(started.elapsed // parede\n    () < Duration::from_secs(1));\n", "TESTE_WALL_CLOCK")
 

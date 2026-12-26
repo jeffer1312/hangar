@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // Roda `typecheck` ou `test` do app nativo a partir da RAIZ.
 //
-// Existe porque o `npm ci` do CI, do deploy e dos instaladores é SELETIVO
-// (`--workspace=@hangar/core --workspace=frontend`): o app é workspace — precisa ser, senão o EAS
+// Existe porque o `npm ci` do CI é SELETIVO (`--workspace=@hangar/core`): o app é workspace — precisa ser, senão o EAS
 // Build não detecta o monorepo —, mas as dependências dele não são instaladas nesses lugares, para
 // não baixar o toolchain do React Native onde ninguém vai compilar o app. Sem este script, o app
 // ficaria fora do `npm run check`/`npm run test` da raiz, e uma mudança no `@hangar/core` poderia
