@@ -2,7 +2,7 @@
 //! esta ponte fala com o servidor da sessão, com o token no cabeçalho. O ffmpeg escolhe o formato pelo conteúdo: um
 //! `.mp4` que fosse manifesto (HLS/DASH), ou um redirecionamento, levaria a libmpv a outro endereço, e o token iria
 //! junto se morasse nela.
-use std::{fmt, net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 use reqwest::{Client, Method, StatusCode, Url, header};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, runtime::Handle, task::{JoinHandle, JoinSet}};
 
@@ -12,7 +12,7 @@ const READ_LIMIT: Duration = Duration::from_secs(10);
 /// Da resposta do servidor, a libmpv só recebe estes; cookie e o resto ficam aqui.
 const PASSED: [&str; 4] = ["content-type", "content-length", "content-range", "accept-ranges"];
 
-/// A rota do vídeo no servidor e a credencial dela. O `Debug` não mostra o token.
+/// A rota do vídeo no servidor e a credencial dela.
 pub struct Upstream { url: Url, auth: header::HeaderValue }
 
 impl Upstream {
@@ -22,12 +22,6 @@ impl Upstream {
         let mut auth = header::HeaderValue::from_str(&format!("Bearer {}", token.trim())).ok()?;
         auth.set_sensitive(true);
         Some(Upstream { url, auth })
-    }
-}
-
-impl fmt::Debug for Upstream {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Upstream").field("url", &self.url.as_str()).field("auth", &"<hidden>").finish()
     }
 }
 
@@ -230,7 +224,6 @@ mod tests {
         assert!(head.contains("content-type: video/mp4\r\n") && head.contains("content-range: bytes 0-3/4\r\n"), "{head}");
         let lower = head.to_ascii_lowercase();
         assert!(!lower.contains("authorization") && !lower.contains("fixture-owner") && !lower.contains("set-cookie"), "{head}");
-        assert!(!format!("{:?}", upstream("http://s.invalid/x")).contains("fixture-owner"));
     }
 
     /// Servidor de mentira: entrega a cabeça de cada pedido e responde `reply`.

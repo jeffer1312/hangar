@@ -40,7 +40,6 @@ pub fn open_link(url: &str, external: bool, window: &mut Window, cx: &mut App) {
 
 /// Link vindo de uma página: abre fora do empréstimo de quem recebeu o evento, porque o painel é do app. Da tela
 /// cheia (`leave_dialog`), o painel abre atrás do diálogo, então ele sai da frente antes.
-#[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
 pub fn open_link_later(window: AnyWindowHandle, url: String, external: bool, leave_dialog: bool, cx: &mut App) {
     cx.defer(move |cx| { let _ = cx.update_window(window, |_, window, cx| {
         if leave_dialog && to_panel(&url, external) { window.close_dialog(cx); }

@@ -626,7 +626,7 @@ impl Hangar {
             View::Stopped => page.children(self.render_whatsapp_stopped(state, tr("whatsapp_stopped_body"), cx)),
             View::BackupFailed => page.children(self.render_whatsapp_stopped(state, tr("whatsapp_status_err_backup_failed"), cx)),
             View::SchemaNewer => page.child(self.render_whatsapp_problem("whatsapp-schema-newer", tr("whatsapp_schema_newer_title"),
-                tr("whatsapp_schema_newer_body"), Some(Act::Update), cx)),
+                tr("whatsapp_schema_newer_body"), true, cx)),
             // Botão secundário: só procura de novo, porque a versão posterior pode sair com o job ainda na memória.
             View::SchemaNewerLatest => page.child(problem_box("whatsapp-schema-newer-latest", tr("whatsapp_schema_newer_title"),
                 tr("whatsapp_schema_newer_latest_body"))
@@ -634,10 +634,10 @@ impl Hangar {
                     .loading(self.whatsapp.busy == Some(Act::Update)).disabled(self.whatsapp.busy.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.whatsapp_update(window, cx)))))),
             View::Unreachable => page.child(self.render_whatsapp_problem("whatsapp-unreachable", tr("whatsapp_unreachable_title"),
-                tr("whatsapp_unreachable_body"), None, cx)),
-            View::Unknown => page.child(self.render_whatsapp_problem("whatsapp-unknown", tr("whatsapp_unreachable_title"), tr("invalid_response"), None, cx)),
+                tr("whatsapp_unreachable_body"), false, cx)),
+            View::Unknown => page.child(self.render_whatsapp_problem("whatsapp-unknown", tr("whatsapp_unreachable_title"), tr("invalid_response"), false, cx)),
             View::Outdated => page.child(self.render_whatsapp_problem("whatsapp-outdated", tr("whatsapp_outdated_title"), tr("whatsapp_outdated_body"),
-                Some(Act::Update), cx)),
+                true, cx)),
             View::Unpaired | View::Pairing => page.child(self.render_whatsapp_pair(state, view, cx)),
             View::Connected => page.children(self.render_whatsapp_connected(state, window, cx)),
         };
@@ -677,17 +677,15 @@ impl Hangar {
         if asks_accept(state) { vec![problem, self.render_whatsapp_accept(cx)] } else { vec![problem] }
     }
 
-    fn render_whatsapp_problem(&self, id: &'static str, title: String, body: String, act: Option<Act>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_whatsapp_problem(&self, id: &'static str, title: String, body: String, update: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let busy = self.whatsapp.busy.is_some();
-        let action = match act {
-            Some(Act::Update) => Button::new("whatsapp-update").primary().small().label(tr("whatsapp_update"))
+        let action = if update {
+            Button::new("whatsapp-update").primary().small().label(tr("whatsapp_update"))
                 .loading(self.whatsapp.busy == Some(Act::Update)).disabled(busy)
-                .on_click(cx.listener(|this, _, window, cx| this.whatsapp_update(window, cx))),
-            Some(_) => Button::new("whatsapp-restart").outline().small().label(tr("server_retry"))
-                .loading(self.whatsapp.busy == Some(Act::Install)).disabled(busy)
-                .on_click(cx.listener(|this, _, _, cx| this.whatsapp_install(cx))),
-            None => Button::new("whatsapp-reload").outline().small().label(tr("server_retry")).disabled(busy)
-                .on_click(cx.listener(|this, _, _, cx| this.whatsapp_read(false, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.whatsapp_update(window, cx)))
+        } else {
+            Button::new("whatsapp-reload").outline().small().label(tr("server_retry")).disabled(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.whatsapp_read(false, cx)))
         };
         problem_box(id, title, body).child(div().pt_1().flex().child(action))
     }

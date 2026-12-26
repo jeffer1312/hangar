@@ -273,8 +273,6 @@ impl Owner {
 
     pub(crate) fn pid(&self) -> u32 { self.pid }
 
-    pub(crate) fn has_exited(&self) -> bool { *self.lock() }
-
     /// O pedido de saída (`force`: SIGKILL) ao agente e ao grupo dele; no Windows, a árvore à força. `false` = já tinha
     /// saído, nada foi sinalizado.
     pub(crate) fn signal(&self, force: bool) -> bool {
@@ -544,7 +542,7 @@ mod tests {
         let (child, ended) = read.recv_timeout(Duration::from_secs(10)).expect("o Exit chega em 10 s");
         assert_eq!(ended, Some(Ended::Code(0)));
         assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-        assert!(owner.has_exited() && !owner.signal(true), "recolhido: nada mais é sinalizado");
+        assert!(!owner.signal(true), "recolhido: nada mais é sinalizado");
         let child = child.expect("pid do filho");
         // Morto, o filho órfão pode ficar zumbi até o init da máquina (ou do contêiner do CI) recolher.
         let dead = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat"))

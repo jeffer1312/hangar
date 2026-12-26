@@ -1,56 +1,7 @@
-use super::{assistant_text_row, fold_lead, live_thinking_content, terminal_tool_body, tool_body_control};
+use super::{assistant_text_row, fold_lead, terminal_tool_body, tool_body_control};
 use gpui::{Context, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Render, TestAppContext, VisualTestContext, Window, div, point, px, prelude::*};
 use gpui_kit::component::text::TextView;
 use gpui_kit::base::text::TextViewState;
-
-struct ThinkingSurface {
-    text: Entity<TextViewState>,
-    look: crate::appearance::ToolLook,
-}
-
-impl Render for ThinkingSurface {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        live_thinking_content(self.look, &self.text, None, cx)
-    }
-}
-
-#[gpui::test]
-fn terminal_thinking_shows_brain_label_once_without_the_old_marker(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        window.retain_a11y_tree(true);
-        ThinkingSurface {
-            text: cx.new(|cx| TextViewState::markdown("Texto sintético já exposto. **Conteúdo completo**.", cx)),
-            look: crate::appearance::ToolLook::Terminal,
-        }
-    });
-    cx.run_until_parked();
-    let snapshot = cx.update(|window, cx| { let _ = window.draw(cx); window.a11y_snapshot(None).unwrap() });
-    // O `∴` saiu: quem abre o raciocínio agora é o brain, e o rótulo do T3 aparece uma vez só.
-    assert!(!snapshot.contains('∴'));
-    assert_eq!(snapshot.matches(&crate::i18n::tr("thinking_live")).count(), 1);
-    assert_eq!(snapshot.matches("Texto sintético já exposto.").count(), 1);
-    assert!(!snapshot.lines().any(|line| line.trim_start().starts_with("Button ")));
-}
-
-#[gpui::test]
-fn non_terminal_live_thinking_keeps_its_existing_header(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        window.retain_a11y_tree(true);
-        ThinkingSurface {
-            text: cx.new(|cx| TextViewState::markdown("Texto sintético já exposto.", cx)),
-            look: crate::appearance::ToolLook::Classic,
-        }
-    });
-    for look in [crate::appearance::ToolLook::Classic, crate::appearance::ToolLook::Chips, crate::appearance::ToolLook::Tree] {
-        view.update(cx, |view, cx| { view.look = look; cx.notify(); });
-        cx.run_until_parked();
-        let snapshot = cx.update(|window, cx| { let _ = window.draw(cx); window.a11y_snapshot(None).unwrap() });
-        assert!(!snapshot.contains('∴'));
-        assert_eq!(snapshot.matches(&crate::i18n::tr("thinking_live")).count(), 1);
-    }
-}
 
 struct ControlSurface {
     collapsed: Vec<String>,

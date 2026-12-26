@@ -16,7 +16,6 @@ use crate::theme;
 /// Linha clicável de um cartão na aba `Contexto`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContextCardItem {
-    pub id: String,
     pub label: String,
     pub(super) badge: Option<BadgeSpec>,
     pub detail: Option<String>,
@@ -152,12 +151,7 @@ fn parse_entry(entry: &Value) -> Option<ContextCardSpec> {
     let items: Vec<ContextCardItem> = card
         .get("items")
         .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .enumerate()
-                .filter_map(|(idx, item)| parse_item(item, idx))
-                .collect()
-        })
+        .map(|arr| arr.iter().filter_map(parse_item).collect())
         .unwrap_or_default();
     let layout = match card.get("layout").and_then(Value::as_str) {
         Some("chips") => CardLayout::Chips,
@@ -174,14 +168,13 @@ fn parse_entry(entry: &Value) -> Option<ContextCardSpec> {
     })
 }
 
-fn parse_item(item: &Value, idx: usize) -> Option<ContextCardItem> {
+fn parse_item(item: &Value) -> Option<ContextCardItem> {
     let label = non_empty_str(item, "label")?;
-    let id = non_empty_str(item, "id").unwrap_or_else(|| format!("row-{idx}"));
     let badge = item.get("badge").and_then(parse_badge);
     let detail = non_empty_str(item, "detail");
     let detail_mono = item.get("detail_mono").and_then(Value::as_bool).unwrap_or(false);
     let pane_id = non_empty_str(item, "pane_id");
-    Some(ContextCardItem { id, label, badge, detail, detail_mono, pane_id })
+    Some(ContextCardItem { label, badge, detail, detail_mono, pane_id })
 }
 
 /// Renderiza um cartão compacto na aba `Contexto` do painel direito.
@@ -510,7 +503,6 @@ mod tests {
         assert!(cards[0].mono_title);
         assert_eq!(cards[0].items.len(), 2);
         assert_eq!(cards[0].items[0].pane_id.as_deref(), Some("demo-a"));
-        assert_eq!(cards[0].items[1].id, "row-1");
         assert!(cards[0].items[1].detail_mono);
         assert_eq!(cards[0].footer.as_deref(), Some("Atualizado agora"));
     }

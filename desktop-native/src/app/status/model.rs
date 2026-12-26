@@ -124,7 +124,7 @@ pub(crate) struct MemGroup { pub band: Band, pub title: String, pub weight: f32,
 pub(crate) struct Memory { pub hint: String, pub groups: Vec<MemGroup> }
 
 /// Pedaço de uma barra dividida; `slot` é a cor de série (0 = espaço livre).
-pub(crate) struct Seg { pub label: String, pub count: Option<String>, pub weight: f32, pub inside: Option<String>, pub tip: String, pub slot: usize }
+pub(crate) struct Seg { pub label: String, pub count: Option<String>, pub weight: f32, pub tip: String, pub slot: usize }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChipIcon { None, Clean, Check }
@@ -789,7 +789,7 @@ fn dir_part(label: String, dir: DirSize, slot: usize) -> Option<Seg> {
         (None, true) => tr("status_disk_computing"),
         (None, false) => return None,
     };
-    Some(Seg { label, count: Some(size.clone()), weight: dir.bytes.unwrap_or(0) as f32, inside: None, tip: size, slot })
+    Some(Seg { label, count: Some(size.clone()), weight: dir.bytes.unwrap_or(0) as f32, tip: size, slot })
 }
 
 fn disk_parts(home: DiskUse, hangar: DirSize, cache: DirSize) -> Vec<Seg> {
@@ -808,7 +808,7 @@ fn disk_parts(home: DiskUse, hangar: DirSize, cache: DirSize) -> Vec<Seg> {
     let rest = if pending(hangar) || pending(cache) { tr("status_disk_unclassified") } else { tr("status_disk_other") };
     for (label, bytes, slot) in [(rest, other, 5), (tr("status_disk_free"), free, 0)] {
         let size = format!("{} GB", gb_number(bytes));
-        parts.push(Seg { label, count: Some(size.clone()), weight: bytes as f32, inside: None, tip: size, slot });
+        parts.push(Seg { label, count: Some(size.clone()), weight: bytes as f32, tip: size, slot });
     }
     for seg in &mut parts { seg.tip = format!("{} · {}", seg.tip, seg.label); }
     parts

@@ -1,4 +1,4 @@
-use std::{fmt, time::Duration};
+use std::time::Duration;
 use async_channel::{Receiver, Sender};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{Client, StatusCode, header};
@@ -13,23 +13,6 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// `Http` leva o status e o código do cabeçalho `x-hangar-tunnel`, que só a recusa do túnel de portas manda.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error { Network, Handshake, Protocol, Utf8, TooLarge, QueueFull, Closed, Http(u16, Option<String>) }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Http(401, _) => "Autenticação do terminal recusada.",
-            Self::Http(403, _) => "Acesso ao terminal recusado; confira a sessão e a autenticação.",
-            Self::Http(404, _) => "Sessão do terminal não encontrada.",
-            Self::Http(409, _) => "O terminal está indisponível por um conflito de sessão.",
-            Self::Http(..) | Self::Handshake => "O servidor recusou a conexão WebSocket.",
-            Self::Network => "A conexão do terminal foi interrompida.",
-            Self::Protocol | Self::Utf8 => "O servidor enviou um quadro WebSocket inválido.",
-            Self::TooLarge => "A mensagem do terminal excede o limite de tamanho.",
-            Self::QueueFull => "A fila do terminal está cheia; aguarde antes de enviar.",
-            Self::Closed => "A conexão do terminal está fechada.",
-        })
-    }
-}
 
 pub enum Event { Connected, Data(Vec<u8>), Closed }
 pub enum TextEvent { Connected, Text(String), Closed }
@@ -501,7 +484,6 @@ mod tests {
         for status in [401, 403, 404, 409] {
             let error = check_handshake(StatusCode::from_u16(status).unwrap(), &headers, key).unwrap_err();
             assert_eq!(error, Error::Http(status, None));
-            assert!(!error.to_string().is_empty());
         }
         headers.insert("x-hangar-tunnel", "port_tunnel_refused".parse().unwrap());
         assert_eq!(check_handshake(StatusCode::BAD_GATEWAY, &headers, key), Err(Error::Http(502, Some("port_tunnel_refused".into()))));

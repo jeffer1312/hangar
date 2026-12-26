@@ -1733,14 +1733,6 @@ impl NewSession {
                 changed.insert("provider");
             }
             let launch = scheduled_launch::merge(self.scheduled_original.as_ref(), self.open_body("", &cwd, "", cx), &changed);
-            if matches!(self.purpose,SessionDialogPurpose::Tickets) {
-                self.creating=true;
-                let (tx,connection,server,dialog)=(self.link.tx.clone(),self.link.connection,self.link.api.identity(),cx.entity_id());
-                self.link.runtime.spawn(async move {
-                    let _=tx.send(Envelope {connection,selection:None,payload:Payload::Tickets(super::mission::Reply::Launch {server,dialog,options:launch})}).await;
-                });
-                return;
-            }
             let mut target = json!({"kind":"new", "launch":launch, "worktree":self.new_branch});
             let base = self.chosen_base();
             if self.new_branch && !base.is_empty() { target["base"] = json!(base); }
@@ -3514,7 +3506,7 @@ impl NewSession {
         self.creating=true;
         let (tx,connection,server,dialog)=(self.link.tx.clone(),self.link.connection,self.link.api.identity(),cx.entity_id());
         self.link.runtime.spawn(async move {
-            let _=tx.send(Envelope {connection,selection:None,payload:Payload::Tickets(super::mission::Reply::Launch {server,dialog,options:json!({"cwd":cwd})})}).await;
+            let _=tx.send(Envelope {connection,selection:None,payload:Payload::Tickets(super::mission::Reply {server,dialog,cwd})}).await;
         });
     }
 }

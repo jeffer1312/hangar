@@ -504,23 +504,8 @@ impl Hangar {
         })
     }
 
-    /// Cartões de outras sessões ou quando a conversa está coberta: flutuam sobre a janela.
-    #[allow(dead_code)]
-    pub(super) fn render_integration_float(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.render_integration_float_at(0., window, cx)
-    }
-
-    /// Versão com deslocamento horizontal quando o popover do cofre também está aberto no mesmo canto.
-    pub(super) fn render_integration_float_at(
-        &self,
-        extra_right: f32,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        self.render_integration_float_from(52., extra_right, window, cx)
-    }
-
-    /// Versão com posição vertical configurável, usada na raiz quando outra página cobre a conversa.
+    /// Cartões de outras sessões ou quando a conversa está coberta: flutuam sobre a janela, a partir de `top`.
+    /// `extra_right` afasta da borda quando o popover do cofre está aberto no mesmo canto.
     pub(super) fn render_integration_float_from(
         &self,
         top: f32,
