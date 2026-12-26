@@ -940,8 +940,6 @@ impl ClaudeEngine {
                     waiter.payload = payload;
                 }
             }
-            OperationKind::Cwd => effects.push(Effect::Reply { operation_id,disposition:Disposition::Accepted,payload:self.metadata["cwd"].clone() }),
-            OperationKind::Detach => effects.push(Effect::Stop { reason:"detach".into() }),
             _ => return Err(error("operação exige a barreira de lifecycle ou não é suportada pelo Claude")),
         }
         self.changed(&mut effects,true);
