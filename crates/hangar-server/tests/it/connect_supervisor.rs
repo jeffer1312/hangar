@@ -899,7 +899,8 @@ fn long_runner() -> (PathBuf, Vec<&'static str>) {
     if cfg!(windows) {
         (PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("ping.exe"), vec!["-n", "60", "127.0.0.1"])
     } else {
-        (PathBuf::from("/bin/sleep"), vec!["60"])
+        // Espera na entrada, que o teste segura aberta. O `sleep` do Ubuntu 26.04 às vezes sai sozinho com código 1 na cópia.
+        (PathBuf::from("/bin/bash"), vec!["-c", "read -r _; exit 0"])
     }
 }
 
@@ -907,13 +908,9 @@ fn long_runner() -> (PathBuf, Vec<&'static str>) {
 /// estiver no meio de um fork.
 fn spawn_copy(path: &Path, args: &[&str]) -> std::process::Child {
     let mut command = std::process::Command::new(path);
-    command.args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    command.args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    // O `sleep` multicall (coreutils do Ubuntu 26.04) escolhe o programa pelo argv[0]: chamado de
-    // `frpc` ele sai na hora. O exe continua sendo a cópia, que é o que o `kill_leftover` confere.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::arg0(&mut command, "sleep");
     let (_tx, rx) = std::sync::mpsc::channel::<()>();
     for _ in 0..500 {
         match command.spawn() {
