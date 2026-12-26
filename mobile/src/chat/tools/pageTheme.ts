@@ -16,9 +16,15 @@ export const tokenVars = (t: ThemeTokens, fontMono: string): Record<string, stri
 // Quem define a própria `--foreground` leva as cores consigo.
 export const usesAppTheme = (html: string) => /var\(\s*--foreground\b/.test(html) && !/--foreground\s*:/.test(html);
 
-// Os nomes derivados e a base são os que o servidor põe na página publicada (`crates/hangar-pages/src/theme.rs`); aqui o
-// arquivo abre sozinho, então o fundo é pintado e a margem é de tela inteira.
-const DERIVED = ':where(:root){--info:var(--accent);--radius:10px;--card:var(--surface);--card-foreground:var(--foreground);'
+// As cores que o app não tem, os nomes derivados e a base são os que o servidor põe na página publicada
+// (`crates/hangar-pages/src/theme.rs`); aqui o arquivo abre sozinho, então o fundo é pintado e a margem é de tela inteira.
+const SCHEME = {
+  dark: '--info:#5b9cf5;--chart-5:#fb7185;--chart-6:#a3e635;--destructive-foreground:#100e11;--warning-foreground:#100e11;'
+    + '--success-foreground:#100e11;--info-foreground:#100e11;',
+  light: '--info:#2f6fd6;--chart-5:#e11d48;--chart-6:#65a30d;--destructive-foreground:#ffffff;--warning-foreground:#ffffff;'
+    + '--success-foreground:#ffffff;--info-foreground:#ffffff;',
+};
+const DERIVED = ':where(:root){--radius:10px;--card:var(--surface);--card-foreground:var(--foreground);'
   + '--muted:color-mix(in srgb,var(--foreground) 7%,var(--surface));--popover:var(--surface);--popover-foreground:var(--foreground);'
   + '--secondary:var(--muted);--secondary-foreground:var(--foreground);--input:var(--border);--ring:var(--accent);'
   + '--primary:var(--accent);--primary-foreground:var(--accent-foreground);--destructive:var(--danger);--code-foreground:var(--foreground);'
@@ -28,5 +34,5 @@ const BASE = 'html{background:var(--background);color:var(--foreground);font:14p
 
 export function withAppTheme(html: string, scheme: 'dark' | 'light', vars: Record<string, string>): string {
   const own = Object.entries(vars).map(([k, v]) => `${k}:${v}`).join(';');
-  return insertInHead(html, `<style>:root{color-scheme:${scheme};${own}}${DERIVED}${BASE}</style>`);
+  return insertInHead(html, `<style>:root{color-scheme:${scheme};${SCHEME[scheme]}${own}}${DERIVED}${BASE}</style>`);
 }

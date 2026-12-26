@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import { fetchPageSource } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { tokenVars, usesAppTheme, withAppTheme } from '../../chat/tools/pageTheme';
 import { withDeviceViewport } from '../../chat/tools/pageViewport';
@@ -16,36 +17,29 @@ export function HtmlDocument({ uri, headers, style, onLoad, onFail }: {
   onFail: (message: string) => void;
 }) {
   const { theme, rt } = useUnistyles();
-  const [html, setHtml] = useState<string | null>(null);
-  const fail = useRef(onFail);
-  useEffect(() => { fail.current = onFail; });
+  const [page, setPage] = useState<{ doc: string; background: string } | null>(null);
+  // O tema entra na abertura e fica: trocar o documento recarregaria a página e perderia a rolagem.
+  const latest = useRef({ theme, rt, onFail });
+  useEffect(() => { latest.current = { theme, rt, onFail }; });
   const auth = headers?.Authorization;
 
   useEffect(() => {
     const abort = new AbortController();
-    setHtml(null);
-    void (async () => {
-      let status = 0;
-      try {
-        const r = await fetch(`${uri}${uri.includes('?') ? '&' : '?'}download=1`,
-          { headers: auth ? { Authorization: auth } : undefined, signal: abort.signal });
-        if (!r.ok) { status = r.status; throw new Error('http'); }
-        const text = await r.text();
-        if (!abort.signal.aborted) setHtml(text);
-      } catch {
-        if (!abort.signal.aborted) fail.current(status ? `${m.arquivo_carregar_erro()} (HTTP ${status})` : m.arquivo_carregar_erro());
-      }
-    })();
+    setPage(null);
+    fetchPageSource(`${uri}${uri.includes('?') ? '&' : '?'}download=1`, auth ? { Authorization: auth } : {}, abort.signal).then((html) => {
+      if (abort.signal.aborted) return;
+      const { theme: t, rt: r } = latest.current;
+      if (!usesAppTheme(html)) { setPage({ doc: withDeviceViewport(html), background: '#fff' }); return; }
+      const themed = withAppTheme(html, r.themeName === 'light' ? 'light' : 'dark', tokenVars(t.tokens, t.base.fontMono));
+      setPage({ doc: withDeviceViewport(themed), background: t.tokens.bg.base });
+    }).catch((e: unknown) => {
+      if (abort.signal.aborted) return;
+      const status = e instanceof Error && /^HTTP \d+$/.test(e.message) ? ` (${e.message})` : '';
+      latest.current.onFail(`${m.arquivo_carregar_erro()}${status}`);
+    });
     return () => abort.abort();
   }, [uri, auth]);
 
-  const themed = html !== null && usesAppTheme(html);
-  const scheme = rt.themeName === 'light' ? 'light' : 'dark';
-  const doc = useMemo(() => {
-    if (html === null) return null;
-    return withDeviceViewport(themed ? withAppTheme(html, scheme, tokenVars(theme.tokens, theme.base.fontMono)) : html);
-  }, [html, themed, scheme, theme.tokens, theme.base.fontMono]);
-
-  if (doc === null) return null;
-  return <DocumentWebView source={{ html: doc }} style={[style, { backgroundColor: themed ? theme.tokens.bg.base : '#fff' }]} onLoad={onLoad} />;
+  if (!page) return null;
+  return <DocumentWebView source={{ html: page.doc }} style={[style, { backgroundColor: page.background }]} onLoad={onLoad} />;
 }

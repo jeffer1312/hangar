@@ -13,7 +13,10 @@ describe('tema do app no arquivo .html', () => {
   it('vem antes do estilo da página, que continua vencendo', () => {
     const out = withAppTheme(page, 'light', { '--foreground': '#123456', '--background': '#fefefe' });
     expect(out.startsWith('<!doctype html><html lang="pt-BR"><head><style>')).toBe(true);
-    expect(out).toContain('color-scheme:light;--foreground:#123456;--background:#fefefe');
+    expect(out).toContain('color-scheme:light;');
+    expect(out).toContain('--foreground:#123456;--background:#fefefe}');
+    // Cor que o app não tem: vem do padrão do esquema, como na página publicada.
+    expect(out).toMatch(/--chart-6:#[0-9a-f]{6}/);
     expect(out).toContain('background:var(--background)');
     expect(out.indexOf('--foreground:#123456')).toBeLessThan(out.indexOf('body{color:var(--foreground,#ddd)}'));
   });
