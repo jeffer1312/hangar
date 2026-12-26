@@ -578,7 +578,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   // A parte antiga sobe em páginas, como no desktop: o transcript inteiro de uma conversa longa travava o celular.
   // Com cada trecho de ferramentas resumido: páginas só de chamadas não traziam conversa nenhuma ao subir.
-  const OLDER_PAGE = 400;
+  // Cada item pode resumir dezenas de ferramentas: página maior fazia o servidor ler centenas de MB.
+  const OLDER_PAGE = 100;
   function loadOlder(): void {
     const { olderLoading, olderFailed, olderDone } = useChatStore.getState();
     if (olderLoading || olderDone || olderFailed === 'unjoinable' || !alive || !foreground) return;
