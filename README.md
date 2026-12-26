@@ -1,31 +1,36 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-lockup-dark.svg" />
-    <img src="assets/brand/logo-lockup-light.svg" width="280" alt="Hangar" />
-  </picture>
-</p>
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/readme/hero-phone.webp" />
+  <img src="assets/readme/hero.webp" width="100%" alt="All your coding agents in one hangar: the Hangar desktop app with sessions, code and a real terminal, and the phone app answering an agent question" />
+</picture>
 
 <h1 align="center">Hangar: desktop app for Claude Code, Codex and other coding agents</h1>
 
 <p align="center">
-  <b>All your coding agents in one hangar.</b><br />
-  Claude Code, Codex, Antigravity, Pi, omp, Kimi Code and OpenCode in one native window, and on your phone.<br />
-  The agents keep running on your machines; Hangar is the control tower. Free, open source and self-hosted.
+  Every session in one native window, and on your phone.<br />
+  The agents keep running on your machines; Hangar is the control tower.<br />
+  <b>Free, open source and self-hosted.</b>
 </p>
 
 <p align="center">
-  <a href="#install"><b>Download</b></a>
-  ·
-  <a href="https://hangar.dev.br/en/">hangar.dev.br</a>
+  <a href="https://github.com/jeffer1312/hangar/releases/download/native-latest/Hangar-windows-x86_64.exe"><img src="assets/readme/dl-windows.webp" width="160" alt="Download Hangar for Windows" /></a>
+  <a href="#install"><img src="assets/readme/dl-linux.webp" width="160" alt="Download Hangar for Linux" /></a>
+  <a href="#macos"><img src="assets/readme/dl-macos.webp" width="160" alt="Install Hangar on macOS" /></a>
+  <a href="https://apps.apple.com/app/id6843352272"><img src="assets/readme/dl-iphone.webp" width="160" alt="Download Hangar on the App Store" /></a>
+  <a href="https://play.google.com/store/apps/details?id=br.dev.hangar"><img src="assets/readme/dl-android.webp" width="160" alt="Get Hangar on Google Play" /></a>
+</p>
+
+<p align="center">
+  <a href="https://hangar.dev.br/en/"><b>hangar.dev.br</b></a>
   ·
   <a href="docs/USAGE.md">User guide</a>
   ·
   <a href="LICENSE">AGPL-3.0</a>
 </p>
 
-<p align="center">
-  <img src="site/media/native-terminal.png" width="900" alt="Hangar native app: sessions in the sidebar, a conversation with code and a table, the real terminal underneath and the context panel on the right" />
-</p>
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/readme/agents-phone.webp" />
+  <img src="assets/readme/agents.webp" width="100%" alt="Works with Claude Code, Codex, Antigravity, Pi, omp, Kimi Code and OpenCode" />
+</picture>
 
 > Independent tool. Not affiliated with or endorsed by Anthropic, OpenAI, Google, Moonshot AI or the
 > Pi and OpenCode projects. Screenshots and clips use synthetic demo data.
@@ -90,24 +95,34 @@ question, some on another machine, one of them on your phone while you're out fo
 
 ## What you get
 
-<table>
-  <tr>
-    <td width="50%"><a href="site/media/agents.mp4"><img src="site/media/agents.jpg" alt="Several sessions working at once in the native app" /></a></td>
-    <td width="50%"><a href="site/media/group.jpg"><img src="site/media/group.jpg" alt="A review session receiving a message from its pair and asking before applying the fix" /></a></td>
-  </tr>
-  <tr>
-    <td><b>Many agents, one list.</b> Claude writes the webhook while Pi translates, Kimi runs the tests and Codex calls you from the sidebar. Sessions that need you float to the top.</td>
-    <td><b>Sessions that talk.</b> One agent messages another, agrees on a shared contract and reports when it's done. Pair two sessions or build a working group.</td>
-  </tr>
-  <tr>
-    <td><a href="site/media/orq.mp4"><img src="site/media/orq.jpg" alt="Orchestration panel with tasks, executors, reviewers and a pending decision" /></a></td>
-    <td><a href="site/media/costs-chart.jpg"><img src="site/media/costs-chart.jpg" alt="Daily token usage chart and cache savings" /></a></td>
-  </tr>
-  <tr>
-    <td><b>Orchestration with review.</b> Planner, executor and an independent reviewer, each in its own session, even on different models. A gate between tasks and a final branch review before push.</td>
-    <td><b>What each agent spent.</b> Tokens and estimated cost by day, provider, source and project. An estimate, not an invoice.</td>
-  </tr>
-</table>
+### Many agents, one list
+
+Claude writes the webhook while Pi translates, Kimi runs the tests and Codex calls you from the sidebar.
+Sessions that need you float to the top.
+
+<a href="site/media/agents.mp4"><img src="assets/readme/f-agents.webp" width="100%" alt="Sessions in the sidebar, one of them waiting for an answer, next to a conversation with code and a table" /></a>
+
+### Sessions that talk
+
+One agent messages another, agrees on a shared contract and reports when it's done. Pair two sessions or
+build a working group.
+
+<a href="site/media/pair.mp4"><img src="assets/readme/f-group.webp" width="100%" alt="A review session receiving a message from its pair and asking before applying the fix" /></a>
+
+### Orchestration with review
+
+Planner, executor and an independent reviewer, each in its own session, even on different models. A gate
+between tasks and a final branch review before push.
+
+<a href="site/media/orq.mp4"><img src="assets/readme/f-orq.webp" width="100%" alt="Orchestration panel with tasks, team and a decision waiting for you" /></a>
+
+### What each agent spent
+
+Tokens and estimated cost by day, provider, source and project. An estimate, not an invoice.
+
+<a href="site/media/costs-chart.jpg"><img src="assets/readme/f-costs.webp" width="100%" alt="Daily token usage chart, cost by type and cache savings" /></a>
+
+### And also
 
 - **A real terminal, built in**, under the conversation.
 - **A browser per session** (Windows and Linux). The agent opens the page it just changed, clicks,
@@ -136,11 +151,7 @@ The interface is in English and Portuguese.
 
 ### On your phone
 
-<p align="center">
-  <img src="site/media/mobile-ask-question.png" width="230" alt="Answering an agent question on the phone" />
-  &nbsp;&nbsp;
-  <img src="docs/img/mobile-chat-demo.png" width="230" alt="Following a session on the phone" />
-</p>
+<img src="assets/readme/phones.webp" width="100%" alt="The phone app answering an agent question and showing the finished fix, with the same session open on the desktop" />
 
 Left your desk? The session comes along. Answer the question that blocked the agent, approve a
 permission, interrupt, or queue and dictate the next prompt. It works on your Wi-Fi and, away from
@@ -201,6 +212,8 @@ npm run check                      # types of packages/core and the phone app
 
 Contributor notes, architecture rules and the decisions behind them are in
 [`AGENTS.md`](AGENTS.md) and [`docs/decisoes/`](docs/decisoes/).
+
+<img src="assets/readme/closing.webp" width="100%" alt="The seven agents parked inside a lit hangar at night" />
 
 ## Sponsor
 
