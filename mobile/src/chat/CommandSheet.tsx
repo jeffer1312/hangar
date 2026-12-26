@@ -152,7 +152,7 @@ export function CommandSheet({
       }}
       scrollable
     >
-      <ScrollView contentContainerStyle={styles.inner} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={styles.inner} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <Text style={[styles.title, { color: theme.tokens.text.primary }]} accessibilityRole="header">{m.comandos_titulo()}</Text>
         <TextInput
           value={query}

@@ -132,7 +132,7 @@ export function OpenCodeOffers<R extends Row, X extends { key: string }>({ rows,
       })}
     </ScrollView> : null}
     {data.length ? <LegendList style={styles.list} contentContainerStyle={styles.listContent} data={data} keyExtractor={(item) => item.key} renderItem={renderItem}
-      getItemType={(item) => item.kind} extraData={`${marked ?? current}|${named}|${busyId ?? ''}|${locked}`} estimatedItemSize={54} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" />
+      getItemType={(item) => item.kind} extraData={`${marked ?? current}|${named}|${busyId ?? ''}|${locked}`} estimatedItemSize={54} recycleItems={false} nestedScrollEnabled keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" />
       : <Empty text={m.native_ctl_no_results()} />}
   </View>;
 }
