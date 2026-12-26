@@ -43,6 +43,17 @@ pub fn entries(st: &MemoryState) -> Result<Map<String, Value>, Error> {
     Ok(entries_of(&load_migrated_locked(st)?))
 }
 
+fn address_field(feature: Feature) -> Option<&'static str> {
+    match feature {
+        Feature::JevMain => Some("jev_endpoint"),
+        Feature::JevAux => Some("jev_aux_base_url"),
+        Feature::VoiceTranscription => Some("transcription_base_url"),
+        Feature::VoiceOrg => Some("llm_base_url"),
+        Feature::VoiceBriefing => Some("llm_briefing_base_url"),
+        Feature::MemoryDream | Feature::MemorySemantic | Feature::VoiceTts => None,
+    }
+}
+
 /// O serviço que não vem no pacote acompanha a chave trocada, se ainda usa o segredo de antes: sem isso, a tela o mostra
 /// vinculado e ele falha quando a chave velha é revogada.
 fn follow_rotated(st: &MemoryState, doc: &mut ApiKeysDoc, rotated: &[ApiKeyEntry], arriving: &BTreeSet<Feature>) -> Result<(), Error> {
@@ -52,14 +63,19 @@ fn follow_rotated(st: &MemoryState, doc: &mut ApiKeysDoc, rotated: &[ApiKeyEntry
     let values = st.host.runtime_config().map_err(Error::Io)?;
     for old in rotated {
         let uses = |value: Option<&Value>| value.and_then(Value::as_str).is_some_and(|value| value.trim() == old.secret.trim());
+        let local = |value: Option<&Value>| value.and_then(Value::as_str).is_some_and(hangar_core::net::local_url);
         let queued = values
             .get("transcription_providers")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .any(|row| row["api_key_id"].as_str() == Some(old.id.as_str()) && uses(row.get("api_key")));
+            .any(|row| row["api_key_id"].as_str() == Some(old.id.as_str()) && uses(row.get("api_key")) && !local(row.get("base_url")));
         for &(field, feature) in SECRET_FIELDS {
             let transcription = feature == Feature::VoiceTranscription;
+            // Acompanhar a chave também regrava o endereço: o serviço que a pessoa pôs em casa iria para a nuvem.
+            if address_field(feature).is_some_and(|field| local(values.get(field))) {
+                continue;
+            }
             if arriving.contains(&feature) || !(uses(values.get(field)) || transcription && queued) {
                 continue;
             }
@@ -296,6 +312,22 @@ mod tests {
         assert_eq!((&rows[1]["api_key"], &rows[1]["model"]), (&json!("gsk_second"), &json!("m")));
         assert_eq!(after["jev_api_key"], "other");
         assert_eq!(entries(&st).unwrap()["binding/voice_transcription"], json!(id));
+    }
+
+    #[test]
+    fn a_service_moved_to_a_local_address_does_not_go_back_to_the_cloud() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), json!({"llm_base_url": "https://api.groq.com/openai/v1", "llm_api_key": "gsk_first"}));
+        let st = state(home.path());
+        let id = entries(&st).unwrap()["binding/voice_org"].as_str().unwrap().to_owned();
+        write(home.path(), json!({"llm_base_url": "http://127.0.0.1:8080/v1", "llm_api_key": "gsk_first"}));
+        edit(&st, &BTreeSet::new(), |entries| {
+            entries[&id]["secret"] = json!("gsk_second");
+            true
+        })
+        .unwrap();
+        let after = runtime(home.path());
+        assert_eq!((&after["llm_base_url"], &after["llm_api_key"]), (&json!("http://127.0.0.1:8080/v1"), &json!("gsk_first")));
     }
 
     #[test]

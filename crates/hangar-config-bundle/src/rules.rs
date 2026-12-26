@@ -202,8 +202,18 @@ fn save_copies(home: &Path, copies: &BTreeMap<String, LinkCopy>) -> Result<(), E
     files::write_file(&copies_file(home), &Blob { data, mode: 0o600 })
 }
 
+/// Conferir a cópia e regravá-la é um passo só: uma leitura no meio de uma aplicação desfaria a regra que chegou.
+fn lock_copies(home: &Path) -> Result<std::fs::File, Error> {
+    Ok(hangar_core::fs::lock_file_with_parent(&copies_file(home).with_extension("lock"))?)
+}
+
 /// Grava em `dest` a cópia de `target` que faz as vezes do link. O que já está certo não é regravado.
 pub fn copy_link(home: &Path, name: &str, dest: &Path, target_name: &str, target: &Path) -> Result<(), Error> {
+    let _lock = lock_copies(home)?;
+    copy_locked(home, name, dest, target_name, target)
+}
+
+fn copy_locked(home: &Path, name: &str, dest: &Path, target_name: &str, target: &Path) -> Result<(), Error> {
     let mut data = std::fs::read(target)?;
     let before = std::fs::read(dest).ok();
     // O bloco que a cópia já tem pode ser mais novo que o do alvo.
@@ -229,10 +239,14 @@ pub fn copy_link(home: &Path, name: &str, dest: &Path, target_name: &str, target
 
 /// As cópias intactas acompanham o alvo, inclusive o que a pessoa editou à mão.
 pub fn refresh_copies(home: &Path, claude: &Path) -> Result<(), Error> {
+    if copies(home).is_empty() {
+        return Ok(());
+    }
+    let _lock = lock_copies(home)?;
     for (name, copy) in copies(home) {
         let (dest, target) = (claude.join(&name), claude.join(&copy.target));
         if copy.matches(&dest) && target.is_file() {
-            copy_link(home, &name, &dest, &copy.target, &target)?;
+            copy_locked(home, &name, &dest, &copy.target, &target)?;
         }
     }
     Ok(())
@@ -240,6 +254,10 @@ pub fn refresh_copies(home: &Path, claude: &Path) -> Result<(), Error> {
 
 /// `name` virou arquivo próprio: igual ao alvo ou não, deixa de contar como link.
 pub fn forget_copy(home: &Path, name: &str) -> Result<(), Error> {
+    if copies(home).is_empty() {
+        return Ok(());
+    }
+    let _lock = lock_copies(home)?;
     let mut all = copies(home);
     if all.remove(name).is_some() {
         save_copies(home, &all)?;

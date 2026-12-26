@@ -93,10 +93,7 @@ pub fn known_prefs() -> impl Iterator<Item = &'static str> {
         .filter(|key| !MACHINE_PREFS.contains(key))
 }
 
-pub fn local_url(url: &str) -> bool {
-    reqwest::Url::parse(url.trim())
-        .is_ok_and(|url| url.host_str().is_some_and(hangar_core::net::local_host))
-}
+pub use hangar_core::net::local_url;
 
 fn local_row(row: &Value) -> bool {
     row["kind"] == "whisper_cpp" || row["base_url"].as_str().is_some_and(local_url)

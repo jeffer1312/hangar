@@ -111,6 +111,11 @@ impl Drop for AbortOnDrop {
     fn drop(&mut self) { self.0.abort(); }
 }
 
+pub fn local_url(url: &str) -> bool {
+    reqwest::Url::parse(url.trim())
+        .is_ok_and(|url| url.host_str().is_some_and(local_host))
+}
+
 /// Endereço que só existe nesta máquina ou na rede privada dela.
 pub fn local_host(host: &str) -> bool {
     match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {

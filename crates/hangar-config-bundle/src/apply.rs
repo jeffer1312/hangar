@@ -281,10 +281,11 @@ impl<S: Services> Apply<S> {
             let text = rules::with_block(text, own);
             blob.data = text.into_bytes();
         }
-        let changed = self.write(item, name, &dest, kind, files, own_file)?;
+        // Antes de gravar: depois disso nenhuma leitura refaz a cópia por cima do que chegou.
         if own_file {
             rules::forget_copy(&home, name)?;
         }
+        let changed = self.write(item, name, &dest, kind, files, own_file)?;
         rules::refresh_copies(&home, &claude)?;
         Ok(changed)
     }

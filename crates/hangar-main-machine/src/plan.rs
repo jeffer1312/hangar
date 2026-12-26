@@ -112,22 +112,34 @@ pub fn follow(state: &mut State, main: &str, store: &str, counter: u64, view: &M
         state.main = main.to_owned();
         state.main_store = store.to_owned();
     } else if counter < state.main_counter {
+        state.rewound.extend(AUTOMATIC.map(str::to_owned));
+        state.applied = existing();
+    }
+    state.main_counter = counter;
+    suspect_entries(state, view);
+}
+
+/// Troca o item suspeito inteiro pelas entradas dele que diferem do acertado, assim que a principal consegue lê-lo.
+fn suspect_entries(state: &mut State, view: &MainView) {
+    for suspect in AUTOMATIC {
+        let whole = matches!(view.sides.get(suspect), Some(Side::Unread | Side::Retained));
+        if whole || !state.rewound.remove(suspect) {
+            continue;
+        }
         let differs = |entry: &&Entry| {
             let agreed = state.base.get(*entry).map(|agreed| agreed.main.as_str());
             known(side(view.sides, entry)).map_or(true, |hash| hash != agreed)
         };
-        let suspects: Vec<Entry> = state
+        let entries: Vec<Entry> = state
             .base
             .keys()
             .chain(view.sides.keys())
-            .filter(|entry| entry.contains('/') && is_automatic(entry))
+            .filter(|entry| entry.contains('/') && item(entry) == suspect)
             .filter(differs)
             .cloned()
             .collect();
-        state.rewound.extend(suspects);
-        state.applied = existing();
+        state.rewound.extend(entries);
     }
-    state.main_counter = counter;
 }
 
 pub fn plan(local: &Sides, main: &MainView, state: &State) -> Plan {
@@ -175,7 +187,7 @@ impl Plan {
         if here == there {
             match here {
                 Some(hash) if automatic => self.settled.push((entry.to_owned(), hash.to_owned())),
-                None if base.is_some() => self.forgotten.push(entry.to_owned()),
+                None if base.is_some() || state.rewound.contains(entry) => self.forgotten.push(entry.to_owned()),
                 _ => {}
             }
             return;
@@ -466,6 +478,27 @@ mod tests {
         main.sides = sides;
         assert_eq!(kinds(&b.round(&mut main)), [("hangar_prefs/llm", Kind::Changed)]);
         assert_eq!(b.get("hangar_prefs/llm"), Some("2"));
+    }
+
+    #[test]
+    fn what_was_erased_does_not_return_from_an_old_backup_read_late() {
+        let mut main = Machine::main("a", &[("hangar_prefs/llm", "1")]);
+        let (sides, state) = (main.sides.clone(), main.state.clone());
+        let mut b = Machine::default();
+        b.round(&mut main);
+        b.drop("hangar_prefs/llm");
+        main.drop("hangar_prefs/llm");
+        b.round(&mut main);
+        (main.sides, main.state) = (sides.clone(), state);
+        main.sides.insert("hangar_prefs".into(), Side::Unread);
+        b.round(&mut main);
+        main.sides = sides;
+        assert_eq!(kinds(&b.round(&mut main)), [("hangar_prefs/llm", Kind::OnlyMain)]);
+        assert_eq!(b.get("hangar_prefs/llm"), None);
+        main.drop("hangar_prefs/llm");
+        b.round(&mut main);
+        main.set("hangar_prefs/llm", "3");
+        assert_eq!(b.round(&mut main).take, ["hangar_prefs/llm"], "apagada e recriada, volta a andar sozinha");
     }
 
     #[test]
