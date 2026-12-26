@@ -278,6 +278,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - "Ferramentas na conversa" (⋯ e Aparência) tira os resumos na hora, sem mexer no ponto de leitura; a linha ao vivo fica.
   - As marcas das mensagens da pessoa aparecem só com a rolagem dela e somem 2 s depois; a conversa que anda sozinha não as mostra.
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
+  - Conexão sem cursor só dispensa a releitura da cauda se o primeiro evento do reenvio que marca posição já está na tela (fila, nota
+    local e ids que o transcript repete não marcam: `UNANCHORED_ID`); sem essa prova, a cauda é relida no `caught_up`.
+    [Motivo](#mensagens-que-sumiam-ao-abrir-a-conversa-no-celular-26122026).
 - **Atividade do Expo: a lista fica montada e o detalhe entra por cima dela.** Coberta, a lista sai do leitor de tela
   (`aria-hidden`) e para as animações; o tempo que corre mora num componente próprio (`Elapsed`), para o segundo não
   redesenhar a lista. Na coluna do tablet o detalhe só troca de lugar.
@@ -2890,6 +2893,26 @@ dependências dos 5.312 módulos do iOS e dos 5.401 do Android saíram iguais.
 A chave do Actions leva o que o Metro não vê: lock, `app.json`, configuração do Babel e do Metro e as `EXPO_PUBLIC_*`. O
 `restore-keys` exige o mesmo hash: cache de outra versão dos plugins daria módulo velho. A semana no fim da chave regrava o
 cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam refeitos em toda OTA.
+
+## Mensagens que sumiam ao abrir a conversa no celular (26/12/2026)
+
+- **Caso.** A abertura lê os 400 últimos eventos e só depois conecta. A conexão sem cursor recebe as 200 últimas linhas; se o agente
+  gravou mais do que isso entre uma coisa e outra, o meio não vinha por nenhum dos dois, e a conversa ficava com o buraco até ser
+  reaberta. Medido em Node com o `chat.ts` de antes, em conversas sintéticas do tamanho p50 e p90 das reais: 300 linhas no
+  intervalo deixavam um buraco de 25 e 42 eventos; 2.000 linhas, de 441 e 756.
+- **Conserto.** A conexão pede `settled=1` e o servidor avisa o fim do reenvio com `caught_up`. Primeiro evento do reenvio já na
+  tela prova que não falta nada. Sem a prova, a cauda é relida e entra no lugar certo. A dívida sobrevive à queda da conexão, e a
+  releitura que falha se repete com espera de 3 s que dobra até 30 s.
+- **Ids que não provam.** `held:`, `delivery:` e `repl-eval:` o transcript repete em linhas novas (`is_dedup_id` do servidor); a bolha
+  da fila e a nota local não são dele. São pulados, e decide o evento seguinte.
+- **Cauda que nem chega ao que a tela tinha.** A lista é trocada pela do servidor, sem a nota local nem a bolha da fila que ele não
+  devolveu: a sobra virava o cursor da parte antiga, e o buraco ficava.
+- **Estado ao vivo.** A releitura roda com a conexão aberta: o que entra no meio não apaga a ferramenta, o raciocínio nem a prévia da
+  tela; só o que veio depois do último evento já mostrado os substitui.
+- **Custo.** A abertura comum não ganha pedido novo; só a que ficou sem prova relê a cauda. Servidor sem `settled` não manda
+  `caught_up`, e a conversa fica como era.
+- **O reenvio continua em 200 linhas.** Encurtar para 32 e guardar o ETag desde a abertura foi tentado no #1314 e fechado: no
+  Android o cache HTTP do sistema já evita baixar de novo, e o ganho medido no aparelho foi nenhum.
 
 ## Ferramentas em resumo e marcas das próprias mensagens no celular (24/12/2026)
 
