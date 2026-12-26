@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import React, { act, createElement } from 'react';
+import React, { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, configureLocale, localeAtual, type ChangedFile, type GitCommit, type SessionInfo } from '@hangar/core';
@@ -23,11 +23,15 @@ vi.mock('expo-haptics', async (original) => ({ ...await original<typeof import('
 vi.mock('react-native-safe-area-context', async (original) => ({ ...await original<typeof import('react-native-safe-area-context')>(), useSafeAreaInsets: () => ({ top: 20, bottom: 24, left: 0, right: 0 }) }));
 vi.mock('react-native-keyboard-controller', async () => {
   const { View } = await import('react-native');
-  return { KeyboardAvoidingView: ({ automaticOffset, behavior, style, ...props }: any) => createElement(View, { ...props, style: [style, { paddingBottom: 0 }], 'data-keyboard': behavior, 'data-automatic-offset': !!automaticOffset }) };
+  return { useReanimatedKeyboardAnimation: () => ({ height: { value: 0 } }), KeyboardAvoidingView: ({ automaticOffset, behavior, style, ...props }: any) => createElement(View, { ...props, style: [style, { paddingBottom: 0 }], 'data-keyboard': behavior, 'data-automatic-offset': !!automaticOffset }) };
 });
 vi.mock('react-native', async (original) => {
   const actual = await original<typeof import('react-native')>();
   return { ...actual, Alert: { alert: boundary.alert },
+    View: ({ onLayout, ...props }: any) => {
+      useEffect(() => { onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }); }, []);
+      return createElement(actual.View, props);
+    },
     ScrollView: ({ nestedScrollEnabled, contentContainerStyle, ...props }: any) => createElement(actual.ScrollView, { ...props, 'data-scroll': true, 'data-content-padding-horizontal': contentContainerStyle?.paddingHorizontal }),
     Text: ({ selectable, ellipsizeMode, numberOfLines, style, ...props }: any) => {
       const textStyle = Array.isArray(style) ? Object.assign({}, ...style.flat(Infinity).filter(Boolean)) : style;
@@ -65,6 +69,9 @@ async function fill(label: string, value: string) {
   expect(input, label).toBeTruthy();
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, value); input!.dispatchEvent(new Event('input', { bubbles: true })); });
 }
+const openMenu = () => act(async () => { if (button(m.navbar_mais_acoes())) button(m.navbar_mais_acoes())!.click(); else boundary.header.headerRight().props.onPress(); });
+async function menu(label: string) { if (!button(label)) await openMenu(); await click(label); }
+const reread = () => menu(m.native_git_reload());
 const accept = () => boundary.alert.mock.calls.at(-1)![2].find((b: { style?: string }) => b.style !== 'cancel').onPress as () => void;
 const render = () => act(async () => root.render(<GitRoute />));
 function respond(url: string, init?: RequestInit) {
@@ -83,6 +90,7 @@ beforeEach(() => {
   boundary.params = { server: server.id, name: 'fixture-session' };
   configureApi({ getBaseUrl: () => 'https://wrong-active.test', getToken: () => 'wrong-token', origin: null, onUnauthorized: vi.fn(), createEventSource: vi.fn() });
   vi.stubGlobal('fetch', boundary.fetch);
+  Object.assign(HTMLElement.prototype, { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(300, 20, 44, 44) });
   session = { name: 'fixture-session', cwd: '/fixture/opening', git_cwd: '/fixture/repo-a', jsonl: '/fixture/life-a.jsonl', provider: 'claude', state: 'idle', headless: false };
   files = [changed('a.ts', true), changed('b.ts')];
   branches = { current: 'main', branches: ['main', 'next'], dirty: true };
@@ -98,6 +106,46 @@ it('abre direto nas branches quando a rota pede', async () => {
   expect(button('next')).toBeTruthy();
 });
 
+const counted = (ahead: number | null, behind: number | null) => boundary.fetch.mockImplementation((url, init) => String(url).includes('/git/log') ? json({ commits: [], ahead, behind }) : respond(url, init));
+
+it('em dia, troca os botões de envio pela frase e deixa só a busca', async () => {
+  counted(0, 0); await render();
+  expect(el.textContent).toContain(m.mobile_git_even());
+  expect(button(m.mobile_git_send())).toBeUndefined();
+  await click(m.mobile_git_fetch());
+  expect(JSON.parse(writes()[0][1].body)).toEqual({ action: 'fetch' });
+});
+
+it('branch fora do remoto oferece o primeiro envio', async () => {
+  counted(null, null); await render();
+  expect(el.textContent).toContain(m.mobile_git_absent());
+  await click(m.mobile_git_send()); await act(async () => accept()());
+  expect(writes().map(([url]) => new URL(String(url)).pathname)).toEqual(['/api/sessions/fixture-session/git/push']);
+});
+
+it('desmarca e marca todos os arquivos de uma vez', async () => {
+  await render(); await click(m.mobile_git_select_none());
+  expect(el.textContent).toContain(m.native_git_picked({ n: 0, total: 2 }));
+  await click(m.mobile_git_select_all());
+  expect(el.textContent).toContain(m.native_git_picked({ n: 2, total: 2 }));
+});
+
+it('sem alterações, esconde a caixa do commit e explica o vazio', async () => {
+  files = []; await render();
+  expect(el.textContent).toContain(m.mobile_git_empty_title());
+  expect(button(m.mobile_git_commit_only())).toBeUndefined();
+});
+
+it('o cartão da branch leva à lista, com a atual primeiro, e só nome novo oferece criar', async () => {
+  branches = { current: 'next', branches: ['main', 'next'], dirty: false };
+  await render(); await click(m.mobile_git_open_branches({ branch: 'next' }));
+  expect(button('next')!.compareDocumentPosition(button('main')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await fill(m.mobile_git_branch_find(), 'main');
+  expect(button(m.native_git_branch_create({ n: 'main' }))).toBeUndefined();
+  await fill(m.mobile_git_branch_find(), 'main-2');
+  expect(button(m.native_git_branch_create({ n: 'main-2' }))).toBeTruthy();
+});
+
 describe('iOS Git', () => {
   beforeEach(() => { Platform.OS = 'ios'; });
   afterEach(() => { Platform.OS = 'android'; });
@@ -109,12 +157,12 @@ describe('iOS Git', () => {
     expect(button(m.native_close())).toBeTruthy();
     expect(boundary.header.headerLeft).toBeUndefined();
     expect(button(m.comum_voltar())).toBeUndefined();
-    const content = button(m.native_git_reload())?.closest<HTMLElement>('[data-keyboard]');
+    const content = button(m.native_git_changes())?.closest<HTMLElement>('[data-keyboard]');
     expect(content?.style.paddingTop).toBe('0px');
     expect(content?.style.paddingBottom).toBe('0px');
     expect(content?.getAttribute('data-keyboard')).toBe('padding');
     expect(content?.getAttribute('data-automatic-offset')).toBe('true');
-    expect(button(m.native_git_commit())).toBeTruthy();
+    expect(button(m.mobile_git_commit_only())).toBeTruthy();
   });
 
   it('preserva inset do composer em View interna quando teclado sobrescreve padding animado', async () => {
@@ -126,7 +174,7 @@ describe('iOS Git', () => {
     expect(content.style.paddingBottom).toBe('24px');
     expect(content.style.flex).toBe('1 1 0%');
     expect(content.parentElement).toBe(keyboard);
-    expect(content.contains(button(m.native_git_reload())!)).toBe(true);
+    expect(content.contains(button(m.native_git_changes())!)).toBe(true);
   });
 
   it('vibra ao trocar aba e marcar arquivo, não ao tocar a aba já selecionada', async () => {
@@ -169,16 +217,16 @@ describe('iOS Git', () => {
   it.each([true, false])('notifica o resultado da operação ok:%s uma vez, sem repetir na releitura', async (ok) => {
     await render(); await fill(m.native_git_message(), 'fixture-haptic-commit');
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/commit') ? json({ ok, output: 'fixture-operation-result' }) : respond(url, init));
-    await click(m.native_git_commit());
+    await click(m.mobile_git_commit_only());
     expect(el.textContent).toContain(ok ? m.native_git_committed() : 'fixture-operation-result');
     expect(boundary.notification).toHaveBeenCalledExactlyOnceWith(ok ? 'success' : 'error');
-    await click(m.native_git_reload());
+    await reread();
     expect(boundary.notification).toHaveBeenCalledTimes(1);
   });
 
   it('notifica a recusa local de checkout sem enviar operação', async () => {
     await render(); await click(m.git_aba_branches()); await click('next');
-    expect(el.textContent).toContain(m.git_working_tree_suja());
+    expect(el.textContent).toContain(m.mobile_git_branch_dirty());
     expect(boundary.notification).toHaveBeenCalledExactlyOnceWith('error');
     expect(writes()).toHaveLength(0);
   });
@@ -187,10 +235,10 @@ describe('iOS Git', () => {
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/files') ? json({ detail: 'fixture-read-refused' }, 503) : respond(url, init));
     await render();
     expect(el.textContent).toContain('fixture-read-refused');
-    boundary.fetch.mockImplementation(respond); await click(m.native_git_reload());
-    await click(m.mobile_git_status());
+    boundary.fetch.mockImplementation(respond); await reread();
+    await menu(m.mobile_git_status());
     expect(el.textContent).toContain('fixture-operation');
-    await click(m.native_git_push());
+    await click(m.mobile_git_send_n({ n: 2 }));
     await act(async () => boundary.alert.mock.calls.at(-1)![2].find((b: { style: string }) => b.style === 'cancel').onPress());
     expect(boundary.selection).not.toHaveBeenCalled();
     expect(boundary.notification).not.toHaveBeenCalled();
@@ -199,7 +247,7 @@ describe('iOS Git', () => {
   it('não notifica resultado atrasado depois de sair da rota', async () => {
     const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/commit') ? pending.promise : respond(url, init));
-    await render(); await fill(m.native_git_message(), 'fixture-late-commit'); await click(m.native_git_commit());
+    await render(); await fill(m.native_git_message(), 'fixture-late-commit'); await click(m.mobile_git_commit_only());
     await act(async () => root.unmount()); mounted = false;
     await act(async () => pending.resolve(json({ ok: true })));
     expect(boundary.notification).not.toHaveBeenCalled();
@@ -222,9 +270,9 @@ describe('iOS Git', () => {
 
   it('desenha os símbolos iOS de arquivo marcado e desmarcado', async () => {
     await render();
-    expect(button(m.native_git_include({ path: 'a.ts' }))?.querySelector('[data-symbol="checkmark.square"]')).toBeTruthy();
+    expect(button(m.native_git_include({ path: 'a.ts' }))?.querySelector('[data-symbol="checkmark"]')).toBeTruthy();
     await click(m.native_git_include({ path: 'a.ts' }));
-    expect(button(m.native_git_include({ path: 'a.ts' }))?.querySelector('[data-symbol="square"]')).toBeTruthy();
+    expect(button(m.native_git_include({ path: 'a.ts' }))?.querySelector('[data-symbol]')).toBeNull();
   });
 });
 
@@ -234,7 +282,7 @@ describe('Git pela rota explícita', () => {
     try {
       Platform.OS = platform;
       await render();
-      const content = button(m.native_git_reload())?.closest<HTMLElement>('[data-automatic-offset]');
+      const content = button(m.native_git_changes())?.closest<HTMLElement>('[data-automatic-offset]');
       expect(content?.getAttribute('data-keyboard')).toBe('padding');
       expect(content?.getAttribute('data-automatic-offset')).toBe('true');
       expect(content?.style.paddingTop).toBe(platform === 'ios' ? '0px' : '64px');
@@ -247,8 +295,8 @@ describe('Git pela rota explícita', () => {
     await render(); expect(boundary.fetch).not.toHaveBeenCalled(); expect(el.textContent).toContain(m.native_git_loading());
     await act(async () => useServers.setState({ ready: true }));
     expect(el.textContent).toContain('a.ts');
-    expect(el.textContent).toContain(m.native_git_ahead({ n: 2 }));
-    expect(el.textContent).toContain(m.native_git_behind({ n: 3 }));
+    expect(el.textContent).toContain(m.mobile_git_send_n({ n: 2 }));
+    expect(el.textContent).toContain(m.mobile_git_pull_n({ n: 3 }));
     expect(reads().filter(([url]) => String(url).endsWith('/git/files'))).toHaveLength(1);
     for (const [url, init] of boundary.fetch.mock.calls) {
       expect(String(url)).toMatch(/^https:\/\/route-b.test\/api\/sessions(?:$|\/fixture-session\/)/);
@@ -272,7 +320,7 @@ describe('Git pela rota explícita', () => {
     if (kind === 'file') await click('a.ts');
     if (kind === 'history' || kind === 'commit') await click(m.native_git_history());
     if (kind === 'commit') await click(m.git_titulo_commit({ short: item.short, subject: item.subject }));
-    if (kind === 'write') { await fill(m.native_git_message(), 'fixture-failed-commit'); await click(m.native_git_commit()); }
+    if (kind === 'write') { await fill(m.native_git_message(), 'fixture-failed-commit'); await click(m.mobile_git_commit_only()); }
     const summary = kind === 'repo' ? m.native_git_not_repo() : m.mobile_git_operation_failed();
     const alerts = el.querySelectorAll<HTMLElement>('[role="alert"]');
     expect([...alerts].map((node) => node.textContent)).toEqual([summary]);
@@ -293,11 +341,11 @@ describe('Git pela rota explícita', () => {
     expect(activeTab.compareDocumentPosition(alerts[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(el.textContent).not.toContain(m.native_git_no_commits());
     expect(el.textContent).not.toContain(m.native_git_no_branch());
-    expect(el.textContent).not.toContain(m.native_git_clean());
+    expect(el.textContent).not.toContain(m.mobile_git_empty_title());
     expect(boundary.fetch.mock.calls.some(([url]) => String(url).includes('/git/log'))).toBe(false);
     const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/files') ? pending.promise : respond(url, init));
-    await click(m.native_git_reload());
+    await reread();
     expect(el.querySelector('[role="alert"]')).toBeNull();
     expect(el.textContent).toContain(m.native_git_loading());
     expect(el.textContent).not.toContain(m.native_git_no_commits());
@@ -320,23 +368,23 @@ describe('Git pela rota explícita', () => {
     expect(alerts[0].textContent).toContain('fixture-counter-offline');
     expect(button('a.ts')).toBeTruthy();
     await fill(m.native_git_message(), 'fixture-commit');
-    expect(button(m.native_git_commit())!.disabled).toBe(false);
-    await click(m.native_git_commit());
+    expect(button(m.mobile_git_commit_only())!.disabled).toBe(false);
+    await click(m.mobile_git_commit_only());
     expect(writes().map(([url]) => new URL(String(url)).pathname).some((path) => path.endsWith('/git/commit'))).toBe(true);
     await click(m.git_aba_branches());
     expect(button('main')).toBeTruthy();
 
     failing = false;
-    await click(m.native_git_reload());
+    await reread();
     expect(el.querySelector('[role="alert"]')).toBeNull();
-    expect(el.textContent).toContain(m.native_git_ahead({ n: 2 }));
+    expect(el.textContent).toContain(m.mobile_git_send_n({ n: 2 }));
   });
 
   it('não duplica a falha do repo com uma falha de histórico na releitura', async () => {
     await render(); await click(m.native_git_history());
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/files') || String(url).includes('/git/log')
       ? json({ detail: 'fatal: fixture-repo-offline' }, 503) : respond(url, init));
-    await click(m.native_git_reload());
+    await reread();
     expect([...el.querySelectorAll('[role="alert"]')].map((node) => node.textContent)).toEqual([m.mobile_git_operation_failed()]);
     expect(el.textContent).not.toContain(m.native_git_no_commits());
   });
@@ -352,15 +400,15 @@ describe('Git pela rota explícita', () => {
     await render(); await fill(m.native_git_message(), 'fixture-offline-draft');
     await click(m.native_git_include({ path: 'b.ts' })); await click('a.ts');
     expect(el.textContent).toContain('+fixture-recovered-diff');
-    offline = true; await click(m.native_git_reload());
+    offline = true; await reread();
     expect([...el.querySelectorAll('[role="alert"]')].map((node) => node.textContent)).toEqual([m.native_git_not_repo()]);
-    for (const empty of [m.native_git_clean(), m.native_git_diff_empty(), m.native_git_no_commits(), m.native_git_no_branch()]) expect(el.textContent).not.toContain(empty);
+    for (const empty of [m.mobile_git_empty_title(), m.native_git_diff_empty(), m.native_git_no_commits(), m.native_git_no_branch()]) expect(el.textContent).not.toContain(empty);
     expect(el.textContent).not.toContain('+fixture-recovered-diff');
     const diffRequests = () => boundary.fetch.mock.calls.filter(([url]) => String(url).endsWith('/git/diff'));
     const failedReads = diffRequests().length;
     await click(m.native_git_history()); await click(m.native_git_changes());
     expect(diffRequests()).toHaveLength(failedReads);
-    offline = false; await click(m.native_git_reload());
+    offline = false; await reread();
     expect(el.querySelector('[role="alert"]')).toBeNull();
     expect(el.textContent).toContain('+fixture-recovered-diff');
     expect(JSON.parse(diffRequests().at(-1)![1].body)).toEqual({ path: 'a.ts' });
@@ -385,14 +433,14 @@ describe('Git pela rota explícita', () => {
     await render();
     expect(el.textContent).toContain('fixture-files-offline');
     expect(el.querySelector('[role="alert"][data-selectable="true"]')).toBeTruthy();
-    expect(el.textContent).not.toContain(m.native_git_clean());
+    expect(el.textContent).not.toContain(m.mobile_git_empty_title());
     boundary.fetch.mockImplementation(respond);
-    await click(m.native_git_reload());
+    await reread();
     expect(el.textContent).toContain('a.ts');
     expect(el.textContent).not.toContain('fixture-files-offline');
     files = []; branches.dirty = false;
-    await click(m.native_git_reload());
-    expect(el.textContent).toContain(m.native_git_clean());
+    await reread();
+    expect(el.textContent).toContain(m.mobile_git_empty_title());
   });
 
   it.each(['pt', 'en'] as const)('mostra estado traduzido sem código cru nem staging em %s', async (locale) => {
@@ -400,15 +448,14 @@ describe('Git pela rota explícita', () => {
     try {
       const cases = [
         [' ?? ', m.git_tag_novo], ['A ', m.git_tag_novo], ['AD', m.git_tag_novo], ['AU', m.git_tag_novo],
-        [' D', m.git_tag_del], ['DU', m.git_tag_del], ['RD', m.git_tag_del],
-        ['R ', m.git_tag_ren], ['RU', m.git_tag_ren], ['UU', m.git_tag_conflito],
-        [' M', m.git_tag_mod], ['M ', m.git_tag_mod], [' T', m.git_tag_mod],
+        [' D', m.mobile_git_tag_deleted], ['DU', m.mobile_git_tag_deleted], ['RD', m.mobile_git_tag_deleted],
+        ['R ', m.mobile_git_tag_renamed], ['RU', m.mobile_git_tag_renamed], ['UU', m.git_tag_conflito],
+        [' M', m.mobile_git_tag_changed], ['M ', m.mobile_git_tag_changed], [' T', m.mobile_git_tag_changed],
       ] as const;
       files = cases.map(([code], index) => ({ ...changed(`fixture-status-${index}.ts`, index % 2 === 0), code }));
       await render();
       for (const [index, [, label]] of cases.entries()) {
-        const row = button(files[index].path)!.parentElement!;
-        expect(row.lastElementChild?.firstElementChild?.textContent).toBe(label());
+        expect(button(files[index].path)!.children[1].firstElementChild?.textContent).toBe(label());
       }
     } finally { overwriteGetLocale(() => previous); }
   });
@@ -420,10 +467,10 @@ describe('Git pela rota explícita', () => {
       expect(button(m.native_git_include({ path: file.path }))?.getAttribute('aria-checked')).toBe('true');
       await click(m.native_git_include({ path: file.path }));
     }
-    await click(m.native_git_reload());
+    await reread();
     for (const file of files) expect(button(m.native_git_include({ path: file.path }))?.getAttribute('aria-checked')).toBe('false');
     files = files.map((file) => ({ ...file, code: 'A ', staged: true }));
-    await click(m.native_git_reload());
+    await reread();
     for (const file of files) expect(button(m.native_git_include({ path: file.path }))?.getAttribute('aria-checked')).toBe('false');
     expect(el.textContent).toContain(m.native_git_picked({ n: 0, total: 2 }));
     expect(writes()).toHaveLength(0);
@@ -435,7 +482,7 @@ describe('Git pela rota explícita', () => {
     const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/files') ? pending.promise : respond(url, init));
     // A leitura antiga não pode capturar a seleção antes deste toque.
-    await click(m.native_git_reload());
+    await reread();
     await click(m.native_git_include({ path: 'a.ts' }));
     await act(async () => pending.resolve(json({ files: [changed('a.ts'), changed('c.ts')], sequencer: null })));
     expect(button(m.native_git_include({ path: 'a.ts' }))?.getAttribute('aria-checked')).toBe('false');
@@ -445,14 +492,14 @@ describe('Git pela rota explícita', () => {
 
   it('commita apenas os caminhos escolhidos, exige mensagem e bloqueia duplo toque síncrono', async () => {
     await render();
-    expect(button(m.native_git_commit())?.disabled).toBe(true);
+    expect(button(m.mobile_git_commit_only())?.disabled).toBe(true);
     await fill(m.native_git_message(), '  ');
-    expect(button(m.native_git_commit())?.disabled).toBe(true);
+    expect(button(m.mobile_git_commit_only())?.disabled).toBe(true);
     await click(m.native_git_include({ path: 'b.ts' }));
     await fill(m.native_git_message(), 'fixture-commit');
     const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/commit') ? pending.promise : respond(url, init));
-    await act(async () => { button(m.native_git_commit())!.click(); button(m.native_git_commit())!.click(); });
+    await act(async () => { button(m.mobile_git_commit_only())!.click(); button(m.mobile_git_commit_only())!.click(); });
     expect(writes()).toHaveLength(1);
     expect(writes()[0][0]).toBe('https://route-b.test/api/sessions/fixture-session/git/commit');
     expect(JSON.parse(writes()[0][1].body)).toEqual({ message: 'fixture-commit', paths: ['a.ts'], amend: false, new_branch: null });
@@ -466,7 +513,7 @@ describe('Git pela rota explícita', () => {
   it('mantém recusa ok:false visível e relê mesmo se a escrita alterou o stage', async () => {
     await render(); await fill(m.native_git_message(), 'fixture-commit');
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/commit') ? json({ ok: false, output: 'fixture-hook-refused' }) : respond(url, init));
-    await click(m.native_git_commit());
+    await click(m.mobile_git_commit_only());
     expect(el.textContent).toContain('fixture-hook-refused');
     expect(el.textContent).not.toContain(m.native_git_committed());
     expect(el.querySelector('[role="alert"][data-selectable="true"]')).toBeTruthy();
@@ -484,19 +531,19 @@ describe('Git pela rota explícita', () => {
       if (committed && String(url).endsWith('/git/files')) return json({ detail: 'fixture-refresh-refused' }, 503);
       return respond(url, init);
     });
-    await click(m.native_git_commit_push());
+    await click(m.mobile_git_commit_send());
     expect(writes()).toHaveLength(0);
     const confirmed = accept();
     await act(async () => { confirmed(); confirmed(); });
     expect(writes()).toHaveLength(2);
     expect([...el.querySelectorAll('[role="alert"]')].map((node) => node.textContent)).toEqual([
-      m.mobile_git_operation_failed(), `${m.native_git_committed()} ${m.native_git_sync_failed({ op: m.native_git_push() })}`,
+      m.mobile_git_operation_failed(), m.mobile_git_send_failed(),
     ]);
     expect(el.textContent).toContain('fixture-push-refused');
     expect(el.textContent).toContain('fixture-refresh-refused');
-    expect(el.textContent).not.toContain(m.native_git_pushed());
+    expect(el.textContent).not.toContain(m.mobile_git_sent());
     expect(reads().filter(([url]) => String(url).endsWith('/git/files'))).toHaveLength(2);
-    boundary.fetch.mockImplementation(respond); await click(m.native_git_reload());
+    boundary.fetch.mockImplementation(respond); await reread();
     expect(el.querySelector('textarea')?.value).toBe('');
     expect(writes()).toHaveLength(2);
   });
@@ -508,10 +555,10 @@ describe('Git pela rota explícita', () => {
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/push')
       ? kind === 'refusal' ? json({ ok: false, output: detail }) : pending.promise : respond(url, init));
     await render(); await fill(m.native_git_message(), 'fixture-partial-commit');
-    await click(m.native_git_commit_push()); await act(async () => accept()());
+    await click(m.mobile_git_commit_send()); await act(async () => accept()());
     if (kind === 'timeout') await act(async () => vi.advanceTimersByTimeAsync(60000));
     const alerts = el.querySelectorAll<HTMLElement>('[role="alert"]');
-    expect([...alerts].map((node) => node.textContent)).toEqual([`${m.native_git_committed()} ${m.native_git_sync_failed({ op: m.native_git_push() })}`]);
+    expect([...alerts].map((node) => node.textContent)).toEqual([m.mobile_git_send_failed()]);
     const diagnostic = [...el.querySelectorAll<HTMLElement>('[data-selectable="true"]')].find((node) => node.textContent === detail)!;
     expect(diagnostic).toBeTruthy();
     expect(parseFloat(diagnostic.style.fontSize)).toBeLessThan(parseFloat(alerts[0].style.fontSize));
@@ -523,7 +570,7 @@ describe('Git pela rota explícita', () => {
     expect(JSON.parse(writes()[0][1].body)).toEqual({ message: 'fixture-partial-commit', paths: ['a.ts', 'b.ts'], amend: false, new_branch: null });
     if (kind === 'timeout') await act(async () => pending.resolve(json({ ok: true })));
     expect(writes()).toHaveLength(2);
-    expect(el.textContent).not.toContain(m.native_git_pushed());
+    expect(el.textContent).not.toContain(m.mobile_git_sent());
   });
 
   it('publica somente após confirmar, e mantém resultado se refresh falhar', async () => {
@@ -534,15 +581,15 @@ describe('Git pela rota explícita', () => {
       if (published && String(url).endsWith('/git/files')) return json({ detail: 'fixture-refresh-refused' }, 503);
       return respond(url, init);
     });
-    await click(m.native_git_push()); expect(writes()).toHaveLength(0);
+    await click(m.mobile_git_send_n({ n: 2 })); expect(writes()).toHaveLength(0);
     await act(async () => accept()());
-    expect(el.textContent).toContain(m.native_git_pushed());
+    expect(el.textContent).toContain(m.mobile_git_sent());
     expect(el.textContent).toContain('fixture-refresh-refused');
     expect(writes()).toHaveLength(1);
   });
 
   it.each(['unmount', 'destination', 'removed'])('não escreve com confirmação atrasada após %s', async (kind) => {
-    await render(); await click(m.native_git_push()); const confirmed = accept();
+    await render(); await click(m.mobile_git_send_n({ n: 2 })); const confirmed = accept();
     if (kind === 'unmount') { await act(async () => root.unmount()); mounted = false; }
     else if (kind === 'destination') { boundary.params = { server: 'route-c', name: 'fixture-other' }; await render(); }
     else await act(async () => useServers.setState({ servers: [] }));
@@ -553,8 +600,8 @@ describe('Git pela rota explícita', () => {
   it.each(['fetch', 'pull', 'status'] as const)('executa %s no destino explícito e relê inclusive quando ok:false', async (action) => {
     await render();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git') ? json({ ok: false, output: `fixture-${action}-refused` }) : respond(url, init));
-    const labels = { fetch: m.native_git_fetch(), pull: m.native_git_pull(), status: m.mobile_git_status() };
-    await click(labels[action]);
+    const labels = { fetch: m.mobile_git_fetch(), pull: m.mobile_git_pull(), status: m.mobile_git_status() };
+    await menu(labels[action]);
     expect(writes()).toHaveLength(1);
     expect(JSON.parse(writes()[0][1].body)).toEqual({ action });
     expect(writes()[0][0]).toBe('https://route-b.test/api/sessions/fixture-session/git');
@@ -565,10 +612,10 @@ describe('Git pela rota explícita', () => {
   it('bloqueia troca e criação de branch com árvore suja sem POST', async () => {
     await render(); await click(m.git_aba_branches());
     await click('next');
-    expect(el.textContent).toContain(m.git_working_tree_suja());
-    await fill(m.git_branch_nome_placeholder(), 'fixture-new');
+    expect(el.textContent).toContain(m.mobile_git_branch_dirty());
+    await fill(m.mobile_git_branch_find(), 'fixture-new');
     await click(m.native_git_branch_create({ n: 'fixture-new' }));
-    expect(el.textContent).toContain(m.git_working_tree_suja());
+    expect(el.textContent).toContain(m.mobile_git_branch_dirty());
     expect(writes()).toHaveLength(0); expect(boundary.alert).not.toHaveBeenCalled();
   });
 
@@ -584,10 +631,10 @@ describe('Git pela rota explícita', () => {
   it('filtra branches e confirma troca limpa antes do checkout', async () => {
     files = []; branches.dirty = false;
     await render(); await click(m.git_aba_branches());
-    await fill(m.native_git_branch_search(), 'no-match');
+    await fill(m.mobile_git_branch_find(), 'no-match');
     expect(el.textContent).toContain(m.native_git_no_branch());
     expect(button('next')).toBeUndefined();
-    await fill(m.native_git_branch_search(), 'next'); await click('next');
+    await fill(m.mobile_git_branch_find(), 'next'); await click('next');
     expect(writes()).toHaveLength(0);
     const confirmed = accept(); await act(async () => { confirmed(); confirmed(); });
     expect(writes()).toHaveLength(1);
@@ -598,17 +645,17 @@ describe('Git pela rota explícita', () => {
   it('confirma criação limpa com switch_after e revalida sujeira antes de POST', async () => {
     files = []; branches.dirty = false;
     await render(); await click(m.git_aba_branches());
-    await fill(m.git_branch_nome_placeholder(), 'fixture-new'); await click(m.native_git_branch_create({ n: 'fixture-new' }));
+    await fill(m.mobile_git_branch_find(), 'fixture-new'); await click(m.native_git_branch_create({ n: 'fixture-new' }));
     expect(writes()).toHaveLength(0);
     await act(async () => accept()());
     expect(writes()).toHaveLength(1);
     expect(JSON.parse(writes()[0][1].body)).toEqual({ name: 'fixture-new', switch_after: true });
     expect(el.textContent).toContain(m.native_git_branch_created({ n: 'fixture-new' }));
-    await fill(m.git_branch_nome_placeholder(), 'fixture-later'); await click(m.native_git_branch_create({ n: 'fixture-later' }));
+    await fill(m.mobile_git_branch_find(), 'fixture-later'); await click(m.native_git_branch_create({ n: 'fixture-later' }));
     branches.dirty = true;
     await act(async () => accept()());
     expect(writes()).toHaveLength(1);
-    expect(el.textContent).toContain(m.git_working_tree_suja());
+    expect(el.textContent).toContain(m.mobile_git_branch_dirty());
   });
 
   it('substitui lista e composer pelo diff e conserva rascunho e seleção ao voltar', async () => {
@@ -620,14 +667,14 @@ describe('Git pela rota explícita', () => {
     expect(button('b.ts')).toBeUndefined();
     expect(el.querySelector('[role="checkbox"]')).toBeNull();
     expect(el.querySelector('textarea')).toBeNull();
-    await click(m.native_git_reload());
+    await reread();
     expect(button('b.ts')).toBeUndefined();
     expect(el.textContent).toContain('+fixture-isolated-diff');
     await click(m.arq_aba());
     expect(el.querySelector('textarea')?.value).toBe('fixture-kept-draft');
     expect(button(m.native_git_include({ path: 'b.ts' }))?.getAttribute('aria-checked')).toBe('false');
     await click('a.ts'); files = [changed('b.ts')];
-    await click(m.native_git_reload());
+    await reread();
     expect(button(m.arq_aba())).toBeUndefined();
     expect(button('b.ts')).toBeTruthy();
     expect(el.querySelector('textarea')?.value).toBe('fixture-kept-draft');
@@ -660,7 +707,7 @@ describe('Git pela rota explícita', () => {
     expect(el.querySelector('[role="alert"][data-selectable="true"]')).toBeTruthy();
     expect(el.textContent).not.toContain(m.native_git_diff_empty());
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/diff') ? json({ path: 'a.ts', diff: '', truncated: false }) : respond(url, init));
-    await click(m.native_git_reload());
+    await reread();
     expect(el.textContent).not.toContain('fixture-diff-offline');
     expect(el.textContent).toContain(m.native_git_diff_empty());
   });
@@ -715,7 +762,7 @@ describe('Git pela rota explícita', () => {
     await click(m.native_git_changes());
     expect(el.textContent).not.toContain('fixture-history-31');
     const historyReads = () => boundary.fetch.mock.calls.filter(([url]) => String(url).includes('/git/log') && new URL(String(url)).searchParams.get('n') !== '1').length;
-    const previous = historyReads(); await click(m.native_git_reload());
+    const previous = historyReads(); await reread();
     expect(historyReads()).toBe(previous);
   });
 
@@ -727,19 +774,22 @@ describe('Git pela rota explícita', () => {
     expect(el.textContent).toContain('fixture-history-offline');
     expect(el.textContent).not.toContain(m.native_git_no_commits());
     expect(el.querySelector('[role="alert"][data-selectable="true"]')).toBeTruthy();
-    failed = false; await click(m.native_git_reload());
+    failed = false; await reread();
     expect(el.textContent).toContain(m.native_git_no_commits());
     expect(el.textContent).not.toContain('fixture-history-offline');
   });
 
-  it('alinha o assunto às demais linhas do histórico com 4 pt de margem horizontal', async () => {
+  it('alinha o assunto às demais linhas do histórico na mesma coluna', async () => {
     const item = { ...committed(1), refs: 'fixture-ref' };
     boundary.fetch.mockImplementation((url, init) => String(url).includes('/git/log') && new URL(String(url)).searchParams.get('n') !== '1'
       ? json({ commits: [item], ahead: null, behind: null }) : respond(url, init));
     await act(async () => root.render(<GitPanel server={server} name="fixture-session" />));
     await click(m.native_git_history());
     const row = button(m.git_titulo_commit({ short: item.short, subject: item.subject }))!;
-    expect([...row.querySelectorAll('span')].map((node) => node.getAttribute('data-padding-horizontal'))).toEqual(['4', '4', '4', '4']);
+    const lines = [...row.querySelectorAll('span')].find((node) => node.textContent === item.subject)!.parentElement!.children;
+    expect(lines).toHaveLength(3);
+    expect(new Set([...lines].map((node) => node.getAttribute('data-padding-horizontal'))).size).toBe(1);
+    expect(row.textContent).toContain(m.native_git_commit_local());
   });
 
   it('dá respiro horizontal ao assunto e corpo sem envolver a área do diff', async () => {
@@ -782,7 +832,7 @@ describe('Git pela rota explícita', () => {
   });
 
   it.each(['git_cwd', 'jsonl', 'provider', 'headless', 'missing', 'branch'] as const)('recusa confirmação se a identidade remota mudou em %s', async (change) => {
-    await render(); await click(m.native_git_push());
+    await render(); await click(m.mobile_git_send_n({ n: 2 }));
     if (change === 'missing') session = null;
     else if (change === 'branch') branches.current = 'fixture-other-branch';
     else if (change === 'headless') session!.headless = true;
@@ -802,7 +852,7 @@ describe('Git pela rota explícita', () => {
     await render(); session!.git_cwd = '/fixture/repo-b';
     await act(async () => pending.resolve(json({ files, sequencer: null })));
     expect(el.textContent).toContain(m.mobile_git_context_changed());
-    expect(button(m.native_git_push())?.disabled).toBe(true);
+    expect(button(m.mobile_git_send_n({ n: 2 }))).toBeUndefined();
     expect(writes()).toHaveLength(0);
   });
 
@@ -816,9 +866,9 @@ describe('Git pela rota explícita', () => {
       }
       return respond(url, init);
     });
-    await click(m.native_git_commit_push()); await act(async () => accept()());
+    await click(m.mobile_git_commit_send()); await act(async () => accept()());
     expect(writes().map(([url]) => new URL(String(url)).pathname)).toEqual(['/api/sessions/fixture-session/git/commit']);
-    expect(el.querySelector('[role="alert"]')?.textContent).toBe(`${m.native_git_committed()} ${m.native_git_sync_failed({ op: m.native_git_push() })}`);
+    expect(el.querySelector('[role="alert"]')?.textContent).toBe(m.mobile_git_send_failed());
     expect(el.textContent).toContain(m.mobile_git_context_changed());
     expect(el.querySelector('textarea')?.value).toBe('');
   });
@@ -826,7 +876,7 @@ describe('Git pela rota explícita', () => {
   it('revalida contexto depois da conferência de arquivos e antes de criar branch', async () => {
     files = []; branches.dirty = false;
     await render(); await click(m.git_aba_branches());
-    await fill(m.git_branch_nome_placeholder(), 'fixture-new'); await click(m.native_git_branch_create({ n: 'fixture-new' }));
+    await fill(m.mobile_git_branch_find(), 'fixture-new'); await click(m.native_git_branch_create({ n: 'fixture-new' }));
     boundary.fetch.mockImplementation((url, init) => {
       if (String(url).endsWith('/git/files')) { session!.git_cwd = '/fixture/repo-b'; return json({ files: [], sequencer: null }); }
       return respond(url, init);
@@ -843,10 +893,10 @@ describe('Git pela rota explícita', () => {
     await render();
     await act(async () => vi.advanceTimersByTimeAsync(20000));
     expect(el.textContent).toContain(m.mobile_git_read_timeout());
-    expect(button(m.native_git_push())?.disabled).toBe(true);
+    expect(button(m.mobile_git_send_n({ n: 2 }))).toBeUndefined();
     await act(async () => pending.resolve(json({ files: [changed('fixture-too-late.ts')], sequencer: null })));
     expect(el.textContent).not.toContain('fixture-too-late.ts');
-    boundary.fetch.mockImplementation(respond); await click(m.native_git_reload());
+    boundary.fetch.mockImplementation(respond); await reread();
     expect(el.textContent).toContain('a.ts');
     expect(el.textContent).not.toContain(m.mobile_git_read_timeout());
     expect(vi.getTimerCount()).toBe(0);
@@ -859,7 +909,7 @@ describe('Git pela rota explícita', () => {
       if (String(url).endsWith('/api/sessions') && stalled) { stalled = false; return pending.promise; }
       return respond(url, init);
     });
-    await click(m.native_git_push()); await act(async () => accept()());
+    await click(m.mobile_git_send_n({ n: 2 })); await act(async () => accept()());
     await act(async () => vi.advanceTimersByTimeAsync(20000));
     expect(el.textContent).toContain(m.mobile_git_read_timeout());
     expect(writes()).toHaveLength(0);
@@ -873,10 +923,10 @@ describe('Git pela rota explícita', () => {
     const pending = Promise.withResolvers<Response>();
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/commit') ? pending.promise : respond(url, init));
     await render(); await fill(m.native_git_message(), 'fixture-slow-commit');
-    await click(m.native_git_commit_push()); await act(async () => accept()());
+    await click(m.mobile_git_commit_send()); await act(async () => accept()());
     expect(writes()).toHaveLength(1);
     await act(async () => vi.advanceTimersByTimeAsync(59999));
-    expect(button(m.native_git_commit_push())?.disabled).toBe(true);
+    expect(button(m.mobile_git_commit_send())?.disabled).toBe(true);
     expect(el.textContent).not.toContain(m.mobile_git_write_timeout());
     await act(async () => vi.advanceTimersByTimeAsync(1));
     expect(el.textContent).toContain(m.mobile_git_write_timeout());
@@ -884,7 +934,7 @@ describe('Git pela rota explícita', () => {
     expect(reads().filter(([url]) => String(url).endsWith('/git/files'))).toHaveLength(2);
     await act(async () => pending.resolve(json({ ok: true, output: 'fixture-late-success' })));
     expect(writes()).toHaveLength(1);
-    expect(el.textContent).not.toContain(m.native_git_pushed());
+    expect(el.textContent).not.toContain(m.mobile_git_sent());
     expect(el.textContent).not.toContain(m.native_git_committed());
     expect(el.querySelector('textarea')?.value).toBe('fixture-slow-commit');
     expect(vi.getTimerCount()).toBe(0);
@@ -923,7 +973,7 @@ describe('Git pela rota explícita', () => {
     await render();
     if (kind === 'diff') await click('a.ts');
     if (kind === 'history') await click(m.native_git_history());
-    if (kind === 'write') { await fill(m.native_git_message(), 'fixture-teardown'); await click(m.native_git_commit()); }
+    if (kind === 'write') { await fill(m.native_git_message(), 'fixture-teardown'); await click(m.mobile_git_commit_only()); }
     expect(vi.getTimerCount()).toBeGreaterThan(0);
     await act(async () => root.unmount()); mounted = false;
     expect(vi.getTimerCount()).toBe(0);
@@ -944,9 +994,9 @@ describe('Git pela rota explícita', () => {
 
   it('seleciona caminho constructor novo e preserva sua desmarcação na releitura', async () => {
     await render(); files = [changed('constructor')];
-    await click(m.native_git_reload());
+    await reread();
     expect(button(m.native_git_include({ path: 'constructor' }))?.getAttribute('aria-checked')).toBe('true');
-    await click(m.native_git_include({ path: 'constructor' })); await click(m.native_git_reload());
+    await click(m.native_git_include({ path: 'constructor' })); await reread();
     expect(button(m.native_git_include({ path: 'constructor' }))?.getAttribute('aria-checked')).toBe('false');
   });
 
@@ -955,21 +1005,20 @@ describe('Git pela rota explícita', () => {
     const output = 'fixture-long-status\n'.repeat(2000);
     const error = 'fixture-long-error\n'.repeat(2000);
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git') ? json({ ok: true, output }) : respond(url, init));
-    await click(m.mobile_git_status());
+    await menu(m.mobile_git_status());
     const result = [...el.querySelectorAll<HTMLElement>('[data-selectable="true"]')].find((node) => node.textContent === output);
     const outputBox = result?.closest<HTMLElement>('[data-scroll="true"]');
     expect(outputBox).toBeTruthy();
     expect(parseFloat(outputBox!.style.maxHeight)).toBeGreaterThan(0);
     expect(parseFloat(outputBox!.style.maxHeight)).toBeLessThanOrEqual(160);
-    expect(button(m.native_git_push())?.disabled).toBe(false);
+    expect(button(m.mobile_git_send_n({ n: 2 }))?.disabled).toBe(false);
     await fill(m.native_git_message(), 'fixture-long-error-commit');
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/commit') ? json({ ok: false, output: error }) : respond(url, init));
-    await click(m.native_git_commit());
+    await click(m.mobile_git_commit_only());
     const errorBox = el.querySelector('[role="alert"][data-selectable="true"]')?.closest<HTMLElement>('[data-scroll="true"]');
     expect(errorBox).toBeTruthy();
     expect(parseFloat(errorBox!.style.maxHeight)).toBeLessThanOrEqual(160);
-    expect(button(m.native_git_reload())?.disabled).toBe(false);
-    expect(button(m.native_git_commit())?.disabled).toBe(false);
+    expect(button(m.mobile_git_commit_only())?.disabled).toBe(false);
   });
 
   it.each([
@@ -991,7 +1040,7 @@ describe('Git pela rota explícita', () => {
     expect(folder?.getAttribute('data-lines')).toBe('1');
     expect(folder?.getAttribute('data-ellipsis')).toBe('middle');
     expect(parseFloat(folder!.style.fontSize)).toBeLessThan(parseFloat(title!.style.fontSize));
-    const stats = [...entry.parentElement!.children].find((node) => node !== entry && node.textContent?.includes('+2')) as HTMLElement;
+    const stats = [...entry.children].find((node) => node.textContent?.includes('+2')) as HTMLElement;
     expect(stats.style.maxWidth).toBe('40%');
     await click(path);
     const diff = boundary.fetch.mock.calls.find(([url]) => String(url).endsWith('/git/diff'))!;
@@ -1010,7 +1059,8 @@ describe('Git pela rota explícita', () => {
     await click(m.git_aba_branches());
     expect(parseFloat(button(branch)!.style.minWidth)).toBe(0);
     expect(button(branch)?.querySelector<HTMLElement>('span')?.style.flexShrink).toBe('1');
-    const location = [...el.querySelectorAll<HTMLElement>('[data-selectable="true"]')].find((node) => node.textContent?.includes(worktree));
+    const folder = m.mobile_git_elsewhere({ pasta: worktree.split('/').at(-1)! });
+    const location = [...el.querySelectorAll<HTMLElement>('span')].find((node) => node.textContent === folder);
     expect(parseFloat(location!.style.minWidth)).toBe(0);
     expect(location?.style.flexShrink).toBe('1');
   });

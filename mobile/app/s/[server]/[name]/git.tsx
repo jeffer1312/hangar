@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, Text, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
@@ -32,6 +32,13 @@ export default function GitRoute() {
   const back = useCallback(() => router.replace(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}` as never), [router, serverId, name]);
   const canGoBack = router.canGoBack();
   const title = m.sessao_git();
+  const more = useRef<View>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const available = ready && !refused && !!server && !!name;
+  const menuInk = theme.tokens.text.secondary;
+  const moreButton = useCallback(() => available ? <Pressable ref={more} accessibilityRole="button" accessibilityLabel={m.navbar_mais_acoes()} onPress={() => setMenuOpen(true)} style={styles.close}>
+    <Icon name="Ellipsis" size={20} color={menuInk} />
+  </Pressable> : null, [available, menuInk]);
   const backgroundColor = theme.tokens.bg.base;
   const localHeader = Platform.OS === 'ios';
   const headerOptions = useMemo(() => ({
@@ -40,7 +47,8 @@ export default function GitRoute() {
     title,
     contentStyle: { backgroundColor },
     headerLeft: canGoBack ? undefined : () => <HeaderBack onPress={back} />,
-  }), [header, title, canGoBack, back, localHeader, backgroundColor]);
+    headerRight: localHeader ? undefined : moreButton,
+  }), [header, title, canGoBack, back, localHeader, backgroundColor, moreButton]);
   const close = () => {
     if (router.canGoBack()) router.back();
     else back();
@@ -49,6 +57,7 @@ export default function GitRoute() {
     <Stack.Screen options={headerOptions} />
     {localHeader ? <View collapsable={false} style={styles.header}>
       <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+      {moreButton()}
       <Pressable accessibilityRole="button" accessibilityLabel={m.native_close()} onPress={close} style={styles.close}>
         <Icon name="X" size={20} color={theme.tokens.text.secondary} />
       </Pressable>
@@ -57,7 +66,8 @@ export default function GitRoute() {
       <View style={{ flex: 1, paddingBottom: insets.bottom }}>
         {!ready ? <View style={styles.center}><ActivityIndicator color={theme.tokens.text.muted} /><Text style={styles.text}>{m.native_git_loading()}</Text></View>
           : refused || !server || !name ? <Text selectable accessibilityRole="alert" style={styles.error}>{m.chat_servidor_removido()}</Text>
-          : <GitPanel key={`${serverId}:${name}:${baseUrl}:${token}`} server={server} name={name} initialTab={params.tab === 'branches' ? 'branches' : 'changes'} />}
+          : <GitPanel key={`${serverId}:${name}:${baseUrl}:${token}`} server={server} name={name} initialTab={params.tab === 'branches' ? 'branches' : 'changes'}
+            menu={{ open: menuOpen, anchor: more.current, onClose: () => setMenuOpen(false) }} />}
       </View>
     </KeyboardAvoidingView>
   </View>;
