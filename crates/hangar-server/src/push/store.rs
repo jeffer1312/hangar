@@ -1,13 +1,10 @@
-//! Inscrições e preferências persistidas no formato do Python, sem reserva silenciosa para erro de E/S.
-use crate::{
-    config_sync::value_equality::equal,
-    orchestration::{codec, truthy},
-};
+//! Preferências persistidas no formato do Python, sem reserva silenciosa para erro de E/S.
+use crate::orchestration::{codec, truthy};
 use chrono::NaiveTime;
 use serde_json::{Value, json};
 use std::path::Path;
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-pub(super) async fn delivery_lock() -> tokio::sync::MutexGuard<'static, ()> {
+pub(super) async fn write_lock() -> tokio::sync::MutexGuard<'static, ()> {
     LOCK.lock().await
 }
 type Result<T> = std::result::Result<T, &'static str>;
@@ -35,127 +32,8 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
     drop(file);
     crate::runtime::queue::replace(&tmp, path).map_err(|_| "push_store_unwritable")
 }
-pub fn subs(dir: &Path) -> Result<Vec<Value>> {
-    let value = read_json(&dir.join("subs.json"), json!([]))?;
-    match value {
-        Value::Array(rows) => Ok(rows),
-        Value::Object(map) if map.is_empty() => Ok(vec![]),
-        Value::String(text) if text.is_empty() => Ok(vec![]),
-        other => {
-            codec::discard(other);
-            Err("push_store_shape")
-        }
-    }
-}
 pub fn prefs(dir: &Path) -> Result<Value> {
     read_json(&dir.join("push_prefs.json"), json!({}))
-}
-fn endpoint(entry: &Value) -> Result<&Value> {
-    let obj = entry.as_object().ok_or("push_store_shape")?;
-    match obj.get("subscription") {
-        None => Ok(&Value::Null),
-        Some(value) => Ok(value
-            .as_object()
-            .ok_or("push_store_shape")?
-            .get("endpoint")
-            .unwrap_or(&Value::Null)),
-    }
-}
-pub(super) fn validate_subscription(subscription: &Value) -> Result<()> {
-    if truthy(subscription.get("endpoint").unwrap_or(&Value::Null)) {
-        Ok(())
-    } else {
-        Err("subscription sem endpoint")
-    }
-}
-#[cfg(test)]
-pub fn add(
-    dir: &Path,
-    subscription: Value,
-    label: &str,
-    server_id: &str,
-    locale: &str,
-) -> Result<()> {
-    let guard = LOCK.blocking_lock();
-    add_locked(&guard, dir, subscription, label, server_id, locale)
-}
-pub(super) fn add_locked(
-    _guard: &tokio::sync::MutexGuard<'static, ()>,
-    dir: &Path,
-    mut subscription: Value,
-    label: &str,
-    server_id: &str,
-    locale: &str,
-) -> Result<()> {
-    let result = (|| {
-        validate_subscription(&subscription)?;
-        let new = subscription.get("endpoint").unwrap_or(&Value::Null);
-        let all = subs(dir)?;
-        if all.iter().any(|entry| endpoint(entry).is_err()) {
-            codec::discard(Value::Array(all));
-            return Err("push_store_shape");
-        }
-        let mut kept = Vec::new();
-        for entry in all {
-            if equal(endpoint(&entry).unwrap(), new) {
-                codec::discard(entry);
-            } else {
-                kept.push(entry);
-            }
-        }
-        let mut entry = serde_json::Map::new();
-        entry.insert("subscription".into(), std::mem::take(&mut subscription));
-        entry.insert("label".into(), json!(label));
-        entry.insert("serverId".into(), json!(server_id));
-        entry.insert("locale".into(), json!(locale));
-        kept.push(Value::Object(entry));
-        let value = Value::Array(kept);
-        let result = write_json(&dir.join("subs.json"), &value);
-        codec::discard(value);
-        result
-    })();
-    codec::discard(subscription);
-    result
-}
-#[cfg(test)]
-pub fn prune(dir: &Path, dead: &[String]) -> Result<()> {
-    if dead.is_empty() {
-        return Ok(());
-    }
-    let _guard = LOCK.blocking_lock();
-    prune_locked(&_guard, dir, dead)
-}
-pub(super) fn prune_locked(
-    _guard: &tokio::sync::MutexGuard<'static, ()>,
-    dir: &Path,
-    dead: &[String],
-) -> Result<()> {
-    let all = subs(dir)?;
-    if all.iter().any(|entry| endpoint(entry).is_err()) {
-        codec::discard(Value::Array(all));
-        return Err("push_store_shape");
-    }
-    let before = all.len();
-    let mut kept = Vec::new();
-    for entry in all {
-        if endpoint(&entry)
-            .unwrap()
-            .as_str()
-            .is_some_and(|s| dead.iter().any(|d| d == s))
-        {
-            codec::discard(entry);
-        } else {
-            kept.push(entry);
-        }
-    }
-    let value = Value::Array(kept);
-    let result = if value.as_array().unwrap().len() == before {
-        Ok(())
-    } else {
-        write_json(&dir.join("subs.json"), &value)
-    };
-    codec::discard(value);
-    result
 }
 pub fn settings(dir: &Path) -> Result<Value> {
     let data = prefs(dir)?;

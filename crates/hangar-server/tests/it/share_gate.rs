@@ -263,7 +263,7 @@ async fn other_session_and_unlisted_global_are_403() {
 async fn blocked_list() {
     let h = harness().await;
     let t = h.token("cc", Kind::Share);
-    for tail in ["pair", "pair-remote", "group-message", "orq/papel", "bastao", "open-terminal", "open-editor",
+    for tail in ["pair", "pair-remote", "group-message", "orq/papel", "bastao", "open-editor",
         "nav", "share", "pair-invite", "pair-accept"] {
         assert_eq!(status(&h, Method::POST, &format!("/api/sessions/cc/{tail}"), &t).await, 403, "{tail}");
     }

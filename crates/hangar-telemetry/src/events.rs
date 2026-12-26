@@ -811,7 +811,6 @@ pub const FEATURE_ROUTES: &[(&str, &str, &str)] = &[
     ("PUT", "/api/sessions/{name}/hidden", "session.hide"),
     ("POST", "/api/sessions/{name}/shell", "session.shell"),
     ("POST", "/api/sessions/{name}/open-editor", "session.open_editor"),
-    ("POST", "/api/sessions/{name}/open-terminal", "session.open_terminal"),
     ("GET", "/api/sessions/{name}/navegador", "session.browser"),
     ("POST", "/api/sessions/{name}/loop", "session.loop"),
     ("PUT", "/api/sessions/{name}/then", "session.then"),

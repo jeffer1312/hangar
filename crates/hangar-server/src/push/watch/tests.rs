@@ -247,15 +247,8 @@ fn long_question_is_clipped_to_fit_the_push_payload() {
 }
 
 #[test]
-fn store_upserts_by_endpoint_and_validates_quiet_hours() {
+fn store_keeps_mutes_and_validates_quiet_hours() {
     let dir = tempfile::tempdir().unwrap();
-    store::add(dir.path(), json!({"endpoint": "e1", "keys": {}}), "Casa", "s1", "pt").unwrap();
-    store::add(dir.path(), json!({"endpoint": "e1", "keys": {}}), "Casa2", "s1", "en").unwrap();
-    assert_eq!(store::subs(dir.path()).unwrap().len(), 1);
-    assert_eq!(store::subs(dir.path()).unwrap()[0]["label"], "Casa2");
-    assert_eq!(store::add(dir.path(), json!({}), "x", "s", "pt"), Err("subscription sem endpoint"));
-    store::prune(dir.path(), &["e1".to_owned()]).unwrap();
-    assert!(store::subs(dir.path()).unwrap().is_empty());
     assert_eq!(store::set_quiet_hours(dir.path(), Some("25:00"), Some("07:00")), Err("horario invalido (use HH:MM)"));
     store::set_quiet_hours(dir.path(), Some("22:00"), Some("07:00")).unwrap();
     store::set_muted(dir.path(), "s", true).unwrap();

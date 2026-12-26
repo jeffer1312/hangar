@@ -109,19 +109,6 @@ public static class FakeMark {
     Assert ($texto.Contains("if (-not `$Update -and -not `$pacote) {`n    Titulo 'Passos de atualizacao'")) 'checkout: passos marcados fora do pacote'
     Assert ($texto.Contains('install-package --mark-steps --root $raiz')) 'checkout: passos marcados pela raiz do checkout'
     Assert ($texto.Contains("} elseif (`$pacote) {`n    Ok 'o pacote se atualiza pelo Atualizar do app, sem git pull'")) 'pacote: sem hook de git pull'
-    Assert ($texto.Contains("`$argsVapid = @(if (`$pacote) { 'vapid-setup' } else { 'vapid-setup', '--root', `$raiz })")) 'chaves do push pelo hangar-server, com a raiz so no checkout'
-    # A linha do instalador, rodada: no pacote o splat leva um argumento so, nunca letra por letra.
-    $vapid = Trecho '$argsVapid = ' 'vapid-setup'
-    function Contar { ,@($args) }
-    $pacoteAntes = $pacote
-    $pacote = $true; . $vapid
-    Assert (((Contar @argsVapid) -join '|') -eq 'vapid-setup') 'pacote: vapid-setup vai como um argumento'
-    $pacote = $false; . $vapid
-    Assert (((Contar @argsVapid) -join '|') -eq "vapid-setup|--root|$raiz") 'checkout: vapid-setup --root <raiz>'
-    $pacote = $pacoteAntes
-    $binarios = $texto.IndexOf("Titulo 'Binarios Rust'")
-    $vapid = $texto.IndexOf('@argsVapid')
-    Assert ($binarios -gt 0 -and $vapid -gt $binarios) 'chaves do push depois dos binarios'
     Assert ($texto.Contains('-File $serverCommand @args') -and $texto.Contains('$rc = Srv install-token')) 'fumaca pelo hangar-server'
     Assert ($texto.Contains("`$serverBinary = Join-Path `$raiz 'bin\hangar-server.exe'") -and $texto.Contains('& $serverBinary @args')) 'pacote: o binario desta versao, nao o do current'
     $fumaca = $texto.IndexOf("Ok 'o multiplexador mata sessao'")

@@ -12,7 +12,7 @@ pub(super) static MARKER: LazyLock<String> = LazyLock::new(|| {
 });
 
 pub fn decode(raw: &str) -> Option<Value> {
-    crate::orq_conductor::load(raw, MARKER.as_str())
+    hangar_core::orq_codec::conductor::load(raw, MARKER.as_str())
 }
 
 pub fn nonfinite(value: &Value) -> Option<f64> {
@@ -35,7 +35,7 @@ pub(super) fn float_value(number: f64) -> Value {
 }
 
 pub(super) fn python_string(value: &Value) -> String {
-    crate::orq_conductor::py_str(value, MARKER.as_str())
+    hangar_core::orq_codec::conductor::py_str(value, MARKER.as_str())
 }
 
 pub(super) fn quoted(text: &str) -> String {
@@ -169,7 +169,7 @@ pub(super) fn integer(value: &Value) -> Result<Value, Failure> {
         Value::Number(number) => float_integer(number.as_f64().unwrap()),
         Value::String(text) => {
             let normalized = super::input::normalize_numeric_separators(text).map(|text| {
-                text.trim().chars().map(|c| crate::orq_conductor::decimal(c).map_or(c, |n| char::from(b'0' + n))).collect::<String>()
+                text.trim().chars().map(|c| hangar_core::orq_codec::conductor::decimal(c).map_or(c, |n| char::from(b'0' + n))).collect::<String>()
             });
             normalized.and_then(|text| text.parse::<BigInt>().ok())
                 .map(|number| Value::Number(number.to_string().parse().expect("inteiro decimal")))
@@ -187,7 +187,7 @@ pub(super) fn number(value: &Value) -> Result<f64, Failure> {
             Failure::exception("OverflowError", "int too large to convert to float".into())
         }),
         Value::String(text) => super::input::normalize_numeric_separators(text)
-            .map(|text| text.trim().chars().map(|c| crate::orq_conductor::decimal(c).map_or(c, |n| char::from(b'0' + n))).collect::<String>())
+            .map(|text| text.trim().chars().map(|c| hangar_core::orq_codec::conductor::decimal(c).map_or(c, |n| char::from(b'0' + n))).collect::<String>())
             .and_then(|text| text.parse().ok())
             .ok_or_else(|| Failure::value(format!("could not convert string to float: {}", quoted(text)))),
         _ => Err(numeric_type_error(value, "float() argument must be a string or a real number")),

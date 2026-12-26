@@ -5,13 +5,10 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-hangar-core.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt", "macros", "process", "time", "net"] }
+tokio = { workspace = true, features = ["rt", "macros", "process"] }
 futures-util.workspace = true
-tempfile.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-libc.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
