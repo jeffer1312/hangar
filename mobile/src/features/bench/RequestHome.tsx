@@ -9,6 +9,7 @@ import {
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { ComposerActions, ComposerBox, ComposerDock, ComposerInput } from '../../chat/ComposerField';
+import { VoiceAttachments } from '../../chat/VoiceAttachments';
 import { diskFileSize, sendFromDisk } from '../../net/uploadFromDisk';
 import { AttachSheet } from '../../ui/AttachSheet';
 import type { PickedAttachment } from '../../ui/attachmentPicker';
@@ -25,6 +26,8 @@ import { Button } from '../config/WhatsAppParts';
 import { CwdPicker } from '../create/CwdPicker';
 import { useHomeDictation } from '../create/useHomeDictation';
 import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill';
+import { dropDictation } from '../ditado/dictationAudio';
+import { voiceRequest } from '../../stores/voiceRequest';
 import { TourAnchor } from '../tour/TourAnchor';
 import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { ReportSheet, SheetTitle } from '../usage/CostsVisuals';
@@ -114,12 +117,17 @@ function release(slot: AttachmentSlot, uri: string) {
   updateSlot(slot, { attachments: slot.attachments.filter((a) => a.uri !== uri) });
 }
 
+const uploadFile = async (server: Server, a: PickedAttachment) => {
+  const size = a.size ?? await diskFileSize(a.uri);
+  return (await uploadAssistantFile(server, { name: a.name, type: a.mime, size }, undefined, sendFromDisk(a.uri))).file;
+};
+
 /** Sobe cada anexo na hora em que ele é escolhido; o que já subiu passa para o rascunho. */
-function useRequestFiles(server: Server, state: RequestDraft) {
+function useRequestFiles(server: Server, state: RequestDraft, voices: number) {
   const slot = slotOf(server);
   const files = state.draft?.request.files ?? [];
   const field = useComposerAttachments(slot, {
-    limit: { max: BENCH_REQUEST_MAX_FILES - files.length, error: () => m.assistant_attachments_max({ max: BENCH_REQUEST_MAX_FILES }) },
+    limit: { max: BENCH_REQUEST_MAX_FILES - files.length - voices, error: () => m.assistant_attachments_max({ max: BENCH_REQUEST_MAX_FILES }) },
   });
   // Fora da tela, como o anexo: o envio que começou numa visita pode falhar na seguinte.
   const failedKey = useKeptPage('bench', serverScope(server))('request-upload-failed');
@@ -131,8 +139,7 @@ function useRequestFiles(server: Server, state: RequestDraft) {
     if (uploading.has(a.uri)) return;
     uploading.add(a.uri);
     try {
-      const size = a.size ?? await diskFileSize(a.uri);
-      const { file } = await uploadAssistantFile(server, { name: a.name, type: a.mime, size }, undefined, sendFromDisk(a.uri));
+      const file = await uploadFile(server, a);
       // Tirado enquanto subia: não volta.
       if (!slot.attachments.some((x) => x.uri === a.uri)) return;
       edit((draft) => ({ ...draft, files: [...draft.files, { file, name: a.name }] }));
@@ -189,13 +196,19 @@ function Compose({ server, overview, active, state, open }: {
   const { text, project } = state.draft!.request;
   const setText = (next: (now: string) => string) => edit((draft) => ({ ...draft, text: next(draft.text) }));
   const who = useRequestAgents(server, state, overview);
-  const files = useRequestFiles(server, state);
+  const dictation = useHomeDictation(server, (spoken) => {
+    let typed = '';
+    if (setText((now) => { typed = now; return now.trim() ? `${now.trimEnd()} ${spoken}` : spoken; })) return;
+    // Sem ir ao disco, quem fica é o áudio: os dois juntos dobrariam a fala.
+    setText(() => typed);
+    return false;
+  }, { screen: 'bench', deliverAfterUnmount: true });
+  const files = useRequestFiles(server, state, dictation.attachments.length);
   const [attachOpen, setAttachOpen] = useState(false);
   const [styleOpen, setStyleOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
   const [focused, setFocused] = useState(false);
   const styleLabel = useDictationStyleLabel(server);
-  const dictation = useHomeDictation(server, (spoken) => setText((now) => (now.trim() ? `${now.trimEnd()} ${spoken}` : spoken)), { deliverAfterUnmount: true });
   // Sair da tela com o microfone aberto para e transcreve, como na conversa.
   const screenFocused = useIsFocused();
   const here = useRef(screenFocused);
@@ -206,21 +219,40 @@ function Compose({ server, overview, active, state, open }: {
 
   const [sent, act] = useBenchAction<'send'>(server, 'request-send', () => {}, { failure: (e) => benchRequestFailure(e).text, reloadOn: 'error' });
   const sending = sent.busy !== null;
-  const block = requestBlock(text, who.ids);
+  // A fala que não virou texto vai como arquivo do pedido, com a frase que diz o que fazer com ele.
+  // O pedido cita cada um pelo nome, e o gravador dá o mesmo nome a todos. Para o servidor, maiúscula não distingue nome.
+  const taken = new Set(files.files.map((f) => f.name.toLowerCase()));
+  const audios = dictation.attachments.map((a) => {
+    let name = a.name;
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = a.name.replace(/(\.[^.]*)?$/, (extension) => `-${n}${extension}`);
+    taken.add(name.toLowerCase());
+    return { ...a, name };
+  });
+  const crowded = files.files.length + files.attachments.length + audios.length > BENCH_REQUEST_MAX_FILES;
+  const withVoice = (typed: string) => [typed.trim(), ...audios.map((a) => `${a.name}: ${voiceRequest(a.durationMs)}`)].filter(Boolean).join('\n\n');
+  const block = requestBlock(withVoice(text), who.ids);
   const rising = files.attachments.filter((a) => !(a.uri in files.failed));
-  const ready = !block && !active && !sending && !who.busy && !recording && !transcribing && !files.copying && !files.attachments.length;
+  const ready = !block && !crowded && !active && !sending && !who.busy && !recording && !transcribing && !files.copying && !files.attachments.length;
+  // Sem resposta, o pedido pode ter começado, e o mesmo id devolve aquele: só o áudio que foi na primeira vez está nele.
+  const unanswered = useRef<{ id: string; voices: string[] } | null>(null);
   const send = async () => {
     if (!ready || (!hasAiConsent() && !(await ensureAiConsent()))) return;
     await act('send', async () => {
+      const voices = await Promise.all(audios.map(async (a) => ({ file: await uploadFile(server, a), name: a.name })));
       edit((draft) => ({ ...draft, competitors: who.ids }));
       const saved = await flush();
-      const run = await startBenchRequest(server, saved.request_id!, saved.request);
+      const id = saved.request_id!;
+      if (unanswered.current?.id !== id) unanswered.current = { id, voices: audios.map((a) => a.voiceId!) };
+      const delivered = unanswered.current.voices;
+      const run = await startBenchRequest(server, id, { ...saved.request, text: withVoice(saved.request.text), files: [...saved.request.files, ...voices] })
+        .catch((e: unknown) => { if ((e as { status?: number } | null)?.status) unanswered.current = null; throw e; });
+      for (const { voiceId } of audios) if (delivered.includes(voiceId!)) dropDictation(voiceId!);
       // Os agentes e o projeto ficam para o próximo pedido.
       edit((draft) => ({ ...draft, text: '', files: [] }));
       if (here.current) open({ view: 'request', run });
     });
   };
-  const note = block === 'long' ? m.native_bench_duel_own_long({ max: String(BENCH_REQUEST_MAX_TEXT) }) : active && !sending ? m.native_bench_new_one_at_a_time()
+  const note = crowded ? m.assistant_attachments_max({ max: BENCH_REQUEST_MAX_FILES }) : block === 'long' ? m.native_bench_duel_own_long({ max: String(BENCH_REQUEST_MAX_TEXT) }) : active && !sending ? m.native_bench_new_one_at_a_time()
     : block === 'agents' ? m.native_bench_request_pick_agents() : m.native_bench_request_goes_to({ count: String(who.ids.length) });
   return <>
     <RequestAgents server={server} agents={who.agents} busy={who.busy || sending} error={who.error} onOpen={who.clear} onSwap={who.swap} onRemove={who.remove} />
@@ -229,9 +261,11 @@ function Compose({ server, overview, active, state, open }: {
         field={<ComposerInput value={text} onChangeText={(next) => setText(() => next)} placeholder={m.native_bench_request_placeholder()} accessibilityLabel={m.native_bench_request_placeholder()}
           editable={!sending} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} recording={recording} rms={dictation.rms} limit={dictation.limit} onCancelRecording={dictation.cancel}
           onPaste={(picked, error) => { if (!sending && !recording) files.paste(picked, error); }} />}
-        below={transcribing || dictation.error ? <>
-          {transcribing ? <Text style={[styles.small, { color: c.muted }]} accessibilityLiveRegion="polite">{m.composer_transcrevendo_audio()}</Text> : null}
-          {dictation.error ? <Failure text={dictation.error} label={m.composer_transcrever_de_novo()} onRetry={dictation.canRetry ? dictation.retry : undefined} /> : null}
+        below={dictation.busyText || dictation.voices.length || dictation.undo || dictation.error ? <>
+          <VoiceAttachments voices={dictation.voices} busy={dictation.busyText} label={dictation.silent ? m.composer_transcricao_vazia() : m.dictation_goes_as_audio()}
+            disabled={sending || recording}
+            onRetry={dictation.retry} onRemove={dictation.discardPending} onUndo={dictation.undo} />
+          {dictation.error ? <Notice text={dictation.error} error /> : null}
         </> : null}
         footer={<ComposerActions attach={{ onPress: () => setAttachOpen(true), disabled: sending || recording }}
           mic={{ onPress: () => void dictation.toggle(), disabled: sending || transcribing, busy: transcribing, showBusy: true, recording, styleLabel, onStyle: () => setStyleOpen(true) }}
@@ -253,7 +287,7 @@ function Compose({ server, overview, active, state, open }: {
         <AttachmentStrip attachments={files.attachments} onRemove={files.remove} disabled={sending} />
       </ComposerBox>
     </ComposerDock></TourAnchor>
-    <Text style={[styles.small, styles.under, { color: block === 'long' ? theme.tokens.status.error : c.faint }]} accessibilityLiveRegion="polite">
+    <Text style={[styles.small, styles.under, { color: crowded || block === 'long' ? theme.tokens.status.error : c.faint }]} accessibilityLiveRegion="polite">
       {rising.length || files.copying ? m.native_bench_request_sending_files() : note}</Text>
     {sent.error ? <Notice text={sent.error} error /> : null}
     {files.error ? <Notice text={files.error} error /> : null}
@@ -269,10 +303,10 @@ function Compose({ server, overview, active, state, open }: {
   </>;
 }
 
-function Failure({ text, label, onRetry }: { text: string; label: string; onRetry?: () => void }) {
+function Failure({ text, label, onRetry }: { text: string; label: string; onRetry: () => void }) {
   return <View style={styles.failure}>
     <Notice text={text} error />
-    {onRetry ? <Button kind="ghost" label={label} onPress={onRetry} /> : null}
+    <Button kind="ghost" label={label} onPress={onRetry} />
   </View>;
 }
 

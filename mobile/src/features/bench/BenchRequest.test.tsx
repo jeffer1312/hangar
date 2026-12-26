@@ -2,10 +2,11 @@
 import { act, createElement, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { benchEffortName, benchElapsed, benchReady, configureApi, _limparEsfriamentoParaTestes, type BenchEvent, type Server } from '@hangar/core';
+import { BENCH_REQUEST_MAX_FILES, benchEffortName, benchElapsed, benchReady, configureApi, _limparEsfriamentoParaTestes, type BenchEvent, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { _reloadPendingForTests } from '../../stores/pendingDictations';
 import { useServers } from '../../stores/servers';
-import { resetKept } from '../config/keptState';
+import { keptServerSwitched, resetKept } from '../config/keptState';
 import { clearBenchFeed, setBenchFeed } from './benchFeed';
 import { BenchRoute } from './BenchScreen';
 // As telas do pedido entram por `lazy`: carregadas aqui, o teste não espera o módulo.
@@ -16,6 +17,7 @@ import './RequestView';
 const nav = vi.hoisted(() => ({ params: {} as Record<string, string>, focus: 0, push: vi.fn(), replace: vi.fn() }));
 const web = vi.hoisted(() => ({ props: [] as Record<string, unknown>[] }));
 const live = vi.hoisted(() => ({ byServerRecord: {} as Record<string, object[]>, retain: () => () => {} }));
+const phone = vi.hoisted(() => new Map<string, string>());
 const clipboard = vi.hoisted(() => ({ setStringAsync: vi.fn(async (_text: string) => true) }));
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => nav.params, useRouter: () => nav, useIsFocused: () => true, router: nav,
@@ -38,11 +40,12 @@ vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-nati
 vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
 vi.mock('react-native-keyboard-controller', async () => { const { ScrollView, View } = await import('react-native'); return { KeyboardAvoidingView: View, KeyboardAwareScrollView: ScrollView }; });
 vi.mock('expo-clipboard', () => clipboard);
-vi.mock('expo-audio', () => ({ createAudioPlayer: vi.fn() }));
+vi.mock('expo-audio', async () => ({ ...(await import('../../tests/nativeFakes')).audioModule, createAudioPlayer: vi.fn() }));
 vi.mock('expo-image-picker', () => ({}));
 vi.mock('expo-document-picker', () => ({}));
 // O aceite do envio à IA já dado neste aparelho.
-vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: (key: string) => (key === 'ai.consent.v1' ? true : undefined), getString: () => undefined, set: () => {} } }));
+vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: (key: string) => (key === 'ai.consent.v1' ? true : undefined), getString: (key: string) => phone.get(key),
+  set: (key: string, value: string) => { phone.set(key, value); }, remove: (key: string) => { phone.delete(key); }, getAllKeys: () => [...phone.keys()] } }));
 vi.mock('../ditado/ditadoEstiloStore', () => ({ dictationStyleStore: () => ({ getState: () => ({ pronto: false }) }) }));
 vi.mock('../ditado/EstiloPill', () => ({ DictationStyleMenu: () => null, useDictationStyleLabel: () => 'estilo' }));
 // O microfone do aparelho: tocar grava, tocar de novo entrega o áudio.
@@ -150,6 +153,8 @@ beforeEach(() => {
   request = asked();
   sent = []; override = {};
   resetKept();
+  phone.clear();
+  _reloadPendingForTests();
   _limparEsfriamentoParaTestes();
   clearBenchFeed();
   useServers.setState({ ready: true, activeId: 'casa', servers: [server] });
@@ -233,6 +238,79 @@ it('a fala entra no campo depois do que já estava escrito', async () => {
   await press(m.native_bench_request_voice_done());
   await until(() => expect(field()?.value).toBe('Faça um painel com um gráfico'));
   expect(calls('POST', '/api/bench/requests')).toEqual([]);
+});
+
+it('a fala que não virou texto vai como arquivo do pedido, só com o pedido de transcrição, e continua ali se o envio falhar', async () => {
+  override['POST /api/dictation/transcribe'] = refusal('audio_format', 400);
+  override['POST /api/bench/requests'] = refusal('busy', 409);
+  await openAsk();
+  await until(() => expect(field()).toBeTruthy());
+  await press(m.composer_gravar_audio());
+  await press(m.native_bench_request_voice_done());
+  await until(() => expect(text()).toContain(m.dictation_goes_as_audio()));
+  await press(m.native_bench_request_send());
+  await until(() => expect(calls('POST', '/api/bench/requests')).toHaveLength(1));
+  await until(() => expect(button(m.native_bench_request_send())?.disabled).toBe(false));
+  expect(text()).toContain(m.dictation_goes_as_audio());
+  delete override['POST /api/bench/requests'];
+  await press(m.native_bench_request_send());
+  await until(() => expect(calls('POST', '/api/bench/requests')).toHaveLength(2));
+  expect(calls('POST', '/api/bench/requests')[1].body).toMatchObject({ text: `fala.m4a: ${m.dictation_audio_request()}`, files: [{ file: 'u1.png', name: 'fala.m4a' }] });
+  await until(() => expect(text()).not.toContain(m.dictation_goes_as_audio()));
+});
+
+it('a fala que entrou no campo fica no aparelho até o servidor gravar, e volta ao reabrir o app', async () => {
+  override['POST /api/dictation/transcribe'] = json({ text: 'fala ditada' });
+  override['PUT /api/bench/draft'] = refusal('busy', 500);
+  await openAsk();
+  await until(() => expect(field()).toBeTruthy());
+  await press(m.composer_gravar_audio());
+  await press(m.native_bench_request_voice_done());
+  await until(() => expect(field()?.value).toBe('fala ditada'));
+  await act(async () => root.unmount());
+  resetKept();
+  delete override['PUT /api/bench/draft'];
+  root = createRoot(container);
+  await openAsk();
+  await until(() => expect(field()?.value).toBe('fala ditada'));
+  await until(() => expect(draft.new_request?.text).toBe('fala ditada'));
+});
+
+it('trocar de servidor no meio da gravação não apaga do aparelho o que ainda não foi', async () => {
+  await openAsk();
+  await until(() => expect(field()).toBeTruthy());
+  let answer!: (response: Response) => void;
+  override['PUT /api/bench/draft'] = () => new Promise<Response>((resolve) => { answer = resolve; });
+  await write('primeiro');
+  await until(() => expect(calls('PUT', '/api/bench/draft')).toHaveLength(1));
+  await write('primeiro e segundo');
+  // A tela relê e grava outra vez depois da troca: quem responde aqui é a primeira gravação.
+  const first = answer;
+  await act(async () => { keptServerSwitched(); });
+  await act(async () => { first(json({ ...draft, revision: 2, new_request: { competitors: [], text: 'primeiro' } })()); });
+  expect(JSON.parse(phone.get('bench.draft.v1:casa')!).text).toBe('primeiro e segundo');
+});
+
+it('cada fala que vai como arquivo tem o nome dela e conta no limite de anexos', async () => {
+  const picked = Array.from({ length: BENCH_REQUEST_MAX_FILES - 1 }, (_, i) => ({ file: `f${i}.png`, name: i === 1 ? 'FALA.M4A' : `foto-${i}.png` }));
+  draft.new_request = { competitors: ['c1', 'c2', 'c3', 'c4'], text: '', files: picked };
+  override['POST /api/dictation/transcribe'] = refusal('audio_format', 400);
+  const speak = async () => {
+    await press(m.composer_gravar_audio());
+    await press(m.native_bench_request_voice_done());
+  };
+  await openAsk();
+  await until(() => expect(field()).toBeTruthy());
+  await speak();
+  await until(() => expect(button(m.native_bench_request_send())?.disabled).toBe(false));
+  await speak();
+  await until(() => expect(text()).toContain(m.assistant_attachments_max({ max: BENCH_REQUEST_MAX_FILES })));
+  expect(button(m.native_bench_request_send())?.disabled).toBe(true);
+  await press(m.bench_request_remove_file({ name: 'foto-0.png' }));
+  await press(m.native_bench_request_send());
+  await until(() => expect(calls('POST', '/api/bench/requests')).toHaveLength(1));
+  const names = (calls('POST', '/api/bench/requests')[0].body?.files as { name: string }[]).map((f) => f.name);
+  expect(names.slice(-2)).toEqual(['fala-2.m4a', 'fala-3.m4a']);
 });
 
 it('o anexo sobe ao ser escolhido e vai no pedido; falhou, diz qual e deixa tentar de novo', async () => {

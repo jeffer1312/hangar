@@ -1,4 +1,4 @@
-import { uploadFromDiskForServer, waitUploadMediaForServer, type Server } from '@hangar/core';
+import { fileAuthHeader, uploadFromDiskForServer, uploadUrlNative, waitUploadMediaForServer, type Server } from '@hangar/core';
 import { diskFileSize, sendFromDisk } from '../net/uploadFromDisk';
 import type { PickedAttachment } from '../ui/attachmentPicker';
 
@@ -12,6 +12,15 @@ export type UploadedFields = {
   uploadedFrames: string[] | undefined;
   uploadedSpeech: string | undefined;
 };
+
+const GONE_CHECK_MS = 5_000;
+/** O servidor apaga uploads por idade. Só o 404 prova que o arquivo saiu: sem resposta, o envio segue e a falha dele aparece. */
+export async function uploadGone(server: Server, session: string, path: string): Promise<boolean> {
+  try {
+    const url = uploadUrlNative(session, path.split(/[\\/]/).pop() ?? path, server);
+    return (await fetch(url, { method: 'HEAD', headers: fileAuthHeader(server), signal: AbortSignal.timeout(GONE_CHECK_MS) })).status === 404;
+  } catch { return false; }
+}
 
 /**
  * Sobe o anexo do disco e, no vídeo, espera os quadros e a fala. `save` grava cada etapa no rascunho:

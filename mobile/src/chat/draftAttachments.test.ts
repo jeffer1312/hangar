@@ -5,7 +5,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { File } from 'expo-file-system';
 import type { DraftAttachment } from '../stores/drafts';
-import { removeDraftAttachment, retainDraftAttachment } from './draftAttachments';
+import { pieceWav } from '../features/ditado/livePieces';
+import { prefs } from '../stores/prefs';
+import { relocateStoredFiles, removeDraftAttachment, repairRecording, retainDraftAttachment } from './draftAttachments';
 
 const native = vi.hoisted(() => ({ document: '' }));
 
@@ -34,8 +36,21 @@ vi.mock('expo-file-system', async () => {
       fs.copyFileSync(url.fileURLToPath(this.uri), url.fileURLToPath(destination.uri), options?.overwrite ? 0 : fs.constants.COPYFILE_EXCL);
     }
     delete() { fs.rmSync(url.fileURLToPath(this.uri), { recursive: true }); }
+    open() {
+      const fd = fs.openSync(url.fileURLToPath(this.uri), 'r+');
+      return {
+        offset: 0,
+        get size() { return fs.fstatSync(fd).size; },
+        readBytes(length: number) {
+          const out = new Uint8Array(length);
+          return out.slice(0, fs.readSync(fd, out, 0, length, this.offset));
+        },
+        writeBytes(bytes: Uint8Array) { fs.writeSync(fd, bytes, 0, bytes.length, this.offset); },
+        close() { fs.closeSync(fd); },
+      };
+    }
   }
-  return { File, Directory, Paths: { get document() { return new Directory(native.document); } } };
+  return { File, Directory, FileMode: { ReadWrite: 'rw' }, Paths: { get document() { return new Directory(native.document); } } };
 });
 
 let fixture: string;
@@ -130,6 +145,35 @@ describe('draftAttachments', () => {
     removeDraftAttachment(retained.uri);
     expect(existsSync(fileURLToPath(retained.uri))).toBe(false);
     expect(readFileSync(source, 'utf8')).toBe('arquivo escolhido');
+  });
+
+  it('a atualização que muda a pasta do app no iPhone não solta rascunho, ditado, criação nem fala à espera', () => {
+    const container = (id: string) => pathToFileURL(join(fixture, 'Containers/Data/Application', id)).href;
+    const saved = (id: string) => JSON.stringify({ uri: `${container(id)}/Documents/draft-attachments/1-1.wav` });
+    native.document = `${container('NEW')}/Documents`;
+    const keys = ['draft.v1:s1::sess', 'draft.v1.recoverable:s1::sess', 'draft.v1.dictation:s1::sess', 'create.attempt.v1:s1', 'dictation.pending.v1', 'sharedIntake.v1'];
+    for (const key of [...keys, 'other']) prefs.set(key, saved('OLD'));
+    relocateStoredFiles();
+    try {
+      expect(keys.map((key) => prefs.getString(key))).toEqual(keys.map(() => saved('NEW')));
+      expect(prefs.getString('other')).toBe(saved('OLD'));
+    } finally { for (const key of [...keys, 'other']) prefs.remove(key); }
+  });
+
+  it('gravação que o app encerrado deixou aberta ganha o tamanho no cabeçalho, com a fala intacta', () => {
+    const speech = new Uint8Array(64_000).fill(7);
+    const complete = pieceWav(speech);
+    const cut = complete.slice();
+    new DataView(cut.buffer).setUint32(4, 0, true);
+    new DataView(cut.buffer).setUint32(40, 0, true);
+    writeFileSync(source, cut);
+    expect(repairRecording(pathToFileURL(source).href)).toBe(2000);
+    expect(readFileSync(source).equals(complete)).toBe(true);
+    // Só o cabeçalho, ou nada: não há fala a devolver.
+    writeFileSync(source, cut.slice(0, 44));
+    expect(repairRecording(pathToFileURL(source).href)).toBe(0);
+    rmSync(source);
+    expect(repairRecording(pathToFileURL(source).href)).toBe(0);
   });
 
   it('recusa seleção, wallpaper, prefixo vizinho e caminhos que saem do diretório', () => {

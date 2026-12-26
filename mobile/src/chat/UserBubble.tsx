@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode, type Ref } from 'react';
+import { Suspense, lazy, memo, useMemo, useState, type ReactNode, type Ref } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InlineText } from './InlineText';
@@ -12,6 +12,10 @@ import { superficie } from '../theme/superficie';
 import { useServers } from '../stores/servers';
 import { Icon } from '../ui/Icon';
 import { useRouteBase } from '../net/routeBase';
+import { voiceRequestOf } from '../stores/voiceRequest';
+
+// Sob demanda: quase nenhuma bolha tem áudio, e o tocador nativo só carrega com a primeira que tem.
+const VoiceMessageClip = lazy(async () => ({ default: (await import('./VoiceAttachments')).VoiceMessageClip }));
 
 // Bolha do usuário: pequena, à direita, no fundo superficie(0.8) — o mesmo degrau da bolha do nativo,
 // e por isso acompanha Transparência e Solidez. Se parseImageMessage(text) não nulo → legenda +
@@ -62,6 +66,12 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
   useRouteBase(server);
   const videos = attached?.videos ?? [];
   const otherFiles = parsed?.files.filter((f) => fileKind(f) !== 'video') ?? [];
+  // A fala que foi como áudio toca numa pílula; o áudio anexado pela pessoa continua no card, que o baixa.
+  const spoken = otherFiles.flatMap((file) => {
+    const said = voiceRequestOf(text, file);
+    return said ? [{ file, ...said }] : [];
+  });
+  const cards = otherFiles.filter((f) => !spoken.some((x) => x.file === f));
   const uploadUrl = (fn: string, width?: number) => uploadUrlNative(sessionName!, fn, server ?? undefined, width);
   const galeria: MediaItem[] = hasImages && server ? [
     ...uploadedMedia(videos, filenames, uploadUrl, fileAuthHeader(server)),
@@ -143,11 +153,16 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
       <>
         {caption ? renderCaption(caption) : null}
         {/* Anexo que não é foto (`📎 arquivo:`): o card de download, embaixo das miniaturas. */}
-        <AttachmentGallery media={galeria} files={otherFiles} url={uploadUrl} headers={authHeaders} galleryKey={eventId} />
+        <AttachmentGallery media={galeria} files={cards} url={uploadUrl} headers={authHeaders} galleryKey={eventId} />
+        {spoken.map(({ file, durationMs }) => (
+          <View key={file} style={styles.clip}>
+            <Suspense fallback={null}><VoiceMessageClip clip={{ id: file, uri: uploadUrl(file), headers: authHeaders, durationMs }} /></Suspense>
+          </View>
+        ))}
       </>,
       caption || body,
       false,
-      otherFiles.length > 0,
+      cards.length > 0,
     );
   }
 
@@ -167,6 +182,7 @@ const styles = StyleSheet.create((theme) => ({
   requestText: { flexShrink: 1, fontSize: theme.base.text.xs },
   colLarga: { width: '82%' },
   bubbleLarga: { alignSelf: 'stretch' },
+  clip: { minHeight: 44, minWidth: 44, alignSelf: 'flex-start' },
   bubble: {
     backgroundColor: superficie(theme, 0.8),
     borderRadius: theme.base.radius.md,
