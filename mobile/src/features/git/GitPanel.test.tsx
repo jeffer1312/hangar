@@ -8,7 +8,7 @@ import { configureApi, configureLocale, localeAtual, type ChangedFile, type GitC
 const boundary = vi.hoisted(() => ({
   fetch: vi.fn(), alert: vi.fn(), back: vi.fn(), replace: vi.fn(), canGoBack: true,
   selection: vi.fn(), notification: vi.fn(), header: {} as Record<string, any>,
-  params: { server: 'route-b', name: 'fixture-session' },
+  params: { server: 'route-b', name: 'fixture-session' } as { server: string; name: string; tab?: string },
 }));
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => boundary.params,
@@ -90,6 +90,13 @@ beforeEach(() => {
   el = document.createElement('div'); document.body.appendChild(el); root = createRoot(el); mounted = true;
 });
 afterEach(async () => { if (mounted) await act(async () => root.unmount()); el.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+it('abre direto nas branches quando a rota pede', async () => {
+  boundary.params = { ...boundary.params, tab: 'branches' };
+  await render();
+  expect(button(m.git_aba_branches())?.getAttribute('aria-selected')).toBe('true');
+  expect(button('next')).toBeTruthy();
+});
 
 describe('iOS Git', () => {
   beforeEach(() => { Platform.OS = 'ios'; });
