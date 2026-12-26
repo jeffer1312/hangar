@@ -1,5 +1,5 @@
 //! O carregamento de fontes do GPUI abre uma por uma por mmap, e com o cache de disco frio o kernel lê antecipadamente
-//! centenas de MB. Ler antes, em paralelo, só o que o fontdb consulta deixa esses trechos no cache.
+//! muito mais do que se usa. Ler antes, em paralelo, só o que o fontdb consulta deixa esses trechos no cache.
 //! Erro de leitura é ignorado aqui: o carregamento de verdade vem logo depois e trata cada arquivo.
 use fontconfig_parser::FontConfig;
 use std::{
@@ -67,15 +67,17 @@ fn warm(path: &Path) -> io::Result<()> {
     let read = file.read_at(&mut page, 0)?;
     for face in face_offsets(&page[..read]) {
         let read = file.read_at(&mut page, face)?;
-        let Some((header, rows)) = page[..read].split_at_checked(12) else { continue };
-        let count = usize::from(u16::from_be_bytes([header[4], header[5]]));
-        for (tag, limit) in TABLES {
-            let Some(row) = rows.chunks_exact(16).take(count).find(|row| row.starts_with(tag)) else { continue };
-            let size = (be32(&row[12..]) as usize).min(limit);
-            let _ = file.read_at(&mut table[..size], be32(&row[8..]).into());
-        }
+        for (at, size) in table_spans(&page[..read]) { let _ = file.read_at(&mut table[..size], at); }
     }
     Ok(())
+}
+
+/// Posição e tamanho, já com o teto, de cada tabela de `TABLES` que a fonte declara.
+fn table_spans(head: &[u8]) -> Vec<(u64, usize)> {
+    let Some((header, rows)) = head.split_at_checked(12) else { return Vec::new() };
+    let count = usize::from(u16::from_be_bytes([header[4], header[5]]));
+    let row_of = |tag: &[u8; 4]| rows.chunks_exact(16).take(count).find(|row| row.starts_with(tag));
+    TABLES.iter().filter_map(|(tag, limit)| row_of(tag).map(|row| (be32(&row[8..]).into(), (be32(&row[12..]) as usize).min(*limit)))).collect()
 }
 
 /// Uma coleção (TTC) lista onde começa cada fonte; o arquivo comum tem uma só, no início.
@@ -93,6 +95,14 @@ fn be32(bytes: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tables_the_loader_reads_are_found_in_the_font_directory() {
+        let row = |tag: &[u8; 4], at: u32, size: u32| [tag.as_slice(), &[0; 4], &at.to_be_bytes(), &size.to_be_bytes()].concat();
+        let head = [vec![0, 1, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0], row(b"OS/2", 300, 96), row(b"glyf", 400, 9_000_000), row(b"name", 500, 9_000_000),
+            row(b"post", 700, 32), row(b"name", 900, 1)].concat();
+        assert_eq!(table_spans(&head), [(500, 1 << 16), (300, 96), (700, 32)]);
+    }
 
     #[test]
     fn corrupt_fonts_and_folder_loops_do_not_break_the_warmup() {

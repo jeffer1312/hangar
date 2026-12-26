@@ -417,17 +417,16 @@ O GPUI chama `cosmic_text::FontSystem::new()` na thread principal, antes da jane
 em série, e com o cache de disco frio a leitura antecipada do kernel traz cerca de 650 MB para usar poucos KB de cada arquivo.
 O `font_warmup.rs` lê antes, em 8 threads, só o cabeçalho e as tabelas `name`, `OS/2` e `post`.
 
-Medidor à parte com `cosmic-text` 0.19, sete rodadas alternadas, NVMe, 1.051 arquivos e 1.020 fontes. O tempo é o do
-aquecimento somado ao da carga:
+Medidor à parte com `cosmic-text` 0.19 e o próprio `font_warmup.rs`, sete rodadas alternadas, NVMe, 954 arquivos e 1.020 fontes.
+O tempo é o do aquecimento somado ao da carga. "Frio" tira do cache só os arquivos de fonte; pastas e XML do fontconfig ficam:
 
 | Cache de disco | Sem aquecer | Aquecendo |
 |---|---|---|
-| Frio | mediana 777 ms (772 a 796) | 75 ms (73 a 79) |
-| Quente | 9 ms (8 a 11) | 10 ms (10 a 11), dos quais 1 a 2 ms do aquecimento |
+| Frio | mediana 708 ms (701 a 729) | 71 ms (71 a 76) |
+| Quente | 8,7 ms (8,5 a 9,7) | 11,7 ms (11,0 a 12,9) |
 
 - **As fontes carregadas são as mesmas**, com o mesmo hash de famílias, índice, nome PostScript e peso.
-- **Pastas pela configuração do fontconfig**, como no fontdb (a feature `fontconfig` vem ligada pelo `cosmic-text`). O medidor
-  usava as quatro pastas fixas, que nesta máquina são as mesmas; o custo de ler a configuração não está na tabela.
+- **Pastas pela configuração do fontconfig**, como no fontdb (a feature `fontconfig` vem ligada pelo `cosmic-text`).
 - **Atalho de pasta não é seguido.** O fontdb segue; fonte que só existe atrás de um atalho carrega como antes, sem o ganho.
 - **O vendor não mudou.** O tempo até a janela no app inteiro não foi medido.
 
