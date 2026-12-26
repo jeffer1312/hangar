@@ -236,6 +236,7 @@ impl Hangar {
                     }
                     Ok(Ok((session, sent))) => {
                         this.drafts.remove(&back);
+                        this.dictation.drop_clips(&back);
                         this.forget_recent(&entry.session_id);
                         this.reopened(identity, session, text, sent, current, window, cx);
                     }
@@ -296,26 +297,26 @@ impl Hangar {
         *draft = if draft.trim().is_empty() { text.to_owned() } else { format!("{draft}\n\n{text}") };
     }
 
+    /// O rascunho da tela sem sessão em que se está: a conversa nova ou a conversa fechada.
+    pub(super) fn view_draft_key(&self) -> SessionKey {
+        match &self.reopen {
+            Some(entry) => reopen_key(self.server.as_deref().unwrap_or_default(), &entry.session_id),
+            None => super::create::new_chat_key(),
+        }
+    }
+
     /// Guarda o campo da tela sem sessão em que se está (nova conversa ou conversa fechada) antes de sair dela: cada uma tem
     /// o próprio texto. O texto em voo da retomada não fica em nenhuma: o resultado dela decide onde ele vai parar.
     pub(super) fn stash_view_draft(&mut self, cx: &mut Context<Self>) {
-        if self.selected.is_some() { return; }
-        let key = match &self.reopen {
-            Some(_) if self.recents.sending => return,
-            Some(entry) => reopen_key(self.server.as_deref().unwrap_or_default(), &entry.session_id),
-            None => super::create::new_chat_key(),
-        };
+        if self.selected.is_some() || self.reopen.is_some() && self.recents.sending { return; }
+        let key = self.view_draft_key();
         let text = self.composer.read(cx).value().to_string();
         if text.is_empty() { self.drafts.remove(&key); } else { self.drafts.insert(key, text); }
     }
 
     /// O campo passa a mostrar o rascunho da tela sem sessão que acabou de abrir.
     pub(super) fn load_view_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = match &self.reopen {
-            Some(entry) => reopen_key(self.server.as_deref().unwrap_or_default(), &entry.session_id),
-            None => super::create::new_chat_key(),
-        };
-        let text = self.drafts.get(&key).cloned().unwrap_or_default();
+        let text = self.drafts.get(&self.view_draft_key()).cloned().unwrap_or_default();
         self.composer.update(cx, |input, cx| input.set_value(text, window, cx));
     }
 

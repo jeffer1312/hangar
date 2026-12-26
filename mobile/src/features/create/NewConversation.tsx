@@ -490,7 +490,7 @@ export function NewConversation({
           onSelectionChange={(e) => { setSelection(undefined); setCaret(e.nativeEvent.selection); }}
           maxHeight={fieldMax}
           placeholder={m.composer_mensagem_para({ nome: providerLabel })} accessibilityLabel={m.nova_conversa_placeholder()}
-          editable={!collapsed} autoFocus={!home && (router.canGoBack?.() ?? true)} recording={dictation.gravando} rms={dictation.rms} onCancelRecording={dictation.cancel}
+          editable={!collapsed} autoFocus={!home && (router.canGoBack?.() ?? true)} recording={dictation.gravando} rms={dictation.rms} limit={dictation.limit} onCancelRecording={dictation.cancel}
           onPaste={(files, error) => {
             if (busy || dictation.gravando) return;
             paste(files, error);

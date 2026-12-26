@@ -14,16 +14,9 @@ import { toast } from '../ui/Toast';
 
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
-// Tocador na própria bolha, como o <audio controls> do web. A fonte só entra no primeiro toque:
+// O tocador da bolha e o da pílula do ditado. A fonte só entra no primeiro toque:
 // a lista monta várias bolhas, e cada uma baixaria o áudio sem ninguém pedir.
-export function AudioChip({ uri, headers, name, onRemove, disabled = false, meta, hideShare = false }: {
-  uri: string; headers?: Record<string, string>; name: string; onRemove?: () => void; disabled?: boolean;
-  /** Linha de detalhe (tamanho · origem); depois do primeiro toque o tempo de reprodução vem na frente. */
-  meta?: string;
-  /** A linha de "Mídia e arquivos" já tem o próprio botão de baixar: dois na mesma linha confundem. */
-  hideShare?: boolean;
-}) {
-  const { theme } = useUnistyles();
+export function useAudioClip({ uri, headers, disabled = false }: { uri: string; headers?: Record<string, string>; disabled?: boolean }) {
   const player = useAudioPlayer(null);
   const status = useAudioPlayerStatus(player);
   const [carregado, setCarregado] = useState(false);
@@ -52,6 +45,19 @@ export function AudioChip({ uri, headers, name, onRemove, disabled = false, meta
     }
     player.play();
   };
+  return { player, status, carregado, alternar, blocked: voiceActive || disabled };
+}
+
+// Tocador na própria bolha, como o <audio controls> do web.
+export function AudioChip({ uri, headers, name, onRemove, disabled = false, meta, hideShare = false }: {
+  uri: string; headers?: Record<string, string>; name: string; onRemove?: () => void; disabled?: boolean;
+  /** Linha de detalhe (tamanho · origem); depois do primeiro toque o tempo de reprodução vem na frente. */
+  meta?: string;
+  /** A linha de "Mídia e arquivos" já tem o próprio botão de baixar: dois na mesma linha confundem. */
+  hideShare?: boolean;
+}) {
+  const { theme } = useUnistyles();
+  const { player, status, carregado, alternar, blocked } = useAudioClip({ uri, headers, disabled });
 
   return (
     <View style={styles.wrap}>
@@ -59,8 +65,8 @@ export function AudioChip({ uri, headers, name, onRemove, disabled = false, meta
         onPress={alternar}
         style={styles.btn}
         accessibilityRole="button"
-        disabled={voiceActive || disabled}
-        accessibilityState={{ disabled: voiceActive || disabled }}
+        disabled={blocked}
+        accessibilityState={{ disabled: blocked }}
         accessibilityLabel={status.playing ? m.anexos_pausar({ nome: name }) : m.anexos_tocar({ nome: name })}
       >
         <Icon name={status.playing ? 'Pause' : 'Play'} size={16} color={theme.tokens.accent.base} />

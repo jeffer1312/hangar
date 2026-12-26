@@ -1,5 +1,5 @@
 //! Player de áudio do visor, dos anexos da conversa e do ditado: um áudio por vez, pela chave de quem pediu
-//! ("file:<aba>", "ref:<linha>:<n>", "dictation", "recent:<nome>").
+//! ("file:<aba>", "ref:<linha>:<n>", "dictation" e "dictation:<id>", "recent:<nome>").
 use super::*;
 use crate::audio::{self, Playback};
 
@@ -11,7 +11,7 @@ pub(super) struct Player {
     ticking: bool,
 }
 
-pub(super) struct AudioState { pub(super) playing: bool, pub(super) loading: bool, pub(super) duration: Option<f64>, pub(super) error: Option<String> }
+pub(super) struct AudioState { pub(super) playing: bool, pub(super) loading: bool, pub(super) elapsed: f64, pub(super) duration: Option<f64>, pub(super) error: Option<String> }
 
 /// Fatias da barra de posição: cada uma leva o áudio até o meio dela.
 const SEGMENTS: usize = 48;
@@ -57,10 +57,11 @@ impl Hangar {
         if self.player.loading.as_ref().is_some_and(|k| k.starts_with("recent:")) { self.player.loading = None; }
     }
 
-    /// Fecha o áudio desta chave (a gravação do ditado foi trocada, a aba fechou).
+    /// Fecha o áudio desta chave (a aba fechou) ou de uma dentro dela ("dictation" fecha também o "dictation:3").
     pub(super) fn stop_audio(&mut self, key: &str) {
-        if self.player.current.as_ref().is_some_and(|(k, _)| k == key) { self.player.current = None; }
-        if self.player.loading.as_deref() == Some(key) { self.player.loading = None; }
+        let mine = |k: &str| k.strip_prefix(key).is_some_and(|rest| rest.is_empty() || rest.starts_with(':'));
+        if self.player.current.as_ref().is_some_and(|(k, _)| mine(k)) { self.player.current = None; }
+        if self.player.loading.as_deref().is_some_and(mine) { self.player.loading = None; }
     }
 
     fn seek_audio(&mut self, key: &str, fraction: f64, cx: &mut Context<Self>) {
@@ -101,6 +102,7 @@ impl Hangar {
         AudioState {
             playing: current.is_some_and(|playback| !playback.paused()),
             loading: self.player.loading.as_deref() == Some(key),
+            elapsed: current.map_or(0., Playback::elapsed),
             duration: current.map(Playback::duration),
             error: self.player.error.as_ref().filter(|(k, _)| k == key).map(|(_, error)| error.clone()),
         }

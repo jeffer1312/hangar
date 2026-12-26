@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import {
   AudioModule,
@@ -15,11 +15,12 @@ import type { SharedObject } from 'expo';
 import { File as FsFile, FileMode } from 'expo-file-system';
 import { runtimeVersion } from 'expo-updates';
 import { useSharedValue } from 'react-native-reanimated';
-import { novoEstadoVad, passoVad, registrarDiag } from '@hangar/core';
+import { DICTATION_MAX_MINUTES, novoEstadoVad, passoVad, registrarDiag } from '@hangar/core';
 import type { EstadoVad, MotivoFim, Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { dictationStyleStore } from './ditadoEstiloStore';
 import { beginVoiceDictation } from '../voice/audioSession';
+import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import { toBase64 } from '../../ui/base64';
 import { pieceWav, startLivePieces, type GrowingFile, type LivePieces, type PiecesHandle } from './livePieces';
@@ -29,6 +30,10 @@ const STOP_STATUS_TIMEOUT_MS = 5_000;
 const HOLD_READY_TIMEOUT_MS = 1_000;
 // Servidor lento não segura o microfone: passado isto vale o último teto conhecido.
 const CEILING_REFRESH_TIMEOUT_MS = 1_000;
+// O gravador nativo não muda de duração depois de começar, e o limite da pessoa muda: ele leva o maior possível, que
+// segura a gravação quando o sistema suspende os timers do JS.
+const NATIVE_CEILING_MS = DICTATION_MAX_MINUTES * 60_000;
+const LAST_MINUTE_MS = 60_000;
 // O nativo termina pelo `forDuration` um pouco antes do relógio JS: dentro desta folga ainda é o teto.
 const CEILING_TOLERANCE_MS = 500;
 // Um aviso por execução do app: repetir a cada gravação vira ruído.
@@ -86,7 +91,17 @@ function openGrowingFile(uri: string): GrowingFile {
   };
 }
 
-export interface RecordingStop { stoppedAt: number; fileAt: number }
+export interface RecordingStop { stoppedAt: number; fileAt: number; durationMs?: number }
+
+/** O limite da gravação em curso, para a faixa de gravação. */
+export interface DictationLimit {
+  startedAt: number;
+  ceilingMs: number;
+  /** Falta um minuto ou menos. */
+  lastMinute: boolean;
+  /** Vale já para esta gravação e fica salvo na máquina dela. */
+  change: (minutes: number) => void;
+}
 
 interface Opts {
   /** `stop`: quando a parada começou e quando o arquivo ficou pronto (`Date.now()`), para medir até o texto.
@@ -114,6 +129,7 @@ interface Recording {
   error?: Error;
   errorReported?: boolean;
   ceilingMs?: number;
+  lastMinute: boolean;
   /** Antes do `record()`: o teto nativo conta a partir dele. */
   recordStartedAt?: number;
   background: boolean;
@@ -123,6 +139,8 @@ interface Recording {
   pieces?: LivePieces;
   sessionHold?: ManagedPlayer;
 }
+
+const elapsedOf = (recording: Recording) => Date.now() - (recording.recordStartedAt ?? Date.now());
 
 function reportRecordingError(recording: Recording, error: unknown) {
   if (recording.errorReported) return;
@@ -145,6 +163,7 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
   const intervaloRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const tetoRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inicioRef = useRef<number>(0);
+  const [clock, setClock] = useState<Omit<DictationLimit, 'change'> | null>(null);
 
   const limparTimers = useCallback(() => {
     if (intervaloRef.current) {
@@ -209,9 +228,11 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
           const file = recording.wav ? new File([blob], 'ditado.wav', { type: 'audio/wav' })
             : new File([blob], 'ditado.m4a', { type: 'audio/m4a' });
           const fileAt = Date.now();
+          // App suspenso só fica sabendo do fim ao voltar: a gravação nunca passa do teto nativo.
+          const durationMs = Math.min(stoppedAt - (recording.recordStartedAt ?? stoppedAt), NATIVE_CEILING_MS);
           // Gravação parada: o arquivo está completo e o resto sai daqui.
           const pieces = recording.pieces?.finish() ?? null;
-          recording.onFim(file, recording.reason ?? motivo, uri, { stoppedAt, fileAt }, pieces);
+          recording.onFim(file, recording.reason ?? motivo, uri, { stoppedAt, fileAt, durationMs }, pieces);
         } catch (e) {
           reportRecordingError(recording, e);
         } finally {
@@ -219,6 +240,7 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
           releaseRecording(recording);
           if (mountedRef.current) {
             setGravando(false);
+            setClock(null);
             rms.value = 0;
           }
         }
@@ -236,13 +258,38 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
   const pararRef = useRef(parar);
   pararRef.current = parar;
 
+  // Aplica o limite à gravação em curso: rearma a parada e a faixa de gravação.
+  const applyCeiling = useCallback((recording: Recording, ceilingMs: number) => {
+    recording.ceilingMs = ceilingMs;
+    recording.lastMinute = false;
+    if (tetoRef.current) clearTimeout(tetoRef.current);
+    tetoRef.current = setTimeout(() => { void finishRecording(recording, 'teto'); }, ceilingMs - elapsedOf(recording));
+    if (mountedRef.current) setClock({ startedAt: recording.recordStartedAt!, ceilingMs, lastMinute: false });
+  }, [finishRecording]);
+
+  const changeLimit = useCallback((minutes: number) => {
+    const recording = recordingRef.current;
+    const chosen = minutes * 60_000;
+    // O menu aberto desde antes pode oferecer um tempo que acabou de passar.
+    if (!recording || recording.phase !== 'recording' || chosen <= elapsedOf(recording)) return;
+    applyCeiling(recording, chosen);
+    const styleStore = dictationStyleStore(server);
+    styleStore.getState().saveCeiling(minutes).catch((e: unknown) => {
+      const saved = styleStore.getState().ceilingMs;
+      toast.erro(m.dictation_limit_save_failed({ n: saved / 60_000, error: e instanceof Error ? e.message : '' }).trim());
+      // A gravação que já passou do limite salvo fica com o escolhido: voltar a pararia no meio da fala.
+      if (recordingRef.current === recording && recording.phase === 'recording' && recording.ceilingMs === chosen
+        && elapsedOf(recording) < saved) applyCeiling(recording, saved);
+    });
+  }, [applyCeiling, server]);
+
   const iniciar = useCallback(async () => {
     if (recordingRef.current || !mountedRef.current || appStateRef.current !== 'active') return;
     let complete!: (status: RecordingStatus) => void;
     const finished = new Promise<RecordingStatus>((resolve) => { complete = resolve; });
     const recording: Recording = {
       recorder: null, releaseAudio: beginVoiceDictation(),
-      phase: 'permission', interrupted: false, onFim, onErroParada, finished, background: false, wav: false,
+      phase: 'permission', interrupted: false, onFim, onErroParada, finished, background: false, wav: false, lastMinute: false,
     };
     recordingRef.current = recording;
     try {
@@ -344,9 +391,8 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
       if (recording.interrupted) return;
       const ceilingMs = styleStore.getState().ceilingMs;
       recording.ceilingMs = ceilingMs;
-      // O teto nativo continua valendo quando o sistema suspende os timers JS.
       recording.recordStartedAt = Date.now();
-      recorder.record({ forDuration: ceilingMs / 1000 });
+      recorder.record({ forDuration: NATIVE_CEILING_MS / 1000 });
       if (recording.interrupted) return;
       recording.phase = 'recording';
       vadRef.current = novoEstadoVad();
@@ -362,9 +408,7 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
         });
       }
 
-      tetoRef.current = setTimeout(() => {
-        void finishRecording(recording, 'teto');
-      }, ceilingMs);
+      applyCeiling(recording, ceilingMs);
 
       // O silêncio só encerra com o mãos-livres ligado; fora da tela, a fala que termina encerra como
       // 'escondeu', que guarda o áudio sem envio. Sem mãos-livres, só o toque ou o teto encerram.
@@ -392,8 +436,12 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
           rmsVal = 0;
         }
         rms.value = rmsVal;
-        if (Date.now() - inicioRef.current >= ceilingMs) {
-          void finishRecording(recording, 'teto');
+        const left = recording.ceilingMs! - elapsedOf(recording);
+        if (left <= 0) { void finishRecording(recording, 'teto'); return; }
+        if (left <= LAST_MINUTE_MS && !recording.lastMinute) {
+          recording.lastMinute = true;
+          haptic.attention();
+          if (mountedRef.current) setClock((current) => current && { ...current, lastMinute: true });
         }
       }, 55);
     } catch (e) {
@@ -408,7 +456,7 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
         }
       }
     }
-  }, [onFim, onErroParada, server, piecesWanted, handsFree, finishRecording, releaseRecording, rms]);
+  }, [onFim, onErroParada, server, piecesWanted, handsFree, finishRecording, releaseRecording, applyCeiling, rms]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -421,6 +469,9 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
         // Fora da frente o sistema pode suspender o JS no meio de um pedaço: o arquivo inteiro é mais seguro.
         recording.pieces?.abandon('background');
         if (recording.phase !== 'recording' || !recording.background) void pararRef.current('escondeu');
+      } else if (recording.phase === 'recording' && recording.ceilingMs !== undefined && elapsedOf(recording) >= recording.ceilingMs) {
+        // Os timers do JS ficaram suspensos e o limite passou: para agora, com tudo o que foi gravado.
+        void pararRef.current('teto');
       } else if (recording.phase === 'recording' && recording.recorder) {
         // Uma interrupção real do microfone não pode deixar a onda fingindo que ainda capta.
         try {
@@ -439,5 +490,6 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
     };
   }, []);
 
-  return { gravando, rms, iniciar, parar };
+  const limit = useMemo<DictationLimit | null>(() => clock && { ...clock, change: changeLimit }, [clock, changeLimit]);
+  return { gravando, rms, iniciar, parar, limit };
 }

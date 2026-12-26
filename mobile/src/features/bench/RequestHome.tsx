@@ -225,9 +225,9 @@ function Compose({ server, overview, active, state, open }: {
   return <>
     <RequestAgents server={server} agents={who.agents} busy={who.busy || sending} error={who.error} onOpen={who.clear} onSwap={who.swap} onRemove={who.remove} />
     <TourAnchor id="bench-request"><ComposerDock>
-      <ComposerBox focused={focused || recording} recording={recording}
+      <ComposerBox focused={focused || recording} recording={recording} lastMinute={dictation.limit?.lastMinute}
         field={<ComposerInput value={text} onChangeText={(next) => setText(() => next)} placeholder={m.native_bench_request_placeholder()} accessibilityLabel={m.native_bench_request_placeholder()}
-          editable={!sending} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} recording={recording} rms={dictation.rms} onCancelRecording={dictation.cancel}
+          editable={!sending} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} recording={recording} rms={dictation.rms} limit={dictation.limit} onCancelRecording={dictation.cancel}
           onPaste={(picked, error) => { if (!sending && !recording) files.paste(picked, error); }} />}
         below={transcribing || dictation.error ? <>
           {transcribing ? <Text style={[styles.small, { color: c.muted }]} accessibilityLiveRegion="polite">{m.composer_transcrevendo_audio()}</Text> : null}

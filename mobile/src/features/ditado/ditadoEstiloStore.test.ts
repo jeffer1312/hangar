@@ -63,6 +63,32 @@ describe('ditadoEstiloStore', () => {
     expect(store.getState()).toMatchObject({ valor: 'briefing', pronto: true, falhou: false, ceilingMs: 420_000 });
   });
 
+  it('tempo máximo escolhido vale na hora e volta ao confirmado quando o servidor recusa', async () => {
+    vi.mocked(core.getConfigForServer).mockResolvedValue(campos('limpar', 10) as core.ConfigServidor);
+    const store = dictationStyleStore(a);
+    await store.getState().refreshCeiling();
+    const write = Promise.withResolvers<core.RespostaPatchConfig>();
+    vi.mocked(core.patchConfigForServer).mockReturnValue(write.promise);
+    const refused = expect(store.getState().saveCeiling(20)).rejects.toThrow('502');
+    expect(core.patchConfigForServer).toHaveBeenCalledExactlyOnceWith(a, { dictation_max_minutes: 20 });
+    expect(store.getState().ceilingMs).toBe(1_200_000);
+    write.reject(new Error('502'));
+    await refused;
+    expect(store.getState().ceilingMs).toBe(600_000);
+  });
+
+  it('leitura começada antes da escolha não desfaz o tempo máximo salvo', async () => {
+    const read = Promise.withResolvers<core.ConfigServidor>();
+    vi.mocked(core.getConfigForServer).mockReturnValue(read.promise);
+    vi.mocked(core.patchConfigForServer).mockResolvedValue({ campos: {} } as core.RespostaPatchConfig);
+    const store = dictationStyleStore(a);
+    const refreshing = store.getState().refreshCeiling();
+    await store.getState().saveCeiling(15);
+    read.resolve(campos('limpar', 10) as core.ConfigServidor);
+    await refreshing;
+    expect(store.getState().ceilingMs).toBe(900_000);
+  });
+
   it('relê só o teto da máquina da conversa sem trocar o estilo nem o estado pronto', async () => {
     vi.mocked(core.getConfigForServer).mockResolvedValueOnce(campos('limpar', 7) as core.ConfigServidor)
       .mockResolvedValueOnce(campos('briefing', 9) as core.ConfigServidor);

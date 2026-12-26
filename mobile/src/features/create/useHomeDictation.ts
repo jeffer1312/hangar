@@ -69,7 +69,7 @@ export function useHomeDictation(
   // Cancelar para o microfone e joga o áudio fora, sem transcrever nem guardar para "de novo".
   const discard = useRef(false);
   const handsFree = useHandsFree((s) => s.on);
-  const { gravando, rms, iniciar, parar } = useDitado({
+  const { gravando, rms, iniciar, parar, limit } = useDitado({
     server,
     handsFree,
     onFim: (file, motivo, _uri, stop) => {
@@ -107,5 +107,5 @@ export function useHomeDictation(
     void parar('botao');
   }, [parar]);
 
-  return { gravando, rms, transcribing, error, canRetry: !!failed, toggle, retry, stop, cancel };
+  return { gravando, rms, limit, transcribing, error, canRetry: !!failed, toggle, retry, stop, cancel };
 }

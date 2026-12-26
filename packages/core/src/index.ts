@@ -73,6 +73,7 @@ export type { ThemeTokens } from './theme';
 export * from './corTema';
 export * from './vad';
 export * from './dictationPieces';
+export * from './dictationSegments';
 export * from './autoEnvio';
 export * from './ditadoEstilo';
 export * from './tableChart';

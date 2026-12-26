@@ -81,8 +81,9 @@ vi.mock('expo-file-system', () => ({
   },
 }));
 
-const transcribePiece = vi.hoisted(() => vi.fn());
-vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), transcribePiece }));
+const { transcribePiece, patchConfig, vibrate } = vi.hoisted(() => ({ transcribePiece: vi.fn(), patchConfig: vi.fn(), vibrate: vi.fn(async () => {}) }));
+vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), transcribePiece, patchConfig }));
+vi.mock('expo-haptics', () => ({ notificationAsync: vibrate, NotificationFeedbackType: { Warning: 'warning' } }));
 
 vi.mock('expo-audio', () => ({
   AudioModule: { AudioRecorder: createRecorder },
@@ -105,8 +106,8 @@ vi.mock('expo-audio', () => ({
   },
 }));
 
-const toastAviso = vi.hoisted(() => vi.fn());
-vi.mock('../../ui/Toast', () => ({ toast: { aviso: toastAviso } }));
+const { toastAviso, toastErro } = vi.hoisted(() => ({ toastAviso: vi.fn(), toastErro: vi.fn() }));
+vi.mock('../../ui/Toast', () => ({ toast: { aviso: toastAviso, erro: toastErro } }));
 
 vi.mock('react-native', async () => {
   const actual = (await vi.importActual<typeof import('../../__mocks__/react-native')>('../../__mocks__/react-native')) as Record<string, unknown>;
@@ -511,7 +512,7 @@ describe('useDitado — interrupção e origem da gravação', () => {
       emitRecordingStatus();
       await delivered.promise;
     });
-    expect(onFim.mock.calls[0]).toEqual([expect.any(File), 'escondeu', 'file://fake.m4a', { stoppedAt: expect.any(Number), fileAt: expect.any(Number) }, null]);
+    expect(onFim.mock.calls[0]).toEqual([expect.any(File), 'escondeu', 'file://fake.m4a', { stoppedAt: expect.any(Number), fileAt: expect.any(Number), durationMs: expect.any(Number) }, null]);
     // A parada e o arquivo pronto: `dictation.client_timing` mede entre os dois, como o nativo mede o WAV.
     const { stoppedAt, fileAt } = (onFim.mock.calls[0] as unknown[])[3] as { stoppedAt: number; fileAt: number };
     expect(stoppedAt >= beforeStop && stoppedAt <= stopped).toBe(true);
@@ -675,7 +676,7 @@ describe('useDitado — interrupção e origem da gravação', () => {
 });
 
 describe('useDitado — medidor e segundo plano', () => {
-  it('aplica ao teto nativo a configuração relida antes de abrir a captação', async () => {
+  it('o limite é o da configuração relida antes de abrir a captação; o gravador nativo leva o máximo', async () => {
     const refresh = Promise.withResolvers<void>();
     const old = useDitadoEstiloStore.getState();
     useDitadoEstiloStore.setState({ ceilingMs: 60_000, refreshCeiling: () => refresh.promise });
@@ -691,7 +692,8 @@ describe('useDitado — medidor e segundo plano', () => {
         refresh.resolve();
         await starting;
       });
-      expect(fakeRec.record).toHaveBeenCalledExactlyOnceWith({ forDuration: 15 });
+      expect(fakeRec.record).toHaveBeenCalledExactlyOnceWith({ forDuration: 1800 });
+      expect(h.getHook().limit?.ceilingMs).toBe(15_000);
     } finally {
       refresh.resolve();
       await h.unmount();
@@ -760,7 +762,8 @@ describe('useDitado — medidor e segundo plano', () => {
       await act(async () => { starting = h.getHook().iniciar(); });
       expect(fakeRec.record).not.toHaveBeenCalled();
       await act(async () => { vi.advanceTimersByTime(1_000); await starting; });
-      expect(fakeRec.record).toHaveBeenCalledExactlyOnceWith({ forDuration: 60 });
+      expect(fakeRec.record).toHaveBeenCalledExactlyOnceWith({ forDuration: 1800 });
+      expect(h.getHook().limit?.ceilingMs).toBe(60_000);
       expect(h.getHook().gravando).toBe(true);
       expect(recordDiagnostic).toHaveBeenCalledWith({ evento: 'dictation.ceiling_stale', nivel: 'aviso',
         codigo: 'ceiling_refresh_timeout' }, undefined);
@@ -771,7 +774,7 @@ describe('useDitado — medidor e segundo plano', () => {
     }
   });
 
-  it('o gravador nativo recebe o teto mesmo sem timers JS em segundo plano', async () => {
+  it('sem timers JS em segundo plano, o gravador nativo encerra nos 30 minutos', async () => {
     const onFim = vi.fn();
     const h = mountHook({ onFim });
     const old = useDitadoEstiloStore.getState();
@@ -779,10 +782,10 @@ describe('useDitado — medidor e segundo plano', () => {
     try {
       await h.mount({ onFim });
       await act(async () => { await h.getHook().iniciar(); });
-      expect(fakeRec.record).toHaveBeenCalledWith({ forDuration: 180 });
+      expect(fakeRec.record).toHaveBeenCalledWith({ forDuration: 1800 });
       await act(async () => { changeAppState('background'); });
-      // Timers JS suspensos: só o relógio de parede anda, e o nativo termina um pouco antes do teto JS.
-      vi.setSystemTime(Date.now() + 179_700);
+      // Timers JS suspensos: só o relógio de parede anda.
+      vi.setSystemTime(Date.now() + 1_799_700);
       await act(async () => { emitRecordingStatus(); });
       expect(h.getHook().gravando).toBe(false);
       expect(onFim).toHaveBeenCalledTimes(1);
@@ -791,6 +794,21 @@ describe('useDitado — medidor e segundo plano', () => {
     } finally {
       useDitadoEstiloStore.setState({ ceilingMs: old.ceilingMs, refreshCeiling: old.refreshCeiling });
     }
+  });
+
+  it('app suspenso que volta depois do limite para na hora, com o áudio inteiro', async () => {
+    const onFim = vi.fn();
+    const h = mountHook({ onFim });
+    await h.mount({ onFim });
+    await act(async () => { await h.getHook().iniciar(); });
+    await act(async () => { changeAppState('background'); });
+    vi.setSystemTime(Date.now() + 420_000);
+    expect(onFim).not.toHaveBeenCalled();
+    await act(async () => { changeAppState('active'); });
+    expect(onFim).toHaveBeenCalledTimes(1);
+    expect(onFim.mock.calls[0]?.[1]).toBe('teto');
+    expect(onFim.mock.calls[0]?.[3]).toMatchObject({ durationMs: 420_000 });
+    await h.unmount();
   });
 
   it('fim nativo bem antes do teto é interrupção e não teto', async () => {
@@ -930,6 +948,92 @@ describe('useDitado — VAD e teto', () => {
     await h.unmount();
     useDitadoEstiloStore.setState({ refreshCeiling });
     useDitadoEstiloStore.getState()._zerarParaTeste();
+  });
+});
+
+describe('useDitado — limite escolhido durante a gravação', () => {
+  // Sem servidor escolhido e sem configuração lida, o limite é o padrão de 5 minutos.
+  async function recording() {
+    const onFim = vi.fn();
+    const h = mountHook({ onFim });
+    await h.mount({ onFim });
+    await act(async () => { await h.getHook().iniciar(); });
+    const change = (minutes: number) => act(async () => h.getHook().limit!.change(minutes));
+    const advance = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
+    return { h, onFim, change, advance };
+  }
+  beforeEach(() => {
+    useDitadoEstiloStore.getState()._zerarParaTeste();
+    patchConfig.mockReset().mockResolvedValue({ campos: {} });
+    toastErro.mockClear();
+    vibrate.mockClear();
+  });
+  afterEach(() => useDitadoEstiloStore.getState()._zerarParaTeste());
+
+  it('vale já para a gravação em curso, fica salvo e a encerra no tempo novo', async () => {
+    const { h, onFim, change, advance } = await recording();
+    await advance(60_000);
+    await change(10);
+    expect(patchConfig).toHaveBeenCalledExactlyOnceWith({ dictation_max_minutes: 10 });
+    expect(h.getHook().limit?.ceilingMs).toBe(600_000);
+    await advance(270_000);
+    expect(fakeRec.stop).not.toHaveBeenCalled();
+    await advance(270_000);
+    expect(onFim).toHaveBeenCalledTimes(1);
+    expect(onFim.mock.calls[0]?.[1]).toBe('teto');
+    expect(onFim.mock.calls[0]?.[3].durationMs).toBeGreaterThanOrEqual(600_000);
+    expect(h.getHook().limit).toBeNull();
+    await h.unmount();
+  });
+
+  it('não salvou: volta ao limite anterior e avisa', async () => {
+    patchConfig.mockRejectedValue(new Error('502'));
+    const { h, change } = await recording();
+    await change(20);
+    expect(h.getHook().limit?.ceilingMs).toBe(300_000);
+    expect(toastErro).toHaveBeenCalledExactlyOnceWith(m.dictation_limit_save_failed({ n: 5, error: '502' }));
+    await act(async () => { await h.getHook().parar('botao'); });
+    await h.unmount();
+  });
+
+  it('a falha que chega depois do limite antigo não corta a fala no meio', async () => {
+    const save = Promise.withResolvers<never>();
+    patchConfig.mockReturnValue(save.promise);
+    const { h, change, advance } = await recording();
+    await change(10);
+    await advance(330_000);
+    await act(async () => { save.reject(new Error('502')); });
+    expect(toastErro).toHaveBeenCalledTimes(1);
+    expect(fakeRec.stop).not.toHaveBeenCalled();
+    expect(h.getHook().limit?.ceilingMs).toBe(600_000);
+    await act(async () => { await h.getHook().parar('botao'); });
+    await h.unmount();
+  });
+
+  it('recusa um tempo que a gravação já passou', async () => {
+    const { h, change, advance } = await recording();
+    await change(10);
+    await advance(330_000);
+    await change(5);
+    expect(patchConfig).toHaveBeenCalledTimes(1);
+    expect(h.getHook().limit?.ceilingMs).toBe(600_000);
+    await act(async () => { await h.getHook().parar('botao'); });
+    await h.unmount();
+  });
+
+  it('o último minuto avisa e vibra uma vez; mais tempo tira o aviso', async () => {
+    const { h, change, advance } = await recording();
+    await advance(238_000);
+    expect(h.getHook().limit?.lastMinute).toBe(false);
+    expect(vibrate).not.toHaveBeenCalled();
+    await advance(3_000);
+    expect(h.getHook().limit?.lastMinute).toBe(true);
+    await advance(10_000);
+    expect(vibrate).toHaveBeenCalledExactlyOnceWith('warning');
+    await change(10);
+    expect(h.getHook().limit?.lastMinute).toBe(false);
+    await act(async () => { await h.getHook().parar('botao'); });
+    await h.unmount();
   });
 });
 

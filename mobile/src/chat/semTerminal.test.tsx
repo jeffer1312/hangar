@@ -239,7 +239,7 @@ const sessionsState = vi.hoisted(() => ({ rows: [] as (Pick<SessionInfo, 'name' 
 // Composer isolado: sem picker, pills, ditado nem store real — só o que decide o botão Parar.
 const composerChat = vi.hoisted(() => ({ state: 'idle' as string, send: vi.fn(async (_text: string) => {}) }));
 vi.mock('expo-image-picker', () => ({}));
-vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
+vi.mock('@react-native-menu/menu', async () => (await import('../tests/nativeFakes')).menuModule);
 vi.mock('expo-document-picker', () => ({}));
 vi.mock('./draftAttachments', () => ({
   retainDraftAttachment: vi.fn(async (attachment: import('../stores/drafts').DraftAttachment) => attachment),
@@ -358,7 +358,9 @@ vi.mock('./AssistantBubble', () => ({ AssistantBubble: ({ text }: { text: string
 vi.mock('./UserBubble', () => ({ UserBubble: () => null }));
 // Anexos da bolha puxam módulos nativos (gesture-handler, expo-audio, expo-file-system) que o node não carrega.
 vi.mock('./ImageThumb', () => ({ ImageThumb: () => null }));
-vi.mock('./AudioChip', () => ({ AudioChip: ({ uri }: { uri: string }) => createElement('span', { 'data-audio': uri }) }));
+vi.mock('expo-audio', async () => (await import('../tests/nativeFakes')).audioModule);
+vi.mock('./AudioChip', async (original) => ({ ...await original<typeof import('./AudioChip')>(),
+  AudioChip: ({ uri }: { uri: string }) => createElement('span', { 'data-audio': uri }) }));
 vi.mock('../features/attachments/DocumentViewer', () => ({ DocumentViewer: () => null }));
 vi.mock('../features/attachments/mediaCache', () => ({ canShareFile: false, shareFile: async () => {} }));
 vi.mock('../ui/Toast', () => ({ toast: { ok: () => {}, erro: () => {}, progress: () => '', dismiss: () => {} } }));
@@ -409,6 +411,7 @@ import { useMods } from '../stores/mods';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { readDictation, readDraft, setDictationInFlight, writeDictation, writeDraft } from '../stores/drafts';
 import { setFieldValue } from '../tests/dom';
+import { menuIn } from '../tests/nativeFakes';
 
 async function render(el: ReturnType<typeof createElement>) {
   const container = document.createElement('div');
@@ -2796,7 +2799,7 @@ describe('ditado entregue à conversa de origem', () => {
     act(() => root.unmount());
   });
 
-  it('barra do ditado: cru sem rede, estilo pelo relimpar, edição fora do ditado recusa a troca', async () => {
+  it('versão do ditado: cru sem rede, estilo pelo relimpar; editar fora do trecho não impede a troca, editar dentro recusa', async () => {
     realFirstInput.transcribe.mockClear().mockResolvedValueOnce({
       path: '/up/sess/ditado-1.m4a', text: 'texto prosa', raw: 'texto cru', aviso: null, estilo_aplicado: 'prosa',
     });
@@ -2806,34 +2809,34 @@ describe('ditado entregue à conversa de origem', () => {
     await act(async () => mic(container).click());
     await act(async () => voiceInput.onFim!(new File(['a'], 'ditado.m4a', { type: 'audio/m4a' }), 'botao', 'file:///cache/ditado.m4a'));
     expect(container.querySelector('textarea')!.value).toBe('antes texto prosa');
-    // As versões ficam na barra; os áudios pertencem ao rascunho e têm remoção própria.
-    const labels = ['composer_ditado_cru', ...estilosDitado().map((e) => e.rotulo)];
-    const row = button(container, 'composer_ditado_cru')!.parentElement!;
-    expect([...row.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))).toEqual(labels);
-    const selected = () => [...row.querySelectorAll('button[aria-selected="true"]')].map((b) => b.getAttribute('aria-label'));
-    const prosa = estilosDitado().find((e) => e.valor === 'prosa')!.rotulo;
-    expect(selected()).toEqual([prosa]);
-    expect(container.querySelector('[data-audio$="/uploads/ditado-1.m4a"]')).not.toBeNull();
+    // As versões ficam num menu só; os áudios pertencem ao rascunho e têm remoção própria.
+    const versions = () => menuIn(container, 'composer_ditado_versao');
+    const pick = (version: string) => act(async () => versions()!.pick(version));
+    expect(versions()!.ids).toEqual(['cru', ...estilosDitado().map((e) => e.valor)]);
+    expect(versions()!.current).toBe('prosa');
+    expect(button(container, m.dictation_remove_audio_n({ n: 1 }))).toBeDefined();
     // O "Cru" faz o papel do desfazer: os dois não aparecem juntos.
     expect(button(container, 'composer_desfazer_limpeza')).toBeUndefined();
-    await act(async () => button(container, 'composer_ditado_cru')!.click());
+    await pick('cru');
     expect(container.querySelector('textarea')!.value).toBe('antes texto cru');
     expect(realFirstInput.relimpar).not.toHaveBeenCalled();
-    expect(selected()).toEqual(['composer_ditado_cru']);
-    const limpar = estilosDitado().find((e) => e.valor === 'limpar')!.rotulo;
-    await act(async () => button(container, limpar)!.click());
+    expect(versions()!.current).toBe('cru');
+    await pick('limpar');
     expect(realFirstInput.relimpar).toHaveBeenCalledExactlyOnceWith('texto cru', 'limpar', { id: 's1' }, { session: 'sess' });
     expect(container.querySelector('textarea')!.value).toBe('antes texto limpo');
-    expect(selected()).toEqual([limpar]);
-    // Texto ditado intacto: as versões ficam, mas a troca recusa para não perder a edição.
+    expect(versions()!.current).toBe('limpar');
+    // O que a pessoa escreveu em volta do ditado fica.
     type(container, 'antes texto limpo e mais');
-    await act(async () => button(container, 'composer_ditado_cru')!.click());
-    expect(container.querySelector('textarea')!.value).toBe('antes texto limpo e mais');
+    await pick('cru');
+    expect(container.querySelector('textarea')!.value).toBe('antes texto cru e mais');
+    type(container, 'antes texto bem cru e mais');
+    await pick('limpar');
+    expect(container.querySelector('textarea')!.value).toBe('antes texto bem cru e mais');
     expect(container.textContent).toContain('native_dictation_draft_changed');
-    // Editar o texto esconde as versões, mas conserva o áudio gravado.
-    type(container, 'antes outro texto');
-    expect(button(container, 'composer_ditado_cru')).toBeUndefined();
-    expect(container.querySelector('[data-audio$="/uploads/ditado-1.m4a"]')).not.toBeNull();
+    // Sem a fala no campo não há versão a trocar, mas o áudio gravado continua.
+    type(container, 'outra coisa');
+    expect(versions()).toBeNull();
+    expect(button(container, m.dictation_remove_audio_n({ n: 1 }))).toBeDefined();
     act(() => root.unmount());
   });
 
@@ -2848,7 +2851,7 @@ describe('ditado entregue à conversa de origem', () => {
       await act(async () => mic(container).click());
       await act(async () => voiceInput.onFim!(new File(['a'], 'ditado.m4a', { type: 'audio/m4a' }), 'silencio', 'file:///cache/ditado.m4a'));
       expect(container.textContent).toContain('composer_enviando_cancelar');
-      await act(async () => button(container, 'composer_ditado_cru')!.click());
+      await act(async () => menuIn(container, 'composer_ditado_versao')!.pick('cru'));
       expect(container.querySelector('textarea')!.value).toBe('texto cru');
       expect(container.textContent).not.toContain('composer_enviando_cancelar');
       await act(async () => vi.advanceTimersByTimeAsync(3250));
@@ -2857,21 +2860,5 @@ describe('ditado entregue à conversa de origem', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('enviar fecha a barra do ditado', async () => {
-    realFirstInput.transcribe.mockClear().mockResolvedValueOnce({
-      path: '/up/sess/ditado-1.m4a', text: 'texto prosa', raw: 'texto cru', aviso: null, estilo_aplicado: 'prosa',
-    });
-    const { container, root } = await render(createElement(Composer, props));
-    await act(async () => mic(container).click());
-    await act(async () => voiceInput.onFim!(new File(['a'], 'ditado.m4a', { type: 'audio/m4a' }), 'botao', 'file:///cache/ditado.m4a'));
-    expect(button(container, 'composer_ditado_cru')).toBeDefined();
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="composer_enviar_mensagem"]')!.click());
-    expect(button(container, 'composer_ditado_cru')).toBeUndefined();
-    // O campo vazio já esconde a barra; só o mesmo texto de volta prova que ela foi solta no envio.
-    type(container, 'texto prosa');
-    expect(button(container, 'composer_ditado_cru')).toBeUndefined();
-    act(() => root.unmount());
   });
 });
