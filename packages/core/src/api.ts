@@ -3705,7 +3705,8 @@ export function openSessionsStream(s: Server, req = novoReq()): EventSourceLike 
 // O MESMO objeto que se reconecta sozinho (o `react-native-sse` faz isso quando a resposta termina
 // limpa) repete esta URL antiga e manda o id novo no `Last-Event-ID`; por isso o servidor dá preferência
 // ao cabeçalho.
-export function openEventStreamForServer(s: Server, name: string, req = novoReq(), lastEventId?: string | null): EventSourceLike {
+// `settled` pede o evento `caught_up` no fim do reenvio.
+export function openEventStreamForServer(s: Server, name: string, req = novoReq(), lastEventId?: string | null, settled = false): EventSourceLike {
   const path = `/api/sessions/${encodeURIComponent(name)}/events`;
   const o = apiEnv().origin;
   const base = baseOf(s);
@@ -3717,6 +3718,7 @@ export function openEventStreamForServer(s: Server, name: string, req = novoReq(
   if (req) params.set('diag_req', req);
   // O app junta a diferença da vista dos mods (`plugin_ui_delta`, `applyPluginUiDelta`).
   params.set('ui_delta', '1');
+  if (settled) params.set('settled', '1');
   const qs = params.toString();
   const url = `${base}${path}${qs ? `?${qs}` : ''}`;
   return apiEnv().createEventSource(url, { withCredentials: isSameOrigin });
