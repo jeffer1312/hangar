@@ -19,7 +19,7 @@ const { core, recorder, stored, disk, copy, prefsFail, style } = vi.hoisted(() =
   },
   stored: new Map<string, string>(),
   disk: new Map<string, string>(),
-  copy: { fails: false, registered: '' },
+  copy: { fails: false, registered: '', held: null as Promise<void> | null },
   prefsFail: { on: false },
 }));
 vi.mock('@hangar/core', async (original) => ({
@@ -64,6 +64,7 @@ vi.mock('expo-file-system', () => {
     get exists() { return disk.has(this.uri); }
     async copy(to: File) {
       copy.registered = stored.get('dictation.pending.v1') ?? '';
+      await copy.held;
       if (copy.fails) throw new Error('sem espaço');
       disk.set(to.uri, disk.get(this.uri)!);
     }
@@ -132,7 +133,7 @@ const heldInDisk = () => JSON.parse(stored.get('dictation.pending.v1') ?? '[]');
 beforeEach(() => {
   core.transcribe.mockReset(); core.relimpar.mockReset(); core.diag.mockReset();
   style.current = { pronto: false };
-  stored.clear(); disk.clear(); copy.fails = false; prefsFail.on = false;
+  stored.clear(); disk.clear(); copy.fails = false; copy.held = null; prefsFail.on = false;
   _reloadPendingForTests();
   vi.stubGlobal('fetch', async (uri: string) => ({ blob: async () => new Blob([disk.get(uri)!]) }));
 });
@@ -389,7 +390,12 @@ describe('useHomeDictation: o áudio falado não se perde', () => {
   it('o arquivo que uma gravação com erro deixou fica guardado, sem transcrever sozinho', async () => {
     const screen = await mount();
     disk.set('cache/pela metade', 'pela metade');
+    const copied = Promise.withResolvers<void>();
+    copy.held = copied.promise;
     await act(async () => recorder.onLeftover!({ uri: 'cache/pela metade', name: 'ditado.m4a', mime: 'audio/m4a' }));
+    // Antes da cópia ele ainda aponta para o arquivo que o sistema pode limpar.
+    expect(screen.hook().voices).toEqual([]);
+    await act(async () => copied.resolve());
     expect(core.transcribe).not.toHaveBeenCalled();
     expect(kept()).toEqual(['pela metade']);
     expect(screen.hook().voices).toHaveLength(1);

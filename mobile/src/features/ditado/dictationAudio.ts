@@ -37,8 +37,13 @@ export async function recoverPending(): Promise<void> {
         forgetDictations([item.id]);
         continue;
       }
+      const copying = !isRetained(item.uri) && !usePendingDictations.getState().busy.has(item.id);
+      if (copying) setDictationBusy([item.id], true);
       if (item.recording) patch(item.id, { recording: undefined, durationMs });
-      if (!isRetained(item.uri)) await retain(item);
+      if (copying) {
+        await retain(item);
+        setDictationBusy([item.id], false);
+      }
     } catch (e) { reportPending('pending_audio_unreadable', 'aviso', e); }
   }
 }
@@ -70,10 +75,13 @@ export function endRecording(uri: string): void {
 export async function keepDictation({ file, ...audio }: Recorded & { file: File | null }, claimed: boolean): Promise<PendingDictation> {
   const item: PendingDictation = { ...audio, id: newDictationId() };
   if (file) dictationMemory.set(item.id, file);
-  if (claimed) setDictationBusy([item.id], true);
+  // Sem quem a transcreva, só aparece depois da cópia: antes, a conversa anexaria o arquivo que o sistema pode limpar.
+  setDictationBusy([item.id], true);
   // Antes da cópia, com o arquivo do gravador: o app que morre no meio dela ainda o acha.
   savePending([...all().filter((x) => !(x.recording && x.uri === item.uri)), item]);
-  return retain(item);
+  const kept = await retain(item);
+  if (!claimed) setDictationBusy([item.id], false);
+  return kept;
 }
 
 /** Reserva o áudio para uma transcrição; nulo quando outra tela já o usa, ele foi apagado ou já saiu. */

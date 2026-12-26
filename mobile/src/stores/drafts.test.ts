@@ -622,6 +622,16 @@ describe('ditado conservado na origem', () => {
       expect(readDraft('linux', 'alheia')?.text).toBe('De ninguém');
     });
 
+    it('ditado guardado no nome antigo depois da troca, sem transcript, volta pela vida da sessão', () => {
+      const life = `k:${'a'.repeat(32)}`;
+      writeDictation('linux', 'sessao', voice({ status: 'failed', transcript: null, life: `${life}:g:1` }));
+      adoptRenamedDrafts('linux', 'outra', null, `k:${'b'.repeat(32)}:g:1`, ['outra']);
+      expect(readDictation('linux', 'outra')).toBeNull();
+      adoptRenamedDrafts('linux', 'nova', null, `${life}:g:2`, ['nova']);
+      expect(readDictation('linux', 'nova')?.audio).toEqual(audio);
+      expect(names()).toEqual([]);
+    });
+
     it('com texto já escrito no nome novo, o que chega fica no rascunho anterior', () => {
       writeDraft('linux', 'nova', draft({ text: 'Novo' }));
       writeDictation('linux', 'sessao', voice({ status: 'failed' }));

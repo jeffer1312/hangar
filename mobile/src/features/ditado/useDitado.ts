@@ -137,6 +137,8 @@ interface Recording {
   errorReported?: boolean;
   ceilingMs?: number;
   lastMinute: boolean;
+  /** O arquivo em que esta gravação começou: o reinício do áudio do iPhone põe o gravador em outro, vazio. */
+  uri?: string | null;
   /** Antes do `record()`: o teto nativo conta a partir dele. */
   recordStartedAt?: number;
   background: boolean;
@@ -239,7 +241,7 @@ export function useDitado({ onFim, onErroParada, onStart, onLeftover, server, pi
         let statusTimer: ReturnType<typeof setTimeout> | undefined;
         let leftover: string | null = null;
         try {
-          leftover = recorder.uri;
+          leftover = recording.uri ?? recorder.uri;
           // Sem confirmação nativa, falha em vez de entregar áudio incerto.
           const status = await Promise.race([
             (async () => { await recorder.stop(); return recording.finished; })(),
@@ -434,6 +436,7 @@ export function useDitado({ onFim, onErroParada, onStart, onLeftover, server, pi
       rms.value = 0;
       // App fora da frente segue o caminho de hoje.
       const uri = recorder.uri;
+      recording.uri = uri;
       if (recording.wav && uri) onStart?.(recordedAudio(true, uri));
       if (recording.wav && piecesServer && uri && appStateRef.current === 'active') {
         recording.pieces = startLivePieces({

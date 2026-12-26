@@ -1531,6 +1531,17 @@ describe('CreateSessionSheet Codex', () => {
     } finally { savePending([]); }
   });
 
+  it('o texto que a tentativa já guarda não fica também no campo em disco', async () => {
+    localStorage.setItem(`create.attempt.v1:${server.id}`, JSON.stringify({ id: 'first', serverId: server.id, text: 'olá', phase: 'send_unknown',
+      sessionName: 'sess', body: { name: 'sess', cwd: '/repo' } }));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(CreateSessionSheet, { home: { mode: 'newConversation', focusRequest: 0, onNewConversation: vi.fn(), sessions: null } })));
+    expect(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="nova_conversa_placeholder"]')!.value).toBe('olá');
+    expect(localStorage.getItem('create.text.v1') ?? '').toBe('');
+    await act(async () => root.unmount());
+  });
+
   it('home conserva a máquina e recebe transcrição em voo quando o chat troca activeId', async () => {
     calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
     const transcription = Promise.withResolvers<{ text: string }>();

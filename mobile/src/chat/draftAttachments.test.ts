@@ -151,7 +151,7 @@ describe('draftAttachments', () => {
     const container = (id: string) => pathToFileURL(join(fixture, 'Containers/Data/Application', id)).href;
     const saved = (id: string) => JSON.stringify({ uri: `${container(id)}/Documents/draft-attachments/1-1.wav` });
     native.document = `${container('NEW')}/Documents`;
-    const keys = ['draft.v1:s1::sess', 'draft.v1.recoverable:s1::sess', 'draft.v1.dictation:s1::sess', 'create.attempt.v1:s1', 'dictation.pending.v1'];
+    const keys = ['draft.v1:s1::sess', 'draft.v1.recoverable:s1::sess', 'draft.v1.dictation:s1::sess', 'create.attempt.v1:s1', 'dictation.pending.v1', 'sharedIntake.v1'];
     for (const key of [...keys, 'other']) prefs.set(key, saved('OLD'));
     relocateStoredFiles();
     try {

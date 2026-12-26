@@ -109,10 +109,10 @@ export const lastDiscarded = ({ items, discarded }: State, screen: string): Pend
 export const dictationAttachment = ({ id, uri, name, mime, durationMs }: PendingDictation): DraftAttachment =>
   ({ uri, name, mime, kind: 'file', voiceId: id, durationMs });
 
-/** Este registro, um rascunho, um ditado ou uma criação ainda apontam para o arquivo. O nome basta: ele é único na pasta do app. */
+/** Este registro, um rascunho, um ditado, uma criação ou o que veio do Compartilhar ainda apontam para o arquivo. O nome basta: ele é único na pasta do app. */
 export function fileIsHeld(uri: string): boolean {
   const name = uri.slice(uri.lastIndexOf('/') + 1);
-  return usePendingDictations.getState().items.some((x) => x.uri.endsWith(`/${name}`)) || prefs.getAllKeys().some((key) => /^(draft|create\.attempt)\.v1/.test(key) && !!prefs.getString(key)?.includes(name));
+  return usePendingDictations.getState().items.some((x) => x.uri.endsWith(`/${name}`)) || prefs.getAllKeys().some((key) => /^(draft|create\.attempt|sharedIntake)\.v1/.test(key) && !!prefs.getString(key)?.includes(name));
 }
 
 export const _reloadPendingForTests = (): void => { dictationMemory.clear(); usePendingDictations.setState(fresh()); };

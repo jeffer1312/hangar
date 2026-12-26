@@ -97,6 +97,8 @@ const dictationSchema = z.object({
   text: z.string(),
   raw: z.string(),
   issue: z.string(),
+  // Sem transcript, é a vida que diz de quem é o ditado guardado no nome que a sessão tinha.
+  life: z.string().min(1).optional(),
   // A transcrição não achou fala: o áudio não vira anexo sozinho.
   silent: z.boolean().optional(),
 });

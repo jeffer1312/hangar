@@ -620,6 +620,20 @@ describe('useDitado — interrupção e origem da gravação', () => {
     await h.unmount();
   });
 
+  it('o reinício do áudio do iPhone troca o arquivo do gravador, e o que fica guardado é o da fala', async () => {
+    const onLeftover = vi.fn();
+    const h = mountHook({ onFim: vi.fn(), onLeftover });
+    await h.mount({ onFim: vi.fn(), onLeftover });
+    await act(async () => { await h.getHook().iniciar(); });
+    const spoken = fakeRec.uri;
+    try {
+      fakeRec.uri = 'file://novo-e-vazio.m4a';
+      await act(async () => { emitRecordingStatus({ mediaServicesDidReset: true, url: null }); });
+      expect(onLeftover).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ uri: spoken }));
+    } finally { fakeRec.uri = spoken; }
+    await h.unmount();
+  });
+
   it.each(['stop', 'status'] as const)('falha de forma finita quando %s não confirma a parada', async (missing) => {
     const stop = Promise.withResolvers<void>();
     fakeRec.stop = vi.fn(() => missing === 'stop' ? stop.promise : Promise.resolve());

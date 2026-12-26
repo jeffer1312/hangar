@@ -28,7 +28,7 @@ export function relocateStoredFiles(): void {
     if (!home) return;
     const stored = new RegExp(`"uri":"${CONTAINER.source}`, 'g');
     for (const key of prefs.getAllKeys()) {
-      if (!/^(draft|create\.attempt|dictation\.pending)\.v1/.test(key)) continue;
+      if (!/^(draft|create\.attempt|dictation\.pending|sharedIntake)\.v1/.test(key)) continue;
       const raw = prefs.getString(key);
       const moved = raw?.replace(stored, () => `"uri":"${home}`);
       if (moved !== undefined && moved !== raw) prefs.set(key, moved);
