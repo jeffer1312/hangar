@@ -217,12 +217,7 @@ pub async fn reach(s: &Service) -> Value {
         configured
     };
     let local = ["127.0.0.1", "localhost", "::1"].contains(&bind.as_str());
-    let front = s
-        .value("CP_FRONT_PORT")
-        .parse::<u16>()
-        .ok()
-        .filter(|p| *p != 0)
-        .unwrap_or(s.port);
+    let front = super::pairing::proxy_port(&s.value("CP_FRONT_PORT")).unwrap_or(s.port);
     let mut ports = vec![front];
     if front != s.port {
         ports.push(s.port)

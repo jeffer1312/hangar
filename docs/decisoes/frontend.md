@@ -409,7 +409,8 @@ Os eventos recebidos foram idênticos nos cenários de abrir, cair e servidor qu
 Jefferson decidiu usar só o app do computador e o do celular. A tela no navegador passou a vir desligada
 ([números de uso](instalacao.md#tela-web-desligada-por-padrão-25122026)) e saiu do repositório quando o app do Android foi
 aprovado na loja: as fontes em `frontend/`, a rota `/api/web-ui`, o download da tela, o interruptor nos dois apps e os
-testes dela. Quem a tinha ligado a perde ao atualizar; a página guardada no navegador pode abrir por um tempo.
+testes dela. Quem a tinha ligado a perde ao atualizar; a página guardada no navegador se apaga na próxima abertura
+([motivo](instalacao.md#porta-do-front-e-página-antiga-depois-da-retirada-da-tela-26122026)).
 
 O que fica, e por quê:
 
