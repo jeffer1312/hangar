@@ -79,9 +79,7 @@ async fn build(root: &std::path::Path, home: Option<&std::path::Path>, mux: Opti
     #[cfg(unix)]
     let default_mux={
         let script=home.join("fixture-mux");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(&script,format!("#!/bin/sh\n[ \"$1\" = list-panes ] || exit 0\nprintf 'fixture\\t1\\t\\t{}\\t%%1\\t\\t\\t\\t0\\t0\\n'\n",session_cwd.display())).unwrap();
-        std::fs::set_permissions(&script,std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_executable(&script, format!("#!/bin/sh\n[ \"$1\" = list-panes ] || exit 0\nprintf 'fixture\\t1\\t\\t{}\\t%%1\\t\\t\\t\\t0\\t0\\n'\n",session_cwd.display()));
         script
     };
     #[cfg(windows)]

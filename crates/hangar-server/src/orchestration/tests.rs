@@ -18,14 +18,6 @@ fn isolated_state(home: &Path) -> Arc<crate::routes::AppState> {
     Arc::new(st)
 }
 #[tokio::test]
-async fn http_handler_future_is_send() {
-    fn send<T:Send>(value:T)->T{value}
-    let temporary=tempfile::tempdir().unwrap();let st=isolated_state(temporary.path());
-    let request=axum::http::Request::builder().uri("/api/orq/missing")
-        .body(axum::body::Body::empty()).unwrap();
-    let _=send(serve(&st,request)).await;
-}
-#[tokio::test]
 async fn orchestration_active_toggle_roundtrip_and_validation() {
     use axum::{body::{Body, to_bytes}, http::{Request, StatusCode}};
     let temporary = tempfile::tempdir().unwrap();

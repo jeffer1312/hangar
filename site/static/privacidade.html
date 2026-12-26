@@ -4,6 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Política de Privacidade do Hangar</title>
+<meta name="description" content="Como o Hangar trata dados: o que fica nas suas máquinas, quais serviços recebem dados e como desligar as contagens anônimas de uso.">
+<link rel="canonical" href="https://hangar.dev.br/privacidade">
+<link rel="alternate" hreflang="pt-BR" href="https://hangar.dev.br/privacidade">
+<link rel="alternate" hreflang="en" href="https://hangar.dev.br/privacy">
+<link rel="alternate" hreflang="x-default" href="https://hangar.dev.br/privacy">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Hangar">
+<meta property="og:url" content="https://hangar.dev.br/privacidade">
+<meta property="og:locale" content="pt_BR">
+<meta property="og:title" content="Política de Privacidade do Hangar">
+<meta property="og:description" content="Como o Hangar trata dados: o que fica nas suas máquinas, quais serviços recebem dados e como desligar as contagens anônimas de uso.">
+<meta property="og:image" content="https://hangar.dev.br/assets/media/og-card-pt-v3.png">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.svg">
 <style>body{margin:0;background:#0A0B0C;color:#ECEBE6;font:17px/1.65 Geist,ui-sans-serif,system-ui,sans-serif}
 main{max-width:680px;margin:0 auto;padding:48px 16px 72px}
@@ -16,7 +29,7 @@ a{color:inherit}</style>
 <body>
 <main>
 <h1>Política de Privacidade do Hangar</h1>
-<p><small>Atualizada em 25 de dezembro de 2026 · <a href="/privacy">English</a></small></p>
+<p><small>Atualizada em 26 de dezembro de 2026 · <a href="/privacy">English</a></small></p>
 <p>O Hangar é um app para controlar, pelo celular, agentes de código que rodam em servidores do próprio usuário. O desenvolvedor não recebe suas conversas nem seus arquivos. Os serviços do desenvolvedor só entram no caminho nos casos descritos abaixo: o Hangar Connect, as contagens anônimas de uso e os relatórios de problema.</p>
 <h2>O que fica no aparelho</h2>
 <p>Endereços e credenciais dos seus servidores, guardados no armazenamento seguro do sistema, e um identificador do aparelho criado pelo app.</p>
@@ -25,7 +38,8 @@ a{color:inherit}</style>
 <h2>Serviços de IA</h2>
 <p>O Hangar serve para conversar com agentes de IA. O que você manda numa conversa (texto, anexos e o áudio do ditado e da voz) vai do app para o seu servidor e, de lá, para o serviço de IA que roda naquela sessão: Anthropic (Claude), OpenAI (Codex, voz e transcrição), Google (Gemini) ou outro provedor que você configurou no seu servidor, como o OpenRouter para a transcrição. Esses dados são usados só para gerar a resposta, a transcrição ou a voz que você pediu. Antes do primeiro envio, o app mostra um aviso com o que vai e para quem, e só envia depois que você toca em Continuar. Cada provedor trata os dados pela política dele, com proteção igual ou superior à desta política. O desenvolvedor do Hangar não recebe nem guarda esse conteúdo.</p>
 <h2>Hangar Connect (opcional)</h2>
-<p>Se você usar o Hangar Connect para entrar de qualquer rede, o app pergunta ao serviço do desenvolvedor onde estão as suas máquinas a partir do nome da conta, e esse serviço guarda a sua conta do Connect, os nomes das suas máquinas e os aparelhos que você liberou, e repassa a conexão por um túnel. A conexão segue cifrada até a sua máquina, que guarda o certificado. Sem o Connect, o app fala direto com o seu servidor, pela rede local ou pela sua VPN.</p>
+<p>Se você usar o Hangar Connect para entrar de qualquer rede, o app pergunta ao serviço do desenvolvedor onde estão as suas máquinas a partir do nome da conta, e esse serviço guarda a sua conta do Connect, o e-mail dela, os nomes das suas máquinas, os aparelhos que você liberou, o último endereço IP de cada um e o registro de acessos por 30 dias, e repassa a conexão por um túnel. A conexão segue cifrada até a sua máquina, que guarda o certificado. Sem o Connect, o app fala direto com o seu servidor, pela rede local ou pela sua VPN.</p>
+<p>O e-mail serve para confirmar a conta, recuperar a senha, avisar de mudanças nela e, uma vez só por conta, perguntar se você conseguiu instalar o Hangar no computador, quando a conta foi criada pelo celular e ainda não tem um. O envio é feito pelo Resend. Excluir a conta apaga o e-mail do banco do serviço; cópias de segurança e o registro de envio do Resend podem guardá-lo por mais tempo.</p>
 <h2>Contagens anônimas de uso</h2>
 <p>As contagens anônimas de uso vêm ligadas: o seu servidor envia ao desenvolvedor contagens de uso e de erros, as preferências escolhidas, o estado da máquina em faixas e as linhas de aviso e erro do log do servidor, limpas por regras na máquina. O app mostra uma vez um aviso com o que vai e o que nunca vai. Para desligar, use “Contagens anônimas de uso” nas Configurações da máquina: o servidor para de enviar e manda uma única vez um aviso anônimo de que recusou, só com tipo, versão, sistema e canal de atualização. <code>HANGAR_TELEMETRY=0</code> ou <code>DO_NOT_TRACK=1</code> no <code>.env</code> do Hangar também desligam, sem esse aviso. Desligar não apaga o que já chegou, que fica guardado por 400 dias. Fora o Connect, o app do celular não fala com o desenvolvedor: as contagens saem do seu servidor. Conversas, texto digitado, nomes de sessão, contas, máquinas e endereços nunca vão. <a href="/telemetria">Lista completa do que é enviado</a>.</p>
 <h2>Relatórios de problema</h2>

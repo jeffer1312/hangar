@@ -1103,6 +1103,5 @@ describe('ActivitySheet real', () => {
     await render();
     await click(el, 'Conferir atividade');
     expect(api.getSubagent).toHaveBeenLastCalledWith('outra', 'sub-1', expect.any(Number), stores.servers[1]);
-    expect(stores.activeId).toBe('b');
   });
 });

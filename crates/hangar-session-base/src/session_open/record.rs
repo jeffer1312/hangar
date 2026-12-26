@@ -249,6 +249,29 @@ pub fn read(home: &Path, key: &str) -> io::Result<Option<SessionSpec>> {
     Ok(Some(spec))
 }
 
+/// O registro da sessão viva `name`, com o nome de agora: a chave já é a dela, e o gravado pode ser de antes de renomear.
+pub fn read_as(home: &Path, key: &str, name: &str) -> io::Result<Option<SessionSpec>> {
+    Ok(read(home, key)?.map(|spec| SessionSpec { name: name.into(), ..spec }))
+}
+
+/// O nome novo no registro, sem mexer no resto. `false`: a sessão não tem registro (chave fora do formato inclusive).
+pub fn rename(home: &Path, key: &str, name: &str) -> io::Result<bool> {
+    let path = match path(home, key) {
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Ok(false),
+        other => other?,
+    };
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let bytes = match hangar_core::fs::read_replaced(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        other => other?,
+    };
+    let mut spec: Value = serde_json::from_slice(&bytes).ok().filter(Value::is_object)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "registro da sessão ilegível"))?;
+    spec["name"] = name.into();
+    hangar_core::fs::atomic_write(&path, &serde_json::to_vec_pretty(&spec)?)?;
+    Ok(true)
+}
+
 /// O spec que vale para reabrir a sessão viva `name`: o registro dela (pela `key` do sidecar), senão
 /// o montado do sidecar. No Codex o modo que o `hangar-codex-tui` gravou por último no sidecar (só
 /// valor válido) vence o da criação: o estado observado vale, como no Claude.

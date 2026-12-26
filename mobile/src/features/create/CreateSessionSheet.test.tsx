@@ -2373,6 +2373,19 @@ describe('CreateSessionSheet Codex', () => {
       permission_mode: 'manual', config_dir: null, engine: null }));
   });
 
+  it('OpenCode sem escolha mostra o modo que o servidor vai usar e manda o pedido sem modo', async () => {
+    calls.providers.mockResolvedValue({ opencode: { disponivel: true, default: true } });
+    calls.defaults.mockResolvedValue(null);
+    calls.agyMode = 'bypassPermissions';
+    calls.models.mockResolvedValue({ kind: 'opencode', reduced: false, default: null, models: [{ id: 'openai/gpt-x', name: 'GPT X', efforts: [] }] });
+    const { container } = await renderSheet(false, false);
+    for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+    await openSettings(container);
+    expect(button(container, 'criar_permissao')!.getAttribute('aria-valuetext')).toBe('criar_padrao_modo:native_mode_bypassPermissions');
+    await send(container);
+    expect(calls.create.mock.calls[0][1]).toEqual(expect.objectContaining({ provider: 'opencode', permission_mode: null }));
+  });
+
   it('Antigravity: a conta padrão vai sem pasta, e a conta fora do Google não cria', async () => {
     calls.providers.mockResolvedValue({ antigravity: { disponivel: true, default: true } });
     calls.agy.mockResolvedValue({ instalado: true, contas: [

@@ -23,6 +23,8 @@ vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
   getConfigForServer: calls.get,
   patchConfigForServer: calls.patch,
+  // Servidor sem a lista de modelos: a página fica com o campo de texto.
+  getTranscriptionModels: async () => { throw Object.assign(new Error('404'), { status: 404 }); },
 }));
 vi.mock('react-native', async (original) => ({
   ...await original<typeof import('react-native')>(),
@@ -45,6 +47,8 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../apiKeys/ApiKeyPickerRow', () => ({ ApiKeyPickerRow: () => null }));
 vi.mock('./Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('./Slider', () => ({ Slider: () => null }));
+vi.mock('expo-router', () => ({ useFocusEffect: () => {} }));
+vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
 vi.mock('./TranscriptionProviders', () => ({ TranscriptionProviders: () => null }));
 
 let root: Root;

@@ -5,6 +5,7 @@ import type { ExternalPair, InviteRedeemResult, LanInfo, PairAttach, Server } fr
 import * as m from '@hangar/core/src/paraglide/messages';
 import { readIdentifier } from '../features/machines/api';
 import { keptServerLeft, keptServerSwitched } from '../features/config/keptState';
+import { isDemoServer } from '../net/demo';
 
 const KEY = 'cp_servers_v1';
 
@@ -113,6 +114,14 @@ export interface ServersState {
 
 // Máquinas desta pessoa: a entrada de convite é da máquina de outra pessoa e não vira escolha.
 export const ownServers = (list: Server[]) => list.filter((s) => !s.invite);
+
+/** A demonstração é de quem ainda não tem nada: chegou máquina ou convite, ela sai. */
+function leaveDemo(p: Persisted): Persisted {
+  const servers = p.servers.filter((s) => !isDemoServer(s));
+  if (!servers.length || servers.length === p.servers.length) return p;
+  const kept = servers.some((s) => s.id === p.activeId);
+  return { servers, activeId: kept ? p.activeId : (ownServers(servers)[0] ?? servers[0]).id };
+}
 
 let resetServersImpl: () => void = () => {};
 /** Zera o estado em memória do store em testes, sem reavaliar o grafo inteiro com vi.resetModules(). */
@@ -229,7 +238,8 @@ export const useServers = create<ServersState>((set, get) => {
     if (before !== null && get().activeId !== before) keptServerLeft();
   }
 
-  function change(update: (p: Persisted) => Persisted, userAction = true) {
+  function change(apply: (p: Persisted) => Persisted, userAction = true) {
+    const update = (p: Persisted) => leaveDemo(apply(p));
     const before = get().activeId;
     if (!get().vaultReadable) pending.push({ update, userAction });
     set(update(get()));
@@ -266,8 +276,9 @@ export const useServers = create<ServersState>((set, get) => {
         const newlyUnread = JSON.stringify(unread) === unreadBefore ? [] : unread;
         lastOwnActive = p.activeId;
         const ephemeral = get().servers.filter((s) => s.ephemeral && !stored.some((saved) => saved.id === s.id));
-        const recovered = pending.reduce((value: Persisted, { update }) => update(value), { servers: [...stored, ...ephemeral], activeId: p.activeId });
-        const changed = pending.length > 0;
+        const merged = pending.reduce((value: Persisted, { update }) => update(value), { servers: [...stored, ...ephemeral], activeId: p.activeId });
+        const recovered = leaveDemo(merged);
+        const changed = pending.length > 0 || recovered !== merged;
         const manualChange = pending.some((change) => change.userAction);
         pending = [];
         if (recovered.activeId !== null && !recovered.servers.some((s) => s.id === recovered.activeId)) {
@@ -495,10 +506,10 @@ export const useServers = create<ServersState>((set, get) => {
     set({ aviso: warnings.shift() ?? null });
   },
   applyPairs(pairs) {
-    const { servers, attach } = reconcilePairEntries(get().servers, pairs, () => `p_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
+    const { servers: all, attach } = reconcilePairEntries(get().servers, pairs, () => `p_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
     const before = get().activeId;
-    const activeId = servers.some((s) => s.id === before) ? before : lastOwnActive;
-    set({ servers, activeId });
+    const activeId = all.some((s) => s.id === before) ? before : lastOwnActive;
+    set(leaveDemo({ servers: all, activeId }));
     leftActive(before);
     return attach;
   },

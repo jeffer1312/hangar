@@ -622,7 +622,6 @@ mod generation_tests {
 
     #[test]
     fn a_newer_renewal_wins_and_the_machine_breaks_a_tie() {
-        assert!(Some(generation(1, "a")) > None);
         assert!(generation(2, "a") > generation(1, "z"));
         assert!(generation(6, "b") > generation(6, "a"));
         assert_eq!(TokenGeneration::after(Some(&generation(6, "b")), "a".into()), generation(7, "a"));

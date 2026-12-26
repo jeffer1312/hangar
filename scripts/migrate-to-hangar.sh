@@ -214,7 +214,10 @@ if command -v systemctl >/dev/null && [[ -f "$SD/claude-cockpit-backend.service"
     if [[ -f "$SD/claude-cockpit-frontend.service" ]]; then
         env_file="$HOME/.hangar/config/.env"
         [[ -f "$env_file" ]] || env_file=backend/.env
-        grep -qsE '^[[:space:]]*CP_FRONT_PORT=' "$env_file" || printf 'CP_FRONT_PORT=5173\n' >> "$env_file"
+        if ! grep -qsE '^[[:space:]]*CP_FRONT_PORT=' "$env_file"; then
+            if [[ -n "$(tail -c1 "$env_file" 2>/dev/null)" ]]; then echo >> "$env_file"; fi
+            printf 'CP_FRONT_PORT=5173\n' >> "$env_file"
+        fi
         log "endereço preservado: a porta 5173 passa a ser do servidor"
     fi
     systemctl --user disable --now claude-cockpit-backend.service claude-cockpit-frontend.service 2>/dev/null || true

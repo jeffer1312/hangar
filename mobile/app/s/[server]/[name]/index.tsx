@@ -13,9 +13,6 @@ import { useTabletPrefs } from '../../../../src/stores/tabletPrefs';
 import { READING_MAX } from '../../../../src/chat/conversationColumn';
 import { WorkingMarkPaused } from '../../../../src/ui/WorkingMark';
 
-// A faixa da borda esquerda fica com o voltar nativo do iOS.
-const IOS_BACK_EDGE = 20;
-
 export default function ChatScreen() {
   const router = useRouter();
   const focused = useIsFocused();
@@ -54,7 +51,7 @@ export default function ChatScreen() {
   return (
     <WorkingMarkPaused.Provider value={parentPaused || !focused}>
     <Screen edges={[]}>
-      <SessionsDrawer enabled={!tablet} edgeStart={Platform.OS === 'ios' ? IOS_BACK_EDGE : undefined} onClose={() => router.dismissTo('/')} onOpenServers={() => setServersOpen(true)}>
+      <SessionsDrawer enabled={!tablet} locked={Platform.OS === 'ios'} onClose={() => router.dismissTo('/')} onOpenServers={() => setServersOpen(true)}>
         <ChatBody key={`${serverId}::${name}`} serverId={serverId} name={name}
                   header={tablet ? 'tablet' : 'phone'} panelOpen={panelOpen} onTogglePanel={togglePanel}
                   maxReading={tablet && !panelOpen ? READING_MAX : undefined}

@@ -6,6 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { chatStore } from '../stores/chat';
 import { useServers } from '../stores/servers';
+import { useDemoCard } from '../features/demo/useDemoCard';
 import { useSessions } from '../stores/sessions';
 import { confirmFirstInput, readFirstInput, useNewConversation } from '../stores/newConversation';
 import { ChatHeader } from './ChatHeader';
@@ -20,7 +21,7 @@ import { pararTts } from './BubbleActions';
 import { Composer } from './Composer';
 import { ComposerDock, ComposerViewport } from './ComposerField';
 import { flightRoute, SendFlightLayer } from './SendFlight';
-import { ComposerStatusLine } from './ComposerStatusLine';
+import { ComposerStatusLine, type RepoPlace } from './ComposerStatusLine';
 import { OrqFooter } from './OrqFooter';
 import { TuiPill } from './TuiPill';
 import { RecarregarPill } from './RecarregarPill';
@@ -135,6 +136,9 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const openSettings = useCallback((which: 'mode' | 'account' | 'usage') => {
     setSettingsRequest({ route: rota, which, n: ++settingsSequence.current });
   }, [rota]);
+  const openRepo = useCallback((which: RepoPlace) => {
+    router.push(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}/${which === 'files' ? 'files' : `git?tab=${which}`}` as never);
+  }, [router, serverId, name]);
   const consumeSettingsRequest = useCallback((n: number) => {
     setSettingsRequest(current => current?.n === n ? null : current);
   }, []);
@@ -679,7 +683,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // O plano vem antes das ações: a pessoa lê o que vai aprovar. Sem ações, fica só o plano.
   const planPending = stateEvent?.claude_plan_pending;
   const actionablePlan = ofBench ? null : decidablePlan;
-  const optionsSlot = showOptions || planPending || actionablePlan || aviso || nightAsk ? (
+  const demoCard = useDemoCard(serverId, name, stateEvent, askOpen, events.at(-1));
+  const optionsSlot = showOptions || planPending || actionablePlan || aviso || nightAsk || demoCard ? (
     <View style={styles.slot}>
       {nightAsk ? <NightAskCountdown serverId={serverId} name={name} /> : null}
       {planPending ? (
@@ -695,6 +700,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         <OptionButtons key={optionRequest.generation} question={stateEvent!.question!} options={stateEvent!.options!} interactionId={stateEvent!.interaction_id} onSelect={handleSelectOption} onCancel={handleCancelOptions} onSubmit={handleSubmitOptions} />
       ) : null}
       {aviso ? <Text style={styles.aviso} accessibilityRole="alert">{aviso}</Text> : null}
+      {demoCard}
     </View>
   ) : undefined;
   // Antes da thread o SSE da conversa ainda não publica o problema; a lista (repetida a cada 2 s) sim.
@@ -926,7 +932,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         </ComposerViewport>
         {/* Linha de status do app de PC, colada embaixo da caixa e fora da área que a conversa cobre. */}
         {!servidorSumiu && !codexPreThread && fetchedSession !== null && !orq && !soLeitura && !dead
-          ? <ComposerStatusLine key={`status:${rota}`} serverId={serverId} name={name} onOpenSettings={openSettings} />
+          ? <ComposerStatusLine key={`status:${rota}`} serverId={serverId} name={name} onOpenSettings={openSettings} onOpenRepo={owner ? openRepo : undefined} />
           : null}
       </KeyboardAvoidingView>
     </>

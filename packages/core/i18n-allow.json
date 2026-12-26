@@ -3,6 +3,7 @@
     "_justificativas": {
       "Georgia": "Nome da fonte com serifa do título da folha de ferramenta no iOS (mobile/src/chat/tools/ToolSheetParts.tsx). É nome de fonte, não texto de tela.",
       "Haiku": "Nome do modelo Claude no seletor de modelo do Assistente (AssistantPage.tsx), como Opus e Sonnet. É nome de produto, não texto de tela.",
+      "Whisper Large V3 Turbo": "Nome de modelo de transcrição na animação da novidade (TranscriptionModelsAnimation.tsx). É nome de produto, não texto de tela. Vale para 'Cohere Transcribe 2', 'Voxtral Mini Transcribe' e 'Voxtral Mini Transcribe 3.1'",
       "Slack": "Nome do app de integração na lista do Assistente (AssistantPage.tsx). É marca, não texto de tela.",
       "Gmail": "Nome do app de integração na lista do Assistente (AssistantPage.tsx). É marca, não texto de tela.",
       "Sentry": "Nome do app de integração na lista do Assistente (AssistantPage.tsx). É marca, não texto de tela.",
@@ -51,7 +52,8 @@
       "está esperando resposta": "packages/core/src/coordination.ts classifyChildAlert — trecho de protocolo gerado pelo servidor (link_return.rs) em avisos de pergunta da filha; casado por includes para classificar o alerta, não texto exibido na tela.",
       "não voltou sozinha": "packages/core/src/coordination.ts classifyChildAlert — trecho de protocolo gerado pelo servidor (link_return.rs) quando a resposta da filha não voltou sozinha; casado por includes para classificar erro, não texto exibido na tela.",
       "não pôde ser conferida": "packages/core/src/coordination.ts classifyChildAlert — trecho de protocolo gerado pelo servidor (link_return.rs) quando o turno da filha não pôde ser conferido; casado por includes para classificar erro, não texto exibido na tela.",
-      "Equal": "Nome do ícone (sinal de igual) do selo da comparação semanal no app (mobile/src/features/usage/CostsWeekTab.tsx). É nome de ícone, não texto de tela."
+      "Equal": "Nome do ícone (sinal de igual) do selo da comparação semanal no app (mobile/src/features/usage/CostsWeekTab.tsx). É nome de ícone, não texto de tela.",
+      "irm https://raw.githubusercontent.com/jeffer1312/hangar/main/bootstrap.ps1 | iex": "mobile/src/features/demo/installLink.ts — comando de terminal que a pessoa copia, igual em todo idioma. Vale para o de Mac e Linux."
     }
   },
   "[hangar: passagem de bastão]",
@@ -208,6 +210,10 @@
   "accounts.google.com",
   "Foundation",
   "Haiku",
+  "Whisper Large V3 Turbo",
+  "Cohere Transcribe 2",
+  "Voxtral Mini Transcribe",
+  "Voxtral Mini Transcribe 3.1",
   "Slack",
   "Gmail",
   "Sentry",
@@ -216,5 +222,7 @@
   "está esperando resposta",
   "não voltou sozinha",
   "não pôde ser conferida",
-  "Equal"
+  "Equal",
+  "irm https://raw.githubusercontent.com/jeffer1312/hangar/main/bootstrap.ps1 | iex",
+  "curl -fsSL https://raw.githubusercontent.com/jeffer1312/hangar/main/bootstrap.sh | bash"
 ]

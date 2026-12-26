@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 // ponytail: decodifica o arquivo inteiro na memória (10 min de estéreo a 48 kHz em i16 = ~110 MB); áudio maior pede
-// decodificação em fluxo, com o decodificador alimentando a saída por um canal.
-const MAX_SECONDS: u64 = 10 * 60;
+// decodificação em fluxo, com o decodificador alimentando a saída por um canal. O teto é de amostras, não de tempo: o
+// ditado de 30 min, mono a 16 kHz, ocupa menos que isso.
+const MAX_SAMPLES: usize = 10 * 60 * 48_000 * 2;
 
 /// Amostras intercaladas, em i16 para caber o dobro na mesma memória.
 pub struct Clip { samples: Vec<i16>, channels: usize, rate: u32 }
@@ -48,7 +49,7 @@ pub fn decode(bytes: Vec<u8>, extension: Option<&str>) -> Result<Clip, String> {
         let mut buffer = SampleBuffer::<i16>::new(decoded.capacity() as u64, spec);
         buffer.copy_interleaved_ref(decoded);
         samples.extend_from_slice(buffer.samples());
-        if rate > 0 && channels > 0 && samples.len() as u64 > MAX_SECONDS * rate as u64 * channels as u64 {
+        if samples.len() > MAX_SAMPLES {
             return Err("áudio longo demais para tocar aqui".to_owned());
         }
     }

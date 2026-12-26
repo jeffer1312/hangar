@@ -189,7 +189,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
 };
 
 /** A versão cheia de cada símbolo; sem ela aqui, o ícone cheio fica no Lucide. */
-const SF_FILLED: Partial<Record<IconName, SFSymbol>> = { Star: 'star.fill' };
+const SF_FILLED: Partial<Record<IconName, SFSymbol>> = { Star: 'star.fill', MessageCircle: 'bubble.left.fill' };
 
 export function sfSymbol(name: IconName, os: string, filled = false): SFSymbol | undefined {
   return os === 'ios' ? (filled ? SF_FILLED : SF_SYMBOLS)[name] : undefined;

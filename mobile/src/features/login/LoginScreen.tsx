@@ -24,7 +24,7 @@ import { Notice } from '../machines/parts';
 import { InvitePanel } from '../share/InvitePanel';
 import { TutorialLink } from '../tutorials/TutorialLink';
 import { useServers } from '../../stores/servers';
-import { DEMO_BASE_URL, DEMO_TOKEN } from '../../net/demo';
+import { openDemo } from '../demo/openDemo';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type Guest = { user: string; servers: Server[] };
@@ -84,11 +84,6 @@ export function LoginScreen() {
     router.replace('/');
   };
 
-  const openDemo = () => {
-    useServers.getState().add({ baseUrl: DEMO_BASE_URL, token: DEMO_TOKEN, label: m.mobile_demo_server() });
-    router.replace('/');
-  };
-
   const handleScan = (texto: string) => {
     const cru = texto.trim();
     setScanning(false);
@@ -144,6 +139,7 @@ export function LoginScreen() {
           </Pressable>
         </View>
         <View style={styles.others}>
+          {withoutServers ? <Other label={m.mobile_demo_open()} hint={m.mobile_demo_open_hint()} onPress={() => openDemo(router)} /> : null}
           <TutorialLink topic="tutorial-connect" />
           <Pressable accessibilityRole="button" accessibilityLabel={m.login_other_ways()} accessibilityState={{ expanded: others }}
             style={styles.othersToggle} onPress={() => setOthers(!others)}>
@@ -157,7 +153,6 @@ export function LoginScreen() {
               onPress={() => setManual(manual ? null : { base: '', token: '' })} />
             {manual ? <AddressForm key={`${manual.base}|${manual.token}`} base={manual.base} token={manual.token} /> : null}
             <Other label={m.mobile_share_invite_open()} onPress={() => { setInviteLink(''); setInviteOpen(true); }} />
-            {withoutServers ? <Other label={m.mobile_demo_open()} onPress={openDemo} /> : null}
           </> : null}
         </View>
       </Glass>;
@@ -185,10 +180,11 @@ export function LoginScreen() {
   );
 }
 
-function Other({ label, onPress, expanded }: { label: string; onPress: () => void; expanded?: boolean }) {
-  return <Pressable style={styles.otherBtn} onPress={onPress} accessibilityRole="button" accessibilityLabel={label}
-    accessibilityState={expanded === undefined ? undefined : { expanded }}>
+function Other({ label, hint, onPress, expanded }: { label: string; hint?: string; onPress: () => void; expanded?: boolean }) {
+  return <Pressable style={[styles.otherBtn, hint ? styles.demo : null]} onPress={onPress} accessibilityRole="button" accessibilityLabel={label}
+    accessibilityHint={hint} accessibilityState={expanded === undefined ? undefined : { expanded }}>
     <Text style={styles.otherText}>{label}</Text>
+    {hint ? <Text style={styles.demoHint}>{hint}</Text> : null}
   </Pressable>;
 }
 
@@ -218,5 +214,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  demo: { marginTop: theme.base.space[2], paddingVertical: theme.base.space[2], borderColor: theme.tokens.accent.base },
+  demoHint: { color: theme.tokens.text.muted, fontSize: theme.base.text.xs },
   otherText: { color: theme.tokens.text.secondary, fontSize: theme.base.text.base, fontWeight: theme.base.weight.medium },
 }));

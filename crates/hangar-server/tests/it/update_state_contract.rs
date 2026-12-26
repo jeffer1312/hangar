@@ -71,7 +71,7 @@ async fn update_state_restart_never_announces_success_after_write_refusal() {
         if initially_invalid { std::fs::write(file.path(), br#"{"extra":"\ud800"}"#).unwrap(); }
         let restart = Restart { path: file.path().into(), calls: AtomicUsize::new(0) };
         let settings = update::Settings { health_deadline: std::time::Duration::from_millis(100), health_interval: std::time::Duration::from_millis(1), ..Default::default() };
-        assert!(!executor::restart_only(&parts, "fixture", &restart, &Health(&restart), &settings).await, "inicialmente inválido={initially_invalid}");
+        assert!(executor::restart_only(&parts, "fixture", &restart, &Health(&restart), &settings).await.is_err(), "inicialmente inválido={initially_invalid}");
         assert_eq!(restart.calls.load(Ordering::SeqCst), usize::from(!initially_invalid));
         assert_eq!(std::fs::read(file.path()).unwrap(), br#"{"extra":"\ud800"}"#);
     }

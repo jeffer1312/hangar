@@ -215,13 +215,11 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn update_dev_pull_does_not_run_the_checkout_hooks() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let clone = behind_clone(dir.path());
         let marker = dir.path().join("hook-rodou");
         let hook = clone.join(".git/hooks/post-merge");
-        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_test_executable(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
         pull(&clone).unwrap();
         assert!(clone.join("b").exists());
         assert!(!marker.exists(), "o post-merge rodou dentro do pull");

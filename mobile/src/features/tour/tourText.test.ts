@@ -42,6 +42,13 @@ describe('texto das dicas do celular', () => {
     expect(tourText('account-order')).toEqual({ title: m.native_tour_tip_account_order_title(), body: m.mobile_tour_tip_account_order_body() });
   });
 
+  it('a dos modelos da transcrição aponta o bloco Modelo e fala de Medir', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'transcription-models', anchor: 'transcription-models', need: 'none', screen: 'settings' });
+    expect(tourText('transcription-models')).toEqual({
+      title: m.mobile_tour_tip_transcription_models_title(), body: m.mobile_tour_tip_transcription_models_body(),
+    });
+  });
+
   it('a do resumo das ferramentas aponta o ⋯, onde se esconde', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'tool-summary', anchor: 'chat-more', need: 'none', screen: 'chat' });
     expect(tourText('tool-summary')).toEqual({ title: m.mobile_tour_tip_tool_summary_title(), body: m.mobile_tour_tip_tool_summary_body() });

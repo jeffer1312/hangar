@@ -35,7 +35,7 @@ export const CLAUDE_PERMISSION_MODES = [
 // pergunta antes de agir, e o agy só o tem sem terminal.
 export const ANTIGRAVITY_PERMISSION_MODES = ['plan', 'manual', 'acceptEdits', 'auto', 'bypassPermissions'] as const;
 
-// OpenCode com os nomes do Claude; sem escolha valem as regras da configuração dele.
+// OpenCode com os nomes do Claude; sem escolha o servidor diz o modo em `accountPermission`.
 export const OPENCODE_PERMISSION_MODES = ['plan', 'manual', 'acceptEdits', 'bypassPermissions'] as const;
 
 export const KIMI_PERMISSION_MODES = ['manual', 'yolo', 'auto'] as const;

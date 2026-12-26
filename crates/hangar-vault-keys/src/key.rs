@@ -141,18 +141,26 @@ mod linux {
         }
     }
 
-    #[derive(Default)]
-    pub(super) struct MemoryService(SecretService);
+    /// Chave de um recurso só, em item próprio.
+    pub(super) struct ItemService { service: SecretService, kind: &'static str, label: &'static str }
 
-    impl KeyStore for MemoryService {
+    impl ItemService {
+        pub(super) fn memory() -> Self {
+            Self { service: SecretService::default(), kind: MEMORY_KEY, label: "Hangar: sincronização da memória" }
+        }
+
+        pub(super) fn webhook() -> Self {
+            Self { service: SecretService::default(), kind: WEBHOOK_KEY, label: "Hangar: avisos de webhook" }
+        }
+    }
+
+    impl KeyStore for ItemService {
         fn read(&self) -> BoxFuture<'_, Result<Option<Key>, KeyError>> {
-            Box::pin(self.0.read_key(MEMORY_KEY))
+            Box::pin(self.service.read_key(self.kind))
         }
 
         fn write(&self, key: Key) -> BoxFuture<'_, Result<(), KeyError>> {
-            Box::pin(async move {
-                self.0.write_item(MEMORY_KEY, "Hangar: sincronização da memória", &key[..]).await
-            })
+            Box::pin(async move { self.service.write_item(self.kind, self.label, &key[..]).await })
         }
     }
 
@@ -237,6 +245,7 @@ mod linux {
     const VAULT_KEY: &str = "vault-key";
     const RECOVERY_KEY: &str = "vault-backup-key";
     const MEMORY_KEY: &str = "memory-sync-key";
+    const WEBHOOK_KEY: &str = "webhook-key";
 
     fn attributes(kind: &'static str) -> HashMap<&'static str, &'static str> {
         HashMap::from([("application", "hangar"), ("kind", kind)])
@@ -501,7 +510,7 @@ pub async fn memory_key(allow_create: bool) -> Result<Key, KeyError> {
     // Duas primeiras aprovações simultâneas devem gravar a mesma identidade.
     static ACCESS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     #[cfg(target_os = "linux")]
-    static STORE: std::sync::LazyLock<linux::MemoryService> = std::sync::LazyLock::new(Default::default);
+    static STORE: std::sync::LazyLock<linux::ItemService> = std::sync::LazyLock::new(linux::ItemService::memory);
     #[cfg(windows)]
     static STORE: std::sync::LazyLock<CredentialManager> =
         std::sync::LazyLock::new(|| CredentialManager::with_prefix("hangar-memory".to_owned()));
@@ -509,10 +518,28 @@ pub async fn memory_key(allow_create: bool) -> Result<Key, KeyError> {
     static STORE: std::sync::LazyLock<NoKeyring> = std::sync::LazyLock::new(|| NoKeyring);
 
     let _guard = ACCESS.lock().await;
-    acquire_memory_key(&*STORE, allow_create).await
+    acquire(&*STORE, allow_create).await
 }
 
-pub(super) async fn acquire_memory_key(store: &dyn KeyStore, allow_create: bool) -> Result<Key, KeyError> {
+/// Semente dos avisos de webhook: abre o que a caixa do Connect guardou e os segredos dos endereços.
+///
+/// # Errors
+/// Retorna [`KeyError::Lost`] sem a chave de endereços existentes, ou o erro do chaveiro.
+pub async fn webhook_key(allow_create: bool) -> Result<Key, KeyError> {
+    static ACCESS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    #[cfg(target_os = "linux")]
+    static STORE: std::sync::LazyLock<linux::ItemService> = std::sync::LazyLock::new(linux::ItemService::webhook);
+    #[cfg(windows)]
+    static STORE: std::sync::LazyLock<CredentialManager> =
+        std::sync::LazyLock::new(|| CredentialManager::with_prefix("hangar-webhook".to_owned()));
+    #[cfg(not(any(target_os = "linux", windows)))]
+    static STORE: std::sync::LazyLock<NoKeyring> = std::sync::LazyLock::new(|| NoKeyring);
+
+    let _guard = ACCESS.lock().await;
+    acquire(&*STORE, allow_create).await
+}
+
+pub(super) async fn acquire(store: &dyn KeyStore, allow_create: bool) -> Result<Key, KeyError> {
     if allow_create {
         create(store).await?;
     }

@@ -9,7 +9,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::path::Path;
 
-fn state(home: &Path, variables: &[(&str, &str)]) -> AppState {
+pub(super) fn state(home: &Path, variables: &[(&str, &str)]) -> AppState {
     // Impede que a descoberta da instalação leia o .env do checkout da máquina.
     std::fs::create_dir_all(home.join(".hangar/current")).unwrap();
     let mut environment = std::collections::BTreeMap::from([
@@ -27,7 +27,7 @@ fn state(home: &Path, variables: &[(&str, &str)]) -> AppState {
     state
 }
 
-fn apply(state: &AppState, changes: Value) {
+pub(super) fn apply(state: &AppState, changes: Value) {
     RuntimeConfig::from_state(state).unwrap()
         .apply_checked(changes.as_object().unwrap(), &Default::default()).unwrap();
 }
