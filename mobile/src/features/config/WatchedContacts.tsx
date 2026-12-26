@@ -170,7 +170,7 @@ export function ContactSheet({ open, title, source, notice, allowGroups, allowPe
 
   return <Sheet open={open} sizes={['large']} onDismiss={onClose} scrollable>
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.fill}>
-      <ScrollView contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+      <ScrollView contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" nestedScrollEnabled>
         {step ?? <>
         <Text accessibilityRole="header" style={[styles.sheetTitle, { color: c.text }]}>{title}</Text>
         {notice ? <Text style={[styles.body, { color: c.muted }]}>{notice}</Text> : null}

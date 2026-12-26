@@ -312,7 +312,7 @@ export function BranchPicker({ server, cwd, worktreePath, sessionName, value, on
         </>
       );
     return (
-      <ScrollView contentContainerStyle={styles.box} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={styles.box} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <Pressable onPress={() => setPicking(false)} accessibilityRole="button" accessibilityLabel={m.comum_voltar()} style={styles.option}>
           <Icon name="ChevronLeft" size={14} color={theme.tokens.text.muted} />
           <Text style={[styles.optionTitle, styles.grow]} numberOfLines={1}>{m.worktree_menu_existentes()}</Text>
@@ -354,7 +354,7 @@ export function BranchPicker({ server, cwd, worktreePath, sessionName, value, on
     : <FolderGitCard folder={basename(cwd)} git={git} busy={gitBusy} note={gitNote} onAction={(action) => { void runGit(action); }} />;
 
   return (
-    <ScrollView contentContainerStyle={styles.box} keyboardShouldPersistTaps="handled">
+    <ScrollView contentContainerStyle={styles.box} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
       {gitHead}
       <Text style={styles.title} accessibilityRole="header">{m.worktree_menu_titulo()}</Text>
       {option('here', m.worktree_menu_pasta(), m.worktree_menu_pasta_dica({ pasta: basename(home), branch: homeBranch }), !fresh && !chosen, () => {

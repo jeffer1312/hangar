@@ -343,7 +343,7 @@ export function GitPanel({ server, name, initialTab = 'changes', menu }: { serve
       </View>
       {creatable ? <SolidButton icon="Plus" label={m.native_git_branch_create({ n: typed })} disabled={unavailable} onPress={() => changeBranch(typed, true)} /> : null}
       <FlatList style={styles.root} data={[...branchRows(locals, false), ...branchRows((repo.branches.remotes ?? []).filter(matches), true)]}
-        keyExtractor={(item) => `${item.remote}:${item.branch}`} keyboardShouldPersistTaps="handled"
+        keyExtractor={(item) => `${item.remote}:${item.branch}`} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
         ListEmptyComponent={<Text style={styles.meta}>{m.native_git_no_branch()}</Text>}
         renderItem={({ item }) => {
           const selected = item.branch === repo.branches.current;

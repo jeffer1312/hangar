@@ -141,7 +141,7 @@ export const PendingInbox = memo(function PendingInbox({ server, handlers, dismi
     </View> : !total ? <View style={styles.centered}>
       <Icon name="Check" size={22} color={theme.tokens.text.muted} />
       <Text style={styles.muted}>{m.assistant_inbox_empty()}</Text>
-    </View> : <ScrollView keyboardShouldPersistTaps="handled"
+    </View> : <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       contentContainerStyle={[styles.list, { paddingBottom: theme.base.space[4] + (waiting + dismissUndos.length) * TOAST_STEP }]}>
       {asks.length ? <Group {...group('asks')} icon="MessageCircle" tint={theme.tokens.status.warning} hint={m.assistant_inbox_asks_hint()}
         title={counted(asks.length, m.assistant_inbox_asks_one, m.assistant_inbox_asks_many)}
