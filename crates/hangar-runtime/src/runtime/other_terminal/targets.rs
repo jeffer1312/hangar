@@ -210,17 +210,16 @@ async fn resolve(
         .target()
         .ok_or_else(|| failed("other_terminal_pane_unproved"))?;
     let key = env_key(&program, &name).await?;
-    let (home, read_key) = (context.dirs.home.clone(), key.clone());
+    let (home, read_key, now) = (context.dirs.home.clone(), key.clone(), name.clone());
     let recorded = tokio::task::spawn_blocking(move || match read_key {
-        Some(key) => open::record::read(&home, &key),
+        Some(key) => open::record::read_as(&home, &key, &now),
         None => Ok(None),
     })
     .await
     .map_err(|_| failed("other_terminal_spec_worker"))?
     .map_err(|_| failed("other_terminal_spec_invalid"))?;
     if recorded.as_ref().is_some_and(|spec| {
-        spec.name != name
-            || spec.provider.name() != kind.as_str()
+        spec.provider.name() != kind.as_str()
             || spec.surface != open::Surface::Terminal
     }) {
         return Err(failed("other_terminal_spec_changed"));

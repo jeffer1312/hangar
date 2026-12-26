@@ -4,7 +4,7 @@
 //!   hangar-server install-package --mark-steps [--root <checkout>]
 //!
 //! Baixa e extrai o pacote mais novo do canal pelo mesmo download conferido da migração (índice,
-//! sha256, extração e a tela web da chave), copia o lançador do pacote para
+//! sha256 e extração), copia o lançador do pacote para
 //! `~/.hangar/bin/hangar-launcher`, grava a marca `~/.hangar/migration.json` (pacote, sem checkout) e
 //! só então aponta o `current`. Serviço, hooks, skills e agentes são do `install.sh`/`install.ps1` que
 //! vem dentro do pacote; o bootstrap o roda depois, e ele chama o `--mark-steps` quando chega ao fim: só então
@@ -21,7 +21,7 @@ use super::{Layout, UpdateError, UpdateLock};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Installed { version: String, notes: Vec<String> },
+    Installed { version: String },
     /// O índice não tem pacote para este sistema; nada foi instalado.
     NoPlatform(String),
 }
@@ -75,8 +75,8 @@ pub async fn install(m: &Machine<'_>, channel: &str) -> Result<Outcome, Error> {
         UpdateError::Locked => Error::Failed("uma atualização ou instalação está rodando nesta máquina; tente de novo depois".into()),
         e => Error::Failed(e.to_string()),
     })?;
-    let (dir, manifest, notes) = match m.fetcher.fetch(&layout, channel).await.map_err(Error::Failed)? {
-        Fetched::Version { dir, manifest, notes } => (dir, manifest, notes),
+    let (dir, manifest) = match m.fetcher.fetch(&layout, channel).await.map_err(Error::Failed)? {
+        Fetched::Version { dir, manifest } => (dir, manifest),
         Fetched::NoPlatform(reason) => return Ok(Outcome::NoPlatform(reason)),
     };
     let launcher = migrate::launcher_path(&m.home, m.windows);
@@ -86,12 +86,12 @@ pub async fn install(m: &Machine<'_>, channel: &str) -> Result<Outcome, Error> {
     // A marca vem antes do `current`: com ela, o passo de migração e o `migrate-package` não rodam aqui.
     let marker = layout.hangar.join(migrate::MARKER);
     migrate::save(&marker, &Record { mode: Mode::Package, date: migrate::now(), checkout: PathBuf::new(), version: Some(manifest.version.clone()),
-        reason: Some("instalação nova pelo pacote, sem checkout".into()), notes: notes.clone(), done: Vec::new() }).map_err(Error::Failed)?;
+        reason: Some("instalação nova pelo pacote, sem checkout".into()), notes: Vec::new(), done: Vec::new() }).map_err(Error::Failed)?;
     if let Err(e) = super::swap(&layout, &dir) {
         let _ = std::fs::remove_file(&marker);
         return Err(Error::Failed(e.to_string()));
     }
-    Ok(Outcome::Installed { version: manifest.version, notes })
+    Ok(Outcome::Installed { version: manifest.version })
 }
 
 /// Canal como nome de release: o mesmo conjunto da limpeza do `package.yml`.
@@ -159,7 +159,7 @@ pub fn cli(args: &[String]) -> ExitCode {
         Ok(client) => client,
         Err(e) => { eprintln!("cliente http: {e}"); return ExitCode::from(1); }
     };
-    let fetcher = migrate::ReleaseFetcher { client, platform: super::platform(), home: home.clone(), deadline: Duration::from_secs(900),
+    let fetcher = migrate::ReleaseFetcher { client, platform: super::platform(), deadline: Duration::from_secs(900),
         base_url: base_url.trim_end_matches('/').to_owned() };
     let tasks_dir = cfg!(windows).then(|| env.base.get("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|d| PathBuf::from(d).join("hangar"))).flatten();
     let machine = Machine { home: home.clone(), systemd_dir: config.join("systemd").join("user"), tasks_dir,
@@ -169,8 +169,7 @@ pub fn cli(args: &[String]) -> ExitCode {
         Err(e) => { eprintln!("runtime: {e}"); return ExitCode::from(1); }
     };
     match runtime.block_on(install(&machine, &channel)) {
-        Ok(Outcome::Installed { version, notes }) => {
-            for note in notes { println!("aviso: {note}"); }
+        Ok(Outcome::Installed { version }) => {
             println!("instalado: versão {version} do canal {channel} em {}", Layout::new(&home).current().display());
             ExitCode::SUCCESS
         }

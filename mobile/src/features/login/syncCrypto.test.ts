@@ -5,7 +5,7 @@ import { decryptJson, deriveKeys } from './syncCrypto';
 const encoder = new TextEncoder();
 const empty = new Uint8Array(0);
 
-// A mesma conta de frontend/src/lib/sync.ts, com o Web Crypto de verdade.
+// A mesma conta, com o Web Crypto de verdade.
 async function webCryptoKeys(password: string, salt: Uint8Array<ArrayBuffer>, iterations: number) {
   const base = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, base, 256);

@@ -6,14 +6,14 @@
 # (the script tells you how to persist it). Detects ufw / firewalld / nftables. Idempotent.
 #
 # Usage:
-#   sudo ./scripts/lan-setup.sh [PORT]            # default PORT=5173 (vite dev)
-#   sudo CP_LAN_SUBNET=192.168.1.0/24 ./scripts/lan-setup.sh 5173   # restrict to your LAN
+#   sudo ./scripts/lan-setup.sh [PORT]            # default PORT=8765
+#   sudo CP_LAN_SUBNET=192.168.1.0/24 ./scripts/lan-setup.sh 8765   # restrict to your LAN
 #
 # Tip: find your subnet with `ip route get 1.1.1.1`. Leaving CP_LAN_SUBNET empty opens
 # the port on all interfaces (simplest; fine on a trusted home network).
 set -euo pipefail
 
-PORT="${1:-5173}"
+PORT="${1:-8765}"
 SUBNET="${CP_LAN_SUBNET:-}"
 
 if [[ $EUID -ne 0 ]]; then

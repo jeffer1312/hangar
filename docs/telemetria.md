@@ -509,7 +509,7 @@ No Windows, `~` é a pasta do seu usuário.
   opção B e para o retrato de preferências. Um sim antigo (sem escopo ou do escopo 2) não liga nada;
   o não antigo vale. Com servidor que anuncia só o escopo 2 ou nenhum escopo, o app mostra o aviso
   daquela versão (veja "Servidores legados"). Não há segunda tentativa sem escopo depois de uma
-  recusa. A PWA não oferece o ajuste.
+  recusa.
 - `PUT {"consent":false}` revoga, mesmo de um cliente antigo, e apaga a fila de B e as das versões
   anteriores (`~/.hangar/telemetry/` e `~/.hangar/telemetry-scope-2/`). O que o receptor já recebeu
   não é apagado pela revogação.

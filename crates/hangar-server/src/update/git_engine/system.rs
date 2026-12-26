@@ -48,28 +48,6 @@ impl Service {
             }
         }
     }
-    fn frontend_port(&self) -> String {
-        // O `.env` dos dados do usuário (`~/.hangar/config`), ou o da `backend/` na máquina não migrada.
-        let Ok(Some(path)) = crate::user_data::path(&self.home, Some(&self.root.join("backend")), ".env") else {
-            return "0".into();
-        };
-        let Ok(raw) = std::fs::read_to_string(path) else {
-            return "0".into();
-        };
-        for line in crate::transcript::py::splitlines(&raw) {
-            let Some(value) = line.strip_prefix("CP_FRONT_PORT=") else { continue };
-            let Some(integer) = crate::engines::decimal::integer(crate::transcript::py::strip(value)) else {
-                return "0".into();
-            };
-            let digits = integer.trim_start_matches(['+', '-']);
-            // A conversão original recusa inteiros além do limite decimal do Python.
-            if digits.len() > 4300 { return "0".into(); }
-            let digits = digits.trim_start_matches('0');
-            if digits.is_empty() { return "0".into(); }
-            return format!("{}{digits}", if integer.starts_with('-') { "-" } else { "" });
-        }
-        "0".into()
-    }
     /// Grava a marca de intenção só na topologia com serviço: sem ele, nada para e o reinício fica
     /// pedido à mão; uma marca ali explicaria a queda de outra coisa.
     pub fn restart_service(&self, topology: &str, port: u16, why: RestartIntent) -> Result<(), String> {
@@ -85,23 +63,7 @@ impl Service {
     fn restart_unit(&self, topology: &str, port: u16) -> Result<(), String> {
         match topology {
             "systemd" => {
-                let front = self
-                    .command(
-                        &[
-                            "systemctl",
-                            "--user",
-                            "list-unit-files",
-                            "hangar-frontend.service",
-                        ],
-                        15,
-                    )?
-                    .code
-                    == 0;
-                let mut args = vec!["systemctl", "--user", "restart"];
-                if front {
-                    args.push("hangar-frontend.service");
-                }
-                args.push("hangar-backend.service");
+                let args = ["systemctl", "--user", "restart", "hangar-backend.service"];
                 let output = self.command(&args, 120)?;
                 if output.code != 0 {
                     return Err(format!(
@@ -113,8 +75,7 @@ impl Service {
             "windows" => {
                 let helper = quote(&self.root.join("scripts/windows-tasks.ps1"));
                 let root = quote(&self.root);
-                let front = self.frontend_port();
-                let command = crate::update::restart::guarded_ps(&format!(". '{helper}'; Restart-HangarTasks '{root}' {port} {front}"));
+                let command = crate::update::restart::guarded_ps(&format!(". '{helper}'; Restart-HangarTasks '{root}' {port} 0"));
                 let args = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &command].map(String::from);
                 let output = match self.run_raw(&args, &self.root, self.windows_restart_seconds) {
                     Ok(output) => output,
@@ -151,24 +112,6 @@ impl Service {
                 .try_write(serde_json::json!({"reiniciar_manual":true}))?,
         }
         Ok(())
-    }
-    pub fn stop_windows_front(&self) {
-        let command = format!(
-            ". '{}'; Stop-HangarFrontend '{}'",
-            quote(&self.root.join("scripts/windows-tasks.ps1")),
-            quote(&self.root)
-        );
-        let _ = self.command(
-            &[
-                "powershell",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                &command,
-            ],
-            60,
-        );
     }
     pub fn refresh_chromium(&self) {
         if !cfg!(target_os = "linux") {
