@@ -1,5 +1,6 @@
 import { registrarDiag } from '@hangar/core';
 import { prefs } from '../../stores/prefs';
+import { isDemoUrl } from '../../net/demo';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // App Store 5.1.1(i) e 5.1.2(i): antes do primeiro conteúdo que sai do aparelho para a IA, a pessoa
@@ -17,7 +18,9 @@ const listeners = new Set<() => void>();
 let hosts = 0;
 const publish = () => listeners.forEach((listener) => listener());
 
-export function hasAiConsent(): boolean {
+/** `baseUrl`: o servidor que recebe o envio; a demonstração responde dentro do aparelho e não manda nada à IA. */
+export function hasAiConsent(baseUrl?: string): boolean {
+  if (isDemoUrl(`${baseUrl}/`)) return true;
   if (accepted !== undefined) return accepted;
   try { accepted = prefs.getBoolean(KEY) === true; } catch { return false; /* ilegível: lê de novo no próximo envio */ }
   return accepted;

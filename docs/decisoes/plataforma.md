@@ -9087,8 +9087,9 @@ Não testado: renovação, a CA de produção e um nome que dependa só do curin
 
 ## Entrar pelo Connect e convidados pelo Connect (22/11/2026)
 
-O primeiro acesso do Expo e do nativo pede conta ou usuário e senha, sem endereço. Endereço e token, QR,
-convite e demonstração ficam em "Outras formas de entrar". O pedido veio do dono: "no Connect eu não
+O primeiro acesso do Expo e do nativo pede conta ou usuário e senha, sem endereço. Endereço e token, QR
+e convite ficam em "Outras formas de entrar"; a demonstração do Expo fica à mostra
+([motivo](frontend.md#demonstração-e-instalação-para-quem-só-tem-o-celular-26122026)). O pedido veio do dono: "no Connect eu não
 preciso informar a máquina" e "o convidado tem que entrar também".
 
 - **Um campo para os dois.** O cliente manda só o nome ao serviço (`POST /v1/lookup`), que responde

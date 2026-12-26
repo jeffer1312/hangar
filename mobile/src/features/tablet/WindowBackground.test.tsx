@@ -10,6 +10,7 @@ vi.mock('expo-blur', () => ({ BlurTargetView: ({ children, ref }: { children: Re
 vi.mock('../../ui/Background', () => ({ Background: () => createElement('div', { 'data-wallpaper': true }) }));
 vi.mock('expo-router', () => ({ useRouter: () => ({}), useSegments: () => ['create'], useLocalSearchParams: () => ({}) }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: ReactNode }) => children }));
+vi.mock('../../stores/servers', () => ({ useServers: (select: (s: { servers: never[] }) => unknown) => select({ servers: [] }) }));
 vi.mock('../create/CreateSessionSheet', () => ({ CreateSessionSheet: () => createElement('textarea') }));
 
 import { Screen } from '../../ui/Screen';

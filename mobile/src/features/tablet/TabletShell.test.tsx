@@ -115,6 +115,7 @@ import { usePanelTabRequest } from './panelTab';
 import Index from '../../../app/index';
 import ChatScreen from '../../../app/s/[server]/[name]/index';
 import Layout from '../../../app/_layout';
+import { useServers } from '../../stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
 let root: Root;
 let host: HTMLDivElement;
@@ -257,7 +258,7 @@ it.each(['files', 'orchestration', 'ask'])('trocar de sessão com a folha %s abe
   expect(h.router.push).not.toHaveBeenCalled();
 });
 
-it.each(['/login', '/convite/code', '/importar'])('a rota pública %s esconde a barra sem remontar o Stack', async pathname => {
+it.each(['/login', '/convite/code', '/importar', '/install', '/help'])('a rota pública %s esconde a barra sem remontar o Stack', async pathname => {
   await act(async () => root.render(createElement(Layout)));
   const stack = host.querySelector('[data-stack]');
   expect(host.querySelector('nav')).not.toBeNull();
@@ -324,6 +325,17 @@ it('trocar de sessão no Stack conserva a mesma barra e o mesmo painel da janela
   expect(bar!.getAttribute('data-selected')).toBe('b');
   expect(panel!.getAttribute('data-selected')).toBe('b');
   expect(h.barMounts).toBe(1); expect(h.panelMounts).toBe(1);
+});
+
+it.each([['/install', false], ['/help', false], ['/connect', false], ['/config', true]])('sem servidor, %s volta ao login: %s', async (pathname, leaves) => {
+  const state = useServers.getState();
+  const { servers } = state;
+  state.servers = [];
+  h.pathname = pathname;
+  try {
+    await act(async () => root.render(createElement(Layout)));
+    expect(h.router.replace.mock.calls.some(([href]) => href === '/login')).toBe(leaves);
+  } finally { state.servers = servers; }
 });
 
 it('só a rota da sessão e suas subrotas selecionam a barra e o painel', async () => {
