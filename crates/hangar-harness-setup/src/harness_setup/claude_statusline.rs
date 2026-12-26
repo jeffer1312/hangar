@@ -6,7 +6,7 @@ use std::{fs, io, path::Path, process::ExitCode};
 use hangar_harness_hooks::status_line;
 use serde_json::{Value, json};
 
-use hangar_accounts_service::accounts::environment::AccountEnvironment;
+use hangar_accounts_service::accounts::{AccountService, environment::AccountEnvironment};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -58,8 +58,25 @@ fn legacy_script_gone(path: &Path) -> bool {
 /// Na subida, depois do lançador renovado: a barra que já é do Hangar (a do Node ou a do Rust por outro
 /// caminho) passa a apontar para o programa dos hooks desta versão. Barra da pessoa fica; falha só vai ao
 /// log, nunca segura a subida.
-pub fn reconcile(env: &AccountEnvironment) {
-    match apply(env, true) {
+pub fn reconcile(service: &AccountService) {
+    let env = &service.env;
+    report(apply(env, true));
+    let mut errors = Vec::new();
+    // Nas outras contas só o script apagado: o resto do settings.json delas não é desta subida.
+    for dir in super::hooks::account_dirs(service, &mut errors) {
+        let settings = dir.join("settings.json");
+        let path = fs::canonicalize(&settings).unwrap_or(settings);
+        if legacy_script_gone(&path) {
+            report(status_line_command(&env.home).and_then(|command| configure(&path, &command, true)));
+        }
+    }
+    if !errors.is_empty() {
+        tracing::warn!(code = "harness_startup_statusline_failed", ?errors, "contas Claude não conferidas para a barra de status");
+    }
+}
+
+fn report(result: Result<Outcome, String>) {
+    match result {
         Ok(Outcome::Written) => tracing::info!("barra de status do Claude Code apontada para o programa dos hooks"),
         Ok(_) => {}
         Err(error) => tracing::warn!(code = "harness_startup_statusline_failed", %error,

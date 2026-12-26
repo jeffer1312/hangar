@@ -5485,7 +5485,8 @@ avisa e segue sem mexer na barra.
 
 **Quem desligou a atualização da barra** ficava de fora da troca da subida e continuaria apontando para o script apagado, com
 a barra em branco e nenhum aviso. `claude_statusline::apply` troca mesmo com a preferência desligada, mas só quando o comando
-é o do Hangar e o arquivo não existe mais: barra própria e cópia do script guardada em outra pasta ficam. O destino da
+é o do Hangar e o arquivo não existe mais: barra própria e cópia do script guardada em outra pasta ficam. A subida faz essa
+troca em todas as contas, porque as do `CP_CLAUDE_CONFIG_DIRS` e as antigas sem marcador não copiam o arquivo da principal. O destino da
 configuração compartilhada também deixou de avisar "atualize o Hangar" pela falta desse arquivo.
 
 ## Marketplace nativo com outro nome (07/09/2026)
