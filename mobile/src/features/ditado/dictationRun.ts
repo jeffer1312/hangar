@@ -1,7 +1,4 @@
-import {
-  fileAuthHeader, isAbortError, isNoResponse, isTimeoutError, registrarDiag, relimparDitado, transcribeUploadedForServer,
-  uploadFileForServer, uploadUrlNative, type Server,
-} from '@hangar/core';
+import { fileAuthHeader, registrarDiag, transcribeUploadedForServer, uploadFileForServer, uploadUrlNative, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { failureCode, recordTiming, stageClock } from './clientTiming';
 import { chatStore } from '../../stores/chat';
@@ -13,9 +10,11 @@ import {
   type DraftAttachment,
 } from '../../stores/drafts';
 import { removeDraftAttachment } from '../../chat/draftAttachments';
-import { useDictationOrganizationStore } from './dictationOrganization';
-import { dictationStyleStore } from './ditadoEstiloStore';
+import { fileIsHeld, newDictationId } from '../../stores/pendingDictations';
+import { FALLBACK, canRepeat, emptyTranscription, isEmpty, joinPieces, organizeText } from './dictationPieces';
 import type { PiecesHandle } from './livePieces';
+
+export { organizationIssue } from './dictationPieces';
 
 // `file`: gravação nova, sobe antes de transcrever; com `pieces`, o texto vem dos pedaços transcritos
 // durante a fala e o arquivo sobe depois dele. `arquivo`: nome solto na pasta da conversa, ou o
@@ -54,52 +53,9 @@ const issueOf = (e: unknown) => {
   return /^(501|503):/.test(detail) ? `${m.composer_ditado_indisponivel()}: ${detail}` : detail;
 };
 
-// No React Native o prazo do pedido chega como AbortError, e ninguém mais aborta o da organização.
-const organizationTimedOut = (e: unknown) => isTimeoutError(e) || isAbortError(e);
-const organizationCause = (e: unknown) => isNoResponse(e) ? m.native_network_error()
-  : (e as { code?: unknown } | null)?.code === 'server_starting' ? m.native_server_starting() : e instanceof Error ? e.message : '';
-
-/** Aviso da tela para a organização que falhou; a transcrição continua com quem chama. */
-export const organizationIssue = (e: unknown): string => organizationTimedOut(e) ? m.native_dictation_organization_timeout()
-  : [m.native_dictation_organization_failed(), organizationCause(e)].filter(Boolean).join(' · ');
-
-// Com o cru em mãos, a organização que falha entrega o cru: voltar ao arquivo inteiro repetiria a transcrição na
-// mesma rede que falhou. Devolve o aviso da tela.
-function organizationFailed(e: unknown): string {
-  const status = (e as { status?: number } | null)?.status;
-  // A resposta HTTP pode citar o texto enviado: dela só o status vai ao diário.
-  registrarDiag({ evento: 'dictation.organization_failed', nivel: 'aviso',
-    codigo: organizationTimedOut(e) ? 'timeout' : String(status ?? 'erro'), detalhe: status === undefined ? organizationCause(e) : undefined });
-  return organizationIssue(e);
-}
-
-// O cru dos pedaços. O relimpar exige estilo: sem o da pílula, o salvo no servidor; antes de lê-lo, o arquivo inteiro
-// deixa o servidor usar o dele. `style` nulo = organização desligada: o cru é o texto.
-async function joinPieces(server: Server, voice: DictationDraft, pieces: PiecesHandle) {
-  const saved = dictationStyleStore(server).getState();
-  const off = useDictationOrganizationStore.getState().byServer[server.id] === 'off';
-  const style = off ? null : voice.estilo ?? (saved.pronto ? saved.valor : undefined);
-  // Antes dos pedaços: esperá-los só para voltar ao arquivo inteiro atrasa o texto.
-  if (style === undefined) throw new Error('style_unknown');
-  const transcribed = await pieces.result;
-  // Para o diário: quando o último pedaço voltou.
-  const piecesAt = Date.now();
-  const raw = transcribed.raw.trim();
-  if (!raw) throw Object.assign(new Error('pieces_empty'), { code: 'transcription_empty' });
-  return { raw, aviso: transcribed.aviso, style, count: transcribed.count, piecesAt };
-}
-
 // Organiza o cru já entregue e troca um pelo outro onde o ditado estiver: guardado, no rascunho ou em lugar nenhum.
 async function organizeRaw(server: Server, serverId: string, name: string, id: string, raw: string, style: string): Promise<DictationOrganized> {
-  let result = { text: raw, applied: 'cru', aviso: '' };
-  try {
-    const reply = await relimparDitado(raw, style, server, { session: name });
-    const text = reply.text.trim();
-    if (!text) throw new Error(m.native_invalid_response());
-    result = { text, applied: reply.estilo_aplicado ?? style, aviso: reply.aviso ?? '' };
-  } catch (e) {
-    result.aviso = organizationFailed(e);
-  }
+  const result = await organizeText(server, raw, style, { session: name });
   let draft: ConversationDraft | null = null;
   let notice = '';
   try {
@@ -121,10 +77,7 @@ async function organizeRaw(server: Server, serverId: string, name: string, id: s
   return { ...result, notice, draft };
 }
 
-/** Marca no `detalhe` do `dictation.client_timing` do caminho de hoje depois de os pedaços desistirem. */
-const FALLBACK = 'path=pieces_fallback';
-
-// `lost`: o ditado sumiu do armazenamento e a repetição fica só na tela; `storageIssue`: guardar a falha falhou.
+// `lost`: o ditado sumiu do armazenamento; `storageIssue`: guardar a falha falhou.
 export class DictationError extends Error {
   constructor(message: string, readonly lost: boolean, readonly storageIssue: string) {
     super(message);
@@ -154,15 +107,17 @@ function notify(serverId: string, name: string): void {
  * não descarta o resultado. Quem chama já gravou `voice`. `check` roda antes da rede; `isActive`, na
  * chegada, decide se o texto entra no campo aberto ou fica `ready` para a montagem. `stoppedAt` e
  * `fileAt`: a parada da gravação nova (toque, silêncio, teto ou tela escondida, em `voice.motivo`) e o arquivo
- * pronto no gravador, para medir cada etapa.
+ * pronto no gravador, para medir cada etapa. A gravação nova que falha repete uma vez sozinha, avisando por `onRepeat`.
  */
 export async function runDictation(server: Server, serverId: string, name: string, voice: DictationDraft,
-  source: DictationSource, opts: { isActive: () => boolean; check?: () => void; stoppedAt?: number; fileAt?: number }): Promise<DictationOutcome> {
+  source: DictationSource, opts: { isActive: () => boolean; check?: () => void; stoppedAt?: number; fileAt?: number; onRepeat?: () => void }): Promise<DictationOutcome> {
   const clock = stageClock();
   setDictationInFlight(serverId, name, voice.id, true);
   notify(serverId, name);
   const pieces = 'file' in source ? source.pieces : null;
   let fellBack = false;
+  let repeated = false;
+  const mark = () => [fellBack && FALLBACK, repeated && 'repeated=1'].filter(Boolean).join(' ') || undefined;
   try {
     try {
       opts.check?.();
@@ -170,12 +125,14 @@ export async function runDictation(server: Server, serverId: string, name: strin
       pieces?.abort();
       throw e;
     }
-    let arquivo: string;
     let uploaded = '';
+    let upload: (() => Promise<string>) | null = null;
     if ('file' in source) {
       // Sobe e guarda o caminho antes de transcrever: transcrição que cai não custa outra cópia.
       const { file } = source;
       const startUpload = () => uploadFileForServer(server, name, file, { audioOnly: true }).then(({ path }) => {
+        // Antes de gravar aqui: falhando, a repetição não sobe o arquivo outra vez.
+        uploaded = path;
         const pending = readDictation(serverId, name);
         if (pending?.id === voice.id) writeDictation(serverId, name, { ...pending, serverPath: path });
         return path;
@@ -183,14 +140,7 @@ export async function runDictation(server: Server, serverId: string, name: strin
       if (pieces) {
         // `transcribe`: a espera do último pedaço e a organização; a subida vem depois da medida.
         clock.enter('transcribe');
-        const joined = await joinPieces(server, voice, pieces).catch((e: unknown) => {
-          pieces.abort();
-          // O pedaço já era a gravação inteira: transcrevê-la de novo daria o mesmo vazio.
-          if (pieces.whole && (e as { code?: unknown } | null)?.code === 'transcription_empty') throw new Error(m.composer_transcricao_vazia());
-          registrarDiag({ evento: 'dictation.pieces_fallback', nivel: 'aviso', codigo: 'pieces_failed',
-            detalhe: e instanceof Error ? e.message : undefined });
-          return null;
-        });
+        const joined = await joinPieces(server, voice, pieces);
         if (joined) {
           const { raw, aviso, style, count, piecesAt } = joined;
           // Antes da entrega: quem insere o ditado na volta à tela não pode soltar a cópia que ainda vai subir.
@@ -221,8 +171,8 @@ export async function runDictation(server: Server, serverId: string, name: strin
               if (!attachDictationPath(serverId, name, voice.id, path)) {
                 registrarDiag({ evento: 'dictation.audio_unattached', nivel: 'aviso', codigo: 'dictation_already_left' });
               }
-              // A cópia local sai quando nenhum ditado guardado a toca mais; o áudio está no servidor.
-              if (voice.audio && readDictation(serverId, name)?.id !== voice.id) dropLocalCopy(voice.audio.uri);
+              // O áudio está no servidor: a cópia local sai quando nada guardado a usa mais, nem sob outro nome da sessão.
+              if (voice.audio && !fileIsHeld(voice.audio.uri)) dropLocalCopy(voice.audio.uri);
               notify(serverId, name);
             },
             (e: unknown) => {
@@ -239,7 +189,7 @@ export async function runDictation(server: Server, serverId: string, name: strin
               }
               if (!kept) {
                 registrarDiag({ evento: 'dictation.audio_unattached', nivel: 'aviso', codigo: 'dictation_already_left' });
-                if (voice.audio) dropLocalCopy(voice.audio.uri);
+                if (voice.audio && !fileIsHeld(voice.audio.uri)) dropLocalCopy(voice.audio.uri);
               }
               notify(serverId, name);
               throw new Error(issue);
@@ -251,17 +201,28 @@ export async function runDictation(server: Server, serverId: string, name: strin
         }
         fellBack = true;
       }
-      clock.enter('upload');
-      uploaded = await startUpload();
-      clock.enter('save');
-      arquivo = uploadName(uploaded);
-    } else {
-      arquivo = source.arquivo;
+      upload = startUpload;
     }
-    clock.enter('transcribe');
-    const res = await transcribeUploadedForServer(server, name, arquivo, { limpar: true, estilo: voice.estilo });
-    const text = res.text.trim();
-    if (!text) throw new Error(m.composer_transcricao_vazia());
+    const transcribeWhole = async () => {
+      // Na repetição, o arquivo que já subiu não sobe de novo.
+      if (upload && !uploaded) {
+        clock.enter('upload');
+        uploaded = await upload();
+        clock.enter('save');
+      }
+      const arquivo = 'arquivo' in source ? source.arquivo : uploadName(uploaded);
+      clock.enter('transcribe');
+      const reply = await transcribeUploadedForServer(server, name, arquivo, { limpar: true, estilo: voice.estilo });
+      const spoken = reply.text.trim();
+      if (!spoken) throw emptyTranscription();
+      return { res: reply, text: spoken, arquivo };
+    };
+    const { res, text, arquivo } = await transcribeWhole().catch((e: unknown) => {
+      if (opts.stoppedAt === undefined || !canRepeat(e)) throw e;
+      repeated = true;
+      opts.onRepeat?.();
+      return transcribeWhole();
+    });
     const raw = res.raw?.trim() ?? '';
     const aviso = res.aviso ?? '';
     // O nome solto do "de novo" não é caminho: sem `path` na resposta, fica o guardado.
@@ -271,8 +232,7 @@ export async function runDictation(server: Server, serverId: string, name: strin
     const completed = finishDictation(serverId, name, voice.id,
       { text, raw, issue: aviso, serverPath: path, applied }, opts.isActive());
     if (opts.stoppedAt !== undefined) {
-      recordTiming(server, { stoppedAt: opts.stoppedAt, fileAt: opts.fileAt }, clock, voice.motivo, undefined, !!aviso,
-        fellBack ? FALLBACK : undefined);
+      recordTiming(server, { stoppedAt: opts.stoppedAt, fileAt: opts.fileAt }, clock, voice.motivo, undefined, !!aviso, mark());
     }
     return { completed, text, raw, aviso, path, applied };
   } catch (e) {
@@ -283,7 +243,7 @@ export async function runDictation(server: Server, serverId: string, name: strin
       // Na etapa `check` só há a conferência de quem chama: a recusa dela é prevista.
       const refused = clock.stage === 'check';
       recordTiming(server, { stoppedAt: opts.stoppedAt, fileAt: opts.fileAt }, clock, voice.motivo,
-        refused ? { code: 'interrupted', expected: true } : { code: failureCode(detail) }, false, fellBack ? FALLBACK : undefined);
+        refused ? { code: 'interrupted', expected: true } : { code: failureCode(detail) }, false, mark());
     }
     const issue = issueOf(e);
     let lost = false;
@@ -292,7 +252,7 @@ export async function runDictation(server: Server, serverId: string, name: strin
       const latest = readDictation(serverId, name);
       lost = !latest;
       if (latest?.id === voice.id) {
-        writeDictation(serverId, name, { ...latest, status: latest.text ? 'ready' : 'failed', issue });
+        writeDictation(serverId, name, { ...latest, status: latest.text ? 'ready' : 'failed', issue, silent: isEmpty(e) || latest.silent || undefined });
       }
     } catch (storageError) {
       storageIssue = storageError instanceof Error ? storageError.message : m.draft_write_error();
@@ -318,7 +278,7 @@ export function dictateUpload(server: Server, serverId: string, name: string, tr
   if (current?.audio && !current.serverPath) throw new Error(m.composer_ditado_so_no_aparelho());
   const draft = readDraft(serverId, name);
   const voice: DictationDraft = {
-    version: 1, id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, audio: null, serverPath: filename,
+    version: 1, id: newDictationId(), audio: null, serverPath: filename,
     transcript, draftRevision: draft?.revision ?? 0, before: draft?.text.trim() ?? '', motivo: 'botao', estilo,
     status: 'pending', text: '', raw: '', issue: '',
   };

@@ -880,7 +880,7 @@ export async function transcribeUploadedForServer(
     headers: { 'Content-Type': 'application/octet-stream' },
     signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
   }, s);
-  if (!res.ok) throw Object.assign(new Error(`${res.status}: ${await errorDetail(res)}`), { status: res.status });
+  if (!res.ok) throw await failureWithCode(res);
   return res.json() as Promise<TranscribeResult>;
 }
 
@@ -901,7 +901,7 @@ export async function transcribeDictationForServer(
     body: file,
     signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
   }, s);
-  if (!res.ok) throw new Error(`${res.status}: ${await errorDetail(res)}`);
+  if (!res.ok) throw await failureWithCode(res);
   return res.json() as Promise<{ text: string; raw?: string; aviso?: string | null }>;
 }
 

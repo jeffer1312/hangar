@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # A prova `--ativo` do LaunchAgent do macOS bate na porta do mesmo `.env` que o servidor lê:
 # ~/.hangar/config/.env numa máquina migrada, backend/.env na que não migrou. launchctl e curl
-# falsos; roda em qualquer sistema e nunca toca o launchd.
+# falsos; roda em qualquer sistema e nunca toca o launchd. Confere também que o Node gravado no plist é o
+# alias estável do fnm, não o atalho do terminal.
 #
 #   ./scripts/test-services-launchd.sh
 set -uo pipefail
@@ -30,6 +31,21 @@ caso() {
   else flunk "$nome: esperava a porta $esperada"; sed 's/^/     | /' "$S/curl"; fi
 }
 
+# O `node` do terminal com `fnm env` é um atalho por shell: o plist leva o alias default.
+node_do_plist() {
+  local S="$ROOT/node" B="$ROOT/node/bin" H="$ROOT/node/home"
+  local alias="$H/.local/share/fnm/aliases/default/bin" shell_dir="$H/.local/state/fnm_multishells/1_2/bin" d
+  mkdir -p "$S/repo/scripts" "$S/repo/backend" "$B" "$alias" "$shell_dir"
+  cp "$REPO/scripts/services-launchd.sh" "$S/repo/scripts/"
+  for d in "$alias" "$shell_dir"; do printf '#!/bin/sh\nexit 0\n' > "$d/node"; chmod +x "$d/node"; done
+  for d in launchctl plutil lsof; do printf '#!/bin/sh\nexit 0\n' > "$B/$d"; chmod +x "$B/$d"; done
+  env -u FNM_DIR HOME="$H" PATH="$shell_dir:$B:$PATH" bash "$S/repo/scripts/services-launchd.sh" > "$S/out" 2>&1 \
+    || { flunk "node: instalação falhou"; sed 's/^/     | /' "$S/out"; return; }
+  if grep -Fq ":$alias:" "$H/Library/LaunchAgents/br.dev.hangar.backend.plist"; then pass "node: alias do fnm no plist"
+  else flunk "node: alias do fnm no plist"; fi
+}
+
+node_do_plist
 caso nao-migrada 0 7001
 caso migrada 1 7002
 

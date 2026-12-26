@@ -57,8 +57,8 @@ If you have none, Hangar installs Claude Code.
 
 ### macOS
 
-The app can't install the server on macOS yet. Run this in the terminal (it needs `git` and
-Node 20+); it also puts Hangar in `~/Applications`:
+The app can't install the server on macOS yet. Run this in the terminal (it needs `git`); it also puts
+Hangar in `~/Applications`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jeffer1312/hangar/main/bootstrap.sh | bash
