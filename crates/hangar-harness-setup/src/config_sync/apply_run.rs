@@ -1,7 +1,7 @@
 //! Ordem dos itens e execução dos CLIs; o pós-aplicar recebe o relatório parcial inteiro.
-use super::{apply::Apply,bundle::{Bundle,Error,Expected,ITEMS,Outcome},command,entries::can_delete,export};
+use super::{apply::Apply,bundle::{Bundle,Error,Expected,ITEMS,Outcome},command,entries::can_delete,export,paths};
 use serde_json::json;
-use std::{collections::{BTreeMap,BTreeSet},time::Duration};
+use std::{collections::{BTreeMap,BTreeSet},path::Path,time::Duration};
 
 /// Conferidos e gravados entrada por entrada; os outros itens, inteiros.
 const BY_ENTRY:[&str;7]=["claude_instructions","claude_skills","claude_agents","engines","api_keys","hangar_prefs","hangar_settings"];
@@ -21,6 +21,7 @@ pub async fn run_entries(mut apply:Apply,expected:Expected)->Result<Apply,Error>
             let name=item.clone();
             let now=tokio::task::spawn_blocking(move||hashes(&context,&name)).await.map_err(|_|failed(&item))?;
             check_whole(&mut apply,&item,&entries,now);
+            keep_ignored(&mut apply,&item,&entries);
             // Sem o programa que grava, nada seria aplicado.
             let program=match item.as_str() {"claude_plugins"=>"claude","codex"=>"codex",_=>""};
             if !program.is_empty()&&!apply.programs.contains_key(program) {
@@ -106,6 +107,32 @@ fn check_whole(apply:&mut Apply,item:&str,entries:&[&String],now:Result<BTreeMap
     for (entry,refused) in entries.iter().zip(refused) {
         apply.settle(entry,refused.unwrap_or(Outcome::refused("config_sync_item_changed")));
     }
+}
+
+/// O script que não existe aqui e a pessoa quis deixar assim não chega junto de quem o usa. O que existe e difere é
+/// conferido na hora de gravar.
+fn keep_ignored(apply:&mut Apply,item:&str,entries:&[&String]) {
+    let ignored=match hangar_main_machine::load_state(Path::new(&apply.context.roots.home)) {
+        Ok(state)=>state.ignored,
+        Err(_)=>{
+            for entry in entries.iter().filter(|entry|!apply.outcomes.contains_key(**entry)).collect::<Vec<_>>() {
+                apply.settle(entry,Outcome::refused("config_sync_unreadable"));
+            }
+            return;
+        }
+    };
+    let left=|marked:&str| {
+        let inside=marked.strip_prefix("⟦CLAUDE⟧/");
+        ignored.keys().filter_map(|entry|entry.split_once('/')).any(|(of,name)| {
+            name.strip_prefix("ref:")==Some(marked)
+                ||of!="codex"&&inside.and_then(|path|path.strip_prefix(name)).is_some_and(|rest|rest.is_empty()||rest.starts_with('/'))
+        })
+    };
+    let refs=apply.bundle.items.get(item).and_then(|data|data["refs"].as_object());
+    let kept=refs.into_iter().flatten().map(|(marked,_)|marked).filter(|marked|!marked.starts_with("⟦HANGAR⟧"))
+        .filter(|marked|!entries.iter().any(|entry|entry[item.len()+1..].strip_prefix("ref:")==Some(marked.as_str())))
+        .find(|marked|left(marked)&&!Path::new(&paths::resolve(marked,&apply.context.roots)).exists()).cloned();
+    if let Some(marked)=kept {apply.refuse_script(item,&marked);}
 }
 
 pub async fn run_items(mut context:Apply,requested:&[String])->Result<Apply,Error> {

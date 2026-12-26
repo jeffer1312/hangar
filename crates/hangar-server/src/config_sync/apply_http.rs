@@ -246,7 +246,8 @@ async fn work(
     _guard: tokio::sync::MutexGuard<'static, ()>,
 ) -> Result<Value, (StatusCode, Error)> {
     let result = super::apply_run::run_items(prepare(&state, bundle, progress), &chosen).await;
-    // A cópia manual também muda o que viaja sozinho; na falha, parte pode ter sido gravada.
+    // A cópia manual muda o que se compara; na falha, parte pode ter sido gravada.
+    state.main_machine.remeasure();
     state.main_machine.wake();
     let mut result = result.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
     after(&state, &mut result, &chosen).await;

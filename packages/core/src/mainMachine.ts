@@ -145,6 +145,8 @@ const CODES: Record<string, () => string> = {
   config_sync_marketplace_unknown: m.main_machine_err_marketplace,
   config_sync_missing_program: m.main_machine_err_program,
   config_sync_hangar_skill_kept: m.main_machine_err_kept,
+  config_sync_script_differs: m.main_machine_err_script,
+  config_sync_claude_outdated: m.main_machine_err_claude_old,
 };
 const own = <T,>(table: Record<string, T>, key: string): T | undefined =>
   Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;

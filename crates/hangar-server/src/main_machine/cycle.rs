@@ -65,7 +65,7 @@ pub(super) struct Remote {
     store_id: String,
     /// As marcas dos passos dela, da mais velha à de agora.
     trail: Vec<String>,
-    revision: String,
+    pub(super) revision: String,
     version: String,
     pub(super) snapshot: Snapshot,
     pub(super) released: BTreeMap<Entry, Release>,
@@ -83,6 +83,7 @@ pub(super) struct Memory {
     refused: BTreeMap<Entry, String>,
     /// A revisão da principal e as mudanças daqui com que `refused` foi anotado.
     refused_at: (String, u64),
+    tried: differences::Tries,
     /// O que já foi ao log: cada causa aparece uma vez.
     reported: BTreeSet<String>,
 }
@@ -449,6 +450,7 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
     }
     let mut names = remote.snapshot.names.clone();
     names.extend(here.names.clone());
+    let plain = here.plain.clone();
     let (compared, plan, unread) = {
         let (main, remote) = (main.clone(), remote.clone());
         let decided = blocking(st, move |st| {
@@ -487,8 +489,14 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
         lots(take).into_iter().map(|lot| (Way::Take, lot)).chain(lots(send).into_iter().map(|lot| (Way::Send, lot))).collect();
 
     let before = shown(st, main);
-    let mut live =
-        Live { main: main.clone(), differences: plan.differences.clone(), names, synced_at: before.synced_at, ..Live::default() };
+    let mut live = Live {
+        main: main.clone(),
+        differences: plan.differences.clone(),
+        names,
+        plain,
+        synced_at: before.synced_at,
+        ..Live::default()
+    };
     let mut stale: Vec<Entry> = Vec::new();
     while let Some((way, lot)) = queue.pop_front() {
         // A escolha pode ter mudado durante o lote anterior: nada mais vai a quem deixou de ser a principal.
@@ -565,7 +573,7 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
     live.failures = failures;
     st.main_machine.show(live);
     // Por último: instalar um plugin leva minutos, e o que vai sozinho não espera por ele.
-    Ok(differences::apply_released(st, standing, &plan.releases, &compared, &remote).await? || again)
+    Ok(differences::apply_released(st, standing, &plan.releases, &compared, &remote, &mut memory.tried).await? || again)
 }
 
 /// O que as telas veem agora desta principal.

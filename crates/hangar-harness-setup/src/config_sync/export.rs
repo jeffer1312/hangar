@@ -5,7 +5,7 @@ use super::{
     entries,
     paths::{self, HEAVY_DIRS, PROGRAMS, Roots},
 };
-pub use hangar_config_bundle::source::{Context, OWNED_SETTINGS, MACHINE_MCP, ACCOUNT_SKIPPED, NATIVE_LOCAL, OWN_HOOKS, read_json, canon, uncanon, own_skills, own_hooks, never_ref, background_name};
+pub use hangar_config_bundle::source::{Context, OWNED_SETTINGS, MACHINE_MCP, ACCOUNT_SKIPPED, NATIVE_LOCAL, OWN_HOOKS, read_json, canon, uncanon, own_skills, own_hooks, installed_for_user, never_ref, background_name};
 use hangar_config_bundle::{rules, source::{optional_names, read_names}};
 use serde_json::{Value, json};
 use std::{
@@ -716,7 +716,7 @@ pub fn export(
 pub(super) fn without_missing_plugins<T>(ctx: &Context, entries: &mut BTreeMap<String, T>) -> Result<(), Error> {
     let installed = read_json(&Path::new(&ctx.roots.claude).join("plugins/installed_plugins.json"))?;
     entries.retain(|entry, _| {
-        entry.strip_prefix("claude_plugins/plugin:").is_none_or(|plugin| installed["plugins"].get(plugin).is_some())
+        entry.strip_prefix("claude_plugins/plugin:").is_none_or(|plugin| installed_for_user(&installed, plugin))
     });
     Ok(())
 }
@@ -744,6 +744,12 @@ fn plugins(ctx: &Context, bundle: &mut Bundle, keep: Option<&Vec<String>>) -> Re
             .retain(|k, _| needed.contains(k) || keep.contains(&format!("marketplace:{k}")));
     }
     let known = read_json(&claude.join("plugins/known_marketplaces.json"))?;
+    // O marketplace pedido pode estar só no registro do Claude; no destino, é esta chave que o mostra como presente.
+    for name in keep.into_iter().flatten().filter_map(|key| key.strip_prefix("marketplace:")) {
+        if extra.get(name).is_none() && known[name]["source"].is_object() {
+            extra[name] = json!({"source": known[name]["source"]});
+        }
+    }
     let mut sources = json!({});
     let mut all = needed;
     all.extend(extra.as_object().unwrap().keys().cloned());

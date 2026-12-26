@@ -11,7 +11,7 @@ use hangar_harness_hooks::status_line;
 
 use crate::{
     Services,
-    bundle::{Blob, Bundle, Error, Expected, Fingerprint, Outcome, hash, warning},
+    bundle::{Blob, Bundle, Error, Expected, Fingerprint, Outcome, hash, reason, warning},
     files, paths, rules,
     source::{self as export, Context, MACHINE_MCP, OWNED_SETTINGS},
 };
@@ -420,10 +420,13 @@ impl<S: Services> Apply<S> {
         }
         Ok(())
     }
-    fn references(&mut self, item: &str) -> Result<(), Error> {
+    /// Os scripts que vêm junto de quem os usa. `false`: um deles difere do que há aqui, e ninguém pediu para trocá-lo; as
+    /// entradas são recusadas e nada delas é gravado.
+    fn references(&mut self, item: &str) -> Result<bool, Error> {
         let data = self.bundle.items[item].clone();
         let roots = self.context.roots.clone();
         let refs: BTreeMap<_, _> = data["refs"].as_object().into_iter().flatten().collect();
+        let mut scripts = Vec::new();
         for (marked, reference) in refs {
             let local = PathBuf::from(paths::resolve(marked, &roots));
             if marked.starts_with("⟦HANGAR⟧") {
@@ -456,11 +459,39 @@ impl<S: Services> Apply<S> {
                     .ok_or_else(|| Error::invalid("referência sem membro"))?,
                 truthy(&reference["text"]),
             )?;
+            scripts.push((marked, local, blob));
+        }
+        if let Some(expected) = &self.expected {
+            let kept = scripts.iter().find(|(marked, local, blob)| {
+                // Pedido por si, o script já foi conferido com o hash que a pessoa viu.
+                let asked = matches!(expected.get(&format!("{item}/ref:{marked}")), Some(Some(_)));
+                !asked
+                    && match std::fs::read(local) {
+                        Ok(data) => data != blob.data,
+                        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+                    }
+            });
+            if let Some((marked, ..)) = kept {
+                self.refuse_script(item, marked);
+                return Ok(false);
+            }
+        }
+        for (marked, local, blob) in scripts {
             if self.write(item, marked, &local, "file", [(String::new(), blob)].into(), false)? {
                 self.changed(item, local.to_string_lossy().into_owned());
             }
         }
-        Ok(())
+        Ok(true)
+    }
+    /// Recusa tudo o que foi pedido do item por causa de um script que fica como está aqui.
+    pub fn refuse_script(&mut self, item: &str, marked: &str) {
+        let path = marked.replace("⟦CLAUDE⟧", "~/.claude").replace("⟦CODEX⟧", "~/.codex").replace("⟦HOME⟧", "~");
+        let detail = reason(&path, &[]);
+        let asked = self.expected.iter().flat_map(BTreeMap::keys).filter(|entry| entry.split_once('/').is_some_and(|(of, _)| of == item));
+        let pending: Vec<String> = asked.filter(|entry| !self.outcomes.contains_key(*entry)).cloned().collect();
+        for entry in pending {
+            self.settle(&entry, Outcome::Refused { code: "config_sync_script_differs".to_owned(), detail: detail.clone() });
+        }
     }
     pub(crate) fn fix_commands(&mut self, item: &str, value: &mut Value, place: &str) {
         // A barra do Hangar viaja na forma de antes; o destino que tem o subcomando grava o dele.
@@ -574,7 +605,9 @@ impl<S: Services> Apply<S> {
             return Err(Error::invalid("grupos de hooks inválidos no pacote"));
         }
         self.directory(item)?;
-        self.references(item)?;
+        if !self.references(item)? {
+            return Ok(());
+        }
         for (event, groups) in incoming.as_object_mut().into_iter().flatten() {
             for group in groups.as_array_mut().into_iter().flatten() {
                 for hook in group["hooks"].as_array_mut().into_iter().flatten() {
@@ -740,7 +773,9 @@ impl<S: Services> Apply<S> {
             }
             "hangar_settings" => self.values(item, "values"),
             "claude_mcp" => {
-                self.references(item)?;
+                if !self.references(item)? {
+                    return Ok(());
+                }
                 let mut incoming = export::uncanon(&data["servers"], &roots);
                 if let Some(map) = incoming.as_object_mut() {
                     map.retain(|k, _| !MACHINE_MCP.contains(&k.as_str()));

@@ -680,12 +680,17 @@ async fn the_chosen_version_wins_on_the_three_and_a_later_edit_is_not_undone() {
     let skills = || [&a, &b, &c].map(|machine| machine.skill().unwrap());
     assert_eq!(skills(), ["da b", "da b", "da b"]);
     assert!(found(&a.path(BACKUPS), "da principal") && found(&c.path(BACKUPS), "da c"));
+    // Em C ninguém tocou: a troca aparece, com o caminho do que havia.
+    let lost = c.view().await["conflicts"][0].clone();
+    assert_eq!(lost["entry"], SKILL);
+    assert!(found(Path::new(lost["backup"].as_str().unwrap()), "da c"), "{lost}");
     c.teach("editada depois");
     c.round().await;
     assert_eq!(skills(), ["da b", "da b", "editada depois"]);
     assert_eq!(difference(&c.view().await, SKILL).unwrap()["kind"], "changed");
     assert_eq!(c.tap(SKILL, "main").await["state"], "done");
     assert_eq!(skills(), ["da b", "da b", "da b"]);
+    assert_eq!(c.view().await["conflicts"], json!([lost]), "a troca pedida aqui não é conflito");
 }
 
 #[tokio::test]
@@ -700,6 +705,7 @@ async fn deleting_from_all_erases_on_each_one_and_keeps_a_copy() {
     c.round().await;
     assert_eq!((a.skill(), b.skill(), c.skill()), (None, None, None));
     assert!(found(&a.path(BACKUPS), "1") && found(&c.path(BACKUPS), "1"));
+    assert_eq!(c.view().await["conflicts"][0]["entry"], SKILL, "o apagado também se conta");
     c.teach("de novo");
     c.round().await;
     assert_eq!(c.skill().as_deref(), Some("de novo"), "a ordem de apagar vale uma vez");
@@ -744,6 +750,82 @@ async fn a_tap_that_cannot_be_done_says_why_and_changes_nothing() {
     let job = format!("/api/main-machine/heavy?machine=b&id=nenhum&entry={SKILL}");
     assert_eq!(a.ask(Method::GET, &job, None).await.1["detail"]["code"], "main_machine_job_unknown");
     assert_eq!(b.ask(Method::GET, &job, None).await.1["detail"]["code"], "main_machine_not_main");
+}
+
+#[tokio::test]
+async fn a_release_that_never_fits_ends_as_a_failure() {
+    let (a, b) = pair().await;
+    a.teach("da principal");
+    b.teach("0");
+    b.round().await;
+    let skill = b.path(".claude/skills/x/SKILL.md");
+    let edits = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let seen = edits.clone();
+    // Cada vez que a versão da principal vem, a daqui já mudou.
+    let (address, _between) = through(a.address, move |path| {
+        if path == "/api/config-sync/bundle" {
+            std::fs::write(&skill, format!("edição {}", edits.fetch_add(1, Ordering::SeqCst))).unwrap();
+        }
+    })
+    .await;
+    b.knows(&[("a", address)]);
+    let row = b.tap(SKILL, "main").await;
+    assert_eq!((&row["state"], &row["code"]), (&json!("failed"), &json!("config_sync_item_changed")));
+    let tries = seen.load(Ordering::SeqCst);
+    assert_eq!(b.skill(), Some(format!("edição {}", tries - 1)));
+    b.round().await;
+    assert_eq!(seen.load(Ordering::SeqCst), tries, "só outro toque tenta de novo");
+}
+
+#[tokio::test]
+async fn what_waits_for_a_tap_does_not_spend_the_trail() {
+    let (a, b) = pair().await;
+    b.round().await;
+    let steps = || hangar_main_machine::load_state(a.home.path()).unwrap().trail.len();
+    let before = steps();
+    for text in ["1", "2", "3"] {
+        a.teach(text);
+        b.round().await;
+    }
+    assert_eq!(steps(), before);
+    assert_eq!(difference(&b.view().await, SKILL).unwrap()["kind"], "only_main", "e a mudança chega mesmo assim");
+    a.edit("1");
+    b.round().await;
+    assert!(steps() > before);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_version_does_not_depend_on_the_exec_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_a, b) = pair().await;
+    let mut versions = Vec::new();
+    for mode in [0o644, 0o755] {
+        b.teach("igual");
+        std::fs::set_permissions(b.path(".claude/skills/x/SKILL.md"), std::fs::Permissions::from_mode(mode)).unwrap();
+        b.round().await;
+        versions.push(difference(&b.view().await, SKILL).unwrap()["version"].clone());
+    }
+    assert!(versions[0].is_string());
+    assert_eq!(versions[0], versions[1]);
+}
+
+#[tokio::test]
+async fn a_manual_copy_ends_the_difference_at_once() {
+    let (a, b) = pair().await;
+    b.teach("1");
+    b.round().await;
+    assert!(difference(&b.view().await, SKILL).is_some());
+    let at = |machine: &Machine, path: &str| format!("http://{}{path}", machine.address);
+    let client = reqwest::Client::new();
+    let sent = client.get(at(&b, "/api/config-sync/bundle?items=claude_skills")).bearer_auth("fixture-owner").send().await.unwrap();
+    let bundle = sent.bytes().await.unwrap();
+    let copied = client.post(at(&a, "/api/config-sync/apply?items=claude_skills")).bearer_auth("fixture-owner").body(bundle).send().await.unwrap();
+    assert_eq!(copied.status(), 200);
+    copied.bytes().await.unwrap();
+    assert_eq!(a.skill().as_deref(), Some("1"));
+    b.round().await;
+    assert_eq!(difference(&b.view().await, SKILL), None);
 }
 
 /// Com os ciclos de verdade: a principal acorda a outra, que traz sem esperar a volta.

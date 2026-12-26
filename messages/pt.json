@@ -16743,5 +16743,7 @@
   "main_machine_err_marketplace": "Não deu para achar de onde este plugin vem. Adicione o marketplace dele nessa máquina e tente de novo.",
   "main_machine_err_program": "Falta nessa máquina um programa que isto usa. Instale o programa e tente de novo.",
   "main_machine_err_kept": "Já vem com o Hangar dessa máquina, por isso não foi trocada.",
+  "main_machine_err_script": "Um script que isto usa está diferente nessa máquina, ou você escolheu deixá-lo assim, e nada foi trocado. Deixe o script igual nas máquinas e tente de novo.",
+  "main_machine_err_claude_old": "O Claude Code dessa máquina é antigo e apagaria também os dados do plugin. Atualize o Claude Code e tente de novo.",
   "main_machine_err_invalid": "A escolha não foi aceita. Escolha a principal de novo."
 }

@@ -200,6 +200,10 @@ pub fn own_skills(roots: &Roots) -> std::io::Result<BTreeSet<String>> {
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect())
 }
+/// O registro também lista a instalação que só vale dentro de um projeto; o que se compara e se apaga é a da pessoa.
+pub fn installed_for_user(installed: &Value, plugin: &str) -> bool {
+    installed["plugins"][plugin].as_array().into_iter().flatten().any(|one| one["scope"] == "user")
+}
 pub fn own_hooks(_roots: &Roots) -> BTreeSet<String> {
     OWN_HOOKS.iter().map(|name| (*name).to_owned()).collect()
 }

@@ -16743,5 +16743,7 @@
   "main_machine_err_marketplace": "Could not find where this plugin comes from. Add its marketplace on that machine and try again.",
   "main_machine_err_program": "A program this needs is missing on that machine. Install it and try again.",
   "main_machine_err_kept": "It already comes with Hangar on that machine, so it was not replaced.",
+  "main_machine_err_script": "A script this uses is different on that machine, or you chose to leave it as is, so nothing was replaced. Make the script the same on the machines and try again.",
+  "main_machine_err_claude_old": "Claude Code on that machine is old and would also delete the plugin's data. Update Claude Code and try again.",
   "main_machine_err_invalid": "The choice was not accepted. Choose the main machine again."
 }

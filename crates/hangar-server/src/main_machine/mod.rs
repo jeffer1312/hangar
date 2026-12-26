@@ -12,7 +12,7 @@ use std::{
 };
 
 use hangar_core::ids::{random_hex, sha256_hex};
-use hangar_main_machine::{Choice, Difference, Entry, Kind, Release, Role, load_choice, load_state, receive_choice, rename, update_state};
+use hangar_main_machine::{Choice, Difference, Entry, Kind, Release, Role, is_automatic, load_choice, load_state, receive_choice, rename, update_state};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, watch};
 
@@ -87,6 +87,8 @@ struct Live {
     differences: Vec<Difference>,
     /// Os nomes das chaves de API dos dois lados.
     names: BTreeMap<Entry, String>,
+    /// O hash daqui sem a permissão de execução, onde ele é outro.
+    plain: BTreeMap<Entry, String>,
     synced_at: i64,
 }
 
@@ -272,7 +274,13 @@ struct Published {
 
 fn publish(st: &Arc<AppState>) -> io::Result<Published> {
     let (snapshot, changes) = snapshot::read_counted(st);
-    let view = sha256_hex(&serde_json::to_vec(&(&st.main_machine.version, &snapshot))?);
+    let whole = sha256_hex(&serde_json::to_vec(&snapshot)?);
+    // A trilha alcança poucos passos: um log dentro da pasta de uma skill não pode gastá-los.
+    let mut alone = snapshot.clone();
+    alone.sides.retain(|entry, _| is_automatic(entry));
+    alone.plain.retain(|entry, _| is_automatic(entry));
+    alone.unread.retain(|entry, _| is_automatic(entry));
+    let view = sha256_hex(&serde_json::to_vec(&(&st.main_machine.version, &alone))?);
     update_state(&st.accounts.env.home, |state| {
         if state.store_id.is_empty() {
             state.become_main(|| random_hex(16));
@@ -281,7 +289,7 @@ fn publish(st: &Arc<AppState>) -> io::Result<Published> {
         Published {
             store_id: state.store_id.clone(),
             trail: state.trail.clone(),
-            revision: format!("{}:{}:{}:{changes}", state.store_id, state.counter, state.trail.last().map_or("", String::as_str)),
+            revision: format!("{}:{}:{}:{changes}:{whole}", state.store_id, state.counter, state.trail.last().map_or("", String::as_str)),
             snapshot,
             released: state.released.clone(),
         }
@@ -340,7 +348,7 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
     }).collect();
     let differences: Vec<Value> = live.differences.iter().map(|found| {
         let mut row = row(&found.entry);
-        differences::describe(&mut row, found);
+        differences::describe(&mut row, found, &live.plain);
         Value::Object(row)
     }).collect();
     let steps: Map<String, Value> = STEPS

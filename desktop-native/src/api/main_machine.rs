@@ -135,6 +135,8 @@ fn code_key(code: &str) -> Option<&'static str> {
         "config_sync_marketplace_failed" | "config_sync_marketplace_unknown" => "main_machine_err_marketplace",
         "config_sync_missing_program" => "main_machine_err_program",
         "config_sync_hangar_skill_kept" => "main_machine_err_kept",
+        "config_sync_script_differs" => "main_machine_err_script",
+        "config_sync_claude_outdated" => "main_machine_err_claude_old",
         _ => return None,
     })
 }

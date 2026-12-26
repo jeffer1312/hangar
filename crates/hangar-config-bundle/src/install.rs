@@ -114,7 +114,7 @@ impl<S: Services> Apply<S> {
             .collect();
         for (plugin, enabled) in enabled {
             // Desligado mas instalado também é ter o plugin; a cópia manual só leva o que está ligado.
-            if !(checked || truthy(enabled)) || installed["plugins"].get(plugin).is_some() {
+            if !(checked || truthy(enabled)) || export::installed_for_user(&installed, plugin) {
                 continue;
             }
             self.context
@@ -144,9 +144,18 @@ impl<S: Services> Apply<S> {
         self.plugin_settings(&failed)?;
         for key in self.bundle.removed.get(item).cloned().unwrap_or_default() {
             let Some(plugin) = key.strip_prefix("plugin:") else { continue };
+            if !export::installed_for_user(&installed, plugin) {
+                self.settle(&format!("{item}/{key}"), Outcome::Applied { stored: None, received: None, replaced: false });
+                continue;
+            }
             self.context.emit(json!({"phase":"install","item":item,"entry":key}));
-            let command = ["plugin", "uninstall", "-s", "user", "--", plugin].map(str::to_owned);
+            let command = ["plugin", "uninstall", "--keep-data", "-s", "user", "--", plugin].map(str::to_owned);
             let (ok, detail) = run(std::iter::once(program.clone()).chain(command).collect()).await;
+            if !ok && detail.contains("unknown option") {
+                // Sem a opção, a pasta de dados do plugin iria junto, e ela não está no backup.
+                self.fail_plugin(&mut failed, key, "config_sync_claude_outdated", None);
+                continue;
+            }
             if !ok {
                 let detail = self.reason(&detail);
                 self.fail_plugin(&mut failed, key, "config_sync_plugin_failed", detail);

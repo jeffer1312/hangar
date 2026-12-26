@@ -2,7 +2,7 @@
 //! libera; cada máquina aplica a liberação uma vez.
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
-use hangar_main_machine::{Difference, Entry, Release, ReleaseAction, Role, Side, load_state, update_state};
+use hangar_main_machine::{Conflict, Difference, Entry, Pair, Release, ReleaseAction, Role, Side, load_state, update_state};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use super::{
     Standing, blocking,
     cycle::{self, FAILED, FRAGILE, OFFLINE, Remote, SOON, Stop},
-    lock,
+    lock, now_ms,
     routes::{HEAVY, NOT_MAIN, OLDER},
     snapshot, unavailable,
 };
@@ -35,6 +35,8 @@ pub(super) const JOB_UNKNOWN: &str = "main_machine_job_unknown";
 const PATIENCE: Duration = Duration::from_secs(10 * 60);
 /// Quanto a principal segura a pergunta sobre uma ordem em andamento; menos que o prazo de quem pergunta.
 const HOLD: Duration = Duration::from_secs(5);
+/// Quantas vezes a mesma liberação encontra outra coisa, com a principal parada, antes de virar falha.
+const TRIES: u32 = 3;
 /// Perguntas sem resposta antes de desistir da ordem.
 const SILENT: u32 = 30;
 
@@ -116,7 +118,9 @@ fn turn(st: &AppState, entry: &str, id: &str, phase: Phase) {
         let cause = failure.code.as_str();
         tracing::warn!(code = "main_machine_sync_failed", entry, cause, "máquina principal: uma entrada pedida não foi sincronizada");
     }
-    if let Some(tap) = lock(&st.main_machine.taps).get_mut(entry).filter(|tap| tap.id == id) {
+    // A rodada pode aplicar a liberação antes de a resposta da ordem chegar aqui: o fim não volta a ser espera.
+    let late = |tap: &Tap| matches!(phase, Phase::Released(_)) && !matches!(tap.phase, Phase::Sending);
+    if let Some(tap) = lock(&st.main_machine.taps).get_mut(entry).filter(|tap| tap.id == id && !late(tap)) {
         tap.phase = phase;
     }
     st.main_machine.touch();
@@ -207,7 +211,7 @@ pub(super) async fn order(
 ) -> Result<Receipt, Failure> {
     let _turn = st.main_machine.ordering.lock().await;
     let (stored, received) = match (keep, bundle) {
-        (Keep::Here, Some(bundle)) => put(st, entry, bundle, expected).await?,
+        (Keep::Here, Some(bundle)) => put(st, entry, bundle, expected).await?.hashes,
         (Keep::Here, None) => return Err(FAILED.into()),
         (Keep::Main, _) if expected.is_none() => return Err(CHANGED.into()),
         (Keep::Main, _) => (expected.clone(), expected),
@@ -247,15 +251,23 @@ fn erasing(entry: &str) -> Bundle {
     bundle
 }
 
-/// Grava uma entrada nesta máquina, com backup. Devolve o hash do que ficou e o do que veio.
-async fn put(st: &Arc<AppState>, entry: &str, bundle: Bundle, expected: Option<String>) -> Result<(Option<String>, Option<String>), Failure> {
+#[derive(Clone)]
+struct Written {
+    /// O hash do que ficou e o do que veio.
+    hashes: Pair,
+    /// A pasta do backup, quando havia outro valor aqui.
+    backup: Option<String>,
+}
+
+/// Grava uma entrada nesta máquina, com backup.
+async fn put(st: &Arc<AppState>, entry: &str, bundle: Bundle, expected: Option<String>) -> Result<Written, Failure> {
     let asked: Expected = [(entry.to_owned(), expected)].into();
     let applied = apply_entries(st.clone(), bundle, asked, PATIENCE).await;
     // Também na falha: parte pode ter sido gravada antes dela.
     st.main_machine.remeasure();
-    let (mut outcomes, _backup) = applied.map_err(|error| Failure::from(error.code))?;
+    let (mut outcomes, backup) = applied.map_err(|error| Failure::from(error.code))?;
     match outcomes.remove(entry) {
-        Some(Outcome::Applied { stored, received, .. }) => Ok((stored, received)),
+        Some(Outcome::Applied { stored, received, replaced }) => Ok(Written { hashes: (stored, received), backup: replaced.then_some(backup) }),
         Some(Outcome::Stale) => Err(CHANGED.into()),
         Some(Outcome::Refused { code, detail }) => Err(Failure { code, detail }),
         None => Err(FAILED.into()),
@@ -437,6 +449,9 @@ async fn close_waiting(st: &Arc<AppState>, releases: &[(Entry, ReleaseAction, u6
     Ok(())
 }
 
+/// Por entrada: a liberação e a revisão da principal com que ela não pôde ser aplicada, e quantas vezes.
+pub(super) type Tries = BTreeMap<Entry, ((u64, String), u32)>;
+
 /// Aplica o que a principal liberou. `true`: algo foi tentado, e vale comparar de novo já.
 pub(super) async fn apply_released(
     st: &Arc<AppState>,
@@ -444,6 +459,7 @@ pub(super) async fn apply_released(
     releases: &[(Entry, ReleaseAction, u64)],
     compared: &Compared,
     remote: &Remote,
+    tried: &mut Tries,
 ) -> Result<bool, &'static str> {
     if let Err(error) = close_waiting(st, releases, &remote.released).await {
         unavailable(&error);
@@ -464,16 +480,35 @@ pub(super) async fn apply_released(
             },
         };
         // Algo mudou no meio: a próxima comparação decide de novo, e a liberação continua valendo.
-        if taken.as_ref().is_err_and(|failure| [CHANGED, MISSING, BUSY].contains(&failure.code.as_str())) {
+        let code = taken.as_ref().err().map_or("", |failure| failure.code.as_str());
+        if code == BUSY {
             continue;
         }
-        let (name, number, hashes) = (entry.clone(), *number, taken.as_ref().ok().cloned());
+        if [CHANGED, MISSING].contains(&code) {
+            let now = (*number, remote.revision.clone());
+            let (at, count) = tried.entry(entry.clone()).or_default();
+            if *at != now {
+                (*at, *count) = (now, 0);
+            }
+            *count += 1;
+            if *count < TRIES {
+                continue;
+            }
+        }
+        tried.remove(entry);
+        let (name, number, written) = (entry.clone(), *number, taken.as_ref().ok().cloned());
+        // Quem tocou aqui viu o que ia trocar; o toque em outra máquina pode levar uma versão que ninguém viu.
+        let unseen = id.starts_with(ELSEWHERE);
         let recorded = blocking(st, move |st| {
             update_state(&st.accounts.env.home, |state| {
-                match hashes {
-                    Some((Some(here), Some(main))) => state.agree(&name, here, main),
-                    Some(_) => state.forget(&name),
-                    None => {}
+                if let Some(Written { hashes, backup }) = written {
+                    match hashes {
+                        (Some(here), Some(main)) => state.agree(&name, here, main),
+                        _ => state.forget(&name),
+                    }
+                    if let Some(backup) = backup.filter(|_| unseen) {
+                        state.conflicts.insert(name.clone(), Conflict { at: now_ms(), backup });
+                    }
                 }
                 // Também a que falhou: só outro toque tenta de novo.
                 state.applied.insert(name, number);
@@ -485,6 +520,9 @@ pub(super) async fn apply_released(
     Ok(!releases.is_empty())
 }
 
+/// O começo do id de um toque dado em outra máquina.
+const ELSEWHERE: &str = "release-";
+
 /// O toque desta máquina que esperava a liberação, ou um novo quando o toque foi em outra.
 fn tapped(st: &AppState, entry: &str, action: ReleaseAction, number: u64) -> String {
     let waiting = lock(&st.main_machine.taps)
@@ -492,7 +530,7 @@ fn tapped(st: &AppState, entry: &str, action: ReleaseAction, number: u64) -> Str
         .filter(|tap| matches!(tap.phase, Phase::Released(_) | Phase::Sending))
         .map(|tap| tap.id.clone());
     waiting.unwrap_or_else(|| {
-        let id = format!("release-{number}");
+        let id = format!("{ELSEWHERE}{number}");
         let keep = if action == ReleaseAction::Take { Keep::Main } else { Keep::Delete };
         begin(st, entry, id.clone(), keep, Phase::Released(number));
         id
@@ -507,10 +545,13 @@ fn released_content(entry: &str, bundle: &Bundle, remote: &Remote) -> bool {
 }
 
 /// O que cada diferença diz às telas além da entrada.
-pub(super) fn describe(row: &mut Map<String, Value>, found: &Difference) {
+///
+/// `plain`: o hash sem a permissão de execução, que o Windows não enxerga; com ela, o mesmo conteúdo teria duas versões.
+pub(super) fn describe(row: &mut Map<String, Value>, found: &Difference, plain: &BTreeMap<Entry, String>) {
     row.insert("kind".into(), json!(super::kind_name(found.kind)));
     row.insert("can_delete".into(), json!(can_delete(&found.entry)));
-    row.insert("version".into(), json!(found.here.as_ref().map(|hash| hash.chars().take(12).collect::<String>())));
+    let version = found.here.as_ref().map(|hash| plain.get(&found.entry).unwrap_or(hash).chars().take(12).collect::<String>());
+    row.insert("version".into(), json!(version));
     if let Some(name) = readable(&found.entry) {
         row.entry("name").or_insert_with(|| json!(name));
     }

@@ -487,9 +487,12 @@ async fn a_plugin_is_on_only_after_it_is_installed() {
     }
     let registry = ".claude/plugins/installed_plugins.json";
     main.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true, "ruim@loja": true}}));
-    main.write(registry, json!({"plugins": {"bom@loja": [{}], "ruim@loja": [{}]}}));
+    main.write(registry, json!({"plugins": {"bom@loja": [{"scope": "user"}], "ruim@loja": [{"scope": "user"}]}}));
     main.write(".claude/plugins/known_marketplaces.json", json!({"loja": {"source": {"source": "github", "repo": "dona/loja"}}}));
-    here.write(".claude/settings.json", json!({"env": {"X": "valor-do-env"}}));
+    here.write(".claude/settings.json", json!({"env": {"X": "valor-do-env"}, "enabledPlugins": {"bom@loja": true}}));
+    // Só vale dentro de um projeto: aqui conta como não instalado.
+    let project = json!({"plugins": {"bom@loja": [{"scope": "project"}]}});
+    here.write(registry, &project);
     std::fs::write(&here.ctx.claude_json, json!({"mcpServers": {"x": {"headers": {"X": "valor-do-mcp"}}}}).to_string()).unwrap();
     let claude = here.path("claude");
     let script = format!(
@@ -497,14 +500,20 @@ async fn a_plugin_is_on_only_after_it_is_installed() {
 case "$2" in
 install)
   if [ "$3" = ruim@loja ]; then echo 'sem acesso a https://dona:senha@git.example/loja com valor-do-env e valor-do-mcp' >&2; exit 1; fi
-  printf '{{"plugins":{{"%s":[{{}}]}}}}' "$3" > '{0}' ;;
-uninstall) printf '{{"plugins":{{}}}}' > '{0}' ;;
+  printf '{{"plugins":{{"%s":[{{"scope":"project"}},{{"scope":"user"}}]}}}}' "$3" > '{0}' ;;
+uninstall)
+  if [ "$3" != --keep-data ]; then echo 'apagaria os dados' >&2; exit 1; fi
+  printf '{{"plugins":{{"bom@loja":[{{"scope":"project"}}]}}}}' > '{0}' ;;
 esac
 "#,
         here.path(registry).display()
     );
     hangar_core::terminal_process::write_test_executable(&claude, script);
     let (good, bad) = ("claude_plugins/plugin:bom@loja", "claude_plugins/plugin:ruim@loja");
+    assert_eq!(hash_here(&here, good), None);
+    let untouched = Outcome::Applied { stored: None, received: None, replaced: false };
+    assert_eq!(tap(&here, None, good, Some(&claude)).await, untouched, "a de projeto nunca é desinstalada");
+    assert_eq!(read_json(&here.path(registry)).unwrap(), project);
     let Outcome::Refused { code, detail: Some(detail) } = tap(&here, Some(&main), bad, Some(&claude)).await else { panic!("instalou") };
     assert_eq!(code, "config_sync_plugin_failed");
     assert_eq!(detail, "sem acesso a https://*** com *** e ***");
@@ -514,4 +523,75 @@ esac
     assert_eq!(enabled(), json!({"bom@loja": true}));
     assert!(erased(&tap(&here, None, good, Some(&claude)).await));
     assert_eq!((enabled(), hash_here(&here, good)), (json!({"bom@loja": false}), None));
+    assert_eq!(read_json(&here.path(registry)).unwrap(), project);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_old_claude_that_would_erase_the_plugin_data_does_not_uninstall() {
+    let here = Machine::new();
+    std::fs::create_dir_all(here.path(".claude/plugins")).unwrap();
+    here.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true}}));
+    here.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
+    let (claude, ran) = (here.path("claude"), here.path("desinstalou"));
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$3" = --keep-data ]; then echo "error: unknown option '--keep-data'" >&2; exit 1; fi
+: > '{}'
+"#,
+        ran.display()
+    );
+    hangar_core::terminal_process::write_test_executable(&claude, script);
+    let plugin = "claude_plugins/plugin:bom@loja";
+    assert_eq!(tap(&here, None, plugin, Some(&claude)).await, Outcome::refused("config_sync_claude_outdated"));
+    assert!(!ran.exists() && hash_here(&here, plugin).is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_marketplace_asked_by_itself_arrives_even_out_of_the_settings() {
+    let (main, here) = (Machine::new(), Machine::new());
+    std::fs::create_dir_all(main.path(".claude/plugins")).unwrap();
+    main.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true}}));
+    main.write(".claude/plugins/installed_plugins.json", json!({"plugins": {"bom@loja": [{"scope": "user"}]}}));
+    main.write(".claude/plugins/known_marketplaces.json", json!({"loja": {"source": {"source": "github", "repo": "dona/loja"}}}));
+    let claude = here.path("claude");
+    hangar_core::terminal_process::write_test_executable(&claude, "#!/bin/sh\nexit 0\n");
+    let loja = "claude_plugins/marketplace:loja";
+    assert!(hash_here(&main, loja).is_some(), "aparece como diferença");
+    let outcome = tap(&here, Some(&main), loja, Some(&claude)).await;
+    assert!(applied(&outcome), "{outcome:?}");
+    assert_eq!(hash_here(&here, loja), hash_here(&main, loja));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_does_not_replace_a_script_that_differs_or_was_left_as_it_is() {
+    let main = Machine::new();
+    let script = ".claude/skills/x/scripts/run.sh";
+    let (hook, skill) = ("claude_hooks/hooks:Stop", "claude_skills/skills/x");
+    std::fs::create_dir_all(main.path(".claude/skills/x/scripts")).unwrap();
+    main.write(script, "da principal");
+    let command = main.path(script).display().to_string();
+    main.write(".claude/settings.json", json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}));
+    let refused = Outcome::Refused { code: "config_sync_script_differs".into(), detail: Some(format!("~/{script}")) };
+
+    let edited = Machine::new();
+    std::fs::create_dir_all(edited.path(".claude/skills/x/scripts")).unwrap();
+    edited.write(script, "daqui");
+    assert_eq!(tap(&edited, Some(&main), hook, None).await, refused);
+    assert_eq!((edited.text(script).as_str(), hash_here(&edited, hook)), ("daqui", None));
+    edited.write(script, "da principal");
+    assert!(applied(&tap(&edited, Some(&main), hook, None).await));
+
+    let left = Machine::new();
+    let pair = (None, Some("o hash da principal".to_owned()));
+    hangar_main_machine::update_state(left.home.path(), |state| state.ignored.insert(skill.to_owned(), pair)).unwrap();
+    assert_eq!(tap(&left, Some(&main), hook, None).await, refused);
+    assert!(!left.path(script).exists() && hash_here(&left, hook).is_none());
+
+    // Quem não tem o script nem decidiu nada sobre ele o recebe junto.
+    let fresh = Machine::new();
+    assert!(applied(&tap(&fresh, Some(&main), hook, None).await));
+    assert_eq!(fresh.text(script), "da principal");
 }
