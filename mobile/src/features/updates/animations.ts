@@ -26,6 +26,7 @@ import { AntigravityTermsAnimation } from './AntigravityTermsAnimation';
 import { AntigravityExtraAccountAnimation } from './AntigravityExtraAccountAnimation';
 import { NoticeActionsAnimation } from './NoticeActionsAnimation';
 import { CodexActivityAnimation } from './CodexActivityAnimation';
+import { ComputerStepsAnimation } from './ComputerStepsAnimation';
 import { CompactIdleAnimation } from './CompactIdleAnimation';
 import { CompactLimitAnimation } from './CompactLimitAnimation';
 import { WorkingOrbAnimation } from './WorkingOrbAnimation';
@@ -103,6 +104,7 @@ import { BenchRequestAnimation } from './BenchRequestAnimation';
 import { ModelMentionAnimation } from './ModelMentionAnimation';
 import { ActivityScreenAnimation } from './ActivityScreenAnimation';
 import { TranscriptionModelsAnimation } from './TranscriptionModelsAnimation';
+import { ShareIntoAnimation } from './ShareIntoAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -216,7 +218,9 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'modo-noite': NightModeAnimation,
   'modelo-com-arroba': ModelMentionAnimation,
   'atividade-do-celular': ActivityScreenAnimation,
+  'computer-steps': ComputerStepsAnimation,
   'modelos-transcricao': TranscriptionModelsAnimation,
+  'compartilhar-para-o-hangar': ShareIntoAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>
