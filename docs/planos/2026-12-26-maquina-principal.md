@@ -159,49 +159,49 @@ Status: ready-for-agent
   `crates/hangar-server/src/config_sync/{http.rs,apply_http.rs,runtime_http.rs}`
 - Modify: `packages/core/src/configSync.ts`, `desktop-native/src/app/shared_config.rs` (as outras duas cópias da lista de itens)
 
-- [ ] **Step 1: Leitura honesta** — `read_json(..).unwrap_or_else({})` do `hangar_prefs`, e link quebrado saem no manifesto
+- [x] **Step 1: Leitura honesta** — `read_json(..).unwrap_or_else({})` do `hangar_prefs`, e link quebrado saem no manifesto
   como não lidos, com a entrada quando houver; arquivo inexistente sai como não existe. `worktrees` e `placement` sem arquivo
   também. `POST /api/config` com valor redefinido registra em `resets`. `remember_provider` (`session_open/server.rs`) passa a gravar pela
   trava `WRITES`: hoje regrava o arquivo inteiro sem ela e pode desfazer o que o ciclo aplicou. O manifesto traz também a lista de preferências que a versão conhece. A cópia manual segue igual. Teste: arquivo
   corrompido não gera ação; HOME vazio recebe tudo da principal.
-- [ ] **Step 2: Serviços e parte portável** — `portable(item, value)` separa o que fica na máquina, listado como retido, e
+- [x] **Step 2: Serviços e parte portável** — `portable(item, value)` separa o que fica na máquina, listado como retido, e
   `overlay(item, local, incoming)` o devolve ao gravar. Cada serviço é uma entrada, com os campos listados por nome: transcrição
   (`transcription_base_url`, `transcription_model`, `groq_api_key`, `transcription_providers` e o vínculo, que é um só), organização
   (`llm_*`), resumo (`llm_briefing_*`), Jev (`jev_endpoint` e os dele), `jev_texto_*`, `jev_aux_*`, ElevenLabs. Os nomes saem de
   `SECRETS`, `preferences.rs` e `propagate_features`; um teste falha se um segredo ficar fora de grupo. Local é o que `local_host()`
   (`hangar-accounts-service/src/engines/store.rs`) diz, redes privadas incluídas; ela desce para o `hangar-core`. Fila só com linhas locais sai como retida,
   nunca vazia. Teste: linha local da fila sobrevive na mesma posição; serviço que virou local não muda nas outras; os dois lados mudam partes diferentes e um vence inteiro.
-- [ ] **Step 3: Cadastro de chaves** — item `api_keys`, uma entrada por chave, mais `binding/memory_semantic`. Aplicar grava o cadastro
+- [x] **Step 3: Cadastro de chaves** — item `api_keys`, uma entrada por chave, mais `binding/memory_semantic`. Aplicar grava o cadastro
   sem propagar para os serviços: cada serviço já viaja com a chave dentro, e propagar aqui mudaria o hash dele no meio do pacote.
   `memory_dream` do destino é propagado se a chave dele mudou. Teste: segredo e modelo trocados juntos chegam juntos; o vínculo da
   transcrição continua; trocar para IA local numa máquina não tira o vínculo das outras.
-- [ ] **Step 4: Mesma chave, ids diferentes** — cada máquina migrou com um `ak_<aleatório>` próprio. Na primeira vez, rodar a migração
+- [x] **Step 4: Mesma chave, ids diferentes** — cada máquina migrou com um `ak_<aleatório>` próprio. Na primeira vez, rodar a migração
   local e casar por provedor, endereço e segredo, adotando o id da principal em `keys`, `bindings` e `api_key_id`. Teste: duas
   máquinas com as mesmas chaves não terminam com o dobro.
-- [ ] **Step 5: Vínculo depois da cópia** — aplicar `hangar_prefs` mantém o `api_key_id` que veio (hoje `apply_checked` o tira quando a
+- [x] **Step 5: Vínculo depois da cópia** — aplicar `hangar_prefs` mantém o `api_key_id` que veio (hoje `apply_checked` o tira quando a
   chave muda) e chama `reconcile_runtime_changes` no fim, como `POST /api/config`. Hoje não chama, e a próxima troca de chave
   pode gravar a antiga por cima; vale também para a cópia manual. Teste com esse caso.
-- [ ] **Step 6: `hangar_settings`** — `session-defaults.json`, `session-options.json` e `session-auto-hide.json`, uma entrada por chave.
+- [x] **Step 6: `hangar_settings`** — `session-defaults.json`, `session-options.json` e `session-auto-hide.json`, uma entrada por chave.
   A gravação dos dois primeiros desce de `crates/hangar-server/src/session_defaults.rs` para
   `crates/hangar-runtime/src/session_defaults/store.rs`; o terceiro já tem `session_visibility/config.rs`. O servidor passa esses
   donos ao `hangar-harness-setup` pelos `services` do `Apply`, sem dependência nova entre os crates. O valor é lido pelo tipo local
   antes de gravar: esses arquivos recusam campo desconhecido, e gravar um impediria criar sessão. Teste com campo de versão mais nova.
-- [ ] **Step 7: Resultado por entrada** — aplicar devolve `applied | refused(code) | stale` por entrada: preferência recusada hoje vira
+- [x] **Step 7: Resultado por entrada** — aplicar devolve `applied | refused(code) | stale` por entrada: preferência recusada hoje vira
   aviso e o item termina como certo. O hash esperado é conferido dentro da trava de cada arquivo, a mesma de `POST /api/config`.
   `engines.json` tem duas travas hoje (`lock_config` na cópia, `engines.lock` na tela): gravar pela função do `engines/store.rs`.
   Depois de aplicar, a entrada é relida e esse hash vai para a base.
-- [ ] **Step 8: Apagar** — `removed: { item: [chaves] }` no `manifest.json` do pacote, preenchido só por uma liberação "apagar". Faz backup
+- [x] **Step 8: Apagar** — `removed: { item: [chaves] }` no `manifest.json` do pacote, preenchido só por uma liberação "apagar". Faz backup
   e remove motor, chave, regra ou entrada de pasta. Pacote sem o campo não remove nada (cópia manual continua como é).
-- [ ] **Step 9: Regras: link e bloco do Hangar** — `*.md` que é link para outro do conjunto viaja como link relativo, e cópia idêntica ao
+- [x] **Step 9: Regras: link e bloco do Hangar** — `*.md` que é link para outro do conjunto viaja como link relativo, e cópia idêntica ao
   alvo vira link. Arquivo que fica em branco sem o bloco do Hangar conta como não existe: o instalador cria um assim, e uma principal
   sem regras limparia as das outras. Link para arquivo comum fora do conjunto: grava no alvo, como `claude_md_block.rs` faz. No Windows sem permissão de
   link, cópia com aviso. O trecho entre os marcadores do bloco do Hangar sai do hash e do pacote, e o do destino é mantido.
   Teste no Unix: os dois links continuam links; versões diferentes do bloco não geram mudança.
-- [ ] **Step 10: Permissão de execução** — o Windows não a enxerga: o manifesto de lá a declara desconhecida, a comparação a ignora e o
+- [x] **Step 10: Permissão de execução** — o Windows não a enxerga: o manifesto de lá a declara desconhecida, a comparação a ignora e o
   Linux mantém a que tinha.
-- [ ] **Step 11: Itens nas três listas** — `ITEMS`, `CONFIG_SYNC_ITEMS` e a do nativo, com os rótulos em `pt.json` e `en.json`. Máquina
+- [x] **Step 11: Itens nas três listas** — `ITEMS`, `CONFIG_SYNC_ITEMS` e a do nativo, com os rótulos em `pt.json` e `en.json`. Máquina
   antiga ignora item que não conhece no manifesto; o pedido a ela só leva os itens que ela listou.
-- [ ] **Step 12: Commit** — `feat(config-sync): carry API keys and session settings, and confirmed removals`.
+- [x] **Step 12: Commit** — `feat(config-sync): carry API keys and session settings, and confirmed removals`.
 
 ### Task 3: Servidor: escolha, ciclo e estado
 
