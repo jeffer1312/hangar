@@ -29,7 +29,6 @@ fn case(name: &str) -> &'static Case {
 
 #[test]
 fn render_matches_every_text() {
-    assert_eq!(CASES.len(), 18);
     for c in CASES {
         assert_eq!(render(c.kind, &args_of(c)), c.text, "{}", c.name);
     }

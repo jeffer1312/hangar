@@ -52,6 +52,7 @@ frps-interop = []
 
 # Relógio parado no teste do laço que relê a conta (`supervisor.rs`).
 [dev-dependencies]
+hangar-core = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 # Certificado de teste do servidor TLS do túnel (`tunnel/transport.rs`); a versão que o lock já tem.
 # Só as features que o `dimpl` pede: outras valeriam para o str0m inteiro no `--workspace` e não no `-p hangar-server`.

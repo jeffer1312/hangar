@@ -373,7 +373,7 @@ pub(crate) fn spawn(launch: Launch) -> Result<(std::sync::Arc<Owner>, async_chan
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -478,12 +478,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn spawn_feeds_the_prompt_streams_lines_and_never_passes_the_token() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("hangar-agent-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let fake = dir.join("fake.sh");
-        std::fs::write(&fake, "#!/bin/sh\nread -r first\necho \"prompt: $first\"\necho \"token: ${HANGAR_TOKEN:-ausente}\"\necho erro >&2\nexit 3\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fake = script(&dir, "fake.sh", "read -r first\necho \"prompt: $first\"\necho \"token: ${HANGAR_TOKEN:-ausente}\"\necho erro >&2\nexit 3");
         let env = agent_env([("HANGAR_TOKEN".to_owned(), "t0ken".to_owned())], "/usr/bin:/bin");
         let (_, output) = spawn(Launch { program: fake, args: vec![], work: dir.join("work"), env, prompt: "conserte\n".into() }).unwrap();
         let mut lines = Vec::new();
@@ -497,9 +493,7 @@ mod tests {
         // O código de saída chega com o fim: é ele que explica um agente que saiu sem conseguir.
         assert_eq!(exit, Some(Ended::Code(3)));
         // Morto pelo sistema não tem código: o sinal é o motivo.
-        let killed = dir.join("killed.sh");
-        std::fs::write(&killed, "#!/bin/sh\nkill -KILL $$\n").unwrap();
-        std::fs::set_permissions(&killed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let killed = script(&dir, "killed.sh", "kill -KILL $$");
         let (_, output) = spawn(Launch { program: killed, args: vec![], work: dir.join("work"), env: vec![], prompt: String::new() }).unwrap();
         let ended = loop {
             match output.recv_blocking() { Ok(Output::Exit(ended)) => break Some(ended), Ok(Output::Line(_) | Output::Held) => {}, Err(_) => break None }
@@ -508,13 +502,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[cfg(target_os = "linux")]
-    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
+    /// Gravado por `install`: escrito aqui, um filho de outro teste herdaria o descritor e o exec daria ETXTBSY.
+    #[cfg(unix)]
+    pub(crate) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         std::fs::create_dir_all(dir).unwrap();
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (path, source) = (dir.join(name), dir.join(format!("{name}.source")));
+        std::fs::write(&source, format!("#!/bin/sh\n{body}\n")).unwrap();
+        assert!(Command::new("install").args(["-m", "755"]).arg(&source).arg(&path).status().unwrap().success());
         path
     }
 

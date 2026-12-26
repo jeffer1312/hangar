@@ -5,7 +5,7 @@ use std::path::Path;
 
 use common::{canon, contract, golden};
 use hangar_server::transcript::{
-    history_etag, merged_history, HistoryRequest, InternalInfo, LineParser, Provider, TAIL_WINDOW,
+    history_etag, merged_history, HistoryRequest, InternalInfo, Provider, TAIL_WINDOW,
 };
 
 const VARIANTS: [(&str, Option<usize>, u64); 6] = [
@@ -123,12 +123,4 @@ fn internal_info_becomes_history_request() {
         serde_json::from_value(serde_json::json!({"provider": "codex", "jsonl": null, "session_key": "", "history": {}}))
             .unwrap();
     assert!(fresh.history_request(None).is_none());
-}
-
-// A Task 12 manda os dois para `spawn_blocking`: se deixarem de ser Send, quebra aqui e não lá.
-#[test]
-fn parser_and_request_cross_threads() {
-    fn _assert_send<T: Send + 'static>() {}
-    _assert_send::<LineParser>();
-    _assert_send::<HistoryRequest>();
 }

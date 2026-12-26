@@ -1116,12 +1116,22 @@ mod transfer_adoption_tests {
                 Box::pin(async {})
             }
         }
+        // O pid do cenário existe de verdade em algumas máquinas, e o fechamento esperaria aquele processo sair.
+        struct AgentGone;
+        impl crate::list::procs::ProcessView for AgentGone {
+            fn children(&self, _: Duration) -> std::io::Result<Arc<crate::list::procs::ChildrenMap>> { Ok(Arc::default()) }
+            fn argv(&self, _: i64) -> Vec<String> { Vec::new() }
+            fn cwd(&self, _: i64) -> Option<PathBuf> { None }
+            fn env_var(&self, _: i64, _: &str) -> std::io::Result<Option<std::ffi::OsString>> { Ok(None) }
+            fn start_time(&self, _: i64) -> Option<f64> { None }
+            fn recipe(&self, _: i64) -> std::io::Result<crate::list::procs::ProcessRecipe> { Err(std::io::ErrorKind::NotFound.into()) }
+        }
         let root = tempfile::tempdir().unwrap();
         let registry = Arc::new(RuntimeRegistry::new("fixture".into()));
         let mut options = OtherOptions::new(
             crate::terminal_control::TerminalPool::new(),
             crate::provider_models::inbox::Store::new(),
-            Arc::new(crate::list::procs::SystemProcs::default()),
+            Arc::new(AgentGone),
             Arc::new(crate::interactions::InteractionStore::default()),
         );
         options.tick = Duration::from_secs(60);

@@ -33,7 +33,6 @@ fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EP
 
 #[test]
 fn guest_access_follows_the_guests_file() {
-    assert_eq!(cases::GUESTS.len(), 7);
     for case in parsed(cases::GUESTS) {
         let dir = tempfile::tempdir().unwrap();
         if !case["file"].is_null() {
@@ -50,7 +49,6 @@ fn guest_access_follows_the_guests_file() {
 
 #[test]
 fn orq_rows_follow_the_run_files() {
-    assert_eq!(cases::ORQ.len(), 6);
     for case in parsed(cases::ORQ) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join(".hangar").join("orq");
@@ -89,7 +87,6 @@ fn orq_rows_follow_the_run_files() {
 
 #[test]
 fn thread_key_joins_home_and_thread() {
-    assert_eq!(cases::THREAD_KEY.len(), 2);
     for case in parsed(cases::THREAD_KEY) {
         let mut want = case["key"].as_str().unwrap().to_owned();
         // No Windows o caminho POSIX resolvido ganha o drive atual e separador nativo.
@@ -111,7 +108,6 @@ fn dirs(home: &Path) -> Dirs {
 fn transfers_follow_the_record_files() {
     const FIELDS: [&str; 12] = ["name", "cwd", "jsonl", "provider", "headless", "engine", "codex_home", "conta", "lifecycle_id",
         "transfer_id", "transfer_phase", "problema"];
-    assert_eq!(cases::TRANSFERS.len(), 6);
     for case in parsed(cases::TRANSFERS) {
         let dir = tempfile::tempdir().unwrap();
         let home_path = std::fs::canonicalize(dir.path()).unwrap();

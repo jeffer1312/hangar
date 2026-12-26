@@ -2042,9 +2042,10 @@ mod tests {
     async fn a_new_site_wakes_the_caddy_waiting_after_a_fall() {
         let mut h = harness("caddy-cai", PathBuf::new(), None, &[300]);
         let program = h.dir.join(PROGRAM);
+        #[cfg(windows)]
         std::fs::write(&program, script_text("exit 1")).unwrap();
         #[cfg(unix)]
-        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        hangar_core::terminal_process::write_test_executable(&program, script_text("exit 1"));
         h.spec.program = program;
         let (live, linked, stop) = (h.live.clone(), h.linked, h.stop);
         let (spec, gate, stop_rx) = (h.spec, h.gate, h.stop_rx);

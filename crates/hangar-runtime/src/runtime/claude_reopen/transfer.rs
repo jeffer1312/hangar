@@ -2676,13 +2676,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn recovery_never_kills_an_unowned_terminal_that_reused_the_name() {
-        use std::os::unix::fs::PermissionsExt;
         use std::process::Stdio;
         use crate::runtime::codex_terminal::{WatchConfig,Watcher};
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let mux = home.join("mux-fixture");
-        std::fs::write(&mux,r#"#!/bin/sh
+        hangar_core::terminal_process::write_test_executable(&mux, r#"#!/bin/sh
 root=$(dirname "$0")
 case "$1" in
  show-environment) echo "unknown variable: CP_SESSION_KEY" >&2; exit 1 ;;
@@ -2691,8 +2690,7 @@ case "$1" in
  kill-session) : > "$root/killed"; kill -TERM "$(cat "$root/foreign.pid")" ;;
  *) exit 1 ;;
 esac
-"#).unwrap();
-        std::fs::set_permissions(&mux,std::fs::Permissions::from_mode(0o700)).unwrap();
+"#);
         let runtime = fixture_runtime(home);
         runtime.bind_watcher(Arc::new(Watcher::new(WatchConfig {home:home.into(),queue_dir:home.join(".claude/.hangar-queue"),
             mux:crate::list::mux::Mux::with_program(&mux,Duration::from_secs(5)),mux_program:mux.into_os_string()}).with_scope_probe(Vec::new)));
@@ -2727,18 +2725,16 @@ esac
     #[cfg(unix)]
     #[tokio::test]
     async fn manual_antigravity_rollback_never_launches_in_automatic_mode() {
-        use std::os::unix::fs::PermissionsExt;
         use crate::runtime::codex_terminal::{WatchConfig,Watcher};
         let dir = tempfile::tempdir().unwrap(); let home = dir.path();
         let mux = home.join("mux-fixture");
-        std::fs::write(&mux,r#"#!/bin/sh
+        hangar_core::terminal_process::write_test_executable(&mux, r#"#!/bin/sh
 root=$(dirname "$0")
 case "$1" in
  new-session) printf '%s\n' "$@" > "$root/launch.argv"; echo 'fixture: abertura recusada' >&2; exit 1 ;;
  *) echo "can't find session: session" >&2; exit 1 ;;
 esac
-"#).unwrap();
-        std::fs::set_permissions(&mux,std::fs::Permissions::from_mode(0o700)).unwrap();
+"#);
         let runtime = fixture_runtime(home);
         runtime.bind_watcher(Arc::new(Watcher::new(WatchConfig {home:home.into(),queue_dir:home.join(".claude/.hangar-queue"),
             mux:crate::list::mux::Mux::with_program(&mux,Duration::from_secs(5)),mux_program:mux.into_os_string()}).with_scope_probe(Vec::new)));

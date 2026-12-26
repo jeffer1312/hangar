@@ -120,12 +120,13 @@ async fn new_turn_inside_the_settle_cancels_the_tick() {
 
 #[tokio::test(start_paused = true)]
 async fn question_pauses_a_running_loop() {
+    // Nome só deste teste: a trava do loop é global por sessão, e a espera por ela corre o relógio parado.
     let dir = tempfile::tempdir().unwrap();
-    let w = Watcher::new(Arc::new(host(&dir, vec![row("s", "claude", false, "awaiting_input")])), Duration::from_millis(20));
-    running(&w.host.store(), "s");
-    w.on_event(TurnEvent { sid: "s-0000".into(), state: "awaiting_input".into(), ts: 999.0 });
+    let w = Watcher::new(Arc::new(host(&dir, vec![row("pergunta", "claude", false, "awaiting_input")])), Duration::from_millis(20));
+    running(&w.host.store(), "pergunta");
+    w.on_event(TurnEvent { sid: "pergunta-0000".into(), state: "awaiting_input".into(), ts: 999.0 });
     settle().await;
-    assert_eq!(status(&w.host.store().get("s").unwrap()), "paused_awaiting");
+    assert_eq!(status(&w.host.store().get("pergunta").unwrap()), "paused_awaiting");
 }
 
 /// Loop ativo segura o `then`; sem loop ele dispara uma vez e sai.

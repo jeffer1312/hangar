@@ -19,7 +19,6 @@ fn state(home:&std::path::Path)->Arc<AppState> {
 async fn guest_loop_selected_before_transfer_cannot_run_after_its_life_disappears() {
     use hangar_server::list::{bridge::{ListBridge,ListEnv,parse_dirs},facts::FactsClient,mux::Mux};
     use hangar_server::loops::watch::Host;
-    use std::os::unix::fs::PermissionsExt;
     for held in [false,true] {
         let home=tempfile::tempdir().unwrap();
         let program=crate::list_support::sessions(home.path(),0);
@@ -31,8 +30,7 @@ async fn guest_loop_selected_before_transfer_cannot_run_after_its_life_disappear
         if held {runtime.ingress().hold("fixture",std::time::Duration::from_secs(1)).await.unwrap();}
         assert!(st.state.runtime.set(runtime).is_ok());
         let command=home.path().join("check");
-        std::fs::write(&command,"#!/bin/sh\nprintf changed > called\n").unwrap();
-        std::fs::set_permissions(&command,std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::write_executable(&command, "#!/bin/sh\nprintf changed > called\n");
         let store=hangar_server::loops::store(&st);
         let mut initial=hangar_server::loops::store::new_loop("objetivo",command.to_str(),10,false,1.0);
         initial.insert("goal_delivered_ts".into(),serde_json::json!(1.0));

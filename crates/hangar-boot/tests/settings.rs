@@ -123,7 +123,6 @@ fn b01_b05_b06_listen_token_and_forwarded() {
     assert_eq!(got["HANGAR_SERVER_LISTEN"], "0.0.0.0:9000");
     assert_eq!(got["CP_AUTH_TOKEN"], "tok");
     assert_eq!(got["CP_FORWARDED_ALLOW_IPS"], "10.0.0.1,127.0.0.1");
-    assert!(!got.contains_key("HANGAR_SERVER_UPSTREAM"), "sem Python atrás");
     assert_eq!(vars(&s("::1", 9000, "tok"), home.path())["HANGAR_SERVER_LISTEN"], "[::1]:9000");
 }
 

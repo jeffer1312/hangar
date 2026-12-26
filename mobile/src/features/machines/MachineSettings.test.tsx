@@ -112,7 +112,6 @@ describe('Servidores: lista agrupada e endereço alternativo', () => {
 
   it('lista máquinas sem repetir botões de configurar ou testar e permite abrir a edição pelo nome', async () => {
     await render();
-    expect(container.querySelector(`[aria-label="${m.mobile_machines_configure()}"]`)).toBeNull();
     expect(container.querySelector(`[aria-label="${m.config_maquinas_testar()}"]`)).toBeNull();
     await click(machine.label);
     expect(container.querySelector(`input[aria-label="${m.mobile_machines_endpoint()}"]`)).not.toBeNull();

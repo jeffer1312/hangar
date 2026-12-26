@@ -84,7 +84,9 @@ impl Bench {
 
     /// Pedidos que o conector recebeu com este método, na ordem.
     pub fn calls(&self, connector: &str, method: &str) -> Vec<Value> {
-        std::fs::read_to_string(self.path(&format!("calls-{connector}"))).unwrap_or_default().lines()
+        let written = std::fs::read_to_string(self.path(&format!("calls-{connector}"))).unwrap_or_default();
+        // Linha sem o fim ainda está sendo gravada pelo conector.
+        written.split_inclusive('\n').filter(|line| line.ends_with('\n'))
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .filter(|call| call["method"] == method).map(|call| call["params"].clone()).collect()
     }

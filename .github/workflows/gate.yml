@@ -147,6 +147,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # Sem DWARF nos crates do workspace no Portão (dependências já usam debug=false no Cargo.toml, preservando o cache).
       CARGO_PROFILE_DEV_DEBUG: "0"
+      # A maioria dos testes do servidor espera processo e rede, não CPU: 8 ao mesmo tempo nos 4 núcleos do runner.
+      RUST_TEST_THREADS: "8"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -199,14 +201,21 @@ jobs:
         run: cargo test --locked -p hangar-server --lib --no-fail-fast
 
   # Os demais crates do workspace rodam em paralelo com o hangar-server, com mold e sem doctests vazios.
+  # Duas partes só quando o PR recompila a base dos crates: num PR pequeno a segunda só ocuparia a fila.
   server-crates:
     needs: areas
     if: needs.areas.outputs.server == 'true' && needs.areas.outputs.pr_checks == 'true'
+    name: server-crates (${{ matrix.part }}/${{ strategy.job-total }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(contains(format(' {0} ', needs.areas.outputs.rust_packages), ' hangar-session-base ') && '[0, 1]' || '[0]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_TEST_THREADS: "8"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -244,16 +253,17 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
         run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" --read-only
-      - run: python3 -I scripts/rule-tests.py server-crates
+      - if: strategy.job-total == 1 || matrix.part == 1
+        run: python3 -I scripts/rule-tests.py server-crates
       - name: Testes dos crates mudados e dos que dependem deles
         if: ${{ !cancelled() }}
         env:
           PACOTES: ${{ needs.areas.outputs.rust_packages }}
-        run: python3 -I scripts/rust-pr-tests.py rest $PACOTES
+        run: python3 -I scripts/rust-pr-tests.py rest ${{ matrix.part }} ${{ strategy.job-total }} $PACOTES
       # O túnel do Connect contra o frps de verdade: o pacote oficial do frps da versão de
       # `tunnel::control::FRP_VERSION` para linux/amd64, conferido pelo SHA-256 abaixo; muda junto com ela.
       - name: Túnel do Connect contra o frps de verdade
-        if: ${{ !cancelled() && contains(format(' {0} ', needs.areas.outputs.rust_packages), ' hangar-connect ') }}
+        if: ${{ !cancelled() && (strategy.job-total == 1 || matrix.part == 1) && contains(format(' {0} ', needs.areas.outputs.rust_packages), ' hangar-connect ') }}
         working-directory: crates
         run: |
           frps_dir="$RUNNER_TEMP/frps-0.71.0"
@@ -282,6 +292,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      RUST_TEST_THREADS: "8"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -371,12 +382,22 @@ jobs:
         if: always() && env.RUSTC_WRAPPER != ''
         run: '"$RUSTC_WRAPPER" --show-stats || true'
       - run: python3 -I ../scripts/rule-tests.py native
-      # Os avisos das dependências que vão nos pacotes (licenses/rust-crates.txt) são os que o Cargo.lock gera.
-      - if: ${{ !cancelled() }}
-        run: ../scripts/third-party-notices.sh --check
       # A suíte do desktop inteira: os testes já foram compilados acima com mold.
       - if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast
+
+  # Os avisos das dependências que vão nos pacotes (licenses/rust-crates.txt) são os que o Cargo.lock gera. Ao lado do
+  # native: não dependem da compilação e levavam um terço do tempo dele.
+  native-notices:
+    needs: areas
+    if: needs.areas.outputs.native == 'true' && needs.areas.outputs.pr_checks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: scripts/third-party-notices.sh --check
 
   # Typecheck e regras do app rodam em paralelo com as fatias do Vitest para não atrasar mobile (1).
   mobile-check:
@@ -488,7 +509,7 @@ jobs:
       - run: npm run test:app -- --maxWorkers=4 --shard=${{ matrix.shard }}/2
 
   merge-gate:
-    needs: [areas, regras, description, server, server-crates, server-tests, native, mobile-check, mobile, mobile-suite]
+    needs: [areas, regras, description, server, server-crates, server-tests, native, native-notices, mobile-check, mobile, mobile-suite]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -507,6 +528,7 @@ jobs:
           SERVER_TESTS_ON: ${{ needs.areas.outputs.rust_server }}
           SERVER_TESTS: ${{ needs.server-tests.result }}
           NATIVE: ${{ needs.native.result }}
+          NATIVE_NOTICES: ${{ needs.native-notices.result }}
           MOBILE_CHECK: ${{ needs.mobile-check.result }}
           MOBILE: ${{ needs.mobile.result }}
           SUITE: ${{ needs.mobile-suite.result }}
@@ -533,6 +555,7 @@ jobs:
           confere crates-do-servidor "$SERVER_ON" "$SERVER_CRATES"
           confere testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_TESTS"
           confere desktop "$NATIVE_ON" "$NATIVE"
+          confere avisos-do-desktop "$NATIVE_ON" "$NATIVE_NOTICES"
           confere check-expo "$MOBILE_ON" "$MOBILE_CHECK"
           confere expo "$MOBILE_ON" "$MOBILE"
           confere suite-expo "$SUITE_ON" "$SUITE"

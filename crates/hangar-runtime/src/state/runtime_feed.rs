@@ -1228,15 +1228,14 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_feed_stops_watching() {
+        use crate::state::facts::{FactsStore, Push};
         let f = claude_fixture();
-        let store = Arc::new(crate::state::facts::FactsStore::default());
-        let (_tx, live_rx) = channel(Some(live("idle")));
-        let feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), Some(feed_facts(&store))).run());
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(store.get("s").is_none(), "o feed não hidrata a memória do plugin com HTTP");
-        feed.abort();
-        let _ = feed.await;
-        assert!(store.get("s").is_none(), "sem feed, sem entrada");
+        let store = Arc::new(FactsStore::default());
+        let push = |seq| store.push("s", facts(seq, ""), std::time::Instant::now());
+        let feed = RuntimeFeed::new(&f.lease.hub, None, f.published.clone(), Some(feed_facts(&store)));
+        assert_eq!(push(1), Push::Accepted { gap: false });
+        drop(feed);
+        assert_eq!(push(2), Push::Unwatched, "sem feed, sem entrada");
     }
 
     #[tokio::test]

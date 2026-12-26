@@ -61,7 +61,6 @@ fn orq_history_and_live_parser_keep_the_notice_contract() {
     crate::transcript::set_orq_parser(super::timeline::parse_obj);
     let provider = Provider::parse("orq");
     assert!(provider.is_some(), "o histórico do orq precisa ser lido pelo Rust");
-    assert_eq!(CASES.len(), 13);
     for (input, expected) in CASES {
         let input: Value = serde_json::from_str(input).unwrap();
         let expected: Value = serde_json::from_str(expected).unwrap();

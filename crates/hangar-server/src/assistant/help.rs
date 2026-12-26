@@ -254,10 +254,8 @@ mod tests {
     /// Um `ppc` de mentira que responde `stdout` e sai com `code`.
     #[cfg(unix)]
     fn fake_ppc(dir: &Path, stdout: &str, stderr: &str, code: i32) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(format!("ppc-{code}-{}", stderr.len()));
-        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s' '{stdout}'\nprintf '%s' '{stderr}' >&2\nexit {code}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_test_executable(&path, format!("#!/bin/sh\nprintf '%s' '{stdout}'\nprintf '%s' '{stderr}' >&2\nexit {code}\n"));
         path
     }
 

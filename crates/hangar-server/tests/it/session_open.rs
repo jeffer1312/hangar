@@ -267,15 +267,13 @@ async fn the_env_file_gives_token_and_port_and_no_token_sends_nothing() {
 #[cfg(unix)]
 #[tokio::test]
 async fn the_command_opens_claude_with_terminal_locally_with_the_server_down() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let fixture: Value = serde_json::from_str(super::session_open_cases::CLAUDE_TERMINAL_DEFAULT).unwrap();
     materialize(&fixture, &root);
     std::fs::create_dir_all(root.join("bin")).unwrap();
     let tmux = root.join("bin/tmux");
-    std::fs::write(&tmux, "#!/bin/sh\nd=${0%/*}\necho \"$@\" >> \"$d/tmux.log\"\ncase \"$1\" in\n  new-session) : > \"$d/alive\" ;;\n  has-session) [ -f \"$d/alive\" ] ;;\n  list-panes) echo 'no server running on /tmp/tmux-teste/default' >&2; exit 1 ;;\nesac\n").unwrap();
-    std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_executable(&tmux, "#!/bin/sh\nd=${0%/*}\necho \"$@\" >> \"$d/tmux.log\"\ncase \"$1\" in\n  new-session) : > \"$d/alive\" ;;\n  has-session) [ -f \"$d/alive\" ] ;;\n  list-panes) echo 'no server running on /tmp/tmux-teste/default' >&2; exit 1 ;;\nesac\n");
     let bin = install(&root, "CP_AUTH_TOKEN=x\nCP_PORT=1\n");
     let body = fixture["scenario"]["steps"][0]["json"].to_string().replace("<ROOT>", &root.to_string_lossy());
     let (code, out, stderr) = hangar_open(&bin, &root, &["open", &body], &[]).await;

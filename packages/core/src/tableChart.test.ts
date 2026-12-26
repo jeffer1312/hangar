@@ -84,4 +84,11 @@ describe('lerTabelaMarkdown', () => {
     expect(t).toHaveLength(2);
     expect(t[1].rotulos).toEqual(['a', 'b']);
   });
+
+  it('duas colunas com o mesmo título ficam separadas, cada uma com os seus valores', () => {
+    const md = `| item | total | total |\n|---|---:|---:|\n| a | 1 | 10 |\n| b | 2 | 20 |`;
+    const [t] = lerTabelaMarkdown(md);
+    expect(t.colunas.map((c) => c.titulo)).toEqual(['total', 'total']);
+    expect(t.colunas.map((c) => c.valores)).toEqual([[1, 2], [10, 20]]);
+  });
 });

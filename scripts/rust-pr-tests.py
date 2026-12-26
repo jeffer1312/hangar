@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compila e distribui os testes Rust do Portão.
 
-Uso: rust-pr-tests.py rest <pacote>...             crates afetados, menos o hangar-server
-     rust-pr-tests.py integration <parte> <total>  uma parte dos executáveis de integração do hangar-server
+Uso: rust-pr-tests.py rest <parte> <total> <pacote>...  uma parte dos crates afetados, menos o hangar-server
+     rust-pr-tests.py integration <parte> <total>       uma parte dos executáveis de integração do hangar-server
 """
 
 import shutil
@@ -17,10 +17,10 @@ SERVER = "hangar-server"
 MOLD = ["mold", "-run"] if shutil.which("mold") else []
 
 
-def rest(packages: list[str]) -> int:
-    selected = [p for p in packages if p != SERVER]
+def rest(part: int, total: int, packages: list[str]) -> int:
+    selected = sorted(p for p in packages if p != SERVER)[part::total]
     if not selected:
-        print("nenhum crate mudado além do hangar-server")
+        print(f"parte {part}/{total}: nenhum crate mudado além do hangar-server")
         return 0
     command = [*MOLD, "cargo", "test", "--locked", "--no-fail-fast", "--tests", *(a for p in selected for a in ("-p", p))]
     print("+", " ".join(command), flush=True)
@@ -50,10 +50,12 @@ def integration(part: int, total: int) -> int:
 
 def main() -> int:
     args = sys.argv[1:]
-    if args[:1] == ["rest"]:
-        return rest(args[1:])
-    if args[:1] == ["integration"] and len(args) == 3 and args[1].isdigit() and args[2].isdigit() and int(args[1]) < int(args[2]):
-        return integration(int(args[1]), int(args[2]))
+    if len(args) >= 3 and args[1].isdigit() and args[2].isdigit() and int(args[1]) < int(args[2]):
+        part, total = int(args[1]), int(args[2])
+        if args[0] == "rest":
+            return rest(part, total, args[3:])
+        if args[0] == "integration" and len(args) == 3:
+            return integration(part, total)
     print(__doc__.split("\n\n")[1], file=sys.stderr)
     return 2
 

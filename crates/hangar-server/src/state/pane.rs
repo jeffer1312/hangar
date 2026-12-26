@@ -135,7 +135,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_unparsed_scrollback_is_zero_and_logged() {
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::{Arc, Mutex};
         #[derive(Clone)] struct Capture(Arc<Mutex<Vec<u8>>>);
         impl std::io::Write for Capture {
@@ -148,8 +147,7 @@ mod tests {
         let _log = tracing::subscriber::set_default(subscriber);
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("mux");
-        std::fs::write(&program, "#!/bin/sh\necho nao-e-numero\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_test_executable(&program, "#!/bin/sh\necho nao-e-numero\n");
         let mux = super::MuxProcess::new(program.as_os_str(), super::TIMEOUT);
         assert_eq!(super::scrollback(&mux, "pane-scrollback-unparsed-test", "=s0:").await, 0);
         let text = String::from_utf8(output.lock().unwrap().clone()).unwrap();
