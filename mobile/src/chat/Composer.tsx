@@ -25,7 +25,7 @@ import { DictationStyleMenu, useDictationStyleLabel } from '../features/ditado/E
 import { useDictationOrganization } from '../features/ditado/dictationOrganization';
 import { useDitado, type RecordingStop } from '../features/ditado/useDitado';
 import { dictationStyleStore } from '../features/ditado/ditadoEstiloStore';
-import { DictationError, dictationAudio, runDictation, uploadName, type DictationSource } from '../features/ditado/dictationRun';
+import { DictationError, dictationAudio, organizationIssue, runDictation, uploadName, type DictationSource } from '../features/ditado/dictationRun';
 import type { PiecesHandle } from '../features/ditado/livePieces';
 import { toast } from '../ui/Toast';
 import { AudioChip } from './AudioChip';
@@ -1279,7 +1279,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         applied = r.estilo_aplicado && VERSION_KEYS.includes(r.estilo_aplicado) ? r.estilo_aplicado : version;
         if (r.aviso) setError(r.aviso);
       } catch (e) {
-        if (mountedRef.current) setError(e instanceof Error ? e.message : m.composer_falha_transcricao());
+        if (mountedRef.current) setError(organizationIssue(e));
         return;
       } finally {
         if (mountedRef.current) setRevising(null);

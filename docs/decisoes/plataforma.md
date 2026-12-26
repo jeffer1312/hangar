@@ -755,6 +755,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   a autenticação original da conta de destino, inclusive a assinatura OAuth. O SDK Claude acrescenta
   metadados de ambiente e identificação da conta; a captura não contém literalmente só o texto do Hangar.
   Contrato e prova em [plataforma.md](#organização-opcional-do-ditado-no-rust).
+- **No ditado em pedaços, organização que falha entrega o cru que o aparelho já tem.** Rede, HTTP, prazo ou resposta
+  sem texto no `/api/ditado/relimpar`: o app não volta ao arquivo inteiro; mostra a causa, marca a versão Cru e deixa os
+  estilos para tentar de novo. Voltam ao arquivo inteiro só o pedaço que falhou, o cru vazio e, com a organização
+  ligada, o estilo desconhecido, este conferido antes de esperar os pedaços. Vale no celular e no desktop. [Medição](#organização-que-falha-no-ditado-em-pedaços-26122026).
 - **Transcrição é do Rust; Enviar encerra o ditado.** Configuração local aponta para executável e
   modelo instalados pelo usuário na máquina do servidor selecionado. O Hangar inicia e encerra
   o whisper.cpp em loopback, sem instalar componentes. Texto, imagem, arquivo e ditado passam
@@ -1696,6 +1700,21 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Organização que falha no ditado em pedaços (26/12/2026)
+
+Com os pedaços já transcritos, a falha do `/api/ditado/relimpar` jogava fora o cru: o app subia, transcrevia e organizava de
+novo o arquivo inteiro. Isso custava pelo menos mais uns 3 s, a mediana do caminho inteiro, e mais do que isso na rede ruim
+que tinha causado a falha. O estilo só era conferido depois do último pedaço: em 25/12/2026, dois ditados sem estilo
+conhecido esperaram 1304 e 752 ms por uma transcrição que foi repetida (diário dos aparelhos, `dictation.client_timing` e
+`dictation.pieces_fallback`).
+
+- **O diário separa os dois casos.** No celular, `dictation.organization_failed` (aviso) é o cru entregue e
+  `dictation.pieces_fallback` continua sendo a volta ao arquivo inteiro. No desktop, a linha `dictation.client_timing` do
+  `native.log` sai `nivel=aviso codigo=organization_failed`. Resposta HTTP entra só com o status: o corpo pode citar o texto.
+- **O prazo tem frase própria só no celular.** O desktop não distingue prazo de conexão perdida e mostra "Falha na conexão".
+- **O Enviar pendente não mudou.** No celular o aviso o cancela, como já fazia com a falha avisada pelo servidor; no desktop
+  o texto cru é enviado.
 
 ## Sessão renomeada logo depois de aberta (26/12/2026)
 

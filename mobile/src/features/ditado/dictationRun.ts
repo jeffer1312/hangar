@@ -1,5 +1,6 @@
 import {
-  fileAuthHeader, registrarDiag, relimparDitado, transcribeUploadedForServer, uploadFileForServer, uploadUrlNative, type Server,
+  fileAuthHeader, isAbortError, isNoResponse, isTimeoutError, registrarDiag, relimparDitado, transcribeUploadedForServer,
+  uploadFileForServer, uploadUrlNative, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { failureCode, recordTiming, stageClock } from './clientTiming';
@@ -40,22 +41,49 @@ const issueOf = (e: unknown) => {
   return /^(501|503):/.test(detail) ? `${m.composer_ditado_indisponivel()}: ${detail}` : detail;
 };
 
+// No React Native o prazo do pedido chega como AbortError, e ninguém mais aborta o da organização.
+const organizationTimedOut = (e: unknown) => isTimeoutError(e) || isAbortError(e);
+const organizationCause = (e: unknown) => isNoResponse(e) ? m.native_network_error()
+  : (e as { code?: unknown } | null)?.code === 'server_starting' ? m.native_server_starting() : e instanceof Error ? e.message : '';
+
+/** Aviso da tela para a organização que falhou; a transcrição continua com quem chama. */
+export const organizationIssue = (e: unknown): string => organizationTimedOut(e) ? m.native_dictation_organization_timeout()
+  : [m.native_dictation_organization_failed(), organizationCause(e)].filter(Boolean).join(' · ');
+
+// Com o cru em mãos, a organização que falha entrega o cru: voltar ao arquivo inteiro repetiria a transcrição na
+// mesma rede que falhou. Devolve o aviso da tela.
+function organizationFailed(e: unknown): string {
+  const status = (e as { status?: number } | null)?.status;
+  // A resposta HTTP pode citar o texto enviado: dela só o status vai ao diário.
+  registrarDiag({ evento: 'dictation.organization_failed', nivel: 'aviso',
+    codigo: organizationTimedOut(e) ? 'timeout' : String(status ?? 'erro'), detalhe: status === undefined ? organizationCause(e) : undefined });
+  return organizationIssue(e);
+}
+
 // O cru dos pedaços organizado uma vez, como o `/transcribe` faria com o arquivo inteiro. O relimpar exige
 // estilo: sem o da pílula, o salvo no servidor; antes de lê-lo, o arquivo inteiro deixa o servidor usar o dele.
 async function organizePieces(server: Server, name: string, voice: DictationDraft, pieces: PiecesHandle) {
+  const style = dictationStyleStore(server).getState();
+  const off = useDictationOrganizationStore.getState().byServer[server.id] === 'off';
+  const estilo = off ? 'cru' : voice.estilo ?? (style.pronto ? style.valor : undefined);
+  // Antes dos pedaços: esperá-los só para voltar ao arquivo inteiro atrasa o texto.
+  if (!estilo) throw new Error('style_unknown');
   const transcribed = await pieces.result;
   // Para o diário: quando o último pedaço voltou e quanto a organização levou.
   const piecesAt = Date.now();
   const raw = transcribed.raw.trim();
   if (!raw) throw new Error('pieces_empty');
-  const style = dictationStyleStore(server).getState();
-  const estilo = voice.estilo ?? (style.pronto ? style.valor : undefined);
-  if (!estilo) throw new Error('style_unknown');
-  const organized = useDictationOrganizationStore.getState().byServer[server.id] === 'off'
-    ? { text: raw, aviso: null, estilo_aplicado: 'cru' }
-    : await relimparDitado(raw, estilo, server, { session: name });
+  let organized: Awaited<ReturnType<typeof relimparDitado>> = { text: raw, aviso: null, estilo_aplicado: 'cru' };
+  if (!off) {
+    try {
+      const reply = await relimparDitado(raw, estilo, server, { session: name });
+      if (!reply.text.trim()) throw new Error(m.native_invalid_response());
+      organized = reply;
+    } catch (e) {
+      organized = { ...organized, aviso: organizationFailed(e) };
+    }
+  }
   const text = organized.text.trim();
-  if (!text) throw new Error('pieces_organized_empty');
   // Como o `with_provider` do servidor: o aviso da transcrição antes do da organização.
   const aviso = [transcribed.aviso, organized.aviso].filter(Boolean).join(' · ');
   return { text, raw, aviso, applied: organized.estilo_aplicado ?? estilo, count: transcribed.count, piecesAt,
