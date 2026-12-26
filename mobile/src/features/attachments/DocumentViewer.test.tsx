@@ -11,7 +11,7 @@ vi.mock('react-native', async (original) => {
   return { ...rn, Pressable: ({ accessibilityState, ...props }: ComponentProps<typeof rn.Pressable>) =>
     createElement(rn.Pressable, { ...props, 'aria-busy': accessibilityState?.busy }) };
 });
-type WebProps = { source: unknown; originWhitelist?: string[]; onShouldStartLoadWithRequest?: (r: { url: string; navigationType: string }) => boolean };
+type WebProps = { source: unknown; originWhitelist?: string[]; onShouldStartLoadWithRequest?: (r: { url: string }) => boolean };
 const native = vi.hoisted(() => ({ download: vi.fn(), open: vi.fn(), move: vi.fn(), copy: vi.fn(), remove: vi.fn(), source: null as unknown, web: null as WebProps | null, store: new Map<string, string>() }));
 vi.mock('expo-file-system', () => {
   class File {
@@ -207,22 +207,28 @@ describe('DocumentViewer PDF', () => {
 });
 
 describe('DocumentViewer HTML', () => {
-  it('carrega o quadro data: em que o servidor entrega a página e não deixa a página abrir outro app sozinha', () => {
+  it('carrega o quadro data: em que o servidor entrega a página e só abre outro app depois de um toque', () => {
     const openURL = vi.spyOn(Linking, 'openURL').mockResolvedValue(true);
-    const root = createRoot(document.createElement('div'));
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
     const page = { ...doc, uri: 'https://a.test/api/sessions/s/file?path=lista.html', name: 'lista.html', kind: 'html' as const };
     act(() => root.render(createElement(DocumentViewer, { doc: page, onClose: vi.fn() })));
     try {
-      const loads = (url: string, navigationType = 'other') => native.web!.onShouldStartLoadWithRequest!({ url, navigationType });
+      const loads = (url: string) => native.web!.onShouldStartLoadWithRequest!({ url });
+      const touch = () => act(() => { container.querySelector('[data-testid="webview"]')!.dispatchEvent(new Event('touchstart', { bubbles: true })); });
       expect(native.web!.originWhitelist).toEqual(['*']);
       expect(loads(page.uri)).toBe(true);
       expect(loads('data:text/html;charset=utf-8;base64,PGgxPg==')).toBe(true);
       expect(loads('about:srcdoc')).toBe(true);
-      expect(loads('tel:123')).toBe(false);
-      expect(loads('hangar://convite/x', 'click')).toBe(false);
+      expect(loads('mailto:a@a.test')).toBe(false);
       expect(openURL).not.toHaveBeenCalled();
-      expect(loads('mailto:a@a.test', 'click')).toBe(false);
+      touch();
+      expect(loads('hangar://convite/x')).toBe(false);
+      expect(openURL).not.toHaveBeenCalled();
+      expect(loads('mailto:a@a.test')).toBe(false);
+      expect(loads('mailto:b@b.test')).toBe(false);
       expect(openURL).toHaveBeenCalledExactlyOnceWith('mailto:a@a.test');
-    } finally { act(() => root.unmount()); openURL.mockRestore(); }
+    } finally { act(() => root.unmount()); container.remove(); openURL.mockRestore(); }
   });
 });

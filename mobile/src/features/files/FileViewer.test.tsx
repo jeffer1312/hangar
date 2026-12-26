@@ -108,7 +108,7 @@ describe('FileViewer — erros de documento', () => {
 
   it('HTML aceita o quadro data: em que o servidor entrega a página', () => {
     const { root } = renderViewer();
-    expect((globalThis as any).__webviewLoads({ url: 'data:text/html;base64,PGgxPg==', navigationType: 'other' })).toBe(true);
+    expect((globalThis as any).__webviewLoads({ url: 'data:text/html;base64,PGgxPg==' })).toBe(true);
     act(() => root.unmount());
   });
 

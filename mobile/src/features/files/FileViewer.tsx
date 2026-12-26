@@ -2,14 +2,14 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Linking, Platform, Pressable, Text, View, ScrollView } from 'react-native';
 import type { ListRenderItemInfo } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { WebView } from 'react-native-webview';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import type { TextSelectionMenuConfig } from 'react-native-enriched-markdown';
 import type { FileContent, PathDiff, Server } from '@hangar/core';
 import { fileKind, fileUrlNative, fileAuthHeader, mensagemDeErro } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { EditDiff } from '../../chat/tools/EditDiff';
-import { loadsInDocument, PdfReader } from '../attachments/DocumentViewer';
+import { PdfReader } from '../attachments/DocumentViewer';
+import { DocumentWebView } from '../attachments/DocumentWebView';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { toast } from '../../ui/Toast';
 
@@ -103,10 +103,8 @@ function FileViewerContent({ path, conteudo, diff, loading, erro, escopo, onEsco
             {webErro}
           </Text>
         ) : null}
-        <WebView
+        <DocumentWebView
           source={{ uri, headers }}
-          originWhitelist={['*']}
-          onShouldStartLoadWithRequest={loadsInDocument}
           style={styles.webview}
           onLoadStart={() => {
             setWebCarregando(true);

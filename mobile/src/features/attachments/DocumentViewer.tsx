@@ -1,22 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Modal, Platform, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Platform, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { WebView } from 'react-native-webview';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
+import { DocumentWebView } from './DocumentWebView';
 import { canShareFile, openPdfFile, shareFile } from './mediaCache';
-
-// O servidor entrega o HTML num quadro `data:`, que a lista padrão da lib barra. Vai com `originWhitelist={['*']}`: com
-// lista menor, a lib abriria o resto no sistema sem toque, em qualquer esquema.
-export function loadsInDocument({ url, navigationType }: { url: string; navigationType?: string }): boolean {
-  if (/^(https?|data|blob|about):/i.test(url)) return true;
-  if (navigationType === 'click' && /^(mailto|tel):/i.test(url)) {
-    Linking.openURL(url).catch((e: unknown) => toast.erro(e instanceof Error ? e.message : String(e)));
-  }
-  return false;
-}
 
 export interface DocumentItem {
   uri: string;
@@ -88,10 +78,8 @@ export function DocumentViewer({ doc, onClose }: { doc: DocumentItem | null; onC
                 </View>
               ) : null}
               {erro ? <Text style={[styles.msg, { color: theme.tokens.status.error }]} accessibilityRole="alert">{erro}</Text> : null}
-              <WebView
+              <DocumentWebView
                 source={{ uri: doc.uri, headers: doc.headers }}
-                originWhitelist={['*']}
-                onShouldStartLoadWithRequest={loadsInDocument}
                 style={styles.web}
                 onLoadStart={() => setCarregando(true)}
                 onLoad={() => setCarregando(false)}
