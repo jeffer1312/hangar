@@ -2287,5 +2287,5 @@ subiu (runs 52014223368 e 52018639506). O Apple Silicon não foi medido: o runne
   falhava no fim e toda instalação no Mac terminava "com pendências".
 - **O mpv não é instalado no Mac Intel.** No runner com Homebrew, `brew install mpv` listou 57 fórmulas a compilar, do
   `openssl` ao `llvm`, e foi cortado aos 15 min do prazo. Depois disso o servidor ainda respondia 503 passados os 120 s que o
-  instalador espera, porque o passo de atualização da subida chama o mesmo script. Sem o Homebrew, ele ficou pronto em
-  poucos segundos.
+  instalador espera, porque o passo de atualização da subida chama o mesmo script. Sem a compilação, a
+  instalação inteira levou 61 s com o Homebrew presente (run 52021795034).
