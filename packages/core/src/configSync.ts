@@ -4,8 +4,8 @@ import * as m from './paraglide/messages';
 
 export const CONFIG_SYNC_ITEMS = [
   'claude_instructions', 'claude_skills', 'claude_agents', 'claude_hooks', 'claude_plugins',
-  'claude_mcp', 'claude_env', 'claude_settings', 'codex', 'engines', 'hangar_prefs',
-  'claude_accounts', 'hangar_appearance',
+  'claude_mcp', 'claude_env', 'claude_settings', 'codex', 'engines', 'api_keys', 'hangar_prefs',
+  'hangar_settings', 'claude_accounts', 'hangar_appearance',
 ] as const;
 export type ConfigSyncItem = (typeof CONFIG_SYNC_ITEMS)[number];
 
@@ -112,7 +112,9 @@ const ITEM_LABEL: Record<ConfigSyncItem, () => string> = {
   claude_settings: m.shared_config_item_claude_settings,
   codex: m.shared_config_item_codex,
   engines: m.shared_config_item_engines,
+  api_keys: m.shared_config_item_api_keys,
   hangar_prefs: m.shared_config_item_hangar_prefs,
+  hangar_settings: m.shared_config_item_hangar_settings,
   claude_accounts: m.shared_config_item_claude_accounts,
   hangar_appearance: m.shared_config_item_hangar_appearance,
 };
@@ -141,6 +143,7 @@ const WARNING: Record<string, (p: P) => string> = {
   config_sync_item_missing: () => m.config_sync_item_missing(),
   config_sync_unsupported_value: (p) => m.config_sync_unsupported_value({ key: p.key ?? '' }),
   config_sync_link_replaced: (p) => m.config_sync_link_replaced({ entry: p.entry ?? '', target: p.target ?? '' }),
+  config_sync_link_copied: (p) => m.config_sync_link_copied({ entry: p.entry ?? '', target: p.target ?? '', error: p.error ?? '' }),
   config_sync_account_needs_login: (p) => m.config_sync_account_needs_login({ account: p.account ?? '' }),
   config_sync_account_not_hangar: (p) => m.config_sync_account_not_hangar({ account: p.account ?? '' }),
   config_sync_account_failed: (p) => m.config_sync_account_failed({ account: p.account ?? '', error: p.error ?? '' }),

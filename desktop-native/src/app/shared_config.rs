@@ -8,8 +8,24 @@ use gpui_kit::component::progress::Progress;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-const ITEMS: [&str; 13] = ["claude_instructions", "claude_skills", "claude_agents", "claude_hooks", "claude_plugins",
-    "claude_mcp", "claude_env", "claude_settings", "codex", "engines", "hangar_prefs", "claude_accounts", "hangar_appearance"];
+const ITEMS: [&str; 15] = ["claude_instructions", "claude_skills", "claude_agents", "claude_hooks", "claude_plugins",
+    "claude_mcp", "claude_env", "claude_settings", "codex", "engines", "api_keys", "hangar_prefs", "hangar_settings", "claude_accounts",
+    "hangar_appearance"];
+
+/// Hangar anterior a estes recusa o pedido inteiro pelo nome que não conhece: a ele o pedido vai sem eles.
+const NEWER_ITEMS: [&str; 2] = ["api_keys", "hangar_settings"];
+
+fn rejects_newer(error: &Failure, older: &str) -> bool { error.code.as_deref() == Some("config_sync_unknown_item") && !older.is_empty() }
+
+/// Os itens que a máquina antiga não recebeu aparecem no relatório dela como falha, com o motivo.
+fn with_missing(mut report: Report, items: &[&str]) -> Report {
+    for item in items.iter().filter(|item| NEWER_ITEMS.contains(item)) {
+        let params = HashMap::from([("file".to_owned(), json!(item_label(item)))]);
+        report.items.insert((*item).to_owned(), ItemResult { status: "failed".into(), changed: Vec::new(),
+            warnings: vec![Warning { code: "config_sync_hangar_outdated".into(), params }] });
+    }
+    report
+}
 
 fn item_label(item: &str) -> String { tr_shared(&format!("shared_config_item_{item}"), &[]) }
 
@@ -123,6 +139,7 @@ fn warning_text(w: &Warning) -> String {
         ("config_sync_hook_replaced", &["event", "command"]), ("config_sync_invalid_entry", &["entry"]),
         ("config_sync_pref_rejected", &["key", "error"]), ("config_sync_after_failed", &["step", "error"]),
         ("config_sync_item_missing", &[]), ("config_sync_unsupported_value", &["key"]), ("config_sync_link_replaced", &["entry", "target"]),
+        ("config_sync_link_copied", &["entry", "target", "error"]),
         ("config_sync_account_needs_login", &["account"]), ("config_sync_account_not_hangar", &["account"]),
         ("config_sync_account_failed", &["account", "error"]),
     ];
@@ -411,12 +428,21 @@ impl Hangar {
         self.shared.reports.clear();
         self.shared.progress = std::iter::once(Machine { id: origin.id.clone(), label: origin.label.clone(), origin: true, step: Step::at(Stage::Packing) })
             .chain(targets.iter().map(|t| Machine { id: t.id.clone(), label: t.label.clone(), origin: false, step: Step::at(Stage::Waiting) })).collect();
-        let items = ITEMS.iter().filter(|i| self.shared.items.contains(i)).copied().collect::<Vec<_>>().join(",");
-        let keys = (!self.shared.picked.is_empty()).then(|| serde_json::to_string(&self.shared.picked).unwrap_or_default());
+        let chosen: Vec<&'static str> = ITEMS.iter().filter(|i| self.shared.items.contains(i)).copied().collect();
+        let request = |newer: bool| {
+            let sent = |item: &str| newer || !NEWER_ITEMS.contains(&item);
+            let picked: HashMap<_, _> = self.shared.picked.iter().filter(|(item, _)| sent(item)).collect();
+            (chosen.iter().filter(|item| sent(item)).copied().collect::<Vec<_>>().join(","),
+                (!picked.is_empty()).then(|| serde_json::to_string(&picked).unwrap_or_default()))
+        };
+        let ((items, keys), (older, older_keys)) = (request(true), request(false));
         let out = self.shared_out();
         self.runtime.spawn(async move {
             let bundle = match Api::new(&origin.address, &origin.token) {
-                Ok(api) => api.config_sync_bundle(&items, keys.as_deref()).await,
+                Ok(api) => match api.config_sync_bundle(&items, keys.as_deref()).await {
+                    Err(error) if rejects_newer(&error, &older) => api.config_sync_bundle(&older, older_keys.as_deref()).await,
+                    result => result,
+                },
                 Err(error) => Err(error),
             };
             let bundle = match bundle {
@@ -429,7 +455,12 @@ impl Hangar {
             for target in targets {
                 out.send(SharedConfigReply::Step(run, target.id.clone(), StepEvent::Stage(Stage::Uploading))).await;
                 let result = match Api::new(&target.address, &target.token) {
-                    Ok(api) => parse(api.config_sync_apply(&items, bundle.clone(), out.steps(run, target.id.clone())).await),
+                    Ok(api) => match parse(api.config_sync_apply(&items, bundle.clone(), out.steps(run, target.id.clone())).await) {
+                        Err(error) if rejects_newer(&error, &older) =>
+                            parse(api.config_sync_apply(&older, bundle.clone(), out.steps(run, target.id.clone())).await)
+                                .map(|report| with_missing(report, &chosen)),
+                        result => result,
+                    },
                     Err(error) => Err(error),
                 };
                 out.send(SharedConfigReply::Applied(run, target.id, result)).await;
