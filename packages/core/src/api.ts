@@ -3516,7 +3516,7 @@ function _catalogo<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
       // Se um set* invalidou a sessão enquanto este GET voava, o dado é PRÉ-troca: não cacheia.
       if ((_catEpoca.get(sessao) ?? 0) === epoca) {
         _catCache.set(key, { at: Date.now(), data });
-        if (_catCache.size > 100) {   // mesmo sweep do _tailCache: o TTL é lógico, a Map não pode só crescer
+        if (_catCache.size > 100) {   // o TTL é lógico, a Map não pode só crescer
           for (const [k, v] of _catCache) if (Date.now() - v.at >= _CAT_TTL) _catCache.delete(k);
         }
       }
