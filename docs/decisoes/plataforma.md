@@ -1096,6 +1096,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
   locais. A falta de um índice completo e compatível mantém a busca por texto.
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
+- **Sem chave, a volta do índice por significado não abre projeto nenhum.** A chave é conferida uma vez, antes de montar os
+  lotes: montá-los relê as notas com as travas tomadas. [Medição](#volta-do-índice-sem-chave-26122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
   configuração e confirma exclusões. O agente fica preso à vida e ao projeto da própria sessão;
   o dono, pela página Memória (`POST /api/memory/place`), lê e edita as notas de qualquer projeto
@@ -1959,6 +1961,40 @@ O teto de 128 KB por texto deixa arquivo de código comum chegar inteiro. No dif
 linhas vale só para o pedaço enviado, e o aviso aparece no fim. A queda (`SIGTRAP` em `ExpoModulesJSI`, 12h54) é
 compatível com a entrega desse corpo ao JavaScript, mas os endereços não foram traduzidos: a ligação é inferência. O
 tempo depois do corte não foi medido; o servidor ainda lê as linhas grandes do disco.
+
+## Volta do índice sem chave (26/12/2026)
+
+Com o servidor parado, o laço do índice por significado gastava perto de 0,5 s de CPU por volta sem nada ter mudado: 8 voltas
+em 150 s, porque os avisos de mudança também o acordam, além da espera de 30 s. Cada projeto tomava o `access.lock` e o
+`store.lock`. A mudança de 25/12 reduziu o que acorda o laço, não o custo da volta.
+
+A causa era a falta de chave. A escolha "texto e significado" estava ligada numa máquina sem chave OpenRouter vinculada (a
+tela recusa ligar sem ela, mas a escolha também vale quando chega de outra máquina do dono). Dos 56 projetos, 6 estavam vazios
+e os outros 50 seguiam pendentes, com 3.667 trechos por indexar e nenhum vetor. A cada volta `semantic::plan` remontava o
+próximo lote de cada um, cerca de 920 trechos de 530 notas relidos do disco, e só depois o laço via que não havia chave.
+
+Agora a chave é conferida uma vez no começo da volta e, sem ela, nenhum projeto é aberto. O vínculo no cadastro de chaves acorda
+o laço na hora; a entrada do cofre vale na volta seguinte, em até 30 s. O cofre que não responde em 1 s conta como sem chave
+naquela volta, como já contava, e é tentado de novo na próxima.
+
+Um carimbo do disco por projeto, para pular o que não mudou, foi escrito e retirado. Só o projeto completo era pulado, e aqui
+não havia nenhum com nota: a mediana sem chave ficou igual (320 e 322 ms, na mesma cópia da tabela abaixo). Com o índice
+completo ele baixava uma volta já curta, pouco para cerca de 100 linhas e uma revisão periódica.
+
+Na cópia da memória, sem o `git.pending` que outra correção trata, em 20 voltas de 30 s e 7 rodadas:
+
+| Caso | Mediana por volta, antes | Depois | CPU das 20 voltas, antes | Depois |
+|---|---|---|---|---|
+| Sem chave (o do servidor) | 331 ms | 0,3 ms | 6.480 ms | 10 ms |
+| Índice completo, com chave | 46 ms | 47 ms | 940 ms | 950 ms |
+
+O índice resultante (total e impressão digital por projeto) foi o mesmo nos dois códigos.
+
+Limite: sem chave, o índice que já esteve completo não é publicado de novo depois de uma exclusão, e o Sonho procura as notas
+parecidas só pelo texto. A gravação interrompida de um projeto espera o próximo acesso a ele, e não mais a volta de 30 s; o aviso de
+nota ilegível, também. Com a chave antiga no cofre, o aviso de mudança que cai numa volta em que o cofre demora mais de 1 s se
+perde, e o projeto em espera depois de falha segue a espera dele. A busca
+por texto não depende do laço.
 
 ## Lote vazio da memória não acorda o índice (25/12/2026)
 
