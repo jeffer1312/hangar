@@ -69,7 +69,8 @@ export function createEventSource(
   // silêncio (ping do backend é 10s) = fecha e avisa os handlers de error do consumidor.
   let es: EventSource;
   try {
-    es = new EventSource(url, { headers: opts.headers, pollingInterval: 3_000 });
+    // O padrão da lib atrasa toda conexão. Zero ainda abre depois deste tick, com os ouvintes já registrados.
+    es = new EventSource(url, { headers: opts.headers, pollingInterval: 3_000, timeoutBeforeConnection: 0 });
   } catch (e) {
     falhou('abertura');
     throw e;
