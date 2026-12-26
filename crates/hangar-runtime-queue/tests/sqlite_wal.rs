@@ -2,7 +2,7 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use hangar_runtime_queue::{
-    Action, ClockSample, QueueActor, RequestId, State, Status, Store, acquire_lease, discard,
+    Action, ClockSample, QueueActor, State, Status, Store, acquire_lease, discard,
     has_pending_rows, list_runtime_states, load_state, state_exists, state_generation,
     state_revision, try_state_exists, waiting_in, wal_db_path, wal_diagnostics, wal_stats,
 };
@@ -474,7 +474,7 @@ fn failed_coalesced_commit_fences_and_heals_on_next_operation() {
 }
 
 #[test]
-fn late_rpc_resolution_persists_confirmed_row_in_cold_sqlite_read() {
+fn late_accepted_finish_persists_confirmed_row_in_cold_sqlite_read() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = dir.path().join("runtime");
     let proj = dir.path().join("projection");
@@ -536,11 +536,9 @@ fn late_rpc_resolution_persists_confirmed_row_in_cold_sqlite_read() {
                 1,
                 "late:btw",
                 clock(5.0),
-                Action::LateRpcResolution {
+                Action::Finish {
                     id: "op-btw".into(),
-                    wire_id: "w-btw".into(),
-                    request_id: RequestId::String("req-btw-1".into()),
-                    generation: 1,
+                    status: Status::Accepted,
                     result: json!({"ok": true}),
                 },
             )

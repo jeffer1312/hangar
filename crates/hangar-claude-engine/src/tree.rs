@@ -4,7 +4,6 @@ use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Control {
-    pub kind: String,
     pub plugin: String,
     pub handle: i64,
 }
@@ -58,8 +57,7 @@ fn controls(tree: &Value, plugin: Option<&str>, key: &str, kinds: &[&str]) -> Ve
         if is_hidden(node) { continue; }
         if is_control(node, plugin, key, kinds)
             && let (Some(plugin), Some(handle)) = (node["press"]["plugin"].as_str(), node["press"]["handle"].as_i64()) {
-            let kind = object.get("type").and_then(Value::as_str).unwrap_or("");
-            found.push(Control { kind: kind.to_owned(), plugin: plugin.to_owned(), handle });
+            found.push(Control { plugin: plugin.to_owned(), handle });
         }
         if let Some(children) = object.get("children").and_then(Value::as_array) {
             stack.extend(children.iter().rev());

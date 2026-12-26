@@ -1027,7 +1027,7 @@ impl Engine {
 
     fn send(&mut self,operation_id:String,request:ClientRequest,continuation:Option<Value>,effects:&mut Vec<Effect>) {
         let (method,params) = request.into_parts();
-        self.rpc(operation_id,method,params,continuation,effects);
+        self.rpc(operation_id,&method,params,continuation,effects);
     }
 
     fn rpc(&mut self,operation_id:String,method:&str,params:Value,continuation:Option<Value>,effects:&mut Vec<Effect>) {

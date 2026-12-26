@@ -107,7 +107,6 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
     useStore.setState(p as FilesState);
   }
 
-  // invalida subárvore (mesma lógica do frontend)
   function _invalidarSubarvore(path: string) {
     const s = getS();
     for (const p of [...s.porPasta.keys(), ...s.cortePorPasta.keys()]) {

@@ -1,6 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{PoisonError, RwLock};
 
 use hangar_core::pycompat::pyjson;
 use serde::{Deserialize, Serialize};
@@ -238,15 +239,6 @@ impl Store {
         self.save_locked(&record)
     }
 
-    pub fn capture_snapshot(
-        &self,
-        record: &TransferRecord,
-        source_path: &Path,
-        selected_uuids: Vec<String>,
-    ) -> Result<TransferRecord> {
-        self.capture_snapshot_with_provider(record, source_path, "claude", selected_uuids)
-    }
-
     /// Captura o snapshot privado da origem informando o provedor de origem.
     ///
     /// # Errors
@@ -451,14 +443,6 @@ impl Store {
         Ok(records)
     }
 
-    pub fn list_incomplete(&self) -> Result<Vec<TransferRecord>> {
-        let scan = self.scan_incomplete()?;
-        if !scan.invalid_ids.is_empty() {
-            return Err(invalid());
-        }
-        Ok(scan.records)
-    }
-
     /// A recuperação recebe os registros válidos e a identidade de cada arquivo recusado.
     pub fn scan_incomplete(&self) -> Result<IncompleteScan> {
         let entries = match std::fs::read_dir(&self.base) {
@@ -531,7 +515,10 @@ impl Store {
             .join(format!("{kind}-{}.json", digest(key.as_bytes())))
     }
     fn index_ids(&self, kind: &str, key: &str) -> Result<Vec<String>> {
-        let raw = match hangar_core::fs::read_replaced(&self.index_path(kind, key)) {
+        let path = self.index_path(kind, key);
+        // O índice por nome também é trocado ao renomear a sessão, fora da trava daqui.
+        let read = if kind == "session" { hangar_core::fs::read_replaced(&path) } else { read_index(&path) };
+        let raw = match read {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
@@ -543,6 +530,7 @@ impl Store {
         let mut ids = self.index_ids(kind, key)?;
         if !ids.iter().any(|v| v == id) {
             ids.push(id.to_owned());
+            let _swap = (kind != "session").then(|| INDEX_SWAP.write().unwrap_or_else(PoisonError::into_inner));
             write_json(&self.index_path(kind, key), &json!(ids))?;
         }
         Ok(())
@@ -728,25 +716,6 @@ pub fn canonical_id(value: &str) -> Result<String> {
         &h[20..]
     ))
 }
-pub fn map_permission(meta: &Value) -> Result<(&'static str, &'static str)> {
-    let plan = meta["permission_mode"] == "plan";
-    let mode = &meta[if plan {
-        "previous_non_plan"
-    } else {
-        "permission_mode"
-    }];
-    let permission = match mode.as_str() {
-        Some("bypassPermissions") => "Full Access",
-        Some("manual" | "default") => "Ask for approval",
-        Some("acceptEdits") => "Approve for me",
-        _ => {
-            return Err(TransferError::new(
-                "session_transfer_invalid_permission_mode",
-            ));
-        }
-    };
-    Ok((permission, if plan { "plan" } else { "default" }))
-}
 fn invalid() -> TransferError {
     TransferError::new("session_transfer_invalid_record")
 }
@@ -797,6 +766,23 @@ fn private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 static WRITES: AtomicU64 = AtomicU64::new(0);
+static INDEX_SWAP: RwLock<()> = RwLock::new(());
+
+/// Lê um índice que só o `Store` troca, nunca o `session`. A trava afasta a leitura do meio da troca, então a
+/// ausência vale na hora: o `read_replaced` esperaria por ela no Windows, e o Arquivo consulta um por conversa.
+///
+/// # Errors
+/// Devolve o erro de leitura, inclusive `NotFound`.
+pub fn read_index(path: &Path) -> std::io::Result<Vec<u8>> {
+    let read = {
+        let _still = INDEX_SWAP.read().unwrap_or_else(PoisonError::into_inner);
+        std::fs::read(path)
+    };
+    match read {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => hangar_core::fs::read_replaced(path),
+        outcome => outcome,
+    }
+}
 
 fn write_bytes(path: &Path, raw: &[u8]) -> Result<()> {
     private_dir(path.parent().ok_or_else(invalid)?)?;
@@ -941,6 +927,31 @@ mod tests {
         let taken = Store::generation();
         assert_eq!(store.take_inline_pending(second).unwrap().as_deref(), Some("envelope"));
         assert!(Store::generation() > taken, "tirar o envelope também é gravação");
+    }
+
+    #[test]
+    fn index_reader_waits_for_the_swap_in_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("transfers"));
+        let id = "66666666-6666-4666-8666-666666666666";
+        store.append_index("native", "conversa", id).unwrap();
+        let path = store.index_path("native", "conversa");
+        let aside = path.with_extension("aside");
+        let (started, reading) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let swap = INDEX_SWAP.write().unwrap_or_else(PoisonError::into_inner);
+            std::fs::rename(&path, &aside).unwrap();
+            let reader = scope.spawn(|| {
+                started.send(()).unwrap();
+                store.index_ids("native", "conversa").unwrap()
+            });
+            reading.recv().unwrap();
+            // Dá a vez ao leitor: sem a trava, ele acharia o índice ausente aqui.
+            for _ in 0..10_000 { std::thread::yield_now(); }
+            std::fs::rename(&aside, &path).unwrap();
+            drop(swap);
+            assert_eq!(reader.join().unwrap(), [id]);
+        });
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use hangar_runtime_queue::{
-    Action, ClockSample, MAX_FRAME, ReceiptIndex, RequestId, State, Status, Store, discard,
+    Action, ClockSample, MAX_FRAME, ReceiptIndex, State, Status, Store, discard,
     load_state, state_exists, wal_db_path,
 };
 use serde_json::json;
@@ -485,19 +485,6 @@ fn unknown_reply_cannot_downgrade_final() {
     store.exec(1,"late",clock(),Action::Finish { id:"op".into(),status:Status::Unknown,result:json!(null) }).unwrap();
     assert!(store.state().operations["op"].status == Status::Accepted);
     assert_eq!(store.state().operations["op"].result,json!({"ok":true}));
-}
-
-#[test]
-fn late_reply_matches_generation_and_type() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("state"),dir.path(),State::new("key",1,"session",vec![])).unwrap();
-    store.exec(1,"prepare",clock(),Action::Prepare { id:"op".into(),payload:json!({"request_id":1}),entry_id:None }).unwrap();
-    store.exec(1,"begin",clock(),Action::BeginDispatch { id:"op".into(),wire_id:"wire:1".into(),staged:false }).unwrap();
-    for (generation,request_id) in [(2,RequestId::Integer(1)),(1,RequestId::String("1".into()))] {
-        assert!(store.exec(1,"late",clock(),Action::LateRpcResolution { id:"op".into(),wire_id:"wire:1".into(),
-            request_id,generation,result:json!({"ok":true}) }).is_err());
-    }
-    assert!(store.state().operations["op"].status == Status::Dispatching);
 }
 
 #[test]

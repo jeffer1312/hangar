@@ -115,7 +115,7 @@ impl Service {
         let account=&self.accounts.env.codex_default;let work=status::root(&self.accounts.env.home,account).map_err(|e|e.message)?;
         let record=match files::object(&work.join("estado.json")){Ok(value)=>ValueGuard(value),Err(_)=>return Ok(true)};
         let now=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs_f64();
-        super::reconcile::needed(false,&record,now,||super::pipeline_fingerprint::compute(&self.accounts.env,&self.config,account,&self.repo,None,None,false)).map_err(|e|e.message)
+        super::reconcile::needed(&record,now,||super::pipeline_fingerprint::compute(&self.accounts.env,&self.config,account,&self.repo,None,None,false)).map_err(|e|e.message)
     }
     async fn round_owned(&self,force:bool,cancel:watch::Receiver<bool>)->Result<(),super::phase::Error>{
         use super::phase::Error;
@@ -132,7 +132,7 @@ impl Service {
         status::read(&self.accounts.env.home,&self.accounts.env.codex_default,Some(&ValueGuard(self.state.snapshot())),now).map_err(|e|e.message)
     }
     pub async fn repair_account(self:&Arc<Self>,account:Account,adopt:bool)->Result<Option<bool>,String>{
-        let actions=NativeActions::new(self.accounts.env.clone(),account.home.clone(),self.repo.clone());
+        let actions=NativeActions::new(self.accounts.env.clone(),account.home.clone());
         self.repair_with(account,adopt,actions).await
     }
     pub async fn repair_with<A:Actions+Send+'static>(self:&Arc<Self>,account:Account,adopt:bool,mut actions:A)->Result<Option<bool>,String>{

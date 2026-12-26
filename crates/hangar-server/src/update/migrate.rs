@@ -64,12 +64,14 @@ pub trait Service: Sync {
     /// Quem para de fato grava antes a marca de intenção com `why`, e a desfaz se a parada falhar.
     fn stop(&self, why: RestartIntent) -> Result<(), String>;
     fn start(&self) -> Result<(), String>;
-    /// Liga ou desliga o serviço do front (`vite preview`); sem ele, não faz nada.
-    fn front(&self, on: bool) -> Result<(), String>;
+    /// Tira o serviço legado do front (`vite preview`); sem ele, não faz nada.
+    fn retire_front(&self) -> Result<(), String>;
+    /// Devolve o que o `retire_front` guardou; sem cópia guardada, não faz nada.
+    fn restore_front(&self) -> Result<(), String>;
 }
 
 pub enum Fetched {
-    Version { dir: PathBuf, manifest: Manifest, notes: Vec<String> },
+    Version { dir: PathBuf, manifest: Manifest },
     /// O índice não tem pacote para este sistema: a máquina fica no motor `git`.
     NoPlatform(String),
 }
@@ -115,7 +117,7 @@ pub enum Done {
     Data { name: String, copied: bool, linked: bool },
     Launcher { existed: bool },
     Current,
-    /// O serviço do front (`hangar-frontend`) desligado, quando existia; a volta o religa.
+    /// O serviço do front (`hangar-frontend`) tirado, quando existia; a volta só o devolve ao checkout que ainda tem a tela.
     Front,
     /// Arquivo gerado reescrito (unit, `.vbs`, `.cmd`, apontadores); `original` em base64, `None` = não existia.
     File { path: PathBuf, original: Option<String> },
@@ -509,11 +511,9 @@ fn apply(m: &Machine<'_>, record: &mut Record, target: &Path, service: &Path) ->
         unit_with_launcher(&String::from_utf8_lossy(&old), &launcher, &m.hangar())?.into_bytes()
     };
     rewrite(m, record, service, &new)?;
-    // A tela pelo `vite preview` na porta do front: na máquina migrada quem atende essa porta é o
-    // próprio servidor (`routes::front_address`), com a tela da versão (ou do `frontend/dist` do
-    // checkout, no modo desenvolvedor). Sem o serviço, nada a fazer.
+    // Quem atende a porta do front é o próprio servidor (`routes::front_address`).
     push(m, record, Done::Front)?;
-    m.service.front(false)?;
+    m.service.retire_front()?;
     // Hooks que apontam para o checkout: o Kimi só acrescenta e o Codex não troca hook de outro checkout.
     let needle = m.hooks_needle(&m.checkout);
     // Arquivo que não se lê fica como está, com nota: o hook velho dele segue apontando para o checkout.
@@ -678,7 +678,11 @@ fn revert(m: &Machine<'_>, done: &[Done]) -> Vec<String> {
                 }
             },
             Done::Current => if let Err(e) = super::remove_link(&current) { fail(format!("{} não saiu: {e}", current.display())); },
-            Done::Front => if let Err(e) = m.service.front(true) { fail(format!("o serviço do front não voltou: {e}")); },
+            // Checkout anterior à retirada da tela: o servidor dele não atende a porta do front. A falha aqui não segura a volta
+            // do servidor, que é o que a pessoa pediu.
+            Done::Front => if m.checkout.join("frontend").join("vite.config.ts").is_file() && let Err(e) = m.service.restore_front() {
+                tracing::warn!(code = "front_service_not_restored", "o serviço do front não voltou: {e}");
+            },
             Done::File { path, original } => {
                 let result = match original.as_deref().map(|o| base64::engine::general_purpose::STANDARD.decode(o)) {
                     Some(Ok(bytes)) => crate::runtime::queue::atomic_write(path, &bytes).map_err(|e| e.to_string()),
@@ -825,16 +829,16 @@ pub async fn migrate<H: HealthProbe>(m: &Machine<'_>, health: &H, dry_run: bool)
     if dry_run { return Ok(Outcome::DryRun(plan(m, mode, why.as_deref(), channel, &service))); }
     refuse_inside_service(m)?;
     let _lock = lock(m)?;
-    let (target, manifest, notes) = match mode {
+    let (target, manifest) = match mode {
         Mode::Package => match m.fetcher.fetch(&m.layout(), channel).await? {
-            Fetched::Version { dir, manifest, notes } => (dir, Some(manifest), notes),
+            Fetched::Version { dir, manifest } => (dir, Some(manifest)),
             Fetched::NoPlatform(reason) => return not_migrated(reason),
         },
-        _ => (m.checkout.clone(), None, Vec::new()),
+        _ => (m.checkout.clone(), None),
     };
     let before = match health.read().await { Reading::Rust { pid, .. } => pid, _ => None };
     let mut record = Record { mode, date: String::new(), checkout: m.checkout.clone(), version: manifest.as_ref().map(|x| x.version.clone()),
-        reason: why, notes, done: Vec::new() };
+        reason: why, notes: Vec::new(), done: Vec::new() };
     // O registro nasce antes de parar: morte daqui em diante sempre deixa o que desfazer.
     save(&m.partial(), &record)?;
     if let Err(e) = m.service.stop(intent("migrate")) {
@@ -930,45 +934,72 @@ impl Service for SystemService {
         self.run("systemctl --user daemon-reload && systemctl --user start hangar-backend.service")
     }
 
-    fn front(&self, on: bool) -> Result<(), String> { self.run(&front_command(self.windows, on, &self.checkout)) }
+    fn retire_front(&self) -> Result<(), String> { self.run(&retire_front_command(self.windows, &self.checkout)) }
+    fn restore_front(&self) -> Result<(), String> { self.run(&restore_front_command(self.windows)) }
 }
 
-/// Tira ou devolve o serviço do front (`vite preview`), quando existe. Na máquina migrada a porta
-/// dele é do servidor (`routes::front_address`). Tirar, e não só desligar: o reinício do Atualizar
-/// sobe a unit que existe (`restart.rs`) e recusa a tarefa desabilitada (`windows-tasks.ps1`). O
-/// original fica em `~/.hangar`, e é de lá que o `--undo` o devolve. `checkout`: de onde o vite roda.
-pub fn front_command(windows: bool, on: bool, checkout: &Path) -> String {
+/// O `vite` servia a porta do front nesta máquina: há o serviço antigo no disco ou a cópia que o `retire_front`
+/// guardou. A máquina migrada fica de fora: nela a porta já era a do `.env`.
+pub(crate) fn vite_served_front(home: &Path) -> bool {
+    let mut files = if cfg!(windows) { vec![home.join("AppData/Local/hangar/hangar-frontend.vbs"), home.join(".hangar/hangar-frontend.task.xml")] }
+        else { vec![home.join(".config/systemd/user/hangar-frontend.service"), home.join(".hangar/hangar-frontend.service.pre-pacote")] };
+    if cfg!(unix) && let Some(config) = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty()) {
+        files.push(PathBuf::from(config).join("systemd/user/hangar-frontend.service"));
+    }
+    std::fs::symlink_metadata(crate::install_root::current(home)).is_err() && files.iter().any(|file| file.is_file())
+}
+
+/// A unit do front e a cópia dela, para o `sh`.
+const FRONT_UNIT: &str = "\"${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/hangar-frontend.service\"";
+const FRONT_UNIT_ASIDE: &str = "\"$HOME/.hangar/hangar-frontend.service.pre-pacote\"";
+/// A cópia da tarefa do front, para o PowerShell.
+const FRONT_TASK_ASIDE: &str = "(Join-Path $env:USERPROFILE '.hangar\\hangar-frontend.task.xml')";
+
+/// Tira o serviço legado do front (`vite preview`), quando existe: a porta dele é do servidor
+/// (`routes::front_address`). O original fica guardado em `~/.hangar`. `checkout`: de onde o vite roda.
+pub fn retire_front_command(windows: bool, checkout: &Path) -> String {
     if windows {
-        let bak = "(Join-Path $env:USERPROFILE '.hangar\\hangar-frontend.task.xml')";
         let helper = ps_quote(&checkout.join("scripts").join("windows-tasks.ps1"));
-        let action = if on {
-            format!("if (Test-Path -LiteralPath {bak}) {{ Register-ScheduledTask -TaskName hangar-frontend -Xml (Get-Content -Raw -LiteralPath {bak}) -Force | Out-Null; \
-                Remove-Item -LiteralPath {bak}; Start-ScheduledTask -TaskName hangar-frontend }}")
-        } else {
-            format!("if (Get-ScheduledTask -TaskName hangar-frontend -ErrorAction SilentlyContinue) {{ \
-                Export-ScheduledTask -TaskName hangar-frontend | Set-Content -Encoding Unicode -LiteralPath {bak}; \
-                Stop-ScheduledTask -TaskName hangar-frontend; . '{helper}'; Stop-HangarFrontend '{}'; \
-                Unregister-ScheduledTask -TaskName hangar-frontend -Confirm:$false }}", ps_quote(checkout))
-        };
-        // `Stop`: falha em qualquer comando sai com erro, não só no último.
-        return format!("powershell -NoProfile -ExecutionPolicy Bypass -Command \"{}\"",
-            super::restart::guarded_ps(&format!("$ErrorActionPreference = 'Stop'; {action}")));
+        // `Stop`: falha em qualquer comando sai com erro, não só no último. O vite sai antes da tarefa: sem o
+        // pai dela, o processo não se identifica mais.
+        return format!("powershell -NoProfile -ExecutionPolicy Bypass -Command \"{}\"", super::restart::guarded_ps(&format!(
+            "$ErrorActionPreference = 'Stop'; if (Get-ScheduledTask -TaskName hangar-frontend -ErrorAction SilentlyContinue) {{ \
+                Export-ScheduledTask -TaskName hangar-frontend | Set-Content -Encoding Unicode -LiteralPath {FRONT_TASK_ASIDE}; \
+                . '{helper}'; Stop-HangarFrontend '{}'; Stop-ScheduledTask -TaskName hangar-frontend; \
+                Unregister-ScheduledTask -TaskName hangar-frontend -Confirm:$false }}", ps_quote(checkout))));
     }
-    let unit = "\"${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/hangar-frontend.service\"";
-    let bak = "\"$HOME/.hangar/hangar-frontend.service.pre-pacote\"";
-    if on {
-        format!("if [ -f {bak} ]; then mv {bak} {unit} && systemctl --user daemon-reload && systemctl --user enable --now hangar-frontend.service; fi")
-    } else {
-        format!("if [ -f {unit} ]; then systemctl --user disable --now hangar-frontend.service && mkdir -p \"$HOME/.hangar\" \
-            && mv {unit} {bak} && systemctl --user daemon-reload; fi")
-    }
+    format!("if [ -f {FRONT_UNIT} ]; then systemctl --user disable --now hangar-frontend.service && mkdir -p \"$HOME/.hangar\" \
+        && mv {FRONT_UNIT} {FRONT_UNIT_ASIDE} && systemctl --user daemon-reload; fi")
 }
 
-/// O primeiro pacote, da release, e a tela web da chave dele quando ela está ligada.
+/// Desfaz o [`retire_front_command`] com a cópia guardada, quando ela existe.
+pub fn restore_front_command(windows: bool) -> String {
+    if windows {
+        return format!("powershell -NoProfile -ExecutionPolicy Bypass -Command \"{}\"", super::restart::guarded_ps(&format!(
+            "$ErrorActionPreference = 'Stop'; if (Test-Path -LiteralPath {FRONT_TASK_ASIDE}) {{ \
+                Register-ScheduledTask -TaskName hangar-frontend -Xml (Get-Content -Raw -LiteralPath {FRONT_TASK_ASIDE}) -Force | Out-Null; \
+                Remove-Item -LiteralPath {FRONT_TASK_ASIDE}; Start-ScheduledTask -TaskName hangar-frontend }}")));
+    }
+    format!("if [ -f {FRONT_UNIT_ASIDE} ]; then mv {FRONT_UNIT_ASIDE} {FRONT_UNIT} && systemctl --user daemon-reload \
+        && systemctl --user enable --now hangar-frontend.service; fi")
+}
+
+/// Depois que o servidor fica pronto, em segundo plano: a unit ou tarefa que ainda existir não serve mais
+/// nada, e no Windows seguraria a porta. A espera cobre a prova do Atualizar e do `deploy.sh` antigos: o segundo exige a unit de pé, e uma volta de versão
+/// precisa dela.
+pub fn retire_front(home: PathBuf) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(600));
+        let Some(root) = crate::install_root::root(&home) else { return };
+        let run = super::ShellRunner { timeout: Duration::from_secs(120) }.run(&retire_front_command(cfg!(windows), &root), &home);
+        if run.code != Some(0) { tracing::warn!("o serviço do front (vite) não saiu e segue na porta dele: {}", run.output.trim()); }
+    });
+}
+
+/// O primeiro pacote, da release.
 pub struct ReleaseFetcher {
     pub client: reqwest::Client,
     pub platform: String,
-    pub home: PathBuf,
     pub deadline: Duration,
     /// Onde moram as releases ([`super::RELEASE_BASE`]; o teste troca).
     pub base_url: String,
@@ -987,18 +1018,7 @@ impl Fetcher for ReleaseFetcher {
             let dir = super::prepare(&self.client, &release, &entry, layout, self.deadline).await.map_err(|e| e.to_string())?;
             let manifest = Manifest::parse(&std::fs::read(dir.join(hangar_package::MANIFEST_FILE)).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-            let mut notes = Vec::new();
-            // Escolha ilegível: a tela fica desligada (o padrão), e a leitura que falhou fica na nota.
-            let web_ui = crate::ui::enabled(&self.home).unwrap_or_else(|e| {
-                tracing::warn!(code = "update_web_ui_unreadable", "migrate: escolha da tela web ilegível, fica desligada: {e}");
-                notes.push(format!("a escolha da tela web (~/.hangar/web-ui.json) está ilegível ({e}); a tela fica desligada"));
-                false
-            });
-            if let Some(key) = manifest.dist_key.as_deref() && web_ui
-                && let Err(e) = crate::ui::fetch(key, &layout.hangar.join("ui")).await {
-                notes.push(format!("a tela web não foi baixada: {e}"));
-            }
-            Ok(Fetched::Version { dir, manifest, notes })
+            Ok(Fetched::Version { dir, manifest })
         })
     }
 }
@@ -1143,7 +1163,7 @@ pub fn run(args: &[String]) -> Result<Vec<String>, (u8, String)> {
     let port = probe.env_port("CP_PORT").map_err(|e| (1, e))?.unwrap_or(8765);
     let service = SystemService { runner, windows, checkout, port, home: home.clone() };
     let client = crate::http_client().build().map_err(|e| (1, format!("cliente http: {e}")))?;
-    let fetcher = ReleaseFetcher { client, platform: super::platform(), home: home.clone(), deadline: probe.settings.download_deadline,
+    let fetcher = ReleaseFetcher { client, platform: super::platform(), deadline: probe.settings.download_deadline,
         base_url: super::RELEASE_BASE.to_owned() };
     let machine = Machine { service: &service, fetcher: &fetcher, ..probe };
     let health = super::HttpHealth::new(&format!("http://127.0.0.1:{port}"));
@@ -1169,7 +1189,8 @@ struct Unused;
 impl Service for Unused {
     fn stop(&self, _why: RestartIntent) -> Result<(), String> { Err("sem serviço".into()) }
     fn start(&self) -> Result<(), String> { Err("sem serviço".into()) }
-    fn front(&self, _on: bool) -> Result<(), String> { Err("sem serviço".into()) }
+    fn retire_front(&self) -> Result<(), String> { Err("sem serviço".into()) }
+    fn restore_front(&self) -> Result<(), String> { Err("sem serviço".into()) }
 }
 
 impl Fetcher for Unused {

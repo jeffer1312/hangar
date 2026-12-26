@@ -344,7 +344,7 @@ fn or061_promotion_moves_one_record() {
     let ctx = context::resolve(d.path(), &pair, "planner", "missing-mux").unwrap();
     let content = "<!-- hangar-orq-prefix: planner -->\n\n# Contrato\n";
     let mtime = write(&ctx.path, content, Some(0.)).unwrap();
-    context::promote(d.path(), &pair, "planner", "g", Some(mtime), "missing-mux").unwrap();
+    context::promote_classified(d.path(), &pair, "planner", "g", Some(mtime), "missing-mux").unwrap();
     assert_eq!(
         fs::read_to_string(pair.join("regras-g.md")).unwrap(),
         content

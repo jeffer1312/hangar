@@ -1,4 +1,3 @@
-use hangar_codex::proto::RequestId;
 use hangar_core::{clock::ClockSample, ids::sha256_hex as sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -178,7 +177,7 @@ fn wire_attempt_order(wire_id: &str) -> (u64, &str) {
 
 /// Mantém `op.wire_attempts` limitado quando não há tentativa em voo, preservando os predicados
 /// lidos pela recuperação (`!is_empty()`, `terminal:<gen>:`, `terminal:` e tentativa != `not_written`).
-/// Só tentativas do terminal: as de fase e de RPC são lidas uma a uma (`maybe_written`, `LateRpcResolution`).
+/// Só tentativas do terminal: as de fase e de RPC são lidas uma a uma (`maybe_written`).
 fn prune_wire_attempts(op: &mut Operation, generation: u64) -> bool {
     if matches!(op.status, Status::Dispatching | Status::Unknown) || op.wire_attempts.len() <= MAX_WIRE_ATTEMPTS
         || !op.wire_attempts.keys().all(|key| key.starts_with("terminal:")) {
@@ -230,9 +229,8 @@ fn commands_path(state_path: &Path) -> PathBuf { state_path.with_extension("comm
 
 /// Devolve à vista lida do principal o catálogo do arquivo irmão e diz o sha256 conferido. Irmão ausente,
 /// ilegível ou de outro conteúdo deixa a vista sem catálogo, e a fila abre igual: a sessão só o pede de novo
-/// quando um processo novo dela sobe. `kept` é o catálogo que a memória ainda tem: se é o que o principal
-/// aponta, volta à vista.
-fn decode(state: &mut State, state_path: &Path, kept: Option<&Value>) -> Option<String> {
+/// quando um processo novo dela sobe.
+fn decode(state: &mut State, state_path: &Path) -> Option<String> {
     let reference = state.runtime_state.as_object_mut()?.shift_remove(COMMANDS_REF)?;
     // Havia referência: o irmão, se ainda existir, sai na gravação seguinte, leia-se ele ou não.
     let hash = reference.as_str().unwrap_or_default().to_owned();
@@ -243,11 +241,6 @@ fn decode(state: &mut State, state_path: &Path, kept: Option<&Value>) -> Option<
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     if let Some(commands) = commands {
         view.insert("commands".into(), commands);
-        return Some(hash);
-    }
-    // O principal que falhou depois de o irmão trocar ainda aponta o catálogo anterior.
-    if let Some(kept) = kept.filter(|kept| serde_json::to_vec(kept).is_ok_and(|bytes| sha256(&bytes) == hash)) {
-        view.insert("commands".into(), kept.clone());
         return Some(hash);
     }
     tracing::warn!(code = "queue_commands_unreadable", key = %state.owner_key, "catálogo de comandos da fila ausente ou de outro conteúdo; a vista fica sem ele");
@@ -421,8 +414,6 @@ pub enum Action {
     /// Os hooks `UserPromptSubmit` começaram para a entrada já entregue: aceita, falta o registro real.
     MarkConsumed { entry_ids:Vec<String> },
     Prune { min_ts:f64 },
-    Reconcile { committed:Vec<String>, min_ts:f64, now:f64, grace:f64, max_attempts:u64,
-        confirm_only:bool, na_fila_tui:Vec<String> },
     Remove { entry_id:String },
     /// O X do painel: tira a entrada que ainda espera a vez. `"cancelled"`, `"not_waiting"` ou `"absent"`.
     Cancel { entry_id:String },
@@ -451,14 +442,12 @@ pub enum Action {
     Finish { id:String, status:Status, result:Value },
     ConfirmOccurrence { id:String, proof:super::receipt::ReceiptProof },
     ConfirmLegacy { entry_id:String, occurrence:super::receipt::Occurrence, normalized_text:String },
-    LateRpcResolution { id:String, wire_id:String, request_id:RequestId, generation:u64, result:Value },
     Recover,
     EnsureProjection,
     SetRuntimeState { state:Value },
     /// Sob a mesma lease, depois de parar o ator antigo. Não devolve entradas incertas à fila.
     AdvanceLifecycle { generation:u64, state:Value },
     BindOpeningConversation { life:Value },
-    ReplaceRows { rows:Vec<Value> },
 }
 
 pub struct Store {
@@ -652,7 +641,7 @@ impl Store {
                 Ok(bytes) => {
                     let (mut state, _) = State::load(&bytes)?;
                     if state.owner_key != initial.owner_key { return Err(invalid("estado da fila incompatível")); }
-                    let had_commands = decode(&mut state, state_path, None).is_some();
+                    let had_commands = decode(&mut state, state_path).is_some();
                     let state = Arc::new(state);
                     wal.persist(&slot, Arc::clone(&state), crate::wal::DirtyMask::ALL, true, crate::wal::Urgency::Immediate)?;
                     wal.flush_slot(&slot)?;
@@ -774,16 +763,6 @@ impl Store {
         clock: ClockSample,
         actions: Vec<(String, Action)>,
     ) -> io::Result<Vec<Value>> {
-        self.exec_batch_held(generation, clock, actions, false)
-    }
-
-    pub fn exec_batch_held(
-        &mut self,
-        generation: u64,
-        clock: ClockSample,
-        actions: Vec<(String, Action)>,
-        hold: bool,
-    ) -> io::Result<Vec<Value>> {
         if actions.is_empty() {
             return Ok(Vec::new());
         }
@@ -837,13 +816,13 @@ impl Store {
             let target = match &action {
                 Action::Prepare { id, .. } | Action::BindDispatch { id, .. } | Action::BindDispatchIfPrepared { id, .. }
                 | Action::BeginDispatch { id, .. } | Action::MarkWriting { id, .. }
-                | Action::Finish { id, .. } | Action::LateRpcResolution { id, .. } | Action::ConfirmOccurrence { id, .. }
+                | Action::Finish { id, .. } | Action::ConfirmOccurrence { id, .. }
                 | Action::ReserveAsyncAnswer { entry_id: id, .. } => Some(id.clone()),
                 _ => None,
             };
             let targeted = target.is_some();
             if !readonly {
-                hints.push(crate::wal::ActionHint::of(&action, &state));
+                hints.push(crate::wal::ActionHint::of(&action));
             }
             if self.recover_before_compact && !recovered && !readonly && !matches!(&action, Action::Recover) {
                 apply(&mut state, Action::Recover, clock, &call_id)?;
@@ -872,7 +851,7 @@ impl Store {
                 receipt.seq = seq;
                 state.operations.insert(receipt_id, receipt);
                 mutated = true;
-                next_held = hold || (binds && next_held);
+                next_held = binds && next_held;
             }
             results.push(result);
         }
@@ -941,13 +920,13 @@ impl Store {
         if readonly { self.ensure_projection()?; }
         let target = match &action {
             Action::Prepare { id, .. } | Action::BindDispatch { id, .. } | Action::BindDispatchIfPrepared { id, .. } | Action::BeginDispatch { id, .. } | Action::MarkWriting { id, .. }
-            | Action::Finish { id, .. } | Action::LateRpcResolution { id, .. } | Action::ConfirmOccurrence { id, .. }
+            | Action::Finish { id, .. } | Action::ConfirmOccurrence { id, .. }
             | Action::ReserveAsyncAnswer { entry_id:id, .. } => Some(id.clone()),
             _ => None,
         };
         let targeted = target.is_some();
         let mut state = (*self.state).clone();
-        let hint = (!readonly).then(|| crate::wal::ActionHint::of(&action, &state));
+        let hint = (!readonly).then(|| crate::wal::ActionHint::of(&action));
         let mut recovered = false;
         if self.recover_before_compact && !readonly && !matches!(&action,Action::Recover) {
             apply(&mut state,Action::Recover,clock,call_id)?;
@@ -1136,7 +1115,7 @@ pub fn load_state(path: &Path) -> io::Result<Option<State>> {
         Err(error) => return Err(error),
     };
     let (mut state, _) = State::load(&bytes)?;
-    let _ = decode(&mut state, path, None);
+    let _ = decode(&mut state, path);
     Ok(Some(state))
 }
 
@@ -1240,7 +1219,7 @@ pub fn list_runtime_states(runtime_dir: &Path) -> io::Result<Vec<(String, State)
                 if let Ok(bytes) = hangar_core::fs::read_replaced(&path)
                     && let Ok((mut state, _)) = State::load(&bytes)
                 {
-                    let _ = decode(&mut state, &path, None);
+                    let _ = decode(&mut state, &path);
                     by_slot.insert(slot, state);
                 }
             }
@@ -1812,20 +1791,6 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
             confirm_side_question(state,&id);
             serde_json::to_value(&state.operations[&id])?
         }
-        Action::LateRpcResolution { id, wire_id, request_id, generation, result } => {
-            if generation != state.generation { return Err(invalid("resposta de outra geração")); }
-            let op = state.operations.get_mut(&id).ok_or_else(||invalid("operação não preparada"))?;
-            let attempt = op.wire_attempts.get_mut(&wire_id).ok_or_else(||invalid("tentativa não registrada"))?;
-            let expected = op.payload.get("request_id").or_else(||op.payload.get("id"));
-            if expected != Some(&serde_json::to_value(&request_id)?) { return Err(invalid("resposta não corresponde ao pedido")); }
-            attempt["status"] = json!("accepted"); attempt["result"] = result.clone();
-            if op.wire_attempts.values().all(|a|a["status"] == "accepted") && op.status != Status::Confirmed {
-                op.status = Status::Accepted; op.result = result;
-                release_terminal_write_barrier(state);
-                confirm_side_question(state,&id);
-            }
-            serde_json::to_value(&state.operations[&id])?
-        }
         Action::ConfirmOccurrence { id, proof } => {
             if state.used_occurrences.contains_key(&proof.occurrence.id) { return Ok(json!(false)); }
             // Operação pode ter sido confirmada e podada ou cancelada desde a leitura da fila: nada a fazer.
@@ -1960,16 +1925,6 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
             state.generation=generation;
             json!({"generation":generation})
         }
-        Action::ReplaceRows { rows } => {
-            if state.rows.iter().any(|r| protected.contains(row_id(r)) && !rows.contains(r)) {
-                return Err(invalid("substituição removeria uma entrada incerta"));
-            }
-            state.rows = rows;
-            Value::Null
-        }
-        Action::Reconcile { committed, min_ts, now, grace, max_attempts, confirm_only, na_fila_tui } => {
-            reconcile(state,&protected,committed,min_ts,now,grace,max_attempts,confirm_only,na_fila_tui)
-        }
     };
     Ok(result)
 }
@@ -2024,70 +1979,12 @@ pub(crate) fn entry_lines(row: &Value) -> BTreeSet<String> {
     lines
 }
 
-#[allow(clippy::too_many_arguments)]
-fn reconcile(state: &mut State, protected: &BTreeSet<String>, committed: Vec<String>, min_ts: f64,
-    now: f64, grace: f64, max_attempts: u64, confirm_only: bool, pending: Vec<String>) -> Value {
-    let mut available: BTreeSet<String> = committed.into_iter().collect();
-    let rows_before = state.rows.clone();
-    let mut reserved = BTreeSet::new();
-    let mut owners: BTreeMap<String,String> = BTreeMap::new();
-    for row in &state.rows {
-        if row["delivered"] != true || row["confirmed"] == true || protected.contains(row_id(row)) { continue; }
-        let lines = entry_lines(row);
-        reserved.extend(lines.intersection(&available).cloned());
-        for line in lines.iter().filter(|l|l.chars().count() >= 8) {
-            for echo in available.iter().filter(|e|e.starts_with(line.as_str())) {
-                if owners.get(echo).is_none_or(|old|old.chars().count() < line.chars().count()) { owners.insert(echo.clone(),line.clone()); }
-            }
-        }
-    }
-    let mut requeued = Vec::new();
-    let mut removed = BTreeSet::new();
-    for row in &mut state.rows {
-        if row["delivered"] != true || row["confirmed"] == true || protected.contains(row_id(row)) { continue; }
-        if row["desistiu"] == true {
-            if !current(row,min_ts) { continue; }
-            let cutoff = row["desistiu_ts"].as_f64().unwrap_or(row["ts"].as_f64().unwrap_or(0.0)+60.0);
-            if rows_before.iter().any(|other|row_id(other) != row_id(row) && other["text"] == row["text"] && other["ts"].as_f64().unwrap_or(0.0) > cutoff) {
-                removed.insert(row_id(row).to_owned()); continue;
-            }
-        } else {
-            if !current(row,min_ts) { row["confirmed"] = json!(true); continue; }
-            if now - row["ts"].as_f64().unwrap_or(0.0) < grace { continue; }
-        }
-        let lines = entry_lines(row);
-        if lines.iter().any(|l|pending.contains(l)) { continue; }
-        let mut consumed = BTreeSet::new();
-        for line in lines {
-            if available.contains(&line) { consumed.insert(line); }
-            else if line.chars().count() >= 8 {
-                if let Some(echo) = available.iter().filter(|e|e.starts_with(&line) && !reserved.contains(*e)
-                    && owners.get(*e) == Some(&line)).min_by_key(|e|e.chars().count()) { consumed.insert(echo.clone()); }
-            }
-        }
-        if !consumed.is_empty() || (row["desistiu"] != true && row["text"].as_str().unwrap_or("").trim().is_empty()) {
-            for echo in consumed { available.remove(&echo); }
-            row["confirmed"] = json!(true); row.as_object_mut().unwrap().remove("desistiu");
-        } else if row["desistiu"] == true || confirm_only || row["steered"] == true { continue; }
-        else if row["attempts"].as_u64().unwrap_or(0) >= max_attempts {
-            row["desistiu"] = json!(true); row["desistiu_ts"] = json!(now);
-        } else {
-            row["delivered"] = json!(false);
-            row["attempts"] = json!(row["attempts"].as_u64().unwrap_or(0)+1);
-            requeued.push(row.clone());
-        }
-    }
-    state.rows.retain(|r|!removed.contains(row_id(r)));
-    json!(requeued)
-}
-
 use hangar_core::fs::{atomic_write, read_replaced};
 
 pub type BatchValidator = Box<dyn FnOnce(&mut Value)->io::Result<()> + Send>;
 enum QueueMessage {
     Exec { generation:u64, call_id:String, clock:ClockSample, action:Action, hold:bool, validate:Option<BatchValidator>, reply:oneshot::Sender<io::Result<Value>> },
-    ExecBatch { generation:u64, clock:ClockSample, actions:Vec<(String, Action)>, hold:bool, reply:oneshot::Sender<io::Result<Vec<Value>>> },
-    Flush(oneshot::Sender<io::Result<()>>),
+    ExecBatch { generation:u64, clock:ClockSample, actions:Vec<(String, Action)>, reply:oneshot::Sender<io::Result<Vec<Value>>> },
     Stop(oneshot::Sender<io::Result<()>>),
     Snapshot(oneshot::Sender<io::Result<Arc<State>>>),
 }
@@ -2116,13 +2013,6 @@ impl QueueActor {
                         };
                         let _ = reply.send(result);
                         break;
-                    }
-                    QueueMessage::Flush(reply) => {
-                        let job = tokio::task::spawn_blocking(move || { let result = current.flush(); (current,result) }).await;
-                        match job {
-                            Ok((next,result)) => { store = Some(next); let _ = reply.send(result); }
-                            Err(_) => { let _ = reply.send(Err(invalid("persistência da fila interrompida"))); break; }
-                        }
                     }
                     QueueMessage::Snapshot(reply) => {
                         if current.needs_unfence() {
@@ -2154,11 +2044,11 @@ impl QueueActor {
                             Err(_) => { let _ = reply.send(Err(invalid("persistência da fila interrompida"))); break; }
                         }
                     }
-                    QueueMessage::ExecBatch { generation,clock,actions,hold,reply } => {
+                    QueueMessage::ExecBatch { generation,clock,actions,reply } => {
                         let lease = lease.clone();
                         let job = tokio::task::spawn_blocking(move || {
                             let _lease = lease;
-                            let result = current.exec_batch_held(generation,clock,actions,hold);
+                            let result = current.exec_batch(generation,clock,actions);
                             (current,result)
                         }).await;
                         match job {
@@ -2194,20 +2084,10 @@ impl QueueActor {
     }
 
     pub async fn exec_batch(&self,generation:u64,clock:ClockSample,actions:Vec<(String, Action)>) -> io::Result<Vec<Value>> {
-        self.exec_batch_held(generation,clock,actions,false).await
-    }
-
-    pub async fn exec_batch_held(&self,generation:u64,clock:ClockSample,actions:Vec<(String, Action)>,hold:bool) -> io::Result<Vec<Value>> {
         let (reply,response) = oneshot::channel();
-        self.sender.send(QueueMessage::ExecBatch { generation,clock,actions,hold,reply }).await
+        self.sender.send(QueueMessage::ExecBatch { generation,clock,actions,reply }).await
             .map_err(|_|invalid("fila encerrada"))?;
         response.await.map_err(|_|invalid("fila encerrada sem recibo"))?
-    }
-
-    pub async fn flush(&self) -> io::Result<()> {
-        let (reply,response) = oneshot::channel();
-        self.sender.send(QueueMessage::Flush(reply)).await.map_err(|_|invalid("fila encerrada"))?;
-        response.await.map_err(|_|invalid("fila encerrada sem confirmação"))?
     }
 
     pub async fn snapshot(&self) -> io::Result<Arc<State>> {
@@ -3024,14 +2904,12 @@ mod panel_tests {
     }
 
     #[test]
-    fn exec_batch_held_keeps_projection_held_until_dispatch() {
+    fn exec_batch_publishes_the_held_row_at_dispatch() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = store(&dir);
         let projection = dir.path().join("session.jsonl");
-        store.exec_batch_held(1, clock(10.0), vec![
-            ("h:append".into(), Action::Append { text: "segurada".into(), delivered: false, ts: Some(10.0), pre_transcript: false, entry_id: Some("h1".into()) }),
-            ("h:prepare".into(), Action::Prepare { id: "h1".into(), payload: json!({"kind":"input"}), entry_id: Some("h1".into()) }),
-        ], true).unwrap();
+        store.exec_held(1, "h:append", clock(10.0), Action::Append { text: "segurada".into(), delivered: false, ts: Some(10.0), pre_transcript: false, entry_id: Some("h1".into()) }, true).unwrap();
+        store.exec_held(1, "h:prepare", clock(10.0), Action::Prepare { id: "h1".into(), payload: json!({"kind":"input"}), entry_id: Some("h1".into()) }, true).unwrap();
         assert!(std::fs::read_to_string(&projection).unwrap().is_empty(), "hold mantém projeção sem publicar");
 
         store.exec_batch(1, clock(11.0), vec![

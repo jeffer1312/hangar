@@ -44,8 +44,8 @@ async fn promotion_moves_the_exact_draft_and_marks_its_source() {
         format!("<!-- hangar-orq-group: {gid} -->\n")
     );
     assert_eq!(
-        context::promote(&home, &srv.pair, "s0", gid, Some(-1.0), "unused").unwrap_err(),
-        "o arquivo mudou desde a leitura — recarregue"
+        context::promote_classified(&home, &srv.pair, "s0", gid, Some(-1.0), "unused").unwrap_err(),
+        context::PromotionError::Changed("o arquivo mudou desde a leitura — recarregue".into())
     );
     assert_eq!(
         std::fs::read_to_string(srv.pair.join(format!("regras-{gid}.md"))).unwrap(),

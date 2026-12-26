@@ -477,7 +477,8 @@ fn portable_claude_history_keeps_the_full_source_and_hides_the_injected_copy() {
     assert_eq!(crate::list::local_transfers::session_phase(dir.path(),"renamed",Some(&terminal_row),Some("t:new-birth")).unwrap().as_deref(),Some("complete"));
     let rows = portable_source_rows(&row,dir.path()).unwrap().expect("fonte da próxima troca");
     let raw = hangar_conversation_transfer::compose_snapshot(&rows).unwrap();
-    let context = hangar_conversation_transfer::portable_context(&raw,"/archive/next-switch.jsonl",16000).unwrap();
+    let header = hangar_conversation_transfer::DossierHeader {source_path:"/archive/next-switch.jsonl".into(),..Default::default()};
+    let context = hangar_conversation_transfer::portable_dossier(&raw,&header,16000).unwrap();
     let serialized = serde_json::to_string(&context.items).unwrap();
     assert!(serialized.contains("Histórico completo") && serialized.contains("Continuação no Claude"));
     assert!(!serialized.contains("cópia injetada"));

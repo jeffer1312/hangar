@@ -46,7 +46,7 @@ impl Hosting for GitHubCli {
             crate::process_lifetime::Guard::new().map_err(|_| "worktree_merge_host_unavailable")?;
         let mut command = Command::new(&self.program);
         command.args(["pr", "list", "--state=all", "--limit=100", &format!("--repo=github.com/{repository}"), &format!("--head={branch}"),
-            "--json=number,state,headRefName,baseRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,url,createdAt,mergeCommit"])
+            "--json=number,state,headRefName,baseRefName,headRefOid,headRepository,headRepositoryOwner,url,createdAt,mergeCommit"])
             .env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1").env("GH_PAGER", "")
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         guard.configure(&mut command);
@@ -503,7 +503,7 @@ mod tests {
         fn pull_request(&self) -> Value {
             json!({"number": 42,"state":"MERGED","headRefName":"feature","baseRefName":"main",
                 "headRefOid":self.head,"headRepository":{"nameWithOwner":"acme/project"},
-                "headRepositoryOwner":{"login":"acme"},"isCrossRepository":false,
+                "headRepositoryOwner":{"login":"acme"},
                 "url":"https://github.com/acme/project/pull/42","createdAt":"2026-01-01T00:00:00Z",
                 "mergeCommit":{"oid":self.git(&["rev-parse", "refs/remotes/origin/main"])}})
         }
@@ -681,7 +681,6 @@ mod tests {
         let mut pr = repo.pull_request();
         pr["headRepository"] = json!({"nameWithOwner":"developer/project"});
         pr["headRepositoryOwner"] = json!({"login":"developer"});
-        pr["isCrossRepository"] = json!(true);
         let host = Host::new(json!([pr]));
         let calls = host.calls.clone();
         let verifier = Verifier::new(host);
@@ -793,7 +792,6 @@ mod tests {
         let mut pr = repo.pull_request();
         pr["headRepository"] = json!({"nameWithOwner":"developer/project"});
         pr["headRepositoryOwner"] = json!({"login":"developer"});
-        pr["isCrossRepository"] = json!(true);
         let host = Host::new(json!([pr]));
         let calls = host.calls.clone();
         let verifier = Verifier::new(host);
@@ -860,7 +858,6 @@ mod tests {
         let mut pr = repo.pull_request();
         pr["headRepository"] = json!({"nameWithOwner":"developer/project"});
         pr["headRepositoryOwner"] = json!({"login":"developer"});
-        pr["isCrossRepository"] = json!(true);
         let verifier = Verifier::new(Host::new(json!([pr])));
         assert!(verifier.verify(&repo.path, "feature", "origin/main").merged);
     }

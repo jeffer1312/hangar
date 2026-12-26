@@ -22,7 +22,8 @@ done
 "##).unwrap();std::fs::set_permissions(&script,std::fs::Permissions::from_mode(0o700)).unwrap();
  let request=root.path().join("request.json");let env=AccountEnvironment::from_pairs([("HOME",root.path().to_string_lossy().into_owned()),("PATH",bin.to_string_lossy().into_owned()),("FIXTURE_REQUEST",request.to_string_lossy().into_owned())]);
  let original="model = \"personal\"\n[plugins.\"a@m\"]\nenabled = false\n";std::fs::write(account.join("config.toml"),original).unwrap();
- plugin_edits::apply(&env,&account,&root.path().join("backups"),&root.path().join("work"),&[("a@m".into(),true)]).await.unwrap();
+ let (_cancel,signal)=tokio::sync::watch::channel(false);
+ plugin_edits::apply_controlled(&env,&account,&root.path().join("backups"),&root.path().join("work"),&[("a@m".into(),true)],signal).await.unwrap();
  let sent:Value=serde_json::from_slice(&std::fs::read(request).unwrap()).unwrap();assert_eq!(sent["params"]["edits"],json!([{"keyPath":"\"plugins\".\"a@m\".\"enabled\"","value":true,"mergeStrategy":"replace"}]));
  let actual:Value=toml::from_str(&std::fs::read_to_string(account.join("config.toml")).unwrap()).unwrap();assert_eq!(actual["plugins"]["a@m"]["enabled"],true);assert_eq!(actual["model"],"personal");
  let backup=std::fs::read_dir(root.path().join("backups")).unwrap().next().unwrap().unwrap().path();let saved:Value=serde_json::from_slice(&std::fs::read(backup).unwrap()).unwrap();assert_eq!(saved["conteudo_hex"],original.as_bytes().iter().map(|b|format!("{b:02x}")).collect::<String>());

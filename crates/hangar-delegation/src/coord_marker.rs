@@ -66,71 +66,9 @@ static SUBAGENT_REPORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)^\s*
 /// Mensagem que abre o turno sem ser do dono.
 pub fn is_automatic_message(text: &str) -> bool { RELAY.is_match(text) || PLUGIN_NOTICE.is_match(text) || SUBAGENT_REPORT.is_match(text) }
 
-fn strip_prefix_body<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    let mut rest = text.trim_start().strip_prefix(prefix)?;
-    // Remove separadores horizontais só na mesma linha após o prefixo; preserva `-` seguido de
-    // dígito/hífen (`-5%`, `--foo`) e remove quebras iniciais sem engolir listas Markdown (`\n- item`).
-    loop {
-        rest = rest.trim_start_matches([' ', '\t']);
-        if let Some(after) = rest
-            .strip_prefix(':')
-            .or_else(|| rest.strip_prefix('—'))
-            .or_else(|| rest.strip_prefix('–'))
-        {
-            rest = after;
-            continue;
-        }
-        if let Some(after) = rest.strip_prefix('-')
-            && (after.is_empty() || after.starts_with([' ', '\t', '\r', '\n']))
-        {
-            rest = after;
-            continue;
-        }
-        break;
-    }
-    Some(rest.trim_start_matches(['\r', '\n']))
-}
-
-/// Remove `[coord-interno]` do começo para exibição limpa dentro do painel de coordenação.
-pub fn strip_internal_prefix(text: &str) -> Option<&str> {
-    strip_prefix_body(text, INTERNAL_PREFIX)
-}
-
-/// Remove `[coord-update]` do começo para exibição limpa na aba Atualizações do painel.
-pub fn strip_update_prefix(text: &str) -> Option<&str> {
-    strip_prefix_body(text, UPDATE_PREFIX)
-}
-
-/// Remove `[coord-interno]` ou `[coord-update]` do começo da resposta.
-pub fn strip_coord_prefix(text: &str) -> Option<&str> {
-    strip_internal_prefix(text).or_else(|| strip_update_prefix(text))
-}
-
-/// Durante streaming ao vivo, segura a decisão só enquanto o texto começa com prefixo incompleto
-/// de `[coord-interno]` ou `[coord-update]`.
-pub fn needs_prefix_buffer(text: &str) -> bool {
-    let trimmed = text.trim_start();
-    if trimmed.is_empty() || !trimmed.starts_with('[') {
-        return false;
-    }
-    [INTERNAL_PREFIX, UPDATE_PREFIX]
-        .iter()
-        .any(|prefix| trimmed.len() < prefix.len() && prefix.starts_with(trimmed))
-}
-
-/// `true` quando o canal extraído de uma mensagem `[de: ...]` é de filha ligada (retorno ou recado direto).
-pub fn is_child_channel(canal: Option<&str>) -> bool {
-    matches!(canal, Some(CHILD_CHANNEL | CHILD_DIRECT_CHANNEL))
-}
-
 /// Monta a mensagem de retorno automático com o canal `[filha]` logo após `[de: <origem>]`.
 pub fn with_child_channel(header: &str, body: &str) -> String {
     format!("{header} [{CHILD_CHANNEL}] {body}")
-}
-
-/// Monta a mensagem de recado direto de filha com o canal `[filha-recado]` logo após `[de: <origem>]`.
-pub fn with_child_direct_channel(header: &str, body: &str) -> String {
-    format!("{header} [{CHILD_DIRECT_CHANNEL}] {body}")
 }
 
 /// Extrai `(remetente, resto)` de uma mensagem 1:1 `[de: <remetente>] <resto>`.
@@ -252,7 +190,7 @@ mod tests {
         let text = "Ainda 0 de 50.\n\n[coord-update]\n";
         let moved = settle_trailing_marker(text, || false).unwrap();
         assert!(is_update_reply(&moved));
-        assert_eq!(strip_update_prefix(&moved), Some("Ainda 0 de 50."));
+        assert_eq!(moved, "[coord-update]\nAinda 0 de 50.");
         assert_eq!(settle_trailing_marker(text, || true).as_deref(), Some("Ainda 0 de 50."));
         assert!(is_internal_reply(&settle_trailing_marker("Conferido.\n[coord-interno]", || false).unwrap()));
         for kept in ["[coord-update] pronto", "O marcador é [coord-update]", "[coord-update]", "Resposta comum"] {
@@ -261,13 +199,10 @@ mod tests {
     }
 
     #[test]
-    fn detects_internal_and_update_prefixes_and_strips_cleanly() {
+    fn detects_internal_and_update_prefixes() {
         assert!(is_internal_reply("[coord-interno] aguardando irmãs"));
         assert!(is_internal_reply("  \n[coord-interno]: conferindo diff"));
         assert!(!is_internal_reply("Aqui está o resumo final [coord-interno]"));
-        assert_eq!(strip_internal_prefix("[coord-interno] aguardando"), Some("aguardando"));
-        assert_eq!(strip_internal_prefix("[coord-interno]: — ok"), Some("ok"));
-        assert_eq!(strip_internal_prefix("normal"), None);
 
         assert!(is_update_reply("[coord-update] C5 conferido no código"));
         assert!(is_update_reply(" \n[coord-update]: resumo"));
@@ -275,26 +210,6 @@ mod tests {
         assert!(is_coord_only_reply("[coord-update] boletim"));
         assert!(is_coord_only_reply("[coord-interno] nota"));
         assert!(!is_coord_only_reply("Entrega final verificada."));
-        assert_eq!(strip_update_prefix("[coord-update] — C5 pronto"), Some("C5 pronto"));
-        assert_eq!(strip_update_prefix("[coord-update] - conferindo"), Some("conferindo"));
-        assert_eq!(strip_update_prefix("[coord-update] -5% de memória"), Some("-5% de memória"));
-        assert_eq!(strip_update_prefix("[coord-update] --foo bar"), Some("--foo bar"));
-        assert_eq!(strip_update_prefix("[coord-update]\n- C5 conferido\n- C6 rodando"), Some("- C5 conferido\n- C6 rodando"));
-        assert_eq!(strip_coord_prefix("[coord-update] ok"), Some("ok"));
-        assert_eq!(strip_coord_prefix("[coord-interno] ok"), Some("ok"));
-    }
-
-    #[test]
-    fn buffers_only_incomplete_coord_prefixes_during_streaming() {
-        assert!(needs_prefix_buffer("["));
-        assert!(needs_prefix_buffer("[coord"));
-        assert!(needs_prefix_buffer("  [coord-intern"));
-        assert!(needs_prefix_buffer("[coord-updat"));
-        assert!(!needs_prefix_buffer("[coord-interno]"));
-        assert!(!needs_prefix_buffer("[coord-update]"));
-        assert!(!needs_prefix_buffer("[de: filha]"));
-        assert!(!needs_prefix_buffer("normal"));
-        assert!(!needs_prefix_buffer(""));
     }
 
     #[test]
@@ -305,19 +220,17 @@ mod tests {
         assert_eq!(child_sender(&msg), Some("dev-api"));
         assert_eq!(child_peer_body(&msg), Some("Concluí a rota."));
 
-        let direct = with_child_direct_channel("[de: dev-web]", "ANDAMENTO W1 pronto");
-        assert_eq!(direct, "[de: dev-web] [filha-recado] ANDAMENTO W1 pronto");
-        assert!(is_child_peer_message(&direct));
-        assert_eq!(child_sender(&direct), Some("dev-web"));
-        assert_eq!(child_peer_body(&direct), Some("ANDAMENTO W1 pronto"));
-        assert!(is_child_channel(Some(CHILD_DIRECT_CHANNEL)));
+        let direct = "[de: dev-web] [filha-recado] ANDAMENTO W1 pronto";
+        assert!(is_child_peer_message(direct));
+        assert_eq!(child_sender(direct), Some("dev-web"));
+        assert_eq!(child_peer_body(direct), Some("ANDAMENTO W1 pronto"));
 
         let promoted = promote_to_child_direct("[de: dev-web] ANDAMENTO W1");
         assert_eq!(promoted, Some(("[de: dev-web] [filha-recado] ANDAMENTO W1".into(), "dev-web")));
         let promoted_return = promote_to_child_return("[de: casa::dev-web] Concluído.");
         assert_eq!(promoted_return, Some(("[de: casa::dev-web] [filha] Concluído.".into(), "casa::dev-web")));
         assert_eq!(promote_to_child_direct(&msg), None);
-        assert_eq!(promote_to_child_direct(&direct), None);
+        assert_eq!(promote_to_child_direct(direct), None);
         assert_eq!(promote_to_child_return(&msg), None);
         assert_eq!(promote_to_child_direct("[grupo: dev-web] oi"), None);
 

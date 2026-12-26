@@ -63,7 +63,6 @@ function Reset-State {
     $script:stuckLauncher = $false
     $script:apart = @()
     $script:lateOwner = $null
-    $script:frontOwner = $null
     $script:slowRelease = 0
     $script:idleOwner = $false
     $script:idleStays = $false
@@ -116,7 +115,6 @@ function Get-NetTCPConnection { param($State, $LocalPort, $ErrorAction)
     if ($LocalPort -eq 8765 -and $script:listening) { return @{ OwningProcess = 500 } }
     if ($LocalPort -eq 8765 -and $script:idleStays) { return @{ OwningProcess = 0; LocalAddress = $script:idleAddress } }
     if ($LocalPort -eq 8765 -and $script:idleOwner -and -not $script:events.Count) { return @{ OwningProcess = 0; LocalAddress = $script:idleAddress } }
-    if ($LocalPort -eq 5173 -and $script:frontOwner) { return @{ OwningProcess = $script:frontOwner } }
     if ($script:events.Count -and $script:lateOwner) { return @{ OwningProcess = $script:lateOwner } }
     if ($script:events.Count -and $script:slowRelease -gt 0) { $script:slowRelease--; return @{ OwningProcess = 777 } }
     if ($script:owner) { return @{ OwningProcess = $script:owner } }
@@ -396,56 +394,22 @@ try {
     $failed = $null
     try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null } catch { $failed = "$_" }
     Assert (-not $failed -and 'start' -in $script:events) "PID 0 em 127.0.0.1 com a saude respondendo barrou o reinicio: $failed"
-    # Maquina migrada: o hangar-server novo abre a porta do front entre as duas conferencias.
-    $frontRows = @(
-        (Row 70 1 'node.exe' 'C:\repo\frontend\node_modules\vite\bin\vite.js preview'),
-        (Row 71 1 'hangar-server.exe' 'C:\Users\u\.hangar\current\bin\hangar-server.exe'),
-        (Row 72 1 'node.exe' 'C:\outro\server.js')
-    )
-    foreach ($case in @(
-        @{ late = 71; migrated = $true; served = $true; holder = '' },
-        @{ late = 72; migrated = $true; served = $false; holder = 'node\.exe PID 72' },
-        @{ late = 71; migrated = $false; served = $false; holder = 'hangar-server\.exe PID 71' }
-    )) {
+    # Servico da tela web antiga: para depois do backend novo de pe e nao sobe de novo. O servidor anterior
+    # ainda passa a porta dele no terceiro argumento.
+    $frontRow = Row 70 1 'node.exe' "$(Join-Path 'C:\repo' 'frontend')\node_modules\vite\bin\vite.js preview"
+    foreach ($born in @($old, (Get-Date))) {
         Reset-State
-        $script:migrated = $case.migrated
-        $script:processRows = $frontRows
-        $script:live = @{}
-        $vite = [pscustomobject]@{ Id = 70; StartTime = $old }
+        $script:processRows = @($rows) + @($frontRow)
+        $vite = [pscustomobject]@{ Id = 70; StartTime = $born }
         $vite | Add-Member ScriptMethod WaitForExit { param($timeout) return $true }
         $script:live[70] = $vite
-        $script:owner = 70
-        $script:lateOwner = $case.late
-        $failed = $null
-        try { Restart-HangarTask 'hangar-frontend' 5173 'C:\repo\frontend' } catch { $failed = "$_" }
-        Assert ('start' -notin $script:events) "Front subiu com a porta tomada: $($case.late)"
-        if ($case.served) { Assert (-not $failed) "Porta do front no hangar-server virou falha: $failed" }
-        else { Assert ($failed -match "ainda ocupada por $($case.holder)") "Porta presa nao disse quem segura: $failed" }
-        # Depois da parada a leitura nao repete: so a de antes leva -Retry.
-        Assert (($script:tableRetries -join ',') -eq 'True,False') "Leituras da tabela com -Retry errado: '$($script:tableRetries -join ',')'"
+        $script:apart = @(70)
+        Restart-HangarTasks 'C:\repo' 8765 5173 3>$null | Out-Null
+        $expected = if ($born -eq $old) { 'stop:10,stop:11,start,stop:70' } else { 'stop:10,stop:11,start' }
+        Assert (($script:events -join ',') -eq $expected) "Front antigo no reinicio: $($script:events -join ',')"
     }
     Reset-State
-    $script:processRows = $frontRows
-    $script:live = @{}
-    $script:task.State = 'Ready'
-    $script:owner = 71
-    Restart-HangarTask 'hangar-frontend' 5173 'C:\repo\frontend'
-    Assert ('start' -notin $script:events) 'Front subiu com a tela ja servida pelo hangar-server'
-    Reset-State
-    $script:processRows = $frontRows
-    $script:live = @{}
-    $script:task.State = 'Ready'
-    $script:owner = $null
-    $script:ignoredStarts = 99
-    Restart-HangarTask 'hangar-frontend' 5173 'C:\repo\frontend'
-    Assert (@($script:events | Where-Object { $_ -eq 'start' }).Count -eq 1) 'Front que nao abriu derrubaria uma versao boa'
-    Reset-State
-    $script:processRows = @($rows) + @($frontRows[2])
-    $script:frontOwner = 72
-    Restart-HangarTasks 'C:\repo' 8765 5173 3>$null
-    Assert ('start' -in $script:events) 'Falha do front derrubou o reinicio do backend'
-    Reset-State
-    $script:processRows = $frontRows
+    $script:processRows = @(Row 71 1 'hangar-server.exe' 'C:\Users\u\.hangar\current\bin\hangar-server.exe')
     $script:owner = 71
     $failed = $false
     try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' } catch { $failed = $true }
@@ -490,7 +454,7 @@ try {
     $script:tableFails = $true
     $linhas = @()
     $failed = $false
-    try { Restart-HangarTask 'hangar-frontend' 5173 'C:\repo\frontend' | ForEach-Object { $linhas += "$_" } } catch { $failed = $true }
+    try { Stop-HangarFrontend 'C:\repo' | ForEach-Object { $linhas += "$_" } } catch { $failed = $true }
     Assert ($failed -and $script:tableRetries.Count -eq 1 -and 'hangar-reinicio: recusado antes de parar' -notin $linhas) 'Linha fixa da recusa do WMI no front'
     foreach ($scenario in @('port', 'identity', 'wmi', 'stop', 'launcher', 'disabled')) {
         Reset-State
@@ -600,10 +564,6 @@ try {
     $t = @{ Nome = 'hangar-backend'; Args = '-m app.main' }
     . ([scriptblock]::Create($assignment.Extent.Text))
     Assert ($cmdLinha -eq '"C:\repo com espaco\python.exe" -m app.main --log "C:\Users\x\hangar-backend.log"') "Backend voltou a abrir o log pelo cmd: $cmdLinha"
-    $exe = 'C:\node\npm.cmd'; $log = 'C:\Users\x\hangar-frontend.log'
-    $t = @{ Nome = 'hangar-frontend'; Args = 'run preview' }
-    . ([scriptblock]::Create($assignment.Extent.Text))
-    Assert ($cmdLinha -eq 'cmd /c ""C:\node\npm.cmd" run preview > "C:\Users\x\hangar-frontend.log" 2>&1"') "Frontend mudou de lancador: $cmdLinha"
     function New-ScheduledTaskSettingsSet {
         param([switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries,
             $ExecutionTimeLimit, $MultipleInstances, $RestartCount, $RestartInterval, $Priority)
@@ -615,7 +575,7 @@ try {
     . ([scriptblock]::Create($assignment.Extent.Text))
     Assert ($cfg.MultipleInstances -eq 'IgnoreNew' -and $cfg.RestartCount -eq 999 -and $cfg.RestartInterval.TotalMinutes -eq 1) 'Agendador perdeu protecao de instancia ou recuperacao'
     Assert ($cfg.Priority -eq 4) 'Tarefa voltou a prioridade padrao do Agendador (7, abaixo do normal)'
-    # Tarefa do backend: na maquina migrada, o lancador e o padrao que acha o Python do pacote.
+    # Tarefa do backend: na maquina migrada, o lancador.
     $assignment = $ast.Find({ param($node)
         $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$tarefas'
     }, $true)
@@ -628,22 +588,12 @@ try {
     Assert ($b.Pasta -eq (Join-Path $env:USERPROFILE '.hangar')) "Tarefa do pacote fora de ~\.hangar: $($b.Pasta)"
     # Dir e o filtro da parada de processos: ~\.hangar pegaria as worktrees que moram la dentro.
     Assert ($b.Dir -eq $raiz) "Parada do pacote saiu da raiz: $($b.Dir)"
-    $python = '"C:\Users\u\.hangar\versions\0.1.0.5\python\python.exe" -m app.main'
-    Assert ($python -match $b.Padrao -and 'python.exe' -match $b.ExeProc) 'Pare-Servico nao acha o Python do pacote'
-    Assert ('"C:\Users\u\.hangar\bin\hangar-launcher.exe" launch backend --log x' -match $b.Padrao -and 'hangar-launcher.exe' -match $b.ExeProc) 'Pare-Servico nao acha o lancador'
-    Assert (-not ('"D:\outra\hangar-launcher.exe" launch backend --log x' -match $b.Padrao)) 'Pare-Servico pegou o lancador de outra instalacao'
-    Assert (-not ('C:\repo\backend\.venv\Scripts\python.exe -m app.atualizar' -match $b.Padrao)) 'Padrao do pacote pegou o checkout'
     $lancadorPacote = $null
-    . ([scriptblock]::Create($assignment.Extent.Text))
-    $b = $tarefas[0]
-    Assert ($b.Padrao -eq [regex]::Escape('C:\repo\backend') -and $b.ExeProc -eq 'uv|python') 'Maquina nao migrada mudou de padrao'
     # Decisao 7: checkout sem o app\main.py, a tarefa sobe o hangar-server pelo `launch backend`.
     $servidorCheckout = 'C:\repo\crates\target\release\hangar-server.exe'
     . ([scriptblock]::Create($assignment.Extent.Text))
     $b = $tarefas[0]
-    Assert ($b.Exe -eq $servidorCheckout -and $b.Args -eq 'launch backend' -and $b.ExeProc -eq 'hangar-server') "Checkout sem Python fora do hangar-server: $($b.Exe) $($b.Args)"
-    Assert ('"C:\repo\crates\target\release\hangar-server.exe" launch backend --log x' -match $b.Padrao) 'Pare-Servico nao acha o hangar-server do checkout'
-    Assert (-not ('"D:\outra\crates\target\release\hangar-server.exe" launch backend --log x' -match $b.Padrao)) 'Pare-Servico pegou o hangar-server de outra worktree'
+    Assert ($b.Exe -eq $servidorCheckout -and $b.Args -eq 'launch backend') "Checkout sem Python fora do hangar-server: $($b.Exe) $($b.Args)"
     $servidorCheckout = $null
     $releaseFunction = $ast.Find({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Liberar-Instalacao'

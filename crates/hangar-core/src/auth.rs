@@ -119,15 +119,6 @@ impl Auth {
             Ok::<_, AuthError>(())
         })?).await.map_err(|_| AuthError::Panic)?
     }
-    pub async fn mark_blocked_async(&self, ip: &str) -> Result<(), AuthError> {
-        let auth = self.clone(); let ip = ip.to_owned();
-        tokio::task::spawn_blocking(move || auth.transaction(|origins| {
-            let now = auth.operation_time()?;
-            origins.is_blocked(&ip, now);
-            for _ in 0..hangar_auth::MAX_FAILS { origins.record_failure(&ip, now); }
-            Ok::<_, AuthError>(())
-        })?).await.map_err(|_| AuthError::Panic)?
-    }
     // Só RNG e HMAC, sem o arquivo do contador: não precisa do pool bloqueante.
     pub async fn receipt(&self, context: &ReceiptContext) -> Result<Option<String>, AuthError> {
         match &self.backend {

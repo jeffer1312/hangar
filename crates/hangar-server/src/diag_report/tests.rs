@@ -447,7 +447,7 @@ fn private_fields_never_reach_the_report() {
         "estado": "lida", "janelas": [{"rotulo": "5h", "pct": 95.0, "reset_ts": 1_793_200_000.0, "por_modelo": false}],
         "credential_signature": [1, 2, 3], "reset_credits": "CREDITO_SECRETO", "token": "TOKEN_SECRETO",
         "refresh_expires_at": 1_793_150_000.0,
-    }), &[("/home/fulano/.claude-x".to_owned(), 4_000_000_000.0.into())].into(), &s, 1_793_150_000.0);
+    }), &[("/home/fulano/.claude-x".to_owned(), crate::session_write::limit_switch::SpentMark::Legacy(4_000_000_000.0))].into(), &s, 1_793_150_000.0);
     let mut input = input();
     input.text = Some(concat!("veja /home/fulano/x com Bearer abc123 e sk-", "ant-api03-AAAABBBBCCCC1234").into());
     let body = assemble(&facts(vec![entry(fixed_local(), 1)], vec![session], vec![account]), &input, &scrubber(), BODY_MAX);

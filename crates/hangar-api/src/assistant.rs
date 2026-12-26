@@ -655,7 +655,6 @@ pub struct Settings {
     pub model: String,
     /// Esforço de raciocínio nas rodadas (`None` = padrão do motor; `"low"`, `"medium"`, `"high"` ou `"max"`).
     /// Aplicado a Claude (`--effort`) e Codex (`model_reasoning_effort`).
-    #[serde(default)]
     pub effort: Option<String>,
     /// Os motores em que a rodada roda, na ordem em que tenta; vazia é a ordem automática (as contas Claude, depois
     /// as Codex, depois as Antigravity). Até `ENGINES_MAX`.

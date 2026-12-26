@@ -1521,7 +1521,7 @@ mod tests {
             rows: Arc::new(vec![row()]), agent_pids: Arc::default(), panes: Arc::default(), children: Arc::default(), partial: false }); };
         seed().await;
         let binding = InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
-        let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0), question: None,
+        let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0),
             questions: vec![json!({"id":"perm:a","interaction_id":"a","questions":[],"tool":"Bash","resumo":"cmd"})], suggestion: "".into() };
         let reading = |life: InteractionBinding, facts| BTreeMap::from([("s".into(), Ok(PluginReading { binding: life, facts }))]);
         *lock(&bridge.test_plugins) = Some(reading(binding.clone(), Ok(local.clone())));
@@ -1564,7 +1564,7 @@ mod tests {
         let row = serde_json::from_value::<SessionRow>(json!({"name":"s","provider":"claude","headless":true,"lifecycle_id":"k:k"})).unwrap();
         *bridge.discovery.lock().await = Some(Discovery { at: Instant::now(), wall: wall_now(), epoch: 0, fresh: true,
             rows: Arc::new(vec![row]), agent_pids: Arc::default(), panes: Arc::default(), children: Arc::default(), partial: false });
-        let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0), question: None, questions: vec![], suggestion: "".into() };
+        let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0), questions: vec![], suggestion: "".into() };
         let binding = InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
         *lock(&bridge.test_plugins) = Some(BTreeMap::from([("s".into(), Ok(PluginReading { binding, facts: Ok(local) }))]));
         let produced = bridge.produce_round(&ProduceFacts::default()).await.unwrap().0;
@@ -1587,7 +1587,7 @@ mod tests {
         *bridge.discovery.lock().await = Some(Discovery { at: Instant::now(), wall: wall_now(), epoch: 0, fresh: true,
             rows: Arc::new(vec![row]), agent_pids: Arc::default(), panes: Arc::default(), children: Arc::default(), partial: false });
         let binding = InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
-        let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0), question: None,
+        let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0),
             questions: vec![json!({"id":"perm:a","interaction_id":"shown-a","questions":[],"tool":"Bash","resumo":"ls"})], suggestion: "".into() };
         *lock(&bridge.test_plugins) = Some(BTreeMap::from([("t".into(), Ok(PluginReading { binding, facts: Ok(local) }))]));
         let produced = bridge.produce_round(&ProduceFacts::default()).await.unwrap().0;
@@ -1606,7 +1606,7 @@ mod tests {
         let bridge = ListBridge::new(ListEnv { mux: Mux::default(), capture_program: "missing-test-mux".into(),
             procs: Arc::new(procs::SystemProcs::default()), dirs: None }, FactsClient::new());
         let mut rows = vec![serde_json::from_value::<SessionRow>(json!({"name":"s","provider":"claude","state":"working","stalled":true})).unwrap()];
-        let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0), question: None,
+        let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0),
             questions: vec![json!({"id":"perm:a","interaction_id":"a","questions":[],"tool":"Bash","resumo":"cmd"})], suggestion: "".into() };
         let binding = InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
         bridge.project_plugins(&mut rows, &BTreeMap::from([("s".into(), Ok(PluginReading { binding, facts: Ok(local) }))]));
@@ -1683,7 +1683,7 @@ mod tests {
             procs: Arc::new(procs::SystemProcs::default()), dirs: None }, FactsClient::new());
         let mut rows = vec![serde_json::from_value::<SessionRow>(json!({"name":"s","provider":"claude","state":"working"})).unwrap()];
         let form = json!({"id":"ask:t1","interaction_id":"form-a","questions":[{"header":"H","question":"Qual?","multiSelect":false,"options":[{"label":"A","description":""}]}]});
-        let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0), question: None, questions: vec![form], suggestion: "".into() };
+        let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0), questions: vec![form], suggestion: "".into() };
         let binding = InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
         bridge.project_plugins(&mut rows, &BTreeMap::from([("s".into(), Ok(PluginReading { binding, facts: Ok(local) }))]));
         let row = &rows[0];

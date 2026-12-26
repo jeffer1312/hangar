@@ -53,18 +53,6 @@ fn split_header(text: &str) -> Option<(&str, &str)> {
         .or_else(|| rest.strip_suffix("\n---").map(|header| (header, "")))
 }
 
-pub fn inventory(home: &Path, tools: &[(Value, Option<InactiveReason>)]) -> io::Result<Value> {
-    let entries: Vec<ToolEntry> = tools
-        .iter()
-        .map(|(tool, inactive_reason)| ToolEntry {
-            tool: tool.clone(),
-            inactive_reason: *inactive_reason,
-            load: None,
-        })
-        .collect();
-    inventory_entries(home, &entries)
-}
-
 pub fn inventory_entries(home: &Path, tools: &[ToolEntry]) -> io::Result<Value> {
     let root = hangar_core::install_root::root(home)
         .ok_or_else(|| io::Error::other("Instalação do Hangar indisponível"))?;

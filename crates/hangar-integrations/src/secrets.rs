@@ -127,8 +127,6 @@ pub struct SecretStore {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct SecretsDoc {
     #[serde(default)]
-    revision: u64,
-    #[serde(default)]
     entries: BTreeMap<String, IntegrationSecrets>,
 }
 
@@ -298,7 +296,6 @@ impl SecretStore {
                             doc.entries.remove(&id);
                         }
                     }
-                    doc.revision += 1;
                     save_doc(&path, &key, &doc)?;
                     Ok(output)
                 })
@@ -318,7 +315,6 @@ impl SecretStore {
                     let _held_slot = slot;
                     let _held_file = file_lock;
                     let mut doc = SecretsDoc {
-                        revision: 1,
                         entries: BTreeMap::new(),
                     };
                     doc.entries.insert(id, created);
@@ -378,7 +374,6 @@ impl SecretStore {
             let _held_file = file_lock;
             let mut doc = unseal_doc(&key, &bytes)?;
             if doc.entries.remove(&id).is_some() {
-                doc.revision += 1;
                 save_doc(&path, &key, &doc)?;
             }
             Ok(())

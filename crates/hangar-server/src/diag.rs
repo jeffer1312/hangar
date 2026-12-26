@@ -71,11 +71,11 @@ async fn reply(st: &AppState, peer: SocketAddr, req: Request, base: Option<PathB
         return record_screen_events(base, req, telemetry, ctx, now).await;
     }
     // O pedido não atravessa a espera: `&Request` tiraria o `Send` do handler.
-    let (headers, query) = (req.headers().clone(), req.uri().query().map(str::to_owned));
+    let headers = req.headers().clone();
     drop(req);
     let normalized = path.trim_end_matches('/');
     if normalized == "/api/diag" {
-        summary(base, query.as_deref(), &headers).await
+        summary(base, &headers).await
     } else if normalized == "/api/diag/queue" {
         queue_wal(st).await
     } else {
@@ -134,18 +134,12 @@ async fn record_screen_events(base: Option<PathBuf>, req: Request, telemetry: Op
     }
 }
 
-async fn summary(base: Option<PathBuf>, query: Option<&str>, headers: &HeaderMap) -> Response {
-    let count = match hangar_usage_diary::latest_count(query) {
-        Ok(count) => count,
-        Err(input) => return hangar_core::http::json_response(StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": [{
-            "type": "int_parsing", "loc": ["query", "ultimas"],
-            "msg": "Input should be a valid integer, unable to parse string as an integer", "input": input}]})),
-    };
+async fn summary(base: Option<PathBuf>, headers: &HeaderMap) -> Response {
     // Pasta vazia não existe: o resumo sai zerado.
     let base = base.unwrap_or_default();
     let value = tokio::task::spawn_blocking(move || {
         let mut value = hangar_usage_diary::summary(&base);
-        value["ultimas"] = Value::Array(hangar_usage_diary::latest(&base, count));
+        value["ultimas"] = Value::Array(hangar_usage_diary::latest(&base, hangar_usage_diary::LATEST_DEFAULT));
         value
     }).await;
     let value = match value {
@@ -327,7 +321,7 @@ async fn header_line(st: &AppState) -> String {
         "recursos_no_download": resources(),
         "dias_guardados": hangar_usage_diary::DAYS_KEPT,
         "ordem": "por dia; use ts e seq para ordenar eventos de origens distintas",
-        "campos_documentados_em": "crates/hangar-usage-diary/src/lib.rs (FIELDS) e frontend/src/lib/diag.ts",
+        "campos_documentados_em": "crates/hangar-usage-diary/src/lib.rs (FIELDS)",
         "nao_contem": "conversa, prompt, resposta do agente, chave de API, conteúdo de arquivo",
         "backend": backend,
     });

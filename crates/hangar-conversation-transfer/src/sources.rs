@@ -53,38 +53,21 @@ impl<'a> NormalizeState<'a> {
     }
 
     fn push_event(&mut self, event: EventFields<'_>, timestamp: &str) -> Result<(), TransferError> {
-        let (role, block, portable_role, portable_text) = match event.kind {
+        let (role, block) = match event.kind {
             "user_msg" | "assistant_msg" => {
                 let role = if event.kind == "user_msg" {
                     "user"
                 } else {
                     "assistant"
                 };
-                let text = event.text.unwrap_or_default().to_owned();
                 (
                     role,
-                    json!({"type": "text", "text": text}),
-                    role,
-                    Value::String(text),
+                    json!({"type": "text", "text": event.text.unwrap_or_default()}),
                 )
             }
             "tool_use" => {
                 let name = event.tool_name.unwrap_or("ferramenta");
                 let input = event.tool_input.cloned().unwrap_or_default();
-                let command = matches!(
-                    name,
-                    "Bash" | "Shell" | "shell" | "shell_command" | "exec_command"
-                )
-                .then(|| {
-                    input
-                        .get("command")
-                        .or_else(|| input.get("cmd"))
-                        .and_then(Value::as_str)
-                })
-                .flatten();
-                let portable = command
-                    .map(|command| json!(format!("Comando histórico: {command}")))
-                    .unwrap_or(Value::Null);
                 let tool_id = event
                     .tool_use_id
                     .filter(|id| !id.is_empty())
@@ -93,12 +76,9 @@ impl<'a> NormalizeState<'a> {
                 (
                     "assistant",
                     json!({"type": "tool_use", "id": tool_id, "name": name, "input": input}),
-                    "assistant",
-                    portable,
                 )
             }
             "tool_result" => {
-                let result = event.result.unwrap_or_default().to_owned();
                 let tool_id = event
                     .tool_use_id
                     .filter(|id| !id.is_empty())
@@ -109,11 +89,9 @@ impl<'a> NormalizeState<'a> {
                     json!({
                         "type": "tool_result",
                         "tool_use_id": tool_id,
-                        "content": result,
+                        "content": event.result.unwrap_or_default(),
                         "is_error": event.is_error.unwrap_or(false)
                     }),
-                    "assistant",
-                    json!(format!("Resultado histórico de ferramenta:\n{result}")),
                 )
             }
             _ => return Ok(()),
@@ -131,8 +109,6 @@ impl<'a> NormalizeState<'a> {
             "parentUuid": self.parent,
             "sessionId": self.session,
             "cwd": self.cwd,
-            "portable_role": portable_role,
-            "portable_text": portable_text,
             "timestamp": timestamp,
             "message": {"role": role, "content": [block]}
         });
@@ -556,7 +532,7 @@ mod tests {
         let normalized = normalize_source(SourceProvider::OpenCode, raw.as_bytes(), "ses_a1", "/w").unwrap();
         let rows: Vec<Value> = normalized.split(|b| *b == b'\n').filter(|line| !line.is_empty())
             .map(|line| serde_json::from_slice(line).unwrap()).collect();
-        assert_eq!(rows.iter().map(|row| row["portable_text"].as_str().unwrap()).collect::<Vec<_>>(), ["Confira o relatório", "O total é 42"]);
+        assert_eq!(rows.iter().map(|row| row["message"]["content"][0]["text"].as_str().unwrap()).collect::<Vec<_>>(), ["Confira o relatório", "O total é 42"]);
         assert_eq!(rows[1]["parentUuid"], rows[0]["uuid"]);
         assert_eq!(crate::convert_bytes(&normalized).unwrap().selected_uuids.len(), 2);
     }

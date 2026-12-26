@@ -573,14 +573,6 @@ fn parse_tail_with_offsets(harness: HarnessTranscript, path: &Path) -> Vec<(u64,
     out
 }
 
-/// Lê a cauda do transcript do harness e extrai os eventos mínimos para o gate de verificação.
-pub fn parse_tail(harness: HarnessTranscript, path: &Path) -> Vec<TurnEvent> {
-    parse_tail_with_offsets(harness, path)
-        .into_iter()
-        .map(|(_, ev)| ev)
-        .collect()
-}
-
 fn fnv1a_hex(text: &str) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in text.as_bytes() {

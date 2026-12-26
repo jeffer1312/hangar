@@ -1,5 +1,5 @@
 //! Cliente JSON-RPC do app-server do Codex. O núcleo fala por dois canais de texto (uma mensagem
-//! JSON por item); stdio e WebSocket só convertem o transporte nesses canais.
+//! JSON por item) e o stdio só converte o transporte nesses canais; o WebSocket sai bruto, para o motor do servidor.
 use crate::proto::{ClientRequest,RequestId};
 use serde::{Deserialize,de::DeserializeOwned};
 use serde_json::{Value,json};
@@ -142,28 +142,9 @@ impl Client {
         Ok((client,incoming,child))
     }
 
-    /// O `Receiver<Incoming>` segue o mesmo contrato de [`Client::over_lines`].
-    pub async fn connect_ws(url:&str) -> Result<(Self,mpsc::Receiver<Incoming>),ClientError> {
-        let raw = connect_raw_ws(url).await?;
-        let (out_tx,mut out_rx) = mpsc::channel::<String>(OUTGOING_CAPACITY);
-        let (client,incoming) = Self::start(raw.incoming,out_tx);
-        let (outgoing,pending,tasks) = (raw.outgoing,client.pending.clone(),raw.tasks);
-        tokio::spawn(async move {
-            // A ponte segura o transporte: quando ela acaba, as tarefas dele também.
-            let _tasks = tasks;
-            // O cliente tipado espera a resposta RPC, não o recibo: ele é descartado.
-            while let Some(text) = out_rx.recv().await {
-                let (receipt,_) = oneshot::channel();
-                if outgoing.send(RawWrite { text,receipt,guard:None }).await.is_err() { break; }
-            }
-            close_pending(&pending);
-        });
-        Ok((client,incoming))
-    }
-
     pub async fn request<R:DeserializeOwned>(&self,request:ClientRequest,timeout:Duration) -> Result<R,ClientError> {
         let (method,params) = request.into_parts();
-        self.request_method(method,params,timeout).await
+        self.request_method(&method,params,timeout).await
     }
 
     pub async fn request_method<R:DeserializeOwned>(&self,method:&str,params:Value,timeout:Duration) -> Result<R,ClientError> {

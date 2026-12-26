@@ -130,7 +130,7 @@ async fn the_draft_holds_the_choices_and_its_request_id_starts_one_run() {
     let suite = f.body["suite"].as_str().unwrap();
     let path = format!("/api/bench/competitors?suite={}&file={}", percent(suite), percent(file));
     let (status, listed) = f.call(Method::GET, &path, true, None).await;
-    assert_eq!((status, &listed["competitors"][0]["id"], &listed["competitors"][0]["ran_suite"]), (200, &json!("demo-a"), &json!(false)), "{listed}");
+    assert_eq!((status, &listed["competitors"][0]["id"], &listed["competitors"][0]["ran"]), (200, &json!("demo-a"), &json!(false)), "{listed}");
     let mut estimate = f.body.clone();
     for key in ["request_id", "competitors_file"] {
         estimate.as_object_mut().unwrap().remove(key);

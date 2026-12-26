@@ -12,14 +12,15 @@ fn hook_tokens_keep_shell_escapes_and_unbalanced_quotes() {
         "python '/broken quote /opt/kimi_state_hook.py",
     ] {
         assert!(
-            hooks::refers(
+            hooks::refers_platform(
                 &json!(command),
                 if command.contains("broken") {
                     "/opt/kimi_state_hook.py"
                 } else {
                     "/opt/Hangar App/backend/hooks/kimi_state_hook.py"
                 },
-                false
+                false,
+                cfg!(windows)
             ),
             "{command}"
         );
@@ -34,12 +35,13 @@ fn old_format_and_duplicates_collapse_into_one_entry_in_place() {
         {"hooks": [{"type": "command", "command": "echo b"}]},
         {"hooks": [{"type": "command", "command": new}]},
     ]}});
-    assert!(hooks::sync_hook(
+    assert!(hooks::sync_hook_any(
         &mut data,
         "Stop",
         Some(new),
         None,
-        "state_hook.py"
+        &["state_hook.py"],
+        cfg!(windows)
     ));
     assert_eq!(
         data["hooks"]["Stop"],
@@ -48,12 +50,13 @@ fn old_format_and_duplicates_collapse_into_one_entry_in_place() {
             {"hooks": [{"type": "command", "command": "echo b"}]},
         ])
     );
-    assert!(!hooks::sync_hook(
+    assert!(!hooks::sync_hook_any(
         &mut data,
         "Stop",
         Some(new),
         None,
-        "state_hook.py"
+        &["state_hook.py"],
+        cfg!(windows)
     ));
 }
 
@@ -64,12 +67,13 @@ fn a_changed_matcher_moves_the_hook_to_its_own_block() {
     let mut data = json!({"hooks": {"PreToolUse": [
         {"matcher": "Bash", "hooks": [{"type": "command", "command": "personal --check"}, {"type": "command", "command": guard}]},
     ]}});
-    assert!(hooks::sync_hook(
+    assert!(hooks::sync_hook_any(
         &mut data,
         "PreToolUse",
         Some(guard),
         Some("Bash|Read|Grep"),
-        "guard-tmux"
+        &["guard-tmux"],
+        cfg!(windows)
     ));
     assert_eq!(
         data["hooks"]["PreToolUse"],
@@ -78,12 +82,13 @@ fn a_changed_matcher_moves_the_hook_to_its_own_block() {
             {"matcher": "Bash|Read|Grep", "hooks": [{"type": "command", "command": guard}]},
         ])
     );
-    assert!(!hooks::sync_hook(
+    assert!(!hooks::sync_hook_any(
         &mut data,
         "PreToolUse",
         Some(guard),
         Some("Bash|Read|Grep"),
-        "guard-tmux"
+        &["guard-tmux"],
+        cfg!(windows)
     ));
 }
 

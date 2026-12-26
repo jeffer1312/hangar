@@ -85,40 +85,37 @@ fn bundled_name(raw: &str, item: &Value) -> Option<String> {
 }
 fn normalized_manifest(previous: &Value) -> Value {
     let previous = previous.get("manifest").unwrap_or(previous);
-    let mut result = json!({"marketplaces":{},"plugins":{}});
-    for field in ["marketplaces", "plugins"] {
-        let Some(items) = previous.get(field).and_then(Value::as_object) else {
+    let mut items = previous
+        .get("plugins")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for item in items.values_mut() {
+        if !item.is_object() {
             continue;
-        };
-        let mut items = items.clone();
-        for item in items.values_mut() {
-            if !item.is_object() {
-                continue;
-            }
+        }
+        if let Some(raw) = item
+            .pointer("/marketplaceSource/source")
+            .and_then(Value::as_str)
+            .filter(|p| bundled_path(p))
+        {
+            item["marketplaceSource"] =
+                json!({"sourceType":"bundled","name":bundled_name(raw,item)});
+        }
+        if item.pointer("/origem/type").and_then(Value::as_str) == Some("local") {
             if let Some(raw) = item
-                .pointer("/marketplaceSource/source")
+                .pointer("/origem/source")
                 .and_then(Value::as_str)
                 .filter(|p| bundled_path(p))
             {
-                item["marketplaceSource"] =
-                    json!({"sourceType":"bundled","name":bundled_name(raw,item)});
-            }
-            if item.pointer("/origem/type").and_then(Value::as_str) == Some("local") {
-                if let Some(raw) = item
-                    .pointer("/origem/source")
-                    .and_then(Value::as_str)
-                    .filter(|p| bundled_path(p))
-                {
-                    item["origem"] = json!({"type":"bundled","source":bundled_name(raw,item)});
-                }
-            }
-            if text(item, "root").is_some_and(bundled_path) {
-                item.as_object_mut().unwrap().remove("root");
+                item["origem"] = json!({"type":"bundled","source":bundled_name(raw,item)});
             }
         }
-        result[field] = Value::Object(items);
+        if text(item, "root").is_some_and(bundled_path) {
+            item.as_object_mut().unwrap().remove("root");
+        }
     }
-    result
+    json!({"plugins":items})
 }
 
 fn resolved(path: &Path) -> Result<PathBuf, String> {
@@ -318,13 +315,6 @@ fn bundled(item: &Value) -> bool {
             .pointer("/marketplaceSource/source")
             .and_then(Value::as_str)
             .is_some_and(bundled_path)
-}
-fn market_manifest(item: &Value) -> Value {
-    if bundled(item) {
-        json!({"name":item["name"],"marketplaceSource":{"sourceType":"bundled","name":item["name"]}})
-    } else {
-        json!({"name":item["name"],"marketplaceSource":item.get("marketplaceSource").filter(|v|v.is_object()).cloned().unwrap_or(json!({})),"root":item.get("root").filter(|v|v.is_string()).cloned().unwrap_or(Value::Null)})
-    }
 }
 fn edit(key: &[&str], value: Value) -> Value {
     json!({"keyPath":key.iter().map(|part|serde_json::to_string(part).unwrap()).collect::<Vec<_>>().join("."),"value":value,"mergeStrategy":"replace"})
@@ -1000,7 +990,6 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
     let previous_plugins = manifest["plugins"].as_object().unwrap();
     let mut desired = BTreeMap::new();
     let mut managed = Map::new();
-    let mut installs = BTreeMap::new();
     let preserve = |id: &str, managed: &mut Map<String, Value>| {
         if let Some(value) = previous_plugins.get(id) {
             managed.insert(id.into(), value.clone());
@@ -1084,9 +1073,7 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
         // Origem trocada: a cópia instalada é da origem antiga, mesmo com a versão igual.
         if swapped || target_item.is_none_or(|p| p["version"] != plugin["version"]) {
             match native.install(paths.destination, id).await {
-                Ok(value) => {
-                    installs.insert(id.clone(), value);
-                }
+                Ok(_) => {}
                 Err(error) => {
                     unconfirmed.insert(name.to_owned());
                     issues.push(issue(
@@ -1172,13 +1159,7 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
                 .cloned()
                 .unwrap_or(json!({}))
         };
-        let target_path = installs
-            .get(id)
-            .and_then(|i| i.get("installedPath"))
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| cache_path(paths.destination, item));
-        managed.insert(id.clone(),json!({"pluginId":id,"version":item["version"],"enabled":plugin["enabled"],"marketplace":market_name(id,plugin),"marketplaceSource":source_info,"origem":{"type":source_origin.0,"source":source_origin.1},"cache_fonte":cache_path(paths.source,plugin),"cache_destino":target_path}));
+        managed.insert(id.clone(),json!({"pluginId":id,"version":item["version"],"enabled":plugin["enabled"],"marketplace":market_name(id,plugin),"marketplaceSource":source_info,"origem":{"type":source_origin.0,"source":source_origin.1}}));
         let root = cache_path(paths.destination, item);
         let failed = root.is_dir()
             && match private_dir(&paths) {
@@ -1267,16 +1248,7 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
     if trust.is_none() {
         issues.push(issue("codex_account_plugin_trust_unavailable", json!({})));
     }
-    let markets: Map<String, Value> = source_markets
-        .iter()
-        .filter(|(name, _)| {
-            source_items
-                .iter()
-                .any(|(id, p)| market_name(id, p) == name.as_str())
-        })
-        .map(|(name, item)| (name.clone(), market_manifest(item)))
-        .collect();
-    json!({"manifest":{"marketplaces":markets,"plugins":managed},"issues":issues,"trust_pending":trust})
+    json!({"manifest":{"plugins":managed},"issues":issues,"trust_pending":trust})
 }
 
 #[cfg(test)]

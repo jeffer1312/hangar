@@ -75,10 +75,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -SoChecar
 ```
 
 Instale num **disco local, nunca numa pasta compartilhada por rede** (`\\servidor\...`, Samba/NFS
-montado): o `uv sync` e o `npm ci` recriam `backend/.venv` e `frontend/node_modules` dentro da
-pasta, e numa share esses dois são da máquina de ORIGEM — medido, o venv aponta pra
-`/usr/bin/python3.14` dela e o `node_modules` traz o binário `@esbuild/linux-x64` dela. Instalar a
-partir de uma segunda máquina quebra a instalação da primeira.
+montado): instalar a partir de uma segunda máquina quebra a instalação da primeira.
 
 **No Windows** o instalador põe tudo de pé (multiplexador, Claude Code, Python, Node, `uv`), pede
 o token, libera o firewall, pergunta como usar fora de casa e registra o backend pra subir no logon — terminando
@@ -200,15 +197,10 @@ trocadas e apagadas sem perder nada disso. Máquina ainda não migrada continua 
 `~/.hangar/current` aponta para o checkout, e o Atualizar faz `git pull --ff-only` na branch dele e
 reinicia, sem recompilar nada. Com edição local ou commit à frente, ele recusa e diz o motivo. A
 migração escolhe esse modo sozinha quando o checkout tem edição, arquivo novo, commit à frente, está
-fora da `main` ou serve a tela pelo `vite`. Depois, para editar o código de uma máquina em pacote:
+fora da `main`. Depois, para editar o código de uma máquina em pacote:
 `hangar-server dev-mode on <pasta do checkout>`; para voltar à versão instalada mais nova:
 `hangar-server dev-mode off`. Os dois reiniciam o servidor e, se ele não voltar, desfazem a troca.
 Para voltar tudo ao checkout: `hangar-server migrate-package --undo` (o checkout nunca é apagado).
-
-**Tela web neste servidor** (nas configurações do servidor, no app nativo e no app do celular)
-liga a página antiga do Hangar no navegador por esta máquina. Vem desligada, e a atualização não
-baixa os arquivos dela: o uso é pelo app do computador e pelo do celular. Ligar baixa os arquivos na
-hora; sem rede, a tela continua desligada e o app mostra o motivo.
 
 ## 2. Subir na mão
 
@@ -482,7 +474,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
     (a OpenAI, pelo Codex) a cada conversa. Na primeira conversa, o conteúdo dos arquivos que ela
     lê (`~/.claude/CLAUDE.md`, os `AGENTS*.md`, os nomes de pasta) também vai para esse provedor.
   - O áudio vai direto do aparelho ao serviço de voz da OpenAI; o servidor só conduz a conversa. Só o dono usa a voz:
-    num servidor aberto por convite o botão não aparece. O app Expo ainda não tem a voz.
+    num servidor aberto por convite o botão não aparece.
 - **Ditado mãos-livres:** chave **Enviar transcrição automaticamente** em Configurações → Voz,
   guardada **só neste aparelho** (não vai
   pro servidor; se você ligar no celular, o desktop continua sem). Com ela ligada, um toque no 🎤
@@ -805,7 +797,11 @@ aparece no outro. **Permitir sempre** vale para o projeto inteiro no OpenCode, n
 Os subagentes que a conversa abre aparecem na Atividade, com a conversa de cada um, e dá para parar um deles ou mandar
 mensagem direto. Parar um subagente para também os que ele abriu, e fechar a sessão para todos.
 
-Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escolher, valem as regras do próprio OpenCode.
+Os modos são Manual, Aceitar edições, Plano e Sem pedir permissão. Sem escolher nem salvar um padrão, a sessão nova
+abre no modo padrão do Claude desta máquina: Sem pedir permissão, se você não configurou outro. Quando o do Claude não é Aceitar
+edições, Plano nem Sem pedir permissão, valem as regras do próprio OpenCode. Em Sem pedir permissão, a busca na internet também é
+liberada sozinha na primeira vez que o OpenCode pergunta. Sessão que já existia continua como estava, e a conversa retomada pelo
+**Arquivo** segue as regras do OpenCode, a menos que haja um padrão salvo.
 Uma conversa fechada volta pelo **Arquivo**. No terminal, `/new` abre outra conversa que o chat não acompanha: para
 começar do zero, abra outra sessão. O custo aparece na conversa e na lista de
 sessões: é o valor que o próprio OpenCode calcula, somado ao dos subagentes, e some quando é zero (modelo grátis ou por
@@ -1590,7 +1586,7 @@ hangar-send --new rev ~/repo --jev            # liga o Jev (hangar-preview objet
 A sessão criada herda desta o que você omitir (conta, modo de permissão, com/sem terminal).
 Referência completa e sempre atual: `hangar-send --help`.
 
-**Instalar** (uma vez por máquina; o passo 7/8 do `install.sh` também oferece):
+**Instalar** (uma vez por máquina; o passo 6/7 do `install.sh` também oferece):
 
 ```bash
 ./scripts/install-hangar-send.sh

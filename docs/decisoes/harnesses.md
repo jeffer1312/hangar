@@ -172,9 +172,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   avisos no celular; antes do primeiro retrato não grava, porque "parado" avisaria um fim que não houve.
   O id da mensagem sai do id da linha da fila, então repetir o envio devolve a mesma mensagem, e o recibo confere o id,
   não o texto.
-  Permissão é regra da conversa (`modes.rs`) e vale para os subagentes: sem escolha ficam as regras do próprio
-  OpenCode; o modo gravado volta a valer se alguém mudar a regra por fora, e a conversa retomada sem modo perde a regra da
-  sessão que fechou. Nenhuma mensagem sai com a troca de modo pendente nem depois de uma que falhou: a conversa é relida
+  Permissão é regra da conversa (`modes.rs`) e vale para os subagentes: a conversa nova sem escolha nem padrão salvo abre no
+  modo do Claude da máquina, como o Antigravity (`antigravity_default`: ausente é bypass; `default`, `auto`, `dontAsk` ou leitura
+  que falha deixam as regras do próprio OpenCode), e a tela o mostra pelo `account_permission`. O modo se decide na abertura:
+  sidecar que já existe sem modo e conversa retomada sem escolha ficam nas regras do OpenCode, e a mudança de máquina de uma
+  dessas abre em `manual`. A filha segue o modo da criadora (auto e não perguntar viram `manual`; criadora sem modo conhecido deixa
+  as regras do OpenCode), e o padrão salvo do dono vale também para o convidado. O modo gravado volta a valer se alguém mudar a regra por fora, e a conversa retomada sem modo perde a regra da
+  sessão que fechou. Em bypass, o motor responde sozinho só ao consentimento único da busca na internet (`web_search_consent`),
+  com `allow`; outro formulário, ou resposta que falha, vira cartão. Ver
+  [OpenCode abre em bypass](#opencode-abre-em-bypass-26122026). Nenhuma mensagem sai com a troca de modo pendente nem depois de uma que falhou: a conversa é relida
   antes. O modelo escolhido ao retomar segura as mensagens do mesmo jeito, até o OpenCode aceitar ou recusar. Regra recusada
   outra vez continua segurando, com o motivo na tela. Chat que parou de acompanhar a conversa vai ao diário, não à tela.
   Os modos que perguntam cobrem também as ferramentas de servidor MCP (`*_*`), que o OpenCode libera; o que a
@@ -1186,7 +1192,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [régua com o nome da sessão](#régua-com-o-nome-da-sessão-06102026).
 
 - **Voz ao vivo roda no `hangar-server`, e o áudio fica no aparelho.** Organizador, regras e
-  ferramentas de sessão moram em `crates/hangar-server/src/voice/`; o aparelho (nativo ou PWA no
+  ferramentas de sessão moram em `crates/hangar-server/src/voice/`; o aparelho (nativo ou app do
   celular) só fala, ouve e atende as ferramentas de tela. O servidor só repassa a oferta e a
   resposta WebRTC do `codex app-server` dele; nada de áudio passa por ele. Exceção: a ligação do
   número de agente (regra abaixo), num caminho próprio fora do `VoiceHub`.
@@ -1217,7 +1223,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   - **A voz não tem interruptor.** `GET /api/voice/settings` responde `enabled` = Codex instalado
     e ao menos uma conta Codex visível (catálogo ilegível conta como conta: a abertura mostra o
     erro, nunca "sem conta" falso). Os clientes mostram o botão com Codex instalado; sem conta, o
-    PWA abre o painel que diz o que falta e o nativo recebe `account_missing` ao ligar. Ligar a chamada é
+    nativo recebe `account_missing` ao ligar. Ligar a chamada é
     sempre gesto da pessoa, e a abertura recusa com `codex_missing`/`account_missing`. A chave
     antiga `codex_voice_beta` do `runtime-config.json` é ignorada; `/api/harness/codex/opcoes`
     ainda a aceita e devolve `true` só para o cliente antigo não quebrar.
@@ -1494,7 +1500,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `appendSpeech` entra como contexto da sessão v3 (`standalone_handoff_message`), e o modelo decide o
   que dizer: "Conectado. Pode falar." virou "Quem é você? Sou o ChatGPT…" em 06/11. Só a primeira
   conversa envia fala ao conectar. O aviso é local: som curto no nativo, vibração no Expo (no iOS exige
-  `setAllowHapticsAndSystemSoundsDuringRecording`, por isso `native-5`); o PWA fica só com a tela.
+  `setAllowHapticsAndSystemSoundsDuringRecording`, por isso `native-5`).
   Garantia do app: o Hangar não pede fala ao conectar. Não é garantia: o modelo ficar calado. O áudio
   vai da OpenAI direto ao aparelho, e o servidor não corta fala já começada; a regra de silêncio no
   prompt é só orientação.
@@ -1526,7 +1532,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   à thread, com a memória e o modo de agora. Só troca com o turno velho interrompido e sem oferta de
   áudio pendente; recusa mantém o aviso na tela e tenta de novo. Ferramenta da thread velha é recusada e o contador `reoffer`
   do retrato pede oferta nova ao nativo e ao Expo; é contador, não mensagem, porque cliente antigo
-  derruba a chamada com tipo desconhecido. O PWA não reage: a chamada dele acaba por `AudioLostEnded`.
+  derruba a chamada com tipo desconhecido.
   Garantia do app: tela, vibração, registro e recuperação; a frase falada depende do modelo. Limites a
   calibrar, medidos em uma chamada só.
 - **Voz: a memória é um arquivo de fatos, nunca de ordens.** `~/.hangar/voz/memoria.json` (40 entradas
@@ -1555,7 +1561,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   segurança, confirmação de destrutivo ou limite de autorização; o servidor não fixa fala ou nota que
   contradiga uma preferência comum. Texto acima de 240 caracteres é cortado e o `remember` diz onde
   cortou ("cortado em 240 caracteres: «…»"), para o organizador regravar mais curto. Cada `remember`
-  ou `forget` bem-sucedido sobe o campo `memory` do retrato da chamada; PWA e nativo, com "O que a voz
+  ou `forget` bem-sucedido sobe o campo `memory` do retrato da chamada; os apps, com "O que a voz
   lembra" aberto, releem a lista quando ele muda. Medição em "Voz: memória entre chamadas".
 - **Voz: a voz que fala sabe o que o organizador consegue pelo catálogo, não por texto solto.** O
   `prompt` do `thread/realtime/start` leva a lista gerada por `organizer::voice_prompt` a partir das
@@ -1723,6 +1729,25 @@ banco dele.
   a máquina; a conversa volta no chat.
 - **Sem prova:** Windows e macOS, e o caminho inteiro com o servidor do Hangar no ar. As provas acima são da API, com o
   provedor falso.
+
+## OpenCode abre em bypass (26/12/2026)
+
+- **O motivo:** sem escolha, o sidecar gravava `permission_mode` nulo e a conversa perguntava, enquanto Claude, Codex e
+  Antigravity abertos do mesmo jeito não perguntavam. O dono pediu o mesmo comportamento do Antigravity.
+- **Um lugar só decide:** `resolve_open`, por onde passam a rota de criação, `hangar-send --new`, a tarefa agendada e o bastão.
+  A tarefa já agendada sem modo passa a abrir em bypass na próxima execução. A troca de agente leva o modo da origem, e a restauração lê o
+  spec gravado: nenhuma das duas consulta o padrão. Com `inherit: true`, o padrão salvo do OpenCode passou a cobrir a falta do modo da
+  criadora; antes era ignorado.
+- **Nunca mais solto que a origem:** a filha segue o modo da criadora, senão uma sessão que pergunta abriria uma que não pergunta. A
+  mudança de máquina sem modo gravado abre em `manual` em quem recebe, porque a origem pode ser de versão anterior.
+- **Convidado:** o marcado para pedir aprovação continua em `manual`; o outro abre como o dono, inclusive no padrão que ele salvou.
+- **O consentimento da busca** não é permissão, é formulário, e a regra `* allow` não o cobre: na primeira busca da máquina o
+  OpenCode espera até 1 minuto e, sem resposta, devolve "Web search cancelled" ao modelo. Formato lido no
+  código embutido no binário 2.6.7 (`opencode.tool.websearch`): `metadata.kind` = `websearch.provider`, um campo `choice` com
+  `allow`, `choose` e `disable`. `allow` grava `websearch:provider` = `"random"` na tabela `kv`, valor conferido no banco local, e a
+  pergunta não volta em nenhuma conversa. O formulário seguinte a `choose` tem o mesmo `kind` e o campo `provider`: esse fica com a pessoa.
+- **Sem prova:** nada foi rodado com o OpenCode no ar, e o formato não foi conferido nas versões anteriores à
+  2.6.7; formato diferente cai no cartão de sempre.
 
 ## Provedores do OpenCode em Contas (24/12/2026)
 

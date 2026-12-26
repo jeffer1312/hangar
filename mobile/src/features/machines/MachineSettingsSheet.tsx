@@ -14,7 +14,6 @@ import { ServerSettings } from './ServerSettings';
 import { MachineOperations } from './MachineOperations';
 import { PeerSettings } from './PeerSettings';
 import { MachineDevices } from './MachineDevices';
-import { WebUiSetting } from './WebUiSetting';
 import { AutoReportSetting } from './AutoReportSetting';
 import { TelemetrySetting } from './TelemetrySetting';
 import { DevModeSetting } from './DevModeSetting';
@@ -71,7 +70,7 @@ function MaintenancePage({ server, focus }: { server: Server; focus?: 'telemetry
   const reveal = (e: LayoutChangeEvent) => !touched.current && scroll.current?.scrollTo({
     y: Math.max(0, e.nativeEvent.layout.y - (Platform.OS === 'ios' ? header : 0) - theme.base.space[2]) });
   return <MachinePage title={m.mobile_machines_maintenance()} scrollRef={scroll}>
-    <MachineOperations server={server} /><WebUiSetting server={server} /><AutoReportSetting key={`auto-report-${server.id}`} server={server} />
+    <MachineOperations server={server} /><AutoReportSetting key={`auto-report-${server.id}`} server={server} />
     {focus === 'telemetry' ? <View onLayout={reveal} onTouchStart={() => { touched.current = true; }} style={{ gap: theme.base.space[4] }}>{telemetry}</View> : telemetry}
     <DevModeSetting server={server} />
   </MachinePage>;

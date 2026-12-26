@@ -41,7 +41,7 @@ EXCLUDE = [
     "scripts/hooks/*", "scripts/prova-*", "scripts/medir-*", "scripts/probe-*",
     "scripts/cargo-pinned", "scripts/cargo-worktree-*", "scripts/memory-scope", "scripts/podar-target",
     "scripts/verificar-*",
-    "scripts/check-*", "scripts/checar-*", "scripts/conferir-*", "scripts/core-front-tests.mjs",
+    "scripts/check-*", "scripts/checar-*", "scripts/conferir-*",
     "scripts/hook-*.mjs", "scripts/i18n-compile.mjs", "scripts/deploy.sh",
     "scripts/post-merge.hook", "scripts/install-hooks.sh", "scripts/third-party-notices.sh",
     "scripts/migrate-to-*", "scripts/montar-pacote.py",
@@ -285,10 +285,6 @@ def main(argv=None) -> int:
         "os": a.os,
         # O lançador abre o hangar-server direto; versão sem o campo sobe pelo Python.
         "boot": "direct",
-        # Chave da tela na release `dist-commits`: a mesma conta do ci.yml.
-        "dist_key": hashlib.sha256(git("rev-parse", "HEAD:frontend", "HEAD:packages", "HEAD:messages",
-                                       "HEAD:project.inlang", "HEAD:package.json",
-                                       "HEAD:package-lock.json")).hexdigest(),
     }
 
     a.out.mkdir(parents=True, exist_ok=True)
@@ -331,7 +327,7 @@ def main(argv=None) -> int:
         asset = a.out / f"hangar-{version}-{a.os}.tar.gz"
         pack(root, sorted(files), asset)
 
-    entry = {k: manifest[k] for k in ("version", "protocol", "api", "commit", "dist_key")}
+    entry = {k: manifest[k] for k in ("version", "protocol", "api", "commit")}
     entry.update(asset=asset.name, sha256=sha256(asset), notes=version_notes)
     (a.out / f"package-entry-{a.os}.json").write_text(json.dumps(entry, indent=2, sort_keys=True),
                                                       encoding="utf-8")

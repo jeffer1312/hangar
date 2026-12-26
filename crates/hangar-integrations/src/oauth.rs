@@ -469,7 +469,6 @@ impl OAuthManager {
         state: &str,
         code: Option<&str>,
         error: Option<&str>,
-        _error_description: Option<&str>,
     ) -> Result<OAuthCallbackResult, OAuthError> {
         if state.trim().is_empty() {
             return Err(OAuthError::InvalidState);
@@ -991,25 +990,21 @@ impl OAuthManager {
         integration_id: &str,
         expected_access: &Zeroizing<String>,
         expected_refresh: Option<&Zeroizing<String>>,
-    ) -> Result<bool, OAuthError> {
+    ) -> Result<(), OAuthError> {
         let expected_access = expected_access.clone();
         let expected_refresh = expected_refresh.cloned();
-        let marked = self
-            .secrets
+        self.secrets
             .update_with(integration_id, move |slot| {
                 if let Some(secrets) = slot.as_mut()
                     && let Some(oauth) = secrets.oauth.as_mut()
+                    && oauth_tokens_match(oauth, &expected_access, expected_refresh.as_ref())
                 {
-                    if !oauth_tokens_match(oauth, &expected_access, expected_refresh.as_ref()) {
-                        return Ok(false);
-                    }
                     oauth.auth_expired = true;
-                    return Ok(true);
                 }
-                Ok(false)
+                Ok(())
             })
             .await?;
-        Ok(marked)
+        Ok(())
     }
 
     /// Marca o login como expirado se `access_token` ainda for o do cofre: reconexão mais nova não é marcada.
@@ -1017,22 +1012,19 @@ impl OAuthManager {
     /// # Errors
     ///
     /// Erros do cofre de segredos.
-    pub async fn mark_token_rejected(&self, integration_id: &str, access_token: &str) -> Result<bool, OAuthError> {
+    pub async fn mark_token_rejected(&self, integration_id: &str, access_token: &str) -> Result<(), OAuthError> {
         let rejected = Zeroizing::new(access_token.to_owned());
-        let marked = self
-            .secrets
+        self.secrets
             .update_with(integration_id, move |slot| {
-                let Some(oauth) = slot.as_mut().and_then(|secrets| secrets.oauth.as_mut()) else {
-                    return Ok(false);
-                };
-                if oauth.access_token.as_str() != rejected.as_str() {
-                    return Ok(false);
+                if let Some(oauth) = slot.as_mut().and_then(|secrets| secrets.oauth.as_mut())
+                    && oauth.access_token.as_str() == rejected.as_str()
+                {
+                    oauth.auth_expired = true;
                 }
-                oauth.auth_expired = true;
-                Ok(true)
+                Ok(())
             })
             .await?;
-        Ok(marked)
+        Ok(())
     }
 
     async fn discover_metadata(
@@ -2664,7 +2656,7 @@ mod tests {
         );
 
         let err = oauth
-            .handle_callback("state-a1", Some("code-1"), None, None)
+            .handle_callback("state-a1", Some("code-1"), None)
             .await
             .expect_err("state cancelado não pode ser aceito");
         assert_eq!(err, OAuthError::InvalidState);
@@ -2716,7 +2708,7 @@ mod tests {
         registry.delete("integ-del").unwrap();
 
         let err_del = oauth
-            .handle_callback("state-del", Some("code-del"), None, None)
+            .handle_callback("state-del", Some("code-del"), None)
             .await
             .expect_err("callback após delete deve ser rejeitado");
         assert_eq!(err_del, OAuthError::NotFound("integ-del".to_owned()));
@@ -2744,7 +2736,7 @@ mod tests {
             .unwrap();
 
         let err_auth = oauth
-            .handle_callback("state-bearer", Some("code-bearer"), None, None)
+            .handle_callback("state-bearer", Some("code-bearer"), None)
             .await
             .expect_err("callback após troca para Bearer deve falhar");
         assert_eq!(err_auth, OAuthError::UnsupportedAuth);
@@ -2773,7 +2765,7 @@ mod tests {
 
         tokio::time::resume();
         let err_race = oauth
-            .handle_callback("state-race", Some("code-race"), None, None)
+            .handle_callback("state-race", Some("code-race"), None)
             .await
             .expect_err("delete durante /token deve impedir gravação órfã");
         assert_eq!(err_race, OAuthError::NotFound("integ-race".to_owned()));

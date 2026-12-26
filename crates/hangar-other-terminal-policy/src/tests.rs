@@ -145,7 +145,6 @@ fn codex_composer(text: &str) -> Option<Composer> {
     let pane = CapturedPane {
         text,
         typed: None,
-        styled: None,
         editor: None,
     };
     composer(Provider::Codex, pane)

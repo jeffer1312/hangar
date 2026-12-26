@@ -573,7 +573,6 @@ pub fn write_voice_rules(own: &Path) -> std::io::Result<()> {
 }
 
 /// Velocidade do Codex: `priority` é o Fast; `default`, a normal.
-pub const TIER_FAST: &str = "priority";
 pub const TIER_STANDARD: &str = "default";
 
 /// Modelo, esforço e velocidade do organizador num modo; `model`/`tier` `None` = o que o config da conta diz.
@@ -1342,13 +1341,9 @@ pub fn transcript_delta(text: &str) -> &str {
 /// O que o usuário disse neste turno: as linhas `user:` da transcrição que acompanha a delegação, menos duas que não são
 /// dele agora. O Codex acrescenta no fim, como `user:`, o `input` que a voz escreveu (paráfrase dela); e a transcrição
 /// final de uma fala fecha depois da delegação dela e cai no trecho seguinte. Final atrasada = linha do começo do trecho
-/// que contém a fala anterior (`previous`) ou que o Hangar já entregou como continuação (`late`). Sem nenhuma linha, o
-/// `input`. Limite: quando a voz copia a fala ao pé da letra, a linha real e a paráfrase são iguais e não se separam.
-pub fn user_speech(text: &str, previous: &str, late: &[String]) -> String {
-    separated_speech(text, previous, late).unwrap_or_else(|| spoken_input(text).to_owned())
-}
-
-/// A fala do usuário separada do trecho; `None` quando não sobra linha dele (aí só existe a paráfrase da voz).
+/// que contém a fala anterior (`previous`) ou que o Hangar já entregou como continuação (`late`). `None` quando não sobra
+/// linha dele (aí só existe a paráfrase da voz). Limite: quando a voz copia a fala ao pé da letra, a linha real e a
+/// paráfrase são iguais e não se separam.
 fn separated_speech(text: &str, previous: &str, late: &[String]) -> Option<String> {
     let input = spoken_input(text);
     let delta = transcript_delta(text);
@@ -1487,8 +1482,6 @@ impl<T> SendGate<T> {
         self.pending.push((to, call, request, now));
         Ok(old)
     }
-    /// Há um pedido esperando para `to`: um novo para lá é correção, não envio repetido.
-    pub fn waiting_for(&self, to: &str) -> bool { let to = squash(to); self.pending.iter().any(|(t, ..)| *t == to) }
     /// Tira os pedidos que iam para `to` (vazio = a sessão da tela, que mudou).
     pub fn take_for(&mut self, to: &str) -> Vec<(T, String)> {
         let to = squash(to);
@@ -2537,7 +2530,7 @@ mod tests {
     fn organizer_has_full_access_with_chosen_model_and_effort() {
         let (own, session) = (Path::new("/h/.hangar/voz/arquivos"), Path::new("/p/a"));
         let config = json!({"model": "gpt-config"});
-        let chosen = ModeModel { model: Some("gpt-x".into()), effort: "medium".into(), tier: Some(TIER_FAST.into()) };
+        let chosen = ModeModel { model: Some("gpt-x".into()), effort: "medium".into(), tier: Some("priority".into()) };
         let start = organizer_start(&config, own, Some(session), "ctx", &chosen, tools(), "", None, None);
         assert_eq!(start["sandbox"], json!("danger-full-access"));
         assert_eq!(start["approvalPolicy"], json!("never"), "Full Access como a sessão Codex: nenhum pedido de aprovação nasce");
@@ -2777,7 +2770,7 @@ mod tests {
         gate.offer((2, "t2"), "hcc-rust-plano", "Rodar os testes do Rust".into(), t0).unwrap();
         let gone: Vec<i32> = gate.take_where(|_, (_, t)| *t == "t1").into_iter().map(|((id, _), _)| id).collect();
         assert_eq!(gone, vec![1]);
-        assert!(gate.waiting_for("hcc-rust-plano") && !gate.waiting_for("voz-entendimento"));
+        assert_eq!(gate.pending.iter().map(|(_, (id, _), ..)| *id).collect::<Vec<_>>(), [2]);
     }
 
     #[test]
@@ -2789,7 +2782,6 @@ mod tests {
         assert!(gate.offer(3, "jev-settings-ux", "Dizer se a tela terminou".into(), t0).unwrap().is_none());
         assert_eq!(gate.offer(4, "hcc-rust-plano", "Rodar só os testes do Rust".into(), t0).unwrap().map(|(id, _)| id), Some(1),
             "o mesmo destino é correção");
-        assert!(gate.waiting_for("voz-entendimento"));
         let sent: Vec<i32> = std::iter::from_fn(|| gate.due(t0 + SETTLE).map(|(id, _)| id)).collect();
         assert_eq!(sent, vec![2, 3, 4]);
         gate.offer(5, "", "Pedido para a sessão da tela".into(), t0).unwrap();
@@ -3070,12 +3062,12 @@ mod tests {
     }
 
     #[test]
-    fn user_speech_prefers_the_transcript_over_the_paraphrase() {
+    fn separated_speech_prefers_the_transcript_over_the_paraphrase() {
         let text = "<realtime_delegation>\n  <input>O usuário quer mandar algo</input>\n  <transcript_delta>user: lê você o código\nassistant: deixa eu ver\nuser: e me explica</transcript_delta>\n</realtime_delegation>";
-        assert_eq!(user_speech(text, "", &[]), "lê você o código e me explica");
-        assert_eq!(user_speech("<realtime_delegation><input>manda</input></realtime_delegation>", "", &[]), "manda");
+        assert_eq!(separated_speech(text, "", &[]).as_deref(), Some("lê você o código e me explica"));
+        assert_eq!(separated_speech("<realtime_delegation><input>manda</input></realtime_delegation>", "", &[]), None);
         let multi = "<input>Pedido:\nrevisar o login</input><transcript_delta>user: corrige o login\nuser: Pedido:\nrevisar o login</transcript_delta>";
-        assert_eq!(user_speech(multi, "", &[]), "corrige o login", "a paráfrase de várias linhas sai inteira");
+        assert_eq!(separated_speech(multi, "", &[]).as_deref(), Some("corrige o login"), "a paráfrase de várias linhas sai inteira");
     }
 
     #[test]
@@ -3144,7 +3136,7 @@ mod tests {
         assert_eq!(settings_update("t", &plan, &direct, None, None), Some(json!({"threadId": "t", "effort": "low"})), "sem o nome do config o modelo fica");
         assert_eq!(settings_update("t", &pair(Some("gpt-cfg"), "low"), &direct, Some("gpt-cfg"), None), None, "mesmo modelo resolvido não manda nada");
         assert_eq!(settings_update("t", &direct, &direct, None, None), None);
-        let fast = ModeModel { tier: Some(TIER_FAST.into()), ..ModeModel::default() };
+        let fast = ModeModel { tier: Some("priority".into()), ..ModeModel::default() };
         assert_eq!(settings_update("t", &direct, &fast, None, None), Some(json!({"threadId": "t", "serviceTier": "priority"})));
         assert_eq!(settings_update("t", &fast, &direct, None, Some("priority")), None, "a conta já abriu no Fast");
         assert_eq!(settings_update("t", &fast, &direct, None, None), Some(json!({"threadId": "t", "serviceTier": null})), "conta sem Fast: volta à normal");

@@ -59,7 +59,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
     let result = if mode == "hooks" {
-        super::sync_hooks(&AccountService::new(env), &repo)
+        super::sync_hooks(&AccountService::new(env))
     } else {
         super::sync_skills(&env, &repo)
     };

@@ -573,46 +573,10 @@ impl Index {
     }
 
     pub fn read_usage(&self, scope: &str, since: Option<&str>) -> Result<Vec<UsoLinha>, IndexError> {
-        let mut rows = Vec::new();
-        self.append_usage(scope, since, &mut rows, |row| row)?;
-        Ok(rows)
+        self.fold_usage(scope, since, Vec::new(), &mut |rows, row| rows.push(row))
     }
 
-    pub(crate) fn append_usage<T>(
-        &self, scope: &str, since: Option<&str>, output: &mut Vec<T>,
-        mut decorate: impl FnMut(UsoLinha) -> T,
-    ) -> Result<(), IndexError> {
-        let checkpoint = output.len();
-        let result = self.with_recovery(|conn| {
-            // Uma tentativa condenada não pode misturar suas linhas com o banco reconstruído.
-            output.truncate(checkpoint);
-            Self::append_usage_inner(conn, scope, since, output, &mut decorate)
-        });
-        if result.is_err() { output.truncate(checkpoint); }
-        result
-    }
-
-    fn append_usage_inner<T>(
-        conn: &mut Connection, scope: &str, since: Option<&str>, output: &mut Vec<T>,
-        decorate: &mut impl FnMut(UsoLinha) -> T,
-    ) -> Result<(), IndexError> {
-        let tx = conn.transaction()?;
-        let (filter, values) = filters(Some(scope), since, None);
-        // A reserva e as linhas precisam do mesmo snapshot diante de commits concorrentes.
-        let count: i64 = tx.query_row(&format!("SELECT COUNT(*) FROM uso WHERE {filter}"),
-            rusqlite::params_from_iter(values.iter()), |r| r.get(0))?;
-        let count = usize::try_from(count).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        output.reserve_exact(count);
-        {
-            let mut stmt = tx.prepare(&format!("SELECT {USAGE_FIELDS} FROM uso WHERE {filter} ORDER BY (SELECT path FROM files WHERE id=uso.file_id), rowid"))?;
-            let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), usage_row)?;
-            for row in rows { output.push(decorate(row?)); }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Entrega o uso na ordem de `read_usage` sem materializar as linhas. Cada tentativa parte de
+    /// Entrega o uso pelo caminho do arquivo e pela ordem de gravação, sem materializar as linhas. Cada tentativa parte de
     /// uma cópia de `state`: a releitura após reconstruir o índice não soma linhas em dobro.
     pub fn fold_usage<B: Clone>(&self, scope: &str, since: Option<&str>, state: B,
                                 visit: &mut dyn FnMut(&mut B, UsoLinha)) -> Result<B, IndexError> {
@@ -973,62 +937,6 @@ mod recovery_tests {
     }
 
     #[test]
-    fn usage_append_moves_complete_rows_in_order_and_preserves_the_existing_prefix() {
-        let dir = tempfile::tempdir().unwrap();
-        let index = Index::open(dir.path()).unwrap();
-        let rows = usage_fixture(&index);
-        let prefix = (UsoLinha { nome: "prefixo".into(), ..UsoLinha::default() }, "prévia".to_owned());
-        let mut output = vec![prefix.clone()];
-        index.append_usage("scope", Some("2026-10-01"), &mut output, |row| (row, "conta".to_owned())).unwrap();
-        assert_eq!(output, std::iter::once(prefix.clone()).chain(rows.into_iter().map(|row| (row, "conta".to_owned()))).collect::<Vec<_>>());
-        index.append_usage("scope", Some("2026-10-02"), &mut output, |row| (row, "vazia".to_owned())).unwrap();
-        assert_eq!(output.len(), 4);
-        assert_eq!(index.read_usage("outro", None).unwrap(), vec![]);
-    }
-
-    #[test]
-    fn usage_append_keeps_one_snapshot_while_another_connection_commits_new_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let index = Index::open(dir.path()).unwrap();
-        let expected = usage_fixture(&index);
-        let added = UsoLinha { nome: "nova após a contagem".into(), dia: "2026-10-01".into(), ..UsoLinha::default() };
-        let mut output = Vec::new();
-        let mut first = true;
-        index.append_usage("scope", None, &mut output, |row| {
-            if first {
-                first = false;
-                write_usage(&index.connect().unwrap(), 1, vec![added.clone()]).unwrap();
-            }
-            row
-        }).unwrap();
-        assert_eq!(output, expected);
-        let mut after = expected;
-        after.push(added);
-        assert_eq!(index.read_usage("scope", None).unwrap(), after);
-    }
-
-    #[test]
-    fn usage_append_discards_partial_rows_after_real_sqlite_conversion_failure() {
-        let dir = tempfile::tempdir().unwrap();
-        let index = Index::open(dir.path()).unwrap();
-        usage_fixture(&index);
-        index.connect().unwrap().execute("UPDATE uso SET ctx_chars=x'ff' WHERE chamadas=2", []).unwrap();
-        let before = index.generation();
-        let prefix = (UsoLinha { nome: "prefixo".into(), ..UsoLinha::default() }, "conta".to_owned());
-        let mut output = vec![prefix.clone()];
-        let mut appended = 0;
-        let error = index.append_usage("scope", None, &mut output, |row| {
-            appended += 1;
-            (row, "nova".to_owned())
-        }).unwrap_err();
-        assert!(matches!(error, IndexError::Sqlite(rusqlite::Error::InvalidColumnType(9, _, _))));
-        assert_eq!(appended, 1, "a primeira linha é válida antes da coluna inválida");
-        assert_eq!(output, vec![prefix], "o destino não publica uma leitura parcial com erro");
-        assert_eq!(index.generation(), before, "erro de conversão não recria o banco");
-        assert!(index.read_usage("scope", None).is_err());
-    }
-
-    #[test]
     fn usage_fold_preserves_prefix_row_order_and_conversion_failure_atomicity() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path()).unwrap();
@@ -1083,41 +991,6 @@ mod recovery_tests {
         }).unwrap();
         assert_eq!(visits, 3, "a tentativa condenada precisa realmente consumir as três linhas");
         assert_eq!(output, seed, "a releitura não publica as linhas da tentativa condenada");
-        assert!(index.generation() > before);
-        assert!(index.read_usage("scope", None).unwrap().is_empty());
-        assert!(!index.operations.lock().unwrap().pending);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn usage_append_discards_rows_from_the_condemned_attempt_before_recovery() {
-        use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
-        let index = Index::open(dir.path()).unwrap();
-        usage_fixture(&index);
-        let conn = index.connect().unwrap();
-        let page: i64 = conn.query_row("SELECT rootpage FROM sqlite_master WHERE name='custo'", [], |r| r.get(0)).unwrap();
-        let size: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0)).unwrap();
-        drop(conn);
-        let before = index.generation();
-        let prefix = (UsoLinha { nome: "prefixo".into(), ..UsoLinha::default() }, "conta".to_owned());
-        let mut output = vec![prefix.clone()];
-        let mut appended = 0;
-        index.append_usage("scope", None, &mut output, |row| {
-            appended += 1;
-            if appended == 1 {
-                let mut file = fs::OpenOptions::new().write(true).open(&index.path).unwrap();
-                file.seek(SeekFrom::Start(((page - 1) * size) as u64)).unwrap();
-                file.write_all(&[0xff]).unwrap();
-                file.sync_all().unwrap();
-                let error = index.read_costs(None, None, None).unwrap_err();
-                assert!(matches!(error, IndexError::Sqlite(ref error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseCorrupt)));
-                assert!(index.operations.lock().unwrap().pending);
-            }
-            (row, "condenada".to_owned())
-        }).unwrap();
-        assert_eq!(appended, 3, "a tentativa condenada realmente acrescentou linhas antes de repetir");
-        assert_eq!(output, vec![prefix], "o novo banco vazio não recebe linhas da tentativa anterior");
         assert!(index.generation() > before);
         assert!(index.read_usage("scope", None).unwrap().is_empty());
         assert!(!index.operations.lock().unwrap().pending);

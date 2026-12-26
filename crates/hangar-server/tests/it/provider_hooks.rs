@@ -624,7 +624,7 @@ fn provider_hooks_installer_migrates_python_preserves_toml_and_backup() {
     let raw = "# Minha configuração\ndefault_model = 'api/ação'\n[providers.x]\nbase_url = 'y'\n[[hooks]]\nevent = 'Stop'\ncommand = 'notifier --message ação'\n[[hooks]]\nevent = 'SessionStart'\ncommand = 'python /antigo/backend/hooks/kimi_state_hook.py' # comentário preservado\ntimeout = 5\n[[hooks]]\nevent = 'PreToolUse'\nmatcher = 'Bash'\ncommand = '''python /antigo/backend/hooks/guard_tmux.py'''\n";
     std::fs::write(&path, raw).unwrap();
     let env = home_env(root.path());
-    assert_eq!(kimi_hooks::sync(&env, root.path()).unwrap().len(), 1);
+    assert_eq!(kimi_hooks::sync(&env).unwrap().len(), 1);
     let first = std::fs::read_to_string(&path).unwrap();
     assert!(first.starts_with(
         "# Minha configuração\ndefault_model = 'api/ação'\n[providers.x]\nbase_url = 'y'\n"
@@ -639,7 +639,7 @@ fn provider_hooks_installer_migrates_python_preserves_toml_and_backup() {
         std::fs::read_to_string(root.path().join(".kimi-code/config.toml.bak-hangar")).unwrap(),
         raw
     );
-    assert!(kimi_hooks::sync(&env, root.path()).unwrap().is_empty());
+    assert!(kimi_hooks::sync(&env).unwrap().is_empty());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
 }
 
@@ -748,12 +748,12 @@ fn provider_hooks_installer_preserves_invalid_inline_and_absent_home() {
     use hangar_server::harness_setup::kimi_hooks;
     let root = tempfile::tempdir().unwrap();
     let env = home_env(root.path());
-    assert!(kimi_hooks::sync(&env, root.path()).unwrap().is_empty());
+    assert!(kimi_hooks::sync(&env).unwrap().is_empty());
     let path = root.path().join(".kimi-code/config.toml");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     for raw in ["[", "hooks = [{event = 'Stop', command = 'foreign'}]\n"] {
         std::fs::write(&path, raw).unwrap();
-        assert!(kimi_hooks::sync(&env, root.path()).is_err());
+        assert!(kimi_hooks::sync(&env).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
         assert!(!path.with_file_name("config.toml.bak-hangar").exists());
     }
@@ -807,13 +807,13 @@ fn provider_hooks_pi_guard_installation_replaces_python_and_is_idempotent() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_vec(&json!({"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"python /old/.claude/hooks/guard_tmux.py"},{"type":"command","command":"personal --check"}]}]}})).unwrap()).unwrap();
     let service = AccountService::new(home_env(root.path()));
-    hooks::sync_installer(&service, root.path(), "ensure_guard_hooks_installed").unwrap();
+    hooks::sync_installer(&service, "ensure_guard_hooks_installed").unwrap();
     let first = std::fs::read_to_string(&path).unwrap();
     assert!(!first.contains("python"));
     assert!(!first.contains("guard_tmux.py"));
     assert!(first.contains("guard-tmux"));
     assert!(first.contains("personal --check"));
-    hooks::sync_installer(&service, root.path(), "ensure_guard_hooks_installed").unwrap();
+    hooks::sync_installer(&service, "ensure_guard_hooks_installed").unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
 }
 
@@ -858,7 +858,7 @@ fn provider_hooks_installer_creates_missing_config_with_eight_native_entries() {
             std::fs::write(&path, partial).unwrap();
         }
         assert_eq!(
-            kimi_hooks::sync(&env, root.path()).unwrap(),
+            kimi_hooks::sync(&env).unwrap(),
             vec![path.to_string_lossy().into_owned()]
         );
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -900,7 +900,7 @@ fn provider_hooks_installer_creates_missing_config_with_eight_native_entries() {
             assert_eq!(hook["timeout"].as_integer(), Some(5));
             assert!(!hook["command"].as_str().unwrap().contains(".py"));
         }
-        assert!(kimi_hooks::sync(&env, root.path()).unwrap().is_empty());
+        assert!(kimi_hooks::sync(&env).unwrap().is_empty());
     }
 }
 
@@ -1121,10 +1121,10 @@ fn provider_hooks_installer_repoints_native_hooks_and_keeps_the_first_backup() {
     let raw = "[[hooks]]\nevent = 'Stop'\ncommand = '\"/old/bin/hangar-server\" kimi-state-hook'\n";
     std::fs::write(&path, raw).unwrap();
     let env = home_env(root.path());
-    assert_eq!(kimi_hooks::sync(&env, root.path()).unwrap().len(), 1);
+    assert_eq!(kimi_hooks::sync(&env).unwrap().len(), 1);
     assert!(!std::fs::read_to_string(&path).unwrap().contains("/old/"));
     std::fs::write(&path, "default_model = 'changed'\n").unwrap();
-    assert_eq!(kimi_hooks::sync(&env, root.path()).unwrap().len(), 1);
+    assert_eq!(kimi_hooks::sync(&env).unwrap().len(), 1);
     assert_eq!(
         std::fs::read_to_string(path.with_file_name("config.toml.bak-hangar")).unwrap(),
         raw

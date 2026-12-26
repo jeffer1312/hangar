@@ -150,13 +150,8 @@ fn deliver(cx: &Ctx, endpoint: &Endpoint, target: &str, session: &str, text: &st
 
 /// A conexão abriu e a resposta não veio: reenviar às cegas pode duplicar o recado.
 pub(crate) fn maybe_delivered(endpoint: &Endpoint, err: &mut dyn Write) {
-    let _ = match &endpoint.peer {
-        Some(peer) => writeln!(err, "⚠ servidor '{peer}' não respondeu no prazo ({}) — {MAYBE_DELIVERED}", endpoint.base),
-        None => writeln!(err, "erro: sem resposta de {} no prazo — {MAYBE_DELIVERED}", endpoint.base),
-    };
+    let _ = writeln!(err, "erro: sem resposta de {} no prazo — o recado pode ter chegado; confira com hangar-send --list antes de reenviar", endpoint.base);
 }
-
-pub(crate) const MAYBE_DELIVERED: &str = "o recado pode ter chegado; confira com hangar-send --list antes de reenviar";
 
 /// O que a conversa do destino disse depois de um envio cortado.
 enum Arrival {

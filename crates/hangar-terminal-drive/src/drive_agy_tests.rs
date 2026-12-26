@@ -273,7 +273,7 @@ async fn agy_question_answer_drives_option_and_other_text() {
     assert_eq!(io.keys(), ["Down", "Space"]);
 
     let io = Screens::texts(&[multi_2, done]);
-    let reply = control(&t, &io, &store, "op6", "select_submit", &json!({
+    let reply = control(&t, &io, &store, "op6", "submit_selected", &json!({
         "interaction_id": id
     }), None).await.unwrap().reply;
     assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);

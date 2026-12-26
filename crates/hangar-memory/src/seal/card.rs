@@ -65,11 +65,6 @@ impl Card {
         &self.binding.scope
     }
 
-    /// Identifica um cartão específico, inclusive a geração de autorização.
-    pub fn fingerprint(&self) -> String {
-        fingerprint(self.signature.as_bytes())
-    }
-
     pub(super) fn signing_key(&self) -> Result<[u8; 32], Error> {
         decode(&self.binding.signing)
     }

@@ -104,8 +104,8 @@ pub fn marks(jsonl: &Path, revision: &str) -> Option<Marks> {
     Some(Marks { tool_use_id: text(&sidecar["tool_use_id"]), source: text(&sidecar["tool_input"]["metadata"]["source"]) })
 }
 
-/// Pergunta pendente do sidecar. Ausente é o caso normal (`Ok(None)`); `Err` é o código de um
-/// arquivo que existe e não serve (contrato do hook quebrado), que vai ao diário.
+/// Pergunta pendente do sidecar. Ausente ou inutilizável (`unusable`) é `Ok(None)`; `Err` é o código
+/// de uma leitura que não terminou: caminho, trava ou arquivo trocado no meio.
 pub fn read_pending(jsonl: &Path) -> Result<Option<AskQuestion>, String> {
     Ok(read_revision(jsonl)?.map(|(question, _)| question))
 }
@@ -227,7 +227,7 @@ pub fn read_revision(jsonl: &Path) -> Result<Option<(AskQuestion, String)>, Stri
     let Ok(sidecar) = serde_json::from_slice::<Sidecar>(&bytes) else { return Ok(unusable(&path, "askq_malformed", None)) };
     drop(consumed);
     // O hook não apaga o sidecar quando a resposta vem pelo terminal: sem isto a pergunta velha
-    // prenderia todo menu seguinte (plano, permissão) em askq_pane_mismatch. Só a resposta achada
+    // prenderia todo menu seguinte (plano, permissão). Só a resposta achada
     // no transcript tira a pergunta; dúvida a mantém aberta.
     // ponytail: sidecar sem tool_use_id (o hook sempre grava) não é conferido.
     // Órfão: a chamada nunca chegou ao transcript passada a carência; a lista o expira igual.
@@ -375,10 +375,8 @@ pub fn observe_terminal(interactions: &hangar_interactions::InteractionStore,
 
 /// Código estático da falha da pergunta, para a causa chegar ao resultado da entrega.
 pub fn failure_code(code: &str) -> &'static str {
-    const KNOWN: [&str; 9] = ["askq_pane_mismatch", "askq_changed_during_read", "askq_malformed", "askq_path",
-        "askq_consumed_lock", "askq_revision_missing", "askq_unreadable", "askq_transcript_unreadable", "askq_scan_lock"];
-    let base = code.split(':').next().unwrap_or(code);
-    KNOWN.into_iter().find(|known| *known == base)
+    const KNOWN: [&str; 5] = ["askq_changed_during_read", "askq_path", "askq_consumed_lock", "askq_revision_missing", "askq_scan_lock"];
+    KNOWN.into_iter().find(|known| *known == code)
         .or_else(|| hangar_interactions::InteractionError::from_code(code).map(|error| error.code()))
         .unwrap_or("terminal_question_unavailable")
 }
@@ -484,7 +482,7 @@ mod tests {
         assert!(observe_menu(&store, &binding, &jsonl, OTHER).unwrap().is_some());
         // A etapa 2 do formulário publicado não responde como menu comum.
         assert_eq!(observe_menu(&store, &binding, &jsonl, STEP_TWO), Ok(None));
-        assert_eq!(failure_code("askq_unreadable:PermissionDenied"), "askq_unreadable");
+        assert_eq!(failure_code("askq_changed_during_read"), "askq_changed_during_read");
         assert_eq!(failure_code("algo_novo"), "terminal_question_unavailable");
         // Troca real A→B: B é outro formulário, com outra revisão e outro ID; o de A deixa de valer.
         std::fs::write(&path, r#"{"tool_input":{"questions":[

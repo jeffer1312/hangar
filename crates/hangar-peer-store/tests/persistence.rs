@@ -9,19 +9,19 @@ fn peer_writers_preserve_each_other_and_refusals_preserve_bytes() {
     std::thread::scope(|scope| {
         for n in 0..20 {
             let path = path.clone();
-            scope.spawn(move ||{Store::new(path).put(&json!({"id":format!("m{n}"),"base_url":"https://peer.invalid","token":"contract"})).unwrap();});
+            scope.spawn(move ||{Store::new(path).put_from(&json!({"id":format!("m{n}"),"base_url":"https://peer.invalid","token":"contract"}),None).unwrap();});
         }
     });
     let store = Store::new(path.clone());
     assert_eq!(store.list().as_array().unwrap().len(), 20);
     let before = std::fs::read(&path).unwrap();
-    assert!(store.put(&json!({"id":"BAD"})).is_err());
+    assert!(store.put_from(&json!({"id":"BAD"}), None).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), before);
     std::fs::write(&path, b"{broken").unwrap();
     assert!(store.app_list().is_err());
     assert!(
         store
-            .put(&json!({"id":"valid","base_url":"https://p","token":"t"}))
+            .put_from(&json!({"id":"valid","base_url":"https://p","token":"t"}), None)
             .is_err()
     );
     assert_eq!(std::fs::read(&path).unwrap(), b"{broken");

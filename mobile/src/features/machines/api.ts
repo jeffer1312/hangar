@@ -78,19 +78,6 @@ export async function saveIdentifier(server: Server, identificador: string, sign
   return value as { identificador: string; avisos: Warning[] };
 }
 
-/** `GET`/`PUT /api/web-ui`. `null`: servidor anterior à rota (404/405), que não oferece a escolha. */
-export async function webUi(server: Server, signal: AbortSignal, on?: boolean): Promise<boolean | null> {
-  let value: unknown;
-  // Ligar baixa os arquivos da tela antes de responder.
-  try { value = await request(server, '/api/web-ui', signal, on === undefined ? 'GET' : 'PUT', on === undefined ? undefined : { web_ui: on }, on ? 200_000 : 15_000); }
-  catch (error) {
-    if ([404, 405].includes((error as { status?: number }).status ?? 0)) return null;
-    throw error;
-  }
-  if (!object(value) || typeof value.web_ui !== 'boolean') throw invalid();
-  return value.web_ui;
-}
-
 export type DevMode = { developer: boolean; channel: string; checkout: string };
 
 /** O modo da máquina migrada, do `GET /api/atualizacao`. `null`: servidor sem a troca pela tela ou máquina sem migrar. */

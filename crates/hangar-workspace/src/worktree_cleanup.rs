@@ -123,27 +123,6 @@ pub struct RemoveOptions {
     pub merged_only: bool,
     pub require_clean: bool,
 }
-pub fn remove_merged(
-    repo: &str,
-    path: &str,
-    sessions: &[Session],
-    bases: &[String],
-    home: &Path,
-    confirm: bool,
-) -> Result<Value> {
-    remove(
-        repo,
-        path,
-        sessions,
-        bases,
-        home,
-        RemoveOptions {
-            confirm,
-            merged_only: true,
-            ..RemoveOptions::default()
-        },
-    )
-}
 pub fn remove(
     repo: &str,
     path: &str,
@@ -648,16 +627,6 @@ fn git_locks(path: &str, branch: &str) -> Result<GitLocks> {
 }
 
 /// Recebe sessões e atividade recém-lidas; `git worktree remove` sem force é a última proteção de edição rastreada.
-pub fn remove_candidate(
-    candidate: &Candidate,
-    sessions: &[Session],
-    bases: &[String],
-    home: &Path,
-    now: u64,
-    activity: Option<u64>,
-) -> Result<bool> {
-    remove_candidate_with_guard(candidate, sessions, bases, home, now, activity, &|_| Ok(()))
-}
 pub fn remove_candidate_with_guard(
     candidate: &Candidate,
     sessions: &[Session],
@@ -1570,7 +1539,7 @@ mod tests {
         std::fs::write(wt.join("untracked"), "discardable").unwrap();
         let (c,now) = mature_candidate(path,dir.path(),&settings);
         std::fs::write(wt.join("tracked"), "new version").unwrap();
-        assert!(!remove_candidate(&c, &[], &[], dir.path(), now, None).unwrap());
+        assert!(!remove_candidate_with_guard(&c, &[], &[], dir.path(), now, None, &|_| Ok(())).unwrap());
         assert_eq!(
             std::fs::read_to_string(wt.join("tracked")).unwrap(),
             "new version"
@@ -1582,14 +1551,14 @@ mod tests {
             cwd: Some(path.into()),
             ..Session::default()
         }];
-        assert!(!remove_candidate(&c, &live, &[], dir.path(), now, None).unwrap());
+        assert!(!remove_candidate_with_guard(&c, &live, &[], dir.path(), now, None, &|_| Ok(())).unwrap());
         WorktreeSettings::default()
             .save_at(
                 &dir.path().join(".hangar/worktree-settings.json"),
                 dir.path(),
             )
             .unwrap();
-        assert!(!remove_candidate(&c, &[], &[], dir.path(), now, None).unwrap());
+        assert!(!remove_candidate_with_guard(&c, &[], &[], dir.path(), now, None, &|_| Ok(())).unwrap());
         settings
             .save_at(
                 &dir.path().join(".hangar/worktree-settings.json"),
@@ -1597,7 +1566,7 @@ mod tests {
             )
             .unwrap();
         let (c,now) = mature_candidate(path,dir.path(),&settings);
-        assert!(remove_candidate(&c, &[], &[], dir.path(), now, None).unwrap());
+        assert!(remove_candidate_with_guard(&c, &[], &[], dir.path(), now, None, &|_| Ok(())).unwrap());
         assert!(!wt.exists());
         git(&repo, &["show-ref", "--verify", "refs/heads/topic"]);
     }
@@ -1657,7 +1626,7 @@ mod tests {
         let settings = WorktreeSettings { delete_merged: true, ..WorktreeSettings::default() };
         settings.save_at(&root.join(".hangar/worktree-settings.json"), &root).unwrap();
         let (c, now) = mature_candidate(wt.to_str().unwrap(), &root, &settings);
-        assert!(remove_candidate(&c, &[], &[], &root, now, None).unwrap(), "worktree sem branch já mesclada sai na limpeza");
+        assert!(remove_candidate_with_guard(&c, &[], &[], &root, now, None, &|_| Ok(())).unwrap(), "worktree sem branch já mesclada sai na limpeza");
         assert!(!wt.exists());
     }
     #[test]
@@ -1791,7 +1760,7 @@ mod tests {
             "invalid map",
         )
         .unwrap();
-        assert!(remove_candidate(&c, &[], &[], dir.path(), now, None).is_err());
+        assert!(remove_candidate_with_guard(&c, &[], &[], dir.path(), now, None, &|_| Ok(())).is_err());
         assert!(wt.join("local").exists());
         assert!(wt.join(".env").exists());
     }

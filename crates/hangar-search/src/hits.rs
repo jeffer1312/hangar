@@ -313,7 +313,6 @@ struct Scanned { messages: Vec<ingest::Message>, cwd: Option<String>, model: Opt
 /// Se a conversa é interna do Hangar e as mensagens dela com todos os termos (`None` = interna ou
 /// sem achado). `agent`: outro agente, lido pelo parser dele, com o `cwd` da descoberta. `needles`:
 /// arquivo sem nenhuma linha que passe no pré-filtro só tem o cabeçalho lido pelo parser.
-#[allow(clippy::too_many_arguments)]
 fn scan_file(path: &str, agent: Option<AgentProvider>, cwd: Option<String>, terms: &[String], longest: &str, prefixes: &[String],
     needles: Option<&Needles>) -> std::io::Result<(bool, Option<Scanned>)> {
     let absorb = |st: &mut ingest::FileState, raw: &[u8]| match agent {

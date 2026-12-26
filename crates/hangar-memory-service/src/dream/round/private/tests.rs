@@ -1,13 +1,7 @@
 use super::*;
 use crate::dream::tests::{TESTS, call, state};
 use crate::dream::{Paths, load_state};
-use hangar_dream::config::Config;
 use hangar_dream::run::{BoxFut, Call, ModelError, Reply};
-use hangar_memory::{
-    settings,
-    store::{Draft, Store},
-};
-use serde_json::{Value, json};
 
 /// Sem camadas no caminho: as ações destes testes ficam no projeto.
 fn layers_at(root: &std::path::Path) -> Layers<'_> {
@@ -1381,7 +1375,6 @@ fn dream_private_merge_keeps_links_added_earlier_in_the_batch() {
 
 #[tokio::test]
 async fn dream_private_elevates_to_the_layers_links_the_catalog_and_undoes_every_store() {
-    use hangar_memory::layer::{self, Layer};
     let elevate = |id: &str, layer: &str, topic: Option<&str>| {
         json!({"op":"elevate","id":id,"layer":layer,"topic":topic})
     };
@@ -1480,7 +1473,6 @@ async fn dream_private_elevates_to_the_layers_links_the_catalog_and_undoes_every
 
 #[tokio::test]
 async fn dream_private_undoes_a_run_that_wrote_only_in_a_layer() {
-    use hangar_memory::layer::{self, Layer};
     let _guard = TESTS.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let app = state(temp.path());
@@ -1651,7 +1643,6 @@ async fn dream_private_detail_tells_a_passing_failure_from_a_lost_note() {
 
 #[test]
 fn dream_private_reviews_the_layers_before_the_projects() {
-    use hangar_memory::layer::Layer;
     let layer = |which: Layer| (format!("{PREFIX}{}", which.id().unwrap()), which.label().to_owned());
     let project = |name: &str, key: char| (format!("{PREFIX}{}", key.to_string().repeat(64)), name.to_owned());
     let mut list = vec![project("App", 'a'), layer(Layer::Knowledge), project("Zeta", 'b'), layer(Layer::Personal)];
@@ -1662,7 +1653,6 @@ fn dream_private_reviews_the_layers_before_the_projects() {
 
 #[tokio::test]
 async fn dream_private_refuses_a_layer_target_changed_while_the_model_worked() {
-    use hangar_memory::layer::{self, Layer};
     /// O dono edita a regra Pessoal enquanto o modelo propõe ligar a ela.
     struct EditsTheRule(std::path::PathBuf);
     impl Model for EditsTheRule {
@@ -1812,7 +1802,6 @@ async fn dream_private_bulk_route_changes_many_projects_in_one_write() {
 
 #[tokio::test]
 async fn dream_private_project_routes_refuse_ids_outside_the_collection_and_keep_layers_following() {
-    use hangar_memory::layer::{self, Layer};
     let _guard = TESTS.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let app = state(temp.path());
@@ -1919,7 +1908,6 @@ async fn dream_new_projects_choice_needs_private_memory_and_freezes_paused_proje
 
 #[test]
 fn dream_private_layers_follow_projects_that_dream_by_the_new_projects_choice() {
-    use hangar_memory::layer::Layer;
     let layer = format!("{PREFIX}{}", Layer::Personal.id().unwrap());
     let project = format!("{PREFIX}{}", "a".repeat(64));
     let listed = Listed::from([(layer.clone(), None), (project.clone(), None)]);
@@ -1942,7 +1930,6 @@ fn dream_private_layers_follow_projects_that_dream_by_the_new_projects_choice() 
 
 #[test]
 fn dream_private_new_projects_start_only_inside_the_chosen_folders() {
-    use hangar_memory::layer::Layer;
     let id = |c: &str| format!("{PREFIX}{}", c.repeat(64));
     let (inside, outside, unknown) = (id("a"), id("b"), id("c"));
     let layer = format!("{PREFIX}{}", Layer::Personal.id().unwrap());
@@ -2051,7 +2038,6 @@ async fn dream_project_folders_answer_while_the_search_is_still_waiting() {
 
 #[tokio::test]
 async fn dream_project_folders_scope_new_projects_and_freeze_the_listed_ones() {
-    use hangar_memory::layer::{self, Layer};
     let _guard = TESTS.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let app = state(temp.path());

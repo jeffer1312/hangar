@@ -34,7 +34,6 @@ pub fn fixture(name: &str) -> Value {
         "agente-erro-conflito.json" => include_str!("../fixtures/agente-erro-conflito.json"),
         "agente-erro-destino.json" => include_str!("../fixtures/agente-erro-destino.json"),
         "sock-status.json" => include_str!("../fixtures/sock-status.json"),
-        "api-perfil.json" => include_str!("../fixtures/api-perfil.json"),
         "api-estado.json" => include_str!("../fixtures/api-estado.json"),
         "sse-mensagem.json" => include_str!("../fixtures/sse-mensagem.json"),
         "sock-automacao.json" => include_str!("../fixtures/sock-automacao.json"),
@@ -238,7 +237,6 @@ fn respond(shared: &Shared, call: &Call) -> Response {
     match (call.method.as_str(), call.path.as_str()) {
         ("GET", "/eventos") => sse(shared),
         ("GET", "/status") => json(StatusCode::OK, fixture("sock-status.json")),
-        ("GET", "/api/perfil") => json(StatusCode::OK, fixture("api-perfil.json")),
         ("GET", "/api/estado") => json(StatusCode::OK, fixture("api-estado.json")),
         ("GET", "/conta") => json(StatusCode::OK, fixture("agente-configuracao.json")),
         ("GET", "/contatos") => json(StatusCode::OK, fixture("sock-contatos.json")),

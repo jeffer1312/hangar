@@ -19,7 +19,7 @@ TESTS = re.compile(r"\.test\.|(^|/)tests?/|/__mocks__/|(^|/)fixtures?(/|\.)|(^|[
 COMMENT = re.compile(r"\s*(//|/\*|\*(\s|/|$)|<!--)")
 HASH_COMMENT = re.compile(r"\s*#(?!\[)")
 HASH_FILES = (".py", ".sh", ".fish", ".ps1", ".yaml", ".yml", ".toml")
-JS_TEST_PATHS = ("*.test.ts", "*.test.tsx", "*.test.svelte.ts", "*.test.js", "*.test.mjs", "*.test.cjs")
+JS_TEST_PATHS = ("*.test.ts", "*.test.tsx", "*.test.js", "*.test.mjs", "*.test.cjs")
 RUST_TEST_PATHS = ("crates/*.rs", "desktop-native/*.rs", ":!desktop-native/vendor/**")
 RUST_CFG_TEST = re.compile(r"#\[\s*cfg\s*\(\s*(?:test|all\s*\(\s*test\b[^)]*\))\s*\)\s*\]")
 RUST_PAUSED = re.compile(r"start_paused\s*=\s*true|\.start_paused\s*\(\s*true\s*\)|tokio::time::pause\s*\(\s*\)")
@@ -79,8 +79,8 @@ LINE_RULES = (
     LineRule(
         "ENDERECO", "Chamada com baseUrl cru",
         "Toda URL de chamada a um servidor sai por baseOf(servidor) (ou getBaseUrl do ApiEnv): baseUrl cru ignora a rede local.",
-        tuple(f"{folder}/*.{ext}" for folder in ("frontend/src", "mobile/src", "mobile/app", "packages/core/src")
-              for ext in ("ts", "tsx", "svelte")),
+        tuple(f"{folder}/*.{ext}" for folder in ("mobile/src", "mobile/app", "packages/core/src")
+              for ext in ("ts", "tsx")),
         re.compile(r"\.baseUrl\}(/(api|ws|cdp)\b|\$\{)|\.baseUrl\s*\+|new URL\((?:[^()]|\([^()]*\))*?,\s*[\w.?]*\.baseUrl\s*\)"),
         re.compile(r"(?!)")),
     LineRule(
@@ -895,17 +895,6 @@ def show(rev: str, path: str) -> str:
     return "" if "\0" in text else text
 
 
-def changed_files(base: str, head: str, status: str, *paths: str) -> list[str]:
-    return git("-c", "core.quotePath=false", "diff", "--find-renames", "--name-only", f"--diff-filter={status}",
-               f"{base}...{head}", "--", *paths).splitlines()
-
-
-def new_web_screens(base: str, head: str) -> list[str]:
-    """A web fica com o que já tem: componente novo é recurso novo até o dono dizer o contrário."""
-    found = [name for name in changed_files(base, head, "A", "frontend/src/*.svelte") if not TESTS.search(name)]
-    return [] if not found or authorized(base, head, "WEB") else found
-
-
 def raw_keyboard(base: str, head: str) -> list[str]:
     """O import pode ocupar várias linhas: vale o arquivo inteiro, e só o que passou a importar conta."""
     start = git("merge-base", base, head).strip()
@@ -957,8 +946,6 @@ def main() -> int:
         ("AGENTS.md grande demais",
          f"Acima de {AGENTS_MD_LIMIT} bytes o Antigravity não lê o resto: a regra de uma área vai para "
          '"Regras vigentes" de docs/decisoes/<área>.md.', agents_md_over(head)),
-        ("Tela nova na web",
-         "A web (frontend/) fica com o que já tem; recurso novo vai para desktop-native/ e mobile/." + with_mark("WEB"), new_web_screens(base, head)),
         ("KeyboardAvoidingView do react-native",
          "Use o do react-native-keyboard-controller, com automaticOffset." + with_mark("TECLADO"), raw_keyboard(base, head)),
         *((rule.title, rule.help + with_mark(rule.mark), new_lines(base, head, rule)) for rule in LINE_RULES),

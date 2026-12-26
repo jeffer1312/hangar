@@ -19,8 +19,10 @@ struct FakeService {
     calls: Mutex<Vec<&'static str>>,
     /// A intenção de cada parada, na ordem.
     intents: Mutex<Vec<RestartIntent>>,
-    /// O serviço do front, à parte das paradas e subidas do backend: `false` desligou, `true` religou.
-    fronts: Mutex<Vec<bool>>,
+    /// Quantas vezes o serviço do front saiu, à parte das paradas e subidas do backend.
+    fronts: AtomicUsize,
+    /// Quantas vezes a volta devolveu o serviço do front.
+    fronts_back: AtomicUsize,
     starts: Arc<AtomicUsize>,
     fail_start: bool,
     fail_restop: bool,
@@ -38,8 +40,12 @@ impl Service for FakeService {
         if self.fail_restop && calls.iter().filter(|c| **c == "stop").count() == 2 { return Err("systemctl stop saiu com 1".into()); }
         Ok(())
     }
-    fn front(&self, on: bool) -> Result<(), String> {
-        self.fronts.lock().unwrap().push(on);
+    fn retire_front(&self) -> Result<(), String> {
+        self.fronts.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn restore_front(&self) -> Result<(), String> {
+        self.fronts_back.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
     fn start(&self) -> Result<(), String> {
@@ -68,9 +74,9 @@ impl Fetcher for FakeFetcher {
             std::fs::create_dir_all(dir.join("backend/hooks")).unwrap();
             std::fs::create_dir_all(dir.join("scripts")).unwrap();
             let manifest = Manifest { version: VERSION.into(), commit: format!("commit-{VERSION}"), channel: "latest".into(), protocol: 7,
-                api: 1, os: "test".into(), dist_key: None, boot: None, files: BTreeMap::new() };
+                api: 1, os: "test".into(), boot: None, files: BTreeMap::new() };
             std::fs::write(dir.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
-            Ok(Fetched::Version { dir, manifest, notes: Vec::new() })
+            Ok(Fetched::Version { dir, manifest })
         })
     }
 }
@@ -214,7 +220,7 @@ async fn migrate_clean_checkout_becomes_package() {
     assert_eq!(*fetcher.channels.lock().unwrap(), ["latest"]);
     assert_eq!(*service.calls.lock().unwrap(), ["stop", "start"]);
     assert_eq!(stop_causes(&service), ["migrate"]);
-    assert_eq!(*service.fronts.lock().unwrap(), [false], "a porta do front passa ao servidor");
+    assert_eq!(service.fronts.load(Ordering::SeqCst), 1, "a porta do front passa ao servidor");
 
     // Dados do usuário no lugar novo, com um link no antigo.
     let config = b.home.join(".hangar/config");
@@ -324,7 +330,7 @@ async fn migrate_install_with_dev_is_developer_mode_without_download() {
     assert_eq!(std::fs::canonicalize(b.current()).unwrap(), std::fs::canonicalize(&b.checkout).unwrap());
     assert!(b.unit().contains("launch backend"));
     assert_eq!(b.marker().unwrap()["mode"], "developer");
-    assert_eq!(*service.fronts.lock().unwrap(), [false], "a porta do front passa ao servidor também no modo desenvolvedor");
+    assert_eq!(service.fronts.load(Ordering::SeqCst), 1, "a porta do front passa ao servidor também no modo desenvolvedor");
     assert!(!b.home.join(".hangar").join(DEV_REQUESTED).exists(), "a marca do --dev some depois de usada");
 }
 
@@ -357,7 +363,6 @@ async fn migrate_server_that_does_not_come_back_undoes_everything() {
     assert!(error.contains("não voltou"), "{error}");
     assert_eq!(*service.calls.lock().unwrap(), ["stop", "start", "stop", "start"]);
     assert_eq!(stop_causes(&service), ["migrate", "rollback"], "a segunda parada é a da volta");
-    assert_eq!(*service.fronts.lock().unwrap(), [false, true], "o front volta junto");
     assert_eq!(b.unit(), unit);
     assert!(std::fs::symlink_metadata(b.current()).is_err());
     assert_eq!(std::fs::read_to_string(b.checkout.join("backend/.env")).unwrap(), "CP_AUTH_TOKEN=segredo\nCP_SERVER_ID=caixa\n");
@@ -381,7 +386,6 @@ async fn migrate_undo_points_everything_back_to_the_checkout() {
     undo(&b.machine(&service, &fetcher), &health(&service, true)).await.unwrap();
     assert_eq!(*service.calls.lock().unwrap(), ["stop", "start"]);
     assert_eq!(stop_causes(&service), ["migrate"]);
-    assert_eq!(*service.fronts.lock().unwrap(), [true], "o --undo religa o front");
     assert_eq!(b.unit(), unit);
     assert!(std::fs::symlink_metadata(b.current()).is_err());
     assert!(!b.checkout.join("backend/.env").is_symlink());
@@ -638,10 +642,27 @@ fn migrate_windows_shortcuts_go_through_the_current_of_the_profile() {
     assert_eq!(retarget(cmd, r"D:\outro\scripts\", "X", true), None);
 }
 
-/// Tirar o serviço do front guarda a unit em `~/.hangar` e a devolve no `--undo`: só desligada, o
-/// reinício do Atualizar a subiria de novo. O comando real, num shell com `systemctl` falso.
+/// O checkout parado antes da retirada da tela volta com o serviço dela; o novo não tem o que servir.
+#[tokio::test]
+async fn migrate_undo_returns_the_front_service_only_to_a_checkout_that_still_has_the_web_ui() {
+    for web_ui in [true, false] {
+        let b = Box_::new();
+        if web_ui {
+            std::fs::create_dir_all(b.checkout.join("frontend")).unwrap();
+            std::fs::write(b.checkout.join("frontend/vite.config.ts"), "").unwrap();
+        }
+        let (service, fetcher) = (FakeService::default(), FakeFetcher::default());
+        migrate(&b.machine(&service, &fetcher), &health(&service, true), false).await.unwrap();
+        assert_eq!(service.fronts_back.load(Ordering::SeqCst), 0);
+        let service = FakeService::default();
+        undo(&b.machine(&service, &fetcher), &health(&service, true)).await.unwrap();
+        assert_eq!(service.fronts_back.load(Ordering::SeqCst), usize::from(web_ui), "web_ui={web_ui}");
+    }
+}
+
+/// Os comandos reais que tiram e devolvem o serviço do front, num shell com `systemctl` falso.
 #[test]
-fn migrate_front_command_moves_the_unit_aside_and_back() {
+fn migrate_front_commands_move_the_unit_aside_and_back() {
     let home = tempfile::tempdir().unwrap();
     let bin = home.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -650,18 +671,19 @@ fn migrate_front_command_moves_the_unit_aside_and_back() {
     let unit = home.path().join(".config/systemd/user/hangar-frontend.service");
     std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
     std::fs::write(&unit, "[Service]\nExecStart=npm run preview\n").unwrap();
-    let run = |on: bool| std::process::Command::new("sh").arg("-c").arg(front_command(false, on, Path::new("/x")))
+    let run = |command: String| std::process::Command::new("sh").arg("-c").arg(command)
         .env_clear().env("HOME", home.path()).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).status().unwrap();
 
-    assert!(run(false).success());
-    assert!(!unit.exists(), "a unit sai: o restart do Atualizar só sobe a que existe");
+    let retire = || retire_front_command(false, Path::new("/x"));
+    assert!(run(retire()).success());
+    assert!(!unit.exists());
     let aside = home.path().join(".hangar/hangar-frontend.service.pre-pacote");
     assert_eq!(std::fs::read_to_string(&aside).unwrap(), "[Service]\nExecStart=npm run preview\n");
-    assert!(run(false).success(), "sem a unit, nada a fazer");
-
-    assert!(run(true).success());
+    assert!(run(retire()).success(), "sem a unit, nada a fazer");
+    assert!(run(restore_front_command(false)).success());
     assert_eq!(std::fs::read_to_string(&unit).unwrap(), "[Service]\nExecStart=npm run preview\n");
     assert!(!aside.exists());
+    assert!(run(restore_front_command(false)).success(), "sem a cópia, nada a fazer");
     let calls = std::fs::read_to_string(home.path().join("calls")).unwrap();
     assert_eq!(calls.lines().collect::<Vec<_>>(), ["--user disable --now hangar-frontend.service", "--user daemon-reload",
         "--user daemon-reload", "--user enable --now hangar-frontend.service"]);

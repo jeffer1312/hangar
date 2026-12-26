@@ -343,8 +343,6 @@ type PlacePost = <T>(action: string, params?: object, timeoutMs?: number) => Pro
 function placeApi(post: PlacePost) {
   return {
     list: (query: MemoryListQuery = {}) => post<MemoryPlaceList>('list', query),
-    search: (query: string, limit?: number) =>
-      post<{ notes: MemoryPlaceNote[]; search_mode: 'text' | 'identifier'; paused?: boolean }>('search', { query, limit }),
     read: (id: string) => post<MemoryPlaceRead>('read', { id }),
     history: (id: string) => post<MemoryHistory>('history', { id }),
     /** `topic`: tema da nota nova do Conhecimento (`rust`, `kubectl`). */

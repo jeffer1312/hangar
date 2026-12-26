@@ -14,7 +14,7 @@
 # Sai 0 se tudo bate; 1 listando cada achado com arquivo:linha.
 #
 # Falso positivo vai para a ALLOWLIST abaixo, com o motivo — nunca afrouxando o padrao. E o
-# mesmo criterio do frontend/i18n-allow.json deste repo.
+# mesmo criterio do packages/core/i18n-allow.json deste repo.
 
 set -uo pipefail
 

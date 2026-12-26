@@ -209,14 +209,16 @@ fi
 # ── 4. Units systemd ─────────────────────────────────────────────────────────
 if command -v systemctl >/dev/null && [[ -f "$SD/claude-cockpit-backend.service" ]]; then
     log "trocando units claude-cockpit-* por hangar-*"
-    # A TOPOLOGIA da maquina vai junto: o services-setup.sh decide quem serve a interface olhando se
-    # existe unit de frontend NO DISCO — e nos acabamos de apagar a antiga. Sem CP_SERVE explicito
-    # ele conclui "instalacao nova" e passa a servir a UI pelo backend, matando o 5173.
-    # Numa maquina atras de reverse proxy apontado pro 5173 isso derruba o site inteiro: medido em
-    # 09/08/2026 na VPS, 4 minutos de 502 no celular do usuario. Migracao renomeia; nao muda desenho.
+    # O serviço de tela separado não existe mais, mas o endereço dele (5173) pode estar num proxy
+    # reverso ou no celular pareado: pelo CP_FRONT_PORT o hangar-server atende a mesma porta.
     if [[ -f "$SD/claude-cockpit-frontend.service" ]]; then
-        export CP_SERVE=preview
-        log "topologia preservada: esta maquina tinha servico de frontend proprio (5173)"
+        env_file="$HOME/.hangar/config/.env"
+        [[ -f "$env_file" ]] || env_file=backend/.env
+        if ! grep -qsE '^[[:space:]]*CP_FRONT_PORT=' "$env_file"; then
+            if [[ -n "$(tail -c1 "$env_file" 2>/dev/null)" ]]; then echo >> "$env_file"; fi
+            printf 'CP_FRONT_PORT=5173\n' >> "$env_file"
+        fi
+        log "endereço preservado: a porta 5173 passa a ser do servidor"
     fi
     systemctl --user disable --now claude-cockpit-backend.service claude-cockpit-frontend.service 2>/dev/null || true
     rm -f "$SD/claude-cockpit-backend.service" "$SD/claude-cockpit-frontend.service"
@@ -239,7 +241,6 @@ elif command -v systemctl >/dev/null && [[ -f "$SD/hangar-backend.service" ]]; t
     wd="$(grep -m1 '^WorkingDirectory=' "$SD/hangar-backend.service" 2>/dev/null | cut -d= -f2- || true)"
     if [[ -n "$wd" && ! -d "$wd" ]]; then
         log "unit hangar-backend aponta pra '$wd', que nao existe — reescrevendo a partir de $NEW"
-        [[ -f "$SD/hangar-frontend.service" ]] && export CP_SERVE=preview
         ./scripts/services-setup.sh
     fi
 fi

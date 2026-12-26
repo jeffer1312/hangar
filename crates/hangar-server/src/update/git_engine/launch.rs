@@ -132,7 +132,7 @@ pub fn cli(args: &[String]) -> std::process::ExitCode {
     let platform = crate::update::platform();
     let source = releases::HttpSource;
     let result = if args[5] == "restart" {
-        service.execute_restart(port, &args[6], &source)
+        service.execute_restart(port, &args[6])
     } else {
         service.execute(port, &source, Some(&platform))
     };

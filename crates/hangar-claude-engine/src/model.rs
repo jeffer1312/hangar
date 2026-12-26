@@ -100,8 +100,7 @@ pub fn close_refused() -> ModsError {
     ModsError::new("erro_mod_fechar_recusado", "O mod não deixou fechar o painel.")
 }
 /// O que a superfície pede ao ator.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceEffect {
     /// Quadro para o Claude Code fora do diário da fila: `ui_*` não muda a conversa. `until`, no relógio da
     /// superfície: a ação no mod (clique, digitação, fechar) não pode chegar depois dele, quando o app já

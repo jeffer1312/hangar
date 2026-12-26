@@ -117,7 +117,7 @@ pub async fn reopen_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
 pub(crate) async fn continue_after_reopen(resume: &dyn Resume, ledger: &std::sync::Mutex<Ledger>, name: &str, fallen: &Fallen) -> Result<(), String> {
     let key = format!("fallen:{}:{}", fallen.key, fallen.died_at);
     let lock = || ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let allowed = lock().allow(name, Source::OomButton, &key, StopKind::Other, resume.now());
+    let allowed = lock().allow(name, &key, StopKind::Other, resume.now());
     if let Err(cap) = allowed {
         let code = format!("auto_continue_capped:{}", cap.code());
         resume.diary(name, &code, "reabrir e continuar: um teto do registro barrou");
