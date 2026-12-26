@@ -369,7 +369,9 @@ O tempo é o do aquecimento somado ao da carga. "Frio" tira do cache só os arqu
 - **As fontes carregadas são as mesmas**, com o mesmo hash de famílias, índice, nome PostScript e peso.
 - **Pastas pela configuração do fontconfig**, como no fontdb (a feature `fontconfig` vem ligada pelo `cosmic-text`).
 - **Atalho de pasta não é seguido.** O fontdb segue; fonte que só existe atrás de um atalho carrega como antes, sem o ganho.
-- **O vendor não mudou.** O tempo até a janela no app inteiro não foi medido.
+- **O vendor não mudou.**
+- **No app inteiro o ganho é de 2,6x.** `app.pronto` em release, com os outros PRs da mesma série: 978 ms antes e 372 ms depois com
+  as fontes fora do cache (cinco rodadas alternadas); quente, 254 e 258 ms (nove).
 
 ## Conexão SSE do celular sem meio segundo de espera (26/12/2026)
 
