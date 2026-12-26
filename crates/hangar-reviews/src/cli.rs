@@ -26,7 +26,15 @@ pub fn locate(cli: Cli) -> Option<PathBuf> {
 
 /// Roda o CLI e devolve a saída padrão; código diferente de zero vira falha com a mensagem dele.
 pub async fn run(cli: Cli, args: Vec<String>, timeout: Duration) -> Result<String, Failure> {
-    let output = run_raw(cli, args, timeout).await?;
+    checked(cli, run_raw(cli, args, None, timeout).await?)
+}
+
+/// Como `run`, com `input` na entrada padrão.
+pub async fn run_with_input(cli: Cli, args: Vec<String>, input: Vec<u8>, timeout: Duration) -> Result<String, Failure> {
+    checked(cli, run_raw(cli, args, Some(input), timeout).await?)
+}
+
+fn checked(cli: Cli, output: hangar_workspace::process::Output) -> Result<String, Failure> {
     if output.code != 0 {
         let reason = output.reason("");
         return Err(Failure::new("cli_failed", if reason.is_empty() { format!("{} saiu com {}", cli.program(), output.code) } else { reason }));
@@ -36,15 +44,18 @@ pub async fn run(cli: Cli, args: Vec<String>, timeout: Duration) -> Result<Strin
 
 /// Como `run`, mas devolve o código de saída: `auth status` responde pelo código.
 pub async fn status(cli: Cli, args: Vec<String>, timeout: Duration) -> Result<bool, Failure> {
-    Ok(run_raw(cli, args, timeout).await?.code == 0)
+    Ok(run_raw(cli, args, None, timeout).await?.code == 0)
 }
 
-async fn run_raw(cli: Cli, args: Vec<String>, timeout: Duration) -> Result<hangar_workspace::process::Output, Failure> {
+async fn run_raw(cli: Cli, args: Vec<String>, input: Option<Vec<u8>>, timeout: Duration) -> Result<hangar_workspace::process::Output, Failure> {
     let program = locate(cli).ok_or_else(|| Failure::new("cli_missing", format!("{} não está instalado", cli.program())))?;
     let done = tokio::task::spawn_blocking(move || {
         let mut command = command(&program);
         command.args(&args);
-        hangar_workspace::process::run_program(&mut command, timeout)
+        match input {
+            Some(input) => hangar_workspace::process::run_program_with_input(&mut command, &input, timeout),
+            None => hangar_workspace::process::run_program(&mut command, timeout),
+        }
     }).await;
     match done {
         Ok(Ok(output)) => Ok(output),

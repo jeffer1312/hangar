@@ -18,6 +18,18 @@ fn the_list_prints_the_route_answer() {
 }
 
 #[test]
+fn the_webhook_actions_reach_their_routes() {
+    let server = FakeServer::start(vec![Route::new("*", "/api/scheduled-tasks/", 200, "{}")]);
+    let home = Home::new(server.port, "");
+    assert_eq!(home.run(&["--tasks", "deliveries", "t1"], &[], &plain_host()).code, 0);
+    assert_eq!(home.run(&["--tasks", "connect-github", "t1", "dono/repo"], &[], &plain_host()).code, 0);
+    let requests = server.requests();
+    assert_eq!((requests[0].method.as_str(), requests[0].path.as_str()), ("GET", "/api/scheduled-tasks/t1/webhook/deliveries"));
+    assert_eq!((requests[1].method.as_str(), requests[1].path.as_str()), ("POST", "/api/scheduled-tasks/t1/webhook/github"));
+    assert_eq!(serde_json::from_slice::<Value>(&requests[1].body).unwrap(), json!({"repo": "dono/repo"}));
+}
+
+#[test]
 fn an_update_sends_only_the_changed_fields_with_the_revision() {
     let server = FakeServer::start(vec![Route::new("PUT", "/api/scheduled-tasks/", 200, "{}")]);
     let done = Home::new(server.port, "").run(&["--tasks", "update", "ab c", "7", r#"{"prompt": "Revise de novo."}"#], &[], &plain_host());

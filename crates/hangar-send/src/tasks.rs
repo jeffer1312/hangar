@@ -8,12 +8,12 @@ use crate::{Ctx, identity, path_segment};
 
 const ROOT: &str = "/api/scheduled-tasks";
 const USAGE: &str = "uso: hangar-send --tasks [list] | create '<json>' | update <id> <revision> '<json com os campos que mudam>' | \
-enable <id> <revision> ['{\"confirm_paid\": true}'] | disable|delete <id> <revision> | run <id>";
+enable <id> <revision> ['{\"confirm_paid\": true}'] | disable|delete <id> <revision> | run <id> | deliveries <id> | connect-github <id> <dono/repo>";
 
 pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let request = match words.as_slice() {
-        [] | ["list"] => Ok(("GET", ROOT.to_owned(), None)),
+        [] | ["list"] => Ok(("GET", format!("{ROOT}?webhooks=1"), None)),
         ["create", body] => object(body).and_then(|mut task| {
             let (me, attached) = identity::sender(cx, true, err);
             // Sem destino, o pedido vem para a sessão que chamou, como na tool.
@@ -47,6 +47,8 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         }),
         ["delete", id, revision] => revision_of(revision).map(|revision| ("DELETE", format!("{ROOT}/{}?revision={revision}", path_segment(id)), None)),
         ["run", id] => Ok(("POST", format!("{ROOT}/{}/run", path_segment(id)), None)),
+        ["deliveries", id] => Ok(("GET", format!("{ROOT}/{}/webhook/deliveries", path_segment(id)), None)),
+        ["connect-github", id, repo] => Ok(("POST", format!("{ROOT}/{}/webhook/github", path_segment(id)), Some(json!({"repo": repo})))),
         _ => Err(USAGE.to_owned()),
     };
     let (method, path, body) = match request {

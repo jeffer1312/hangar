@@ -111,6 +111,8 @@ pub struct Attempt {
     pub manual: bool,
     /// A sessão que a execução anterior deixou, antes de esta reserva gravar a dela.
     pub previous_session: Option<String>,
+    /// O aviso de webhook que esta execução atende; o pedido em `task` já vai montado com ele.
+    pub(crate) delivery: Option<i64>,
 }
 
 /// A edição: o campo ausente fica como está gravado.

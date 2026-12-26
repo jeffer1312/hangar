@@ -1009,3 +1009,53 @@ async fn scheduled_guest_conversation_opens_as_the_guest_and_not_after_removal()
     let (status, edited) = server.call("fixture-owner", Method::PUT, &format!("/{id}"), Some(json!({"name":"Da Ana","revision":ran["revision"]}))).await;
     assert_eq!((status, edited["name"].as_str()), (200, Some("Da Ana")), "{edited}");
 }
+
+/// Sem o Connect nada é gravado, e o convidado não abre endereço que recebe da internet.
+#[tokio::test]
+async fn scheduled_routes_a_webhook_task_is_the_owners_and_needs_connect() {
+    use reqwest::Method;
+    let server = GuestServer::start().await;
+    let by_webhook = |cwd: &std::path::Path| {
+        let mut input = server.input(cwd);
+        input["schedule"] = json!({"kind": "webhook", "source": "other", "signature": null});
+        input
+    };
+    let (status, body) = server.call("ana-token", Method::POST, "", Some(by_webhook(&server.root))).await;
+    assert_eq!((status, body["detail"]["code"].as_str()), (403, Some("scheduled_webhook_owner_only")), "{body}");
+    let (status, body) = server.call("fixture-owner", Method::POST, "", Some(by_webhook(server.home.path()))).await;
+    assert_eq!((status, body["detail"]["code"].as_str()), (409, Some("connect_unlinked")), "{body}");
+    let (_, list) = server.call("fixture-owner", Method::GET, "?webhooks=1", None).await;
+    assert_eq!(list["tasks"], json!([]));
+    assert_eq!(list["webhook"], json!({"available": false, "reason": "connect_unlinked"}));
+    let (_, list) = server.call("ana-token", Method::GET, "?webhooks=1", None).await;
+    assert!(list.get("webhook").is_none(), "{list}");
+}
+
+/// O app anterior quebra com o gatilho novo: ele recebe a tarefa como ilegível e só pode apagá-la.
+#[tokio::test]
+async fn scheduled_routes_hide_the_webhook_task_from_an_app_that_does_not_know_it() {
+    use hangar_scheduled_tasks::{Endpoint, Store, TaskInput};
+    use reqwest::Method;
+    let server = GuestServer::start().await;
+    let owner = "fixture-owner";
+    let mut input = server.input(server.home.path());
+    input["schedule"] = json!({"kind": "webhook", "source": "github", "signature": null});
+    let input: TaskInput = serde_json::from_value(input).unwrap();
+    let endpoint = Endpoint { token_hash: "a".repeat(64), secret: vec![1] };
+    // A rota só cria com o Connect ligado; aqui importa o que cada app lê.
+    server.call(owner, Method::GET, "", None).await;
+    Store::open(&server.home.path().join(".hangar/scheduled-tasks.sqlite3")).unwrap()
+        .create_task(input, None, None, Some(("t1", &endpoint)), chrono::DateTime::UNIX_EPOCH, &chrono::Utc).unwrap();
+
+    let (_, list) = server.call(owner, Method::GET, "?webhooks=1", None).await;
+    assert_eq!((&list["tasks"][0]["id"], &list["tasks"][0]["webhook"]["problem"]), (&json!("t1"), &Value::Null), "{list}");
+    let (_, list) = server.call(owner, Method::GET, "", None).await;
+    assert_eq!((&list["tasks"], &list["unreadable"][0]["id"]), (&json!([]), &json!("t1")), "{list}");
+    let (status, body) = server.call(owner, Method::GET, "/t1/webhook/deliveries", None).await;
+    assert_eq!((status, &body["deliveries"]), (200, &json!([])), "{body}");
+    let (status, _) = server.call("ana-token", Method::GET, "/t1/webhook/deliveries", None).await;
+    assert_eq!(status, 404);
+    assert_eq!(server.call(owner, Method::DELETE, "/t1", None).await.0, 200);
+    let (_, list) = server.call(owner, Method::GET, "?webhooks=1", None).await;
+    assert_eq!((&list["tasks"], &list["unreadable"]), (&json!([]), &json!([])));
+}

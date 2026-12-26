@@ -9,6 +9,8 @@ pub enum Schedule {
     Once { at: String },
     Weekly { time: String, weekdays: Vec<u32> },
     Interval { minutes: u32 },
+    /// Sem hora: roda quando chega um aviso, e a hora pendente sai da fila dos avisos.
+    Webhook(crate::webhook::Trigger),
 }
 
 pub fn next_run<T: TimeZone>(
@@ -25,6 +27,7 @@ pub fn next_run<T: TimeZone>(
         Schedule::Interval { minutes } => {
             Ok(after.checked_add_signed(Duration::minutes(i64::from(*minutes))))
         }
+        Schedule::Webhook(_) => Ok(None),
         Schedule::Weekly { time, weekdays } => {
             let time = parse_time(time)?;
             let date = after.with_timezone(zone).date_naive();
@@ -70,6 +73,7 @@ pub(crate) fn validate_schedule(schedule: &Schedule) -> Result<(), Error> {
         Schedule::Once { at } => {
             parse_instant(at)?;
         }
+        Schedule::Webhook(trigger) => trigger.validate()?,
         Schedule::Interval { minutes } if *minutes == 0 => {
             return Err(Error::invalid("O intervalo deve ter pelo menos 1 minuto."));
         }

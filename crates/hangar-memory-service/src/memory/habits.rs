@@ -307,7 +307,9 @@ impl Reading {
             let scheduled = |p: &String| text.trim_start().strip_prefix(p.as_str())
                 .is_some_and(|rest| rest.trim().is_empty() || rest.trim_start().starts_with("[Hangar — execução oculta"));
             let child = hangar_delegation::guidance::without_child_prefix(text) != text;
-            if child || hangar_delegation::coord_marker::is_automatic_message(text) || text.starts_with("[loop ") || self.prompts.iter().any(scheduled) { return; }
+            // O pedido montado com um aviso traz texto de fora, que não pode virar hábito do dono.
+            let notice = text.contains(hangar_scheduled_tasks::webhook::NOTICE_MARK);
+            if child || notice || hangar_delegation::coord_marker::is_automatic_message(text) || text.starts_with("[loop ") || self.prompts.iter().any(scheduled) { return; }
         }
         self.digest.observe(event);
     }

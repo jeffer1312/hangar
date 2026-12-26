@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::schedule::{parse_instant, validate_schedule};
-use crate::{Attempt, Error, Outcome, Schedule, Status, Target, Task, TaskInput, Unreadable, next_run};
+use crate::{Arrival, Attempt, DeliveryRow, Dropped, Endpoint, EndpointRow, Error, Outcome, Schedule, Status, Target, Task, TaskInput, Unreadable, deliveries, next_run};
 
 pub struct Store {
     connection: Mutex<Connection>,
@@ -67,6 +67,8 @@ impl Store {
             tx.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN guest TEXT;")
                 .map_err(|_| Error::unavailable())?;
         }
+        // Versão anterior apaga a tarefa sem conhecer estas tabelas: a sobra sai aqui.
+        tx.execute_batch(deliveries::SCHEMA).map_err(|_| Error::unavailable())?;
         tx.commit().map_err(|_| Error::unavailable())?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -148,6 +150,22 @@ impl Store {
         now: DateTime<Utc>,
         zone: &T,
     ) -> Result<Task, Error> {
+        self.create_task(input, request_id, guest, None, now, zone)
+    }
+
+    /// `webhook`: o id escolhido antes, porque o endereço nasce no serviço antes da tarefa, e o endereço dela.
+    pub fn create_task<T: TimeZone>(
+        &self,
+        input: TaskInput,
+        request_id: Option<&str>,
+        guest: Option<&str>,
+        webhook: Option<(&str, &Endpoint)>,
+        now: DateTime<Utc>,
+        zone: &T,
+    ) -> Result<Task, Error> {
+        if matches!(input.schedule, Schedule::Webhook(_)) && webhook.is_none() {
+            return Err(deliveries::no_endpoint());
+        }
         if let Some(request_id) = request_id {
             validate_request_id(request_id)?;
         }
@@ -160,7 +178,7 @@ impl Store {
             validate(&input)?;
             require_future_once(&input, now)?;
             let task = Task {
-                id: hangar_core::ids::random_hex(16),
+                id: webhook.map_or_else(|| hangar_core::ids::random_hex(16), |(id, _)| id.to_owned()),
                 revision: 1,
                 next_run_at: scheduled(&input, now, zone)?,
                 input,
@@ -188,6 +206,9 @@ impl Store {
                 }
             }
             write(tx, &task)?;
+            if let Some((_, endpoint)) = webhook {
+                deliveries::set_endpoint(tx, &task.id, endpoint)?;
+            }
             if let Some(request_id) = request_id {
                 tx.execute(
                     "UPDATE scheduled_tasks SET request_id=?2 WHERE id=?1",
@@ -203,9 +224,24 @@ impl Store {
     pub fn update<T: TimeZone>(
         &self,
         id: &str,
+        input: TaskInput,
+        keep_target: bool,
+        revision: u64,
+        now: DateTime<Utc>,
+        zone: &T,
+    ) -> Result<Task, Error> {
+        self.update_task(id, input, keep_target, revision, None, now, zone)
+    }
+
+    /// `endpoint`: o endereço da tarefa que passa a rodar por webhook, ou o segredo de quando a assinatura é ligada.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_task<T: TimeZone>(
+        &self,
+        id: &str,
         mut input: TaskInput,
         keep_target: bool,
         revision: u64,
+        endpoint: Option<&Endpoint>,
         now: DateTime<Utc>,
         zone: &T,
     ) -> Result<Task, Error> {
@@ -217,6 +253,16 @@ impl Store {
                 input.target = task.input.target.clone();
                 crate::model::unbind_clear(&mut input);
             }
+            let webhook = matches!(input.schedule, Schedule::Webhook(_));
+            if let Some(endpoint) = endpoint.filter(|_| webhook) {
+                deliveries::set_endpoint(tx, id, endpoint)?;
+            }
+            if webhook && !deliveries::has_endpoint(tx, id)? {
+                return Err(deliveries::no_endpoint());
+            }
+            if !webhook && deliveries::trigger(&task).is_some() {
+                deliveries::forget(tx, id)?;
+            }
             // Tarefa única já passada continua editável enquanto a data não muda.
             let rescheduled = !same_schedule(&task.input.schedule, &input.schedule);
             if rescheduled {
@@ -227,6 +273,7 @@ impl Store {
                 task.retries = 0;
             }
             task.input = input;
+            requeue(tx, &mut task)?;
             task.revision += 1;
             write(tx, &task)?;
             Ok(task)
@@ -249,6 +296,7 @@ impl Store {
                 task.next_run_at = scheduled(&task.input, now, zone)?;
                 task.retries = 0;
             }
+            requeue(tx, &mut task)?;
             task.revision += 1;
             write(tx, &task)?;
             Ok(task)
@@ -258,24 +306,72 @@ impl Store {
     pub fn delete(&self, id: &str, revision: u64) -> Result<(), Error> {
         self.transaction(|tx| {
             check_revision(&read(tx, id)?, revision)?;
-            tx.execute("DELETE FROM scheduled_tasks WHERE id=?1", [id])
-                .map_err(|_| Error::unavailable())?;
-            Ok(())
+            remove(tx, id)
         })
     }
 
-    /// Sem corpo legível não há revisão a conferir: só apaga a linha que esta versão não lê.
+    /// Sem corpo legível não há revisão a conferir: só apaga a linha que esta versão não lê ou a de webhook, que o
+    /// app antigo recebe como ilegível.
     pub fn delete_unreadable(&self, id: &str) -> Result<(), Error> {
         self.transaction(|tx| {
             match read(tx, id) {
-                Ok(_) => return Err(Error::invalid("Informe a revisão da tarefa.")),
+                Ok(task) if deliveries::trigger(&task).is_none() => return Err(Error::invalid("Informe a revisão da tarefa.")),
+                Ok(_) => {}
                 Err(error) if error.is_unreadable() => {}
                 Err(error) => return Err(error),
             }
-            tx.execute("DELETE FROM scheduled_tasks WHERE id=?1", [id])
-                .map_err(|_| Error::unavailable())?;
-            Ok(())
+            remove(tx, id)
         })
+    }
+
+    pub fn endpoints(&self) -> Result<Vec<EndpointRow>, Error> {
+        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        deliveries::endpoints(&connection)
+    }
+
+    pub fn rotate_endpoint(&self, id: &str, endpoint: &Endpoint, now: DateTime<Utc>) -> Result<(), Error> {
+        self.transaction(|tx| {
+            deliveries::trigger(&read(tx, id)?).ok_or_else(not_webhook)?;
+            deliveries::rotate(tx, id, endpoint, now)
+        })
+    }
+
+    pub fn set_endpoint_problem(&self, id: &str, problem: Option<&str>) -> Result<bool, Error> {
+        self.transaction(|tx| deliveries::set_problem(tx, id, problem))
+    }
+
+    pub fn set_endpoint_github(&self, id: &str, github: &str) -> Result<(), Error> {
+        self.transaction(|tx| deliveries::set_github(tx, id, github))
+    }
+
+    pub fn deliveries(&self, id: &str) -> Result<Vec<DeliveryRow>, Error> {
+        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        deliveries::trigger(&read(&connection, id)?).ok_or_else(not_webhook)?;
+        deliveries::list(&connection, id)
+    }
+
+    /// Julga e grava um aviso numa transação só. Tarefa que não existe mais ou trocou de gatilho: nada a gravar.
+    /// `unseal` abre o segredo guardado; quem chama só confirma a entrega ao serviço depois do `Ok`.
+    pub fn accept(&self, arrival: &Arrival, unseal: &dyn Fn(&[u8]) -> Option<Vec<u8>>, now: DateTime<Utc>) -> Result<bool, Error> {
+        self.transaction(|tx| {
+            let mut task = match read(tx, &arrival.task_id) {
+                Ok(task) if deliveries::trigger(&task).is_none() => return Ok(false),
+                Ok(task) => task,
+                Err(error) if error.status == 404 => return Ok(false),
+                Err(error) if error.is_unreadable() => return deliveries::accept(tx, None, arrival, unseal, now),
+                Err(error) => return Err(error),
+            };
+            let queued = deliveries::accept(tx, Some(&task), arrival, unseal, now)?;
+            if queued {
+                task.next_run_at = deliveries::next_due(tx, &task)?;
+                write(tx, &task)?;
+            }
+            Ok(queued)
+        })
+    }
+
+    pub fn note_dropped(&self, id: &str, totals: &Dropped, now: DateTime<Utc>) -> Result<bool, Error> {
+        self.transaction(|tx| deliveries::note_dropped(tx, id, totals, now))
     }
 
     pub fn reserve<T: TimeZone>(
@@ -301,12 +397,17 @@ impl Store {
                         .as_ref()
                         .is_some_and(|at| parse_instant(at).is_ok_and(|at| at <= now)))
             {
-                return Err(Error {
-                    status: 409,
-                    code: "scheduled_task_not_due",
-                    message: "Esta tarefa ainda não tem uma ocorrência pendente.".into(),
-                });
+                return Err(not_due());
             }
+            let webhook = deliveries::trigger(&task).is_some();
+            let (delivery, prompt) = match (webhook, manual) {
+                (false, _) => (None, None),
+                (true, true) => (None, Some(deliveries::latest(tx, &task)?)),
+                (true, false) => match deliveries::take(tx, &task, now)? {
+                    Some((seq, prompt)) => (Some(seq), Some(prompt)),
+                    None => return Err(not_due()),
+                },
+            };
             let id = hangar_core::ids::random_hex(16);
             task.attempt = Some(id.clone());
             task.last_run_at = Some(now.to_rfc3339());
@@ -323,6 +424,7 @@ impl Store {
                     .filter(|at| parse_instant(at).is_ok_and(|at| at > now)),
                 Schedule::Once { .. } if manual => None,
                 Schedule::Once { .. } => None,
+                Schedule::Webhook(_) => deliveries::next_due(tx, &task)?,
                 _ => scheduled(&task.input, now, zone)?,
             };
             let session_name = hangar_session_open_policy::scheduled_base(&task.input.name);
@@ -333,12 +435,17 @@ impl Store {
                 Target::New { .. } => None,
             };
             write(tx, &task)?;
+            // Só a execução leva o pedido montado: a tarefa gravada continua com o modelo.
+            if let Some(prompt) = prompt {
+                task.input.prompt = prompt;
+            }
             Ok(Attempt {
                 task,
                 id,
                 session_name,
                 manual,
                 previous_session,
+                delivery,
             })
         })
     }
@@ -364,6 +471,10 @@ impl Store {
             }
             task.last_status = outcome.status;
             let error: Option<String> = outcome.error.map(|s| s.chars().take(400).collect());
+            if let Some(seq) = attempt.delivery {
+                // As tentativas são do aviso: um que falha não gasta as do seguinte.
+                task.retries = deliveries::retries(tx, seq)?;
+            }
             // Só a falha que prova que nada saiu volta sozinha; a incerta e a manual ficam com a pessoa.
             let regular = task.next_run_at.as_deref().and_then(|at| parse_instant(at).ok());
             // A ocorrência regular que já vem antes da espera faz o papel da nova tentativa.
@@ -376,7 +487,13 @@ impl Store {
             let retry = (outcome.status == Status::Failed && !attempt.manual && task.input.enabled)
                 .then(|| RETRY_MINUTES.get(task.retries as usize).copied())
                 .flatten()
-                .filter(|wait| regular.is_none_or(|regular| regular > now + Duration::minutes(*wait)));
+                .filter(|wait| attempt.delivery.is_some() || regular.is_none_or(|regular| regular > now + Duration::minutes(*wait)));
+            if let Some(seq) = attempt.delivery {
+                match retry {
+                    Some(wait) => deliveries::retry(tx, seq, now + Duration::minutes(wait))?,
+                    None => deliveries::settle(tx, &task.id, seq, outcome.status, error.as_deref(), outcome.session.as_deref())?,
+                }
+            }
             task.last_error = match retry {
                 Some(wait) => {
                     task.retries += 1;
@@ -398,6 +515,7 @@ impl Store {
                 task.last_session = outcome.session;
             }
             task.attempt = None;
+            requeue(tx, &mut task)?;
             write(tx, &task)?;
             Ok(true)
         })
@@ -429,6 +547,15 @@ impl Store {
         let unreadable = self.transaction(|tx| {
             let (tasks, unreadable) = read_all(tx)?;
             for mut task in tasks {
+                let webhook = deliveries::trigger(&task).is_some();
+                if webhook {
+                    deliveries::interrupt(tx, &task.id)?;
+                    let next = deliveries::next_due(tx, &task)?;
+                    if next != task.next_run_at {
+                        task.next_run_at = next;
+                        write(tx, &task)?;
+                    }
+                }
                 if task.last_status == Status::Dispatching {
                     task.last_status = Status::Uncertain;
                     task.last_error = Some(
@@ -459,6 +586,35 @@ impl Store {
     }
 }
 
+fn not_due() -> Error {
+    Error {
+        status: 409,
+        code: "scheduled_task_not_due",
+        message: "Esta tarefa ainda não tem uma ocorrência pendente.".into(),
+    }
+}
+fn not_webhook() -> Error {
+    Error {
+        status: 409,
+        code: "scheduled_task_not_webhook",
+        message: "Esta tarefa não roda por webhook.".into(),
+    }
+}
+fn remove(tx: &Transaction<'_>, id: &str) -> Result<(), Error> {
+    deliveries::forget(tx, id)?;
+    tx.execute("DELETE FROM scheduled_tasks WHERE id=?1", [id]).map_err(|_| Error::unavailable())?;
+    Ok(())
+}
+/// A hora da tarefa com webhook sai da fila dela; desligada, a fila é descartada.
+fn requeue(tx: &Transaction<'_>, task: &mut Task) -> Result<(), Error> {
+    if deliveries::trigger(task).is_some() {
+        if !task.input.enabled {
+            deliveries::discard_queue(tx, &task.id)?;
+        }
+        task.next_run_at = deliveries::next_due(tx, task)?;
+    }
+    Ok(())
+}
 fn scheduled<T: TimeZone>(
     input: &TaskInput,
     now: DateTime<Utc>,
