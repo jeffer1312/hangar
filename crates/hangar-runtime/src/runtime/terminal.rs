@@ -250,8 +250,6 @@ struct Executor {
     uncertain_since:Option<(String,tokio::time::Instant)>,
     /// Desistência recusada: a próxima tentativa espera, em vez de reler fatos, campo e transcript a cada tique.
     give_up_retry_at:Option<tokio::time::Instant>,
-    /// Teclado emprestado ao Python (administração que digita no pane): id, prazo e o pedido que o abriu.
-    loan:Option<(String,tokio::time::Instant,String)>,
     /// Linha da fila que o terminal recusa sem escrever (composer ocupado, tela ilegível): espera
     /// crescente entre as tentativas e, passado o `stall_notice`, o motivo na vista.
     stall:Option<Stall>,
@@ -325,8 +323,6 @@ fn stalled_code(result:&RuntimeReply)->Option<&str> {
     if result.disposition!=Disposition::Deferred || result.payload["stage"].is_null() {return None;}
     result.payload["code"].as_str().filter(|code|!matches!(*code,"question_open"|"not_ready"|"overlay"|"input_unavailable"|"input_unproved"|"write_journal"))
 }
-/// Teto do empréstimo: a administração mais longa (troca de modelo/motor) leva segundos.
-const MAX_LOAN_S:u64=120;
 /// O `clear_wait` padrão: o transcript novo do `/clear` nasce em menos de um segundo.
 const CLEAR_APPLY_WAIT:Duration=Duration::from_secs(10);
 /// Vida nova sem a conversa provada ainda (o Claude subindo): espera assim, sem erro, até este prazo.
@@ -427,7 +423,7 @@ impl TerminalActor {
         let status=options.status.clone();
         if let Some(sender)=&status { sender.send_replace(Default::default()); }
         let modes_cache=read_modes(&target.state_path);
-        let executor=Executor {batch_blocked:false,target,queue:Arc::new(queue),local,options,events,revision,sequence,receipt,deliverable:false,last_error:None,uncertain:vec![],unprovable:false,mode_unproved:false,modes_cache,uncertain_since:None,give_up_retry_at:None,loan:None,stall:None,hold:None,hold_checked:false,focus_refused:false,parked:VecDeque::new(),starting:VecDeque::new(),away:None,clear_watch:None,clear_notice:None,footer_misses:None,reconciliation:None,confirm_until:None,confirm_seen:None,
+        let executor=Executor {batch_blocked:false,target,queue:Arc::new(queue),local,options,events,revision,sequence,receipt,deliverable:false,last_error:None,uncertain:vec![],unprovable:false,mode_unproved:false,modes_cache,uncertain_since:None,give_up_retry_at:None,stall:None,hold:None,hold_checked:false,focus_refused:false,parked:VecDeque::new(),starting:VecDeque::new(),away:None,clear_watch:None,clear_notice:None,footer_misses:None,reconciliation:None,confirm_until:None,confirm_seen:None,
             unproved_since:None,no_safe_delivery:false,composer_held:false,composer_read_at:None,plugin_alive:None,born:tokio::time::Instant::now(),heal_requested:None,turn_wait:None,diag:policy.diag(),conversation_proved:false,drain_poll_at:None};
         let run=executor.run(receiver,closed.clone());
         let task=tokio::spawn(async move {
@@ -455,14 +451,6 @@ impl Executor {
         }
         Ok(())
     }
-    /// Prazo vencido: o Rust retoma o teclado sem esperar devolução.
-    fn loaned(&mut self)->bool {
-        if self.loan.as_ref().is_some_and(|(_,deadline,_)|tokio::time::Instant::now()>=*deadline) {
-            tracing::warn!(key=%self.target.key,session=%self.target.name,code="keyboard_loan_expired","prazo do teclado emprestado venceu; o Rust retomou o pane");
-            self.loan=None;
-        }
-        self.loan.is_some()
-    }
     /// Pane reservado a um clique de mod (`PaneOp::Hold`); vence sozinho no prazo, mesmo sem o `Release`.
     fn held(&mut self)->bool {
         if self.hold.is_some_and(|until|tokio::time::Instant::now()>=until) {self.hold=None; self.hold_checked=false;}
@@ -481,30 +469,6 @@ impl Executor {
             Ok(facts)=>{if facts.binding==self.target.binding {self.conversation_proved=true;} false},
             Err(failure)=>self.starting_life(&failure),
         }
-    }
-    /// O Python pede o teclado por uma operação; fila, trava e estado continuam aqui. O ator é serial:
-    /// quando o pedido chega não há digitação em curso.
-    fn loan_control(&mut self,id:&str,kind:&str,payload:&Value)->Result<RuntimeReply,RuntimeError> {
-        let active=self.loaned();
-        if kind=="keyboard_loan" {
-            let seconds=payload["seconds"].as_u64().filter(|s|(1..=MAX_LOAN_S).contains(s))
-                .filter(|_|payload.as_object().is_some_and(|p|p.len()==1)).ok_or_else(||error("terminal_payload"))?;
-            if let Some((loan_id,deadline,request))=self.loan.as_ref().filter(|_|active) {
-                // O mesmo pedido repetido (resposta perdida) recebe o mesmo empréstimo, não `keyboard_busy`.
-                if request==id {return Ok(reply(id,Disposition::Accepted,json!({"loan_id":loan_id,
-                    "seconds":deadline.saturating_duration_since(tokio::time::Instant::now()).as_secs()})))}
-                return Ok(reply(id,Disposition::Rejected,json!({"code":"keyboard_busy"})));
-            }
-            let loan_id=format!("loan:{}:{}",self.target.generation,self.sequence.fetch_add(1,Ordering::Relaxed));
-            self.loan=Some((loan_id.clone(),tokio::time::Instant::now()+Duration::from_secs(seconds),id.into()));
-            return Ok(reply(id,Disposition::Accepted,json!({"loan_id":loan_id,"seconds":seconds})));
-        }
-        let loan_id=payload["loan_id"].as_str().filter(|_|payload.as_object().is_some_and(|p|p.len()==1)).ok_or_else(||error("terminal_payload"))?;
-        if active && self.loan.as_ref().is_some_and(|(current,_,_)|current==loan_id) {
-            self.loan=None;
-            return Ok(reply(id,Disposition::Accepted,json!({"returned":true})));
-        }
-        Ok(reply(id,Disposition::Rejected,json!({"code":"keyboard_loan_expired"})))
     }
     fn cleared(&self,state:&super::queue::State)->bool {
         state.runtime_state["clear_barrier"]["generation"]==self.target.generation
@@ -623,7 +587,7 @@ impl Executor {
                         // O `/clear` incerto depois do Enter deixa o erro de entrega incerta: a trava ainda vence.
                         if self.last_error.as_deref()==Some("terminal_facts") {
                             match self.drain_once(None,false).await {
-                                Ok(value) if value["keyboard_loan"]!=true && value["preserve_binding"]!=true=>self.clear_maintenance_error("terminal_facts").await?,
+                                Ok(value) if value["preserve_binding"]!=true=>self.clear_maintenance_error("terminal_facts").await?,
                                 Ok(_)=>{},Err(failure)=>self.enter_error(failure).await?,
                             }
                             continue;
@@ -667,9 +631,8 @@ impl Executor {
             if starting {if let Some(message)=message {self.starting.push_back(message);} continue;}
             match message {
                 Some(Message::Command {id,kind,payload,receipt:_receipt,response})=>{
-                    let result=if matches!(kind.as_str(),"keyboard_loan"|"keyboard_return") {self.loan_control(&id,&kind,&payload)}
-                        // Fora do `execute`: o Orientar entrega pela drenagem, que já chama o `execute`.
-                        else if kind=="steer_entry" {self.steer_entry(&id,&payload).await}
+                    // Fora do `execute`: o Orientar entrega pela drenagem, que já chama o `execute`.
+                    let result=if kind=="steer_entry" {self.steer_entry(&id,&payload).await}
                         else if kind=="steer_first" {self.steer_first(&id).await}
                         else {self.execute(&id,&kind,payload,None,false,false).await};
                     let _=response.send(result);},
@@ -705,9 +668,8 @@ impl Executor {
                     let _=response.send(result);},
                 Some(Message::Snapshot(response))=>{let _=response.send(self.snapshot().await);},
                 Some(Message::Drain(response))=>{let result=self.drain_once(None,false).await;
-                    // Durante o empréstimo nada foi relido: o erro de manutenção continua valendo.
                     if let Err(failure)=&result {self.enter_error(failure.clone()).await?;}
-                    else if result.as_ref().is_ok_and(|v|v["keyboard_loan"]!=true) {self.clear_maintenance_error("terminal_facts").await?;}
+                    else {self.clear_maintenance_error("terminal_facts").await?;}
                     let _=response.send(result);},
                 Some(Message::Confirm(response))=>{let result=self.confirm_rows().await;
                     if let Err(failure)=&result {self.enter_error(failure.clone()).await?;}else{self.clear_maintenance_error("receipt_scan").await?;}
@@ -908,12 +870,10 @@ impl Executor {
         }
         !self.mods_read(&ansi,formats).1
     }
-    /// Clique, roda, tecla da reserva, leitura, tamanho e reserva do pane para os mods. Com o teclado
-    /// emprestado ao Python (administração digitando no pane), recusa: duas mãos no mesmo pane erram o alvo.
+    /// Clique, roda, tecla da reserva, leitura, tamanho e reserva do pane para os mods.
     async fn pane_op(&mut self,op:PaneOp)->Result<PaneReply,RuntimeError> {
         // Soltar vale sempre: é a limpeza do clique.
         if op==PaneOp::Release {self.hold=None; self.hold_checked=false; self.focus_refused=false; return Ok(PaneReply::Done);}
-        if self.loaned() {return Err(error("keyboard_loan"));}
         if op==PaneOp::ReturnFocus {
             // Uma tentativa por reserva e só com o plugin vivo: sem isso, cada volta da limpeza pagaria o
             // diário e a espera do aviso antes do anel, dentro do prazo curto dela.
@@ -992,7 +952,7 @@ impl Executor {
             if old.payload!=original {return Err(error("operation_payload"));}
             return serde_json::from_value(old.result.clone()).or_else(|_|Ok(reply(id,Disposition::Unknown,json!({"error_code":"recovered_operation","uncertain":true}))));
         }
-        if self.loaned() || self.held() || self.cleared(&state) {return Err(error("permission_control_busy"));}
+        if self.held() || self.cleared(&state) {return Err(error("permission_control_busy"));}
         let services=self.services(id,id,"");
         let driver=self.driver(services);
         let tracking=self.target.binding.conversation.clone();
@@ -1077,8 +1037,8 @@ impl Executor {
             if old.payload!=original {return Err(error("operation_payload"));}
             return serde_json::from_value(old.result.clone()).or_else(|_|Ok(reply(id,Disposition::Unknown,json!({"detail":"resultado incerto; confira o terminal da sessão","error_code":"recovered_operation"}))));
         }
-        // O código que o app já conhece da recusa do empréstimo do Python.
-        if self.loaned() || self.held() || self.cleared(&state) {
+        // O código que o app já conhece da recusa com o terminal ocupado.
+        if self.held() || self.cleared(&state) {
             return Err(RuntimeError::new("erro_opcao_nao_convergiu","o terminal da sessão está ocupado com outra operação; tente de novo"));
         }
         let driver=self.driver(self.services(id,id,""));
@@ -1140,7 +1100,7 @@ impl Executor {
             .map(|t|t.replace("\r\n","\n").replace('\r',"\n").chars().filter(|c|!c.is_control() || matches!(c,'\n'|'\t')).collect::<String>());
         if let Some(text)=unix {payload["text"]=json!(text);}
         if kind=="lifecycle_guard" {
-            if self.loaned() || self.held() || self.last_error.is_some() || !self.uncertain.is_empty() || self.unprovable || self.mode_unproved {return Err(error("lifecycle_busy"));}
+            if self.held() || self.last_error.is_some() || !self.uncertain.is_empty() || self.unprovable || self.mode_unproved {return Err(error("lifecycle_busy"));}
             let state=self.queue.snapshot().await.map_err(|_|error("queue_io"))?;
             if self.cleared(&state) || state.terminal_write_blocked(&self.target.binding.conversation) {return Err(error("lifecycle_uncertain"));}
             let services=self.services(id,id,"");
@@ -1236,14 +1196,6 @@ impl Executor {
         // (a troca de conversa esvazia a fila). Recusado na tela, como todo comando de barra adiado.
         if slash && !super::queue::waiting_ids(&state,self.target.created).is_empty() {
             return self.defer(id,json!({"code":"queue_waiting","queued":false,"cleanup":"not_needed"})).await;
-        }
-        if self.loaned() {
-            // O Python está digitando no pane: a entrada com linha na fila espera e sai depois da
-            // devolução; comando e controle, sem fila para esperar, são recusados com o código.
-            let (disposition,status)=if row_id.is_some() {(Disposition::Deferred,Status::Deferred)} else {(Disposition::Rejected,Status::Rejected)};
-            let result=reply(id,disposition,json!({"code":"keyboard_loan","queued":row_id.is_some(),"cleanup":"not_needed"}));
-            self.action(Action::Finish {id:id.into(),status,result:serde_json::to_value(&result).unwrap()}).await?;
-            return Ok(result);
         }
         // A troca de conta ou de agente segurou a fila: a mensagem, "Na conversa" incluída, espera nela na ordem e vai
         // ao destino novo, mesmo com o Claude parado ou com canal nativo.
@@ -1502,7 +1454,7 @@ impl Executor {
     }
     /// Reabrir aqui só com a sessão parada, sem pergunta, sem entrega incerta e com mensagem esperando.
     async fn heal_ready(&mut self)->Result<(),RuntimeError> {
-        if self.loaned() || self.held() || !self.uncertain.is_empty() || self.unprovable || self.mode_unproved
+        if self.held() || !self.uncertain.is_empty() || self.unprovable || self.mode_unproved
             || self.last_error.as_deref().is_some_and(|code|code!="terminal_facts") {return Err(error("lifecycle_busy"));}
         if !self.no_safe_delivery {return Err(error("heal_not_needed"));}
         let state=self.queue.snapshot().await.map_err(|_|error("queue_io"))?;
@@ -1560,7 +1512,6 @@ impl Executor {
     }
     async fn drain_once(&mut self,mut entry:Option<String>,steer:bool)->Result<Value,RuntimeError> {
         if self.batch_blocked && entry.is_none() {self.drain_poll_at=None; return Ok(json!({"drained":0,"batch_too_large":true}));}
-        if self.loaned() {self.drain_poll_at=None; return Ok(json!({"drained":0,"keyboard_loan":true}));}
         if self.options.lifecycle.as_ref().and_then(std::sync::Weak::upgrade).is_some_and(|registry|registry.queue_held(&self.target.name)) {
             self.drain_poll_at=None;
             return Ok(json!({"drained":0,"limit_held":true}));
@@ -1756,8 +1707,6 @@ impl Executor {
                 return Ok(reply(id,Disposition::Rejected,json!({"code":"queue_steer_delivery_unproved","cleanup":"not_needed"})));
             }
             if !self.expected_work(payload) {return Ok(reply(id,Disposition::Rejected,json!({"code":"queue_steer_work_changed","cleanup":"not_needed"})));}
-            // Outro processo está digitando no pane: nenhuma tecla, como na drenagem.
-            if self.loaned() {return Ok(reply(id,Disposition::Deferred,json!({"code":"queue_steer_not_delivered","cleanup":"not_needed"})));}
             let services=self.services("maintenance","maintenance","");
             let facts=services.facts(&self.target.binding).await.map_err(|_|error("terminal_facts"))?;
             // A leitura dos fatos espera o terminal: o turno pode ter mudado nesse meio.

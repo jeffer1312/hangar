@@ -2,8 +2,8 @@
 use std::time::Instant;
 
 pub use hangar_terminal_monitor::facts::{
-    ALIVE, Dead, FactsStore, PLUGIN_STATE, PluginFacts, PluginState, Push, QUESTION, Question,
-    Received, SNAPSHOT_REFRESH, StateFacts, UNAVAILABLE, plugin_surfaces, preserve_cards, project_plugin_state,
+    ALIVE, Dead, PLUGIN_STATE, PluginFacts, PluginState, SNAPSHOT_REFRESH, UNAVAILABLE,
+    plugin_surfaces, preserve_cards, project_plugin_state,
 };
 
 #[derive(Clone)]

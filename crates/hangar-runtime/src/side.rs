@@ -2692,31 +2692,24 @@ mod tests {
     #[tokio::test]
     async fn terminal_hub_bound_by_the_runtime_keys_the_conversation() {
         use crate::runtime::gateway::RuntimeRegistry;
-        // O número é de quem sobe o registro: o servidor passa o dele, e aqui basta os dois lados concordarem.
-        const PROTOCOL: u32 = 1;
         let dir = tempfile::tempdir().unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
         let registry = Arc::new(RuntimeRegistry::new("instance-test".into()));
         let ctx = test_ctx();
         registry.bind_hubs(ctx.hubs.downgrade());
         assert!(ctx.runtime.set(registry.clone()).is_ok());
-        let server = tokio::spawn(crate::runtime::gateway::serve(listener, registry.clone(), "secret-test".into(), "instance-test".into(), PROTOCOL));
         let pid = std::process::id();
-        let terminal = serde_json::json!({"name":"s","pane":"%1","conversation":"sid","generation":1,"created":1,"mux_argv":["fake"],"windows":false,"clipboard_lock_path":null});
-        let descriptor = serde_json::json!({"name":"s","key":"terminal_key","provider":"claude","headless":false,
-            "meta":{"key":"terminal_key","terminal":terminal,"config_dir":dir.path(),"agent_pid":pid,"agent_birth":crate::terminal_facts::agent_birth(pid).unwrap(),"fingerprint":"fixture-life","message_origin":"uds:fixture"},
-            "jsonl":dir.path().join("sid.jsonl"),"projection_dir":dir.path().join("projection"),"state_path":dir.path().join("state"),"lock_path":dir.path().join("lease"),"generation":1});
-        let send = |command: serde_json::Value| reqwest::Client::new().post(format!("http://{address}/runtime/op"))
-            .header("x-hangar-internal", "secret-test").header("x-hangar-runtime-instance", "instance-test").header("content-type", "application/json")
-            .body(serde_json::json!({"protocol":PROTOCOL,"instance":"instance-test","key":"terminal_key","generation":1,"operation_id":"op","clock":{"monotonic_s":0.0,"epoch_s":0.0},"command":command}).to_string()).send();
-        assert!(send(serde_json::json!({"kind":"open","descriptor":descriptor})).await.unwrap().status().is_success());
+        registry.open_terminal(crate::terminal_facts::TerminalTarget { key: "terminal_key".into(), generation: 1, name: "s".into(),
+            binding: crate::terminal_input::TerminalBinding { name: "s".into(), pane: "%1".into(), conversation: "sid".into(), generation: 1, created: 1,
+                mux_argv: vec!["fake".into()], windows: false, clipboard_lock_path: None },
+            metadata: crate::terminal_facts::TerminalMetadata { config_dir: dir.path().into(), agent_pid: pid, agent_birth: crate::terminal_facts::agent_birth(pid).unwrap(),
+                legacy_import_after: None, fingerprint: "fixture-life".into(), origin: "uds:fixture".into() },
+            lease_path: dir.path().join("lease"), state_path: dir.path().join("state"), projection_dir: dir.path().join("projection"),
+            transcript: dir.path().join("sid.jsonl"), created: 0.0, plugin_key: None }).await.unwrap();
         let info = ctx.info("s").await.unwrap().unwrap();
         let lease = ctx.hubs.acquire("s", Binding::from_info(&info).unwrap(), &ctx);
         let life = registry.interaction_binding_readonly("s").await.unwrap();
         assert_eq!(lease.hub.session_key().as_deref(), Some(life.conversation.as_str()));
-        assert!(send(serde_json::json!({"kind":"close"})).await.unwrap().status().is_success());
-        server.abort();
+        registry.close("terminal_key", 1).await.unwrap();
     }
 
     fn write_queue(dir: &std::path::Path, name: &str, rows: &[serde_json::Value]) {

@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use crate::runtime::protocol::LiveReceiver;
 use crate::side::Hub;
-use crate::state::facts::{FactsStore, SNAPSHOT_REFRESH};
+use crate::state::facts::SNAPSHOT_REFRESH;
 use crate::state::published::Published;
 
 /// Janela de coalescência para rajadas de deltas: a primeira mudança após silêncio sai sem atraso,
@@ -21,12 +21,9 @@ static RETRY: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
     if hangar_core::process::cargo_test_binary() { Duration::from_millis(300) } else { Duration::from_secs(5) }
 });
 
-/// Ligação do feed do Claude aos fatos: a leitura vem do `plugin::Store` do Rust; `store` só acorda o feed
-/// quando a ponte da lista recebe um empurrão.
-#[derive(Clone)]
-pub struct FeedFacts { pub store: Arc<FactsStore>, pub diag: crate::diag::DiagClient }
-
-struct Watching { src: FeedFacts, at: Option<Instant>, error: Option<String> }
+/// Última leitura do plugin no `plugin::Store` e o erro dela.
+#[derive(Default)]
+struct Watching { at: Option<Instant>, error: Option<String> }
 
 /// Quanto falta para reler o retrato.
 fn refresh_in(at: Option<Instant>, failed: bool, now: Instant) -> Duration {
@@ -43,8 +40,6 @@ pub struct RuntimeFeed {
     owner: u64,
     /// Só o Claude tem plugin: o Codex não pede fatos.
     facts: Option<Watching>,
-    /// Aviso de empurrão aceito; sem fatos, um que nunca dispara.
-    facts_wake: Arc<Notify>,
     /// Último dado publicado de cada evento, na época `generation`: troca de ligação republica tudo.
     sent: Sent,
     claude: bool,
@@ -101,14 +96,12 @@ fn feed_problem(name: &str, headless: bool, code: &str, message: &str) -> StateE
 }
 
 impl RuntimeFeed {
-    /// `live`: `None` quando o servidor não tem o runtime ligado.
-    pub fn new(hub: &Arc<Hub>, live: Option<LiveReceiver>, published: Arc<Published>, facts: Option<FeedFacts>) -> Self {
+    /// `live`: `None` quando o servidor não tem o runtime ligado. `plugin`: lê os fatos do plugin (só o Claude tem).
+    pub fn new(hub: &Arc<Hub>, live: Option<LiveReceiver>, published: Arc<Published>, plugin: bool) -> Self {
         let name = hub.name.clone();
         let claude = hub.binding().is_some_and(|b| b.provider == crate::transcript::Provider::ClaudeHeadless);
-        let facts = facts.filter(|_| claude);
-        let facts_wake = facts.as_ref().map_or_else(Arc::default, |f| f.store.watch(&name));
         Self { hub: Arc::downgrade(hub), name, wake: hub.wake(), live, published, owner: super::live::next_owner(),
-            facts: facts.map(|src| Watching { src, at: None, error: None }), facts_wake, sent: Sent::default(),
+            facts: (plugin && claude).then(Watching::default), sent: Sent::default(),
             claude, headless: binding_headless(hub), parked: Parked::Absent, home: None,
             registry: None, plugin_events: None, plugin_reading: None, source_binding: None, last_binding: None, lifecycle: Arc::default() }
     }
@@ -154,17 +147,13 @@ impl RuntimeFeed {
 
     pub async fn run(mut self) {
         loop {
-            // Arma o aviso antes de ler os fatos: empurrão no meio da rodada não se perde.
-            let wake = self.facts_wake.clone();
-            let mut pushed = std::pin::pin!(wake.notified());
-            pushed.as_mut().enable();
             let retry_in = self.refresh_facts().await;
             self.parked = self.load_parked().await;
             if !self.round().await {
                 return;
             }
             let last_round = Instant::now();
-            self.wait(pushed, retry_in).await;
+            self.wait(retry_in).await;
             // Coalescência de cauda: transição após silêncio sai sem atraso; rajada contínua espera só o restante.
             let remaining = COALESCE.saturating_sub(last_round.elapsed());
             if !remaining.is_zero() {
@@ -173,8 +162,7 @@ impl RuntimeFeed {
         }
     }
 
-    /// Relê o retrato dos fatos quando vence (o que renova o interesse no Python), quando faltou
-    /// sequência ou depois de falha; devolve em quanto tempo precisa de novo.
+    /// Relê os fatos do plugin e devolve em quanto tempo precisa de novo: no prazo, ou logo depois de falha.
     async fn refresh_facts(&mut self) -> Option<Duration> {
         let hub = self.hub.upgrade()?;
         let source = hub.source_binding()?;
@@ -203,15 +191,14 @@ impl RuntimeFeed {
         Some(refresh_in(w.at, w.error.is_some(), Instant::now()))
     }
 
-    /// Acorda pelo canal do ator, pelo hub (resposta gravada, religação), por empurrão de fatos ou
-    /// pelo prazo de reler o retrato.
-    async fn wait(&mut self, mut pushed: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>, retry_in: Option<Duration>) {
+    /// Acorda pelo canal do ator, pelo hub (resposta gravada, religação), pelo aviso do plugin ou pelo
+    /// prazo de reler os fatos.
+    async fn wait(&mut self, retry_in: Option<Duration>) {
         let mut timer = std::pin::pin!(async { match retry_in { Some(d) => tokio::time::sleep(d).await, None => std::future::pending().await } });
         loop {
             let live_closed = tokio::select! {
                 closed = async { match self.live.as_mut() { Some(rx) => rx.changed().await.is_err(), None => std::future::pending().await } } => closed,
                 _ = self.wake.notified() => false,
-                _ = &mut pushed => false,
                 _ = &mut timer => false,
                 event = async { match self.plugin_events.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
                     match event {
@@ -456,9 +443,6 @@ impl RuntimeFeed {
 
 impl Drop for RuntimeFeed {
     fn drop(&mut self) {
-        if let Some(w) = &self.facts {
-            w.src.store.forget_watcher(&self.name, &self.facts_wake);
-        }
         // Sem feed a lista volta ao fato do Python: o estado parado aqui mentiria.
         self.published.clear(self.owner, &self.name);
     }
@@ -505,7 +489,7 @@ mod tests {
     }
 
     fn spawn(f: &Fixture, rx: Option<crate::runtime::protocol::LiveReceiver>) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(RuntimeFeed::new(&f.lease.hub, rx, f.published.clone(), None).run())
+        tokio::spawn(RuntimeFeed::new(&f.lease.hub, rx, f.published.clone(), false).run())
     }
 
     /// (instante, evento, dado) do que o hub repassou até o prazo.
@@ -542,7 +526,7 @@ mod tests {
             "codex_question": {"provider":"claude","request_id":1,"interaction_id":"native-form","questions":[{"question":"Pasta?","options":[]}]}}),
             ..Default::default() };
         let (_tx, rx) = channel(Some(native));
-        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), None);
+        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), false);
         let local = PluginFacts { plugin_state: None, waiter_open: true, heartbeat_age_ms: Some(0),
             questions: vec![json!({"id":"ask:b","interaction_id":"b","questions":[{"question":"Pasta?","options":[]}]}),
                 json!({"id":"perm:a","interaction_id":"a","questions":[],"tool":"Bash"})], suggestion: "".into() };
@@ -559,7 +543,6 @@ mod tests {
     async fn real_runtime_live_error_is_published_without_authorizing_old_plugin_questions() {
         use crate::runtime::protocol::{CanoBinding, RuntimeTarget};
         let f = claude_fixture();
-        let external = Arc::new(FactsStore::default());
         let interactions = Arc::new(crate::interactions::InteractionStore::default());
         let plugin = Arc::new(crate::plugin::Store::new(interactions.clone()));
         let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("feed-error".into())
@@ -577,7 +560,7 @@ mod tests {
         assert!(live.borrow().as_ref().unwrap().error.is_some(), "erro vem do produtor real do runtime");
         assert!(registry.interaction_binding_readonly("s").await.is_err(), "erro não autoriza interação");
         let mut rx = f.lease.hub.tx.subscribe();
-        let mut feed = RuntimeFeed::new(&f.lease.hub,Some(live),f.published.clone(),Some(feed_facts(&external)))
+        let mut feed = RuntimeFeed::new(&f.lease.hub,Some(live),f.published.clone(),true)
             .with_registry(Some(registry));
         feed.refresh_facts().await;
         assert!(feed.round().await);
@@ -596,8 +579,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         write_sidecar(home.path(),json!({"cwd":"/w","session_id":"sid","model":"claude-opus-5","effort":"high"}));
         let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("feed-parked-quiet".into()));
-        let external = Arc::new(FactsStore::default());
-        let mut feed = RuntimeFeed::new(&f.lease.hub,Some(registry.live("s")),f.published.clone(),Some(feed_facts(&external)))
+        let mut feed = RuntimeFeed::new(&f.lease.hub,Some(registry.live("s")),f.published.clone(),true)
             .with_registry(Some(registry.clone())).with_home(home.path());
         feed.refresh_facts().await;
         feed.parked = feed.load_parked().await;
@@ -615,8 +597,7 @@ mod tests {
         write_sidecar(home.path(),json!({"cwd":"/w","session_id":"sid-b","model":"claude-opus-5","effort":"high",
             "permission_mode":"plan","previous_non_plan":"acceptEdits","problema":["limite_de_uso","volta às 14:00"]}));
         let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("feed-parked".into()));
-        let external = Arc::new(FactsStore::default());
-        let mut feed = RuntimeFeed::new(&f.lease.hub,Some(registry.live("s")),f.published.clone(),Some(feed_facts(&external)))
+        let mut feed = RuntimeFeed::new(&f.lease.hub,Some(registry.live("s")),f.published.clone(),true)
             .with_registry(Some(registry.clone())).with_home(home.path());
         feed.refresh_facts().await;
         let b = Binding {provider:Provider::ClaudeHeadless,jsonl:f._dir.path().join("sid-b.jsonl"),key:"sid-b".into(),headless:true,life:None};
@@ -672,7 +653,7 @@ mod tests {
         let info = ctx.info("s").await.unwrap().unwrap();
         let lease = ctx.hubs.acquire("s", Binding::from_info(&info).unwrap(), &ctx);
         let mut rx = lease.hub.tx.subscribe();
-        let mut feed = RuntimeFeed::new(&lease.hub, Some(registry.live("s")), Arc::default(), None).with_registry(Some(registry.clone()));
+        let mut feed = RuntimeFeed::new(&lease.hub, Some(registry.live("s")), Arc::default(), false).with_registry(Some(registry.clone()));
         assert!(feed.round().await);
         let got = collect(&mut rx, Duration::from_millis(20)).await;
         let state = &of(&got, "state")[0].2;
@@ -700,7 +681,6 @@ mod tests {
         use crate::runtime::protocol::{CanoBinding, RuntimeTarget};
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let f = claude_fixture();
-        let external = Arc::new(crate::state::facts::FactsStore::default());
         let interactions = Arc::new(crate::interactions::InteractionStore::default());
         let plugin = Arc::new(crate::plugin::Store::new(interactions.clone()));
         let processes=Arc::new(RecipeProcesses {sid:std::sync::Mutex::new("sid".into()),config:f._dir.path().into()});
@@ -708,7 +688,7 @@ mod tests {
             .with_interactions(interactions).with_plugin(plugin.clone()).with_processes(processes.clone()));
         registry.bind_hubs(f.ctx.hubs.downgrade());
         let queues = tempfile::tempdir().unwrap();
-        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(registry.live("s")), f.published.clone(), Some(feed_facts(&external))).with_registry(Some(registry.clone()));
+        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(registry.live("s")), f.published.clone(), true).with_registry(Some(registry.clone()));
         let mut servers = Vec::new();
         for (conversation, generation) in [("sid", 1), ("sid-b", 2)] {
             if generation == 2 {
@@ -771,7 +751,7 @@ mod tests {
             public_state:json!({"session":"s","state":"awaiting_input","headless":true,"status_line":"metadata-a",
                 "codex_question":{"request_id":"ask:a","interaction_id":"a","questions":[{"question":"A?"}]}}),
             error:Some(("old-a-error".into(),"old-a-detail".into())), ..Default::default() }));
-        let mut stale = RuntimeFeed::new(&f.lease.hub,Some(old_view),Arc::default(),Some(feed_facts(&external))).with_registry(Some(registry.clone()));
+        let mut stale = RuntimeFeed::new(&f.lease.hub,Some(old_view),Arc::default(),true).with_registry(Some(registry.clone()));
         let mut stale_rx = f.lease.hub.tx.subscribe();
         stale.refresh_facts().await;
         assert!(stale.round().await);
@@ -902,7 +882,7 @@ mod tests {
             let (_tx, live_rx) = channel(Some(LiveState { binding: Some(binding), public_state: json!({"session": "s"}),
                 error: Some(("queue_io".into(), "fila recusou".into())), ..Default::default() }));
             let mut rx = f.lease.hub.tx.subscribe();
-            let mut feed = RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), None).with_registry(Some(registry));
+            let mut feed = RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), false).with_registry(Some(registry));
             assert!(feed.round().await);
             let got = collect(&mut rx, Duration::from_millis(20)).await;
             let states = of(&got, "state");
@@ -1038,7 +1018,7 @@ mod tests {
         let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("feed-parked-no-warn".into()));
         let (tx, rx) = channel(None);
         let (log, _guard) = capture_warnings();
-        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), None).with_registry(Some(registry));
+        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), false).with_registry(Some(registry));
         assert!(feed.round().await);
         assert!(binding_log(&log).is_empty(), "{}", log.text());
         tx.send_replace(Some(Arc::new(LiveState { error: Some(("cano_saiu".into(), "a vida acabou".into())), ..live("idle") })));
@@ -1059,7 +1039,7 @@ mod tests {
         let binding = InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
         let (_tx, rx) = channel(Some(LiveState { binding: Some(binding), ..live("working") }));
         let (log, _guard) = capture_warnings();
-        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), None).with_registry(Some(registry));
+        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), false).with_registry(Some(registry));
         assert!(feed.round().await);
         let lines = binding_log(&log);
         assert_eq!(lines.len(), 2, "{}", log.text());
@@ -1074,7 +1054,7 @@ mod tests {
         let binding = InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
         let (_tx, rx) = channel(Some(LiveState { binding: Some(binding), ..live("working") }));
         let (log, _guard) = capture_warnings();
-        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), None);
+        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), false);
         assert!(feed.round().await);
         assert!(binding_log(&log).iter().any(|line| line.contains("cause=life_mismatch")), "{}", log.text());
     }
@@ -1156,53 +1136,12 @@ mod tests {
         assert!(f.published.get("s", Some("rollout-abc")).is_none(), "feed que acaba sai da lista");
     }
 
-    fn facts_json(seq: u64, suggestion: &str) -> Value {
-        json!({"seq": seq, "plugin_state": null, "waiter_open": false, "heartbeat_age_ms": null, "question": null,
-               "suggestion": suggestion, "body_columns": null, "band_anchor": null, "in_transfer_ms": 0,
-               "transfer_active": false, "permission_op": false})
-    }
-
-    fn facts(seq: u64, suggestion: &str) -> crate::state::facts::StateFacts {
-        serde_json::from_value(facts_json(seq, suggestion)).unwrap()
-    }
-
-    fn feed_facts(store: &Arc<crate::state::facts::FactsStore>) -> FeedFacts {
-        FeedFacts {
-            store: store.clone(),
-            diag: crate::diag::DiagClient::new(),
-        }
-    }
-
-    fn texts(got: &[(Instant, String, Value)]) -> Vec<Value> {
-        of(got, "suggest").into_iter().map(|e| e.2.clone()).collect()
-    }
-
-    // O retrato HTTP e os empurrões antigos não são fonte do plugin no Rust.
-    #[tokio::test]
-    async fn claude_does_not_request_migrated_http_facts() {
-        let f = claude_fixture();
-        let store = Arc::new(crate::state::facts::FactsStore::default());
-        let mut rx = f.lease.hub.tx.subscribe();
-        let (_tx, live_rx) = channel(Some(live("idle")));
-        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), Some(feed_facts(&store))).run());
-        let first = collect(&mut rx, Duration::from_millis(400)).await;
-        assert!(of(&first, "suggest").is_empty(), "vazia desde o início não é mudança");
-        let now = std::time::Instant::now();
-        store.push("s", facts(2, "roda os testes"), now);
-        assert!(texts(&collect(&mut rx, Duration::from_millis(400)).await).is_empty(), "empurrão externo não publica sugestão do plugin");
-        store.push("s", facts(3, "roda os testes"), now);
-        assert!(texts(&collect(&mut rx, Duration::from_millis(400)).await).is_empty(), "igual não repete");
-        store.push("s", facts(4, ""), now);
-        assert!(texts(&collect(&mut rx, Duration::from_millis(400)).await).is_empty());
-    }
-
     #[tokio::test]
     async fn failing_snapshot_stays_off_the_state() {
         let f = claude_fixture();
-        let store = Arc::new(crate::state::facts::FactsStore::default());
         let mut rx = f.lease.hub.tx.subscribe();
         let (_tx, live_rx) = channel(Some(live("working")));
-        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), Some(feed_facts(&store))).run());
+        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), true).run());
         let got = collect(&mut rx, Duration::from_millis(500)).await;
         let state = &of(&got, "state")[0].2;
         // O feed marca os fatos velhos (`state_facts_unavailable`); o portão do hub os tira da saída: é diagnóstico.
@@ -1210,43 +1149,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_transfer_fact_does_not_hold_a_stopped_claude() {
-        let f = claude_fixture();
-        let home = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::state::facts::FactsStore::default());
-        let _watching = store.watch("s");
-        let mut stale = facts(1, "");
-        stale.transfer_active = true;
-        store.snapshot("s", stale, std::time::Instant::now());
-        let mut rx = f.lease.hub.tx.subscribe();
-        let (_tx, live_rx) = channel(None);
-        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), Some(feed_facts(&store))).with_home(home.path()).run());
-        let got = collect(&mut rx, Duration::from_millis(500)).await;
-        let state = &of(&got, "state")[0].2;
-        assert_eq!((state["state"].as_str(), state["problema"].as_str()), (Some("idle"), Some("runtime_falhou")), "{got:?}");
-    }
-
-    #[tokio::test]
-    async fn dropping_the_feed_stops_watching() {
-        let f = claude_fixture();
-        let store = Arc::new(crate::state::facts::FactsStore::default());
-        let (_tx, live_rx) = channel(Some(live("idle")));
-        let feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), Some(feed_facts(&store))).run());
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(store.get("s").is_none(), "o feed não hidrata a memória do plugin com HTTP");
-        feed.abort();
-        let _ = feed.await;
-        assert!(store.get("s").is_none(), "sem feed, sem entrada");
-    }
-
-    #[tokio::test]
     async fn codex_feed_asks_no_facts() {
-        let f = fixture();
-        let store = Arc::new(crate::state::facts::FactsStore::default());
-        let (_tx, live_rx) = channel(Some(live("idle")));
-        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), Some(feed_facts(&store))).run());
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        assert_eq!(store.push("s", facts(1, "x"), std::time::Instant::now()), crate::state::facts::Push::Unwatched);
+        let (codex, claude) = (fixture(), claude_fixture());
+        assert!(RuntimeFeed::new(&codex.lease.hub, None, codex.published.clone(), true).facts.is_none());
+        assert!(RuntimeFeed::new(&claude.lease.hub, None, claude.published.clone(), true).facts.is_some());
     }
 
     fn write_sidecar(home: &std::path::Path, body: Value) {
@@ -1263,7 +1169,7 @@ mod tests {
             "permission_mode": "plan", "previous_non_plan": "acceptEdits", "problema": ["limite_de_uso", "volta às 14:00"]}));
         let mut rx = f.lease.hub.tx.subscribe();
         let (_tx, live_rx) = channel(None);
-        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), None).with_home(home.path()).run());
+        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), false).with_home(home.path()).run());
         let got = collect(&mut rx, Duration::from_millis(500)).await;
         let state = &of(&got, "state")[0].2;
         assert_eq!(state["state"], "idle");
@@ -1280,7 +1186,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut rx = f.lease.hub.tx.subscribe();
         let (_tx, live_rx) = channel(None);
-        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), None).with_home(home.path()).run());
+        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), false).with_home(home.path()).run());
         let got = collect(&mut rx, Duration::from_millis(500)).await;
         let state = &of(&got, "state")[0].2;
         assert_eq!(state["state"], "idle");
@@ -1294,10 +1200,9 @@ mod tests {
     async fn stopped_claude_without_sidecar_requires_lifecycle_controller() {
         let f = claude_fixture();
         let home = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::state::facts::FactsStore::default());
         let mut rx = f.lease.hub.tx.subscribe();
         let (_tx, live_rx) = channel(None);
-        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), Some(feed_facts(&store))).with_home(home.path()).run());
+        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), true).with_home(home.path()).run());
         let got = collect(&mut rx, Duration::from_millis(500)).await;
         assert_eq!(of(&got, "state")[0].2["problema"], "runtime_falhou", "{got:?}");
         assert!(of(&got, "state")[0].2["problema_detalhe"].as_str().unwrap().starts_with("state_lifecycle_unbound"));
@@ -1310,7 +1215,7 @@ mod tests {
         write_sidecar(home.path(), json!({"cwd": "/w", "session_id": "x", "model": "claude-opus-5", "permission_mode": "plan"}));
         let mut rx = f.lease.hub.tx.subscribe();
         let (_tx, live_rx) = channel(None);
-        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), None).with_home(home.path()).run());
+        let _feed = tokio::spawn(RuntimeFeed::new(&f.lease.hub, Some(live_rx), f.published.clone(), false).with_home(home.path()).run());
         let got = collect(&mut rx, Duration::from_millis(500)).await;
         let state = &of(&got, "state")[0].2;
         assert!(state["status_line"].is_null() && state["claude_permission_mode"].is_null(), "{state}");

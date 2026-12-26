@@ -58,12 +58,6 @@ export function parseMachineImportPayload(raw: string): Server[] {
   } catch { throw invalid(); }
 }
 
-export function createMachineImportLink(servers: Server[]): string {
-  const payload = servers.filter(isOwnMachine).map(({ id, label, baseUrl, token }) => ({ id, label, baseUrl, token }));
-  const validated = parseMachineImportPayload(JSON.stringify(payload));
-  return `hangar://importar#${encodeURIComponent(JSON.stringify(validated))}`;
-}
-
 export type MachineImportIssue = {
   stage: 'source_peers' | 'source_app_list' | 'peer_token' | 'saved_identity' | 'candidate' | 'invalid_item' | 'device_source';
   status?: number; machine?: string; source?: string;

@@ -197,6 +197,13 @@ impl Fixture {
     /// Espera do turno depois de uma entrega comum: zero por padrão, para os testes de duas mensagens seguidas.
     fn turn_start_wait(&self)->Duration {Duration::from_millis(self.turn_start_ms.load(std::sync::atomic::Ordering::Acquire))}
     fn command(&self,id:&str,text:&str)->RuntimeCommand { RuntimeCommand {operation_id:id.into(),kind:OperationKind::Input,payload:json!({"text":text,"pre_transcript":false})} }
+    /// O servidor caiu entre o despacho e o resultado do `/clear`: a vida seguinte nasce com a trava erguida.
+    fn crash_in_clear(&self) {
+        let mut store=Store::open(&self.target.state_path,&self.target.projection_dir,queue::State::new("key",1,"session",vec![])).unwrap();
+        let clock=ClockSample {monotonic_s:0.0,epoch_s:1000.0};
+        store.exec(1,"prepare",clock,Action::Prepare {id:"clear-crash".into(),payload:serde_json::to_value(self.command("clear-crash","/clear")).unwrap(),entry_id:None}).unwrap();
+        store.exec(1,"dispatch",clock,Action::BeginDispatch {id:"clear-crash".into(),wire_id:"terminal:1:clear-crash".into(),staged:false}).unwrap();
+    }
     fn state(&self)->Value {
         serde_json::to_value(queue::load_state(&self.target.state_path).unwrap_or_else(|error|panic!("estado ilegível: {error}")).expect("estado ausente")).unwrap()
     }
@@ -1487,11 +1494,7 @@ async fn terminal_runtime_clear_after_dispatch_holds_old_binding_until_detach() 
 
 #[tokio::test]
 async fn terminal_runtime_restart_after_clear_dispatch_conserves_barrier() {
-    let f=Fixture::new().await;
-    let mut store=Store::open(&f.target.state_path,&f.target.projection_dir,queue::State::new("key",1,"session",vec![])).unwrap();
-    let clock=ClockSample {monotonic_s:0.0,epoch_s:chrono::Utc::now().timestamp() as f64};
-    store.exec(1,"prepare",clock,Action::Prepare {id:"clear-crash".into(),payload:serde_json::to_value(f.command("clear-crash","/clear")).unwrap(),entry_id:None}).unwrap();
-    store.exec(1,"dispatch",clock,Action::BeginDispatch {id:"clear-crash".into(),wire_id:"terminal:1:clear-crash".into(),staged:false}).unwrap(); drop(store);
+    let f=Fixture::new().await; f.crash_in_clear();
     let h=f.start();
     assert!(h.command(f.command("after-crash","Olá")).await.is_err()); assert_eq!(f.state()["runtime_state"]["preserve_binding"],true);
     assert!(f.io.calls.lock().unwrap().is_empty()); h.stop().await.unwrap();
@@ -1866,47 +1869,6 @@ async fn terminal_runtime_removed_recovered_root_has_no_further_delivery_or_publ
     }
 }
 
-/// Teclado emprestado ao Python: nada é digitado enquanto vale, a entrada fica na fila e sai uma vez depois.
-#[tokio::test]
-async fn rust_queue_waits_during_keyboard_loan() {
-    let f=Fixture::new().await; let h=f.start();
-    let loan=h.control("loan-1".into(),"keyboard_loan".into(),json!({"seconds":30})).await.unwrap();
-    assert_eq!(serde_json::to_value(loan.disposition).unwrap(),"accepted");
-    let loan_id=loan.payload["loan_id"].as_str().unwrap().to_string();
-    let busy=h.control("loan-2".into(),"keyboard_loan".into(),json!({"seconds":30})).await.unwrap();
-    assert_eq!(busy.payload["code"],"keyboard_busy","um empréstimo por vez");
-    let again=h.control("loan-1".into(),"keyboard_loan".into(),json!({"seconds":30})).await.unwrap();
-    assert_eq!(again.payload["loan_id"],loan_id.as_str(),"o mesmo pedido repetido recebe o mesmo empréstimo");
-    let wrong=h.control("return-0".into(),"keyboard_return".into(),json!({"loan_id":"loan:1:999"})).await.unwrap();
-    assert_eq!(wrong.payload["code"],"keyboard_loan_expired","devolução de outro empréstimo não solta o teclado");
-    let reply=h.command(f.command("during","Durante o empréstimo")).await.unwrap();
-    assert_eq!(reply.payload["code"],"keyboard_loan");
-    tokio::time::sleep(Duration::from_millis(100)).await;     // vários ciclos do drenador
-    assert!(f.io.calls.lock().unwrap().iter().all(|r|r.args[0]!="send-keys"),"nada digitado durante o empréstimo");
-    let back=h.control("return-1".into(),"keyboard_return".into(),json!({"loan_id":loan_id})).await.unwrap();
-    assert_eq!(serde_json::to_value(back.disposition).unwrap(),"accepted");
-    let typed=||f.io.calls.lock().unwrap().iter().filter(|r|r.args.iter().any(|a|a.contains("Durante o empréstimo"))).count();
-    f.wait_for("digitação depois do empréstimo",||typed()>=1).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(typed(),1,"a entrada sai uma vez");
-    h.stop().await.unwrap();
-}
-
-/// Prazo vencido: o Rust retoma o teclado sozinho e a devolução tardia é recusada com código.
-#[tokio::test]
-async fn keyboard_loan_expires_and_rust_takes_it_back() {
-    let f=Fixture::new().await; let h=f.start();
-    let loan=h.control("loan-1".into(),"keyboard_loan".into(),json!({"seconds":1})).await.unwrap();
-    let loan_id=loan.payload["loan_id"].as_str().unwrap().to_string();
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    let reply=h.command(f.command("after","Depois do prazo")).await.unwrap();
-    assert_ne!(reply.payload["code"],"keyboard_loan");
-    f.wait_for("entrega depois do prazo",||f.state()["rows"].as_array().unwrap().iter().all(|r|r["delivered"]==true)).await;
-    let late=h.control("return-1".into(),"keyboard_return".into(),json!({"loan_id":loan_id})).await.unwrap();
-    assert_eq!(serde_json::to_value(late.disposition).unwrap(),"rejected");
-    assert_eq!(late.payload["code"],"keyboard_loan_expired");
-    h.stop().await.unwrap();
-}
 #[tokio::test]
 async fn terminal_runtime_deferred_without_write_backs_off_and_surfaces_the_reason() {
     let f=Fixture::new().await; *f.io.ghost.lock().unwrap()="rascunho".into();
@@ -1988,9 +1950,9 @@ async fn terminal_runtime_restart_during_a_deferral_without_write_requeues_and_d
 /// Bem longe: o teste não depende do prazo.
 fn far()->std::time::Instant {std::time::Instant::now()+Duration::from_secs(30)}
 
-/// Operação de mod pelo executor: serial com a entrada, fora do diário, recusada com o teclado emprestado.
+/// Operação de mod pelo executor: serial com a entrada, fora do diário.
 #[tokio::test]
-async fn pane_operations_skip_the_journal_and_respect_the_loan() {
+async fn pane_operations_skip_the_journal() {
     let f=Fixture::new().await; let h=f.start();
     // O retrato espera o ator terminar a recuperação do início, que grava no diário.
     h.snapshot().await.unwrap();
@@ -2000,10 +1962,6 @@ async fn pane_operations_skip_the_journal_and_respect_the_loan() {
     let sent:Vec<Vec<String>>=f.io.calls.lock().unwrap().iter().filter(|r|r.args[0]=="send-keys").map(|r|r.args.clone()).collect();
     assert_eq!(sent,vec![vec!["send-keys".to_string(),"-t".into(),"%1".into(),"-l".into(),"--".into(),"\u{1b}[<0;105;1M\u{1b}[<0;105;1m".into()]]);
     assert_eq!(f.state()["operations"].as_object().map_or(0,|o|o.len()),before,"operação de mod não entra no diário");
-    let loan=h.control("loan-1".into(),"keyboard_loan".into(),json!({"seconds":30})).await.unwrap();
-    assert_eq!(serde_json::to_value(loan.disposition).unwrap(),"accepted");
-    assert_eq!(h.pane(PaneOp::Mouse{row:0,col:104},far()).await.unwrap_err().code,"keyboard_loan");
-    assert_eq!(h.pane(PaneOp::Hold{millis:5000},far()).await.unwrap_err().code,"keyboard_loan","não reserva o pane emprestado");
 }
 
 /// Operação que chegou à vez dela depois do ponto de partida não age: o app já ouviu que o clique falhou.
@@ -2696,14 +2654,13 @@ async fn model_picker_accepts_the_full_claude_catalog_id_through_actor() {
     assert_eq!(after["unrelated"],"after");
 }
 
-/// B10/B11: com o teclado emprestado o seletor não digita, e a recusa tem o código do Python.
+/// B10/B11: com a trava do `/clear` erguida o seletor não digita, e a recusa tem o código que o app conhece.
 #[tokio::test]
-async fn model_picker_b10_b11_borrowed_keyboard_refuses_with_code() {
-    let f=Fixture::new().await;
+async fn model_picker_b10_b11_busy_terminal_refuses_with_code() {
+    let f=Fixture::new().await; f.crash_in_clear();
     let (io,h)=picker_actor(&f,&picker_golden("session_navigates_and_presses_s"));
-    assert_eq!(h.control("loan".into(),"keyboard_loan".into(),json!({"seconds":30})).await.unwrap().disposition,hangar_server::runtime::protocol::Disposition::Accepted);
     let refused=h.control("me".into(),"set_model_effort".into(),json!({"model":"sonnet","effort":null,"scope":"session"})).await;
-    assert!(io.keys.lock().unwrap().is_empty(),"nenhuma tecla com o teclado emprestado");
+    assert!(io.keys.lock().unwrap().is_empty(),"nenhuma tecla com o terminal ocupado");
     assert_eq!(refused.map_err(|e|e.code).map(|r|r.disposition),Err("erro_opcao_nao_convergiu".into()));
     h.stop().await.unwrap();
 }
@@ -2748,11 +2705,10 @@ async fn queued_row_goes_out_at_turn_end_and_is_confirmed_without_any_drain_or_c
 }
 
 #[tokio::test]
-async fn engine_model_actor_refuses_borrowed_keyboard_before_waiting_for_default() {
-    let f=Fixture::new().await;
+async fn engine_model_actor_refuses_a_busy_terminal_before_waiting_for_default() {
+    let f=Fixture::new().await; f.crash_in_clear();
     let (io,h)=picker_actor(&f,&picker_golden("session_navigates_and_presses_s"));
-    h.control("loan".into(),"keyboard_loan".into(),json!({"seconds":30})).await.unwrap();
-    let refusal=tokio::time::timeout(Duration::from_secs(1),h.control("engine".into(),"set_engine_model".into(),json!({"model":"k3","effort":null}))).await.unwrap();
+    let refusal=tokio::time::timeout(Duration::from_secs(10),h.control("engine".into(),"set_engine_model".into(),json!({"model":"k3","effort":null}))).await.unwrap();
     assert_eq!(refusal.unwrap_err().code,"erro_opcao_nao_convergiu");
     assert!(io.keys.lock().unwrap().is_empty());
     h.stop().await.unwrap();

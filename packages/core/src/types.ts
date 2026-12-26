@@ -29,7 +29,7 @@ export interface LoopState {
 // "antigravity" é o Antigravity CLI do Google (`agy`), no tmux como o Pi e o Kimi.
 // "opencode" conversa pelo servidor do Hangar sempre; o `headless` da linha só diz se há um terminal aberto nela.
 // Tipo nomeado porque a mesma uniao viaja pela cadeia de criacao (CreateSessionSheet -> handleCreate
-// das duas views -> api.createSession): quando o Pi entrou, as copias literais ficaram pra tras.
+// -> api.createSessionForServer): quando o Pi entrou, as copias literais ficaram pra tras.
 export type Provider = 'claude' | 'codex' | 'pi' | 'kimi' | 'omp' | 'antigravity' | 'opencode' | 'orq';
 
 /** Um servidor da sessão: a porta e quem escuta nela (`process` = nome curto do executável). */
@@ -227,20 +227,6 @@ export interface PairExternal { alias: string; owner: string; session: string; a
 export interface PairPerson { account: string; display_name: string; org_slug: string }
 export type LegacyPairExternal = Pick<PairExternal, 'alias' | 'owner' | 'session'> & Partial<PairExternal>;
 
-// Detalhe do plano (GET /api/sessions/{name}/plan, Task 5): granularidade de Task/Step que o
-// SessionInfo.plan_* não carrega (aquele é o resumo pra chip/barra na lista). 404 = sem plano ativo.
-// `idx` é a posição 0-based do step na ordem do DOCUMENTO (não dentro da Task): é a chave que o
-// POST /plan-step devolve pro backend, porque título repete entre Tasks.
-export interface PlanStep { title: string; done: boolean; manual: boolean; idx: number }
-export interface PlanTask { title: string; done: number; total: number; steps: PlanStep[] }
-export interface PlanDetail {
-  name: string; path: string;
-  stem: string;              // nome do arquivo sem .md — reabre o plano pra marcar/arquivar
-  task: number; task_total: number;
-  done: number; total: number; complete: boolean;
-  tasks: PlanTask[];
-  markdown: string;
-}
 
 // Sessão marcada com o servidor de origem (visão agregada multi-servidor).
 export interface AggSession extends SessionInfo {
@@ -901,26 +887,6 @@ export interface CostReport {
   usd_brl: number | null;
 }
 
-export interface Runner {
-  label: string;
-  command: string;
-  source: 'npm' | 'make' | 'stack' | 'custom';
-  is_dev_guess: boolean;
-}
-
-export interface RunInfo {
-  command: string;
-  since?: number | null;
-}
-
-export interface RunnersResponse {
-  detected: Runner[];
-  // Ausente num servidor mais antigo: a seção some, em vez de a tela quebrar.
-  custom?: Runner[];
-  remembered: string | null;
-  running: RunInfo | null;
-}
-
 // Janela de rate-limit normalizada (GET /limits, Task B) — so Codex; ver docs/codex-app-server-contract.md.
 export interface RateLimitWindow {
   usedPercent: number | null;
@@ -1103,7 +1069,7 @@ export interface OrqFicha {
   rodadas_media: number;
 }
 
-// ── Condutor (GET /api/orq/{id}/conductor) — espelha backend/app/orq_conductor.py ──────
+// ── Orquestração: vigia, decisões do Jev e linhas da conversa ──────
 export interface OrqWatchdog {
   alive: boolean;
   last_cycle: string | null;   // ts do último batimento (vigia.json)
@@ -1116,8 +1082,6 @@ export interface OrqWatchdog {
   source: 'heartbeat' | 'systemd' | 'none' | 'unavailable';
 }
 
-export type OrqFeedKind = 'woke' | 'dropped' | 'notice' | 'alarm' | 'event';
-
 export interface OrqJev {
   mode: string | null;
   choice: string | null;
@@ -1127,22 +1091,6 @@ export interface OrqJev {
   held: string[];              // vetos acima do limiar: os que mantiveram o árbitro acordado
   would_drop: boolean | null;
   error: string | null;
-}
-
-export interface OrqFeedItem {
-  id: string;                  // estável entre revalidações: fonte + linha do arquivo
-  ts: string;
-  kind: OrqFeedKind;
-  text: string;
-  task: number | null;
-  jev: OrqJev | null;
-}
-
-export interface OrqConductor {
-  watchdog: OrqWatchdog;
-  feed: OrqFeedItem[];
-  truncated: boolean;
-  skipped: number;
 }
 
 export type OrqEntryKind = 'advance' | 'woke' | 'would_drop' | 'dropped' | 'failed' | 'notice';

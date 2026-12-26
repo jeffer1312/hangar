@@ -39,20 +39,6 @@ export function decidedByBadge(d: OrqDecidedBy, kind: OrqEntry['kind']): OrqBadg
   return { key: `orq_badge_jev_${outcome}`, p };
 }
 
-export function dayStarts(events: { id: string; ts?: number | null }[]): Map<string, number> {
-  const out = new Map<string, number>();
-  let last = '';
-  for (const e of events) {
-    if (e.ts == null) continue;
-    const day = new Date(e.ts * 1000).toDateString();
-    if (day !== last) {
-      out.set(e.id, e.ts);
-      last = day;
-    }
-  }
-  return out;
-}
-
 export interface OrqTeamStatus {
   key: string;
   round?: number;

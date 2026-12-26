@@ -39,7 +39,7 @@ pub mod telemetry_ctx;
 
 // O caminho que o código já usava no servidor.
 use hangar_accounts_service::{accounts, engines, provider_accounts};
-use hangar_core::net::{AbortOnDrop, http_client, nodelay};
+use hangar_core::net::{AbortOnDrop, http_client};
 use hangar_core::{display_env, install_root, terminal_process, terminal_state, warn_limit};
 use hangar_costs as costs;
 use hangar_orq as orchestration;

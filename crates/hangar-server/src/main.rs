@@ -152,9 +152,8 @@ fn main() -> std::process::ExitCode {
         Some("claude-md-block") => return hangar_registration::claude_md_block::cli(&args[1..]),
         _ => {}
     }
-    // Chaves do push, token e nome do Tailscale: o instalador e os passos chamam, sem Python.
+    // Token e nome do Tailscale: o instalador e os passos chamam, sem Python.
     match args.first().map(String::as_str) {
-        Some("vapid-setup") => return hangar_install_setup::vapid::cli(&args[1..]),
         Some("install-token") => return hangar_install_setup::token::cli(&args[1..]),
         Some("tailscale-dns-name") => return hangar_install_setup::tailscale::cli(&args[1..]),
         // A porta que o `deploy.sh` confere depois de reiniciar: ambiente, `.env`, 8765.
