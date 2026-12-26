@@ -63,6 +63,7 @@ class BuildTest(unittest.TestCase):
             html = page.read_text(encoding="utf-8")
             self.assertIn('hreflang="pt-BR" href="https://hangar.dev.br/"', html)
             self.assertIn('hreflang="en" href="https://hangar.dev.br/en/"', html)
+            self.assertIn('hreflang="x-default" href="https://hangar.dev.br/en/"', html)
 
     def test_seo_metadata_and_structured_data(self):
         for i, rel in enumerate(("index.html", "en/index.html")):
@@ -103,8 +104,12 @@ class BuildTest(unittest.TestCase):
 
     def test_same_structure_in_both_languages(self):
         def tags(p):
-            return re.findall(r"<(section|article|video|button|a)\b", p.read_text(encoding="utf-8"))
-        self.assertEqual(tags(self.out / "index.html"), tags(self.out / "en/index.html"))
+            return re.findall(r"<(section|article|video|button|a)\b", p)
+        gratis = '<a href="/gratis">'
+        pt, en = ((self.out / p).read_text(encoding="utf-8") for p in ("index.html", "en/index.html"))
+        self.assertEqual(pt.count(gratis), 1)
+        self.assertNotIn(gratis, en)
+        self.assertEqual(tags(pt.replace(gratis, "")), tags(en))
 
     def test_every_string_has_both_languages(self):
         for key, pair in strings.T.items():

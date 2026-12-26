@@ -228,7 +228,7 @@ def render_page_json_ld(i):
             "@id": site_id,
             "url": S.BASE_URL + "/",
             "name": "Hangar",
-            "alternateName": S.T["title"][i],
+            "alternateName": "hangar.dev.br",
             "description": S.T["description"][i],
             "inLanguage": lang,
             "publisher": {"@id": org_id},
@@ -315,6 +315,8 @@ def render_page(i):
         "og_locale_alt": "en_US" if lang == "pt" else "pt_BR",
         "og_image_alt": esc(S.T["og_alt"][i]),
         "JSON_LD": render_page_json_ld(i),
+        # a página /gratis só existe em português
+        "GRATIS_LINK": '<a href="/gratis">5 programas grátis</a>\n' if lang == "pt" else "",
         "APPSTORE_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "iphone"),
         **{f"LUCIDE:{name}": lucide(name) for name in LUCIDE},
         "PLAY_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "android"),
