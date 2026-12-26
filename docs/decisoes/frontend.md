@@ -2959,5 +2959,8 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Saiu de "Outras formas de entrar"** e fica à mostra na tela de entrada de quem não tem servidor. Chegou máquina ou convite, ela sai
   sozinha da lista: misturada às sessões de verdade, confunde.
 - **Aviso de IA.** O envio por texto na demonstração não pede o consentimento, porque nada sai do aparelho. Ditado e anexo ainda pedem.
-- **Pendente.** Pergunta digitada na Ajuda, com conta grátis: depende da rota no `hangar-connect`.
+- **Pergunta digitada na Ajuda.** Vai pela rota `POST /v1/help` do `hangar-connect`, com conta grátis e e-mail confirmado: o limite é por e-mail e a
+  chave do modelo nunca chega ao app. O aceite é próprio (`ai.help.consent.v1`), porque o da conversa descreve o envio ao computador da
+  pessoa. As respostas prontas seguem sem conta, sem rede e sem aceite. A política de privacidade nomeia os serviços: trocou o provedor, muda o texto no
+  mesmo trabalho.
 - **Sem prova ainda.** Em aparelho: o roteiro inteiro, a folha de compartilhar e a passagem de `/create` para Instalar no iPhone.

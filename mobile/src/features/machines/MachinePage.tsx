@@ -7,12 +7,14 @@ import { Pagina } from '../config/Pagina';
 import { useSettingsColors } from '../config/colors';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-export function MachinePage({ title, children, save, refreshControl, scrollRef }: {
+export function MachinePage({ title, children, save, refreshControl, scrollRef, bottom }: {
   title: string;
   children: ReactNode;
   save?: { onPress: () => void; disabled: boolean; busy?: boolean };
   refreshControl?: ReactElement<RefreshControlProps>;
   scrollRef?: RefObject<ScrollView | null>;
+  /** Barra parada embaixo da rolagem; sobe com o teclado. */
+  bottom?: ReactNode;
 }) {
   const c = useSettingsColors();
   return <>
@@ -24,7 +26,7 @@ export function MachinePage({ title, children, save, refreshControl, scrollRef }
       </Text>
     </Pressable> : undefined }} />
     <KeyboardAvoidingView automaticOffset behavior="padding" style={{ flex: 1 }}>
-      <Pagina refreshControl={refreshControl} scrollRef={scrollRef}>{children}</Pagina>
+      <Pagina refreshControl={refreshControl} scrollRef={scrollRef} bottom={bottom}>{children}</Pagina>
     </KeyboardAvoidingView>
   </>;
 }

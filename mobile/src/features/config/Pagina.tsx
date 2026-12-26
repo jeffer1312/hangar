@@ -27,6 +27,7 @@ export function Pagina<T>({
   list,
   onScroll,
   footer,
+  bottom,
   Scroll = ScrollView,
 }: {
   children: ReactNode;
@@ -39,6 +40,8 @@ export function Pagina<T>({
   onScroll?: ScrollViewProps['onScroll'];
   /** Com `list`: o que vem depois da lista (Mostrar mais, ajustes do fim). */
   footer?: ReactElement;
+  /** Barra parada embaixo da rolagem. */
+  bottom?: ReactNode;
   /** Sem `list`: a rolagem da tela que precisa subir com o teclado. */
   Scroll?: ComponentType<ScrollViewProps & { ref?: Ref<ScrollView> }>;
 }) {
@@ -55,7 +58,8 @@ export function Pagina<T>({
   });
   return (
     <TourHidden.Provider value={hidden || !focused}>
-    <Screen edges={IOS ? BORDAS_IOS : BORDAS_SEM_TOPO}>
+    {/* Com a barra, a rolagem não chega à borda de baixo: o recuo passa a ser da casca. */}
+    <Screen edges={IOS && !bottom ? BORDAS_IOS : BORDAS_SEM_TOPO}>
       {list ? <FlatList
         ref={rows}
         {...list}
@@ -86,6 +90,7 @@ export function Pagina<T>({
       >
         {children}
       </Scroll>}
+      {bottom}
     </Screen>
     </TourHidden.Provider>
   );

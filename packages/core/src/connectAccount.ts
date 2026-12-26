@@ -44,7 +44,7 @@ const filled = (value: unknown): value is string => typeof value === 'string' &&
 const STATUSES: readonly unknown[] = ['pending', 'approved', 'revoked'];
 // Motivos do erro do serviço que a tela explica; qualquer outro vira o genérico.
 const REASONS: readonly unknown[] = ['device_required', 'device_pending', 'device_revoked', 'email_taken', 'email_invalid', 'email_unavailable',
-  'wrong_password'];
+  'wrong_password', 'email_unconfirmed', 'help_limit', 'help_unavailable'];
 
 async function request(base: string, path: string, init: RequestInit): Promise<unknown> {
   // A senha da conta passa por aqui: http só em loopback, que é o caso dos testes.
@@ -166,6 +166,22 @@ export async function accountEmail(session: AccountSession): Promise<AccountEmai
   const nullable = (value: unknown): value is string | null => value === null || filled(value);
   if (!nullable(email) || !nullable(pending)) throw fail('connect_response_invalid');
   return { email, pending };
+}
+
+/** Fala anterior da conversa com a Ajuda. */
+export interface HelpTurn { role: 'user' | 'assistant'; text: string }
+// Tetos do serviço: acima deles ele recusa a pergunta inteira.
+export const HELP_QUESTION_MAX = 1000;
+const HELP_HISTORY_MAX = 6;
+const HELP_TURN_MAX = 2000;
+
+/** Pergunta digitada à Ajuda. Só a conta com e-mail confirmado pergunta: `connect_email_unconfirmed`,
+ *  `connect_help_limit` (acabaram as do dia), `connect_help_unavailable`. */
+export async function askHelp(session: AccountSession, question: string, history: HelpTurn[], locale: string): Promise<string> {
+  const recent = history.slice(-HELP_HISTORY_MAX).map(({ role, text }) => ({ role, text: Array.from(text).slice(0, HELP_TURN_MAX).join('') }));
+  const { answer } = record(await overNetwork(() => post(session.serviceUrl, '/v1/help', { question, history: recent, locale }, auth(session))));
+  if (!filled(answer)) throw fail('connect_response_invalid');
+  return answer;
 }
 
 /** A senha autentica, não o token: token roubado não troca o e-mail. O novo fica pendente até o código; o confirmado
