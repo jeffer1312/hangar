@@ -667,6 +667,15 @@ describe('Composer — ditado', () => {
       expect(field(container)).toBe('Texto ditado');
     });
 
+    it('de antes de um /clear e sem a cópia do aparelho, o de novo acha o arquivo pelo caminho guardado', async () => {
+      h.diskUpload.mockRejectedValue(new Error('arquivo sumiu'));
+      store([spoken('gone:///voice.m4a', { ...uploaded, uploadedFor: { ...uploaded.uploadedFor, transcript: '/sessions/before-clear' } })]);
+      const { container } = await mount();
+      await click(container, m.composer_transcrever_de_novo());
+      expect(h.transcribe.mock.lastCall![4]).toEqual({ arquivo: '/up/old.m4a' });
+      expect(field(container)).toBe('Texto ditado');
+    });
+
     it('o que o servidor já apagou sobe de novo da cópia do aparelho', async () => {
       store([spoken('file:///voice.m4a', uploaded)]);
       vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) =>
