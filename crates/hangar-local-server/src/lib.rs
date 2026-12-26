@@ -142,15 +142,6 @@ impl ActionError {
     }
 }
 
-impl std::fmt::Display for ActionError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let detail = self.detail();
-        if detail.is_empty() { f.write_str(self.code()) } else { write!(f, "{}: {detail}", self.code()) }
-    }
-}
-
-impl std::error::Error for ActionError {}
-
 /// O servidor desta máquina: `home`, a porta pública e onde ficam os logs.
 pub struct LocalServer<H: Host = RealHost> {
     pub home: PathBuf,

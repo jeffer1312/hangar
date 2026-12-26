@@ -55,9 +55,6 @@ pub fn tokens(command: &str, windows: bool) -> Vec<String> {
     }
     result
 }
-pub fn refers(command: &Value, script: &str, basename: bool) -> bool {
-    refers_platform(command, script, basename, cfg!(windows))
-}
 pub fn refers_platform(command: &Value, script: &str, basename: bool, windows: bool) -> bool {
     let basename_of = |text: &str| -> String {
         if windows {
@@ -81,15 +78,6 @@ pub fn refers_platform(command: &Value, script: &str, basename: bool, windows: b
             }) == target
         })
     })
-}
-pub fn sync_hook(
-    data: &mut Value,
-    event: &str,
-    command: Option<&str>,
-    matcher: Option<&str>,
-    script: &str,
-) -> bool {
-    sync_hook_any(data, event, command, matcher, &[script], cfg!(windows))
 }
 
 /// Programa do Hangar num token: o servidor, o script que o acha, o lançador estável ou a cópia dos hooks.

@@ -169,7 +169,7 @@ fn delayed_report_cannot_undo_a_stage_change_or_restore_an_old_association() {
     let revision=item.history.len();
     store.owner_change("help","1",OwnerChange::Stage {stage:"execucao".into()}).unwrap();
     let report=||Report {stage:Some("planejamento".into()),note:Some("Relato atrasado".into()),evidence:Vec::new()};
-    let binding=||Some(ReportBinding {session_key:Some("life-1".into()),history_revision:revision});
+    let binding=||ReportBinding {session_key:Some("life-1".into()),history_revision:revision};
     assert_eq!(store.report_imported("help","1","worker",report(),Vec::new(),binding()).unwrap_err().code,"ticket_stage_changed");
     let note=Report {stage:None,note:Some("Nota complementar".into()),evidence:Vec::new()};
     assert_eq!(store.report_imported("help","1","worker",note,Vec::new(),binding()).unwrap().stage.as_deref(),Some("execucao"));

@@ -153,8 +153,6 @@ impl Registration {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Inventory {
-    pub files: Vec<String>,
-    pub entries: u64,
     stamp: u64,
 }
 
@@ -216,12 +214,8 @@ pub(crate) fn summary(root: &Path) -> Result<Summary> {
 
 pub(crate) fn inventory(root: &Path) -> Result<Inventory> {
     let mut records = Vec::new();
-    let mut files = Vec::new();
     walk(root, |path, meta| {
         let rel = path.strip_prefix(root).unwrap().to_path_buf();
-        if !rel.as_os_str().is_empty() {
-            files.push(rel.to_string_lossy().into_owned());
-        }
         #[cfg(unix)]
         let identity = {
             use std::os::unix::fs::MetadataExt;
@@ -241,14 +235,9 @@ pub(crate) fn inventory(root: &Path) -> Result<Inventory> {
         Ok(())
     })?;
     records.sort();
-    files.sort();
-    let entries = files.len() as u64;
-    files.truncate(50);
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     records.hash(&mut hash);
     Ok(Inventory {
-        files,
-        entries,
         stamp: hash.finish(),
     })
 }
@@ -354,11 +343,10 @@ mod tests {
         let source = dir.path().join("nested/source.rs");
         std::fs::write(&source, "fn main() {}").unwrap();
         let summary = super::summary(dir.path()).unwrap();
-        let before = super::inventory(dir.path()).unwrap();
         assert_eq!(summary.entries, 122);
-        assert_eq!(summary.entries, before.entries);
         assert_eq!(summary.files.len(), 50);
-        assert_eq!(summary.files, before.files);
+        assert_eq!(summary.files, (0..50).map(|n| format!("file-{n:03}")).collect::<Vec<_>>());
+        let before = super::inventory(dir.path()).unwrap();
         std::fs::write(source, "fn main() { panic!() }").unwrap();
         assert_ne!(super::inventory(dir.path()).unwrap().stamp, before.stamp);
     }

@@ -2198,7 +2198,7 @@ fn a_proxy_only_chatgpt_account_resolves_without_a_codex_home() {
     let accounts = || crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
         [("HOME".to_owned(), home.to_string_lossy().into_owned())].into()));
     let id = "cpa-a-cceab3d142e2";
-    let listed = crate::engines::proxy::list_accounts(&accounts()).unwrap();
+    let listed = crate::engines::proxy::list_accounts_with_problems(&accounts()).unwrap().0;
     assert_eq!(listed[0]["credential_id"], format!("cliproxy:{id}"));
     assert_eq!(listed[0]["prefix"], "solo");
     let open = || {
@@ -3806,7 +3806,7 @@ fn all_exhausted_accounts_pick_the_one_with_most_room() {
 fn a_spent_or_expired_default_account_is_switched() {
     let mut fixture = fixture_named("create_quota_switch");
     fixture["scenario"]["fakes"]["quotas"] = json!([claude_row(".claude", "default", true, "lida", 10.0), claude_row(".claude-b", "b", false, "lida", 20.0)]);
-    let spent = |until: f64| FixtureFacts { spent: [("<ROOT>/home/.claude".to_owned(), until.into())].into(), ..FixtureFacts::of(&fixture) };
+    let spent = |until: f64| FixtureFacts { spent: [("<ROOT>/home/.claude".to_owned(), crate::session_write::limit_switch::SpentMark::Legacy(until))].into(), ..FixtureFacts::of(&fixture) };
     let resolved = open_with(&fixture, &spent(5000.0)).unwrap();
     assert_eq!(resolved.spec.account, Account::Claude { config_dir: "<ROOT>/home/.claude-b".into() });
     assert_eq!(resolved.warnings, ["conta default com 100% de uso; a sessão nasceu em b"]);
@@ -4106,11 +4106,11 @@ fn a_full_or_spent_account_is_never_a_destination() {
     assert_eq!(*facts.unknown_quota.lock().unwrap(), ["claude:<ROOT>/home/.claude"]);
 
     fixture["scenario"]["fakes"]["quotas"] = json!([unread, claude_row(".claude-b", "b", false, "lida", 10.0)]);
-    let facts = FixtureFacts { spent: [(b.clone(), 5000.0.into())].into(), ..FixtureFacts::of(&fixture) };
+    let facts = FixtureFacts { spent: [(b.clone(), crate::session_write::limit_switch::SpentMark::Legacy(5000.0))].into(), ..FixtureFacts::of(&fixture) };
     assert_eq!(open_with(&fixture, &facts).unwrap().spec.account, Account::Default, "desconhecida: a esgotada não é destino");
 
     fixture["scenario"]["fakes"]["quotas"] = json!([claude_row(".claude", "default", true, "lida", 101.0), claude_row(".claude-b", "b", false, "lida", 10.0)]);
-    let facts = FixtureFacts { spent: [(b, 5000.0.into())].into(), ..FixtureFacts::of(&fixture) };
+    let facts = FixtureFacts { spent: [(b, crate::session_write::limit_switch::SpentMark::Legacy(5000.0))].into(), ..FixtureFacts::of(&fixture) };
     assert_eq!(open_with(&fixture, &facts).unwrap().spec.account, Account::Default, "esgotada: a do limite também não");
 }
 

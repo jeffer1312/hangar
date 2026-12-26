@@ -261,36 +261,6 @@ pub fn select(store: &Store, prompt: &Prompt, vector: Option<&[f32]>) -> Result<
     Ok(hits)
 }
 
-/// Os canais de instrução recebem só referências geradas pelo servidor.
-///
-/// # Errors
-/// Recusa falhas de leitura. Alterações ou exclusões descartam o resultado.
-pub fn render(
-    store: &Store,
-    hits: &[Hit],
-    provider: &str,
-    opened: &[(String, u64)],
-) -> Result<String, Error> {
-    if hits.is_empty() {
-        return Ok(String::new());
-    }
-    let mut notes = Vec::new();
-    for hit in hits.iter().take(MAX_HITS) {
-        match store.get(&hit.id) {
-            Ok(note)
-                if note.revision == hit.revision
-                    && note.validity == Validity::Current
-                    && digest(&note) == hit.digest =>
-            {
-                notes.push(note)
-            }
-            Ok(_) | Err(Error::NotFound) => return Ok(String::new()),
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(render_notes(&notes, provider, opened))
-}
-
 fn already_opened(note: &Note, opened: &[(String, u64)]) -> bool {
     opened.iter().any(|(id, v)| note.id == *id && *v == note.revision)
 }
@@ -375,25 +345,12 @@ pub fn select_layers(
     Ok(hits)
 }
 
-/// Como [render], resolvendo cada ID qualificado na camada dele.
-///
-/// # Errors
-/// Como [render].
-pub fn render_layers(
-    project: &Store,
-    memory_root: &std::path::Path,
-    hits: &[Hit],
-    provider: &str,
-    opened: &[(String, u64)],
-) -> Result<String, Error> {
-    Ok(render_layers_read(project, memory_root, hits, provider, opened)?.0)
-}
-
-/// Como [render_layers], com os IDs das notas lidas: acertos do pedido que foram inteiros no
+/// Os canais de instrução recebem só referências geradas pelo servidor, cada ID qualificado resolvido na
+/// camada dele. Devolve também os IDs das notas lidas: acertos do pedido que foram inteiros no
 /// texto. Nota já mostrada pela abertura, nota ligada e simples referência não são leitura.
 ///
 /// # Errors
-/// Como [render].
+/// Recusa falhas de leitura. Alterações ou exclusões descartam o resultado.
 pub fn render_layers_read(
     project: &Store,
     memory_root: &std::path::Path,

@@ -170,7 +170,7 @@ mod tests {
     use chrono::{DateTime, TimeZone, Utc};
     use chrono_tz::Tz;
     use hangar_api::assistant::{AgentMessage, MessageKind, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
-    use hangar_assistant::{Dispatcher, Error, Host, HostFuture, Store};
+    use hangar_assistant::{Dispatcher, Error, Host, HostFuture, RoundOutcome, Store};
     use tokio::sync::mpsc;
 
     use crate::routes::AppState;
@@ -195,9 +195,9 @@ mod tests {
 
         fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>, _origin: Option<RoundOrigin>) -> HostFuture<'_, Result<Round, Error>> {
             Box::pin(async move {
-                let round = self.store.start_round(trigger, since, self.now)?;
+                let round = self.store.start_round_from(trigger, since, None, self.now)?;
                 self.calls.send((trigger, since)).unwrap();
-                self.store.finish_round(&round.id, RoundStatus::Done, None, Vec::new(), self.now)
+                self.store.finish_round_with(&round.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), self.now)
             })
         }
 
@@ -247,8 +247,8 @@ mod tests {
         let store = st.assistant.store(&st.hangar_dir).unwrap();
         store.save_settings(Settings { beta: true, ..Settings::default() }, Utc.with_ymd_and_hms(2026, 12, 12, 8, 0, 0).unwrap()).unwrap();
         // Desligado há três dias: a primeira rodada depois de religar olha só as 24 h antes do ligar.
-        let old = store.start_round(RoundTrigger::Schedule, None, Utc.with_ymd_and_hms(2026, 12, 12, 8, 0, 0).unwrap()).unwrap();
-        store.finish_round(&old.id, RoundStatus::Done, None, Vec::new(), Utc.with_ymd_and_hms(2026, 12, 12, 8, 1, 0).unwrap()).unwrap();
+        let old = store.start_round_from(RoundTrigger::Schedule, None, None, Utc.with_ymd_and_hms(2026, 12, 12, 8, 0, 0).unwrap()).unwrap();
+        store.finish_round_with(&old.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), Utc.with_ymd_and_hms(2026, 12, 12, 8, 1, 0).unwrap()).unwrap();
         let now = Utc.with_ymd_and_hms(2026, 12, 15, 11, 0, 0).unwrap();
         let (sender, mut calls) = mpsc::unbounded_channel();
         let (handle, dispatcher) = Dispatcher::new(store.clone(), Arc::new(Rounds { store: store.clone(), now, calls: sender }));

@@ -392,17 +392,17 @@ impl Collector {
             let pricing = self.pricing.lock().unwrap();
             for scope in &active.claude {
                 tokens.extend(self.claude_rows(scope, since, true, &pricing)?);
-                index.append_usage(&claude_key(scope), since, &mut usage, |row| (row, scope.account.clone()))?;
+                usage.extend(index.read_usage(&claude_key(scope), since)?.into_iter().map(|row| (row, scope.account.clone())));
             }
         }
         for scope in &active.codex {
-            index.append_usage(&scope.account, since, &mut usage, |row| (row, scope.account.clone()))?;
+            usage.extend(index.read_usage(&scope.account, since)?.into_iter().map(|row| (row, scope.account.clone())));
         }
         Ok((usage, tokens))
     }
 
-    /// `read_usage` sem materializar o uso: `start` recebe os tokens antes da primeira linha, e
-    /// as linhas chegam na mesma ordem, com a conta. A tarifa fica travada até o fim.
+    /// O uso linha a linha, sem materializar: `start` recebe os tokens antes da primeira linha, e
+    /// as linhas chegam com a conta, na ordem das contas. A tarifa fica travada até o fim.
     pub fn fold_usage<B: Clone>(&self, since: Option<&str>, start: impl FnOnce(&[UsageRow], &Pricing) -> B,
                                 visit: &mut dyn FnMut(&mut B, &UsoLinha, &str, &Pricing)) -> Result<B, CollectError> {
         let active = self.active_scopes()?; let index = self.index()?;

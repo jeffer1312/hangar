@@ -8350,7 +8350,7 @@ script é conferido cru, com as barras invertidas do Windows) e depois de um her
 como argumento a outro programa continua livre, e no `grep`/`rg`/`sed`/`awk`/`Select-String` o
 primeiro operando é o padrão de busca: procurar o texto `vault-files` no código passa, mas o caminho
 num `-Path`/`-f`, ou citado fora do padrão, conta como leitura. No Claude o filtro do hook passa de
-`Bash` a `Bash|PowerShell|Read|Grep`, e o `sync_hook` tira o hook do bloco de filtro antigo, mesmo
+`Bash` a `Bash|PowerShell|Read|Grep`, e o `sync_hook_any` tira o hook do bloco de filtro antigo, mesmo
 dividido com outro hook, para a conta já instalada receber o filtro novo. O Kimi recebe só a regra do
 `Bash` (o filtro dele continua `Bash`); o Codex fica de fora até o guarda dele sair do
 `guard_tmux.py`. **Limite:** é a lista de leitores óbvios. Passam `sudo -u <usuário> cat`,
@@ -10781,7 +10781,7 @@ Decisão aprovada pelo dono:
 - **Tabela dedicada `journal` + FTS5 no `assistant.sqlite3`:** colunas escalares indexadas (`journal_open_updated`, `journal_updated`, `journal_status_updated`, `journal_topic_updated`) e `journal_fts` (`unicode61 remove_diacritics 2`) mantido por gatilhos SQLite, garantindo leitura em O(1) do índice do prompt e busca em O(log N) sem carregar blobs JSON.
 - **Registro automático pelo servidor:** `record_done_with` e `write_card` gravam entradas no diário na mesma chamada fora do executor, e `journal::card_changed` atualiza o estado/desfecho em um savepoint isolado dentro da transação de cada transição de cartão (`start`, `send`, falha, vencimento, substituição, ocultar/restaurar) para que falha do diário nunca reverta a ação principal.
 - **Índice curto + 3 tools:** o prompt recebe até 15 linhas (`JOURNAL_INDEX_MAX`) priorizando itens `open`/`waiting_session` (omitindo `target` e `outcome` quando `contains_third_party = true`); `assistant_journal_search` busca via FTS5 devolvendo apenas metadados seguros (sem `target`/`outcome` de terceiros e sem contaminar a rodada); `assistant_journal_read` abre os detalhes completos e dispara `round.mark_third_party_read()` quando `contains_third_party == true`; `assistant_journal_update` permite anotar `status`, `findings` e `next_step` (com `contains_third_party` irreversível via `MAX`) e devolve apenas confirmação estruturada sem expor texto livre anterior.
-- **Retenção:** `start_round` poda itens encerrados (`done`/`failed`) após 30 dias e aplica teto duro de 60 dias para qualquer entrada.
+- **Retenção:** `start_round_from` poda itens encerrados (`done`/`failed`) após 30 dias e aplica teto duro de 60 dias para qualquer entrada.
 
 ## Assistente guarda fatos duráveis conferidos no Hangar na camada Conhecimento (20/12/2026)
 

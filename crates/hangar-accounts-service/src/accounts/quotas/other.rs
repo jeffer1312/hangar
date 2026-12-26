@@ -58,15 +58,6 @@ impl Reader {
         }
     }
 
-    /// Só para o teste de contrato comparar com o Python; devolve segredos.
-    pub fn args(&self) -> Vec<&str> {
-        match self {
-            Reader::Kimi { key, base } => vec![key, base],
-            Reader::CommandCode { key } => vec![key],
-            Reader::OpenCode { workspace, cookie } => vec![workspace, cookie],
-        }
-    }
-
     /// Endereço e credencial da leitura: trocar qualquer um descarta a cota guardada e a espera.
     /// Sai do processo só como hash (`QuotaCache::set_endpoint`).
     pub fn fingerprint(&self, endpoints: &Endpoints) -> String {

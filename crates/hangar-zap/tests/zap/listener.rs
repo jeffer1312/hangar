@@ -151,8 +151,6 @@ async fn while_the_queue_fails_only_a_reconnection_cuts_the_retry_wait() {
     let mut events = listener.subscribe();
     let first_wait = tokio::time::timeout(CEILING, waited.recv()).await.expect("espera a tempo").expect("ouvinte vivo");
     assert_eq!(first_wait, Duration::from_millis(10));
-    let error = listener.queue_error().expect("o erro da fila fica à vista");
-    assert!(error.contains("404"), "{error}");
     assert_eq!(*listener.starts().borrow(), 0, "o iniciar recusado não conta");
 
     for frame in [
@@ -176,7 +174,6 @@ async fn while_the_queue_fails_only_a_reconnection_cuts_the_retry_wait() {
     assert_eq!(next(&mut requests).await.seq, 7);
 
     assert_eq!(fake.calls_to("/agente/iniciar").len(), 2, "os eventos na espera de erro não releram a fila");
-    assert_eq!(listener.queue_error(), None);
     stop(listener, requests).await;
 }
 

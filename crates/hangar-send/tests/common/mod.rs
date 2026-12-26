@@ -200,7 +200,6 @@ impl Answer {
 pub struct FakeHost {
     pub server: Option<BTreeMap<String, Answer>>,
     pub tmux: BTreeMap<String, Answer>,
-    pub calls: Mutex<Vec<Vec<String>>>,
     counters: Mutex<BTreeMap<String, usize>>,
     /// O relógio do caso (segundos da época Unix), que o teste avança.
     clock: AtomicU64,
@@ -216,7 +215,6 @@ impl FakeHost {
     }
 
     fn hangar_server(&self, args: &[&str]) -> Captured {
-        self.calls.lock().unwrap().push(args.iter().map(|arg| (*arg).to_owned()).collect());
         let Some(table) = &self.server else {
             return Captured { code: 127, stdout: Vec::new(), stderr: b"sem hangar-server neste caso\n".to_vec() };
         };
@@ -244,7 +242,6 @@ impl Host for FakeHost {
 
     fn tmux(&self, args: &[&str]) -> Option<Captured> {
         let sub = args.first().copied().unwrap_or("");
-        self.calls.lock().unwrap().push(std::iter::once("tmux").chain(args.iter().copied()).map(str::to_owned).collect());
         let answer = self.tmux.get(sub).or_else(|| self.tmux.get("*")).cloned().unwrap_or_default();
         let call = {
             let mut counters = self.counters.lock().unwrap();

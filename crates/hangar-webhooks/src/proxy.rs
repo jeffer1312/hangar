@@ -453,7 +453,8 @@ mod tests {
         let dead_port = listener.local_addr().unwrap().port();
         drop(listener);
 
-        let store = Arc::new(Webhooks::in_memory());
+        let dir = tempdir().unwrap();
+        let store = Arc::new(Webhooks::open(dir.path().join("webhooks.json")));
         let created = store
             .create(serde_json::from_value(serde_json::json!({"name": "Offline", "port": dead_port, "scope": "session", "session_name": "sess-1"})).unwrap())
             .unwrap();
@@ -479,7 +480,8 @@ mod tests {
 
     #[test]
     fn refuses_reserved_ports() {
-        let store = Webhooks::in_memory();
+        let dir = tempdir().unwrap();
+        let store = Webhooks::open(dir.path().join("webhooks.json"));
         for port in [0, 8765, 8766, 8768, 8769, 8770, 8317, 18080, 18443] {
             let err = store
                 .create(serde_json::from_value(serde_json::json!({"name": "Bad", "port": port})).unwrap())

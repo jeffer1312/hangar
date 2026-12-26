@@ -142,10 +142,10 @@ async fn click_writes_and_waits_stay_in_their_life() {
     mods.set_screen_shown("t", 1, Some("b".into()));
     assert_eq!(last_ui(&mods)["shown_id"], "a");
     mods.arm_focus("t", 1, "a", Some("m"), "k");
-    assert!(mods.armed_focus("t").is_none());
+    assert!(mods_support::armed_focus(&mods, "t").is_none());
     let attempt = mods.arm_focus("t", 2, "a", Some("m"), "k");
     mods.disarm_focus("t", 1, &attempt);
-    assert_eq!(mods.armed_focus("t").as_deref(), Some(attempt.as_str()));
+    assert_eq!(mods_support::armed_focus(&mods, "t").as_deref(), Some(attempt.as_str()));
     assert!(mods.terminal_view_in("t", 1).is_none() && mods.terminal_view_in("t", 2).is_some());
 }
 
@@ -173,7 +173,7 @@ async fn focus_target_rewrites_only_in_the_target_site_and_plugin() {
     let (mods, _) = setup();
     assert!(!mods.focus_target("t", "p", Some("m"), Some("x")).armed);
     let attempt = mods.arm_focus("t", 1, "p", Some("m"), "alvo");
-    assert_eq!(mods.armed_focus("t").as_deref(), Some(attempt.as_str()));
+    assert_eq!(mods_support::armed_focus(&mods, "t").as_deref(), Some(attempt.as_str()));
     assert_eq!(mods.focus_target("t", "above-prompt", Some("m"), Some("x")).rewrite, None);
     assert_eq!(mods.focus_target("t", "p", None, None).rewrite, None, "parada do motor: sem plugin");
     assert_eq!(mods.focus_target("t", "p", Some("outro"), Some("x")).rewrite, None, "não atravessa de um mod para outro");

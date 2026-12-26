@@ -300,7 +300,7 @@ async fn other_terminal_receipt_failure_before_writing_keeps_the_entry_waiting_f
     assert!(rx.try_recv().is_err());
     assert!(io.writes.lock().unwrap().is_empty());
     handle.stop().await.unwrap();
-    inbox.remove("pi-a", &registration);
+    inbox.remove(&registration);
 }
 fn start_recording_with_tick(root:&std::path::Path,provider:&str,inbox:std::sync::Arc<hangar_runtime::provider_models::inbox::Store>,io:std::sync::Arc<RecordingIo>,tick:std::time::Duration)->hangar_runtime::runtime::other_terminal::OtherHandle {
     start_recording_with_pane(root, provider, inbox, io, tick, "%1")
@@ -362,7 +362,7 @@ async fn other_terminal_inbox_ack_is_delivery_without_any_keystroke() {
             frame=incoming.recv()=>{let frame=frame.unwrap();inbox.respond("pi-a",&json!({"id":frame["id"],"ok":true}));(Some(frame),sending.await.unwrap())},
             result=&mut sending=>(None,result.unwrap()),
         };
-        let snapshot=handle.snapshot().await.unwrap();handle.stop().await.unwrap();inbox.remove("pi-a",&registered);
+        let snapshot=handle.snapshot().await.unwrap();handle.stop().await.unwrap();inbox.remove(&registered);
         assert_eq!(result.unwrap().disposition,Disposition::Accepted);
         assert_eq!(frame.as_ref().map(|frame|&frame["text"]),Some(&json!("seguir com a tarefa")));
         assert_eq!(frame.unwrap()["id"],snapshot["queue"][0]["id"]);
@@ -383,14 +383,14 @@ async fn other_terminal_disconnect_during_input_never_falls_back_or_redrains_the
         frame=incoming.recv()=>{
             let observed=frame.is_some();let mut draining=Box::pin(handle.drain());
             assert!(futures_util::poll!(&mut draining).is_pending(),"o drain foi submetido enquanto a entrega espera ACK");
-            inbox.remove("pi-a",&registered);
+            inbox.remove(&registered);
             let (new_tx,mut new_rx)=tokio::sync::mpsc::unbounded_channel();let new_line=inbox.register("pi-a",new_tx);
-            let result=sending.await.unwrap();draining.await.unwrap();extra=new_rx.try_recv().ok();inbox.remove("pi-a",&new_line);
+            let result=sending.await.unwrap();draining.await.unwrap();extra=new_rx.try_recv().ok();inbox.remove(&new_line);
             (observed,result)
         },
         result=&mut sending=>(false,result.unwrap()),
     };
-    let snapshot=handle.snapshot().await.unwrap();handle.stop().await.unwrap();inbox.remove("pi-a",&registered);
+    let snapshot=handle.snapshot().await.unwrap();handle.stop().await.unwrap();inbox.remove(&registered);
     assert!(observed,"a tentativa deve chegar ao canal nativo antes da desconexão controlada");
     assert_eq!(result.unwrap().disposition,Disposition::Unknown);
     assert!(extra.is_none(),"drain não pode tentar de novo após escrita possível");
@@ -421,12 +421,12 @@ async fn other_terminal_capture_gate_accepts_real_provider_names_and_still_refus
     let root=tempfile::tempdir().unwrap();
     let pool=TerminalPool::with_program(root.path().join("absent-multiplexer"),None,Limits::default());
     for provider in ["pi","omp","kimi"] {
-        let request=CaptureRequest {consumer:format!("test-{provider}"),name:"session-a".into(),provider:provider.into(),binding:"life-a".into(),target:"%1".into(),started:100.0,lines:20,colors:true,join:false};
+        let request=CaptureRequest {consumer:format!("test-{provider}"),name:"session-a".into(),provider:provider.into(),binding:"life-a".into(),target:"%1".into(),lines:20,colors:true,join:false};
         let result=pool.acquire(request).await;
         pool.release(&format!("test-{provider}")).await.unwrap();
         assert!(!matches!(result,Err(error) if error.0=="invalid capture request"),"provedor reconhecido precisa passar pelo portão");
     }
-    let request=CaptureRequest {consumer:"test-unknown".into(),name:"session-a".into(),provider:"unsupported-provider".into(),binding:"life-a".into(),target:"%1".into(),started:100.0,lines:20,colors:true,join:false};
+    let request=CaptureRequest {consumer:"test-unknown".into(),name:"session-a".into(),provider:"unsupported-provider".into(),binding:"life-a".into(),target:"%1".into(),lines:20,colors:true,join:false};
     let result=pool.acquire(request).await;
     assert!(matches!(result,Err(error) if error.0=="invalid capture request"));
 }
@@ -443,7 +443,7 @@ async fn other_terminal_disconnect_before_write_stays_pending_and_reconnect_drai
         loop {if frames.borrow().is_some() {break;}frames.changed().await.unwrap();}
     }).await.expect("primeira rodada deve terminar antes de armar a desconexão");
     let (closing,line)=(inbox.clone(),registered.clone());
-    *io.before_prove.lock().unwrap()=Some(Box::new(move ||closing.remove("pi-a",&line)));
+    *io.before_prove.lock().unwrap()=Some(Box::new(move ||closing.remove(&line)));
     let first=handle.command(RuntimeCommand {operation_id:"request-a".into(),kind:OperationKind::Input,payload:json!({"text":"seguir com a tarefa"})}).await;
     let pending=handle.snapshot().await.unwrap();let original_frame=incoming.try_recv().ok();
     let (new_tx,mut new_rx)=tokio::sync::mpsc::unbounded_channel();let new_line=inbox.register("pi-a",new_tx);
@@ -454,7 +454,7 @@ async fn other_terminal_disconnect_before_write_stays_pending_and_reconnect_drai
     };
     let delivered=handle.snapshot().await.unwrap();
     let repeated=handle.drain().await;let duplicate=new_rx.try_recv().ok();
-    handle.stop().await.unwrap();inbox.remove("pi-a",&new_line);
+    handle.stop().await.unwrap();inbox.remove(&new_line);
     assert_eq!(first.as_ref().ok().map(|reply|reply.disposition),Some(Disposition::Deferred),"ausência comprovada antes da escrita conserva o pedido pendente");
     assert_eq!(pending["queue"][0]["delivered"],false);
     assert!(original_frame.is_none(),"nada pode ter sido escrito na linha removida");
@@ -674,7 +674,6 @@ async fn other_terminal_partial_write_preserves_prior_effect_between_windows_lin
 #[tokio::test]
 async fn other_terminal_closing_key_counts_the_answered_question_as_delivered() {
     use hangar_runtime::runtime::other_terminal::{OtherIo,OtherWriteGuard,read_pending_interaction};
-    use std::os::unix::fs::PermissionsExt;
     let root=tempfile::tempdir().unwrap();let (target,io,marker)=process_terminal(root.path(),true,false);
     let quote=|path:&std::path::Path|format!("'{}'",path.to_string_lossy().replace('\'',"'\\''"));
     let answered=json!({"type":"message","message":{"role":"toolResult","toolName":"question","toolCallId":"question-a","content":[]}}).to_string();
@@ -682,7 +681,7 @@ async fn other_terminal_closing_key_counts_the_answered_question_as_delivered() 
     let script=format!("#!/bin/sh\ncase \"$1\" in\ndisplay-message) printf '%s\\n' 'pi-a\t%1\t100\t123';;\nsend-keys) printf '%s\\n' effect >> {}; printf '%s\\n' {} >> {};;\n*) exit 1;;\nesac\n",
         quote(&marker),quote(std::path::Path::new(&answered)),quote(&target.transcript));
     let program=&target.binding.mux_argv[0];
-    std::fs::write(program,script).unwrap();std::fs::set_permissions(program,std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::write_executable(std::path::Path::new(program),script);
     let pending=read_pending_interaction(&target).unwrap().unwrap();
     let guard=OtherWriteGuard {target:pending.target.clone(),semantic:pending.semantic.clone(),closing:true};
     io.write(&target,"C-j",false,Some(&guard)).await.expect("a pergunta fechada pela tecla é a resposta entregue");
@@ -762,7 +761,7 @@ async fn other_terminal_editor_question_reaches_the_posix_pane_without_a_name_re
     assert_eq!(result.payload["queued"], false);
     assert!(handle.snapshot().await.unwrap()["queue"].as_array().unwrap().is_empty());
     handle.stop().await.unwrap();
-    inbox.remove("%33", &line);
+    inbox.remove(&line);
     responder.abort();
     let frames = seen.lock().unwrap();
     assert!(!frames.is_empty(), "a pergunta sai pelo pane %33 sem linha por nome");
@@ -786,7 +785,7 @@ async fn other_terminal_inbox_ack_reaches_the_posix_pane_without_a_name_registra
     };
     let snapshot=handle.snapshot().await.unwrap();
     handle.stop().await.unwrap();
-    inbox.remove("%33",&registered);
+    inbox.remove(&registered);
     assert_eq!(result.unwrap().disposition,Disposition::Accepted);
     assert_eq!(frame.as_ref().map(|frame|&frame["text"]),Some(&json!("seguir com a tarefa")));
     assert_eq!(frame.unwrap()["id"],snapshot["queue"][0]["id"]);

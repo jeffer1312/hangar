@@ -133,7 +133,7 @@ pub fn sync_startup(service: &AccountService) {
                 .copied()
                 .filter(|name| *name != "ensure_guard_hooks_installed")
                 .collect();
-            if let Err(errors) = hooks::sync_installers(service, &repo, &names) {
+            if let Err(errors) = hooks::sync_installers(service, &names) {
                 tracing::warn!(code = "harness_startup_hooks_failed", ?errors, "hooks do Claude não conferidos na subida");
             }
             claude_statusline::reconcile(&service.env);
@@ -169,20 +169,20 @@ pub fn sync_agy_statusline(env: &AccountEnvironment) {
 }
 
 /// A trava dos comandos em todos os agentes desta máquina; a subida só conserta a que já existe.
-pub fn sync_guards(service: &AccountService, repo: &Path) -> Result<(), Vec<String>> {
-    let mut errors = hooks::sync_installers(service, repo, &["ensure_guard_hooks_installed"]).map(hangar_core::orq_codec::codec::discard).err().unwrap_or_default();
+pub fn sync_guards(service: &AccountService) -> Result<(), Vec<String>> {
+    let mut errors = hooks::sync_installers(service, &["ensure_guard_hooks_installed"]).map(hangar_core::orq_codec::codec::discard).err().unwrap_or_default();
     // `codex_homes` segue só com a conta padrão, e as sessões das outras ficariam sem a trava.
     if let Err(error) = service.snapshot(hangar_accounts_service::accounts::Provider::Codex) { errors.push(format!("Codex: {}", error.message)); }
     let mut check = |agent: &str, done: Result<Vec<String>, String>| if let Err(error) = done { errors.push(format!("{agent}: {error}")); };
-    check("Kimi", kimi_hooks::sync(&service.env, repo));
+    check("Kimi", kimi_hooks::sync(&service.env));
     check("Antigravity", agy_hooks::sync_hooks_only(&service.env.home));
     for home in codex_homes(service) { check("Codex", codex_hooks::sync_checked(&home, &service.env.home, cfg!(windows))); }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
-pub fn sync_hooks(service: &AccountService, repo: &Path) -> Value {
-    let mut result = hooks::sync(service, repo);
-    match kimi_hooks::sync(&service.env, repo) {
+pub fn sync_hooks(service: &AccountService) -> Value {
+    let mut result = hooks::sync(service);
+    match kimi_hooks::sync(&service.env) {
         Ok(paths) => result["kimi"] = serde_json::json!(paths),
         Err(error) => {
             tracing::warn!(%error,"Hooks Kimi não atualizados");

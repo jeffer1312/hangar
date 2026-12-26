@@ -12,7 +12,7 @@ use tokio::sync::{Notify, mpsc};
 pub struct CallId(pub Value);
 pub enum Phase { Connecting, Live, Closed }
 #[derive(Debug, Clone)]
-pub enum VoiceFailure { Microphone, Speaker, AppServer, Realtime(String), Network, Timeout, Organizer, ModelSwitch, OwnFolder, AudioStopped, Closed,
+pub enum VoiceFailure { AppServer, Realtime(String), Network, Timeout, Organizer, ModelSwitch, OwnFolder, Closed,
     /// A conversa falada caiu sem a chamada acabar: espera uma oferta nova.
     AudioLost,
     /// Nenhuma oferta nova veio no prazo depois da queda do áudio: a chamada acabou.
@@ -114,12 +114,12 @@ fn backstage_input(text: &str) -> Backstage {
     Backstage::Heard(spoken_input(text).to_owned())
 }
 
-/// `cwd`: pasta da sessão na tela quando é desta máquina (o organizador lê o código dela); `target`: nome dessa sessão.
+/// `target`: nome da sessão na tela.
 /// `organizer`: modelo e esforço do organizador por modo; a chamada nasce no Direto. `tools`: o catálogo do dono, fixo desde o
-/// `thread/start` (a thread não aceita catálogo novo). `handoff_same_thread`: a passagem recomeça a conversa falada na mesma thread.
+/// `thread/start` (a thread não aceita catálogo novo).
 /// `voice_dir`: raiz da voz (`~/.hangar/voz` em produção), com a pasta própria do organizador e os planos.
-pub struct CallOptions { pub voice: Option<String>, pub context: String, pub cwd: Option<PathBuf>, pub target: String, pub organizer: ModeModels,
-    pub tools: Value, pub handoff_same_thread: bool, pub voice_dir: PathBuf,
+pub struct CallOptions { pub voice: Option<String>, pub context: String, pub target: String, pub organizer: ModeModels,
+    pub tools: Value, pub voice_dir: PathBuf,
     /// Quanto a chamada espera uma oferta nova depois que o áudio cai: o mesmo prazo do hub para o aparelho que sai.
     pub audio_grace: Duration,
     /// Quanto um comando do organizador pode rodar antes de o turno ser interrompido (`COMMAND_LIMIT` em produção).
@@ -333,7 +333,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     // O convite da primeira conversa lê arquivos da máquina, que o convidado não alcança.
     let (note, onboarding, voice_prefs) = memory_context(&memory_file, options.style, options.guest_root.is_none());
     log(format!("memory onboarding={onboarding} style={:?}", options.style));
-    let start = organizer_start(&config, &own, options.cwd.as_deref(), &options.context, &applied, options.tools.clone(), &note,
+    let start = organizer_start(&config, &own, None, &options.context, &applied, options.tools.clone(), &note,
         options.hangar_mcp.as_ref(), options.guest_root.as_deref());
     log(format!("organizer model={} effort={} tier={}", if applied.model.is_some() { "chosen" } else { "config" }, applied.effort,
         applied.tier.as_deref().unwrap_or("config")));
@@ -434,7 +434,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     let mut activity = Activity::Idle;
     let mut planner = Planner::new(options.voice_dir.join("planos"));
     let mut target = options.target.clone();
-    let mut target_cwd = options.cwd.clone();
+    let mut target_cwd: Option<PathBuf> = None;
     let mut pending_context: Option<String> = None;
     // Notas ao organizador que a troca de sessão não pode descartar (fala perdida na queda, resto de leitura cortada).
     let mut carry: Vec<String> = Vec::new();
@@ -1665,7 +1665,7 @@ mod tests {
     fn options(tools: Value) -> CallOptions {
         // Nunca o HOME real: a chamada cria a pasta própria e os planos aqui.
         let voice_dir = std::env::temp_dir().join(format!("hangar-voice-call-{}", std::process::id()));
-        CallOptions { voice: None, context: "ctx".into(), cwd: None, target: "hangar".into(), organizer: ModeModels::default(), tools, handoff_same_thread: true, voice_dir,
+        CallOptions { voice: None, context: "ctx".into(), target: "hangar".into(), organizer: ModeModels::default(), tools, voice_dir,
             audio_grace: Duration::from_secs(600), hangar_mcp: None, guest_root: None, command_limit: COMMAND_LIMIT, result_silence: Duration::from_millis(600),
             style: Default::default() }
     }

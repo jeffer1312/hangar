@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hangar_auto_continue::scheduler::{BoxFuture, CANCELLED, cancel};
-use hangar_auto_continue::{Cap, Command, Facts, Host, Ledger, Probe, Source, StopHit, StopKind, ledger, spawn_with_probe, text};
+use hangar_auto_continue::{Cap, Command, Facts, Host, Ledger, Probe, StopHit, StopKind, ledger, spawn_with_probe, text};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
@@ -192,7 +192,7 @@ impl Run {
     }
 
     fn allow(&self, name: &str, line: &str, now: f64) -> Result<(), Cap> {
-        self.ledger.lock().unwrap().allow(name, Source::Transient, line, StopKind::Network, now)
+        self.ledger.lock().unwrap().allow(name, line, StopKind::Network, now)
     }
 }
 

@@ -63,12 +63,6 @@ pub fn prepare(text: &str) -> String {
 pub fn cache_path(config: &SpeechConfig, hash: &str) -> PathBuf {
     cache::path(&config.cache_dir, hash)
 }
-pub async fn voices(config: &SpeechConfig) -> Result<Value, SpeechError> {
-    Service::default().voices(config).await
-}
-pub async fn balance(config: &SpeechConfig) -> Result<Value, SpeechError> {
-    Service::default().balance(config).await
-}
 
 fn adjustments(config: &SpeechConfig) -> Value {
     let mut values = serde_json::Map::new();

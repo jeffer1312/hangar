@@ -95,19 +95,6 @@ impl DiaryReader {
         Some((exits_of(&cache, now), slow_of(&cache, now)))
     }
 
-    /// Saídas do servidor com a hora da saída nos 7 dias até `now`, da mais antiga à mais nova.
-    pub fn exits(&self, now: DateTime<Utc>) -> Option<ExitsBlock> {
-        let cache = self.refresh(now)?;
-        Some(exits_of(&cache, now))
-    }
-
-    /// Pedidos lentos (código < 500 e ≥ 1 s) e com erro (≥ 500) em 24 faixas de uma hora, a última
-    /// sendo a hora de `now`; as rotas que mais aparecem e os avisos do watchdog do mesmo período.
-    pub fn slow(&self, now: DateTime<Utc>) -> Option<SlowBlock> {
-        let cache = self.refresh(now)?;
-        Some(slow_of(&cache, now))
-    }
-
     /// O que a última leitura deixou de fora, para o servidor registrar.
     pub fn skipped(&self) -> Skipped {
         let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
@@ -209,6 +196,7 @@ pub fn waits_on_purpose(method: &str, path: &str) -> bool {
         || (method == "GET" && path.starts_with("/api/webhooks/") && path.ends_with("/events"))
 }
 
+/// Saídas do servidor com a hora da saída nos 7 dias até `now`, da mais antiga à mais nova.
 fn exits_of(cache: &Cache, now: DateTime<Utc>) -> ExitsBlock {
     let since = now - TimeDelta::days(EXITS_DAYS);
     let mut items: Vec<_> = cache.files.values().flat_map(|file| &file.facts.exits)
@@ -217,6 +205,8 @@ fn exits_of(cache: &Cache, now: DateTime<Utc>) -> ExitsBlock {
     ExitsBlock { items: items.into_iter().map(|(_, exit)| exit.clone()).collect() }
 }
 
+/// Pedidos lentos (código < 500 e ≥ 1 s) e com erro (≥ 500) em 24 faixas de uma hora, a última
+/// sendo a hora de `now`; as rotas que mais aparecem e os avisos do watchdog do mesmo período.
 fn slow_of(cache: &Cache, now: DateTime<Utc>) -> SlowBlock {
     let first = hour_of(now) - TimeDelta::hours(HOURS - 1);
     let inside = |at: &DateTime<Utc>| *at >= first && *at <= now;
@@ -370,7 +360,7 @@ mod tests {
             api("2026-11-17T14:11:00.000Z", "POST /api/sessions", "409", 200),
             api("2026-11-17T14:31:00.000Z", "GET /api/costs", "200", 1500),
         ]);
-        let slow = DiaryReader::at(dir.path().to_owned()).slow(utc("2026-11-17T14:30:00Z")).unwrap();
+        let slow = DiaryReader::at(dir.path().to_owned()).blocks(utc("2026-11-17T14:30:00Z")).unwrap().1;
         assert_eq!(slow.hours.len(), 24);
         assert_eq!(slow.hours[0], HourBucket { hour_start: "2026-11-16T15:00:00Z".into(), slow: 1, errors: 0 });
         assert_eq!(slow.hours[22], HourBucket { hour_start: "2026-11-17T13:00:00Z".into(), slow: 0, errors: 1 });
@@ -390,7 +380,7 @@ mod tests {
         }
         lines.push(api("2026-11-17T13:00:00Z", "GET /a", "502", 30));
         append(dir.path(), "2026-11-17", &lines);
-        let slow = DiaryReader::at(dir.path().to_owned()).slow(utc("2026-11-17T14:00:00Z")).unwrap();
+        let slow = DiaryReader::at(dir.path().to_owned()).blocks(utc("2026-11-17T14:00:00Z")).unwrap().1;
         let top: Vec<_> = slow.top_routes.iter().map(|stat| (stat.route.as_str(), stat.count)).collect();
         assert_eq!(top, [("GET /a", 7), ("GET /b", 5), ("GET /c", 4), ("GET /d", 3), ("GET /e", 2)]);
         assert_eq!(slow.top_routes[0], RouteStat { route: "GET /a".into(), count: 7, worst_ms: Some(1500), last_code: 502 });
@@ -405,7 +395,7 @@ mod tests {
             api("2026-11-17T12:02:00Z", "POST /api/plugin/pull", "502", 30),
             api("2026-11-17T12:03:00Z", "GET /api/plugin/pull", "200", 2_000),
         ]);
-        let slow = DiaryReader::at(dir.path().to_owned()).slow(utc("2026-11-17T14:00:00Z")).unwrap();
+        let slow = DiaryReader::at(dir.path().to_owned()).blocks(utc("2026-11-17T14:00:00Z")).unwrap().1;
         let (slow_total, errors): (u32, u32) = slow.hours.iter().fold((0, 0), |(s, e), h| (s + h.slow, e + h.errors));
         assert_eq!((slow_total, errors), (1, 1));
         let top: Vec<_> = slow.top_routes.iter().map(|stat| (stat.route.as_str(), stat.count)).collect();
@@ -424,7 +414,7 @@ mod tests {
             saida("2026-11-15T07:00:00.000Z", json!({"tipo": "sumiu"})),
         ]);
         let reader = DiaryReader::at(dir.path().to_owned());
-        let exits = reader.exits(utc("2026-11-17T12:00:00Z")).unwrap();
+        let exits = reader.blocks(utc("2026-11-17T12:00:00Z")).unwrap().0;
         assert_eq!(exits.items, [
             Exit { ts: "2026-11-13T22:02:00Z".into(), kind: ExitKind::Update, cause: None,
                 from: Some("0.1.0.10751".into()), to: Some("0.1.0.10790".into()), error_lines: vec![] },
@@ -444,7 +434,7 @@ mod tests {
             saida("2026-11-17T09:00:02.000-03:00", json!({"tipo": "update", "quando": "2026-11-14T10:00:00Z"})),
             saida("2026-11-17T09:00:03.000-03:00", json!({"tipo": "crash", "quando": "torto"})),
         ]);
-        let exits = DiaryReader::at(dir.path().to_owned()).exits(utc("2026-11-17T13:00:00Z")).unwrap();
+        let exits = DiaryReader::at(dir.path().to_owned()).blocks(utc("2026-11-17T13:00:00Z")).unwrap().0;
         let got: Vec<_> = exits.items.iter().map(|exit| (exit.ts.as_str(), exit.kind)).collect();
         assert_eq!(got, [("2026-11-14T10:00:00Z", ExitKind::Update), ("2026-11-15T10:00:00Z", ExitKind::Requested),
             ("2026-11-17T12:00:03Z", ExitKind::Crash)], "fora da janela pelo quando sai; quando ilegível fica com o ts");
@@ -457,7 +447,7 @@ mod tests {
             json!({"ts": "2026-11-17T09:07:48.000Z", "evento": "systemd_watchdog", "nivel": "aviso", "tipo": "retido", "ms": 31000}),
             json!({"ts": "2026-11-17T06:00:00.000Z", "evento": "systemd_watchdog", "nivel": "aviso", "tipo": "atrasado", "ms": 4200}),
         ]);
-        let slow = DiaryReader::at(dir.path().to_owned()).slow(utc("2026-11-17T12:00:00Z")).unwrap();
+        let slow = DiaryReader::at(dir.path().to_owned()).blocks(utc("2026-11-17T12:00:00Z")).unwrap().1;
         assert_eq!(slow.watchdog, [
             WatchdogEvent { ts: "2026-11-17T06:00:00Z".into(), kind: WatchdogKind::Late, ms: Some(4200) },
             WatchdogEvent { ts: "2026-11-17T09:07:48Z".into(), kind: WatchdogKind::Withheld, ms: Some(31000) },
@@ -471,12 +461,12 @@ mod tests {
         append(dir.path(), "2026-11-17", &[api("2026-11-17T10:00:00Z", "GET /a", "500", 10)]);
         let reader = DiaryReader::at(dir.path().to_owned());
         let now = utc("2026-11-17T12:00:00Z");
-        assert_eq!(reader.slow(now).unwrap().top_routes[0].count, 2);
+        assert_eq!(reader.blocks(now).unwrap().1.top_routes[0].count, 2);
         assert_eq!(reads(&reader), 2);
-        assert_eq!(reader.slow(now).unwrap().top_routes[0].count, 2);
+        assert_eq!(reader.blocks(now).unwrap().1.top_routes[0].count, 2);
         assert_eq!(reads(&reader), 2, "nada mudou: nenhum arquivo relido");
         append(dir.path(), "2026-11-17", &[api("2026-11-17T11:00:00Z", "GET /a", "500", 10)]);
-        assert_eq!(reader.slow(now).unwrap().top_routes[0].count, 3, "a linha nova entra sem duplicar as antigas");
+        assert_eq!(reader.blocks(now).unwrap().1.top_routes[0].count, 3, "a linha nova entra sem duplicar as antigas");
         assert_eq!(reads(&reader), 3, "só o arquivo do dia foi relido");
     }
 
@@ -485,8 +475,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         append(dir.path(), "2026-11-17", &[api("2026-11-17T10:00:00Z", "GET /a", "500", 10)]);
         let reader = DiaryReader::at(dir.path().to_owned());
-        assert_eq!(reader.slow(utc("2026-11-17T12:00:00Z")).unwrap().top_routes.len(), 1);
-        assert!(reader.slow(utc("2026-11-18T11:00:00Z")).unwrap().top_routes.is_empty());
+        assert_eq!(reader.blocks(utc("2026-11-17T12:00:00Z")).unwrap().1.top_routes.len(), 1);
+        assert!(reader.blocks(utc("2026-11-18T11:00:00Z")).unwrap().1.top_routes.is_empty());
         assert_eq!(reads(&reader), 1, "o arquivo não mudou");
         let cache = reader.cache.lock().unwrap();
         assert!(cache.files.values().all(|file| file.facts.requests.is_empty()), "o pedido de 25 h atrás saiu do cache");
@@ -511,11 +501,11 @@ mod tests {
         std::fs::write(&path, format!("não é json\n{}\n{{\"ts\":\"2026", api("2026-11-17T10:00:00Z", "GET /a", "500", 10))).unwrap();
         let reader = DiaryReader::at(dir.path().to_owned());
         let now = utc("2026-11-17T12:00:00Z");
-        assert_eq!(reader.slow(now).unwrap().top_routes.len(), 1);
+        assert_eq!(reader.blocks(now).unwrap().1.top_routes.len(), 1);
         assert_eq!(reader.skipped(), Skipped { lines: 1, files: 0 }, "a linha pela metade ainda não conta");
         let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file, "-11-17T11:00:00Z\",\"evento\":\"api.servidor\",\"codigo\":\"502\",\"detalhe\":\"GET /a\",\"ms\":5}}").unwrap();
-        assert_eq!(reader.slow(now).unwrap().top_routes[0].count, 2);
+        assert_eq!(reader.blocks(now).unwrap().1.top_routes[0].count, 2);
         assert_eq!(reader.skipped(), Skipped { lines: 1, files: 0 });
     }
 
@@ -524,8 +514,7 @@ mod tests {
         // No binário de teste o `diary_dir()` é `None`, como com o diário desligado.
         let reader = DiaryReader::machine();
         let now = utc("2026-11-17T12:00:00Z");
-        assert_eq!(reader.exits(now), None);
-        assert_eq!(reader.slow(now), None);
+        assert_eq!(reader.blocks(now), None);
     }
 
     #[test]
@@ -533,8 +522,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let reader = DiaryReader::at(dir.path().to_owned());
         let now = utc("2026-11-17T12:00:00Z");
-        assert_eq!(reader.exits(now), Some(ExitsBlock { items: vec![] }));
-        let slow = reader.slow(now).unwrap();
+        let (exits, slow) = reader.blocks(now).unwrap();
+        assert_eq!(exits, ExitsBlock { items: vec![] });
         assert!(slow.hours.iter().all(|hour| hour.slow == 0 && hour.errors == 0) && slow.hours.len() == 24);
     }
 }

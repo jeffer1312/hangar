@@ -185,7 +185,7 @@ fn b24_a_killed_life_is_counted_on_the_next_boot() {
     assert_eq!(fall[0]["saidas_nao_limpas"], 1);
     assert!(fall[0]["saida"].is_string());
     wait_running(home.path());
-    assert_eq!(hangar_boot::life::unclean_exits(&home.path().join(".hangar")).unwrap(), 1);
+    assert_eq!(life(home.path())["unclean_exits"], 1);
 }
 
 /// O systemd religa quem sai com a porta tomada: cada tentativa diz por quê no diário e nenhuma conta queda.

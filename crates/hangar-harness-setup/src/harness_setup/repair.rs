@@ -182,7 +182,7 @@ impl Service {
                 })
             }
             "hooks-claude" => {
-                let (changes, errors) = super::hooks::sync_report(&self.accounts, &self.repo);
+                let (changes, errors) = super::hooks::sync_report(&self.accounts);
                 if !errors.is_empty() {
                     return Err(failed(errors.join(" | ")));
                 }
@@ -200,8 +200,8 @@ impl Service {
                 Ok(format!("{} config dirs gravados", paths.len()))
             }
             "hooks-kimi" => {
-                let changed = super::kimi_hooks::sync(env, &self.repo).unwrap_or_default();
-                if details::kimi_hooks(env, &self.repo).map_err(failed)?["ok"] != true {
+                let changed = super::kimi_hooks::sync(env).unwrap_or_default();
+                if details::kimi_hooks(env).map_err(failed)?["ok"] != true {
                     return Err(invalid(
                         "hooks do Kimi não ficaram instalados — ver o log do backend",
                     ));

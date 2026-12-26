@@ -38,13 +38,6 @@ struct DeviceState { owner: Option<mpsc::UnboundedSender<ServerMsg>>, caps: Vec<
 pub struct DeviceLink { state: Arc<Mutex<DeviceState>> }
 
 impl DeviceLink {
-    /// Já com um dono, que recebe pelo receptor devolvido.
-    pub fn channel(caps: Vec<String>, screen: Option<Screen>) -> (Self, mpsc::UnboundedReceiver<ServerMsg>) {
-        let (out, rx) = mpsc::unbounded_channel();
-        let link = Self::default();
-        link.replace_owner(out, caps, screen);
-        (link, rx)
-    }
     /// Novo dono com as capacidades e a tela dele; devolve o anterior.
     pub fn replace_owner(&self, owner: mpsc::UnboundedSender<ServerMsg>, caps: Vec<String>, screen: Option<Screen>) -> Option<mpsc::UnboundedSender<ServerMsg>> {
         let mut s = self.lock();
@@ -59,7 +52,6 @@ impl DeviceLink {
             None => log("device message dropped: no owner"),
         }
     }
-    pub fn caps(&self) -> Vec<String> { self.lock().caps.clone() }
     pub fn screen(&self) -> Option<Screen> { self.lock().screen.clone() }
     pub fn set_caps(&self, caps: Vec<String>) { self.lock().caps = caps; }
     pub fn set_screen(&self, screen: Option<Screen>) { self.lock().screen = screen; }
@@ -684,8 +676,6 @@ fn push_thought(thought: &mut String, delta: &str) {
 /// Código para o diário e o texto do cartão; o detalhe do `Realtime` vem do servidor e só vai à tela.
 fn failure_text(failure: &VoiceFailure) -> (&'static str, String) {
     match failure {
-        VoiceFailure::Microphone => ("microphone", "Sem acesso ao microfone".into()),
-        VoiceFailure::Speaker => ("speaker", "Não foi possível tocar o áudio no alto-falante.".into()),
         VoiceFailure::AppServer => ("app_server", "O Codex local parou de responder.".into()),
         VoiceFailure::Realtime(detail) => ("realtime", format!("Não foi possível manter a chamada. Confira a conexão e tente conectar novamente. {detail}").trim_end().to_owned()),
         VoiceFailure::Network => ("network", "Sem conexão de áudio com a OpenAI; a rede ou o firewall pode estar bloqueando UDP.".into()),
@@ -693,7 +683,6 @@ fn failure_text(failure: &VoiceFailure) -> (&'static str, String) {
         VoiceFailure::Organizer => ("organizer", "O organizador da voz falhou nesta fala; a conversa continua.".into()),
         VoiceFailure::ModelSwitch => ("model_switch", "O modelo do organizador não trocou; ele segue com o anterior até a próxima troca de modo.".into()),
         VoiceFailure::OwnFolder => ("own_folder", "Não consegui criar a pasta do organizador (~/.hangar/voz/arquivos), onde ficam os rascunhos dele; o resto funciona.".into()),
-        VoiceFailure::AudioStopped => ("audio_stopped", "O áudio da chamada parou: o microfone pode ter sido trocado ou desconectado. Conecte de novo.".into()),
         VoiceFailure::Closed => ("closed", "A OpenAI encerrou a chamada.".into()),
         VoiceFailure::AudioLost => ("audio_lost", "O áudio da chamada caiu; conecte de novo para continuar a mesma conversa.".into()),
         VoiceFailure::AudioLostEnded => ("audio_lost", "O áudio da chamada caiu e nenhum aparelho reconectou a tempo; a chamada foi encerrada.".into()),

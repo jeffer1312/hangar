@@ -93,10 +93,6 @@ impl Api {
         first_error.map_or(Ok(()), Err)
     }
 
-    pub async fn read_session_default(&self, query: &[(&str, &str)], legacy: Option<Choice>) -> Result<Option<Choice>, Failure> {
-        self.read_session_default_and_mode(query, legacy).await.map(|(choice, _)| choice)
-    }
-
     /// O padrão marcado e o modo que a abertura sem escolha vai usar (`account_permission`, só no Antigravity).
     pub async fn read_session_default_and_mode(&self, query: &[(&str, &str)], legacy: Option<Choice>)
         -> Result<(Option<Choice>, AccountMode), Failure> {
@@ -200,9 +196,9 @@ mod tests {
         let api = Api::new(&format!("http://{address}"), "fixture-owner").unwrap();
         let query = [("provider", "claude"), ("engine", "proxy"), ("engine_account", "one")];
         let legacy = Some(("opus".into(), "high".into(), "bypassPermissions".into()));
-        assert_eq!(api.read_session_default(&query, legacy.clone()).await.unwrap(), Some(("sonnet".into(), "low".into(), "manual".into())));
+        assert_eq!(api.read_session_default_and_mode(&query, legacy.clone()).await.unwrap().0, Some(("sonnet".into(), "low".into(), "manual".into())));
         assert_eq!(api.save_session_default(&query, None, false).await.unwrap(), None);
-        assert_eq!(api.read_session_default(&query, legacy).await.unwrap(), None);
+        assert_eq!(api.read_session_default_and_mode(&query, legacy).await.unwrap().0, None);
         let requests = server.await.unwrap();
         assert_eq!(requests.iter().map(|(head, _)| head.split_whitespace().next().unwrap()).collect::<Vec<_>>(), ["GET", "PUT", "PUT", "GET"]);
         assert_eq!(requests[1].1, Some(json!({"defaults":{"model":"opus", "effort":"high", "permission":"bypassPermissions"}, "if_absent":true})));

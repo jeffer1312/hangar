@@ -254,27 +254,6 @@ pub enum PromotionError {
     /// Arquivo mudou ou falhou no meio da leitura ou da troca: recarregar resolve.
     Changed(String),
 }
-impl std::fmt::Display for PromotionError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::IdentityUnavailable(message) | Self::Conflict(message) | Self::Changed(message) => {
-                formatter.write_str(message)
-            }
-        }
-    }
-}
-
-pub fn promote(
-    home: &Path,
-    pair_dir: &Path,
-    name: &str,
-    gid: &str,
-    mtime: Option<f64>,
-    mux: &str,
-) -> Result<(), String> {
-    promote_classified(home, pair_dir, name, gid, mtime, mux).map_err(|error| error.to_string())
-}
-
 /// Sem identidade não há rascunho a promover; isso conserva o grupo recém-criado.
 pub fn promote_classified(
     home: &Path,

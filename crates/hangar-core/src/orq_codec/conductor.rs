@@ -463,14 +463,6 @@ fn event_text(row: &Value, marker: &str) -> String {
     }
     parts.join(" ")
 }
-/// Só leitura; bugs conhecidos do Python continuam recusas, sem fabricar um feed parcial.
-pub fn feed(root: &Path) -> Result<Vec<u8>, &'static str> {
-    on_stack(root, |sources| {
-        let (value, marker) = feed_core(sources, None)?;
-        serialize(&value, &marker)
-    })
-}
-
 /// Fuso explícito para comparar o mesmo contrato sem alterar o ambiente do processo.
 pub fn feed_json_with_timezone(
     root: &Path,
@@ -589,6 +581,7 @@ fn serialize(value: &Value, marker: &str) -> Result<Vec<u8>, &'static str> {
     }
     Ok(out)
 }
+/// Só leitura; bugs conhecidos do Python continuam recusas, sem fabricar um feed parcial.
 pub fn feed_bytes(root: &Path, watchdog: Vec<u8>) -> Result<Vec<u8>, &'static str> {
     on_stack(root, move |sources| {
         let (value, marker) = feed_core(sources, None)?;

@@ -240,8 +240,8 @@ impl VoiceHub {
         let hangar_mcp = if who.is_owner() { own.voice_mcp(&st.cfg.internal_secret) } else { None };
         if who.is_owner() && hangar_mcp.is_none() { super::log("voice mcp off: no random bytes for the signature"); }
         let tools = if who.is_owner() { tools_for(&caps) } else { guest_tools_for(&caps) };
-        let options = CallOptions { voice: chosen.voice.filter(|v| self.voice_allowed(v)), context, cwd: None, target: name,
-            organizer: chosen.organizer, tools, handoff_same_thread: true, voice_dir: who.voice_dir(&self.home),
+        let options = CallOptions { voice: chosen.voice.filter(|v| self.voice_allowed(v)), context, target: name,
+            organizer: chosen.organizer, tools, voice_dir: who.voice_dir(&self.home),
             audio_grace: self.grace, hangar_mcp, command_limit: super::call::COMMAND_LIMIT, result_silence: super::organizer::RESULT_SILENCE,
             style: chosen.style, guest_root: guest_root.clone() };
         let (events_tx, events) = async_channel::unbounded();

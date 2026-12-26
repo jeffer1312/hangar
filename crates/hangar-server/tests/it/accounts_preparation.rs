@@ -35,9 +35,6 @@ impl CodexSetup for NativeSetup {
     ) -> BoxFuture<'static, Result<(), String>> {
         Box::pin(async move { Ok(()) })
     }
-    fn status(&self) -> Result<Value, String> {
-        Ok(json!({"estado":"ok"}))
-    }
     fn inherit(
         self: Arc<Self>,
         account: Account,
@@ -139,7 +136,7 @@ async fn detached_preparation_keeps_guard_and_force_waits_for_effective_worker()
     assert!(receive.try_recv().is_err());
     assert_eq!(
         service
-            .prepare(&account, bridge.clone(), false, None)
+            .prepare(&account, bridge.clone(), false)
             .await
             .unwrap()["status"],
         "running"
@@ -147,7 +144,7 @@ async fn detached_preparation_keeps_guard_and_force_waits_for_effective_worker()
     assert!(!started(&mut receive).await);
     assert_eq!(
         service
-            .prepare(&account, bridge.clone(), true, None)
+            .prepare(&account, bridge.clone(), true)
             .await
             .unwrap()["status"],
         "running"
@@ -187,7 +184,7 @@ async fn background_refresh_keeps_the_last_result_until_someone_forces() {
         .unwrap();
     let bridge = bridge();
     service
-        .prepare(&account, bridge.clone(), false, None)
+        .prepare(&account, bridge.clone(), false)
         .await
         .unwrap();
     assert!(!started(&mut receive).await);
@@ -202,7 +199,7 @@ async fn background_refresh_keeps_the_last_result_until_someone_forces() {
         "ready"
     );
     let forced = service
-        .prepare(&account, bridge.clone(), true, None)
+        .prepare(&account, bridge.clone(), true)
         .await
         .unwrap();
     assert_eq!(forced["status"], "running");
@@ -298,7 +295,7 @@ async fn ready_preparation_is_reused_after_restart_until_explicit_force() {
     let bridge = bridge();
     assert_eq!(
         first
-            .prepare(&account, bridge.clone(), false, None)
+            .prepare(&account, bridge.clone(), false)
             .await
             .unwrap()["status"],
         "running"
@@ -310,7 +307,7 @@ async fn ready_preparation_is_reused_after_restart_until_explicit_force() {
     let (_native, mut receive) = bind_native(&restarted, "ready", None);
     assert_eq!(
         restarted
-            .prepare(&account, bridge.clone(), false, None)
+            .prepare(&account, bridge.clone(), false)
             .await
             .unwrap()["status"],
         "ready"
@@ -318,7 +315,7 @@ async fn ready_preparation_is_reused_after_restart_until_explicit_force() {
     assert!(receive.try_recv().is_err());
     assert_eq!(
         restarted
-            .prepare(&account, bridge.clone(), true, None)
+            .prepare(&account, bridge.clone(), true)
             .await
             .unwrap()["status"],
         "running"
@@ -431,7 +428,7 @@ async fn a_prepared_account_opens_after_a_failed_preparation() {
     settled(&service, &account, &bridge).await;
     let restarted = AccountService::new(env);
     let (_native, _receive) = bind_native(&restarted, "error", None);
-    restarted.prepare(&account, bridge.clone(), true, None).await.unwrap();
+    restarted.prepare(&account, bridge.clone(), true).await.unwrap();
     assert_eq!(settled(&restarted, &account, &bridge).await["status"], "error");
     assert!(account.home.join(".hangar-prepared-v1").is_file(), "a falha não apaga a marca");
     let opened = restarted.prepare_for_session(&account, bridge.clone(), Duration::ZERO).await.unwrap();
@@ -576,7 +573,7 @@ async fn pretrust_requires_prepared_account_and_valid_directory() {
                 .any(|c| c.starts_with("trust:"))
         );
         service
-            .prepare(&account, bridge.clone(), false, None)
+            .prepare(&account, bridge.clone(), false)
             .await
             .unwrap();
         assert_eq!(settled(&service, &account, &bridge).await["status"], status);
@@ -597,15 +594,7 @@ async fn pretrust_requires_prepared_account_and_valid_directory() {
         ] {
             assert_eq!(
                 service
-                    .pretrust(&account, bridge.clone(), invalid.clone())
-                    .await
-                    .unwrap_err()
-                    .code,
-                "account_prepare_cwd_invalid"
-            );
-            assert_eq!(
-                service
-                    .prepare(&account, bridge.clone(), false, Some(invalid))
+                    .pretrust(&account, bridge.clone(), invalid)
                     .await
                     .unwrap_err()
                     .code,

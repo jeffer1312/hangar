@@ -474,9 +474,9 @@ fn undo_hides_the_import_across_machines_but_a_new_explicit_import_is_allowed() 
         let preview = crate::portable::preview("# Origem\nTexto").unwrap();
         let digest = preview.digest.clone();
         let id = preview.entries[0].id.clone();
-        crate::portable::import(&a, preview, &digest, vec![id])
+        crate::portable::import_notes(&a, preview, &digest, vec![id])
             .unwrap()
-            .0
+            .batch
     };
     let first = import();
     send(&a, &b);
@@ -584,9 +584,9 @@ fn import_source(store: &Store) -> String {
     let preview = crate::portable::preview("# Origem\nTexto").unwrap();
     let digest = preview.digest.clone();
     let id = preview.entries[0].id.clone();
-    crate::portable::import(store, preview, &digest, vec![id])
+    crate::portable::import_notes(store, preview, &digest, vec![id])
         .unwrap()
-        .0
+        .batch
 }
 
 #[test]

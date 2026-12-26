@@ -427,30 +427,6 @@ impl IntegrationRegistry {
         })
     }
 
-    /// Remove uma ferramenta da lista `allowed_tools` da integração.
-    ///
-    /// # Errors
-    ///
-    /// Retorna [`RegistryError::NotFound`] se a integração não existir, ou erros de corrupção/E/S.
-    pub fn remove_allowed_tool(
-        &self,
-        id: &str,
-        tool_name: &str,
-    ) -> Result<IntegrationConfig, RegistryError> {
-        self.mutate(|file| {
-            let entry = file
-                .integrations
-                .iter_mut()
-                .find(|entry| entry.id == id)
-                .ok_or_else(|| RegistryError::NotFound(id.to_owned()))?;
-            let removed = entry.allowed_tools.remove(tool_name);
-            if removed {
-                entry.updated_at = now_secs();
-            }
-            Ok((entry.clone(), removed))
-        })
-    }
-
     /// Remove uma integração cadastrada pelo `id`, também a que não se leu: é a pessoa quem pede.
     ///
     /// # Errors

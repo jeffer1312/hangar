@@ -1,4 +1,4 @@
-//! Uso medido que o Codex e a OpenAI devolvem: contexto do organizador, limites da conta e números do canal de eventos.
+//! Uso medido que o Codex e a OpenAI devolvem: contexto do organizador e limites da conta.
 use serde_json::Value;
 
 /// Janela de limite: porcentagem usada e quando reseta (epoch em segundos).
@@ -29,22 +29,6 @@ pub fn account_limits(snapshot: &Value) -> Option<(RateWindow, RateWindow)> {
 /// Resposta de `account/rateLimits/read`: o instantâneo principal, ou o do `codex` no mapa por id.
 pub fn read_limits(result: &Value) -> Option<(RateWindow, RateWindow)> {
     account_limits(&result["rateLimits"]).or_else(|| account_limits(&result["rateLimitsByLimitId"]["codex"]))
-}
-
-/// Só números, com o caminho da chave (`response.usage.input_tokens`); nenhum texto sai daqui.
-pub fn numeric_leaves(value: &Value) -> Vec<(String, String)> {
-    fn walk(value: &Value, path: &str, out: &mut Vec<(String, String)>) {
-        if out.len() >= 80 { return; }
-        match value {
-            Value::Number(n) => out.push((path.to_owned(), n.to_string())),
-            Value::Object(map) => for (key, v) in map { walk(v, &if path.is_empty() { key.clone() } else { format!("{path}.{key}") }, out); },
-            Value::Array(items) => for (i, v) in items.iter().enumerate() { walk(v, &format!("{path}[{i}]"), out); },
-            _ => {}
-        }
-    }
-    let mut out = Vec::new();
-    walk(value, "", &mut out);
-    out
 }
 
 #[cfg(test)]
@@ -82,13 +66,5 @@ mod tests {
         let read = json!({"rateLimits": snapshot, "rateLimitsByLimitId": {"codex": {"limitId": "codex",
             "primary": {"usedPercent": 9, "windowDurationMins": 300, "resetsAt": null}}}});
         assert_eq!(read_limits(&read), Some((Some((9., None)), None)));
-    }
-
-    #[test]
-    fn numeric_leaves_keep_paths_and_drop_strings() {
-        let event = json!({"type": "session.usage.updated", "response": {"usage": {"input_tokens": 123, "details": [{"cached": 4.5}], "model": "gpt"}}, "ok": true});
-        let mut leaves = numeric_leaves(&event);
-        leaves.sort();
-        assert_eq!(leaves, vec![("response.usage.details[0].cached".to_owned(), "4.5".to_owned()), ("response.usage.input_tokens".to_owned(), "123".to_owned())]);
     }
 }

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use chrono::{DateTime, FixedOffset};
-use hangar_usage_diary::{WriteError, download_chunked, download_to, files, latest, latest_count, record_screen, summary};
+use hangar_usage_diary::{WriteError, download_chunked, download_to, files, latest, record_screen_with_owner, summary};
 use serde_json::{Value, json};
 
 const DAY: &str = "uso-2026-11-16.jsonl";
@@ -14,7 +14,7 @@ fn now() -> DateTime<FixedOffset> {
 }
 
 fn post(base: &Path, body: Value) -> Result<usize, WriteError> {
-    record_screen(base, body.to_string().as_bytes(), now())
+    record_screen_with_owner(base, body.to_string().as_bytes(), now(), None)
 }
 
 fn written(base: &Path) -> String {
@@ -29,7 +29,7 @@ fn rows(base: &Path) -> Vec<Value> {
 #[test]
 fn d01_unreadable_or_listless_bodies_write_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(record_screen(dir.path(), b"nao-json!", now()), Ok(0));
+    assert_eq!(record_screen_with_owner(dir.path(), b"nao-json!", now(), None), Ok(0));
     assert_eq!(post(dir.path(), json!({"x": 1})), Ok(0));
     assert_eq!(post(dir.path(), json!({"eventos": {"evento": "a"}})), Ok(0));
     assert!(!dir.path().join(DAY).exists());
@@ -137,7 +137,7 @@ fn unicode_is_written_raw() {
 #[test]
 fn lone_surrogate_is_replaced_and_written() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(record_screen(dir.path(), br#"[{"evento": "x\ud800", "detalhe": "a\udc00b"}]"#, now()), Ok(1));
+    assert_eq!(record_screen_with_owner(dir.path(), br#"[{"evento": "x\ud800", "detalhe": "a\udc00b"}]"#, now(), None), Ok(1));
     assert_eq!(written(dir.path()), format!("{{\"ts\": \"{STAMP}\", \"evento\": \"x\u{FFFD}\", \"detalhe\": \"a\u{FFFD}b\", \"nivel\": \"ok\", \"origem\": \"tela\"}}\n"));
 }
 
@@ -245,7 +245,7 @@ fn d14_d16_summary_walks_the_whole_diary() {
 }
 
 /// D-15: as mais novas por dia, `ts` e `seq` decrescentes, linha corrompida pulada, e cada arquivo
-/// lido só até juntar N (por isso `ultimas=2` traz rust1 e b, não a e b).
+/// lido só até juntar N (por isso duas linhas trazem rust1 e b, não a e b).
 #[test]
 fn d15_latest_lines_follow_the_old_reading() {
     let dir = tempfile::tempdir().unwrap();
@@ -255,19 +255,6 @@ fn d15_latest_lines_follow_the_old_reading() {
     assert_eq!(events(2), ["rust1", "b"]);
     assert_eq!(events(1), ["rust1"]);
     assert_eq!(latest(dir.path(), 60)[1], json!({"ts": "2026-11-16T09:00:00.000-03:00", "evento": "a", "seq": 2}));
-}
-
-/// D-15: `ultimas` padrão 60, entre 1 e 200; texto que não é inteiro é recusado com o valor recebido.
-#[test]
-fn d15_latest_count_parsing() {
-    assert_eq!(latest_count(None), Ok(60));
-    assert_eq!(latest_count(Some("ultimas=2")), Ok(2));
-    assert_eq!(latest_count(Some("ultimas=0")), Ok(1));
-    assert_eq!(latest_count(Some("ultimas=-5")), Ok(1));
-    assert_eq!(latest_count(Some("ultimas=500")), Ok(200));
-    assert_eq!(latest_count(Some("ultimas=abc")), Err("abc".into()));
-    assert_eq!(latest_count(Some("ultimas=2.5")), Err("2.5".into()));
-    assert_eq!(latest_count(Some("ultimas=")), Err(String::new()));
 }
 
 fn download(base: &Path, header: &str, chunk: usize) -> Vec<u8> {
@@ -369,7 +356,7 @@ proptest::proptest! {
     #[test]
     fn any_body_is_handled_without_panic(body in proptest::collection::vec(proptest::num::u8::ANY, 0..512)) {
         let dir = tempfile::tempdir().unwrap();
-        let _ = record_screen(dir.path(), &body, now());
+        let _ = record_screen_with_owner(dir.path(), &body, now(), None);
         for line in written(dir.path()).lines() {
             proptest::prop_assert!(serde_json::from_str::<Value>(line).is_ok());
         }

@@ -476,7 +476,7 @@ mod tests {
         let old = ExitRecord { kind: ExitKind::Crash, cause: None, from: None, to: None, when: Some("2027-01-07T08:00:00Z".into()) };
         let lines = [update.line(None), crash.line(Some("06:11:58 code=a | 06:11:59 code=b")), old.line(None)];
         hangar_core::diag::write_diary(dir.path(), &lines, now.with_timezone(&chrono::Local)).unwrap();
-        let exits = hangar_status::diary::DiaryReader::at(dir.path().to_owned()).exits(now).unwrap();
+        let exits = hangar_status::diary::DiaryReader::at(dir.path().to_owned()).blocks(now).unwrap().0;
         assert_eq!(exits.items, [
             hangar_api::status::Exit { ts: update.when.clone().unwrap(), kind: ExitKind::Update, cause: Some("package".into()),
                 from: Some("0.1.0.9000".into()), to: Some("0.1.0.9010".into()), error_lines: vec![] },

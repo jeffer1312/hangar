@@ -1463,7 +1463,6 @@ async fn handle_oauth_callback(state: &dyn Host, request: Request) -> Response {
     let mut oauth_state = None;
     let mut code = None;
     let mut error = None;
-    let mut error_description = None;
 
     if let Some(query) = request.uri().query() {
         for (k, v) in form_urlencoded::parse(query.as_bytes()) {
@@ -1471,7 +1470,6 @@ async fn handle_oauth_callback(state: &dyn Host, request: Request) -> Response {
                 "state" => oauth_state = Some(v.into_owned()),
                 "code" => code = Some(v.into_owned()),
                 "error" => error = Some(v.into_owned()),
-                "error_description" => error_description = Some(v.into_owned()),
                 _ => {}
             }
         }
@@ -1484,7 +1482,6 @@ async fn handle_oauth_callback(state: &dyn Host, request: Request) -> Response {
             oauth_state.as_deref().unwrap_or(""),
             code.as_deref(),
             error.as_deref(),
-            error_description.as_deref(),
         )
         .await;
 

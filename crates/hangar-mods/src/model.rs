@@ -1,9 +1,8 @@
 use serde_json::json;
 
 pub use hangar_claude_engine::model::{
-    BAND_COLUMNS, BAND_SITE, CLIENT_ID, CLOSE_KEY, ModsCall, ModsError, PANE_COLUMNS, PLUGIN_MAX,
-    PaneItem, SURFACE, SurfaceEffect, TOAST_DEFAULT_MS, close_refused, missing, no_answer,
-    pane_missing, stale, viewport,
+    BAND_SITE, CLOSE_KEY, ModsCall, ModsError, PLUGIN_MAX, SurfaceEffect, TOAST_DEFAULT_MS, missing,
+    no_answer, pane_missing, stale,
 };
 
 /// O pane não respondeu à operação (multiplexador, pane trocado, teclado emprestado ao Python, prazo
