@@ -1705,27 +1705,29 @@ Cada sessão Claude sem terminal confere a marca de recarga a cada 10 s, e a con
 10 s, perto de 2,5% de um núcleo; em proporção, 50 sessões gastariam uns 20%.
 
 Agora a marca fica guardada por par de arquivos, com a versão de cada um: data, tamanho e, no Unix, volume e inode; fora
-dele, a data de criação. Sessões da mesma conta que perguntam juntas esperam uma leitura só; contas diferentes não se esperam.
+dele, a data de criação. Sessões da mesma conta que perguntam juntas esperam uma leitura só, salvo com arquivo gravado há 2 s
+ou menos: ali nada se guarda, e cada uma lê sem esperar as outras. Contas diferentes não se esperam.
 
-- **A data recente se julga na hora de guardar, não na de consultar.** O cache dos marcadores (`facts_files`) julga na
-  consulta e funciona porque relê várias vezes dentro dos 2 s. Aqui a volta é de 10 s: a leitura feita entre duas gravações do
-  mesmo instante e do mesmo tamanho pareceria assentada na consulta seguinte e ficaria presa.
+- **A data recente se julga na hora de guardar, não na de consultar.** A consulta seguinte vem 10 s depois,
+  quando qualquer data já passou dos 2 s: a leitura feita entre duas gravações do mesmo instante e do mesmo tamanho pareceria
+  assentada e ficaria presa.
 - **O arquivo é aberto a cada consulta.** Olhar só os metadados esconderia o que perdeu a permissão de leitura.
 - **Quanto o arquivo muda.** Em 150 s de observação de quatro contas desta máquina, só o `.claude.json` da conta em uso mudou, 3 vezes;
-  nenhum `settings.json` mudou. Cada mudança custa uma leitura por conta, e a marca só muda se o `mcpServers` mudar.
+  nenhum `settings.json` mudou. Cada mudança custa uma leitura por conta, ou uma por sessão que
+  perguntar nos 2 s seguintes, e a marca só muda se o `mcpServers` mudar.
 - **O que passa.** Arquivo trocado por outro do mesmo tamanho com a data copiada do anterior: no Unix, só se gravado no
   lugar; fora dele, também na troca que herdar a data de criação. O botão Recarregar não apareceria; o do menu continua.
 
 Medido com o `hangar-session-base` em release, arquivos inventados do mesmo tamanho, 10 rajadas por rodada, mediana de 7
-rodadas. As marcas saíram idênticas: TODO-MEDIR.
+rodadas. A CPU vem em degraus de 10 ms: leitura zero aparece como "abaixo de 10 ms". As marcas saíram idênticas: TODO-MEDIR.
 
-| Cenário | Sessões | CPU antes | CPU depois |
-|---|---:|---:|---:|
-| Nada muda | 6 | TODO-MEDIR | TODO-MEDIR |
-| Nada muda | 50 | TODO-MEDIR | TODO-MEDIR |
-| `.claude.json` regravado a cada 5 rajadas | 6 | TODO-MEDIR | TODO-MEDIR |
-| `.claude.json` regravado a cada 5 rajadas | 50 | TODO-MEDIR | TODO-MEDIR |
-| Regravado logo antes de cada rajada | 50 | TODO-MEDIR | TODO-MEDIR |
+| Cenário | Sessões | CPU antes | CPU depois | Tempo de parede antes | Tempo de parede depois |
+|---|---:|---:|---:|---:|---:|
+| Nada muda | 6 | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR |
+| Nada muda | 50 | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR |
+| `.claude.json` regravado a cada 5 rajadas | 6 | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR |
+| `.claude.json` regravado a cada 5 rajadas | 50 | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR |
+| Regravado logo antes de cada rajada | 50 | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR | TODO-MEDIR |
 
 O ganho no servidor em uso: TODO-MEDIR.
 

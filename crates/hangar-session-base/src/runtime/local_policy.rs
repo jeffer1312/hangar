@@ -226,6 +226,25 @@ mod batch_tests {
         assert_eq!(stamp().unwrap(), absent);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_config_that_lost_the_read_permission_fails_even_with_a_kept_stamp() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let files = config_files(dir.path());
+        write_at(&files[0], r#"{"mcpServers":{"a":{}}}"#, 1_000);
+        let allow = |mode| std::fs::set_permissions(&files[0], std::fs::Permissions::from_mode(mode)).unwrap();
+        let stamp = || cached_stamp(files.clone(), |_| true);
+        let kept = stamp().unwrap();
+        allow(0o000);
+        // Como root a permissão não barra: nada a provar.
+        let blocked = std::fs::File::open(&files[0]).is_err();
+        let denied = stamp();
+        allow(0o600);
+        if blocked { assert_eq!(denied.unwrap_err().code, "policy_io"); }
+        assert_eq!(stamp().unwrap(), kept);
+    }
+
     #[test]
     fn an_image_for_antigravity_goes_as_an_acp_image_block() {
         use base64::Engine;
@@ -818,8 +837,8 @@ fn stamp_in(home: &Path, server: Option<&str>, config_dir: Option<&str>) -> Resu
     cached_stamp([claude_json, root.join("settings.json")], |modified| modified.elapsed().is_ok_and(|age| age > RACY_WINDOW))
 }
 
-/// `settled`: a data é velha o bastante para outra gravação não cair no mesmo instante. Julga-se ao guardar: quem
-/// consulta a cada 10 s acharia assentado, na volta seguinte, o que leu entre duas gravações.
+/// `settled`: a data é velha o bastante para outra gravação não cair no mesmo instante. Julga-se ao guardar: na
+/// consulta seguinte, já velha, a data esconderia que a leitura foi feita entre duas gravações.
 fn cached_stamp(files: [PathBuf; 2], settled: impl Fn(SystemTime) -> bool) -> Result<String, RuntimeError> {
     let slot = {
         let mut stamps = STAMPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -830,13 +849,18 @@ fn cached_stamp(files: [PathBuf; 2], settled: impl Fn(SystemTime) -> bool) -> Re
             slot
         })
     };
-    // Presa durante a leitura: as sessões da mesma conta perguntam juntas, e uma só lê.
+    // Presa durante a leitura que vai ser guardada: das sessões da mesma conta que perguntam juntas, uma só lê.
     let mut known = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // A versão vem antes da leitura: uma gravação no meio deixa o guardado velho, nunca adiantado.
     let version = config_version(&files, settled);
-    if let Some((seen, stamp)) = &*known && version.as_ref() == Some(seen) { return Ok(stamp.clone()); }
+    let Some(version) = version else {
+        // Nada a guardar: esperar a vez só faria fila, cada sessão com a leitura dela.
+        drop(known);
+        return read_stamp(&files);
+    };
+    if let Some((seen, stamp)) = &*known && *seen == version { return Ok(stamp.clone()); }
     let stamp = read_stamp(&files)?;
-    *known = version.map(|version| (version, stamp.clone()));
+    *known = Some((version, stamp.clone()));
     Ok(stamp)
 }
 
