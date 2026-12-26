@@ -69,7 +69,7 @@ fn mux_down() -> Refusal { no(StatusCode::SERVICE_UNAVAILABLE, "erro_mux_indispo
 struct Ctx { st: Arc<AppState>, runtime: Arc<RuntimeRegistry>, home: PathBuf, claude: PathBuf, mux: MuxProcess }
 
 /// O que já mudou, na ordem: o desfazer percorre ao contrário.
-enum Done { Group, Mux, Sidecar(PathBuf), File(PathBuf, PathBuf), LoopFile(PathBuf, PathBuf), LoopBackup(PathBuf, PathBuf), ParkedQueue(String), Guest, Spec, Mission, Visual, Transfer, Share, Pairs, Shortcuts(Vec<String>), HiddenShell }
+enum Done { Group, Mux, Sidecar(PathBuf), File(PathBuf, PathBuf), LoopFile(PathBuf, PathBuf), LoopBackup(PathBuf, PathBuf), ParkedQueue(String), Guest, Spec(Option<String>), Mission, Visual, Transfer, Share, Pairs, Shortcuts(Vec<String>), HiddenShell }
 
 #[derive(PartialEq)]
 enum Kind { ClaudeHeadless, CodexHeadless, AntigravityHeadless, OpenCode, Terminal }
@@ -211,13 +211,14 @@ impl Ctx {
         self.move_loop(old, new, done).await.map_err(|c| ("loop", c))?;
         let (claude, o, n) = (self.claude.clone(), old.to_owned(), new.to_owned());
         if blocking(move || files::move_guest(&claude, &o, &n)).await.map_err(|e| ("guest", io_code(&e)))? { done.push(Done::Guest); }
-        let (home, o, n) = (self.home.clone(), old.to_owned(), new.to_owned());
-        if blocking(move || files::move_spec(&home, &o, &n)).await.map_err(|e| ("spec", io_code(&e)))? { done.push(Done::Spec); }
+        let (meta, life) = self.identity(new).await;
+        let key = crate::dictation::rename_suggestion::key_of(&self.st, new, life.as_deref()).await;
+        let (home, k, o, n) = (self.home.clone(), key.clone(), old.to_owned(), new.to_owned());
+        if blocking(move || files::move_spec(&home, k.as_deref(), &o, &n)).await.map_err(|e| ("spec", io_code(&e)))? { done.push(Done::Spec(key)); }
         let (mission,o,n)=(self.st.mission.clone(),old.to_owned(),new.to_owned());
         if blocking(move||mission.rename_session(&o,&n)).await.map_err(|e|("mission",e.code.to_owned()))? {done.push(Done::Mission);}
         let (visual, o, n) = (self.st.visual.clone(), old.to_owned(), new.to_owned());
         if blocking(move || visual.rename(&o, &n)).await.map_err(|e| ("visual", io_code(&e)))? { done.push(Done::Visual); }
-        let (meta, life) = self.identity(new).await;
         let (home, o, n) = (self.home.clone(), old.to_owned(), new.to_owned());
         if blocking(move || files::move_transfer(&home, &o, &n, life.as_deref(), meta.as_ref())).await.map_err(|e| ("transfer", io_code(&e)))? { done.push(Done::Transfer); }
         if let Some(share) = self.st.share.clone() {
@@ -394,9 +395,9 @@ impl Ctx {
                     let (c, o, n) = (self.claude.clone(), old.to_owned(), new.to_owned());
                     ("guest", matches!(blocking(move || files::move_guest(&c, &n, &o)).await, Ok(true)))
                 },
-                Done::Spec => {
+                Done::Spec(key) => {
                     let (h, o, n) = (self.home.clone(), old.to_owned(), new.to_owned());
-                    ("spec", matches!(blocking(move || files::move_spec(&h, &n, &o)).await, Ok(true)))
+                    ("spec", matches!(blocking(move || files::move_spec(&h, key.as_deref(), &n, &o)).await, Ok(true)))
                 },
                 Done::Transfer => {
                     let (meta, life) = self.identity(old).await;

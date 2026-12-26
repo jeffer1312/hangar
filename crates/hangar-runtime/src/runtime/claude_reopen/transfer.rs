@@ -35,6 +35,12 @@ fn transfer_error(e: RuntimeError) -> TransferError {
         _ => "session_transfer_source_changed",
     })
 }
+/// O registro da sessão viva, com o nome de agora: a chave já é a dela, e o `name` gravado pode ser de antes de renomear.
+pub(super) fn recorded_spec(home: &Path, key: &str, name: &str) -> Result<Option<SessionSpec>, RuntimeError> {
+    crate::session_open::record::read(home, key)
+        .map(|spec| spec.map(|spec| SessionSpec { name: name.into(), ..spec }))
+        .map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))
+}
 fn destination_error(failure:RuntimeError) -> TransferError {
     error("session_transfer_destination_failed").with_status(502).with_params(json!({"runtime_code":failure.code,"stage":"destination"}))
 }
@@ -1939,9 +1945,8 @@ impl RuntimeRegistry {
                     return Err(refused("runtime_binding", "a origem mudou"));
                 }
                 let env = self.codex_environment();
-                let mut spec = crate::session_open::record::read(&env.home, &opening.spec.key)
-                    .map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))?
-                    .filter(|s| s.provider == opening.spec.provider && s.name == name)
+                let mut spec = recorded_spec(&env.home, &opening.spec.key, name)?
+                    .filter(|s| s.provider == opening.spec.provider)
                     .unwrap_or_else(|| opening.spec.clone());
                 if spec.read_only {
                     return Err(refused("session_transfer_read_only", "a sessão é somente leitura"));
@@ -2024,9 +2029,8 @@ impl RuntimeRegistry {
         let held = self.queue_held(name);
         match open.provider.as_str() {
             "antigravity" => {
-                let mut spec = crate::session_open::record::read(&env.home,&open.key)
-                    .map_err(|_|refused("session_spec_read","o registro da sessão não foi lido"))?
-                    .filter(|s|s.provider == crate::session_open::AgentProvider::Antigravity && s.name == name)
+                let mut spec = recorded_spec(&env.home, &open.key, name)?
+                    .filter(|s|s.provider == crate::session_open::AgentProvider::Antigravity)
                     .ok_or_else(||refused("runtime_binding","a origem mudou"))?;
                 let (transcript,sid,meta,root) = match open.handle {
                     EntryHandle::OtherTerminal { target,handle } => {
@@ -2141,9 +2145,8 @@ impl RuntimeRegistry {
                         .filter(|s| !s.is_empty())
                         .ok_or_else(|| refused("launch_meta", "a conta Codex não foi identificada"))?,
                 );
-                let mut spec = crate::session_open::record::read(&env.home, &open.key)
-                    .map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))?
-                    .filter(|s| s.provider == crate::session_open::AgentProvider::Codex && s.name == name)
+                let mut spec = recorded_spec(&env.home, &open.key, name)?
+                    .filter(|s| s.provider == crate::session_open::AgentProvider::Codex)
                     .map_or_else(|| codex_spec_from_meta(name, &open.key, &meta), Ok)
                     .map_err(|error| refused("session_spec_read", &format!("o registro da sessão não foi lido: {error}")))?;
                 spec.surface = if headless { Surface::Headless } else { Surface::Terminal };
@@ -2197,9 +2200,8 @@ impl RuntimeRegistry {
                 if sid.is_empty() {
                     return Err(refused("lifecycle_conversation", "a conversa Kimi ainda não foi identificada"));
                 }
-                let mut spec = crate::session_open::record::read(&env.home, &open.key)
-                    .map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))?
-                    .filter(|s| s.provider == crate::session_open::AgentProvider::Kimi && s.name == name)
+                let mut spec = recorded_spec(&env.home, &open.key, name)?
+                    .filter(|s| s.provider == crate::session_open::AgentProvider::Kimi)
                     .unwrap_or_else(|| {
                         let info = crate::transcript::InternalInfo {
                             provider: "kimi".into(),
@@ -2256,9 +2258,8 @@ impl RuntimeRegistry {
                     };
                     if children.values().any(|child| child["state"] == "running") { return Err(busy("erro_sessao_trabalhando")); }
                 }
-                let mut spec = crate::session_open::record::read(&env.home, &open.key)
-                    .map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))?
-                    .filter(|s| s.provider == crate::session_open::AgentProvider::OpenCode && s.name == name)
+                let mut spec = recorded_spec(&env.home, &open.key, name)?
+                    .filter(|s| s.provider == crate::session_open::AgentProvider::OpenCode)
                     .ok_or_else(|| refused("runtime_binding", "a origem mudou"))?;
                 spec.surface = if self.opencode_pane_open(name).await? { Surface::Terminal } else { Surface::Headless };
                 let text = |field: &str| view[field].as_str().filter(|value| !value.is_empty()).map(str::to_owned);
@@ -3509,6 +3510,10 @@ esac
         assert_eq!(current_source(&current, &env), crate::runtime::opencode_launch::mirror_path(home, "ses_a1"));
         assert_eq!(source_life_for_current(&current), format!("k:{key}"));
         assert_eq!(runtime.session_spec_for_transfer("oc").await.unwrap().unwrap().key, key);
+
+        // Registro que ficou com o nome de antes de renomear: a sessão é a mesma, e sai com o nome de agora.
+        crate::session_open::record::write(home, &SessionSpec { name: "antes".into(), ..spec.clone() }).unwrap();
+        assert_eq!(runtime.transfer_current("oc").await.unwrap().spec.name, "oc");
 
         let file = crate::runtime::codex_sidecar::path(&sidecars, "oc");
         runtime.leave_opencode("oc", "ffffffffffffffffffffffffffffffff").await.unwrap();
