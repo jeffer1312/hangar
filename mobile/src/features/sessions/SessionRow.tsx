@@ -142,16 +142,18 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const cwd = cwdParts(s.cwd);
   const loop = loopBadge(s.loop_status, s.loop_iter, s.loop_max);
   const pendingQuestions = s.pending_questions ?? 0;
-  const kept = fallen ? null : readSessionSummary(s, options);
+  const asking = !fallen && waitsForUser(s);
+  // Já escrito no fim da linha, não se repete; no limite ou trabalhando, o fim diz outra coisa.
+  const saidAtEnd = view.state === 'text' && !s.limited && shownState(s) === 'awaiting_input';
+  const waitLabel = asking && !saidAtEnd ? m.home_sessions_awaiting() : null;
+  const summary = fallen ? null : readSessionSummary(s, options, !!waitLabel);
+  // A atividade do turno, colada no rótulo, pareceria o pedido.
+  const kept = waitLabel && summary?.kind === 'working' ? null : summary;
   // A pergunta aberta espera resposta; o aviso que só a lista traz não a cobre. A guardada pode já ter sido respondida.
   const openQuestion = Boolean(s.question?.trim());
   const problemSub = openQuestion && !fallen ? null : problemLabel(fallen ? s.problema : listOnlyProblem(s.problema));
   const sub = problemSub ?? kept?.text ?? null;
   const subKind = problemSub ? 'problem' : kept?.kind ?? null;
-  const asking = !fallen && waitsForUser(s);
-  // Já escrito no fim da linha, não se repete; no limite ou trabalhando, o fim diz outra coisa.
-  const saidAtEnd = view.state === 'text' && !s.limited && shownState(s) === 'awaiting_input';
-  const waitLabel = asking && !saidAtEnd ? m.home_sessions_awaiting() : null;
   const shownName = trim ? trimGroupPrefix(s.name, groupCode) : s.name;
   // O nome forte é o da sessão aberta e o de quem espera você; o da parada recua para um tom mais baixo.
   const strongName = selected || asking;
@@ -356,6 +358,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     onMenu(s);
   } : undefined;
   const askFill = options.row_ask_fill && asking && !selected;
+  // A faixa do grupo, no mesmo lugar, segue contínua.
+  const groupStripe = inGroup && options.group_colors && view.groupLines === 'strip';
   const press = usePressScale(0.97, 180, 180);
   // kimi e antigravity sem id é estado NORMAL pré-1º prompt, e codex sem thread ainda está no startup:
   // a tela da conversa espera o vínculo sem herdar transcript de outra sessão
@@ -388,7 +392,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     >
       <AskFill on={askFill} />
       {fora ? <View style={[styles.faixa, { backgroundColor: theme.tokens.accent.base }]} />
-        : askFill ? <View style={[styles.faixa, styles.faixaAsk, { backgroundColor: theme.tokens.status.waiting }]} /> : null}
+        : askFill && !groupStripe ? <View testID="ask-strip" style={[styles.faixa, styles.faixaAsk, { backgroundColor: theme.tokens.status.waiting }]} /> : null}
       {view.mark === 'none' ? null : <View style={[styles.lead, view.mark === 'small' && styles.leadSmall]}>
         <SessionAvatar session={stateApart ? quiet : avatarSession} size={view.mark === 'small' ? 24 : 36} ctxPct={view.ring ? ctxPct : null} />
       </View>}

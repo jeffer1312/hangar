@@ -1,5 +1,5 @@
 import {
-  activeChildrenByParent, freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey, shownState, waitsForUser,
+  activeChildrenByParent, freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey, shownState,
   type AggSession, type KeptRowSummary, type RowSummary, type RowSummaryOptions,
 } from '@hangar/core';
 import { useCoordinationBeta } from '../../stores/coordinationBeta';
@@ -41,14 +41,14 @@ export function setKeptSummaryCurrentTool(enabled: boolean): void {
 }
 
 /**
- * Leitura pura da segunda linha da sessão para uso no render (nunca muta o cache).
+ * Leitura pura da segunda linha da sessão para uso no render (nunca muta o cache). `freshOnly`: ao lado de "Esperando
+ * você", a guardada (uma pergunta já respondida) passaria pelo pedido de agora.
  */
-export function readSessionSummary(session: AggSession, options: { current_tool: boolean }): RowSummary | null {
+export function readSessionSummary(session: AggSession, options: { current_tool: boolean }, freshOnly = false): RowSummary | null {
   if (session.state === 'dead' || isFallenSession(session)) return null;
   const summaryOpts = summaryOptions(session, options);
   const fresh = freshRowSummary(session, summaryOpts);
-  // Ao lado de "Esperando você", a guardada (atividade ou pergunta já respondida) passaria pelo pedido de agora.
-  if (waitingNow(session, summaryOpts) || waitsForUser(session)) return fresh;
+  if (freshOnly || waitingNow(session, summaryOpts)) return fresh;
   return readRowSummary(kept, rowSummaryKey(session), session.jsonl, fresh, clearSignal(session));
 }
 

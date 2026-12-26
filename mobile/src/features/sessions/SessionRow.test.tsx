@@ -994,9 +994,10 @@ describe('melhorias opcionais da linha', () => {
 
   it('pergunta aberta no meio do turno também ganha o texto e o fundo', async () => {
     only('row_ask_fill');
-    const { container, root } = await render({ ...base, name: 'api', state: 'working', pending_questions: 1 });
+    const { container, root } = await render({ ...base, name: 'api', state: 'working', pending_questions: 1, label: 'conferindo o servidor' });
     try {
       expect(texts(container)).toContain(msg.home_sessions_awaiting());
+      expect(container.textContent).not.toContain('conferindo o servidor');
       expect(container.querySelector('[data-testid="ask-fill"]')).not.toBeNull();
     } finally { act(() => root.unmount()); }
   });
