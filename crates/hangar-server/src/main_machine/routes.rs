@@ -179,8 +179,12 @@ async fn commanding(st: &Arc<AppState>, machine: &str) -> Result<Choice, Respons
         }
         Some(standing) if standing.role == Role::Main => Ok(standing.choice),
         other => {
-            let choice = other.as_ref().map(|standing| &standing.choice);
-            Err(failure(StatusCode::CONFLICT, NOT_MAIN, "esta máquina não é a principal", choice))
+            // O nome daqui diz a quem pediu se o endereço da principal levou à máquina errada.
+            let mut params = json!({"machine": st.current_server_id()});
+            if let Some(standing) = other {
+                params["choice"] = json!(standing.choice);
+            }
+            Err(json_response(StatusCode::CONFLICT, detail_body(NOT_MAIN, "esta máquina não é a principal", params)))
         }
     }
 }
@@ -196,9 +200,9 @@ async fn entries(st: &Arc<AppState>, query: Option<&str>) -> Result<Response, Re
     } else {
         json!({
             "store_id": published.store_id,
-            "counter": published.counter,
+            "trail": published.trail,
             "revision": published.revision,
-            "version": snapshot::version(),
+            "version": st.main_machine.version,
             "snapshot": published.snapshot,
             "released": published.released,
             "choice": choice,
@@ -234,7 +238,7 @@ async fn deposit(st: &Arc<AppState>, request: Request) -> Result<Response, Respo
         return Err(failure(StatusCode::UNPROCESSABLE_ENTITY, "main_machine_not_automatic", message, Some(&choice)));
     }
     let mut outcomes = std::collections::BTreeMap::new();
-    if snapshot::older(&version, snapshot::version()) {
+    if snapshot::older(&version, &st.main_machine.version) {
         for entry in FRAGILE.into_iter().filter(|entry| expected.contains_key(*entry)).collect::<Vec<_>>() {
             expected.remove(entry);
             outcomes.insert(entry.to_owned(), Outcome::refused(OLDER));

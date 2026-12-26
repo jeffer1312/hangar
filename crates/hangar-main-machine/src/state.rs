@@ -9,6 +9,9 @@ pub type Entry = String;
 /// Os hashes daqui e da principal; `None` é o lado que não tem a entrada.
 pub type Pair = (Option<String>, Option<String>);
 
+/// Quantos passos da principal a trilha alcança. Quem ficou mais tempo que isso sem falar com ela confere as diferenças.
+const TRAIL: usize = 1000;
+
 /// Os dois lados quando ficaram acertados. São dois porque o destino pode gravar diferente do que recebeu.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agreed {
@@ -34,7 +37,8 @@ pub struct Conflict {
 pub struct State {
     pub main: String,
     pub main_store: String,
-    pub main_counter: u64,
+    /// A última marca da trilha da principal que esta máquina viu.
+    pub main_mark: String,
     /// A principal voltou no tempo (backup antigo) e estas ficaram diferentes: só mudam com a escolha da pessoa.
     pub rewound: BTreeSet<Entry>,
     /// Itens cuja primeira comparação com esta principal já terminou.
@@ -52,6 +56,8 @@ pub struct State {
     /// Daqui para baixo, só de quem é a principal.
     pub store_id: String,
     pub counter: u64,
+    /// Uma marca aleatória por passo do `counter`. A volta de um backup repete os números, mas não as marcas.
+    pub trail: Vec<String>,
     /// O resumo do que o `counter` de agora conta.
     pub counted: String,
     pub released: BTreeMap<Entry, Release>,
@@ -72,25 +78,45 @@ impl State {
         self.rewound.remove(entry);
     }
 
+    /// Esquece o acerto com a principal: se um dia voltar a segui-la, é uma primeira vez.
+    pub fn leave_main(&mut self) {
+        self.main.clear();
+        self.main_store.clear();
+        self.main_mark.clear();
+        self.first_done.clear();
+        self.base.clear();
+        self.held.clear();
+        self.rewound.clear();
+        self.applied.clear();
+        self.synced_at = 0;
+    }
+
+    pub(crate) fn step(&mut self) {
+        self.counter += 1;
+        self.trail.push(hangar_core::ids::random_hex(4));
+        let old = self.trail.len().saturating_sub(TRAIL);
+        self.trail.drain(..old);
+    }
+
     /// Esta máquina virou a principal. `fresh_id` só entra se ela nunca foi.
     pub fn become_main(&mut self, fresh_id: impl FnOnce() -> String) {
         if self.store_id.is_empty() {
             self.store_id = fresh_id();
         }
         self.released.clear();
-        self.counter += 1;
+        self.step();
     }
 
     /// `view` resume o que esta máquina oferece agora: o `counter` só anda quando ele muda, também depois de reiniciar.
     pub fn count(&mut self, view: &str) {
         if self.counted != view {
             self.counted = view.to_owned();
-            self.counter += 1;
+            self.step();
         }
     }
 
     pub fn release(&mut self, entry: &str, hash: Option<String>) -> u64 {
-        self.counter += 1;
+        self.step();
         self.released.insert(entry.to_owned(), Release { hash, number: self.counter });
         self.counter
     }
@@ -131,6 +157,21 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let count = |view: &str| update_state(home.path(), |state| (state.count(view), state.counter).1).unwrap();
         assert_eq!(["um", "um", "dois", "dois", "um"].map(count), [1, 1, 2, 2, 3], "relido do disco a cada vez");
+    }
+
+    #[test]
+    fn the_trail_keeps_only_the_last_steps_and_never_repeats_a_mark() {
+        let mut state = State::default();
+        for _ in 0..TRAIL + 5 {
+            state.step();
+        }
+        let marks: BTreeSet<&String> = state.trail.iter().collect();
+        assert_eq!((state.trail.len(), state.counter), (TRAIL, TRAIL as u64 + 5));
+        // Quatro bytes por marca: uma repetição em mil é possível e inofensiva, muitas seriam uma fonte quebrada.
+        assert!(marks.len() > TRAIL - 3);
+        let last = state.trail.last().cloned();
+        state.release("engines/x", None);
+        assert_ne!(state.trail.last().cloned(), last, "a liberação também é um passo");
     }
 
     #[test]

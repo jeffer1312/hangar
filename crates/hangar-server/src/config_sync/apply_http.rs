@@ -85,9 +85,9 @@ async fn handle_inner(state: Arc<AppState>, peer: SocketAddr, request: Request) 
         Ok(chosen) => chosen,
         Err(error) => return http::failure(StatusCode::BAD_REQUEST, error),
     };
-    let guard = match APPLYING.try_lock() {
-        Ok(guard) => guard,
-        Err(_) => return http::failure(StatusCode::CONFLICT, busy()),
+    // A sincronização com a principal pode estar gravando: ninguém pediu essa aplicação, e ela acaba logo.
+    let Ok(guard) = tokio::time::timeout(PATIENCE, APPLYING.lock()).await else {
+        return http::failure(StatusCode::CONFLICT, busy());
     };
     if let Some(response) =
         crate::http_body_limit::precheck_with_limit(request.headers(), super::bundle::MAX_BUNDLE)

@@ -13,7 +13,27 @@ fn state(home: &std::path::Path) -> Arc<AppState> {
     Arc::new(state)
 }
 
-#[tokio::test]
+/// Com o relógio parado, o prazo só vence quando não resta nada a fazer: quem espera a vez já está na fila.
+#[tokio::test(start_paused = true)]
+async fn a_manual_copy_waits_for_the_automatic_one_to_finish() {
+    let _test = TESTS.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let mut bundle = Bundle::default();
+    bundle.items.insert("engines".into(), json!({"engines": {"example": {"model": "m"}}}));
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/config-sync/apply?items=engines")
+        .header("authorization", "Bearer fixture-owner")
+        .body(Body::from(bundle.pack().unwrap()))
+        .unwrap();
+    let automatic = APPLYING.lock().await;
+    let mut copy = std::pin::pin!(handle(State(state(home.path())), ConnectInfo("127.0.0.1:0".parse().unwrap()), request));
+    assert!(tokio::time::timeout(PATIENCE / 2, &mut copy).await.is_err(), "a cópia não pode falhar por causa da automática");
+    drop(automatic);
+    assert_eq!(copy.await.status(), StatusCode::OK);
+}
+
+#[tokio::test(start_paused = true)]
 async fn apply_reserves_while_reading_and_caps_streamed_bodies() {
     let _test = TESTS.lock().await;
     let home = tempfile::tempdir().unwrap();

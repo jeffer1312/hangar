@@ -100,24 +100,31 @@ fn tree(dir: &Path, paths: &mut Vec<PathBuf>, visited: &mut HashSet<PathBuf>) {
     }
 }
 
+/// A assinatura da última leitura e, quando ela se guarda, o que foi lido.
+type Part = (Option<Signature>, Option<Snapshot>);
+
 #[derive(Default)]
-pub(super) struct Cache(BTreeMap<&'static str, (Signature, Snapshot)>);
+pub(super) struct Cache {
+    parts: BTreeMap<&'static str, Part>,
+    /// Sobe quando qualquer arquivo de um item muda, também no que o retrato não mostra (o transcritor daqui).
+    changes: u64,
+}
 
 impl Cache {
     fn item(&mut self, ctx: &Context, item: &'static str, now: SystemTime) -> Snapshot {
         // Antes de ler: o que mudar durante a leitura aparece na próxima.
         let signature = Signature::of(ctx, item);
-        if let Some(signature) = &signature
-            && let Some((seen, part)) = self.0.get(item)
-            && seen == signature
-        {
-            return part.clone();
+        match self.parts.get(item) {
+            Some((seen, part)) if *seen == signature => {
+                if let Some(part) = part {
+                    return part.clone();
+                }
+            }
+            _ => self.changes += 1,
         }
         let part = entries::snapshot(ctx, &[item]);
-        match signature.filter(|signature| part.unread.is_empty() && signature.settled(now)) {
-            Some(signature) => self.0.insert(item, (signature, part.clone())),
-            None => self.0.remove(item),
-        };
+        let keep = part.unread.is_empty() && signature.as_ref().is_some_and(|signature| signature.settled(now));
+        self.parts.insert(item, (signature, keep.then(|| part.clone())));
         part
     }
 
@@ -137,13 +144,20 @@ impl Cache {
 
 /// O que esta máquina tem agora nos itens que vão sozinhos. Lê disco: fora da thread assíncrona.
 pub(super) fn read(st: &Arc<AppState>) -> Snapshot {
-    let ctx = full_context(st);
-    let items = ITEMS.into_iter().filter(|item| is_automatic(item));
-    super::lock(&st.main_machine.cache).read(&ctx, items, SystemTime::now())
+    read_counted(st).0
 }
 
-pub(super) fn version() -> &'static str {
-    crate::update::running_package().map_or(env!("CARGO_PKG_VERSION"), |package| package.version.as_str())
+/// O retrato e quantas vezes um arquivo dele já mudou desde a subida.
+pub(super) fn read_counted(st: &Arc<AppState>) -> (Snapshot, u64) {
+    let ctx = full_context(st);
+    let items = ITEMS.into_iter().filter(|item| is_automatic(item));
+    let mut cache = super::lock(&st.main_machine.cache);
+    let snapshot = cache.read(&ctx, items, SystemTime::now());
+    (snapshot, cache.changes)
+}
+
+pub(super) fn running_version() -> String {
+    crate::update::running_package().map_or(env!("CARGO_PKG_VERSION"), |package| package.version.as_str()).to_owned()
 }
 
 /// Só entre versões de pacote: a do checkout não diz se é mais nova ou mais velha.
@@ -185,9 +199,13 @@ mod tests {
         // Com a mesma data e o mesmo tamanho, o valor de antes só pode ter vindo da leitura guardada.
         write(&ctx.engines, r#"{"x": {"model": "b"}}"#, at(1_000));
         write(&rule, "2", at(1_500));
+        let changes = cache.changes;
         let second = cache.read(&ctx, items, at(2_000));
         assert_eq!(second.sides["engines/x"], first.sides["engines/x"]);
         assert_ne!(second.sides["claude_instructions/rules/deep"], first.sides["claude_instructions/rules/deep"]);
+        assert_eq!(cache.changes, changes + 1);
+        cache.read(&ctx, items, at(2_000));
+        assert_eq!(cache.changes, changes + 1);
     }
 
     #[test]
@@ -197,13 +215,13 @@ mod tests {
         let mut cache = Cache::default();
         write(&ctx.engines, "{}", at(1_999));
         cache.read(&ctx, ["engines"], at(2_000));
-        assert!(cache.0.is_empty(), "outra gravação no mesmo instante passaria despercebida");
+        assert!(cache.parts["engines"].1.is_none(), "outra gravação no mesmo instante passaria despercebida");
         write(&ctx.engines, "{quebrado", at(1_000));
         assert!(cache.read(&ctx, ["engines"], at(2_000)).unread.contains_key("engines"));
-        assert!(cache.0.is_empty());
+        assert!(cache.parts["engines"].1.is_none());
         write(&ctx.engines, "{}", at(1_000));
         cache.read(&ctx, ["engines"], at(2_000));
-        assert!(cache.0.contains_key("engines"));
+        assert!(cache.parts["engines"].1.is_some());
     }
 
     #[test]

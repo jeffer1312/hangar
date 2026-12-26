@@ -49,6 +49,8 @@ const OUTDATED: &str = "main_machine_outdated";
 const TOKEN_REFUSED: &str = "main_machine_token_refused";
 const OFFLINE: &str = "main_machine_main_offline";
 const UNREACHABLE: &str = "main_machine_main_unreachable";
+/// No endereço da principal atende uma máquina com outro nome: o escolhido não é mais de ninguém.
+pub(super) const UNKNOWN: &str = "main_machine_main_unknown";
 const FAILED: &str = "main_machine_failed";
 const MISSING: &str = "config_sync_entry_missing";
 
@@ -61,7 +63,8 @@ const PASSING: [&str; 4] = [MISSING, "config_sync_item_failed", "config_sync_ite
 #[derive(Deserialize)]
 struct Remote {
     store_id: String,
-    counter: u64,
+    /// As marcas dos passos dela, da mais velha à de agora.
+    trail: Vec<String>,
     revision: String,
     version: String,
     snapshot: Snapshot,
@@ -76,8 +79,10 @@ pub(super) struct Memory {
     remote: Option<Arc<Remote>>,
     /// O que as outras já foram avisadas de que mudou aqui.
     announced: String,
-    /// Recusa que só passa quando um dos lados mudar.
-    refused: BTreeMap<Entry, (Pair, String)>,
+    /// Recusa que só passa quando um dos lados mudar, mesmo em outra entrada ou no que só a máquina vê.
+    refused: BTreeMap<Entry, String>,
+    /// A revisão da principal e as mudanças daqui com que `refused` foi anotado.
+    refused_at: (String, u64),
     /// O que já foi ao log: cada causa aparece uma vez.
     reported: BTreeSet<String>,
 }
@@ -264,6 +269,10 @@ fn hash_of(sides: &Sides, entry: &str) -> Option<String> {
     }
 }
 
+fn another_machine(error: &PeerError, main: &str) -> bool {
+    matches!(error, PeerError::Refused { detail, .. } if detail["params"]["machine"].as_str().is_some_and(|machine| machine != main))
+}
+
 /// O que a principal tem agora; sem novidade lá, o da rodada anterior.
 async fn fetch(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory, reached: bool) -> Result<Arc<Remote>, &'static str> {
     let main = &standing.choice.main;
@@ -273,6 +282,9 @@ async fn fetch(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory, rea
     if let Err(error) = &reply {
         heard(st, error).await;
         if refusal(error, reached) == NOT_MAIN && still(st, standing).await {
+            if another_machine(error, main) {
+                return Err(UNKNOWN);
+            }
             // Ela estava desligada quando foi escolhida.
             tell(st, vec![main.clone()], Method::PUT, PATH, Some(announceable(&standing.choice))).await;
             reply = st.peers.call(main, Method::GET, &path, None).await;
@@ -373,7 +385,7 @@ async fn deliver(st: &Arc<AppState>, standing: &Standing, lot: &[Entry], there: 
     let packed = blocking(st, move |st| {
         Ok(entries::pack(&full_context(st), &picked).and_then(|bundle| bundle.pack()).map(|raw| {
             let bundle = STANDARD.encode(raw);
-            json!({"machine": machine, "version": snapshot::version(), "expected": expected, "bundle": bundle}).to_string().into_bytes()
+            json!({"machine": machine, "version": st.main_machine.version, "expected": expected, "bundle": bundle}).to_string().into_bytes()
         }))
     });
     let packed = packed.await.map_err(|error| Stop::Round(local(error)))?.map_err(|error| Stop::Lot(error.code.to_owned()))?;
@@ -406,8 +418,13 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
     if !still(st, standing).await {
         return Ok(true);
     }
-    let mut here = blocking(st, |st| Ok(snapshot::read(st))).await.map_err(local)?;
-    if state.main != *main || state.main_store != remote.store_id || !state.first_done.contains("api_keys") {
+    let (mut here, changes) = blocking(st, |st| Ok(snapshot::read_counted(st))).await.map_err(local)?;
+    let at = (remote.revision.clone(), changes);
+    if memory.refused_at != at {
+        memory.refused.clear();
+        memory.refused_at = at;
+    }
+    if state.main_store != remote.store_id || !state.first_done.contains("api_keys") {
         here = adopt(st, main, here, &remote).await?;
     }
     let (compared, plan, mut failures) = {
@@ -416,10 +433,7 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
             let compared = entries::compare(&here, &remote.snapshot, &remote.released);
             let view = MainView { sides: &compared.main, released: &compared.released };
             let plan = update_state(&st.accounts.env.home, |state| {
-                if state.main != main {
-                    state.synced_at = 0;
-                }
-                follow(state, &main, &remote.store_id, remote.counter, &view);
+                follow(state, &main, &remote.store_id, &remote.trail, &view);
                 let plan = decide(&compared.here, &view, state);
                 plan.record(state);
                 plan
@@ -430,14 +444,13 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
         });
         decided.await.map_err(local)?
     };
-    let pair = |entry: &Entry| -> Pair { (hash_of(&compared.here, entry), hash_of(&compared.main, entry)) };
-    let older = snapshot::older(snapshot::version(), &remote.version);
+    let older = snapshot::older(&st.main_machine.version, &remote.version);
     let mut allowed = |entries: &mut dyn Iterator<Item = &Entry>, sending: bool| -> Vec<Entry> {
         let mut allowed = Vec::new();
         for entry in entries {
             if sending && older && FRAGILE.contains(&entry.as_str()) {
                 failures.insert(entry.clone(), OLDER.to_owned());
-            } else if let Some((_, code)) = memory.refused.get(entry).filter(|(refused, _)| *refused == pair(entry)) {
+            } else if let Some(code) = memory.refused.get(entry) {
                 failures.insert(entry.clone(), code.clone());
             } else {
                 allowed.push(entry.clone());
@@ -484,7 +497,7 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
                 Some(Outcome::Stale) => stale.push(entry),
                 Some(Outcome::Refused { code }) => {
                     if !PASSING.contains(&code.as_str()) {
-                        memory.refused.insert(entry.clone(), (pair(&entry), code.clone()));
+                        memory.refused.insert(entry.clone(), code.clone());
                     }
                     failures.insert(entry, code);
                 }
@@ -521,7 +534,6 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
         });
         remembered.await.map_err(local)?;
     }
-    memory.refused.retain(|entry, _| failures.contains_key(entry));
     report(memory, &failures);
     live.steps = steps(&[], &stale, &failures);
     live.failures = failures;

@@ -1,11 +1,11 @@
 //! Duas e três máquinas de verdade, cada uma com a própria pasta pessoal e a própria porta: o que se muda numa vale nas outras.
-use std::{net::SocketAddr, path::{Path, PathBuf}, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, net::SocketAddr, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
 
 use base64::Engine as _;
 use hangar_server::{
     accounts::{AccountService, environment::AccountEnvironment},
     groups::peers::{PeerBook, PeerClient},
-    main_machine::cycle::{relay, spawn, sync},
+    main_machine::{MainMachine, cycle::{relay, spawn, sync}},
     routes::AppState,
 };
 use reqwest::Method;
@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 const RULE: &str = "claude_instructions/rules/a.md";
-const LIMIT: Duration = Duration::from_secs(60);
+/// Bem menos que a volta do ciclo (60 s): o que chega antes dela chegou pelo aviso.
+const LIMIT: Duration = Duration::from_secs(20);
 
 struct Running(JoinHandle<()>);
 
@@ -32,6 +33,10 @@ struct Machine {
 
 impl Machine {
     async fn new(id: &str) -> Self {
+        Self::with(id, MainMachine::default()).await
+    }
+
+    async fn with(id: &str, main_machine: MainMachine) -> Self {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join(".hangar/config");
         std::fs::create_dir_all(&config).unwrap();
@@ -46,6 +51,7 @@ impl Machine {
         st.origins_home = home.path().to_path_buf();
         st.peers = Arc::new(PeerClient::new(PeerBook::new(Some(config.join("peers.json")))));
         st.set_server_id(id.into());
+        st.main_machine = Arc::new(main_machine);
         let st = Arc::new(st);
         let router = hangar_server::routes::router(st.clone());
         let server = tokio::spawn(async move {
@@ -151,6 +157,38 @@ async fn pair() -> (Machine, Machine) {
     (a, b)
 }
 
+/// As diferenças do estado, como entrada e tipo.
+fn kinds(view: &Value) -> Vec<(&str, &str)> {
+    let rows = view["differences"].as_array().unwrap();
+    rows.iter().map(|row| (row["entry"].as_str().unwrap(), row["kind"].as_str().unwrap())).collect()
+}
+
+/// O caminho até `to` por um intermediário, que chama `before` com a rota de cada pedido antes de repassá-lo.
+async fn through(to: SocketAddr, before: impl Fn(&str) + Clone + Send + Sync + 'static) -> (SocketAddr, Running) {
+    let forward = move |request: axum::extract::Request| {
+        let before = before.clone();
+        async move {
+            let (parts, body) = request.into_parts();
+            before(parts.uri.path());
+            let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+            let sent = reqwest::Client::new()
+                .request(parts.method, format!("http://{to}{}", parts.uri))
+                .header("authorization", parts.headers["authorization"].clone())
+                .header("content-type", "application/json")
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            let status = sent.status();
+            (status, [("content-type", "application/json")], sent.bytes().await.unwrap())
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = axum::Router::new().fallback(forward);
+    (address, Running(tokio::spawn(async move { axum::serve(listener, router).await.unwrap() })))
+}
+
 fn found(dir: &Path, text: &str) -> bool {
     std::fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| {
         let path = entry.path();
@@ -231,7 +269,7 @@ async fn a_main_machine_reinstalled_with_the_same_name_erases_nothing() {
     std::fs::remove_file(a.path(".claude/rules/a.md")).unwrap();
     b.round().await;
     assert_eq!((a.text(), b.text().as_deref()), (None, Some("1")));
-    assert_eq!(b.view().await["differences"], json!([{"entry": RULE, "kind": "only_here"}]));
+    assert_eq!(kinds(&b.view().await), [(RULE, "only_here")]);
 }
 
 #[tokio::test]
@@ -307,9 +345,155 @@ async fn an_old_backup_restored_on_the_main_machine_does_not_revert_the_others()
     assert_eq!(b.text().as_deref(), Some("2"));
     std::fs::write(&file, state).unwrap();
     a.edit("1");
+    // Antes de a outra perguntar, a principal já andou mais passos do que tinha dado até o backup.
+    for seconds in 40..44 {
+        a.prefer(json!({"finish_min_seconds": seconds}));
+        a.round().await;
+    }
     b.round().await;
     assert_eq!((a.text().as_deref(), b.text().as_deref()), (Some("1"), Some("2")));
-    assert_eq!(b.view().await["differences"], json!([{"entry": RULE, "kind": "changed"}]));
+    assert!(kinds(&b.view().await).contains(&(RULE, "changed")));
+}
+
+#[tokio::test]
+async fn a_machine_that_was_apart_receives_again_without_overwriting_the_others() {
+    let (a, b) = pair().await;
+    a.edit("da principal");
+    a.prefer(json!({"finish_min_seconds": 42}));
+    b.round().await;
+    a.choose("a", &["b"]).await;
+    b.edit("só da separada");
+    b.prefer(json!({"finish_min_seconds": 50}));
+    std::fs::write(b.path(".claude/rules/b.md"), "só da separada também").unwrap();
+    b.round().await;
+    a.choose("a", &[]).await;
+    b.round().await;
+    assert_eq!((a.text().as_deref(), b.text().as_deref()), (Some("da principal"), Some("da principal")));
+    assert_eq!((&a.preferences()["finish_min_seconds"], &b.preferences()["finish_min_seconds"]), (&json!(42), &json!(42)));
+    let view = b.view().await;
+    assert_eq!(kinds(&view), [("claude_instructions/rules/b.md", "only_here")]);
+    assert!(found(Path::new(view["conflicts"][0]["backup"].as_str().unwrap()), "só da separada"), "{view}");
+}
+
+#[tokio::test]
+async fn a_chosen_name_nobody_answers_by_counts_as_no_choice() {
+    let (a, b) = pair().await;
+    a.edit("1");
+    b.round().await;
+    // Trocado por fora do Hangar: a escolha continua com o nome velho, e o endereço continua o mesmo.
+    a.st.set_server_id("outro".into());
+    assert!(!sync(&b.st).await, "não adianta repetir antes da volta");
+    let view = b.view().await;
+    assert_eq!((&view["error"], &view["main_known"]), (&json!("main_machine_main_unknown"), &json!(false)));
+    a.st.set_server_id("a".into());
+    b.round().await;
+    let view = b.view().await;
+    assert_eq!((&view["error"], &view["main_known"]), (&Value::Null, &json!(true)));
+}
+
+#[tokio::test]
+async fn renaming_the_main_machine_keeps_what_was_still_to_send() {
+    let (a, b) = pair().await;
+    a.edit("1");
+    b.round().await;
+    std::fs::write(b.path(".claude/rules/b.md"), "nova").unwrap();
+    a.knows(&[]);
+    assert_eq!(a.ask(Method::PUT, "/api/peers/identificador", Some(json!({"identificador": "nova"}))).await.0, 200);
+    a.knows(&[("b", b.address)]);
+    relay(&a.st).await;
+    b.knows(&[("nova", a.address)]);
+    b.round().await;
+    assert_eq!(std::fs::read_to_string(a.path(".claude/rules/b.md")).unwrap(), "nova");
+    assert!(kinds(&b.view().await).is_empty());
+}
+
+#[tokio::test]
+async fn a_refusal_ends_when_the_person_solves_it_here() {
+    let (a, b) = pair().await;
+    let row = |id: &str| json!({"id": id, "kind": "openai", "name": "", "base_url": format!("https://{id}.example/v1"), "api_key": "", "model": ""});
+    let whisper = json!({"id": "w", "kind": "whisper_cpp", "executable_path": "/w", "model_path": "/m"});
+    a.prefer(json!({"transcription_providers": (0..10).map(|n| row(&format!("t{n}"))).collect::<Vec<_>>()}));
+    b.prefer(json!({"transcription_providers": [whisper, row("meu")]}));
+    // Na segunda rodada nada mudou de nenhum lado: a recusa já está guardada.
+    b.round().await;
+    b.round().await;
+    let refused = json!([{"entry": "hangar_prefs/service:transcription", "code": "config_sync_pref_rejected"}]);
+    assert_eq!(b.view().await["failures"], refused, "dez da principal e o daqui passam do limite");
+    b.prefer(json!({"transcription_providers": [row("meu")]}));
+    b.round().await;
+    assert_eq!(b.view().await["failures"], json!([]));
+    assert_eq!(b.preferences()["transcription_providers"], a.preferences()["transcription_providers"]);
+}
+
+/// O cadastro de chaves gravado: os ids e os vínculos.
+fn registry(machine: &Machine) -> (BTreeSet<String>, Value) {
+    let saved: Value = serde_json::from_slice(&std::fs::read(machine.path(".hangar/api-keys.json")).unwrap()).unwrap();
+    let ids = saved["keys"].as_array().unwrap().iter().map(|key| key["id"].as_str().unwrap().to_owned()).collect();
+    (ids, saved["bindings"].clone())
+}
+
+#[tokio::test]
+async fn a_key_arrives_with_its_service_and_a_key_both_had_ends_with_one_id() {
+    let service = |secret: &str| json!({"llm_base_url": "https://api.groq.com/openai/v1", "llm_api_key": secret, "llm_model": "um"});
+    for both in [false, true] {
+        let (a, b) = pair().await;
+        a.prefer(service("gsk_primeira"));
+        if both {
+            b.prefer(service("gsk_primeira"));
+            // As duas migram antes de se falarem: cada uma dá à chave um id próprio.
+            for machine in [&a, &b] {
+                assert_eq!(machine.ask(Method::GET, "/api/api-keys", None).await.0, 200);
+            }
+            assert_ne!(registry(&a).0, registry(&b).0);
+        }
+        b.round().await;
+        assert_eq!(registry(&a), registry(&b), "nas duas antes: {both}");
+        assert_eq!((registry(&b).0.len(), &b.preferences()["llm_api_key"]), (1, &json!("gsk_primeira")));
+        let view = b.view().await;
+        assert_eq!((&view["failures"], &view["conflicts"]), (&json!([]), &json!([])));
+    }
+}
+
+#[tokio::test]
+async fn an_older_version_does_not_send_what_it_would_cut() {
+    use hangar_placement::{PlacementConfig, UiMode, store};
+    let a = Machine::with("a", MainMachine::with_version("0.5.1.101")).await;
+    let b = Machine::with("b", MainMachine::with_version("0.5.1.100")).await;
+    a.knows(&[("b", b.address)]);
+    b.knows(&[("a", a.address)]);
+    a.choose("a", &[]).await;
+    b.round().await;
+    store::save(b.home.path(), &PlacementConfig { ui_mode: UiMode::Ask, ..Default::default() }).unwrap();
+    b.edit("isto vai");
+    b.round().await;
+    assert_eq!(b.view().await["failures"], json!([{"entry": "hangar_prefs/placement", "code": "main_machine_older_version"}]));
+    assert!(!store::path(a.home.path()).exists());
+    assert_eq!(a.text().as_deref(), Some("isto vai"));
+}
+
+#[tokio::test]
+async fn an_edit_in_the_middle_of_a_round_is_not_lost() {
+    // Trazendo, a edição é daqui; mandando, é da principal.
+    for (route, taking) in [("/api/config-sync/bundle", true), ("/api/main-machine/deposit", false)] {
+        let (a, b) = pair().await;
+        a.edit("1");
+        b.round().await;
+        let (editing, other) = if taking { (&b, &a) } else { (&a, &b) };
+        other.edit("a mudança que viaja");
+        let (rule, done) = (editing.path(".claude/rules/a.md"), Arc::new(AtomicBool::new(false)));
+        let (address, _between) = through(a.address, move |path| {
+            if path == route && !done.swap(true, Ordering::SeqCst) {
+                std::fs::write(&rule, "escrita no meio").unwrap();
+            }
+        })
+        .await;
+        b.knows(&[("a", address)]);
+        b.round().await;
+        let (wins, loses) = if taking { ("a mudança que viaja", "escrita no meio") } else { ("escrita no meio", "a mudança que viaja") };
+        assert_eq!((a.text().as_deref(), b.text().as_deref()), (Some(wins), Some(wins)), "{route}");
+        let view = b.view().await;
+        assert!(found(Path::new(view["conflicts"][0]["backup"].as_str().unwrap()), loses), "{route}: {view}");
+    }
 }
 
 #[tokio::test]
@@ -399,7 +583,8 @@ async fn the_main_machine_wakes_the_other_when_something_changes() {
     let (a, b) = pair().await;
     let mut changes = b.st.main_machine.changes();
     let _running = [&a, &b].map(|machine| Running(spawn(machine.st.clone())));
-    for text in ["1", "2"] {
+    // A primeira ainda pode chegar pela rodada da partida.
+    for text in ["1", "2", "3"] {
         a.edit(text);
         a.st.main_machine.wake();
         tokio::time::timeout(LIMIT, async {

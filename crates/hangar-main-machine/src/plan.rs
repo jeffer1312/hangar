@@ -89,10 +89,12 @@ fn known(side: Option<&Side>) -> Result<Option<&str>, ()> {
     }
 }
 
-/// Acerta o estado com quem é a principal agora, antes de `plan`.
-pub fn follow(state: &mut State, main: &str, store: &str, counter: u64, view: &MainView) {
+/// Acerta o estado com quem é a principal agora, antes de `plan`. `trail` são as marcas dela, da mais velha à de agora.
+/// Quem diz se é a mesma é o `store`: o nome dela pode mudar.
+pub fn follow(state: &mut State, main: &str, store: &str, trail: &[String], view: &MainView) {
     let existing = || view.released.iter().map(|(entry, release)| (entry.clone(), release.number)).collect();
-    if state.main != main || state.main_store != store {
+    state.main = main.to_owned();
+    if state.main_store != store {
         // Onde a nova principal já tem o valor acertado, a base fica: sem ela, uma edição ainda não enviada perderia.
         state.base.retain(|entry, agreed| {
             let hash = match known(side(view.sides, entry)) {
@@ -109,13 +111,14 @@ pub fn follow(state: &mut State, main: &str, store: &str, counter: u64, view: &M
         state.first_done.clear();
         state.rewound.clear();
         state.applied = existing();
-        state.main = main.to_owned();
+        state.synced_at = 0;
         state.main_store = store.to_owned();
-    } else if counter < state.main_counter {
+    } else if !state.main_mark.is_empty() && !trail.contains(&state.main_mark) {
+        // Voltou de um backup, ou andou mais que a trilha: o que ela tem pode ser velho.
         state.rewound.extend(AUTOMATIC.map(str::to_owned));
         state.applied = existing();
     }
-    state.main_counter = counter;
+    state.main_mark = trail.last().cloned().unwrap_or_default();
     suspect_entries(state, view);
 }
 
@@ -197,6 +200,10 @@ impl Plan {
             return;
         }
         if !automatic {
+            // O destino pode ter gravado a entrada liberada de outro jeito (caminho de programa): não é diferença.
+            if base.is_some_and(|agreed| here == Some(agreed.here.as_str()) && there == Some(agreed.main.as_str())) {
+                return;
+            }
             let kind = match (here, there) {
                 (Some(_), None) => Kind::OnlyHere,
                 (None, _) => Kind::OnlyMain,
@@ -291,12 +298,12 @@ mod tests {
 
         fn set(&mut self, entry: &str, value: &str) {
             self.sides.insert(entry.into(), Side::Present(value.into()));
-            self.state.counter += 1;
+            self.state.step();
         }
 
         fn drop(&mut self, entry: &str) {
             self.sides.remove(entry);
-            self.state.counter += 1;
+            self.state.step();
         }
 
         fn get(&self, entry: &str) -> Option<&str> {
@@ -304,8 +311,13 @@ mod tests {
         }
 
         fn round(&mut self, main: &mut Machine) -> Plan {
+            let name = main.state.store_id.clone();
+            self.round_with(main, &name)
+        }
+
+        fn round_with(&mut self, main: &mut Machine, name: &str) -> Plan {
             let view = MainView { sides: &main.sides, released: &main.state.released };
-            follow(&mut self.state, &main.state.store_id, &main.state.store_id, main.state.counter, &view);
+            follow(&mut self.state, name, &main.state.store_id, &main.state.trail, &view);
             let plan = plan(&self.sides, &view, &self.state);
             plan.record(&mut self.state);
             for (entry, action, number) in &plan.releases {
@@ -456,13 +468,68 @@ mod tests {
         (main.sides, main.state) = (sides, state);
         for _ in 0..2 {
             assert_eq!(kinds(&b.round(&mut main)), [(RULE, Kind::Changed)]);
-            main.state.counter += 5;
+            main.state.step();
         }
         assert_eq!(b.get(RULE), Some("2"));
         main.set(RULE, "2");
         b.round(&mut main);
         main.set(RULE, "3");
         assert_eq!(b.round(&mut main).take, [RULE], "resolvida a diferença, volta a andar sozinho");
+    }
+
+    #[test]
+    fn an_old_backup_is_noticed_even_after_its_counter_catches_up() {
+        let mut main = Machine::main("a", &[(RULE, "1")]);
+        let (sides, state) = (main.sides.clone(), main.state.clone());
+        let mut b = Machine::default();
+        main.set(RULE, "2");
+        b.round(&mut main);
+        let seen = main.state.counter;
+        (main.sides, main.state) = (sides, state);
+        main.set("engines/novo", "1");
+        main.set("engines/outro", "1");
+        assert!(main.state.counter > seen);
+        assert_eq!(kinds(&b.round(&mut main)), [(RULE, Kind::Changed), ("engines/novo", Kind::OnlyMain), ("engines/outro", Kind::OnlyMain)]);
+        assert_eq!(b.get(RULE), Some("2"));
+    }
+
+    #[test]
+    fn a_new_name_for_the_same_main_machine_is_not_a_new_main_machine() {
+        let mut main = Machine::main("a", &[(RULE, "1"), (SKILL, "1")]);
+        let mut b = Machine::default();
+        b.round(&mut main);
+        b.set("engines/meu", "1");
+        main.state.release(SKILL, Some("1".into()));
+        let plan = b.round_with(&mut main, "outro nome");
+        assert_eq!((b.state.main.as_str(), plan.send.as_slice()), ("outro nome", ["engines/meu".to_owned()].as_slice()));
+        assert_eq!(b.get(SKILL), Some("1"), "a liberação ainda não aplicada não se perde");
+    }
+
+    #[test]
+    fn who_returns_after_being_apart_starts_over() {
+        let mut main = Machine::main("a", &[(RULE, "1"), ("engines/x", "1")]);
+        let mut b = Machine::default();
+        b.round(&mut main);
+        b.state.leave_main();
+        b.set(RULE, "só da separada");
+        b.set("engines/meu", "1");
+        b.drop("engines/x");
+        let plan = b.round(&mut main);
+        assert!(plan.send.is_empty(), "nada do tempo separada vai sozinho");
+        assert_eq!((plan.conflicts.as_slice(), plan.take.as_slice()), ([RULE.to_owned()].as_slice(), ["engines/x".to_owned()].as_slice()));
+        assert_eq!(kinds(&plan), [("engines/meu", Kind::OnlyHere)]);
+        assert_eq!(main.get(RULE), Some("1"));
+    }
+
+    #[test]
+    fn a_released_entry_stored_differently_is_not_a_difference() {
+        let mut main = Machine::main("a", &[(SKILL, "1")]);
+        let mut b = Machine::default();
+        b.set(SKILL, "1 daqui");
+        b.state.agree(SKILL, "1 daqui".into(), "1".into());
+        assert!(b.round(&mut main).differences.is_empty());
+        main.set(SKILL, "2");
+        assert_eq!(kinds(&b.round(&mut main)), [(SKILL, Kind::Changed)]);
     }
 
     #[test]

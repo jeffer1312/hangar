@@ -88,6 +88,7 @@ struct Live {
 }
 
 pub struct MainMachine {
+    version: String,
     /// Escolha, papel e identificador mudam e são lidos juntos: uma máquina separada que troca de nome não pode ser vista,
     /// nem por um instante, como uma que segue.
     choosing: Mutex<()>,
@@ -103,6 +104,7 @@ pub struct MainMachine {
 impl Default for MainMachine {
     fn default() -> Self {
         Self {
+            version: snapshot::running_version(),
             choosing: Mutex::default(),
             cache: Mutex::default(),
             live: Mutex::default(),
@@ -115,6 +117,11 @@ impl Default for MainMachine {
 }
 
 impl MainMachine {
+    /// A versão como as outras a veem; fora de um pacote instalado, ela não se compara.
+    pub fn with_version(version: &str) -> Self {
+        Self { version: version.to_owned(), ..Self::default() }
+    }
+
     /// Avisa a cada passo de uma rodada e a cada escolha nova.
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
@@ -176,12 +183,19 @@ fn settle_choice(st: &Arc<AppState>, write: impl FnOnce(&str) -> io::Result<Choi
     if before.as_ref() == Some(&choice) {
         return Ok(choice);
     }
-    let led = before.is_some_and(|before| before.role(&id) == Role::Main);
-    let leads = choice.role(&id) == Role::Main;
-    if leads && !led {
-        update_state(home, |state| state.become_main(|| random_hex(16)))?;
-    } else if led && !leads {
-        update_state(home, |state| state.released.clear())?;
+    let (was, now) = (before.map(|before| before.role(&id)), choice.role(&id));
+    if was != Some(now) {
+        update_state(home, |state| {
+            if now == Role::Main {
+                state.become_main(|| random_hex(16));
+            } else if was == Some(Role::Main) {
+                state.released.clear();
+            }
+            // Na entrada e na saída: uma rodada no meio da troca pode regravar o acerto depois de esquecido.
+            if now == Role::Apart || was == Some(Role::Apart) {
+                state.leave_main();
+            }
+        })?;
     }
     announce_choice(st);
     Ok(choice)
@@ -235,16 +249,17 @@ pub(crate) fn identity_changed(st: &Arc<AppState>, new: String) {
 /// O que a principal oferece agora.
 struct Published {
     store_id: String,
-    counter: u64,
-    /// Igual enquanto nada do que ela oferece muda. Leva o resumo além do número, que um backup antigo repetiria.
+    trail: Vec<String>,
+    /// Igual enquanto nada muda aqui. Leva a marca além do número, que um backup antigo repetiria, e as mudanças que só
+    /// esta máquina vê: elas podem desfazer o motivo de uma recusa.
     revision: String,
     snapshot: Snapshot,
     released: BTreeMap<Entry, Release>,
 }
 
 fn publish(st: &Arc<AppState>) -> io::Result<Published> {
-    let snapshot = snapshot::read(st);
-    let view = sha256_hex(&serde_json::to_vec(&(snapshot::version(), &snapshot))?);
+    let (snapshot, changes) = snapshot::read_counted(st);
+    let view = sha256_hex(&serde_json::to_vec(&(&st.main_machine.version, &snapshot))?);
     update_state(&st.accounts.env.home, |state| {
         if state.store_id.is_empty() {
             state.become_main(|| random_hex(16));
@@ -252,8 +267,8 @@ fn publish(st: &Arc<AppState>) -> io::Result<Published> {
         state.count(&view);
         Published {
             store_id: state.store_id.clone(),
-            counter: state.counter,
-            revision: format!("{}:{}:{}", state.store_id, state.counter, &view[..16]),
+            trail: state.trail.clone(),
+            revision: format!("{}:{}:{}:{changes}", state.store_id, state.counter, state.trail.last().map_or("", String::as_str)),
             snapshot,
             released: state.released.clone(),
         }
@@ -279,7 +294,8 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
     let role = standing.as_ref().map(|standing| standing.role);
     let live = lock(&st.main_machine.live).clone();
     let live = if choice.is_some_and(|choice| choice.main == live.main) && role != Some(Role::Apart) { live } else { Live::default() };
-    let known = choice.is_some_and(|choice| role == Some(Role::Main) || st.peers.base_url(&choice.main).is_some());
+    let known = live.error != Some(cycle::UNKNOWN)
+        && choice.is_some_and(|choice| role == Some(Role::Main) || st.peers.base_url(&choice.main).is_some());
     let synced_at = if role == Some(Role::Follower) && choice.is_some_and(|choice| choice.main == state.main) {
         Some(live.synced_at.max(state.synced_at)).filter(|at| *at > 0)
     } else {

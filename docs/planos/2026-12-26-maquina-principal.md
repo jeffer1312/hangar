@@ -62,10 +62,13 @@ nunca o endereço de uma máquina com a chave de outra.
 **Retida** é a entrada que fica na máquina: serviço em endereço local ou de rede privada (`local_host()`), ou chave gravada que a versão de um dos lados não
 conhece (cada lado declara as que conhece). **Não lida** é arquivo ilegível ou link quebrado. Arquivo que não existe é "não existe".
 
-**De quem é a base.** Da principal atual: ela tem um `store_id` aleatório, criado junto com o estado, e um `counter` que só cresce.
-- Trocou de principal ou de `store_id`: fica a base das entradas em que a nova principal tem o mesmo hash que a base, para não
+**De quem é a base.** Da principal atual: ela tem um `store_id` aleatório, criado junto com o estado, um `counter` que só cresce
+e uma *trilha*: uma marca aleatória por passo do `counter`, as últimas 1000 em ordem. Quem segue guarda a última marca que viu.
+- Trocou só o nome (mesmo `store_id`): nada muda além do nome.
+- Ficou separada: ao sair e ao voltar, o acerto é esquecido, e a volta é uma primeira vez.
+- Trocou de `store_id`: fica a base das entradas em que a nova principal tem o mesmo hash que a base, para não
   perder edição ainda não enviada. O resto recomeça como primeira vez, e as liberações que já existem lá contam como vistas.
-- O `counter` recuou (backup velho restaurado): nada é trazido sozinho. Cada entrada que difere vira diferença, até a pessoa escolher.
+- A última marca vista não está na trilha (backup velho restaurado, mesmo que o `counter` já tenha alcançado o de antes): nada é trazido sozinho. Cada entrada que difere vira diferença, até a pessoa escolher.
 
 **A escolha** é um valor só, com a principal, as máquinas separadas e `(stamp, origin)`. Todas a repassam a todas, como o
 `hide-children` já faz, e toda resposta entre máquinas a leva junto. Quem não é a principal, ou recebe pedido de uma separada, recusa.
