@@ -6,7 +6,7 @@ import {
 import * as m from './paraglide/messages';
 import { configureApi, type ApiEnv } from './apiEnv';
 import {
-  getConfig, getConfigForServer, getAtualizacao, createShare,
+  getConfig, fetchSessionsForServer, getAtualizacao, createShare,
   createPairInvite, acceptPair, listExternalPairs, setPairAccess, leavePair, attachGuest,
 } from './api';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
@@ -169,42 +169,42 @@ describe('trava do servidor de convite em apiFetchRes', () => {
     const onInviteEnded = vi.fn();
     ambiente({ onInviteEnded });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(resposta(410, { detail: { code: 'erro_convite_encerrado', params: {}, msg: 'x' } }));
-    await expect(getConfigForServer(CONVITE)).rejects.toThrow();
+    await expect(fetchSessionsForServer(CONVITE)).rejects.toThrow();
     expect(onInviteEnded).toHaveBeenCalledWith('srv-i');
   });
   it('401 de um servidor de convite também encerra (registro apagado pelo dono)', async () => {
     const onInviteEnded = vi.fn();
     ambiente({ onInviteEnded });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(resposta(401, { detail: 'x' }));
-    await expect(getConfigForServer(CONVITE)).rejects.toThrow();
+    await expect(fetchSessionsForServer(CONVITE)).rejects.toThrow();
     expect(onInviteEnded).toHaveBeenCalledWith('srv-i');
   });
   it('401 de servidor que NÃO é convite não chama onInviteEnded', async () => {
     const onInviteEnded = vi.fn();
     ambiente({ onInviteEnded });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(resposta(401, { detail: 'x' }));
-    await expect(getConfigForServer({ ...CONVITE, invite: false })).rejects.toThrow();
+    await expect(fetchSessionsForServer({ ...CONVITE, invite: false })).rejects.toThrow();
     expect(onInviteEnded).not.toHaveBeenCalled();
   });
   it('503 de um servidor de convite NÃO encerra: é indisponibilidade passageira', async () => {
     const onInviteEnded = vi.fn();
     ambiente({ onInviteEnded });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(resposta(503, { detail: { code: 'erro_sessao_indisponivel', params: {}, msg: 'x' } }));
-    await expect(getConfigForServer(CONVITE)).rejects.toThrow();
+    await expect(fetchSessionsForServer(CONVITE)).rejects.toThrow();
     expect(onInviteEnded).not.toHaveBeenCalled();
   });
   it('502 (Funnel com o servidor Rust reiniciando) também é tentar de novo, nunca fim do convite', async () => {
     const onInviteEnded = vi.fn();
     ambiente({ onInviteEnded });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 502 }));
-    await expect(getConfigForServer(CONVITE)).rejects.toThrow();
+    await expect(fetchSessionsForServer(CONVITE)).rejects.toThrow();
     expect(onInviteEnded).not.toHaveBeenCalled();
   });
   it('conexão recusada num servidor de convite não encerra o convite', async () => {
     const onInviteEnded = vi.fn();
     ambiente({ onInviteEnded });
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
-    await expect(getConfigForServer(CONVITE)).rejects.toThrow();
+    await expect(fetchSessionsForServer(CONVITE)).rejects.toThrow('Failed to fetch');
     expect(onInviteEnded).not.toHaveBeenCalled();
   });
 });

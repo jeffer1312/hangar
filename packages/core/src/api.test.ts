@@ -1115,7 +1115,7 @@ describe('transcribeUploaded', () => {
   it('falha de ?arquivo= leva o status', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({ detail: 'provedor fora' }), { status: 502 }));
-    await expect(transcribeUploadedForServer(server, 'sessao', 'a.webm')).rejects.toMatchObject({ status: 502, message: 'provedor fora' });
+    await expect(transcribeUploadedForServer(server, 'sessao', 'a.webm')).rejects.toMatchObject({ status: 502, message: '502: provedor fora' });
   });
 });
 

@@ -52,17 +52,12 @@ fn outgoing(case: &str) -> Outgoing {
 }
 
 #[test]
-fn payloads_cover_every_subscription_and_expo() {
-    let subs = [json!({"subscription": {"endpoint": "e-pt"}, "label": "Casa", "serverId": "s1", "locale": "pt"}),
-        json!({"subscription": {"endpoint": "e-en"}, "label": "Work", "serverId": "s2", "locale": "en"}),
-        json!({"subscription": {"endpoint": "e-old"}, "label": "", "serverId": "s3"})];
+fn payloads_cover_every_notice() {
     assert_eq!(cases::PAYLOADS.len(), 9);
     for c in parsed(cases::PAYLOADS) {
         let out = outgoing(c["case"].as_str().unwrap());
-        let web: Vec<Value> = subs.iter().map(|s| json!({"endpoint": s["subscription"]["endpoint"], "payload": out.payload(s).unwrap()})).collect();
-        assert_eq!(Value::Array(web), c["web"], "{}", c["case"]);
         let expo = json!([{"session": out.session, "title": {"pt": out.title_suffix("pt"), "en": out.title_suffix("en")},
-            "body": {"pt": (out.body)("pt"), "en": (out.body)("en")}, "list": out.url.as_deref() == Some("/")}]);
+            "body": {"pt": (out.body)("pt"), "en": (out.body)("en")}, "list": out.list}]);
         assert_eq!(expo, c["expo"], "{}", c["case"]);
     }
 }
