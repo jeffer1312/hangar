@@ -146,9 +146,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   // Já escrito no fim da linha, não se repete; no limite ou trabalhando, o fim diz outra coisa.
   const saidAtEnd = view.state === 'text' && !s.limited && shownState(s) === 'awaiting_input';
   const waitLabel = asking && !saidAtEnd ? m.home_sessions_awaiting() : null;
-  const summary = fallen ? null : readSessionSummary(s, options, !!waitLabel);
-  // A atividade do turno, colada no rótulo, pareceria o pedido.
-  const kept = waitLabel && summary?.kind === 'working' ? null : summary;
+  const summary = fallen ? null : readSessionSummary(s, options);
+  // A atividade do turno, junto do estado de espera, pareceria o pedido.
+  const kept = asking && summary?.kind === 'working' ? null : summary;
   // A pergunta aberta espera resposta; o aviso que só a lista traz não a cobre. A guardada pode já ter sido respondida.
   const openQuestion = Boolean(s.question?.trim());
   const problemSub = openQuestion && !fallen ? null : problemLabel(fallen ? s.problema : listOnlyProblem(s.problema));

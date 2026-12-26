@@ -1,5 +1,5 @@
 import {
-  activeChildrenByParent, freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey, shownState,
+  activeChildrenByParent, freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey, shownState, waitsForUser,
   type AggSession, type KeptRowSummary, type RowSummary, type RowSummaryOptions,
 } from '@hangar/core';
 import { useCoordinationBeta } from '../../stores/coordinationBeta';
@@ -41,15 +41,16 @@ export function setKeptSummaryCurrentTool(enabled: boolean): void {
 }
 
 /**
- * Leitura pura da segunda linha da sessão para uso no render (nunca muta o cache). `freshOnly`: ao lado de "Esperando
- * você", a guardada (uma pergunta já respondida) passaria pelo pedido de agora.
+ * Leitura pura da segunda linha da sessão para uso no render (nunca muta o cache). De quem espera a
+ * pessoa, só a última resposta fica guardada: pergunta já respondida ou atividade antiga passaria pelo pedido de agora.
  */
-export function readSessionSummary(session: AggSession, options: { current_tool: boolean }, freshOnly = false): RowSummary | null {
+export function readSessionSummary(session: AggSession, options: { current_tool: boolean }): RowSummary | null {
   if (session.state === 'dead' || isFallenSession(session)) return null;
   const summaryOpts = summaryOptions(session, options);
   const fresh = freshRowSummary(session, summaryOpts);
-  if (freshOnly || waitingNow(session, summaryOpts)) return fresh;
-  return readRowSummary(kept, rowSummaryKey(session), session.jsonl, fresh, clearSignal(session));
+  if (waitingNow(session, summaryOpts)) return fresh;
+  const summary = readRowSummary(kept, rowSummaryKey(session), session.jsonl, fresh, clearSignal(session));
+  return !fresh && summary?.kind !== 'reply' && waitsForUser(session) ? null : summary;
 }
 
 // Só o Antigravity volta a `jsonl: null` com `tracked: false` num `/clear`; nos outros é um vão passageiro.
