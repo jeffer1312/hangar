@@ -5,7 +5,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 let sequence = 0;
 const attachmentDirectory = () => new Directory(Paths.document, 'draft-attachments');
 
-export async function retainDraftAttachment(attachment: DraftAttachment): Promise<DraftAttachment> {
+export async function retainDraftAttachment<T extends DraftAttachment>(attachment: T): Promise<T> {
   const directory = attachmentDirectory();
   directory.create({ idempotent: true, intermediates: true });
   const extension = attachment.name.match(/\.[a-zA-Z0-9]{1,10}$/)?.[0] ?? '';

@@ -18,7 +18,8 @@ import type { HomeScreen } from '../../stores/aparencia';
 import { AttachSheet } from '../../ui/AttachSheet';
 import { usePressScale } from '../../ui/pressScale';
 import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill';
-import { withoutUpload } from '../../stores/drafts';
+import { joinDrafts, withoutUpload } from '../../stores/drafts';
+import { clearShared, NEW_CONVERSATION, useSharedIntake } from '../../stores/sharedIntake';
 import { isDemoServer } from '../../net/demo';
 import {
   AttachmentStrip, createAttachmentSlot, dropCopy, updateSlot, useComposerAttachments, type AttachmentSlot,
@@ -148,6 +149,8 @@ export function NewConversation({
   const [restored, setRestored] = useState(false);
   const mounted = useRef(true);
   const submitting = useRef(false);
+  const [sending, setSending] = useState(false);
+  const markSubmitting = (on: boolean) => { submitting.current = on; if (mounted.current) setSending(on); };
 
   // Abertura coreografada: roda ao montar e quando o app volta do segundo plano. Voltar de uma
   // conversa não reanima: a tela já aparece inteira durante o gesto, e zerar no fim dele pulava.
@@ -241,6 +244,16 @@ export function NewConversation({
     setRestored(true);
   }, [serverId]);
 
+  // O que veio do Compartilhar com "Nova conversa": só a da tela inicial recolhe, depois da tentativa guardada. Com um
+  // envio em andamento espera: a conversa que abre em seguida limpa o campo.
+  const shared = useSharedIntake((s) => (home ? s.waiting[NEW_CONVERSATION] : undefined));
+  useEffect(() => {
+    if (!shared || !restored || sending) return;
+    clearShared(NEW_CONVERSATION);
+    if (shared.files.length) updateSlot(slot, { attachments: [...slot.attachments, ...shared.files] });
+    if (shared.text) setText((current) => joinDrafts(current, shared.text));
+  }, [shared, restored, sending, slot]);
+
   // A cópia do anexo é da tentativa enquanto ela existir; só a de ninguém pode ser apagada.
   const heldByAttempt = (uri: string) => {
     const current = useNewConversation.getState().attempts[serverId];
@@ -261,8 +274,8 @@ export function NewConversation({
   // Cria e envia em passos separados; o chat abre mesmo com input recusado ou incerto.
   const advance = async () => {
     if (submitting.current) return;
-    submitting.current = true;
-    try { await advanceOnce(); } finally { submitting.current = false; }
+    markSubmitting(true);
+    try { await advanceOnce(); } finally { markSubmitting(false); }
   };
 
   const advanceOnce = async () => {
@@ -299,7 +312,7 @@ export function NewConversation({
 
   const handleSend = async () => {
     if (!body || blocked || busy || !restored || recording || (!text.trim() && !attachments.length) || copying > 0 || submitting.current) return;
-    submitting.current = true;
+    markSubmitting(true);
     try {
       // A reserva é desta máquina: encaminhada, a sessão nasce fria lá.
       const ticket = forward ? null : takePrewarm?.() ?? null;
@@ -310,7 +323,7 @@ export function NewConversation({
       });
       if (!useNewConversation.getState().attempts[serverId]?.sessionName) resumePrewarm?.();
       await advanceOnce();
-    } finally { submitting.current = false; }
+    } finally { markSubmitting(false); }
   };
 
   const discard = (id: string) => {

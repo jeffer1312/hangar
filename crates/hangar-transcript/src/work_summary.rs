@@ -30,6 +30,8 @@ fn short_name(name: &str) -> String {
 }
 
 fn shown_whole(call: &ChatEvent) -> bool {
+    // As etapas do Computer Use têm cartão próprio.
+    if hangar_api::computer_use::is_computer_run(call.tool_name.as_deref(), call.tool_use_id.as_deref()) { return true; }
     if SHOWN_WHOLE.contains(&short_name(call.tool_name.as_deref().unwrap_or_default()).as_str()) {
         return true;
     }
@@ -290,11 +292,12 @@ mod tests {
             call("question", "ask_question"),
             command("child", serde_json::json!({"command": "hangar-send --new x /tmp --como-subagente"})),
             command("back", serde_json::json!({"command": "sleep 1", "run_in_background": true})),
+            ChatEvent { tool_use_id: Some("toolu_1".into()), ..call("computer", "mcp__hangar-computer-control__objetivo") },
             command("plain", serde_json::json!({"command": "ls"})),
             said(ChatKind::UserMsg, "u"),
         ];
         let page = summarized_page(&events, "u", None, 0).unwrap();
-        assert_eq!(ids(&page), ["agent", "a", "r-agent", "page", "r-page", "question", "child", "back", "plain"]);
+        assert_eq!(ids(&page), ["agent", "a", "r-agent", "page", "r-page", "question", "child", "back", "computer", "plain"]);
         let work: Vec<&str> = page.iter().filter(|event| event.work.is_some()).map(|event| event.id.as_str()).collect();
         assert_eq!(work, ["a", "plain"]);
         // A página não começa pelo resultado: o cursor cairia no meio do trecho.
