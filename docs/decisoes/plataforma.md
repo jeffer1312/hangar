@@ -821,6 +821,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   lidas (`newest_before`), nenhum trecho de ferramentas começado antes, nenhum resultado sem a chamada, nem nota ou boletim
   que dependa do começo de um turno não lido. Sem a prova a janela cresce, até a conversa inteira. Pi, omp, Kimi,
   Antigravity e conversa vinda de outro agente continuam lidas inteiras. [Medição](#página-antiga-lida-do-fim-para-trás-25122026).
+- **O subagente do Claude é lido de onde a leitura parou, e o resultado tem de ser o da leitura do zero.** O resumo e o
+  detalhe guardam por arquivo a posição (`Cursor` em `subagents/read.rs`) e só avançam em linha terminada. Continuar exige
+  a prova de que o arquivo apenas cresceu; sem ela, recomeça. O que vem de fora do transcript (`.meta.json`, data do
+  arquivo, nome de outra sessão) não entra no que fica guardado. [Medição](#subagente-lido-de-onde-parou-26122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
@@ -1687,6 +1691,34 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Subagente lido de onde parou (26/12/2026)
+
+O cache do resumo valia só para o arquivo parado: cada linha nova fazia reler o transcript do subagente do começo. Os
+clientes pedem a lista a cada 5 s (2,5 s com a gaveta aberta) e o detalhe a cada 2,5 s. Uma simulação sobre os transcripts
+de sete dias de uso, com um pedido a cada 5 s enquanto havia linha nova, deu 192 GB relidos para 3,5 GB de conteúdo.
+
+| Uma linha nova | Antes | Depois |
+|---|---:|---:|
+| Lista, subagente de 391 MB | 1,23 s | TODO-MEDIR |
+| Lista, subagente de 248 MB | 0,63 s | TODO-MEDIR |
+| Detalhe, subagente de 391 MB | cerca de 2,7 s | TODO-MEDIR |
+| Primeira abertura do detalhe, 391 MB | TODO-MEDIR | TODO-MEDIR |
+
+Comparação com a leitura do zero em subagentes reais, crescendo aos pedaços: TODO-MEDIR.
+
+- **A prova de que só cresceu tem três partes.** O nascimento do arquivo é o mesmo (outro posto no lugar tem o seu), ele está
+  maior que antes (data nova com o mesmo tamanho é regravação) e os últimos 4 KB lidos continuam iguais (cortado ou
+  regravado no lugar e já maior). São 4 KB porque o fim das linhas do Claude se repete: pasta, sessão, versão. Escapa a
+  edição no meio do arquivo que não mexa nesses 4 KB e venha junto de linhas novas: vale o texto antigo até recomeçar.
+- **Linha sem `\n` aparece como antes, mas não avança a posição.** No resumo ela entra numa cópia do acumulado. No detalhe o
+  leitor não tem cópia: se a linha já é um objeto completo, aquele pedido lê o arquivo inteiro.
+- **A primeira abertura do detalhe ainda lê o arquivo inteiro uma vez.** O descarte do que o `--resume` regravou depende das
+  linhas anteriores, e ler só o fim não garante a mesma página. Antes eram duas passadas; a do resumo agora aproveita a lista.
+- **Subagente com recado de outra sessão é relido inteiro a cada detalhe.** O recado mostra o nome que a sessão tem agora.
+- **Memória:** o resumo guarda 40 chamadas e 4 KB por arquivo, com o mesmo teto de arquivos de antes; o detalhe, os 4 últimos
+  subagentes abertos com até 1.000 eventos já cortados cada. Página maior que isso é lida inteira.
+- **Cada arquivo tem a sua trava.** Dois pedidos do mesmo subagente fazem uma leitura só; os de subagentes diferentes não se esperam.
 
 ## Arquivo sem espera por índice ausente no Windows (25/12/2026)
 
