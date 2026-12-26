@@ -789,8 +789,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nunca afrouxando o `/files/write`.
 - **HTML servido como arquivo executa isolado e sem o token na URL do documento interno.**
   Arquivos citados e uploads usam `file_response`; SVG/XML mantêm o MIME com scripts bloqueados.
-  O documento interno é um `data:`: no Expo ele abre pelo `DocumentWebView`, que aceita `data:` (a lista padrão da
-  lib deixa a página branca) e só abre outro app logo depois de um toque.
+  O Expo não abre esse quadro: baixa o original (`download=1`, token só no cabeçalho) e o mostra sem endereço, pelo
+  `HtmlDocument`. Arquivo que pinta com `var(--foreground)` sem defini-la recebe o tema do app; o resto fica como foi
+  desenhado, sobre branco. O filtro do `DocumentWebView` só deixa abrir outro app logo depois de um toque.
 - **Citação, elemento, sessão e modelo escolhidos vão no texto da mensagem, como blocos `<hangar-ref>`.** O transcript
   é a única fonte. Menção de sessão e de modelo acompanha a mensagem só com o nome dela ainda na frase. Três leitores seguem os mesmos casos (`packages/core/src/contextRefs.fixtures.json`):
   `packages/core`, `desktop-native/src/context_refs.rs` e `plugins/hangar`; formato novo muda os três e

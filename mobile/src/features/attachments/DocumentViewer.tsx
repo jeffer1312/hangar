@@ -6,6 +6,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { DocumentWebView } from './DocumentWebView';
+import { HtmlDocument } from './HtmlDocument';
 import { canShareFile, openPdfFile, shareFile } from './mediaCache';
 
 export interface DocumentItem {
@@ -78,18 +79,23 @@ export function DocumentViewer({ doc, onClose }: { doc: DocumentItem | null; onC
                 </View>
               ) : null}
               {erro ? <Text style={[styles.msg, { color: theme.tokens.status.error }]} accessibilityRole="alert">{erro}</Text> : null}
-              <DocumentWebView
-                source={{ uri: doc.uri, headers: doc.headers }}
-                style={styles.web}
-                onLoadStart={() => setCarregando(true)}
-                onLoad={() => setCarregando(false)}
-                onError={(e) => { setCarregando(false); setErro(e.nativeEvent.description || m.arquivo_carregar_erro()); }}
-                onHttpError={(e) => {
-                  setCarregando(false);
-                  const d = e.nativeEvent.description;
-                  setErro(d ? `HTTP ${e.nativeEvent.statusCode}: ${d}` : m.arquivo_carregar_erro());
-                }}
-              />
+              {doc.kind === 'html' ? (
+                <HtmlDocument uri={doc.uri} headers={doc.headers} style={styles.web}
+                  onLoad={() => setCarregando(false)} onFail={(message) => { setCarregando(false); setErro(message); }} />
+              ) : (
+                <DocumentWebView
+                  source={{ uri: doc.uri, headers: doc.headers }}
+                  style={styles.web}
+                  onLoadStart={() => setCarregando(true)}
+                  onLoad={() => setCarregando(false)}
+                  onError={(e) => { setCarregando(false); setErro(e.nativeEvent.description || m.arquivo_carregar_erro()); }}
+                  onHttpError={(e) => {
+                    setCarregando(false);
+                    const d = e.nativeEvent.description;
+                    setErro(d ? `HTTP ${e.nativeEvent.statusCode}: ${d}` : m.arquivo_carregar_erro());
+                  }}
+                />
+              )}
             </>
           )}
         </View>
