@@ -5,6 +5,9 @@ use super::segments::{Field, Part, Splice};
 use gpui_kit::component::input::TextDecoration;
 use std::ops::Range;
 
+#[cfg(debug_assertions)]
+mod demo;
+
 /// Um ditado que virou texto.
 #[derive(Clone)]
 pub(super) struct Clip {

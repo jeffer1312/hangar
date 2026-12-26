@@ -64,7 +64,7 @@ impl Hangar {
         if self.player.loading.as_deref().is_some_and(mine) { self.player.loading = None; }
     }
 
-    fn seek_audio(&mut self, key: &str, fraction: f64, cx: &mut Context<Self>) {
+    pub(super) fn seek_audio(&mut self, key: &str, fraction: f64, cx: &mut Context<Self>) {
         let Some((_, playback)) = self.player.current.as_mut().filter(|(k, _)| k == key) else { return };
         playback.seek(fraction);
         if playback.paused() { playback.toggle(); }
