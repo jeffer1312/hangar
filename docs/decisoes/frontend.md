@@ -295,6 +295,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Demonstração do Expo (`net/demo.ts`) responde dentro do app, sem rede, e some quando entra máquina ou convite.** Só aparece a quem
   não tem servidor. O texto nunca promete uso sem limite: diz para instalar no computador e usar as assinaturas da pessoa. Conta do
   Connect sem computador mostra os passos de instalação, nunca "Esperando liberação": sem outro aparelho, não há quem libere.
+  Pergunta digitada na Ajuda tem aceite próprio, e a política de privacidade nomeia os provedores dela: trocou o provedor no
+  OmniRoute, muda o texto nos dois idiomas.
   [Motivo](#demonstração-e-instalação-para-quem-só-tem-o-celular-26122026).
 - **O app Expo tem o TypeScript 7 instalado; o core fica no 6.** A checagem de tipos dos dois é do `tsrs`, não do `tsc`. No lock da
   raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.
@@ -2959,5 +2961,8 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Saiu de "Outras formas de entrar"** e fica à mostra na tela de entrada de quem não tem servidor. Chegou máquina ou convite, ela sai
   sozinha da lista: misturada às sessões de verdade, confunde.
 - **Aviso de IA.** O envio por texto na demonstração não pede o consentimento, porque nada sai do aparelho. Ditado e anexo ainda pedem.
-- **Pendente.** Pergunta digitada na Ajuda, com conta grátis: depende da rota no `hangar-connect`.
+- **Pergunta digitada na Ajuda.** Vai pela rota `POST /v1/help` do `hangar-connect`, com conta grátis e e-mail confirmado: o limite é por e-mail e a
+  chave do modelo nunca chega ao app. O aceite é próprio (`ai.help.consent.v1`), porque o da conversa descreve o envio ao computador da
+  pessoa. As respostas prontas seguem sem conta, sem rede e sem aceite. A política de privacidade nomeia os serviços: trocou o provedor, muda o texto no
+  mesmo trabalho.
 - **Sem prova ainda.** Em aparelho: o roteiro inteiro, a folha de compartilhar e a passagem de `/create` para Instalar no iPhone.
