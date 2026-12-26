@@ -80,7 +80,7 @@ export function DocumentViewer({ doc, onClose }: { doc: DocumentItem | null; onC
               ) : null}
               {erro ? <Text style={[styles.msg, { color: theme.tokens.status.error }]} accessibilityRole="alert">{erro}</Text> : null}
               {doc.kind === 'html' ? (
-                <HtmlDocument uri={doc.uri} headers={doc.headers} style={styles.web}
+                <HtmlDocument key={doc.uri} uri={doc.uri} headers={doc.headers} style={styles.web}
                   onLoad={() => setCarregando(false)} onFail={(message) => { setCarregando(false); setErro(message); }} />
               ) : (
                 <DocumentWebView

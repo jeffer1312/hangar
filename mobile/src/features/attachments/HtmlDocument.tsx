@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { fetchPageSource } from '@hangar/core';
+import { fetchPageSource, type ThemeTokens } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { tokenVars, usesAppTheme, withAppTheme } from '../../chat/tools/pageTheme';
 import { withDeviceViewport } from '../../chat/tools/pageViewport';
@@ -17,21 +17,25 @@ export function HtmlDocument({ uri, headers, style, onLoad, onFail }: {
   onFail: (message: string) => void;
 }) {
   const { theme, rt } = useUnistyles();
+  const scheme = rt.themeName === 'light' ? 'light' : 'dark';
+  const { tokens } = theme;
+  const { fontMono } = theme.base;
   const [page, setPage] = useState<{ doc: string; background: string } | null>(null);
   // O tema entra na abertura e fica: trocar o documento recarregaria a página e perderia a rolagem.
-  const latest = useRef({ theme, rt, onFail });
-  useEffect(() => { latest.current = { theme, rt, onFail }; });
+  const latest = useRef<{ scheme: 'dark' | 'light'; tokens: ThemeTokens; fontMono: string; onFail: (message: string) => void }>({ scheme, tokens, fontMono, onFail });
+  useEffect(() => { latest.current = { scheme, tokens, fontMono, onFail }; });
   const auth = headers?.Authorization;
 
   useEffect(() => {
+    // Já aberto: o endereço muda com a rota até o servidor, e o arquivo é o mesmo (outro arquivo monta outro componente).
+    if (page) return;
     const abort = new AbortController();
-    setPage(null);
     fetchPageSource(`${uri}${uri.includes('?') ? '&' : '?'}download=1`, auth ? { Authorization: auth } : {}, abort.signal).then((html) => {
       if (abort.signal.aborted) return;
-      const { theme: t, rt: r } = latest.current;
+      const now = latest.current;
       if (!usesAppTheme(html)) { setPage({ doc: withDeviceViewport(html), background: '#fff' }); return; }
-      const themed = withAppTheme(html, r.themeName === 'light' ? 'light' : 'dark', tokenVars(t.tokens, t.base.fontMono));
-      setPage({ doc: withDeviceViewport(themed), background: t.tokens.bg.base });
+      const themed = withAppTheme(html, now.scheme, tokenVars(now.tokens, now.fontMono));
+      setPage({ doc: withDeviceViewport(themed), background: now.tokens.bg.base });
     }).catch((e: unknown) => {
       if (abort.signal.aborted) return;
       const status = e instanceof Error && /^HTTP \d+$/.test(e.message) ? ` (${e.message})` : '';
