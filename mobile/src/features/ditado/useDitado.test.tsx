@@ -82,7 +82,7 @@ vi.mock('expo-file-system', () => ({
 }));
 
 const { transcribePiece, patchConfig, vibrate } = vi.hoisted(() => ({ transcribePiece: vi.fn(), patchConfig: vi.fn(), vibrate: vi.fn(async () => {}) }));
-vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), transcribePiece, patchConfig }));
+vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), transcribePiece, patchConfigForServer: (_server: unknown, fields: unknown) => patchConfig(fields) }));
 vi.mock('expo-haptics', () => ({ notificationAsync: vibrate, NotificationFeedbackType: { Warning: 'warning' } }));
 
 vi.mock('expo-audio', () => ({
@@ -983,12 +983,12 @@ describe('useDitado — limite escolhido durante a gravação', () => {
     return { h, onFim, change, advance };
   }
   beforeEach(() => {
-    useDitadoEstiloStore.getState()._zerarParaTeste();
+    defaultStyleStore.getState()._zerarParaTeste();
     patchConfig.mockReset().mockResolvedValue({ campos: {} });
     toastErro.mockClear();
     vibrate.mockClear();
   });
-  afterEach(() => useDitadoEstiloStore.getState()._zerarParaTeste());
+  afterEach(() => defaultStyleStore.getState()._zerarParaTeste());
 
   it('vale já para a gravação em curso, fica salvo e a encerra no tempo novo', async () => {
     const { h, onFim, change, advance } = await recording();
