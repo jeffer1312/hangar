@@ -6,7 +6,7 @@ experimente: Em Configurações › Tarefas agendadas, clique em Nova tarefa e e
 animacao: tarefa-por-webhook
 ancora: scheduled-tasks
 manual: tarefas-agendadas
-app: 25
+app: 26
 ---
 
 A tarefa agendada agora também pode esperar um aviso de fora: o CI da `main` falhou no GitHub, e um agente já começa a investigar.
