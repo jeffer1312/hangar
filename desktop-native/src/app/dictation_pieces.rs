@@ -117,6 +117,8 @@ pub(super) struct Pieces { api: Api, cutter: Cutter, jobs: Vec<Option<PieceJob>>
 
 /// 16 kHz mono PCM16: 32 bytes por ms.
 const BYTES_PER_MS: u64 = 32;
+/// Até aqui, a gravação sem corte vai como um pedaço só: o prazo de um pedaço é curto.
+const WHOLE_MAX_MS: u64 = 60_000;
 
 impl Pieces {
     pub(super) fn new(api: Api) -> Self { Self { api, cutter: Cutter::new(), jobs: Vec::new() } }
@@ -136,9 +138,12 @@ impl Pieces {
         self.jobs.push((!piece.skip).then(|| Job::spawn(runtime, async move { api.transcribe_piece(bytes).await })));
     }
 
-    /// Fim da gravação: manda o resto, ou o último pedaço junto com ele. `None` = nenhum corte: o caminho de sempre.
-    pub(super) fn finish(mut self, pcm: &[u8], runtime: &Handle) -> Option<Vec<Option<PieceJob>>> {
+    /// Fim da gravação: manda o resto, ou o último pedaço junto com ele. `None` = nenhum corte: o caminho de sempre, salvo
+    /// com `whole`, que manda a fala curta inteira como um pedaço.
+    pub(super) fn finish(mut self, pcm: &[u8], runtime: &Handle, whole: bool) -> Option<Vec<Option<PieceJob>>> {
         let piece = match self.cutter.stop() {
+            // Pouca voz não descarta a gravação inteira: quem decide é a transcrição, como no arquivo inteiro.
+            Tail::Whole(piece) if whole && pcm.len() as u64 <= WHOLE_MAX_MS * BYTES_PER_MS => Piece { skip: false, ..piece },
             Tail::Whole(_) => return None,
             Tail::Send(piece) => piece,
             Tail::Merge(piece) => { self.jobs.pop(); piece }
@@ -304,7 +309,7 @@ mod tests {
         }).await;
         // Fala, 18 s de ruído (pedaço descartado) e fala.
         let (pieces, pcm) = record(&case("18 s só de ruído"), api);
-        let jobs = pieces.finish(&pcm.lock().unwrap(), &Handle::current()).unwrap();
+        let jobs = pieces.finish(&pcm.lock().unwrap(), &Handle::current(), false).unwrap();
         assert_eq!(transcribed(jobs).await.unwrap(), Transcribed { raw: "um. Dois".into(), provider: Some("openai".into()), warning: Some("Groq caiu".into()) });
         let mut sizes = vec![next(&mut seen).await, next(&mut seen).await];
         sizes.sort_by_key(|(_, pcm)| *pcm);
@@ -319,7 +324,7 @@ mod tests {
         let (api, mut seen) = fake(|pcm| (200, json!({"text": format!("de {} ms", pcm / 32)}))).await;
         let (pieces, pcm) = record(&case("final de 2 s"), api);
         assert_eq!(next(&mut seen).await.1 / 32, 9210);
-        let jobs = pieces.finish(&pcm.lock().unwrap(), &Handle::current()).unwrap();
+        let jobs = pieces.finish(&pcm.lock().unwrap(), &Handle::current(), false).unwrap();
         // O último pedaço sai substituído pelo pedaço que vai do começo dele até o fim.
         assert_eq!(transcribed(jobs).await.unwrap().raw, "de 11190 ms");
     }
@@ -328,10 +333,23 @@ mod tests {
     async fn dictation_pieces_short_dictation_has_no_cut_and_a_failed_piece_fails_all() {
         let (api, mut seen) = fake(|_| (503, json!({"detail": "ocupado"}))).await;
         let (pieces, pcm) = record(&case("ditado de 6 s"), api.clone());
-        assert!(pieces.finish(&pcm.lock().unwrap(), &Handle::current()).is_none());
+        assert!(pieces.finish(&pcm.lock().unwrap(), &Handle::current(), false).is_none());
         assert!(seen.try_recv().is_err());
         let (pieces, pcm) = record(&case("16 s com pausa"), api);
-        assert!(transcribed(pieces.finish(&pcm.lock().unwrap(), &Handle::current()).unwrap()).await.is_err());
+        assert!(transcribed(pieces.finish(&pcm.lock().unwrap(), &Handle::current(), false).unwrap()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn dictation_pieces_uncut_recording_goes_as_one_piece_up_to_a_minute() {
+        let (api, mut seen) = fake(|pcm| (200, json!({"text": format!("de {} ms", pcm / 32)}))).await;
+        let (pieces, pcm) = record(&case("ditado de 6 s"), api.clone());
+        let size = pcm.lock().unwrap().len();
+        let jobs = pieces.finish(&pcm.lock().unwrap(), &Handle::current(), true).unwrap();
+        assert_eq!(transcribed(jobs).await.unwrap().raw, format!("de {} ms", size / 32));
+        assert_eq!(next(&mut seen).await.1, size, "a gravação inteira, num pedido só");
+        let minute = WHOLE_MAX_MS as usize * BYTES_PER_MS as usize;
+        assert!(Pieces::new(api.clone()).finish(&vec![1; minute + 2], &Handle::current(), true).is_none(), "mais longa: o arquivo inteiro");
+        assert!(seen.try_recv().is_err());
     }
 
     #[test]

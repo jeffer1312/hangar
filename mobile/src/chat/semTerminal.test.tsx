@@ -2508,6 +2508,30 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
       expect(realFirstInput.send).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['chega', 'falha'])('Enviar com o cru já no campo espera o organizado, que %s', async (outcome) => {
+      const reply = Promise.withResolvers<{ text: string; aviso: null; estilo_aplicado: string }>();
+      realFirstInput.relimpar.mockReset().mockImplementationOnce(() => reply.promise);
+      const { container } = await start();
+      await act(async () => { voiceInput.finishRecording!('botao'); await voiceInput.finished; });
+      expect(container.querySelector('textarea')!.value).toBe(answer.raw);
+      expect(container.querySelector<HTMLButtonElement>('[aria-label="composer_gravar_audio"]')!.disabled).toBe(false);
+      await act(async () => send(container).click());
+      expect(send(container).disabled).toBe(true);
+      expect(realFirstInput.send).not.toHaveBeenCalled();
+      await act(async () => {
+        if (outcome === 'chega') reply.resolve({ text: answer.text, aviso: null, estilo_aplicado: 'prosa' });
+        else reply.reject(new Error('fora do ar'));
+      });
+      if (outcome === 'chega') {
+        expect(realFirstInput.send).toHaveBeenCalledExactlyOnceWith(useServers.getState().servers.find((s) => s.id === 's1'), 'sess', answer.text);
+      } else {
+        expect(realFirstInput.send).not.toHaveBeenCalled();
+        expect(container.querySelector('textarea')!.value).toBe(answer.raw);
+        expect(container.textContent).toContain('fora do ar');
+      }
+      expect(container.textContent).not.toContain('composer_voice_send_cancelled');
+    });
+
     it('ditado aplicado na volta à tela, com a subida em curso, não apaga a cópia local', async () => {
       const { container } = await start();
       await act(async () => {

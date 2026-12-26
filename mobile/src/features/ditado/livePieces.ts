@@ -11,6 +11,8 @@ import {
 export const PCM_BYTES_PER_MS = 32;
 /** Pedaço cortado cujos dados não chegam ao arquivo por este tempo: o gravador parou de escrever. */
 export const STALL_MS = 3000;
+/** Gravação sem nenhum corte até este tamanho vai como um pedaço só. */
+export const WHOLE_PIECE_MAX_MS = 60_000;
 /** O iPhone põe os dados no byte 4096; lê-se um pouco além para achar o `data`. */
 const HEADER_READ = 8192;
 
@@ -31,7 +33,7 @@ export interface LivePieces {
   feed(tsMs: number, level: number): void;
   /** Desiste dos pedaços (cancelar, segundo plano, falha do gravador); o fim volta ao caminho de hoje. */
   abandon(code: string): void;
-  /** Ao parar, com o arquivo completo. `null` = caminho de hoje: nenhum corte, ou os pedaços já desistiram. */
+  /** Ao parar, com o arquivo completo. `null` = caminho de hoje: gravação longa sem corte, ou os pedaços já desistiram. */
   finish(): PiecesHandle | null;
 }
 
@@ -167,15 +169,17 @@ export function startLivePieces(opts: {
     finish() {
       if (state !== 'live') return null;
       const stop = stopDictationCutter(cutter);
-      if (stop.tail === 'whole') {
-        state = 'done';
-        close();
-        return null;
-      }
       if (stop.tail === 'merge') slots.pop()?.controller?.abort();
-      slots.push({ piece: stop.piece, toEnd: true });
+      // Sem corte não há outro pedaço com a fala: vai mesmo com pouca voz, como o arquivo inteiro iria.
+      slots.push({ piece: stop.tail === 'whole' ? { ...stop.piece, skip: false } : stop.piece, toEnd: true });
       // Gravação parada: o arquivo está completo e todo pedaço que esperava dados sai agora.
       try {
+        // Pelo tamanho do arquivo: sem medidor o cortador não sabe quanto foi gravado.
+        if (stop.tail === 'whole' && (file ??= opts.open()).size() > HEADER_READ + WHOLE_PIECE_MAX_MS * PCM_BYTES_PER_MS) {
+          state = 'done';
+          close();
+          return null;
+        }
         for (const slot of slots) {
           if (!slot.piece.skip && !slot.reply && !send(slot)) throw new Error('wav_incomplete');
         }

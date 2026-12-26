@@ -436,19 +436,20 @@ fn organization_failure(error: &Failure) -> String {
 /// O cru dos pedaços organizado uma vez, como o `/transcribe` faria com o arquivo inteiro: sem organização (`none`), o
 /// resultado é o próprio cru, no formato que o servidor devolve.
 /// Organização que falha entrega o cru com a causa: voltar ao arquivo inteiro repetiria a transcrição na mesma rede.
-/// Devolve também a falha dela, para o log; `transcribed_all` marca o fim da transcrição, para a medida da organização.
-async fn organize_pieces(api: &Api, jobs: Vec<Option<super::dictation_pieces::PieceJob>>, session: Option<&str>, style: Option<&'static str>,
-    options: &api::DictationOptions, transcribed_all: impl FnOnce()) -> Result<(Value, Option<Failure>), Failure> {
+/// Devolve também a falha dela, para o log; `transcribed_all` recebe o cru no fim da transcrição, antes da organização.
+async fn organize_pieces<F: Future<Output = ()>>(api: &Api, jobs: Vec<Option<super::dictation_pieces::PieceJob>>, session: Option<&str>, style: Option<&'static str>,
+    options: &api::DictationOptions, transcribed_all: impl FnOnce(Value) -> F) -> Result<(Value, Option<Failure>), Failure> {
     // O relimpar exige estilo; antes de ler o salvo, o arquivo inteiro deixa o servidor usar o dele. Conferido antes dos
     // pedaços: esperá-los só para voltar ao arquivo inteiro atrasa o texto.
     let style = if options.mode == "none" { None } else { Some(style.ok_or_else(|| Failure::local("style_unknown"))?) };
     let transcribed = super::dictation_pieces::transcribed(jobs).await?;
     // Pedaços sem texto: o arquivo inteiro ainda pode ter, como no celular.
     if transcribed.raw.trim().is_empty() { return Err(Failure::local("pieces_empty")); }
-    transcribed_all();
     let mut failed = None;
     let mut value = json!({"text": transcribed.raw, "raw": transcribed.raw, "organization_mode": options.mode, "estilo_aplicado": "cru",
         "aviso": null, "organization_code": null});
+    // Sem o aviso da transcrição: ele vem com o resultado final, e apareceria duas vezes.
+    transcribed_all(value.clone()).await;
     if let Some(style) = style {
         let organized = reorganize(api, &transcribed.raw, style, session, options, None).await.and_then(|value| {
             if value["text"].as_str().is_none_or(|text| text.trim().is_empty()) { Err(Failure::local("invalid_response")) } else { Ok(value) }
@@ -534,6 +535,8 @@ pub(super) struct Dictation {
     organization: Option<(String,OrganizationSelection)>,
     snapshot: Option<api::DictationOptions>,
     snapshot_style: Option<&'static str>,
+    /// O texto que está entrando é o cru, e o organizado ainda vem: vai para o `Clip` dele.
+    raw_first: bool,
     pending_send: Option<SendIntent>,
     seq: u64,
     owner: Option<SessionOwner>,
@@ -613,7 +616,7 @@ impl Dictation {
 
     fn prepare_send(&mut self, owner: Option<SessionOwner>, draft: String, attachments: Vec<String>,
         steer: bool, recording: bool, transcribing: bool) -> SendPreparation {
-        if !recording && !transcribing { return SendPreparation::Ready; }
+        if !recording && !transcribing { self.pending_send = None; return SendPreparation::Ready; }
         if self.pending_send.is_none() { self.pending_send = Some(SendIntent { owner, draft, attachments, steer, queue_only: false, recipients: None }); }
         self.auto_send = false;
         self.countdown = None;
@@ -736,6 +739,7 @@ impl Dictation {
         self.failed_field = None;
         self.snapshot = None;
         self.snapshot_style = None;
+        self.raw_first = false;
         self.pending_send = None;
         self.seq += 1;
         self.owner = None;
@@ -778,20 +782,24 @@ impl Hangar {
     }
 
     pub(super) fn defer_dictation_send(&mut self, steer: bool, queue_only: bool, cx: &mut Context<Self>) -> bool {
-        let recording = self.dictation.recording();
-        if !self.dictation_here(cx) {
+        let mut recording = self.dictation.recording();
+        // Trecho editado agora mesmo já não espera o organizado.
+        self.follow_dictation(cx);
+        let organizing = self.dictation_key().is_some_and(|key| self.dictation.organizing(&key));
+        let here = self.dictation_here(cx);
+        if !here {
             if recording { self.stop_dictation(false, None, cx); }
-            return false;
-        }
-        if recording && self.dictation.recorder.as_ref().is_some_and(|r| r.pcm.lock().unwrap().len() < 2) {
+            recording = false;
+        } else if recording && self.dictation.recorder.as_ref().is_some_and(|r| r.pcm.lock().unwrap().len() < 2) {
             self.cancel_dictation();
-            return false;
+            recording = false;
         }
         let owner = self.dictation_owner(cx);
         let draft = self.composer.read(cx).value().to_string();
         let attachments = self.dictation_attachments();
         let first_send = !self.dictation.send_pending();
-        let preparation = self.dictation.prepare_send(owner, draft, attachments, steer, recording, self.dictation.processing());
+        let waits = organizing || (here && self.dictation.processing());
+        let preparation = self.dictation.prepare_send(owner, draft, attachments, steer, recording, waits);
         if first_send {
             let recipients = self.dictation_recipients();
             if let Some(intent) = self.dictation.pending_send.as_mut() { intent.recipients = recipients; intent.queue_only = queue_only; }
@@ -799,8 +807,20 @@ impl Hangar {
         match preparation {
             SendPreparation::Ready => false,
             SendPreparation::Stop => { self.stop_dictation(false, None, cx); cx.notify(); true }
-            SendPreparation::Wait => true,
+            SendPreparation::Wait => { cx.notify(); true }
         }
+    }
+    /// O Enviar que espera é o desta tela.
+    fn send_waits_here(&self, cx: &App) -> bool {
+        self.dictation.pending_send.as_ref().is_some_and(|intent| intent.owner == self.dictation_owner(cx))
+    }
+    /// O Enviar que esperava, se o texto, os anexos e o destino ainda são os dele.
+    fn take_send(&mut self, cx: &App) -> Option<SendIntent> {
+        let owner = self.dictation_owner(cx);
+        let draft = self.composer.read(cx).value().to_string();
+        let attachments = self.dictation_attachments();
+        self.dictation.observe_send_recipients(&self.dictation_recipients());
+        self.dictation.complete_send(&owner, &draft, &attachments)
     }
     /// Dono do ditado: a sessão aberta ou, sem ela, a tela sem sessão (nome vazio) antes do Enviar.
     pub(super) fn dictation_owner(&self, cx: &App) -> Option<SessionOwner> {
@@ -816,6 +836,11 @@ impl Hangar {
     pub(super) fn dictation_in_tab_preview(&mut self, cx: &mut Context<Self>) -> bool {
         let owner = self.tab_preview_dictation_owner(cx);
         owner.is_some() && self.dictation.owner == owner
+    }
+
+    /// Ditado da prévia da aba: o texto entra no compositor dela, com a conversa dela no lugar.
+    pub(super) fn in_dictation_slot(&mut self, cx: &mut Context<Self>, action: impl FnOnce(&mut Self, &mut Context<Self>)) {
+        if self.dictation_in_tab_preview(cx) { self.with_tab_preview_slot(cx, action); } else { action(self, cx); }
     }
 
     pub(super) fn check_dictation_owner(&mut self, cx: &mut Context<Self>) -> u64 {
@@ -1268,8 +1293,10 @@ impl Hangar {
         // O fluxo de áudio não troca de thread; soltá-lo e montar o WAV é rápido o bastante para a tela.
         let audio = recorder.finish();
         let stop_to_file = stopped.elapsed();
+        // O cru entra antes do organizado só no rascunho: o campo de uma pergunta não guarda trecho para trocar depois.
+        let raw_first = options.mode != "none" && style.is_some() && self.dictation.field.is_none();
         // Gravação cortada durante a fala: só falta o fim. `None` = nenhum corte, o caminho de sempre.
-        let jobs = match (&audio, pieces) { (Ok(bytes), Some(pieces)) => pieces.finish(&bytes[44..], self.runtime.handle()), _ => None };
+        let jobs = match (&audio, pieces) { (Ok(bytes), Some(pieces)) => pieces.finish(&bytes[44..], self.runtime.handle(), raw_first), _ => None };
         // Mesma condição do `whole_file`: com sessão, a subida à parte é desta gravação.
         let upload_slot = (jobs.is_some() && session.is_some() && uploads.is_some()).then(|| self.dictation.begin_upload());
         // Fora da tarefa: abortada antes da primeira volta, o relógio vai junto e grava o cancelamento. Com pedaços a
@@ -1295,10 +1322,16 @@ impl Hangar {
                             });
                             let count = jobs.iter().flatten().count();
                             let mut waited = Duration::ZERO;
-                            let organized = organize_pieces(&api, jobs, session.as_deref(), style, &options, || waited = timing.stopped.elapsed()).await;
+                            let organized = organize_pieces(&api, jobs, session.as_deref(), style, &options, |raw| {
+                                waited = timing.stopped.elapsed();
+                                let sent = raw_first.then(|| reply(Payload::DictationRaw(seq, raw)));
+                                async move { if let Some(sent) = sent { sent.await; } }
+                            }).await;
                             match organized {
                                 Ok((value, failed)) => {
-                                    timing.path = format!(" path=pieces pieces={count} last_piece_wait_ms={} organize_ms={}",
+                                    // ponytail: como no total, sem o salto de canal até o campo (~ms).
+                                    let raw = if raw_first { format!(" raw_ms={}", waited.as_millis()) } else { String::new() };
+                                    timing.path = format!(" path=pieces pieces={count} last_piece_wait_ms={}{raw} organize_ms={}",
                                         waited.as_millis(), timing.stopped.elapsed().saturating_sub(waited).as_millis());
                                     if let Some(error) = failed {
                                         // A resposta HTTP pode citar o texto enviado: dela só o status e o código vão ao log.
@@ -1307,7 +1340,7 @@ impl Hangar {
                                         timing.warning = Some("organization_failed");
                                     }
                                     timing.finish(None);
-                                    reply(Payload::Dictation(seq, None, Ok(value))).await;
+                                    reply(if raw_first { Payload::DictationOrganized(seq, value) } else { Payload::Dictation(seq, None, Ok(value)) }).await;
                                     if let Some((id, upload)) = upload {
                                         let saved = upload.await;
                                         reply(Payload::DictationSaved(id, saved)).await;
@@ -1427,6 +1460,16 @@ impl Hangar {
         cx.notify();
     }
 
+    /// O cru ditado, com a organização ainda em curso: entra já, e o organizado troca só o trecho dele (`receive_organized`).
+    pub(super) fn receive_raw(&mut self, seq: u64, value: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation.seq != seq { return; }
+        // O texto na tela não é de rascunho nenhum (mensagem da fila em edição): sem trecho para trocar, espera o organizado.
+        if self.dictation_here(cx) && self.dictation_key().is_none() { return; }
+        self.dictation.raw_first = true;
+        self.receive_dictation(seq, None, Ok(value), window, cx);
+        self.dictation.raw_first = false;
+    }
+
     pub(super) fn receive_dictation(&mut self, seq: u64, path: Option<String>, result: Result<Value, Failure>, window: &mut Window, cx: &mut Context<Self>) {
         if self.dictation.seq != seq || self.dictation.owner.is_none() { return; }
         let place = match &self.dictation.target {
@@ -1436,14 +1479,11 @@ impl Hangar {
             None => return,
         };
         let auto_send = std::mem::take(&mut self.dictation.auto_send);
-        let requested_send = self.dictation.send_pending();
-        let owner = self.dictation_owner(cx);
-        let draft = self.composer.read(cx).value().to_string();
-        let attachments = self.dictation_attachments();
-        self.dictation.observe_send_recipients(&self.dictation_recipients());
-        let pending_send = self.dictation.complete_send(&owner, &draft, &attachments);
-        let result_ready = result.as_ref().ok().and_then(|v| v.get("text")).and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty());
         let here = matches!(&place, Place::Open);
+        // Fora da tela, o Enviar que espera é o de outro rascunho, ainda organizando.
+        let requested_send = here && self.dictation.send_pending();
+        let pending_send = if here { self.take_send(cx) } else { None };
+        let result_ready = result.as_ref().ok().and_then(|v| v.get("text")).and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty());
         let revising = self.dictation.revising.take();
         self.dictation.request = None;
         self.dictation.started = None;
@@ -1576,11 +1616,15 @@ impl Hangar {
                     let warning = value.get("aviso").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
                     let shown = organization_warning(&value);
                     let key = self.dictation_key();
+                    let organizing = self.dictation.raw_first;
                     let splice = self.dictation.keep_clip(key, &draft, at, value);
                     self.splice_composer(splice, window, cx);
                     self.release_audio();
                     if let Some(shown) = shown { window.push_notification(Notification::warning(shown), cx); }
-                    if auto_send && draft_still_empty && !warning { self.start_dictation_countdown(window, cx); }
+                    if auto_send && draft_still_empty && !warning {
+                        // A contagem só começa com o organizado no campo.
+                        if organizing { self.dictation.auto_send = true; } else { self.start_dictation_countdown(window, cx); }
+                    }
                 }
             }
             Err(error) => self.dictation.result_error = Some(failure_text(&error)),
@@ -1719,14 +1763,15 @@ impl Hangar {
                 let saved = this.dictation_saved_file().map(Source::Upload);
                 this.toggle_dictated("dictation".into(), &audio, name, saved, cx);
             }, cx))));
-        let status = transcribing.then(|| {
-            let label = tr(if self.dictation.cleaning { "dictation_cleaning" } else { "dictation_working" });
+        // Com o cru já no campo a espera só aparece aqui quando segura o Enviar: é por onde ele se cancela.
+        let status = (transcribing || self.send_waits_here(cx)).then(|| {
+            let label = tr(if self.dictation.cleaning || !transcribing { "dictation_cleaning" } else { "dictation_working" });
             div().flex().items_center().gap_2().text_sm().text_color(theme::muted())
                 .child(div().id("dictation-status").role(Role::Status).aria_label(label.clone()).child(label))
                 .child(div().flex_1())
                 .child(Button::new("dictation-cancel").ghost().small().label(tr("dictation_cancel"))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.cancel_dictation();
+                        if this.dictation.processing() && this.dictation_here(cx) { this.cancel_dictation(); } else { this.dictation.cancel_pending_send(); }
                         this.composer.update(cx, |input, cx| input.focus(window, cx));
                         cx.notify();
                     })))
@@ -1845,7 +1890,10 @@ mod tests {
             let api = organizer(response).await;
             let job = super::super::dictation_pieces::Job::spawn(&tokio::runtime::Handle::current(),
                 async { Ok(serde_json::json!({"text": "ela trava", "aviso": "reserva usada"})) });
-            let (value, failure) = super::organize_pieces(&api, vec![Some(job)], Some("s"), Some("prosa"), &options, || {}).await.unwrap();
+            let mut raw = None;
+            let (value, failure) = super::organize_pieces(&api, vec![Some(job)], Some("s"), Some("prosa"), &options, |value| { raw = Some(value); async {} }).await.unwrap();
+            let raw = raw.expect("o cru sai antes da organização");
+            assert_eq!((raw["text"].as_str(), raw["estilo_aplicado"].as_str(), super::organization_warning(&raw)), (Some("ela trava"), Some("cru"), None));
             assert_eq!(failure.expect("a falha vai ao log").status, status);
             assert_eq!((value["text"].as_str(), value["raw"].as_str(), value["estilo_aplicado"].as_str()), (Some("ela trava"), Some("ela trava"), Some("cru")));
             assert_eq!(super::organization_warning(&value), Some(format!("reserva usada · {failed} · {cause}")));
@@ -1864,7 +1912,7 @@ mod tests {
         let job = super::super::dictation_pieces::Job::spawn(&tokio::runtime::Handle::current(), std::future::pending());
         tokio::select! {
             biased;
-            result = super::organize_pieces(&api, vec![Some(job)], None, None, &options, || {}) => assert_eq!(result.unwrap_err().detail, "style_unknown"),
+            result = super::organize_pieces(&api, vec![Some(job)], None, None, &options, |_| async {}) => assert_eq!(result.unwrap_err().detail, "style_unknown"),
             _ = std::future::ready(()) => panic!("esperou os pedaços"),
         }
     }

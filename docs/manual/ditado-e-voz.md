@@ -29,7 +29,8 @@ nomes de projeto e termos que ela costuma escrever errado.
 
 Em **Organização do texto (opcional)**, escolha se o texto vai como você falou (**Sem organização**,
 o padrão) ou se passa por um modelo que o arruma. Com a organização ligada, os estilos são **Só
-limpar**, **Reorganizar** e **Briefing**, um documento com seções. Se a organização falhar, o texto
+limpar**, **Reorganizar** e **Briefing**, um documento com seções. O texto cru aparece primeiro e o
+organizado toma o lugar dele, se você não tiver mexido no trecho. Se a organização falhar, o texto
 cru continua na caixa de mensagem.
 
 ## Enviar sem tocar

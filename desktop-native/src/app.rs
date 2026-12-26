@@ -774,6 +774,9 @@ enum Payload {
     Terminal(terminal::Reply),
     // O caminho do áudio que este pedido guardou nos anexos, também quando a transcrição falhou.
     Dictation(u64, Option<String>, Result<Value, Failure>),
+    // O cru do ditado, que entra sem esperar a organização, e depois o organizado dele (id da gravação).
+    DictationRaw(u64, Value),
+    DictationOrganized(u64, Value),
     // Ditado em pedaços: a subida do arquivo inteiro terminou depois do texto (id da gravação).
     DictationSaved(u64, Result<String, Failure>),
     // Aba Atividade: a conta de subagentes no disco e a lista da aba.
@@ -3135,6 +3138,8 @@ impl Hangar {
             Payload::VoiceGate(server, body, accounts) => { self.receive_voice_gate(server, body, accounts, window, cx); return; }
             Payload::VoiceMemory(server, seq, list) => { self.receive_voice_memory(server, seq, list, cx); return; }
             Payload::VoiceModels(seq, result) => { self.receive_organizer_models(seq, result, window, cx); return; }
+            // O cru já está no rascunho: trocar de servidor não pode deixá-lo esperando para sempre.
+            Payload::DictationOrganized(id, value) => { self.receive_organized(id, value, window, cx); return; }
             // A junção só soma: a resposta de um servidor que já saiu também vale.
             Payload::TourProgress(result) => { self.receive_tour_progress(envelope.connection, result, cx); return; }
             Payload::PrefetchHistory(req_id, key, limit, result) => {
@@ -4242,10 +4247,11 @@ impl Hangar {
             Payload::Activity(reply) => { self.receive_activity(reply, cx); return; }
             Payload::TabPreview(reply) => { self.receive_tab_preview(reply, window, cx); return; }
             Payload::Dictation(seq, path, result) => {
-                // Ditado da prévia da aba: a transcrição entra no compositor dela, com a conversa dela no lugar.
-                if self.dictation_in_tab_preview(cx) {
-                    self.with_tab_preview_slot(cx, |this, cx| this.receive_dictation(seq, path, result, window, cx));
-                } else { self.receive_dictation(seq, path, result, window, cx); }
+                self.in_dictation_slot(cx, |this, cx| this.receive_dictation(seq, path, result, window, cx));
+                return;
+            }
+            Payload::DictationRaw(seq, value) => {
+                self.in_dictation_slot(cx, |this, cx| this.receive_raw(seq, value, window, cx));
                 return;
             }
             Payload::DictationSaved(id, saved) => {
@@ -4262,7 +4268,7 @@ impl Hangar {
                 | Payload::UploadsDone(..) | Payload::AssistantUploadsDone(..) | Payload::Saved(..) | Payload::SaveProgress(..) | Payload::UploadProgress(..) | Payload::PageOpened(..) | Payload::ConnectionNotSaved(..) | Payload::Reply(..) | Payload::HeadlessPlan(..)
                 | Payload::AppearanceSaved(..) | Payload::RowLayoutSaved(..) | Payload::Backdrop(..) | Payload::BackdropPicked(..) | Payload::BackdropRemoved(..)
                 | Payload::Remote(..) | Payload::Route(..) | Payload::Keyring(..) | Payload::Presence(..) | Payload::Voice(..) | Payload::VoiceGate(..) | Payload::VoiceMemory(..) | Payload::VoiceModels(..) | Payload::QueueJev(..)
-                | Payload::Mermaid(..) | Payload::TourProgress(..) | Payload::PrefetchHistory(..) => unreachable!(),
+                | Payload::Mermaid(..) | Payload::DictationOrganized(..) | Payload::TourProgress(..) | Payload::PrefetchHistory(..) => unreachable!(),
         }
         // A queda vale para o ícone com as configurações fechadas: a lista é quem a mostra primeiro.
         if !is_chat && !self.window_tray.hidden && self.status_down_sync() {

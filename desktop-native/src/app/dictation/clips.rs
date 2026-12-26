@@ -21,6 +21,8 @@ pub(super) struct Clip {
     snapshot: Option<api::DictationOptions>,
     pub(super) result: Value,
     pub(super) versions: HashMap<String, Value>,
+    /// O texto é o cru, e o organizado ainda vem.
+    organizing: bool,
 }
 
 impl Clip {
@@ -120,10 +122,16 @@ impl ClipDraft {
         let Some(index) = self.clips.iter().position(|clip| clip.id == id) else { return Ok(None) };
         if spoken_text(&value).is_empty() { return Err(tr("dictation_empty_text")); }
         if !self.untouched(&self.clips[index]) { return Err(tr("dictation_draft_changed")); }
-        self.undo = None;
         let clip = &mut self.clips[index];
+        let before = clip.text().to_owned();
         clip.remember_versions(&value);
         clip.result = value;
+        // O organizado chega sozinho: não pode levar o "Desfazer" de outro áudio. Ele só sai se lá este trecho era outro.
+        self.undo = self.undo.take().filter(|undo| undo.field.segment(id).is_some_and(|segment| undo.field.text[segment.range.clone()] == before)).map(|mut undo| {
+            undo.field.replace(id, clip.text());
+            if let Some(kept) = undo.clips.iter_mut().find(|kept| kept.id == id) { *kept = clip.clone(); }
+            undo
+        });
         Ok(self.field.replace(id, clip.text()))
     }
 
@@ -169,6 +177,11 @@ fn find_whole(text: &str, from: usize, part: &str) -> Option<usize> {
     })
 }
 
+/// Onde fica uma posição do campo depois que `old` virou um texto de `new` bytes: a de dentro do trecho vai para o fim dele.
+fn moved(at: usize, old: &Range<usize>, new: usize) -> usize {
+    if at <= old.start { at } else { at.max(old.end) - old.end + old.start + new }
+}
+
 fn spoken_text(value: &Value) -> &str { value.get("text").and_then(Value::as_str).unwrap_or("").trim() }
 
 impl Dictation {
@@ -180,7 +193,7 @@ impl Dictation {
         let pcm = audio.lock().unwrap().len().saturating_sub(44);
         let mut clip = Clip { id: self.seq, number: 0, seconds: (file_name.is_none() && pcm > 0).then(|| pcm as f64 / pcm_limit(1) as f64), audio, file_name,
             server_path: self.server_path.take(), upload: self.upload.take().map(|upload| upload.id), target: self.target.clone(),
-            snapshot: self.snapshot.clone(), result: Value::Null, versions: HashMap::new() };
+            snapshot: self.snapshot.clone(), result: Value::Null, versions: HashMap::new(), organizing: std::mem::take(&mut self.raw_first) };
         clip.remember_versions(&value);
         clip.result = value;
         let stopped_at = self.stopped_at.take();
@@ -189,6 +202,22 @@ impl Dictation {
         draft.follow(text);
         draft.stopped_at = stopped_at;
         draft.add(clip, at)
+    }
+
+    /// Algum trecho do rascunho `key` ainda vai trocar o cru pelo organizado. O que a pessoa editou não troca mais.
+    pub(super) fn organizing(&self, key: &SessionKey) -> bool {
+        self.clips.get(key).is_some_and(|draft| draft.clips.iter().any(|clip| clip.organizing && draft.untouched(clip)))
+    }
+
+    /// O organizado do ditado `id` chegou: quem ainda guarda o áudio (rascunho, "Desfazer", mensagem em voo) fica com a
+    /// versão, sem mexer em texto nenhum. Devolve o rascunho em que ele está.
+    fn organized(&mut self, id: u64, value: &Value) -> Option<SessionKey> {
+        for clip in self.every_clip().filter(|clip| clip.id == id) {
+            clip.organizing = false;
+            clip.remember_versions(value);
+            if let Some(raw) = clip.versions.get("cru").cloned() { clip.result = raw; }
+        }
+        self.clips.iter().find(|(_, draft)| draft.clip(id).is_some()).map(|(key, _)| key.clone())
     }
 
     /// Os áudios de `from` passam a ser de `to`, com o rascunho.
@@ -302,19 +331,34 @@ impl Hangar {
 
     /// Os trechos seguem o texto do campo, de onde quer que a mudança venha.
     pub(in crate::app) fn follow_dictation(&mut self, cx: &mut Context<Self>) {
-        if self.dictation.clips.is_empty() { return; }
-        let Some(key) = self.dictation_key() else { return };
-        let Some(draft) = self.dictation.clips.get_mut(&key) else { return };
-        let shown = draft.asking.is_some() || draft.undo.is_some();
-        if !draft.follow(&self.composer.read(cx).value()) { return; }
-        if draft.clips.is_empty() { self.dictation.clips.remove(&key); }
+        let mut shown = self.follow_clips(cx);
+        // Trecho editado ou tirado: não há mais o que o Enviar esperar, e a pessoa confere antes de mandar.
+        if self.send_waits_here(cx) && !self.dictation.recording() && !self.dictation.processing()
+            && !self.dictation_key().is_some_and(|key| self.dictation.organizing(&key)) {
+            self.dictation.cancel_pending_send();
+            self.dictation.error = Some(tr("dictation_send_changed"));
+            shown = true;
+        }
         // A prévia é desenhada na raiz, fora da área de baixo.
         if shown { if self.in_tab_preview { cx.notify(); } else { self.redraw(panes::Area::Bottom, cx); } }
+    }
+
+    /// Diz se a mudança tirou algo que a faixa dos áudios mostrava.
+    fn follow_clips(&mut self, cx: &App) -> bool {
+        if self.dictation.clips.is_empty() { return false; }
+        let Some(key) = self.dictation_key() else { return false };
+        let Some(draft) = self.dictation.clips.get_mut(&key) else { return false };
+        let shown = draft.asking.is_some() || draft.undo.is_some();
+        if !draft.follow(&self.composer.read(cx).value()) { return false; }
+        if draft.clips.is_empty() { self.dictation.clips.remove(&key); }
+        shown
     }
 
     /// Uma troca do ditado no campo: não abre a lista de menções nem conta como digitação.
     pub(super) fn splice_composer(&mut self, (range, text): Splice, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |input, cx| {
+            // Com um acento pela metade, o `replace` trocaria ele em vez do trecho.
+            if input.marked_text_range(window, cx).is_some() { input.unmark_text(window, cx); }
             input.set_selected_range(range, cx);
             input.replace(text, window, cx);
         });
@@ -394,7 +438,7 @@ impl Hangar {
         self.follow_dictation(cx);
         let Some(key) = self.dictation_key() else { return };
         let Some(draft) = self.dictation.clips.get(&key) else { return };
-        let Some(clip) = draft.clip(id).filter(|clip| clip.versioned()) else { return };
+        let Some(clip) = draft.clip(id).filter(|clip| clip.versioned() && !clip.organizing) else { return };
         if !draft.untouched(clip) { window.push_notification(Notification::warning(tr("dictation_draft_changed")), cx); return; }
         if let Some(value) = clip.versions.get(style).cloned() {
             self.finish_version(key, id, true, Ok(value), window, cx);
@@ -423,7 +467,7 @@ impl Hangar {
 
     /// A versão pedida chegou, com o campo de `key` na tela (`here`) ou guardado.
     pub(super) fn finish_version(&mut self, key: SessionKey, id: u64, here: bool, result: Result<Value, Failure>, window: &mut Window, cx: &mut Context<Self>) {
-        let text = if here { self.composer.read(cx).value().to_string() } else { self.drafts.get(&key).cloned().unwrap_or_default() };
+        let text = self.dictated_draft(&key, here, cx);
         let Some(draft) = self.dictation.clips.get_mut(&key) else { return };
         draft.follow(&text);
         let done = result.map_err(|error| organization_failure(&error)).and_then(|value| {
@@ -436,8 +480,62 @@ impl Hangar {
             Err(message) => { window.push_notification(Notification::warning(message), cx); return; }
         };
         let next = draft.field.text.clone();
-        if here { self.splice_composer(splice, window, cx); } else { self.drafts.insert(key, next); }
+        if next == text {
+            // Organização que falhou: o cru já está lá.
+        } else if here {
+            // A pessoa pode estar escrevendo em outro ponto: o cursor e a seleção seguem o texto dela.
+            let (old, new) = (splice.0.clone(), splice.1.len());
+            let selections = self.composer.read(cx).selections().into_iter()
+                .map(|(range, reversed)| (moved(range.start, &old, new)..moved(range.end, &old, new), reversed)).collect();
+            self.splice_composer(splice, window, cx);
+            self.composer.update(cx, |input, cx| input.set_selections(selections, cx));
+        } else if let Some(saved) = self.draft_under_edit(&key) { *saved = next; } else { self.drafts.insert(key, next); }
         if let Some(warning) = warning { window.push_notification(Notification::warning(warning), cx); }
+    }
+
+    /// O texto do rascunho `key`: o do campo (`here`) ou o guardado.
+    fn dictated_draft(&mut self, key: &SessionKey, here: bool, cx: &App) -> String {
+        if here { return self.composer.read(cx).value().to_string(); }
+        self.draft_under_edit(key).cloned().or_else(|| self.drafts.get(key).cloned()).unwrap_or_default()
+    }
+
+    /// O organizado do ditado `id`, cujo cru já entrou. Quem diz onde ele cai é o áudio no rascunho: tirado ou enviado, a
+    /// resposta não mexe em texto nenhum.
+    pub(in crate::app) fn receive_organized(&mut self, id: u64, value: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.dictation.organized(id, &value) {
+            let owner = key.clone();
+            self.with_bound_conversation(&owner, cx, |this, cx| this.finish_organized(key, id, value, window, cx));
+        } else if self.dictation.seq == id && self.dictation.processing() {
+            // O cru não entrou (`receive_raw`): vai direto o organizado.
+            self.in_dictation_slot(cx, |this, cx| this.receive_dictation(id, None, Ok(value), window, cx));
+        }
+        cx.notify();
+    }
+
+    fn finish_organized(&mut self, key: SessionKey, id: u64, value: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.dictation_key().as_ref() == Some(&key);
+        let auto_send = self.dictation.seq == id && std::mem::take(&mut self.dictation.auto_send);
+        let requested = here && self.send_waits_here(cx);
+        let intent = if requested { self.take_send(cx) } else { None };
+        let text = self.dictated_draft(&key, here, cx);
+        let Some(draft) = self.dictation.clips.get_mut(&key) else { return };
+        draft.follow(&text);
+        let Some(clip) = draft.clip(id) else { return };
+        let (untouched, alone) = (draft.untouched(clip), text.trim() == clip.text());
+        let warning = organization_warning(&value);
+        let warned = warning.is_some();
+        if untouched {
+            self.finish_version(key, id, here, Ok(value), window, cx);
+        } else if let Some(warning) = warning {
+            window.push_notification(Notification::warning(warning), cx);
+        }
+        if let Some(intent) = intent {
+            self.submit_as(intent.steer, false, intent.queue_only, window, cx);
+        } else if requested {
+            self.dictation.error = Some(tr("dictation_send_changed"));
+        } else if auto_send && here && alone && !warned && self.dictation_attachments().is_empty() {
+            self.start_dictation_countdown(window, cx);
+        }
     }
 
     /// Marca no campo o trecho do áudio que toca ou o que a confirmação de tirar vai levar.
@@ -511,8 +609,9 @@ impl Hangar {
         let (id, applied) = (clip.id, clip.applied().to_owned());
         let title = if many { format!("{} {}", tr("dictation_versions"), clip.number) } else { tr("dictation_versions") };
         let this = cx.entity().downgrade();
-        clear_button("dictation-version", cx).flex_shrink_0().h(px(34.)).px(px(6.)).rounded(px(8.)).disabled(busy)
-            .accessibility_label(format!("{title}: {}", style_label(&applied)))
+        let state = if clip.organizing { tr("dictation_cleaning") } else { style_label(&applied) };
+        clear_button("dictation-version", cx).flex_shrink_0().h(px(34.)).px(px(6.)).rounded(px(8.)).disabled(busy || clip.organizing).loading(clip.organizing)
+            .accessibility_label(format!("{title}: {state}"))
             .child(div().flex().items_center().gap(px(4.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::body_text()).whitespace_nowrap()
                 .child(style_label(&applied)).child(chrome::small_icon(IconName::ChevronDown, 13., theme::body_text())))
             .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
@@ -575,7 +674,8 @@ fn note(text: String, button: Button) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Clip, Dictation, Mark};
+    use super::{Clip, Dictation, Mark, moved};
+    use super::super::SendPreparation;
     use crate::{delivery::SessionKey, i18n::tr};
     use serde_json::json;
 
@@ -590,6 +690,18 @@ mod tests {
         state.keep_clip(Some(key.clone()), &now, now.len()..now.len(), json!({"text": text, "raw": format!("é {text}"), "estilo_aplicado": "limpar"}));
         state.seq
     }
+
+    /// O cru de um ditado no fim do rascunho, com o organizado ainda por vir.
+    fn dictate_raw(state: &mut Dictation, key: &SessionKey, text: &str) -> u64 {
+        state.seq += 1;
+        state.raw_first = true;
+        state.snapshot = Some(crate::api::DictationOptions { mode: "harness".into(), ..Default::default() });
+        let now = state.clips.get(key).map(|draft| draft.field.text.clone()).unwrap_or_default();
+        state.keep_clip(Some(key.clone()), &now, now.len()..now.len(), json!({"text": text, "raw": text, "estilo_aplicado": "cru"}));
+        state.seq
+    }
+
+    fn organized(text: &str, raw: &str) -> serde_json::Value { json!({"text": text, "raw": raw, "estilo_aplicado": "prosa"}) }
 
     fn numbers(clips: &[Clip]) -> Vec<usize> { clips.iter().map(|clip| clip.number).collect() }
 
@@ -631,6 +743,74 @@ mod tests {
         assert_eq!(draft.versioned().map(|clip| clip.id), Some(second), "sem nenhum ouvido, a versão é do mais novo");
         draft.heard = Some(first);
         assert_eq!(draft.versioned().map(|clip| clip.id), Some(first));
+    }
+
+    #[test]
+    fn organized_text_replaces_the_raw_one_and_leaves_what_was_typed_around_it() {
+        let (mut state, x) = (Dictation::default(), key("x"));
+        let id = dictate_raw(&mut state, &x, "ela trava");
+        assert!(state.organizing(&x));
+        for typed in ["Oi: ela trava", "Oi: ela trava e some"] { state.clips.get_mut(&x).unwrap().follow(typed); }
+        let value = organized("Ela trava muito.", "ela trava");
+        assert_eq!(state.organized(id, &value), Some(x.clone()));
+        let draft = state.clips.get_mut(&x).unwrap();
+        assert_eq!(draft.field.text, "Oi: ela trava e some", "guardar a versão não mexe no texto");
+        let (old, new) = draft.swap_version(id, value).unwrap().unwrap();
+        assert_eq!((draft.field.text.as_str(), draft.clips[0].applied()), ("Oi: Ela trava muito. e some", "prosa"));
+        assert_eq!([2, 13, 20, 7].map(|at| moved(at, &old, new.len())), [2, 20, 27, 20], "antes, fim do trecho, depois e dentro dele");
+        assert!(!state.organizing(&x));
+    }
+
+    #[test]
+    fn organized_text_never_enters_an_edited_segment_but_stays_as_a_version() {
+        let (mut state, x) = (Dictation::default(), key("x"));
+        let id = dictate_raw(&mut state, &x, "ela trava");
+        state.clips.get_mut(&x).unwrap().follow("ela não trava");
+        assert!(!state.organizing(&x), "o Enviar não tem o que esperar");
+        state.organized(id, &organized("Ela trava.", "ela trava"));
+        let draft = &state.clips[&x];
+        assert!(!draft.untouched(&draft.clips[0]) && !draft.clips[0].organizing);
+        assert_eq!((draft.field.text.as_str(), draft.clips[0].applied()), ("ela não trava", "cru"));
+        assert_eq!(draft.clips[0].versions["prosa"]["text"], "Ela trava.");
+    }
+
+    #[test]
+    fn send_waits_for_the_organized_text_unless_the_segment_was_edited() {
+        let (mut state, x) = (Dictation::default(), key("x"));
+        let owner = Some((1, "http://m/".to_owned(), "x".to_owned()));
+        let id = dictate_raw(&mut state, &x, "ela trava");
+        let waits = state.organizing(&x);
+        assert_eq!(state.prepare_send(owner.clone(), "ela trava".into(), vec![], false, false, waits), SendPreparation::Wait);
+        state.organized(id, &organized("Ela trava.", "ela trava"));
+        assert!(state.complete_send(&owner, "ela trava", &[]).is_some() && !state.organizing(&x), "o organizado solta o envio");
+        dictate_raw(&mut state, &x, "e some");
+        let waits = state.organizing(&x);
+        state.prepare_send(owner.clone(), "ela trava e some".into(), vec![], false, false, waits);
+        state.clips.get_mut(&x).unwrap().follow("ela trava e nunca some");
+        let waits = state.organizing(&x);
+        assert_eq!(state.prepare_send(owner, "ela trava e nunca some".into(), vec![], false, false, waits), SendPreparation::Ready);
+        assert!(!state.send_pending(), "o pedido antigo não sobra para o próximo resultado");
+    }
+
+    #[test]
+    fn late_organized_text_reaches_only_its_own_dictation() {
+        let (mut state, x) = (Dictation::default(), key("x"));
+        let first = dictate_raw(&mut state, &x, "um");
+        let second = dictate_raw(&mut state, &x, "dois");
+        let value = organized("Um.", "um");
+        state.organized(first, &value);
+        let draft = state.clips.get_mut(&x).unwrap();
+        draft.drop_clip(second, true);
+        assert!(draft.swap_version(first, value).unwrap().is_some());
+        assert_eq!(draft.field.text, "Um.");
+        assert!(draft.restore().is_some(), "o Desfazer do outro áudio continua valendo");
+        assert_eq!(draft.field.text, "Um. dois");
+        assert!(state.organizing(&x), "o segundo ainda espera o dele");
+        state.send_clips(&x);
+        assert_eq!(state.organized(second, &organized("Dois.", "dois")), None, "o que já saiu não muda");
+        state.return_clips(&x, &x, "Um. dois");
+        let back = &state.clips[&x];
+        assert_eq!((back.field.text.as_str(), back.clips[1].versions["prosa"]["text"].as_str()), ("Um. dois", Some("Dois.")));
     }
 
     #[test]

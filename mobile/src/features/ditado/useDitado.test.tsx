@@ -1112,13 +1112,14 @@ describe('useDitado — iPhone em WAV e pedaços durante a fala', () => {
     await h.unmount();
   });
 
-  it('ditado de 6 s não manda pedaço e segue o caminho de hoje', async () => {
+  it('ditado de 6 s, sem corte: vai inteiro como um pedaço só, ao parar', async () => {
     const { h, onFim, startedAt } = await startIos();
     speech(startedAt, [[3000, 3150]]);
     await act(async () => { vi.advanceTimersByTime(6_000); });
-    await act(async () => { await h.getHook().parar('botao'); });
     expect(transcribePiece).not.toHaveBeenCalled();
-    expect(onFim.mock.calls[0][4] ?? null).toBeNull();
+    await act(async () => { await h.getHook().parar('botao'); });
+    expect(transcribePiece).toHaveBeenCalledTimes(1);
+    await expect((onFim.mock.calls[0][4] as PiecesHandle).result).resolves.toMatchObject({ raw: 'pedaço', count: 1 });
     await h.unmount();
   });
 
