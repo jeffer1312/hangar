@@ -35,7 +35,7 @@ pub fn comando_bash(cmd: &str) -> String {
                     text = command;
                 }
             }
-            if text.is_empty() || text.starts_with('-') || text.chars().next().is_some_and(python_digit)
+            if text.is_empty() || text.starts_with('-') || text.starts_with(|c: char| c.is_ascii_digit())
                 || matches!(text, "sudo" | "env" | "time" | "timeout" | "rtk" | "command" | "exec" | "nohup" | "nice") {
                 continue;
             }
@@ -44,18 +44,6 @@ pub fn comando_bash(cmd: &str) -> String {
         }
     }
     "?".into()
-}
-
-fn python_digit(c: char) -> bool {
-    static DECIMAL: OnceLock<Regex> = OnceLock::new();
-    let mut buf = [0; 4];
-    DECIMAL.get_or_init(|| Regex::new(r"^\p{Nd}$").unwrap()).is_match(c.encode_utf8(&mut buf))
-        || matches!(c, '\u{b2}'..='\u{b3}' | '\u{b9}' | '\u{1369}'..='\u{1371}'
-            | '\u{19da}' | '\u{2070}' | '\u{2074}'..='\u{2079}' | '\u{2080}'..='\u{2089}'
-            | '\u{2460}'..='\u{2468}' | '\u{2474}'..='\u{247c}' | '\u{2488}'..='\u{2490}'
-            | '\u{24ea}' | '\u{24f5}'..='\u{24fd}' | '\u{24ff}' | '\u{2776}'..='\u{277e}'
-            | '\u{2780}'..='\u{2788}' | '\u{278a}'..='\u{2792}' | '\u{10a40}'..='\u{10a43}'
-            | '\u{10e60}'..='\u{10e68}' | '\u{11052}'..='\u{1105a}' | '\u{1f100}'..='\u{1f10a}')
 }
 
 pub fn pede_agente(prompt: &str) -> bool {

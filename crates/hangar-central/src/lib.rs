@@ -60,18 +60,6 @@ const DEFAULT_PROFILE_NAME: &str = "Padrão";
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct CentralConfig {
     #[serde(default)]
-    k8s_selected: Vec<String>,
-    #[serde(default = "default_since")]
-    trending_since: String,
-    #[serde(default)]
-    widget_order: Vec<String>,
-    #[serde(default)]
-    hidden_widgets: Vec<String>,
-    #[serde(default)]
-    widget_spans: BTreeMap<String, WidgetSpan>,
-    #[serde(default)]
-    grid_columns: u8,
-    #[serde(default)]
     active_profile_id: String,
     #[serde(default)]
     profiles: Vec<CentralProfile>,
@@ -80,22 +68,8 @@ struct CentralConfig {
 }
 
 impl CentralConfig {
-    /// Garante ao menos um perfil ativo, migrando automaticamente arquivos legados sem `profiles`.
+    /// Garante ao menos um perfil ativo.
     fn normalize(&mut self) {
-        if self.profiles.is_empty() {
-            self.profiles.push(CentralProfile {
-                id: DEFAULT_PROFILE_ID.to_owned(),
-                name: DEFAULT_PROFILE_NAME.to_owned(),
-                k8s_selected: self.k8s_selected.clone(),
-                trending_since: normalize_since(&self.trending_since).to_owned(),
-                widget_order: self.widget_order.clone(),
-                hidden_widgets: self.hidden_widgets.clone(),
-                widget_spans: sanitize_spans(self.widget_spans.clone()),
-                grid_columns: normalize_grid_columns(self.grid_columns),
-                shortcuts: Vec::new(),
-            });
-            self.active_profile_id = DEFAULT_PROFILE_ID.to_owned();
-        }
         let mut seen_ids = HashSet::with_capacity(self.profiles.len());
         self.profiles.retain(|p| !p.id.is_empty() && seen_ids.insert(p.id.clone()));
         if self.profiles.is_empty() {
@@ -115,7 +89,6 @@ impl CentralConfig {
         if !self.profiles.iter().any(|p| p.id == self.active_profile_id) {
             self.active_profile_id = self.profiles[0].id.clone();
         }
-        self.sync_flat_fields();
     }
 
     fn active_profile(&self) -> &CentralProfile {
@@ -132,17 +105,6 @@ impl CentralConfig {
             .position(|p| p.id == self.active_profile_id)
             .unwrap_or(0);
         &mut self.profiles[idx]
-    }
-
-    /// Espelha o perfil ativo nos campos planos do JSON para compatibilidade retroativa.
-    fn sync_flat_fields(&mut self) {
-        let active = self.active_profile().clone();
-        self.k8s_selected = active.k8s_selected;
-        self.trending_since = active.trending_since;
-        self.widget_order = active.widget_order;
-        self.hidden_widgets = active.hidden_widgets;
-        self.widget_spans = active.widget_spans;
-        self.grid_columns = active.grid_columns;
     }
 
     fn snapshot(&self, config_error: Option<String>) -> CentralConfigSnapshot {
@@ -462,7 +424,6 @@ impl CentralWidgetService {
             }
         }
 
-        next.sync_flat_fields();
         save_json_atomic(&self.hangar_dir.join(CONFIG_FILE), &next)
             .map_err(ConfigUpdateError::Storage)?;
         let snapshot = next.snapshot(None);
@@ -1490,12 +1451,11 @@ mod tests {
     }
 
     #[test]
-    fn profiles_lifecycle_migrates_legacy_and_isolates_bento_spans() {
+    fn profiles_lifecycle_isolates_bento_spans() {
         let dir = tempfile::tempdir().unwrap();
-        // Grava um arquivo legado sem `profiles` para validar migração retroativa.
         std::fs::write(
             dir.path().join(CONFIG_FILE),
-            r#"{"k8s_selected":["prod"],"trending_since":"weekly","widget_order":["quotas"],"hidden_widgets":["fleet"]}"#,
+            r#"{"active_profile_id":"default","profiles":[{"id":"default","name":"Padrão","k8s_selected":["prod"],"trending_since":"weekly","widget_order":["quotas"],"hidden_widgets":["fleet"]}]}"#,
         )
         .unwrap();
         let svc = service(&dir);
