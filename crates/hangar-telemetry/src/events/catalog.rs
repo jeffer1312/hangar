@@ -261,7 +261,7 @@ pub const WARN_CODES: &[&str] = &[
     "claude_last_email_unsaved", "claude_login_script_failed", "claude_login_target_unsaved", "claude_md_block_failed", "claude_onboarding_failed",
     "claude_plugin_manifest_invalid", "claude_plugin_source_unreadable", "claude_plugins_registry_invalid",
     "claude_refresh_failed", "claude_refresh_home_unreadable", "claude_refresh_lock_unreadable",
-    "claude_refresh_settle_timeout", "claude_refresh_timeout", "clear_barrier_disk", "clear_barrier_disk_panic",
+    "claude_refresh_settle_timeout", "claude_refresh_timeout", "claude_rule_copies_failed", "clear_barrier_disk", "clear_barrier_disk_panic",
     "clear_not_applied", "cliproxy_credential_skipped", "close_chain_failed", "close_killed_false", "close_name_record_failed",
     "close_sidecar_unreadable", "codex_account_lock_failed", "codex_account_opened_after_error", "codex_auth_deadline", "codex_birth_unpublished",
     "codex_checkpoint_failed", "codex_cleanup_deferred", "codex_cleanup_pending", "codex_cli_diagnostic_failed",

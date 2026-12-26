@@ -3,7 +3,7 @@ pub mod after;
 pub mod apply;
 mod apply_entries;
 pub mod apply_run;
-pub use hangar_config_bundle::{bundle, files, source};
+pub use hangar_config_bundle::{bundle, files, rules, source};
 pub use hangar_session_base::cli_probe;
 pub use hangar_session_base::command_capture as command;
 pub mod describe;

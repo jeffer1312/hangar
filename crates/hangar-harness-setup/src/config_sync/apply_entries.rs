@@ -9,12 +9,15 @@ use super::{
     bundle::{Error, Outcome, hash},
     entries, export, files,
     portable::{self, Portable, Service},
-    runtime::{RuntimeConfig, RuntimeError},
+    runtime::RuntimeConfig,
+    runtime_error::RuntimeError,
 };
 
 const ITEM: &str = "hangar_prefs";
 const REJECTED: &str = "config_sync_pref_rejected";
 const UNKNOWN: &str = "config_sync_pref_unknown";
+/// Com o que é só daqui na frente, o serviço que veio nunca seria usado.
+const LOCAL_ONLY: &str = "config_sync_local_only";
 
 /// O que fazer com uma preferência solta.
 enum Change {
@@ -83,11 +86,11 @@ fn plain(apply: &mut Apply, runtime: &RuntimeConfig, key: &str, change: Change) 
     let roots = apply.context.roots.clone();
     let was_reset = entries::resets(&apply.context)?.contains(&entry);
     let of = |values: &Map<String, Value>| match values.get(key) {
-        Some(value) => Some(hash(&export::canon(value, &roots))),
+        Some(value) => Some(hash(&portable::canon_pref(key, value, &roots))),
         None => was_reset.then(portable::reset_hash),
     };
     let incoming = match &change {
-        Change::Set(value) => Some(export::uncanon(value, &roots)),
+        Change::Set(value) => Some(portable::uncanon_pref(key, value, &roots)),
         Change::Reset | Change::Remove => None,
     };
     let mut before = None;
@@ -201,6 +204,14 @@ fn service(apply: &mut Apply, runtime: &RuntimeConfig, service: &'static Service
             if outcome.is_some() || before == value.map(hash) {
                 return None;
             }
+            let (changes, remove) = portable::overlay(service, current, fields, entries::binding_of(service, &next));
+            let mut after = current.clone();
+            after.retain(|field, _| !remove.contains(field));
+            after.extend(changes.clone());
+            if value.is_some() && of(&after, &next) == Portable::Stays {
+                outcome = Some(Outcome::refused(LOCAL_ONLY));
+                return None;
+            }
             failed = std::iter::once(runtime.path.clone())
                 .chain(this.context.value_files("api_keys"))
                 .try_for_each(|path| backup(this, &path))
@@ -208,7 +219,7 @@ fn service(apply: &mut Apply, runtime: &RuntimeConfig, service: &'static Service
             if failed.is_some() {
                 return None;
             }
-            Some(portable::overlay(service, current, fields))
+            Some((changes, remove))
         });
         if let Some(error) = failed {
             return Err(error);
@@ -241,7 +252,7 @@ fn service(apply: &mut Apply, runtime: &RuntimeConfig, service: &'static Service
         Ok(())
     };
     match &this.context.owners {
-        Some(owners) => owners.edit("api_keys", &mut change)?,
+        Some(owners) => owners.edit("api_keys", &BTreeSet::new(), &mut change)?,
         // Fora do servidor não há cadastro.
         None => change(&mut Map::new())?,
     }

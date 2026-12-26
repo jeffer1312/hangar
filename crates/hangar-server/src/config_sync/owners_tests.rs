@@ -99,9 +99,33 @@ async fn the_same_key_keeps_one_id_and_a_rotation_arrives_with_its_services() {
     // IA local na principal: o serviço fica retido lá, e o vínculo daqui não sai.
     chosen["llm_base_url"] = json!("http://127.0.0.1:8080/v1");
     std::fs::write(full_context(&main).preferences, chosen.to_string()).unwrap();
-    transfer::edit(&main.memory_state(), |keys| keys.shift_remove("binding/voice_org").is_some()).unwrap();
+    transfer::edit(&main.memory_state(), &BTreeSet::new(), |keys| keys.shift_remove("binding/voice_org").is_some()).unwrap();
     assert_eq!(read(&main).sides[ORGANIZATION], hangar_main_machine::Side::Retained);
+    let rotate = |secret: &str| {
+        let rotated = UpdateRequest { name: None, base_url: None, secret: Some(secret.into()) };
+        api_keys::update(&main.memory_state(), &id, rotated).unwrap();
+    };
+    rotate("gsk_terceiro");
+    let key = format!("api_keys/{id}");
+    let outcomes = take(&here, &main, &[key.as_str(), TRANSCRIPTION]).await;
+    assert!(outcomes.len() == 2 && applied(&outcomes), "{:?}", outcomes.keys());
     assert_eq!(keys(&here)["binding/voice_org"], json!(id));
+    let organization = |secret: &str| {
+        let now = prefs(&here);
+        assert_eq!((&now["llm_api_key"], &now["llm_model"]), (&json!(secret), &json!("dois")), "o serviço que não veio segue a chave");
+        assert_eq!(now["llm_base_url"], "https://api.groq.com/openai/v1");
+    };
+    organization("gsk_terceiro");
+    let outcomes = take(&here, &main, &[ORGANIZATION]).await;
+    assert_eq!(outcomes[ORGANIZATION], Outcome::refused("config_sync_entry_missing"));
+    organization("gsk_terceiro");
+
+    // A cópia manual só das chaves também não deixa os serviços para trás.
+    rotate("gsk_quarto");
+    let listed = export::export(&full_context(&main), &["api_keys".into()], None, true).unwrap();
+    Apply::new(full_context(&here), listed, "manual", Default::default()).apply_item("api_keys").unwrap();
+    organization("gsk_quarto");
+    assert_eq!(prefs(&here)["transcription_providers"][0]["api_key"], "gsk_quarto");
 }
 
 #[tokio::test]

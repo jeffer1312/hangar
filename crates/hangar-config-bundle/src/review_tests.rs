@@ -1,12 +1,13 @@
 use crate::{
     Services,
-    bundle::{Blob, Bundle, Error, Fingerprint},
+    apply::{placement_hash, worktrees_hash},
+    bundle::{Blob, Bundle, Error, Fingerprint, Outcome},
     files,
     paths::{self, Roots},
     source::{Context, Edit},
 };
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeSet, path::Path};
+use std::{cell::Cell, collections::BTreeSet, path::Path, rc::Rc};
 
 type Apply = crate::apply::Apply<UnusedServices>;
 struct UnusedServices;
@@ -23,13 +24,14 @@ impl Services for UnusedServices {
     fn apply_account(_: &mut Apply, _: &str, _: &Value) -> Result<(), Error> {
         panic!("serviço de conta inesperado")
     }
-    fn apply_preferences(_: &mut Apply) -> Result<(), Error> {
-        panic!("serviço de preferências inesperado")
+    fn apply_preferences(apply: &mut Apply) -> Result<(), Error> {
+        assert!(apply.bundle.items["hangar_prefs"].get("prefs").is_none(), "serviço de preferências inesperado");
+        Ok(())
     }
     fn status_line_command(&self) -> Option<String> {
         None
     }
-    fn edit_values(&self, _: &Context, _: &str, _: Edit) -> Result<(), Error> {
+    fn edit_values(&self, _: &Context, _: &Bundle, _: &str, _: Edit) -> Result<(), Error> {
         panic!("serviço de valores inesperado")
     }
     fn accept_value(
@@ -84,6 +86,45 @@ fn what_to_erase_travels_only_when_asked() {
     let decoded = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
     assert_eq!(decoded.removed, [("api_keys".to_owned(), ["ak_1".to_owned()].into())].into());
     assert!(decoded.items.contains_key("api_keys"), "o item só com o que apagar também é aplicado");
+}
+
+#[test]
+fn a_preference_file_is_checked_and_replaced_under_the_lock_of_its_routes() {
+    use hangar_placement::{PlacementConfig, UiMode, store};
+    use hangar_workspace::worktree_settings::WorktreeSettings;
+    for (key, erase) in [("placement", false), ("placement", true), ("worktrees", true)] {
+        let home = tempfile::tempdir().unwrap();
+        let context = Context::new(roots(home.path()));
+        let worktrees = home.path().join(".hangar/worktree-settings.json");
+        store::save(home.path(), &PlacementConfig::default()).unwrap();
+        WorktreeSettings::default().save_at(&worktrees, home.path()).unwrap();
+        let (file, hash) = if key == "placement" {
+            (store::path(home.path()), placement_hash(&context).unwrap())
+        } else {
+            (worktrees, worktrees_hash(&context).unwrap())
+        };
+        let entry = format!("hangar_prefs/{key}");
+        let mut bundle = Bundle::default();
+        if erase {
+            bundle.remove(&entry);
+        } else {
+            let config = PlacementConfig { ui_mode: UiMode::Ask, ..Default::default() };
+            bundle.items.insert("hangar_prefs".into(), json!({"placement": config}));
+        }
+        let mut apply = Apply::new(context, bundle, "trava", Default::default());
+        apply.expected = Some([(entry.clone(), hash)].into());
+        let lock = file.with_extension("lock");
+        let checked = Rc::new(Cell::new(false));
+        let seen = checked.clone();
+        let held = move || {
+            let lock = std::fs::OpenOptions::new().read(true).write(true).open(lock).unwrap();
+            assert!(matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "a rota gravaria no meio");
+            seen.set(true);
+        };
+        files::with_publication_race(&file, held, || apply.apply_item("hangar_prefs")).unwrap();
+        assert!(checked.get(), "{entry}");
+        assert!(matches!(apply.outcomes[&entry], Outcome::Applied { replaced: true, .. }), "{entry}");
+    }
 }
 
 #[test]
@@ -148,6 +189,7 @@ fn unchanged_bytes_still_tighten_private_permissions() {
         &path,
         "file",
         &incoming,
+        false,
         &roots(home.path()),
         &home.path().join("backups"),
     )

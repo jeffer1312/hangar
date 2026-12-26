@@ -1,7 +1,7 @@
 //! Serviços de contas e configuração viva usados pelo motor portável.
 use super::{
     apply_entries,
-    bundle::{Error, Fingerprint},
+    bundle::{Bundle, Error, Fingerprint},
     export::{self, Context, OWNED_SETTINGS},
     files, portable,
 };
@@ -151,9 +151,9 @@ impl hangar_config_bundle::Services for Services {
         }
         Ok(())
     }
-    fn edit_values(&self, context: &Context, item: &str, change: Edit) -> Result<(), Error> {
+    fn edit_values(&self, context: &Context, bundle: &Bundle, item: &str, change: Edit) -> Result<(), Error> {
         if item != "engines" {
-            return context.owners()?.edit(item, change);
+            return context.owners()?.edit(item, &portable::arriving(bundle), change);
         }
         let mut outcome = Ok(());
         hangar_accounts_service::engines::store::edit(&self.accounts.env, |map| {
@@ -194,7 +194,7 @@ impl hangar_config_bundle::Services for Services {
             let runtime = runtime_of(apply)?;
             return apply_entries::preferences(apply, &runtime);
         }
-        let incoming = ValueGuard(export::uncanon(
+        let incoming = ValueGuard(portable::uncanon_prefs(
             &apply.bundle.items[item]["prefs"],
             &apply.context.roots,
         ));
@@ -252,6 +252,9 @@ impl hangar_config_bundle::Services for Services {
                     break;
                 }
             }
+        }
+        if let Err(error) = super::entries::note_resets(Path::new(&apply.context.roots.home), &path, &applied, &BTreeSet::new()) {
+            tracing::warn!(%error, "main-machine: registro de preferência no padrão não atualizado");
         }
         // Vínculo que ficou para trás faria a próxima troca de chave gravar a antiga por cima do que chegou.
         if let Some(owners) = &apply.context.owners {

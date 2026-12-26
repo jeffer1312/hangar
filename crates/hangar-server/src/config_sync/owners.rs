@@ -9,7 +9,7 @@ use super::{
     source::{Edit, Owners},
 };
 use crate::{
-    api_keys::{self, transfer as keys},
+    api_keys::{self, Feature, transfer as keys},
     routes::AppState,
 };
 
@@ -34,14 +34,17 @@ impl Owners for ServerOwners {
             _ => Err(unknown(item)),
         }
     }
-    fn edit(&self, item: &str, change: Edit) -> Result<(), Error> {
+    fn edit(&self, item: &str, arriving: &BTreeSet<&str>, change: Edit) -> Result<(), Error> {
         let mut outcome = Ok(());
         let run = |entries: &mut Map<String, Value>| {
             outcome = change(entries);
             outcome.is_ok()
         };
         match item {
-            "api_keys" => keys::edit(&self.0.memory_state(), run).map_err(failed)?,
+            "api_keys" => {
+                let arriving = arriving.iter().filter_map(|feature| Feature::parse(feature)).collect();
+                keys::edit(&self.0.memory_state(), &arriving, run).map_err(failed)?;
+            }
             "hangar_settings" => {
                 settings::edit(&self.0.accounts.env.home, run).map_err(failed)?;
                 self.0.list.invalidate();

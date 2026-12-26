@@ -89,8 +89,17 @@ fn preferences(ctx: &Context, snapshot: &mut Snapshot) -> Result<(), Error> {
     let bindings = bindings(ctx);
     let current = read_preferences(ctx)?;
     let resets = resets(ctx)?;
+    // Quem grava por fora de `POST /api/config` não limpa o registro: velho, ele mandaria o padrão se o arquivo fosse recriado.
+    let chosen: Map<String, Value> = resets
+        .iter()
+        .filter_map(|entry| current.get_key_value(entry.strip_prefix("hangar_prefs/")?))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if !chosen.is_empty() {
+        note_resets(Path::new(&ctx.roots.home), &ctx.preferences, &chosen, &BTreeSet::new())?;
+    }
     for (key, value) in current.iter().filter(|(key, _)| portable::plain_pref(key)) {
-        snapshot.present(format!("{PREFS}/{key}"), hash(&export::canon(value, &ctx.roots)));
+        snapshot.present(format!("{PREFS}/{key}"), hash(&portable::canon_pref(key, value, &ctx.roots)));
     }
     for entry in resets {
         if entry.strip_prefix("hangar_prefs/").is_some_and(|key| portable::plain_pref(key) && !current.contains_key(key)) {
@@ -232,7 +241,9 @@ pub fn request<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> (Vec<String>
     (keys.keys().cloned().collect(), keys)
 }
 
-/// O pacote só com as entradas pedidas. A que sumiu depois do retrato fica fora dele.
+/// O pacote só com as entradas pedidas. A que sumiu depois do retrato fica fora dele, ou vai marcada em `defaults`, e
+/// `run_entries` a recusa. A chave de API e os serviços que a usam vão no mesmo pacote: o serviço que não veio recebe o
+/// segredo novo na hora, e o hash dele muda.
 pub fn pack(ctx: &Context, entries: &BTreeSet<Entry>) -> Result<Bundle, Error> {
     let (items, keys) = request(entries);
     export::export(ctx, &items, Some(&keys), true)
@@ -247,21 +258,31 @@ pub fn adopt_keys(ctx: &Context, bundle: &Bundle) -> Result<(), Error> {
     }
 }
 
-/// As preferências que a pessoa devolveu ao padrão (`remove`) ou voltou a escolher (`changes`). Serviço com chave nunca entra.
-pub fn note_resets(home: &Path, changes: &Map<String, Value>, remove: &BTreeSet<String>) -> std::io::Result<()> {
-    let entries = |keys: Vec<&String>| -> Vec<Entry> {
-        keys.into_iter().filter(|key| portable::plain_pref(key)).map(|key| format!("{PREFS}/{key}")).collect()
-    };
-    let (chosen, reset) = (entries(changes.keys().collect()), entries(remove.iter().collect()));
-    if reset.is_empty() && (chosen.is_empty() || load_state(home)?.resets.is_empty()) {
+/// As preferências que a pessoa devolveu ao padrão (`remove`) ou voltou a escolher (`changes`), pelo que ficou no disco:
+/// a gravação pode falhar antes ou depois dele. Serviço com chave nunca entra.
+pub fn note_resets(
+    home: &Path,
+    preferences: &Path,
+    changes: &Map<String, Value>,
+    remove: &BTreeSet<String>,
+) -> Result<(), Error> {
+    let touched: BTreeSet<&String> = changes.keys().chain(remove).filter(|key| portable::plain_pref(key)).collect();
+    let resetting = touched.iter().any(|key| remove.contains(*key));
+    if touched.is_empty() || (!resetting && load_state(home)?.resets.is_empty()) {
         return Ok(());
     }
-    update_state(home, |state| {
-        for entry in &chosen {
-            state.resets.remove(entry);
+    update_state(home, |state| -> Result<(), Error> {
+        let saved = read_file(preferences)?;
+        for key in touched {
+            let entry = format!("{PREFS}/{key}");
+            if saved.contains_key(key) {
+                state.resets.remove(&entry);
+            } else if remove.contains(key) {
+                state.resets.insert(entry);
+            }
         }
-        state.resets.extend(reset);
-    })
+        Ok(())
+    })?
 }
 
 pub(super) fn service_entry(name: &str) -> Entry {
@@ -277,7 +298,10 @@ pub(super) fn resets(ctx: &Context) -> Result<BTreeSet<Entry>, Error> {
     load_state(Path::new(&ctx.roots.home)).map(|state| state.resets).map_err(Into::into)
 }
 fn read_preferences(ctx: &Context) -> Result<Map<String, Value>, Error> {
-    runtime::read_file(&ctx.preferences)
+    read_file(&ctx.preferences)
+}
+fn read_file(path: &Path) -> Result<Map<String, Value>, Error> {
+    runtime::read_file(path)
         .map_err(|error| Error::new("config_sync_unreadable", error.message, json!({"entry":"runtime-config.json"})))
 }
 /// Fora do servidor não há cadastro, e nenhum serviço tem vínculo.

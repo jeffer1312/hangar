@@ -43,9 +43,45 @@ pub fn entries(st: &MemoryState) -> Result<Map<String, Value>, Error> {
     Ok(entries_of(&load_migrated_locked(st)?))
 }
 
-/// Grava o que `change` deixar nas entradas, sob a trava do cadastro; `false` não grava. Os serviços não são tocados: cada
-/// um viaja com a chave dentro. Só o Sonho, que não viaja, acompanha a chave dele.
-pub fn edit(st: &MemoryState, change: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<(), Error> {
+/// O serviço que não vem no pacote acompanha a chave trocada, se ainda usa o segredo de antes: sem isso, a tela o mostra
+/// vinculado e ele falha quando a chave velha é revogada.
+fn follow_rotated(st: &MemoryState, doc: &mut ApiKeysDoc, rotated: &[ApiKeyEntry], arriving: &BTreeSet<Feature>) -> Result<(), Error> {
+    if rotated.is_empty() {
+        return Ok(());
+    }
+    let values = st.host.runtime_config().map_err(Error::Io)?;
+    for old in rotated {
+        let uses = |value: Option<&Value>| value.and_then(Value::as_str).is_some_and(|value| value.trim() == old.secret.trim());
+        let queued = values
+            .get("transcription_providers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|row| row["api_key_id"].as_str() == Some(old.id.as_str()) && uses(row.get("api_key")));
+        for &(field, feature) in SECRET_FIELDS {
+            let transcription = feature == Feature::VoiceTranscription;
+            if arriving.contains(&feature) || !(uses(values.get(field)) || transcription && queued) {
+                continue;
+            }
+            let bound = doc.bindings.get(&feature) == Some(&old.id);
+            if bound {
+                doc.pending.features.insert(feature);
+            }
+            if transcription && (bound || queued) {
+                doc.pending.updated_stt_keys.insert(old.id.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Grava o que `change` deixar nas entradas, sob a trava do cadastro; `false` não grava. O serviço de `arriving` não é
+/// tocado: ele vem no mesmo pacote com a chave dentro. Os outros, e o Sonho, acompanham a chave deles.
+pub fn edit(
+    st: &MemoryState,
+    arriving: &BTreeSet<Feature>,
+    change: impl FnOnce(&mut Map<String, Value>) -> bool,
+) -> Result<(), Error> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc = load_migrated_locked(st)?;
     let before = entries_of(&doc);
@@ -80,7 +116,18 @@ pub fn edit(st: &MemoryState, change: impl FnOnce(&mut Map<String, Value>) -> bo
         });
     }
     bindings.retain(|_, id| keys.iter().any(|key| key.id == *id));
+    let rotated: Vec<ApiKeyEntry> = doc
+        .keys
+        .iter()
+        .filter(|old| {
+            keys.iter().any(|new| {
+                new.id == old.id && new.provider == old.provider && (new.secret != old.secret || new.base_url != old.base_url)
+            })
+        })
+        .cloned()
+        .collect();
     (doc.keys, doc.bindings) = (keys, bindings);
+    follow_rotated(st, &mut doc, &rotated, arriving)?;
     for (feature, old) in watched.into_iter().zip(bound) {
         if bound_secret(&doc, feature) != old {
             doc.pending.features.insert(feature);
@@ -189,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_secret_lands_without_touching_the_services_and_the_dream_follows_its_key() {
+    fn a_new_secret_lands_without_touching_the_arriving_service_and_the_dream_follows_its_key() {
         let home = tempfile::tempdir().unwrap();
         write(home.path(), json!({"jev_api_key": "first"}));
         let st = state(home.path());
@@ -203,7 +250,8 @@ mod tests {
         let (dream, _) = create(&st, dream).unwrap();
         let before = entries(&st).unwrap();
         let jev = before["binding/jev_main"].as_str().unwrap().to_owned();
-        edit(&st, |entries| {
+        let arriving = [Feature::JevMain].into();
+        edit(&st, &arriving, |entries| {
             entries[&jev]["secret"] = json!("second");
             entries[&jev]["name"] = json!("Outro nome");
             entries[&dream]["secret"] = json!("sk-ant-second");
@@ -215,9 +263,39 @@ mod tests {
         assert_eq!(after["binding/jev_main"], before["binding/jev_main"]);
         assert_eq!(runtime(home.path())["jev_api_key"], "first", "o serviço viaja com a chave dele");
         assert_eq!(crate::dream::load_config(&st).unwrap().api_key, "sk-ant-second");
-        edit(&st, |entries| entries.shift_remove(&jev).is_some()).unwrap();
+        let none = BTreeSet::new();
+        edit(&st, &none, |entries| {
+            entries[&jev]["secret"] = json!("third");
+            true
+        })
+        .unwrap();
+        assert_eq!(runtime(home.path())["jev_api_key"], "first", "já não usava o segredo de antes");
+        edit(&st, &none, |entries| entries.shift_remove(&jev).is_some()).unwrap();
         let after = entries(&st).unwrap();
         assert!(!after.contains_key(&jev) && !after.contains_key("binding/jev_main") && after.contains_key(&dream));
+    }
+
+    #[test]
+    fn a_service_that_did_not_come_follows_its_key() {
+        let home = tempfile::tempdir().unwrap();
+        let whisper = json!({"id": "w", "kind": "whisper_cpp"});
+        let row = json!({"id": "groq", "kind": "openai", "base_url": "https://api.groq.com/openai/v1", "api_key": "gsk_first", "model": "m"});
+        write(home.path(), json!({"transcription_providers": [whisper, row], "jev_api_key": "other",
+            "llm_base_url": "https://api.groq.com/openai/v1", "llm_api_key": "gsk_first", "llm_model": "um"}));
+        let st = state(home.path());
+        let id = entries(&st).unwrap()["binding/voice_org"].as_str().unwrap().to_owned();
+        edit(&st, &BTreeSet::new(), |entries| {
+            entries[&id]["secret"] = json!("gsk_second");
+            true
+        })
+        .unwrap();
+        let after = runtime(home.path());
+        assert_eq!((&after["llm_api_key"], &after["llm_model"]), (&json!("gsk_second"), &json!("um")));
+        let rows = after["transcription_providers"].as_array().unwrap();
+        assert_eq!((rows.len(), &rows[0]["id"]), (2, &json!("w")));
+        assert_eq!((&rows[1]["api_key"], &rows[1]["model"]), (&json!("gsk_second"), &json!("m")));
+        assert_eq!(after["jev_api_key"], "other");
+        assert_eq!(entries(&st).unwrap()["binding/voice_transcription"], json!(id));
     }
 
     #[test]

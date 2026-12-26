@@ -172,7 +172,9 @@ Status: ready-for-agent
   (`hangar-accounts-service/src/engines/store.rs`) diz, redes privadas incluídas; ela desce para o `hangar-core`. Fila só com linhas locais sai como retida,
   nunca vazia. Teste: linha local da fila sobrevive na mesma posição; serviço que virou local não muda nas outras; os dois lados mudam partes diferentes e um vence inteiro.
 - [x] **Step 3: Cadastro de chaves** — item `api_keys`, uma entrada por chave, mais `binding/memory_semantic`. Aplicar grava o cadastro
-  sem propagar para os serviços: cada serviço já viaja com a chave dentro, e propagar aqui mudaria o hash dele no meio do pacote.
+  sem propagar para os serviços do mesmo pacote: cada um já viaja com a chave dentro, e propagar aqui mudaria o hash dele no meio.
+  O serviço que não veio (retido na origem, ou cópia só das chaves) e ainda usa o segredo de antes acompanha a chave. Por isso a
+  chave e os serviços dela vão sempre no mesmo pacote.
   `memory_dream` do destino é propagado se a chave dele mudou. Teste: segredo e modelo trocados juntos chegam juntos; o vínculo da
   transcrição continua; trocar para IA local numa máquina não tira o vínculo das outras.
 - [x] **Step 4: Mesma chave, ids diferentes** — cada máquina migrou com um `ak_<aleatório>` próprio. Na primeira vez, rodar a migração

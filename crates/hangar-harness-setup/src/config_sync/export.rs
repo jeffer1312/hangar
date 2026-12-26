@@ -181,6 +181,8 @@ pub(super) fn members(ctx: &Context, item: &str) -> Result<Members, Error> {
     let claude = Path::new(&roots.claude);
     let mut members = Members { found: BTreeMap::new(), broken: Vec::new() };
     if item == rules::ITEM {
+        // O alvo editado à mão chega à cópia antes de qualquer leitura das regras.
+        rules::refresh_copies(Path::new(&roots.home), claude)?;
         for p in optional_names(claude)? {
             if p.extension().is_some_and(|x| x == "md") && p.file_name().unwrap() != rules::LOCAL {
                 let name = p.file_name().unwrap().to_string_lossy().into_owned();
@@ -562,12 +564,17 @@ fn export_item(
                     }
                 });
             }
-            let values = canon(&pick(&values, keep, ""), roots);
+            let values = pick(&values, keep, "");
+            let values = if item == "hangar_prefs" { super::portable::canon_prefs(&values, roots) } else { canon(&values, roots) };
             let mut data = json!({key:values,"hashes":bundle::hashes(&values,"")});
             data.as_object_mut().unwrap().append(extra.as_object_mut().unwrap());
+            // Sem arquivo vale o padrão, que a cópia manual também precisa poder enviar: vai marcado para quem não o quer.
+            let mut defaults = Vec::new();
             if item == "hangar_prefs" && selected("worktrees") {
-                // Sem arquivo vale o padrão, que também precisa poder ser enviado.
                 let path = ctx.worktree_home.join(".hangar/worktree-settings.json");
+                if !path.exists() {
+                    defaults.push("worktrees");
+                }
                 let settings = hangar_workspace::worktree_settings::WorktreeSettings::load_at(&path)
                     .map_err(|e| Error::new("config_sync_invalid_json", e.to_string(), json!({})))?;
                 let settings = serde_json::to_value(settings)
@@ -577,13 +584,20 @@ fn export_item(
                 data["worktrees"] = settings;
             }
             if item == "hangar_prefs" && selected("placement") {
+                let home = Path::new(&ctx.roots.home);
+                if !hangar_placement::store::path(home).exists() {
+                    defaults.push("placement");
+                }
                 // Sem marcador de caminho: cada pasta de clone é da máquina que a chave nomeia, não do destino.
-                let config = hangar_placement::store::load(Path::new(&ctx.roots.home))
+                let config = hangar_placement::store::load(home)
                     .map_err(|e| Error::new("config_sync_invalid_json", e.to_string(), json!({})))?;
                 let config = serde_json::to_value(config)
                     .map_err(|e| Error::new("config_sync_invalid_json", e.to_string(), json!({})))?;
                 data["hashes"]["placement"] = json!(bundle::hash(&config));
                 data["placement"] = config;
+            }
+            if !defaults.is_empty() {
+                data["defaults"] = json!(defaults);
             }
             Ok(data)
         }

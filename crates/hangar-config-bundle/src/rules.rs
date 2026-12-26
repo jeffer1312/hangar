@@ -33,12 +33,17 @@ fn in_set(claude: &Path, path: &Path) -> bool {
     })
 }
 
+/// O que é da pessoa num arquivo: sem o bloco do Hangar nem as linhas em branco das pontas.
+fn own_content(raw: &[u8]) -> Vec<u8> {
+    match std::str::from_utf8(raw) {
+        Ok(text) => without_block(text).trim().as_bytes().to_vec(),
+        Err(_) => raw.to_vec(),
+    }
+}
+
 /// O impresso de um arquivo da raiz sem o bloco do Hangar; `None` quando não sobra nada dele.
 pub fn fingerprint(blob: &Blob) -> Option<Fingerprint> {
-    let data = match std::str::from_utf8(&blob.data) {
-        Ok(text) => without_block(text).trim().as_bytes().to_vec(),
-        Err(_) => blob.data.clone(),
-    };
+    let data = own_content(&blob.data);
     (!data.is_empty()).then(|| {
         Fingerprint::of(&[(String::new(), Blob { data, mode: 0o644 })].into())
     })
@@ -104,10 +109,51 @@ pub fn destination(claude: &Path, dest: PathBuf) -> PathBuf {
     if !dest.is_symlink() {
         return dest;
     }
+    let next = std::fs::read_link(&dest).ok().and_then(|next| spot(&dest.parent()?.join(next)));
     match (dest.canonicalize(), claude.canonicalize()) {
-        (Ok(real), Ok(claude)) if real.is_file() && !in_set(&claude, &real) => real,
+        // O que leva a outra regra não é seguido, nem quando ela é um link para fora: gravaria nela.
+        (Ok(real), Ok(claude))
+            if real.is_file() && !in_set(&claude, &real) && !next.is_some_and(|next| in_set(&claude, &next)) =>
+        {
+            hangar_core::fs::without_verbatim(real)
+        }
         _ => dest,
     }
+}
+
+/// O caminho com a pasta resolvida, sem seguir o próprio arquivo.
+fn spot(path: &Path) -> Option<PathBuf> {
+    Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+}
+
+/// Por links, ou pelas cópias no lugar deles, `from` chega a `to`: um link de `to` para `from` fecharia um ciclo.
+pub fn leads_to(home: &Path, claude: &Path, from: &Path, to: &Path) -> bool {
+    let Some(to) = spot(to) else {
+        return false;
+    };
+    let copies = copies(home);
+    let mut at = from.to_owned();
+    // Mais passos do que o sistema segue já é um ciclo.
+    for _ in 0..40 {
+        if spot(&at).is_some_and(|at| at == to) {
+            return true;
+        }
+        at = match std::fs::read_link(&at) {
+            Ok(next) => at.parent().unwrap_or(claude).join(next),
+            Err(_) => {
+                let copy = at
+                    .strip_prefix(claude)
+                    .ok()
+                    .and_then(|name| copies.get(&name.to_string_lossy().replace('\\', "/")))
+                    .filter(|copy| copy.matches(&at));
+                match copy {
+                    Some(copy) => claude.join(&copy.target),
+                    None => return false,
+                }
+            }
+        };
+    }
+    true
 }
 
 /// Cria o link relativo; pasta `rules` que é ela mesma um link só chega ao alvo pelo caminho inteiro.
@@ -130,14 +176,15 @@ fn symlink(target: &Path, dest: &Path) -> io::Result<()> {
 }
 
 /// Cópia feita no lugar de um link que o Windows não deixou criar. Enquanto ninguém a edita, conta como o link.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct LinkCopy {
     target: String,
+    /// Sem o bloco do Hangar, que a subida do servidor troca na própria cópia.
     sha256: String,
 }
 impl LinkCopy {
     fn matches(&self, path: &Path) -> bool {
-        std::fs::read(path).is_ok_and(|raw| sha256(&raw) == self.sha256)
+        !path.is_symlink() && std::fs::read(path).is_ok_and(|raw| sha256(&own_content(&raw)) == self.sha256)
     }
 }
 
@@ -155,23 +202,47 @@ fn save_copies(home: &Path, copies: &BTreeMap<String, LinkCopy>) -> Result<(), E
     files::write_file(&copies_file(home), &Blob { data, mode: 0o600 })
 }
 
-/// Grava em `dest` a cópia de `target` que faz as vezes do link.
+/// Grava em `dest` a cópia de `target` que faz as vezes do link. O que já está certo não é regravado.
 pub fn copy_link(home: &Path, name: &str, dest: &Path, target_name: &str, target: &Path) -> Result<(), Error> {
-    let data = std::fs::read(target)?;
-    let copy = LinkCopy { target: target_name.to_owned(), sha256: sha256(&data) };
-    files::write_file(dest, &Blob { data, mode: 0o644 })?;
+    let mut data = std::fs::read(target)?;
+    let before = std::fs::read(dest).ok();
+    // O bloco que a cópia já tem pode ser mais novo que o do alvo.
+    let own = before.as_deref().and_then(|raw| std::str::from_utf8(raw).ok()).and_then(block);
+    let kept = match std::str::from_utf8(&data) {
+        Ok(text) if own.is_some() => Some(with_block(text, own)),
+        _ => None,
+    };
+    if let Some(text) = kept {
+        data = text.into_bytes();
+    }
+    let copy = LinkCopy { target: target_name.to_owned(), sha256: sha256(&own_content(&data)) };
+    if before.as_deref() != Some(data.as_slice()) {
+        files::write_file(dest, &Blob { data, mode: 0o644 })?;
+    }
     let mut all = copies(home);
-    all.insert(name.to_owned(), copy);
-    save_copies(home, &all)
+    if all.get(name) != Some(&copy) {
+        all.insert(name.to_owned(), copy);
+        save_copies(home, &all)?;
+    }
+    Ok(())
 }
 
-/// O alvo mudou: as cópias intactas que fazem as vezes de link para ele acompanham.
-pub fn refresh_copies(home: &Path, claude: &Path, target_name: &str) -> Result<(), Error> {
+/// As cópias intactas acompanham o alvo, inclusive o que a pessoa editou à mão.
+pub fn refresh_copies(home: &Path, claude: &Path) -> Result<(), Error> {
     for (name, copy) in copies(home) {
-        let (dest, target) = (claude.join(&name), claude.join(target_name));
-        if copy.target == target_name && copy.matches(&dest) && target.is_file() {
-            copy_link(home, &name, &dest, target_name, &target)?;
+        let (dest, target) = (claude.join(&name), claude.join(&copy.target));
+        if copy.matches(&dest) && target.is_file() {
+            copy_link(home, &name, &dest, &copy.target, &target)?;
         }
+    }
+    Ok(())
+}
+
+/// `name` virou arquivo próprio: igual ao alvo ou não, deixa de contar como link.
+pub fn forget_copy(home: &Path, name: &str) -> Result<(), Error> {
+    let mut all = copies(home);
+    if all.remove(name).is_some() {
+        save_copies(home, &all)?;
     }
     Ok(())
 }
@@ -213,12 +284,35 @@ mod tests {
         let points = || target_of(home.path(), "CLAUDE.md", &copy, &members);
         assert_eq!(points().as_deref(), Some("AGENTS.md"));
         std::fs::write(&target, "2").unwrap();
-        refresh_copies(home.path(), &claude, "AGENTS.md").unwrap();
+        refresh_copies(home.path(), &claude).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), b"2");
         assert_eq!(points().as_deref(), Some("AGENTS.md"));
         std::fs::write(&copy, "minha").unwrap();
         assert_eq!(points(), None);
-        refresh_copies(home.path(), &claude, "AGENTS.md").unwrap();
+        refresh_copies(home.path(), &claude).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), b"minha");
+    }
+
+    #[test]
+    fn a_new_block_in_the_copy_does_not_make_it_a_file_of_its_own() {
+        let home = tempfile::tempdir().unwrap();
+        let claude = home.path().join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let (target, copy) = (claude.join("AGENTS.md"), claude.join("CLAUDE.md"));
+        let members = [("AGENTS.md".to_owned(), target.clone()), ("CLAUDE.md".to_owned(), copy.clone())].into();
+        let points = || target_of(home.path(), "CLAUDE.md", &copy, &members);
+        std::fs::write(&target, format!("regras\n\n{}\n", own("v1"))).unwrap();
+        copy_link(home.path(), "CLAUDE.md", &copy, "AGENTS.md", &target).unwrap();
+        // A subida do servidor só troca o bloco do `CLAUDE.md`.
+        std::fs::write(&copy, format!("regras\n\n{}\n", own("v2"))).unwrap();
+        assert_eq!(points().as_deref(), Some("AGENTS.md"));
+        std::fs::write(&target, format!("outras\n\n{}\n", own("v1"))).unwrap();
+        refresh_copies(home.path(), &claude).unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), format!("outras\n\n{}\n", own("v2")));
+        assert_eq!(points().as_deref(), Some("AGENTS.md"));
+        assert!(leads_to(home.path(), &claude, &copy, &target), "a cópia vale como o link");
+        forget_copy(home.path(), "CLAUDE.md").unwrap();
+        assert_eq!(points(), None);
+        assert!(!leads_to(home.path(), &claude, &copy, &target));
     }
 }

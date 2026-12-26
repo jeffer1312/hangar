@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use hangar_core::pycompat::truthy;
 use hangar_harness_hooks::status_line;
@@ -102,9 +102,10 @@ impl<S: Services> Apply<S> {
         dest: &Path,
         kind: &str,
         files: BTreeMap<String, Blob>,
+        own_file: bool,
     ) -> Result<bool, Error> {
         let (changed, link) =
-            files::write_entry(dest, kind, &files, &self.context.roots, &self.backups)?;
+            files::write_entry(dest, kind, &files, own_file, &self.context.roots, &self.backups)?;
         if let Some(link) = link {
             self.warn(
                 item,
@@ -157,10 +158,15 @@ impl<S: Services> Apply<S> {
                 .filter(|target| rule && target != name && target.ends_with(".md") && folder_entry(item, target).is_some())
                 .map(|target| (target, claude.join(target)));
             let Some(before) = self.current(item, name, &full) else { continue };
-            if self.expected.is_some() && link.as_ref().is_some_and(|(_, at)| !at.is_file()) {
-                self.settle(&full, Outcome::refused("config_sync_link_target_missing"));
+            let dest = claude.join(name);
+            let cycle = link.as_ref().is_some_and(|(_, at)| rules::leads_to(Path::new(&roots.home), claude, at, &dest));
+            if self.expected.is_some() && link.as_ref().is_some_and(|(_, at)| cycle || !at.is_file()) {
+                let code = if cycle { "config_sync_link_cycle" } else { "config_sync_link_target_missing" };
+                self.settle(&full, Outcome::refused(code));
                 continue;
             }
+            // Só quem manda `plain` diz quais regras são link: de um Hangar anterior, o link daqui fica.
+            let own_file = rule && link.is_none() && entry["plain"].is_string();
             let text: Vec<_> = entry["text"]
                 .as_array()
                 .into_iter()
@@ -183,20 +189,19 @@ impl<S: Services> Apply<S> {
                     marked.insert(rel.to_owned(), self.blob(&member, false)?);
                 }
             }
-            let dest = claude.join(name);
             if data["exec_unknown"] == true {
                 keep_exec(&dest, &mut files);
             }
             let kind = entry["kind"].as_str().unwrap_or("dir");
             let mut lost = true;
             let changed = match &link {
-                Some((target, at)) if at.is_file() => {
+                Some((target, at)) if at.is_file() && !cycle => {
                     // A cópia igual ao alvo vira o link sem perder nada.
                     lost = std::fs::read(&dest).ok() != std::fs::read(at).ok();
                     self.link_rule(item, name, target)?
                 }
-                _ if rule => self.write_rule(item, name, dest, kind, files)?,
-                _ => self.write(item, name, &dest, kind, files)?,
+                _ if rule => self.write_rule(item, name, dest, kind, files, own_file)?,
+                _ => self.write(item, name, &dest, kind, files, false)?,
             };
             if changed {
                 self.changed(item, name);
@@ -260,6 +265,7 @@ impl<S: Services> Apply<S> {
         dest: PathBuf,
         kind: &str,
         mut files: BTreeMap<String, Blob>,
+        own_file: bool,
     ) -> Result<bool, Error> {
         let claude = PathBuf::from(&self.context.roots.claude);
         let home = PathBuf::from(&self.context.roots.home);
@@ -275,8 +281,11 @@ impl<S: Services> Apply<S> {
             let text = rules::with_block(text, own);
             blob.data = text.into_bytes();
         }
-        let changed = self.write(item, name, &dest, kind, files)?;
-        rules::refresh_copies(&home, &claude, name)?;
+        let changed = self.write(item, name, &dest, kind, files, own_file)?;
+        if own_file {
+            rules::forget_copy(&home, name)?;
+        }
+        rules::refresh_copies(&home, &claude)?;
         Ok(changed)
     }
     /// Deixa `name` como link para outra regra que já está aqui.
@@ -286,7 +295,7 @@ impl<S: Services> Apply<S> {
         let (dest, target) = (claude.join(name), claude.join(target_name));
         let print = Fingerprint::link(target_name);
         if S::fingerprint(&self.context, item, name).ok().flatten() == Some(print) {
-            rules::refresh_copies(&home, &claude, target_name)?;
+            rules::refresh_copies(&home, &claude)?;
             return Ok(false);
         }
         let own = std::fs::read_to_string(&dest).ok().and_then(|text| rules::block(&text).map(str::to_owned));
@@ -320,7 +329,7 @@ impl<S: Services> Apply<S> {
         {
             let blob = Blob { data: rules::with_block(&text, Some(&own)).into_bytes(), mode: files::mode(&target)? };
             files::write_file(&rules::destination(&claude, target), &blob)?;
-            rules::refresh_copies(&home, &claude, target_name)?;
+            rules::refresh_copies(&home, &claude)?;
         }
         Ok(true)
     }
@@ -352,7 +361,7 @@ impl<S: Services> Apply<S> {
         let shared = self.expected.is_some();
         let mut changed = Vec::new();
         let mut outcomes = Vec::new();
-        self.services.edit_values(&self.context, item, &mut |current| {
+        self.services.edit_values(&self.context, &self.bundle, item, &mut |current| {
             changed.clear();
             outcomes.clear();
             let mut next = current.clone();
@@ -445,7 +454,7 @@ impl<S: Services> Apply<S> {
                     .ok_or_else(|| Error::invalid("referência sem membro"))?,
                 truthy(&reference["text"]),
             )?;
-            if self.write(item, marked, &local, "file", [(String::new(), blob)].into())? {
+            if self.write(item, marked, &local, "file", [(String::new(), blob)].into(), false)? {
                 self.changed(item, local.to_string_lossy().into_owned());
             }
         }
@@ -707,6 +716,7 @@ impl<S: Services> Apply<S> {
                         &Path::new(&roots.codex).join("AGENTS.md"),
                         "file",
                         [(String::new(), blob)].into(),
+                        false,
                     )? {
                         self.changed(item, "AGENTS.md");
                     }
@@ -747,10 +757,17 @@ impl<S: Services> Apply<S> {
                 self.remove_preference_file(item, &key)?;
             }
         }
-        if let Some(value) = self.bundle.items[item].get("placement").cloned() {
+        // O padrão de quem não tem o arquivo só vale na cópia manual: no caminho sozinho, o arquivo sumiu de lá depois da decisão.
+        let sent = |key: &str| {
+            let data = &self.bundle.items[item];
+            let absent = data["defaults"].as_array().is_some_and(|keys| keys.iter().any(|sent| sent == key));
+            data.get(key).filter(|_| self.expected.is_none() || !absent).cloned()
+        };
+        let (placement, worktrees) = (sent("placement"), sent("worktrees"));
+        if let Some(value) = placement {
             self.placement(item, value)?;
         }
-        if let Some(settings) = self.bundle.items[item].get("worktrees").cloned() {
+        if let Some(settings) = worktrees {
             use hangar_workspace::worktree_settings::{self, WorktreeSettings};
             let roots = self.context.worktree_roots();
             let home = self.context.worktree_home.clone();
@@ -803,19 +820,36 @@ impl<S: Services> Apply<S> {
     }
     /// `worktrees` e `placement` são um arquivo cada: apagar é tirar o arquivo, com a cópia no backup.
     fn remove_preference_file(&mut self, item: &str, key: &str) -> Result<(), Error> {
+        if key == "worktrees" {
+            let path = self.context.worktree_home.join(".hangar/worktree-settings.json");
+            let mut outcome = Ok(());
+            hangar_workspace::worktree_settings::locked(&path, || {
+                outcome = self.remove_locked_file(item, key, &path, worktrees_hash);
+                Ok(())
+            })
+            .map_err(|e| Error::new("config_sync_runtime_failed", e.to_string(), json!({})))?;
+            return outcome;
+        }
+        let home = PathBuf::from(&self.context.roots.home);
+        let _lock = hangar_placement::store::lock(&home)?;
+        self.remove_locked_file(item, key, &hangar_placement::store::path(&home), placement_hash)
+    }
+    /// Com a trava do arquivo na mão de quem chama.
+    fn remove_locked_file(
+        &mut self,
+        item: &str,
+        key: &str,
+        path: &Path,
+        hash_of: fn(&Context) -> Result<Option<String>, Error>,
+    ) -> Result<(), Error> {
         let entry = format!("{item}/{key}");
-        let path = if key == "worktrees" {
-            self.context.worktree_home.join(".hangar/worktree-settings.json")
-        } else {
-            hangar_placement::store::path(Path::new(&self.context.roots.home))
-        };
-        let before = if key == "worktrees" { worktrees_hash(&self.context)? } else { placement_hash(&self.context)? };
+        let before = hash_of(&self.context)?;
         if let Some(refused) = self.verdict(&entry, &[before.as_deref()]) {
             self.settle(&entry, refused);
             return Ok(());
         }
         if before.is_some() {
-            files::remove_entry(&path, &self.context.roots, &self.backups)?;
+            files::remove_entry(path, &self.context.roots, &self.backups)?;
             self.changed(item, key);
         }
         self.settle(&entry, Outcome::Applied { stored: None, received: None, replaced: before.is_some() });
@@ -844,6 +878,8 @@ impl<S: Services> Apply<S> {
                     return Ok(());
                 }
             };
+        // A mesma trava da rota: a edição salva no meio da conferência não some.
+        let _lock = store::lock(&home)?;
         let before = if self.expected.is_some() { placement_hash(&self.context)? } else { None };
         if let Some(refused) = self.verdict(entry, &[before.as_deref()]) {
             self.settle(entry, refused);
@@ -864,7 +900,7 @@ impl<S: Services> Apply<S> {
                 files::backup_target(&path, &self.context.roots, &self.backups)?,
             )?;
         }
-        store::save(&home, &config)
+        store::write(&home, &config)
             .map_err(|e| Error::new("config_sync_runtime_failed", format!("{e:?}"), json!({})))?;
         self.changed(item, "placement");
         self.settle(entry, outcome);
@@ -897,6 +933,7 @@ impl<S: Services> Apply<S> {
                         &folder.join(name),
                         "file",
                         [(String::new(), blob)].into(),
+                        false,
                     )?;
                 }
                 if image_changed {

@@ -1,12 +1,12 @@
 //! Duas pastas pessoais de verdade, do retrato ao resultado por entrada. O cadastro de chaves e os ajustes de sessão têm
 //! dono no servidor, e as provas deles ficam lá.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::PathBuf,
 };
 
 use hangar_main_machine::{MainView, Side, State, plan};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::{
     apply::Apply,
@@ -14,8 +14,10 @@ use super::{
     bundle::{Bundle, Outcome},
     entries::{Snapshot, compare, note_resets, pack, snapshot},
     export::{Context, read_json},
+    files,
     paths::Roots,
     portable::reset_hash,
+    rules,
 };
 
 const ITEMS: [&str; 3] = ["hangar_prefs", "engines", "claude_instructions"];
@@ -40,9 +42,15 @@ impl Machine {
     }
     fn write(&self, path: &str, content: impl ToString) {
         std::fs::write(self.path(path), content.to_string()).unwrap();
+        // O modo entra na comparação, e o de criação depende da máquina que roda a prova.
+        files::chmod(&self.path(path), 0o644).unwrap();
     }
     fn text(&self, path: &str) -> String {
         std::fs::read_to_string(self.path(path)).unwrap()
+    }
+    fn note(&self, changes: Value, remove: &[&str]) {
+        let remove = remove.iter().map(|key| (*key).to_owned()).collect();
+        note_resets(self.home.path(), &self.ctx.preferences, changes.as_object().unwrap(), &remove).unwrap();
     }
     fn prefs(&self) -> Value {
         read_json(&self.ctx.preferences).unwrap()
@@ -162,16 +170,104 @@ async fn back_to_the_default_is_a_value_that_travels() {
     let entry = "hangar_prefs/notify_finished";
     here.write(".claude/runtime-config.json", json!({"notify_finished": false}));
     assert!(!main.snapshot().sides.contains_key(entry), "sumir não é voltar ao padrão");
-    let remove = ["notify_finished", "llm_api_key"].map(str::to_owned).into();
-    note_resets(main.home.path(), &Map::new(), &remove).unwrap();
+    main.note(json!({}), &["notify_finished", "llm_api_key"]);
     let reset = Side::Present(reset_hash());
     let sides = main.snapshot().sides;
     assert_eq!((sides.get(entry), sides.len()), (Some(&reset), 1), "serviço com chave não entra");
     assert!(applied(&here.take(&main, &[entry]).await[entry]));
     assert_eq!(here.prefs(), json!({}));
     assert_eq!(here.snapshot().sides.get(entry), Some(&reset));
-    note_resets(main.home.path(), json!({"notify_finished": true}).as_object().unwrap(), &BTreeSet::new()).unwrap();
-    assert!(main.snapshot().sides.is_empty());
+    main.write(".claude/runtime-config.json", json!({"notify_finished": true}));
+    main.note(json!({"notify_finished": true}), &[]);
+    std::fs::remove_file(&main.ctx.preferences).unwrap();
+    assert!(main.snapshot().sides.is_empty(), "o registro velho não manda o padrão quando o arquivo some");
+}
+
+#[test]
+fn a_value_written_outside_the_settings_route_clears_the_old_reset() {
+    let entry = "hangar_prefs/notify_finished";
+    let by_hand = Machine::new();
+    by_hand.note(json!({}), &["notify_finished"]);
+    by_hand.write(".claude/runtime-config.json", json!({"notify_finished": true}));
+    assert!(matches!(&by_hand.snapshot().sides[entry], Side::Present(hash) if *hash != reset_hash()));
+    let manual = Machine::new();
+    manual.note(json!({}), &["notify_finished"]);
+    let mut bundle = Bundle::default();
+    bundle.items.insert("hangar_prefs".into(), json!({"prefs": {"notify_finished": true}}));
+    Apply::new(manual.ctx.clone(), bundle, "manual", Default::default()).apply_item("hangar_prefs").unwrap();
+    for machine in [by_hand, manual] {
+        std::fs::remove_file(&machine.ctx.preferences).unwrap();
+        assert!(machine.snapshot().sides.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_service_from_before_the_queue_enters_the_queue_that_is_here() {
+    let (main, here) = (Machine::new(), Machine::new());
+    let entry = "hangar_prefs/service:transcription";
+    let whisper = json!({"id": "w", "kind": "whisper_cpp", "executable_path": "/w", "model_path": "/m"});
+    here.write(".claude/runtime-config.json", json!({"transcription_providers": [whisper, row("a")]}));
+    main.write(".claude/runtime-config.json", json!({"groq_api_key": "gsk_main", "transcription_model": "m"}));
+    let outcomes = here.take(&main, &[entry]).await;
+    let Outcome::Applied { stored: Some(stored), received: Some(_), replaced: true } = &outcomes[entry] else { panic!("{outcomes:?}") };
+    let prefs = here.prefs();
+    let rows = prefs["transcription_providers"].as_array().unwrap();
+    assert_eq!((rows.len(), &rows[0]["id"]), (2, &json!("w")));
+    assert_eq!((&rows[1]["api_key"], &rows[1]["model"]), (&json!("gsk_main"), &json!("m")));
+    assert_eq!(here.snapshot().sides[entry], Side::Present(stored.clone()), "não fica retido");
+    // Sem chave não há linha a montar: só com o transcritor daqui, nada é gravado.
+    main.write(".claude/runtime-config.json", json!({"transcription_model": "outro"}));
+    assert_eq!(here.take(&main, &[entry]).await[entry], Outcome::refused("config_sync_local_only"));
+    assert_eq!(here.prefs(), prefs);
+}
+
+#[tokio::test]
+async fn shortcuts_with_a_path_of_the_home_folder_arrive_whole() {
+    let (main, here) = (Machine::new(), Machine::new());
+    let entry = "hangar_prefs/shortcuts";
+    let list = |machine: &Machine| {
+        let home = machine.ctx.roots.home.replace('\\', "/");
+        json!([
+            {"id": "a", "type": "shell", "label": "A", "command": format!("cat \"{home}/x\"")},
+            {"id": "b", "type": "send_text", "label": "B", "text": format!("leia {home}/x\nresuma")},
+        ])
+    };
+    main.write(".claude/runtime-config.json", json!({"shortcuts": list(&main).to_string()}));
+    let outcomes = here.take(&main, &[entry]).await;
+    assert!(applied(&outcomes[entry]), "{outcomes:?}");
+    let saved: Value = serde_json::from_str(here.prefs()["shortcuts"].as_str().unwrap()).unwrap();
+    assert_eq!(saved, list(&here));
+    assert_eq!(here.snapshot().sides, main.snapshot().sides);
+}
+
+#[tokio::test]
+async fn a_file_gone_after_the_decision_does_not_travel_as_the_default() {
+    use hangar_workspace::worktree_settings::WorktreeSettings;
+    let (main, here) = (Machine::new(), Machine::new());
+    let entries = ["hangar_prefs/placement", "hangar_prefs/worktrees"];
+    let bundle = pack(&main.ctx, &entries.map(str::to_owned).into()).unwrap();
+    let outcomes = here.receive(&bundle, entries.map(|entry| (entry.to_owned(), None)).into()).await.outcomes;
+    for entry in entries {
+        assert_eq!(outcomes[entry], Outcome::refused("config_sync_entry_missing"));
+    }
+    let file = here.path(".hangar/worktree-settings.json");
+    assert!(!here.path(".hangar/placement.json").exists() && !file.exists());
+    // Na cópia manual, o padrão da origem ainda troca o que está aqui.
+    WorktreeSettings { inactive_days: Some(5), ..Default::default() }.save_at(&file, here.home.path()).unwrap();
+    Apply::new(here.ctx.clone(), bundle, "manual", Default::default()).apply_item("hangar_prefs").unwrap();
+    assert_eq!(WorktreeSettings::load_at(&file).unwrap(), WorktreeSettings::default());
+}
+
+#[test]
+fn the_copy_in_place_of_a_link_follows_what_was_edited_by_hand() {
+    let here = Machine::new();
+    here.write(".claude/AGENTS.md", "regras");
+    let (target, copy) = (here.path(".claude/AGENTS.md"), here.path(".claude/CLAUDE.md"));
+    rules::copy_link(here.home.path(), "CLAUDE.md", &copy, "AGENTS.md", &target).unwrap();
+    let link = here.snapshot().sides["claude_instructions/CLAUDE.md"].clone();
+    here.write(".claude/AGENTS.md", "outras");
+    assert_eq!(here.snapshot().sides["claude_instructions/CLAUDE.md"], link);
+    assert_eq!(here.text(".claude/CLAUDE.md"), "outras");
 }
 
 #[tokio::test]
@@ -230,6 +326,72 @@ async fn a_rule_that_is_a_link_stays_a_link_and_the_hangar_block_never_travels()
     assert!(blank.snapshot().sides.is_empty(), "o arquivo que o instalador cria não é regra de ninguém");
     std::os::unix::fs::symlink("sumiu.md", blank.path(".claude/rules/b.md")).unwrap();
     assert_eq!(blank.snapshot().sides["claude_instructions/rules/b.md"], Side::Unread);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn links_in_opposite_directions_never_leave_the_rules_without_a_file() {
+    use std::os::unix::fs::symlink;
+    let (agents, claude) = ("claude_instructions/AGENTS.md", "claude_instructions/CLAUDE.md");
+    let main = Machine::new();
+    main.write(".claude/CLAUDE.md", "regras");
+    symlink("CLAUDE.md", main.path(".claude/AGENTS.md")).unwrap();
+    let reversed = || {
+        let here = Machine::new();
+        here.write(".claude/AGENTS.md", "regras");
+        symlink("AGENTS.md", here.path(".claude/CLAUDE.md")).unwrap();
+        here
+    };
+    let settled = |here: &Machine| {
+        assert_eq!(std::fs::read_link(here.path(".claude/AGENTS.md")).unwrap(), PathBuf::from("CLAUDE.md"));
+        assert!(!here.path(".claude/CLAUDE.md").is_symlink());
+        assert_eq!(here.text(".claude/AGENTS.md"), "regras");
+        assert_eq!(here.snapshot().sides, main.snapshot().sides);
+    };
+    let here = reversed();
+    let outcomes = here.take(&main, &[agents, claude]).await;
+    assert!(outcomes.values().all(applied), "{outcomes:?}");
+    settled(&here);
+    // Só o link: o alvo ainda leva a ele.
+    let here = reversed();
+    assert_eq!(here.take(&main, &[agents]).await[agents], Outcome::refused("config_sync_link_cycle"));
+    assert_eq!(here.text(".claude/CLAUDE.md"), "regras");
+    let here = reversed();
+    let bundle = pack(&main.ctx, &[agents, claude].map(str::to_owned).into()).unwrap();
+    Apply::new(here.ctx.clone(), bundle, "manual", Default::default()).apply_item("claude_instructions").unwrap();
+    settled(&here);
+    // Aqui a outra regra é um link para fora: só o link de uma para a outra sai, e o arquivo de fora fica como está.
+    let here = Machine::new();
+    here.write("fora.md", "regras");
+    symlink("../fora.md", here.path(".claude/AGENTS.md")).unwrap();
+    symlink("AGENTS.md", here.path(".claude/CLAUDE.md")).unwrap();
+    let outcomes = here.take(&main, &[agents, claude]).await;
+    assert!(outcomes.values().all(applied), "{outcomes:?}");
+    settled(&here);
+    assert_eq!(here.text("fora.md"), "regras");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn two_equal_rules_stay_two_files_and_an_older_hangar_does_not_undo_a_link() {
+    let (entry, main, equal) = ("claude_instructions/CLAUDE.md", Machine::new(), Machine::new());
+    for path in [".claude/AGENTS.md", ".claude/CLAUDE.md"] {
+        main.write(path, "regras");
+    }
+    let linked = |here: &Machine| {
+        here.write(".claude/AGENTS.md", "regras");
+        std::os::unix::fs::symlink("AGENTS.md", here.path(".claude/CLAUDE.md")).unwrap();
+    };
+    linked(&equal);
+    assert!(applied(&equal.take(&main, &[entry]).await[entry]));
+    assert!(!equal.path(".claude/CLAUDE.md").is_symlink());
+    // O pacote de um Hangar anterior não diz o que é link: o daqui fica.
+    let older = Machine::new();
+    linked(&older);
+    let mut bundle = pack(&main.ctx, &[entry.to_owned()].into()).unwrap();
+    bundle.items["claude_instructions"]["entries"]["CLAUDE.md"].as_object_mut().unwrap().shift_remove("plain");
+    Apply::new(older.ctx.clone(), bundle, "manual", Default::default()).apply_item("claude_instructions").unwrap();
+    assert!(older.path(".claude/CLAUDE.md").is_symlink());
 }
 
 #[cfg(unix)]

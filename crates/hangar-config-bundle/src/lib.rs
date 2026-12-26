@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     apply::Apply,
-    bundle::{Error, Fingerprint},
+    bundle::{Bundle, Error, Fingerprint},
     source::{Context, Edit},
 };
 
@@ -28,8 +28,9 @@ pub trait Services: Sized + Send {
     fn is_own_hook(command: &str, own: &BTreeSet<String>) -> bool;
     fn apply_account(apply: &mut Apply<Self>, name: &str, entry: &Value) -> Result<(), Error>;
     fn apply_preferences(apply: &mut Apply<Self>) -> Result<(), Error>;
-    /// Lê e regrava um item `chave → valor` (`engines`, `api_keys`, `hangar_settings`) sob a trava do dono.
-    fn edit_values(&self, context: &Context, item: &str, change: Edit) -> Result<(), Error>;
+    /// Lê e regrava um item `chave → valor` (`engines`, `api_keys`, `hangar_settings`) sob a trava do dono. `bundle` diz
+    /// o que mais vem junto.
+    fn edit_values(&self, context: &Context, bundle: &Bundle, item: &str, change: Edit) -> Result<(), Error>;
     /// O valor como esta versão o guarda, ou o código da recusa. `shared`: o que é só de uma máquina não entra.
     fn accept_value(
         &self,

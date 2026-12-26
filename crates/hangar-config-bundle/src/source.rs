@@ -69,7 +69,8 @@ pub type Edit<'a> = &'a mut dyn FnMut(&mut Map<String, Value>) -> Result<(), Err
 /// Em `api_keys` a chave é o id do cadastro ou `binding/<recurso>`.
 pub trait Owners: Send + Sync {
     fn read(&self, item: &str) -> Result<Map<String, Value>, Error>;
-    fn edit(&self, item: &str, change: Edit) -> Result<(), Error>;
+    /// `arriving`: os recursos cujo serviço vem no mesmo pacote. O que não vem acompanha a chave trocada.
+    fn edit(&self, item: &str, arriving: &BTreeSet<&str>, change: Edit) -> Result<(), Error>;
     /// O valor como esta versão o guarda, ou o código da recusa. `entries` são as que já estão no arquivo.
     fn accept(
         &self,
@@ -132,7 +133,8 @@ impl Context {
         let hangar = Path::new(&self.roots.home).join(".hangar");
         match item {
             "engines" => vec![self.engines.clone()],
-            "api_keys" => vec![hangar.join("api-keys.json")],
+            // A chave trocada pode mudar um serviço das preferências.
+            "api_keys" => vec![hangar.join("api-keys.json"), self.preferences.clone()],
             "hangar_settings" => ["session-defaults.json", "session-options.json", "session-auto-hide.json"]
                 .map(|name| hangar.join(name))
                 .to_vec(),

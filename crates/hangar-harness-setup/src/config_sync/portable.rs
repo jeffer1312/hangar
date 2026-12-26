@@ -1,7 +1,10 @@
 //! O que das preferências, motores e chaves vai para as outras máquinas, e o que fica nesta.
 use std::collections::BTreeSet;
 
-use hangar_config_bundle::{bundle, source::canon};
+use hangar_config_bundle::{
+    bundle::{self, Bundle},
+    source::{canon, uncanon},
+};
 use hangar_core::path_markers::Roots;
 use serde_json::{Map, Value, json};
 
@@ -111,6 +114,53 @@ pub fn stays(item: &str, key: &str, value: &Value) -> bool {
     }
 }
 
+/// A lista de atalhos é JSON dentro de um texto: a troca vale em cada texto dela, onde a barra ainda não é escape.
+fn map_pref(key: &str, value: &Value, change: &impl Fn(&Value) -> Value) -> Value {
+    if key == "shortcuts"
+        && let Some(text) = value.as_str()
+        && let Ok(list) = serde_json::from_str::<Value>(text)
+    {
+        let changed = change(&list);
+        return if changed == list { value.clone() } else { json!(changed.to_string()) };
+    }
+    change(value)
+}
+fn map_prefs(values: &Value, change: &impl Fn(&Value) -> Value) -> Value {
+    let values = values.as_object().into_iter().flatten();
+    Value::Object(values.map(|(key, value)| (key.clone(), map_pref(key, value, change))).collect())
+}
+pub fn canon_pref(key: &str, value: &Value, roots: &Roots) -> Value {
+    map_pref(key, value, &|value| canon(value, roots))
+}
+pub fn uncanon_pref(key: &str, value: &Value, roots: &Roots) -> Value {
+    map_pref(key, value, &|value| uncanon(value, roots))
+}
+pub fn canon_prefs(values: &Value, roots: &Roots) -> Value {
+    map_prefs(values, &|value| canon(value, roots))
+}
+pub fn uncanon_prefs(values: &Value, roots: &Roots) -> Value {
+    map_prefs(values, &|value| uncanon(value, roots))
+}
+
+/// Os recursos do cadastro cujo serviço vem, ou é apagado, neste pacote.
+pub fn arriving(bundle: &Bundle) -> BTreeSet<&'static str> {
+    let empty = Value::Null;
+    let data = bundle.items.get("hangar_prefs").unwrap_or(&empty);
+    let removed = bundle.removed.get("hangar_prefs");
+    SERVICES
+        .iter()
+        .filter(|service| {
+            data["services"].get(service.name).is_some()
+                || removed.is_some_and(|keys| keys.contains(&format!("service:{}", service.name)))
+                || service
+                    .fields
+                    .iter()
+                    .any(|field| (*field == QUEUE || SECRETS.contains(field)) && data["prefs"].get(*field).is_some())
+        })
+        .filter_map(|service| service.feature)
+        .collect()
+}
+
 /// Um serviço como as outras máquinas o recebem.
 #[derive(Debug, PartialEq)]
 pub enum Portable {
@@ -158,11 +208,33 @@ pub fn portable(service: &Service, current: &Map<String, Value>, binding: Option
     Portable::Value(canon(&value, roots))
 }
 
+/// O serviço dos campos de antes da fila, como linha dela.
+fn legacy_row(fields: &Map<String, Value>, binding: Option<&str>) -> Option<Value> {
+    let text = |field: &str| fields.get(field).and_then(Value::as_str).unwrap_or("").trim();
+    let key = text("groq_api_key");
+    if key.is_empty() {
+        return None;
+    }
+    let mut row = json!({
+        "id": binding.map_or_else(|| "legacy".to_owned(), |id| format!("key-{id}")),
+        "kind": "openai",
+        "name": "",
+        "base_url": text("transcription_base_url"),
+        "api_key": key,
+        "model": text("transcription_model"),
+    });
+    if let Some(id) = binding {
+        row["api_key_id"] = json!(id);
+    }
+    Some(row)
+}
+
 /// A mudança que troca o serviço inteiro pelo que veio e devolve à fila, na mesma posição, os transcritores daqui.
 pub fn overlay(
     service: &Service,
     current: &Map<String, Value>,
     incoming: &Map<String, Value>,
+    binding: Option<&str>,
 ) -> (Map<String, Value>, BTreeSet<String>) {
     let mut changes = incoming.clone();
     if service.fields.contains(&QUEUE)
@@ -170,6 +242,10 @@ pub fn overlay(
         && rows.iter().any(local_row)
     {
         let mut queue = incoming.get(QUEUE).and_then(Value::as_array).cloned().unwrap_or_default();
+        // Fila com linha vence os campos antigos: só com o transcritor daqui, o serviço que veio nunca seria usado.
+        if queue.is_empty() {
+            queue.extend(legacy_row(incoming, binding));
+        }
         for (at, row) in rows.iter().enumerate().filter(|(_, row)| local_row(row)) {
             queue.insert(at.min(queue.len()), row.clone());
         }
@@ -237,12 +313,30 @@ mod tests {
         let here = map(json!({QUEUE: [whisper, row("a"), nearby], "groq_api_key": "a"}));
         let Portable::Value(sent) = portable(service, &here, Some("ak_1"), &roots()) else { panic!("devia viajar") };
         assert_eq!(sent, json!({"fields": {QUEUE: [row("a")], "groq_api_key": "a"}, "binding": "ak_1"}));
-        let (changes, remove) = overlay(service, &here, &map(json!({QUEUE: [row("b"), row("c")]})));
+        let (changes, remove) = overlay(service, &here, &map(json!({QUEUE: [row("b"), row("c")]})), None);
         assert_eq!(changes[QUEUE], json!([whisper, row("b"), nearby, row("c")]));
         assert!(remove.contains("groq_api_key"), "o que não veio sai");
+        let legacy = map(json!({"groq_api_key": "z", "transcription_model": "m"}));
+        let (changes, _) = overlay(service, &here, &legacy, Some("ak_9"));
+        let converted = json!({"id": "key-ak_9", "kind": "openai", "name": "", "base_url": "", "api_key": "z", "model": "m", "api_key_id": "ak_9"});
+        assert_eq!(changes[QUEUE], json!([whisper, converted, nearby]));
+        assert_eq!(changes["groq_api_key"], "z");
         for only_here in [json!({QUEUE: [whisper]}), json!({QUEUE: [row("a")], "transcription_base_url": "http://localhost:1/v1"})] {
             assert_eq!(portable(service, &map(only_here), None, &roots()), Portable::Stays);
         }
         assert_eq!(portable(service, &Map::new(), Some("ak_1"), &roots()), Portable::Absent);
+    }
+
+    #[test]
+    fn the_paths_of_the_shortcuts_are_swapped_inside_each_text() {
+        let there = Roots { hangar: "/b/hangar".into(), claude: "/b/.claude".into(), codex: "/b/.codex".into(), home: "/b".into() };
+        let list = |home: &str| json!([{"command": format!("cat \"{home}/x\"")}, {"text": format!("leia {home}/x\nresuma")}]);
+        let sent = canon_pref("shortcuts", &json!(list("/h").to_string()), &roots());
+        assert_eq!(sent, json!(list("⟦HOME⟧").to_string()));
+        let received = uncanon_pref("shortcuts", &sent, &there);
+        assert_eq!(serde_json::from_str::<Value>(received.as_str().unwrap()).unwrap(), list("/b"));
+        assert_eq!(canon_pref("shortcuts", &received, &there), sent, "o hash continua o mesmo");
+        let spaced = json!("[ {\"text\": \"oi\"} ]");
+        assert_eq!(canon_pref("shortcuts", &spaced, &roots()), spaced);
     }
 }
