@@ -50,9 +50,14 @@ const REASONS: Record<string, () => string> = { signature: m.scheduled_webhook_r
   disabled: m.scheduled_webhook_reason_disabled, queue_full: m.scheduled_webhook_reason_queue_full, unreadable: m.scheduled_webhook_reason_unreadable,
   coalesced: m.scheduled_webhook_reason_coalesced, expired: m.scheduled_webhook_reason_expired, inbox_full: m.scheduled_webhook_reason_inbox_full,
   rate_limited: m.scheduled_webhook_reason_rate_limited, too_large: m.scheduled_webhook_reason_too_large };
+/** O servidor manda "caminho op valor"; o que este app não reconhece aparece cru. */
+export function conditionText(detail: string): string {
+  const [path, op, ...value] = detail.split(' ');
+  return op in OPS ? [fieldName(path), opName(op as WebhookOp), ...value].join(' ') : detail;
+}
 export function deliveryText(row: WebhookDelivery): string {
   const outcome = OUTCOMES[row.outcome]?.() ?? row.outcome;
-  const reason = row.reason === 'filter' ? m.scheduled_webhook_reason_filter({ condition: row.detail ?? '' }) : row.reason && (REASONS[row.reason]?.() ?? row.reason);
+  const reason = row.reason === 'filter' ? m.scheduled_webhook_reason_filter({ condition: conditionText(row.detail ?? '') }) : row.reason && (REASONS[row.reason]?.() ?? row.reason);
   const why = reason || (row.outcome === 'failed' || row.outcome === 'uncertain' ? row.detail : null);
   return `${row.count > 1 ? `${row.count} × ` : ''}${outcome}${why ? `: ${why}` : ''}`;
 }

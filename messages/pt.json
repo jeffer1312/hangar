@@ -11480,7 +11480,7 @@
   "scheduled_webhook_signature_format": "Formato",
   "scheduled_webhook_signature_hex": "Hexadecimal",
   "scheduled_webhook_signature_base64": "Base64",
-  "scheduled_webhook_join": "Juntar avisos repetidos",
+  "scheduled_webhook_join": "Juntar repetidos",
   "scheduled_webhook_join_for": "Juntar avisos repetidos por",
   "scheduled_webhook_join_minutes": "{minutes} min",
   "scheduled_webhook_join_off": "Não juntar",

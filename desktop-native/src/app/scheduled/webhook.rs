@@ -211,13 +211,22 @@ fn known(key: String, raw: &str) -> String {
     if text == key { raw.to_owned() } else { text }
 }
 
+/// O servidor manda "caminho op valor"; o que este app não reconhece aparece cru.
+fn condition_text(detail: &str) -> String {
+    let mut parts = detail.splitn(3, ' ');
+    let (Some(path), Some(op)) = (parts.next(), parts.next()) else { return detail.to_owned() };
+    let Some((_, key)) = OPS.iter().find(|(known, _)| *known == op) else { return detail.to_owned() };
+    let value = parts.next().map(|value| format!(" {value}")).unwrap_or_default();
+    format!("{} {}{value}", field_name(path), t(key))
+}
+
 fn delivery_text(row: &Delivery) -> String {
     let outcome = match row.outcome.as_str() {
         "waiting" | "ignored" | "lost" => t(&format!("scheduled_webhook_outcome_{}", row.outcome)),
         other => known(format!("scheduled_status_{other}"), other),
     };
     let reason = match row.reason.as_deref() {
-        Some("filter") => Some(tr_shared("scheduled_webhook_reason_filter", &[("condition", row.detail.as_deref().unwrap_or_default())])),
+        Some("filter") => Some(tr_shared("scheduled_webhook_reason_filter", &[("condition", &condition_text(row.detail.as_deref().unwrap_or_default()))])),
         Some(reason) => Some(known(format!("scheduled_webhook_reason_{reason}"), reason)),
         None => row.detail.clone().filter(|_| matches!(row.outcome.as_str(), "failed" | "uncertain")),
     };
@@ -869,7 +878,7 @@ impl TaskPage {
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` da gpui tomaria o lugar do `#[test]`.
-    use super::{COMMIT, agent_session, ci_failed, field_name, filter_from, invalid, is_ci_failed, other, prompt_text};
+    use super::{COMMIT, agent_session, ci_failed, condition_text, field_name, filter_from, invalid, is_ci_failed, other, prompt_text};
     use serde_json::{Value, json};
 
     #[test]
@@ -900,6 +909,14 @@ mod tests {
     fn the_prompt_shows_field_names_and_keeps_what_is_not_a_field() {
         assert_eq!(prompt_text("a {{ body.x }} b {{body.y}} c {{"), "a body.x b body.y c {{");
         assert_eq!(prompt_text(&format!("{{{{{COMMIT}}}}}")), field_name(COMMIT));
+    }
+
+    #[test]
+    fn the_failed_condition_shows_field_names_and_keeps_what_is_unknown() {
+        let text = condition_text(&format!("{COMMIT} in a, b"));
+        assert!(text.starts_with(&field_name(COMMIT)) && text.ends_with(" a, b"), "{text}");
+        assert_eq!(condition_text("body.x novo 1"), "body.x novo 1");
+        assert_eq!(condition_text("body.x"), "body.x");
     }
 
     #[test]

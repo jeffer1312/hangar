@@ -8,7 +8,6 @@ import { Pagina } from '../config/Pagina';
 import { InfoNotice } from '../config/InfoNotice';
 import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice } from '../machines/parts';
-import { SettingRow } from '../create/SettingRow';
 import { HeaderBack } from '../../ui/glassHeader';
 import { newId } from '../../net/deviceIdentity';
 import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
@@ -63,7 +62,7 @@ export function WebhookCredentialsPage({ server, task, credentials, onDone, onSe
       {url ? <MachineRow title={m.scheduled_webhook_copy_address()} action onPress={() => void copy(url)} /> : null}
       {secret ? <MachineRow title={m.scheduled_webhook_secret()} description={m.scheduled_webhook_secret_hint()} value="••••••••" /> : null}
       {secret ? <MachineRow title={m.scheduled_webhook_copy_secret()} action onPress={() => void copy(secret)} /> : null}
-      {github ? <SettingRow icon="Bell" label={m.scheduled_webhook_event()} value={eventsText(trigger)} disabled /> : null}
+      {github ? <MachineRow title={m.scheduled_webhook_event()} value={eventsText(trigger)} /> : null}
     </MachineGroup>
     {github ? <MachineGroup><MachineRow title={m.scheduled_webhook_ask_agent()} description={m.scheduled_webhook_ask_agent_hint()} action disabled={busy} onPress={() => void ask()} /></MachineGroup> : null}
     {notice ? <Notice text={notice} /> : null}

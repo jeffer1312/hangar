@@ -54,7 +54,7 @@ export function WebhookFields({ value, onChange, disabled, capability }: {
     </MachineGroup>
     {open ? <MachineHelp>{m.scheduled_webhook_conditions_hint()}</MachineHelp> : null}
     <MachineGroup>
-      <MachineRow title={m.scheduled_webhook_signature()} description={signature ? m.scheduled_webhook_signature_hint() : m.scheduled_webhook_signature_off()} checked={!!signature} disabled={disabled}
+      <MachineRow title={m.scheduled_webhook_signature()} description={signature ? m.scheduled_webhook_signature_hint() : m.scheduled_webhook_signature_off()} checked={!!signature} selected={!!signature} disabled={disabled}
         onPress={() => patch({ signature: signature ? null : { ...GITHUB_SIGNATURE } })} />
       {signature && !github ? <>
         <MachineField label={m.scheduled_webhook_signature_header()} value={signature.header} editable={!disabled} onChangeText={(header) => patch({ signature: { ...signature, header: header.trim() } })} />
