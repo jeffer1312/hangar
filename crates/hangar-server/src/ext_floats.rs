@@ -3,7 +3,7 @@
 //! ao convidado.
 use std::{net::SocketAddr, process::Stdio, sync::Arc};
 
-use axum::{extract::{ConnectInfo, Request, State}, http::{Method, StatusCode}, response::Response};
+use axum::{extract::{ConnectInfo, Request, State}, http::StatusCode, response::Response};
 use hangar_ext_channel::{FloatBoard, FloatError, RESTART_WINDOW};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -13,12 +13,6 @@ use crate::{diag::DiagClient, routes::AppState, session_open::{SessionOpenReques
 
 const MAX_BODY: usize = 4 * 1024;
 const OWNER_ONLY: (&str, &str) = ("ext_floats_owner_only", "só o dono age nas janelas dos plugins");
-
-/// As rotas do `routes::router` daqui, para a tabela das rotas do Rust (`owned_routes::rust_route`): o `{op}` do
-/// roteador casa qualquer segmento, e a operação desconhecida recebe 404 aqui mesmo, sem repasse.
-pub fn matches(method: &Method, path: &str) -> bool {
-    *method == Method::POST && path.strip_prefix("/api/ext-floats/").is_some_and(|op| !op.is_empty() && !op.contains('/'))
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -185,14 +179,5 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(30), failed).await.expect("o reinício não falhou").unwrap();
         let (status, _) = body(run(&board, &diag, "restart", target("nada"))).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-    }
-
-    #[test]
-    fn the_operations_are_rust_routes() {
-        for op in ["action", "dismiss", "reopen", "restart", "help"] {
-            assert!(matches(&Method::POST, &format!("/api/ext-floats/{op}")));
-        }
-        assert!(!matches(&Method::GET, "/api/ext-floats/action"));
-        assert!(!matches(&Method::POST, "/api/ext-floats/a/b"));
     }
 }

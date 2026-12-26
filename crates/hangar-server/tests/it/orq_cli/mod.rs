@@ -1,4 +1,4 @@
-//! Provas CLI da orquestração (`skills/orquestrar/scripts/orq`, `vigia.sh` e `provider-info`).
+//! Provas CLI da orquestração (`skills/orquestrar/scripts/orq`, `vigia.sh` e o envelope só leitura).
 
 #[cfg(unix)]
 mod advance;

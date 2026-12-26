@@ -29,7 +29,7 @@ export function resetsIn(ts: number | null | undefined): string {
 
 // Vocabulário único de estado (label pt-BR + cor) — compartilhado por SessionCard, Sidebar e
 // SessionSwitcherSheet pra mesma sessão nunca aparecer com nomes/cores divergentes.
-import type { State, ChatEvent, SessionInfo, CurrentTool, ToolFamily } from './types';
+import type { State, SessionInfo, CurrentTool, ToolFamily } from './types';
 import { intlLocale } from './i18n';
 import * as m from './paraglide/messages';
 import { contextRefsEnd } from './contextRefs';
@@ -54,16 +54,6 @@ const PROVIDER_NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex
 
 export function providerName(p: SessionInfo['provider'] | null | undefined): string {
   return PROVIDER_NAMES[p ?? 'claude'] ?? 'Claude';
-}
-
-// Marcador de provider PRA LISTA (mobile, sidebar, board/canvas): devolve o rótulo só quando a
-// sessão NÃO é Claude, senão null. Claude é a esmagadora maioria das linhas — marcar todas seria
-// ruído sem informação, e o que o olho procura é a exceção. Passa pelo providerName de propósito:
-// provider desconhecido cai em "Claude" lá e vira null aqui, ou seja, linha sem chip em vez de uma
-// linha rotulada "Claude" mentindo sobre o que ela roda.
-export function providerTag(p: SessionInfo['provider'] | null | undefined): string | null {
-  const name = providerName(p);
-  return name === PROVIDER_NAMES.claude ? null : name;
 }
 
 // Linha do orquestrador sem LLM: não recebe texto, não se renomeia, não se fecha e não se
@@ -96,12 +86,6 @@ export function rotuloEstado(s: State): string {
     case 'dead': return m.estado_encerrado();
   }
 }
-export const stateColors: Record<State, string> = {
-  working: 'var(--accent)',
-  idle: 'var(--success)',
-  awaiting_input: 'var(--warning)',
-  dead: 'var(--error)',
-};
 
 type WaitFields = { state: State; pending_questions?: number | null; awaiting_reply?: boolean | null };
 
@@ -120,63 +104,6 @@ export function shownState(s: Pick<WaitFields, 'state' | 'awaiting_reply'>): Sta
 /** Esperando você: pergunta aberta, perguntas pendentes ou opções em letras na resposta final. */
 export function waitsForUser(s: WaitFields): boolean {
   return shownState(s) === 'awaiting_input' || (s.pending_questions ?? 0) > 0;
-}
-
-// Conta sessões aguardando resposta numa lista agregada — usado pro contador do header (mobile/
-// desktop) E pro badge do ícone do app (feature #13: navigator.setAppBadge). Pure, sem side-effect.
-// `pending_questions` entra junto: o backend só promove o estado pra `awaiting_input` quando o
-// anterior era `idle`, então uma sessão Codex perguntando enquanto trabalhava fica `working` com a
-// pergunta em aberto — contar só o estado esconde justamente quem espera resposta.
-export function countAwaiting(sessions: WaitFields[]): number {
-  return sessions.filter(waitsForUser).length;
-}
-
-// Proxima sessao "aguardando resposta" a partir da atual, com wrap-around — usado pela pilula de
-// triage do mobile (feature #4). Ordena por NOME (mesmo criterio alfabetico do resto da lista de
-// sessoes) pra posicao estavel entre chamadas, mesmo com last_activity mudando a todo instante.
-// Sem awaiting nenhum -> null. Atual ja aguardando -> pula pra PROXIMA (nao fica nela mesma), exceto
-// se for a unica aguardando (nao ha outra opcao). Mesmo padrao de indice do switchRelative (Chat.svelte).
-export function nextAwaiting(sessions: { name: string; state: State; awaiting_reply?: boolean | null }[], currentName: string): string | null {
-  const names = sessions.filter((s) => shownState(s) === 'awaiting_input').map((s) => s.name).sort();
-  if (names.length === 0) return null;
-  const i = names.indexOf(currentName);
-  return names[(i < 0 ? 0 : i + 1) % names.length];
-}
-
-// "Precisa de você" (feature #6): fila de sessões AGUARDANDO resposta, mesclada de TODOS os
-// servidores, ordenada por quem espera HÁ MAIS TEMPO primeiro (last_activity mais antigo = topo,
-// mais urgente). Pura, sem side-effect (testável). Sem last_activity vai pro fim; empate desempata
-// por nome (posição estável entre polls, mesmo com last_activity mudando).
-export function attentionFeed<T extends { name: string; state: State; last_activity?: number | null; awaiting_reply?: boolean | null }>(
-  sessions: T[],
-): T[] {
-  return sessions
-    .filter((s) => shownState(s) === 'awaiting_input')
-    .sort(
-      (a, b) =>
-        (a.last_activity ?? Infinity) - (b.last_activity ?? Infinity) || a.name.localeCompare(b.name),
-    );
-}
-
-// Caixa de marcação que o picker MULTI-select desenha na frente de cada opção — o texto chega
-// cru de state.classify ("[ ] backend", "[✓] app de desktop"). Aceita a caixa vazia, marcada
-// (✓/✔/x/X/*) e a que vem sem espaço nenhum.
-const CAIXA_DE_MARCACAO = /^\s*\[[\s✓✔xX*]*\]/;
-
-/**
- * A pergunta pede MARCAÇÃO (várias opções) em vez de uma escolha só?
- *
- * Importa porque um toque numa opção dessas TOGGLA a caixa e não responde nada — a pergunta segue
- * aberta esperando o passo de confirmar. Quem oferece "resposta rápida" de um toque (a tira de
- * atenção) precisa saber a diferença: em 25/08/2026 ela mostrou um botão escrito "[ ] backend",
- * e quem clicou achou que tinha respondido — a sessão continuou aguardando e a resposta teve de
- * ser refeita dentro dela.
- *
- * `some`, não `every`: as linhas de escape do AskUserQuestion ("Chat about this") entram no mesmo
- * menu sem caixa nenhuma.
- */
-export function pedeMarcacao(options?: string[] | null): boolean {
-  return !!options?.length && options.some((o) => CAIXA_DE_MARCACAO.test(o));
 }
 
 // Ordenação compartilhada das LISTAS de sessões (Sidebar + SessionList): quem aguarda resposta
@@ -199,38 +126,6 @@ export function fmtWhen(mtime?: number | null): string {
   return new Date(mtime * 1000).toLocaleString(intlLocale(), { dateStyle: 'short', timeStyle: 'short' });
 }
 
-// Iniciais pra avatar/rail (identifica sem o nome inteiro). "api-front" -> AF, "jeffer1312" -> JE.
-// Duas palavras -> 1a letra de cada; uma só -> 2 primeiros chars. Puro/testável. Reusado pelo
-// avatar da conta (AccountMenu) e pelo rail recolhido da sidebar.
-export function initials(name: string): string {
-  const parts = name.split(/[^a-zA-Z0-9]+/).filter(Boolean);
-  // Nome sem nenhum alfanumérico ("---", "___"): cai no próprio nome, como era antes. Devolver ''
-  // apagaria a sigla — e no trilho recolhido ela é o único texto que identifica a sessão, então o
-  // chip ficaria em branco sem erro nenhum. Nome de sessão tmux aceita esses caracteres.
-  if (!parts.length) return name.slice(0, 2).toUpperCase();
-  // Sufixo numérico manda: sessões irmãs quase sempre diferem só nele (claude-cockpit e
-  // claude-cockpit-2 davam "CC" as duas, e no trilho recolhido a sigla é o ÚNICO texto que
-  // identifica a sessão — duas iguais não identificam nada). Vira "CC" e "C2".
-  const ultimo = parts[parts.length - 1];
-  if (parts.length >= 2 && /^\d{1,2}$/.test(ultimo)) {
-    // A letra vem da palavra ANTES do número, não da primeira do nome: com a primeira, todo nome de
-    // uma mesma família continuava colidindo — `svc-mailer-2` e `svc-report-ai-2` davam "S2" as
-    // duas, que é exatamente o problema que este ramo existe pra resolver.
-    const anterior = parts[parts.length - 2];
-    return (anterior[0] + ultimo).toUpperCase().slice(0, 3);
-  }
-  // Família com NÚMERO NO MEIO e sufixo textual (task-4021-api / -front / -sync): o fallback dava
-  // "T4" pra todas — na rail viravam siglas idênticas, e lá a sigla é o único texto que
-  // identifica a sessão. A letra que distingue é a do sufixo, não a do dígito do meio: vira
-  // "TA" / "TF" / "TS". Só neste formato — nome sem número no meio segue no fallback de sempre.
-  if (parts.length >= 3 && parts.slice(1, -1).some((p) => /^\d+$/.test(p))) {
-    const distintivo = parts.slice(1).find((p) => !/^\d+$/.test(p));
-    if (distintivo) return (parts[0][0] + distintivo[0]).toUpperCase();
-  }
-  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-  return parts[0].slice(0, 2).toUpperCase();
-}
-
 // Último segmento não vazio de um caminho absoluto (basename do projeto).
 // A contrabarra só separa quando o caminho é do Windows (`C:\...` ou `\\servidor\...`): no Linux
 // ela é caractere VÁLIDO num nome de arquivo, e quebrar por ela ali cortaria o nome no meio. Sem
@@ -241,12 +136,6 @@ const EH_WINDOWS = /^([A-Za-z]:[\\/]|\\\\)/;
 export function basename(path: string): string {
   const parts = path.split(EH_WINDOWS.test(path) ? /[\\/]/ : '/').filter(Boolean);
   return parts.length ? parts[parts.length - 1] : path;
-}
-
-// Nome da conta Claude no disco (`~/.claude-<nome>`), o que o DELETE /api/claude-configs/<nome>
-// resolve. O rótulo da lista já vem com o apelido e não serve para isso; a pasta padrão não tem nome.
-export function claudeAccountFolder(path: string | null | undefined): string | null {
-  return basename(path ?? '').match(/^\.claude-(.+)$/)?.[1] ?? null;
 }
 
 // cwd -> prefixo truncável + basename que nunca encolhe: o que identifica a sessão na lista é a
@@ -296,70 +185,9 @@ export function effectiveGroupBy(pref: GroupBy, serverCount: number): GroupBy {
   return pref;
 }
 
-// Cluster de pareamento DENTRO de um grupo (servidor/projeto): sessões do mesmo grupo (pair_gid)
-// viram um sub-cluster colapsável; as demais ficam soltas. Devolve LINHAS INTERCALADAS (header do
-// grupo seguido dos seus membros; solo = só a sessão) pra o template consumir num {#each} plano —
-// sem aninhar/extrair o bloco grande da linha. Preserva a ordem: o cluster nasce na posição do 1º
-// membro; os demais são puxados pra junto. N grupos = N clusters. Genérico em T (só exige os campos
-// de pareamento) — serve Sidebar e SessionList.
-export interface PairFields { name: string; pair_gid?: string | null; pair_peers?: string[] | null; pair_task?: string | null; }
-export type PairRow<T> =
-  | { kind: 'header'; gid: string; label: string; count: number }
-  | { kind: 'session'; session: T; gid: string | null; label?: string; ultimo?: boolean };
-
-// Rótulo do trilho recolhido: o NOME em duas linhas de até 8 caracteres (corte seco), em vez de
-// sigla — sigla é código e ninguém memoriza código. Linha 1 = primeiro pedaço; linha 2 = o que
-// distingue (o resto). Dentro de um grupo, o pedaço que o rótulo do grupo já carrega sai
-// (`api-1234` no grupo `ABC-1234` vira só `api`). Toda linha ocupa o mesmo bloco, então a 2ª
-// pode ficar vazia sem mudar a altura — é o que iguala `hangar` e `storefront-web`.
-export const RAIL_MAX = 8;
-export function railLabel(name: string, grupo?: string | null): [string, string] {
-  // Classe unicode, não ASCII: com `[^a-zA-Z0-9]` o acento virava separador e `análise-app`
-  // saía como `an` / `lise-app` — nome errado na tela, sem aviso.
-  let parts = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  if (!parts.length) return [name.slice(0, RAIL_MAX) || '?', ''];
-  if (grupo) {
-    // Só a CHAVE do grupo (a primeira palavra: `ABC-1234`), não a tarefa inteira — ela cita os
-    // nomes dos membros, e casar contra ela apagava o nome todo (`api-1234` ficava sem sobra).
-    const chave = grupo.trim().split(/\s/)[0];
-    const doGrupo = new Set(chave.split(/[^\p{L}\p{N}]+/u).filter(Boolean).map((t) => t.toLowerCase()));
-    const sobra = parts.filter((p) => !doGrupo.has(p.toLowerCase()));
-    if (sobra.length) parts = sobra;   // nome INTEIRO igual ao grupo: fica como está
-  }
-  return [parts[0].slice(0, RAIL_MAX), parts.slice(1).join('-').slice(0, RAIL_MAX)];
-}
-
 /** Linha sob o nome no cabeçalho da conversa: a descrição da sessão, senão a tarefa do grupo; `null` = nada a mostrar. */
 export function sessionHeaderDescription(s: { description?: string | null; pair_task?: string | null }): string | null {
   return s.description?.trim() || s.pair_task?.trim() || null;
-}
-
-// `keyOf` junta gids diferentes num cluster só (o par antigo entre máquinas tem um gid de cada lado).
-export function clusterByPair<T extends PairFields>(sessions: T[], keyOf: (s: T) => string | null = (s) => s.pair_gid ?? null): PairRow<T>[] {
-  // Pré-agrupa por gid numa passada (O(n)) — evita o filter-dentro-do-loop O(n²), já que roda
-  // inline no {#each} a cada render.
-  const byGid = new Map<string, T[]>();
-  for (const s of sessions) {
-    const gid = keyOf(s);
-    if (!gid) continue;
-    const arr = byGid.get(gid);
-    if (arr) arr.push(s); else byGid.set(gid, [s]);
-  }
-  const out: PairRow<T>[] = [];
-  const emitted = new Set<string>();
-  for (const s of sessions) {
-    const gid = keyOf(s);
-    if (!gid) { out.push({ kind: 'session', session: s, gid: null }); continue; }
-    if (emitted.has(gid)) continue;               // membro já entrou no cluster do 1º
-    emitted.add(gid);
-    const members = byGid.get(gid)!;
-    // Rótulo: tarefa (ex: ABC-1234) do 1º que tiver, senão os nomes.
-    const task = members.map((m) => m.pair_task).find((t) => t && t.trim());
-    const label = task ? task.trim() : members.map((m) => m.name).join(', ');
-    out.push({ kind: 'header', gid, label, count: members.length });
-    members.forEach((m, i) => out.push({ kind: 'session', session: m, gid, label, ultimo: i === members.length - 1 }));
-  }
-  return out;
 }
 
 // Recado de OUTRA sessão Claude (hangar-send): "[de: <sessao>] texto" (1:1) ou "[grupo: <sessao>] texto"
@@ -634,80 +462,6 @@ export function splitTodoBlock(text: string): { head: string; body: string; rest
   return null;
 }
 
-// Selecao do broadcast (feature #9): agrupa os nomes SELECIONADOS por servidor-dono, na ordem em
-// que aparecem em `sessions` — cada grupo vira 1 chamada a broadcast() nesse servidor (selectServer/
-// restore, igual ao resto do app). Chave de selecao = "<serverId>:<name>" (mesma composta usada nas
-// keys #each da lista). Pura/testavel; servidor sem nenhum selecionado nao entra no Map.
-export function groupSelectedByServer(
-  sessions: { name: string; serverId: string }[],
-  selected: Set<string>,
-): Map<string, string[]> {
-  const out = new Map<string, string[]>();
-  for (const s of sessions) {
-    if (!selected.has(`${s.serverId}:${s.name}`)) continue;
-    const arr = out.get(s.serverId);
-    if (arr) arr.push(s.name);
-    else out.set(s.serverId, [s.name]);
-  }
-  return out;
-}
-
-// ── Compare (feature #11): grade lado a lado com a última resposta de N sessões ─────────────────
-export interface CompareId { serverId: string; name: string }
-
-// Codifica a seleção pro hash da rota (#/compare/<param>): cada par "serverId:nome" com AMBOS os
-// lados URI-encoded separadamente, juntos por vírgula. encodeURIComponent escapa ':' e ',' -> o
-// texto codificado nunca contém os separadores literais, então o parse abaixo nunca ambigua.
-export function encodeCompareIds(ids: CompareId[]): string {
-  return ids.map((s) => `${encodeURIComponent(s.serverId)}:${encodeURIComponent(s.name)}`).join(',');
-}
-
-export function parseCompareIds(param: string): CompareId[] {
-  if (!param) return [];
-  return param
-    .split(',')
-    .map((pair): CompareId | null => {
-      const i = pair.indexOf(':');
-      if (i < 0) return null;
-      const serverId = decodeURIComponent(pair.slice(0, i));
-      const name = decodeURIComponent(pair.slice(i + 1));
-      return serverId && name ? { serverId, name } : null;
-    })
-    .filter((x): x is CompareId => x !== null);
-}
-
-// Último assistant_msg com texto de uma lista de eventos (transcript ou stream ao vivo) — usado
-// pelo card da grade de comparação pra mostrar só a resposta MAIS RECENTE, sem montar o chat inteiro.
-export function latestAssistantEvent(events: ChatEvent[]): ChatEvent | null {
-  for (let i = events.length - 1; i >= 0; i--) {
-    if (events[i].kind === 'assistant_msg' && events[i].text) return events[i];
-  }
-  return null;
-}
-
-// Cauda CRUA do /history -> só as bolhas que o card do quadro desenha: user/assistant com texto,
-// começando no 1º user_msg. A cauda corta no meio de um turno, então o 1º assistant_msg pode ser
-// resposta a um prompt que ficou de fora — órfã, sem o "porquê" acima dela.
-// Mora AQUI e não na rota: /history?limit é compartilhado com a espiada do hover da Sidebar, que só
-// quer o último assistant_msg — cortar no backend jogava fora justamente a resposta que ela procura
-// (medido: cauda [assistant_msg, user_msg, tool_use…] -> o corte matava o popover). É preferência de
-// RENDERIZAÇÃO do card, não do endpoint. Sem user_msg na janela -> devolve tudo (card vazio é pior).
-export function bubblesFromTail(events: ChatEvent[]): ChatEvent[] {
-  const msgs = events.filter((e) => (e.kind === 'user_msg' || e.kind === 'assistant_msg') && e.text);
-  const start = msgs.findIndex((e) => e.kind === 'user_msg');
-  return start > 0 ? msgs.slice(start) : msgs;
-}
-
-// Cor determinística por grupo de pareamento (gid): mesmo grupo = mesma cor em QUALQUER view
-// (chip 🤝 do card, barra/aro do canvas). Hash simples -> matiz. A LUMINÂNCIA vem do token
-// --pair-l (app.css: 0.72 no escuro, mais fundo no claro) — L fixa 0.72 era pastel invisível
-// sobre fundo quase-branco (aro de 1.5px sumia no tema claro).
-export function pairColor(gid: string): string {
-  let h = 0;
-  for (let i = 0; i < gid.length; i++) h = (h * 31 + gid.charCodeAt(i)) >>> 0;
-  return `oklch(var(--pair-l, 0.72) 0.14 ${h % 360})`;
-}
-
 // Janela de contexto legível: 1e6 -> "1M", 1.5e6 -> "1.5M", 200000 -> "200k".
 // Separado do abbrevNum porque este quer INTEIRO quando exato ("1M", não "1.0M") e usa 'k'
 // minúsculo, casando o que a própria statusline do terminal mostra.
@@ -914,13 +668,6 @@ export function summarizeToolResult(
   return n === 1 ? m.formato_linhas_retornadas_1() : m.formato_linhas_retornadas({ n });
 }
 
-// Rótulo do cabeçalho de um burst: todas do MESMO tipo -> o nome dela ("Read"), misturadas ->
-// rótulo genérico. É o que dá sentido a esconder o nome em cada filho da árvore.
-export function toolGroupLabel(names: (string | null | undefined)[]): string {
-  const first = names[0] ?? m.formato_tool_generico();
-  return names.every((n) => (n ?? m.formato_tool_generico()) === first) ? first : m.lista_ferramentas();
-}
-
 export type FamiliaTool = 'leu' | 'buscou' | 'editou' | 'criou' | 'rodou' | 'outra';
 
 export function familiaTool(nome: string | null | undefined): FamiliaTool {
@@ -1018,26 +765,6 @@ export function separarComando(cmd: string, { pipes = false } = {}): string[] {
   }
   fechar();
   return partes;
-}
-
-// Título de um grupo de chamadas. O transcript não tem título de grupo: o `description` que o modelo
-// escreve no Bash é a única frase dele sobre a intenção, então vence; sem ele, a contagem por família.
-export function toolGroupTitulo(tools: { tool_name?: string | null; tool_input?: Record<string, unknown> | null }[]): string {
-  for (let i = tools.length - 1; i >= 0; i--) {
-    const d = tools[i].tool_input?.['description'];
-    if ((tools[i].tool_name === 'Bash' || tools[i].tool_name === 'PowerShell') && typeof d === 'string' && d.trim()) return d.trim();
-  }
-  const n: Record<FamiliaTool, number> = { leu: 0, buscou: 0, editou: 0, criou: 0, rodou: 0, outra: 0 };
-  for (const t of tools) n[familiaTool(t.tool_name)]++;
-  const partes: string[] = [];
-  if (n.leu) partes.push(n.leu === 1 ? m.tool_titulo_leu_1() : m.tool_titulo_leu({ n: n.leu }));
-  if (n.buscou) partes.push(n.buscou === 1 ? m.tool_titulo_buscou_1() : m.tool_titulo_buscou({ n: n.buscou }));
-  if (n.editou) partes.push(n.editou === 1 ? m.tool_titulo_editou_1() : m.tool_titulo_editou({ n: n.editou }));
-  if (n.criou) partes.push(n.criou === 1 ? m.tool_titulo_criou_1() : m.tool_titulo_criou({ n: n.criou }));
-  if (n.rodou) partes.push(n.rodou === 1 ? m.tool_titulo_rodou_1() : m.tool_titulo_rodou({ n: n.rodou }));
-  if (n.outra) partes.push(n.outra === 1 ? m.tool_titulo_outra_1() : m.tool_titulo_outras({ n: n.outra }));
-  const texto = partes.join(' · ');
-  return texto.charAt(0).toUpperCase() + texto.slice(1);
 }
 
 /** O que uma chamada conta na linha dobrada da pele 'terminal'. */
@@ -1184,29 +911,12 @@ export function splitTerminalRun<T extends { tool_name?: string | null; tool_inp
   return out;
 }
 
-// Contagem por fase no cabeçalho do grupo ("2 rodando • 3 concluídos"), na ordem rodando → ok → erro.
-export function toolGroupCounts(phases: ToolPhase[]): string {
-  const n = { pending: 0, done: 0, error: 0 };
-  for (const p of phases) n[p]++;
-  const parts: string[] = [];
-  if (n.pending) parts.push(m.formato_rodando({ n: n.pending }));
-  if (n.done) parts.push(n.done === 1 ? m.formato_concluido_1({ n: 1 }) : m.formato_concluidos({ n: n.done }));
-  if (n.error) parts.push(m.formato_com_erro({ n: n.error }));
-  return parts.join(' • ');
-}
-
 // Abrevia contagem grande: 3668662 -> "3.7M", 1.5e9 -> "1.5B", 999 -> "999".
 export function abbrevNum(n: number): string {
   for (const [div, suf] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']] as const) {
     if (n >= div) return (n / div).toFixed(1).replace(/\.0$/, '') + suf;
   }
   return String(Math.round(n));
-}
-
-/** Transcript do Claude (`<config>/projects/<projeto>/<uuid>.jsonl`) → o que o arquivo usa para retomar. */
-export function archiveRefFromJsonl(jsonl: string | null | undefined): { project: string; sessionId: string } | null {
-  const m = jsonl ? /\/projects\/([^/]+)\/([^/]+)\.jsonl$/.exec(jsonl) : null;
-  return m ? { project: m[1], sessionId: m[2] } : null;
 }
 
 // Mapa explícito, nunca `m[key]`: o acesso dinâmico perde o tipo gerado pelo Paraglide.

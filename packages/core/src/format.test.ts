@@ -1,17 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
-  claudeAccountFolder,
-  abbrevNum, attentionFeed, countAwaiting, effectiveGroupBy, fmtWhen, formatElapsed, groupSelectedByServer, initials, nextAwaiting,
-  pedeMarcacao,
-  projectKey, projectLabel, encodeCompareIds, parseCompareIds, latestAssistantEvent, resetsIn, relativeTime,
-  clusterByPair, railLabel, sessionHeaderDescription, sortSessions, bubblesFromTail, ctxWindow, fileKind, fmtBytes, providerName, providerTag, isOrq,
+  abbrevNum, effectiveGroupBy, fmtWhen, formatElapsed,
+  projectKey, projectLabel, resetsIn, relativeTime,
+  sessionHeaderDescription, sortSessions, ctxWindow, fileKind, fmtBytes, providerName, isOrq,
   untrackedReason,
-  summarizeText, summarizeToolInput, summarizeToolResult, toolPhase, toolGroupLabel, toolGroupCounts, toolGroupTitulo, splitTerminalRun, terminalFoldKind, terminalFoldTitle, toolVerbo, familiaTool,
+  summarizeText, summarizeToolInput, summarizeToolResult, toolPhase, splitTerminalRun, terminalFoldKind, terminalFoldTitle, toolVerbo, familiaTool,
   rotuloEstado, shownState, waitsForUser,
   splitTodoBlock, parseImageMessage, parseCanal, parseRealtimeDelegation, parsePeerMessage, basename,
   parseFilePaths, hideAttachmentPaths, codeCitation, separarComando, nomeFerramenta, terminalFileTool, terminalToolName,
 } from './format';
-import type { ChatEvent, State } from './types';
+import type { State } from './types';
 import { overwriteGetLocale } from './paraglide/runtime';
 import * as m from './paraglide/messages';
 import { intlLocale } from './i18n';
@@ -61,50 +59,6 @@ describe('abbrevNum', () => {
   });
 });
 
-describe('initials', () => {
-  it('sessões irmãs não colidem: o sufixo numérico entra na sigla', () => {
-    expect(initials('claude-cockpit')).toBe('CC');
-    expect(initials('claude-cockpit-2')).toBe('C2');
-    expect(initials('hangar-logo')).toBe('HL');
-    expect(initials('api-3')).toBe('A3');
-    // dois dígitos ainda cabem; três não são sufixo de sessão irmã, é nome
-    expect(initials('worker-12')).toBe('W12');
-    // três+ palavras: a letra sai da palavra ANTES do número, senão a família inteira colide
-    expect(initials('svc-mailer-2')).toBe('M2');
-    expect(initials('svc-report-ai-2')).toBe('A2');
-    expect(initials('jeffer1312')).toBe('JE');
-  });
-
-  it('família com número no meio e sufixo textual: a letra do sufixo distingue (task-4021-api → TA)', () => {
-    expect(initials('task-4021-api')).toBe('TA');
-    expect(initials('task-4021-front')).toBe('TF');
-    expect(initials('task-4021-sync-b')).toBe('TS');
-    expect(initials('task-4020-kimi')).toBe('TK');
-    // sem número no meio, nada muda: o fallback de sempre continua valendo
-    expect(initials('claude-cockpit-extra')).toBe('CC');
-  });
-
-  it('takes first letter of each of two words', () => {
-    expect(initials('api-front')).toBe('AF');
-  });
-  it('splits on non-alphanumeric separators', () => {
-    expect(initials('app_web')).toBe('AW');
-    expect(initials('foo bar baz')).toBe('FB');
-  });
-  it('uses first two chars for a single word', () => {
-    expect(initials('jeffer1312')).toBe('JE');
-  });
-  it('uppercases', () => {
-    expect(initials('vps')).toBe('VP');
-  });
-  it('returns empty string for empty input', () => {
-    expect(initials('')).toBe('');
-    // nome só com separadores: não pode virar sigla vazia (o chip do trilho ficaria em branco)
-    expect(initials('---')).toBe('--');
-    expect(initials('___')).toBe('__');
-  });
-});
-
 describe('opções em letras na resposta final', () => {
   it('esperam a pessoa como a pergunta aberta, sem mudar o estado de verdade', () => {
     const replied = { state: 'idle' as const, awaiting_reply: true };
@@ -117,150 +71,6 @@ describe('opções em letras na resposta final', () => {
     expect(waitsForUser({ state: 'working' as const, pending_questions: 1 })).toBe(true);
   });
 
-  it('entram na contagem, na fila de atenção e no topo da lista', () => {
-    const rows = [
-      { name: 'b', state: 'idle' as const, awaiting_reply: true },
-      { name: 'a', state: 'idle' as const },
-      { name: 'c', state: 'awaiting_input' as const },
-    ];
-    expect(countAwaiting(rows)).toBe(2);
-    expect(attentionFeed(rows).map((s) => s.name)).toEqual(['b', 'c']);
-    expect(sortSessions(rows).map((s) => s.name)).toEqual(['b', 'c', 'a']);
-    expect(nextAwaiting(rows, 'b')).toBe('c');
-  });
-});
-
-describe('countAwaiting', () => {
-  it('counts only awaiting_input sessions', () => {
-    const sessions = [
-      { state: 'awaiting_input' as const },
-      { state: 'working' as const },
-      { state: 'awaiting_input' as const },
-      { state: 'idle' as const },
-      { state: 'dead' as const },
-    ];
-    expect(countAwaiting(sessions)).toBe(2);
-  });
-
-  it('returns 0 for an empty list', () => {
-    expect(countAwaiting([])).toBe(0);
-  });
-
-  it('returns 0 when none are awaiting', () => {
-    expect(countAwaiting([{ state: 'working' as const }, { state: 'idle' as const }])).toBe(0);
-  });
-
-  it('counts a session with a pending question even while it still reads as working', () => {
-    expect(countAwaiting([
-      { state: 'working' as const, pending_questions: 1 },
-      { state: 'working' as const, pending_questions: 0 },
-      { state: 'idle' as const, pending_questions: null },
-    ])).toBe(1);
-  });
-});
-
-describe('nextAwaiting', () => {
-  it('returns null when nothing is awaiting', () => {
-    const sessions = [{ name: 'a', state: 'idle' as const }, { name: 'b', state: 'working' as const }];
-    expect(nextAwaiting(sessions, 'a')).toBeNull();
-  });
-
-  it('jumps to the single awaiting session when current is not it', () => {
-    const sessions = [
-      { name: 'a', state: 'idle' as const },
-      { name: 'b', state: 'awaiting_input' as const },
-    ];
-    expect(nextAwaiting(sessions, 'a')).toBe('b');
-  });
-
-  it('wraps around from the last awaiting session back to the first', () => {
-    const sessions = [
-      { name: 'a', state: 'awaiting_input' as const },
-      { name: 'b', state: 'awaiting_input' as const },
-      { name: 'c', state: 'awaiting_input' as const },
-    ];
-    expect(nextAwaiting(sessions, 'c')).toBe('a');
-  });
-
-  it('skips past the current session when it is itself awaiting', () => {
-    const sessions = [
-      { name: 'a', state: 'awaiting_input' as const },
-      { name: 'b', state: 'awaiting_input' as const },
-      { name: 'c', state: 'awaiting_input' as const },
-    ];
-    expect(nextAwaiting(sessions, 'a')).toBe('b');
-  });
-
-  it('returns itself when it is the only awaiting session', () => {
-    const sessions = [{ name: 'a', state: 'awaiting_input' as const }];
-    expect(nextAwaiting(sessions, 'a')).toBe('a');
-  });
-});
-
-describe('pedeMarcacao', () => {
-  it('reconhece o menu de marcação pela caixa na frente da opção', () => {
-    // Caso vivo de 25/08/2026: a tira de atenção mostrou "[ ] backend" como resposta rápida.
-    expect(pedeMarcacao(['[✓] app de desktop', '[ ] backend', '[ ] Type something'])).toBe(true);
-  });
-
-  it('basta UMA opção com caixa — o escape do AskUserQuestion vem sem ela', () => {
-    expect(pedeMarcacao(['[ ] app de desktop', '[ ] backend', 'Chat about this'])).toBe(true);
-  });
-
-  it('escolha única não pede marcação', () => {
-    expect(pedeMarcacao(['Gerar miniatura no backend', 'Remover exibição no front'])).toBe(false);
-  });
-
-  it('lista vazia ou ausente não pede marcação', () => {
-    expect(pedeMarcacao([])).toBe(false);
-    expect(pedeMarcacao(undefined)).toBe(false);
-    expect(pedeMarcacao(null)).toBe(false);
-  });
-
-  it('colchete no MEIO do texto não conta — só o que abre a linha', () => {
-    expect(pedeMarcacao(['Rodar com [--force]', 'Cancelar'])).toBe(false);
-  });
-});
-
-describe('attentionFeed', () => {
-  it('keeps only awaiting_input sessions', () => {
-    const sessions = [
-      { name: 'a', state: 'working' as const, last_activity: 1 },
-      { name: 'b', state: 'awaiting_input' as const, last_activity: 2 },
-      { name: 'c', state: 'idle' as const, last_activity: 3 },
-      { name: 'd', state: 'awaiting_input' as const, last_activity: 4 },
-    ];
-    expect(attentionFeed(sessions).map((s) => s.name)).toEqual(['b', 'd']);
-  });
-
-  it('sorts oldest-waiting (smallest last_activity) first', () => {
-    const sessions = [
-      { name: 'newer', state: 'awaiting_input' as const, last_activity: 200 },
-      { name: 'older', state: 'awaiting_input' as const, last_activity: 100 },
-      { name: 'mid', state: 'awaiting_input' as const, last_activity: 150 },
-    ];
-    expect(attentionFeed(sessions).map((s) => s.name)).toEqual(['older', 'mid', 'newer']);
-  });
-
-  it('merges across servers (any shape with the fields) and puts missing last_activity last', () => {
-    const sessions = [
-      { name: 'z', state: 'awaiting_input' as const, last_activity: null, serverId: 's2' },
-      { name: 'a', state: 'awaiting_input' as const, last_activity: 50, serverId: 's1' },
-    ];
-    expect(attentionFeed(sessions).map((s) => s.name)).toEqual(['a', 'z']);
-  });
-
-  it('breaks ties by name for a stable order', () => {
-    const sessions = [
-      { name: 'beta', state: 'awaiting_input' as const, last_activity: 10 },
-      { name: 'alpha', state: 'awaiting_input' as const, last_activity: 10 },
-    ];
-    expect(attentionFeed(sessions).map((s) => s.name)).toEqual(['alpha', 'beta']);
-  });
-
-  it('returns an empty list when nothing is awaiting', () => {
-    expect(attentionFeed([{ name: 'a', state: 'idle' as const }])).toEqual([]);
-  });
 });
 
 describe('projectKey', () => {
@@ -284,38 +94,6 @@ describe('projectKey', () => {
   });
 });
 
-describe('groupSelectedByServer', () => {
-  const sessions = [
-    { name: 'a', serverId: 's1' },
-    { name: 'b', serverId: 's1' },
-    { name: 'c', serverId: 's2' },
-    { name: 'd', serverId: 's2' },
-  ];
-
-  it('groups selected names by their owning server', () => {
-    const selected = new Set(['s1:a', 's2:c', 's2:d']);
-    const grouped = groupSelectedByServer(sessions, selected);
-    expect(grouped.get('s1')).toEqual(['a']);
-    expect(grouped.get('s2')).toEqual(['c', 'd']);
-    expect(grouped.size).toBe(2);
-  });
-
-  it('omits servers with nothing selected', () => {
-    const grouped = groupSelectedByServer(sessions, new Set(['s1:a']));
-    expect(grouped.has('s2')).toBe(false);
-  });
-
-  it('returns an empty map when nothing is selected', () => {
-    expect(groupSelectedByServer(sessions, new Set()).size).toBe(0);
-  });
-
-  it('ignores selection keys that do not match any session', () => {
-    const grouped = groupSelectedByServer(sessions, new Set(['s1:a', 's3:ghost']));
-    expect(grouped.size).toBe(1);
-    expect(grouped.get('s1')).toEqual(['a']);
-  });
-});
-
 describe('effectiveGroupBy', () => {
   it('keeps the preference when there are 2+ servers', () => {
     expect(effectiveGroupBy('server', 2)).toBe('server');
@@ -329,19 +107,6 @@ describe('effectiveGroupBy', () => {
     expect(effectiveGroupBy('project', 1)).toBe('project');
     expect(effectiveGroupBy('none', 1)).toBe('none');
     expect(effectiveGroupBy('none', 3)).toBe('none');
-  });
-});
-
-describe('claudeAccountFolder', () => {
-  it('é o nome que o DELETE da conta resolve, nunca o apelido', () => {
-    expect(claudeAccountFolder('/home/u/.claude-claude-200-5')).toBe('claude-200-5');
-    expect(claudeAccountFolder('C:\\Users\\u\\.claude-work')).toBe('work');
-  });
-  it('a pasta padrão e o que não é conta ficam sem nome', () => {
-    expect(claudeAccountFolder('/home/u/.claude')).toBeNull();
-    expect(claudeAccountFolder('/home/u/.claude-')).toBeNull();
-    expect(claudeAccountFolder(undefined)).toBeNull();
-    expect(claudeAccountFolder(null)).toBeNull();
   });
 });
 
@@ -375,58 +140,6 @@ describe('projectLabel', () => {
   it('has a fixed label when there is no cwd', () => {
     expect(projectLabel(undefined)).toBe('sem projeto');
     expect(projectLabel(null)).toBe('sem projeto');
-  });
-});
-
-describe('encodeCompareIds / parseCompareIds', () => {
-  it('round-trips a normal list', () => {
-    const ids = [{ serverId: 's1', name: 'work' }, { serverId: 's2', name: 'home' }];
-    expect(parseCompareIds(encodeCompareIds(ids))).toEqual(ids);
-  });
-
-  it('escapes literal separators inside ids/names so they never collide with , or :', () => {
-    const ids = [{ serverId: 'a:b', name: 'x,y' }, { serverId: 'c,d', name: 'e:f' }];
-    const encoded = encodeCompareIds(ids);
-    expect(encoded).not.toMatch(/a:b|x,y|c,d|e:f/); // valores crus não sobrevivem ao encode
-    expect(parseCompareIds(encoded)).toEqual(ids);
-  });
-
-  it('parses an empty param as an empty list', () => {
-    expect(parseCompareIds('')).toEqual([]);
-  });
-
-  it('drops malformed pairs (no colon, or missing side)', () => {
-    expect(parseCompareIds('noColonHere')).toEqual([]);
-    expect(parseCompareIds(':nome')).toEqual([]); // serverId vazio
-    expect(parseCompareIds('srv:')).toEqual([]); // nome vazio
-  });
-
-  it('keeps well-formed pairs alongside malformed ones', () => {
-    const encoded = `${encodeURIComponent('s1')}:${encodeURIComponent('a')},garbage,${encodeURIComponent('s2')}:${encodeURIComponent('b')}`;
-    expect(parseCompareIds(encoded)).toEqual([{ serverId: 's1', name: 'a' }, { serverId: 's2', name: 'b' }]);
-  });
-});
-
-describe('latestAssistantEvent', () => {
-  const asst = (id: string, text: string): ChatEvent => ({ kind: 'assistant_msg', id, text });
-  const userMsg = (id: string, text: string): ChatEvent => ({ kind: 'user_msg', id, text });
-
-  it('returns the last assistant_msg with text', () => {
-    const events = [asst('1', 'oi'), userMsg('2', 'e ai'), asst('3', 'tudo bem')];
-    expect(latestAssistantEvent(events)?.id).toBe('3');
-  });
-
-  it('skips assistant_msg entries without text', () => {
-    const events = [asst('1', 'primeira'), { kind: 'assistant_msg', id: '2' } as ChatEvent];
-    expect(latestAssistantEvent(events)?.id).toBe('1');
-  });
-
-  it('returns null when there is no assistant_msg', () => {
-    expect(latestAssistantEvent([userMsg('1', 'oi')])).toBeNull();
-  });
-
-  it('returns null for an empty list', () => {
-    expect(latestAssistantEvent([])).toBeNull();
   });
 });
 
@@ -486,72 +199,6 @@ describe('sessionHeaderDescription', () => {
   });
 });
 
-describe('clusterByPair', () => {
-  const S = (name: string, gid: string | null = null, task: string | null = null) =>
-    ({ name, pair_gid: gid, pair_task: task });
-
-  it('sessão sem grupo vira linha solo', () => {
-    const rows = clusterByPair([S('a'), S('b')]);
-    expect(rows).toEqual([
-      { kind: 'session', session: S('a'), gid: null },
-      { kind: 'session', session: S('b'), gid: null },
-    ]);
-  });
-
-  it('membros do mesmo gid viram header + linhas, na posição do 1º', () => {
-    const rows = clusterByPair([S('a', 'g1', 'TICKET-0000'), S('solo'), S('b', 'g1')]);
-    expect(rows[0]).toEqual({ kind: 'header', gid: 'g1', label: 'TICKET-0000', count: 2 });
-    expect(rows[1]).toMatchObject({ kind: 'session', gid: 'g1' });
-    expect(rows[2]).toMatchObject({ kind: 'session', gid: 'g1' });
-    expect(rows[3]).toEqual({ kind: 'session', session: S('solo'), gid: null }); // solo depois
-  });
-
-  it('N grupos = N clusters distintos', () => {
-    const rows = clusterByPair([S('a', 'g1'), S('c', 'g2'), S('b', 'g1'), S('d', 'g2')]);
-    const headers = rows.filter((r) => r.kind === 'header');
-    expect(headers.map((h: any) => h.gid)).toEqual(['g1', 'g2']);
-  });
-
-  it('label cai nos nomes quando não há task', () => {
-    const rows = clusterByPair([S('front', 'g1'), S('back', 'g1')]);
-    expect((rows[0] as any).label).toBe('front, back');
-  });
-
-  it('membro carrega o rótulo do cluster e o último é marcado (a pílula do trilho fecha nele)', () => {
-    const rows = clusterByPair([S('a', 'g1', 'ABC-1'), S('b', 'g1')]);
-    expect(rows[1]).toMatchObject({ label: 'ABC-1', ultimo: false });
-    expect(rows[2]).toMatchObject({ label: 'ABC-1', ultimo: true });
-  });
-});
-
-describe('railLabel', () => {
-  it('primeiro pedaço em cima, o resto embaixo', () => {
-    expect(railLabel('hangar-nav')).toEqual(['hangar', 'nav']);
-    expect(railLabel('hangar')).toEqual(['hangar', '']);
-    expect(railLabel('abc1234-design')).toEqual(['abc1234', 'design']);
-  });
-  it('corta seco em 8 nas duas linhas', () => {
-    expect(railLabel('storefront-web')).toEqual(['storefro', 'web']);
-    expect(railLabel('mailerdaemon-front-antigo')).toEqual(['mailerda', 'front-an']);
-  });
-  it('dentro do grupo, o pedaço que a CHAVE do grupo já diz sai (a tarefa cita os membros e não conta)', () => {
-    expect(railLabel('api-1234', 'ABC-1234 — Evolução do editor')).toEqual(['api', '']);
-    expect(railLabel('storefront-web', 'ABC-1234')).toEqual(['storefro', 'web']);
-    expect(railLabel('api-1234', 'ABC-1234 — api-1234 faz o C#, storefront-web faz o front')).toEqual(['api', '']);
-  });
-  it('nome igual ao grupo inteiro não some', () => {
-    expect(railLabel('abc-1234', 'ABC-1234')).toEqual(['abc', '1234']);
-  });
-  it('nome só de símbolos cai no nome cru; vazio nunca fica em branco', () => {
-    expect(railLabel('---')).toEqual(['---', '']);
-    expect(railLabel('')).toEqual(['?', '']);
-  });
-  it('acento é letra, não separador', () => {
-    expect(railLabel('análise-app')).toEqual(['análise', 'app']);
-    expect(railLabel('café')).toEqual(['café', '']);
-  });
-});
-
 // A ordenação foi EXTRAÍDA (Sidebar + SessionList) justamente porque as duas listas já divergiram na
 // ordenação no passado. Extrair sem fixar a ordem num teste deixaria o mesmo bug livre pra voltar —
 // é isto que estes testes trancam.
@@ -561,6 +208,10 @@ describe('sortSessions', () => {
   it('awaiting_input vem primeiro, independente do nome', () => {
     const out = sortSessions([S('aaa'), S('zzz', 'awaiting_input'), S('bbb')]);
     expect(out.map((s) => s.name)).toEqual(['zzz', 'aaa', 'bbb']);
+  });
+
+  it('parada com opções em letras na resposta também sobe', () => {
+    expect(sortSessions([S('aaa'), { ...S('zzz'), awaiting_reply: true }]).map((s) => s.name)).toEqual(['zzz', 'aaa']);
   });
 
   it('desempata alfabeticamente dentro do mesmo grupo', () => {
@@ -597,47 +248,6 @@ describe('sortSessions', () => {
 
   it('lista vazia -> lista vazia', () => {
     expect(sortSessions([])).toEqual([]);
-  });
-});
-
-describe('bubblesFromTail', () => {
-  const E = (id: string, kind: ChatEvent['kind'], text?: string) => ({ id, kind, text }) as ChatEvent;
-
-  it('descarta o assistant_msg órfão antes do 1º user_msg', () => {
-    // Janela REAL medida ao vivo numa sessão que acabou de usar ferramentas: a cauda de 8 começa num
-    // assistant_msg cujo prompt ficou de fora. O card não pode desenhá-lo (resposta sem pergunta);
-    // a rota TEM que devolvê-lo (é o que a espiada do hover procura). Daí o corte morar aqui.
-    const tail = [
-      E('1', 'assistant_msg', 'PIZZA-ANTERIOR'), E('2', 'user_msg', 'rode os comandos'),
-      E('3', 'tool_use'), E('4', 'tool_result'), E('5', 'tool_use'), E('6', 'tool_result'),
-    ];
-    expect(bubblesFromTail(tail).map((e) => e.id)).toEqual(['2']);
-  });
-
-  it('mantém tudo quando a janela já começa num user_msg', () => {
-    const tail = [E('1', 'user_msg', 'oi'), E('2', 'assistant_msg', 'olá'), E('3', 'tool_use')];
-    expect(bubblesFromTail(tail).map((e) => e.id)).toEqual(['1', '2']);
-  });
-
-  it('sem user_msg na janela -> devolve as bolhas que houver (card vazio é pior)', () => {
-    const tail = [E('1', 'assistant_msg', 'so resposta'), E('2', 'tool_use'), E('3', 'tool_result')];
-    expect(bubblesFromTail(tail).map((e) => e.id)).toEqual(['1']);
-  });
-
-  it('filtra tool_use/tool_result e bolha sem texto', () => {
-    const tail = [E('1', 'user_msg', 'oi'), E('2', 'assistant_msg'), E('3', 'tool_result'),
-                  E('4', 'assistant_msg', 'pronto')];
-    expect(bubblesFromTail(tail).map((e) => e.id)).toEqual(['1', '4']);
-  });
-
-  it('não muta a entrada', () => {
-    const tail = [E('1', 'assistant_msg', 'orfa'), E('2', 'user_msg', 'oi')];
-    bubblesFromTail(tail);
-    expect(tail.map((e) => e.id)).toEqual(['1', '2']);
-  });
-
-  it('cauda vazia -> vazio', () => {
-    expect(bubblesFromTail([])).toEqual([]);
   });
 });
 
@@ -708,24 +318,6 @@ describe('providerName', () => {
   });
 });
 
-describe('providerTag', () => {
-  it('marca só as sessões que NÃO são Claude', () => {
-    expect(providerTag('pi')).toBe('Pi');
-    expect(providerTag('codex')).toBe('Codex');
-    expect(providerTag('kimi')).toBe('Kimi');
-  });
-
-  it('não marca Claude (maioria das linhas — chip em todas seria ruído)', () => {
-    expect(providerTag('claude')).toBeNull();
-    expect(providerTag(undefined)).toBeNull();
-    expect(providerTag(null)).toBeNull();
-  });
-
-  it('provider desconhecido não vira um chip "Claude" mentiroso', () => {
-    expect(providerTag('gemini' as any)).toBeNull();
-  });
-});
-
 describe('isOrq', () => {
   it('reconhece só a linha do orquestrador sem LLM', () => {
     expect(isOrq({ provider: 'orq' })).toBe(true);
@@ -736,10 +328,6 @@ describe('isOrq', () => {
     expect(isOrq({})).toBe(false);
   });
 
-  it('o orquestrador tem nome próprio, não cai no "Claude"', () => {
-    expect(providerName('orq')).toBe('Orq');
-    expect(providerTag('orq')).toBe('Orq');
-  });
 });
 
 describe('untrackedReason', () => {
@@ -947,47 +535,10 @@ describe('summarizeToolResult', () => {
   });
 });
 
-describe('toolGroupLabel', () => {
-  it('todas do mesmo tipo -> o nome delas', () => {
-    expect(toolGroupLabel(['Read', 'Read', 'Read'])).toBe('Read');
-  });
-  it('misturadas -> rotulo generico', () => {
-    expect(toolGroupLabel(['Read', 'Bash'])).toBe('Ferramentas');
-  });
-  it('sem nome -> nao quebra', () => {
-    expect(toolGroupLabel([null, null])).toBe('Tool');
-    expect(toolGroupLabel([null, 'Read'])).toBe('Ferramentas');
-  });
-});
-
-describe('toolGroupTitulo', () => {
-  it('description do Bash vence a contagem', () => {
-    expect(toolGroupTitulo([
-      { tool_name: 'Read', tool_input: { file_path: 'a.py' } },
-      { tool_name: 'Bash', tool_input: { command: 'uv run pytest', description: 'Roda a suíte' } },
-    ])).toBe('Roda a suíte');
-  });
-  it('sem description -> contagem por família, primeira letra maiúscula', () => {
-    expect(toolGroupTitulo([
-      { tool_name: 'Read' }, { tool_name: 'Read' }, { tool_name: 'Grep' }, { tool_name: 'mcp__x' },
-    ])).toBe('Leu 2 arquivos · fez 1 busca · 1 outra');
-  });
+describe('toolVerbo', () => {
   it('verbo por família e nome cru pro resto', () => {
     expect(toolVerbo('Bash')).toBe('Rodou');
     expect(toolVerbo('mcp__x')).toBe('mcp__x');
-  });
-});
-
-describe('toolGroupCounts', () => {
-  it('so concluidas', () => {
-    expect(toolGroupCounts(['done', 'done', 'done'])).toBe('3 concluídos');
-    expect(toolGroupCounts(['done'])).toBe('1 concluído');
-  });
-  it('mistura na ordem rodando -> ok -> erro', () => {
-    expect(toolGroupCounts(['done', 'error', 'pending', 'done'])).toBe('1 rodando • 2 concluídos • 1 com erro');
-  });
-  it('lista vazia -> nada', () => {
-    expect(toolGroupCounts([])).toBe('');
   });
 });
 
@@ -1312,7 +863,6 @@ describe('terminalToolName', () => {
   });
 });
 
-
 describe('formatElapsed', () => {
   it('distingue tempo desconhecido, zero, minutos e horas sem somar tarefas', () => {
     overwriteGetLocale(() => 'pt');
@@ -1432,7 +982,6 @@ describe('terminalFoldTitle', () => {
     expect(terminalFoldTitle([tool('Bash', { command: 'make' }), tool('Bash', { command: 'make' })], true)).toBe('Rodando 2 comandos de shell…');
   });
 });
-
 
 describe('Code Mode do Claude Code: o REPL é um script', () => {
   const script = { code: 'await $`ls`\nconst x = 1', description: 'Conferir a flag' };

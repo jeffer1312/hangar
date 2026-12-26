@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
 import { apiEnv, configureApi, _resetApiEnvForTests } from './apiEnv';
-import { fetchCostsForServer, openEventStream, openEventStreamForServer, openSessionsStream, probeServerResponse } from './api';
+import { fetchCostsForServer, openEventStreamForServer, openSessionsStream, probeServerResponse } from './api';
 import { hmacSha256Hex, sha256Hex } from './hmac';
 import { baseOf, decidirRota, discoverConnectRoute, discoverRemoteRoute, esquecerRota, readConnectUrl, routeKind, routeLabel, subscribeRoutes, verifyServerIdentity, _resetRotasForTests } from './rota';
 import type { LanInfo, Server } from './servers';
@@ -157,7 +157,7 @@ describe('rota até o servidor', () => {
       expect(calls.filter((call) => call.auth !== null)).toHaveLength(0);
       expect(baseOf(saved)).not.toBe(LAN);
       configureApi({ ...apiEnv(), getBaseUrl: () => baseOf(saved) });
-      for (const open of [() => openSessionsStream(saved), () => openEventStreamForServer(saved, 'fixture'), () => openEventStream('fixture')]) {
+      for (const open of [() => openSessionsStream(saved), () => openEventStreamForServer(saved, 'fixture')]) {
         expect(open).toThrowError(expect.objectContaining({ code: 'server_identity_unconfirmed' }));
       }
     } finally {

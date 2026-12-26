@@ -2263,7 +2263,7 @@ fn dream_private_pending_session_summary_enters_whole_or_waits() {
     let long = summary("sessions/longo", 30 * 1024);
     let picked = select(&store, inputs(&store, &State::default(), "p").unwrap(), None).unwrap();
     let read = &picked.sources[&long.id];
-    assert_eq!((read.body.len(), read.truncated), (long.body.len(), false));
+    assert_eq!(read.body.len(), long.body.len());
     assert!(picked.pending.contains(&long.id));
     // Os que não cabem na rodada ficam pendentes para a próxima, sem cursor.
     for n in 0..5 {

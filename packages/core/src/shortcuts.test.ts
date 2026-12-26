@@ -5,10 +5,6 @@ import {
   resolveShortcuts,
   serializeShortcuts,
   sendsDirect,
-  runsInHangar,
-  hangarHome,
-  answersInApp,
-  hangarKeyOf,
   type Shortcut,
   type ShortcutSendText,
   type ShortcutShell,
@@ -112,12 +108,6 @@ describe('campos do shell No Hangar', () => {
     ]);
     const list = resolveShortcuts(raw) as ShortcutShell[];
     expect(list.map((s) => s.id)).toEqual(['a']);
-    expect(runsInHangar(list[0])).toBe(true);
-    expect(hangarHome(list[0])).toBe(false);
-    expect(answersInApp(list[0])).toBe(false);
-    const plain: ShortcutShell = { id: 'd', type: 'shell', label: 'Z', command: 'z' };
-    expect([runsInHangar(plain), hangarHome(plain), answersInApp(plain)]).toEqual([false, true, true]);
-    expect(hangarKeyOf('global', 'a')).toBe('global:a');
-    expect(hangarKeyOf('project', 'a', '/repo/x')).toBe('project:/repo/x:a');
+    expect(list[0]).toMatchObject({ runs_in: 'hangar', hangar_home: false, answer_in_app: false });
   });
 });

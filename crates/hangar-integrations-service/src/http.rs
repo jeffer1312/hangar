@@ -158,11 +158,6 @@ fn classify_path(method: &Method, path: &str) -> Option<Route> {
     }
 }
 
-/// Indica se o método e caminho pertencem às rotas nativas de integrações do Rust.
-pub fn matches(method: &Method, path: &str) -> bool {
-    classify_path(method, path).is_some_and(|route| route.accepts(method))
-}
-
 /// Roteador público das rotas de integrações MCP.
 pub fn router<S: Clone + Send + Sync + 'static>(state: Arc<dyn Host>) -> Router<S> {
     Router::new()
@@ -2092,7 +2087,52 @@ pub(super) fn now_unix_secs() -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::escape_html;
+    use super::{classify_path, escape_html};
+    use axum::http::Method;
+
+    #[test]
+    fn every_path_accepts_only_its_methods() {
+        let accepted = |method: Method, path: &str| classify_path(&method, path).is_some_and(|route| route.accepts(&method));
+        for (method, path) in [
+            (Method::GET, "/api/integrations/catalog"),
+            (Method::GET, "/api/integrations"),
+            (Method::POST, "/api/integrations"),
+            (Method::PATCH, "/api/integrations/github"),
+            (Method::DELETE, "/api/integrations/github"),
+            (Method::POST, "/api/integrations/github/oauth/start"),
+            (Method::POST, "/api/integrations/github/oauth/open-on-desktop"),
+            (Method::GET, "/api/integrations/oauth/callback"),
+            (Method::POST, "/api/integrations/github/test"),
+            (Method::GET, "/api/integrations/github/tools"),
+            (Method::POST, "/api/integrations/approvals/req-1"),
+            (Method::DELETE, "/api/integrations/approvals/req-1"),
+            (Method::POST, "/api/integrations/github/calls"),
+            (Method::GET, "/api/integrations/calls/req-1/wait"),
+            (Method::GET, "/api/integrations/shared"),
+            (Method::GET, "/api/integrations/remote"),
+            (Method::PUT, "/api/integrations/remote/hidden"),
+            (Method::POST, "/api/integrations/github/copy"),
+            (Method::PUT, "/api/integrations/import"),
+            (Method::POST, "/api/integrations/remote/copy-here"),
+            (Method::PUT, "/api/integrations/github/token-sync"),
+            (Method::GET, "/api/integrations/github/token-latest"),
+            // Integração antiga com id de rota nova segue alcançável.
+            (Method::PATCH, "/api/integrations/shared"),
+            (Method::DELETE, "/api/integrations/remote"),
+            (Method::PATCH, "/api/integrations/import"),
+            (Method::POST, "/api/integrations/remote/calls"),
+        ] {
+            assert!(accepted(method.clone(), path), "{method} {path}");
+        }
+        for (method, path) in [
+            (Method::GET, "/api/integrations/oauth/other"),
+            (Method::GET, "/api/integrations/approvals/req-1"),
+            (Method::POST, "/api/integrations/catalog"),
+            (Method::GET, "/api/integrations/github/calls"),
+        ] {
+            assert!(!accepted(method.clone(), path), "{method} {path}");
+        }
+    }
 
     #[test]
     fn escape_html_neutralizes_tags_quotes_and_ampersands() {

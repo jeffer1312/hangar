@@ -1329,12 +1329,6 @@ fn save_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> 
 // ---------------------------------------------------------------------------------------------
 // Rotas HTTP exclusivas do dono (`/api/central/*`)
 
-pub fn owns_path(path: &str) -> bool {
-    path == "/api/central/widgets"
-        || path == "/api/central/config"
-        || path.starts_with("/api/central/widgets/")
-}
-
 struct Http {
     edge: Edge,
     service: Arc<CentralWidgetService>,
@@ -1843,9 +1837,6 @@ mod tests {
             cache_key("kubernetes", &["a,b".into()], "daily"),
             cache_key("kubernetes", &["a".into(), "b".into()], "daily")
         );
-        assert!(owns_path("/api/central/widgets"));
-        assert!(owns_path("/api/central/widgets/github-trending/refresh"));
-        assert!(owns_path("/api/central/config"));
     }
 
     #[tokio::test]

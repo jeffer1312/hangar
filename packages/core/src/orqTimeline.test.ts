@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bodyPreview, decidedByBadge, dayStarts, teamView, taskRows, pct } from './orqTimeline';
+import { bodyPreview, decidedByBadge, teamView, taskRows, pct } from './orqTimeline';
 
 describe('bodyPreview', () => {
   it('corta no último espaço antes de 280 e marca o corte', () => {
@@ -44,14 +44,6 @@ describe('decidedByBadge', () => {
       .toEqual({ key: 'orq_badge_jev_dropped', p: 0.9 });
     expect(decidedByBadge({ source: 'jev', jev: { choice: 'act', p: 0.9 } } as never, 'woke'))
       .toEqual({ key: 'orq_badge_jev_woke_bare' });
-  });
-});
-
-describe('dayStarts', () => {
-  it('marca o primeiro evento de cada dia local', () => {
-    const at = (d: number, h: number) => new Date(2026, 8, d, h, 0).getTime() / 1000;
-    const evs = [{ id: 'a', ts: at(29, 21) }, { id: 'b', ts: at(29, 22) }, { id: 'c', ts: at(30, 9) }];
-    expect([...dayStarts(evs).keys()]).toEqual(['a', 'c']);
   });
 });
 

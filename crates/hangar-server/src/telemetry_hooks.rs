@@ -877,7 +877,7 @@ mod tests {
     }
 
     /// Cada (método, modelo) de `FEATURE_ROUTES` casa uma rota do roteador real com esse `MatchedPath`, e o
-    /// método está na tabela das rotas do Rust. A sonda responde antes dos handlers: nada roda.
+    /// roteador registra o método. A sonda responde antes dos handlers: nada roda.
     #[tokio::test]
     async fn telemetry_every_feature_route_is_registered() {
         let home = tempfile::tempdir().unwrap();
@@ -891,14 +891,22 @@ mod tests {
             omp_agent: home.path().join("omp/agent"), kimi_home: home.path().join("kimi") };
         st.share = crate::share::from_env(Some(home.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None);
         let app = crate::routes::router(Arc::new(st)).layer(probe);
+        let mut any_method = Vec::new();
         for (method, template, _) in hangar_telemetry::events::FEATURE_ROUTES {
             let path: String = template.split('/').map(|part| if part.starts_with('{') { "x" } else { part }).collect::<Vec<_>>().join("/");
-            let response = app.clone().oneshot(request(method, &path)).await.unwrap();
+            // Método que nenhuma rota tem: o axum responde no `Allow` os que a rota registra.
+            let response = app.clone().oneshot(request("PROBE", &path)).await.unwrap();
+            let allow = response.headers().get(axum::http::header::ALLOW).map(|value| value.to_str().unwrap().to_owned());
             let matched = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
             assert_eq!(String::from_utf8_lossy(&matched), *template, "{method} {template} fora do roteador");
-            let method = axum::http::Method::from_bytes(method.as_bytes()).unwrap();
-            assert!(crate::owned_routes::rust_route(&method, &path), "{method} {template} fora da tabela das rotas do Rust");
+            match allow {
+                Some(allow) => assert!(allow.split(',').any(|registered| registered == *method), "{method} {template} fora do roteador: {allow}"),
+                None => any_method.push(*template),
+            }
         }
+        // Rotas `any`: quem recusa o método é o handler, e o roteador não tem o que dizer dele.
+        assert_eq!(any_method, ["/api/sessions/{name}/shell", "/api/sessions/{name}/open-editor", "/api/sessions/{name}/loop",
+            "/api/sessions/{name}/then", "/api/sessions/{name}/bastao", "/api/integrations", "/api/config-sync/apply", "/api/push/mute"]);
     }
 
     #[tokio::test]

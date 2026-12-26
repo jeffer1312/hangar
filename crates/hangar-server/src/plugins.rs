@@ -544,11 +544,6 @@ fn failure(status: StatusCode, code: &str, message: Option<&str>) -> Response {
     detail(status, code, message.unwrap_or(code), params)
 }
 
-/// O Rust responde a família inteira, inclusive o método recusado (405): nada vai ao Python.
-pub fn matches(path: &str) -> bool {
-    path == "/api/plugins" || path.starts_with("/api/plugins/")
-}
-
 #[cfg(test)]
 mod repair_tests {
     use super::*;

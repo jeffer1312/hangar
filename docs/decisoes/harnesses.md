@@ -3575,6 +3575,7 @@ real com conta e modelo reais na 0.170.0.
 
 ## Transferência Claude → Codex: captura nativa em validação
 
+(A conversão completa daqui, `convert_snapshot`, saiu em 26/12/2026 → [superado](superado.md#conversão-completa-do-histórico-claude-para-o-codex-até-26122026).)
 Medido em 03/10/2026 com o binário ELF bruto `codex-cli 0.159.3` no Linux, pelo roteiro
 `scripts/probe-claude-to-codex.py`. O código está integrado na árvore isolada de implementação;
 não foi ativado no serviço nem recebeu aceitação completa. Esta é a única versão conferida

@@ -160,8 +160,7 @@ impl Fixture {
                         "s1".into()
                     }
                 })),
-                tag: None,
-                url: list.then(|| "/".into()),
+                list,
                 opens: None,
             })
             .await;

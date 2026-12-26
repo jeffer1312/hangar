@@ -38,9 +38,6 @@ export class InviteRedeemError extends Error {
   }
 }
 
-// O que falta para o dono compartilhar (`GET /api/share/prereqs`); `enable_url` só vem com `funnel` faltando.
-export interface SharePrereqs { missing: string[]; fix: string; enable_url: string | null }
-
 // O link vem do servidor e vira `href`: um `javascript:` de um peer comprometido rodaria na origem
 // que guarda o token de todos os servidores. Só a página do Tailscale passa.
 export function tailscaleEnableUrl(value: unknown): string | null {
@@ -76,7 +73,7 @@ export class ShareReachError extends Error {
 // fica de fora de propósito: o `getConfig()` do Chat já tem `.catch(() => {})` e cai no padrão.
 export const INVITE_GLOBAL_PATHS: readonly string[] = [
   '/api/model-options', '/api/engines', '/api/harness/codex/opcoes',
-  '/api/ditado/relimpar', '/api/pensamento/pt', '/api/tts', '/api/tts/narrar',
+  '/api/ditado/relimpar', '/api/pensamento/pt', '/api/tts',
 ];
 export const INVITE_GLOBAL_PREFIXES: readonly string[] = ['/api/tts/audio/'];
 

@@ -1217,7 +1217,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   aposenta andamento (a pendência sem registro de resolvida vira também achado), nota vencida (a que se declara assim ou que outra nota desmente) e registro
   encerrado sem regra reaproveitável; a nota com um terço ou mais de estado velho misturado com regra útil é
   enxugada por `promote`, por `merge` com outra do assunto ou, sem par, por `merge` com `absorb_ids` vazio,
-  que reescreve só a `keep_id`. Fixada, cortada e resumo de sessão viram sugestão, e o `merge` pedido com
+  que reescreve só a `keep_id`. Fixada e resumo de sessão viram sugestão, e o `merge` pedido com
   absorvidas que não podem sair continua sem efeito, em vez de virar enxugada calada. Quando uma nota acabou de receber outra na
   mesma resposta, cai a ação seguinte que a reescreve ou a tira do acervo, porque o que ela recebeu se perderia;
   cai também a `merge` numa nota que já saiu e o segundo enxugamento da mesma nota. Nota com
@@ -3239,7 +3239,7 @@ Do lado do Hangar (C6):
 - **Na subida do Hangar, todo rascunho pendente é recusado**: nenhuma tool espera por ele depois do
   reinício.
 - **Push sem conteúdo.** "Rascunho de WhatsApp aguardando aprovação", sem nome, número nem texto,
-  porque passa pelo Expo e pelo Web Push; mesmo caminho do pedido do cofre.
+  porque passa pelo Expo; mesmo caminho do pedido do cofre.
 
 Fora: PWA Svelte, áudio, imagem com miniatura, prévia de link, lista de transmissão e canal.
 
@@ -7290,6 +7290,8 @@ virando em 3 dias; a regra antiga escolhia B.
 Etapa histórica de 18/10/2026, substituída pela migração completa descrita em
 [Provedores e orquestração no Rust](#provedores-e-orquestração-no-rust).
 
+A rota saiu em 26/12/2026, sem app que a lesse: [O que só a web usava saiu](frontend.md#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
+
 Em 18/10/2026, `GET /api/orq/{exec_id}/conductor` passou a montar registro, sombra do Jev e eventos
 no `hangar-server`. O contrato foi congelado executando `orq_conductor.py` e `orq.py` do commit
 `70d0b9ef4`; os 93 casos, com o esperado escrito, moram em
@@ -8300,8 +8302,8 @@ largar a espera cancela o pedido na dona. Desde 27/11/2026 o prazo gravado é 90
 noutra máquina espera o clone e a abertura lá ([Balanceamento](#balanceamento-de-sessões-entre-máquinas-27112026)).
 
 **O que sai da máquina e quando a cópia tenta de novo.** O aviso de pedido do cofre leva o nome da
-senha (ou o rótulo do cadastro) e o `servidor::sessao` de quem pede aos provedores de push (Expo e
-Web Push); o valor nunca. A cópia diária que falha (máquina da cópia fora, chaveiro trancado) tenta
+senha (ou o rótulo do cadastro) e o `servidor::sessao` de quem pede ao provedor de push (o
+Expo); o valor nunca. A cópia diária que falha (máquina da cópia fora, chaveiro trancado) tenta
 de novo em 1 h, não no dia seguinte.
 
 **Windows: a chave no Gerenciador de Credenciais (12/11/2026).** No Windows a chave e o item da
@@ -9032,6 +9034,8 @@ versão que tem a rota, por isso o clique não guarda reserva própria. Marcaç�
 mostra o modal de novo. O nativo lê só o servidor local, como antes.
 
 ## Editor, shell e terminal externo no Rust (11/11/2026)
+
+O `/open-terminal` saiu em 26/12/2026: [O que só a web usava saiu](frontend.md#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
 
 As rotas `POST /api/sessions/{name}/open-editor`, `/shell` e `/open-terminal` são atendidas
 pelo `hangar-server`, com os efeitos no crate `hangar-session-tools`, sobre o `hangar-core`.

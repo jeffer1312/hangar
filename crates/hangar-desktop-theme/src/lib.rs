@@ -5,5 +5,5 @@ mod http;
 mod reader;
 mod system;
 
-pub use http::{ROUTES, owns_path, router};
+pub use http::{ROUTES, router};
 pub use reader::{DesktopTheme, Home, Pointer, Warning, WarningSink};

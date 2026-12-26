@@ -232,7 +232,7 @@ mod tests {
             let state = std::sync::Arc::new(state);
             let source = std::sync::Arc::new(Fake {provider:provider.into(),extra:json!({}),scenario:"appeared_before_send".into(),reads:Mutex::default(),series:Mutex::new([("sid".into(),1000.0)].into()),sleeps:Mutex::default(),notices:Mutex::default()});
             let watch = std::sync::Arc::new(super::super::Watch {
-                finish_source: Some(source.clone()), sender: super::super::Sender::new(state.clone(), Default::default()),
+                finish_source: Some(source.clone()), sender: super::super::Sender::from_state(state.clone()).unwrap(),
                 config: crate::config_sync::runtime::RuntimeConfig::from_state(&state).unwrap(),
                 frozen: super::super::settings::Frozen::load(&state.settings_snapshot().unwrap()).unwrap(),
                 st: state, hooks: Mutex::default(),
@@ -262,7 +262,7 @@ mod tests {
         ].into());
         let state = std::sync::Arc::new(state);
         std::sync::Arc::new(super::super::Watch {
-            finish_source: Some(source), sender: super::super::Sender::new(state.clone(), Default::default()),
+            finish_source: Some(source), sender: super::super::Sender::from_state(state.clone()).unwrap(),
             config: crate::config_sync::runtime::RuntimeConfig::from_state(&state).unwrap(),
             frozen: super::super::settings::Frozen::load(&state.settings_snapshot().unwrap()).unwrap(),
             st: state, hooks: Mutex::default(),

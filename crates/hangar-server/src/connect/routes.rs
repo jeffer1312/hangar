@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{delete, get, post};
 use serde::Deserialize;
@@ -56,23 +56,6 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/connect/machines", get(account_list).options(preflight))
         .route("/api/connect/machines/{id}", delete(account_machine_remove).options(preflight))
         .route("/api/connect/peers/{id}/link", post(link_peer).options(preflight))
-}
-
-pub fn matches(method: &Method, path: &str) -> bool {
-    let id = path.strip_prefix("/api/connect/devices/").or_else(|| path.strip_prefix("/api/connect/account-devices/"));
-    let peer = path.strip_prefix("/api/connect/peers/").and_then(|rest| rest.strip_suffix("/link"));
-    let machine = path.strip_prefix("/api/connect/machines/");
-    match method.as_str() {
-        "GET" => matches!(path, "/api/connect" | "/api/connect/devices" | "/api/connect/account-devices" | "/api/connect/peers" | "/api/connect/machines"
-            | "/api/connect/preview" | "/api/connect/email"),
-        "POST" => matches!(path, "/api/connect/link" | "/api/connect/retry" | "/api/connect/redeem" | "/api/connect/redeem/status" | "/api/connect/devices/self"
-                | "/api/connect/account-devices/self" | "/api/connect/preview")
-            || id.and_then(|rest| rest.strip_suffix("/approve")).is_some_and(|id| !id.is_empty() && !id.contains('/'))
-            || peer.is_some_and(|id| !id.is_empty() && !id.contains('/')),
-        "DELETE" => matches!(path, "/api/connect" | "/api/connect/preview")
-            || id.or(machine).is_some_and(|id| !id.is_empty() && !id.contains('/')),
-        _ => false,
-    }
 }
 
 fn with_cors(headers: &HeaderMap, mut response: Response) -> Response {

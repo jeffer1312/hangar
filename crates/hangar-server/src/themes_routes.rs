@@ -127,9 +127,6 @@ async fn body_of<T: serde::de::DeserializeOwned>(req: Request) -> Result<T, Fail
     serde_json::from_slice(&raw).map_err(|e| fail(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", e.to_string()))
 }
 
-/// Rotas de temas atendidas só pelo Rust (usado por `owned_routes`).
-pub(crate) fn owns_path(path: &str) -> bool { path == "/api/themes" || path.starts_with("/api/themes/") }
-
 /// `GET /api/themes` (lista) e `POST /api/themes` (instala; `apply` aplica em seguida).
 pub(crate) async fn collection(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     if let Err(response) = st.edge().owner_only(peer, &req, REFUSED).await { return response; }

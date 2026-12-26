@@ -13,7 +13,7 @@ use super::query::{
     parse_query, prefix_upper_bound, score_candidate,
 };
 use super::{
-    ABSENT, Fault, Note, Reading, Relation, Store, Unreadable, Validity, open_database, valid_id,
+    ABSENT, Fault, Note, Reading, Store, Unreadable, Validity, open_database, valid_id,
 };
 use crate::Error;
 
@@ -88,7 +88,7 @@ pub(super) fn rebuild(store: &Store) -> Result<Connection, Error> {
 
 // Antes da troca do Markdown, retirar o resultado antigo e marcar a releitura.
 // Mesmo que o processo caia, a versão publicada no disco decide a próxima consulta.
-pub(super) fn invalidate(store: &Store, id: &str) -> Result<Vec<Relation>, Error> {
+pub(super) fn invalidate(store: &Store, id: &str) -> Result<Vec<String>, Error> {
     with_connection(store, |db| {
         let incoming = backlinks(db, id)?;
         let tx = db.transaction()?;
@@ -234,16 +234,11 @@ fn retryable(db: &Connection, store: &Store) -> Result<Vec<String>, Error> {
         .collect())
 }
 
-pub(super) fn backlinks(db: &Connection, id: &str) -> Result<Vec<Relation>, Error> {
+pub(super) fn backlinks(db: &Connection, id: &str) -> Result<Vec<String>, Error> {
     let mut rows =
-        db.prepare("SELECT source, kind FROM links WHERE target=? ORDER BY source, kind")?;
+        db.prepare("SELECT DISTINCT source FROM links WHERE target=? ORDER BY source")?;
     Ok(rows
-        .query_map([id], |row| {
-            Ok(Relation {
-                id: row.get(0)?,
-                kind: row.get(1)?,
-            })
-        })?
+        .query_map([id], |row| row.get::<_, String>(0))?
         .collect::<Result<_, _>>()?)
 }
 
@@ -536,10 +531,10 @@ fn insert_note(db: &Connection, note: &Note) -> Result<(), Error> {
             kind
         ],
     )?;
-    for relation in note.relations() {
+    for target in note.relations() {
         db.execute(
-            "INSERT INTO links VALUES (?, ?, ?)",
-            params![note.id, relation.id, relation.kind],
+            "INSERT INTO links VALUES (?, ?, 'link')",
+            params![note.id, target],
         )?;
     }
     Ok(())
