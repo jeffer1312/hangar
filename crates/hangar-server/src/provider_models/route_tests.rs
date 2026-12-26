@@ -27,6 +27,21 @@ fn config() -> crate::config::Config {
 fn state() -> Arc<crate::routes::AppState> {
     Arc::new(crate::routes::AppState::new(config()))
 }
+#[cfg(unix)]
+fn model_post(provider: &str, body: &Value) -> Request {
+    Request::builder()
+        .method(Method::POST)
+        .header("content-type", "application/json")
+        .uri(format!("/api/sessions/fixture/{provider}/model"))
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+async fn answer(response: axum::response::Response) -> Value {
+    let status = response.status().as_u16();
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+    json!({"status":status,"body":body})
+}
 
 #[tokio::test]
 async fn http_content_type_and_validation_precede_session_discovery() {
@@ -46,12 +61,8 @@ async fn http_content_type_and_validation_precede_session_discovery() {
         if case["status"] == 200 {
             continue;
         }
-        let status = response.status().as_u16();
-        let got: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
-                .unwrap();
         assert_eq!(
-            json!({"status":status,"body":got}),
+            answer(response).await,
             json!({"status":case["status"],"body":case["expected"]}),
             "{case}"
         );
@@ -263,12 +274,8 @@ async fn public_get_routes_match_all_python_provider_and_missing_source_cases() 
             .body(Body::empty())
             .unwrap();
         let response = serve(&state, request).await;
-        let status = response.status().as_u16();
-        let body: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
-                .unwrap();
         assert_eq!(
-            json!({"status":status,"body":body}),
+            answer(response).await,
             json!({"status":case["status"],"body":case["expected"]}),
             "{case}"
         );
@@ -287,19 +294,9 @@ async fn public_post_validation_matches_python_and_never_types_unknown_choices()
         let root = tempfile::tempdir().unwrap();
         let provider = case["provider"].as_str().unwrap();
         let state = route_state(root.path(), provider, Some(&case["catalog"]));
-        let request = Request::builder()
-            .method(Method::POST)
-            .header("content-type", "application/json")
-            .uri(format!("/api/sessions/fixture/{provider}/model"))
-            .body(Body::from(case["body"].to_string()))
-            .unwrap();
-        let response = serve(&state, request).await;
-        let status = response.status().as_u16();
-        let body: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
-                .unwrap();
+        let response = serve(&state, model_post(provider, &case["body"])).await;
         assert_eq!(
-            json!({"status":status,"body":body}),
+            answer(response).await,
             json!({"status":case["status"],"body":case["expected"]}),
             "{case}"
         );
@@ -322,19 +319,9 @@ async fn public_post_success_routes_keep_python_response_and_keyboard_effects() 
         let provider = case["provider"].as_str().unwrap();
         let state = route_state(root.path(), provider, Some(&case["catalog"]));
         write(&root.path().join("after.json"), &case["after"].to_string());
-        let request = Request::builder()
-            .method(Method::POST)
-            .header("content-type", "application/json")
-            .uri(format!("/api/sessions/fixture/{provider}/model"))
-            .body(Body::from(case["body"].to_string()))
-            .unwrap();
-        let response = serve(&state, request).await;
-        let status = response.status().as_u16();
-        let body: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
-                .unwrap();
+        let response = serve(&state, model_post(provider, &case["body"])).await;
         assert_eq!(
-            json!({"status":status,"body":body}),
+            answer(response).await,
             json!({"status":case["status"],"body":case["expected"]}),
             "{case}"
         );
@@ -363,11 +350,7 @@ async fn websocket_path_does_not_claim_http_methods_or_authenticate_plain_http()
             .body(Body::empty())
             .unwrap();
         let response = serve(&state, request).await;
-        assert_eq!(response.status(), 404);
-        let body: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
-                .unwrap();
-        assert_eq!(body, json!({"detail":"Not Found"}));
+        assert_eq!(answer(response).await, json!({"status":404,"body":{"detail":"Not Found"}}));
     }
     fn assert_send<T: Send>(_: T) {}
     let request = Request::builder()
@@ -395,20 +378,10 @@ async fn public_model_routes_refuse_overlay_and_kimi_working_without_typing() {
             .clone();
         let state = route_state(root.path(), provider, Some(&catalog));
         write(&root.path().join("pane"), overlay);
-        let request = Request::builder()
-            .method(Method::POST)
-            .header("content-type", "application/json")
-            .uri(format!("/api/sessions/fixture/{provider}/model"))
-            .body(Body::from(json!({"effort":"high"}).to_string()))
-            .unwrap();
-        let response = serve(&state, request).await;
-        assert_eq!(response.status(), 409);
-        let body: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
-                .unwrap();
+        let response = serve(&state, model_post(provider, &json!({"effort":"high"}))).await;
         assert_eq!(
-            body,
-            json!({"detail":"pane com overlay aberto ou sessao morta — nada foi digitado"})
+            answer(response).await,
+            json!({"status":409,"body":{"detail":"pane com overlay aberto ou sessao morta — nada foi digitado"}})
         );
         assert!(!root.path().join("keys").exists());
     }
@@ -425,17 +398,9 @@ async fn public_model_routes_refuse_overlay_and_kimi_working_without_typing() {
         &root.path().join(".claude/.hangar-state/life.json"),
         r#"{"state":"working","ts":1}"#,
     );
-    let request = Request::builder()
-        .method(Method::POST)
-        .header("content-type", "application/json")
-        .uri("/api/sessions/fixture/kimi/model")
-        .body(Body::from(json!({"model":"p/one"}).to_string()))
-        .unwrap();
-    let response = serve(&state, request).await;
-    assert_eq!(response.status(), 409);
-    let body: Value =
-        serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
-    assert_eq!(body["detail"]["code"], "erro_sessao_trabalhando");
+    let got = answer(serve(&state, model_post("kimi", &json!({"model":"p/one"}))).await).await;
+    assert_eq!(got["status"], 409);
+    assert_eq!(got["body"]["detail"]["code"], "erro_sessao_trabalhando");
     assert!(!root.path().join("keys").exists());
 }
 
@@ -473,12 +438,8 @@ async fn public_global_catalog_routes_match_python_success_absence_and_failure()
             .body(Body::empty())
             .unwrap();
         let response = routes::serve_with_catalogs(&st, request, catalogs).await;
-        let status = response.status().as_u16();
-        let body: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
-                .unwrap();
         assert_eq!(
-            json!({"status":status,"body":body}),
+            answer(response).await,
             json!({"status":case["status"],"body":case["expected"]}),
             "{case}"
         );
@@ -503,17 +464,7 @@ async fn public_pi_post_readback_preserves_success_refusal_no_republication_and_
         let root = tempfile::tempdir().unwrap();
         let st = route_state(root.path(), "pi", Some(&case["before"]));
         write(&root.path().join("after.json"), &case["after"].to_string());
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri("/api/sessions/fixture/pi/model")
-            .header("content-type", "application/json")
-            .body(Body::from(case["body"].to_string()))
-            .unwrap();
-        let response = serve(&st, request).await;
-        let status = response.status().as_u16();
-        let body: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
-                .unwrap();
+        let response = serve(&st, model_post("pi", &case["body"])).await;
         let expected = &case["expected"];
         let wanted = if let Some(ok) = expected.get("ok") {
             json!({"status":200,"body":ok})
@@ -521,7 +472,7 @@ async fn public_pi_post_readback_preserves_success_refusal_no_republication_and_
             json!({"status":expected["error"]["status"],"body":{"detail":expected["error"]["detail"]}})
         };
         assert_eq!(
-            json!({"status":status,"body":body}),
+            answer(response).await,
             wanted,
             "{}",
             case["name"]

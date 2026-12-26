@@ -19,8 +19,13 @@ Task 13b (escolhas finas e retomada):
   archive=<ok|empty|500|drop> (GET /api/archive-por-cwd)  preview=<ok|empty|500|drop>  preview_delay=<s>
   resume=<ok|409|500|drop>  models_delay=<s>
   GET /control/t13reset volta contas e o jev_padrao ao começo.
+
+A régua: fora de /api e /control, serve o build do web (T13_WEB, só leitura; padrão ~/hangar/frontend/dist) na mesma origem,
+com a conexão sintética e o idioma (?lang=pt|en na primeira página) semeados no index.html que sai daqui. O service worker
+não é servido. O SSE do web autentica pelo cookie, como no backend.
 """
 import json
+import mimetypes
 import os
 import pathlib
 import time
@@ -28,6 +33,7 @@ from urllib.parse import parse_qs, urlparse
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
+WEB = pathlib.Path(os.environ.get("T13_WEB", pathlib.Path.home() / "hangar/frontend/dist")).resolve()
 SOURCE = (HERE / "parity_session_fixture.py").read_text(encoding="utf-8")
 BASE: dict[str, Any] = {"__name__": "parity_session_base", "__file__": str(HERE / "parity_session_fixture.py")}
 exec(compile(SOURCE[:SOURCE.index("\nserver = ThreadingHTTPServer(")], "parity_session_fixture.py", "exec"), BASE)
@@ -75,6 +81,29 @@ def clean(name):
 
 
 class Handler(BASE["Handler"]):
+    def authorized(self):
+        if f"cp_token={TOKEN}" in (self.headers.get("Cookie") or ""):
+            return True
+        return super().authorized()
+
+    def web(self, path, query):
+        """O build do web, só leitura; caminho de página vira o index.html com a conexão sintética."""
+        if path in ("/sw.js", "/registerSW.js"):
+            self.send_json({"detail": "sem service worker na prova"}, 404)
+            return
+        target = (WEB / path.lstrip("/")).resolve()
+        if target.is_file() and target.is_relative_to(WEB):
+            data, kind = target.read_bytes(), mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        else:
+            lang = "en" if query.get("lang", ["pt"])[0] == "en" else "pt"
+            seed = f"<script>localStorage.setItem('cp_token','{TOKEN}');localStorage.setItem('PARAGLIDE_LOCALE','{lang}')</script>"
+            data, kind = (WEB / "index.html").read_text(encoding="utf-8").replace("<head>", "<head>" + seed, 1).encode(), "text/html"
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def drop(self):
         self.close_connection = True
         self.connection.shutdown(2)
@@ -132,6 +161,9 @@ class Handler(BASE["Handler"]):
             record("GET", self.path, None)
             if self.authorized():
                 self.mine("sessions")
+            return
+        if not path.startswith(("/api/", "/control/")):
+            self.web(path, query)
             return
         super().do_GET()
 

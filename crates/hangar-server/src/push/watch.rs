@@ -191,13 +191,6 @@ fn save_changed(path: &Path, saved: &mut Option<Vec<u8>>, bytes: Vec<u8>) -> std
     Ok(true)
 }
 
-/// Valor efetivo de um campo do `runtime_config`: o arquivo vence o ambiente, que vence o padrão.
-fn config_value(claude: &Path, env: &BTreeMap<String, String>, key: &str) -> Option<Value> {
-    let file = std::fs::read(claude.join("runtime-config.json")).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok());
-    if let Some(v) = file.as_ref().and_then(|d| d.get(key)) { return Some(v.clone()); }
-    env.get(&format!("CP_{}", key.to_uppercase())).map(|v| Value::String(v.trim().to_owned()))
-}
-
 /// Booleano como o pydantic lê do ambiente.
 fn truthy(v: &Value, default: bool) -> bool {
     match v {
@@ -209,21 +202,6 @@ fn truthy(v: &Value, default: bool) -> bool {
             _ => default,
         },
         _ => default,
-    }
-}
-
-pub struct Settings { pub notify_dead: bool, pub notify_finished: bool, pub finish_min_seconds: f64, pub automations: bool, pub auto_resume: bool, pub poll: Duration }
-
-impl Settings {
-    pub fn read(claude: &Path, env: &BTreeMap<String, String>) -> Self {
-        let flag = |k: &str, d: bool| config_value(claude, env, k).map_or(d, |v| truthy(&v, d));
-        let num = |k: &str, d: f64| config_value(claude, env, k).and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok())).unwrap_or(d);
-        Self {
-            notify_dead: flag("notify_dead", true), notify_finished: flag("notify_finished", true),
-            finish_min_seconds: num("finish_min_seconds", 45.0), automations: flag("automations", true),
-            auto_resume: env.get("CP_AUTO_RESUME").is_some_and(|v| truthy(&Value::String(v.clone()), false)),
-            poll: Duration::from_secs_f64(env.get("CP_STALL_POLL_SECONDS").and_then(|v| v.trim().parse::<f64>().ok()).filter(|s| *s > 0.0).unwrap_or(30.0)),
-        }
     }
 }
 

@@ -7,6 +7,13 @@ reviews:
   # Aqui e não em .coderabbit/pre-merge-checks/: de lá sai um check do GitHub, e o inconclusivo segura o merge.
   pre_merge_checks:
     custom_checks:
+      - name: "Recurso novo na web"
+        mode: "warning"
+        instructions: |
+          Olhe só frontend/. Falha se o PR acrescenta um recurso que a pessoa passa a ver ou usar na web (tela,
+          painel, botão, opção, atalho ou aba nova). Passa se só conserta o que já existia, adapta a web a uma mudança
+          do servidor, remove código, ou não toca em frontend/. Passa também se um commit do PR tem
+          HANGAR_WEB_AUTORIZADO: com motivo. Cite o arquivo e o recurso.
       - name: "Paridade nativo e Expo"
         mode: "warning"
         instructions: |
@@ -67,7 +74,7 @@ reviews:
         mode: "warning"
         instructions: |
           Padrão de abertura de sessão (agente, conta, modelo, esforço, velocidade, permissão, subagente, Code Mode,
-          Jev, com ou sem terminal) é do servidor. Falha se desktop-native/, mobile/ ou a CLI passa a
+          Jev, com ou sem terminal) é do servidor. Falha se desktop-native/, mobile/, frontend/ ou a CLI passa a
           guardar um desses padrões no aparelho ou a preencher o pedido de abertura com valor que a pessoa não
           escolheu naquela tela. Passa se o valor vem do servidor ou da escolha feita ali.
   path_filters:

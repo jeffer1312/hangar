@@ -9,7 +9,6 @@ import { getLocale } from '@hangar/core/src/paraglide/runtime';
 // As perguntas da abertura ficam fora das linhas das Configurações: o `_layout` não carrega a folha nativa.
 
 export const TELEMETRY_DOC_URL = 'https://hangar.dev.br/telemetria';
-export const LEGACY_TELEMETRY_DOC_URL = `${TELEMETRY_DOC_URL}#servidores-legados`;
 export const TELEMETRY_DOC_URL_EN = 'https://hangar.dev.br/en/telemetry';
 
 /** `scope` é o `consent_scope` lido da máquina: fora do 3, a máquina é anterior à opção B. */

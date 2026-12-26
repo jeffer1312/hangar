@@ -22,7 +22,7 @@ export interface GrowingFile {
 }
 
 /** `count`: pedaços transcritos (os de pouca voz não contam). */
-export interface PiecesText { raw: string; aviso: string; provider?: string; count: number }
+export interface PiecesText { raw: string; aviso: string; count: number }
 /** Pedaços entregues ao parar. `abort` cancela os que ainda estão em voo. */
 export interface PiecesHandle { result: Promise<PiecesText>; abort(): void }
 
@@ -189,12 +189,10 @@ export function startLivePieces(opts: {
       // Um pedaço que falha encerra a espera na hora, sem aguardar os anteriores, e aborta os demais.
       const result = Promise.all(replies).then((all): PiecesText => {
         const avisos: string[] = [];
-        let provider: string | undefined;
         for (const r of all) {
-          if (r.provider) provider = r.provider;
           if (r.aviso && !avisos.includes(r.aviso)) avisos.push(r.aviso);
         }
-        return { raw: joinDictationPieces(all.map((r) => r.raw ?? '')), aviso: avisos.join(' · '), count: replies.length, ...(provider ? { provider } : {}) };
+        return { raw: joinDictationPieces(all.map((r) => r.raw ?? '')), aviso: avisos.join(' · '), count: replies.length };
       }, (e: unknown) => { run.abort(); throw e; });
       // Quem recebe decide; sem isto, um resultado ignorado (cancelar) vira rejeição solta.
       result.catch(() => {});

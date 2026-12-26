@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
-import { listFiles, readFile, readCitedFile, resolverCitados, searchFiles, pathDiff, writeFile, writeCitedFile, discardFile } from '@hangar/core';
+import { listFiles, readFile, readCitedFile, resolverCitados, searchFiles, pathDiff, writeFile, writeCitedFile } from '@hangar/core';
 import { fileKind } from '@hangar/core';
 import type { FileContent, FileSearchHit, PathDiff, Server, TreeEntry } from '@hangar/core';
 import { useServers } from '../../stores/servers';
@@ -64,15 +64,9 @@ export interface FilesApi {
   buscar: (q: string, mode: 'names' | 'contents') => Promise<void>;
   salvar: (path: string, texto: string) => Promise<string | null>;
   setDraft: (path: string, text: string | null) => void;
-  recarregar: () => Promise<void>;
-  recarregarDiff: (path: string) => Promise<void>;
-  descartar: (path: string) => Promise<void>;
   alternarPasta: (path: string) => Promise<void>;
   setOnlyModified: (onlyModified: boolean) => Promise<void>;
   trocarEscopo: (escopo: 'branch' | 'nao_commitado') => Promise<void>;
-  // seletores derivados (atalhos)
-  entries: () => TreeEntry[];
-  listaCortada: () => boolean;
 }
 
 function criarFilesStore(serverId: string, sessao: string): FilesApi {
@@ -113,6 +107,7 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
     useStore.setState(p as FilesState);
   }
 
+  // invalida subárvore (mesma lógica do frontend)
   function _invalidarSubarvore(path: string) {
     const s = getS();
     for (const p of [...s.porPasta.keys(), ...s.cortePorPasta.keys()]) {
@@ -375,30 +370,6 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
     }
   }
 
-  async function descartar(path: string) {
-    if (getS().citedPath === path) {
-      const erro = m.erro_arq_fora_da_raiz();
-      setS({ erro });
-      throw new Error(erro);
-    }
-    const srv = destino();
-    if (!srv) {
-      setS({ erro: m.chat_servidor_removido() });
-      throw new Error(m.chat_servidor_removido());
-    }
-    try {
-      await discardFile(sessao, path, srv);
-      await recarregarInterno();
-      // se o arquivo descartado estava aberto, reabre para atualizar diff/conteúdo
-      if (getS().selecionado === path) {
-        await abrir(path);
-      }
-    } catch (e) {
-      setS({ erro: cleanErr(e) });
-      throw e;
-    }
-  }
-
   async function listar(dir: string) {
     await _listar(dir, ++gErro);
   }
@@ -436,10 +407,6 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
     if (getS().selecionado && getS().citedPath === null) await abrir(getS().selecionado!);
   }
 
-  async function recarregar() {
-    await recarregarInterno();
-  }
-
   return {
     use: useStore,
     retain() {
@@ -465,20 +432,9 @@ function criarFilesStore(serverId: string, sessao: string): FilesApi {
     buscar,
     salvar,
     setDraft,
-    recarregar,
-    recarregarDiff,
-    descartar,
     alternarPasta,
     setOnlyModified,
     trocarEscopo,
-    entries() {
-      const s = getS();
-      return entriesOf(s.porPasta, s.abertos);
-    },
-    listaCortada() {
-      const s = getS();
-      return listaCortadaOf(s.cortePorPasta, s.abertos);
-    },
   };
 }
 

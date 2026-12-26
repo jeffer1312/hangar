@@ -41,6 +41,7 @@ na skill.
                                        # motor configurado pelo celular abre um pane que morre na hora
                                        # (tmux new-session ainda retorna 0, o app reporta sucesso calado)
 systemctl --user restart hangar-backend.service   # API de pareamento/preview
+npm --prefix frontend run build                          # só se o front for servido estático (vite dev pega via HMR)
 ```
 
 Sessões Claude já abertas não releem o CLAUDE.md global — só as novas conhecem o hangar-send.

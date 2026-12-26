@@ -25,7 +25,7 @@ fn package(channel: &str) -> Vec<u8> {
         ("docs/atualizacoes/2026-01-03-torto.md", broken), ("install.sh", "#!/bin/sh\n")];
     let manifest = Manifest {
         version: VERSION.into(), commit: "c0ffee".into(), channel: channel.into(), protocol: 7, api: 1,
-        os: hangar_server::update::platform(), boot: None,
+        os: hangar_server::update::platform(), dist_key: None, boot: None,
         files: files.iter().map(|(p, c)| (p.to_string(), sha(c.as_bytes()))).collect(),
     };
     let manifest = serde_json::to_vec(&manifest).unwrap();
@@ -70,7 +70,7 @@ impl Release {
         let asset = format!("hangar-{VERSION}.tar.gz");
         std::fs::write(dir.join(&asset), &bytes).unwrap();
         let entry = PlatformEntry { version: VERSION.into(), asset, sha256: sha_override.map_or_else(|| sha(&bytes), str::to_owned),
-            protocol: 7, api: 1, commit: "c0ffee".into(), notes: None };
+            protocol: 7, api: 1, commit: "c0ffee".into(), dist_key: None, notes: None };
         let index = PackageIndex { platforms: BTreeMap::from([(platform.to_owned(), entry)]) };
         std::fs::write(dir.join(format!("package-{channel}.json")), serde_json::to_vec(&index).unwrap()).unwrap();
     }

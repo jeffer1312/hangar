@@ -6,7 +6,7 @@ mod cases;
 
 fn scenarios() -> Vec<Value> {
     let rows: Vec<Value> = serde_json::from_str(cases::SCENARIOS).unwrap();
-    assert_eq!(rows.len(), 24);
+    assert_eq!(rows.len(), 13);
     rows
 }
 
@@ -30,7 +30,7 @@ fn expected(table: &str, total: usize) -> Vec<Value> {
 
 #[test]
 fn state_events_keep_every_public_field() {
-    for scenario in expected(cases::CLAUDE, 13).into_iter().chain(expected(cases::CODEX, 11)) {
+    for scenario in expected(cases::CLAUDE, 8).into_iter().chain(expected(cases::CODEX, 5)) {
         for output in scenario["outputs"].as_array().unwrap() {
             if output["channel"] == "state" {
                 let data = output["data"].clone();
@@ -53,11 +53,9 @@ fn claude_public_events() {
     use hangar_runtime::runtime::{claude::ClaudeEngine,protocol::*};
     use serde_json::json;
     let scenarios = scenarios();
-    let golden = expected(cases::CLAUDE, 13);
+    let golden = expected(cases::CLAUDE, 8);
     let mut compared = 0;
-    for scenario in scenarios.iter().filter(|s|s["provider"] == "claude"
-        && s["conservative_changes"].as_array().unwrap().is_empty()
-        && s["steps"].as_array().unwrap().iter().all(|step|step["kind"] != "command")) {
+    for scenario in scenarios.iter().filter(|s|s["provider"] == "claude") {
         let oracle = golden.iter().find(|g|g["name"] == scenario["name"]).unwrap();
         let states:Vec<_> = oracle["outputs"].as_array().unwrap().iter().filter(|o|o["channel"] == "state").map(|o|o["data"].clone()).collect();
         let expected_publications:Vec<_> = oracle["outputs"].as_array().unwrap().iter()
@@ -100,10 +98,9 @@ fn codex_public_events() {
     use hangar_runtime::runtime::{codex::Engine,protocol::*};
     use serde_json::json;
     let scenarios = scenarios();
-    let golden = expected(cases::CODEX, 11);
+    let golden = expected(cases::CODEX, 5);
     let mut compared = 0;
-    for scenario in scenarios.iter().filter(|s|s["provider"] == "codex" && s["conservative_changes"].as_array().unwrap().is_empty()
-        && s["steps"].as_array().unwrap().iter().all(|step|step["kind"] == "line")) {
+    for scenario in scenarios.iter().filter(|s|s["provider"] == "codex") {
         let oracle = golden.iter().find(|g|g["name"] == scenario["name"]).unwrap();
         let states:Vec<_> = oracle["outputs"].as_array().unwrap().iter().filter(|o|o["channel"] == "state").map(|o|o["data"].clone()).collect();
         let mut clock:ClockSample = serde_json::from_value(scenario["clock"].clone()).unwrap();

@@ -331,7 +331,7 @@ $script:saida.Clear(); foreach ($i in $itensFalha) { $script:saida.Add($i) }
 $itens = @($script:saida | Where-Object { $_ -like '##HANGAR-ITEM## psmux *' })
 Assert (($itens -join '|') -eq '##HANGAR-ITEM## psmux fazendo psmux (multiplexador)|##HANGAR-ITEM## psmux falhou psmux (multiplexador)') 'Instale marca fazendo e falhou'
 $SoChecar = $true; Limpa
-[void](Instale 'Node LTS (minimo 20)' 'node' 'OpenJS.NodeJS.LTS' 'statusline do Claude')
+[void](Instale 'Node LTS (minimo 20)' 'node' 'OpenJS.NodeJS.LTS' 'o frontend e Svelte')
 Assert ($script:saida -contains '##HANGAR-ITEM## node fila Node LTS (minimo 20)') 'no -SoChecar o que falta fica na fila'
 Assert (-not ($texto -match "Instale '(Python|uv)'")) 'o instalador nao instala Python nem uv'
 $SoChecar = $false
@@ -355,11 +355,11 @@ Assert (@($script:pendencias | Where-Object { $_ -eq 'tarefas agendadas' }).Coun
 $script:pendingCodes['binarios Rust'] = 'download-parado'; Limpa
 Falha 'binarios Rust' 'o download passou do prazo'
 Assert ($script:saida -contains '##HANGAR-PENDENCIA## download-parado binarios Rust') 'Falha no -App: usa o codigo ja guardado'
-# Depois do portao do 1/7 toda pendencia passa pelo Add-AppPending: nenhuma espera o fim para chegar a tela.
+# Depois do portao do 1/8 toda pendencia passa pelo Add-AppPending: nenhuma espera o fim para chegar a tela.
 $depoisPortao = $texto.Substring($texto.IndexOf('$essenciais = @('))
-Assert (-not ($depoisPortao -match 'pendencias \+=')) 'depois do portao do 1/7 nenhuma pendencia fica so para o fim'
+Assert (-not ($depoisPortao -match 'pendencias \+=')) 'depois do portao do 1/8 nenhuma pendencia fica so para o fim'
 
-# --- Portao do 1/7: extra com codigo segue ate o fim; dependencia essencial para ---
+# --- Portao do 1/8: extra com codigo segue ate o fim; dependencia essencial para ---
 # Roda num processo filho: o portao e o fim chamam exit. Trechos reais do install.ps1, dubles no resto.
 function Get-Def($name) { $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true).Extent.Text }
 function Get-If($cond, $contains) {
@@ -371,7 +371,7 @@ $devModeIf = Get-If '$script:faltaDevMode' 'modo-desenvolvedor'
 $rodaFailIf = Get-If '$script:faltaRodaPsmux' 'roda do mouse'
 $iEss = $texto.IndexOf('$essenciais = @(')
 $essLine = $texto.Substring($iEss, $texto.IndexOf("`n", $iEss) - $iEss).TrimEnd("`r")
-Assert (-not (Get-Def 'Instale').Contains('Add-AppPending') -and -not (Get-Def 'Instale-ClaudeCode').Contains('Add-AppPending')) 'dependencia essencial do 1/7 nao ganha codigo de pendencia'
+Assert (-not (Get-Def 'Instale').Contains('Add-AppPending') -and -not (Get-Def 'Instale-ClaudeCode').Contains('Add-AppPending')) 'dependencia essencial do 1/8 nao ganha codigo de pendencia'
 $defs = (@('Nota', 'Ok', 'Falta', 'Erro', 'Titulo', 'Mark-Step', 'Mark-Item', 'Add-AppPending', 'Send-TailscaleLink', 'Instale', 'Loga-Tailscale', 'Pergunte-Mesmo', 'Policy-Locked',
     'Pare', 'Tem', 'EhAdmin', 'Nativo', 'Start-NativeProcess', 'Nativo-ComPrazo', 'Invoke-NativeLines', 'Invoke-WingetInstall', 'Eleva-E-Roda', 'Start-ElevatedAsync',
     'Send-ServeLink', 'Read-TailscaleStatus', 'Get-Proxy443', 'Publica-Tailscale', 'Send-Alive', 'Get-DepsCode') | ForEach-Object { Get-Def $_ }) -join "`n"
@@ -406,13 +406,13 @@ $rodaCorpo = "`$script:psmuxConsole = 'perguntar'`n" + $askIf + "`n" + $runIf
 # (1) roda do mouse
 $l = Run-Gate '$ConsertarRoda = $false' $rodaCorpo
 Assert ($l -contains '##HANGAR-PENDENCIA## roda-do-mouse roda do mouse (psmux)') '-App sem -ConsertarRoda: pendencia roda-do-mouse'
-Assert (($l -contains 'PASSOU-PORTAO') -and $l[-1] -eq '##HANGAR-FIM## pendente') "-App sem -ConsertarRoda: nao para no 1/7 e termina pendente (ultima: $($l[-1]))"
+Assert (($l -contains 'PASSOU-PORTAO') -and $l[-1] -eq '##HANGAR-FIM## pendente') "-App sem -ConsertarRoda: nao para no 1/8 e termina pendente (ultima: $($l[-1]))"
 $l = Run-Gate '$ConsertarRoda = $true' $rodaCorpo
 Assert (-not @($l | Where-Object { $_ -like '##HANGAR-PENDENCIA## roda-do-mouse *' }).Count) '-App -ConsertarRoda: sem pendencia roda-do-mouse'
 # O duble faz o install-psmux-conpty.ps1 falhar: o conserto que falhou continua pendente, sem o botao de repetir.
 Assert ($l -contains '##HANGAR-PENDENCIA## outro roda do mouse (psmux)') '-App -ConsertarRoda que falha: pendencia outro'
 
-# (2) login da Tailscale que nao conclui no 1/7 (o tailscale up estoura o prazo)
+# (2) login da Tailscale que nao conclui no 1/8 (o tailscale up estoura o prazo)
 $tsCaso = @'
 function Invoke-NativeLines { param($Prazo, $Programa, $Argumentos, $OnLine, $AliveItem)
     & $OnLine 'To authenticate, visit: https://login.tailscale.com/a/teste1'
@@ -422,7 +422,7 @@ function Read-TailscaleStatus { throw 'status relido depois de um login que nao 
 $l = Run-Gate $tsCaso 'Loga-Tailscale'
 Assert ($l -contains '##HANGAR-LINK## tailscale-login https://login.tailscale.com/a/teste1') 'login da Tailscale: LINK sai'
 Assert (@($l | Where-Object { $_ -eq '##HANGAR-PENDENCIA## tailscale-login login do Tailscale' }).Count -eq 1) 'login da Tailscale sem concluir: pendencia tailscale-login, uma vez so'
-Assert (($l -contains 'PASSOU-PORTAO') -and $l[-1] -eq '##HANGAR-FIM## pendente') "login da Tailscale sem concluir: nao para no 1/7 (ultima: $($l[-1]))"
+Assert (($l -contains 'PASSOU-PORTAO') -and $l[-1] -eq '##HANGAR-FIM## pendente') "login da Tailscale sem concluir: nao para no 1/8 (ultima: $($l[-1]))"
 # O tailscale up terminou, mas so o status relido prova a conta
 $upTerminou = @'
 function Invoke-NativeLines { param($Prazo, $Programa, $Argumentos, $OnLine, $AliveItem) return [pscustomobject]@{ Rc = 0; Saida = @() } }
@@ -432,7 +432,7 @@ Assert (($l -contains '##HANGAR-ITEM## tailscale-conta pendente conta Tailscale'
 $l = Run-Gate ($upTerminou + "`nfunction Read-TailscaleStatus { return [pscustomobject]@{ BackendState = 'Running'; Self = [pscustomobject]@{ DNSName = 'pc.exemplo.ts.net.' } } }") 'Loga-Tailscale'
 Assert (($l -contains '##HANGAR-ITEM## tailscale-conta ok conta Tailscale') -and $l[-1] -eq '##HANGAR-FIM## ok') "tailscale up com a conta conectada: item ok e FIM ok (ultima: $($l[-1]))"
 
-# (3) dependencia essencial faltando continua parando no 1/7
+# (3) dependencia essencial faltando continua parando no 1/8
 $depCaso = @'
 function Tem($cmd) { return $false }
 function Invoke-NativeLines { return [pscustomobject]@{ Rc = 1; Saida = @() } }
@@ -440,28 +440,28 @@ function Atualiza-Path { }
 function Test-Internet { return $false }
 '@
 $l = Run-Gate $depCaso "[void](Instale 'psmux (multiplexador)' 'psmux' 'marlocarlo.psmux' 'sem ele nao existe sessao')"
-Assert (-not ($l -contains 'PASSOU-PORTAO') -and ($l -contains '##HANGAR-ERRO## sem-internet')) 'dependencia essencial faltando: para no 1/7 com o codigo'
+Assert (-not ($l -contains 'PASSOU-PORTAO') -and ($l -contains '##HANGAR-ERRO## sem-internet')) 'dependencia essencial faltando: para no 1/8 com o codigo'
 Assert ($l[-2] -eq '##HANGAR-PASSO## preparar falhou' -and $l[-1] -eq '##HANGAR-FIM## falhou') "dependencia essencial faltando: FIM falhou (ultima: $($l[-1]))"
 
-# (3b) Git e opcional: o winget que falha nao para no 1/7, e o -Update nem tenta instalar
+# (3b) Git e opcional: o winget que falha nao para no 1/8, e o -Update nem tenta instalar
 $gitIf = Get-If "-not (Tem 'git')" 'Git.Git'
 $gitCaso = $depCaso + "`n" + (Get-Def 'Pergunte')
 $l = Run-Gate $gitCaso $gitIf
-Assert (($l -contains 'PASSOU-PORTAO') -and -not ($l -like '##HANGAR-ERRO##*')) 'Git que nao instalou: passa pelo portao do 1/7 sem ERRO'
+Assert (($l -contains 'PASSOU-PORTAO') -and -not ($l -like '##HANGAR-ERRO##*')) 'Git que nao instalou: passa pelo portao do 1/8 sem ERRO'
 Assert (@($l | Where-Object { $_ -like '##HANGAR-ITEM## git *' })[-1] -eq '##HANGAR-ITEM## git pendente git') 'Git que nao instalou: item git termina pendente'
 Assert ($l[-1] -eq '##HANGAR-FIM## ok') "Git que nao instalou: FIM ok (ultima: $($l[-1]))"
 $l = Run-Gate ($gitCaso + "`n`$Update = `$true; `$Sim = `$true`nfunction Invoke-WingetInstall { Write-Host 'WINGET-CHAMADO'; return [pscustomobject]@{ Rc = 1 } }") $gitIf
 Assert (($l -contains 'PASSOU-PORTAO') -and -not ($l -contains 'WINGET-CHAMADO')) '-Update sem Git: nao chama o winget e passa pelo portao'
 
-# (4) Tailscale que nao instalou no 1/7 e extra: o portao deixa passar e a etapa fecha pendente
+# (4) Tailscale que nao instalou no 1/8 e extra: o portao deixa passar e a etapa fecha pendente
 $ts18 = Get-If "`$script:querTailscale -and -not (Tem 'tailscale')" 'Loga-Tailscale'
 $l = Run-Gate ($depCaso + "`n`$script:querTailscale = `$true`nfunction Loga-Tailscale { }`nfunction Nota { }") $ts18
 Assert ($l -contains '##HANGAR-PASSO## tailscale pendente') 'Tailscale que nao instalou: etapa tailscale pendente'
-Assert (($l -contains 'PASSOU-PORTAO') -and ($l -contains '##HANGAR-PENDENCIA## outro Tailscale')) 'Tailscale que nao instalou: nao para no 1/7 e vira pendencia outro'
+Assert (($l -contains 'PASSOU-PORTAO') -and ($l -contains '##HANGAR-PENDENCIA## outro Tailscale')) 'Tailscale que nao instalou: nao para no 1/8 e vira pendencia outro'
 Assert ($l[-1] -eq '##HANGAR-FIM## pendente') "Tailscale que nao instalou: FIM pendente (ultima: $($l[-1]))"
 
 # --- Rodada de correcao 1: a tela diz o que aconteceu ---
-# Login da Tailscale sem concluir no 1/7 e o 4d sem nome de no: a etapa fecha pendente.
+# Login da Tailscale sem concluir no 1/8 e o 5d sem nome de no: a etapa fecha pendente.
 $ts5d = Get-If '$script:skipTailscale' "Mark-Step 'tailscale' 'fazendo'"
 $tsClose = Get-If '$null -ne $antesTs' "Mark-Step 'tailscale'"
 $tsCaso5d = $tsCaso + @'
@@ -472,8 +472,8 @@ function Publica-Tailscale { Nota 'tailscale sem nome de no (nao logado?)' }
 '@
 $l = Run-Gate $tsCaso5d 'Loga-Tailscale' ("`$antesTs = `$null`n" + $ts5d + "`n" + $tsClose)
 $passosTs = @($l | Where-Object { $_ -like '##HANGAR-PASSO## tailscale *' })
-Assert ($passosTs.Count -and $passosTs[-1] -eq '##HANGAR-PASSO## tailscale pendente') "login da Tailscale sem concluir no 1/7: etapa tailscale pendente (veio: $($passosTs -join '|'))"
-# 4d sem nome de no: a pendencia do login so entra no fim do passo 5, que ainda pode logar e publicar.
+Assert ($passosTs.Count -and $passosTs[-1] -eq '##HANGAR-PASSO## tailscale pendente') "login da Tailscale sem concluir no 1/8: etapa tailscale pendente (veio: $($passosTs -join '|'))"
+# 5d sem nome de no: a pendencia do login so entra no fim do passo 6, que ainda pode logar e publicar.
 $tsNoNodeIf = Get-If '$script:tsNoNode -and -not $script:tsNodeSeen' 'tailscale-login'
 $semNo = @'
 function Tem($c) { return $true }
@@ -482,11 +482,11 @@ $portaBack = 8765
 '@
 $l = Run-Gate $semNo 'Publica-Tailscale' $tsNoNodeIf
 $pendLogin = @($l | Where-Object { $_ -eq '##HANGAR-PENDENCIA## tailscale-login login do Tailscale' })
-Assert ($pendLogin.Count -eq 1 -and [array]::IndexOf($l, $pendLogin[0]) -gt [array]::IndexOf($l, 'PASSOU-PORTAO') -and $l[-1] -eq '##HANGAR-FIM## pendente') "4d sem nome de no e sem nova tentativa: pendencia tailscale-login no fim (ultima: $($l[-1]))"
+Assert ($pendLogin.Count -eq 1 -and [array]::IndexOf($l, $pendLogin[0]) -gt [array]::IndexOf($l, 'PASSOU-PORTAO') -and $l[-1] -eq '##HANGAR-FIM## pendente') "5d sem nome de no e sem nova tentativa: pendencia tailscale-login no fim (ultima: $($l[-1]))"
 $l = Run-Gate $semNo 'Publica-Tailscale' ("`$script:tsNodeSeen = `$true`n" + $tsNoNodeIf)
-Assert (-not ($l -contains '##HANGAR-PENDENCIA## tailscale-login login do Tailscale') -and $l[-1] -eq '##HANGAR-FIM## ok') "4d sem nome de no e o passo 5 logou: nenhuma pendencia de login (ultima: $($l[-1]))"
+Assert (-not ($l -contains '##HANGAR-PENDENCIA## tailscale-login login do Tailscale') -and $l[-1] -eq '##HANGAR-FIM## ok') "5d sem nome de no e o passo 6 logou: nenhuma pendencia de login (ultima: $($l[-1]))"
 
-# 6b: o bash ausente deixa o item hangar-send pendente, mesmo sem somar pendencia.
+# 7b: o bash ausente deixa o item hangar-send pendente, mesmo sem somar pendencia.
 $iSend = $texto.IndexOf('$sendOk = $true')
 $send7b = $texto.Substring($iSend, $texto.IndexOf('# -- Passos de atualizacao: marcar') - $iSend)
 . ([scriptblock]::Create((Get-Def 'Titulo')))
@@ -494,16 +494,16 @@ function Tem($cmd) { return $false }
 $App = $true; Limpa
 $script:pendencias = @(); $script:pendingCodes = @{}
 . ([scriptblock]::Create($send7b))
-Assert ($script:saida -contains '##HANGAR-ITEM## hangar-send pendente sessoes conversam entre si') '6b sem bash: ITEM hangar-send pendente'
+Assert ($script:saida -contains '##HANGAR-ITEM## hangar-send pendente sessoes conversam entre si') '7b sem bash: ITEM hangar-send pendente'
 $pendSend = 'hangar-send: bash do Git for Windows nao encontrado'
-Assert ($script:pendencias -contains $pendSend -and $script:pendingCodes[$pendSend] -eq 'hangar-send') '6b sem bash: -App termina pendente (pendencia hangar-send com o motivo)'
-Assert ($script:saida -contains "##HANGAR-PENDENCIA## hangar-send $pendSend") '6b sem bash: a pendencia sai na hora com o codigo hangar-send'
+Assert ($script:pendencias -contains $pendSend -and $script:pendingCodes[$pendSend] -eq 'hangar-send') '7b sem bash: -App termina pendente (pendencia hangar-send com o motivo)'
+Assert ($script:saida -contains "##HANGAR-PENDENCIA## hangar-send $pendSend") '7b sem bash: a pendencia sai na hora com o codigo hangar-send'
 
 # Firewall nao liberado: mesma regra, so no -App.
 Assert ($texto -match "(?s)Mark-Item 'firewall' 'pendente'[^\n]*\n\s*if \(\`$App\) \{ Add-AppPending 'firewall' 'outro' \}") 'firewall recusado: -App termina pendente (pendencia outro)'
 
 # Tailscale ja instalada e logada: itens tailscale e tailscale-conta (como no Linux).
-Assert ($texto -match "(?s)# Instalada e logada.*?Mark-Item 'tailscale' 'ok' 'Tailscale'\s*Mark-Item 'tailscale-conta' 'ok' 'conta Tailscale'\s*\`$proxy443 = Get-Proxy443") '4d: itens tailscale e tailscale-conta quando ja logada'
+Assert ($texto -match "(?s)# Instalada e logada.*?Mark-Item 'tailscale' 'ok' 'Tailscale'\s*Mark-Item 'tailscale-conta' 'ok' 'conta Tailscale'\s*\`$proxy443 = Get-Proxy443") '5d: itens tailscale e tailscale-conta quando ja logada'
 
 # Claude Code que nao instalou: sem rede o codigo e sem-internet.
 . ([scriptblock]::Create((Get-Def 'Instale-ClaudeCode')))
@@ -594,7 +594,7 @@ try {
     Remove-Item -LiteralPath $fakeDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# --- 6b: espera do servidor e pendencia do registro ---
+# --- 7b: espera do servidor e pendencia do registro ---
 # Wait-ServerReady de verdade contra um servidor HTTP minimo (TcpListener, sem ACL de URL): os 503 e o
 # 401 chegam como excecao, e a espera so segue quando a resposta deixa de ser 503.
 . ([scriptblock]::Create((Get-Def 'Wait-ServerReady')))
@@ -647,7 +647,7 @@ $iRota = 0
 while ($iRota -lt $depoisBash.Count -and -not $depoisBash[$iRota].Extent.Text.StartsWith('$rota = ')) { $iRota++ }
 $registro = (@($depoisBash[$iRota..($depoisBash.Count - 1)] | ForEach-Object { $_.Extent.Text }) -join "`n") + "`n" +
     (Get-If '$sendOk' "Mark-Item 'hangar-send'")
-Assert ($iRota -lt $depoisBash.Count -and $registro.Contains('Wait-ServerReady $portaBack 120')) '6b: o registro espera o servidor por 120 s'
+Assert ($iRota -lt $depoisBash.Count -and $registro.Contains('Wait-ServerReady $portaBack 120')) '7b: o registro espera o servidor por 120 s'
 function Test-HangarPortOpen($porta) { return $true }
 function Wait-ServerReady([int]$port, [int]$Prazo) { $script:prazoVisto = $Prazo; return $script:servidorPronto }
 function Escrever-Lancador { return $false }
@@ -664,15 +664,15 @@ function Run-Registro($pronto, $rc) {
 $linhasErro = '/x/.claude.json: MCP hangar nao registrado: trava ocupada; alguma conta ficou sem o MCP hangar'
 Run-Registro $false 3
 $pendEspera = "hangar-send: o servidor nao terminou de subir em 120 s; $linhasErro"
-Assert ($script:prazoVisto -eq 120) '6b: a espera do servidor usa o prazo de 120 s'
-Assert ($script:saida -contains "##HANGAR-PENDENCIA## hangar-send $pendEspera") "6b, espera estourada e saida 3: pendencia hangar-send com as duas causas (veio: $(@($script:saida | Where-Object { $_ -like '##HANGAR-PENDENCIA##*' }) -join '|'))"
-Assert ($script:saida -contains '##HANGAR-ITEM## hangar-send pendente sessoes conversam entre si') '6b, espera estourada: item pendente'
+Assert ($script:prazoVisto -eq 120) '7b: a espera do servidor usa o prazo de 120 s'
+Assert ($script:saida -contains "##HANGAR-PENDENCIA## hangar-send $pendEspera") "7b, espera estourada e saida 3: pendencia hangar-send com as duas causas (veio: $(@($script:saida | Where-Object { $_ -like '##HANGAR-PENDENCIA##*' }) -join '|'))"
+Assert ($script:saida -contains '##HANGAR-ITEM## hangar-send pendente sessoes conversam entre si') '7b, espera estourada: item pendente'
 Run-Registro $true 3
-Assert ($script:saida -contains "##HANGAR-PENDENCIA## hangar-send hangar-send: $linhasErro") "6b, saida 3: pendencia com as linhas erro: (veio: $(@($script:saida | Where-Object { $_ -like '##HANGAR-PENDENCIA##*' }) -join '|'))"
+Assert ($script:saida -contains "##HANGAR-PENDENCIA## hangar-send hangar-send: $linhasErro") "7b, saida 3: pendencia com as linhas erro: (veio: $(@($script:saida | Where-Object { $_ -like '##HANGAR-PENDENCIA##*' }) -join '|'))"
 Run-Registro $true 1
-Assert ($script:saida -contains "##HANGAR-PENDENCIA## hangar-send hangar-send: install-hangar-send.sh saiu com 1; $linhasErro") "6b, saida 1: pendencia com o codigo e as linhas erro: (veio: $(@($script:saida | Where-Object { $_ -like '##HANGAR-PENDENCIA##*' }) -join '|'))"
+Assert ($script:saida -contains "##HANGAR-PENDENCIA## hangar-send hangar-send: install-hangar-send.sh saiu com 1; $linhasErro") "7b, saida 1: pendencia com o codigo e as linhas erro: (veio: $(@($script:saida | Where-Object { $_ -like '##HANGAR-PENDENCIA##*' }) -join '|'))"
 Run-Registro $true 0
-Assert (($script:saida -contains '##HANGAR-ITEM## hangar-send ok sessoes conversam entre si') -and -not @($script:saida | Where-Object { $_ -like '##HANGAR-PENDENCIA##*' }).Count) '6b, servidor pronto e saida 0: item ok, sem pendencia'
+Assert (($script:saida -contains '##HANGAR-ITEM## hangar-send ok sessoes conversam entre si') -and -not @($script:saida | Where-Object { $_ -like '##HANGAR-PENDENCIA##*' }).Count) '7b, servidor pronto e saida 0: item ok, sem pendencia'
 
 # --- fim dos casos ---
 if ($script:falhas) { [Console]::WriteLine("$($script:falhas) falha(s)"); exit 1 }

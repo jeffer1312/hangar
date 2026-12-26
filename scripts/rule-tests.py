@@ -4,7 +4,7 @@
 O filtro do cargo e o do vitest passam verdes com zero testes: um teste renomeado tiraria a trava do
 portão (gate.yml) sem ninguém ver. Por isso a lista é por nome, e nome que não rodou é falha.
 
-Uso: rule-tests.py <server|server-lib|server-crates|native|mobile|core|local_review>
+Uso: rule-tests.py <server-lib|server-crates|native|mobile|frontend|local_review>
 """
 import json
 import os
@@ -47,7 +47,8 @@ MOBILE = {
     "src/theme/layoutScaleGuard.test.ts": [],
 }
 # Texto de interface vem das mensagens, e pt e en têm as mesmas chaves.
-CORE = {"src/i18nGuard.test.ts": [], "src/contextRefs.test.ts": []}
+FRONTEND = {"src/lib/i18nGuard.test.ts": []}
+CORE = {"src/contextRefs.test.ts": []}
 # PR nasce pronto para mesclar: a descrição traz "## Revisão local". Rótulo → (descrição, saída esperada).
 LOCAL_REVIEW = {
     "com a seção": ("Mudança.\n\n## Revisão local\n\nabc1234: nada achado.\n", 0),
@@ -89,10 +90,6 @@ def server_crates() -> list[str]:
         cargo("crates", ["-p", "hangar-send", "--test", "open_fields"], ["new_says_every_open_field"])
         + cargo("crates", ["-p", "hangar-session-open-fields", "--lib"], ["tests::the_scheduled_launch_only_keeps_open_fields"])
     )
-
-
-def server() -> list[str]:
-    return server_lib() + server_crates()
 
 
 def local_review() -> list[str]:
@@ -137,12 +134,11 @@ def vitest(folder: str, files: dict[str, list[str]]) -> list[str]:
 
 
 AREAS = {
-    "server": server,
     "server-lib": server_lib,
     "server-crates": server_crates,
     "native": lambda: cargo("desktop-native", [], NATIVE),
     "mobile": lambda: vitest("mobile", MOBILE),
-    "core": lambda: vitest("packages/core", CORE),
+    "frontend": lambda: vitest("frontend", FRONTEND) + vitest("packages/core", CORE),
     "local_review": local_review,
 }
 

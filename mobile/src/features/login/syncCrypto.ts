@@ -5,7 +5,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import type { SyncCrypto } from '@hangar/core';
 import { fromBase64, toBase64 } from '../../ui/base64';
 
-// Par do `deriveKeys` do hangar-connect-client: as duas contas têm de dar o mesmo resultado, ou o
+// Par do `deriveKeys` de frontend/src/lib/sync.ts: as duas contas têm de dar o mesmo resultado, ou o
 // login recusa a senha certa. O Hermes não tem `crypto.subtle`, e UTF-8 fica aqui porque
 // `TextDecoder` não é garantido em todo motor.
 

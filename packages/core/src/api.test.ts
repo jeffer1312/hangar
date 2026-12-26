@@ -11,7 +11,7 @@ function overwriteGetLocale(fn: () => 'en' | 'pt') {
 }
 import { configureApi } from './apiEnv';
 // `getHistoryDesde` veio da main junto com o histórico condicional (304 + ETag).
-import { getConfig, getConfigForServer, patchConfig, patchConfigForServer, createSession, getHistory, getHistoryDesde, getHistoryPage, getWorkDetail, isAbortError, transcribeFile, transcribeFileForServer, transcribeUploaded, transcribeUploadedForServer, uploadFile, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
+import { getConfig, getConfigForServer, patchConfig, patchConfigForServer, createSession, getHistory, getHistoryDesde, getHistoryPage, getWorkDetail, isAbortError, transcribeFileForServer, transcribeUploaded, transcribeUploadedForServer, uploadFile, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
 import { createLoopForServer, createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
 import { mensagemDeErro, formataErro } from './errosApi';
@@ -1087,26 +1087,7 @@ describe('mensagemDeErro (parecer task 10)', () => {
 
 // Só o pedido do mic (`limpar: true`) pode acender `limpar=1`. Este e o elo mais barato de quebrar (um `{ditado:
 // true}` esquecido no caminho do anexo manda audio de 10min pro LLM) e o unico sem teste algum.
-describe('transcribeFile', () => {
-
-  it('so manda ?limpar=1 quando pedido explicitamente', async () => {
-    // Response.json() so le o corpo uma vez — mockResolvedValue reusaria a MESMA Response nas 3
-    // chamadas, então uma nova resposta a cada invocação.
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-      new Response(JSON.stringify({ path: 'p', text: 't' }), { status: 200 }),
-    );
-    const file = new File(['x'], 'audio.webm');
-
-    await transcribeFile('sessao', file, { limpar: true });
-    expect(fetchMock.mock.calls[0][0]).toBe('https://a.test/api/sessions/sessao/transcribe?limpar=1');
-
-    await transcribeFile('sessao', file);
-    expect(fetchMock.mock.calls[1][0]).toBe('https://a.test/api/sessions/sessao/transcribe');
-
-    await transcribeFile('sessao', file, {});
-    expect(fetchMock.mock.calls[2][0]).toBe('https://a.test/api/sessions/sessao/transcribe');
-  });
-
+describe('transcribeUploaded', () => {
   it('?arquivo= vai sem corpo, com a limpeza e o nome escapado', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({ path: '/u/gravação 1.webm', text: 't', provider: 'ElevenLabs' }), { status: 200 }),

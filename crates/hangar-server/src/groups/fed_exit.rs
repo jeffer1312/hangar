@@ -437,7 +437,7 @@ fn dissolve_here(dir: &PairDir, outbox: &Outbox, me: &str, gid: &str, outside: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::groups::outbox::OutboxSend;
+    use crate::groups::outbox::{LADDER, OutboxSend};
     use crate::groups::peers::PeerError;
     use crate::groups::service::BoxFuture;
 
@@ -462,7 +462,7 @@ mod tests {
         }
         let tag = super::super::model::GroupTag { label: Some("front".into()), color: Some("blue".into()) };
         dir.write_group_tag("g", Some(&tag)).unwrap();
-        let outbox = Outbox::open(tmp.path().join("groups"), std::sync::Arc::new(Down)).unwrap();
+        let outbox = Outbox::open_with_ladder(tmp.path().join("groups"), std::sync::Arc::new(Down), LADDER.to_vec()).unwrap();
         // O temporário da fila como pasta: a gravação dela falha.
         std::fs::create_dir_all(tmp.path().join("groups/outbox.json.tmp/x")).unwrap();
         let gone = BTreeSet::from(["lab".to_owned()]);
@@ -498,7 +498,7 @@ mod tests {
         dir.write_record(&record).unwrap();
         dir.write_sidecar("s0", &Sidecar { linked_children: vec!["s1".into()], ..fed_sidecar(&["s1", "vm::s2"], 3, "casa") }).unwrap();
         dir.write_sidecar("s1", &Sidecar { linked_by: Some("s0".into()), ..fed_sidecar(&["s0", "vm::s2"], 3, "casa") }).unwrap();
-        let outbox = Outbox::open(tmp.path().join("groups"), std::sync::Arc::new(Down)).unwrap();
+        let outbox = Outbox::open_with_ladder(tmp.path().join("groups"), std::sync::Arc::new(Down), LADDER.to_vec()).unwrap();
         let after = move_ok(&dir, &outbox, "casa").expect("registro desta dona");
         let mut keys: Vec<String> = after.members.iter().map(Member::key).collect();
         keys.sort();
@@ -527,7 +527,7 @@ mod tests {
             members: vec![Member::new("vm", "s1", "claude"), Member::new("casa", "s0", "claude")], outside: Vec::new(), links: Default::default() };
         dir.write_record(&record).unwrap();
         dir.write_sidecar("s1", &fed_sidecar(&["casa::s0"], 2, "vm")).unwrap();
-        let outbox = Outbox::open(tmp.path().join("groups"), std::sync::Arc::new(Down)).unwrap();
+        let outbox = Outbox::open_with_ladder(tmp.path().join("groups"), std::sync::Arc::new(Down), LADDER.to_vec()).unwrap();
         let second = owner_move(&dir, &outbox, "vm", "g", &Member::new("lab", "s0", ""), "vm");
         let Err(Refusal(status, body)) = second else { panic!("a segunda mudança não pode valer antes da primeira") };
         assert_eq!((status.as_u16(), body["detail"]["code"].clone()), (409, json!(MOVE_PENDING)));
@@ -553,7 +553,7 @@ mod tests {
             outside: Vec::new(), links: [("casa::s1".to_owned(), "casa::s0".to_owned())].into() };
         dir.write_record(&record).unwrap();
         dir.write_sidecar("s2", &fed_sidecar(&["casa::s0", "casa::s1"], 5, "lab")).unwrap();
-        let outbox = Outbox::open(tmp.path().join("groups"), std::sync::Arc::new(Down)).unwrap();
+        let outbox = Outbox::open_with_ladder(tmp.path().join("groups"), std::sync::Arc::new(Down), LADDER.to_vec()).unwrap();
         move_ok(&dir, &outbox, "lab").unwrap();
         let s0 = read(&dir, "s0").expect("quem chega ganha sidecar");
         assert_eq!((s0.peers.clone(), s0.linked_children.clone(), s0.task.clone()),

@@ -41,6 +41,8 @@ export default defineConfig({
     // enche a RAM e joga a máquina em swap. Dois bastam pro tamanho desta suíte.
     maxWorkers: 2,
     environment: 'node',
+    // O import do core dentro do teste conta no prazo, e com o runner carregado passa dos 5 s do padrão.
+    testTimeout: 30_000,
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     setupFiles: ['./src/testSetup.ts'],
     globals: true,

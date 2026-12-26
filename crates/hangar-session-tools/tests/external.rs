@@ -3,35 +3,23 @@ use std::collections::BTreeMap;
 use hangar_session_tools::external;
 use serde_json::json;
 
-#[test]
-fn absent_emulator_has_the_legacy_error() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+#[tokio::test]
+async fn absent_emulator_has_the_legacy_error() {
     let root = tempfile::tempdir().unwrap();
     let env = BTreeMap::from([("PATH".into(), root.path().to_string_lossy().into_owned())]);
-    let error = runtime
-        .block_on(external::open("session", &env, vec![]))
-        .unwrap_err();
+    let error = external::open("session", &env, vec![]).await.unwrap_err();
     assert_eq!(error.status, 503);
     assert_eq!(error.code, "erro_terminal_ausente");
 }
 
-#[test]
-fn unsupported_configured_emulator_is_not_replaced_by_a_probe() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+#[tokio::test]
+async fn unsupported_configured_emulator_is_not_replaced_by_a_probe() {
     let root = tempfile::tempdir().unwrap();
     let env = BTreeMap::from([
         ("PATH".into(), root.path().to_string_lossy().into_owned()),
         ("CP_TERMINAL".into(), "unsupported".into()),
     ]);
-    let error = runtime
-        .block_on(external::open("session", &env, vec![]))
-        .unwrap_err();
+    let error = external::open("session", &env, vec![]).await.unwrap_err();
     assert_eq!(error.status, 503);
     assert_eq!(error.code, "erro_terminal_invalido");
     assert_eq!(error.params["nome"], "unsupported");
@@ -124,6 +112,9 @@ mod unix {
             // Gravado por outro processo: um fork de outro teste herdaria o descritor de escrita, e o exec dá ETXTBSY.
             assert!(std::process::Command::new("cp").arg(&source).arg(&file).status().unwrap().success());
             fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fn scope(&self, name: &str) -> Vec<String> {
+            vec![self.root.path().join(name).to_string_lossy().into_owned()]
         }
         async fn result(&self) -> String {
             self.finished().await;
@@ -248,20 +239,9 @@ mod unix {
             "",
         )
         .unwrap();
-        external::open(
-            "session",
-            &fixture.env,
-            vec![
-                fixture
-                    .root
-                    .path()
-                    .join("scope")
-                    .to_string_lossy()
-                    .into_owned(),
-            ],
-        )
-        .await
-        .unwrap();
+        external::open("session", &fixture.env, fixture.scope("scope"))
+            .await
+            .unwrap();
         assert_eq!(
             fixture.result().await,
             "kitty\ntmux\nattach\n-t\n=session:\n:72\nwayland-2\n"
@@ -269,20 +249,9 @@ mod unix {
         fixture
             .env
             .insert("WAYLAND_DISPLAY".into(), "chosen".into());
-        external::open(
-            "session",
-            &fixture.env,
-            vec![
-                fixture
-                    .root
-                    .path()
-                    .join("scope")
-                    .to_string_lossy()
-                    .into_owned(),
-            ],
-        )
-        .await
-        .unwrap();
+        external::open("session", &fixture.env, fixture.scope("scope"))
+            .await
+            .unwrap();
         assert!(fixture.result().await.ends_with(":72\nchosen\n"));
     }
 
@@ -301,37 +270,15 @@ mod unix {
     #[tokio::test]
     async fn spawn_failure_is_reported_with_the_legacy_code() {
         let fixture = Fixture::new();
-        let error = external::open(
-            "session",
-            &fixture.env,
-            vec![
-                fixture
-                    .root
-                    .path()
-                    .join("missing-scope")
-                    .to_string_lossy()
-                    .into_owned(),
-            ],
-        )
-        .await
-        .unwrap_err();
+        let error = external::open("session", &fixture.env, fixture.scope("missing-scope"))
+            .await
+            .unwrap_err();
         // O emulador é conferido antes da tentativa de abrir o processo.
         assert_eq!(error.code, "erro_terminal_ausente");
         fixture.program("kitty", "exit 0");
-        let error = external::open(
-            "session",
-            &fixture.env,
-            vec![
-                fixture
-                    .root
-                    .path()
-                    .join("missing-scope")
-                    .to_string_lossy()
-                    .into_owned(),
-            ],
-        )
-        .await
-        .unwrap_err();
+        let error = external::open("session", &fixture.env, fixture.scope("missing-scope"))
+            .await
+            .unwrap_err();
         assert_eq!(error.status, 503);
         assert_eq!(error.code, "erro_terminal_abertura_falhou");
         assert!(

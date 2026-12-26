@@ -30,7 +30,6 @@ let container: HTMLDivElement;
 let root: Root;
 let fetcher: ReturnType<typeof vi.fn>;
 const reply = (data: unknown) => new Response(JSON.stringify(data));
-function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 const render = () => act(async () => root.render(createElement(OrchestrationHistory)));
 const click = (label: string) => act(async () => { const button = [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === label || b.textContent === label || b.querySelector('span')?.textContent === label); expect(button, label).toBeTruthy(); button!.click(); });
 beforeEach(() => {
@@ -52,7 +51,7 @@ it('preserva opções da tela ao redesenhar o histórico sem alteração', async
 });
 
 it('histórico lista captura máquina, preserva toda execução e trata loading vazio erro e retry', async () => {
-  const pending = deferred<Response>(); fetcher.mockReturnValueOnce(pending.promise);
+  const pending = Promise.withResolvers<Response>(); fetcher.mockReturnValueOnce(pending.promise);
   await render();
   expect(container.textContent).toContain(m.orq_panel_loading());
   await act(async () => useServers.setState({ activeId: 'a' }));
@@ -152,7 +151,7 @@ it('histórico hidratação captura servidor só após carregar e fixa a escolha
 
 it('histórico detalhe consulta em cinco segundos até fim e consumo resolvido sem ações vivas', async () => {
   vi.useFakeTimers();
-  const pending = deferred<Response>();
+  const pending = Promise.withResolvers<Response>();
   let calls = 0;
   const urls: string[] = [];
   fetcher.mockImplementation((url: string) => {
@@ -186,7 +185,7 @@ it('histórico detalhe pausa foco e AppState e descarta retorno de detalhe fecha
   vi.useFakeTimers();
   let appState: ((state: string) => void) | undefined;
   vi.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => { appState = listener as (state: string) => void; return { remove() {} } as never; });
-  const old = deferred<Response>(); let calls = 0;
+  const old = Promise.withResolvers<Response>(); let calls = 0;
   fetcher.mockImplementation((url: string) => {
     if (url.endsWith('/api/orq')) return Promise.resolve(reply({ execucoes: [run('run-1', 'display-title')], fichas: [] }));
     calls++; return calls === 3 ? old.promise : Promise.resolve(reply(panel()));

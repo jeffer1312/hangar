@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback, useRef, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useCallback, useRef, type ComponentProps } from 'react';
 import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { AccessibilityInfo, ActivityIndicator, AppState, BackHandler, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
@@ -81,16 +81,14 @@ function PanelSelect({
   value,
   options,
   onChange,
-  placeholder,
 }: {
   value: string;
   options: { value: string; label: string; hint?: string }[];
   onChange: (v: string) => void;
-  placeholder?: string;
 }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<View>(null);
-  const label = options.find((o) => o.value === value)?.label ?? placeholder ?? '—';
+  const label = options.find((o) => o.value === value)?.label ?? '—';
   return <>
     <Pressable ref={anchor} onPress={() => setOpen(true)} style={styles.selectBtn} accessibilityRole="button" accessibilityLabel={label}>
       <Text style={styles.selectTxt} numberOfLines={1}>{label}</Text>
@@ -1224,7 +1222,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       menuTitle: detail || aria,
       actions: configs.map((c) => ({
         id: c.path, title: c.label, state: on(c.path === selectedConfig), leading: tagGlyph(`claude:${c.path}`),
-        subtitle: [c.active ? (m.switcher_atual() as string) : '', resumoCota(cotaDaConta(cotas, c.path))].filter(Boolean).join(' · ') || undefined,
+        subtitle: [c.active ? (m.switcher_atual() as string) : '', resumoCota(cotaDaConta(cotas, c.path), Date.now() / 1000)].filter(Boolean).join(' · ') || undefined,
       })),
       onAction: chooseConfig,
     } : {
@@ -1257,7 +1255,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     : provider === 'claude' && cotaSelecionada ? (
     <Text style={[styles.hint, janelaCheia ? styles.hintAlerta : null]} accessibilityRole={janelaCheia ? 'alert' : undefined}>
       {janelaCheia ? `${m.cota_conta_no_limite({ janela: janelaCheia })} ` : ''}
-      {resumoCota(cotaSelecionada) ||
+      {resumoCota(cotaSelecionada, Date.now() / 1000) ||
         `${m.cota_sem_cota()} ${
           cotaSelecionada.estado === 'indisponivel'
             ? (cotaParada(cotaSelecionada) ? m.cota_conta_parada() : '')

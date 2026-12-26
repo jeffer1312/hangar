@@ -68,18 +68,10 @@ fn request_kind(request:&Value) -> InteractionKind {
 enum Answer { Option(String), Cancel }
 
 const SCHEDULE_TITLES:[&str;2] = ["Run schedule","Running schedule"];
-const LIVE_TOOL_TEXT_LIMIT:usize = 8_000;
 
-/// A ferramenta do `agy` na faixa ao vivo, com e sem terminal. Arquivo inteiro escrito pela ferramenta não vai ao vivo
-/// para todos os clientes: fica o rabo, e o definitivo vem do transcript.
-pub(crate) fn live_tool(name:&str,mut input:serde_json::Map<String,Value>) -> String {
-    for value in input.values_mut() {
-        if let Some(text) = value.as_str().filter(|t|t.chars().count() > LIVE_TOOL_TEXT_LIMIT) {
-            let tail:String = text.chars().rev().take(LIVE_TOOL_TEXT_LIMIT).collect::<Vec<_>>().into_iter().rev().collect();
-            *value = Value::String(format!("[…] {tail}"));
-        }
-    }
-    super::live_tool_text(name,&Value::Object(input))
+/// A ferramenta do `agy` na faixa ao vivo, com e sem terminal.
+pub(crate) fn live_tool(name:&str,input:serde_json::Map<String,Value>) -> String {
+    super::live_tool_text(name,Value::Object(input))
 }
 const KNOWN_KINDS:[&str;4] = ["allow_once","allow_always","reject_once","reject_always"];
 
@@ -1613,6 +1605,14 @@ mod tests {
         engine
     }
 
+    /// Conversa aberta com o primeiro turno (`in1`) já escrito no agente.
+    fn opened_with_turn(text:&str) -> Engine {
+        let mut engine = opened(json!({}));
+        command(&mut engine,"in1",OperationKind::Input,json!({"text":text})).unwrap();
+        written(&mut engine,"in1");
+        engine
+    }
+
     #[test]
     fn the_bootstrap_opens_a_new_conversation_and_answers_the_boot_operation() {
         let mut engine = engine(json!({}));
@@ -1699,9 +1699,7 @@ mod tests {
     /// O cliente lê a ferramenta ao vivo como `{"nome","input"}`: rótulo solto derrubava a conversa no app nativo.
     #[test]
     fn a_live_tool_is_published_with_the_transcript_name_and_input() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"oi"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("oi");
         let call = |update:Value| json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":update}});
         let tools = |effects:Vec<Effect>| effects.into_iter().filter_map(|e| match e {
             Effect::Publish { channel,data } if channel == "tool" => Some(serde_json::from_str::<Value>(data["text"].as_str().unwrap()).unwrap()),
@@ -1718,9 +1716,7 @@ mod tests {
     #[test]
     fn current_tool_follows_the_open_tool_call() {
         use hangar_api::session::{CurrentTool,ToolFamily};
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"oi"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("oi");
         let call = |update:Value| json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":update}});
         feed(&mut engine,call(json!({"sessionUpdate":"tool_call","toolCallId":"c1","name":"run_command","kind":"execute",
             "title":"rm -f /tmp/x","rawInput":{"CommandLine":"rm -f /tmp/x","WaitMsBeforeAsync":5000}})),2.0);
@@ -1734,9 +1730,7 @@ mod tests {
     /// Turno real com subagente e tarefa de fundo: cada medição de contexto do ACP chega ao estado, com a janela.
     #[test]
     fn the_acp_context_usage_reaches_the_view_as_it_arrives() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"oi"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("oi");
         let mut changed = 0;
         for line in fixture("acp-subagent.jsonl").into_iter().filter(|l|l["params"]["update"]["sessionUpdate"] == "usage_update") {
             changed += feed(&mut engine,line,2.0).iter().filter(|e|matches!(e,Effect::StateChanged)).count();
@@ -1747,9 +1741,7 @@ mod tests {
 
     #[test]
     fn a_text_turn_streams_the_preview_and_clears_it_at_the_end() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"oi"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("oi");
         let mut seen = Vec::new();
         for line in fixture("acp-text.jsonl").into_iter().filter(|l|l["method"] == "session/update") {
             seen.extend(previews(&feed(&mut engine,line,2.0)));
@@ -1770,9 +1762,7 @@ mod tests {
 
     #[test]
     fn a_model_failure_ends_the_turn_with_the_error_on_screen_until_a_turn_goes_well() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let quota = "\n⚠ agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h5m1s.: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h5m1s.\n";
         let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":quota}}}});
         let during = feed(&mut engine,chunk.clone(),2.0);
@@ -1818,9 +1808,7 @@ mod tests {
 
     #[test]
     fn interrupt_cancels_and_a_turn_that_does_not_stop_restarts_the_process() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let cancel = command(&mut engine,"int1",OperationKind::Interrupt,json!({})).unwrap();
         let frame = &frames(&cancel)[0];
         assert_eq!((frame["method"].as_str(),frame.get("id")),(Some("session/cancel"),None),"cancelamento é notificação");
@@ -1854,9 +1842,7 @@ mod tests {
 
     #[test]
     fn a_prompt_silent_for_the_limit_with_nothing_open_is_cancelled_with_a_note() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"pronto"}})),10.0);
         // Metadado não é progresso do turno.
         feed(&mut engine,update(json!({"sessionUpdate":"usage_update","used":10,"size":100})),10.0 + INACTIVITY_LIMIT - 5.0);
@@ -1870,9 +1856,7 @@ mod tests {
 
     #[test]
     fn active_subagent_postpones_inactivity_cancel_until_subagent_also_goes_silent() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let first_limit = 1.0 + INACTIVITY_LIMIT;
         let probe = engine.apply(EngineInput::Tick,at(first_limit)).unwrap();
         assert!(!cancelled(&probe),"não cancela antes da resposta da sonda");
@@ -1893,9 +1877,7 @@ mod tests {
     #[test]
     fn subagent_probe_timeout_falls_back_to_cancel_and_live_output_cancels_probe() {
         // Sonda que não responde dentro do prazo volta para a rede de segurança.
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let t0 = 1.0 + INACTIVITY_LIMIT;
         let probe = engine.apply(EngineInput::Tick,at(t0)).unwrap();
         assert!(subagent_probe_id(&probe).is_some());
@@ -1903,9 +1885,7 @@ mod tests {
         assert!(cancelled(&engine.apply(EngineInput::Tick,at(t0 + RPC_LIMIT)).unwrap()));
 
         // Saída real do ACP enquanto a sonda está em voo descarta a resposta tardia dela.
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let probe = engine.apply(EngineInput::Tick,at(t0)).unwrap();
         let req_id = subagent_probe_id(&probe).unwrap();
         feed(&mut engine,update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"voltei"}})),t0 + 1.0);
@@ -1913,18 +1893,14 @@ mod tests {
         assert!(!cancelled(&stale),"resposta tardia da sonda não pode cancelar turno que voltou a responder");
 
         // Resposta da sonda que chega depois de `subagent_probe_due` (sem Tick intermediário) cai no fallback de cancelamento.
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let probe = engine.apply(EngineInput::Tick,at(t0)).unwrap();
         let req_id = subagent_probe_id(&probe).unwrap();
         let expired_reply = engine.apply(EngineInput::PolicyResult { request_id:req_id,payload:json!({"active":true,"age_s":120.0}) },at(t0 + RPC_LIMIT + 1.0)).unwrap();
         assert!(cancelled(&expired_reply),"resposta após o prazo da sonda deve disparar o mesmo fallback do Tick");
 
         // Resposta dentro do prazo com latência preserva a referência temporal do despacho (não soma o atraso da sonda).
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let probe = engine.apply(EngineInput::Tick,at(t0)).unwrap();
         let req_id = subagent_probe_id(&probe).unwrap();
         let delayed = engine.apply(EngineInput::PolicyResult { request_id:req_id,payload:json!({"active":true,"age_s":120.0}) },at(t0 + 20.0)).unwrap();
@@ -1936,9 +1912,7 @@ mod tests {
 
     #[test]
     fn an_open_tool_or_permission_holds_the_silence_clock() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,update(json!({"sessionUpdate":"tool_call","toolCallId":"c1","status":"in_progress","title":"cargo build"})),10.0);
         assert!(!cancelled(&engine.apply(EngineInput::Tick,at(10.0 + COMMAND_HOLD_LIMIT - 1.0)).unwrap()));
         let done = 10.0 + COMMAND_HOLD_LIMIT - 1.0;
@@ -1968,9 +1942,7 @@ mod tests {
 
     #[test]
     fn a_native_question_is_a_choice_not_a_permission() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,permission(json!({"toolCallId":"interaction_1","title":"Qual banco usar?"}),
             json!([{"optionId":"pg","name":"Postgres","kind":"allow_once"},{"optionId":"sq","name":"SQLite","kind":"allow_once"}])),2.0);
         let card = engine.view();
@@ -1985,9 +1957,7 @@ mod tests {
 
     #[test]
     fn a_native_question_can_be_answered_via_answer_questions() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,permission(json!({"toolCallId":"interaction_2","title":"Qual tema?"}),
             json!([{"optionId":"dark","name":"Escuro","kind":"allow_once"},{"optionId":"light","name":"Claro","kind":"allow_once"}])),2.0);
         let card = engine.view();
@@ -2001,9 +1971,7 @@ mod tests {
 
     /// O `ask_question` do agy pelo formulário do ACP (`elicitation/create`), capturado de verdade.
     fn asked_form() -> (Engine,Value) {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let request = fixture("acp-elicitation.jsonl").remove(0);
         feed(&mut engine,request.clone(),2.0);
         (engine,request)
@@ -2084,9 +2052,7 @@ mod tests {
 
     #[test]
     fn the_permission_card_names_each_kind_keeps_the_warning_on_its_option_and_can_be_cancelled() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let warning = json!({"agy.security.warning":{"title":"Atenção","message":"vale para todo comando curl"}});
         feed(&mut engine,permission(json!({"toolCallId":"call_1","title":"curl x"}),json!([
             {"optionId":"once","name":"Allow","kind":"allow_once"},
@@ -2101,9 +2067,7 @@ mod tests {
 
     #[test]
     fn a_refusal_stop_is_the_quota_running_out() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"refusal"}}),2.0);
         let view = engine.view();
         assert_eq!((view["state"].as_str(),view["problema"].as_str()),(Some("idle"),Some("headless_turno_erro")));
@@ -2142,9 +2106,7 @@ mod tests {
 
     #[test]
     fn a_daemon_command_does_not_hold_the_turn() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,command_call("d1",json!({"CommandLine":"npm run dev","IsDaemon":true})),2.0);
         feed(&mut engine,json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}),3.0);
         assert_eq!(state(&engine),"idle");
@@ -2203,9 +2165,7 @@ mod tests {
 
     #[test]
     fn a_late_update_of_an_ordinary_tool_after_the_prompt_does_not_leave_the_session_working() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}),3.0);
         feed(&mut engine,update(json!({"sessionUpdate":"tool_call_update","toolCallId":"r1","status":"in_progress"})),4.0);
         assert_eq!(state(&engine),"idle","atualização de ferramenta que o turno já não tem não segura a sessão");
@@ -2215,9 +2175,7 @@ mod tests {
 
     #[test]
     fn a_saved_conversation_the_model_refuses_says_so() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,failure_text("Error 400, Message: messages.3.content.0: Invalid `signature` in `thinking` block, Status: INVALID_ARGUMENT"),2.0);
         feed(&mut engine,json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}),3.0);
         assert!(engine.view()["problema_detalhe"].as_str().is_some_and(|t|t.contains("conversa nova")));
@@ -2225,9 +2183,7 @@ mod tests {
 
     #[test]
     fn a_404_after_the_model_answered_asks_it_to_continue_once() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,chunk("começando"),2.0);
         feed(&mut engine,failure_text("NOT_FOUND (code 404): Requested entity was not found."),3.0);
         let out = feed(&mut engine,json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}),4.0);
@@ -2244,9 +2200,7 @@ mod tests {
 
     #[test]
     fn a_404_before_the_model_answered_is_an_error_on_screen() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,failure_text("NOT_FOUND (code 404): model not found"),2.0);
         let out = feed(&mut engine,json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}),3.0);
         assert!(!frames(&out).iter().any(|f|f["method"] == "session/prompt"));
@@ -2265,9 +2219,7 @@ mod tests {
 
     #[test]
     fn a_huge_live_tool_input_is_cut_before_it_is_published() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let big = "x".repeat(50_000);
         let out = feed(&mut engine,update(json!({"sessionUpdate":"tool_call","toolCallId":"w1","status":"in_progress","name":"write_to_file",
             "rawInput":{"TargetFile":"/tmp/a.txt","CodeContent":big}})),2.0);
@@ -2277,16 +2229,12 @@ mod tests {
 
     #[test]
     fn after_the_silence_cancel_no_deadline_is_left_in_the_past() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let at_limit = 1.0 + INACTIVITY_LIMIT;
         assert!(cancelled(&tick_with_subagents(&mut engine,at_limit,json!({"active":false}))));
         assert!(engine.next_deadline().is_some_and(|d|d > at_limit),"prazo vencido faz o ator girar até o agy responder");
         // O Parar da pessoa depois de muito silêncio também não deixa o prazo do silêncio para trás.
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let late = 1.0 + INACTIVITY_LIMIT + 60.0;
         engine.command(RuntimeCommand { operation_id:"int1".into(),kind:OperationKind::Interrupt,payload:json!({}) },at(late)).unwrap();
         assert!(engine.next_deadline().is_some_and(|d|d > late));
@@ -2303,9 +2251,7 @@ mod tests {
 
     #[test]
     fn a_command_without_its_input_yet_does_not_hold_the_turn() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,update(json!({"sessionUpdate":"tool_call","toolCallId":"x1","status":"in_progress","kind":"execute","title":"npm run dev"})),2.0);
         feed(&mut engine,json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}),3.0);
         assert_eq!(state(&engine),"idle");
@@ -2313,9 +2259,7 @@ mod tests {
 
     #[test]
     fn a_tool_that_never_reports_back_does_not_hold_the_silence_clock_forever() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,update(json!({"sessionUpdate":"tool_call","toolCallId":"c1","status":"in_progress","title":"x"})),10.0);
         assert!(!cancelled(&engine.apply(EngineInput::Tick,at(10.0 + COMMAND_HOLD_LIMIT - 1.0)).unwrap()));
         assert!(cancelled(&tick_with_subagents(&mut engine,10.0 + COMMAND_HOLD_LIMIT,json!({"active":false}))));
@@ -2323,9 +2267,7 @@ mod tests {
 
     #[test]
     fn a_stopped_turn_neither_resumes_after_a_404_nor_keeps_its_background_command() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,chunk("começando"),2.0);
         feed(&mut engine,command_call("c1",json!({"CommandLine":"cargo build"})),2.5);
         feed(&mut engine,failure_text("NOT_FOUND (code 404): Requested entity was not found."),3.0);
@@ -2337,9 +2279,7 @@ mod tests {
 
     #[test]
     fn a_reject_always_option_stays_on_the_card() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         feed(&mut engine,permission(json!({"toolCallId":"call_1","title":"curl x"}),json!([
             {"optionId":"once","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Deny","kind":"reject_once"},
             {"optionId":"never","name":"Always deny","kind":"reject_always"}])),2.0);
@@ -2369,9 +2309,7 @@ mod tests {
 
     #[test]
     fn a_permission_asked_by_another_conversation_still_gets_a_card() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let mut asked = permission(json!({"toolCallId":"call_9","title":"cargo test"}),json!([{"optionId":"a","name":"Allow","kind":"allow_once"}]));
         asked["params"]["sessionId"] = json!("11111111-2222-4333-8444-555555555555");
         feed(&mut engine,asked,2.0);
@@ -2380,9 +2318,7 @@ mod tests {
 
     #[test]
     fn a_thought_ends_when_the_agent_answers_or_calls_a_tool() {
-        let mut engine = opened(json!({}));
-        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
-        written(&mut engine,"in1");
+        let mut engine = opened_with_turn("a");
         let thought = |text:&str| update(json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}}));
         let cleared = |out:&[Effect]| out.iter().any(|e|matches!(e,Effect::Publish { channel,data } if channel == "thinking" && data["text"] == ""));
         feed(&mut engine,thought("vou ler o arquivo"),2.0);
@@ -2467,9 +2403,7 @@ mod tests {
 
     #[test]
     fn quota_limit_or_refusal_emits_usage_limit_effect_and_network_error_does_not() {
-        let mut engine = opened(json!({}));
-        command(&mut engine, "in1", OperationKind::Input, json!({"text": "a"})).unwrap();
-        written(&mut engine, "in1");
+        let mut engine = opened_with_turn("a");
         let quota = "\n⚠ agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 3h5m1s.\n";
         let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":quota}}}});
         feed(&mut engine, chunk, 2.0);
@@ -2828,9 +2762,7 @@ mod tests {
 
     #[test]
     fn a_second_reply_after_usage_or_thought_does_not_concatenate_the_previous_preview() {
-        let mut engine = opened(json!({}));
-        command(&mut engine, "in1", OperationKind::Input, json!({"text":"auditoria"})).unwrap();
-        written(&mut engine, "in1");
+        let mut engine = opened_with_turn("auditoria");
         let first = feed(&mut engine, chunk("Com certeza."), 2.0);
         assert_eq!(previews(&first), vec!["Com certeza."]);
         let closed = feed(&mut engine, usage(), 2.1);
@@ -2854,18 +2786,14 @@ mod tests {
     #[test]
     fn thought_delta_and_held_turn_end_and_new_input_clear_stale_preview() {
         // Caso 1: ThoughtDelta sem usage_update anterior limpa a prévia antes da próxima resposta.
-        let mut engine = opened(json!({}));
-        command(&mut engine, "in1", OperationKind::Input, json!({"text":"oi"})).unwrap();
-        written(&mut engine, "in1");
+        let mut engine = opened_with_turn("oi");
         assert_eq!(previews(&feed(&mut engine, chunk("Parte 1."), 2.0)), vec!["Parte 1."]);
         assert_eq!(previews(&feed(&mut engine, thought("Pensando de novo"), 2.1)), vec![""]);
         assert_eq!(previews(&feed(&mut engine, chunk("Parte 2."), 2.2)), vec!["Parte 2."]);
         feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}), 2.5);
 
         // Caso 2: turn_ended com comando de fundo (`held`) limpa prévia mantendo o estado working.
-        let mut held = opened(json!({}));
-        command(&mut held, "in1", OperationKind::Input, json!({"text":"roda"})).unwrap();
-        written(&mut held, "in1");
+        let mut held = opened_with_turn("roda");
         feed(&mut held, command_call("cmd1", json!({"IsDaemon":false})), 2.0);
         assert_eq!(previews(&feed(&mut held, chunk("Disparei."), 2.5)), vec!["Disparei."]);
         let end = feed(&mut held, json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}), 3.0);

@@ -1,9 +1,12 @@
 # hangar — Design System
 
-Escopo: o app do computador (`desktop-native/`) e o do celular (`mobile/`).
+Escopo: a tela web (`frontend/`), depreciada e desligada por padrão. Interface nova é feita em
+`desktop-native/` e em `mobile/`, conforme a
+[decisão do projeto](docs/decisoes/instalacao.md#tela-web-desligada-por-padrão-25122026).
 
-Source of truth: `packages/core/src/theme.ts` (phone app) and `desktop-native/src/theme.rs` (desktop app). This file
-summarizes the shared palette and principles; when they disagree, the code wins. Dark is the default.
+Source of truth: `frontend/src/app.css` (tokens + shared keyframes). This file summarizes it;
+when they disagree, `app.css` wins. Dark is the default (`:root`); light is `[data-theme="light"]`,
+resolved by `lib/theme.ts`.
 
 ## Theme rationale
 Scene: a developer glancing at a phone in a dim room to
@@ -24,7 +27,8 @@ tinted warm.
   in `--pill-*`. These carry session state; keep them the vocabulary for any new state UI.
 
 ## Typography
-- Mono for cwd, code, terminal and numeric badges.
+- UI: system stack (`--font-ui`, `-apple-system`…). Mono: `--font-mono` (`SF Mono`…) for cwd,
+  code, terminal, numeric badges.
 - Scale: `--text-xs` .75 · `--text-sm` .875 · `--text-base` 1 · `--text-lg` 1.125 · `--text-xl` 1.25rem.
 - Reading measure: assistant prose historically capped at 80ch; per product decision the desktop
   chat now uses the full message column (`min(1600px, 96vw)`) — text is allowed to run wide there.
@@ -34,13 +38,22 @@ tinted warm.
 - Radius: sm 6 · md 12 · lg 18 · xl 24 · full. Bubbles use asymmetric radii.
 
 ## Elevation / glass
-Glass only on chrome (navbar, composer, sidebar). Do not add glass to content surfaces.
+Glass only on chrome (navbar, composer, sidebar). Dark uses a near-opaque solid bg + rim
+highlight, **no** `backdrop-filter` on WebKit (iOS black-rectangle repaint bug — see CLAUDE.md).
+Real blur is Chromium-only (`html[data-liquid]`). Do not add glass to content surfaces.
 
 ## Motion
-Default is ease-out; the spring with light overshoot is a deliberate exception — the
+Shared tokens/keyframes in `app.css`: `--ease-out`, `--spring`, `msg-in`, `bubble-in`, etc.
+Default is ease-out; the `--spring` light-overshoot token is a deliberate exception — the
 "Respiração" motion family (message entering, sheet rising, queued→accepted). Keep it scoped
-to that family; don't spread bounce to new UI. Loops stop with reduced
-motion. Never animate layout props.
+to that family; don't spread bounce to new UI. A global `prefers-reduced-motion` rule neutralizes loops, so new
+keyframes don't each need a guard. Never animate layout props; the sidebar width transition is a
+deliberate, contained exception.
+
+## Desktop web legado (referência do que existe)
+- `DesktopShell` mounts the persistent `Sidebar` beside the `Chat` at `min-width: 820px`.
+- Collapsed sidebar = an icon/initials rail; hover expands it.
+- Esta estrutura permanece até a remoção da web; trabalho novo não entra nela.
 
 ## Bans (inherited from impeccable, enforced here)
 No gradient text, no colored side-stripe borders, no decorative glass, no em dashes in UI copy,

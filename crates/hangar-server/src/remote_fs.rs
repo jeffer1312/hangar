@@ -263,7 +263,7 @@ impl SensitiveGuard {
         };
 
         for (idx, comp) in components.iter().enumerate() {
-            if is_git_component(comp) {
+            if comp == ".git" {
                 return true;
             }
             if comp == ".hangar" {
@@ -795,7 +795,7 @@ fn resolve_target(
             return Err(file_error(400, "erro_arq_caminho_invalido", "raiz deve ser absoluta"));
         }
         let real_root = real(&expanded_root);
-        let authorized_root = find_containing_root(roots, &real_root)
+        find_containing_root(roots, &real_root)
             .ok_or_else(|| file_error(403, "erro_arq_fora_da_raiz", "raiz não autorizada"))?;
         if guard.is_sensitive(&expanded_root) || guard.is_sensitive(&real_root) {
             return Err(sensitive_error());
@@ -814,7 +814,6 @@ fn resolve_target(
                 real_root.join(trimmed_path)
             }
         };
-        let _ = authorized_root;
         (real_root, candidate)
     } else {
         let trimmed = raw_path.trim();
@@ -1429,13 +1428,9 @@ fn normalize_component(os: &OsStr) -> String {
         .to_ascii_lowercase()
 }
 
-fn is_git_component(normalized: &str) -> bool {
-    normalized == ".git"
-}
-
 fn has_git_component(path: &Path) -> bool {
     path.components().any(|c| match c {
-        Component::Normal(os) => is_git_component(&normalize_component(os)),
+        Component::Normal(os) => normalize_component(os) == ".git",
         _ => false,
     })
 }
@@ -1645,7 +1640,6 @@ pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
     };
     let tokens = parse_glob_tokens(pat);
     let chars: Vec<char> = txt.chars().collect();
-    let m = tokens.len();
     let n = chars.len();
     // `dp[j]` indica se `tokens[..i]` casa com `chars[..j]`.
     let mut prev = vec![false; n + 1];
@@ -1710,7 +1704,6 @@ pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
             return false;
         }
     }
-    let _ = m;
     prev[n]
 }
 

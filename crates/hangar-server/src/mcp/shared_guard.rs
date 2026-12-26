@@ -23,8 +23,6 @@ use crate::groups::peers::PeerError;
 use crate::login_guests::{gate::session_life, store::Result as GuestResult};
 use crate::routes::AppState;
 use crate::session_open::OpenError;
-use crate::share::pairs::PairStore;
-use crate::share::store::ShareStore;
 
 const ROUTE_BODY_LIMIT: usize = 16 << 20;
 const PEER_CHECK_TIMEOUT: Duration = Duration::from_secs(4);
@@ -110,33 +108,12 @@ pub(super) fn local_members<'a>(me: &'a str, link: Option<&'a Sidecar>) -> Vec<&
     std::iter::once(me).chain(peers).collect()
 }
 
-/// Convite ou par vivo na própria sessão ou num membro do grupo nesta máquina (o grupo repassa o que ela lê).
-/// Registro de convite de outra vida com o mesmo nome também conta: na dúvida, recusa.
-pub(super) fn shared_here(store: &ShareStore, pairs: &PairStore, me: &str, link: Option<&Sidecar>) -> bool {
-    local_members(me, link).iter().any(|m| store.session_has_active(m) || !pairs.by_local(m).is_empty())
-}
-
-/// Membro de outra máquina (do dono ou de fora) no grupo.
-#[allow(dead_code)]
-pub(super) fn has_remote_member(link: Option<&Sidecar>) -> bool {
-    link.is_some_and(|l| l.peers.iter().any(|p| is_remote(p)))
-}
-
-/// Se o registro da dona de um grupo entre máquinas tem par de fora ou membro de outra máquina.
-#[allow(dead_code)]
-pub(super) fn record_is_shared(record: &Value, here: &str) -> Option<bool> {
-    let outside = record.get("outside")?.as_array()?;
-    let members = record.get("members")?.as_array()?;
-    let elsewhere = members.iter().any(|m| m.get("server").and_then(Value::as_str) != Some(here));
-    Some(!outside.is_empty() || elsewhere)
-}
-
 /// Membro de máquina fora do `peers.json` é de outra pessoa: apelido de par externo nunca repete um id de lá.
 pub(super) fn outside_member(link: Option<&Sidecar>, own: &HashSet<String>) -> bool {
     link.is_some_and(|l| l.peers.iter().filter_map(|p| p.split_once("::")).any(|(server, _)| !own.contains(server)))
 }
 
-/// Como `record_is_shared`, mas só par de fora conta: membro de outra máquina do dono vai junto na mudança.
+/// Se o registro da dona tem par de fora. Só ele conta: membro de outra máquina do dono vai junto na mudança.
 pub(super) fn record_has_outside(record: &Value) -> Option<bool> {
     record.get("members")?.as_array()?;
     Some(!record.get("outside")?.as_array()?.is_empty())
@@ -819,28 +796,6 @@ async fn local_group_get(st: &AppState, api: &Router, path: &str) -> Result<Valu
 mod tests {
     use super::*;
     use crate::login_guests::store::Store as GuestStore;
-    use crate::share::pairs::ExternalPair;
-    use crate::share::store::Kind;
-
-    fn stores(dir: &std::path::Path) -> (ShareStore, PairStore) {
-        (
-            ShareStore::open(dir.join("shares.json"), Arc::new(|| 1_000.0)),
-            PairStore::open(dir.join("external_pairs.json")),
-        )
-    }
-
-    fn external(local: &str) -> ExternalPair {
-        ExternalPair {
-            share_id: "sh1".into(),
-            local_session: local.into(),
-            alias: "ana".into(),
-            peer_owner: "Ana".into(),
-            peer_session: "dela".into(),
-            peer_address: "https://ana.tail.ts.net:8443".into(),
-            peer_token: "t".repeat(24),
-            created_at: 1.0,
-        }
-    }
 
     fn group(peers: &[&str]) -> Sidecar {
         Sidecar {
@@ -848,41 +803,6 @@ mod tests {
             gid: "g1".into(),
             ..Sidecar::default()
         }
-    }
-
-    #[test]
-    fn shared_here_detects_invites_external_pairs_and_local_group_peers() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, pairs) = stores(dir.path());
-        assert!(!shared_here(&store, &pairs, "s0", None));
-        assert!(!shared_here(&store, &pairs, "s0", Some(&group(&["s1", "s2"]))));
-
-        store.create("s1", None, Kind::Share, false).unwrap();
-        assert!(shared_here(&store, &pairs, "s1", None));
-        assert!(!shared_here(&store, &pairs, "s0", None));
-        assert!(shared_here(&store, &pairs, "s0", Some(&group(&["s1"]))));
-
-        pairs.add(external("s2")).unwrap();
-        assert!(shared_here(&store, &pairs, "s2", None));
-        assert!(shared_here(&store, &pairs, "s0", Some(&group(&["s2", "ana::dela"]))));
-    }
-
-    #[test]
-    fn has_remote_member_and_record_is_shared_fail_closed() {
-        assert!(!has_remote_member(None));
-        assert!(!has_remote_member(Some(&group(&["s1", "s2"]))));
-        assert!(has_remote_member(Some(&group(&["s1", "lab::s1"]))));
-        assert!(has_remote_member(Some(&group(&["ana::dela"]))));
-
-        let local = json!([{"server": "casa", "name": "s0"}, {"server": "casa", "name": "s1"}]);
-        assert_eq!(record_is_shared(&json!({"members": local, "outside": []}), "casa"), Some(false));
-        assert_eq!(
-            record_is_shared(&json!({"members": local, "outside": [{"server": "lab", "address": "ana::dela"}]}), "casa"),
-            Some(true)
-        );
-        let remote = json!([{"server": "casa", "name": "s0"}, {"server": "lab", "name": "s1"}]);
-        assert_eq!(record_is_shared(&json!({"members": remote, "outside": []}), "casa"), Some(true));
-        assert_eq!(record_is_shared(&json!({"members": local}), "casa"), None);
     }
 
     #[test]

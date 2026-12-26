@@ -1,7 +1,7 @@
 // A ponte converte lacunas do Claude; plugins nativos continuam com o instalador do harness.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentContext } from "./lib/agent-context";
-import type { FrontmatterParser, ParsedFrontmatter } from "./lib/frontmatter";
+import type { ParsedFrontmatter } from "./lib/frontmatter";
 import { getAgentContext } from "./lib/agent-context";
 import { loadFrontmatterParser } from "./lib/frontmatter";
 import * as fs from "node:fs";
@@ -60,13 +60,7 @@ function convertModel(raw: unknown, modelMap: Record<string, string>): string | 
 	return model;
 }
 
-export function convertAgent(content: string, config: Config, harness: AgentContext["harness"], parse: FrontmatterParser): { name: string; content: string; droppedTools: string[] } | null {
-	let parsed: ParsedFrontmatter;
-	try { parsed = parse(content); } catch { return null; }
-	return convertParsedAgent(parsed, config, harness);
-}
-
-function convertParsedAgent(parsed: ParsedFrontmatter, config: Config, harness: AgentContext["harness"]) {
+export function convertParsedAgent(parsed: ParsedFrontmatter, config: Config, harness: AgentContext["harness"]) {
 	const fm = parsed.frontmatter;
 	const name = typeof fm.name === "string" ? fm.name.trim() : "";
 	const description = typeof fm.description === "string" ? fm.description : "";
@@ -99,13 +93,7 @@ function convertParsedAgent(parsed: ParsedFrontmatter, config: Config, harness: 
 	return { name, content: lines.join("\n"), droppedTools: dropped };
 }
 
-export function convertCommand(content: string, fileName: string, config: Config, parse: FrontmatterParser): { name: string; content: string } | null {
-	let parsed: ParsedFrontmatter;
-	try { parsed = parse(content); } catch { return null; }
-	return convertParsedCommand(parsed, fileName, config);
-}
-
-function convertParsedCommand(parsed: ParsedFrontmatter, fileName: string, config: Config) {
+export function convertParsedCommand(parsed: ParsedFrontmatter, fileName: string, config: Config) {
 	const name = path.basename(fileName, ".md");
 	if (config.commands?.exclude?.includes(name)) return null;
 	const body = parsed.body.trim();

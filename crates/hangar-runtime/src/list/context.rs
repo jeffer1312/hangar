@@ -47,12 +47,7 @@ pub struct ReadingInputs<'a> {
 
 /// Contexto e modelo em uso da sessão, numa leitura só do transcript.
 pub fn claude_reading(inputs: &ReadingInputs) -> Reading {
-    claude_reading_from(inputs, &scan_tail(inputs.jsonl))
-}
-
-/// Como `claude_reading`, a partir do rabo já varrido (`scan_tail` ou `ContextCache::scan`).
-pub fn claude_reading_from(inputs: &ReadingInputs, scan: &Scan) -> Reading {
-    reading_with(inputs, scan, None)
+    reading_with(inputs, &scan_tail(inputs.jsonl), None)
 }
 
 fn reading_with(inputs: &ReadingInputs, scan: &Scan, learned: Option<u64>) -> Reading {
@@ -272,7 +267,7 @@ pub fn source_version(jsonl: &str) -> SourceVersion {
 /// Em duas pontas para o chamador ler os transcripts vencidos em paralelo, fora do lock, como o
 /// `gather` do Python. Só entra sessão Claude com transcript (o chamador filtra o vazio).
 impl ContextCache {
-    /// Como `claude_reading_from`, aprendendo e aplicando a janela informada por modelo respondido.
+    /// Como `claude_reading`, a partir do rabo já varrido, aprendendo e aplicando a janela informada por modelo respondido.
     /// `declared_reported`: o `declared` veio do Claude (sidecar da sessão sem terminal), não do limite que o
     /// usuário pôs no ambiente.
     pub fn reading(&mut self, inputs: &ReadingInputs, scan: &Scan, declared_reported: bool) -> Reading {
@@ -366,11 +361,7 @@ impl ContextCache {
         }
     }
 
-    pub fn store(&mut self, name: &str, jsonl: &str, now: f64, reading: Reading, files: SourceVersion) -> Reading {
-        self.store_with(name, jsonl, now, reading, files, None)
-    }
-
-    /// `store` guardando também a varredura do rabo, para `scan` reaproveitar.
+    /// Guarda também a varredura do rabo, para `scan` reaproveitar.
     pub fn store_with(&mut self, name: &str, jsonl: &str, now: f64, reading: Reading, files: SourceVersion, scan: Option<Scan>) -> Reading {
         let (ctx, mut model) = reading;
         // Sem resposta lida, o valor anterior só vale para o MESMO transcript; o modelo também,
@@ -551,7 +542,7 @@ mod tests {
         std::fs::write(tmp.path().join("settings.json"), "{}").unwrap();
         let path = jsonl.to_str().unwrap();
         let mut cache = ContextCache::default();
-        cache.store("s", path, 0.0, (Some(ContextUse::default()), None), source_version(path).with_settings(tmp.path()));
+        cache.store_with("s", path, 0.0, (Some(ContextUse::default()), None), source_version(path).with_settings(tmp.path()), None);
         assert!(!cache.stale("s", path, 1.0));
         std::fs::write(tmp.path().join("settings.json"), r#"{"autoCompactWindow":600000}"#).unwrap();
         assert!(cache.stale("s", path, 1.0));

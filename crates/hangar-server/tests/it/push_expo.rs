@@ -2,8 +2,6 @@
 use axum::{Router, body::Bytes, extract::State, routing::post};
 use hangar_server::{
     accounts::{AccountService, environment::AccountEnvironment},
-    auth::TrustedHosts,
-    config::Config,
     routes::AppState,
 };
 use serde_json::{Value, json};
@@ -83,13 +81,7 @@ impl Fixture {
         )
         .await;
         let home = tempfile::tempdir().unwrap();
-        let mut state = AppState::new(Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture-internal", "fixture-owner");
         state.accounts = AccountService::new(AccountEnvironment::from_map(
             [
                 ("HOME".into(), home.path().to_string_lossy().into_owned()),

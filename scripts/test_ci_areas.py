@@ -26,9 +26,9 @@ class WorkflowAreas(unittest.TestCase):
         self.assertEqual(areas("crates/hangar-server/src/lib.rs").get("gate_changed"), "false")
 
     def test_ci_skips_desktop_only_and_keeps_shared_inputs(self):
-        for paths, omp, core, statusline in (
+        for paths, omp, frontend, statusline in (
             (("desktop-native/src/main.rs",), "false", "false", "false"),
-            (("packages/core/src/api.ts",), "false", "true", "false"),
+            (("frontend/src/app.css",), "false", "true", "false"),
             (("scripts/omp/claude-bridge.ts",), "true", "false", "false"),
             (("scripts/tests/claude-bridge-driver.ts",), "true", "false", "false"),
             (("plugins/hangar/hooks/contextRefs.ts",), "true", "true", "false"),
@@ -40,10 +40,10 @@ class WorkflowAreas(unittest.TestCase):
             with self.subTest(paths=paths):
                 selected = areas(*paths, flags=("--ci",))
                 self.assertEqual(selected.get("omp"), omp)
-                self.assertEqual(selected.get("core"), core)
+                self.assertEqual(selected.get("frontend"), frontend)
                 self.assertEqual(selected.get("statusline"), statusline)
         selected = areas(flags=("--ci", "--all"))
-        self.assertTrue(all(selected.get(name) == "true" for name in ("omp", "core", "statusline")))
+        self.assertTrue(all(selected.get(name) == "true" for name in ("omp", "frontend", "statusline")))
 
     def test_orq_skill_scripts_trigger_hangar_server(self):
         selected = areas("skills/orquestrar/scripts/orq")
@@ -120,9 +120,10 @@ class WorkflowAreas(unittest.TestCase):
                 self.assertEqual(output.split(), expected.split())
 
     def test_search_fixtures_run_the_crate_that_also_reads_them(self):
-        selected = areas("crates/hangar-server/tests/fixtures/search/index_lifecycle.json").get("rust_packages", "").split()
-        self.assertIn("hangar-search", selected)
-        self.assertIn("hangar-server", selected)
+        for path in ("fixtures/search/index_lifecycle.json", "it/common/search_home.rs"):
+            selected = areas(f"crates/hangar-server/tests/{path}").get("rust_packages", "").split()
+            self.assertIn("hangar-search", selected)
+            self.assertIn("hangar-server", selected)
 
     def test_usage_limit_fixtures_run_the_crate_that_also_reads_them(self):
         selected = areas("crates/hangar-server/tests/it/fixtures/usage_limit/claude_old_cli.jsonl").get("rust_packages", "").split()

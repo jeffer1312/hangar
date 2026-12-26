@@ -57,7 +57,6 @@ export function foldTasks(
   resultadoDe: (toolUseId: string) => ChatEvent | undefined | null,
 ): Task[] {
   const porId = new Map<string, Task>();
-  const semId: Task[] = [];
   let ordem: Task[] = [];
 
   for (const ev of events) {
@@ -76,7 +75,6 @@ export function foldTasks(
       };
       ordem.push(t);
       if (t.id) porId.set(t.id, t);
-      else semId.push(t);
       continue;
     }
 
@@ -109,7 +107,6 @@ export function foldTasks(
       }
       if (!Array.isArray(todos)) continue;
       porId.clear();
-      semId.length = 0;
       const next: Task[] = [];
       const seenSubjects = new Map<string, number>();
       for (const raw of todos) {
@@ -132,7 +129,6 @@ export function foldTasks(
     }
   }
 
-  void semId;   // mantidos em `ordem`; a lista separada existe só pra deixar a intenção explícita
   return ordem;
 }
 

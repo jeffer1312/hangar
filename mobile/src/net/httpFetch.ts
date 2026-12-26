@@ -54,7 +54,6 @@ function resolveExpoFetch(platform: string): typeof fetch | null {
   if (platform !== 'android' && platform !== 'ios') return null;
   try {
     // Carregamento sob demanda para manter os testes Node/Vitest sem o módulo nativo do Expo.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mod = require('expo/fetch') as { fetch?: typeof fetch };
     return typeof mod.fetch === 'function' ? mod.fetch : null;
   } catch {

@@ -1,18 +1,21 @@
 {
   "name": "hangar",
   "private": true,
-  "_comentario_workspaces": "O app nativo ESTÁ aqui, e quem paga por isso é o package-lock (dobra de tamanho), não a instalação: quem desenvolve e o CI rodam `npm ci --workspace=@hangar/core`, que NÃO baixa o toolchain do React Native. Ele precisa estar listado porque o EAS Build detecta monorepo pelos workspaces da raiz — sem isso ele envia só a pasta mobile/, e o `@hangar/core`, que é `file:../packages/core`, chega como link quebrado: o `npm install` de lá sai 0 e o erro só aparece depois, no bundle. Um `npm ci` na raiz SEM o --workspace funciona, só baixa o React Native à toa. O `frontend` é um workspace vazio: o motivo está no package.json dele.",
+  "_comentario_workspaces": "O app nativo ESTÁ aqui, e quem paga por isso é o package-lock (dobra de tamanho), não a instalação: quem instala o Hangar, o CI e o deploy rodam `npm ci --workspace=@hangar/core --workspace=frontend`, que NÃO baixa o toolchain do React Native (medido: 170 pacotes contra 167 quando o app estava fora). Ele precisa estar listado porque o EAS Build detecta monorepo pelos workspaces da raiz — sem isso ele envia só a pasta mobile/, e o `@hangar/core`, que é `file:../packages/core`, chega como link quebrado: o `npm install` de lá sai 0 e o erro só aparece depois, no bundle. Um `npm ci` na raiz SEM os dois --workspace funciona, só baixa o React Native à toa.",
   "workspaces": [
     "packages/*",
     "frontend",
     "mobile"
   ],
-  "_comentario_trava": "O check e o test de cada workspace rodam sob um flock no mesmo /tmp/hangar-verificacao.lock, e os vitest.config.ts limitam o pool a 2 forks. Motivo: várias sessões de agente trabalham no mesmo repo ao mesmo tempo; sem isso cada npm test abre um fork por núcleo e dois runs simultâneos enchem a RAM da máquina e a jogam em swap. A trava fica nos workspaces e NÃO nos scripts da raiz de propósito: a raiz encadeia os dois, e um flock aninhado no mesmo arquivo travaria pra sempre. Depende do flock (util-linux), então esses scripts não rodam no Windows — o job de Windows do CI roda só node --test.",
-  "_comentario_scripts": "check e test cobrem o core e o app do celular. O app entra por scripts/verificar-app.mjs, que confere se as dependências dele estão instaladas e FALHA se não estiverem, em vez de pular calado — o `npm ci` do CI e dos instaladores é seletivo e não as instala.",
+  "_comentario_trava": "O check e o test de cada workspace rodam sob um flock no mesmo /tmp/hangar-verificacao.lock, e os vitest.config.ts limitam o pool a 2 forks. Motivo: várias sessões de agente trabalham no mesmo repo ao mesmo tempo; sem isso cada npm test abre um fork por núcleo e dois runs simultâneos enchem a RAM da máquina e a jogam em swap. A trava fica nos workspaces e NÃO nos scripts da raiz de propósito: a raiz encadeia os três, e um flock aninhado no mesmo arquivo travaria pra sempre. Depende do flock (util-linux), então esses scripts não rodam no Windows — o job de Windows do CI roda só node --test.",
+  "_comentario_scripts": "check e test cobrem as TRÊS interfaces (core, front web, app nativo). O app entra por scripts/verificar-app.mjs, que confere se as dependências dele estão instaladas e FALHA se não estiverem, em vez de pular calado — o `npm ci` do CI e dos instaladores é seletivo e não as instala.",
   "scripts": {
-    "test": "npm run test -w @hangar/core && npm run test:app",
-    "check": "npm run check -w @hangar/core && npm run check:app",
+    "test": "npm run test -w @hangar/core && npm run test -w frontend && npm run test:app",
+    "check": "npm run check -w @hangar/core && npm run check -w frontend && npm run check:app",
     "test:app": "node scripts/verificar-app.mjs test",
     "check:app": "node scripts/verificar-app.mjs typecheck"
+  },
+  "devDependencies": {
+    "happy-dom": "^20.11.1"
   }
 }

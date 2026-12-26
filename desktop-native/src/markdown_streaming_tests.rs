@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use gpui::{AppContext as _, HighlightStyle, TestAppContext};
+use gpui::{AppContext as _, Entity, HighlightStyle, TestAppContext};
 use gpui_kit::base::text::{
     CodeBlockHighlighterFn, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
     TextViewState, code_highlight_cache_stats, markdown_ast,
@@ -56,6 +56,56 @@ fn split_utf8_chunks(text: &str, approx_bytes: usize) -> Vec<&str> {
     chunks
 }
 
+/// O texto inteiro depois de cada pedaço.
+fn accumulated(chunks: &[&str]) -> Vec<String> {
+    (1..=chunks.len()).map(|len| chunks[..len].concat()).collect()
+}
+
+/// O mesmo com a saída do `mend::close_hanging`, como no streaming de verdade.
+fn accumulated_with_close_hanging(chunks: &[&str]) -> Vec<String> {
+    accumulated(chunks).iter().map(|raw| crate::mend::close_hanging(raw).into_owned()).collect()
+}
+
+fn markdown_state(text: &str, extensions: fn() -> MarkdownExtensions, cx: &mut TestAppContext) -> Entity<TextViewState> {
+    let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown_with_extensions(text, extensions(), cx)));
+    cx.run_until_parked();
+    state
+}
+
+#[track_caller]
+fn assert_matches_full_parse(
+    case: &str,
+    streamed: &Entity<TextViewState>,
+    document: &str,
+    extensions: fn() -> MarkdownExtensions,
+    cx: &mut TestAppContext,
+) {
+    let full = markdown_state(document, extensions, cx);
+    let [streamed, full] = [streamed, &full].map(|state| {
+        state.read_with(cx, |state, _| (state.rendered_text().as_str().to_owned(), state.parsed_blocks_snapshot()))
+    });
+    assert_eq!(streamed.0, full.0, "caso {case}: texto renderizado divergiu");
+    assert_eq!(streamed.1, full.1, "caso {case}: blocos divergiram");
+}
+
+/// Passa os textos um a um pelo streaming e compara o fim com o parse inteiro de `document`.
+#[track_caller]
+fn stream_and_match_full_parse(
+    case: &str,
+    texts: &[String],
+    document: &str,
+    extensions: fn() -> MarkdownExtensions,
+    cx: &mut TestAppContext,
+) -> Entity<TextViewState> {
+    let streamed = markdown_state(&texts[0], extensions, cx);
+    for text in &texts[1..] {
+        streamed.update(cx, |state, cx| state.set_streaming_text(text, cx));
+        cx.run_until_parked();
+    }
+    assert_matches_full_parse(case, &streamed, document, extensions, cx);
+    streamed
+}
+
 fn build_large_streaming_markdown(sections: usize) -> String {
     let mut doc = String::with_capacity(sections * 1400);
     doc.push_str("# Relatório Técnico de Otimização\n\n");
@@ -103,41 +153,23 @@ fn streaming_chunks_match_full_parse_on_complex_document(cx: &mut TestAppContext
         "Parágrafo final com [link](https://example.org/final).\n",
     );
 
-    let make_extensions = || MarkdownExtensions::default().plugin(TestMermaidPlugin);
-    let chunks = split_utf8_chunks(document, 37);
-    let mut accumulated = String::from(chunks[0]);
+    let streamed = stream_and_match_full_parse(
+        "documento complexo",
+        &accumulated(&split_utf8_chunks(document, 37)),
+        document,
+        || MarkdownExtensions::default().plugin(TestMermaidPlugin),
+        cx,
+    );
 
-    let streamed = cx.update(|cx| {
-        cx.new(|cx| TextViewState::markdown_with_extensions(&accumulated, make_extensions(), cx))
-    });
-    cx.run_until_parked();
-
-    for chunk in &chunks[1..] {
-        accumulated.push_str(chunk);
-        streamed.update(cx, |state, cx| state.set_streaming_text(&accumulated, cx));
-        cx.run_until_parked();
-    }
-
-    let full = cx.update(|cx| {
-        cx.new(|cx| TextViewState::markdown_with_extensions(document, make_extensions(), cx))
-    });
-    cx.run_until_parked();
-
-    streamed.read_with(cx, |streamed, _| {
-        full.read_with(cx, |full, _| {
-            assert_eq!(streamed.rendered_text().as_str(), full.rendered_text().as_str());
-            assert_eq!(streamed.parsed_blocks_snapshot(), full.parsed_blocks_snapshot());
-            let stats = streamed.streaming_parse_stats();
-            assert!(
-                stats.incremental_parses > 0,
-                "esperava parses incrementais durante o streaming: {stats:?}"
-            );
-            assert!(
-                stats.reused_blocks > 0,
-                "esperava blocos estáveis reaproveitados: {stats:?}"
-            );
-        });
-    });
+    let stats = streamed.read_with(cx, |state, _| state.streaming_parse_stats());
+    assert!(
+        stats.incremental_parses > 0,
+        "esperava parses incrementais durante o streaming: {stats:?}"
+    );
+    assert!(
+        stats.reused_blocks > 0,
+        "esperava blocos estáveis reaproveitados: {stats:?}"
+    );
 }
 
 #[gpui::test]
@@ -154,49 +186,24 @@ fn streaming_with_close_hanging_reuses_settled_blocks(cx: &mut TestAppContext) {
 
     // Simula a saída do `mend::close_hanging` durante streaming: o final da string muda a cada
     // passo enquanto `**`, `` ` `` e `[link](...` ainda estão abertos, quebrando `strip_prefix`.
-    let chunks = split_utf8_chunks(full_raw, 11);
-    let mut raw = String::from(chunks[0]);
-    let initial = crate::mend::close_hanging(&raw).into_owned();
-
-    let streamed = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&initial, cx)));
-    cx.run_until_parked();
-
-    let mut non_prefix_steps = 0usize;
-    let mut prev_mended = initial;
-    for chunk in &chunks[1..] {
-        raw.push_str(chunk);
-        let mended = crate::mend::close_hanging(&raw).into_owned();
-        if !mended.starts_with(&prev_mended) {
-            non_prefix_steps += 1;
-        }
-        streamed.update(cx, |state, cx| state.set_streaming_text(&mended, cx));
-        cx.run_until_parked();
-        prev_mended = mended;
-    }
-
+    let texts = accumulated_with_close_hanging(&split_utf8_chunks(full_raw, 11));
+    let non_prefix_steps = texts.windows(2).filter(|pair| !pair[1].starts_with(pair[0].as_str())).count();
     assert!(
         non_prefix_steps > 0,
         "o cenário precisa exercer passos em que close_hanging reescreve a cauda"
     );
 
-    let full = cx.update(|cx| cx.new(|cx| TextViewState::markdown(full_raw, cx)));
-    cx.run_until_parked();
+    let streamed = stream_and_match_full_parse("close_hanging", &texts, full_raw, MarkdownExtensions::default, cx);
 
-    streamed.read_with(cx, |streamed, _| {
-        full.read_with(cx, |full, _| {
-            assert_eq!(streamed.rendered_text().as_str(), full.rendered_text().as_str());
-            assert_eq!(streamed.parsed_blocks_snapshot(), full.parsed_blocks_snapshot());
-            let stats = streamed.streaming_parse_stats();
-            assert!(
-                stats.incremental_parses >= non_prefix_steps,
-                "passos com close_hanging devem reutilizar o prefixo estável em vez de cair em full parse: {stats:?}"
-            );
-            assert!(
-                stats.reused_blocks > 0,
-                "blocos anteriores fechados devem ser reaproveitados: {stats:?}"
-            );
-        });
-    });
+    let stats = streamed.read_with(cx, |state, _| state.streaming_parse_stats());
+    assert!(
+        stats.incremental_parses >= non_prefix_steps,
+        "passos com close_hanging devem reutilizar o prefixo estável em vez de cair em full parse: {stats:?}"
+    );
+    assert!(
+        stats.reused_blocks > 0,
+        "blocos anteriores fechados devem ser reaproveitados: {stats:?}"
+    );
 }
 
 #[gpui::test]
@@ -224,35 +231,13 @@ fn reference_definitions_and_footnotes_fall_back_safely_to_full_parse(cx: &mut T
         "[^1]: Detalhe após comentário e cifrões.\n",
     );
 
-    for document in [with_refs, with_footnote, with_footnote_after_dollars_and_html] {
-        let chunks = split_utf8_chunks(document, 29);
-        let mut acc = String::from(chunks[0]);
-        let streamed = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&acc, cx)));
-        cx.run_until_parked();
-
-        for chunk in &chunks[1..] {
-            acc.push_str(chunk);
-            streamed.update(cx, |state, cx| state.set_streaming_text(&acc, cx));
-            cx.run_until_parked();
-        }
-
-        let full = cx.update(|cx| cx.new(|cx| TextViewState::markdown(document, cx)));
-        cx.run_until_parked();
-
-        streamed.read_with(cx, |streamed, _| {
-            full.read_with(cx, |full, _| {
-                assert_eq!(
-                    streamed.rendered_text().as_str(),
-                    full.rendered_text().as_str(),
-                    "texto renderizado divergiu em documento com referência/footnote"
-                );
-                assert_eq!(
-                    streamed.parsed_blocks_snapshot(),
-                    full.parsed_blocks_snapshot(),
-                    "estrutura de blocos divergiu em documento com referência/footnote"
-                );
-            });
-        });
+    for (case, document) in [
+        ("referências", with_refs),
+        ("nota de rodapé", with_footnote),
+        ("nota após cifrões e HTML", with_footnote_after_dollars_and_html),
+    ] {
+        let texts = accumulated(&split_utf8_chunks(document, 29));
+        stream_and_match_full_parse(case, &texts, document, MarkdownExtensions::default, cx);
     }
 }
 
@@ -313,33 +298,7 @@ fn ambiguous_boundaries_match_full_parse(cx: &mut TestAppContext) {
     ];
 
     for (name, chunks) in cases {
-        let mut acc = String::from(chunks[0]);
-        let streamed = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&acc, cx)));
-        cx.run_until_parked();
-
-        for chunk in &chunks[1..] {
-            acc.push_str(chunk);
-            streamed.update(cx, |state, cx| state.set_streaming_text(&acc, cx));
-            cx.run_until_parked();
-        }
-
-        let full = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&acc, cx)));
-        cx.run_until_parked();
-
-        streamed.read_with(cx, |streamed, _| {
-            full.read_with(cx, |full, _| {
-                assert_eq!(
-                    streamed.rendered_text().as_str(),
-                    full.rendered_text().as_str(),
-                    "caso {name}: texto renderizado divergiu"
-                );
-                assert_eq!(
-                    streamed.parsed_blocks_snapshot(),
-                    full.parsed_blocks_snapshot(),
-                    "caso {name}: blocos divergiram"
-                );
-            });
-        });
+        stream_and_match_full_parse(name, &accumulated(&chunks), &chunks.concat(), MarkdownExtensions::default, cx);
     }
 }
 
@@ -351,33 +310,13 @@ fn frontmatter_enabled_preserves_mid_document_horizontal_rules(cx: &mut TestAppC
         "Introdução.\n\n---",
         "\n\nParágrafo intermediário.\n\n---\n\nFim.",
     ];
-    let mut acc = String::from(chunks[0]);
-    let streamed = cx.update(|cx| {
-        cx.new(|cx| {
-            TextViewState::markdown_with_extensions(&acc, MarkdownExtensions::default().frontmatter(), cx)
-        })
-    });
-    cx.run_until_parked();
-
-    for chunk in &chunks[1..] {
-        acc.push_str(chunk);
-        streamed.update(cx, |state, cx| state.set_streaming_text(&acc, cx));
-        cx.run_until_parked();
-    }
-
-    let full = cx.update(|cx| {
-        cx.new(|cx| {
-            TextViewState::markdown_with_extensions(&acc, MarkdownExtensions::default().frontmatter(), cx)
-        })
-    });
-    cx.run_until_parked();
-
-    streamed.read_with(cx, |streamed, _| {
-        full.read_with(cx, |full, _| {
-            assert_eq!(streamed.rendered_text().as_str(), full.rendered_text().as_str());
-            assert_eq!(streamed.parsed_blocks_snapshot(), full.parsed_blocks_snapshot());
-        });
-    });
+    stream_and_match_full_parse(
+        "frontmatter",
+        &accumulated(&chunks),
+        &chunks.concat(),
+        || MarkdownExtensions::default().frontmatter(),
+        cx,
+    );
 }
 
 #[gpui::test]
@@ -390,29 +329,19 @@ fn code_with_bracket_colon_keeps_incremental_parsing_active(cx: &mut TestAppCont
         "Segundo parágrafo crescendo",
         " com mais detalhes.",
     ];
-    let mut acc = String::from(chunks[0]);
-    let streamed = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&acc, cx)));
-    cx.run_until_parked();
+    let streamed = stream_and_match_full_parse(
+        "código com `]:`",
+        &accumulated(&chunks),
+        &chunks.concat(),
+        MarkdownExtensions::default,
+        cx,
+    );
 
-    for chunk in &chunks[1..] {
-        acc.push_str(chunk);
-        streamed.update(cx, |state, cx| state.set_streaming_text(&acc, cx));
-        cx.run_until_parked();
-    }
-
-    let full = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&acc, cx)));
-    cx.run_until_parked();
-
-    streamed.read_with(cx, |streamed, _| {
-        full.read_with(cx, |full, _| {
-            assert_eq!(streamed.parsed_blocks_snapshot(), full.parsed_blocks_snapshot());
-            let stats = streamed.streaming_parse_stats();
-            assert!(
-                stats.incremental_parses >= 2 && stats.reused_blocks > 0,
-                "código/prosa com `]:` não deve desabilitar o parse incremental: {stats:?}"
-            );
-        });
-    });
+    let stats = streamed.read_with(cx, |state, _| state.streaming_parse_stats());
+    assert!(
+        stats.incremental_parses >= 2 && stats.reused_blocks > 0,
+        "código/prosa com `]:` não deve desabilitar o parse incremental: {stats:?}"
+    );
 }
 
 #[gpui::test]
@@ -443,8 +372,7 @@ fn code_highlight_cache_reuses_settled_blocks_and_respects_lru_limit(cx: &mut Te
         "Explicação inicial",
     );
     let mut text = base.to_string();
-    let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&text, cx)));
-    cx.run_until_parked();
+    let state = markdown_state(&text, MarkdownExtensions::default, cx);
 
     let counted = state.read_with(cx, |state, _| state.highlight_code_blocks(&highlighter));
     assert_eq!(counted, 4);
@@ -478,8 +406,7 @@ fn code_highlight_cache_reuses_settled_blocks_and_respects_lru_limit(cx: &mut Te
     // Uma nova TextViewState (como na troca de extensões ao finalizar a resposta) deve reaproveitar
     // os 3 blocos com linguagem no cache LRU global; o bloco sem linguagem e sem estilo fica fora do LRU.
     let hits_before = code_highlight_cache_stats().hits;
-    let reopened = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&text, cx)));
-    cx.run_until_parked();
+    let reopened = markdown_state(&text, MarkdownExtensions::default, cx);
     assert_eq!(
         reopened.read_with(cx, |state, _| state.highlight_code_blocks(&highlighter)),
         4
@@ -497,8 +424,7 @@ fn code_highlight_cache_reuses_settled_blocks_and_respects_lru_limit(cx: &mut Te
     for idx in 0..160 {
         many_blocks.push_str(&format!("```rust\nfn unique_block_{idx}() -> usize {{ {idx} }}\n```\n\n"));
     }
-    let many = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&many_blocks, cx)));
-    cx.run_until_parked();
+    let many = markdown_state(&many_blocks, MarkdownExtensions::default, cx);
     assert_eq!(
         many.read_with(cx, |state, _| state.highlight_code_blocks(&highlighter)),
         160
@@ -529,50 +455,30 @@ fn streaming_large_response_reuses_settled_blocks(cx: &mut TestAppContext) {
         "documento extenso deve ter ao menos 25 KB, obteve {} bytes",
         document.len()
     );
-    let chunks = split_utf8_chunks(&document, 200);
+    let texts = accumulated_with_close_hanging(&split_utf8_chunks(&document, 200));
 
-    let mut snapshots = Vec::with_capacity(chunks.len());
-    let mut raw = String::with_capacity(document.len());
-    for chunk in &chunks {
-        raw.push_str(chunk);
-        snapshots.push(crate::mend::close_hanging(&raw).into_owned());
-    }
-
-    let streamed = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&snapshots[0], cx)));
-    cx.run_until_parked();
-    for snapshot in &snapshots[1..] {
-        streamed.update(cx, |state, cx| state.set_streaming_text(snapshot, cx));
-        cx.run_until_parked();
-    }
-
-    let full = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&document, cx)));
-    cx.run_until_parked();
+    let streamed = stream_and_match_full_parse("resposta extensa", &texts, &document, MarkdownExtensions::default, cx);
 
     streamed.read_with(cx, |streamed, _| {
-        full.read_with(cx, |full, _| {
-            assert_eq!(streamed.rendered_text().as_str(), full.rendered_text().as_str());
-            assert_eq!(streamed.parsed_blocks_snapshot(), full.parsed_blocks_snapshot());
-
-            let stats = streamed.streaming_parse_stats();
-            eprintln!(
-                "[streaming markdown] bytes={} chunks={} blocks={} stats={stats:?}",
-                document.len(),
-                snapshots.len(),
-                full.parsed_blocks_snapshot().len(),
-            );
-            assert!(
-                stats.incremental_parses > snapshots.len() / 2,
-                "maioria dos passos deve usar parse incremental: {stats:?}"
-            );
-            assert!(
-                stats.reused_blocks > stats.reparsed_blocks * 5,
-                "reuso de blocos assentados deve dominar amplamente os blocos re-parseados: {stats:?}"
-            );
-            assert!(
-                stats.full_parses <= 4,
-                "documento sem referências não deve cair em full parses repetidos: {stats:?}"
-            );
-        });
+        let stats = streamed.streaming_parse_stats();
+        eprintln!(
+            "[streaming markdown] bytes={} chunks={} blocks={} stats={stats:?}",
+            document.len(),
+            texts.len(),
+            streamed.parsed_blocks_snapshot().len(),
+        );
+        assert!(
+            stats.incremental_parses > texts.len() / 2,
+            "maioria dos passos deve usar parse incremental: {stats:?}"
+        );
+        assert!(
+            stats.reused_blocks > stats.reparsed_blocks * 5,
+            "reuso de blocos assentados deve dominar amplamente os blocos re-parseados: {stats:?}"
+        );
+        assert!(
+            stats.full_parses <= 4,
+            "documento sem referências não deve cair em full parses repetidos: {stats:?}"
+        );
     });
 }
 
@@ -646,15 +552,13 @@ fn code_highlight_cache_distinguishes_fence_meta_and_hits_styled_plain_blocks(
         "```rust plain\nlet v = 1;\n```\n\n",
         "```\nbloco sem linguagem destacado\n```\n",
     );
-    let first = cx.update(|cx| cx.new(|cx| TextViewState::markdown(doc, cx)));
-    cx.run_until_parked();
+    let first = markdown_state(doc, MarkdownExtensions::default, cx);
     assert_eq!(first.read_with(cx, |s, _| s.highlight_code_blocks(&highlighter)), 3);
     assert_eq!(calls.load(Ordering::Relaxed), 3);
 
     // Segunda view com os mesmos três blocos: os dois `rust` (com metas distintos) e o bloco sem
     // linguagem (que retornou estilo não vazio) devem gerar hit no cache LRU global.
-    let second = cx.update(|cx| cx.new(|cx| TextViewState::markdown(doc, cx)));
-    cx.run_until_parked();
+    let second = markdown_state(doc, MarkdownExtensions::default, cx);
     assert_eq!(second.read_with(cx, |s, _| s.highlight_code_blocks(&highlighter)), 3);
     assert_eq!(
         calls.load(Ordering::Relaxed),
@@ -671,30 +575,15 @@ fn list_with_nested_fence_and_many_paragraphs_matches_full_parse(cx: &mut TestAp
     for idx in 0..80 {
         doc.push_str(&format!("Parágrafo {idx}\n\n"));
     }
-    let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&doc, cx)));
-    cx.run_until_parked();
-
-    doc.push_str("Parágrafo final");
-    state.update(cx, |state, cx| state.set_streaming_text(&doc, cx));
-    cx.run_until_parked();
-
-    let full = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&doc, cx)));
-    cx.run_until_parked();
-
-    state.read_with(cx, |streamed, _| {
-        full.read_with(cx, |full, _| {
-            assert_eq!(streamed.rendered_text().as_str(), full.rendered_text().as_str());
-            assert_eq!(streamed.parsed_blocks_snapshot(), full.parsed_blocks_snapshot());
-        });
-    });
+    let texts = [doc.clone(), doc + "Parágrafo final"];
+    stream_and_match_full_parse("lista com cerca aninhada", &texts, &texts[1], MarkdownExtensions::default, cx);
 }
 
 #[gpui::test]
 fn late_reference_definition_remaps_rendered_text_and_highlights(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
 
-    let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("[x]\n\nFim", cx)));
-    cx.run_until_parked();
+    let state = markdown_state("[x]\n\nFim", MarkdownExtensions::default, cx);
     state
         .update(cx, |state, cx| {
             state.set_range_highlights(
@@ -712,13 +601,5 @@ fn late_reference_definition_remaps_rendered_text_and_highlights(cx: &mut TestAp
     state.update(cx, |state, cx| state.push_str("\n\n[x]: /dest", cx));
     cx.run_until_parked();
 
-    let full = cx.update(|cx| cx.new(|cx| TextViewState::markdown("[x]\n\nFim\n\n[x]: /dest", cx)));
-    cx.run_until_parked();
-
-    state.read_with(cx, |streamed, _| {
-        full.read_with(cx, |full, _| {
-            assert_eq!(streamed.rendered_text().as_str(), full.rendered_text().as_str());
-            assert_eq!(streamed.parsed_blocks_snapshot(), full.parsed_blocks_snapshot());
-        });
-    });
+    assert_matches_full_parse("definição tardia", &state, "[x]\n\nFim\n\n[x]: /dest", MarkdownExtensions::default, cx);
 }

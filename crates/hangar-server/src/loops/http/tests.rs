@@ -33,7 +33,7 @@ impl Backend for Fake {
     }
     fn drain<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, ()> { Box::pin(async {}) }
     fn notify(&self, name: &str, status: &str, reason: &str) {
-        self.pushed.lock().unwrap().push(json!([name, tick::body(status, Some(reason))]));
+        self.pushed.lock().unwrap().push(json!([name, crate::push::send::Notice::Loop { status: status.into(), reason: reason.into() }.body("pt")]));
     }
     fn refine<'a>(&'a self, _goal: &'a str, _check: Option<&'a str>) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async { Err("não chamado".into()) })
@@ -100,7 +100,7 @@ async fn routes_match_the_python() {
         let (name, op) = op(&Method::from_bytes(c["method"].as_str().unwrap().as_bytes()).unwrap(), path).unwrap();
         if let Some(initial) = c["initial"].as_object() { fake.store.set(&name, initial).unwrap(); }
         let body = if c["body"].is_null() { Vec::new() } else { serde_json::to_vec(&c["body"]).unwrap() };
-        let (status, resp) = handle(&fake, &name, op, &body).await;
+        let (status, resp) = handle_request(&fake, &name, op, &body, None).await;
         let label = c["label"].as_str().unwrap();
         assert_eq!(status.as_u16() as u64, c["status"].as_u64().unwrap(), "{label}: {resp}");
         // Esta captura histórica só conserva o status; os erros integrais têm corpus próprio.
@@ -158,7 +158,7 @@ async fn guest_loop_invalid_config_refuses_create_and_refine_without_effects() {
         let home = tempfile::tempdir().unwrap();
         let fake = Fake {store:Store::new(home.path()),rows:vec![row(json!({"name":"s","provider":"claude"}))],automations:true,
             config:Some(crate::loops::tests::invalid_config_state(home.path())),branch:None,queued:Mutex::default(),pushed:Mutex::default()};
-        let (status, body) = handle(&fake,"s",op,br#"{"goal":"g"}"#).await;
+        let (status, body) = handle_request(&fake,"s",op,br#"{"goal":"g"}"#,None).await;
         assert_eq!(status,StatusCode::SERVICE_UNAVAILABLE,"D52 {op:?}: {body}");
         assert_eq!(body["detail"]["code"],"loop_config_invalid");
         assert!(fake.queued.lock().unwrap().is_empty());

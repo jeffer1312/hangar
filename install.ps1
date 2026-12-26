@@ -18,7 +18,7 @@
 # Espelha o install.sh do Linux. Escrito pra Windows PowerShell 5.1 (o que vem no Windows):
 # nada de operador ternario nem API de .NET Core, senao quebra em quem nao instalou o PS 7.
 # -Update: modo do hook post-merge (.git/hooks/post-merge, instalado pelo install.sh). Re-aplica
-# o que o `git pull` NAO atualiza sozinho - deps do backend, wrapper, tarefa
+# o que o `git pull` NAO atualiza sozinho - deps do backend, build do front, wrapper, tarefa
 # agendada - e nao toca em nada que peca decisao ou elevacao: sem instalar dependencia, sem
 # token, sem firewall, sem Tailscale. Um hook que trava pedindo confirmacao no meio de um pull
 # e pior que hook nenhum.
@@ -173,9 +173,9 @@ function Pausa-Fim {
 }
 
 function Titulo($m) {
-    # Título numerado ("3/7 ...", "4d/7 ...") ganha a barra de progresso; os demais seguem sem.
-    if ($m -match '^(\d+)[a-z]?/7\s') {
-        $barra = ('#' * [int]$Matches[1]).PadRight(7, '-')
+    # Título numerado ("3/8 ...", "5d/8 ...") ganha a barra de progresso; os demais seguem sem.
+    if ($m -match '^(\d+)[a-z]?/8\s') {
+        $barra = ('#' * [int]$Matches[1]).PadRight(8, '-')
         Write-Host ("`n  [{0}] {1}" -f $barra, $m) -ForegroundColor Cyan
     } else {
         Write-Host "`n$m" -ForegroundColor Cyan
@@ -277,7 +277,7 @@ function Send-ServeLink($linha) {
 # Da pra PERGUNTAR alguma coisa nesta execucao? Medido em 21/08/2026 nesta VM: com o stdin vindo
 # de um pipe — que e o caso de `irm ... | iex` chamado por outro processo, e de qualquer execucao
 # por SSH/tarefa — `[Console]::IsInputRedirected` volta True e o `Read-Host` responde STRING VAZIA
-# na hora, sem esperar ninguem. Era assim que o passo 3/7 gerava um token aleatorio "porque o
+# na hora, sem esperar ninguem. Era assim que o passo 3/8 gerava um token aleatorio "porque o
 # usuario apertou Enter" e seguia adiante sem nunca mostrar o token: a pessoa terminava a
 # instalacao sem a credencial. Ler do console real (CONIN$) nao e caminho: o File.Open recusa o
 # dispositivo ("FileStream foi solicitado a abrir um dispositivo que nao era um arquivo") e a
@@ -467,9 +467,9 @@ function Suspender-Recuperacao([string]$nome) {
 }
 
 # Repoe o bloco no XML ATUAL da tarefa, nao o XML inteiro de antes: entre o pause e aqui o passo
-# 6/7 re-registra a tarefa com caminhos novos (.vbs, diretorio, executavel do venv), e reescrever o
+# 7/8 re-registra a tarefa com caminhos novos (.vbs, diretorio, executavel do venv), e reescrever o
 # XML velho desfaria justamente a instalacao que acabou de rodar. Tarefa que ja voltou com
-# recuperacao propria (o caso do 6/7) sai sem toque.
+# recuperacao propria (o caso do 7/8) sai sem toque.
 function Restaurar-Recuperacao([string]$nome, [string]$blocoXml) {
     if (-not $blocoXml) { return }
     $doc = [xml](Export-ScheduledTask -TaskName $nome -ErrorAction Stop)
@@ -539,13 +539,13 @@ function Ip-Lan {
     if ($ip) { return $ip } else { return '' }
 }
 
-# Login no Tailscale. Aqui em cima porque quem chama primeiro e o 1/7: instalar e logar sao a MESMA
-# decisao ("uso fora de casa"), e separa-las deixava a pessoa parada de novo no passo 5.
+# Login no Tailscale. Aqui em cima porque quem chama primeiro e o 1/8: instalar e logar sao a MESMA
+# decisao ("uso fora de casa"), e separa-las deixava a pessoa parada de novo no passo 6.
 # `tailscale up` e INTERATIVO (imprime um link, abre o navegador e bloqueia ate autenticar) - nao ha
 # como automatizar, so esperar. Por isso e pergunta, e no -Sim nao roda (desatendido nao pode ficar
 # parado esperando login). Teto de 5 min pra um login abandonado nao segurar o instalador pra sempre.
-# NAO publica nada: quem grava CP_PUBLIC_URL e o passo 4d, que roda depois deste de qualquer jeito.
-# Aqui em cima, como o Loga-Tailscale: o 1/7 ja rele o status depois do login.
+# NAO publica nada: quem grava CP_PUBLIC_URL e o passo 5d, que roda depois deste de qualquer jeito.
+# Aqui em cima, como o Loga-Tailscale: o 1/8 ja rele o status depois do login.
 # O `tailscale status --json` com prazo de 30 s (PowerShell novo e tailscaled lento passam de 5 s),
 # num processo que o prazo mata inteiro. $null = sem resposta ou sem JSON; $script:tsStatusTimedOut diz qual.
 function Read-TailscaleStatus {
@@ -556,21 +556,21 @@ function Read-TailscaleStatus {
 }
 function Loga-Tailscale {
     if ($Sim) {
-        Nota 'Falta logar: rode `tailscale up` e depois este instalador de novo (o passo 4d grava o endereco sozinho).'
+        Nota 'Falta logar: rode `tailscale up` e depois este instalador de novo (o passo 5d grava o endereco sozinho).'
         return
     }
     # `Pergunte-Mesmo` e nao `Pergunte`: o login abre navegador e espera a pessoa - assumir "sim"
     # sem perguntar deixaria o instalador parado num passo que ninguem pediu.
     if (-not (Pergunte-Mesmo '  Entrar no Tailscale agora? (abre o navegador; espero ate 5 min)')) {
-        Nota 'Depois: `tailscale up` e este instalador de novo - o passo 4d grava CP_PUBLIC_URL sozinho.'
+        Nota 'Depois: `tailscale up` e este instalador de novo - o passo 5d grava CP_PUBLIC_URL sozinho.'
         return
     }
-    # A dica vem AQUI, com o navegador ja aberto na conta certa: o passo 4d so descobre que o
+    # A dica vem AQUI, com o navegador ja aberto na conta certa: o passo 5d so descobre que o
     # HTTPS esta desligado quando o `tailscale serve` falha, e ai a pessoa volta ao site de novo.
     Write-Host '  Aproveite o navegador aberto: em https://login.tailscale.com/admin/dns'
     Write-Host '    1. em "DNS", ligue o MagicDNS (se ainda estiver desligado);'
     Write-Host '    2. em "HTTPS Certificates", clique "Enable HTTPS" e confirme.'
-    Nota 'Sem isso o passo 4d nao consegue publicar o backend pro celular (tailscale serve).'
+    Nota 'Sem isso o passo 5d nao consegue publicar o backend pro celular (tailscale serve).'
     $script:tsLoginTried = $true
     # A saida e mostrada na hora em que chega, porque o link de login e o que a pessoa precisa ver
     # ANTES de o comando terminar. Processo e nao Start-Job: no prazo o taskkill /T leva o
@@ -590,7 +590,7 @@ function Loga-Tailscale {
         Mark-Item 'tailscale-conta' 'ok' 'conta Tailscale'
     } else {
         Mark-Item 'tailscale-conta' 'pendente' 'conta Tailscale'
-        # Lido no fim do 4d: a pendencia do 1/7 entra antes da contagem da etapa tailscale.
+        # Lido no fim do 5d: a pendencia do 1/8 entra antes da contagem da etapa tailscale.
         $script:tsLoginPending = $true
         # No -App ninguem le o amarelo: vira pendencia com o botao "Entrar na Tailscale".
         if ($App) { Add-AppPending 'login do Tailscale' 'tailscale-login' }
@@ -856,7 +856,7 @@ function Instale($rotulo, $cmd, $id, $porque) {
     if ($null -eq $r.Rc) { Erro "$rotulo nao instalou: o winget passou de $($script:wingetPrazo / 60) min e foi parado" }
     else { Erro "$rotulo nao instalou (winget saiu $($r.Rc)) - procure o id com: winget search $cmd" }
     Mark-Item $cmd 'falhou' $rotulo
-    # O codigo sai no portao do 1/7: sem rede, download parado ou o proprio winget.
+    # O codigo sai no portao do 1/8: sem rede, download parado ou o proprio winget.
     if (-not $script:depsError) { $script:depsError = Get-DepsCode $r.Rc 'winget-falhou' }
     $script:pendencias += $rotulo
     return $false
@@ -882,7 +882,7 @@ function Instale-ClaudeCode($porque) {
     # binario cai em ~\.local\bin\claude.exe e o proprio instalador avisa "is not in your PATH",
     # mandando editar nas Propriedades do Sistema. Sem ninguem fazer isso o `Tem 'claude'` abaixo
     # falhava e a instalacao inteira parava no passo 1 com "feche e abra o terminal", que nao
-    # resolveria nada. Quem poe no PATH do usuario e este script (mesmo diretorio que o 6b ja usa
+    # resolveria nada. Quem poe no PATH do usuario e este script (mesmo diretorio que o 7b ja usa
     # pro hangar-send).
     $rotulo = 'Claude Code'
     if (Tem 'claude') { Ok $rotulo; Mark-Item 'claude' 'ok' $rotulo; return $true }
@@ -926,7 +926,7 @@ function Instale-ClaudeCode($porque) {
     return $false
 }
 
-# Antes do 0/7: uma parada ali tambem precisa dizer em que etapa foi (o PASSO falhou do finally).
+# Antes do 0/8: uma parada ali tambem precisa dizer em que etapa foi (o PASSO falhou do finally).
 Mark-Step 'preparar' 'fazendo'
 Atualiza-Path
 if (-not (Tem 'winget')) {
@@ -973,7 +973,7 @@ function Set-EnvKey {
     # -Encoding UTF8 na LEITURA tambem, e pelo motivo espelhado: SEM ele, o Get-Content do PS 5.1
     # sem BOM no arquivo decodifica pela codepage ANSI do sistema (cp1252) - e como esta funcao
     # REESCREVE o arquivo INTEIRO a cada chamada, todo valor acentuado ja gravado (o token
-    # memoravel pedido no passo 3/7) ia sendo corrompido de novo a cada execucao do instalador
+    # memoravel pedido no passo 3/8) ia sendo corrompido de novo a cada execucao do instalador
     # (achado CRITICO da revisao final: "cafezinho" virava lixo de bytes na 2a rodada, e o celular
     # passava a levar 401 sem nada explicar por que).
     $linha = "$Chave=$Valor"
@@ -992,6 +992,15 @@ function Set-EnvKey {
     }
     if (-not $achou) { $novo += $linha }
     New-Item -ItemType Directory -Force -Path (Split-Path $envFile) | Out-Null
+    [System.IO.File]::WriteAllText($envFile, (($novo -join "`r`n") + "`r`n"),
+                                   (New-Object System.Text.UTF8Encoding $false))
+}
+function Remove-EnvKey {
+    param([Parameter(Mandatory)][string]$Chave)
+    if (-not (Test-Path $envFile)) { return }
+    $linhas = @(Get-Content -Path $envFile -Encoding UTF8)   # UTF8 na leitura pelo motivo do Set-EnvKey
+    $novo = @($linhas | Where-Object { $_ -notmatch "^\s*$([regex]::Escape($Chave))=" })
+    if ($novo.Count -eq $linhas.Count) { return }            # nada a fazer: nao reescreve o arquivo a toa
     [System.IO.File]::WriteAllText($envFile, (($novo -join "`r`n") + "`r`n"),
                                    (New-Object System.Text.UTF8Encoding $false))
 }
@@ -1020,7 +1029,7 @@ function Token-Do-Env {
     return $null
 }
 
-# -- 0/7 Antes de comecar ----------------------------------------------------
+# -- 0/8 Antes de comecar ----------------------------------------------------
 # As duas unicas perguntas da instalacao ficam AQUI, juntas: token e "vai usar fora de casa?".
 # Depois daqui o instalador vai ate o fim sozinho.
 if (-not $SoChecar) {
@@ -1085,7 +1094,7 @@ $script:querTailscale = $false
 $script:accessChoice = 'connect'
 $script:skipTailscale = ($Tailscale -eq 'nao')
 if (-not $SoChecar -and -not $Update) {
-Titulo '0/7 Antes de comecar'
+Titulo '0/8 Antes de comecar'
 Write-Host '  No maximo duas perguntas agora (tres no Windows 10 com sessoes abertas), e depois o instalador segue sozinho ate o fim.'
 Write-Host '  (Se escolher o Tailscale para usar fora de casa, logo em seguida ele abre o navegador'
 Write-Host '   uma vez, para voce entrar na conta dele. Fora isso, nada mais e perguntado.)'
@@ -1163,8 +1172,8 @@ if (-not $SoChecar -and -not (Select-String -Path $envFile -Pattern '^CP_SERVER_
     }
 }
 
-# Segunda e ultima pergunta. A resposta decide se o Tailscale entra na lista do 1/7 - instalar
-# terceiro no meio do passo 5 era o que fazia a instalacao parar de novo quase no fim.
+# Segunda e ultima pergunta. A resposta decide se o Tailscale entra na lista do 1/8 - instalar
+# terceiro no meio do passo 6 era o que fazia a instalacao parar de novo quase no fim.
 # O Connect nao instala nada aqui: ele e ligado no app, com o servidor de pe.
 if ($Tailscale -eq 'nao') { Nota 'Tailscale: nao usar (-Tailscale nao), mesmo se ja estiver instalado' }
 elseif ($Tailscale -eq 'sim') { $script:querTailscale = $true; $script:accessChoice = 'tailscale'; Ok 'Tailscale: usar fora de casa (-Tailscale sim)' }
@@ -1203,9 +1212,9 @@ if ($script:psmuxConsole -eq 'perguntar') {
 # Fora da guarda: no -Update nao ha pergunta, mas quem ja tem Tailscale continua publicando nele.
 if ($Update -and $Tailscale -ne 'nao' -and (Tem 'tailscale')) { $script:querTailscale = $true }
 
-# -- 1/7 Dependencias obrigatorias -------------------------------------------
+# -- 1/8 Dependencias obrigatorias -------------------------------------------
 Mark-Step 'preparar' 'fazendo'
-Titulo '1/7 Dependencias'
+Titulo '1/8 Dependencias'
 Instale 'psmux (multiplexador)' 'psmux'  'marlocarlo.psmux'     'sem ele nao existe sessao' | Out-Null
 $achados = @($todosAgentes | Where-Object { Tem (Programa-Agente $_) })
 # So o -Avancado pergunta: o guiado tem duas perguntas e decide o resto pelo que ja esta no disco.
@@ -1220,7 +1229,7 @@ if (-not $Agentes -and $Avancado -and $script:Interativo -and -not $Update -and 
         Erro "nao conheco algum desses - use: $($todosAgentes -join ', ')"
     }
 }
-# Escolhidos que faltam e nao sao o Claude: o comando oficial deles roda no 2/7, com o backend
+# Escolhidos que faltam e nao sao o Claude: o comando oficial deles roda no 2/8, com o backend
 # pronto, pela mesma tabela do painel de Harnesses (harness_setup::commands).
 $script:agentesNovos = @()
 if ($listaAgentes.Count) {
@@ -1228,7 +1237,7 @@ if ($listaAgentes.Count) {
         if ($a -eq 'claude') { Instale-ClaudeCode 'agente escolhido' | Out-Null }
         elseif (Tem (Programa-Agente $a)) { Ok $nomesAgentes[$a]; Mark-Item $a 'ok' $nomesAgentes[$a] }
         elseif ($SoChecar -or $Update) { Falta "$($nomesAgentes[$a]) - agente escolhido"; Mark-Item $a 'fila' $nomesAgentes[$a]; $script:pendencias += $nomesAgentes[$a] }
-        else { $script:agentesNovos += $a; Mark-Item $a 'fila' $nomesAgentes[$a]; Nota "$($nomesAgentes[$a]): instalado no passo 2/7" }
+        else { $script:agentesNovos += $a; Mark-Item $a 'fila' $nomesAgentes[$a]; Nota "$($nomesAgentes[$a]): instalado no passo 2/8" }
     }
 } elseif ($achados.Count) {
     foreach ($a in $achados) { Ok $nomesAgentes[$a]; Mark-Item $a 'ok' $nomesAgentes[$a] }
@@ -1236,6 +1245,7 @@ if ($listaAgentes.Count) {
 } else {
     Instale-ClaudeCode 'nenhum agente de codigo encontrado; o Claude Code e o padrao' | Out-Null
 }
+# No pacote a tela vem pronta; o Node segue servindo a statusline do Claude e ao hangar-preview.
 $praQueNode = 'statusline do Claude e hangar-preview'
 Instale 'Node LTS (minimo 20)'  'node'   'OpenJS.NodeJS.LTS'    $praQueNode                 | Out-Null
 
@@ -1313,7 +1323,7 @@ elseif ($SoChecar -or $Update) {
     else { $script:faltaDevMode = $true; Mark-Item 'modo-desenvolvedor' 'pendente' 'Modo Desenvolvedor' }   # so criar conta depende disso; nao trava o resto
 }
 
-# Permissao de scripts: o 4/7 a libera para o usuario; so a regra imposta pela TI barra.
+# Permissao de scripts: o 5/8 a libera para o usuario; so a regra imposta pela TI barra.
 if ($App) {
     $politicaAtual = [string](& $PowerShellExe -NoProfile -Command 'Get-ExecutionPolicy' 2>$null)
     $script:policyLocked = Policy-Locked
@@ -1326,9 +1336,9 @@ if ($App) {
     else { Mark-Item 'politica-scripts' 'ok' 'permissao de scripts' }
 }
 
-# O Tailscale entra AQUI, junto das outras dependencias, e nao no passo 5: quem respondeu "uso fora
+# O Tailscale entra AQUI, junto das outras dependencias, e nao no passo 6: quem respondeu "uso fora
 # de casa" no passo 0 nao pode ser parado de novo no fim pra instalar terceiro. O login vem colado
-# na instalacao pelo mesmo motivo - e a mesma decisao, e o passo 4d publica sozinho depois.
+# na instalacao pelo mesmo motivo - e a mesma decisao, e o passo 5d publica sozinho depois.
 if ($script:querTailscale -and -not (Tem 'tailscale')) {
     # O app liga cada item a ultima etapa que comecou: a Tailscale abre a dela e devolve a vez.
     Mark-Step 'tailscale' 'fazendo'
@@ -1399,9 +1409,9 @@ if ($script:faltaDevMode) { Add-AppPending 'modo desenvolvedor' 'modo-desenvolve
 if ($script:faltaRodaPsmux) { Add-AppPending 'roda do mouse (psmux)' 'outro' }
 Mark-Step 'preparar' 'ok'
 
-# -- 2/7 Backend -------------------------------------------------------------
+# -- 2/8 Backend -------------------------------------------------------------
 Mark-Step 'instalar' 'fazendo'
-Titulo '2/7 Backend'
+Titulo '2/8 Backend'
 Mark-Item 'backend' 'ok' 'servidor do Hangar'
 # -- Binarios Rust (hangar-server e hangar-cano, release server-latest) -------
 # Sem eles o Hangar nao sobe: a falta fica como pendencia.
@@ -1484,8 +1494,8 @@ if (-not @($todosAgentes | Where-Object { Tem (Programa-Agente $_) }).Count) {
     Pare 'nenhum agente de codigo instalado - o Hangar precisa de pelo menos um' @('powershell -ExecutionPolicy Bypass -File install.ps1 -Agentes claude') 'sem-agente'
 }
 
-# -- 3/7 Token de acesso -----------------------------------------------------
-Titulo '3/7 Token de acesso'
+# -- 3/8 Token de acesso -----------------------------------------------------
+Titulo '3/8 Token de acesso'
 # Prova, nao "o passo 0 rodou": em -Update o passo 0 nao roda, e um .env sem token terminaria a
 # instalacao com ok verde e o celular levando 401 sem nada explicando.
 if (Token-Do-Env) {
@@ -1497,6 +1507,480 @@ if (Token-Do-Env) {
 } else {
     Pare "o token nao foi gravado em $envFile - sem ele o celular nao entra" @()
 }
+
+# -- 4/8 Frontend ------------------------------------------------------------
+$antesFront = @($script:pendencias).Count
+Titulo '4/8 Frontend'
+# So rebuilda quando ha motivo. NAO por data de modificacao: no Windows o git reescreve
+# arquivos no checkout (conversao de fim de linha), entao um `git pull` que nem tocou no front
+# deixa fontes com carimbo mais novo que o dist e o build roda a toa - medido, rebuildava toda vez.
+# A marca e o estado do GIT: commit atual + o que estiver sujo em frontend/. Isso muda quando o
+# conteudo muda, e so quando ele muda.
+$dist = "$raiz\frontend\dist\index.html"
+$modulos = "$raiz\frontend\node_modules"
+$marcaArq = "$raiz\frontend\dist\.cp-build-stamp"
+
+# MESMA regra do services-setup.sh do Linux: instalacao NOVA nao registra servico de frontend — o
+# servidor Rust já serve o `frontend\dist` na raiz, então a tarefa era um SEGUNDO
+# servidor pro mesmo arquivo. Quem JA tem a tarefa registrada continua com ela: trocar a porta muda
+# a ORIGEM, e origem nova = localStorage vazio (cp_servers com os tokens, tema, layout do canvas).
+# Ninguem perde configuracao por causa de um `git pull`. Decidido AQUI, e nao no passo 7, porque o
+# firewall (passo 6) e o `npm ci` do passo 4 dependem da resposta.
+$temTarefaFront = [bool](Get-ScheduledTask -TaskName 'hangar-frontend' -ErrorAction SilentlyContinue)
+function Tela-Web-Ligada {
+    $arquivo = Join-Path $HOME '.hangar\web-ui.json'
+    return ((Test-Path -LiteralPath $arquivo) -and ((Ler-Texto $arquivo) -match '"web_ui"\s*:\s*true'))
+}
+
+$marca = $null
+# Test-Path .git ANTES de chamar o git: sem repositorio, o `rev-parse` escreve "fatal: not a git
+# repository" no stderr, e com $ErrorActionPreference='Stop' isso e excecao TERMINANTE mesmo com
+# `2>$null` - medido em 21/08/2026 numa copia sem historico: o instalador morria aqui, no passo 4,
+# em vez de cair no "sem git nao da pra saber o que mudou" logo abaixo, que existe pra este caso.
+if ((Tem 'git') -and (Test-Path "$raiz\.git")) {
+    $commit = (& git -C $raiz rev-parse HEAD 2>$null)
+    # `packages` junto de `frontend`: metade das fontes da tela mora no `@hangar/core`, e este
+    # valor responde por DOIS gates - a marca de rebuild logo abaixo e o $sujo do Baixar-Dist.
+    # Olhando so `frontend`, uma edicao em api.ts/format.ts nao rebuilda e ainda e sobrescrita
+    # pelo dist do CI, que nao a contem.
+    $sujo = (& git -C $raiz status --porcelain -- frontend packages 2>$null) -join "`n"
+    if ($commit) { $marca = "$commit`n$sujo" }
+}
+
+$precisa = $true
+if ((Test-Path $dist) -and (Test-Path $modulos)) {
+    if ($marca -and (Test-Path $marcaArq)) {
+        # `Ler-Texto` e nao `Get-Content -Raw` (que era o que estava aqui): sem -Encoding, o 5.1
+        # decodifica arquivo sem BOM pela codepage ANSI e o 7 por UTF-8 — e a marca carrega a saida
+        # do `git status --porcelain`, onde entra nome de arquivo acentuado. Lendo errado, a
+        # comparacao diz "mudou" e o front e rebuildado a cada execucao, por um motivo que nao tem
+        # nada a ver com o git. Mesmo furo do .env e do settings.json, terceira porta.
+        # (O `-Raw` original existia porque sem ele o Get-Content devolve ARRAY de linhas e a
+        # comparacao com a string falharia sempre; `Ler-Texto` ja devolve o arquivo inteiro.)
+        $precisa = ((Ler-Texto $marcaArq) -ne $marca)
+    } elseif (-not $marca) {
+        # Sem git nao da pra saber o que mudou; rebuildar e a escolha segura.
+        $precisa = $true
+    }
+}
+if ($pacote) {
+    $precisa = $false
+    # O install-package baixa a tela da chave do pacote (~\.hangar\ui\<dist_key>), e o backend a serve;
+    # a falha do download la e so nota, entao a prova e a pasta.
+    # Regex e nao ConvertFrom-Json: no 5.1 ele recusa JSON acima de 2 MB, e o manifesto vai a 4 MiB.
+    $distKey = ''
+    if ((Ler-Texto "$raiz\manifest.json") -match '"dist_key"\s*:\s*"([0-9a-f]{64})"') { $distKey = $Matches[1] }
+    if (-not (Tela-Web-Ligada)) {
+        Ok 'tela web desligada (o padrao): use o app do computador e o do celular'
+    } elseif ($distKey -and (Test-Path -LiteralPath (Join-Path $HOME ".hangar\ui\$distKey\index.html"))) {
+        Ok 'a tela vem pronta com o pacote (nada a compilar)'
+    } else {
+        if (-not $distKey) { $distKey = '<sem dist_key no manifest.json>' }
+        Falha 'tela web' "nao esta em ~\.hangar\ui\$distKey - use o app nativo, ou o Atualizar do app para baixa-la"
+    }
+} elseif (-not (Tela-Web-Ligada)) {
+    $precisa = $false
+}
+
+# Definida no nivel do MODULO, nunca dentro de um `if`: o PowerShell nao tem hoisting, entao uma
+# funcao declarada num ramo que nao executa simplesmente NAO EXISTE. Ela nasceu dentro do
+# `if ($precisa)` do passo do frontend e isso quebrava justamente o caso comum — um `-Update` que
+# nao mexe em frontend/ pula o ramo, e a chamada do passo 7 estourava CommandNotFound no meio do
+# registro das tarefas, com o backend ja registrado e nao reiniciado.
+# `npm ci`. Ver o comentario naquele passo.
+$script:wmiMorto = $false
+
+function Tabela-De-Processos([int]$TimeoutSeg = 20) {
+    <#
+      A tabela de processos (pid, pai, nome, cmdline, nascimento) COM TETO DE TEMPO. `$null` = nao
+      consegui ler; quem chama tem que tratar isso como "nao sei quem e quem" e nao matar nada.
+
+      Existe porque o `Get-CimInstance Win32_Process` pode simplesmente NAO VOLTAR. Medido nesta VM
+      em 22/08/2026: `Get-CimInstance Win32_Process`, `Get-WmiObject Win32_Process` e ate
+      `Get-CimInstance Win32_OperatingSystem` estouraram 25s sem responder, enquanto `Get-Process`
+      (que nao passa pelo WMI) devolveu os 438 processos na hora — WMI degradado, nao volume.
+      O instalador ficava PENDURADO no passo 4/8, com o front ja derrubado, sem nada na tela: duas
+      execucoes travadas em 18 e 26 minutos ate serem mortas na mao. O `-ErrorAction
+      SilentlyContinue` que ja estava ali cobre erro, e erro nao era o problema — silencio era.
+
+      UMA varredura por chamada de Pare-Servico (antes eram tres identicas) e nada de cache entre
+      passos: a tabela muda enquanto o instalador roda, e decidir matar por uma foto velha e como
+      matar por pid reciclado.
+    #>
+    if ($script:wmiMorto) { return $null }
+    $j = Start-Job -ScriptBlock {
+        Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+            Select-Object ProcessId, ParentProcessId, Name, CommandLine, CreationDate
+    }
+    if (Wait-Job $j -Timeout $TimeoutSeg) {
+        $tabela = @(Receive-Job $j)
+        Remove-Job $j -Force -ErrorAction SilentlyContinue
+        if ($tabela.Count -gt 0) { return $tabela }
+        return $null
+    }
+    Stop-Job $j -ErrorAction SilentlyContinue
+    Remove-Job $j -Force -ErrorAction SilentlyContinue
+    $script:wmiMorto = $true      # falhou uma vez, nao paga o teto de novo a cada passo
+    Erro "o WMI desta maquina nao respondeu em ${TimeoutSeg}s (Win32_Process)"
+    Nota 'sem a tabela de processos eu NAO derrubo nada — servico velho pode continuar de pe e'
+    Nota 'segurar porta ou arquivo. Se algum passo falhar por isso, feche o processo na mao.'
+    Nota 'pra consertar o WMI:  winmgmt /verifyrepository   (e, se preciso, /salvagerepository)'
+    return $null
+}
+
+function Pare-Servico {
+    param([string]$Nome, [int]$Porta, [string]$Padrao, [string]$Exe)
+    $alvos = @()
+    # UMA leitura da tabela pros tres usos abaixo (linhagem, casamento por padrao e BFS dos
+    # descendentes). $null = o WMI nao respondeu; o `if` de cada uso degrada pro caminho seguro.
+    $tabela = Tabela-De-Processos
+    # ANCESTRAIS do instalador, jamais alvos. Medido em 08/08/2026: quem edita um arquivo do front e
+    # chama o instalador no MESMO comando deixa o caminho do checkout na cmdline do proprio shell —
+    # o casamento por substring pegava esse shell, e como o BFS abaixo desce nos descendentes, matar
+    # o pai levava o instalador junto. Foi exatamente o que aconteceu: exit 255 logo depois de
+    # imprimir '4/8 Frontend', com o front JA derrubado e o `npm ci` nunca executado, deixando a
+    # maquina em 502 ate alguem reerguer a tarefa na mao. O guard `-ne $PID` de antes protegia so o
+    # processo atual, nunca a linhagem dele.
+    $paisMapa = @{}
+    $nascMapa = @{}
+    $cmdMapa = @{}
+    foreach ($p in @($tabela)) {
+        if ($null -eq $p) { continue }
+        $paisMapa[[int]$p.ProcessId] = [int]$p.ParentProcessId
+        $nascMapa[[int]$p.ProcessId] = $p.CreationDate
+        $cmdMapa[[int]$p.ProcessId] = $p.CommandLine
+    }
+    # Enumeracao de processo FALHANDO nao pode virar linhagem de um elemento so: o `-ErrorAction
+    # SilentlyContinue` engole hiccup do WMI, e com o mapa vazio a protecao degradaria exatamente
+    # pro guard antigo (`so o proprio pid`) que deixou o instalador matar o shell pai — de novo, e
+    # agora sem ninguem perceber. Sem saber quem e parente de quem, o certo e nao matar nada.
+    if ($paisMapa.Count -eq 0) {
+        # ${Nome} e nao $Nome: dentro de aspas duplas, um cifrao seguido de dois-pontos e lido como
+        # QUALIFICADOR (o mesmo mecanismo de $env:PATH e $script:pendencias), e o espaco depois dos
+        # dois-pontos nao e nome valido -> erro de PARSE, que no PowerShell derruba o arquivo INTEIRO
+        # antes da primeira linha rodar. Ou seja: um `git pull` deixaria o instalador inutilizavel,
+        # sem passo 7, sem registrar nem reiniciar tarefa nenhuma.
+        Falta "nao consegui enumerar processos (WMI) — NAO vou parar ${Nome}: sem a arvore de processos, o kill pode derrubar o shell que roda este instalador"
+        return 0
+    }
+    $linhagem = New-Object System.Collections.Generic.HashSet[int]
+    $cur = $PID
+    $meuNasc = $nascMapa[$PID]
+    while ($cur -and $linhagem.Add($cur)) {
+        # A linhagem PARA no motor da atualizacao. Pelo app a cadeia e `backend (python -m app.main)
+        # -> python -m app.atualizar -> powershell install.ps1`, ou seja tudo ACIMA do motor e o
+        # backend VELHO, que e exatamente quem segura a porta e quem este passo tem que derrubar.
+        # Protegendo a linhagem inteira ele virava ancestral intocavel: "porta 8765 continua ocupada
+        # apos parar hangar-backend", instancia nova nunca subia, codigo novo no disco e servidor
+        # velho no ar. O motor ENTRA na linhagem (foi ele quem chamou); os pais dele, nao.
+        # O motor sao DOIS processos com `app.atualizar` na cmdline: o python.exe do venv e um
+        # trampolim que sobe o interpretador real como filho, e o trampolim leva o filho junto ao
+        # morrer. Parar no primeiro deixava o trampolim de fora da linhagem, e o BFS abaixo (que
+        # desce do backend) o matava - a atualizacao terminava "interrompida". Sobe enquanto o PAI
+        # ainda e motor; para no ultimo.
+        $pai = $paisMapa[$cur]
+        $souMotor = $cmdMapa[$cur] -and $cmdMapa[$cur] -match 'app\.atualizar|hangar-server(?:\.exe)?"?\s+checkout-update(?:\s|$)'
+        $paiMotor = $pai -and $cmdMapa[$pai] -and $cmdMapa[$pai] -match 'app\.atualizar|hangar-server(?:\.exe)?"?\s+checkout-update(?:\s|$)'
+        if ($souMotor -and -not $paiMotor) { break }
+        # PID e RECICLADO: o ppid e so um numero gravado no nascimento, e se aquele pai morreu o
+        # numero pode pertencer hoje a um processo qualquer — inclusive ao Vite que a gente QUER
+        # matar, que assim escaparia por coincidencia numerica. Ancestral de verdade nasceu ANTES;
+        # quem aparece como "pai" e nasceu DEPOIS e outro processo com o numero reaproveitado.
+        if ($pai -and $meuNasc -and $nascMapa[$pai] -and $nascMapa[$pai] -gt $meuNasc) { break }
+        $cur = $pai
+    }
+    # Por PORTA e o criterio mais preciso: quem esta segurando o socket e exatamente quem
+    # impediria a instancia nova de subir.
+    if ($Porta -gt 0) {
+        $alvos += (Get-NetTCPConnection -State Listen -LocalPort $Porta -ErrorAction SilentlyContinue |
+                   Select-Object -ExpandProperty OwningProcess)
+    }
+    # Por PADRAO pega o que ja largou a porta mas continua vivo (meio-termo de um crash).
+    #
+    # `-Exe` estreita isso pro EXECUTAVEL certo, e nao e refinamento: a cmdline so MENCIONAR o
+    # caminho do checkout nao faz de ninguem um servidor. Um `Start-Sleep` com o caminho num
+    # COMENTARIO era morto por este filtro — medido —, e o caso banal e o pior: o terminal de onde
+    # se roda o instalador (quem editou um arquivo do front no mesmo comando), um editor aberto, um
+    # grep. Casando tambem o nome do processo, sobra quem de fato executa o front.
+    if ($Padrao) {
+        $alvos += (@($tabela) |
+                   Where-Object { $_ -and $_.CommandLine -and $_.CommandLine -match $Padrao -and
+                                  (-not $Exe -or $_.Name -match $Exe) } |
+                   Select-Object -ExpandProperty ProcessId)
+    }
+    # Fora: o proprio instalador e TODA a linhagem dele (ver o comentario da $linhagem acima).
+    $alvos = @($alvos | Where-Object { $_ -and -not $linhagem.Contains([int]$_) } | Select-Object -Unique)
+    # E fora TAMBEM o processo da ATUALIZACAO, por reconhecimento direto da cmdline (`app.atualizar`)
+    # e nao por linhagem. Ele roda como `...\backend\.venv\Scripts\python.exe -m app.atualizar`, o
+    # que casa nos DOIS criterios do filtro acima (caminho do checkout + nome `python`) — e e ele
+    # quem esta chamando este instalador. Ou seja: sem esta linha o `-Update` mata quem o invocou,
+    # no meio da propria atualizacao. Aconteceu em 25/08/2026 no Windows: o lock e o processo
+    # morreram no minuto em que o instalador reportou "instancia anterior derrubada (2 processos)",
+    # e a atualizacao ficou congelada na etapa 4 pra sempre. A protecao por LINHAGEM ja existia e
+    # nao bastou; reconhecer pelo comando nao depende do mapa de pais estar completo nem do WMI ter
+    # respondido. No Linux quem resolve isso e o escopo transiente do systemd, que aqui nao existe.
+    $atualizador = @(@($tabela) |
+        Where-Object { $_ -and $_.CommandLine -and $_.CommandLine -match 'app\.atualizar|hangar-server(?:\.exe)?"?\s+checkout-update(?:\s|$)'  } |
+        Select-Object -ExpandProperty ProcessId)
+    if ($atualizador.Count -gt 0) {
+        $alvos = @($alvos | Where-Object { -not ($atualizador -contains [int]$_) })
+    }
+    if ($alvos.Count -eq 0) { return 0 }
+    # Descendentes RECURSIVOS, nao um nivel so. O backend nasce `uv -> python -> python` e quem
+    # segura a porta e o NETO: parar so o pai (ou pai+filhos) deixava a porta presa e a instancia
+    # nova colidia igual. Varredura unica da tabela de processos + BFS, em vez de um Get-CimInstance
+    # por nivel.
+    $mapa = @{}
+    foreach ($p in @($tabela)) {
+        if ($null -eq $p) { continue }
+        if (-not $mapa.ContainsKey([int]$p.ParentProcessId)) { $mapa[[int]$p.ParentProcessId] = @() }
+        $mapa[[int]$p.ParentProcessId] += [int]$p.ProcessId
+    }
+    $todos = New-Object System.Collections.Generic.HashSet[int]
+    $fila = New-Object System.Collections.Generic.Queue[int]
+    foreach ($a in $alvos) { [void]$fila.Enqueue([int]$a) }
+    while ($fila.Count -gt 0) {
+        $cur = $fila.Dequeue()
+        if ($linhagem.Contains([int]$cur) -or -not $todos.Add($cur)) { continue }
+        foreach ($f in ($mapa[$cur] | Where-Object { $_ })) { [void]$fila.Enqueue([int]$f) }
+    }
+    # Conta o que MORREU, nao o que foi tentado. Com -ErrorAction SilentlyContinue o Stop-Process
+    # engole "acesso negado" em silencio, e o contador antigo ($todos.Count) reportava sucesso pra
+    # kill que nao aconteceu - a mensagem "instancia anterior derrubada" saia mesmo com o processo
+    # velho vivo, que e exatamente o bug que este helper existe pra evitar.
+    # Mata TODOS primeiro, espera, e SO ENTAO conta: o `Stop-Process` volta antes de o Windows ter
+    # derrubado o processo, entao perguntar `Get-Process` na linha seguinte via o processo ainda
+    # vivo e contava 0. Medido 5 de 5 em 08/08/2026: o kill funcionava e o contador dizia que nao,
+    # sumindo com a nota de "front derrubado". O comentario original desta contagem fala em nao
+    # reportar sucesso falso — ela vinha errando pro lado oposto, escondendo sucesso real.
+    foreach ($p in $todos) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 800
+    $mortos = 0
+    foreach ($p in $todos) {
+        if (-not (Get-Process -Id $p -ErrorAction SilentlyContinue)) { $mortos++ }
+    }
+    # A porta ficou LIVRE? E o que realmente importa - processo morto com a porta ainda presa
+    # (outro dono) faz a instancia nova falhar do mesmo jeito. -State Listen e obrigatorio: sem ele
+    # um socket em TIME_WAIT do processo recem-morto ainda conta como ocupada.
+    if ($Porta -gt 0) {
+        $preso = Get-NetTCPConnection -State Listen -LocalPort $Porta -ErrorAction SilentlyContinue
+        if ($preso) { Falta "porta $Porta continua ocupada (pid $($preso.OwningProcess -join ', ')) apos parar $Nome" }
+    }
+    return $mortos
+}
+
+# O CI compila o front a cada push na main e publica na release `dist-latest`. Baixar de la evita o
+# passo mais lento e mais fragil da instalacao. Funcao no nivel do MODULO pelo motivo ja registrado
+# acima: o PowerShell nao tem hoisting.
+$distUrl = 'https://github.com/jeffer1312/hangar/releases/download/dist-latest'
+function Baixar-Dist {
+    # TUDO em variavel, e Out-Null no que nao interessa: em PowerShell qualquer saida solta dentro
+    # da funcao ENTRA no valor de retorno, e um `$true` no fim viraria um array que o `if` le como
+    # verdadeiro sempre — inclusive no caminho de falha.
+    # Cada desistencia diz o MOTIVO (Nota e Write-Host, entao nao entra no valor de retorno): so o
+    # sucesso falava, e quem via o `npm ci` de um minuto e meio rodando nao tinha como saber se o
+    # download nem foi tentado, se o CI ainda nao publicou aquele commit, ou se foi a propria arvore
+    # que o desqualificou.
+    if (-not (Tem 'tar')) {                        # tar.exe existe no Windows 10+; sem ele, build local
+        Nota 'dist do CI nao usado: falta o tar.exe'; return $false }
+    if (-not $commit) {                            # sem git nao da pra saber de que commit e o dist
+        Nota 'dist do CI nao usado: sem git, nao da pra saber de que commit ele e'; return $false }
+    if ($sujo) {                                   # front editado a mao: a pessoa quer o codigo DELA na tela
+        Nota 'dist do CI nao usado: frontend/ ou packages/ tem mudanca local - ele apagaria ela da tela'; return $false }
+    $tmp = Join-Path "$raiz\frontend" (".dist-baixado." + [IO.Path]::GetRandomFileName())
+    try {
+        # TLS 1.2 explicito: o 5.1 ainda negocia TLS 1.0 por padrao em algumas maquinas e o GitHub
+        # recusa. E ProgressPreference='SilentlyContinue' porque a barra do Invoke-WebRequest no 5.1
+        # custa mais que o proprio download (medido em outras bases: chega a 10x).
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $progAnt = $ProgressPreference
+        $ProgressPreference = 'SilentlyContinue'
+        # O GitHub serve o .sha como application/octet-stream, e no 5.1 o `.Content` disso e byte[]:
+        # `.Trim()` nao existe la e a excecao caia no catch como "falhou o download".
+        $bruto = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 -Uri "$distUrl/frontend-dist.sha").Content
+        if ($bruto -is [byte[]]) { $bruto = [Text.Encoding]::UTF8.GetString($bruto) }
+        $a = "$bruto".Trim(); $b = "$commit".Trim()
+        # Commit diferente NAO cancela mais o download: o dist mais recente do CI e melhor que um
+        # build local, que e o passo mais fragil da instalacao. So dizemos de que commit ele e.
+        if ($a -ne $b) {
+            Nota ("o dist do CI e do commit " + $a.Substring(0, [Math]::Min(8, $a.Length)) +
+                  " e este checkout esta em " + $b.Substring(0, [Math]::Min(8, $b.Length)))
+        }
+        $tar = "$tmp.tar.gz"
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 180 -Uri "$distUrl/frontend-dist.tar.gz" -OutFile $tar | Out-Null
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        & tar -xzf $tar -C $tmp
+        if ($LASTEXITCODE -ne 0) {
+            Nota 'dist do CI nao usado: o frontend-dist.tar.gz nao descompactou'; return $false }
+        if (-not (Test-Path (Join-Path $tmp 'index.html'))) {
+            Nota 'dist do CI nao usado: ele veio sem index.html'; return $false }
+        # Extrai ao LADO e so entao troca: download interrompido no meio nao pode deixar a maquina
+        # sem front nenhum, ja que este caminho, ao voltar $true, faz o build local nem rodar.
+        if (Test-Path $dist) { Remove-Item -Recurse -Force (Split-Path -Parent $dist) -ErrorAction SilentlyContinue }
+        Move-Item $tmp "$raiz\frontend\dist"
+        return $true
+    } catch {
+        # A excecao junto, e nao so a lista de suspeitos: 404 (o CI esta trocando o asset agora),
+        # DNS e TLS chegam aqui pela mesma porta e pedem conserto diferente.
+        Nota ("dist do CI nao usado: falhou o download - " + $_.Exception.Message)
+        return $false
+    } finally {
+        if ($null -ne $progAnt) { $ProgressPreference = $progAnt }
+        Remove-Item -Recurse -Force $tmp, "$tmp.tar.gz" -ErrorAction SilentlyContinue
+    }
+}
+
+if ($precisa -and (Baixar-Dist)) {
+    Ok 'dist baixado do CI (nao precisou compilar aqui)'
+    # As DEPENDENCIAS continuam necessarias mesmo com o dist pronto: a tarefa hangar-frontend roda
+    # `npm run preview`, que e o vite servindo o dist — sem node_modules ela nao sobe. Pular o
+    # `npm ci` aqui deixaria a instalacao com front compilado e servico morto.
+    if ((-not (Test-Path $modulos)) -and $Update) {
+        # Atualizacao nao instala nada de npm. E so a tarefa hangar-frontend (legado) que precisa
+        # do node_modules; sem ela, o backend serve o dist e nao falta nada.
+        if ($temTarefaFront) {
+            Falta 'frontend\node_modules ausente - a tarefa hangar-frontend nao sobe; rode .\install.ps1 sem -Update'
+            Add-AppPending 'frontend' 'outro'
+        }
+    } elseif (-not (Test-Path $modulos)) {
+        $eapAnt2 = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        # RAIZ, nao frontend (`frontend` nao tem lockfile proprio, e o `@hangar/core` so existe como
+        # link criado por instalacao na raiz), e SELETIVO: o app nativo tambem e workspace — precisa
+        # ser, senao o EAS Build nao detecta o monorepo —, e sem os dois --workspace isto baixaria o
+        # toolchain do React Native na maquina de quem so quer usar o Hangar.
+        # Mesmo array do passo de build abaixo, que so existe naquele ramo: usar `@quieto` aqui sem
+        # definir estourava "variavel nao definida" (StrictMode) no npm.ps1, com o dist ja baixado.
+        $quietoDeps = @()
+        if (-not $Update) { $quietoDeps = @('--silent') }
+        Push-Location $raiz
+        try { npm ci --workspace=@hangar/core --workspace=frontend @quietoDeps; $rcDeps = $LASTEXITCODE } finally { Pop-Location; $ErrorActionPreference = $eapAnt2 }
+        if ($rcDeps -ne 0) {
+            Erro "npm ci falhou (exit $rcDeps) - o servico do frontend nao vai subir"
+            Nota 'rodar na mao:  npm ci --workspace=@hangar/core --workspace=frontend   (na raiz do repositorio)'
+            Add-AppPending 'frontend' 'outro'
+        } else {
+            Ok 'dependencias do frontend instaladas'
+        }
+    }
+    # Mesma marca do build local: ela e o que faz a proxima rodada pular o passo, e o dist e
+    # comprovadamente deste commit.
+    if ($marca) { Escrever-Texto $marcaArq $marca }
+    $precisa = $false
+}
+
+if ($precisa -and $Update) {
+    # Atualizacao NUNCA compila o front. O build local e o passo mais fragil que existe aqui: nesta
+    # VM ele nem roda, porque o `npm ci` de um lock feito no Linux nao traz o
+    # @rollup/rollup-win32-x64-msvc e o vite morre. Sem o dist do CI a tela fica na versao anterior,
+    # e o resto da atualizacao (backend, servicos) segue.
+    # Aviso, NAO pendencia: sob -Update quem chama e o hook de post-merge ou o botao Atualizar do
+    # app, e uma pendencia ali faz a atualizacao inteira falhar por causa da tela. O app le a marca
+    # e mostra um recado - mesma convencao do passo do wrapper mais abaixo, e do `anota_problema`
+    # do Linux.
+    Write-Host '##HANGAR-AVISO## frontend nao atualizado: o dist do CI nao pode ser baixado - a tela continua na versao anterior'
+} elseif ($precisa) {
+    # Exit code de CADA etapa, e nao roda-e-assume: o comentario abaixo prometia que a marca so era
+    # gravada depois do build dar certo, mas nada CONFERIA o resultado - `npm ci` e `npm run build`
+    # iam sem checagem. Medido em producao (post-merge de 30/07 07:37): o npm ci nao populou o
+    # node_modules\.bin, o build morreu com 'vite' nao e reconhecido, e o passo gravou a marca e
+    # imprimiu 'ok buildado' do mesmo jeito. Pior que o falso ok: a marca ENVENENA o cache (fica
+    # igual ao HEAD), entao toda rodada seguinte PULA o build e o dist velho fica pra sempre - o
+    # dist servido era de 21h antes, sem as mudancas de aparencia que ja estavam no repo.
+    # Nativo() em vez de chamada crua: com ErrorActionPreference='Stop', um aviso qualquer do npm no
+    # stderr derrubaria o instalador inteiro (ver o docstring dele).
+    # Chamada LITERAL, e NAO pelo Nativo: no Windows `npm` resolve PRIMEIRO pro shim npm.ps1
+    # (ExternalScript, antes do npm.cmd), e o Nativo passa argumento por SPLATTING
+    # (`@($args[1..])`) -- o npm.ps1 monta o $NPM_ARGS dele indexando $args e estoura
+    # IndexOutOfRangeException na linha 47 dele. Medido: foi exatamente assim que este passo
+    # ABORTOU a instalacao inteira. O Nativo existe pra programa NATIVO; npm no Windows nao e um.
+    # O preference vira 'Continue' so aqui, pelo mesmo motivo do Nativo: um aviso do npm no stderr
+    # nao pode virar erro terminante. A saida do npm fica VISIVEL de proposito -- foi ela que
+    # denunciou o "'vite' nao e reconhecido" que este conserto passou a tratar.
+
+    # DERRUBA O FRONT ANTES DO `npm ci`, e isto nao e zelo: o `npm ci` APAGA o node_modules antes de
+    # reinstalar, e o Windows nao deixa apagar binario nativo mapeado em processo vivo. Medido em
+    # 08/08/2026 nesta maquina: com o Vite de pe, o npm ci apagou quase tudo e morreu em
+    # `EPERM: operation not permitted, unlink ...\@rolldown\binding-win32-x64-msvc\
+    # rolldown-binding.win32-x64-msvc.node` (errno -4048), deixando node_modules pela metade e SEM o
+    # `.bin` inteiro. Ninguem viu na hora, porque o Vite seguiu rodando da imagem ja em memoria; o
+    # estrago so apareceu quando a maquina suspendeu e o processo morreu — dali em diante nada
+    # reergueu o front, e como o `tailscale serve` daquela instalacao publica a raiz no 5173, o
+    # celular passou a ver 502 em TUDO, com o backend vivo o tempo inteiro.
+    # Ou seja: o instalador se auto-sabotava, e o sintoma aparecia horas depois, longe da causa.
+    # Por PADRAO, sem a porta, e de proposito: o criterio de porta mata QUEM ESTIVER na 5173, e aqui
+    # a pergunta nao e "quem ocupa a porta" (isso so importa no passo 7, pra instancia nova subir) —
+    # e "quem segura os arquivos DESTE checkout". Passando a porta, um Vite de outro projeto do
+    # usuario morreria num `install.ps1` que ele rodou por outro motivo.
+    $mortosFront = Pare-Servico -Nome 'frontend (antes do npm ci)' -Porta 0 `
+                                -Padrao ([regex]::Escape("$raiz\frontend")) -Exe 'node|npm|vite'
+    if ($mortosFront -gt 0) { Nota "front derrubado antes do npm ci ($mortosFront processo(s))" }
+    $tBuild = Get-Date
+    $eapAnterior = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    # RAIZ, nao frontend: workspace sem lockfile proprio e o core so linkado por instalacao na raiz.
+    Push-Location $raiz
+    try {
+        # Sem --silent no -Update: e o modo que o BOTAO Atualizar do app usa, e a caixinha da tela
+        # mostra esta saida ao vivo. Com --silent o npm nao imprime NADA, entao durante o minuto de
+        # `npm ci` a tela ficava sem barra andando e sem log novo — identica a uma travada, que foi
+        # exatamente a leitura de quem estava olhando (25/08/2026). No modo interativo o --silent
+        # continua, que e onde ele foi posto pra nao poluir o terminal de quem instala.
+        # Atribuicao DIRETA, nunca `$x = if (...) { @('--silent') }`: o valor sai do bloco pelo
+        # pipeline, que desembrulha o array de um elemento, e $quieto virava a STRING '--silent'.
+        # Splat de string enumera CARACTERE (`-` `-` `s` `i` `l` `e` `n` `t`) — medido na VM
+        # Windows: o npm recebia `-` como nome de script (`Missing script: "-"`), o `npm ci` saia
+        # ruidoso, e antes disso as sobras caiam no `vite build` (`Unused args: 'l','e','n','t'`).
+        $quieto = @()
+        if (-not $Update) { $quieto = @('--silent') }
+        # Seletivo pelo mesmo motivo do passo de dependencias acima: o app nativo e workspace (o EAS
+        # exige), mas o React Native nao tem o que fazer na maquina de quem instala o Hangar.
+        npm ci --workspace=@hangar/core --workspace=frontend @quieto
+        $rcCi = $LASTEXITCODE
+        if ($rcCi -eq 0) {
+            # A flag vai ANTES do nome do script: no npm 11 `npm run build --silent` nao e mais
+            # consumida pelo npm, ela e repassada ao script e chega no `vite build`, que morre com
+            # CACError (medido na VM Windows, node 24.15 / npm 11).
+            npm run @quieto build -w frontend
+            $rcBuild = $LASTEXITCODE
+        } else {
+            $rcBuild = -1
+        }
+    } finally {
+        Pop-Location
+        $ErrorActionPreference = $eapAnterior
+    }
+    # EVIDENCIA POSITIVA, nao ausencia de erro: exit 0 e necessario mas nao basta (build pode sair 0
+    # sem escrever nada). Exige que o index.html do dist tenha nascido DEPOIS do inicio do build.
+    $distNovo = (Test-Path $dist) -and ((Get-Item $dist).LastWriteTime -ge $tBuild)
+    if ($rcCi -ne 0) {
+        Erro "npm ci falhou (exit $rcCi) - frontend NAO buildado"
+        Nota 'rodar na mao (na raiz):  npm ci --workspace=@hangar/core --workspace=frontend ; npm run build -w frontend'
+        Add-AppPending 'frontend' 'outro'
+    } elseif ($rcBuild -ne 0) {
+        Erro "npm run build falhou (exit $rcBuild) - dist NAO atualizado"
+        Nota 'rodar na mao:  cd frontend ; npm run build'
+        Add-AppPending 'frontend' 'outro'
+    } elseif (-not $distNovo) {
+        # Saiu 0 mas nao produziu arquivo: o caso que a checagem por exit code sozinha deixa passar.
+        Erro 'npm run build saiu 0 mas o dist\index.html nao foi reescrito - build NAO confiavel'
+        Nota 'conferir na mao:  cd frontend ; npm run build'
+        Add-AppPending 'frontend' 'outro'
+    } else {
+        # A marca so e gravada com o build VERIFICADO: marca de build que falhou faz a proxima
+        # rodada pular um dist quebrado, que e exatamente o estrago descrito acima.
+        # Escrever-Texto (sem BOM) em vez de `Set-Content -Encoding UTF8`, que poe BOM no 5.1 e
+        # nao poe no 7: a marca e comparada com o que o git devolve, e arquivo que muda de bytes
+        # conforme quem rodou o instalador e pegadinha esperando acontecer.
+        if ($marca) { Escrever-Texto $marcaArq $marca }
+        Ok 'buildado em frontend\dist\'
+    }
+} elseif (-not $pacote -and -not (Tela-Web-Ligada)) {
+    Ok 'tela web desligada (o padrao): use o app do computador e o do celular'
+} elseif (-not $pacote) {
+    Ok 'frontend ja buildado e atualizado (nada mudou no git desde o ultimo build)'
+}
+if (Tela-Web-Ligada) { Mark-ItemSince 'frontend' $antesFront 'tela web do Hangar' }
 
 # -- App nativo (desktop-native, release native-latest) ----------------------
 # E a unica janela de desktop instalada. Falhar aqui nao derruba a instalacao: o servidor segue, e o app do celular entra nele.
@@ -1533,11 +2017,11 @@ if ($SemNativo -and -not $SoChecar) {
     }
 }
 
-# -- 4/7 Wrapper do claude ---------------------------------------------------
+# -- 5/8 Wrapper do claude ---------------------------------------------------
 # Sem ele um `claude` que VOCE abre no terminal e invisivel pro app: nao tem --session-id (o
 # backend nao sabe qual transcript e daquela sessao) e nao vive num pane (nao ha estado nem
 # input). Sessao criada PELO app funciona de qualquer jeito; isto e sobre a outra direcao.
-Titulo '4/7 Wrapper do claude (sessao aberta por voce aparece no app)'
+Titulo '5/8 Wrapper do claude (sessao aberta por voce aparece no app)'
 $perfis = Perfis-Do-Usuario
 $jaTem = $false
 foreach ($pf in $perfis) {
@@ -1551,7 +2035,7 @@ if ($jaTem -or (Pergunte '  Instalar (recomendado)?')) {
     Nota 'pulado - sessao aberta no terminal nao vai aparecer no app'
 }
 
-# -- 4b/7 Config do multiplexador -------------------------------------------
+# -- 5b/8 Config do multiplexador -------------------------------------------
 # O psmux foi instalado POR NOS. O usuario pediu Claude Code, nao um multiplexador - entao a
 # barra de status dele aparecendo no rodape e ruido que nos criamos, e a tela deixa de parecer o
 # Claude Code que a pessoa conhece. Escondemos.
@@ -1561,7 +2045,7 @@ if ($jaTem -or (Pergunte '  Instalar (recomendado)?')) {
 #
 # Bloco marcado, mesma convencao do install-claude-wrapper.sh: reescreve o que e nosso e preserva
 # o resto do arquivo, entao rodar de novo nao duplica e nao apaga config de ninguem.
-Titulo '4b/7 Config do multiplexador'
+Titulo '5b/8 Config do multiplexador'
 # Delegado pro scripts/setup-windows-tmux.ps1 - este trecho ESCREVIA o bloco aqui mesmo, e os dois
 # brigavam pelo mesmo marcador: o script novo apagava o bloco legado e o -Update seguinte reescrevia.
 # Alem disso o codigo daqui era o AUTOR das duplicatas (15 blocos na maquina de referencia): ele
@@ -1589,10 +2073,10 @@ if (-not (Test-Path $setupTmux)) {
     }
 }
 
-# -- 4c/7 Statusline ---------------------------------------------------------
+# -- 5c/8 Statusline ---------------------------------------------------------
 # A barra do Hangar no statusLine do Claude Code: o subcomando claude-statusline do servidor, sem Node.
 # Saida 2 e servidor anterior ao subcomando (modo desenvolvedor sem recompilar): fica a barra em Node.
-Titulo '4c/7 Statusline do Claude Code'
+Titulo '5c/8 Statusline do Claude Code'
 $statusLineRc = Srv 'harness-setup' 'statusline'
 if ($statusLineRc -eq 0) {
     # A saída diz se a barra foi gravada ou ficou pela preferência.
@@ -1608,14 +2092,14 @@ if ($statusLineRc -eq 0) {
     if ($LASTEXITCODE -ne 0) { Falta 'Não foi possível configurar a barra de status do Claude Code' }
 }
 
-# -- 4d/7 Publicar o backend no Tailscale -------------------------------------
-# FORA do passo 5 de proposito: aquele e pulado inteiro no -Update (install.ps1:564), e -Update e o
+# -- 5d/8 Publicar o backend no Tailscale -------------------------------------
+# FORA do passo 6 de proposito: aquele e pulado inteiro no -Update (install.ps1:564), e -Update e o
 # caminho do hook post-merge, ou seja como as maquinas ja instaladas se atualizam. Uma migracao que
 # so roda na instalacao interativa nunca alcanca quem precisa dela.
-Titulo '4d/7 Publicar o backend no Tailscale'
+Titulo '5d/8 Publicar o backend no Tailscale'
 $script:cpPublicUrl = $null
 $portaBack = Porta-Do-Env 'CP_PORT' 8765
-# Em FUNCAO, nao inline: o passo 5 chama de novo depois de instalar/logar o Tailscale, pra que
+# Em FUNCAO, nao inline: o passo 6 chama de novo depois de instalar/logar o Tailscale, pra que
 # quem instalou por aqui nao termine com o QR em 127.0.0.1 e precise lembrar de re-rodar tudo.
 # Le $portaBack/$envFile do escopo do script e grava $script:cpPublicUrl - mesmo contrato de antes.
 function Get-Proxy443 {
@@ -1648,7 +2132,7 @@ function Publica-Tailscale {
         $ErrorActionPreference = 'Continue'   # chamada nativa: stderr nao pode virar excecao
         try {
             # Com prazo: este passo roda tambem DESATENDIDO (-Update, via o hook post-merge - ver o
-            # comentario do passo 4d) e um tailscaled travado nao pode pendurar um `git pull` pra sempre.
+            # comentario do passo 5d) e um tailscaled travado nao pode pendurar um `git pull` pra sempre.
             $tsJson = Read-TailscaleStatus
             $dns = $null
             if ($tsJson -and $tsJson.Self -and $tsJson.Self.DNSName) { $dns = $tsJson.Self.DNSName.TrimEnd('.') }
@@ -1662,7 +2146,7 @@ function Publica-Tailscale {
             } elseif (-not $dns) {
                 Nota 'tailscale sem nome de no (nao logado?) - rode `tailscale up` e re-rode este instalador'
                 # Sem nome de no nada e publicado: a etapa nao pode fechar ok. A pendencia so entra no fim do
-                # passo 5: sem IP de rede local ele tenta o login e a publicacao de novo, e uma pendencia ja
+                # passo 6: sem IP de rede local ele tenta o login e a publicacao de novo, e uma pendencia ja
                 # anunciada nao sai mais da tela nem do resultado.
                 if (-not $Update) {
                     Mark-Item 'tailscale-conta' 'pendente' 'conta Tailscale'
@@ -1716,7 +2200,7 @@ function Publica-Tailscale {
                   } elseif ($rcServe -ne 0) {
                       $falha = $saida.Trim()
                   } else {
-                      # EVIDENCIA POSITIVA: exit 0 e necessario mas nao
+                      # EVIDENCIA POSITIVA, como no build do front: exit 0 e necessario mas nao
                       # basta. A prova e o status relido mostrando a raiz do :443 na nossa porta.
                       $proxyProva = Get-Proxy443
                       $portaProva = $null
@@ -1809,10 +2293,10 @@ if ($script:skipTailscale) {
     Publica-Tailscale
 }
 
-# -- 5/7 Acesso pelo celular -------------------------------------------------
+# -- 6/8 Acesso pelo celular -------------------------------------------------
 Mark-Step 'celular' 'fazendo'
 $antesCel = @($script:pendencias).Count
-Titulo '5/7 Acesso pelo celular'
+Titulo '6/8 Acesso pelo celular'
 # Escutar em todas as interfaces e o que deixa os clientes usarem a rede local antes do Tailscale.
 # 0.0.0.0 e nunca 'auto': 'auto' tira o loopback, e o `tailscale serve` fala com localhost. IP
 # escolhido a mao fica; so o padrao so-local e trocado. Vale no -Update.
@@ -1854,9 +2338,11 @@ Nota 'claude como VOCE, entao um host exposto e execucao remota na sua maquina.'
 # Firewall: precisa de admin. Sem admin nao adianta tentar - a regra falha e o usuario fica
 # achando que liberou. Ja liberado -> nem pergunta: re-rodar o instalador depois de um git pull
 # deve pegar so o que falta, nao repetir pergunta do que ja esta de pe.
+# A 5173 so entra quando ha servico de front nesta maquina: sem ele, quem serve a interface e o
+# backend na 8765, e abrir porta que ninguem escuta e furo aberto de graca.
 # Private e Public: o hangar-server muda de pasta a cada versao, e sem regra de liberacao no perfil
 # da rede o Windows pergunta de novo a cada atualizacao. O acesso continua exigindo o token.
-$portasFw = @(8765, 8766)
+$portasFw = if ($temTarefaFront) { @(8765, 8766, 5173) } else { @(8765, 8766) }
 $listaFw = $portasFw -join ' e '
 $fwScript = Join-Path $raiz 'scripts\open-firewall.ps1'
 & $fwScript -Ports $portasFw -Check
@@ -1878,7 +2364,7 @@ if ($LASTEXITCODE -eq 0) {
     }
 }
 
-# So aqui, nunca no bloco 4b: esta pergunta e do dono, e o -Update roda sozinho pelo post-merge.
+# So aqui, nunca no bloco 5b: esta pergunta e do dono, e o -Update roda sozinho pelo post-merge.
 if (-not $script:cpPublicUrl) {
     Write-Host '  Sem Tailscale configurado. De onde voce vai usar?'
     Write-Host '    [2] Rede de casa      - celular no mesmo Wi-Fi.'
@@ -1889,14 +2375,16 @@ if (-not $script:cpPublicUrl) {
     if ($escolha -ne '1') {   # Enter em branco vale o padrao, que agora e a rede de casa
         # 0.0.0.0, NUNCA 'auto': resolve_bind_ip (backend/app/config.py:199-201) troca 'auto' pelo
         # IP de LAN detectado e SO, entao o uvicorn passa a escutar SO naquela interface - o
-        # `tailscale serve` que o passo 4d publica em cima de "localhost:$portaBack" levaria recusa
+        # `tailscale serve` que o passo 5d publica em cima de "localhost:$portaBack" levaria recusa
         # de conexao (502 no celular), porque o loopback deixaria de responder. '0.0.0.0' e o UNICO
         # valor onde o loopback continua valendo (escuta em TODAS as interfaces, 127.0.0.1 inclusa)
         # - mesmo comentario em backend/app/pi_inbox.py:184, achado CRITICO da revisao final.
         Set-EnvKey -Chave 'CP_LAN_BIND_IP' -Valor '0.0.0.0'
         Ok 'CP_LAN_BIND_IP=0.0.0.0 gravado - o backend passa a escutar em todas as interfaces (LAN inclusa)'
-        # O IP entra no CP_PUBLIC_URL porque e ele que o QR leva; sem a chave, o QR sairia montado
-        # sobre o CP_FRONT_PORT, que numa instalacao antiga nao e a porta liberada no firewall.
+        # O IP entra no CP_PUBLIC_URL porque, sem ele, pairing_url monta a URL sobre o front_port
+        # (config.py:215) = 5173, e o Vite escuta so em loopback: o QR sairia apontando pra uma porta
+        # onde nada responde na LAN. Com a chave gravada, o curto-circuito de config.py:211 usa este
+        # endereco e o QR passa a valer.
         # A escolha da interface (rota padrao, nunca -First 1 da lista crua) mora no `Ip-Lan`, que a
         # tela final tambem usa - duas respostas diferentes pro mesmo endereco era bug esperando.
         $ipLan = Ip-Lan
@@ -1927,7 +2415,7 @@ if (-not $script:cpPublicUrl) {
     }
 }
 
-# Instalar e logar acontecem no 1/7; aqui sobra so publicar, e nenhuma pergunta nova - o passo 5 e
+# Instalar e logar acontecem no 1/8; aqui sobra so publicar, e nenhuma pergunta nova - o passo 6 e
 # o fim da instalacao, e parar a pessoa aqui era exatamente o que esta mudanca tirou.
 # A etapa do celular conta so o que ela mesma somou (firewall, endereco); fecha depois do Tailscale,
 # para uma parada nele nao aparecer como "celular falhou" depois de um "celular ok".
@@ -1936,10 +2424,10 @@ if ($script:skipTailscale) {
     Nota 'Tailscale pulado nesta instalacao'
 } elseif (Tem 'tailscale') {
     Ok 'Tailscale ja instalado'
-    # So quando o 4d nao chegou a falar com a conta: com o nome de no visto (o serve e que falhou),
+    # So quando o 5d nao chegou a falar com a conta: com o nome de no visto (o serve e que falhou),
     # com o login ja tentado ou com o Tailscale sem responder, repetir so dobraria a espera.
     if (-not $script:cpPublicUrl -and -not $script:tsNodeSeen -and -not $script:tsLoginTried -and -not $script:tsStatusTimedOut) {
-        # Unico caso em que ainda se pergunta aqui: o Tailscale JA estava instalado (entao o 1/7 nao
+        # Unico caso em que ainda se pergunta aqui: o Tailscale JA estava instalado (entao o 1/8 nao
         # ofereceu login) e nunca foi logado. Sem isto essa maquina terminaria sem endereco nenhum,
         # com apenas um aviso - que e a falha silenciosa que este passo existe pra evitar.
         Nota 'CP_PUBLIC_URL nao gravado ainda - falta entrar na conta do Tailscale.'
@@ -1947,7 +2435,7 @@ if ($script:skipTailscale) {
         Publica-Tailscale
     }
 } elseif ($script:querTailscale) {
-    # So chega aqui se a instalacao do 1/7 falhou; o `Instale` abaixo e a segunda chance, e por isso
+    # So chega aqui se a instalacao do 1/8 falhou; o `Instale` abaixo e a segunda chance, e por isso
     # o login reaparece: sem ele o Tailscale recem-instalado nao tem nome de no pra publicar.
     # Id com MAIUSCULAS: o `--exact` do winget diferencia caixa, e 'tailscale.tailscale' nao casa
     # nada. Medido: os outros seis ids do instalador estavam certos, so este errado.
@@ -1965,13 +2453,30 @@ if ($celularPendente) { Mark-Step 'celular' 'pendente' } else { Mark-Step 'celul
 
 }
 
-# -- 6/7 Subir sozinho no logon ----------------------------------------------
+# -- 7/8 Subir sozinho no logon ----------------------------------------------
 Mark-Step 'instalar' 'fazendo'
 # A tarefa fica no logon interativo para compartilhar o desktop com os terminais.
 $antesServ = @($script:pendencias).Count
-Titulo '6/7 Subir junto com o Windows'
-# A porta sai do .env, a mesma fonte do servidor: parar pela porta ERRADA derruba processo alheio.
+Titulo '7/8 Subir junto com o Windows'
+# Portas: o Pare-Servico abaixo precisa saber QUEM segurar pra derrubar, e matar por porta ERRADA
+# derruba processo alheio. As duas saem do .env (mesma fonte que o backend usa), com o default do
+# config.py como piso. A do FRONT estava cravada em 5173 enquanto a do back era lida do arquivo -
+# incoerencia que custava caro: quem tivesse outro Vite em 5173 via o processo dele morrer.
 $portaBack  = Porta-Do-Env 'CP_PORT' 8765
+# O FRONT nao sai do .env. Tentei ler CP_FRONT_PORT por simetria com o backend e estava ERRADO:
+# `front_port` (config.py:95) e "where the PWA is served ... used for QR pairing" - ele monta a URL
+# do QR (config.py:215), NAO configura o Vite. O dev server sobe sempre em 5173 (vite.config.ts:
+# server sem `port`, logo o default; e preview.port fixo em 5173 com strictPort). Quem puser
+# CP_FRONT_PORT=8080 (ex: atras de um Caddy) faria o instalador mirar a 8080 e passar longe do Vite
+# real - ou seja, nao derrubaria a instancia velha, que e a razao de existir do Pare-Servico.
+# A fonte da verdade e o vite.config.ts; se ele mudar, muda aqui junto.
+$portaFront = 5173
+
+# CP_FRONT_PORT aponta o QR e o painel de alcance pra quem SERVE a interface. Com a tarefa do front
+# de pe e o 5173; sem ela, a linha tem de sair, senao os dois mandam a pessoa pra uma porta onde
+# ninguem escuta (sem a chave, o backend usa a propria porta — config.porta_do_front).
+if ($temTarefaFront) { Set-EnvKey -Chave 'CP_FRONT_PORT' -Valor "$portaFront" }
+else { Remove-EnvKey -Chave 'CP_FRONT_PORT' }
 
 # Maquina migrada para o pacote (ou modo desenvolvedor): a tarefa chama o lancador estavel, que acha
 # a versao em uso pelo ~\.hangar\current. Sem isto um -Update voltaria a tarefa para o venv do checkout.
@@ -2016,14 +2521,35 @@ if (-not $lancadorPacote) {
     if (-not $servidorCheckout) { Falha 'tarefas agendadas' 'hangar-server nao encontrado; compile-o ou configure CP_RUST_SERVER_BIN' }
 }
 $tarefas = @(
+    # Padrao ANCORADO no caminho deste checkout. 'app\.main' cru casava com QUALQUER processo cuja
+    # linha de comando contivesse app.main - e este repo tem worktrees em .claude/worktrees/ com
+    # checkout completo, entao o instalador do checkout principal matava o backend de uma worktree
+    # rodando em outra porta. O ramo do frontend ja fazia certo; o do backend nao.
+    # ExeProc e o nome do processo VIVO, diferente de Exe (o lancador). Serve pro filtro por PADRAO do
+    # Pare-Servico — sem ele, o casamento e substring pura da linha de comando, e QUALQUER processo que
+    # so MENCIONE este caminho vira alvo (um editor, um grep, o terminal de onde se chamou o instalador).
     @{ Nome = 'hangar-backend';  Exe = $(if ($lancadorPacote) { $lancadorPacote } else { $servidorCheckout })
        Args = 'launch backend'
        Dir = $(if ($lancadorPacote) { $raiz } else { "$raiz\backend" })
        # Pasta de trabalho da tarefa. A raiz do pacote e a pasta da versao, que a limpeza apaga;
        # ~\.hangar fica em toda versao. Dir segue como filtro da parada (as worktrees moram em ~\.hangar).
        Pasta = $(if ($lancadorPacote) { Join-Path $env:USERPROFILE '.hangar' } else { "$raiz\backend" })
-       Porta = $portaBack }
+       Porta = $portaBack
+       # No pacote o Python roda de ~\.hangar\versions\<v> sob o lancador, fora deste checkout.
+       # O `launch backend` ancorado no lancador DESTA instalacao: o de outra worktree nunca vira alvo.
+       Padrao = $(if ($lancadorPacote) { [regex]::Escape((Join-Path (Split-Path (Split-Path $lancadorPacote)) 'versions')) + '\\|' +
+                                         [regex]::Escape($lancadorPacote) + '"?\s+launch\s+backend(?:\s|$)' }
+                  elseif ($servidorCheckout) { [regex]::Escape("$raiz\backend") + '|' + [regex]::Escape($servidorCheckout) + '"?\s+launch\s+backend(?:\s|$)' }
+                  else { [regex]::Escape("$raiz\backend") })
+       ExeProc = $(if ($lancadorPacote) { 'python|hangar-launcher|hangar-server' } elseif ($servidorCheckout) { 'hangar-server' } else { 'uv|python' }) }
 )
+if ($temTarefaFront) {
+    # `run preview`, NAO `run dev`: o dist ja esta pronto e subir o dev server aqui serviria
+    # desenvolvimento numa instalacao de producao. Pra mexer no layout com recarga ao vivo: pare a
+    # tarefa e rode `npm run dev` na mao.
+    $tarefas += @{ Nome = 'hangar-frontend'; Exe = 'npm'; Args = 'run preview'; Dir = "$raiz\frontend"
+                   Porta = $portaFront; Padrao = [regex]::Escape("$raiz\frontend"); ExeProc = 'node|npm|vite' }
+}
 
 # Reaplica caminhos e configuracao; o reinicio preserva sessoes e o atualizador.
 $jaAgendado = Get-ScheduledTask -TaskName $tarefas[0].Nome -ErrorAction SilentlyContinue
@@ -2040,28 +2566,15 @@ $iniciou = $false
 # para a conta da maquina e o Agendador recusa com "Parametro incorreto. (7,27):UserId".
 $contaTarefa = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 if ($registrou) {
-    # A tela web acabou: a tarefa dela sai e o hangar-server atende a porta, para quem pareou por ela.
-    # Antes de reiniciar o backend, que so le o .env na subida e precisa da porta livre.
-    if (Get-ScheduledTask -TaskName 'hangar-frontend' -ErrorAction SilentlyContinue) {
-        if (-not ((Test-Path $envFile) -and (Select-String -Path $envFile -Pattern '^\s*CP_FRONT_PORT=' -Quiet))) {
-            Set-EnvKey -Chave 'CP_FRONT_PORT' -Valor '5173'
-        }
-        try {
-            Stop-HangarFrontend $raiz
-            Unregister-ScheduledTask -TaskName 'hangar-frontend' -Confirm:$false -ErrorAction Stop
-            Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'hangar\hangar-frontend.vbs') -Force -ErrorAction SilentlyContinue
-            Ok 'tarefa hangar-frontend removida (o servidor assume a porta dela)'
-        } catch {
-            Falta "a tarefa hangar-frontend nao saiu ($_); numa janela ELEVADA: Unregister-ScheduledTask -TaskName hangar-frontend -Confirm:`$false"
-        }
-    }
     try {
         $taskPrincipal = New-ScheduledTaskPrincipal -UserId $contaTarefa -LogonType Interactive -RunLevel $script:installRunLevel
         foreach ($t in $tarefas) {
             # -Exe pelo caminho completo: a tarefa nasce com o PATH do sistema, nao com o do
             # seu shell - `uv` instalado em ~\.local\bin nao seria encontrado.
-            # -CommandType Application: um .ps1 de mesmo nome resolveria PRIMEIRO, e ele abre no
-            # associador padrao - o Notepad - em vez de executar.
+            # -CommandType Application: no Windows `npm` resolve PRIMEIRO pro shim npm.ps1
+            # (ExternalScript, antes do npm.cmd). O .vbs virava `cmd /c "...\npm.ps1" run preview`,
+            # e o cmd abre .ps1 pelo associador padrao - o Notepad - em vez de executar; a vigia,
+            # vendo a porta fechada, reiniciava a tarefa a cada 5 min e o Notepad reabria sem parar.
             $exe = (Get-Command $t.Exe -CommandType Application | Select-Object -First 1).Source
             if (-not $exe) { throw "executavel '$($t.Exe)' nao encontrado no PATH" }
             # Rodar o programa DIRETO abre uma janela de console e ela fica na tela pra sempre -
@@ -2073,12 +2586,13 @@ if ($registrou) {
             $log = Join-Path $env:LOCALAPPDATA "hangar\logs\privado\$($t.Nome).log"
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $log) | Out-Null
             # WScript oculta a janela e acompanha o processo ate o fim para o Agendador.
-            # Aspas dobradas dentro da string VBS.
+            # Aspas dobradas dentro da string VBS; `> log 2>&1` sobrescreve a cada subida.
             # O backend abre o proprio log (`--log`): o `>` do cmd abre sem escrita compartilhada, e um
             # neto que sobrevivia ao backend (jest, port-forward, navegador de teste) com a copia herdada
             # fazia a subida seguinte morrer antes do python, sem uma linha no log.
             $vbs = Join-Path $env:LOCALAPPDATA "hangar\$($t.Nome).vbs"
-            $cmdLinha = """$exe"" $($t.Args) --log ""$log"""
+            $cmdLinha = if ($t.Nome -eq 'hangar-backend') { """$exe"" $($t.Args) --log ""$log""" }
+                        else { "cmd /c """"$exe"" $($t.Args) > ""$log"" 2>&1""" }
             $linhaVbs = 'WScript.Quit CreateObject("WScript.Shell").Run("' + $cmdLinha.Replace('"', '""') + '", 0, True)'
             # O .vbs carrega o caminho do LOG, que fica em %LOCALAPPDATA% — ou seja, no perfil do
             # usuario, que pode ter acento no nome. Ver Escrever-Lancador.
@@ -2160,7 +2674,7 @@ if ($registrou) {
     # Iniciar nao e subir: a tarefa ja morreu na largada por bug de codificacao, e o instalador
     # dizia "iniciada" e seguia. Confere a porta antes de afirmar qualquer coisa.
     # -State Listen e $portaBack, nao 8765 cravado. Sem o -State Listen um socket em TIME_WAIT do
-    # processo que o reinicio acabou de matar ja contava como "subiu", e o instalador declarava
+    # processo que o Pare-Servico acabou de matar ja contava como "subiu", e o instalador declarava
     # sucesso apontando pro cadaver - o bug original (instancia velha) de volta, agora com uma
     # mensagem verde na frente afirmando o contrario.
     #
@@ -2248,7 +2762,7 @@ if ($registrou) {
     Nota 'pulado - rodando na mao, fechar o terminal derruba o backend'
 }
 
-# -- 6b/7 hangar-send + skills ---------------------------------------------------
+# -- 7b/8 hangar-send + skills ---------------------------------------------------
 # O hangar-send e o `hangar-server send`. Faltavam duas coisas no Windows, e sao estas que este
 # passo resolve:
 #   1. um lancador que o PowerShell enxergue, ja que o script nao tem extensao;
@@ -2256,9 +2770,9 @@ if ($registrou) {
 #      protocolo no ~/.claude/CLAUDE.md. Duplicar esse texto aqui daria duas fontes da verdade,
 #      e a que diverge silenciosamente e sempre a copia.
 Mark-ItemSince 'servicos' $antesServ 'inicio automatico'
-# As faltas do 6b sao amarelas e nao entram na lista: o item segue esta marca, nao a contagem.
+# As faltas do 7b sao amarelas e nao entram na lista: o item segue esta marca, nao a contagem.
 $sendOk = $true
-# O motivo de cada falta do 6b, que vai na frase da pendencia do app (uma linha so).
+# O motivo de cada falta do 7b, que vai na frase da pendencia do app (uma linha so).
 $sendMotivos = @()
 # Pronto = uma rota fora da saude responde sem o 503 da preparacao. O porteiro da subida vem antes do
 # login: o pedido sem token ja mostra a preparacao, e o token nao precisa sair do .env.
@@ -2289,7 +2803,7 @@ function Wait-ServerReady([int]$port, [int]$Prazo) {
         Start-Sleep -Seconds 1
     }
 }
-Titulo '6b/7 hangar-send (recado e pareamento entre sessoes)'
+Titulo '7b/8 hangar-send (recado e pareamento entre sessoes)'
 $bash = $null
 if (Tem 'git') {
     # O git fica em ...\cmd\git.exe; o bash mora em ...\bin\bash.exe do mesmo Git for Windows.
@@ -2601,17 +3115,17 @@ if (-not $Update -and -not $pacote) {
     }
 }
 
-# -- 6c/7 Atualizar sozinho no proximo git pull ------------------------------
+# -- 7c/8 Atualizar sozinho no proximo git pull ------------------------------
 # Hook post-merge: roda depois de todo `git pull` bem-sucedido e re-aplica o que o pull NAO atualiza
-# sozinho (wrapper, tarefa agendada, config do multiplexador). No Linux quem instala
+# sozinho (wrapper, build do front, tarefa agendada, config do multiplexador). No Linux quem instala
 # e o install.sh (bloco HOOK la); no Windows NINGUEM instalava -- o -Update existia e era documentado
 # (ver o cabecalho deste arquivo), mas o gatilho nunca era criado, entao TODO pull deixava codigo novo
-# com wrapper/tarefa velhos e nada avisava: so aplicava quem lembrasse de rodar `-Update` na mao.
+# com wrapper/front/tarefa velhos e nada avisava: so aplicava quem lembrasse de rodar `-Update` na mao.
 # Medido nesta maquina: .git/hooks tinha so os .sample. O CORPO do hook ja era cross-platform (ele
 # ramifica por `uname -s` e chama ESTE script no MINGW), entao faltava apenas a INSTALACAO.
 # ponytail: o corpo vive em scripts/post-merge.hook, FONTE UNICA pros dois instaladores -- inline nos
 # dois arquivos, as copias divergiriam, que e a familia de bug mais caro deste projeto.
-Titulo '6c/7 Atualizar sozinho no proximo git pull'
+Titulo '7c/8 Atualizar sozinho no proximo git pull'
 $hookAlvo = "$raiz\.git\hooks\post-merge"
 $hookFonte = "$raiz\scripts\post-merge.hook"
 $hookMarca = 'hangar-post-merge-hook'
@@ -2660,7 +3174,7 @@ if ($Update) {
     }
 }
 
-# O backend antigo pode ter subido um servidor do psmux sem a correcao antes de reiniciar no 6/7.
+# O backend antigo pode ter subido um servidor do psmux sem a correcao antes de reiniciar no 7/8.
 if ($script:psmuxConsole -eq 'fazer' -and -not $script:faltaRodaPsmux -and (Psmux-Antigos)) {
     if (-not (Psmux-Encerrar-Antigos)) {
         Falta 'roda do mouse: um servidor antigo do psmux voltou e nao encerrou; reinicie o Windows para valer'
@@ -2668,12 +3182,12 @@ if ($script:psmuxConsole -eq 'fazer' -and -not $script:faltaRodaPsmux -and (Psmu
     }
 }
 
-# -- 7/7 Checagem de fumaca --------------------------------------------------
+# -- 8/8 Checagem de fumaca --------------------------------------------------
 # Ate aqui foi tudo instalacao. Este passo separa "instalou" de "funciona": o hangar-server que os
 # atalhos e os hooks chamam precisa executar neste Windows.
 Mark-Step 'instalar' 'ok'
 Mark-Step 'final' 'fazendo'
-Titulo '7/7 Checagem de fumaca'
+Titulo '8/8 Checagem de fumaca'
 $rc = Srv install-token
 # Binario antigo sem o subcomando: a checagem nao rodou, e o item fica pendente, nunca ok.
 $smokeSkipped = $false
@@ -2791,7 +3305,7 @@ if ($pacote -and -not $Update -and -not $pacoteNovo) {
 
 # -- Confere e entrega o acesso -----------------------------------------------
 # CONFERE, nao anuncia — mesma regra do `Pronto` condicional. So quando ha tarefa registrada: quem
-# recusou o passo 6 nao deve esperar 20s por algo que ninguem pediu pra subir.
+# recusou o passo 7 nao deve esperar 20s por algo que ninguem pediu pra subir.
 # Nao repete o poll: $subiu ja e o resultado do mesmo `Test-HangarPortOpen $portaBack` la em cima
 # (lista de portas, com a saude do hangar-server quando ela vem vazia), so mesmo $registrou/$jaAgendado - um
 # segundo loop pagaria os mesmos ate ~40s de novo e imprimiria uma segunda mensagem (Ok/Erro) sobre o
@@ -2829,7 +3343,10 @@ if ($vivo -and -not $Update -and -not $App) {
 
 # -- Fim ---------------------------------------------------------------------
 # `Pronto` SO quando nada falhou. Antes, um passo com X no meio ainda terminava com 'Pronto' e o
-# texto de boas-vindas abaixo — e quem le a ultima linha acredita nela.
+# texto de boas-vindas abaixo — e quem le a ultima linha acredita nela. Foi assim que o `npm ci`
+# quebrado de 08/08/2026 passou por atualizacao bem-sucedida: o front velho ainda estava no ar
+# servindo da memoria, entao nem a tela desmentia. Falha silenciosa e falha silenciosa em qualquer
+# lugar, inclusive num instalador.
 if ($pendencias.Count -gt 0) {
     Titulo "NAO terminou: $(($pendencias | Select-Object -Unique) -join ', ')"
     Mark-Step 'final' 'pendente'; $script:finalState = 'pendente'
@@ -2933,12 +3450,12 @@ if ($tokenFim -and $App) {
     if ($script:temLog) { Add-Content -Path $logInstall -Value "   token   : (em $envFile)" }
     Retoma-Log
 } else {
-    Write-Host "   token   : nao consegui ler de $envFile - veja o passo 3/7 acima" -ForegroundColor Red
+    Write-Host "   token   : nao consegui ler de $envFile - veja o passo 3/8 acima" -ForegroundColor Red
 }
 Write-Host "   local   : http://127.0.0.1:$portaBack"
 if ($script:cpPublicUrl) { Write-Host "   celular : $($script:cpPublicUrl)" }
 elseif ($script:accessChoice -eq 'connect' -and -not $App -and -not $Update) { Write-Host '   celular : fora de casa, ligue o Hangar Connect no app (Configuracoes > Maquinas e acesso)' }
-else { Write-Host "   celular : nao publicado no Tailscale (passo 5/7 pulado ou 'so nesta maquina')" }
+else { Write-Host "   celular : nao publicado no Tailscale (passo 6/8 pulado ou 'so nesta maquina')" }
 Write-Host "  ---------------------------------------------------------------" -ForegroundColor Cyan
 Write-Host ""
 

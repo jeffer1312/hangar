@@ -133,7 +133,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `wscript.exe` que roda esse `.vbs` (consulta ou parada que falha é erro) e só então o programa: o laço vivo religaria a versão antiga ou
   o programa removido. O `.vbs` novo só chega à máquina quando o programa é instalado, religado ou
   atualizado. [Medição](#programa-gerenciado-religa-pelo-laço-do-vbs-23112026).
-- **O reinício do backend só vale com a porta aberta, e a porta do front é do servidor.**
+- **O reinício do backend só vale com a porta aberta, e a porta do front pode ser do servidor.**
   `Start-HangarTask` repete o `Start-ScheduledTask` até 3 vezes enquanto a tarefa parar sem abrir a
   porta, e falha com erro se nenhuma tentativa ficar de pé; `LastRunTime` não prova a subida. Tarefa
   rodando sem porta é subida lenta: segue para a espera de quem pediu o reinício. Cada tentativa
@@ -144,9 +144,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   dentro de `try`/`finally` aborta o script e sai 0. A parada (`Stop-HangarCandidate`) tolera o
   processo que saiu sozinho entre a leitura e o `Stop-Process` (o `hangar-server` sai com o Python);
   identidade divergente aborta sempre.
-  O `Restart-HangarTasks` não sobe mais a tarefa
-  `hangar-frontend`: só para o processo dela, para soltar a porta, que o `hangar-server` abre. O terceiro argumento, a
-  porta do front, continua aceito e ignorado, porque o servidor antigo o manda. A migração segue com o início direto. Medição em
+  O front não passa por ele, e erro dele em `Restart-HangarTasks` vira aviso: front parado
+  não desfaz uma versão boa. Na
+  máquina migrada, porta do front com o `hangar-server` é tela servida, nunca conflito:
+  `hangar-frontend` sai sem subir. A migração segue com o início direto. Medição em
   [Reinício sem início e porta do front](#reinício-sem-início-e-porta-do-front-05112026).
 - **O lançador abre o log do backend (`launch backend --log <arquivo>`), nunca pelo `>` do cmd.**
   O `>` abre sem escrita compartilhada, e qualquer neto que sobreviva ao backend com a cópia
@@ -156,8 +157,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   em acréscimo com escrita compartilhada e o entrega como saída do `hangar-server`; preso mesmo
   assim, a saída vai para o primeiro `.N` que abrir. As linhas do lançador saem pelo mesmo handle,
   só antes de abrir o servidor e depois que ele sai. Versão que ainda sobe pelo Python abre o log
-  no `app.main --log`, como antes. Evidência em [Log do backend preso por neto](#log-do-backend-preso-por-neto-20102026).
-- **Tarefa do backend nasce com `-Priority 4` (normal).** O padrão do Agendador é 7
+  no `app.main --log`, como antes. O front segue no `cmd`. Evidência em [Log do backend preso por neto](#log-do-backend-preso-por-neto-20102026).
+- **Tarefa do backend/front nasce com `-Priority 4` (normal).** O padrão do Agendador é 7
   (abaixo do normal) e passa para os filhos: backend e sessões perdiam a CPU para qualquer
   programa, passavam dos 3 s da vigia e eram derrubados.
 - **Conta da tarefa é `MAQUINA\usuario` (`WindowsIdentity.GetCurrent().Name`), nunca

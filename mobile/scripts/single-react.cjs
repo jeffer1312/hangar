@@ -13,7 +13,7 @@ function assertSingleReact(mobileDir) {
     'React instalado na raiz e em mobile/node_modules: o bundle sairia com duas cópias e quebraria ao abrir.\n'
     + 'Para publicar OTA, use só a instalação da raiz: apague mobile/node_modules e rode, na raiz, '
     + '`npm ci --workspace=@hangar/core --workspace=mobile`.\n'
-    + 'Para desenvolver e testar, use só a de mobile/: rode, na raiz, `npm ci --workspace=@hangar/core` '
+    + 'Para desenvolver e testar, use só a de mobile/: rode, na raiz, `npm ci --workspace=@hangar/core --workspace=frontend` '
     + '(sem o app) e `npm ci` em mobile/.',
   );
 }

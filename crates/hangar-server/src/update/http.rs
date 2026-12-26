@@ -538,11 +538,11 @@ mod tests {
 
     fn manifest(version: &str, channel: &str) -> Manifest {
         Manifest { version: version.into(), commit: "abc123".into(), channel: channel.into(), protocol: 89, api: 4, os: "linux-x86_64".into(),
-            boot: None, files: BTreeMap::new() }
+            dist_key: None, boot: None, files: BTreeMap::new() }
     }
 
     fn entry(version: &str, api: u32) -> PlatformEntry {
-        PlatformEntry { version: version.into(), asset: "a.tar.gz".into(), sha256: "0".repeat(64), protocol: 89, api, commit: "def".into(), notes: None }
+        PlatformEntry { version: version.into(), asset: "a.tar.gz".into(), sha256: "0".repeat(64), protocol: 89, api, commit: "def".into(), dist_key: None, notes: None }
     }
 
     /// Todos os campos que algum cliente lê (`packages/core/src/types.ts` `Atualizacao`,
@@ -601,7 +601,7 @@ mod tests {
 
     #[test]
     fn update_dev_body_has_the_python_shape_with_the_checkout_values() {
-        let checkout = Checkout { branch: "main".into(), upstream: Some("origin/main".into()), dirty: 2, untracked: 0, ahead: 0, behind: 3,
+        let checkout = Checkout { branch: "main".into(), upstream: Some("origin/main".into()), dirty: 2, ahead: 0, behind: 3,
             head: "aaa1111".into(), upstream_head: Some("bbb2222".into()), changes: vec![("bbb2222".into(), "fix: x".into())], fetch_error: None };
         let body = dev_body(Ok(&checkout), Some("aaa1111"), "systemd", Map::new());
         assert_client_shape(&body);

@@ -7,7 +7,6 @@ const digest = data => crypto.createHash('sha256').update(data).digest('hex');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exists = (io, name) => { try { io.lstatSync(name); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; } };
 const regular = (io, name) => { try { return io.statSync(name).isFile(); } catch (e) { if (e.code === 'ENOENT') return false; throw e; } };
-const previous = target => `${target}.prev`;
 function plan(manifest, platform, dest) {
   if (!object(manifest.files) || !NAMES.every(name => object(manifest.files[`${platform}/${name}`]))) {
     throw new Error(NAMES.filter(name => !object(manifest.files?.[`${platform}/${name}`])).map(name => `${name}: a release não traz build para ${platform}`).join('\n'));
@@ -46,17 +45,6 @@ function restoreSnapshot(io, snapshot, platform) {
   }
   return errors;
 }
-function keepPrevious(io, target, name) {
-  const prev = previous(target);
-  if (!regular(io, target)) {
-    try { io.writeFileSync(prev, Buffer.alloc(0)); return null; }
-    catch (e) { return `${name}: não consegui guardar a ausência do par anterior (${e.message})`; }
-  }
-  const temp = `${prev}.${crypto.randomBytes(8).toString('hex')}.tmp`;
-  try { io.writeFileSync(temp, io.readFileSync(target)); io.renameSync(temp, prev); return null; }
-  catch (e) { try { io.unlinkSync(prev); } catch {} return `${name}: sem cópia do binário anterior; se a atualização voltar, o Rust não volta junto (${e.message})`; }
-  finally { try { io.unlinkSync(temp); } catch (e) { if (e.code !== 'ENOENT') throw e; } }
-}
 function validatePair(server, io = fs) {
   const actualServer = io.realpathSync(server);
   const root = path.dirname(actualServer);
@@ -70,19 +58,13 @@ function validatePair(server, io = fs) {
   if (local === '..' || local.startsWith(`..${path.sep}`) || path.isAbsolute(local) || !regular(io, library)) throw new Error('auth_pair_invalid');
   if (digest(io.readFileSync(actualServer)) !== manifest.server_sha256 || digest(io.readFileSync(library)) !== sha) throw new Error('auth_pair_hash_mismatch');
 }
-function publishPair(items, { platform, dest, preservePrevious = false, io = fs }) {
+function publishPair(items, { platform, dest, io = fs }) {
   const server = path.join(dest, `hangar-server${platform.startsWith('windows') ? '.exe' : ''}`);
   const metadata = path.join(dest, 'hangar-server.auth.json');
-  let before, prev;
-  try { before = snapshot(io, [server, metadata]); prev = snapshot(io, [previous(server), previous(metadata)]); }
+  let before;
+  try { before = snapshot(io, [server, metadata]); }
   catch (e) { return [`hangar-auth-pair: não consegui preparar a troca (${e.message})`]; }
-  if (items.some(item => item.name !== 'hangar-auth')) {
-    for (const [target, name] of [[server, 'hangar-server'], [metadata, 'hangar-auth-pair']]) {
-      const warning = keepPrevious(io, target, name);
-      if (warning) return [warning, ...restoreSnapshot(io, new Map([...prev.keys()].map(p => [p, null])), platform)];
-    }
-  }
-  const undo = () => { const errors = restoreSnapshot(io, before, platform); if (!errors.length) errors.push(...restoreSnapshot(io, new Map([...prev.keys()].map(p => [p, null])), platform)); return errors; };
+  const undo = () => restoreSnapshot(io, before, platform);
   const order = {'hangar-auth':0,'hangar-server':1,'hangar-auth-pair':2};
   for (const item of [...items].sort((a,b) => order[a.name] - order[b.name])) {
     try {
@@ -100,7 +82,7 @@ function publishPair(items, { platform, dest, preservePrevious = false, io = fs 
   }
   try { validatePair(server, io); }
   catch (e) { return [`hangar-auth-pair: o par publicado não confere (${e.message})`, ...undo()]; }
-  return preservePrevious ? [] : restoreSnapshot(io, prev, platform);
+  return [];
 }
 module.exports = { plan, installFile, publishPair, validatePair, digest };
 if (require.main === module) {

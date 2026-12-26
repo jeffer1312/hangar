@@ -22,7 +22,6 @@ pub struct StatusFields {
     pub weekly_reset: Option<String>,
     pub monthly_pct: Option<f64>,
     pub monthly_reset: Option<String>,
-    pub session_time: Option<String>,
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub dirty: Option<bool>,
@@ -224,12 +223,6 @@ pub fn parse(raw: Option<&str>, session: Option<&SessionInfo>) -> Option<StatusF
         }
     }
 
-    if let Some(i) = raw.find('⏱') {
-        let rest = raw[i + '⏱'.len_utf8()..].trim_start();
-        let end = rest.find(|c: char| !(c.is_ascii_digit() || "hms:".contains(c))).unwrap_or(rest.len());
-        if end > 0 { out.session_time = Some(rest[..end].to_owned()); }
-    }
-
     for (i, _) in raw.match_indices('📁') {
         let rest = &raw[i + '📁'.len_utf8()..];
         let Some(open) = rest.find(['[', ']', BAR]).filter(|&j| rest[j..].starts_with('[')) else { continue };
@@ -352,7 +345,7 @@ mod tests {
         assert_eq!((f.ctx_used, f.ctx_total), (Some(97_000.0), Some(1_000_000.0)));
         assert_eq!(f.ctx_pct.map(f64::round), Some(10.0));
         assert_eq!((f.model.as_deref(), f.effort.as_deref(), f.cost_usd), (Some("cline-pass/kimi-k3"), Some("high"), Some(1.29)));
-        assert_eq!((f.five_hour_pct, f.weekly_pct, f.monthly_pct, f.session_time.as_deref()), (Some(9.0), Some(4.0), Some(2.0), Some("3h4m")));
+        assert_eq!((f.five_hour_pct, f.weekly_pct, f.monthly_pct), (Some(9.0), Some(4.0), Some(2.0)));
         assert_eq!(f.repo, None);
         let claude = parse(Some("🤖 Opus5 (high✦) │ 📁 hangar [main*] │ 💬 474k/220 470k/1M │ 💵 $169.89"), None).unwrap();
         assert_eq!((claude.ctx_used, claude.ctx_total, claude.effort.as_deref()), (Some(470_000.0), Some(1_000_000.0), Some("high")));
@@ -375,7 +368,7 @@ mod tests {
         let f = parse(Some(line), None).unwrap();
         assert_eq!((f.model.as_deref(), f.effort.as_deref(), f.ctx_used, f.ctx_total), (Some("K3"), Some("high"), Some(480_000.0), Some(1_000_000.0)));
         assert_eq!((f.ctx_pct.map(f64::round), f.turn_in), (Some(48.0), None));
-        assert_eq!((f.five_hour_pct, f.five_hour_reset.as_deref(), f.weekly_reset.as_deref(), f.session_time.as_deref()), (Some(3.0), Some("50m"), Some("seg 14h·5d6h"), Some("15h13m")));
+        assert_eq!((f.five_hour_pct, f.five_hour_reset.as_deref(), f.weekly_reset.as_deref()), (Some(3.0), Some("50m"), Some("seg 14h·5d6h")));
         assert_eq!((f.repo.as_deref(), f.branch.as_deref(), f.dirty), (Some("hangar"), Some("main"), Some(true)));
     }
 

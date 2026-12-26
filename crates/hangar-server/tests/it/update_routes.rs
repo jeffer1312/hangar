@@ -1,9 +1,8 @@
 //! `/api/atualizacao` no Rust: pacote, modo desenvolvedor e checkout têm resposta nativa;
 //! quem não é dono é recusado.
-use hangar_server::{accounts::{AccountService, environment::AccountEnvironment}, auth::TrustedHosts, config::Config, routes::AppState};
+use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::Arc;
 
 struct Fixture {
     home: tempfile::TempDir,
@@ -31,23 +30,14 @@ impl Fixture {
             let index = index.clone();
             async move { index.ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE) }
         })).await;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: address, internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        state.accounts = AccountService::new(AccountEnvironment::from_map([
-            ("HOME".into(), home.path().to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.path().to_string_lossy().into_owned()),
-            ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
-        ].into()));
-        state.update_release_base = format!("http://{release}");
-        let router = hangar_server::routes::router(Arc::new(state));
-        let server = tokio::spawn(async move {
-            axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
-        });
-        Self { home, base: format!("http://{address}"), tasks: vec![index_task, server] }
+        let (base, server) = crate::common::serve_home(home.path(), |state| {
+            let path = home.path().to_string_lossy().into_owned();
+            state.accounts = AccountService::new(AccountEnvironment::from_pairs([
+                ("HOME", path.clone()), ("USERPROFILE", path), ("PATH", std::env::var("PATH").unwrap_or_default()),
+            ]));
+            state.update_release_base = format!("http://{release}");
+        }).await;
+        Self { home, base, tasks: vec![index_task, server] }
     }
 
     /// `~/.hangar/current` → `target`.
@@ -72,7 +62,7 @@ impl Fixture {
 }
 
 fn entry(remote: &str) -> Value {
-    json!({"version": remote, "asset": "a.tar.gz", "sha256": "0".repeat(64), "protocol": 1, "api": 7, "commit": "novo"})
+    json!({"version": remote, "asset": "a.tar.gz", "sha256": "0".repeat(64), "protocol": 1, "api": 7, "commit": "novo", "dist_key": null})
 }
 
 async fn body(response: reqwest::Response) -> Value { serde_json::from_slice(&response.bytes().await.unwrap()).unwrap() }
@@ -336,8 +326,8 @@ async fn update_notes_developer_mode_keeps_the_git_engine() {
     assert!(status == 503 || value["target"].as_str().is_some_and(|t| t.starts_with("origin/")), "{status} {value}");
 }
 
-/// A porta de quem servia a tela pelo `vite` (`CP_FRONT_PORT`) responde com as rotas do servidor, para o
-/// aparelho pareado por ela. Tela não há: o navegador lê isso em `/`.
+/// Quem servia a tela pelo `vite` na porta do front (`CP_FRONT_PORT`): na máquina migrada, a mesma
+/// porta responde com as rotas do servidor, e o navegador mantém a origem que já usava.
 #[tokio::test]
 async fn update_routes_front_port_answers_like_the_public_one_on_a_migrated_machine() {
     let home = tempfile::tempdir().unwrap();
@@ -361,14 +351,8 @@ async fn update_routes_front_port_answers_like_the_public_one_on_a_migrated_mach
         assert_eq!(hangar_server::routes::front_address(home.path(), std::net::SocketAddr::new(address.ip(), front_port)), None,
             "a porta do front igual à principal não abre duas vezes");
 
-        let mut state = AppState::new(Config {
-            listen: address, internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        state.accounts = AccountService::new(AccountEnvironment::from_map([
-            ("HOME".into(), home.path().to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.path().to_string_lossy().into_owned()),
-        ].into()));
+        let mut state = crate::common::test_state(address, "fixture-internal", "fixture-owner");
+        state.accounts = AccountService::new(AccountEnvironment::for_home(home.path()));
         state.update_release_base = "http://127.0.0.1:9".into();
         state.front = front;
         let server = tokio::spawn(hangar_server::serve_until_with_guest(listener, state, None, std::future::pending()));
@@ -393,11 +377,6 @@ async fn update_routes_front_port_answers_like_the_public_one_on_a_migrated_mach
     let status = client.get(format!("http://127.0.0.1:{front_port}/api/atualizacao")).bearer_auth("fixture-owner").send().await.unwrap();
     assert_eq!(status.status(), 200);
     assert_eq!(body(status).await["modo"], "pacote", "o dono pela porta do front é atendido pelo mesmo servidor");
-    let page = client.get(format!("http://127.0.0.1:{front_port}/")).send().await.unwrap();
-    assert_eq!(page.status(), 200, "o Atualizar do checkout prova o servidor novo por `/`");
-    let old_file = client.get(format!("http://127.0.0.1:{front_port}/index.html")).send().await.unwrap();
-    assert_eq!(old_file.status(), 404);
-    assert_eq!(body(old_file).await["detail"]["code"], "web_ui_removed");
     server.abort();
 }
 

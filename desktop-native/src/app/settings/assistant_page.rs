@@ -637,10 +637,6 @@ impl Hangar {
 
     /// Manda a primeira gravação da fila de `key`; com a fila vazia, relê a máquina se alguma foi recusada.
     fn send_next_write(&mut self, key: String, cx: &mut Context<Self>) {
-        // Os canais gravam a lista de agora: um toque anterior recusado não volta no corpo do seguinte.
-        let current = self.assistant.machines.iter().find(|m| m.key == key).and_then(|m| m.status.ready()).map(|s| s.settings.watched_channels.clone());
-        if let Some(write) = self.assistant.page.writes.get_mut(&key).and_then(VecDeque::front_mut)
-            && write.field == Field::Channels && let Some(current) = current { write.patch = json!({ "watched_channels": current }); }
         let Some(patch) = self.assistant.page.writes.get(&key).and_then(VecDeque::front).map(|write| write.patch.clone()) else {
             self.assistant.page.writes.remove(&key);
             if self.assistant.page.reread.remove(&key) { self.discover_assistant(cx); }

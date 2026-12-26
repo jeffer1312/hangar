@@ -3,7 +3,7 @@
   Grava (ou atualiza) o bloco dos wrappers do Hangar nos perfis do PowerShell.
 
 .DESCRIPTION
-  O mesmo passo 4/7 do install.ps1, sozinho: e o que o botao Consertar do painel de saude roda no
+  O mesmo passo 5/8 do install.ps1, sozinho: e o que o botao Consertar do painel de saude roda no
   Windows. Sem ele, um wrapper faltando no Windows nao tinha conserto pelo app, so reinstalando.
   Sai 1 se algum perfil ficou sem o bloco.
 

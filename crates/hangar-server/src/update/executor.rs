@@ -552,6 +552,7 @@ pub async fn dev_mode<R: Restarter, H: HealthProbe>(parts: &Parts, request: &Dev
     };
     // Desligar numa máquina que nunca teve pacote (migrou direto para o modo desenvolvedor): baixa o do canal antes.
     // O pid já no download: sem ele a tela daria a rodada por abandonada depois da janela de nascimento.
+    let mut ui_warning = None;
     // Dentro do serviço a troca recusa de qualquer jeito: não vale baixar antes.
     if *request == DevRequest::Off && !in_service_group
         && matches!(super::dev_mode::check(&parts.home, request), Ok(super::dev_mode::Checked::Download)) {
@@ -564,16 +565,33 @@ pub async fn dev_mode<R: Restarter, H: HealthProbe>(parts: &Parts, request: &Dev
         if !state.publish(round_start(tarefa, json!({"fase": "rodando", "ok": null, "erro": null, "codigo": null, "voltou": null, "no_ar": null,
             "resgate": null, "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "reiniciar_manual": false, "log": [], "avisos": []}))) { return false; }
         state.step("baixar");
-        let downloaded = super::download_published(&parts.release, &parts.layout, settings).await;
+        let downloaded = super::download_published(&parts.release, &parts.layout, &parts.home, settings).await;
         drop(lock);
-        if let Err(e) = downloaded {
-            state.write(json!({"fase": "pronto", "ok": false, "erro": format!("o pacote do canal {} não baixou: {e}", parts.release.channel),
-                "codigo": "erro_dev_mode_sem_pacote", "voltou": false, "no_ar": true, "pid": std::process::id()}));
-            return false;
+        match downloaded {
+            Ok(warning) => ui_warning = warning,
+            Err(e) => {
+                state.write(json!({"fase": "pronto", "ok": false, "erro": format!("o pacote do canal {} não baixou: {e}", parts.release.channel),
+                    "codigo": "erro_dev_mode_sem_pacote", "voltou": false, "no_ar": true, "pid": std::process::id()}));
+                return false;
+            }
         }
     }
+    let front_runner = runner.clone();
+    // O checkout de onde o vite roda: o do modo desenvolvedor, antes da troca.
+    let dev_root = match super::http::mode(&parts.home) { super::http::Mode::Developer(root) => Some(root), _ => None };
     let result = super::dev_mode::switch(&parts.home, &parts.state_dir, request, in_service_group, restarter, health, settings, runner,
         &on_step, &|warning| state.warn(warning)).await;
+    if let Some(warning) = ui_warning { state.warn(&warning); }
+    // No pacote a porta do front é do servidor: o `vite` do checkout para de segurá-la (a tela velha).
+    if *request == DevRequest::Off && matches!(result, Ok(DevOutcome::Switched(_) | DevOutcome::SwitchedManual(_))) && let Some(root) = dev_root {
+        let (command, home) = (super::migrate::front_command(cfg!(windows), false, &root), parts.home.clone());
+        let run = tokio::task::spawn_blocking(move || front_runner.run(&command, &home)).await;
+        match run {
+            Ok(run) if run.code == Some(0) => {}
+            Ok(run) => state.warn(&format!("o serviço do front (vite) não desligou e segue na porta dele: {}", run.output.trim())),
+            Err(e) => state.warn(&format!("o serviço do front (vite) não desligou: {e}")),
+        }
+    }
     let label = if *request == DevRequest::Off { "Modo desenvolvedor desligado" } else { "Modo desenvolvedor ligado" };
     // O pid vai em todo desfecho: a tela casa o fim pelo pid que o pedido devolveu, e recusa não passa pelo `trocar`.
     let pid = std::process::id();
@@ -685,7 +703,7 @@ async fn execute(env: &AccountEnvironment, args: &Args) -> bool {
             };
             let platform = super::platform();
             let job = super::Job { client: &client, release: &parts.release, platform: &platform, layout: &parts.layout, home: &parts.home,
-                state_dir: &parts.state_dir, diary_dir: parts.diary_dir.clone(), notes: parts.notes.clone(), settings, startup_output: Some(parts.port),
+                state_dir: &parts.state_dir, diary_dir: parts.diary_dir.clone(), ui: Some(&super::ReleaseUi), notes: parts.notes.clone(), settings, startup_output: Some(parts.port),
                 origin: Some(*origin) };
             let outcome = super::run(&job, runner, &restarter, &health, Arc::new(super::ProcInUse)).await;
             tracing::info!(?outcome, "update: fim");

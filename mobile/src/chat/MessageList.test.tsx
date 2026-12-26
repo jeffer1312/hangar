@@ -601,7 +601,7 @@ describe('notas da entrega na conversa', () => {
   });
 });
 
-it('renderItem mantém identidade no tique da sessão e reage a provider/headless', () => {
+it('renderItem mantém identidade no tique da sessão e reage a provider', () => {
   const initial = props([event({ queued_delivered: true })]);
   const { container, root } = mount(createElement(MessageList, initial));
   const renderItem = list.render.mock.lastCall![0];
@@ -612,17 +612,13 @@ it('renderItem mantém identidade no tique da sessão e reage a provider/headles
   expect(list.render.mock.lastCall![0]).toBe(renderItem);
 
   act(() => root.render(createElement(MessageList, { ...initial, session: { ...tickSession, headless: true } })));
-  const headlessRender = list.render.mock.lastCall![0];
-  expect(headlessRender).not.toBe(renderItem);
   expect(container.querySelector('[data-user]')?.closest('[style*="opacity"]')).toBeNull();
 
   act(() => root.render(createElement(MessageList, initial)));
-  const terminalRender = list.render.mock.lastCall![0];
-  expect(terminalRender).not.toBe(headlessRender);
   expect(container.querySelector('[data-user]')?.closest('[style*="opacity"]')).not.toBeNull();
 
   act(() => root.render(createElement(MessageList, { ...initial, session: { ...session, provider: 'codex' } })));
-  expect(list.render.mock.lastCall![0]).not.toBe(terminalRender);
+  expect(list.render.mock.lastCall![0]).not.toBe(renderItem);
   expect(container.querySelector('[data-user]')?.closest('[style*="opacity"]')).toBeNull();
 });
 

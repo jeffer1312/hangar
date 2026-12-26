@@ -199,12 +199,6 @@ pub fn terminal_model(target:&super::terminal::TerminalTarget)->Option<String> {
         life_start:Some(target.metadata.cut(target.created)),..Default::default()})?.model.filter(|m|!m.is_empty())
 }
 
-pub fn target_value(target:&super::terminal::TerminalTarget)->serde_json::Value {
-    serde_json::json!({"key":target.key,"generation":target.generation,"name":target.name,"binding":target.binding,
-        "lease_path":target.lease_path,"state_path":target.state_path,"projection_dir":target.projection_dir,"transcript":target.transcript,"created":target.created,
-        "plugin_key":target.plugin_key,"metadata":{"config_dir":target.metadata.config_dir,"agent_pid":target.metadata.agent_pid,
-            "agent_birth":target.metadata.agent_birth,"legacy_import_after":target.metadata.legacy_import_after,"fingerprint":target.metadata.fingerprint,"origin":target.metadata.origin}})
-}
 pub fn read_native_conversation(config:&std::path::Path,pid:i64)->Result<String,RuntimeError> {
     let pid=crate::list::discover::native_owner(&crate::list::procs::SystemProcs::default(),config,pid);
     let raw=std::fs::read(config.join("sessions").join(format!("{pid}.json"))).map_err(|_|failure("lifecycle_native_read"))?;
@@ -271,9 +265,6 @@ pub(super) fn sidecar_digest_in(dir:&std::path::Path,target:&super::protocol::Ru
     let bytes=super::queue::read_replaced(&path).map_err(|_|failure("lifecycle_sidecar_read"))?;Ok(sidecar_hash(&bytes))
 }
 /// Sob a trava `<nome>.lock` do arquivo, a mesma que o Python segura ao gravá-lo.
-pub fn patch_sidecar(target:&super::protocol::RuntimeTarget,patch:&serde_json::Value)->Result<serde_json::Value,RuntimeError> {
-    patch_sidecar_in(&claude_sidecar_dir()?,target,patch)
-}
 pub(super) fn patch_sidecar_in(dir:&std::path::Path,target:&super::protocol::RuntimeTarget,patch:&serde_json::Value)->Result<serde_json::Value,RuntimeError> {
     if target.provider!="claude" || !target.name.bytes().all(|b|b.is_ascii_alphanumeric() || b"._-".contains(&b)) || target.name.is_empty() {return Err(failure("lifecycle_sidecar_path"));}
     super::codex_sidecar::locked(dir,&target.name,|path|Ok(patch_locked(path,target,patch))).map_err(|_|failure("lifecycle_sidecar_lock"))?
@@ -475,11 +466,11 @@ mod tests {
         let target=RuntimeTarget {key:"K".into(),generation:1,name:name.into(),provider:"claude".into(),metadata:json!({"session_id":"sid"}),
             binding:CanoBinding {pid:42,escuta:String::new(),token:String::new(),versao:2},lease_path:dir.join("l"),state_path:dir.join("s"),
             projection_dir:dir.join("p"),transcript:dir.join("t"),created:0.0};
-        let fell=patch_sidecar(&target,&json!({"problema":["headless_processo_caiu","rc=-9"]})).unwrap();
+        let fell=patch_sidecar_in(&dir,&target,&json!({"problema":["headless_processo_caiu","rc=-9"]})).unwrap();
         assert_eq!(fell["metadata"]["problema"],json!(["headless_processo_caiu","rc=-9"]));
-        let cleared=patch_sidecar(&target,&json!({"problema":null})).unwrap();
+        let cleared=patch_sidecar_in(&dir,&target,&json!({"problema":null})).unwrap();
         assert_eq!((cleared["updated"].clone(),cleared["metadata"]["problema"].clone()),(json!(true),json!(null)));
-        assert_eq!(patch_sidecar(&target,&json!({"name":"other"})).unwrap_err().code,"lifecycle_sidecar_patch");
+        assert_eq!(patch_sidecar_in(&dir,&target,&json!({"name":"other"})).unwrap_err().code,"lifecycle_sidecar_patch");
     }
     #[test]
     fn late_a_cannot_match_b_by_name_alone() {

@@ -21,6 +21,7 @@ pub struct Manifest {
     pub protocol: u32,
     pub api: u32,
     pub os: String,
+    pub dist_key: Option<String>,
     /// `"direct"`: o lançador abre o `hangar-server` sem o Python. Ausente = versão que sobe pelo Python.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot: Option<String>,
@@ -66,6 +67,7 @@ pub struct PlatformEntry {
     pub protocol: u32,
     pub api: u32,
     pub commit: String,
+    pub dist_key: Option<String>,
     /// Avisos e novidades da versão, no formato do `GET /api/update/notes`; ausente em índice antigo.
     #[serde(default)]
     pub notes: Option<Notes>,

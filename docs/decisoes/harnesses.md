@@ -1186,7 +1186,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [régua com o nome da sessão](#régua-com-o-nome-da-sessão-06102026).
 
 - **Voz ao vivo roda no `hangar-server`, e o áudio fica no aparelho.** Organizador, regras e
-  ferramentas de sessão moram em `crates/hangar-server/src/voice/`; o aparelho (nativo ou app do
+  ferramentas de sessão moram em `crates/hangar-server/src/voice/`; o aparelho (nativo ou PWA no
   celular) só fala, ouve e atende as ferramentas de tela. O servidor só repassa a oferta e a
   resposta WebRTC do `codex app-server` dele; nada de áudio passa por ele. Exceção: a ligação do
   número de agente (regra abaixo), num caminho próprio fora do `VoiceHub`.
@@ -1217,7 +1217,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   - **A voz não tem interruptor.** `GET /api/voice/settings` responde `enabled` = Codex instalado
     e ao menos uma conta Codex visível (catálogo ilegível conta como conta: a abertura mostra o
     erro, nunca "sem conta" falso). Os clientes mostram o botão com Codex instalado; sem conta, o
-    nativo recebe `account_missing` ao ligar. Ligar a chamada é
+    PWA abre o painel que diz o que falta e o nativo recebe `account_missing` ao ligar. Ligar a chamada é
     sempre gesto da pessoa, e a abertura recusa com `codex_missing`/`account_missing`. A chave
     antiga `codex_voice_beta` do `runtime-config.json` é ignorada; `/api/harness/codex/opcoes`
     ainda a aceita e devolve `true` só para o cliente antigo não quebrar.
@@ -1494,7 +1494,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `appendSpeech` entra como contexto da sessão v3 (`standalone_handoff_message`), e o modelo decide o
   que dizer: "Conectado. Pode falar." virou "Quem é você? Sou o ChatGPT…" em 06/11. Só a primeira
   conversa envia fala ao conectar. O aviso é local: som curto no nativo, vibração no Expo (no iOS exige
-  `setAllowHapticsAndSystemSoundsDuringRecording`, por isso `native-5`).
+  `setAllowHapticsAndSystemSoundsDuringRecording`, por isso `native-5`); o PWA fica só com a tela.
   Garantia do app: o Hangar não pede fala ao conectar. Não é garantia: o modelo ficar calado. O áudio
   vai da OpenAI direto ao aparelho, e o servidor não corta fala já começada; a regra de silêncio no
   prompt é só orientação.
@@ -1526,7 +1526,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   à thread, com a memória e o modo de agora. Só troca com o turno velho interrompido e sem oferta de
   áudio pendente; recusa mantém o aviso na tela e tenta de novo. Ferramenta da thread velha é recusada e o contador `reoffer`
   do retrato pede oferta nova ao nativo e ao Expo; é contador, não mensagem, porque cliente antigo
-  derruba a chamada com tipo desconhecido.
+  derruba a chamada com tipo desconhecido. O PWA não reage: a chamada dele acaba por `AudioLostEnded`.
   Garantia do app: tela, vibração, registro e recuperação; a frase falada depende do modelo. Limites a
   calibrar, medidos em uma chamada só.
 - **Voz: a memória é um arquivo de fatos, nunca de ordens.** `~/.hangar/voz/memoria.json` (40 entradas
@@ -1555,7 +1555,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   segurança, confirmação de destrutivo ou limite de autorização; o servidor não fixa fala ou nota que
   contradiga uma preferência comum. Texto acima de 240 caracteres é cortado e o `remember` diz onde
   cortou ("cortado em 240 caracteres: «…»"), para o organizador regravar mais curto. Cada `remember`
-  ou `forget` bem-sucedido sobe o campo `memory` do retrato da chamada; os apps, com "O que a voz
+  ou `forget` bem-sucedido sobe o campo `memory` do retrato da chamada; PWA e nativo, com "O que a voz
   lembra" aberto, releem a lista quando ele muda. Medição em "Voz: memória entre chamadas".
 - **Voz: a voz que fala sabe o que o organizador consegue pelo catálogo, não por texto solto.** O
   `prompt` do `thread/realtime/start` leva a lista gerada por `organizer::voice_prompt` a partir das
@@ -3335,9 +3335,8 @@ da TUI. A fronteira com o Python está em
 
 - **Adotar, não abrir.** A vigia (`Watcher` em `codex_terminal.rs`) adota pelo sidecar e pelo
   pane: endpoint de loopback, `app_pid`, chave e geração conferidos antes de conectar. Nada ali sobe
-  app-server; abrir sessão nova segue no lançador Python. A posse é anunciada na saúde
-  (`table::owned_modes` inclui Codex com terminal) e avisada ao hub (`codex_terminal_owned`), que
-  passa a servir o feed do runtime em vez do `Monitor`.
+  app-server; abrir sessão nova segue no lançador Python. A posse é avisada ao
+  hub (`codex_terminal_owned`), que passa a servir o feed do runtime em vez do `Monitor`.
 - **Primeiro envio sem rollout.** Thread recém-criada sem turno não tem rollout e o `thread/resume`
   responde `no rollout found for thread id`; o primeiro envio vai mesmo assim, depois de conferir
   conexão e identidade, e a assinatura é retomada com espera crescente. Thread inválida, processo
@@ -3736,6 +3735,12 @@ C-u e a leitura seguinte via o composer vazio porque o Enter atrasado tinha sido
 `limpou=True` afirmava "NÃO enviada" (e o `drain` reenfileiraria, duplicando). Pela rota
 `/input`, 1 de 3 sessões novas falhou já na prova antes do Enter. Com prazo de 6,0 s (≈2× o pico),
 4 de 4 sessões novas voltaram `sent` com a mensagem entregue.
+
+Em 25/12/2026 o omp 18.1.10 tinha o mesmo defeito: Pi, omp, Kimi e Antigravity passam pelo `drive.rs`, que ainda
+esperava 2 s pelo texto na caixa. Em 23 aberturas com `initial_prompt`, as 18 em que o texto apareceu em 1,44 a
+1,90 s enviaram, e as 5 em 2,16 a 3,76 s ficaram com o texto parado, sem Enter e com `input_unproved`. O prazo
+passou a 8 s (≈2× o pico) no primeiro minuto de vida do agente; depois dele seguem os 2 s, porque o ator só atende
+Parar e fechar quando o envio termina.
 
 ## /history de transcript grande: anexos sem bolha
 

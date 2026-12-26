@@ -1,12 +1,11 @@
 //! Servidor da lista do dono com sessões Claude de mentira, para os testes das rotas e do acordar
 //! por arquivo. O multiplexador é um script que conta as chamadas e recusa enquanto existir `fail`.
-#![allow(dead_code)]
-use crate::fake::{self, OWNER, client, config, next_named, sse, Events};
+use crate::fake::{self, OWNER, client, config, sse, Events};
 use hangar_server::list::bridge::{ListBridge, ListEnv, parse_dirs};
 use hangar_server::list::facts::FactsClient;
 use hangar_server::list::mux::Mux;
 use hangar_server::routes::{AppState, router};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -52,7 +51,6 @@ pub fn calls(root: &Path, sub: &str) -> usize {
     std::fs::read_to_string(root.join("calls.log")).unwrap_or_default().lines().filter(|l| *l == sub).count()
 }
 
-/// `private`: a porta privada do mesmo estado, a das pontes que o Python chama.
 pub struct Server { pub addr: SocketAddr, pub python: Arc<fake::Fake>, pub list: Arc<ListBridge>,
     pub hub: Arc<hangar_server::list::hub::ListHub>, pub devices: Arc<hangar_server::connect::devices::Store> }
 
@@ -62,9 +60,7 @@ pub async fn server(root: &Path, n: usize) -> Server { server_trusting(root, n, 
 pub async fn server_trusting(root: &Path, n: usize, trusted: &str) -> Server {
     let script = sessions(root, n);
     let home = root.join("home");
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-        "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     let (python, _) = fake::spawn_fake().await;
     let mut state = AppState::new(config(trusted));
     state.diag = python.bind_diary(state.diag.clone());
@@ -93,10 +89,7 @@ pub async fn server_trusting(root: &Path, n: usize, trusted: &str) -> Server {
 }
 
 pub async fn get(addr: SocketAddr, token: &str) -> (u16, Value) {
-    let resp = client().get(format!("http://{addr}/api/sessions")).bearer_auth(token).send().await.unwrap();
-    let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(client().get(format!("http://{addr}/api/sessions")).bearer_auth(token)).await
 }
 
 pub async fn open(addr: SocketAddr) -> Events {
@@ -133,14 +126,3 @@ pub fn write_markers(root: &Path, n: usize, state: &str) {
         std::fs::rename(temp, path).unwrap();
     }
 }
-
-/// Próximo `sessions` em que a sessão `i` está em `state`, e quanto demorou desde `since`.
-pub async fn until_state(es: &mut Events, i: usize, state: &str, since: std::time::Instant) -> (Value, Duration) {
-    loop {
-        let rows: Value = serde_json::from_str(&next_named(es, "sessions").await.data).unwrap();
-        if rows.as_array().unwrap().iter().any(|r| r["name"] == format!("s{i}") && r["state"] == state) {
-            return (rows, since.elapsed());
-        }
-    }
-}
-

@@ -31,8 +31,6 @@ impl WebSocketConnection {
     pub fn new(socket: RawWebSocket) -> Self { Self { socket } }
 
     /// Só o código no erro: a mensagem crua da conexão pode trazer endereço ou texto do servidor.
-    pub async fn connect(url: &str) -> Result<Self, RuntimeError> { Self::connect_with(url, None).await }
-
     /// `token`: o do app-server desta vida, lido do arquivo que o sidecar aponta.
     pub async fn connect_with(url: &str, token: Option<&str>) -> Result<Self, RuntimeError> {
         hangar_codex::client::connect_raw_ws_with(url, token).await.map(Self::new)
@@ -165,7 +163,7 @@ mod tests {
     #[tokio::test]
     async fn engine_id_reaches_the_socket_and_the_reply_comes_back_intact() {
         let url = echo_server().await;
-        let mut io = WebSocketConnection::connect(&url).await.unwrap().start(7, 8);
+        let mut io = WebSocketConnection::connect_with(&url, None).await.unwrap().start(7, 8);
         let frame = json!({"jsonrpc": "2.0", "id": "hangar:7:op-1", "method": "turn/start", "params": {}});
         assert!(io.try_send(WireFrame { operation_id: "wire-1".into(), frame: frame.clone(), ephemeral: false, until: None, guard: None }).is_ok());
         let (mut ack, mut line) = (None, None);
@@ -191,7 +189,7 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             drop(tokio_tungstenite::accept_async(stream).await.unwrap());
         });
-        let mut io = WebSocketConnection::connect(&format!("ws://{address}")).await.unwrap().start(1, 8);
+        let mut io = WebSocketConnection::connect_with(&format!("ws://{address}"), None).await.unwrap().start(1, 8);
         // Sem quadro de fechamento: o código da queda (1006) vai ao diário, como o `codex.connection_closed` do Python.
         assert!(matches!(tokio::time::timeout(Duration::from_secs(5), io.events.recv()).await.unwrap(), Some(IoEvent::End { code: Some(1006) })));
         let frame = json!({"id": "hangar:1:late", "method": "turn/start"});
@@ -216,7 +214,7 @@ mod tests {
             let _ws = tokio_tungstenite::accept_async(stream).await.unwrap();
             std::future::pending::<()>().await;
         });
-        let mut io = WebSocketConnection::connect(&format!("ws://{address}")).await.unwrap().start(1, 8);
+        let mut io = WebSocketConnection::connect_with(&format!("ws://{address}"), None).await.unwrap().start(1, 8);
         tokio::time::pause();
         // Maiores que os buffers do loopback, abaixo de `MAX_FRAME`. Três: o Winsock aceita inteiros os dois
         // primeiros `send` com o par sem ler, de qualquer tamanho, e só o terceiro para; no Linux o primeiro já prende.
@@ -246,7 +244,7 @@ mod tests {
             let _ws = tokio_tungstenite::accept_async(stream).await.unwrap();
             std::future::pending::<()>().await;
         });
-        let mut io = WebSocketConnection::connect(&format!("ws://{address}")).await.unwrap().start(1, 8);
+        let mut io = WebSocketConnection::connect_with(&format!("ws://{address}"), None).await.unwrap().start(1, 8);
         tokio::time::pause();
         // Desenhos grandes que ninguém lê: o primeiro trava o socket e os seguintes enchem a fila bruta.
         let feeder = {

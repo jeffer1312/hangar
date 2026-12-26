@@ -1,7 +1,5 @@
 //! O desktop publica o padrão; outro cliente o lê sem depender da conta Claude selecionada.
-use hangar_server::{accounts::{AccountService, environment::AccountEnvironment}, auth::TrustedHosts, config::Config, routes::AppState};
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 struct Fixture {
     home: tempfile::TempDir,
@@ -12,22 +10,8 @@ struct Fixture {
 impl Fixture {
     async fn start() -> Self {
         let home = tempfile::tempdir().unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: address, internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        state.accounts = AccountService::new(AccountEnvironment::from_map([
-            ("HOME".into(), home.path().to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.path().to_string_lossy().into_owned()),
-        ].into()));
-        let state = Arc::new(state);
-        let router = hangar_server::routes::router(state);
-        let task = tokio::spawn(async move {
-            axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
-        });
-        Self { home, base: format!("http://{address}/api/session-defaults"), task }
+        let (base, task) = crate::common::serve_home(home.path(), |_| {}).await;
+        Self { home, base: format!("{base}/api/session-defaults"), task }
     }
 
     async fn request(&self, method: reqwest::Method, query: &str, body: Option<Value>) -> reqwest::Response {

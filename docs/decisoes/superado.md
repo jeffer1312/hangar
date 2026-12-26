@@ -302,9 +302,23 @@ sessão pela porta do Connect), com a falha no diário como `grupos.entrega_adia
 adiado contava como entregue em `failed`/`pulados`.
 
 Saiu quando o Rust passou a atender sozinho o texto para sessão sem entrada nele: a entrega adiada
-roda em processo (`groups/bridge.rs`), e as chaves `deliveries`/`hangar_deliveries` deixaram o
+passou a rodar em processo ([também superada](#entrega-de-grupo-adiada-para-depois-da-rota-repassada-pelo-python)), e as chaves `deliveries`/`hangar_deliveries` deixaram o
 contrato interno (protocolo 107). O que vale hoje está em
 [plataforma.md](plataforma.md#o-rust-atende-sozinho-o-que-ainda-repassava-com-trabalho-real-10112026).
+
+## Entrega de grupo adiada para depois da rota repassada pelo Python
+
+Enquanto o Python repassava ao Rust as rotas de grupo da porta do Connect (8768), o recado a uma
+sessão sem entrada no Rust não era digitado dentro do pedido: saía depois da rota, em processo
+(`deliver_deferred`, em `groups/bridge.rs`), na ordem por sessão e com as sessões em paralelo. Pela
+porta do Connect cada sessão tinha 3 s; pela ponte do Python (`group.leave`), o que sobrava de 75 s
+desde o começo do pedido. Quem não recebeu entrava em `failed`/`pulados` (como `servidor::sessão`)
+ou no `warning`, e no diário como `rust.groups_deferred_failed` ou
+`rust.groups_bridge_delivery_failed`. O prazo largava a espera sem cancelar a entrega.
+
+O repasse parou em 16/11/2026, com a saída do Python: as rotas `/api/groups/*` são atendidas direto
+pelo roteador do Rust, e o mecanismo ficou sem chamador até ser apagado. O prazo de 3 s por sessão
+no `deliver` continua, em `groups/fed_notice.rs` (`session_wait`).
 
 ## Configurações do nativo ocupam a largura do painel (27/11/2026)
 
@@ -385,25 +399,3 @@ e revisor da `orquestrar` (grupo `orq` próprio), sessões da voz. Entrar no gru
 avisos `[grupo: …]` a quem entra, então só com `link`. Saiu porque o dono pediu que a sessão aberta
 por outra nasça filha dela; as exceções viraram casos em que o padrão não liga ou abre com
 `link: false`.
-
-## Tela web: regras de quando ela existia (até 25/12/2026)
-
-(Substituído em 25/12/2026 → [A tela web foi removida](frontend.md#a-tela-web-foi-removida-25122026).)
-As fontes ficam no histórico do git, em `frontend/`.
-
-- **Interface.** Duas vistas com corte em 820 px (`Sidebar` e `SessionList`), quadro (`#/board`) e canvas (`#/canvas`) sem SSE por
-  cartão (o navegador limita a ~6 por host: o estado vinha do `sessionsStore`, um por servidor). Configuração em modal, com
-  container query. Superfície em painel de vidro transparente. Bloco com overflow próprio em `position: relative`.
-  Animação de `transform` só em elemento HTML, nunca em SVG. No iOS, sem `backdrop-filter` nem `transform` no vidro.
-  Lista de mensagens janelada em 120. O `svelte-check` precisava de `disableSizeLimit` e do TypeScript 6.
-- **Servida pelo Rust quando ligada.** `GET`/`PUT /api/web-ui` gravava `~/.hangar/web-ui.json`; a tela saía de
-  `~/.hangar/ui/<dist_key>/` (checkout: `frontend/dist`), com ETag, Range e cache imutável dos assets. Ligar baixava a tela
-  antes de gravar a escolha; desligada, a raiz respondia 404 `web_ui_disabled`.
-- **Tela pronta pela chave das fontes.** O CI publicava `frontend-dist-<chave>.tar.gz` e `.sha256` na release
-  `dist-commits`, com a chave tirada do `git rev-parse` das árvores de entrada (`frontend`, `packages`, `messages`,
-  `project.inlang` e os dois `package*.json`); o manifesto do pacote a levava em `dist_key`, e o motor `git` baixava por ela ou
-  compilava na máquina.
-- **No Windows, `npm ci` na raiz só com o front parado**, e a pasta que o atualizador criava em `frontend/` entrava no
-  `.gitignore`, senão virava mudança local.
-- **Lista de máquinas da web.** Item ilegível do `cp_servers` virava aviso na página Máquinas, e a lista inteira quebrada ia para
-  `cp_servers_unread` antes de a nova ser gravada.

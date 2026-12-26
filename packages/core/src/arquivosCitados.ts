@@ -212,7 +212,7 @@ function* caminhosDe(ev: ChatEvent): Generator<string> {
 }
 
 // Incremental: processa só `eventos[desde..]` e devolve o estado NOVO (o antigo não é mutado).
-// Re-varrer 5k eventos a cada tick do SSE é o erro que o deriveActivity do Chat já documenta.
+// Re-varrer 5k eventos a cada tick do SSE é o erro que o createActivityFolder já documenta.
 export function acumularCitados(estado: EstadoCitados, eventos: ChatEvent[], desde: number, cwd: string): EstadoCitados {
   const porCru = new Map(estado.porCru);
   for (let i = desde; i < eventos.length; i++) {

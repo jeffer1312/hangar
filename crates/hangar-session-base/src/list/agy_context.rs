@@ -260,9 +260,10 @@ mod tests {
         let mut cache = AgyContextCache::default();
         cache.decorate(&mut row, &dir.path().join("pricing"), None);
         assert_eq!(row.context, Some(ContextUse { used: 48392, window: 1048576, compact_at: None, compact_auto: false }));
-        // Modelo trocado e a statusline ainda com o antigo: a janela gravada não vale.
+        // Modelo trocado e a statusline ainda com o antigo: a janela gravada não vale. O nome tem outro tamanho porque
+        // o cache se guia por data e tamanho, e as duas gravações podem cair no mesmo instante do relógio.
         let mut other = payload.clone();
-        other["model"]["id"] = json!("Claude Opus 5.5 (High)");
+        other["model"]["id"] = json!("Claude Opus 5.5 (Medium)");
         hangar_antigravity::status::record(&other, &data).unwrap();
         let mut row: SessionRow = serde_json::from_value(json!({"name": "agy", "provider": "antigravity", "jsonl": path.to_string_lossy()})).unwrap();
         cache.decorate(&mut row, &dir.path().join("pricing"), None);

@@ -15,7 +15,8 @@ mod stages;
 
 const PAGE: &str = "60";
 
-pub(super) enum Reply { Launch {server: String, dialog: EntityId, options: Value} }
+/// A pasta escolhida no diálogo aberto pelo ticket.
+pub(super) struct Reply { pub(super) server: String, pub(super) dialog: EntityId, pub(super) cwd: String }
 
 #[derive(Clone, Deserialize)]
 struct Connector {
@@ -260,17 +261,11 @@ impl Hangar {
     }
 
     pub(super) fn receive_tickets(&mut self, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
-        match reply {
-            Reply::Launch {server,dialog,options} => {
-                if self.new_session.as_ref().map(Entity::entity_id)!=Some(dialog) {return;}
-                self.new_session=None;
-                window.close_dialog(cx);
-                if self.mission.open && self.mission.server.as_deref()==Some(&server) {
-                    if let Some(path)=options["cwd"].as_str() {self.save_ticket_repository(path.to_owned(),window,cx);}
-                }
-                cx.notify();
-            }
-        }
+        if self.new_session.as_ref().map(Entity::entity_id)!=Some(reply.dialog) {return;}
+        self.new_session=None;
+        window.close_dialog(cx);
+        if self.mission.open && self.mission.server.as_deref()==Some(&reply.server) {self.save_ticket_repository(reply.cwd,window,cx);}
+        cx.notify();
     }
     pub(super) fn toggle_mission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mission.open { self.close_mission(window, cx) } else { self.open_mission(window, cx) }

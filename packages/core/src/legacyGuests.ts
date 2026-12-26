@@ -6,7 +6,7 @@ import { normalizeMachineUrl } from './machineImport';
 import { openSyncSession, type SealedBlob, type SyncCrypto } from './syncLogin';
 import type { Server } from './servers';
 
-/** Formato que a tela web gravava no cofre: `serverId` é o id da lista de servidores do cofre do dono. */
+/** Formato do web (`frontend/src/lib/guests.ts`): `serverId` é o id da lista de servidores do cofre do dono. */
 export type LegacyAdmin = {
   user: string; password: string; seesOwner: boolean; ownerSees: boolean;
   servers: { serverId: string; guestId: string; token: string; root: string }[];

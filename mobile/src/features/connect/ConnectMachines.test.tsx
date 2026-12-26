@@ -41,6 +41,7 @@ import { ConnectMachines } from './ConnectMachines';
 import { useAnchors } from '../tour/anchors';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const machine = (id: string): Server => ({ id, label: id, baseUrl: `https://${id}.acme.hangar.dev.br`, token: 't', credential: 'device', deviceId: `dev-${id}` });
@@ -308,7 +309,7 @@ it('computador mostra no ar ou desligado com a cidade, quando foi visto e se já
 async function type(label: string, value: string) {
   const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect(input, label).toBeTruthy();
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => setFieldValue(input, value));
 }
 const remount = async () => {
   await act(async () => root.unmount());

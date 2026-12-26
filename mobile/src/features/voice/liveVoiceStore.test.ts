@@ -70,12 +70,6 @@ class NativeSocket {
   receive(message: object) { this.onmessage?.({ data: JSON.stringify(message) }); }
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 const a: Server = { id: 'saved-a', label: 'machine-a', baseUrl: 'https://same.example/a', token: 'owner-a', lan: { url: 'http://192.168.1.2:8765', id: 'machine-a' } };
 const b: Server = { id: 'saved-b', label: 'machine-b', baseUrl: 'https://same.example/b', token: 'owner-b', lan: { url: 'http://192.168.1.2:8766', id: 'machine-b' } };
@@ -159,7 +153,7 @@ describe('uma chamada capturada, sem depender do servidor ativo', () => {
   });
 
   test('dois toques têm uma trava síncrona; parar durante import não abre áudio depois', async () => {
-    const gate = deferred<void>();
+    const gate = Promise.withResolvers<void>();
     importGate = gate.promise;
     openA();
     const first = useLiveVoice.getState().start();
@@ -178,7 +172,7 @@ describe('uma chamada capturada, sem depender do servidor ativo', () => {
   });
 
   test('parar durante start pendente cancela a instância; resposta tardia não altera a seguinte', async () => {
-    const gate = deferred<void>();
+    const gate = Promise.withResolvers<void>();
     startGate = gate.promise;
     openA();
     const pending = useLiveVoice.getState().start(); await settle();
@@ -195,7 +189,7 @@ describe('uma chamada capturada, sem depender do servidor ativo', () => {
   });
 
   test('servidor que some durante import libera connecting mesmo antes da reconciliação do Root', async () => {
-    const gate = deferred<void>();
+    const gate = Promise.withResolvers<void>();
     importGate = gate.promise;
     openA();
     const pending = useLiveVoice.getState().start();
@@ -315,8 +309,8 @@ describe('seleção explícita do servidor da voz', () => {
   });
 
   test('respostas atrasadas de A não preenchem ajustes nem memória de B', async () => {
-    const oldSettings = deferred<LiveVoiceSettingsReply>();
-    const oldMemory = deferred<VoiceMemory[]>();
+    const oldSettings = Promise.withResolvers<LiveVoiceSettingsReply>();
+    const oldMemory = Promise.withResolvers<VoiceMemory[]>();
     api.settings.mockReturnValueOnce(oldSettings.promise).mockResolvedValueOnce(reply('b-account'));
     api.memory.mockReturnValueOnce(oldMemory.promise);
     openA();
@@ -390,7 +384,7 @@ describe('restauração com o transporte real e prazo desde o store', () => {
   test.each(['android', 'ios'])('%s: permissões demoradas e volta ao app não usam deadline antigo do store', async os => {
     native.platform.OS = os; native.platform.Version = os === 'android' ? 33 : 18;
     const stages = os === 'android' ? ['notification', 'bluetooth', 'microphone'] : ['microphone'];
-    const waiting = new Map(stages.map(stage => [stage, { entered: deferred<void>(), grant: deferred<void>() }]));
+    const waiting = new Map(stages.map(stage => [stage, { entered: Promise.withResolvers<void>(), grant: Promise.withResolvers<void>() }]));
     native.androidPermission.mockImplementation(async (permission: string) => {
       const gate = waiting.get(permission === 'android.permission.POST_NOTIFICATIONS' ? 'notification' : 'bluetooth')!;
       gate.entered.resolve(); await gate.grant.promise; return 'granted';
@@ -452,7 +446,7 @@ describe('restauração com o transporte real e prazo desde o store', () => {
 
   test('rejeição de limpeza e callback antigos não fecham a nova tentativa', async () => {
     const old = await live();
-    const cleanup = deferred<void>(), entered = deferred<void>();
+    const cleanup = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
     const oldMessage = old.onmessage!;
     native.stop.mockImplementationOnce(() => { entered.resolve(); return cleanup.promise; });
     const stopping = useLiveVoice.getState().stop(); await entered.promise;
@@ -468,7 +462,7 @@ describe('restauração com o transporte real e prazo desde o store', () => {
 
   test('limpeza anterior pendente vence em 60s desde start do store sem esperar stop', async () => {
     await live();
-    const cleanup = deferred<void>(), entered = deferred<void>();
+    const cleanup = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
     native.stop.mockImplementationOnce(() => { entered.resolve(); return cleanup.promise; });
     const stopping = useLiveVoice.getState().stop(); await entered.promise;
     const starting = useLiveVoice.getState().start();
@@ -482,7 +476,7 @@ describe('restauração com o transporte real e prazo desde o store', () => {
   });
 
   test('importação pendente expira e retorno tardio não abre transporte', async () => {
-    const gate = deferred<void>(); importGate = gate.promise;
+    const gate = Promise.withResolvers<void>(); importGate = gate.promise;
     openA(); const starting = useLiveVoice.getState().start();
     await vi.advanceTimersByTimeAsync(60000); await starting;
     expect(useLiveVoice.getState().view).toMatchObject({ phase: 'closed', error: { code: 'opening_timeout' } });
@@ -620,7 +614,7 @@ describe('configuração e memória do servidor capturado', () => {
   });
 
   test('resposta antiga de settings não vence retry; erro aparece e retry recupera', async () => {
-    const old = deferred<LiveVoiceSettingsReply>();
+    const old = Promise.withResolvers<LiveVoiceSettingsReply>();
     api.settings.mockReturnValueOnce(old.promise).mockRejectedValueOnce(new LiveVoiceRequestError('settings_failed')).mockResolvedValueOnce(reply('new-account'));
     openA();
     await useLiveVoice.getState().retry();
@@ -671,7 +665,7 @@ describe('configuração e memória do servidor capturado', () => {
 
   test('salva PUT inteiro, sem otimismo destrutivo ou dois saves em voo; erro preserva configuração', async () => {
     openA(); await settle();
-    const pending = deferred<LiveVoiceSettingsReply['settings']>();
+    const pending = Promise.withResolvers<LiveVoiceSettingsReply['settings']>();
     api.save.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new LiveVoiceRequestError('save_failed'));
     const next = { ...reply().settings, voice: null, codex_account: 'next-account' };
     const saving = useLiveVoice.getState().saveSettings(next);
@@ -687,7 +681,7 @@ describe('configuração e memória do servidor capturado', () => {
 
   test('contas/modelos/memória usam A; catálogo atrasado de outra conta é descartado', async () => {
     openA(); await settle();
-    const oldModels = deferred<{ models: [] }>();
+    const oldModels = Promise.withResolvers<{ models: [] }>();
     api.models.mockReturnValueOnce(oldModels.promise).mockResolvedValueOnce({ models: [{ value: 'new-model', label: 'new-model' }] });
     useLiveVoice.getState().openSettings(); await settle();
     await useLiveVoice.getState().saveSettings(reply('new-account').settings);
@@ -715,7 +709,7 @@ describe('configuração e memória do servidor capturado', () => {
   test('GET antigo não ressuscita memória apagada; memory_unknown remove a já inexistente', async () => {
     openA(); await settle();
     await useLiveVoice.getState().refreshMemory();
-    const stale = deferred<VoiceMemory[]>();
+    const stale = Promise.withResolvers<VoiceMemory[]>();
     api.memory.mockReturnValueOnce(stale.promise);
     const reading = useLiveVoice.getState().refreshMemory();
     api.forget.mockRejectedValueOnce(Object.assign(new Error('already-gone'), { code: 'memory_unknown' }));

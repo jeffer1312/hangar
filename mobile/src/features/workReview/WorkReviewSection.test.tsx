@@ -36,6 +36,7 @@ vi.mock('./CompareCurtain', () => ({
 import { setWorkReviewSummaries, clearWorkReviewSummaries } from './summaries';
 import { WorkReviewSection, hasWorkReview } from './WorkReviewSection';
 import { useWorkReview } from './useWorkReview';
+import { setFieldValue } from '../../tests/dom';
 
 const waiting = (): WorkReview => ({
   id: 'r-7', title: 'Comparação com o mock', subject: 'Controle Bancário', updated_at: new Date().toISOString(), state: 'waiting',
@@ -80,13 +81,7 @@ const render = async (standalone = false) => {
 };
 const button = (text: string) => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes(text) || b.getAttribute('aria-label') === text);
 const click = async (text: string) => { await act(async () => button(text)!.click()); await flush(); };
-// O React só vê a mudança pelo setter nativo do campo, não pela atribuição direta.
-const type = async (area: HTMLTextAreaElement, value: string) => {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, value);
-    area.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-};
+const type = (area: HTMLTextAreaElement, value: string) => act(async () => setFieldValue(area, value));
 
 describe('WorkReviewSection', () => {
   it('sem vínculo a seção some no Contexto; a folha diz que não há revisão', async () => {
@@ -351,12 +346,11 @@ describe('WorkReviewSection', () => {
   it('aba Revisão: a leitura concluída vence a lista, e a releitura em voo mantém o último resultado', async () => {
     const shown: boolean[] = [];
     const Probe = () => { shown.push(hasWorkReview(useWorkReview('srv', 'pm'))); return null; };
-    const deferred = () => { let resolve!: (v: WorkReviewResponse) => void; const p = new Promise<WorkReviewResponse>((r) => { resolve = r; }); return { p, resolve }; };
     const last = () => shown[shown.length - 1];
 
     setWorkReviewSummaries('srv', { pm: { review_id: 'r-7', state: 'waiting', badge: null, updated_at: 'x' } });
-    const first = deferred();
-    api.fetch.mockReturnValueOnce(first.p);
+    const first = Promise.withResolvers<WorkReviewResponse>();
+    api.fetch.mockReturnValueOnce(first.promise);
     await act(async () => root.render(createElement(Probe)));
     await flush();
     expect(last()).toBe(true);
@@ -366,8 +360,8 @@ describe('WorkReviewSection', () => {
     await flush();
     expect(last()).toBe(false);
 
-    const second = deferred();
-    api.fetch.mockReturnValueOnce(second.p);
+    const second = Promise.withResolvers<WorkReviewResponse>();
+    api.fetch.mockReturnValueOnce(second.promise);
     const before = shown.length;
     await act(async () => setWorkReviewSummaries('srv', { pm: { review_id: 'r-8', state: 'waiting', badge: null, updated_at: 'y' } }));
     await flush();

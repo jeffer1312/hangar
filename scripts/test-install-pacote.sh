@@ -11,10 +11,13 @@ source "$(dirname "${BASH_SOURCE[0]}")/test-install-app.sh" --lib
 trap 'rm -rf "$ROOT"' EXIT
 
 # pacote_sandbox <nome>: a sandbox vira uma versão extraída do pacote.
+KEY=$(printf 'a%.0s' $(seq 64))
 pacote_sandbox() {
   new_sandbox "$1"
-  printf '{\n  "channel": "latest",\n  "commit": "c",\n  "version": "0.1.0.42"\n}\n' > "$R/manifest.json"
+  printf '{\n  "channel": "latest",\n  "commit": "c",\n  "dist_key": "%s",\n  "version": "0.1.0.42"\n}\n' "$KEY" > "$R/manifest.json"
   rm -rf "$R/frontend"
+  # A tela da chave, como o install-package a deixa.
+  mkdir -p "$S/home/.hangar/ui/$KEY" && : > "$S/home/.hangar/ui/$KEY/index.html"
   # O hangar-server do pacote: registra os argumentos; a marca dos passos avisa um malformado e falha
   # com $S/mark-fails; `$S/server-fails-<subcomando>` faz os outros falharem.
   mkdir -p "$R/bin"
@@ -51,6 +54,7 @@ expect_no "novo: nenhum Python" "$S/log/calls" '^(python3|uv) '
 expect_line "novo: push pelo hangar-server do pacote" "$S/log/server" '^vapid-setup$'
 expect_line "novo: fumaça pelo hangar-server do pacote" "$S/log/server" '^install-token$'
 expect_line "novo: frase da fumaça" "$S/out" 'o hangar-server executa nesta máquina'
+expect_line "novo: tela web desligada por padrão" "$S/out" 'tela web desligada'
 expect_line "novo: binários do pacote" "$S/out" 'hangar-server e hangar-cano: vieram no pacote'
 expect_line "novo: serviço sem --backend-only" "$S/log/scripts" 'services-setup.sh $'
 expect_line "novo: hangar-send e skills" "$S/log/scripts" '^\./scripts/install-hangar-send\.sh'
@@ -125,10 +129,12 @@ expect_no "sem-git: sem pendência" "$S/out" 'persistência de sessões não ins
 
 # --- Caso: --yes com git: a persistência roda como hoje ---
 pacote_sandbox com-git
+echo '{"web_ui": true}' > "$S/home/.hangar/web-ui.json"
 fake git 'exit 0'
 fake sudo "$SUDO_EXEC"
 run_install "$S/out" --yes --tailscale=nao --sem-nativo
 expect_line "com-git: persistência roda" "$S/log/scripts" 'tmux-persist-setup'
+expect_line "com-git: tela web ligada vem pronta" "$S/out" 'a tela vem pronta com o pacote'
 
 # --- Caso: rodou de novo numa instalação que já existia: nenhum passo marcado, e diz por quê ---
 pacote_sandbox de-novo
@@ -143,6 +149,23 @@ local_bin_box
 run_install "$S/out" --tailscale=nao --sem-nativo
 expect_no "local-bin: acha o claude" "$S/out" 'faltam: Claude Code|Claude Code continua faltando'
 expect_no "local-bin: o tmux do sistema vem antes" "$S/log/calls" '^tmux-do-local-bin'
+
+# --- Caso: tela web ligada e a da chave do pacote não veio: pendência, não "vem pronta" ---
+pacote_sandbox sem-tela
+rm -rf "$S/home/.hangar/ui"; echo '{"web_ui": true}' > "$S/home/.hangar/web-ui.json"
+run_install "$S/out" --app --tailscale=nao --sem-nativo; rc=$?
+expect_eq "sem-tela: sai 1" "$rc" 1
+expect_no "sem-tela: não diz que vem pronta" "$S/out" 'a tela vem pronta'
+expect_line "sem-tela: pendência com a chave" "$S/out" "^##HANGAR-PENDENCIA## .*tela web.*$KEY"
+expect_eq "sem-tela: FIM pendente" "$(last_line "$S/out")" '##HANGAR-FIM## pendente'
+
+# --- Caso: tela web desligada nesta máquina: a falta da pasta não é problema ---
+pacote_sandbox tela-desligada
+rm -rf "$S/home/.hangar/ui"; echo '{"web_ui": false}' > "$S/home/.hangar/web-ui.json"
+run_install "$S/out" --app --tailscale=nao --sem-nativo; rc=$?
+expect_eq "tela-desligada: sai 0" "$rc" 0
+expect_line "tela-desligada: diz que está desligada" "$S/out" 'tela web desligada'
+expect_no "tela-desligada: sem pendência" "$S/out" '^##HANGAR-PENDENCIA##'
 
 # --- Caso: a marca dos passos falhou: pendência ---
 pacote_sandbox marca-falha

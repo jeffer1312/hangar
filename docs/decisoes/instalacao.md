@@ -14,17 +14,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   pé, criar uma sessão de cada provedor instalado, voltar para a versão anterior e atualizar de
   novo. O PR lista o que foi feito e o resultado de cada etapa; etapa não feita é item desmarcado
   e impede o merge. [Motivo](#atualização-real-antes-do-merge-17112026).
-- **O servidor só atende a API; a interface são os apps do computador e do celular.** Instalador, atualizador e pacote não
-  baixam nem compilam tela. O `/` responde 200 com um texto curto, e isso não muda: o Atualizar do checkout, inclusive o de
-  versões antigas, só aceita o servidor novo com 2xx ali (`system.rs`, `up`). O instalador, o guia e o site nunca mandam abrir o Hangar no navegador.
-  [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
-- **O CI continua publicando o `frontend-dist.sha` e movendo a tag `dist-latest` a cada push na `main`, sem compilar tela.** A
-  atualização automática do motor `git` só anda quando esse sha é o do topo da `main`, e a tag é a base do `git describe`
-  da versão: tirar um dos dois para a atualização de quem está no git. Os arquivos da tela que já estão nas releases
-  ficam, para servidor antigo. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
-- **A porta do front (`CP_FRONT_PORT`) é do `hangar-server`, na máquina migrada e no checkout, só com a API.** Há celular pareado
-  por ela. O servidor aposenta o serviço `hangar-frontend` 10 min depois de pronto, fora da prova do Atualizar e do `deploy.sh`; o instalador não cria o serviço, não grava a chave nova
-  nem apaga a que existe. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
+- **Quem serve a interface é o BACKEND; o `frontend/dist` chega pronto do CI.** Gate que pergunta
+  "o front mudou?" tem que conhecer TODAS as entradas de onde o front é compilado (`frontend`,
+  `packages`, `messages`, `project.inlang` e o `package.json`/`package-lock.json` da raiz) — senão
+  serve tela velha ou apaga edição local.
 - **Instalador com portão de prova por etapa**: essencial que falha para na hora; extra opcional
   que falha entra na lista e o fim nunca diz "Pronto". Nada é dado como feito sem prova.
 - **O backend escuta em `0.0.0.0` por padrão**, gravado pelo instalador e pelo `--update`/
@@ -42,7 +35,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Instalador guiado: duas perguntas, o resto é padrão.** Sem terminal, tudo é NÃO — exceto no
   `--app`/`-App` (assistente do app nativo), que responde pelas telas: `ask` e `ask_senha` sim,
   `ask_extra` não, Tailscale pela opção, nada espera teclado. O log nunca carrega o token, e no
-  `--app` nem a saída: a senha chega por `HANGAR_TOKEN`. O portão do 1/7 do `install.ps1` só barra
+  `--app` nem a saída: a senha chega por `HANGAR_TOKEN`. O portão do 1/8 do `install.ps1` só barra
   pendência sem código; as com código são extras e vão ao portão do fim. A senha do celular recusa
   ASCII não visível (acento), `#`, `$`, aspas, `\` e espaço (o `.env` é lido pelo python-dotenv; o app nativo monta o cabeçalho só com ASCII visível; o login do celular e do desktop recusa token com espaço). Ver
   [a entrada](#modo---app-o-assistente-responde-pelas-telas).
@@ -108,7 +101,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sem o do Windows no commit, o `server.yml`), nunca recua, e o download usa o manifesto lido na
   escolha; sem ler a lista, para no commit do binário. Só binário de commit fora de `origin/<branch>`
   cai no commit mais novo com o mesmo número. A tela conta as mudanças até esse commit e também oferece atualizar quando o binário
-  instalado não é o publicado (código em dia, binário que saiu depois). Atrás do topo, a atualização até o último binário publicado é completa e
+  instalado não é o publicado (código em dia, binário que saiu depois). Atrás do topo, a tela vem
+  da release `dist-commits` pela chave das fontes (regra abaixo) e só é compilada aqui sem ela (também
+  no Reiniciar); a atualização até o último binário publicado é completa e
   normal: build pendente no CI não vira aviso nem "incompleta" em nenhum cliente, só o registro
   `atualizacao.limitada_ao_binario` no diário; o servidor ainda zera `waiting_for_server_build` para
   cliente antigo. Quando o botão de cima do nativo aparece segue o contrato `CLIENT_API` (regra
@@ -147,8 +142,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (trava de arquivo contra duas instâncias); a rodada é o desfecho com `estado.ts` posterior à
   intenção, nunca o pid (no Windows o lançador do venv muda o pid). Intenção de outro servidor, com o
   app já igual ou mais novo, ou com desfecho de falha é apagada.
-- **Na atualização pelo git, a conferência do Chromium roda no máximo uma vez por dia** (marca `chromium-ok` com menos de
-  24 h e sem "falhou" pula).
+- **A tela pronta vem da chave das fontes, não do commit.** O CI publica `frontend-dist-<chave>.tar.gz`
+  e `.sha256` na release `dist-commits` (as 50 mais novas; chave com um dos dois faltando é reenviada);
+  a chave é o sha256 do `git rev-parse` de `frontend`, `packages`, `messages`, `project.inlang`,
+  `package.json` e `package-lock.json` da raiz, a mesma conta no CI e no motor. Atrás do topo, na main
+  e com essas árvores limpas, o motor baixa a da chave e confere o sha256; 404 compila aqui calado,
+  outra falha compila aqui e grava `atualizacao.tela_da_chave` no diário. Tela e binário do Rust baixam
+  em paralelo, cada um com o seu erro; o binário só é gravado com a tela no lugar (tela que levanta
+  erro volta o checkout, e binário novo sob o Python velho recusaria o protocolo). A conferência do Chromium roda no máximo uma vez por dia
+  (marca `chromium-ok` com menos de 24 h e sem "falhou" pula).
 - **Build do CI: testes ao lado do build, e o push novo cancela o run substituído.** No `server-jobs.yml`
   os testes de cada sistema são um job próprio, em paralelo ao build de release, e o `publish` daquele
   sistema só sobe com os dois artefatos dele (`server-<sistema>` e `testes-ok-<sistema>`). No Linux e no Windows os
@@ -197,8 +199,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   o mantém sem pendência, para a falha de um build do app não segurar a atualização do servidor. Sem
   app instalado, ou com o manifesto ilegível, segue pendência. O motor `git` lê o 3 como aviso; o passo
   de atualização que roda o script com `-Forcar` segue falhando com ele, por falta da prova.
-- **O botão Atualizar NÃO roda o instalador.** Sozinho ele faz o `git pull`,
-  restart e prova de vida por **pid** (HTTP o processo velho também responde).
+- **O botão Atualizar NÃO roda o instalador.** Sozinho ele faz dist do CI, `npm ci` por
+  hash do lock, restart e prova de vida por **pid** (HTTP o processo velho também responde).
   Wrapper/tarefa/statusline só chegam por passo em `docs/atualizacoes/` — o pre-commit e o CI
   recusam commit em `install.*`/`scripts/`/`hooks/` sem passo (`HANGAR_SEM_PASSO=1` é o escape); no
   pre-commit, o merge de uma única branch já num remoto só é cobrado pelo que difere do merge automático
@@ -214,6 +216,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   tenta `sudo -n`; o `install.sh` pede a senha pelo `app_sudo`, e o `--update` não instala. A troca do app
   só renomeia o exe, então a dll fica; trocar o build é trocar URL, os dois sha256 e o
   `resources/THIRD_PARTY_NOTICES.md` juntos.
+- **No Windows, `npm ci` na raiz só com o front parado**, e pasta que o atualizador cria dentro de
+  `frontend/` entra no `.gitignore` — sobra não ignorada vira "mudança local" e desliga o dist do CI.
 - **Passo com comando diferente por sistema usa `comando_posix` e `comando_windows`.** `comando`
   continua sendo o fallback comum; qualquer variante que executa algo exige `prova`.
 - **Passos seguidos com o mesmo comando rodam o comando uma vez; a prova de cada um continua
@@ -246,7 +250,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Commit cujo ancestral (até 30 na linha principal) já passou em todo o plano dele roda só o plano do
   que mudou desde esse ancestral, e grava o plano inteiro. O padrão é o rápido: só o ligado aos arquivos mudados
   (de Rust, `cargo check` do workspace com testes e exemplos, e `cargo test` dos crates mudados e dos
-  que dependem deles, menos o `hangar-server`, pela conta do `scripts/gate-areas.py`; `vitest related` e typecheck só com `.ts`/mensagens no diff, tudo quando muda
+  que dependem deles, menos o `hangar-server`, pela conta do `scripts/gate-areas.py`; `vitest related` e typecheck só com `.ts`/`.svelte`/mensagens no diff, tudo quando muda
   dependência ou configuração; o nativo inteiro, num target próprio da árvore fixa, porque o custo é
   compilar e o target global da máquina fazia o passo esperar a trava dos builds de quem programa);
   Windows só com `.ps1` ou `crates/hangar-core/src/fs.rs` no diff, e a VM nunca passa de 10 min
@@ -258,7 +262,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   única (`flock`) e prioridade baixa, com HOME vazio e o `omp` fixo do CI; Windows por SSH na VM
   de `git config hangar.verificarWindows`, com mutex. O registro é pelo tree sha. Na VM roda só o que o CI roda no Windows (Rust e as provas de
   troca e trava de arquivo do `hangar-core`). O passo `mobile` só entra quando muda `mobile/`; mudança no
-  core ou nas mensagens passa pelo `core` aqui e pelo app inteiro no push da main (`gate.yml`) (à mão:
+  core ou nas mensagens passa pelo `front` aqui e pelo app inteiro no push da main (`gate.yml`) (à mão:
   `--tudo --passos mobile`). Evidência em
   [Verificação local antes do push](#verificação-local-antes-do-push-06102026).
 - **O check `merge-gate` (`gate.yml`) roda em todo pull request e barra regra descumprida e o que
@@ -296,17 +300,19 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   A seleção mora no `scripts/gate-areas.py --ci`; base ilegível aciona todos os jobs.
   O `ci-gate` confere a conclusão de cada job selecionado e o skip dos outros. Os pushes da
   `main` e da `beta` mantêm todos os jobs, inclusive o `omp` que libera o pacote do commit
-  e o `publish-main-sha`, que publica o `frontend-dist.sha` e move a tag `dist-latest`. O Expo divide a suíte inteira do
-  Vitest em duas fatias. Os testes relacionados do Expo rodam num job. Evidência em
+  e o `dist` que alimenta a tela publicada. Web e Expo dividem a suíte inteira do Vitest em duas
+  fatias. Os testes relacionados do Expo rodam num job. Evidência em
   [CI seleciona os jobs pelo diff e reaproveita a compilação](#ci-seleciona-os-jobs-pelo-diff-e-reaproveita-a-compilação-29112026).
 - **No Linux a verificação prepara uma vez e roda os passos em duas faixas (cargo e o resto); o
   registro é por passo.** Faixa que abre com a memória disponível abaixo de
-  `HANGAR_VERIFICAR_MEM_GB` (padrão 6) espera a anterior terminar, com os mesmos passos. O preparo
+  `HANGAR_VERIFICAR_MEM_GB` (padrão 6) espera a anterior terminar, com os mesmos passos. Quando o
+  core muda, o rápido do front roda os testes dos arquivos do front que importam um nome que o diff
+  do core mudou, direto ou por quem o usa dentro do core (`scripts/core-front-tests.mjs`). O preparo
   é o único que compila e instala; os passos rodam em faixas paralelas (`git config
   hangar.verificarProcessos`, padrão 4; `1` = em fila). Um passo que passou
   fica gravado para a árvore, e a rodada seguinte só repete o que falta. O Node é o do `.node-version`
   da árvore verificada, o mesmo do CI: com o `fnm` instalado, o script troca sozinho; sem
-  ele, o aviso diz que core e mobile podem falhar por isso. Evidência em
+  ele, o aviso diz que front e mobile podem falhar por isso. Evidência em
   [Verificação local em paralelo](#verificação-local-em-paralelo-09102026).
 - **A verificação não compila sem memória, nem as duas versões do `hangar_server` juntas.** A
   biblioteca do servidor compila e é conferida duas vezes (normal e de teste): primeiro as de teste
@@ -365,7 +371,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   qual e o script sai com 124. Com o target dividido entre worktrees sem o wrapper delas, os testes
   continuam dentro da trava. O par publicado é o que compilou, mesmo com teste falhando. A troca em
   `~/.hangar/bin` usa o release do target aquecido; o perfil dev não é mais rápido na mudança
-  incremental. O `i18n:compile` do core e do app passa por `scripts/i18n-compile.mjs` e pula
+  incremental. O `i18n:compile` de front, core e app passa por `scripts/i18n-compile.mjs` e pula
   quando entrada e saída batem com o carimbo da última compilação. Evidência em
   [Cache Rust entre worktrees](#cache-rust-entre-worktrees-28112026),
   [Build e teste locais rápidos](#build-e-teste-locais-rápidos-23102026) e
@@ -410,7 +416,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
 [Pacote por versão em vez de `git pull`](#pacote-por-versão-em-vez-de-git-pull-24102026).
 
 - **Uma versão é uma pasta que nunca muda depois de extraída.** `~/.hangar/versions/<versao>/`
-  com `manifest.json` (`version`, `commit`, `channel`, `protocol`, `api`, `os`, sha256
+  com `manifest.json` (`version`, `commit`, `channel`, `protocol`, `api`, `os`, `dist_key`, sha256
   por arquivo); `~/.hangar/current` aponta para a versão em uso. O pacote não leva Python
   (nem `python/`, nem `backend/`, nem `.pyc`); arquivo a mais dentro da versão faz a reextração
   recusar a pasta (`package_existing_differs`).
@@ -443,7 +449,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   mais a `python/`. Chaves do
   push (`vapid-setup`, depois dos binários Rust), token sem `openssl` (`install-token`, senão o
   `/dev/urandom`; nenhum gerador = a instalação para), nome do Tailscale (`tailscale-dns-name`) e a
-  fumaça 7/7 (o `hangar-server` executa) são do `hangar-server`, achado por
+  fumaça 8/8 (o `hangar-server` executa) são do `hangar-server`, achado por
   `scripts/hangar-server-command`. Instalação do zero pelo checkout marca os passos com
   `install-package --mark-steps --root <checkout>`; `--update` não marca. O pacote não leva Node
   nem pip; Node é dependência da máquina, garantida por passo de máquina. No `--update` do
@@ -472,13 +478,14 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   enquanto o sistema diz "em uso"; pasta incompleta nunca tem o nome de versão. Manifesto acima de
   4 MiB é recusado. Pasta existente que não confere é refeita, menos a do `current`.
 - **Na máquina migrada, atualizar é do Rust (`crates/hangar-server/src/update/`).** Índice →
-  download com sha → extração → executor destacado →
+  download com sha → extração → tela web da `dist_key` (falha é aviso) → executor destacado →
   troca do `current` → só os passos `tipo: maquina` → reinício → prova de vida → poda. Os passos
   rodam depois da troca porque os scripts que criam links (`install-hangar-send.sh`,
   `instalar-agentes.py`) só apontam para o `current` quando ele já é a pasta deles. Falha antes da
   troca não muda nada; passo que falha devolve o `current` sem reiniciar, menos quando o
   servidor no ar já não é o de antes (o `install.ps1 -Update` reinicia): aí devolve e reinicia,
-  como a falha no reinício. A prova
+  como a falha no reinício. O servidor em execução serve a tela web da `dist_key` com que
+  subiu, nunca a do `current`. A prova
   é o `/__hangar_server/health` com o `protocol` e o `commit` do manifesto novo e pid diferente:
   o Python sozinho na porta reprova. Ficam a versão em uso e a anterior; a poda pula pasta com
   processo vivo e apaga por `rename` para `versions/.trash-*`. A verificação automática roda de hora
@@ -488,7 +495,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   (WMI lento no resto do script ou na saída do PowerShell). Estourado o `STEP_TIMEOUT` com essa linha, o
   reinício conta como feito, o diário ganha `rust.update_restart_stuck` e a prova de vida decide;
   sem ela, segue falha. A rodada ainda espera o prazo inteiro antes de seguir. O motor `git` segue a mesma
-  regra no prazo de 180 s dele (`git_engine/system.rs`), com a resposta do servidor conferida depois.
+  regra no prazo de 180 s dele (`git_engine/system.rs`), com a resposta do servidor conferida depois. A porta do front não pede nada: com o `current`, quem a abre é o `hangar-server`.
   O `taskkill /T` do prazo estourado continua sem prazo: cortado, o PowerShell preso seguiria dono do
   mutex e a volta seria recusada. Origem: relatório
   `hfzeswsq` (08/12/2026), servidor novo de pé por 16 min e desfeito pela volta.
@@ -545,8 +552,8 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   tem `bin/`: o Rust vem do `~/.hangar/bin`, atualizado pelo `app.rust_release` do venv do checkout
   antes da troca no `on` e depois do `git pull` de cada atualização; falha é aviso e não para nada.
 - **A migração (`hangar-server migrate-package`) roda uma vez, fora do serviço, e se desfaz.**
-  Checkout editado, com arquivo novo, fora da `main` e da `beta`, sem upstream ou à
-  frente vira modo desenvolvedor; o resto vira pacote do canal da branch
+  Checkout editado, com arquivo novo, fora da `main` e da `beta`, sem upstream, à frente ou servido
+  pelo `vite` (`SERVE=preview`) vira modo desenvolvedor; o resto vira pacote do canal da branch
   (`beta` → `package-beta`, `main` → `package-latest`). Ela para o backend antes de mover os
   dados, registra cada efeito (`~/.hangar/migration.partial.json`, depois `migration.json`), desfaz
   tudo se falhar antes da prova e recusa rodar dentro do cgroup ou do Job do backend. `--undo`
@@ -562,7 +569,8 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `server-<canal>` não tem o `install-package`, e o binário recusa subcomando desconhecido (código 2)
   em vez de subir como servidor. O bootstrap também recusa checkout do Hangar na pasta padrão e, com o pacote no lugar,
   qualquer entrada pelo git (o caminho é o `dev-mode on`). O `install.sh` com `manifest.json` e sem
-  `.git` pula git e binários Rust, grava o `.env` em `~/.hangar/config` e, só ao chegar ao fim,
+  `.git` pula git, build da tela e binários Rust, grava o `.env` em `~/.hangar/config`, confere a tela da
+  `dist_key` em `~/.hangar/ui` (ausente com a tela web ligada é pendência) e, só ao chegar ao fim,
   registra os passos como aplicados (`install-package --mark-steps`, malformado vira aviso). Marca
   só com `HANGAR_FRESH_PACKAGE=1`, que o bootstrap põe quando o `install-package` acabou de criar a
   instalação; rodar o bootstrap de novo numa instalação existente não marca nada, e o passo que
@@ -573,7 +581,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `-Destino` do app são o git. O sha256 do `hangar-server.exe` vem do `server-latest.json` e é
   conferido por `Get-FileHash`; https nunca segue redirecionamento para http. O `install-package`
   recusa (4) também com a tarefa já gravada (`%LOCALAPPDATA%\hangar\hangar-backend.vbs`). O
-  `install.ps1` do pacote pula `rust_release` e o hook de `git pull`; marca os passos com `install-package --mark-steps` depois da fumaça, com a mesma
+  `install.ps1` do pacote pula build da tela, `rust_release` e o hook de `git pull`; marca os passos com `install-package --mark-steps` depois da fumaça, com a mesma
   condição do `HANGAR_FRESH_PACKAGE`. O download do `bootstrap.ps1` tem teto total (o
   `--max-time` do curl), não só por leitura. A barra de status do
   Claude grava o caminho pelo `current` (`configure-statusline.cjs`), nos dois sistemas.
@@ -581,9 +589,25 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   (`setup/local.rs::pick`). A migração no Windows troca só o `.vbs`: a tarefa segue com a pasta do clone, e
   escolher o clone faz o bootstrap recusar toda tentativa. Conferência interrompida procura a instalação de novo
   ao reabrir. Origem: relatórios de instalação de 18 e 21/12/2026, 11 recusas na mesma máquina.
-- **Git e ripgrep são opcionais no 1/7 do `install.ps1`: não usam `Instale`**, cuja pendência para a
+- **Git e ripgrep são opcionais no 1/8 do `install.ps1`: não usam `Instale`**, cuja pendência para a
   instalação no portão, e o `-Update` não os instala. Falha do winget fica como aviso e item pendente.
   Origem: relatório de instalação de 17/12/2026.
+- **A tela web vem desligada, e o Rust a serve só quando ligada**, de `~/.hangar/ui/<dist_key>/`
+  (checkout: `frontend/dist`). `GET`/`PUT /api/web-ui` (só o dono) grava `~/.hangar/web-ui.json`; sem o
+  arquivo ou com ele ilegível, desligada: os arquivos respondem 404 `web_ui_disabled` e o atualizador e os
+  instaladores não baixam nem compilam a tela. O `/` continua 200, com um texto curto: o Atualizar do
+  checkout, inclusive o de versões antigas, só aceita o servidor novo com 2xx ali (`system.rs`, `up`). Ligar baixa antes a tela que falta e recusa
+  (`web_ui_download_failed`) se não conseguir. Instalador, guia e site apontam para o app do computador
+  e o do celular, nunca para o navegador. [Motivo](#tela-web-desligada-por-padrão-25122026). O interruptor
+  fica no nativo e no Expo: desligar pelo PWA desligaria o próprio PWA.
+  Os arquivos e suas recusas são só do Rust, sem repasse pelas portas do Python (convidado com
+  login próprio, 8768) e sem reserva no modo `python`: lá a tela responde 404. HTML revalida também no 304;
+  assets preservam cache imutável, e GET/HEAD, Range e Last-Modified mantêm o contrato HTTP.
+  O caminho real fica dentro da pasta da tela, inclusive quando há links simbólicos.
+  No Windows, nome inválido ou longo demais retorna 404. A ausência normal de `web-ui.json`
+  não usa a espera por substituição da fila: ela acrescentava cerca de 50 ms a cada arquivo.
+  O caminho HTTP relê a opção sob a mesma trava do escritor, sem cache e sem confundir uma
+  gravação concorrente com a configuração padrão.
 - **Máquina no pacote: o que os instaladores gravam fora do Hangar aponta para o `current`.**
   `install-claude-wrapper.sh` e `install-hangar-send.sh` trocam a própria raiz pelo
   `~/.hangar/current` quando ele é a pasta de onde rodam ou quando `~/.hangar/migration.json` diz
@@ -606,8 +630,7 @@ responderia 404 com o interruptor ligado. No checkout não há o que baixar, e a
 o build. No checkout, um build antigo já presente é servido como está até a próxima atualização.
 
 O serviço antigo do front na 5173 (`hangar-frontend`) não é removido: ele também repassa a `/api`, e há `tailscale serve` e
-celular pareado apontando para ele. Continua no ar com o último build, que nada atualiza com a tela desligada. Isso mudou quando
-[a tela foi removida](frontend.md#a-tela-web-foi-removida-25122026).
+celular pareado apontando para ele. Continua no ar com o último build, que nada atualiza com a tela desligada.
 
 ## Temporários grandes fora da RAM (25/12/2026)
 

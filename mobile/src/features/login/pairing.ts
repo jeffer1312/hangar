@@ -1,3 +1,4 @@
+// parsePairing — mesma regra de validarPareamento do front (frontend/src/lib/auth.ts:356).
 // Aceita http(s)://host[:porta]/?token=… com opcional &api=, rejeita token vazio/duplicado.
 export function parsePairing(texto: string): { base: string; token: string } | null {
   const cru = texto.trim();

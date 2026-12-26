@@ -15,7 +15,7 @@ use axum::routing::{get, post};
 use futures_util::stream;
 use hangar_webhooks::{CreateWebhook, RING_CAPACITY, UpdateWebhook, WebhookError};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::mcp::shared_guard;
@@ -355,6 +355,3 @@ async fn replay(
         Err(err) => from_webhook_error(err),
     }
 }
-
-#[allow(dead_code)]
-fn _keep_value(_: Value) {}

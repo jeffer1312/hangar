@@ -39,7 +39,6 @@ pub struct AppState {
     pub desktop_theme: Arc<hangar_desktop_theme::DesktopTheme>,
     pub startup: crate::startup::Readiness,
     pub startup_producers: Arc<crate::startup::Producers>,
-    pub config_sync_context: Option<crate::config_sync::export::Context>,
     settings_snapshot: std::sync::OnceLock<Arc<crate::machine_peers::dotenv::SettingsSnapshot>>,
     pub login_guests: Arc<crate::login_guests::Service>,
     pub omp_sync: Arc<std::sync::OnceLock<Arc<crate::omp_sync::Service>>>,
@@ -384,7 +383,6 @@ impl AppState {
             browser_host: Arc::new(hangar_browser_host::Registry::with_local(move |session| hangar_browser_host::Local {
                 open: matches!(hangar_nav_client::local_app(&nav_home), Ok(true)), focus: hangar_nav_client::local_focus(&nav_home, session) })),
             transcription: Arc::default(),
-            config_sync_context: None,
             omp_sync: Arc::default(),
             codex_setup: Arc::default(),
             harness_installer: Arc::default(),
@@ -686,11 +684,12 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     result
 }
 
-/// A porta do front (`CP_FRONT_PORT`) de quem servia a tela pelo `vite preview`, que também repassava a
-/// API: o aparelho pareado por ela e o `tailscale serve` apontado para ela seguem atendidos.
+/// A porta do front (`CP_FRONT_PORT`) de quem servia a tela pelo `vite preview`: na máquina migrada
+/// (pacote ou modo desenvolvedor) esta porta entrega a mesma tela e a mesma API, e o navegador
+/// guarda o que já tinha nessa origem. Máquina no git segue com o `vite`.
 pub fn front_address(home: &std::path::Path, listen: SocketAddr) -> Option<SocketAddr> {
-    let backend = crate::install_root::root(home).map(|root| root.join("backend"));
-    let port = crate::user_data::env_port(home, backend.as_deref(), "CP_FRONT_PORT")
+    if std::fs::symlink_metadata(crate::install_root::current(home)).is_err() { return None; }
+    let port = crate::user_data::env_port(home, None, "CP_FRONT_PORT")
         .inspect_err(|e| tracing::warn!("porta do front ilegível: {e}")).ok().flatten()?;
     // Se o front ganhasse a porta, o Caddy entregaria a internet com o par real, que é local.
     if port == crate::connect::CONNECT_PORT {
@@ -722,7 +721,7 @@ where F: FnMut(SocketAddr) -> Fut, Fut: std::future::Future<Output = std::io::Re
     }
 }
 
-/// Liga quando a porta solta: o `vite` legado pode ainda segurá-la por instantes.
+/// Liga quando a porta solta: o `vite` que a migração desligou pode ainda segurá-la por instantes.
 async fn bind_when_free(addr: SocketAddr) -> TcpListener {
     let mut warned = false;
     loop {
@@ -1449,6 +1448,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .merge(crate::integrations::http::router(state.clone()))
         // Relatório de diagnóstico: só o dono; o preflight do CORS cai no caminho sem rota.
         .route("/api/diag/report", axum::routing::post(crate::diag_report::report_route).options(pass_any))
+        // Tela web ligada ou não: só o dono, nunca repassado.
+        .route("/api/web-ui", get(crate::ui::setting).put(crate::ui::setting))
         // Consentimento do relatório automático da atualização: só o dono, nunca repassado.
         .route("/api/auto-report", get(crate::diag_report::auto::setting).put(crate::diag_report::auto::setting))
         // Telemetria anônima: a escolha e o dono comum entre as máquinas; só o dono, nunca repassado.
@@ -1463,7 +1464,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/update/accept", axum::routing::post(crate::update::http::accept))
         // Canal de testes: canal publicado no pacote ou branch do checkout.
         .route("/api/update-channel", axum::routing::any(crate::update::git_engine::http::channel))
-        .fallback(without_route)
+        // A tela web é servida aqui; o que não é dela leva o 404 ou a recusa do caminho sem rota.
+        .fallback(crate::ui::fallback)
         .with_state(state.clone())
         .merge(owner_share_router(&state, pair))
         .layer(axum::middleware::from_fn(request_auth))
@@ -1498,17 +1500,10 @@ fn plugin_router(state: Arc<AppState>) -> Router {
 }
 
 async fn health(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let owns: Vec<_> = crate::session_write::table::owned_modes().into_iter()
-        .map(|(provider, headless)| serde_json::json!({"provider": provider.name(), "headless": headless})).collect();
     let mut body = serde_json::json!({"ok": true, "version": env!("CARGO_PKG_VERSION"),
         "protocol": crate::INTERNAL_PROTOCOL,
         // A prova de vida do atualizador (`update::HttpHealth`): pid novo = processo novo.
         "pid": std::process::id(),
-        "owns": owns,
-        // O painel de terminal real é do Rust em todas as plataformas.
-        "terminal_panel": true,
-        // Sem as pastas da lista não há serviço de grupos: as rotas dele respondem 503.
-        "groups": st.groups.is_some(),
         "guest_port_bound": st.guest_bound.load(Ordering::Relaxed)});
     // Versão e commit do pacote de onde este processo subiu; ausentes no modo desenvolvedor.
     if let Some(package) = crate::update::running_package() {
@@ -1747,26 +1742,6 @@ fn login_catalog_read(req: &Request) -> bool {
     req.extensions().get::<crate::login_guests::gate::Login>().is_some()
         && req.method() == Method::GET
         && matches!(req.uri().path(), "/api/engines" | "/api/providers" | "/api/model-options")
-}
-
-/// Caminho que não é da API nem das páginas do servidor: o `/` de um navegador, um favorito da tela antiga.
-pub(crate) fn outside_api(path: &str) -> bool {
-    let decoded = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
-    let path = decoded.as_ref();
-    !["/api", "/internal", "/__hangar_server", "/mcp", "/convite", "/par", "/docs", "/redoc", "/openapi.json"].iter()
-        .any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
-}
-
-/// Fora da API o 404 sai antes da conferência da senha, que contaria a visita do navegador como tentativa errada.
-async fn without_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
-    if !outside_api(req.uri().path()) { return pass_any(State(st), ConnectInfo(peer), req).await; }
-    if let Some(response) = crate::share::gate::preflight(&req) { return response; }
-    const GONE: &str = "O Hangar não tem mais tela no navegador: use o app do computador ou do celular.";
-    // O Atualizar do checkout, inclusive o de versões antigas, só aceita o servidor novo com 2xx em `/`.
-    let mut response = if req.uri().path() == "/" && matches!(*req.method(), Method::GET | Method::HEAD) { GONE.into_response() }
-        else { crate::session_write::detail(StatusCode::NOT_FOUND, "web_ui_removed", GONE, serde_json::json!({})) };
-    cors(req.headers(), response.headers_mut());
-    response
 }
 
 pub(crate) async fn pass_any(
@@ -2078,8 +2053,8 @@ pub(crate) async fn history(
                 return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
             }
         };
-        let Some(events) = cut.apply(events, limit) else { return history_cursor_missing(req.headers()) };
-        let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(events));
+        let Some(events) = cut.apply(events, limit, 0) else { return history_cursor_missing(req.headers()) };
+        let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(crate::transcript::wire::clip_page(events)));
         cors(req.headers(), response.headers_mut());
         if let Some(mark) = cut.mark() { mark_history_page(req.headers(), response.headers_mut(), mark); }
         return response;
@@ -2114,6 +2089,19 @@ pub(crate) async fn history(
         // Já vem com o corte `evs[-limit:]` da rota (Task 9).
         let mut composed_info = info.clone(); composed_info.jsonl = Some(hreq.jsonl.clone());
         let composed = handoff_home.as_ref().map(|home|crate::speech::history::transfer_history::published_history(home,&log_name,&composed_info,hreq.limit.unwrap_or(usize::MAX))).transpose()?.flatten();
+        if composed.is_none() && cut != HistoryCut::Tail {
+            let page = crate::transcript::history::read_page(&hreq, limit, |mut events, trusted| {
+                let newest = events.len() - trusted;
+                if let Some(home) = &handoff_home {
+                    crate::speech::history::transfer_history::insert_handoff_divider(home, &log_name, &hreq.jsonl, &mut events);
+                }
+                // O divisor entra antes: a posição confiável se conta do fim.
+                let trusted = if trusted == 0 { 0 } else { events.len() - newest };
+                cut.apply(events, limit, trusted)
+            })?;
+            tail::log_skipped(&log_name, skipped);
+            return page.map(|page| Ok((None, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(page))?)))).transpose();
+        }
         let was_composed = composed.is_some();
         let mut evs = match composed { Some(events)=>events, None=>merged_history_with_notices(&hreq)? };
         let mut etag = etag;
@@ -2122,8 +2110,8 @@ pub(crate) async fn history(
             etag = None;
         }
         tail::log_skipped(&log_name, skipped);
-        let Some(evs) = cut.apply(evs, limit) else { return Ok(None) };
-        Ok(Some((etag, Some(serde_json::to_vec(&evs)?))))
+        let Some(evs) = cut.apply(evs, limit, 0) else { return Ok(None) };
+        Ok(Some((etag, Some(serde_json::to_vec(&crate::transcript::wire::clip_page(evs))?))))
     })
     .await;
     let (etag, body) = match done {
@@ -2330,13 +2318,15 @@ impl HistoryCut {
         param("before").map_or(Self::Tail, |id| Self::Before { id, summary: param("work").as_deref() == Some("summary") })
     }
 
-    fn apply(&self, events: Vec<hangar_api::chat::ChatEvent>, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
-        use crate::transcript::work_summary::{summarized_page, work_detail};
+    /// `trusted` é a posição que o `read_page` dá (0 = `events` é a conversa inteira). `None` = página que não existe ou que
+    /// a leitura parcial não prova.
+    fn apply(&self, events: Vec<hangar_api::chat::ChatEvent>, limit: Option<usize>, trusted: usize) -> Option<Vec<hangar_api::chat::ChatEvent>> {
+        use crate::transcript::work_summary::{page_before, summarized_page, work_detail};
         match self {
             Self::Tail => Some(events),
-            Self::Before { id, summary: false } => page_before(events, id, limit),
-            Self::Before { id, summary: true } => summarized_page(&events, id, limit),
-            Self::Work { from, to } => work_detail(&events, from, to, limit),
+            Self::Before { id, summary: false } => page_before(&events, id, limit, trusted),
+            Self::Before { id, summary: true } => summarized_page(&events, id, limit, trusted),
+            Self::Work { from, to } => work_detail(&events, from, to, limit, trusted),
         }
     }
 
@@ -2348,16 +2338,6 @@ impl HistoryCut {
             Self::Work { .. } => Some("work"),
         }
     }
-}
-
-/// Os `limit` eventos logo antes do de id `before`. `None` quando o evento não está no histórico.
-fn page_before(mut events: Vec<hangar_api::chat::ChatEvent>, before: &str, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
-    let end = events.iter().position(|event| event.id == before)?;
-    events.truncate(end);
-    if let Some(limit) = limit {
-        events.drain(..events.len().saturating_sub(limit));
-    }
-    Some(events)
 }
 
 /// Depois do `cors`: o navegador de outra origem só lê o cabeçalho exposto.
@@ -2570,14 +2550,15 @@ mod tests {
 
     #[test]
     fn page_before_takes_the_events_just_before_the_cursor() {
+        use crate::transcript::work_summary::page_before;
         let events: Vec<_> = (0..6).map(|i| hangar_api::chat::ChatEvent { id: format!("e{i}"), ..Default::default() }).collect();
         let ids = |page: Option<Vec<hangar_api::chat::ChatEvent>>| page.map(|p| p.into_iter().map(|e| e.id).collect::<Vec<_>>());
-        assert_eq!(ids(page_before(events.clone(), "e4", Some(2))), Some(vec!["e2".to_owned(), "e3".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), "e1", Some(5))), Some(vec!["e0".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), "e0", Some(5))), Some(vec![]));
-        assert_eq!(ids(page_before(events.clone(), "e3", None)), Some(vec!["e0".to_owned(), "e1".to_owned(), "e2".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), "sumiu", Some(5))), None);
-        assert_eq!(ids(HistoryCut::Tail.apply(events, Some(2))).map(|ids| ids.len()), Some(6), "sem cursor a lista passa inteira");
+        assert_eq!(ids(page_before(&events, "e4", Some(2), 0)), Some(vec!["e2".to_owned(), "e3".to_owned()]));
+        assert_eq!(ids(page_before(&events, "e1", Some(5), 0)), Some(vec!["e0".to_owned()]));
+        assert_eq!(ids(page_before(&events, "e0", Some(5), 0)), Some(vec![]));
+        assert_eq!(ids(page_before(&events, "e3", None, 0)), Some(vec!["e0".to_owned(), "e1".to_owned(), "e2".to_owned()]));
+        assert_eq!(ids(page_before(&events, "sumiu", Some(5), 0)), None);
+        assert_eq!(ids(HistoryCut::Tail.apply(events, Some(2), 0)).map(|ids| ids.len()), Some(6), "sem cursor a lista passa inteira");
     }
 
     #[test]

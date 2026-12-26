@@ -1443,8 +1443,7 @@ mod tests {
     #[test]
     fn config_persists_exact_k8s_names_and_hidden_widgets() {
         let dir = tempfile::tempdir().unwrap();
-        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
-        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+        let svc = service(&dir);
 
         let snap = svc
             .update_config(CentralConfigPatch {
@@ -1467,8 +1466,7 @@ mod tests {
         assert_eq!(snap.hidden_widgets, vec!["connector:demo:notas"]);
 
         // Recarrega do disco para confirmar persistência.
-        let host2 = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
-        let svc2 = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host2);
+        let svc2 = service(&dir);
         let loaded = svc2.config_snapshot();
         assert_eq!(loaded.k8s_selected, vec!["dev ", "prod-cluster"]);
         assert_eq!(loaded.trending_since, "weekly");
@@ -1481,8 +1479,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(CONFIG_FILE);
         std::fs::write(&path, "{quebrado").unwrap();
-        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
-        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+        let svc = service(&dir);
         let weekly = || CentralConfigPatch { trending_since: Some("weekly".into()), ..Default::default() };
 
         let broken = svc.config_snapshot();
@@ -1508,8 +1505,7 @@ mod tests {
             r#"{"k8s_selected":["prod"],"trending_since":"weekly","widget_order":["quotas"],"hidden_widgets":["fleet"]}"#,
         )
         .unwrap();
-        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
-        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+        let svc = service(&dir);
 
         let initial = svc.config_snapshot();
         assert_eq!(initial.active_profile_id, "default");
@@ -1722,8 +1718,7 @@ mod tests {
     #[test]
     fn disk_cache_round_trips_decimals_and_preserves_last_ready_on_error() {
         let dir = tempfile::tempdir().unwrap();
-        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
-        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+        let svc = service(&dir);
 
         let ready = WidgetSnapshot {
             id: "github-activity".into(),
@@ -1758,27 +1753,14 @@ mod tests {
         assert_eq!(committed.status, WidgetStatus::Ready);
 
         // Nova tentativa falha não pode apagar o retrato válido nem avançar o fetched_at.
-        let failed = WidgetSnapshot {
-            id: "github-activity".into(),
-            title: "GitHub · Atividade".into(),
-            source: "github".into(),
-            plugin: false,
-            status: WidgetStatus::Error,
-            message: Some("Falha temporária".into()),
-            fetched_at: Some(1_700_000_500),
-            ttl_secs: 90,
-            stale: false,
-            refresh_error: None,
-            blocks: Vec::new(),
-        };
+        let failed = WidgetSnapshot { message: Some("Falha temporária".into()), ..snapshot("github-activity", WidgetStatus::Error, 1_700_000_500, 90) };
         let after_error = svc.commit_attempt("github-activity", Some(failed), 1_700_000_500).unwrap();
         assert_eq!(after_error.status, WidgetStatus::Ready);
         assert_eq!(after_error.fetched_at, Some(1_700_000_000));
         assert_eq!(after_error.refresh_error.as_deref(), Some("Falha temporária"));
 
         // Recarrega do disco sob arbitrary_precision para garantir que decimais sobrevivem.
-        let host2 = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
-        let svc2 = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host2);
+        let svc2 = service(&dir);
         let reloaded = svc2.read_cache("github-activity").expect("cache em disco deve recarregar");
         assert_eq!(reloaded, ready);
     }
@@ -1786,22 +1768,9 @@ mod tests {
     #[test]
     fn failure_without_ready_cache_holds_the_cooldown() {
         let dir = tempfile::tempdir().unwrap();
-        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
-        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+        let svc = service(&dir);
 
-        let failed = WidgetSnapshot {
-            id: "kubernetes".into(),
-            title: "Kubernetes".into(),
-            source: "k8s".into(),
-            plugin: false,
-            status: WidgetStatus::Unavailable,
-            message: Some("0 de 1 contextos acessíveis.".into()),
-            fetched_at: Some(1_700_000_000),
-            ttl_secs: 45,
-            stale: false,
-            refresh_error: None,
-            blocks: Vec::new(),
-        };
+        let failed = WidgetSnapshot { message: Some("0 de 1 contextos acessíveis.".into()), ..snapshot("kubernetes", WidgetStatus::Unavailable, 1_700_000_000, 45) };
         let at = 1_700_000_000;
         assert_eq!(svc.commit_attempt("kubernetes", Some(failed.clone()), at), Some(failed.clone()));
         assert!(svc.read_cache("kubernetes").is_none());
@@ -1829,8 +1798,7 @@ mod tests {
     #[test]
     fn loading_reply_never_replaces_the_cache() {
         let dir = tempfile::tempdir().unwrap();
-        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
-        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+        let svc = service(&dir);
         let at = 1_700_000_000;
 
         // Sem retrato anterior: devolve o Loading marcado para nova consulta logo, sem gravar.
@@ -1852,8 +1820,7 @@ mod tests {
     #[test]
     fn expired_failures_are_pruned_when_a_new_one_is_recorded() {
         let dir = tempfile::tempdir().unwrap();
-        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
-        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+        let svc = service(&dir);
         let at = 1_700_000_000;
         svc.commit_attempt("kubernetes:[\"a\"]", Some(snapshot("kubernetes", WidgetStatus::Error, at, 60)), at);
         svc.commit_attempt("kubernetes:[\"b\"]", Some(snapshot("kubernetes", WidgetStatus::Error, at + 10, 60)), at + 10);
@@ -1891,8 +1858,7 @@ mod tests {
     #[tokio::test]
     async fn single_flight_recovers_when_leader_is_cancelled() {
         let dir = tempfile::tempdir().unwrap();
-        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
-        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+        let svc = service(&dir);
 
         let calls = Arc::new(AtomicUsize::new(0));
         let started = Arc::new(tokio::sync::Notify::new());
@@ -1923,19 +1889,7 @@ mod tests {
                 let calls = Arc::clone(&calls);
                 async move {
                     calls.fetch_add(1, Ordering::SeqCst);
-                    Some(WidgetSnapshot {
-                        id: "k".into(),
-                        title: "ok".into(),
-                        source: "test".into(),
-                        plugin: false,
-                        status: WidgetStatus::Ready,
-                        message: None,
-                        fetched_at: Some(1_700_000_000),
-                        ttl_secs: 60,
-                        stale: false,
-                        refresh_error: None,
-                        blocks: Vec::new(),
-                    })
+                    Some(snapshot("k", WidgetStatus::Ready, 1_700_000_000, 60))
                 }
             })
             .await;

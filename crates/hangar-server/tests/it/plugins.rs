@@ -1,7 +1,7 @@
 //! Rotas `/api/plugins`: só o dono, uma mudança por vez, e a CLI termina mesmo com o cliente fora.
-use hangar_server::{accounts::{AccountService, environment::AccountEnvironment}, auth::TrustedHosts, config::Config, routes::AppState};
+use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
 use serde_json::{Value, json};
-use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
+use std::{path::{Path, PathBuf}, time::Duration};
 
 /// `claude` falso: `list` devolve um plugin; as mudanças marcam o início, esperam `$HOME/release` quando há
 /// `$HOME/hold` (teto de 20 s para não pendurar a suíte) e marcam o fim.
@@ -30,23 +30,13 @@ impl Fixture {
         let bin = home.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         crate::write_executable(&bin.join("claude"), FAKE_CLAUDE);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config {
-            listen: address, internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        let home_text = home.path().to_string_lossy().into_owned();
-        state.accounts = AccountService::new(AccountEnvironment::from_map([
-            ("HOME".into(), home_text.clone()),
-            ("USERPROFILE".into(), home_text),
-            ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
-        ].into()));
-        let router = hangar_server::routes::router(Arc::new(state));
-        let task = tokio::spawn(async move {
-            axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
-        });
-        Self { home, base: format!("http://{address}/api/plugins"), task }
+        let (base, task) = crate::common::serve_home(home.path(), |state| {
+            let path = home.path().to_string_lossy().into_owned();
+            state.accounts = AccountService::new(AccountEnvironment::from_pairs([
+                ("HOME", path.clone()), ("USERPROFILE", path), ("PATH", format!("{}:/usr/bin:/bin", bin.display())),
+            ]));
+        }).await;
+        Self { home, base: format!("{base}/api/plugins"), task }
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {

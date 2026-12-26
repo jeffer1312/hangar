@@ -91,9 +91,30 @@ fn results(events: &[ChatEvent]) -> HashMap<&str, &ChatEvent> {
         .filter_map(|event| Some((event.tool_use_id.as_deref()?, event))).collect()
 }
 
-/// Os últimos `limit` itens antes do evento `before`, com cada trecho de ferramentas resumido num evento só. `None` quando
-/// `before` não está no histórico.
-pub fn summarized_page(events: &[ChatEvent], before: &str, limit: Option<usize>) -> Option<Vec<ChatEvent>> {
+/// Os `limit` eventos logo antes do de id `before`. `trusted` é a posição que o `read_page` dá: 0 quando `events` é a
+/// conversa inteira. `None` quando o evento não está ali ou, na leitura parcial, quando ela não prova a página.
+pub fn page_before(events: &[ChatEvent], before: &str, limit: Option<usize>, trusted: usize) -> Option<Vec<ChatEvent>> {
+    let end = events.iter().position(|event| event.id == before)?;
+    let start = limit.map_or(0, |limit| end.saturating_sub(limit));
+    let page = &events[start..end];
+    let proven = trusted == 0 || start >= trusted && !depends_on_unread(events, page, before, |event| event.id.starts_with("repl-eval:"));
+    proven.then(|| page.to_vec())
+}
+
+/// A página traz algo que uma linha ainda não lida mudaria. Dos ids que se repetem vale a primeira vez, que pode estar antes
+/// do trecho: repetido no lugar do cursor, ele faria a página seguinte pular o que há entre as duas.
+fn depends_on_unread(events: &[ChatEvent], page: &[ChatEvent], before: &str, needs_call: impl Fn(&ChatEvent) -> bool) -> bool {
+    let cursors = [Some(before), page.first().map(|event| event.id.as_str())];
+    if cursors.into_iter().flatten().any(crate::history::is_dedup_id) || page.iter().any(|event| event.id.starts_with("held:")) { return true; }
+    let calls: HashSet<&str> = events.iter().filter(|event| event.kind == ChatKind::ToolUse).filter_map(|event| event.tool_use_id.as_deref()).collect();
+    // O fim de tarefa em segundo plano (`task:`) nunca tem chamada com o id dele.
+    page.iter().filter(|event| needs_call(event)).filter_map(|event| event.tool_use_id.as_deref())
+        .any(|id| !id.starts_with("task:") && !calls.contains(id))
+}
+
+/// Os últimos `limit` itens antes do evento `before`, com cada trecho de ferramentas resumido num evento só. `trusted` e
+/// `None` como em `page_before`.
+pub fn summarized_page(events: &[ChatEvent], before: &str, limit: Option<usize>, trusted: usize) -> Option<Vec<ChatEvent>> {
     let end = events.iter().position(|event| event.id == before)?;
     // Lidos da conversa inteira: o resultado pode estar depois do cursor.
     let results = results(events);
@@ -104,7 +125,9 @@ pub fn summarized_page(events: &[ChatEvent], before: &str, limit: Option<usize>)
     // Onde está o resumo do trecho em curso. Ele entra no começo do trecho, antes dos resultados que caem no meio: depois
     // deles, a página seguinte, que corta no começo do trecho, os perderia.
     let mut open: Option<usize> = None;
-    for (event, work) in older {
+    // Primeiro item da página que não é de ferramenta e já está no trecho confiável: dali em diante todo trecho está completo.
+    let mut first_whole: Option<usize> = None;
+    for (at_event, (event, work)) in older.into_iter().enumerate() {
         if work {
             if is_loader(event) { continue; }
             let at = *open.get_or_insert_with(|| {
@@ -120,19 +143,25 @@ pub fn summarized_page(events: &[ChatEvent], before: &str, limit: Option<usize>)
             if !event.tool_use_id.as_deref().is_some_and(|id| folded.contains(id)) { page.push(Cow::Borrowed(event)); }
         } else {
             open = None;
+            if at_event >= trusted { first_whole.get_or_insert(page.len()); }
             page.push(Cow::Borrowed(event));
         }
     }
     let mut start = limit.map_or(0, |limit| page.len().saturating_sub(limit));
     // Resultado no começo da página viraria o cursor no meio de um trecho, que seria contado de novo.
     while start > 0 && page[start].kind == ChatKind::ToolResult { start -= 1; }
-    Some(page.drain(start..).map(Cow::into_owned).collect())
+    let page: Vec<ChatEvent> = page.drain(start..).map(Cow::into_owned).collect();
+    // Resultado sem a chamada: só ela diz se ele já está num resumo ou aparece sozinho.
+    let proven = trusted == 0 || start > 0 && first_whole.is_some_and(|whole| start >= whole)
+        && !depends_on_unread(events, &page, before, |event| event.kind == ChatKind::ToolResult);
+    proven.then_some(page)
 }
 
 /// Os primeiros `limit` raciocínios e chamadas de um trecho resumido, a partir do item `from`, com os resultados das chamadas
-/// no fim. `None` quando uma das pontas não está no histórico.
-pub fn work_detail(events: &[ChatEvent], from: &str, to: &str, limit: Option<usize>) -> Option<Vec<ChatEvent>> {
-    let start = events.iter().position(|event| event.id == from)?;
+/// no fim. `None` quando uma das pontas não está no histórico ou, na leitura parcial (`trusted` do `page_before`), está antes
+/// do trecho confiável.
+pub fn work_detail(events: &[ChatEvent], from: &str, to: &str, limit: Option<usize>, trusted: usize) -> Option<Vec<ChatEvent>> {
+    let start = events.iter().position(|event| event.id == from).filter(|start| *start >= trusted)?;
     let len = events[start..].iter().position(|event| event.id == to)?;
     let results = results(events);
     let mut detail: Vec<ChatEvent> = events[start..=start + len].iter().filter(|event| is_work(event) && !is_loader(event))
@@ -168,7 +197,7 @@ mod tests {
         let all: Value = serde_json::from_str(include_str!("../../../packages/core/src/workSummary.fixtures.json")).unwrap();
         for case in all["cases"].as_array().unwrap() {
             let (name, family) = (case["name"].as_str().unwrap(), case["family"].as_str().unwrap());
-            let page = summarized_page(&[call("a", name), said(ChatKind::UserMsg, "u")], "u", None).unwrap();
+            let page = summarized_page(&[call("a", name), said(ChatKind::UserMsg, "u")], "u", None, 0).unwrap();
             let mut expected = WorkSummary { to: "a".into(), ..Default::default() };
             match family {
                 "read" => expected.read = 1,
@@ -197,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_run_of_tools_becomes_one_summary_between_the_messages() {
-        let page = summarized_page(&conversation(), "u2", None).unwrap();
+        let page = summarized_page(&conversation(), "u2", None, 0).unwrap();
         assert_eq!(ids(&page), ["u1", "p1", "m1", "e", "m2"]);
         assert!(page[1].kind == WORK_KIND);
         assert_eq!(page[1].work, Some(WorkSummary { to: "c".into(), thoughts: 1, read: 1, ran: 1, edited: 1, failures: 1, ..Default::default() }));
@@ -210,19 +239,47 @@ mod tests {
         let mut before = "u2".to_owned();
         let mut seen: Vec<String> = Vec::new();
         loop {
-            let page = summarized_page(&events, &before, Some(2)).unwrap();
+            let page = summarized_page(&events, &before, Some(2), 0).unwrap();
             let Some(first) = page.first() else { break };
             before.clone_from(&first.id);
             seen.splice(0..0, page.into_iter().map(|event| event.id));
         }
         assert_eq!(seen, ["u1", "p1", "m1", "e", "m2"]);
-        assert_eq!(summarized_page(&events, "sumiu", Some(2)), None);
+        assert_eq!(summarized_page(&events, "sumiu", Some(2), 0), None);
+    }
+
+    #[test]
+    fn a_partial_read_gives_the_same_page_or_asks_for_more() {
+        let events = conversation();
+        let partial = |from: usize, limit| summarized_page(&events[from..], "u2", Some(limit), 1);
+        assert_eq!(partial(3, 3), summarized_page(&events, "u2", Some(3), 0));
+        assert_eq!(partial(3, 4), None, "a leitura começa no meio do trecho, que sairia com a contagem errada");
+        assert_eq!(partial(7, 2), None, "o resultado de c não pode ser julgado sem a chamada dele");
+        assert_eq!(summarized_page(&events[13..], "m2", Some(1), 1), None, "o cursor está antes do que foi lido");
+        assert_eq!(page_before(&events[3..], "u2", Some(5), 1), page_before(&events, "u2", Some(5), 0));
+        assert_eq!(page_before(&events[3..], "u2", Some(5), 7), None);
+        assert_eq!(work_detail(&events[4..], "b", "c", None, 0).map(|detail| detail.len()), Some(4));
+        assert_eq!(work_detail(&events[4..], "b", "c", None, 1), None);
+    }
+
+    #[test]
+    fn a_background_notice_does_not_force_the_whole_read_and_a_repeated_id_does() {
+        let notice = ChatEvent { tool_use_id: Some("task:b1".into()), result: Some("task-notification".into()), ..answer("n", false) };
+        let mut events = vec![said(ChatKind::UserMsg, "u0"), said(ChatKind::UserMsg, "u1"), said(ChatKind::UserMsg, "u2"), notice, said(ChatKind::UserMsg, "u3")];
+        for page in [summarized_page, page_before] {
+            assert_eq!(page(&events, "u3", Some(2), 1), page(&events, "u3", Some(2), 0));
+        }
+        events[2].id = "held:1".into();
+        for page in [summarized_page, page_before] {
+            assert_eq!(page(&events, "u3", Some(3), 1), None);
+            assert!(page(&events, "u3", Some(3), 0).is_some());
+        }
     }
 
     #[test]
     fn a_failure_after_the_cursor_still_counts() {
         let events = vec![call("a", "Bash"), said(ChatKind::AssistantMsg, "m"), answer("a", true)];
-        assert_eq!(summarized_page(&events, "m", None).unwrap()[0].work.as_ref().map(|work| work.failures), Some(1));
+        assert_eq!(summarized_page(&events, "m", None, 0).unwrap()[0].work.as_ref().map(|work| work.failures), Some(1));
     }
 
     #[test]
@@ -236,18 +293,18 @@ mod tests {
             command("plain", serde_json::json!({"command": "ls"})),
             said(ChatKind::UserMsg, "u"),
         ];
-        let page = summarized_page(&events, "u", None).unwrap();
+        let page = summarized_page(&events, "u", None, 0).unwrap();
         assert_eq!(ids(&page), ["agent", "a", "r-agent", "page", "r-page", "question", "child", "back", "plain"]);
         let work: Vec<&str> = page.iter().filter(|event| event.work.is_some()).map(|event| event.id.as_str()).collect();
         assert_eq!(work, ["a", "plain"]);
         // A página não começa pelo resultado: o cursor cairia no meio do trecho.
-        assert_eq!(ids(&summarized_page(&events, "page", Some(1)).unwrap()), ["a", "r-agent"]);
+        assert_eq!(ids(&summarized_page(&events, "page", Some(1), 0).unwrap()), ["a", "r-agent"]);
     }
 
     #[test]
     fn a_result_whose_call_is_already_on_screen_is_not_dropped() {
         let events = vec![answer("a", false), said(ChatKind::UserMsg, "u"), call("a", "Read")];
-        assert_eq!(ids(&summarized_page(&events, "a", None).unwrap()), ["r-a", "u"]);
+        assert_eq!(ids(&summarized_page(&events, "a", None, 0).unwrap()), ["r-a", "u"]);
     }
 
     #[test]
@@ -260,16 +317,16 @@ mod tests {
             call("d", "mcp__hangar-outro__memory_save"), saved("d", r#"{"note":{"id":"x"}}"#),
             said(ChatKind::UserMsg, "u"),
         ];
-        assert_eq!(summarized_page(&events, "u", None).unwrap()[0].work.as_ref().map(|work| (work.other, work.memories)), Some((4, 2)));
+        assert_eq!(summarized_page(&events, "u", None, 0).unwrap()[0].work.as_ref().map(|work| (work.other, work.memories)), Some((4, 2)));
     }
 
     #[test]
     fn the_detail_brings_only_the_items_of_the_run_and_their_results() {
-        let detail = work_detail(&conversation(), "p1", "c", None).unwrap();
+        let detail = work_detail(&conversation(), "p1", "c", None, 0).unwrap();
         assert_eq!(ids(&detail), ["p1", "a", "b", "c", "r-a", "r-b", "r-c"]);
         // Em partes, a seguinte começa no último item já recebido.
-        assert_eq!(ids(&work_detail(&conversation(), "p1", "c", Some(2)).unwrap()), ["p1", "a", "r-a"]);
-        assert_eq!(ids(&work_detail(&conversation(), "a", "c", Some(2)).unwrap()), ["a", "b", "r-a", "r-b"]);
-        assert_eq!(work_detail(&conversation(), "p1", "sumiu", None), None);
+        assert_eq!(ids(&work_detail(&conversation(), "p1", "c", Some(2), 0).unwrap()), ["p1", "a", "r-a"]);
+        assert_eq!(ids(&work_detail(&conversation(), "a", "c", Some(2), 0).unwrap()), ["a", "b", "r-a", "r-b"]);
+        assert_eq!(work_detail(&conversation(), "p1", "sumiu", None, 0), None);
     }
 }

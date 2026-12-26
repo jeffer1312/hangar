@@ -20,6 +20,8 @@ use gpui_kit::component::{WindowExt, switch::Switch, tooltip::Tooltip};
 /// O web espera o serviço voltar por até 2 minutos, perguntando a cada 2 segundos.
 const RESTART_WAIT: Duration = Duration::from_secs(120);
 const RESTART_POLL: Duration = Duration::from_secs(2);
+/// Ligar a tela web baixa os arquivos dela antes de responder.
+const WEB_UI_ON_SECS: u64 = 200;
 /// Etapas da atualização passam de 5 minutos; a página Sobre espera 10.
 const UPGRADE_WAIT: Duration = Duration::from_secs(600);
 
@@ -424,6 +426,15 @@ fn update_warnings(state: &Value) -> Vec<String> {
         .filter(|w| !w.is_empty()).map(str::to_owned).collect()
 }
 
+/// `GET`/`PUT /api/web-ui`. Servidor anterior à rota (404/405) não oferece a escolha: `Ok(None)`, e a linha some.
+fn web_ui_value(result: Result<Value, Failure>) -> Result<Option<bool>, String> {
+    match result {
+        Err(error) if matches!(error.status, Some(404 | 405)) => Ok(None),
+        Err(error) => Err(Hangar::setting_failure(&error)),
+        Ok(value) => value.get("web_ui").and_then(Value::as_bool).map(Some).ok_or_else(|| tr("invalid_response")),
+    }
+}
+
 /// Uma escolha do dono gravada no servidor e perguntada na abertura do app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Consent { AutoReport, Telemetry }
@@ -687,6 +698,8 @@ pub(super) enum MachinesReply {
     /// Recados ligados pela chave do detalhe, pela geração de `peer_seq` e o identificador da máquina.
     LineRegistered(u64, String, Result<(Going, Going), String>),
     Paired(u64, Result<Value, Failure>),
+    WebUi(u64, Result<Value, Failure>),
+    WebUiSaved(u64, Result<Value, Failure>),
     ConsentRead(Consent, u64, Result<Value, Failure>),
     ConsentSaved(Consent, u64, Result<Value, Failure>),
 }
@@ -774,6 +787,11 @@ pub(in crate::app) struct Machines {
     pair: Pair,
     /// Janela estreita: o detalhe fica embaixo da lista, e escolher uma máquina rola até ele.
     stacked: bool,
+    /// Tela web deste servidor; `Ok(None)` = servidor sem a rota. A gravação não mexe no valor até o servidor confirmar.
+    web_ui: Remote<Option<bool>>,
+    web_ui_saving: bool,
+    web_ui_seq: u64,
+    web_ui_error: Option<String>,
     /// Relatório automático da atualização e contagens anônimas de uso.
     auto_report: ConsentSetting,
     telemetry: ConsentSetting,
@@ -844,6 +862,16 @@ impl Machines {
         loaded.filter(|_| !typed)
     }
 
+    /// Falha na gravação deixa o valor de antes e mostra o motivo.
+    fn web_ui_saved(&mut self, seq: u64, result: Result<Value, Failure>) {
+        if seq != self.web_ui_seq { return; }
+        self.web_ui_saving = false;
+        match web_ui_value(result) {
+            Ok(saved) => { self.web_ui.set(Ok(saved)); self.web_ui_error = None; }
+            Err(error) => self.web_ui_error = Some(error),
+        }
+    }
+
     fn consent(&mut self, kind: Consent) -> &mut ConsentSetting {
         match kind { Consent::AutoReport => &mut self.auto_report, Consent::Telemetry => &mut self.telemetry }
     }
@@ -867,6 +895,7 @@ impl Hangar {
         self.sync_updater(cx);
         self.machines.reopened();
         if !self.machines.id_saving { self.load_machine_id(cx); }
+        if !self.machines.web_ui_saving { self.load_web_ui(cx); }
         for kind in [Consent::AutoReport, Consent::Telemetry] {
             if !self.machines.consent_ref(kind).saving { self.load_consent(kind, cx); }
         }
@@ -1126,6 +1155,27 @@ impl Hangar {
         let seq = self.machines.id.start();
         let done = self.machines_send_later();
         self.runtime.spawn(async move { done(MachinesReply::Id(seq, api.server_read(&["peers", "identificador"], &[], 15).await)).await });
+        cx.notify();
+    }
+
+    fn load_web_ui(&mut self, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
+        let seq = self.machines.web_ui.start();
+        let done = self.machines_send_later();
+        self.runtime.spawn(async move { done(MachinesReply::WebUi(seq, api.server_read(&["web-ui"], &[], 15).await)).await });
+        cx.notify();
+    }
+
+    fn save_web_ui(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
+        let m = &mut self.machines;
+        if m.web_ui_saving || m.web_ui.loading || m.web_ui.ok().copied().flatten().is_none_or(|now| now == on) { return; }
+        m.web_ui_seq += 1;
+        (m.web_ui_saving, m.web_ui_error) = (true, None);
+        let (seq, done) = (m.web_ui_seq, self.machines_send_later());
+        self.runtime.spawn(async move {
+            done(MachinesReply::WebUiSaved(seq, api.server_send(reqwest::Method::PUT, &["web-ui"], Some(json!({"web_ui": on})), if on { WEB_UI_ON_SECS } else { 15 }).await)).await
+        });
         cx.notify();
     }
 
@@ -1711,6 +1761,8 @@ impl Hangar {
                 }
             }
             MachinesReply::Paired(seq, result) => self.paired(seq, result, window),
+            MachinesReply::WebUi(seq, result) => { self.machines.web_ui.finish(seq, web_ui_value(result)); }
+            MachinesReply::WebUiSaved(seq, result) => self.machines.web_ui_saved(seq, result),
             MachinesReply::ConsentRead(kind, seq, result) => { self.machines.consent(kind).remote.finish(seq, consent_value(kind, result)); }
             MachinesReply::ConsentSaved(kind, seq, result) => {
                 let setting = self.machines.consent(kind);
@@ -2504,6 +2556,28 @@ impl Hangar {
                         .accessibility_label(format!("{}. {desktop_note}", tr("machines_restart_desktop"))))
                     .child(muted(desktop_note.clone())))));
 
+        // Convidado não escolhe; servidor sem a rota (`Ok(None)`) não oferece a escolha.
+        let web_ui = (!self.active_invite() && !matches!(m.web_ui.value, Some(Ok(None)))).then(|| {
+            let on = m.web_ui.ok().copied().flatten();
+            let read_error = m.web_ui.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !m.web_ui.loading).cloned();
+            let status = match on {
+                _ if m.web_ui_saving => tr("server_saving"),
+                Some(on) => format!("{} · {}", tr(if on { "web_ui_on" } else { "web_ui_off" }), tr("web_ui_help")),
+                None if read_error.is_none() => tr("server_loading"),
+                None => tr("web_ui_help"),
+            };
+            let toggle = Switch::new("machines-web-ui").checked(on.unwrap_or(false)).accessibility_label(tr("web_ui_title"))
+                .disabled(on.is_none() || m.web_ui.loading || m.web_ui_saving)
+                .on_click(cx.listener(|this, on: &bool, _, cx| this.save_web_ui(*on, cx)));
+            let alert = |id: &'static str, text: String| settings_alert_banner(theme::Alert::Danger, text).flex_1().id(id).role(Role::Alert);
+            settings_box().child(self.row_with(IconName::Globe, "web_ui_title", div().whitespace_normal().child(status), on.is_some(), toggle.into_any_element()))
+                .when_some(read_error, |el, error| el.child(div().flex().items_center().gap(px(10.)).px_4().pb_4()
+                    .child(alert("machines-web-ui-load-error", error))
+                    .child(Button::new("machines-web-ui-retry").outline().small().label(tr("server_retry"))
+                        .on_click(cx.listener(|this, _, _, cx| { this.machines.web_ui_error = None; this.load_web_ui(cx); })))))
+                .when_some(m.web_ui_error.clone(), |el, error| el.child(div().px_4().pb_4().child(alert("machines-web-ui-error", error))))
+        });
+
         let auto_report = self.render_consent(Consent::AutoReport, cx);
         let telemetry = self.render_consent(Consent::Telemetry, cx);
 
@@ -2563,6 +2637,7 @@ impl Hangar {
             .child(addresses)
             .child(settings_box().child(section_head(IconName::RotateCw, tr("machines_service"), None, None, px(16.)))
                 .child(div().px_4().pb_4().child(service)))
+            .children(web_ui)
             .children(auto_report)
             .children(telemetry)
             .children(dev_mode)
@@ -2652,12 +2727,12 @@ impl RenderOnce for FocusOnClick {
 #[cfg(test)]
 mod tests {
     use super::{Back, Card, Check, Kind, Light, Line, Peer, Reach, Reason, Row, ServerEntry, card_state, collapsed, host_key, join_lines, parse_going,
-        parse_peers, parse_reach, row_state, update_warnings, valid_id, Machines, RouteKind};
+        parse_peers, parse_reach, row_state, update_warnings, valid_id, web_ui_value, Machines, RouteKind};
     use std::collections::HashMap;
     use crate::{api::Failure, i18n::tr};
 
     fn refused(status: u16, detail: &str) -> Failure {
-        Failure { status: Some(status), detail: detail.into(), retry_after: None, uncertain: false, code: Some("fixture_code".into()) }
+        Failure { status: Some(status), detail: detail.into(), retry_after: None, uncertain: false, code: Some("web_ui_unavailable".into()) }
     }
 
     #[test]
@@ -2748,6 +2823,31 @@ mod tests {
         let back = m.dev_mode.start();
         m.dev_mode_read(back, Ok(serde_json::json!({"modo": "desenvolvedor", "canal": "main", "checkout": "/x/hangar"})));
         assert!(!m.dev_mode_lost());
+    }
+
+    #[test]
+    fn web_ui_reads_the_choice_and_old_servers_hide_the_row() {
+        assert_eq!(web_ui_value(Ok(serde_json::json!({"web_ui": false}))), Ok(Some(false)));
+        assert_eq!(web_ui_value(Ok(serde_json::json!({"web_ui": true}))), Ok(Some(true)));
+        assert_eq!(web_ui_value(Err(refused(404, "Not Found"))), Ok(None), "servidor sem a rota");
+        assert_eq!(web_ui_value(Err(refused(405, "Method Not Allowed"))), Ok(None));
+        assert_eq!(web_ui_value(Err(refused(503, "fixture-unavailable"))), Err("fixture-unavailable".into()), "o motivo do servidor");
+        assert_eq!(web_ui_value(Ok(serde_json::json!({"web_ui": "sim"}))), Err(tr("invalid_response")));
+    }
+
+    #[test]
+    fn web_ui_failed_save_keeps_the_previous_value_and_shows_why() {
+        let mut m = Machines::default();
+        let read = m.web_ui.start();
+        m.web_ui.finish(read, Ok(Some(true)));
+        (m.web_ui_saving, m.web_ui_seq) = (true, 1);
+        m.web_ui_saved(1, Err(refused(503, "fixture-unavailable")));
+        assert_eq!((m.web_ui.ok(), m.web_ui_saving, m.web_ui_error.as_deref()), (Some(&Some(true)), false, Some("fixture-unavailable")));
+        (m.web_ui_saving, m.web_ui_seq) = (true, 2);
+        m.web_ui_saved(1, Ok(serde_json::json!({"web_ui": false})));
+        assert!(m.web_ui_saving && m.web_ui.ok() == Some(&Some(true)), "resposta de pedido velho cai");
+        m.web_ui_saved(2, Ok(serde_json::json!({"web_ui": false})));
+        assert_eq!((m.web_ui.ok(), m.web_ui_saving, m.web_ui_error.as_deref()), (Some(&Some(false)), false, None));
     }
 
     #[test]

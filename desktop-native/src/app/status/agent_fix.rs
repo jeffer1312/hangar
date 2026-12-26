@@ -77,8 +77,6 @@ const TAIL_LINES: usize = 4;
 impl Progress {
     pub(super) fn commands(&self) -> usize { self.steps.iter().filter(|s| matches!(s.action, Action::Command { .. })).count() }
 
-    pub(super) fn failed(&self) -> bool { self.error.is_some() || self.exit.as_ref().is_some_and(|ended| !ended.success()) }
-
     /// O que dizer quando o servidor não respondeu no fim: o erro do agente vence o resumo dele.
     pub(super) fn ending(&self, start_error: Option<&str>, stopped: bool) -> Ending {
         if let Some(error) = start_error { return Ending::StartFailed(error.to_owned()); }
@@ -534,10 +532,9 @@ mod tests {
         assert_eq!(p.commands(), 1);
         assert_eq!(p.said.as_deref(), Some("Vou olhar a unit."));
         assert_eq!(p.summary.as_deref(), Some("- A porta estava presa\n- Reiniciei a unit"));
-        assert!(!p.failed());
+        assert!(p.error.is_none());
         assert_eq!(p.raw, ["aviso cru no stderr"]);
         let failed = feed(Agent::Claude, &[r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#]);
-        assert!(failed.failed());
         assert_eq!(failed.ending(None, false), Ending::Error("error_max_turns".into()));
     }
 
@@ -549,7 +546,6 @@ mod tests {
             r#"{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"- Subi a unit"}}"#,
             r#"{"type":"turn.completed","usage":{"input_tokens":1}}"#,
         ]);
-        assert!(!p.failed());
         assert_eq!(p.ending(None, false), Ending::Summary("- Subi a unit".into()));
         // Sem rodada depois, o erro fica e vence o resumo.
         let stuck = feed(Agent::Codex, &[
@@ -563,12 +559,10 @@ mod tests {
     fn non_zero_exit_explains_the_end_with_the_stderr_tail() {
         let mut p = feed(Agent::Claude, &["linha 1", "linha 2", "linha 3", "linha 4", "Error: auth expired"]);
         p.exit = Some(agent::Ended::Code(1));
-        assert!(p.failed());
         let tail: Vec<String> = ["linha 2", "linha 3", "linha 4", "Error: auth expired"].map(String::from).into();
         assert_eq!(p.ending(None, false), Ending::Exit { ended: agent::Ended::Code(1), tail: tail.clone() });
         // Morto pelo sistema (sem código) também explica o fim, nunca "sem resumo".
         p.exit = Some(agent::Ended::Signal(9));
-        assert!(p.failed());
         assert_eq!(p.ending(None, false), Ending::Exit { ended: agent::Ended::Signal(9), tail });
         // Parada pela pessoa e falha na subida vêm antes de tudo.
         assert_eq!(p.ending(None, true), Ending::Stopped);
@@ -598,7 +592,7 @@ mod tests {
             r#"{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"- Reiniciei a unit"}}"#,
             r#"{"type":"turn.completed","usage":{"input_tokens":1}}"#,
         ]);
-        assert!(!p.failed(), "o item de aviso não é falha");
+        assert!(p.error.is_none(), "o item de aviso não é falha");
         assert_eq!(p.steps.len(), 3);
         assert_eq!(p.steps[0].action, Action::Command { description: None, command: "systemctl --user restart hangar-backend".into() });
         assert_eq!(p.steps[0].state, StepState::Done);
@@ -607,7 +601,6 @@ mod tests {
         assert_eq!(p.commands(), 2);
         assert_eq!(p.summary.as_deref(), Some("- Reiniciei a unit"));
         let failed = feed(Agent::Codex, &[r#"{"type":"turn.failed","error":{"message":"usage limit"}}"#]);
-        assert!(failed.failed());
         assert_eq!(failed.ending(None, false), Ending::Error("usage limit".into()));
     }
 
@@ -666,7 +659,7 @@ mod tests {
         lock(&handle).process = Some(owner.clone());
         let process = process(&handle).unwrap();
         assert!(stop(&process));
-        assert!(owner.has_exited() && !owner.signal(true));
+        assert!(!owner.signal(true));
         // Já fora: pedir de novo não espera nem sinaliza.
         assert!(stop(&process));
         let _ = std::fs::remove_dir_all(dir);

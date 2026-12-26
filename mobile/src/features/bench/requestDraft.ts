@@ -71,8 +71,6 @@ export interface RequestDraft {
   edit: (change: (draft: BenchRequestDraft) => BenchRequestDraft) => void;
   learn: (agent: BenchAgentEntry) => void;
   flush: () => Promise<BenchDraft>;
-  /** O rascunho de agora, para quem estava esperando uma resposta. */
-  current: () => BenchDraft | null;
 }
 
 const merged = ({ base, mine }: Pending): BenchDraft | null => (base && mine ? { ...base, request: mine } : null);
@@ -100,6 +98,5 @@ export function useRequestDraft(server: Server): RequestDraft {
     }, [server, key]),
     learn: useCallback((agent) => patch(key, (prev) => ({ ...prev, made: [...prev.made.filter((x) => x.id !== agent.id), agent] })), [key]),
     flush: useCallback(() => flush(server, key), [server, key]),
-    current: useCallback(() => merged(read(key)), [key]),
   };
 }

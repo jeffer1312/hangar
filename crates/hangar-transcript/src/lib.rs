@@ -19,6 +19,7 @@ pub mod plain;
 pub mod current_tool;
 pub mod effort;
 pub mod turn_facts;
+pub mod wire;
 pub mod work_summary;
 mod peer;
 pub mod terminal_input;
@@ -179,7 +180,7 @@ impl LineParser {
     pub fn seed(&mut self, line: &[u8], offset: u64) {
         if self.provider == Provider::Antigravity {
             self.at_line(offset);
-            if let Some(value) = line_value(line) {
+            if let Some(value) = line_value(line, false) {
                 self.agy.seed(&value);
             }
             return;
@@ -189,7 +190,7 @@ impl LineParser {
         }
         self.at_line(offset);
         let text = String::from_utf8_lossy(line);
-        if let Some(Value::Object(obj)) = pyjson::loads_lossless(py::strip(&text)) {
+        if let Some(Value::Object(obj)) = pyjson::loads_lossless(&wire::shrink_line(py::strip(&text))) {
             // O fold também precisa do começo do turno que já passou: senão a 2ª falha viraria a "primeira".
             if !self.rewrite.keep(&obj) { return; }
             if let Some(fold) = self.notices.as_mut() { fold.feed_seed(&obj); }
@@ -221,7 +222,8 @@ impl LineParser {
     /// Eventos de uma linha completa; `offset` é o byte onde ela começa (vira o `id:` do SSE).
     pub fn feed(&mut self, line: &[u8], offset: u64) -> Vec<ChatEvent> {
         self.at_line(offset);
-        let Some(value) = line_value(line) else { return Vec::new() };
+        // Só o chat ao vivo pede as notas: os outros leitores precisam do texto inteiro da ferramenta.
+        let Some(value) = line_value(line, self.notices.is_some()) else { return Vec::new() };
         let mut evs = match (self.provider, &value) {
             (Provider::Codex, _) => codex::parse_rollout_obj(&value),
             (Provider::Pi | Provider::Omp, _) => self.pi.feed_with_offset(&value, Some(offset)),
@@ -246,13 +248,14 @@ impl LineParser {
 }
 
 /// `parse_line` (transcript.py:304): strip e json; linha em branco não conta como pulada.
-fn line_value(raw: &[u8]) -> Option<Value> {
+fn line_value(raw: &[u8], shrink: bool) -> Option<Value> {
     let text = String::from_utf8_lossy(raw);
     let t = py::strip(&text);
     if t.is_empty() {
         return None;
     }
-    match pyjson::loads_lossless(t) {
+    let t = if shrink { wire::shrink_line(t) } else { t.into() };
+    match pyjson::loads_lossless(&t) {
         Some(v @ Value::Object(_)) => Some(v),
         _ => {
             SKIPPED_LINES.fetch_add(1, Ordering::Relaxed);

@@ -197,10 +197,6 @@ function readStored(): StoredError | null {
   return stored;
 }
 
-export function readFatalError(): FatalErrorReport | null {
-  return readStored()?.report ?? null;
-}
-
 /** O relatório e se ele ainda espera o servidor confirmar que o gravou no diário, numa leitura só. */
 export function readFatalErrorState(): { report: FatalErrorReport; pending: boolean } | null {
   const stored = readStored();

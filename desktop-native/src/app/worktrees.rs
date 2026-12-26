@@ -32,8 +32,6 @@ pub(super) struct WorktreeStatus {
     #[serde(default)]
     pub equivalent_commits: bool,
     #[serde(default)]
-    pub merge_method: Option<String>,
-    #[serde(default)]
     pub merge_problem: Option<String>,
     /// Leitura que falhou: dirty/ignored podem estar zerados sem ser verdade.
     #[serde(default)]

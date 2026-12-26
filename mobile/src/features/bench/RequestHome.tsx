@@ -261,7 +261,7 @@ function Compose({ server, overview, active, state, open }: {
       label={m.bench_mobile_retry()} onRetry={() => files.retry(a.uri)} /> : null))}
     {state.error ? <Failure text={m.bench_request_draft_failed({ error: state.error })} label={m.bench_mobile_retry()} onRetry={() => void flush().catch(() => {})} /> : null}
     <DictationStyleMenu open={styleOpen} onClose={() => setStyleOpen(false)} server={server} />
-    <AttachSheet open={attachOpen} onClose={() => setAttachOpen(false)} onPick={files.pick} multiple onError={files.setError}
+    <AttachSheet open={attachOpen} onClose={() => setAttachOpen(false)} onPick={files.pick} onError={files.setError}
       onPaste={() => files.pasteClipboard((pasted) => setText((now) => now + pasted))} dictationStyle={{ label: styleLabel, onPress: () => setStyleOpen(true) }} />
     <ReportSheet open={projectOpen} onDismiss={() => setProjectOpen(false)} sizes={['large']} scrollable>
       {projectOpen ? <ProjectSheet server={server} project={project} onPick={(path) => edit((draft) => ({ ...draft, project: path }))} onClose={() => setProjectOpen(false)} /> : null}

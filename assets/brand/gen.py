@@ -12,7 +12,8 @@ DUAS VERSOES, de proposito:
   - 2 arcos: <= 32px. O terceiro arco empasta e vira mancha; medido reduzindo
     de verdade pra 16px, nao no olho.
 
-COR: dentro do app a marca usa `currentColor` e adota a cor de destaque do tema. O icone do
+COR: dentro do app a marca usa `currentColor` e adota o `--accent`, que vem da
+paleta Material You do papel de parede (lib/desktopTheme.ts). O icone do
 aplicativo usa a placa grafite com arcos em relevo, igual em todas as plataformas.
 """
 import math
@@ -24,8 +25,8 @@ from pathlib import Path
 AQUI = Path(__file__).resolve().parent
 CX = CY = 100.0
 
-TINTA_ESCURA = "#100e11"   # fundo do tema escuro
-TINTA_CLARA = "#f8f6f2"    # fundo do tema claro
+TINTA_ESCURA = "#100e11"   # --bg-base (dark) do app.css
+TINTA_CLARA = "#f8f6f2"    # --bg-base (light)
 BRANCO = "#FFFFFF"
 
 P3 = dict(n=3, r=76, passo=23, w=13, a=30, da=12)   # 3 arcos
@@ -115,17 +116,29 @@ def gerar_icns() -> None:
 
 
 def main() -> None:
-    # ---- fonte vetorial (o que o app importa; segue o destaque via currentColor)
+    # ---- fonte vetorial (o que o app importa; segue o --accent via currentColor)
     escrever("mark.svg", marca(P3, "currentColor"))
     escrever("mark-small.svg", marca(P2, "currentColor"))
     escrever("logo-lockup-dark.svg", lockup(BRANCO, "#F2F2F2", None))
     escrever("logo-lockup-light.svg", lockup(TINTA_ESCURA, TINTA_ESCURA, None))
 
+    # ---- favicon: o desenho de dois arcos continua legivel em 16 px
+    escrever("favicon.svg", (AQUI / "icon-small.svg").read_text())
+
+    # ---- PWA (os tamanhos que o manifest.webmanifest declara)
     png("icon.svg", "icon-512.png", 512)
+    png("icon.svg", "icon-192.png", 192)
+    png("icon.svg", "icon-180.png", 180)
+    subprocess.run(["magick", "-size", "512x512", "xc:#141617", "(",
+                    str(AQUI / "icon-512.png"), "-resize", "368x368", ")",
+                    "-gravity", "center", "-composite", "-depth", "8",
+                    str(AQUI / "icon-maskable-512.png")], check=True)
 
     # ---- empacotamento de Electron e app nativo
     gerar_ico("icon.ico", (16, 24, 32, 48, 64, 128, 256))
     gerar_icns()
+
+    gerar_ico("favicon.ico", (16, 32, 48))
 
     # ---- X/Twitter: avatar e recortado em CIRCULO -> nada de canto, marca recuada
     escrever("_avatar.svg", marca(P3, BRANCO, fundo=TINTA_ESCURA, rx=200, escala=0.80))
@@ -140,6 +153,10 @@ def main() -> None:
 
     # ---- uma fonte para os icones de todos os clientes
     raiz = AQUI.parent.parent
+    for nome in ("icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png"):
+        shutil.copyfile(AQUI / nome, raiz / "frontend/public/icons" / nome)
+    for nome in ("favicon.svg", "favicon.ico"):
+        shutil.copyfile(AQUI / nome, raiz / "frontend/public" / nome)
     for origem, destino in (("icon-512.png", "icon.png"), ("icon.ico", "icon.ico"),
                             ("icon.icns", "icon.icns")):
         shutil.copyfile(AQUI / origem, raiz / "shell/build" / destino)

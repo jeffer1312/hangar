@@ -105,12 +105,6 @@ function unsupportedModel(provider: string): CodexModelsResponse | ModelOptionsR
   next.models = [{ id: 'gpt-next', supports_fast: false }];
   return next;
 }
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
 async function mount(provider = 'codex', serverId = 'a', openRequest?: { which: 'model' | 'effort' | 'mode' | 'account' | 'usage'; n: number }) {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -189,9 +183,9 @@ it.each([
     pro: { label: 'Pro', cliproxy_binding: 'bound-pro', cliproxy_bound_account: { account: 'pro-account', label: 'ChatGPT Pro' } },
     plus: { label: 'Plus', cliproxy_binding: 'bound-plus', cliproxy_bound_account: { account: 'plus-account', label: 'ChatGPT Plus' } },
   } });
-  const first = deferred<{ id: string }[]>();
+  const first = Promise.withResolvers<{ id: string }[]>();
   api.providerModels.mockImplementation((_server, target) => target.engine === 'pro' ? first.promise : Promise.resolve([{ id: 'gpt-plus' }]));
-  const written = deferred<{ ok: boolean; engine: string; engine_account: string; engine_binding: string; model: string; service_tier: string }>();
+  const written = Promise.withResolvers<{ ok: boolean; engine: string; engine_account: string; engine_binding: string; model: string; service_tier: string }>();
   api.providerWrite.mockReturnValue(written.promise);
   const { container, refresh } = await mount('claude', 'a', { which: 'model', n: 1 });
   const action = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
@@ -808,7 +802,7 @@ describe('Fast na folha de ajustes real', () => {
 
   it('reabrir substitui uma leitura Claude ainda em voo e ignora sua resposta antiga', async () => {
     state.rows[0].engine = 'local-gpt';
-    const old = deferred<ModelOptionsResponse>();
+    const old = Promise.withResolvers<ModelOptionsResponse>();
     const current = { ...engine(), current: { model: 'gpt-current[1m]', service_tier: 'priority' } };
     let freshReads = 0;
     api.models.mockImplementation((_name: string, _server: Server, options?: { fresh?: boolean }) =>
@@ -849,7 +843,7 @@ describe('Fast na folha de ajustes real', () => {
   it.each(['codex', 'claude'])('%s ignora catálogo anterior se o modelo muda durante a leitura', async (provider) => {
     state.rows[0].engine = provider === 'claude' ? 'local-gpt' : null;
     state.rows[0].model = 'gpt-current';
-    const old = deferred<CodexModelsResponse | ModelOptionsResponse>();
+    const old = Promise.withResolvers<CodexModelsResponse | ModelOptionsResponse>();
     const reads = provider === 'codex' ? api.codex : api.models;
     reads.mockReturnValue(old.promise);
     const { container, refresh } = await mount(provider);
@@ -864,7 +858,7 @@ describe('Fast na folha de ajustes real', () => {
   });
 
   it('carregamento e falha da leitura ficam visíveis, com nova tentativa', async () => {
-    const read = deferred<CodexModelsResponse>();
+    const read = Promise.withResolvers<CodexModelsResponse>();
     api.codex.mockReturnValue(read.promise);
     const { container } = await mount();
     expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
@@ -878,7 +872,7 @@ describe('Fast na folha de ajustes real', () => {
   });
 
   it('usa o servidor A da rota com B ativo, bloqueia reentrada e espera o ACK', async () => {
-    const request = deferred<{ ok: boolean; service_tier: string }>();
+    const request = Promise.withResolvers<{ ok: boolean; service_tier: string }>();
     api.tier.mockReturnValue(request.promise);
     state.stateEvent = { session: 'sess', state: 'idle', codex_service_tier: 'default' };
     const { container, refresh } = await mount();
@@ -899,7 +893,7 @@ describe('Fast na folha de ajustes real', () => {
   });
 
   it.each([false, true])('ACK atrasado não vence SSE que já avançou (volta antes: %s)', async (returnsBeforeAck) => {
-    const request = deferred<{ ok: boolean; service_tier: string }>();
+    const request = Promise.withResolvers<{ ok: boolean; service_tier: string }>();
     api.tier.mockReturnValue(request.promise);
     state.stateEvent = { session: 'sess', state: 'idle', codex_service_tier: 'default' };
     const { container, refresh } = await mount();
@@ -1009,7 +1003,7 @@ it('Kimi mostra seus três modos e aplica a permissão na máquina da conversa',
 
 
 it('Kimi descarta uma recuperação antiga depois de outra troca de permissão', async () => {
-  const recovery = deferred<{ current: string; modes: string[]; sondavel: boolean }>();
+  const recovery = Promise.withResolvers<{ current: string; modes: string[]; sondavel: boolean }>();
   api.permissions.mockResolvedValueOnce({ current: 'manual', modes: ['manual', 'yolo', 'auto'], sondavel: false }).mockReturnValueOnce(recovery.promise);
   api.modeWrite.mockRejectedValueOnce(new Error('resposta perdida')).mockResolvedValueOnce({ mode: 'auto', current: 'auto' });
   state.rows[0] = { ...state.rows[0], provider: 'kimi' };

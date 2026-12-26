@@ -276,12 +276,7 @@ async fn contract_case(selected: &str) {
             home: home.clone(),
             calls: Mutex::new(c["calls"].as_array().unwrap().iter().cloned().collect()),
         });
-        let env = c["env"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| (k.clone(), v.as_str().unwrap().into()))
-            .collect();
+        let env = serde_json::from_value(c["env"].clone()).unwrap();
         let sync = Synchronizer::new(home.clone(), home.join(".claude"), env, replay.clone());
         let name = c["name"].as_str().unwrap();
         let report = match c["operation"].as_str() {
@@ -442,6 +437,7 @@ async fn op040_close_awaits_native_operation_and_does_not_repeat() {
     service.start_loop().await;
     runner.entered.notified().await;
     assert_eq!(service.status()["state"], "running");
+    assert!(service.status()["completed_at"].is_null());
     let closing = tokio::spawn({
         let service = service.clone();
         async move { service.close().await }
@@ -856,14 +852,14 @@ impl Runner for GateReplay {
         })
     }
 }
-fn fresh_contract(home: &Path) -> Value {
+fn python_case(home: &Path, name: &str) -> Value {
     let data: Value = serde_json::from_str(PYTHON_CONTRACT).unwrap();
     expand(
         data["cases"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|c| c["name"] == "fresh")
+            .find(|c| c["name"] == name)
             .unwrap(),
         home,
     )
@@ -873,7 +869,7 @@ async fn op024_two_concurrent_writers_install_once() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let c = fresh_contract(&home);
+    let c = python_case(&home, "fresh");
     install(&home, &c["initial"]);
     let mut calls = c["calls"].as_array().unwrap().clone();
     let last = calls.last().unwrap().clone();
@@ -889,12 +885,7 @@ async fn op024_two_concurrent_writers_install_once() {
         installs: 0.into(),
         stop_after: None,
     });
-    let env = c["env"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.as_str().unwrap().into()))
-        .collect();
+    let env = serde_json::from_value(c["env"].clone()).unwrap();
     let sync = Synchronizer::new(home.clone(), home.join(".claude"), env, runner.clone());
     let first = tokio::spawn({
         let sync = sync.clone();
@@ -920,7 +911,7 @@ async fn op021_interrupted_install_never_authorizes_removal() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let c = fresh_contract(&home);
+    let c = python_case(&home, "fresh");
     install(&home, &c["initial"]);
     let mut calls = c["calls"].as_array().unwrap().clone();
     let final_listing = calls.pop().unwrap();
@@ -935,12 +926,7 @@ async fn op021_interrupted_install_never_authorizes_removal() {
         installs: 0.into(),
         stop_after: Some(stopped.clone()),
     });
-    let env = c["env"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.as_str().unwrap().into()))
-        .collect();
+    let env = serde_json::from_value(c["env"].clone()).unwrap();
     let sync = Synchronizer::new(home.clone(), home.join(".claude"), env, runner.clone());
     let report = sync
         .reconcile(false, &|| stopped.load(std::sync::atomic::Ordering::SeqCst))
@@ -1031,12 +1017,7 @@ async fn original_assertions(id: &str) {
                 ),
                 stopped: std::sync::atomic::AtomicBool::new(c["stop"].as_bool().unwrap()),
             });
-            let env = c["env"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(k, v)| (k.clone(), v.as_str().unwrap().into()))
-                .collect();
+            let env = serde_json::from_value(c["env"].clone()).unwrap();
             let sync = Synchronizer::new(home.clone(), home.join(".claude"), env, runner.clone());
             let report = sync
                 .reconcile(c["dry_run"].as_bool().unwrap(), &|| {
@@ -1171,19 +1152,10 @@ impl Runner for FailedRollback {
 }
 #[tokio::test]
 async fn op018_rollback_failure_preserves_original_native_failure() {
-    let data: Value = serde_json::from_str(PYTHON_CONTRACT).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let c = expand(
-        data["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["name"] == "fail-install:no-effect")
-            .unwrap(),
-        &home,
-    );
+    let c = python_case(&home, "fail-install:no-effect");
     install(&home, &c["initial"]);
     let runner = Arc::new(FailedRollback {
         replay: Replay {
@@ -1192,12 +1164,7 @@ async fn op018_rollback_failure_preserves_original_native_failure() {
         },
         listing: 0.into(),
     });
-    let env = c["env"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.as_str().unwrap().into()))
-        .collect();
+    let env = serde_json::from_value(c["env"].clone()).unwrap();
     let sync = Synchronizer::new(home.clone(), home.join(".claude"), env, runner.clone());
     let report = sync.reconcile(false, &|| false).await;
     assert_eq!(
@@ -1228,12 +1195,7 @@ async fn op057_invalid_profile_never_touches_marketplaces() {
 
 fn loop_plan(home: &Path, c: &Value, register: bool) -> (BTreeMap<String, String>, Value) {
     install(home, &c["initial"]);
-    let env: BTreeMap<String, String> = c["env"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.as_str().unwrap().into()))
-        .collect();
+    let env = serde_json::from_value(c["env"].clone()).unwrap();
     let known: Value = serde_json::from_str(
         &fs::read_to_string(home.join(".claude/plugins/known_marketplaces.json")).unwrap(),
     )
@@ -1264,7 +1226,7 @@ async fn op038_first_cycle_and_next_interval_are_ordered_and_do_not_overlap() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let c = fresh_contract(&home);
+    let c = python_case(&home, "fresh");
     let (env, _) = loop_plan(&home, &c, true);
     let mut calls = c["calls"].as_array().unwrap().clone();
     calls.push(calls[0].clone());
@@ -1291,7 +1253,7 @@ async fn op039_failed_cycle_recovers_without_restarting_service() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let c = fresh_contract(&home);
+    let c = python_case(&home, "fresh");
     let (env, _) = loop_plan(&home, &c, true);
     let mut calls = vec![c["calls"][0].clone(), c["calls"][1].clone()];
     calls[1]["output"]["stdout"] = json!("{");
@@ -1337,7 +1299,7 @@ async fn op044_observed_stop_stays_latched_even_when_master_switch_returns() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let c = fresh_contract(&home);
+    let c = python_case(&home, "fresh");
     let (env, import) = loop_plan(&home, &c, false);
     let mut calls = vec![import];
     calls.extend(c["calls"].as_array().unwrap().clone());
@@ -1368,19 +1330,10 @@ async fn op044_observed_stop_stays_latched_even_when_master_switch_returns() {
 }
 #[tokio::test(start_paused = true)]
 async fn op047_suspension_wins_over_import_in_the_same_cycle() {
-    let data: Value = serde_json::from_str(PYTHON_CONTRACT).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let c = expand(
-        data["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["name"] == "manual")
-            .unwrap(),
-        &home,
-    );
+    let c = python_case(&home, "manual");
     let (env, import) = loop_plan(&home, &c, false);
     let mut calls = vec![import];
     calls.extend(c["calls"].as_array().unwrap().clone());
@@ -1402,71 +1355,6 @@ async fn op047_suspension_wins_over_import_in_the_same_cycle() {
     );
     assert!(runner.calls.lock().unwrap().is_empty());
     service.close().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn op042_http_status_responds_while_native_worker_is_waiting() {
-    use axum::{Router, http::StatusCode, routing::get};
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path();
-    fs::create_dir_all(home.join(".claude/plugins")).unwrap();
-    fs::write(
-        home.join(".claude/plugins/installed_plugins.json"),
-        "{\"version\":2,\"plugins\":{}}",
-    )
-    .unwrap();
-    let runner = Arc::new(BlockingRunner {
-        entered: tokio::sync::Notify::new(),
-        release: tokio::sync::Notify::new(),
-        calls: 0.into(),
-    });
-    let sync = Synchronizer::new(
-        home.into(),
-        home.join(".claude"),
-        BTreeMap::new(),
-        runner.clone(),
-    );
-    let service = Service::new(sync, true, 300.0, Arc::new(|| Ok(true))).unwrap();
-    service.start_loop().await;
-    runner.entered.notified().await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let published = service.clone();
-    let router = Router::new().route(
-        "/api/omp/plugin-sync",
-        get(move || {
-            let service = published.clone();
-            async move { hangar_core::http::json_response(StatusCode::OK, service.status()) }
-        }),
-    );
-    let (stop, finish) = tokio::sync::oneshot::channel::<()>();
-    let http = tokio::spawn(async move {
-        axum::serve(listener, router)
-            .with_graceful_shutdown(async {
-                let _ = finish.await;
-            })
-            .await
-            .unwrap();
-    });
-    let response = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .unwrap()
-        .get(format!("http://{addr}/api/omp/plugin-sync"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let status = response.json::<Value>().await.unwrap();
-    assert_eq!(status["state"], "running");
-    assert!(status["completed_at"].is_null());
-    runner.release.notify_one();
-    service.close().await;
-    assert_eq!(service.status()["state"], "stopped");
-    assert_eq!(runner.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    let _ = stop.send(());
-    http.await.unwrap();
 }
 
 #[test]
@@ -1507,19 +1395,10 @@ fn op079_windows_environment_names_ignore_case() {
 
 #[tokio::test]
 async fn op080_context_rule_targets_current_without_resolving_version() {
-    let data: Value = serde_json::from_str(PYTHON_CONTRACT).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let c = expand(
-        data["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["name"] == "context-normal")
-            .unwrap(),
-        &home,
-    );
+    let c = python_case(&home, "context-normal");
     install(&home, &c["initial"]);
     let real = home.join(".hangar/versions/v1");
     let rule = real.join("scripts/omp/carregar-claude-md-do-projeto.md");
@@ -1534,12 +1413,7 @@ async fn op080_context_rule_targets_current_without_resolving_version() {
         home: home.clone(),
         calls: Mutex::new(c["calls"].as_array().unwrap().iter().cloned().collect()),
     });
-    let env = c["env"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.as_str().unwrap().into()))
-        .collect();
+    let env = serde_json::from_value(c["env"].clone()).unwrap();
     let sync = Synchronizer::new(home.clone(), home.join(".claude"), env, runner.clone());
     // A pasta `current` vem do `install_root` do servidor, conferido lá.
     let template = service::context_template(&current);
@@ -1633,30 +1507,16 @@ fn measurement_usage() -> (f64, u64) {
 #[tokio::test]
 #[ignore = "Medição comparável do dry-run público; executar explicitamente sem outros testes."]
 async fn measure_omp_dry_reconciliation() {
-    let data: Value = serde_json::from_str(PYTHON_CONTRACT).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let c = expand(
-        data["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["name"] == "unchanged")
-            .unwrap(),
-        &home,
-    );
+    let c = python_case(&home, "unchanged");
     install(&home, &c["initial"]);
     let runner = Arc::new(Replay {
         home: home.clone(),
         calls: Mutex::new(VecDeque::new()),
     });
-    let env = c["env"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.as_str().unwrap().into()))
-        .collect();
+    let env = serde_json::from_value(c["env"].clone()).unwrap();
     let sync = Synchronizer::new(home.clone(), home.join(".claude"), env, runner);
     for _ in 0..5 {
         assert_eq!(sync.reconcile(true, &|| false).await["errors"], json!([]));
@@ -1703,7 +1563,7 @@ async fn guest_omp_configuration_error_between_operations_preserves_reports_and_
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let captured = fresh_contract(&home);
+    let captured = python_case(&home, "fresh");
     let (env,import) = loop_plan(&home,&captured,false);
     let mut calls = vec![import];
     calls.extend(captured["calls"].as_array().unwrap().clone());

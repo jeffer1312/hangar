@@ -20,8 +20,6 @@ mod sink;
 #[cfg(unix)]
 #[allow(dead_code)]
 mod voice_support;
-#[allow(dead_code)]
-mod workspace_fixture;
 
 mod artifacts;
 mod auto_continue_routes;
@@ -106,7 +104,6 @@ mod tour_progress;
 mod update_arrived;
 mod update_git;
 mod update_install;
-mod update_launch;
 mod update_launch_gate;
 mod update_lock_contract;
 mod update_restart;
@@ -114,5 +111,6 @@ mod update_routes;
 mod update_startup_steps;
 mod update_state_contract;
 mod update_steps_without_python;
+mod web_ui;
 #[cfg(unix)]
 mod workflows;

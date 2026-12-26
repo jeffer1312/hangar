@@ -77,7 +77,6 @@ async fn probe_within(handle:&EntryHandle,limit:Duration) -> Option<bool> {
     }
 }
 /// Entrada aberta de uma sessão, achada por nome, para as rotas de escrita do Rust.
-#[allow(dead_code)] // o `handle` é lido pelas rotas de escrita que entram depois
 /// `busy`: o ator não respondeu em 1 s; quem escreve decide se espera por ele (`settle_busy`).
 pub struct WriteTarget { pub key:String,pub generation:u64,pub provider:String,pub terminal:bool,pub healthy:bool,pub busy:bool,pub handle:EntryHandle }
 
@@ -3213,7 +3212,7 @@ impl RuntimeRegistry {
         let phase=format!("claude-sid:{key}:{generation}:{sid}");
         store.exec(generation,&format!("{phase}:prepare"),clock,Action::Prepare {id:phase.clone(),payload:json!({"kind":"claude_sid","conversation":sid,"previous":conversation,"generation":generation}),entry_id:None}).map_err(|_|failure("queue_io"))?;
         store.exec(generation,&format!("{phase}:clear"),clock,Action::Clear).map_err(|_|failure("queue_io"))?;
-        store.exec(generation,&format!("{phase}:advance"),clock,Action::AdvanceLifecycle {generation:next.generation,state:json!({"terminal_lifecycle":{"target":super::lifecycle::target_value(&next),"conversation":sid}})}).map_err(|_|failure("queue_io"))?;
+        store.exec(generation,&format!("{phase}:advance"),clock,Action::AdvanceLifecycle {generation:next.generation,state:json!({"terminal_lifecycle":{"conversation":sid}})}).map_err(|_|failure("queue_io"))?;
         drop(store);drop(lease);
         self.open_terminal_locked(next.clone()).await?;
         if let Some(entry)=self.entries.lock().await.get_mut(key) {entry.relaunch=retained;}
@@ -3346,7 +3345,7 @@ impl RuntimeRegistry {
             next.metadata.agent_pid=u32::try_from(agent).map_err(|_|failure("lifecycle_process_read"))?;next.metadata.agent_birth=birth;
             recipe.pin_settings(agent,birth)?;
             next.metadata.legacy_import_after=Some(birth);
-                store.exec(generation,&format!("{phase}:advance"),clock,Action::AdvanceLifecycle {generation:next.generation,state:json!({"terminal_lifecycle":{"target":super::lifecycle::target_value(&next),"conversation":next.binding.conversation,"permission_mode":mode}})}).map_err(|_|failure("queue_io"))?;
+                store.exec(generation,&format!("{phase}:advance"),clock,Action::AdvanceLifecycle {generation:next.generation,state:json!({"terminal_lifecycle":{"conversation":next.binding.conversation,"permission_mode":mode}})}).map_err(|_|failure("queue_io"))?;
             let value=if heal {json!({"mode":mode,"reopened":true,"healed":true})}
                 else {json!({"mode":"bypassPermissions","current":"bypassPermissions","previous_non_plan":"bypassPermissions","reopened":true})};
             let reply=RuntimeReply {operation_id:id.into(),disposition:Disposition::Accepted,payload:value.clone()};

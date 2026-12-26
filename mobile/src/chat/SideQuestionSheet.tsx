@@ -82,7 +82,6 @@ export function SideQuestionSheet({ open, serverId, name, question, onClose }: {
     if (question.trim()) void ask(question);
     // Só ao abrir: `ask` lê estado que muda a cada resposta e repetiria a pergunta.
     return () => { epoch.current++; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, name, serverId, question]);
 
   return (

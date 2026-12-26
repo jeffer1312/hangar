@@ -17,7 +17,7 @@
 # bash, não este script.
 #
 #   curl -fsSL .../bootstrap.sh | bash -s -- --beta
-#   curl -fsSL .../bootstrap.sh | bash -s -- --dev ~/apps/hangar --no-wrapper
+#   curl -fsSL .../bootstrap.sh | bash -s -- --dev ~/apps/hangar --no-frontend
 #
 # Uma pasta como PRIMEIRO argumento (que não comece com '-') é o destino do checkout e vale o git,
 # como `--dev` (default do checkout: $HOME/hangar). Tudo o que sobra, menos --dev e --beta, vai
@@ -28,8 +28,10 @@
 # nunca recebe o terminal.
 #
 # Instale num disco LOCAL. Numa pasta compartilhada por rede (Samba/NFS montado de outra
-# máquina) o `backend/.env` e os binários são da máquina de origem: instalar de uma segunda
-# quebra a instalação da primeira.
+# máquina) o `uv sync` e o `npm ci` recriariam `backend/.venv` e `frontend/node_modules` por
+# cima dos da máquina de origem — e esses são dela, não seus: o venv aponta pro
+# `/usr/bin/python3.14` de lá e o node_modules traz o binário `@esbuild/linux-x64` dela.
+# Instalar de uma segunda máquina quebra a instalação da primeira.
 set -euo pipefail
 
 REPO_URL="https://github.com/jeffer1312/hangar.git"

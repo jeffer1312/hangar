@@ -72,7 +72,7 @@ vi.mock('./queueDelivery', async (original) => ({
 const realFirstInput = vi.hoisted(() => ({ enabled: false, send: vi.fn(), steer: vi.fn(), history: vi.fn(), transcribe: vi.fn(), relimpar: vi.fn(),
   upload: vi.fn(async (): Promise<{ path: string; media?: 'pending'; media_id?: string }> => ({ path: '/up/sess/ditado-1.m4a' })),
   media: vi.fn(async (): Promise<{ frames: string[]; transcript: string } | null> => null) }));
-const voiceInput = vi.hoisted(() => ({ recording: false, simulateRecorder: false, delayStop: false, stop: vi.fn(),
+const voiceInput = vi.hoisted(() => ({ simulateRecorder: false, delayStop: false, stop: vi.fn(),
   startPending: null as Promise<void> | null, startError: null as Error | null, stopWithoutResult: false,
   stopPending: null as Promise<void> | null, finishStop: null as null | (() => void), finished: null as Promise<void> | null,
   onFim: null as null | ((file: File, reason: MotivoFim, uri: string) => Promise<void>),
@@ -141,17 +141,16 @@ vi.mock('../features/create/CreateSessionSheet', () => ({ CreateSessionSheet: ({
   createElement('div', { 'data-create': layout }, createElement('button', { 'aria-label': 'comum_cancelar', onClick: onClose })) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../ui/HangarMark', () => ({ HangarMark: () => null }));
-const sheetEvents = vi.hoisted(() => ({ presented: undefined as (() => void) | undefined, dismissed: undefined as (() => void) | undefined }));
-vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: forwardRef(function NativeSheet({ children, onDidPresent, onDidDismiss }: {
-  children: ReactNode; onDidPresent?: () => void; onDidDismiss?: () => void;
+const sheetEvents = vi.hoisted(() => ({ dismissed: undefined as (() => void) | undefined }));
+vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: forwardRef(function NativeSheet({ children, onDidDismiss }: {
+  children: ReactNode; onDidDismiss?: () => void;
 }, ref) {
   const [visible, setVisible] = useState(false);
-  const events = useRef({ onDidPresent, onDidDismiss });
-  events.current = { onDidPresent, onDidDismiss };
+  const events = useRef({ onDidDismiss });
+  events.current = { onDidDismiss };
   useImperativeHandle(ref, () => ({
     present: async () => {
       setVisible(true);
-      sheetEvents.presented = () => events.current.onDidPresent?.();
       sheetEvents.dismissed = () => { setVisible(false); events.current.onDidDismiss?.(); };
     },
     dismiss: async () => { setVisible(false); },
@@ -173,7 +172,7 @@ vi.mock('../ui/AnchoredPanel', () => ({ AnchoredPanel: ({ open, onDismissed, onC
 vi.mock('../ui/AttachSheet', () => ({ AttachSheet: ({ open, sendToGroup }: {
   open: boolean; sendToGroup?: { onPress: () => void };
 }) => open && sendToGroup ? createElement('button', { 'aria-label': 'send-to-group', onClick: sendToGroup.onPress }) : null }));
-vi.mock('../features/usage/HomeUsageCard', () => ({ HomeUsageCard: () => null, TextTabs: () => null }));
+vi.mock('../features/usage/HomeUsageCard', () => ({ TextTabs: () => null }));
 vi.mock('./ContextRing', () => ({ ContextRing: () => null }));
 // Cada chave devolve o próprio nome, como nos outros testes de componente do app.
 vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({
@@ -276,7 +275,7 @@ vi.mock('../features/ditado/useDitado', () => ({ useDitado: (callbacks: {
     voiceInput.finished = callbacks.onFim(new File(['audio'], 'ditado.m4a', { type: 'audio/m4a' }), reason, 'file:///cache/ditado.m4a');
   };
   voiceInput.finishRecording = finishRecording;
-  return { gravando: voiceInput.recording || recording, rms: 0,
+  return { gravando: recording, rms: 0,
     iniciar: async () => {
       if (voiceInput.startPending) await voiceInput.startPending;
       if (voiceInput.startError) throw voiceInput.startError;
@@ -409,6 +408,7 @@ import { useServers } from '../stores/servers';
 import { useMods } from '../stores/mods';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { readDictation, readDraft, setDictationInFlight, writeDictation, writeDraft } from '../stores/drafts';
+import { setFieldValue } from '../tests/dom';
 
 async function render(el: ReturnType<typeof createElement>) {
   const container = document.createElement('div');
@@ -419,12 +419,12 @@ async function render(el: ReturnType<typeof createElement>) {
 const button = (container: HTMLElement, label: string) => [...container.querySelectorAll('button, [role="button"]')]
   .find((el) => el.textContent === label || el.getAttribute('aria-label') === label) as HTMLElement | undefined;
 
+const type = (container: HTMLElement, value: string) => act(() => setFieldValue(container.querySelector('textarea')!, value));
 // Depois de Enviar, a próxima edição começa quando a pessoa volta ao campo.
 const resumeTyping = (container: HTMLElement, value: string) => act(() => {
   const field = container.querySelector('textarea')!;
   field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
-  field.dispatchEvent(new Event('input', { bubbles: true }));
+  setFieldValue(field, value);
 });
 
 const header = { name: 'g1-orq', state: null, onBack: () => {}, onMore: () => {}, onTitlePress: () => {} };
@@ -853,10 +853,7 @@ describe('ações e atualização da conversa na rota', () => {
       session: 'sess', state: 'awaiting_input', question: 'permission', options: ['Yes', 'No'], interaction_id: 'perm:1',
     } }));
     const field = container.querySelector('textarea')!;
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'digitado');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    act(() => setFieldValue(field, 'digitado'));
     act(() => [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === '✕comum_cancelar')!.click());
     expect(interrupt).toHaveBeenCalledExactlyOnceWith('sess', true, useServers.getState().servers[0]);
     expect(field.value).toBe('digitado');
@@ -889,10 +886,7 @@ describe('ações e atualização da conversa na rota', () => {
       expect(interrupt).toHaveBeenCalledExactlyOnceWith('sess', true, useServers.getState().servers[0]);
       // Parar exige campo vazio; a edição ocorre enquanto a interrupção aguarda resposta.
       const field = container.querySelector('textarea')!;
-      act(() => {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'digitado');
-        field.dispatchEvent(new Event('input', { bubbles: true }));
-      });
+      act(() => setFieldValue(field, 'digitado'));
       expect(field.value).toBe('digitado');
       expect(chat.use.getState().pending).toEqual(pending);
       // A entrega pelo SSE retira só a última mensagem, antes da confirmação do interrupt.
@@ -1361,11 +1355,7 @@ describe('primeiro envio incerto com os stores reais', () => {
 
     const creation = await render(createElement(NewConversation,
       newConversationProps({ id: 's1', label: 'S1', baseUrl: 'http://s1', token: 'fixture' })));
-    act(() => {
-      const field = creation.container.querySelector('textarea')!;
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'outra conversa');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    type(creation.container, 'outra conversa');
     expect((button(creation.container, 'nova_conversa_enviar') as HTMLButtonElement).disabled).toBe(false);
     expect(realFirstInput.send).toHaveBeenCalledTimes(1);
     act(() => creation.root.unmount());
@@ -1394,11 +1384,7 @@ describe('primeiro envio incerto com os stores reais', () => {
     realFirstInput.transcribe.mockResolvedValueOnce({ text: 'Execute a tarefa solicitada.', raw: '', aviso: null });
     const { container, root } = await render(createElement(Composer, props));
     act(() => button(container, 'composer_draft_recover')!.click());
-    act(() => {
-      const field = container.querySelector('textarea')!;
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    type(container, '');
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="composer_gravar_audio"]')!.click());
     await act(async () => voiceInput.onFim!(new File(['audio'], 'voice.m4a', { type: 'audio/mp4' }), 'silencio', 'file:///voice.m4a'));
     expect(container.textContent).toContain('composer_enviando_cancelar');
@@ -1445,11 +1431,6 @@ describe('primeiro envio incerto com os stores reais', () => {
 
 describe('rascunho guardado no Composer', () => {
   const props = { serverId: 's1', name: 'sess', queuePanel: noQueue };
-  const type = (container: HTMLElement, value: string) => act(() => {
-    const field = container.querySelector('textarea')!;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-  });
   const stored = (serverId: string, name: string) => {
     const raw = storage.memory.get(`draft.v1:${serverId}::${name}`);
     return raw ? JSON.parse(raw) as { text: string; revision: number; transcript: string | null } : null;
@@ -1802,23 +1783,16 @@ describe('Orientar texto do composer com os stores reais', () => {
   const props = { serverId: 's1', name: 'sess', sessionProvider: 'codex', queuePanel: noQueue };
   const steer = (c: HTMLElement) => c.querySelector<HTMLButtonElement>('[aria-label="composer_steer_current_text"]');
   const send = (c: HTMLElement) => c.querySelector<HTMLButtonElement>('[aria-label="composer_enviar_mensagem"]')!;
-  const type = (container: HTMLElement, value: string) => act(() => {
-    const field = container.querySelector('textarea')!;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-  });
   beforeEach(() => {
     _resetChatsForTests();
     realFirstInput.enabled = true;
     realFirstInput.steer.mockReset().mockResolvedValue({ ok: true });
     realFirstInput.send.mockReset().mockResolvedValue(undefined);
     useServers.getState().activeId = 's2';
-    voiceInput.recording = false;
     firstInput.attempt = null;
     chatStore('s1', 'sess').use.setState({ stateEvent: { session: 'sess', state: 'working' } });
   });
   afterEach(() => {
-    voiceInput.recording = false;
     setDictationInFlight('s1', 'sess', 'steer-voice', false);
     _resetChatsForTests();
   });
@@ -2001,11 +1975,6 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
   const roots = new Set<ReturnType<typeof createRoot>>();
   const send = (c: HTMLElement) => c.querySelector<HTMLButtonElement>('[aria-label="composer_enviar_mensagem"]')!;
   const steer = (c: HTMLElement) => c.querySelector<HTMLButtonElement>('[aria-label="composer_steer_current_text"]')!;
-  const type = (container: HTMLElement, value: string) => act(() => {
-    const field = container.querySelector('textarea')!;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-  });
   const answer = { path: '/up/sess/ditado.m4a', text: 'texto organizado', raw: 'texto cru', aviso: null as string | null };
   const pendingTranscription = () => {
     let done!: (value: typeof answer) => void;
@@ -2038,7 +2007,6 @@ describe('Enviar encerra o ditado e aguarda o texto completo', () => {
     realFirstInput.upload.mockReset().mockResolvedValue({ path: answer.path });
     realFirstInput.transcribe.mockReset().mockResolvedValue(answer);
     voiceInput.simulateRecorder = true;
-    voiceInput.recording = false;
     voiceInput.delayStop = false;
     voiceInput.stopPending = null;
     voiceInput.finishStop = null;
@@ -2559,10 +2527,7 @@ describe('handoff nas rotas reais', () => {
   it.each([false, true])('ACK que chega após o handoff limpa somente o snapshot, edição nova: %s', async (edited) => {
     const { container, root } = await render(createElement(ChatScreen));
     const field = container.querySelector('textarea')!;
-    if (edited) act(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'outra mensagem');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    if (edited) act(() => setFieldValue(field, 'outra mensagem'));
     firstInput.attempt = { ...firstInput.attempt!, phase: 'sent' };
     await act(async () => root.render(createElement(ChatScreen)));
     expect(field.value).toBe(edited ? 'outra mensagem' : '');
@@ -2672,11 +2637,6 @@ it('plano real preserva prosa, links e abertura do arquivo sem tags do protocolo
 
 describe('ditado entregue à conversa de origem', () => {
   const props = { serverId: 's1', name: 'sess', queuePanel: noQueue };
-  const type = (container: HTMLElement, value: string) => act(() => {
-    const field = container.querySelector('textarea')!;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-  });
   const mic = (c: HTMLElement) => c.querySelector<HTMLButtonElement>('[aria-label="composer_gravar_audio"]')!;
   const audio = { uri: 'file:///doc/draft-attachments/1-1.m4a', name: 'ditado.m4a', mime: 'audio/m4a', kind: 'file' };
   const voiceRecord = (patch: Record<string, unknown> = {}) => ({

@@ -28,7 +28,7 @@ fake() {
 # new_sandbox <nome>: define S (raiz do caso), R (repositório falso) e B (programas falsos).
 new_sandbox() {
   S="$ROOT/$1"; R="$S/repo"; B="$S/bin"
-  mkdir -p "$R/backend" "$R/scripts" "$S/home" "$B" "$S/sys" "$S/log"
+  mkdir -p "$R/backend" "$R/scripts" "$R/frontend" "$S/home" "$B" "$S/sys" "$S/log"
   cp "$REPO/install.sh" "$R/install.sh"
   local t p
   for t in $SYS_TOOLS; do
@@ -791,7 +791,7 @@ expect_no "linger-sim: sem dica de linger" "$S/out" 'enable-linger'
 new_sandbox linger-nao
 fake loginctl 'echo Linger=no'
 run_install "$S/out" "${APP_ARGS[@]}"
-expect_line "linger-nao: dica no 6/7" "$S/out" 'Pra sobreviver a logout/reboot também: loginctl enable-linger'
+expect_line "linger-nao: dica no 7/8" "$S/out" 'Pra sobreviver a logout/reboot também: loginctl enable-linger'
 expect_line "linger-nao: dica é o item 3 do resumo" "$S/out" '^   3\. Para o Hangar subir mesmo sem você logar'
 expect_no "linger-nao: sem item 4" "$S/out" '^   4\. '
 

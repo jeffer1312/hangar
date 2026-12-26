@@ -1514,11 +1514,9 @@ impl Hangar {
         let readable = self.selected.as_ref().is_some_and(|s| s.readable());
         let session = self.selected.clone()?;
         let status = self.status();
-        let state = if self.chat_online && !self.chat.state.state.is_empty() { self.chat.state.state.clone() } else { session.state.clone() };
-        let detail = self.chat.state.label.clone().or(session.label.clone()).filter(|l| !l.trim().is_empty());
         // Cabeçalho do mock: título "Contexto" e o botão de recolher. Nome e estado já estão no cabeçalho da conversa;
         // o detalhe do estado e o loop descem para a primeira seção.
-        let _ = state;
+        let detail = self.chat.state.label.clone().or(session.label.clone()).filter(|l| !l.trim().is_empty());
         // Só o dono lê a revisão. Lê com o painel à vista em qualquer aba: a achada só pela branch não está no evento da
         // lista, e sem esta leitura a aba Revisão nunca apareceria.
         if readable && !session.read_only() && !session.orq() { self.sync_work_review(window, cx); }

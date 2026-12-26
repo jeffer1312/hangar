@@ -7,8 +7,8 @@ Single power user (developer) with **more than one machine**. Drives live Claude
 sessions running in tmux on his own machines, over LAN/VPN. Not multi-tenant, not
 public: LAN/VPN-only by design.
 
-**Desktop no app em Rust; celular no app Expo.** A tela web foi removida,
-conforme a [decisão do projeto](docs/decisoes/frontend.md#a-tela-web-foi-removida-25122026).
+**Desktop no app em Rust; celular no app Expo.** A tela web está depreciada e vem desligada,
+conforme a [decisão do projeto](docs/decisoes/instalacao.md#tela-web-desligada-por-padrão-25122026).
 
 ## Product purpose
 Ler a conversa estruturada e controlar a sessão (enviar mensagens, escolher opções,

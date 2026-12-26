@@ -327,7 +327,7 @@ async fn header_line(st: &AppState) -> String {
         "recursos_no_download": resources(),
         "dias_guardados": hangar_usage_diary::DAYS_KEPT,
         "ordem": "por dia; use ts e seq para ordenar eventos de origens distintas",
-        "campos_documentados_em": "crates/hangar-usage-diary/src/lib.rs (FIELDS)",
+        "campos_documentados_em": "crates/hangar-usage-diary/src/lib.rs (FIELDS) e frontend/src/lib/diag.ts",
         "nao_contem": "conversa, prompt, resposta do agente, chave de API, conteúdo de arquivo",
         "backend": backend,
     });

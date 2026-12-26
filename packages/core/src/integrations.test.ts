@@ -8,7 +8,6 @@ import {
   canAddAgentMcpServer,
   keepSameAgentMcpScan,
   listAgentMcpServers,
-  cancelIntegrationApproval,
   createIntegration,
   deleteIntegration,
   formatCommandArgs,
@@ -20,7 +19,6 @@ import {
   unknownIntegrationText,
   integrationFailureText,
   supportsIntegrationOAuth,
-  isValidHeaderName,
   isValidIntegrationUrl,
   listCatalog,
   listIntegrationTools,
@@ -210,12 +208,11 @@ describe('clientes HTTP de integrações', () => {
     await expect(testIntegration(server, 'notion')).rejects.toMatchObject({ status: 409, code: 'integration_disabled' });
   });
 
-  it('listIntegrationTools, answerIntegrationApproval e cancelIntegrationApproval usam os caminhos corretos', async () => {
+  it('listIntegrationTools e answerIntegrationApproval usam os caminhos corretos', async () => {
     const tool = sampleTool();
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({ tools: [tool] })))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, decision: 'allow_always' })))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true })));
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, decision: 'allow_always' })));
 
     await expect(listIntegrationTools(server, 'notion')).resolves.toEqual([tool]);
     expect(fetchMock.mock.calls[0][0]).toBe('https://a.test/api/integrations/notion/tools');
@@ -229,10 +226,6 @@ describe('clientes HTTP de integrações', () => {
       interaction_id: 'int-1',
       decision: 'allow_always',
     });
-
-    await expect(cancelIntegrationApproval(server, 'req-1')).resolves.toEqual({ ok: true });
-    expect(fetchMock.mock.calls[2][0]).toBe('https://a.test/api/integrations/approvals/req-1');
-    expect(fetchMock.mock.calls[2][1]?.method).toBe('DELETE');
   });
 });
 
@@ -344,21 +337,15 @@ describe('parsers e validadores compartilhados de integrações', () => {
     expect(parseScopes('  \t \n ')).toEqual([]);
   });
 
-  it('isValidHeaderName segue tchar RFC 9110 e rejeita cabeçalhos reservados', () => {
-    expect(isValidHeaderName('X-Api-Key')).toBe(true);
-    expect(isValidHeaderName("x-custom_1!#$%&'*+-.^_`|~")).toBe(true);
-    expect(isValidHeaderName('')).toBe(false);
-    expect(isValidHeaderName('a'.repeat(257))).toBe(false);
-    expect(isValidHeaderName('X(Key)')).toBe(false);
-    expect(isValidHeaderName('X Key')).toBe(false);
-    expect(isValidHeaderName('X:Key')).toBe(false);
-    expect(isValidHeaderName('X-Café')).toBe(false);
-
-    for (const reserved of RESERVED_HTTP_HEADERS) {
-      expect(isValidHeaderName(reserved)).toBe(false);
+  it('parseHeaders segue tchar RFC 9110 e rejeita cabeçalhos reservados', () => {
+    expect(parseHeaders("x-custom_1!#$%&'*+-.^_`|~: v").ok).toBe(true);
+    expect(parseHeaders(`${'a'.repeat(256)}: v`).ok).toBe(true);
+    for (const name of ['a'.repeat(257), 'x key', 'x-café']) {
+      expect(parseHeaders(`${name}: v`)).toEqual({ ok: false, reason: 'invalid_name', name });
     }
-    expect(isValidHeaderName('Authorization')).toBe(false);
-    expect(isValidHeaderName('Mcp-Session-Id')).toBe(false);
+    for (const name of RESERVED_HTTP_HEADERS) {
+      expect(parseHeaders(`${name}: v`)).toEqual({ ok: false, reason: 'reserved_name', name });
+    }
   });
 
   it('parseHeaders diferencia linha malformada, nome inválido/reservado e valor inválido', () => {

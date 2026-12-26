@@ -15,6 +15,13 @@ fn edit(store: &Store, id: &str, revision: u64, body: &str) {
         .unwrap();
 }
 
+fn stores() -> (tempfile::TempDir, Store, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    (dir, a, b)
+}
+
 fn settled(store: &Store) -> bool {
     !Journal::open(store).unwrap().conflicted()
 }
@@ -35,9 +42,7 @@ fn send(source: &Store, dest: &Store) -> Cursor {
 
 #[test]
 fn offline_edits_converge_on_one_version_without_a_choice_and_keep_the_other_in_history() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("desktop"));
-    let b = Store::new(&dir.path().join("notebook"));
+    let (_dir, a, b) = stores();
     edit(&a, "rota", 0, "Inicial");
     send(&a, &b);
     edit(&a, "rota", 1, "Azul");
@@ -70,9 +75,7 @@ fn offline_edits_converge_on_one_version_without_a_choice_and_keep_the_other_in_
 
 #[test]
 fn the_same_note_imported_on_both_machines_stays_one_version() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("desktop"));
-    let b = Store::new(&dir.path().join("notebook"));
+    let (_dir, a, b) = stores();
     edit(&a, "rota", 0, "Mesmo texto");
     edit(&b, "rota", 0, "Mesmo texto");
     send(&a, &b);
@@ -88,9 +91,7 @@ fn the_same_note_imported_on_both_machines_stays_one_version() {
 
 #[test]
 fn sequenced_delivery_is_bounded_and_old_packets_cannot_rewind_a_receipt() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("desktop"));
-    let b = Store::new(&dir.path().join("notebook"));
+    let (_dir, a, b) = stores();
     edit(&a, "a", 0, &"A".repeat(64 * 1024));
     edit(&a, "b", 0, &"B".repeat(64 * 1024));
     let first = batch(&a, &Cursor::default(), 100_000).unwrap();
@@ -118,9 +119,7 @@ fn sequenced_delivery_is_bounded_and_old_packets_cannot_rewind_a_receipt() {
 
 #[test]
 fn a_delete_beats_a_concurrent_edit_and_an_older_backup_even_on_a_new_channel() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (dir, a, b) = stores();
     let restored = Store::new(&dir.path().join("restored"));
     edit(&a, "rota", 0, "Inicial");
     send(&a, &b);
@@ -148,9 +147,7 @@ fn a_delete_beats_a_concurrent_edit_and_an_older_backup_even_on_a_new_channel() 
 
 #[test]
 fn applying_a_remote_delete_reports_the_note_that_left() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "rota", 0, "Inicial");
     edit(&a, "fila", 0, "Inicial");
     send(&a, &b);
@@ -165,9 +162,7 @@ fn applying_a_remote_delete_reports_the_note_that_left() {
 
 #[test]
 fn a_diverged_sender_restores_the_common_prefix_without_losing_local_notes() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (dir, a, b) = stores();
     let backup = Store::new(&dir.path().join("backup"));
     edit(&a, "comum", 0, "Comum");
     send(&a, &backup);
@@ -186,9 +181,7 @@ fn a_diverged_sender_restores_the_common_prefix_without_losing_local_notes() {
 
 #[test]
 fn only_current_note_fields_travel_and_the_recipient_rebuilds_relations() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "rota", 0, "Obsoleta");
     status(&a).unwrap();
     edit(&a, "origem", 0, "Fonte");
@@ -213,9 +206,7 @@ fn only_current_note_fields_travel_and_the_recipient_rebuilds_relations() {
 
 #[test]
 fn a_note_refused_here_lets_the_others_in_and_enters_when_the_obstacle_leaves() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "a", 0, "Primeira");
     edit(&a, "b", 0, "Segunda");
     edit(&b, "c", 0, "Local");
@@ -244,9 +235,7 @@ fn a_note_refused_here_lets_the_others_in_and_enters_when_the_obstacle_leaves() 
 
 #[test]
 fn a_refused_note_is_asked_again_after_an_hour_or_a_restart_without_repeating_its_header() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "a", 0, "Primeira");
     edit(&a, "b", 0, "Segunda");
     std::fs::create_dir_all(b.root.join("b.md")).unwrap();
@@ -281,9 +270,7 @@ fn forget_like_the_older_version(store: &Store) {
 
 #[test]
 fn a_refused_note_sent_again_without_its_text_stays_listed() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "b", 0, "Segunda");
     std::fs::create_dir_all(b.root.join("b.md")).unwrap();
     send(&a, &b);
@@ -298,9 +285,7 @@ fn a_refused_note_sent_again_without_its_text_stays_listed() {
 #[test]
 fn a_removal_of_a_note_never_accepted_here_is_only_recorded() {
     for removal in ["delete", "undo"] {
-        let dir = tempfile::tempdir().unwrap();
-        let a = Store::new(&dir.path().join("a"));
-        let b = Store::new(&dir.path().join("b"));
+        let (_dir, a, b) = stores();
         let import = import_source(&a);
         let id = a.current_notes().unwrap()[0].id.clone();
         let obstacle = b.root.join(format!("{id}.md"));
@@ -330,9 +315,7 @@ fn a_removal_of_a_note_never_accepted_here_is_only_recorded() {
 #[test]
 fn a_note_whose_folder_was_swapped_is_refused_alone() {
     for swapped in ["link", "file"] {
-        let dir = tempfile::tempdir().unwrap();
-        let a = Store::new(&dir.path().join("a"));
-        let b = Store::new(&dir.path().join("b"));
+        let (dir, a, b) = stores();
         let outside = dir.path().join("fora");
         std::fs::create_dir(&outside).unwrap();
         std::fs::create_dir_all(&b.root).unwrap();
@@ -361,9 +344,7 @@ fn a_note_whose_folder_was_swapped_is_refused_alone() {
 
 #[test]
 fn what_the_older_version_forgot_is_asked_again_once_per_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "a", 0, "Primeira");
     edit(&a, "b", 0, "Segunda");
     let obstacle = b.root.join("b.md");
@@ -402,9 +383,7 @@ fn a_removal_the_older_version_forgot_is_asked_again() {
 #[test]
 fn a_note_with_a_broken_id_or_text_is_refused_alone_and_the_id_goes_no_further() {
     for removal in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let a = Store::new(&dir.path().join("a"));
-        let b = Store::new(&dir.path().join("b"));
+        let (dir, a, b) = stores();
         for id in ["a", "b", "c"] {
             edit(&a, id, 0, "Texto");
         }
@@ -434,9 +413,7 @@ fn a_note_with_a_broken_id_or_text_is_refused_alone_and_the_id_goes_no_further()
 
 #[test]
 fn interrupted_publication_recovers_before_acknowledging_or_accepting_a_new_edit() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "a", 0, "Primeira");
     edit(&a, "b", 0, "Segunda");
     let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
@@ -459,9 +436,7 @@ fn interrupted_publication_recovers_before_acknowledging_or_accepting_a_new_edit
 fn interrupted_publication_retries_directory_sync_before_confirming_the_batch() {
     use std::fs;
 
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "a", 0, "Primeira");
     edit(&a, "b", 0, "Segunda");
     edit(&b, "c", 0, "Local");
@@ -494,9 +469,7 @@ fn interrupted_publication_retries_directory_sync_before_confirming_the_batch() 
 
 #[test]
 fn undo_hides_the_import_across_machines_but_a_new_explicit_import_is_allowed() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     let import = || {
         let preview = crate::portable::preview("# Origem\nTexto").unwrap();
         let digest = preview.digest.clone();
@@ -590,9 +563,7 @@ fn restored_pages_acknowledge_only_the_text_sent_in_each_batch() {
 
 #[test]
 fn portable_paths_at_field_limits_still_fit_after_redaction() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     let field = |limit: usize| format!("{} ~/", "a".repeat(limit - 3));
     let note = a
         .save(Draft {
@@ -620,9 +591,7 @@ fn import_source(store: &Store) -> String {
 
 #[test]
 fn undo_of_an_independent_import_preserves_the_other_machines_reimport() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     let first = import_source(&a);
     let second = import_source(&b);
     status(&a).unwrap();
@@ -646,9 +615,7 @@ fn undo_of_an_independent_import_preserves_the_other_machines_reimport() {
 
 #[test]
 fn undo_of_one_conflicting_import_restores_the_remaining_version() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     let first = import_source(&a);
     let other = import_source(&b);
     send(&a, &b);
@@ -666,9 +633,7 @@ fn undo_of_one_conflicting_import_restores_the_remaining_version() {
 
 /// Duas versões da mesma nota aceitas como a versão anterior fazia, sem a escolha automática.
 fn left_in_conflict() -> (tempfile::TempDir, Store, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("desktop"));
-    let b = Store::new(&dir.path().join("notebook"));
+    let (dir, a, b) = stores();
     edit(&a, "rota", 0, "Azul");
     send(&a, &b);
     edit(&a, "rota", 1, "Verde");
@@ -726,9 +691,7 @@ fn break_in_git(store: &Store, id: &str, revision: u64) {
 #[test]
 fn a_hand_edit_is_kept_aside_when_a_version_a_removal_or_an_undo_arrives() {
     for arriving in ["version", "removal", "undo"] {
-        let dir = tempfile::tempdir().unwrap();
-        let a = Store::new(&dir.path().join("a"));
-        let b = Store::new(&dir.path().join("b"));
+        let (_dir, a, b) = stores();
         let import = import_source(&a);
         let id = a.current_notes().unwrap()[0].id.clone();
         edit(&a, "intacta", 0, "Azul");
@@ -760,9 +723,7 @@ fn a_hand_edit_is_kept_aside_when_a_version_a_removal_or_an_undo_arrives() {
 fn a_recorded_batch_whose_place_was_taken_keeps_both_texts_and_frees_the_project() {
     use std::fs;
 
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "rota", 0, "Azul");
     let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
     status(&b).unwrap();
@@ -789,9 +750,7 @@ fn a_recorded_batch_whose_place_was_taken_keeps_both_texts_and_frees_the_project
 
 #[test]
 fn an_unreadable_file_returns_to_its_place_when_the_batch_is_not_recorded() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "rota", 0, "Azul");
     send(&a, &b);
     let path = b.root.join("rota.md");
@@ -818,9 +777,7 @@ fn an_unreadable_file_returns_to_its_place_when_the_batch_is_not_recorded() {
 fn a_crash_before_the_unreadable_file_moves_still_publishes_the_received_version() {
     use std::fs;
 
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "rota", 0, "Azul");
     send(&a, &b);
     let path = b.root.join("rota.md");
@@ -851,9 +808,7 @@ fn a_crash_before_the_unreadable_file_moves_still_publishes_the_received_version
 
 /// A nota `rota` existe nas duas, foi excluída em `a` e em `b` há uma pasta no lugar do arquivo.
 fn with_a_blocked_removal() -> (tempfile::TempDir, Store, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (dir, a, b) = stores();
     edit(&a, "fila", 0, "Azul");
     edit(&a, "rota", 0, "Azul");
     send(&a, &b);
@@ -905,9 +860,7 @@ struct FailingUndo {
 
 impl FailingUndo {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let a = Store::new(&dir.path().join("a"));
-        let b = Store::new(&dir.path().join("b"));
+        let (dir, a, b) = stores();
         let first = import_source(&a);
         let kept = import_source(&b);
         let id = b.current_notes().unwrap()[0].id.clone();
@@ -1000,9 +953,7 @@ fn pages_after_a_failing_change_enter_without_waiting_for_it() {
 
 #[test]
 fn a_sender_that_lost_the_asked_position_is_not_held_back_by_the_request() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (dir, a, b) = stores();
     let rebuilt = Store::new(&dir.path().join("rebuilt"));
     edit(&a, "a", 0, "Primeira");
     edit(&a, "b", 0, "Segunda");
@@ -1024,9 +975,7 @@ fn a_sender_that_lost_the_asked_position_is_not_held_back_by_the_request() {
 #[test]
 fn a_rebuilt_history_drops_only_the_refusals_that_did_not_come_back() {
     for back in [true, false] {
-        let dir = tempfile::tempdir().unwrap();
-        let a = Store::new(&dir.path().join("a"));
-        let b = Store::new(&dir.path().join("b"));
+        let (dir, a, b) = stores();
         let rebuilt = Store::new(&dir.path().join("rebuilt"));
         edit(&a, "a", 0, "Primeira");
         edit(&a, "b", 0, "Segunda");
@@ -1044,9 +993,7 @@ fn a_rebuilt_history_drops_only_the_refusals_that_did_not_come_back() {
 
 #[test]
 fn a_refusal_leaves_when_a_later_version_enters() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "rota", 0, "Azul");
     let mut transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
     transfer.frames[0].content.as_mut().unwrap().title = "Outro".into();
@@ -1078,9 +1025,7 @@ fn a_waiting_undo_nobody_repeats_does_not_stop_the_choice_nor_revive_its_text() 
 #[test]
 fn a_broken_git_reference_of_one_note_holds_back_only_that_note() {
     for removal in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let a = Store::new(&dir.path().join("a"));
-        let b = Store::new(&dir.path().join("b"));
+        let (_dir, a, b) = stores();
         edit(&a, "rota", 0, "Azul");
         send(&a, &b);
         let broken = b.root.join(".git/refs/hangar/notes/rota/deleted");
@@ -1121,9 +1066,7 @@ fn chained(frames: &[Frame]) -> (Vec<String>, Vec<Cursor>) {
 #[test]
 fn a_note_skipped_for_its_id_enters_whole_once_the_id_is_accepted() {
     for case in ["edited", "edited again later", "deleted"] {
-        let dir = tempfile::tempdir().unwrap();
-        let a = Store::new(&dir.path().join("a"));
-        let b = Store::new(&dir.path().join("b"));
+        let (_dir, a, b) = stores();
         edit(&a, "rota", 0, "Primeira");
         status(&a).unwrap();
         if case == "deleted" {
@@ -1182,9 +1125,7 @@ fn a_note_skipped_for_its_id_enters_whole_once_the_id_is_accepted() {
 #[test]
 fn a_note_created_here_after_a_removal_that_never_had_it_is_not_left_only_here() {
     for removal in ["delete", "undo"] {
-        let dir = tempfile::tempdir().unwrap();
-        let a = Store::new(&dir.path().join("a"));
-        let b = Store::new(&dir.path().join("b"));
+        let (_dir, a, b) = stores();
         let import = import_source(&a);
         let id = a.current_notes().unwrap()[0].id.clone();
         let obstacle = b.root.join(format!("{id}.md"));
@@ -1241,9 +1182,7 @@ fn versions_left_in_conflict_are_settled_by_an_empty_batch() {
 
 #[test]
 fn a_note_that_became_unreadable_neither_stops_the_others_nor_travels_as_deleted() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "rota", 0, "Azul");
     edit(&a, "fila", 0, "Inicial");
     std::fs::write(a.root.join("rota.md"), "Sem cabeçalho.").unwrap();
@@ -1260,9 +1199,7 @@ fn a_note_that_became_unreadable_neither_stops_the_others_nor_travels_as_deleted
 
 #[test]
 fn a_version_from_the_other_machine_keeps_the_local_unreadable_file_aside() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "rota", 0, "Azul");
     send(&a, &b);
     std::fs::write(b.root.join("rota.md"), "Edição só daqui.").unwrap();
@@ -1283,9 +1220,7 @@ fn a_version_from_the_other_machine_keeps_the_local_unreadable_file_aside() {
 
 #[test]
 fn a_note_unreadable_in_the_file_and_in_git_waits_outside_and_enters_when_it_returns() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "rota", 0, "Azul");
     edit(&a, "fila", 0, "Inicial");
     let path = a.root.join("rota.md");
@@ -1304,9 +1239,7 @@ fn a_note_unreadable_in_the_file_and_in_git_waits_outside_and_enters_when_it_ret
 
 #[test]
 fn a_note_unreadable_in_the_file_and_in_git_accepts_the_version_of_the_other_machine() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (_dir, a, b) = stores();
     edit(&a, "rota", 0, "Azul");
     edit(&b, "rota", 0, "Perdida");
     std::fs::write(b.root.join("rota.md"), "Sem cabeçalho.").unwrap();
@@ -1319,9 +1252,7 @@ fn a_note_unreadable_in_the_file_and_in_git_accepts_the_version_of_the_other_mac
 
 /// Uma nota cujo texto registrado no diário já não está no arquivo nem no Git.
 fn with_lost_text() -> (tempfile::TempDir, Store, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Store::new(&dir.path().join("a"));
-    let b = Store::new(&dir.path().join("b"));
+    let (dir, a, b) = stores();
     edit(&a, "rota", 0, "Azul");
     edit(&a, "zona", 0, "Outra");
     edit_by_hand(&a, "rota", "Azul", "Primeira mão");

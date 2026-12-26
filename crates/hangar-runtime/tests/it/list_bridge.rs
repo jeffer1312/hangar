@@ -57,7 +57,7 @@ async fn claude_only_round_demotes() {
     bridge.set_problem_hold(Duration::ZERO);
     let p = bridge.produce(&Default::default()).await.unwrap();
     assert_eq!(p.rows.len(), 1);
-    assert!(p.facts_ok && !p.facts.unknown);
+    assert!(!p.facts.unknown);
     assert_eq!(p.rows[0].problema, None);
     let sid = "00000000-0000-0000-0000-000000000000";
     let path = dir.path().join(format!("home/.claude/.hangar-state/{sid}.json"));

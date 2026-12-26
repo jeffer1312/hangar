@@ -1,7 +1,8 @@
 // Diário de uso — o pedaço que o `apiFetch` precisa, e só ele.
 //
-// O diário de verdade (fila, envio em lote, captura de erro de JS, plataforma) mora no hospedeiro
-// (`mobile/src/net/diag.ts`), porque depende do que só ele tem. Aqui fica apenas a TOMADA: quem tiver um diário se registra, e quem não
+// O diário de verdade (fila, envio em lote, captura de erro de JS, plataforma) mora no hospedeiro:
+// `frontend/src/lib/diag.ts` depende de `window`, `navigator` e do `auth` da web, e o core roda
+// também fora do navegador. Aqui fica apenas a TOMADA: quem tiver um diário se registra, e quem não
 // tiver segue sem nenhum — o core nunca pode exigir um.
 //
 // Mesma regra do outro lado, e ela é a razão do arquivo existir: **nunca entra conteúdo de conversa

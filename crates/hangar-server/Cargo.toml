@@ -169,8 +169,6 @@ hangar-docs.workspace = true
 hangar-pages.workspace = true
 hangar-provider-hooks.workspace = true
 regex.workspace = true
-# Largura em células para cortar o pane na coluna da conversa (`plugin_screen.cell_width`).
-unicode-width.workspace = true
 memchr.workspace = true
 md-5.workspace = true
 sha1_smol.workspace = true
@@ -183,13 +181,14 @@ serde-saphyr.workspace = true
 axum = { workspace = true, features = ["matched-path"] }
 bytes = { workspace = true }
 flate2 = { workspace = true }
+# Tela web baixada da release (`ui::fetch`); a mesma versão do `hangar-package`, sem xattr.
+tar.workspace = true
 form_urlencoded = { workspace = true }
 futures-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 subtle = { workspace = true }
-# io-std: o stdin é o cano que avisa a morte do Python.
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time", "fs", "signal"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 chrono = { workspace = true }
@@ -235,7 +234,6 @@ zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
 portable-pty.workspace = true
 
 [dev-dependencies]
-tar.workspace = true
 hangar-speech = { workspace = true, features = ["test-support"] }
 # `Assistant::set_dispatch`: o despachante montado pelo teste.
 hangar-assistant-service = { workspace = true, features = ["test-support"] }

@@ -117,12 +117,6 @@ export function agruparPorPapel(papeis: Papel[]): { papel: string; linhas: Papel
   });
 }
 
-/** De quem é a vez na Task N (1-based). Round-robin puro: sem estado, derivável a qualquer momento. */
-export function contaDaTask(linhas: Papel[], task: number): Papel | null {
-  if (!linhas.length) return null;
-  return linhas[((task - 1) % linhas.length + linhas.length) % linhas.length];
-}
-
 export interface RespostaPapel {
   papel: Omit<Papel, 'viva' | 'id_cota'>;
   papeis: Omit<Papel, 'viva' | 'id_cota'>[];

@@ -40,7 +40,6 @@ pub struct Params<'a> {
     pub codex: bool,
     /// O Kimi recebe a mensagem digitada na fila da própria TUI: entregue ainda espera o turno acabar.
     pub kimi: bool,
-    pub operation_id: &'a str,
 }
 
 pub enum Sent {
@@ -601,7 +600,7 @@ async fn send_entry(st: &AppState, name: &str, target: &WriteTarget, text: &str,
     let night_rule = crate::night::rule_for(&st.accounts.env.home, &target.key, name, &target.provider, text).await;
     let night_over = night_rule.as_deref() == Some(hangar_night::ENDED);
     let effective_text = night_rule.map_or_else(|| effective_text.clone(), |rule| format!("{effective_text}\n\n{rule}"));
-    let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: tui_queue(&target.provider, target.terminal), operation_id: &operation_id };
+    let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: tui_queue(&target.provider, target.terminal) };
     let mut payload = json!({"text": effective_text, "pre_transcript": false});
     if conversation { payload["conversation"] = json!(true); }
     // Claude/Codex sem terminal e Codex com terminal: leva a intenção de orientação suave no próprio
@@ -1367,12 +1366,7 @@ async fn write_now(st: &AppState, name: &str, text: &str, delivery: Delivery, au
             if out.0.0.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
             return out;
         }
-        // Pedido que veio pela ponte do Python: a entrega sai depois da resposta da rota, num prazo
-        // (`groups::bridge::deliver_deferred`).
-        Write::Unowned => match crate::groups::bridge::current() {
-            Some(ctx) => { ctx.defer_delivery(name, text, steer); (StatusCode::OK, json!({"ok": true, "deferred": true})) }
-            None => super::unowned::input_answer(send_unowned(st, name, text, steer).await),
-        },
+        Write::Unowned => super::unowned::input_answer(send_unowned(st, name, text, steer).await),
         Write::Failed(error) => (super::failed_status(&error), detail_body(&error.code, &error.message, json!({}))),
     };
     if answer.0.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
@@ -1790,7 +1784,7 @@ mod broadcast_tests {
 
     #[test]
     fn kimi_steers_the_message_already_typed_in_its_own_queue() {
-        let params = |kimi| Params { text: "oi", steer: true, terminal: true, codex: false, kimi, operation_id: "op" };
+        let params = |kimi| Params { text: "oi", steer: true, terminal: true, codex: false, kimi };
         let typed = Sent::Done { delivered: true, native: false, entry: true };
         assert!(wants_steer_queue(&params(true), &typed));
         assert!(!wants_steer_queue(&params(false), &typed));
@@ -2146,7 +2140,6 @@ mod broadcast_tests {
             terminal: false,
             codex: false,
             kimi: false,
-            operation_id: "op-1",
         };
         let reply = |payload: Value| Ok(RuntimeReply {
             operation_id: "op-1".into(),
@@ -2254,7 +2247,6 @@ mod broadcast_tests {
             terminal: false,
             codex: true,
             kimi: false,
-            operation_id: "op-codex-lost",
         };
         let (sent, diary) = classify(&params, &Ok(reply));
         let (status, body) = input_answer(&sent, false);

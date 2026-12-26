@@ -2,6 +2,7 @@
 //! Task 7) contra as linhas gravadas por `gen_list.py`, tique a tique.
 #![cfg(target_os = "linux")]
 
+use super::{ROOT, ROOT_SAN, apply_fs, set_mtime};
 use crate::common;
 
 use hangar_api::session::SessionRow;
@@ -16,10 +17,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
-
-const ROOT: &str = "⟦ROOT⟧";
-const SAN: &str = "⟦ROOT_SAN⟧";
+use std::time::Duration;
 
 /// A pasta de um caso: os marcadores do golden viram caminhos de verdade nela.
 struct World {
@@ -37,7 +35,7 @@ impl World {
     }
 
     fn real_str(&self, s: &str) -> String {
-        s.replace(SAN, &hangar_workspace::worktrees::sanitize_cwd(&self.root)).replace(ROOT, &self.root)
+        s.replace(ROOT_SAN, &hangar_workspace::worktrees::sanitize_cwd(&self.root)).replace(ROOT, &self.root)
     }
 
     fn real(&self, v: &Value) -> Value {
@@ -61,29 +59,6 @@ impl World {
             home,
         }
     }
-
-    fn apply_fs(&self, ops: &[Value], at: f64) {
-        for op in ops {
-            let path = PathBuf::from(self.real_str(op["path"].as_str().unwrap()));
-            match op["op"].as_str().unwrap() {
-                "mkdir" => std::fs::create_dir_all(&path).unwrap(),
-                "rm" if path.is_dir() => std::fs::remove_dir_all(&path).unwrap(),
-                "rm" => std::fs::remove_file(&path).unwrap(),
-                "write" => {
-                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    std::fs::write(&path, self.real_str(op["text"].as_str().unwrap())).unwrap();
-                    set_mtime(&path, op["mtime"].as_f64().unwrap_or(at));
-                }
-                "touch" => set_mtime(&path, op["mtime"].as_f64().unwrap()),
-                other => panic!("op {other}"),
-            }
-        }
-    }
-}
-
-fn set_mtime(path: &Path, at: f64) {
-    let file = std::fs::File::options().write(true).open(path).unwrap();
-    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs_f64(at)).unwrap();
 }
 
 /// O `/proc` do tique; pid ausente responde como processo morto.
@@ -151,7 +126,7 @@ fn replay(golden: &Value, cases: &[&str]) -> Vec<String> {
         let mut children: Option<(f64, Arc<ChildrenMap>)> = None;
         for tick in case["ticks"].as_array().unwrap() {
             let at = tick["at"].as_f64().unwrap();
-            world.apply_fs(tick["fs"].as_array().map_or(&[][..], Vec::as_slice), at);
+            apply_fs(&tick["fs"], at, |s| world.real_str(s));
             let procs = FakeProcs(tick["procs"].as_array().unwrap().iter().map(|p| (p["pid"].as_i64().unwrap(), world.real(p))).collect());
             for op in tick["ops"].as_array().map_or(&[][..], Vec::as_slice) {
                 match op["op"].as_str().unwrap() {
@@ -162,7 +137,8 @@ fn replay(golden: &Value, cases: &[&str]) -> Vec<String> {
                     other => panic!("op {other}"),
                 }
             }
-            if tick["expected"].get("raises").is_some() {
+            if tick["tmux_down"] == true {
+                assert_eq!(tick["expected"]["raises"], "MuxIndisponivel", "{name}");
                 continue;
             }
             if children.as_ref().is_none_or(|(when, _)| at - when >= CHILDREN_TTL.as_secs_f64()) {
@@ -184,6 +160,11 @@ fn replay(golden: &Value, cases: &[&str]) -> Vec<String> {
             let expected: Vec<Value> = tick["expected"]["rows"].as_array().unwrap().iter().map(|r| world.real(r)).collect();
             if got != expected {
                 failures.push(format!("{name} @{}:\n  Rust   {}\n  Python {}", at - t0, json!(got), json!(expected)));
+            }
+            let caches = json!([resolver.cached(), resolver.fd_locked()]);
+            let expected = world.real(&json!([tick["expected"]["jsonl_cache"], tick["expected"]["fd_locked"]]));
+            if caches != expected {
+                failures.push(format!("{name} @{}, caches:\n  Rust   {caches}\n  Python {expected}", at - t0));
             }
         }
     }
@@ -210,13 +191,17 @@ fn links_cases() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     let all: Vec<&str> = golden["cases"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
     assert_eq!(all.len(), 16, "caso novo no golden: inclua na cobertura de descoberta");
+    let claude = golden["cases"].as_array().unwrap().iter().flat_map(|c| c["ticks"].as_array().unwrap())
+        .filter_map(|t| t["expected"]["rows"].as_array()).flatten()
+        .filter(|r| r.get("provider").is_none() && r.get("headless").is_none()).count();
+    assert!(claude >= 25, "só {claude} linhas Claude comparadas: o golden mudou de forma?");
 
     // Loop pelo sidecar, nas linhas da decoração.
     let golden = common::golden("list_decorate.json");
     let case = golden["cases"].as_array().unwrap().iter().find(|c| c["name"] == "loop_stalled_last_reply_headless").unwrap();
     let world = World::new();
     let tick = &case["ticks"][0];
-    world.apply_fs(tick["fs"].as_array().unwrap(), tick["at"].as_f64().unwrap());
+    apply_fs(&tick["fs"], tick["at"].as_f64().unwrap(), |s| world.real_str(s));
     let rows = tick["expected"]["rows"].as_array().unwrap();
     assert!(rows.iter().any(|r| r.get("loop_status").is_some()), "o caso tem loop");
     for expected in rows {

@@ -656,11 +656,6 @@ fn toggle_drawer(current: FooterDrawer, target: FooterDrawer) -> FooterDrawer {
     }
 }
 
-#[cfg(test)]
-fn working_absorbed(has_steps: bool, has_agents: bool, working_live: bool, has_band: bool) -> bool {
-    working_live && should_show_bar(has_steps, has_agents, has_band)
-}
-
 /// Largura fixa do chip das tarefas: o texto do passo muda a cada etapa e não pode empurrar o chip vizinho.
 const STEPS_PILL_W: f32 = 250.;
 /// Largura mínima do chip dos agentes, que cobre "N agentes" até dois dígitos.
@@ -960,17 +955,11 @@ mod tests {
     }
 
     #[test]
-    fn should_show_bar_and_working_absorption_cover_all_combinations() {
+    fn should_show_bar_covers_all_combinations() {
         assert!(!should_show_bar(false, false, false));
         assert!(should_show_bar(false, false, true));
         assert!(should_show_bar(true, false, false));
         assert!(should_show_bar(false, true, false));
-
-        assert!(!working_absorbed(false, false, true, false));
-        assert!(working_absorbed(false, false, true, true));
-        assert!(working_absorbed(true, false, true, false));
-        assert!(working_absorbed(false, true, true, false));
-        assert!(!working_absorbed(true, true, false, true));
     }
 
     #[test]

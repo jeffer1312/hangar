@@ -32,7 +32,6 @@ Opções:
   -h, --help          Mostra esta ajuda
 
 Variáveis de ambiente:
-  UI_MAP_WS           Workspace dedicado no Hyprland (padrão: 21)
   GALERIA_MONITOR     Monitor alvo (padrão: primeiro monitor com scale 1)
   GALERIA_VIDEO_SECS  Duração do vídeo curto em segundos (padrão: 1.8)
   GALERIA_WIDTH       Largura da janela (padrão: 1280)
@@ -70,7 +69,6 @@ OUT_DIR=${OUT_DIR:-/tmp/galeria/$SCREEN}
 WIN_W=${GALERIA_WIDTH:-1280}
 WIN_H=${GALERIA_HEIGHT:-760}
 VIDEO_SECS=${GALERIA_VIDEO_SECS:-1.8}
-UI_MAP_WS=${UI_MAP_WS:-21}
 
 need() {
     command -v "$1" >/dev/null 2>&1 || { echo "galeria: comando obrigatório ausente: $1" >&2; exit 1; }

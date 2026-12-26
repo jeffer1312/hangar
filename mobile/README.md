@@ -25,7 +25,8 @@ O app é um workspace do monorepo e importa `@hangar/core` por `file:../packages
 
 - Não tire `mobile` dos `workspaces` da raiz: o EAS detecta o monorepo por eles e envia o
   `packages/core` junto. Detalhe em `docs/decisoes/instalacao.md` (instalação seletiva).
-- O `npm ci` do CI na raiz é seletivo (`@hangar/core`) e **não** instala o app.
+- O `npm ci` do CI e dos instaladores é seletivo (`@hangar/core` + `frontend`) e **não** instala
+  o app.
 - `react-dom` (só para testes de componente) acompanha a versão exata de `react`.
 
 ## Traduções
@@ -204,7 +205,7 @@ quando pedidos. Não contorne a trava.
 | Desktop Rust | consome a API do backend e os catálogos `messages/*.json`; mantém UI própria e não importa o core TypeScript |
 
 Os stores nativos coordenam conexões, respostas antigas, SecureStore/MMKV, URIs de anexos
-e áudio Expo, e não vão para o core.
+e áudio Expo. Não devem ir para o core só porque têm o mesmo nome que stores do PWA.
 A criação já usa as transições puras do core; sua execução e persistência ficam no app.
 
 Duplicações concretas ainda presentes, sem refatoração nesta entrega:
@@ -215,7 +216,8 @@ Duplicações concretas ainda presentes, sem refatoração nesta entrega:
 - Validação de opacidade em `src/stores/aparencia.ts` e `src/theme/unistyles.ts`; o tema
   precisa inicializar antes do store.
 
-Esses exemplos foram conferidos no código mobile/core. A fronteira define onde manter cada integração,
+Esses exemplos foram conferidos no código mobile/core. A equivalência entre implementações
+web e nativa não foi auditada neste lote. A fronteira define onde manter cada integração,
 sem afirmar que toda regra compartilhável já foi extraída.
 
 ## Limitações conhecidas

@@ -219,7 +219,7 @@ fn open_overlay_counts_as_awaiting() {
 fn sweep_goes_on_without_declaring_dead_while_list_facts_are_unknown() {
     let rows = vec![serde_json::from_value::<hangar_api::session::SessionRow>(json!({"name": "a", "provider": "claude", "jsonl": "/p/a.jsonl"})).unwrap(),
         serde_json::from_value(json!({"name": "o", "provider": "orq"})).unwrap()];
-    let produced = |unknown| crate::list::bridge::Produced { rows: Arc::new(rows.clone()), facts_ok: true,
+    let produced = |unknown| crate::list::bridge::Produced { rows: Arc::new(rows.clone()),
         facts: Arc::new(crate::list::facts::ListFacts { unknown, ..Default::default() }) };
     let mut memory = Memory::default();
     memory.sweep(&[("a".into(), Some("a".into()), false, None), ("b".into(), Some("b".into()), true, Some(None))], true);

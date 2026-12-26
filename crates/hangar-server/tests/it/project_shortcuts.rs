@@ -1,4 +1,6 @@
 //! S01: esperado dos asserts originais de test_project_shortcuts.py e capturas S01.
+#[cfg(unix)]
+use crate::run_in_clean_process as isolated;
 use crate::{fake::{OWNER, client}, workspace_fixture};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -210,20 +212,6 @@ exit 1
     async fn run(&self, name:&str, operation:&str, body:Value) -> reqwest::Response {
         client().post(format!("http://{}/api/sessions/fixture-{name}/{operation}",self.addr)).bearer_auth(OWNER).json(&body).send().await.unwrap()
     }
-}
-
-#[cfg(unix)]
-fn isolated(test:&str) -> bool {
-    if std::env::var("S01_EXECUTION_CHILD").as_deref()==Ok(test) { return false; }
-    let dir=tempfile::tempdir().unwrap();
-    let mut command=std::process::Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact",test,"--nocapture"]).env_clear().env("S01_EXECUTION_CHILD",test)
-        .env("HOME",dir.path()).env("USERPROFILE",dir.path()).env("TMPDIR",dir.path())
-        .env("PATH","/usr/bin:/bin").env("GIT_CONFIG_GLOBAL","/dev/null").env("GIT_CONFIG_NOSYSTEM","1");
-    if let Some(value)=std::env::var_os("LD_LIBRARY_PATH") { command.env("LD_LIBRARY_PATH",value); }
-    let output=command.output().unwrap();
-    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
-    true
 }
 
 #[cfg(unix)]

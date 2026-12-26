@@ -39,13 +39,6 @@ export function FileEditor({ path, initialText, draft, onDraft, onSalvar, onDesc
     salvoTimer.current = setTimeout(() => setSalvo(false), 2000);
   }
 
-  function handleDescartar() {
-    if (sujo) {
-      // avisa que há mudança não salva — o caller decide se fecha
-    }
-    onDescartar();
-  }
-
   return (
     <View style={styles.root}>
       <View style={[styles.bar, { borderBottomColor: theme.tokens.border.subtle }]}>
@@ -53,7 +46,7 @@ export function FileEditor({ path, initialText, draft, onDraft, onSalvar, onDesc
           {path}
         </Text>
         {sujo ? <Text style={[styles.naoSalvo, { color: theme.tokens.status.warning }]}>• {m.arq_nao_salvo()}</Text> : null}
-        <Pressable onPress={handleDescartar} style={styles.btn} accessibilityRole="button">
+        <Pressable onPress={onDescartar} style={styles.btn} accessibilityRole="button">
           <Text style={[styles.btnTxt, { color: theme.tokens.text.secondary }]}>{m.arq_descartar()}</Text>
         </Pressable>
         <Pressable

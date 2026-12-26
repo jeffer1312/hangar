@@ -86,7 +86,7 @@ pub(crate) const PHASES: [Phase; 4] = [Phase::Prepare, Phase::Hangar, Phase::Age
 pub(crate) enum Place { Phase(Phase), Outside }
 
 const PREPARE_ITEMS: [&str; 7] = ["git", "rg", "psmux", "tmux", "node", "politica-scripts", "modo-desenvolvedor"];
-const HANGAR_ITEMS: [&str; 9] = ["backend", "rust", "nativo", "token", "wrappers", "servicos", "hangar-send", "rede-local", "firewall"];
+const HANGAR_ITEMS: [&str; 10] = ["backend", "rust", "frontend", "nativo", "token", "wrappers", "servicos", "hangar-send", "rede-local", "firewall"];
 const READY_ITEMS: [&str; 3] = ["backend-importa", "multiplexador", "backend-no-ar"];
 
 /// Pelo id quando ele é conhecido (o Windows marca a Tailscale durante `instalar` e o agente durante `preparar`);
@@ -180,7 +180,7 @@ pub(crate) fn status(screen: Screen, v: &View) -> Status {
         Screen::Choices(_) if v.started => Status::Done,
         Screen::Choices(_) if v.precheck_blocked => Status::NeedsYou,
         Screen::Choices(_) => Status::Doing,
-        // O 7/7 é a última fase: a etapa só fecha com o fim do script; pendência fica para "Tudo pronto".
+        // O 8/8 é a última fase: a etapa só fecha com o fim do script; pendência fica para "Tudo pronto".
         Screen::Install if !v.started => Status::Pending,
         Screen::Install if v.runs.end() == Some(End::Failed) || PHASES.iter().any(|p| phase_failed(*p, v)) => Status::NeedsYou,
         Screen::Install if finished(v) => Status::Done,

@@ -503,13 +503,33 @@ pub trait Restarter {
     fn manual(&self) -> bool { false }
 }
 
+/// Baixa a tela web (`frontend/dist`) da chave para `ui_dir`; o real é o `ui::fetch`.
 /// Baixa e prepara a versão publicada no canal, sem trocar o `current`: a volta do modo
-/// desenvolvedor para o pacote numa máquina que nunca teve um.
-pub async fn download_published(release: &Release, layout: &Layout, settings: &Settings) -> Result<(), UpdateError> {
+/// desenvolvedor para o pacote numa máquina que nunca teve um. Devolve o aviso da tela web, se falhou.
+pub async fn download_published(release: &Release, layout: &Layout, home: &Path, settings: &Settings) -> Result<Option<String>, UpdateError> {
     let client = crate::http_client().build().map_err(|e| UpdateError::Download(e.to_string()))?;
     let entry = entry(&client, release, &platform()).await?;
-    prepare(&client, release, &entry, layout, settings.download_deadline).await?;
-    Ok(())
+    let dir = prepare(&client, release, &entry, layout, settings.download_deadline).await?;
+    let key = read_manifest(&dir).and_then(|m| m.dist_key);
+    // Escolha ilegível: a tela fica desligada, como na atualização.
+    if let Some(key) = key && crate::ui::enabled(home).unwrap_or(false)
+        && let Err(e) = ReleaseUi.fetch(&key, &layout.hangar.join("ui")).await {
+        return Ok(Some(format!("a tela web não foi baixada: {e}")));
+    }
+    Ok(None)
+}
+
+pub trait UiFetcher: Sync {
+    fn fetch<'a>(&'a self, key: &'a str, ui_dir: &'a Path) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+}
+
+/// A tela pela release `dist-commits`.
+pub struct ReleaseUi;
+
+impl UiFetcher for ReleaseUi {
+    fn fetch<'a>(&'a self, key: &'a str, ui_dir: &'a Path) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move { crate::ui::fetch(key, ui_dir).await.map(|_| ()).map_err(|e| e.to_string()) })
+    }
 }
 
 /// A prova de vida real: `GET <base>/__hangar_server/health`, que só o `hangar-server` atende.
@@ -568,6 +588,8 @@ pub struct Job<'a> {
     pub state_dir: &'a Path,
     /// Pasta do diário exportável (`diag::diary_dir()`); `None` não grava.
     pub diary_dir: Option<PathBuf>,
+    /// Quem baixa a tela web da versão nova; `None` não baixa.
+    pub ui: Option<&'a dyn UiFetcher>,
     /// Avisos do lançamento, gravados depois que a rodada zera os avisos.
     pub notes: Vec<String>,
     pub settings: Settings,
@@ -595,12 +617,14 @@ pub enum Outcome {
 pub struct PackageId {
     pub version: String,
     pub commit: String,
+    /// A tela web desta versão: a que este processo serve, mesmo com o `current` já em outra.
+    pub dist_key: Option<String>,
 }
 
 /// O pacote cujo `bin/` guarda `exe`: o `manifest.json` da raiz acima. `None` fora de pacote.
 pub fn package_of(exe: &Path) -> Option<PackageId> {
     let manifest = read_manifest(exe.parent()?.parent()?)?;
-    Some(PackageId { version: manifest.version, commit: manifest.commit })
+    Some(PackageId { version: manifest.version, commit: manifest.commit, dist_key: manifest.dist_key })
 }
 
 /// O pacote deste processo, lido uma vez (o servidor lê na subida, antes de qualquer troca).
@@ -1034,6 +1058,20 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
     let Some(manifest) = read_manifest(&dir) else {
         return failed_before(&state, &timeline, health, UpdateError::Io(format!("{} sem manifesto legível", dir.display()))).await;
     };
+    // A tela é opcional: falha deixa a da chave anterior servida, e a atualização segue.
+    if let (Some(ui), Some(key)) = (job.ui, manifest.dist_key.as_deref()) {
+        // Escolha ilegível: a tela fica desligada (o padrão), e a leitura que falhou vai ao diário.
+        let web_ui = crate::ui::enabled(job.home).unwrap_or_else(|e| {
+            tracing::warn!(code = "update_web_ui_unreadable", "update: escolha da tela web ilegível, fica desligada: {e}");
+            crate::diag::record_blocking(job.diary_dir.as_deref(), &[json!({"evento": "rust.update_web_ui_unreadable", "nivel": "aviso",
+                "detalhe": format!("~/.hangar/web-ui.json: {e}; a tela fica desligada")})], "update");
+            false
+        });
+        if web_ui && let Err(e) = ui.fetch(key, &job.layout.hangar.join("ui")).await {
+            state.warn(&format!("a tela web não foi atualizada e segue a anterior: {e}"));
+        }
+    }
+
     timeline.step(&state, "trocar");
     let swapping = Instant::now();
     let pid_before = match health.read().await { Reading::Rust { pid, .. } => pid, _ => None };

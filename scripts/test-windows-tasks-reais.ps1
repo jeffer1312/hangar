@@ -2,7 +2,7 @@
 # Linux com PowerShell 7 e simula Get-/Set-ScheduledTask, entao a validacao do XML da tarefa - a
 # unica coisa que reprova a manobra de pausar a recuperacao - nunca era exercida. Foi assim que o
 # instalador chegou a producao pausando a recuperacao por Set-ScheduledTask, manobra que o
-# Agendador recusa em 100% das chamadas (HRESULT 0x80041319, "(43,8):Count:"): o passo 6/7 nunca
+# Agendador recusa em 100% das chamadas (HRESULT 0x80041319, "(43,8):Count:"): o passo 7/8 nunca
 # iniciava a tarefa e a vigia nunca recuperava travamento nenhum.
 #
 # Usa uma tarefa DESCARTAVEL (hangar-teste-recuperacao), nunca as de verdade, e a remove no fim.
@@ -91,7 +91,7 @@ try {
     Assert (@($pidsAntes | Where-Object { $_ -in $pidsDepois }).Count -ge 1) `
         'Pause matou o processo que estava no ar'
 
-    # 2) O 6/7 re-registra a tarefa NO MEIO da janela de pausa (caminhos novos do .vbs e do venv).
+    # 2) O 7/8 re-registra a tarefa NO MEIO da janela de pausa (caminhos novos do .vbs e do venv).
     #    Repor o XML inteiro de antes desfaria essa instalacao; o restore tem de ser cirurgico.
     $acaoNova = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"C:\novo\hangar-backend.vbs"' `
                     -WorkingDirectory 'C:\novo'
@@ -103,7 +103,7 @@ try {
     Assert ($reposta.Settings.RestartCount -eq 3 -and $reposta.Settings.RestartInterval -eq 'PT1M') `
         "Restore nao reps a recuperacao: RC=$($reposta.Settings.RestartCount) RI=$($reposta.Settings.RestartInterval)"
     Assert ($reposta.Actions.Execute -eq 'wscript.exe' -and $reposta.Actions.WorkingDirectory -eq 'C:\novo') `
-        'Restore desfez o re-registro do passo 6/7 (voltou a definicao velha)'
+        'Restore desfez o re-registro do passo 7/8 (voltou a definicao velha)'
 
     # 3) Tarefa que voltou com recuperacao PROPRIA sai sem toque (restore idempotente).
     Restaurar-Recuperacao $nome $bloco

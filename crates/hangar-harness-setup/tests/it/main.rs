@@ -13,6 +13,7 @@ mod codex_stage_sources;
 mod codex_trust;
 mod harness_health;
 mod harness_startup;
+mod jev_home;
 mod jev_page;
 mod jev_startup;
 

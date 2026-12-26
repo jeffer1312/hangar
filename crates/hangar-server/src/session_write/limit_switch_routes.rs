@@ -143,25 +143,12 @@ mod tests {
     use super::*;
     use crate::accounts::AccountService;
     use crate::accounts::environment::AccountEnvironment;
-    use crate::auth::TrustedHosts;
-    use crate::config::Config;
+    use crate::config::test_config;
     use crate::share::caller::{Caller, GuestGrant};
 
     fn test_state(home: &std::path::Path) -> Arc<AppState> {
-        let mut state = AppState::new(Config {
-            listen: "127.0.0.1:0".parse().expect("listen"),
-            internal_secret: "secret".into(),
-            auth_token: "owner-token".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        });
-        state.accounts = AccountService::new(AccountEnvironment::from_map(
-            [
-                ("HOME".into(), home.to_string_lossy().into_owned()),
-                ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-            ]
-            .into(),
-        ));
+        let mut state = AppState::new(test_config("secret", "owner-token"));
+        state.accounts = AccountService::new(AccountEnvironment::for_home(home));
         Arc::new(state)
     }
 
