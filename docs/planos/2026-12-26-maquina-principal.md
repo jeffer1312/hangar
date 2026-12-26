@@ -13,22 +13,22 @@ principal e o aviso; `packages/core` junta os estados das máquinas; nativo e Ex
 
 **Tech Stack:** Rust (`crates/`), GPUI (`desktop-native/`), Expo (`mobile/`), `packages/core`, `messages/*.json`.
 
-**Mock aprovado (26/12/2026):** `docs/mocks/2026-12-26-maquina-principal/mock.html` (`?m=desk` e `?m=mob`; abre no navegador e
+**Mock (visual aprovado em 26/12/2026; os checks de quem recebe entraram depois, a pedido do dono, e esperam o ok dele antes das Tasks 6 e 7):** `docs/mocks/2026-12-26-maquina-principal/mock.html` (`?m=desk` e `?m=mob`; abre no navegador e
 roda sozinho), `folha-desktop.webp` e `folha-celular.webp`. A faixa de legenda, a câmera do desktop e os nomes das máquinas são só do vídeo.
 
 **Decisões do dono (26/12/2026):**
 - Editar em qualquer máquina vale em todas: a mudança vai à principal e dela às outras. Principal desligada: vai quando voltar.
 - Vão sozinhos: ajustes do Hangar, chaves de API e regras pessoais. O resto só com o toque dele.
 - A escolha aparece ao abrir o app, fora das novidades, e não dá para pular.
-- Cada máquina tem "Receber ajustes da principal", ligado por padrão, para quem quer uma separada.
+- Na mesma tela, depois da principal, cada outra máquina tem um check, marcado por padrão. A desmarcada fica separada: não
+  recebe nem manda nada. O mesmo ajuste fica em Máquinas ("Receber ajustes da principal").
 - Diferença avisa até ser sincronizada ou marcada com "Deixar assim".
 
 ## Como funciona
 
 **Quem fala com quem.** Só cada máquina com a principal (estrela), pelo `PeerClient`. Quem decide é sempre a máquina
 que não é a principal. Ela puxa a cada 60 s, e a principal a acorda com um aviso quando algo muda. Se ela não alcança a
-principal mas a principal a alcança, a principal abre a conexão e a decisão continua sendo da outra (Task 3, Step 5).
-Nenhum dos dois lados alcança: o estado diz isso, não fica "esperando".
+principal, o estado diz isso, com o que fazer; não fica "esperando".
 
 **Quem vence, sem relógio.** Cada máquina guarda, por entrada (`item/chave`), a *base*: o par de hashes (o daqui, o da
 principal) na última vez em que as duas ficaram acertadas. São dois porque o destino pode gravar algo diferente do que
@@ -37,13 +37,14 @@ recebeu (versão sem um campo novo, Windows sem permissão de execução). Cada 
 | Base | Aqui | Principal | O que acontece |
 |---|---|---|---|
 | qualquer | igual à principal | — | só grava a base |
+| tem | sumiu | sumiu | tira a entrada da base |
 | tem | não mudou | mudou | traz da principal |
 | tem | mudou | não mudou | manda à principal |
-| tem | mudou | mudou | vale a principal; o daqui vai para o backup e o estado diz qual entrada foi |
+| tem | mudou | mudou | vale a principal; o daqui vai para o backup e fica registrado como conflito |
 | tem | sumiu | existe | diferença: "Apagar em todas" ou "Trazer de volta" |
 | tem | existe | sumiu | diferença: "Apagar em todas" ou "Manter" |
 | não tem | não existe | existe | traz da principal |
-| não tem | existe | existe, outro valor | vale a principal; o daqui vai para o backup e o estado diz |
+| não tem | existe | existe, outro valor | vale a principal; o daqui vai para o backup e fica registrado como conflito |
 | não tem | existe, na primeira vez | não existe | fica aqui e vira diferença |
 | não tem | existe, depois da primeira vez | não existe | é novo: manda à principal |
 | qualquer | retida ou não lida, de qualquer lado | — | nada acontece e a base não muda |
@@ -51,29 +52,31 @@ recebeu (versão sem um campo novo, Windows sem permissão de execução). Cada 
 **Nada é apagado sozinho.** Sumir nunca apaga nas outras: vira diferença e espera o toque. Assim um backup velho, uma
 principal reinstalada ou uma leitura errada não levam a configuração das outras junto.
 
-**Voltar ao padrão é mudar, não apagar.** Preferência que a versão conhece e que não está no arquivo lido vale "padrão", e
-isso viaja como qualquer valor. Sem base, "padrão" conta como não existe, para uma principal nova não limpar o que a outra tem.
+**Ausente é sempre "sumiu".** O arquivo de ajustes pode ser recriado com um campo só (abrir uma sessão já faz isso), e ler o
+resto como "padrão" limparia as outras. Voltar ao padrão só viaja quando a pessoa redefine no Hangar: `POST /api/config` registra
+a preferência em `resets`, e ela passa a valer como um valor. Serviço com chave nunca entra em `resets`.
 
 **Um serviço é uma entrada só.** Endereço, chave, modelo e vínculo do cadastro mudam juntos, com um hash e um vencedor:
 nunca o endereço de uma máquina com a chave de outra.
 
-**Retida** é a entrada que fica na máquina: serviço em endereço local, ou chave gravada que a versão de um dos lados não
+**Retida** é a entrada que fica na máquina: serviço em endereço local ou de rede privada (`local_host()`), ou chave gravada que a versão de um dos lados não
 conhece (cada lado declara as que conhece). **Não lida** é arquivo ilegível ou link quebrado. Arquivo que não existe é "não existe".
 
-**De quem é a base.** Da principal atual e do estado dela: a principal tem um `store_id` aleatório, criado junto com o
-estado, e o devolve sempre. Trocou de principal, ou ela perdeu o estado: base e liberações aplicadas são descartadas e vale a
-primeira vez.
+**De quem é a base.** Da principal atual: ela tem um `store_id` aleatório, criado junto com o estado, e um `counter` que só cresce.
+- Trocou de principal ou de `store_id`: fica a base das entradas em que a nova principal tem o mesmo hash que a base, para não
+  perder edição ainda não enviada. O resto recomeça como primeira vez, e as liberações que já existem lá contam como vistas.
+- O `counter` recuou (backup velho restaurado): nada é trazido sozinho. Cada entrada que difere vira diferença, até a pessoa escolher.
 
-**A escolha da principal** é um valor só, com `(stamp, origin)`, repassado entre todas as máquinas como o
-`hide-children` já faz.
+**A escolha** é um valor só, com a principal, as máquinas separadas e `(stamp, origin)`. Todas a repassam a todas, como o
+`hide-children` já faz, e toda resposta entre máquinas a leva junto. Quem não é a principal, ou recebe pedido de uma separada, recusa.
 
 **O que vai sozinho:**
 
 | Item | O que leva | O que fica na máquina |
 |---|---|---|
-| `hangar_prefs` | as chaves editáveis do `runtime-config.json`, `worktrees` e `placement` | `sync`, `term_origins`, `scan_roots`, `editor`, `tts_local_cmd`, `jev_texto_cmd`, `last_session_provider`; linhas de `transcription_providers` do tipo `whisper_cpp` ou com endereço de loopback; serviço em loopback |
-| `engines` | motores e as chaves deles | motor com `base_url` de loopback |
-| `api_keys` (novo) | cadastro de chaves (o vínculo vai com o serviço, em `hangar_prefs`) | chave com endereço de loopback; vínculo `memory_dream`, que é só de quem sonha |
+| `hangar_prefs` | as chaves editáveis do `runtime-config.json`, `worktrees` e `placement` | `sync`, `term_origins`, `scan_roots`, `editor`, `tts_local_cmd`, `jev_texto_cmd`, `last_session_provider`; linhas de `transcription_providers` do tipo `whisper_cpp` ou com endereço local; serviço em endereço local |
+| `engines` | motores e as chaves deles | motor com `base_url` local |
+| `api_keys` (novo) | cadastro de chaves e o vínculo `memory_semantic` (os outros vínculos vão com o serviço, em `hangar_prefs`) | chave com endereço local; vínculo `memory_dream`, que é só de quem sonha |
 | `hangar_settings` (novo) | padrões e opções de sessão, ocultar sessões | ordem das contas: as contas são de cada máquina e o id leva o caminho da pasta |
 | `claude_instructions` | `~/.claude/*.md` e `rules/` | `CLAUDE.local.md`; o bloco que o Hangar escreve no `CLAUDE.md` (muda com a versão) |
 
@@ -82,7 +85,8 @@ primeira vez.
 
 **Um toque leva a todas, inclusive às desligadas:** a principal guarda a entrada como *liberada*, com o hash (ou "apagar") e um número.
 Cada máquina aplica cada liberação uma vez só e guarda o número; o que for editado depois volta a ser diferença. A
-principal só entrega se o conteúdo de agora for o liberado. "Deixar assim" numa máquina vence a liberação. Não há fila.
+principal só entrega se o conteúdo de agora for o liberado. "Deixar assim" numa máquina vence
+a liberação enquanto o conteúdo dali for o mesmo. Máquina nova não aplica liberação anterior à entrada dela. Não há fila.
 
 ## Global Constraints
 
@@ -125,18 +129,23 @@ Status: ready-for-agent
 - Modify: `crates/Cargo.toml`
 - Referência: `crates/hangar-hide-children/src/lib.rs`
 
-- [ ] **Step 1: Escolha** — `Choice { main: String, stamp: i64, origin: String }` em `~/.hangar/main-machine/choice.json`, com
-  `choose`, `receive` e trava de arquivo no formato do `hangar-hide-children`. `main` é o identificador da máquina. Teste: a mais nova vence, empate pela origem, a igual não regrava.
-- [ ] **Step 2: Estado local** — `~/.hangar/main-machine/state.json` (0600): `receive: bool` (padrão `true`), `main` e `main_store`
-  a que a base pertence, `base: BTreeMap<Entry, Agreed { here, main }>`, `held: BTreeSet<Entry>` (só daqui na primeira vez),
-  `ignored: BTreeMap<Entry, (Option<String>, Option<String>)>`, `applied: BTreeMap<Entry, u64>` (zerado
-  junto com a base); na principal, `store_id` e `released: BTreeMap<Entry, Release { hash: Option<String>, number }>` (sem hash = apagar). Ilegível é erro, nunca estado vazio.
-- [ ] **Step 3: Decidir** — `plan(local, main, state) -> Plan { take, send, conflicts, held, gone, settled }`, pura. Cada lado chega como
-  `Present(hash) | Default | Absent | Retained | Unread`. Teste: uma linha por linha da tabela; `store_id` novo; padrão com e sem
-  base; destino que gravou diferente do recebido não gera vaivém em duas rodadas; nenhuma entrada do plano remove.
-- [ ] **Step 4: Diferenças** — `differences(local, main, state) -> Vec<Difference { entry, side: OnlyHere | OnlyMain | Changed | GoneHere | GoneMain, versions }>`,
+- [x] **Step 1: Escolha** — `Choice { main: String, apart: BTreeSet<String>, stamp: i64, origin: String }` em
+  `~/.hangar/main-machine/choice.json`, com `choose`, `receive` e trava de arquivo no formato do `hangar-hide-children`, mais
+  `role(machine) -> Main | Follower | Apart` e `renamed(old, new)`. Teste: a mais nova vence, empate pela origem, a igual não
+  regrava, identificador trocado na principal e numa separada.
+- [x] **Step 2: Estado local** — `~/.hangar/main-machine/state.json` (0600). De quem segue: `main`, `main_store`, `main_counter`,
+  `first_done: bool`, `rewound: bool`, `base: BTreeMap<Entry, Agreed { here, main }>`, `held` (só daqui na primeira vez), `ignored: BTreeMap<Entry, Pair>`,
+  `applied: BTreeMap<Entry, u64>`, `conflicts: BTreeMap<Entry, Conflict { at, backup }>`. Da máquina: `resets: BTreeSet<Entry>`. De
+  quem é a principal: `store_id`, `counter`, `released: BTreeMap<Entry, Release { hash: Option<String>, number }>` (sem hash =
+  apagar), limpo ao assumir ou deixar o papel. Ilegível é erro, nunca estado vazio.
+- [x] **Step 3: Decidir** — `follow(state, main)` trata troca de principal, `store_id` e recuo do `counter`. `plan(local, main, state) ->
+  Plan { take, send, conflicts, held, gone, settled, forgotten, releases }` é pura. Cada lado chega como `Present(hash) | Absent | Retained |
+  Unread`. Teste: uma linha por linha da tabela; arquivo recriado com um campo só; máquina nova diante de "apagar" antigo; A, B e
+  A de novo; `counter` que recua; edição pendente na troca; "Deixar assim" seguido de liberação; regra apagada e recriada; destino
+  que gravou diferente do recebido não gera vaivém; só `releases` pode apagar.
+- [x] **Step 4: Diferenças** — `differences(local, main, state) -> Vec<Difference { entry, side: OnlyHere | OnlyMain | Changed | GoneHere | GoneMain, versions }>`,
   sem as ignoradas com o mesmo par de hashes. Teste: ignorada some, e volta quando um dos lados muda.
-- [ ] **Step 5: Commit** — `feat(main-machine): decide which side wins from the last agreed state`.
+- [x] **Step 5: Commit** — `feat(main-machine): decide which side wins from the last agreed state`.
 
 ### Task 2: O que viaja: parte portável, itens novos, remoção e link
 
@@ -151,21 +160,23 @@ Status: ready-for-agent
 - Modify: `packages/core/src/configSync.ts`, `desktop-native/src/app/shared_config.rs` (as outras duas cópias da lista de itens)
 
 - [ ] **Step 1: Leitura honesta** — `read_json(..).unwrap_or_else({})` do `hangar_prefs`, e link quebrado saem no manifesto
-  como não lidos, com a entrada quando houver; arquivo inexistente sai como não existe. `worktrees` e `placement` sem arquivo saem como
-  padrão. O manifesto traz também a lista de preferências que a versão conhece. A cópia manual segue igual. Teste: arquivo
+  como não lidos, com a entrada quando houver; arquivo inexistente sai como não existe. `worktrees` e `placement` sem arquivo
+  também. `POST /api/config` com valor redefinido registra em `resets`. `remember_provider` (`session_open/server.rs`) passa a gravar pela
+  trava `WRITES`: hoje regrava o arquivo inteiro sem ela e pode desfazer o que o ciclo aplicou. O manifesto traz também a lista de preferências que a versão conhece. A cópia manual segue igual. Teste: arquivo
   corrompido não gera ação; HOME vazio recebe tudo da principal.
 - [ ] **Step 2: Serviços e parte portável** — `portable(item, value)` separa o que fica na máquina, listado como retido, e
-  `overlay(item, local, incoming)` o devolve ao gravar. Cada serviço é uma entrada, com os campos listados por nome: transcrição simples
-  (`transcription_base_url`, `transcription_model`, `groq_api_key`), fila `transcription_providers` (com o vínculo), organização
+  `overlay(item, local, incoming)` o devolve ao gravar. Cada serviço é uma entrada, com os campos listados por nome: transcrição
+  (`transcription_base_url`, `transcription_model`, `groq_api_key`, `transcription_providers` e o vínculo, que é um só), organização
   (`llm_*`), resumo (`llm_briefing_*`), Jev (`jev_endpoint` e os dele), `jev_texto_*`, `jev_aux_*`, ElevenLabs. Os nomes saem de
-  `SECRETS`, `preferences.rs` e `propagate_features`; um teste falha se um segredo ficar fora de grupo. Teste: linha local da
-  fila sobrevive na mesma posição; serviço que virou local não muda nas outras; os dois lados mudam partes diferentes e um vence inteiro.
-- [ ] **Step 3: Cadastro de chaves** — item `api_keys`, uma entrada por chave, antes de `hangar_prefs` em `ITEMS`. Aplicar é uma função
-  nova em `api_keys.rs` que usa as pendências de `update`/`delete` (`updated_stt_keys`, `removed_stt_keys`, `features`), porque segredo
-  novo com o mesmo vínculo também precisa ser propagado. Serviço retido não recebe propagação. Teste: segredo trocado chega ao
-  `runtime-config` e o vínculo da transcrição continua; `memory_dream` do destino fica; trocar para IA local numa máquina não tira o vínculo das outras.
+  `SECRETS`, `preferences.rs` e `propagate_features`; um teste falha se um segredo ficar fora de grupo. Local é o que `local_host()`
+  (`hangar-accounts-service/src/engines/store.rs`) diz, redes privadas incluídas; ela desce para o `hangar-core`. Fila só com linhas locais sai como retida,
+  nunca vazia. Teste: linha local da fila sobrevive na mesma posição; serviço que virou local não muda nas outras; os dois lados mudam partes diferentes e um vence inteiro.
+- [ ] **Step 3: Cadastro de chaves** — item `api_keys`, uma entrada por chave, mais `binding/memory_semantic`. Aplicar grava o cadastro
+  sem propagar para os serviços: cada serviço já viaja com a chave dentro, e propagar aqui mudaria o hash dele no meio do pacote.
+  `memory_dream` do destino é propagado se a chave dele mudou. Teste: segredo e modelo trocados juntos chegam juntos; o vínculo da
+  transcrição continua; trocar para IA local numa máquina não tira o vínculo das outras.
 - [ ] **Step 4: Mesma chave, ids diferentes** — cada máquina migrou com um `ak_<aleatório>` próprio. Na primeira vez, rodar a migração
-  local e casar por serviço, endereço e segredo, adotando o id da principal em `keys`, `bindings` e `api_key_id`. Teste: duas
+  local e casar por provedor, endereço e segredo, adotando o id da principal em `keys`, `bindings` e `api_key_id`. Teste: duas
   máquinas com as mesmas chaves não terminam com o dobro.
 - [ ] **Step 5: Vínculo depois da cópia** — aplicar `hangar_prefs` mantém o `api_key_id` que veio (hoje `apply_checked` o tira quando a
   chave muda) e chama `reconcile_runtime_changes` no fim, como `POST /api/config`. Hoje não chama, e a próxima troca de chave
@@ -182,7 +193,8 @@ Status: ready-for-agent
 - [ ] **Step 8: Apagar** — `removed: { item: [chaves] }` no `manifest.json` do pacote, preenchido só por uma liberação "apagar". Faz backup
   e remove motor, chave, regra ou entrada de pasta. Pacote sem o campo não remove nada (cópia manual continua como é).
 - [ ] **Step 9: Regras: link e bloco do Hangar** — `*.md` que é link para outro do conjunto viaja como link relativo, e cópia idêntica ao
-  alvo vira link. Link para arquivo comum fora do conjunto: grava no alvo, como `claude_md_block.rs` faz. No Windows sem permissão de
+  alvo vira link. Arquivo que fica em branco sem o bloco do Hangar conta como não existe: o instalador cria um assim, e uma principal
+  sem regras limparia as das outras. Link para arquivo comum fora do conjunto: grava no alvo, como `claude_md_block.rs` faz. No Windows sem permissão de
   link, cópia com aviso. O trecho entre os marcadores do bloco do Hangar sai do hash e do pacote, e o do destino é mantido.
   Teste no Unix: os dois links continuam links; versões diferentes do bloco não geram mudança.
 - [ ] **Step 10: Permissão de execução** — o Windows não a enxerga: o manifesto de lá a declara desconhecida, a comparação a ignora e o
@@ -203,28 +215,26 @@ Status: ready-for-agent
 - [ ] **Step 1: Retrato barato** — `snapshot.rs` guarda os hashes dos itens automáticos e refaz só o item cujo arquivo mudou
   (tamanho e data de cada arquivo). Gravação pelas rotas do Hangar acorda o ciclo na hora; edição feita fora aparece na volta de 60 s.
 - [ ] **Step 2: Aplicar sem HTTP** — extrair de `apply_http.rs` uma função `apply(state, bundle, items)` com a mesma trava `APPLYING`; a rota passa a chamá-la.
-- [ ] **Step 3: Rotas** — `GET /api/main-machine` (escolha, `receive`, por etapa `settings`/`keys`/`rules` o estado
+- [ ] **Step 3: Rotas** — `GET /api/main-machine` (escolha, papel, por etapa `settings`/`keys`/`rules` o estado
   `waiting|sending|done|failed`, última vez em dia, conflitos, código do erro, diferenças); `PUT /api/main-machine`
-  (`{main, known}` do dono ou `{main, version}` de outra máquina); `PUT /api/main-machine/receive`;
-  `GET /api/main-machine/entries?revision=` (`store_id`, versão do app, hashes e liberadas; `{same: true}` com 200 se igual, porque o
+  (`{main, apart, known}` do dono ou `{main, apart, version}` de outra máquina); `POST /api/main-machine/conflicts/seen` ("Entendi");
+  `GET /api/main-machine/entries?revision=` (`store_id`, `counter`, escolha, versão do app, hashes e liberadas; `{same: true}` com 200 se igual, porque o
   `PeerClient` trata 304 como recusa); `POST /api/main-machine/deposit`
   (pacote só com itens automáticos e o hash esperado de cada entrada; responde o resultado por entrada); `POST /api/main-machine/wake`.
-- [ ] **Step 4: Ciclo** — uma tarefa por servidor. Na principal, repassa a escolha e acorda as outras quando a revisão muda. Nas
-  outras: lê as entradas, decide pelo crate, traz por `GET /api/config-sync/bundle`, manda por `deposit`, grava a base.
+- [ ] **Step 4: Ciclo** — uma tarefa por servidor. Toda máquina repassa a escolha a todas. A principal acorda as outras quando a revisão muda. As
+  que seguem: lê as entradas, decide pelo crate, traz por `GET /api/config-sync/bundle`, manda por `deposit`, grava a base.
   Todo item pedido leva a lista dele em `keys` (item sem lista vai inteiro), em lotes que caibam na URL. Itens automáticos só por
   `send_secret`. `worktrees` e `placement` vindos de versão mais antiga que a da principal são recusados: ela apagaria campo que não
-  conhece. Uma rodada por vez; `receive: false` não roda.
-- [ ] **Step 5: Quando só a principal alcança a outra** — a principal que não recebe visita de uma máquina há duas voltas abre ela mesma:
-  `POST /api/main-machine/turn` leva as entradas dela, a outra responde o que quer e o que manda, e a principal entrega. A decisão usa a
-  mesma função do Step 4; muda só quem abre a conexão. Com `receive: false` a outra responde que não participa.
-- [ ] **Step 6: Identificador** — `PUT /api/peers/identificador` na principal regrava a escolha com o nome novo e carimbo novo, e repassa.
+  conhece. Uma rodada por vez; a separada não roda.
+- [ ] **Step 5: Identificador** — `PUT /api/peers/identificador` na principal ou numa separada regrava a escolha com o nome novo e carimbo novo, e repassa.
   Escolha que aponta para um identificador que nenhuma máquina usa vale como sem escolha. Teste com a troca.
-- [ ] **Step 7: Falhas** — principal fora do ar é estado normal (espera). Token recusado, versão antiga (404 sem código) e item com erro
+- [ ] **Step 6: Falhas** — principal fora do ar é estado normal (espera); a que nunca foi alcançada daqui é "não alcança a principal". Token recusado, versão antiga (404 sem código) e item com erro
   têm código próprio no estado e um aviso no log por causa, sem repetir a cada volta.
-- [ ] **Step 8: Testes de integração** — dois e três servidores: mudar na principal chega; mudar na outra chega em todas; as duas
+- [ ] **Step 7: Testes de integração** — dois e três servidores: mudar na principal chega; mudar na outra chega em todas; as duas
   mudam e a principal vence com backup; principal fora e volta; principal reinstalada com o mesmo id não apaga nada;
-  arquivo ilegível não apaga nada; edição no meio da aplicação não se perde; só a principal alcança a outra; troca de principal; `receive` desligado.
-- [ ] **Step 9: Commit** — `feat(main-machine): keep settings, keys and rules equal through the main machine`.
+  arquivo ilegível não apaga nada; edição no meio da aplicação não se perde; máquina desligada na
+  troca de principal acha a nova; backup velho restaurado na principal não reverte as outras; a separada não recebe nem manda.
+- [ ] **Step 8: Commit** — `feat(main-machine): keep settings, keys and rules equal through the main machine`.
 
 ### Task 4: Diferenças: mostrar, sincronizar e deixar assim
 
@@ -264,12 +274,12 @@ Status: ready-for-agent
 
 - [ ] **Step 1: Quando perguntar** — `mainMachineGate(servers, reads)`: duas ou mais máquinas próprias (sem convite, sem demonstração,
   sem desativada), nenhuma com escolha e pelo menos uma escolhível. Diz por máquina: escolhível, desligada, token recusado ou desatualizada.
-- [ ] **Step 2: Gravar** — `chooseMain` grava em toda máquina própria que responde e, onde falta, liga cada uma à principal com
+- [ ] **Step 2: Gravar** — `chooseMain(main, apart)` grava em toda máquina própria que responde e, onde falta, liga cada uma à principal com
   `POST /api/peers`. Hoje essa chamada só existe em `mobile/src/features/machines/api.ts` (`registerPeer`, `registerBoth`) e em
   `desktop-native/src/app/machines/add.rs`: a do Expo desce para o core. Ligação que já existe não é regravada, porque trocar o
   endereço derruba a rota do Connect. `peerSecret` e `ownerAddress` descem junto. Máquina que entrou pelo Connect só tem credencial de aparelho, que
   nunca vira credencial de outra máquina: ela aparece como "Falta ligar", com o botão que abre o fluxo atual de Máquinas.
-- [ ] **Step 3: Quem chegou depois** — máquina própria que responde sem a escolha, ou sem ligação com a principal, recebe as duas do app
+- [ ] **Step 3: Quem chegou depois** — máquina própria que responde sem a escolha, com uma mais velha, ou sem ligação com a principal, recebe as duas do app
   sozinha, sem perguntar de novo: a que estava desligada na hora e a adicionada depois. Chamado ao abrir o app e ao adicionar máquina.
 - [ ] **Step 4: Juntar** — etapas das três linhas e estado por máquina para a animação; diferenças de todas as máquinas numa lista só, pela entrada.
 - [ ] **Step 5: Repetir no nativo** com os mesmos casos, em `packages/core/src/mainMachine.fixtures.json` lido pelos dois.
@@ -287,8 +297,9 @@ Status: ready-for-agent
   `desktop-native/src/tour/{anchors.rs,steps.rs}`, `desktop-native/tools/galeria.sh`
 
 - [ ] **Step 1: Ordem da abertura** — a pergunta vem antes do relatório automático e da telemetria, que esperam ela fechar.
-- [ ] **Step 2: Diálogo** — 600 px, `popup::dialog` sem X, `keyboard(false)`, `overlay_closable(false)`; lista, etapas e botão com os quatro
-  textos do mock. Foco começa na lista; setas e Enter escolhem; leitor de tela anuncia a etapa.
+- [ ] **Step 2: Diálogo** — 600 px, `popup::dialog` sem X, `keyboard(false)`, `overlay_closable(false)`; lista, etapas e botão com os textos
+  do mock. Escolhida a principal, os círculos das outras viram checks marcados e o botão conta quantas ("Ligar 3 máquinas"; nenhuma:
+  "Usar só o Notebook"). Tocar na principal volta à escolha dela. Foco começa na lista; setas e Enter escolhem; leitor de tela anuncia a etapa.
 - [ ] **Step 3: Palco** — `connect_mark` no alto, máquinas, linhas e anéis em `canvas`, ícones que viajam pela curva. Tempos e curvas do mock,
   tirados de `motion.rs`. O ícone só parte quando a etapa começa de verdade e o ✓ só entra com a confirmação; duração mínima de 700 ms por etapa.
   Com movimento reduzido, estados finais sem viagem. GPUI não escala `div`: animar tamanho e posição.
