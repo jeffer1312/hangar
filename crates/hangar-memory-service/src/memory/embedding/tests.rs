@@ -602,6 +602,40 @@ async fn memory_embedding_keeps_plain_ids_local_and_does_not_suspend_query_failu
     assert!(!marker_path(&st, &grant).exists());
 }
 
+#[tokio::test(start_paused = true)]
+async fn memory_embedding_pass_without_a_key_prepares_nothing_until_the_key_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = TestVault::holding("sk-or-TEST-not-a-key");
+    let st = Arc::new(setup_with(dir.path(), vault.clone()));
+    create(&st, "entrega");
+    let (id, _) = switch(&st, true).await;
+    vault.put(None).await;
+    // A nota nova faria a volta preparar outro lote no banco do índice.
+    create(&st, "fila");
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    let index = || {
+        with_project(&st, generation, &id, &grant, |store| Ok(store.status_stamp().1)).unwrap()
+    };
+    let before = index();
+    let pass = |seconds| tokio::time::sleep(Duration::from_secs(seconds));
+    let worker = spawn(st.clone());
+    pass(100).await;
+    assert_eq!(index(), before, "a volta sem chave preparou um lote");
+
+    // O cofre que não responde a tempo é tentado de novo na volta seguinte.
+    vault.put(Some("sk-or-TEST-replacement")).await;
+    let busy = key(&st).await.unwrap();
+    pass(100).await;
+    assert_eq!(index(), before);
+    drop(busy);
+    pass(31).await;
+    worker.abort();
+    let status = preview(&super::super::router(st.clone())).await;
+    assert_eq!(status["semantic"]["state"], "ready");
+    assert_eq!(status["semantic"]["indexed"], 2);
+}
+
 #[tokio::test]
 async fn memory_first_prompt_only_uses_vectors_with_the_specific_permission() {
     use std::sync::atomic::{AtomicUsize, Ordering};
