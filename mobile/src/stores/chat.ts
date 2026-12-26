@@ -1534,7 +1534,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     async send(text: string, draftRevision?: number, mode?: QueueSendMode) {
       const trimmed = mode === 'steer' ? text : text.trim();
       if (!trimmed.trim()) return;
-      if (!hasAiConsent()) await requireAiConsent();
+      if (!hasAiConsent(useServers.getState().servers.find((s) => s.id === serverId)?.baseUrl)) await requireAiConsent();
       // Destino desta conversa, nunca o servidor ativo: trocar de servidor no meio não desvia o envio.
       const target = useServers.getState().servers.find((s) => s.id === serverId);
       if (!target) throw new Error(m.chat_servidor_removido());

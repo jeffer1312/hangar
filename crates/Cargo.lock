@@ -1694,6 +1694,7 @@ dependencies = [
  "hangar-api",
  "hangar-connect-client",
  "hangar-core",
+ "hangar-vault-keys",
  "hyper",
  "hyper-util",
  "libc",
@@ -1714,6 +1715,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "tracing",
+ "x25519-dalek",
  "yamux",
  "zip",
 ]
@@ -2859,11 +2861,14 @@ dependencies = [
 name = "hangar-scheduled-tasks"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "chrono-tz",
+ "form_urlencoded",
  "hangar-core",
  "hangar-session-open-fields",
  "hangar-session-open-policy",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

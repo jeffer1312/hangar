@@ -12,6 +12,8 @@ hangar-core.workspace = true
 hangar-api.workspace = true
 # Login da conta e registro da máquina no serviço, o mesmo cliente do app nativo.
 hangar-connect-client.workspace = true
+# Semente dos avisos de webhook no chaveiro (`inbox.rs`).
+hangar-vault-keys.workspace = true
 # Túnel próprio (`tunnel/crypto.rs`): cifra do canal de controle e `privilege_key` do frp.
 aes.workspace = true
 cfb-mode.workspace = true
@@ -41,6 +43,7 @@ sysinfo = { version = "=0.39.6", default-features = false, features = ["system"]
 tar = { version = "=0.4.46", default-features = false }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
 tracing = { workspace = true }
+x25519-dalek.workspace = true
 # Pacote do Caddy no Windows (`binaries.rs`); versão e features do isideload.
 zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
 

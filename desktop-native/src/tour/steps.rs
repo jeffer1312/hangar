@@ -179,6 +179,7 @@ pub const TIPS: [Tip; 85] = [
     sighted(step("scheduled", anchors::SCHEDULED_TASKS, "tour_tip_scheduled_title", "tour_tip_scheduled_body")),
     sighted(step("scheduled-badge", anchors::SCHEDULED_BADGE, "tour_tip_scheduled_badge_title", "tour_tip_scheduled_badge_body")),
     sighted(step("scheduled-machines", anchors::SCHEDULED_MACHINES, "tour_tip_scheduled_machines_title", "tour_tip_scheduled_machines_body")),
+    sighted(step("scheduled-webhook", anchors::SCHEDULED_NEW, "tour_tip_scheduled_webhook_title", "tour_tip_scheduled_webhook_body")),
     sighted(step("reviews", anchors::TOPBAR_REVIEWS, "tour_tip_reviews_title", "tour_tip_reviews_body")),
     sighted(step("company-invites", anchors::TOPBAR_COMPANY_INVITES, "tour_tip_company_invites_title", "tour_tip_company_invites_body")),
     sighted(step("pair-access", anchors::PAIR_ACCESS, "tour_tip_pair_access_title", "tour_tip_pair_access_body")),

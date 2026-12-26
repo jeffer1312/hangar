@@ -50,7 +50,8 @@ export interface ModelMentionGroup { name: string; rows: ModelMention[] }
 
 /** Letras digitadas antes de a lista de modelos abrir: só `@` continua sendo das sessões e dos arquivos. */
 export const MODEL_QUERY_MIN = 2;
-const MODEL_GROUPS_MAX = 6;
+/** A lista rola; o teto só evita desenhar o catálogo inteiro de um provedor com centenas de modelos. */
+const MODEL_GROUPS_MAX = 40;
 
 // Os objetos são os mesmos entre as teclas: cada modelo é normalizado uma vez.
 const normalized = new WeakMap<AgentModel, { key: string; hay: string }>();
@@ -58,7 +59,7 @@ const normalized = new WeakMap<AgentModel, { key: string; hay: string }>();
 function foldedModel(model: AgentModel, provider: string): { key: string; hay: string } {
   let known = normalized.get(model);
   if (!known) {
-    known = { key: fold(model.name), hay: fold(`${model.name} ${model.id} ${provider} ${providerName(provider as SessionInfo['provider'])}`) };
+    known = { key: fold(model.name), hay: fold(`${model.name} ${model.id} ${provider} ${providerName(provider as SessionInfo['provider'])} ${model.offer?.provider_name ?? ''}`) };
     normalized.set(model, known);
   }
   return known;
