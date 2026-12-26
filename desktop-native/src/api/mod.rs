@@ -8,6 +8,9 @@ pub mod diary;
 pub mod orgs;
 pub mod webhooks;
 mod local;
+// As telas da máquina principal ainda não chamam daqui.
+#[allow(dead_code)]
+pub(crate) mod main_machine;
 mod recent;
 pub use recent::RecentFailure;
 pub mod route;
