@@ -2908,6 +2908,33 @@ describe('ditado entregue à conversa de origem', () => {
     act(() => root.unmount());
   });
 
+  it('versão que chega depois de abrir a edição de uma mensagem igual da fila não entra no texto dela', async () => {
+    vi.useFakeTimers();
+    try {
+      let answer!: (r: { text: string; aviso: null; estilo_aplicado: string }) => void;
+      realFirstInput.transcribe.mockClear().mockResolvedValueOnce({
+        path: '/up/sess/ditado-1.m4a', text: 'texto prosa', raw: 'texto cru', aviso: null, estilo_aplicado: 'prosa',
+      });
+      realFirstInput.relimpar.mockClear().mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      const queuePanel: QueuePanel = { actions: true, entries: [{ id: 'q1', text: 'texto prosa', ts: null }] };
+      const chat = chatStore('s1', 'sess');
+      chat.use.setState({ queuePanel });
+      const { container, root } = await render(createElement(Composer, { ...props, queuePanel }));
+      await act(async () => vi.advanceTimersByTimeAsync(QUEUE_PANEL_APPEAR_MS));
+      await act(async () => mic(container).click());
+      await act(async () => voiceInput.onFim!(new File(['a'], 'ditado.m4a', { type: 'audio/m4a' }), 'botao', 'file:///cache/ditado.m4a'));
+      await act(async () => menuIn(container, 'composer_ditado_versao')!.pick('briefing'));
+      await act(async () => menuIn(container, 'queue_panel_actions')!.pick('edit'));
+      expect(chat.use.getState().queueEdit).not.toBeNull();
+      await act(async () => answer({ text: 'versão do rascunho', aviso: null, estilo_aplicado: 'briefing' }));
+      expect(container.querySelector('textarea')!.value).toBe('texto prosa');
+      act(() => root.unmount());
+      chat.use.setState({ queuePanel: null });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('trocar de versão durante a contagem do envio automático cancela o envio', async () => {
     vi.useFakeTimers();
     try {

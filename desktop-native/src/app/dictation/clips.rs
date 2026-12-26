@@ -108,9 +108,9 @@ impl ClipDraft {
         splice
     }
 
-    /// O texto do trecho ainda é o que veio do ditado.
+    /// O texto do trecho ainda é o que veio do ditado. Outro ditado dentro dele pode ter repetido as mesmas palavras.
     fn untouched(&self, clip: &Clip) -> bool {
-        self.field.segment(clip.id).is_some_and(|segment| self.field.text[segment.range.clone()] == *clip.text())
+        self.field.segment(clip.id).is_some_and(|segment| segment.typed.is_empty() && self.field.text[segment.range.clone()] == *clip.text())
     }
 
     /// O áudio de quem o menu mostra e troca a versão: o último ouvido, senão o mais novo.
@@ -634,6 +634,18 @@ mod tests {
         assert_eq!(draft.versioned().map(|clip| clip.id), Some(second), "sem nenhum ouvido, a versão é do mais novo");
         draft.heard = Some(first);
         assert_eq!(draft.versioned().map(|clip| clip.id), Some(first));
+    }
+
+    #[test]
+    fn version_refuses_a_segment_with_another_dictation_inside() {
+        let (mut state, x) = (Dictation::default(), key("x"));
+        let first = dictate(&mut state, &x, "a b c");
+        state.seq += 1;
+        let inner = state.seq;
+        state.keep_clip(Some(x.clone()), "a b c", 2..3, json!({"text": "b"}));
+        let draft = state.clips.get_mut(&x).unwrap();
+        assert_eq!(draft.swap_version(first, json!({"text": "a"})), Err(tr("dictation_draft_changed")));
+        assert_eq!((draft.field.text.as_str(), draft.field.segment(inner).unwrap().range.clone()), ("a b c", 2..3));
     }
 
     #[test]

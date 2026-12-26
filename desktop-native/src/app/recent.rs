@@ -258,7 +258,8 @@ impl Hangar {
             this.recents.folder = None;
             if let ResumeFolderEvent::Chosen(cwd) = event {
                 this.recents.cwd = Some(cwd.clone());
-                this.send_reopen(window, cx);
+                // Pelo Enviar: um ditado começado com a escolha aberta termina antes.
+                this.submit(false, false, window, cx);
             }
             cx.notify();
         });
@@ -281,6 +282,8 @@ impl Hangar {
             return;
         };
         self.drafts.remove(&back);
+        // Aberta agora, o texto dela está no campo: o rascunho guardado é o de quando se saiu dela.
+        if self.selected_key().as_ref() == Some(&key) { self.keep_draft(cx); }
         self.append_draft(key.clone(), &text);
         if let Some(draft) = self.drafts.get(&key) { self.dictation.adopt_clips(&back, &key, draft); }
         if !current {
