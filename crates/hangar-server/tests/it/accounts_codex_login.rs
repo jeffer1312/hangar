@@ -48,20 +48,10 @@ fn codex_login_routes_are_owned() {
     use axum::http::Method;
     for method in [Method::POST, Method::GET, Method::DELETE] {
         assert!(
-            hangar_server::owned_routes::rust_route(&method, "/api/codex-contas/alpha/login"),
-            "login Codex ainda passa pelo Python: {method}"
+            hangar_server::accounts::http::matches(&method, "/api/codex-contas/alpha/login"),
+            "login Codex fora das rotas de conta: {method}"
         );
     }
-}
-
-#[test]
-fn legacy_device_routes_are_owned() {
-    use axum::http::Method;
-    for method in [Method::POST, Method::GET, Method::DELETE] {
-        assert!(hangar_server::owned_routes::rust_route(&method, "/api/credenciais/codex/login"),
-            "device flow legado ainda passa pelo Python: {method}");
-    }
-    assert!(hangar_server::owned_routes::rust_route(&Method::GET, "/api/credenciais/codex"));
 }
 
 #[tokio::test]
@@ -191,12 +181,11 @@ impl hangar_server::list::procs::ProcessView for NoProcesses {
 }
 
 /// Barreira só do teste: segura a leitura real do Pi e confirma o término do writer nativo.
-async fn native_secondary_writer_retains_ownership(start: bool) {
-    use axum::{Router, routing::post};
+#[tokio::test(flavor = "multi_thread")]
+async fn device_propagation_retains_guard_until_native_secondary_writer_finishes() {
     use hangar_server::accounts::{AccountService, AccountKey, Provider, GuardMode,
         environment::AccountEnvironment,
-        codex_login::CodexInvalidator,
-        codex_device_login::{DeviceLogins, DeviceOAuth}};
+        codex_login::CodexInvalidator};
     use serde_json::{Value, json};
     use std::{path::Path, sync::{Arc, Mutex, mpsc}, time::Duration};
     let root = tempfile::tempdir().unwrap();
@@ -209,19 +198,9 @@ async fn native_secondary_writer_retains_ownership(start: bool) {
     let db = root.path().join(".omp/agent/agent.db");
     rusqlite::Connection::open(&db).unwrap().execute(
         "create table auth_credentials (id integer primary key, provider text, credential_type text, data text, identity_key text)", []).unwrap();
-    if !start {
-        std::fs::write(root.path().join(".hangar/auth/openai-codex.json"),
-            json!({"access":"synthetic","refresh":"synthetic","id_token":"","expires_ms":1,"account_id":"fixture","plano":""}).to_string()).unwrap();
-    }
-    let router = Router::new()
-        .route("/api/accounts/deviceauth/usercode", post(|| async { json!({"device_auth_id":"fixture","user_code":"fixture","interval":1}).to_string() }))
-        .route("/api/accounts/deviceauth/token", post(|| async { json!({"authorization_code":"fixture","code_verifier":"fixture"}).to_string() }))
-        .route("/oauth/token", post(|| async { json!({"access_token":"synthetic","refresh_token":"synthetic","id_token":"","expires_in":1}).to_string() }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    std::fs::write(root.path().join(".hangar/auth/openai-codex.json"),
+        json!({"access":"synthetic","refresh":"synthetic","id_token":"","expires_ms":1,"account_id":"fixture","plano":""}).to_string()).unwrap();
     let mut service = AccountService::new(AccountEnvironment::for_home(root.path()));
-    service.device_logins = DeviceLogins::new(DeviceOAuth::new(&format!("http://{address}")).unwrap());
     service.process_view = Some(Arc::new(NoProcesses));
     service.env.terminal_fixture = Some(Arc::new(|| Ok(String::new())));
     let (entered_tx, entered) = mpsc::channel::<()>();
@@ -239,41 +218,30 @@ async fn native_secondary_writer_retains_ownership(start: bool) {
     let runtime = Arc::new(hangar_server::runtime::gateway::RuntimeRegistry::new("fixture".into()));
     let invalidator = CodexInvalidator::new(Arc::default());
     let operation = |service: AccountService| { let (runtime, invalidator) = (runtime.clone(), invalidator.clone());
-        async move {
-            if start { service.start_device_login(Some(runtime), invalidator).await }
-            else { service.propagate_device(Some(runtime), invalidator, false).await }
-        }};
+        async move { service.propagate_device(Some(runtime), invalidator, false).await }};
     let request = tokio::spawn(operation(service.clone()));
     let arrived = tokio::task::spawn_blocking(move || entered.recv_timeout(Duration::from_secs(20))).await.unwrap();
-    if start { let started = request.await.unwrap(); assert!(started.is_ok(), "{started:?}"); }
-    else if arrived.is_err() {
+    if arrived.is_err() {
         if request.is_finished() { panic!("a propagação terminou sem chegar à barreira: {:?}", request.await); }
         request.abort();
         panic!("a propagação não chegou à barreira em 20 s");
     }
-    else { request.abort(); let _ = request.await; }
+    request.abort();
+    let _ = request.await;
     let held = arrived.is_ok() && service.locks.try_acquire(&key, GuardMode::Exclusive).is_err();
     // Sem a guarda presa, um segundo writer entraria na mesma barreira: a asserção de posse decide.
     let second = if held { Some(operation(service.clone()).await) } else { None };
-    let cancel = start.then(|| tokio::spawn({ let service = service.clone(); async move { service.device_logins.cancel(None).await } }));
     let mut closing = tokio::spawn({ let service = service.clone(); async move { service.device_logins.close().await } });
-    // Pi retido não recebe prazo: cancelamento e shutdown esperam o fim real da escrita.
+    // Pi retido não recebe prazo: o shutdown espera o fim real da escrita.
     let shutdown_held = tokio::time::timeout(Duration::from_secs(2), &mut closing).await.is_err();
-    let cancel_held = cancel.as_ref().is_none_or(|cancel| !cancel.is_finished());
     let still_held = service.locks.try_acquire(&key, GuardMode::Exclusive).is_err();
     let _ = release.send(());
     tokio::time::timeout(Duration::from_secs(15), closing).await.expect("shutdown não terminou após liberar o writer").unwrap();
-    if let Some(cancel) = cancel {
-        assert_eq!(tokio::time::timeout(Duration::from_secs(5), cancel).await.unwrap().unwrap().unwrap(), json!({"etapa":"idle"}));
-    }
-    server.abort();
-    let _ = server.await;
     arrived.expect("o writer nativo não chegou à leitura real do Pi");
     assert!(held, "a perda do pedido liberou a conta antes do writer terminar");
     let code = second.unwrap().unwrap_err().code;
-    assert_eq!(code, if start { "device_login_in_progress" } else { "codex_account_in_use" }, "outro login entrou com o writer vivo");
+    assert_eq!(code, "codex_account_in_use", "outra escrita entrou com o writer vivo");
     assert!(shutdown_held, "shutdown não aguardou o writer efetivo");
-    assert!(cancel_held, "o cancelamento não aguardou o writer efetivo");
     assert!(still_held, "a guarda saiu antes do fim do writer");
     assert!(service.locks.try_acquire(&key, GuardMode::Exclusive).is_ok());
     let written: Value = serde_json::from_slice(&std::fs::read(&pi).unwrap()).unwrap();
@@ -283,31 +251,9 @@ async fn native_secondary_writer_retains_ownership(start: bool) {
     assert_eq!(count, 1, "o writer não terminou o omp ou duplicou a linha");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn device_start_retains_guard_until_native_secondary_writer_finishes() { native_secondary_writer_retains_ownership(true).await; }
-#[tokio::test(flavor = "multi_thread")]
-async fn device_propagation_retains_guard_until_native_secondary_writer_finishes() { native_secondary_writer_retains_ownership(false).await; }
-
-#[tokio::test]
-async fn device_state_reads_destinations_locally_and_keeps_strict_profile_error() {
-    use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
-    use serde_json::json;
-    let root = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(root.path().join(".pi/agent")).unwrap();
-    std::fs::write(root.path().join(".pi/agent/auth.json"), r#"{"openai-codex":{"type":"oauth","refresh":"synthetic"}}"#).unwrap();
-    let home = root.path().to_string_lossy().to_string();
-    let service = AccountService::new(AccountEnvironment::for_home(root.path()));
-    let state = service.device_state().await.unwrap();
-    assert_eq!(state, json!({"cofre":false,"plano":"","expira_em":null,"codex":false,"pi":true,"omp":false}));
-    let strict = AccountService::new(AccountEnvironment::from_map(
-        [("HOME".into(), home.clone()), ("USERPROFILE".into(), home), ("OMP_PROFILE".into(), "../fora".into())].into()));
-    let error = strict.device_state().await.unwrap_err();
-    assert_eq!((error.status, error.code), (503, "device_bridge_unavailable"));
-}
-
 #[test]
 fn codex_sign_out_route_is_owned() {
-    assert!(hangar_server::owned_routes::rust_route(
+    assert!(hangar_server::accounts::http::matches(
         &axum::http::Method::POST,
         "/api/codex-contas/alpha/logout"
     ));

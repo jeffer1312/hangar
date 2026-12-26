@@ -421,3 +421,31 @@ As fontes ficam no histórico do git, em `frontend/`.
   `.gitignore`, senão virava mudança local.
 - **Lista de máquinas da web.** Item ilegível do `cp_servers` virava aviso na página Máquinas, e a lista inteira quebrada ia para
   `cp_servers_unread` antes de a nova ser gravada.
+
+## Tabela das rotas em Rust, à parte do roteador (até 26/12/2026)
+
+(Retirada em 26/12/2026 → [o Python fora do servidor](plataforma.md#crates-novos-e-python-fora-do-servidor).) `owned_routes.rs` repetia em `rust_route` as rotas que cada
+módulo já atendia, com um `matches` por recurso. Servia para decidir o que ia ao Python e para o aviso de rota que
+faltava migrar. Sem o Python, só os testes a liam. Eles passaram a pedir a rota ao roteador de verdade ou a usar o
+`matches` que ainda decide algo (porteiro do convidado, contas).
+
+## Conversão completa do histórico Claude para o Codex (até 26/12/2026)
+
+(Retirada em 26/12/2026 → [troca automática e transferência universal](harnesses.md#troca-automática-e-transferência-universal-entre-os-quatro-harnesses-02122026).)
+`convert_snapshot` levava cada mensagem, ferramenta, anexo e imagem da conversa inteira, item a item, e recusava o que não
+conhecia. A transferência passou a usar a seleção portável (`portable_dossier`), que leva só o texto dentro do orçamento. A
+leitura da cadeia (`reconstruct_chain`) e os lotes (`serialized_batches`) continuam. Os códigos de erro que só a conversão
+dava ficam em `error.rs`, porque registro antigo de transferência pode trazê-los.
+
+## Login do ChatGPT por código no servidor (até 26/12/2026)
+
+(Retirado em 26/12/2026: só o front web antigo chamava.) `GET /api/credenciais/codex` e `GET`/`POST`/`DELETE
+/api/credenciais/codex/login` pediam o código à OpenAI, esperavam a aprovação e gravavam o login no cofre, no Codex, no Pi e no
+omp. O login do Codex é o de `/api/codex-contas/{id}/login`, pelo app-server. A cópia do cofre para os outros agentes
+(`propagate_device`) continua, usada pelo reparo da integração.
+
+## Restos do modo Python na abertura de sessão (até 26/12/2026)
+
+(Retirados em 26/12/2026: não há servidor Python para responder nem chamar.) `hangar-server open` tratava 421 e
+`session_open_needs_rust_server` como servidor fora do ar. `hangar-server provider-info` com `read-only` montava o envelope
+`bwrap` para a orquestração em Python; a abertura monta o mesmo envelope em processo, e `orq-info` continua.

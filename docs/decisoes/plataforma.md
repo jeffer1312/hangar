@@ -1213,7 +1213,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   aposenta andamento (a pendência sem registro de resolvida vira também achado), nota vencida (a que se declara assim ou que outra nota desmente) e registro
   encerrado sem regra reaproveitável; a nota com um terço ou mais de estado velho misturado com regra útil é
   enxugada por `promote`, por `merge` com outra do assunto ou, sem par, por `merge` com `absorb_ids` vazio,
-  que reescreve só a `keep_id`. Fixada, cortada e resumo de sessão viram sugestão, e o `merge` pedido com
+  que reescreve só a `keep_id`. Fixada e resumo de sessão viram sugestão, e o `merge` pedido com
   absorvidas que não podem sair continua sem efeito, em vez de virar enxugada calada. Quando uma nota acabou de receber outra na
   mesma resposta, cai a ação seguinte que a reescreve ou a tira do acervo, porque o que ela recebeu se perderia;
   cai também a `merge` numa nota que já saiu e o segundo enxugamento da mesma nota. Nota com

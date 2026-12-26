@@ -1115,7 +1115,7 @@ async fn anonymous_worktree_requests_reach_auth_and_record_failures() {
         if n%2==1 {req=req.bearer_auth("token-errado");}
         assert_eq!(req.send().await.unwrap().status(),401);
     }
-    assert!(!state.auth.is_owner(ip,Some(OWNER.as_bytes())),"as recusas entram no bloqueio de autenticação");
+    assert!(!state.auth.owner(ip,Some(OWNER.as_bytes())).await.unwrap(),"as recusas entram no bloqueio de autenticação");
 }
 
 #[tokio::test]

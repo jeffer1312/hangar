@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
@@ -13,7 +13,6 @@ use crate::routes::AppState;
 use crate::session_open::server::reply;
 use crate::session_open::{OpenError, SessionOpenRequest};
 
-pub const PATH: &str = "/api/sessions/prewarm";
 const BODY_LIMIT: usize = 1024 * 1024;
 
 pub async fn put(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -33,16 +32,6 @@ pub async fn delete(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     let mut response = discard(&st, &id, req.uri()).await;
     crate::routes::cors(req.headers(), response.headers_mut());
     response
-}
-
-/// As duas rotas, no caminho que o Python repassa (segmentos escapados pela ponte).
-pub(crate) fn matches(method: &Method, path: &str) -> bool {
-    (method == Method::PUT && path == PATH) || (method == Method::DELETE && reserve_id(path).is_some())
-}
-
-fn reserve_id(path: &str) -> Option<String> {
-    let id = path.strip_prefix(PATH)?.strip_prefix('/').filter(|id| !id.is_empty() && !id.contains('/'))?;
-    percent_encoding::percent_decode_str(id).decode_utf8().ok().map(|id| id.into_owned())
 }
 
 async fn reserve(st: &Arc<AppState>, req: Request) -> Response {

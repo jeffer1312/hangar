@@ -17,8 +17,6 @@ pub struct SearchHit {
     pub snippet: String,
     pub origin: Origin,
     pub evidence_status: EvidenceStatus,
-    pub relations: Vec<Relation>,
-    pub incoming_relations: Vec<Relation>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -35,17 +33,10 @@ pub enum EvidenceStatus {
     Unverified,
 }
 
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-pub struct Relation {
-    pub id: String,
-    pub kind: String,
-}
-
 impl SearchHit {
-    pub(super) fn new(mut note: Note, snippet: String, incoming: Vec<Relation>) -> Self {
-        let relations = note.relations();
-        note.links = ids(&relations);
-        note.backlinks = ids(&incoming);
+    pub(super) fn new(mut note: Note, snippet: String, incoming: Vec<String>) -> Self {
+        note.links = note.relations();
+        note.backlinks = incoming;
         Self {
             snippet: scrub(&snippet[..snippet.floor_char_boundary(1024)]).into_owned(),
             origin: note.origin(),
@@ -54,8 +45,6 @@ impl SearchHit {
             } else {
                 EvidenceStatus::NotProvided
             },
-            relations,
-            incoming_relations: incoming,
             note,
         }
     }
@@ -85,7 +74,7 @@ impl Note {
 
     /// Extrai ligações entre conceitos no formato padrão de links Markdown do OKF (§6.1),
     /// resolvendo caminhos relativos (`../decisions/foo.md`, `./bar.md`) e absolutos (`/foo.md`).
-    pub(super) fn relations(&self) -> Vec<Relation> {
+    pub(super) fn relations(&self) -> Vec<String> {
         static LINK: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r#"\[[^\]\n]*\]\(([^()\s\n]+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)"#)
                 .expect("expressão de link OKF")
@@ -100,10 +89,7 @@ impl Note {
                 continue;
             };
             if resolved != self.id && (valid_id(&resolved) || crate::layer::valid_qualified(&resolved)) {
-                relations.insert(Relation {
-                    id: resolved,
-                    kind: "link".into(),
-                });
+                relations.insert(resolved);
             }
         }
         relations.into_iter().collect()
@@ -141,14 +127,4 @@ fn resolve_target(source_id: &str, target: &str) -> Option<String> {
         Some(layer) => crate::layer::qualify(layer, &local),
         None => local,
     })
-}
-
-// Ambas as direções vêm ordenadas por ID e tipo.
-pub(super) fn ids(relations: &[Relation]) -> Vec<String> {
-    let mut ids: Vec<_> = relations
-        .iter()
-        .map(|relation| relation.id.clone())
-        .collect();
-    ids.dedup();
-    ids
 }

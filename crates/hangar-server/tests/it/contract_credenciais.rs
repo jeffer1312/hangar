@@ -166,15 +166,14 @@ async fn credentials_answer_each_case() {
 }
 
 #[test]
-fn credentials_list_and_cookie_are_rust_owned() {
+fn only_the_credentials_list_is_an_account_route() {
     use axum::http::Method;
-    use hangar_server::owned_routes::rust_route;
-    assert!(rust_route(&Method::GET, "/api/credenciais"));
-    assert!(rust_route(&Method::PUT, "/api/credenciais/cookie"));
+    use hangar_server::accounts::http::matches;
+    assert!(matches(&Method::GET, "/api/credenciais"));
     for (method, path) in [(Method::PUT, "/api/credenciais/apelido"),
         (Method::POST, "/api/credenciais/sincronizar"), (Method::DELETE, "/api/credenciais/kimi/x"),
         (Method::POST, "/api/credenciais")] {
-        assert!(!rust_route(&method, path), "{method} {path} deveria seguir ao Python");
+        assert!(!matches(&method, path), "{method} {path} é de outra rota");
     }
 }
 

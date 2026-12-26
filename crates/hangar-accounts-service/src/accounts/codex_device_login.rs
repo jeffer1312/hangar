@@ -11,174 +11,30 @@ use serde_json::{Value, json};
 use std::{
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
 };
-use tokio::sync::{Mutex as AsyncMutex, watch};
-
-const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-const AUTH: &str = "https://auth.openai.com";
-
-#[derive(Clone)]
-pub struct DeviceOAuth {
-    client: reqwest::Client,
-    base: String,
-}
-impl DeviceOAuth {
-    pub fn new(base: &str) -> Result<Self, AccountError> {
-        let url = reqwest::Url::parse(base).map_err(|_| AccountError::io())?;
-        // HTTP só é aceito em loopback, para um transporte local controlado.
-        let loopback = url.scheme() == "http"
-            && url
-                .host_str()
-                .and_then(|host| host.parse::<std::net::IpAddr>().ok())
-                .is_some_and(|ip| ip.is_loopback());
-        if !(url.scheme() == "https" || loopback) {
-            return Err(AccountError::io());
-        }
-        // O servidor OAuth de verdade passa pelo proxy do ambiente; o de loopback, nunca.
-        let mut builder = hangar_core::net::http_client();
-        if loopback {
-            builder = builder.no_proxy();
-        }
-        Ok(Self {
-            client: builder
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(20))
-                .user_agent("hangar/1.0")
-                .build()
-                .map_err(|_| AccountError::io())?,
-            base: base.trim_end_matches('/').into(),
-        })
-    }
-    async fn post(
-        &self,
-        path: &str,
-        body: Value,
-        form: bool,
-    ) -> Result<(u16, Value), &'static str> {
-        let mut request = self.client.post(format!("{}{path}", self.base));
-        request = if form {
-            request
-                .header("content-type", "application/x-www-form-urlencoded")
-                .body(
-                    form_urlencoded::Serializer::new(String::new())
-                        .extend_pairs(
-                            body.as_object()
-                                .ok_or("device_response_invalid")?
-                                .iter()
-                                .map(|(k, v)| (k.as_str(), v.as_str().unwrap_or(""))),
-                        )
-                        .finish(),
-                )
-        } else {
-            request
-                .header("content-type", "application/json")
-                .body(body.to_string())
-        };
-        let response = request
-            .send()
-            .await
-            .map_err(|_| "device_network_unavailable")?;
-        let status = response.status().as_u16();
-        let mut bytes = Vec::new();
-        let mut response = response;
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| "device_network_unavailable")?
-        {
-            if bytes.len() + chunk.len() > 65536 {
-                return Err("device_response_invalid");
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        // Corpo vazio ou não-JSON vale `{}`, como no Python: o status decide (403/404 é pendente).
-        Ok((
-            status,
-            serde_json::from_slice(&bytes).unwrap_or_else(|_| serde_json::json!({})),
-        ))
-    }
-}
+use tokio::sync::watch;
 
 #[derive(Default)]
 struct Attempts {
     closing: bool,
-    current: Option<Arc<Attempt>>,
     active: Vec<watch::Sender<bool>>,
 }
-struct Attempt {
-    id: String,
-    status: watch::Sender<Value>,
-    cancel: watch::Sender<bool>,
-    done: watch::Sender<bool>,
-}
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct DeviceLogins {
     state: Arc<Mutex<Attempts>>,
-    gate: Arc<AsyncMutex<()>>,
-    oauth: DeviceOAuth,
-}
-impl Default for DeviceLogins {
-    fn default() -> Self {
-        Self::new(DeviceOAuth::new(AUTH).expect("endereço OAuth estático válido"))
-    }
 }
 impl DeviceLogins {
-    pub fn new(oauth: DeviceOAuth) -> Self {
-        Self {
-            state: Default::default(),
-            gate: Default::default(),
-            oauth,
-        }
-    }
-    pub fn status(&self) -> Value {
-        self.state
-            .lock()
-            .unwrap()
-            .current
-            .as_ref()
-            .map(|a| a.status.borrow().clone())
-            .unwrap_or_else(|| json!({"etapa":"idle"}))
-    }
-    pub async fn cancel(&self, id: Option<&str>) -> Result<Value, AccountError> {
-        let _serial = self.gate.lock().await;
-        let attempt = self.state.lock().unwrap().current.clone();
-        if let Some(attempt) = attempt {
-            if id.is_some_and(|id| id != attempt.id) {
-                return Err(AccountError::codex(
-                    409,
-                    "codex_login_attempt_mismatch",
-                    None,
-                ));
-            }
-            attempt.cancel.send_replace(true);
-            wait_done(&attempt).await;
-            self.state.lock().unwrap().current = None;
-        }
-        Ok(json!({"etapa":"idle"}))
-    }
     pub async fn close(&self) {
-        let (current, active) = {
+        let active = {
             let mut state = self.state.lock().unwrap();
             state.closing = true;
-            (state.current.clone(), state.active.clone())
+            state.active.clone()
         };
-        if let Some(attempt) = current {
-            attempt.cancel.send_replace(true);
-            wait_done(&attempt).await;
-        }
         for done in active {
             let _ = done.subscribe().wait_for(|done| *done).await;
         }
     }
 }
-async fn wait_done(attempt: &Attempt) {
-    let _ = attempt.done.subscribe().wait_for(|done| *done).await;
-}
-async fn cancelled(cancel: &mut watch::Receiver<bool>) {
-    let _ = cancel.wait_for(|cancelled| *cancelled).await;
-}
-
 fn vault_path(service: &AccountService) -> std::path::PathBuf {
     service.env.home.join(".hangar/auth/openai-codex.json")
 }
@@ -312,195 +168,6 @@ impl AccountService {
         })?;
         Ok((account, key, guard))
     }
-    pub async fn start_device_login(
-        &self,
-        runtime: Option<Arc<dyn AccountRuntime>>,
-        invalidator: CodexInvalidator,
-    ) -> Result<Value, AccountError> {
-        let service = self.clone();
-        // O trabalho registrado sobrevive à perda da resposta HTTP de início.
-        tokio::spawn(async move { service.start_device_owned(runtime, invalidator).await })
-            .await
-            .map_err(|_| AccountError::io())?
-    }
-    async fn start_device_owned(
-        &self,
-        runtime: Option<Arc<dyn AccountRuntime>>,
-        invalidator: CodexInvalidator,
-    ) -> Result<Value, AccountError> {
-        let _serial = self.device_logins.gate.lock().await;
-        if self
-            .device_logins
-            .state
-            .lock()
-            .unwrap()
-            .current
-            .as_ref()
-            .is_some_and(|a| !*a.done.borrow())
-        {
-            return Err(AccountError::codex(409, "device_login_in_progress", None));
-        }
-        let (account, key, guard) = self.device_guard(runtime.as_ref()).await?;
-        let id = super::claude_login::nonce().map_err(|_| AccountError::io())?;
-        let (status, _) =
-            watch::channel(json!({"etapa":"iniciando","attempt_id":id,"user_code":"",
-            "url":format!("{AUTH}/codex/device"),"erro":"","resultado":null}));
-        let (cancel, _) = watch::channel(false);
-        let (done, _) = watch::channel(false);
-        let attempt = Arc::new(Attempt {
-            id,
-            status,
-            cancel,
-            done,
-        });
-        {
-            let mut state = self.device_logins.state.lock().unwrap();
-            if state.closing {
-                return Err(AccountError::io());
-            }
-            state.current = Some(attempt.clone());
-        }
-        let service = self.clone();
-        let worker = attempt.clone();
-        tokio::spawn(async move {
-            let mut cancel = worker.cancel.subscribe();
-            let authenticated = tokio::select! {
-                biased;
-                ()=cancelled(&mut cancel)=>Err("device_login_cancelled"),
-                result=tokio::time::timeout(Duration::from_secs(900),service.run_device(&worker))=>
-                    result.unwrap_or(Err("device_login_timeout")),
-            };
-            // Depois de publicar o cofre, a guarda segue com os destinos até o fim do I/O.
-            let mut guard = Some(guard);
-            let result = match authenticated {
-                Ok(tokens) if !*cancel.borrow() => {
-                    match atomic_json(&vault_path(&service), &tokens) {
-                        Ok(()) => Ok(service
-                            .propagate_device_guarded(
-                                &account,
-                                &key,
-                                &invalidator,
-                                &tokens,
-                                guard.take().expect("guarda presente"),
-                            )
-                            .await),
-                        Err(code) => Err(code),
-                    }
-                }
-                Ok(_) => Err("device_login_cancelled"),
-                Err(code) => Err(code),
-            };
-            drop(guard);
-            let mut status = worker.status.borrow().clone();
-            match result {
-                Ok(result) => {
-                    status["etapa"] = json!("concluido");
-                    status["resultado"] = result;
-                }
-                Err(code) => {
-                    status["etapa"] = json!(if code == "device_login_cancelled" {
-                        "cancelado"
-                    } else {
-                        "falhou"
-                    });
-                    status["erro"] = json!(code);
-                }
-            }
-            worker.status.send_replace(status);
-            worker.done.send_replace(true);
-        });
-        let value = attempt
-            .status
-            .subscribe()
-            .wait_for(|status| status["etapa"] != "iniciando")
-            .await
-            .map_err(|_| AccountError::io())?
-            .clone();
-        Ok(value)
-    }
-    async fn run_device(&self, attempt: &Attempt) -> Result<Value, &'static str> {
-        let oauth = &self.device_logins.oauth;
-        let (status, reply) = oauth
-            .post(
-                "/api/accounts/deviceauth/usercode",
-                json!({"client_id":CLIENT_ID}),
-                false,
-            )
-            .await?;
-        let device = reply["device_auth_id"]
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .ok_or("device_code_failed")?;
-        let code = reply["user_code"]
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .ok_or("device_code_failed")?;
-        if status != 200 {
-            return Err("device_code_failed");
-        }
-        let mut interval = reply["interval"]
-            .as_f64()
-            .or_else(|| {
-                reply["interval"]
-                    .as_str()
-                    .and_then(|v| v.trim().parse().ok())
-            })
-            .filter(|v| v.is_finite())
-            .unwrap_or(5.0)
-            .clamp(1.0, 900.0);
-        let mut snapshot = attempt.status.borrow().clone();
-        snapshot["etapa"] = json!("aguardando");
-        snapshot["user_code"] = json!(code);
-        attempt.status.send_replace(snapshot);
-        loop {
-            tokio::time::sleep(Duration::from_secs_f64(interval)).await;
-            let result = oauth
-                .post(
-                    "/api/accounts/deviceauth/token",
-                    json!({"device_auth_id":device,"user_code":code}),
-                    false,
-                )
-                .await;
-            let (status, reply) = match result {
-                Ok(reply) => reply,
-                Err("device_network_unavailable") => continue,
-                Err(code) => return Err(code),
-            };
-            if status == 200 {
-                let code = reply["authorization_code"]
-                    .as_str()
-                    .ok_or("device_response_invalid")?;
-                let verifier = reply["code_verifier"]
-                    .as_str()
-                    .ok_or("device_response_invalid")?;
-                let (status, response) = oauth
-                    .post(
-                        "/oauth/token",
-                        json!({"grant_type":"authorization_code",
-                    "client_id":CLIENT_ID,"code":code,"code_verifier":verifier,
-                    "redirect_uri":format!("{AUTH}/deviceauth/callback")}),
-                        true,
-                    )
-                    .await?;
-                if status != 200 {
-                    return Err("device_token_exchange_failed");
-                }
-                return tokens(&response);
-            }
-            let error = reply["error"]
-                .as_str()
-                .or_else(|| reply["error"]["code"].as_str())
-                .unwrap_or("");
-            if status == 403 || status == 404 || error == "deviceauth_authorization_pending" {
-                continue;
-            }
-            if error == "slow_down" {
-                interval = (interval + 5.0).min(900.0);
-                continue;
-            }
-            return Err("device_authorization_failed");
-        }
-    }
     async fn propagate_device_guarded(
         &self,
         account: &Account,
@@ -599,57 +266,11 @@ impl AccountService {
             }
         })
     }
-    pub async fn device_state(&self) -> Result<Value, AccountError> {
-        let (done, _) = watch::channel(false);
-        {
-            let mut state = self.device_logins.state.lock().unwrap();
-            if state.closing {
-                return Err(AccountError::io());
-            }
-            state.active.retain(|done| !*done.borrow());
-            state.active.push(done.clone());
-        }
-        let service = self.clone();
-        // A leitura não toma a conta; o shutdown só espera arquivo e conexão fechados.
-        tokio::spawn(async move {
-            let env = service.env.clone();
-            let secondary =
-                tokio::task::spawn_blocking(move || super::secondary_auth::inspect(&env)).await;
-            done.send_replace(true);
-            let Ok(Ok(secondary)) = secondary else {
-                return Err(AccountError::codex(503, "device_bridge_unavailable", None));
-            };
-            let saved = read_json(&vault_path(&service)).filter(valid_tokens);
-            // A leitura de estado não dispara propagação nem importa credenciais.
-            Ok(
-                json!({"cofre":saved.is_some(),"plano":saved.as_ref().map(|v|v["plano"].clone()).unwrap_or(json!("")),
-                "expira_em":saved.as_ref().map(|v|v["expires_ms"].clone()).unwrap_or(Value::Null),
-                "codex":has_auth(&service.env.codex_default),"pi":secondary["pi"].as_bool().unwrap_or(false),
-                "omp":secondary["omp"].as_bool().unwrap_or(false)}),
-            )
-        })
-        .await
-        .map_err(|_| AccountError::io())?
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn pending_reply_without_json_body_keeps_its_status() {
-        let app = axum::Router::new().fallback(|| async { axum::http::StatusCode::FORBIDDEN });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
-        let oauth = DeviceOAuth::new(&format!("http://{address}")).unwrap();
-        let reply = oauth
-            .post("/api/accounts/deviceauth/token", serde_json::json!({}), false)
-            .await;
-        assert_eq!(reply, Ok((403, serde_json::json!({}))));
-        server.abort();
-    }
 
     #[cfg(unix)]
     #[test]

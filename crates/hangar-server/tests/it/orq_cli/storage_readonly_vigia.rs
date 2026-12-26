@@ -1,9 +1,9 @@
 //! Provas CLI de armazenamento (`podar`, `prune-archive`, `proof` com SIGHUP),
-//! proteção read-only (`provider-info read-only` + `bwrap`) e `vigia.sh`.
+//! proteção read-only (o envelope `bwrap` da abertura) e `vigia.sh`.
 
 use super::harness::*;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -110,38 +110,18 @@ fn storage_cli_podar_prune_archive_and_proof_sighup() {
 }
 
 fn prepare_readonly(cwd: &Path, home: Option<&Path>, env: Option<&EnvMap>) -> Result<Vec<String>, String> {
-    let mut map = serde_json::Map::new();
-    map.insert("op".into(), json!("read-only"));
-    map.insert("cwd".into(), json!(cwd));
-    let home_s = home
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| std::env::var("HOME").unwrap_or_default());
-    map.insert("home".into(), json!(home_s));
-    let env_obj: serde_json::Map<String, Value> = match env {
-        Some(e) => e.iter().map(|(k, v)| (k.clone(), json!(v))).collect(),
-        None => std::env::vars().map(|(k, v)| (k, json!(v))).collect(),
+    use hangar_terminal_launch::{MuxOutput, run_program};
+    let home = home.map_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()), Path::to_path_buf);
+    let env: EnvMap = env.cloned().unwrap_or_else(|| std::env::vars().filter(|(key, _)| !key.starts_with("GIT_")).collect());
+    let run = |argv: Vec<String>, timeout| -> futures_util::future::BoxFuture<'_, MuxOutput> {
+        Box::pin(run_program(&env, argv, timeout))
     };
-    map.insert("env".into(), Value::Object(env_obj));
-
-    let mut proc = Command::new(server_bin())
-        .arg("provider-info")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    proc.stdin.as_mut().unwrap().write_all(Value::Object(map).to_string().as_bytes()).unwrap();
-    let out = proc.wait_with_output().unwrap();
-    let resp: Value = serde_json::from_slice(&out.stdout).expect("provider-info JSON inválido");
-    if !resp["ok"].as_bool().unwrap_or(false) {
-        return Err(resp["error"].as_str().unwrap_or("erro").to_owned());
-    }
-    Ok(resp["result"]
-        .as_array()
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
         .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_owned())
-        .collect())
+        .block_on(hangar_server::session_open::open::read_only_envelope(&env, &home, &cwd.display().to_string(), None, &run))
+        .map_err(|error| error.msg)
 }
 
 fn fake_bwrap_programs(root: &Path) -> (EnvMap, PathBuf) {

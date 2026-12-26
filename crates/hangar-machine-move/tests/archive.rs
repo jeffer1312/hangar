@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use hangar_machine_move::archive::{pack, sha256_file, unpack};
+use hangar_machine_move::archive::{pack, unpack};
 
 fn raw_entry(builder: &mut tar::Builder<fs::File>, name: &[u8], kind: tar::EntryType, link: Option<&[u8]>, data: &[u8]) {
     let mut header = tar::Header::new_old();
@@ -34,7 +34,6 @@ fn pack_and_unpack_keep_the_bytes_and_hash_the_whole_file() {
     let raw = fs::read(&archive).unwrap();
     assert_eq!(packed.bytes, raw.len() as u64);
     assert_eq!(packed.sha256, hangar_core::ids::sha256_hex(&raw));
-    assert_eq!(sha256_file(&archive).unwrap(), packed.sha256);
 
     let dest = root.path().join("out/dest");
     let files = unpack(&archive, &dest).unwrap();

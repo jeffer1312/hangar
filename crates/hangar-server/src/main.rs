@@ -71,8 +71,8 @@ fn main() -> std::process::ExitCode {
     if args.first().map(String::as_str) == Some("doctor") {
         return hangar_server::machine_peers::doctor::cli(&args[1..]);
     }
-    if matches!(args.first().map(String::as_str), Some("orq-info" | "provider-info")) {
-        return hangar_server::provider_info::cli(&args[0], &args[1..]);
+    if args.first().map(String::as_str) == Some("orq-info") {
+        return hangar_server::provider_info::cli(&args[1..]);
     }
     if args.first().is_some_and(|arg| arg == "orq-storage") {
         return hangar_server::orq_storage::cli(&args[1..]);

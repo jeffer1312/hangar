@@ -44,12 +44,6 @@ struct Routes {
     tools: Arc<crate::mcp::tools::Tools>,
 }
 
-/// As rotas daqui, para a tabela das rotas do Rust (`owned_routes::rust_route`); o método desconhecido
-/// recebe 404 aqui mesmo, sem repasse.
-pub fn matches(path: &str) -> bool {
-    path == "/api/assistant" || path.strip_prefix("/api/assistant/").is_some_and(|rest| !rest.is_empty())
-}
-
 pub fn router(st: Arc<AppState>, api: Router, tools: Arc<crate::mcp::tools::Tools>) -> Router {
     let routes = Arc::new(Routes { st: st.clone(), api, tools });
     st.assistant.set_cards(Arc::new(RouteDesk(Arc::downgrade(&routes))));

@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     body::{Body, to_bytes},
     extract::{ConnectInfo, Request, State},
-    http::{Method, StatusCode},
+    http::StatusCode,
     response::Response,
 };
 use serde_json::json;
@@ -22,11 +22,6 @@ const ROUTES: &[(&str, &str)] = &[
 pub fn owns_path(raw: &str) -> bool {
     let path = percent_encoding::percent_decode_str(raw).decode_utf8_lossy();
     (path == "/api/push" || path.starts_with("/api/push/")) && !path.starts_with("/api/push/expo")
-}
-pub fn matches(method: &Method, path: &str) -> bool {
-    ROUTES
-        .iter()
-        .any(|(p, m)| *p == path && *m == method.as_str())
 }
 pub async fn route(
     State(st): State<Arc<AppState>>,

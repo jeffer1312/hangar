@@ -430,15 +430,6 @@ async fn serve_bash_output(st: &AppState, name: &str, req: Request) -> Response 
     }
 }
 
-/// Anexos, `/transcribe`, saída de ferramenta e imagem do transcript (fora a da conversa transferida).
-pub fn is_media(method: &axum::http::Method, path: &str) -> bool {
-    use axum::http::Method;
-    let Some((_, tail)) = path.strip_prefix("/api/sessions/").and_then(|p| p.split_once('/')) else { return false };
-    crate::uploads::http::matches(method, path)
-        || (*method == Method::POST && matches!(tail, "bash-output" | "transcribe"))
-        || (*method == Method::GET && (tail.starts_with("tool-progress/") || tail.starts_with("transcript-image/")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

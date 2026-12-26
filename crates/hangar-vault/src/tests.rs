@@ -271,12 +271,3 @@ async fn a_file_the_key_cannot_open_is_not_reported_as_open() {
     assert_eq!((status, body["state"].as_str()), (200, Some("unavailable")));
     assert_eq!(body["detail"], "o arquivo do cofre não abriu com a chave do chaveiro");
 }
-
-#[test]
-fn the_migration_table_knows_every_vault_route() {
-    use axum::http::Method;
-    assert!(http::matches(&Method::GET, "/api/vault/status") && http::matches(&Method::PUT, "/api/vault/config"));
-    assert!(http::matches(&Method::POST, "/api/vault/entries") && http::matches(&Method::DELETE, "/api/vault/entries/a"));
-    assert!(http::matches(&Method::GET, "/api/vault/entries/a/password") && !http::matches(&Method::GET, "/api/vault/entries//password"));
-    assert!(!http::matches(&Method::POST, "/api/vault/status") && !http::matches(&Method::GET, "/api/vault/outra"));
-}

@@ -1,123 +1,62 @@
 use std::path::Path;
 
 use hangar_conversation_transfer::{
-    ImportBoundary, Store, TransferError, TransferPhase, TransferRecord, convert_bytes,
-    convert_snapshot, digest, serialized_batches, verify_source,
+    DEFAULT_HISTORY_BUDGET, DossierHeader, ImportBoundary, ImportedContext, Store, TransferError,
+    TransferPhase, TransferRecord, digest, dossier_text, portable_dossier, serialized_batches,
+    verify_source,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
-fn fixture(name: &str) -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+fn fixture(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
-        .join(name)
+        .join(name);
+    std::fs::read(path).unwrap()
 }
-fn text(items: &[Value]) -> String {
-    items
-        .iter()
-        .flat_map(|i| i["content"].as_array().into_iter().flatten())
-        .filter_map(|p| p["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
+fn dossier(raw: &[u8]) -> Result<ImportedContext, TransferError> {
+    portable_dossier(raw, &DossierHeader::default(), DEFAULT_HISTORY_BUDGET)
 }
-
 #[test]
-fn transfer_conversion_preserves_full_outputs_order_media_and_history() {
-    let mixed = convert_snapshot(&fixture("mixed_blocks.jsonl")).unwrap();
-    assert_eq!(
-        mixed
-            .items
-            .iter()
-            .map(|i| i["type"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        [
-            "message",
-            "function_call",
-            "function_call_output",
-            "message"
-        ]
-    );
-    let output = (0..12000)
-        .map(|n| format!("line-{n:05}|\n"))
-        .collect::<String>();
-    assert_eq!(mixed.items[2]["output"], output);
-    assert_eq!(mixed.max_output_bytes, output.len());
-    assert_eq!(mixed.items[0]["content"][0]["text"], "antes");
-    assert_eq!(mixed.items[3]["content"][0]["text"], "depois");
-    assert_eq!(
-        mixed.source_digest,
-        digest(&std::fs::read(fixture("mixed_blocks.jsonl")).unwrap())
-    );
-    assert_eq!(
-        mixed,
-        convert_snapshot(&fixture("mixed_blocks.jsonl")).unwrap()
-    );
-    let media = convert_snapshot(&fixture("media_and_thinking.jsonl")).unwrap();
-    assert_eq!(media.items[0]["content"][0]["type"], "input_image");
-    let output = &media
-        .items
-        .iter()
-        .find(|i| i["type"] == "function_call_output")
-        .unwrap()["output"];
-    assert_eq!(output[0]["text"], "[Claude tool_result: is_error=true]\n");
-    assert_eq!(output[1]["text"], "texto completo");
-    assert_eq!(output[2]["type"], "input_image");
-    assert!(text(&media.items).contains("assinatura-original"));
-    assert_eq!(media.source_limitations.len(), 1);
-    assert!(media.items.iter().all(|i| i["type"] != "reasoning"));
-}
-
-#[test]
-fn transfer_conversion_follows_compaction_and_does_not_invent_tool_pairs() {
-    let compact = convert_snapshot(&fixture("compacted_branch.jsonl")).unwrap();
-    let history = text(&compact.items);
-    assert!(history.contains("regra hist") && history.contains("meta preservada"));
-    assert!(
-        !history.contains("resumo que não entra")
-            && !history.contains("fork rejeitado")
-            && !history.contains("duplicata posterior")
-    );
+fn transfer_dossier_follows_compaction_and_rejects_a_broken_chain() {
+    let compact = dossier(&fixture("compacted_branch.jsonl")).unwrap();
+    let history = dossier_text(&compact);
+    for kept in ["original", "resposta antiga", "meta preservada", "resposta atual"] {
+        assert!(history.contains(kept), "{kept} ficou de fora");
+    }
+    for rejected in [
+        "resumo que não entra",
+        "fork rejeitado",
+        "duplicata posterior",
+        "sidechain rejeitada",
+    ] {
+        assert!(!history.contains(rejected), "{rejected} entrou");
+    }
     assert!(compact.selected_uuids.contains("instructions"));
-    let orphan = convert_snapshot(&fixture("unpaired_tools.jsonl")).unwrap();
-    assert!(orphan.items.iter().all(|i| i["type"] == "message"));
-    assert!(text(&orphan.items).contains("resultado desconhecido"));
-    assert!(text(&orphan.items).contains("órfão missing-call"));
     for (file, code) in [
         (
             "missing_parent.jsonl",
             "session_transfer_source_parent_missing",
         ),
         ("cycle.jsonl", "session_transfer_source_cycle"),
-        (
-            "unknown_context.jsonl",
-            "session_transfer_unsupported_context",
-        ),
     ] {
-        assert_eq!(convert_snapshot(&fixture(file)).unwrap_err().code, code);
+        assert_eq!(dossier(&fixture(file)).unwrap_err().code, code);
     }
 }
 
 #[test]
-fn transfer_conversion_rejects_partial_invalid_and_duplicate_json_without_splitting_unicode() {
+fn transfer_dossier_rejects_partial_and_invalid_json_without_splitting_unicode() {
     for (raw, code) in [
         (b"{}".as_slice(), "session_transfer_source_partial_line"),
-        (b"{broken}\n", "session_transfer_invalid_source_json"),
-        (
-            b"{\"type\":\"user\",\"type\":\"assistant\"}\n",
-            "session_transfer_invalid_source_json",
-        ),
-        (
-            b"{\"nested\":{\"x\":1,\"x\":2}}\n",
-            "session_transfer_invalid_source_json",
-        ),
+        (b"{broken}\n", "session_transfer_invalid_record"),
         (b"[]\n", "session_transfer_invalid_source_schema"),
     ] {
-        assert_eq!(convert_bytes(raw).unwrap_err().code, code);
+        assert_eq!(dossier(raw).unwrap_err().code, code);
     }
     for (open, close) in [("[", "]"), ("{\"nested\":", "}")] {
         let raw = format!("{}0{}\n", open.repeat(10000), close.repeat(10000));
         assert_eq!(
-            convert_bytes(raw.as_bytes()).unwrap_err().code,
-            "session_transfer_invalid_source_json"
+            dossier(raw.as_bytes()).unwrap_err().code,
+            "session_transfer_invalid_record"
         );
     }
     let brackets = "[{}]\\\"".repeat(200);
@@ -125,20 +64,14 @@ fn transfer_conversion_rejects_partial_invalid_and_duplicate_json_without_splitt
         "{}\n",
         json!({"type":"user","uuid":"brackets","parentUuid":null,"message":{"role":"user","content":brackets}})
     );
-    assert_eq!(
-        convert_bytes(raw.as_bytes()).unwrap().items[0]["content"][0]["text"],
-        brackets
-    );
+    assert!(dossier_text(&dossier(raw.as_bytes()).unwrap()).contains(&brackets));
     for separator in ['\u{2028}', '\u{2029}', '\u{85}'] {
         let content = format!("antes{separator}depois");
         let raw = format!(
             "{}\r\n",
             json!({"type":"user","uuid":"u","parentUuid":null,"message":{"role":"user","content":content}})
         );
-        assert_eq!(
-            convert_bytes(raw.as_bytes()).unwrap().items[0]["content"][0]["text"],
-            content
-        );
+        assert!(dossier_text(&dossier(raw.as_bytes()).unwrap()).contains(&content));
     }
 }
 
@@ -508,5 +441,5 @@ fn transfer_store_roundtrips_legacy_nine_field_and_inline_pending_records() {
 
 proptest::proptest! {
     #[test]
-    fn transfer_arbitrary_input_is_a_result_not_a_panic(raw in proptest::collection::vec(proptest::prelude::any::<u8>(),0..4096)) {let _=convert_bytes(&raw);}
+    fn transfer_arbitrary_input_is_a_result_not_a_panic(raw in proptest::collection::vec(proptest::prelude::any::<u8>(),0..4096)) {let _=dossier(&raw);}
 }

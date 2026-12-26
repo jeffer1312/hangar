@@ -24,14 +24,14 @@ async fn owner_catalog_answers() {
 #[test]
 fn catalog_and_native_login_routes_belong_to_rust() {
     use axum::http::Method;
-    use hangar_server::owned_routes::rust_route;
-    assert!(rust_route(&Method::GET, "/api/claude-configs"));
-    assert!(rust_route(&Method::POST, "/api/codex-contas"));
-    assert!(rust_route(&Method::DELETE, "/api/codex-contas/extra"));
-    assert!(rust_route(&Method::DELETE, "/api/claude-configs/extra"));
-    assert!(rust_route(&Method::GET, "/api/codex-contas"));
-    assert!(rust_route(&Method::POST, "/api/claude-configs"));
-    assert!(rust_route(
+    use hangar_server::accounts::http::matches;
+    assert!(matches(&Method::GET, "/api/claude-configs"));
+    assert!(matches(&Method::POST, "/api/codex-contas"));
+    assert!(matches(&Method::DELETE, "/api/codex-contas/extra"));
+    assert!(matches(&Method::DELETE, "/api/claude-configs/extra"));
+    assert!(matches(&Method::GET, "/api/codex-contas"));
+    assert!(matches(&Method::POST, "/api/claude-configs"));
+    assert!(matches(
         &Method::DELETE,
         "/api/codex-contas/extra/login"
     ));

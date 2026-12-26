@@ -476,7 +476,7 @@ pub const WARN_MODULES: &[&str] = &[
     "keyring", "limit_switch", "list", "local_server", "locate", "login_guests", "loops", "machine_move", "machine_peers", "managed_binary", "mcp",
     "mcp_stdio", "memory", "mermaid", "mission", "mission_notify", "model_picker", "mods", "nav_client", "nav_requests", "night", "notice_actions",
     "notice_ignores", "omp_sync", "open_cli", "opencode", "opencode_cookie", "opencode_providers", "optional_skills", "orchestration", "orq", "orq_panel",
-    "orq_storage", "other_terminal_policy", "owned_routes", "owner_ask", "package", "pages", "pane_list", "peer_store",
+    "orq_storage", "other_terminal_policy", "owner_ask", "package", "pages", "pane_list", "peer_store",
     "permission_control", "placement", "plans", "plugin", "plugin_listener", "plugin_state", "plugin_token", "plugins",
     "port_preview", "port_stop", "port_tunnel", "presence", "preview", "prewarm", "problem_gate", "projects", "projects_routes",
     "provider_accounts", "provider_discovery", "provider_hooks", "provider_info", "provider_models", "proxy",

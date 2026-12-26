@@ -211,25 +211,3 @@ async fn plugins_auto_update_changes_only_its_key() {
     assert_eq!((status, value["detail"]["code"].clone()), (409, json!("plugins_auto_update_unavailable")), "{value}");
     assert_eq!(fixture.read_settings(), expected);
 }
-
-#[test]
-fn plugins_migration_inventory_covers_every_route() {
-    for path in [
-        "/api/plugins",
-        "/api/plugins/check",
-        "/api/plugins/available",
-        "/api/plugins/marketplaces",
-        "/api/plugins/caveman@caveman",
-        "/api/plugins/caveman@caveman/details",
-        "/api/plugins/caveman@caveman/install",
-        "/api/plugins/caveman@caveman/update",
-        "/api/plugins/caveman@caveman/enable",
-        "/api/plugins/caveman@caveman/disable",
-        "/api/plugins/marketplaces/caveman",
-        "/api/plugins/marketplaces/caveman/update",
-        "/api/plugins/marketplaces/caveman/auto-update",
-    ] {
-        assert!(hangar_server::plugins::matches(path), "{path}");
-    }
-    assert!(!hangar_server::plugins::matches("/api/pluginsx"));
-}

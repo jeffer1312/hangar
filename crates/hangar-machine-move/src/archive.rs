@@ -124,16 +124,3 @@ impl Sha256 {
 impl Default for Sha256 {
     fn default() -> Self { Self::new() }
 }
-
-/// SHA-256 do arquivo inteiro, lido em fluxo.
-pub fn sha256_file(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 { break; }
-        hash.update(&buffer[..read]);
-    }
-    Ok(hash.hex())
-}

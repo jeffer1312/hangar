@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -59,25 +59,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/webhooks/{id}/events", get(events))
         .route("/api/webhooks/{id}/requests/{req_id}/replay", post(replay))
         .with_state(state)
-}
-
-/// Tabela para `owned_routes::rust_route`.
-pub fn matches(method: &Method, path: &str) -> bool {
-    if path == "/api/webhooks" {
-        return matches!(*method, Method::GET | Method::POST);
-    }
-    let Some(rest) = path.strip_prefix("/api/webhooks/") else {
-        return false;
-    };
-    let parts: Vec<&str> = rest.split('/').collect();
-    match (method.as_str(), parts.as_slice()) {
-        ("GET" | "PATCH" | "DELETE", [id]) => !id.is_empty(),
-        ("POST", [id, "pause" | "resume" | "rotate"]) => !id.is_empty(),
-        ("GET" | "DELETE", [id, "requests"]) => !id.is_empty(),
-        ("GET", [id, "events"]) => !id.is_empty(),
-        ("POST", [id, "requests", req_id, "replay"]) => !id.is_empty() && !req_id.is_empty(),
-        _ => false,
-    }
 }
 
 fn error_response(status: StatusCode, code: &str, msg: &str) -> Response {

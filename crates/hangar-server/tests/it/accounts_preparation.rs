@@ -114,9 +114,9 @@ async fn started(receive: &mut tokio::sync::mpsc::UnboundedReceiver<bool>) -> bo
 #[test]
 fn preparation_routes_belong_to_rust() {
     use axum::http::Method;
-    use hangar_server::owned_routes::rust_route;
-    assert!(rust_route(&Method::POST, "/api/claude-configs"));
-    assert!(rust_route(&Method::GET, "/api/codex-contas"));
+    use hangar_server::accounts::http::matches;
+    assert!(matches(&Method::POST, "/api/claude-configs"));
+    assert!(matches(&Method::GET, "/api/codex-contas"));
 }
 #[tokio::test]
 async fn detached_preparation_keeps_guard_and_force_waits_for_effective_worker() {

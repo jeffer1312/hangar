@@ -28,8 +28,6 @@ pelo catálogo, nunca concatenando esse rótulo ao caminho de conta.
 | `/api/codex-contas/{account_id}/rate-limit-reset` POST | `consume_rate_limit_reset` | Core e nativo `app/accounts/codex.rs` | Rust |
 | `/api/cotas` GET | `cotas.listar_cotas` | Core, feed de cotas PWA, criação e configuração mobile, nativo Contas/Orq e políticas de sessão | Rust agrega; Python fornece só outros provedores |
 | `/api/cotas/sugestao` GET | `cotas.sugerir_conta` | Core e `scripts/hangar-send --conta auto` | Rust |
-| `/api/credenciais/codex` GET | `credenciais.codex_estado` | `frontend/src/lib/credenciais.ts`; fluxo legado de dispositivo | Rust |
-| `/api/credenciais/codex/login` GET/POST/DELETE | `codex_login_passo`, `codex_login_iniciar`, `codex_login_cancelar` | Cliente de credenciais PWA | Rust, inclusive os destinos Pi/omp |
 | `/api/credenciais` GET | `credenciais.listar_credenciais` | `packages/core/src/credenciais.ts`, PWA/mobile e nativo | Rust; apelido, cookie e sincronizar seguem no Python |
 | `/api/sessions/{name}/conta` GET/POST | `api.py`, transferência e política de sessão | Core, seleção e troca da conta da sessão | Frente de sessões; não migra na #115 |
 

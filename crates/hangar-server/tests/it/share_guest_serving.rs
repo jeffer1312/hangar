@@ -370,7 +370,7 @@ async fn guest_forward_never_touches_the_owner_backoff() {
         let (status, body) = post_json(url.clone(), &t, json!({"text": "oi"})).await;
         assert_eq!((status, body["detail"]["code"].as_str()), (503, Some("runtime_unavailable")), "{body}");
     }
-    assert!(srv.st.auth.is_owner(&lan.to_string(), Some(OWNER.as_bytes())), "o dono nesse IP segue livre");
+    assert!(srv.st.auth.owner(&lan.to_string(), Some(OWNER.as_bytes())).await.unwrap(), "o dono nesse IP segue livre");
 }
 
 /// R5-12 (`routes.rs` `pass`): na 8766 um caminho aberto do porteiro, sem convidado decidido, nunca
