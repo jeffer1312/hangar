@@ -524,14 +524,14 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         lastEventId = null;
         applied = null;
         olderIds.clear();
-        // No buraco, o que já estava na tela só fica se o servidor o devolveu: a sobra viraria cursor da parte antiga.
-        const had = new Set([...cachedEvents].map((event) => event.id));
-        const returned = new Set(r.eventos.map((event) => event.id));
-        const merged = mergeHistoryWithLiveRetiring(r.eventos,
-          gap ? atual.filter((event) => returned.has(event.id) || !had.has(event.id)) : atual,
+        const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
           { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: gap });
         for (const id of merged.retired) retiredQueuedIds.add(id);
-        aplicarEvents(merged.events);
+        // No buraco, o que já estava na tela só fica se o servidor o devolveu: a sobra viraria cursor da parte antiga.
+        // Sai depois da junção, onde a bolha que sumiu ainda é a dona da mensagem real de mesmo texto.
+        const had = new Set([...cachedEvents].map((event) => event.id));
+        const returned = new Set(r.eventos.map((event) => event.id));
+        aplicarEvents(gap ? merged.events.filter((event) => returned.has(event.id) || !had.has(event.id)) : merged.events);
         useChatStore.setState({ olderFailed: '', olderDone: false });
         return;
       }

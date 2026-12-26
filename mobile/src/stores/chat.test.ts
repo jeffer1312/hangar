@@ -2721,6 +2721,21 @@ describe('primeiro plano', () => {
       chat.release();
     });
 
+    test('na troca da lista a mensagem real leva a bolha que sumiu, não a de mesmo texto que ainda espera', async () => {
+      const queued = (id: string) => ev({ id, text: 'ok' });
+      const requests = fetchManual();
+      const chat = chatStore('srv1', 'sess');
+      chat.retain();
+      requests[0].responder([line(1), queued('queued-a'), queued('queued-b')]);
+      await vi.advanceTimersByTimeAsync(0);
+      created[0].trigger('message', JSON.stringify(line(9)), 's:9');
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([line(7), ev({ id: 's:8', text: 'ok' }), line(9), queued('queued-b')]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:7', 's:8', 's:9', 'queued-b']);
+      chat.release();
+    });
+
     test('id que o transcript repete não prova alcance; quem decide é o evento seguinte', async () => {
       const { requests, chat, send } = await opened('held:a', 1, 2);
       send('held:a', 's:4');
