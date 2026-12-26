@@ -769,7 +769,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   seguinte. Fora da tela, no desktop o rascunho guardado recebe o cru e depois o organizado; no celular quem os recebe é o
   ditado guardado, que entra na volta à tela ou, com o rascunho mudado, fica em "Recuperar". WAV PCM sem nenhum corte e de até 60 s
   conta como um pedaço só: no celular sempre, no desktop só quando o cru entra antes (organização ligada, estilo conhecido e
-  fora do campo de pergunta). Mais longo sem corte, e o AAC do Android, seguem com o arquivo inteiro.
+  fora do campo de pergunta). Mais longo sem corte, e o AAC do Android, seguem com o arquivo inteiro. Conversa nova, Assistente e
+  pedido da Bancada, no celular, usam os mesmos pedaços sem sessão, mas recebem só o texto organizado.
   [Medição](#texto-cru-do-ditado-antes-do-organizado-26122026).
 - **Transcrição é do Rust; Enviar encerra o ditado.** Configuração local aponta para executável e
   modelo instalados pelo usuário na máquina do servidor selecionado. O Hangar inicia e encerra
@@ -796,11 +797,26 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   até a subida acabar. O Enviar não espera a subida: a mensagem não leva a gravação. No desktop, sessão desta
   máquina grava direto no disco, junto com os pedaços.
   [Medição](#áudio-inteiro-do-ditado-só-depois-do-texto-26122026).
+- **No celular, o áudio falado nunca se perde.** O WAV é registrado ao abrir o microfone, e toda fala antes da cópia e da rede. O arquivo
+  só sai do disco com o texto gravado em disco, com o envio que o leva aceito ou apagado pela pessoa, com Desfazer; nada sai por
+  idade. A gravação nova que falha repete uma vez sozinha, salvo sem resposta da rede. Falhando de novo, vira anexo da mensagem na
+  conversa (também a fala de antes de um `/clear`), na conversa nova e no pedido da Bancada, com um pedido curto para o agente
+  transcrever; no Assistente, que só entrega imagem ao modelo, fica guardado. Gravação sem fala não repete nem vai sozinha: fica na
+  linha, com o aviso, até a pessoa apagar ou repetir. Chave nova que guarde endereço de arquivo entra em `relocateStoredFiles`, e
+  rascunho por nome de sessão entra em `moveDrafts`. O áudio à espera leva o transcript e a vida da conversa: o de outra sessão que
+  teve o nome vai ao rascunho anterior, nunca à mensagem nova. Ele só sai de onde estava com a gravação confirmada. A tela mostra uma linha com o que acontece com o áudio, sem erro; o código da
+  falha vai ao diário, nunca a resposta nem a fala. [Medição](#o-áudio-falado-no-celular-não-se-perde-26122026).
 - **WAV PCM acima de 20 MiB vai em partes ao serviço compatível com OpenAI.** O corte cai no trecho mais silencioso perto
   do ponto ideal, as partes vão uma por vez dentro do mesmo prazo do serviço e o texto volta na ordem. Parte em que ninguém
   falou não é enviada. Parte com voz que falha, ou volta sem texto, falha o pedido com a causa: texto com buraco nunca sai
   como completo. ElevenLabs, Whisper local e áudio que não é WAV PCM de 16 bits vão inteiros.
   [Medição](#ditado-longo-em-partes-26122026).
+- **Áudio recusado por formato é convertido para WAV e reenviado uma vez.** Vale para qualquer serviço de nuvem que responda 400 ou
+  415 a um áudio que não é WAV, no mesmo prazo do serviço e sem lista de modelos no código. WAV recusado não repete. Convertido e
+  transcrito, o servidor lembra endereço, modelo e extensão, só em memória, e nos próximos converte antes do primeiro pedido; se
+  essa conversão falha, vai o original. Sem FFmpeg, ou com a conversão falhando, o erro diz que o formato parece não servir ao
+  modelo e o que fazer; o corpo da resposta do serviço nunca vai à tela. O FFmpeg só abre a lista `CONVERTIBLE` de formatos, na nuvem
+  e no Whisper local: o áudio pode vir de convidado. [Medição](#formato-de-áudio-que-o-modelo-recusa-26122026).
 - **O modelo da transcrição sai da lista do próprio serviço, com o tempo medido neste servidor.** `transcription/models.rs` atende
   `/api/transcription/models` (só o dono) para o primeiro serviço da fila. Preço só de modelo do OpenRouter cuja página diz
   "/second": a API não diz a unidade, e o que está fora de `PRICED_PER_SECOND` fica sem preço. A medida chama o serviço direto,
@@ -1845,6 +1861,42 @@ o mock das duas telas.
 
 Conferido lendo o código das bibliotecas e seguindo os casos à mão. Sem medição em aparelho: a vibração do último minuto no
 iPhone (o iOS pode calar a vibração enquanto o microfone grava), a parada com o Android suspenso e o realce durante a digitação.
+
+## O áudio falado no celular não se perde (26/12/2026)
+
+Na conversa nova do iPhone, um ditado de 2 a 3 minutos falhou no serviço de transcrição e o único áudio estava na memória da tela:
+sair dela o apagou. O erro também não tinha como ser tirado, nem na faixa da lista, que crescia com ele. O dono aprovou o mock da
+linha do áudio.
+
+- **A causa do formato:** a conversa nova chamava o gravador sem os pedaços e por isso gravava `.m4a`; o chat já gravava WAV.
+  As duas rotas dos pedaços (`/api/dictation/transcribe?limpar=0` e `/api/ditado/relimpar`) atendem sem sessão, então a conversa
+  nova, o Assistente e a Bancada passaram ao mesmo caminho: WAV PCM16 de 16 kHz mono no iPhone, com recuo para `.m4a` se ele não
+  abrir. O Android segue em `.m4a`, que o servidor converte quando o modelo recusa.
+- **Anexo em vez de "transcrever de novo" como única saída:** se o serviço recusa o arquivo, repetir falha igual. Como anexo a
+  mensagem sai, e o agente da sessão transcreve com o que tiver. O repetir manual continua na linha.
+- **O pedido vai depois do caminho do arquivo**, que a bolha lê até o primeiro espaço: o agente o recebe e a conversa mostra só o
+  áudio. É por ele que a bolha reconhece a fala e a duração, em português e em inglês; mudar o texto faz a mensagem antiga voltar
+  ao card de arquivo.
+- **Dois registros:** `stores/pendingDictations.ts` guarda a fala que ainda não tem dono (gravação em curso, telas sem sessão, sem
+  fala, apagada com o Desfazer valendo); na conversa, o dono é o rascunho, com `voiceId` no anexo. Quando a sessão nasce, o arquivo
+  passa do primeiro ao segundo e só o envio aceito o apaga. A criação guardada de qualquer máquina segura a fala que leva.
+- **App morto falando:** o WAV fica sem os tamanhos no cabeçalho, e a abertura seguinte os refaz no próprio arquivo, sem carregar
+  até 57 MB na memória. O `.m4a` cortado não abre e não é oferecido: no Android, a fala em curso se perde se o app morrer.
+- **A pasta do app muda de lugar numa atualização do iPhone**, e o endereço guardado passa a apontar para o nada. `index.js` troca o
+  prefixo nas chaves do disco antes de qualquer store ler: um lugar só, em vez de um cuidado em cada leitura.
+- **Texto em disco antes de o áudio sair:** o campo da conversa nova, o do Assistente e o pedido da Bancada ainda não gravado
+  viviam só na memória. Se a gravação falha, o texto não entra e o áudio fica: os dois juntos dobrariam a fala.
+- **Sessão renomeada:** quem renomeia neste aparelho leva o rascunho junto. Renomeada em outro, a conversa procura pelo transcript, ou
+  pela vida, o que ficou num nome sem sessão viva.
+- **Arquivo apagado no servidor:** ele sai por idade, e o caminho guardado mandava ao agente um arquivo que não existe. O envio
+  confere por `HEAD` o que esta tela não subiu; só o 404 faz subir de novo. O repetir parte da cópia do aparelho.
+- **Registro ilegível:** o conteúdo vai para outra chave e os áudios sem dono da pasta voltam à conversa nova. Só nesse caso: no uso
+  normal, um arquivo solto pode ser de fala que já virou texto.
+- **Limites aceitos:** áudio que a pessoa nunca envia nem apaga ocupa o aparelho, 1,9 MB por minuto em WAV. Rascunho ilegível ainda é
+  sobrescrito. Áudio à espera sem transcript nem vida da conversa não acha o nome novo quando outro aparelho a renomeia.
+- **Desktop:** ainda guarda o áudio só em memória; gravar de novo, sair da tela sem sessão ou fechar o app o perde.
+
+Conferido só por leitura do código e dos casos, com testes escritos e não rodados: nada foi compilado nem visto em aparelho.
 
 ## Arquivo sem espera por índice ausente no Windows (25/12/2026)
 
@@ -4226,6 +4278,36 @@ precisa de divisão.
 - **Limite no Android:** ele grava AAC, que não é dividido; pela conta, a 128 kbps passa de 25 MB depois de uns 26 min.
 
 Contas pelo formato do arquivo e limites lidos na documentação de cada serviço; nenhum ditado real longo foi enviado.
+
+## Formato de áudio que o modelo recusa (26/12/2026)
+
+Na conversa nova do celular, um ditado de 2 a 3 minutos em `.m4a` falhava sempre com `cohere/transcribe-2`, também em
+"Transcrever de novo", e a tela só dizia "recusou o pedido (HTTP 400)". O OpenRouter respondia que o modelo não aceita `m4a`, só
+`flac`, `mp3`, `mpeg`, `mpga`, `ogg` e `wav`. Os formatos que os aparelhos gravam, por modelo do OpenRouter:
+
+| Modelo | wav | m4a | webm |
+|---|---|---|---|
+| `mistralai/voxtral-mini-transcribe-3-1` | aceita | aceita | aceita |
+| `mistralai/voxtral-mini-transcribe` | aceita | aceita | aceita |
+| `openai/whisper-large-v3-turbo` | aceita | aceita | aceita |
+| `deepgram/nova-3` | aceita | aceita | aceita |
+| `cohere/transcribe-2` | aceita | recusa (400) | recusa (400) |
+
+- **Converter só depois da primeira recusa.** Quatro dos cinco aceitam o original, que é menor que o WAV e dispensa o FFmpeg.
+- **Depois dela, converter antes.** Neste PC, 3 min de `.m4a` viram WAV em 0,12 s, e só a recusa de um áudio de 3 s leva de 0,56 a
+  0,72 s. A tentativa perdida acontece uma vez por endereço, modelo e extensão; o reinício do servidor esquece.
+- **Só se lembra do que foi transcrito depois de convertido:** o 400 sozinho não prova que a causa é o formato.
+- **A conversão antecipada usa no máximo metade do prazo do serviço**, para um FFmpeg travado ainda deixar tempo ao original.
+- **A resposta decide, não uma lista de modelos:** ela envelheceria a cada modelo novo.
+- **O 400 também sai por outros motivos**, como nome de modelo errado. Com FFmpeg, o segundo pedido falha e a tela mostra a recusa
+  dele; sem FFmpeg não dá para saber, e por isso o texto diz "parece não aceitar".
+- **O conversor não abre playlist nem lista de arquivos.** Num FFmpeg 8.1.2, uma playlist `.m3u8` e uma lista `ffconcat` com o caminho
+  de outra gravação saíam convertidas; com `-format_whitelist` as duas são recusadas, e `.m4a`, `.webm`, `.ogg`, `.mp3`, `.flac`,
+  `.wav`, `.caf`, `.3gp` e `.aac` continuam convertendo.
+- **WAV convertido acima de 20 MiB segue a divisão em partes** de [Ditado longo em partes](#ditado-longo-em-partes-26122026).
+
+Os mesmos argumentos do `normalize`, num FFmpeg real, geraram do `.m4a` recusado um WAV que o `cohere/transcribe-2` transcreveu
+certo. O caminho inteiro dentro do `hangar-server` só tem prova com serviço e conversor falsos.
 
 ## Modelos da transcrição e chave conferida (26/12/2026)
 
