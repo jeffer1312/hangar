@@ -77,6 +77,19 @@ describe('ditadoEstiloStore', () => {
     expect(store.getState().ceilingMs).toBe(600_000);
   });
 
+  it('duas escolhas seguidas: a recusa da última volta à anterior, que o servidor aceitou', async () => {
+    const first = Promise.withResolvers<core.RespostaPatchConfig>();
+    vi.mocked(core.patchConfigForServer).mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error('502'));
+    const store = dictationStyleStore(a);
+    const accepted = store.getState().saveCeiling(10);
+    const refused = expect(store.getState().saveCeiling(15)).rejects.toThrow('502');
+    expect(store.getState().ceilingMs).toBe(900_000);
+    expect(core.patchConfigForServer).toHaveBeenCalledTimes(1);
+    first.resolve({ campos: {} } as core.RespostaPatchConfig);
+    await Promise.all([accepted, refused]);
+    expect(store.getState().ceilingMs).toBe(600_000);
+  });
+
   it('leitura começada antes da escolha não desfaz o tempo máximo salvo', async () => {
     const read = Promise.withResolvers<core.ConfigServidor>();
     vi.mocked(core.getConfigForServer).mockReturnValue(read.promise);

@@ -1650,7 +1650,7 @@ export async function submitConversationDraft(serverId: string, name: string, te
     const sentAudios = [...new Set([...current.recordings ?? [], ...current.dictations ?? []].map((x) => x.id))];
     const submission = { text, draftRevision: draftRevision ?? current.revision, status: 'sending' as const, startedAt: Date.now(), seenIds,
       ...(store.historyLoaded() && !ambiguous ? { untimed: true } : {}),
-      ...(fromField ? { typed: current.text } : {}),
+      ...(fromField ? { typed: current.text, ...(current.spans ? { spans: current.spans } : {}) } : {}),
       ...(fromField && sentAudios.length ? { recordingIds: sentAudios } : {}) };
     // A fila já mostra a mensagem: texto e áudios enviados saem do campo antes da resposta.
     writeDraft(serverId, name, { ...current, submission,

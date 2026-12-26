@@ -98,7 +98,8 @@ vi.mock('./CiteReplyModal', () => ({ CiteReplyModal: () => null }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 
 import { AppState, Keyboard } from 'react-native';
-import { finishDictation, readDictation, readDraft, writeDictation, writeDraft } from '../stores/drafts';
+import { finishDictation, readDictation, readDraft, segmentsOf, writeDictation, writeDraft } from '../stores/drafts';
+import { submitConversationDraft } from '../stores/chat';
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Composer } from './Composer';
@@ -560,6 +561,25 @@ describe('Composer — ditado', () => {
     expect(notice.style.alignSelf).toBe('stretch');
     expect(card.children[1].querySelector('[data-audio]')).not.toBeNull();
     expect(card.children[1].textContent).toContain('Transcrever de novo');
+  });
+
+  it('recuperar um envio que falhou com o campo já mexido devolve também o trecho do ditado', async () => {
+    writeDraft('srv', 'sess', { version: 1, text: 'Texto ditado ', revision: 2, transcript: '/sessions/current',
+      spans: { text: 'Texto ditado ', list: [{ id: 'd1', start: 0, end: 12, typed: [], joined: false }] },
+      dictations: [{ id: 'd1', number: 1, raw: 'cru', applied: 'cru', versions: { cru: 'Texto ditado' } }],
+      recordings: [{ id: 'd1', serverPath: '/uploads/d1.m4a' }], attachments: [], submission: null });
+    await expect(submitConversationDraft('srv', 'sess', 'Texto ditado', async () => {
+      const typing = readDraft('srv', 'sess')!;
+      writeDraft('srv', 'sess', { ...typing, text: 'outro', revision: typing.revision + 1 });
+      throw new Error('caiu');
+    })).rejects.toThrow('caiu');
+    const { container } = await mount();
+    await act(async () => [...container.querySelectorAll('button')].find((node) => node.textContent === 'Recuperar')!.click());
+    const recovered = readDraft('srv', 'sess')!;
+    expect(recovered.text).toBe('outro\nTexto ditado ');
+    expect(segmentsOf(recovered).map((s) => [s.id, recovered.text.slice(s.start, s.end)])).toEqual([['d1', 'Texto ditado']]);
+    await click(container, m.dictation_remove_audio_n({ n: 1 }));
+    expect(button(container, m.dictation_remove_both())).toBeDefined();
   });
 
   it('recuperar o rascunho de outra conversa conserva também seus chips', async () => {

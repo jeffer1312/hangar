@@ -13,7 +13,7 @@ import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitt
 import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
-import { clearDraft, clearRecoverableDraft, dictationNumber, draftOfAnotherSession, intactDictation, joinDrafts, joinedSegments, keepRecoverable, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, segmentsOf, spansFor, pendingMediaUpload, reusableUploadPath, withDictationVersion, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, dictationOrganizing, organizingDictations, placeAfterSwap, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
+import { clearDraft, clearRecoverableDraft, dictationNumber, draftOfAnotherSession, intactDictation, joinDrafts, joinedSegments, keepRecoverable, mergeAttachments, mergeDictations, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, restoreDraftRecording, segmentsOf, spansFor, pendingMediaUpload, recoveredSegments, reusableUploadPath, withDictationVersion, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, dictationOrganizing, organizingDictations, placeAfterSwap, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
 import { useServers } from '../stores/servers';
 import { useAgentModels } from '../stores/agentModels';
 import { useHandsFree } from '../stores/handsFree';
@@ -277,7 +277,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const [playing, setPlaying] = useState<string | null>(null);
   // O menu de versão continua no último ouvido: o áudio pode acabar com o menu aberto.
   const [heard, setHeard] = useState<string | null>(null);
-  // Cada pedido de versão, gravação e envio avança: a versão que volta depois deles não serve mais.
+  // Cada pedido de versão, gravação, envio e edição da fila avança: a versão que volta depois deles não serve mais.
   const versionRequestRef = useRef(0);
   const closeDictation = useCallback(() => {
     setRemoving(null);
@@ -480,15 +480,19 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     const withoutAttachment = insert && submission.text.endsWith(insert)
       ? submission.text.slice(0, -insert.length).replace(/ — $/, '') : submission.text;
     // As citações não voltam ao campo: continuam na bandeja, que só esvazia quando o envio dá certo.
-    const sent = splitContextRefs(withoutAttachment)?.typed ?? withoutAttachment;
-    const next = textRef.current.trim() === sent.trim()
-      ? textRef.current : joinDrafts(textRef.current, sent);
+    const cited = splitContextRefs(withoutAttachment)?.typed ?? withoutAttachment;
+    // Os trechos dos ditados contam posições no texto como saiu do campo, com os espaços das pontas.
+    const sent = submission.typed?.trim() === cited.trim() ? submission.typed : cited;
+    const untouched = textRef.current.trim() === sent.trim();
+    const next = untouched ? textRef.current : joinDrafts(textRef.current, sent);
     try {
       const latest = readDraft(origin.serverId, origin.name);
       if (!latest?.submission || (latest.submission.status !== 'rejected' && latest.submission.status !== 'unknown')) return;
-      const value = { ...latest, text: next, revision: latest.revision + 1, submission: null };
+      const value = { ...latest, text: next, revision: latest.revision + 1, submission: null,
+        ...(untouched ? {} : spansFor(next, recoveredSegments(latest, sent, next))) };
       writeDraft(origin.serverId, origin.name, value);
       draftRef.current = value;
+      syncDictated(value);
       textRef.current = next;
       setText(next);
       setSubmission(null);
@@ -498,7 +502,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     } catch (e) {
       setDraftIssue(e instanceof Error ? e.message : m.draft_write_error());
     }
-  }, [submission, origin, pendingAttachments]);
+  }, [submission, origin, pendingAttachments, syncDictated]);
 
   // A pessoa viu a mensagem na conversa: mesma limpeza da confirmação automática.
   const handleSubmissionArrived = useCallback(() => {
@@ -1891,6 +1895,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   }, [queueNotice]);
 
   const handleQueueEdit = useCallback((id: string) => {
+    versionRequestRef.current++;
     const next = chat.startQueueEdit(id, textRef.current);
     replaceText(next, next.length);
   }, [chat, replaceText]);

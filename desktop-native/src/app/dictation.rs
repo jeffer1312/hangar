@@ -553,6 +553,8 @@ pub(super) struct Dictation {
     limit_writes: u64,
     /// O limite que a máquina tem de fato, enquanto uma escolha ainda não foi salva: é a ele que a falha volta.
     limit_base: Option<u64>,
+    /// Uma escolha só vai ao servidor depois da resposta da anterior: a falha da última já sabe o que ficou salvo.
+    limit_turn: Arc<tokio::sync::Mutex<()>>,
     /// A gravação que virou pedido parou no limite, de tantos segundos.
     stopped_at: Option<u64>,
     level: f32,
@@ -984,7 +986,8 @@ impl Hangar {
         if !self.dictation.organization.as_ref().is_some_and(|(identity,_)|*identity==api.identity()){return false;}
         // A sessão por trás da página do Assistente ou da Bancada não conta: basta a configuração lida da máquina dona.
         if self.assistant_dictation() || self.bench_dictation() { return true; }
-        if self.selected.is_none() { return self.new_chat_screen() && self.opening.is_none(); }
+        // Retomando, o texto e os áudios da tela já saíram: o que entrasse agora se perderia com eles.
+        if self.selected.is_none() { return self.new_chat_screen() && self.opening.is_none() && !(self.reopen.is_some() && self.reopen_sending()); }
         self.selected_key().is_some() && self.chat_online && self.history_installed
     }
 
@@ -1114,7 +1117,9 @@ impl Hangar {
         self.dictation.limit_base.get_or_insert(saved);
         self.dictation.limit_writes += 1;
         let (mine, seq) = (self.dictation.limit_writes, self.dictation.seq);
+        let turn = self.dictation.limit_turn.clone();
         let job = self.runtime.spawn(async move {
+            let _turn = turn.lock().await;
             api.server_send(reqwest::Method::POST, &["config"], Some(json!({"dictation_max_minutes": seconds / 60})), 8).await
         });
         cx.spawn_in(window, async move |this, cx| {

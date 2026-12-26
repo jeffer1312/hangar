@@ -26,6 +26,7 @@ function createDictationStyleStore(server?: Server | null) {
   let escritas = 0;
   let carregando: Promise<void> | null = null;
   let ceilingWrites = 0;
+  let ceilingSaving: Promise<unknown> | null = null;
   let confirmedCeiling = dictationCeilingMs(undefined);
   // Leitura que começou antes de uma escolha não a desfaz.
   const readCeiling = (campos: Parameters<typeof dictationCeilingMs>[0], writesAtStart: number) => {
@@ -86,12 +87,18 @@ function createDictationStyleStore(server?: Server | null) {
       const server = target ? { ...target } : undefined;
       const mine = ++ceilingWrites;
       set({ ceilingMs: minutes * 60_000 });
+      const patch = () => (server ? patchConfigForServer(server, { dictation_max_minutes: minutes }) : patchConfig({ dictation_max_minutes: minutes }));
+      // Uma por vez: a recusa da última volta ao que as anteriores confirmaram, não a um valor ainda em voo.
+      const saving = ceilingSaving ? ceilingSaving.then(patch, patch) : patch();
+      ceilingSaving = saving;
       try {
-        await (server ? patchConfigForServer(server, { dictation_max_minutes: minutes }) : patchConfig({ dictation_max_minutes: minutes }));
+        await saving;
         confirmedCeiling = minutes * 60_000;
       } catch (e) {
         if (mine === ceilingWrites) set({ ceilingMs: confirmedCeiling });
         throw e;
+      } finally {
+        if (ceilingSaving === saving) ceilingSaving = null;
       }
     },
 
@@ -117,6 +124,7 @@ function createDictationStyleStore(server?: Server | null) {
       escritas = 0;
       carregando = null;
       ceilingWrites = 0;
+      ceilingSaving = null;
       confirmedCeiling = dictationCeilingMs(undefined);
       set({ valor: PADRAO, pronto: false, falhou: false, ceilingMs: dictationCeilingMs(undefined) });
     },

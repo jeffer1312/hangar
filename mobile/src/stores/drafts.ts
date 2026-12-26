@@ -29,6 +29,11 @@ const legacyAttachment = (raw: unknown) => {
 
 const textSpan = { start: z.number().int().nonnegative(), end: z.number().int().nonnegative() };
 
+const spansSchema = z.object({
+  text: z.string(),
+  list: z.array(z.object({ ...textSpan, id: z.string().min(1), typed: z.array(z.object(textSpan)), joined: z.boolean() })),
+});
+
 const draftSchema = z.preprocess(legacyAttachment, z.object({
   version: z.literal(1),
   text: z.string(),
@@ -40,10 +45,7 @@ const draftSchema = z.preprocess(legacyAttachment, z.object({
   recordings: z.array(z.object({ id: z.string().min(1), serverPath: z.string().min(1) })).optional(),
   // Que parte do campo veio de cada ditado. `text` é o campo a que as posições se referem: gravado por quem só troca o
   // texto, o rascunho deixa de localizar os trechos em vez de apontar para o lugar errado.
-  spans: z.object({
-    text: z.string(),
-    list: z.array(z.object({ ...textSpan, id: z.string().min(1), typed: z.array(z.object(textSpan)), joined: z.boolean() })),
-  }).optional(),
+  spans: spansSchema.optional(),
   // O resto do que a linha de áudios mostra de cada ditado; `versions` guarda o texto por versão, e `applied` é a do campo.
   dictations: z.array(z.object({
     id: z.string().min(1), number: z.number().int().positive(), durationMs: z.number().nonnegative().optional(),
@@ -66,6 +68,8 @@ const draftSchema = z.preprocess(legacyAttachment, z.object({
     recordingIds: z.array(z.string()).optional(),
     // Texto que saiu do campo: sem citações nem anexos, é ele que a falha devolve ao campo.
     typed: z.string().optional(),
+    // Trechos dos ditados em `typed`: com o campo já mexido, é o Recuperar que os devolve.
+    spans: spansSchema.optional(),
   }).nullable(),
 }));
 
@@ -173,10 +177,18 @@ export const mergeDictations = (a: Dictated, b: Dictated): ConversationDraft['di
 };
 
 /** Trechos do texto que junta `a` e, no fim, `b`. */
-export function joinedSegments(a: ConversationDraft | null, b: ConversationDraft, joined: string): DictationSegment[] {
+export function joinedSegments(a: ConversationDraft | null, b: Pick<ConversationDraft, 'text' | 'spans'>, joined: string): DictationSegment[] {
   const at = joined.length - b.text.length;
   return [...editDictationSegments(a?.text ?? '', joined, segmentsOf(a)),
     ...(joined.endsWith(b.text) ? segmentsOf(b).map((segment) => shiftDictationSegment(segment, at)) : [])];
+}
+
+/** Trechos do campo depois de o Recuperar juntar a ele o texto do envio; ditado já tirado ou ainda no campo não volta. */
+export function recoveredSegments(latest: ConversationDraft, sent: string, joined: string): DictationSegment[] {
+  const here = segmentsOf(latest);
+  const list = segmentsOf({ text: sent, spans: latest.submission?.spans }).filter((segment) =>
+    latest.dictations?.some((d) => d.id === segment.id) && !here.some((s) => s.id === segment.id));
+  return joinedSegments(latest, { text: sent, ...spansFor(sent, list) }, joined);
 }
 
 /** `withText`: sai também do campo o que veio da fala; sem ele, o texto fica como digitado. */
