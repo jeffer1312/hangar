@@ -12,6 +12,10 @@ on:
           - Debug
           - Release
         default: Debug
+      share:
+        description: Compilar também a extensão do Compartilhar (só para conferir; o SideStore não a assina)
+        type: boolean
+        default: false
 
 jobs:
   ipa:
@@ -19,6 +23,7 @@ jobs:
     timeout-minutes: 90
     env:
       CONFIGURATION: ${{ inputs.configuration }}
+      HANGAR_IOS_SHARE: ${{ inputs.share && inputs.configuration == 'Debug' && '1' || '' }}
       IPA_NAME: ${{ inputs.configuration == 'Release' && 'hangar-release' || 'hangar-dev' }}
     steps:
       - uses: actions/checkout@v4

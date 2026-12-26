@@ -42,7 +42,7 @@ cópia própria no app: o checador de tipos leria as ~3.000 chaves em dobro.
 |---|---|---|
 | `preview` | uso diário: APK Android e iOS ad hoc, instalação interna, sem Metro | caminho de instalação deste README |
 | `development` | `developmentClient: true`, carrega o JS do Metro | iPhone sem conta paga: ver "iPhone com Apple ID gratuito" |
-| `production` | loja (Android: teste fechado), canal OTA `preview`; no iOS, o único com push (`HANGAR_IOS_PUSH`) | `eas submit --platform android --id <build>` envia à faixa `alpha` com a chave em `~/.config/hangar/play-service-account.json` (conta de serviço `eas-submit` do projeto Google Cloud `hangar-play`) |
+| `production` | loja (Android: teste fechado), canal OTA `preview`; no iOS, o único com push (`HANGAR_IOS_PUSH`) e com o Compartilhar (`HANGAR_IOS_SHARE`) | `eas submit --platform android --id <build>` envia à faixa `alpha` com a chave em `~/.config/hangar/play-service-account.json` (conta de serviço `eas-submit` do projeto Google Cloud `hangar-play`) |
 
 ## Atualizações OTA (EAS Update)
 
@@ -130,6 +130,11 @@ build identifica o HEAD e, sozinho, não identifica alterações locais enviadas
   o build com `--non-interactive` não liga capacidade, só refaz o perfil de provisionamento que ela invalidou, e para
   isso precisa de `EXPO_ASC_API_KEY_PATH`, `EXPO_ASC_KEY_ID` e `EXPO_ASC_ISSUER_ID`. Build ou `eas credentials` do iOS em outro perfil leva `EXPO_NO_CAPABILITY_SYNC=1`, senão desliga o push da loja
   ([motivo](../docs/decisoes/frontend.md#push-no-iphone-só-no-build-da-app-store-25122026)).
+
+- **Compartilhar no iOS**: a extensão `com.hangar.mobile.expo-sharing-extension` tem App ID e perfil próprios, e os dois App IDs usam o App Group
+  `group.com.hangar.mobile`. Registre no portal da Apple antes do primeiro build com `--non-interactive`, que não liga capacidade.
+  Para só conferir que a extensão compila, rode o **iOS dev build** em Debug com `share` ligado
+  ([motivo](../docs/decisoes/frontend.md#compartilhar-para-o-hangar-26122026)).
 
 `npx expo export` só prova o bundle JS; não substitui a compilação nativa nem conta como APK.
 
