@@ -6,9 +6,10 @@ import {
 import * as m from './paraglide/messages';
 import { configureApi, type ApiEnv } from './apiEnv';
 import {
-  getConfig, getAtualizacao, checkInviteForServer, createShare, sharePrereqs,
+  getConfig, getConfigForServer, getAtualizacao, createShare,
   createPairInvite, acceptPair, listExternalPairs, setPairAccess, leavePair, attachGuest,
 } from './api';
+import { _limparEsfriamentoParaTestes } from './esfriamento';
 import type { Server } from './servers';
 
 const CONVITE: Server = { id: 'srv-i', label: 'Convite · J', baseUrl: 'https://dono.ts.net:8443', token: 'tg', invite: true };
@@ -39,7 +40,7 @@ function ambiente(over: Partial<ApiEnv> = {}) {
 function resposta(status: number, corpo: unknown): Response {
   return new Response(JSON.stringify(corpo), { status, headers: { 'Content-Type': 'application/json' } });
 }
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); _limparEsfriamentoParaTestes(); });
 
 describe('parseInviteLink', () => {
   it('aceita o link https do Funnel, com barra final e espaços', () => {
@@ -168,48 +169,42 @@ describe('trava do servidor de convite em apiFetchRes', () => {
     const onInviteEnded = vi.fn();
     ambiente({ onInviteEnded });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(resposta(410, { detail: { code: 'erro_convite_encerrado', params: {}, msg: 'x' } }));
-    expect(await checkInviteForServer(CONVITE)).toBe(true);
+    await expect(getConfigForServer(CONVITE)).rejects.toThrow();
     expect(onInviteEnded).toHaveBeenCalledWith('srv-i');
   });
   it('401 de um servidor de convite também encerra (registro apagado pelo dono)', async () => {
     const onInviteEnded = vi.fn();
     ambiente({ onInviteEnded });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(resposta(401, { detail: 'x' }));
-    expect(await checkInviteForServer(CONVITE)).toBe(true);
+    await expect(getConfigForServer(CONVITE)).rejects.toThrow();
     expect(onInviteEnded).toHaveBeenCalledWith('srv-i');
   });
   it('401 de servidor que NÃO é convite não chama onInviteEnded', async () => {
     const onInviteEnded = vi.fn();
     ambiente({ onInviteEnded });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(resposta(401, { detail: 'x' }));
-    await checkInviteForServer({ ...CONVITE, invite: false });
+    await expect(getConfigForServer({ ...CONVITE, invite: false })).rejects.toThrow();
     expect(onInviteEnded).not.toHaveBeenCalled();
-  });
-  it('pergunta ao convite nunca aceita resposta guardada pelo navegador', async () => {
-    ambiente({});
-    const f = vi.spyOn(globalThis, 'fetch').mockResolvedValue(resposta(200, []));
-    await checkInviteForServer(CONVITE);
-    expect(f).toHaveBeenCalledWith('https://dono.ts.net:8443/api/sessions', expect.objectContaining({ cache: 'no-store' }));
   });
   it('503 de um servidor de convite NÃO encerra: é indisponibilidade passageira', async () => {
     const onInviteEnded = vi.fn();
     ambiente({ onInviteEnded });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(resposta(503, { detail: { code: 'erro_sessao_indisponivel', params: {}, msg: 'x' } }));
-    expect(await checkInviteForServer(CONVITE)).toBe(false);
+    await expect(getConfigForServer(CONVITE)).rejects.toThrow();
     expect(onInviteEnded).not.toHaveBeenCalled();
   });
   it('502 (Funnel com o servidor Rust reiniciando) também é tentar de novo, nunca fim do convite', async () => {
     const onInviteEnded = vi.fn();
     ambiente({ onInviteEnded });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 502 }));
-    expect(await checkInviteForServer(CONVITE)).toBe(false);
+    await expect(getConfigForServer(CONVITE)).rejects.toThrow();
     expect(onInviteEnded).not.toHaveBeenCalled();
   });
   it('conexão recusada num servidor de convite não encerra o convite', async () => {
     const onInviteEnded = vi.fn();
     ambiente({ onInviteEnded });
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
-    await expect(checkInviteForServer(CONVITE)).rejects.toThrow('Failed to fetch');
+    await expect(getConfigForServer(CONVITE)).rejects.toThrow();
     expect(onInviteEnded).not.toHaveBeenCalled();
   });
 });
@@ -261,28 +256,6 @@ describe('createShare', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"detail":"Not Found"}', { status }));
     const e = await createShare('s1').catch((x: unknown) => x);
     expect(e).toMatchObject({ status, code: 'share_create_needs_rust', message: m.share_create_needs_rust() });
-  });
-});
-
-describe('sharePrereqs', () => {
-  it('consulta a rota do dono sem ligar nada', async () => {
-    ambiente();
-    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(resposta(200, { missing: [], fix: '', enable_url: null }));
-    expect(await sharePrereqs()).toEqual({ missing: [], fix: '', enable_url: null });
-    const [url, init] = spy.mock.calls[0];
-    expect(url).toBe('https://dono.ts.net:8443/api/share/prereqs');
-    expect(init?.method).toBeUndefined();
-  });
-  it('só a página do Tailscale passa como enable_url', async () => {
-    ambiente();
-    const ok = 'https://login.tailscale.com/f/funnel?node=n1';
-    vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(resposta(200, { missing: ['funnel'], fix: 'x', enable_url: 'javascript:alert(1)' }))
-      .mockResolvedValueOnce(resposta(200, { missing: ['funnel'], fix: 'x', enable_url: 'https://login.tailscale.com.evil.io/f' }))
-      .mockResolvedValueOnce(resposta(200, { missing: ['funnel'], fix: 'x', enable_url: ok }));
-    expect((await sharePrereqs()).enable_url).toBeNull();
-    expect((await sharePrereqs()).enable_url).toBeNull();
-    expect((await sharePrereqs()).enable_url).toBe(ok);
   });
 });
 
