@@ -161,6 +161,7 @@ export function SettingsSearchLayer({ open, available, onClose, onSelect }: {
             style={styles.flex}
             contentContainerStyle={[styles.body, { paddingBottom: Math.max(theme.base.space[4], insets.bottom) }]}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
           >
             {!hasQuery ? (
               <>

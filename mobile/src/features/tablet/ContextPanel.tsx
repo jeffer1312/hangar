@@ -75,7 +75,7 @@ export function ContextPanel({ serverId, name, focused, onPick }: Props) {
       <WorkingMarkPaused.Provider value={paused || !focused}>
       <View key={sessionKey} style={styles.body}>
         {tab === 'context' ? <ContextTab serverId={serverId} name={name} onPick={onPick} />
-          : tab === 'review' ? <ScrollView style={styles.body} contentContainerStyle={styles.review} keyboardShouldPersistTaps="handled">
+          : tab === 'review' ? <ScrollView style={styles.body} contentContainerStyle={styles.review} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
               <View style={styles.reviewBody}>
                 {reviewShown ? <WorkReviewView state={review} name={name} tall /> : null}
                 <VisualReviewSection serverId={serverId} name={name} entry={visual} divided={reviewShown} />

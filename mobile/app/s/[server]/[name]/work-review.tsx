@@ -35,7 +35,7 @@ export default function WorkReviewSheet() {
           <Icon name="X" size={20} color={theme.tokens.text.secondary} />
         </Pressable>
       </View>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <WorkingMarkPaused.Provider value={paused || !focused}>
           <WorkReviewSection key={`${serverId}:${name}`} serverId={serverId} name={name} standalone />
           <VisualReviewSection key={`visual:${serverId}:${name}`} serverId={serverId} name={name} />

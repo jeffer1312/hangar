@@ -46,7 +46,7 @@ export function SessionSettingsFrame({ height, title, subtitle, tab, onTab, lock
 
 /** `cards`: o conteúdo é uma pilha de `SettingsCard`. */
 export function SessionSettingsContent({ title, cards = false, children }: { title?: string; cards?: boolean; children: ReactNode }) {
-  return <ScrollView contentContainerStyle={[styles.content, cards && styles.cards]} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+  return <ScrollView contentContainerStyle={[styles.content, cards && styles.cards]} nestedScrollEnabled keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
     {title ? <Text style={styles.sectionTitle} accessibilityRole="header">{title}</Text> : null}
     {children}
   </ScrollView>;
