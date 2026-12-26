@@ -23,6 +23,7 @@ Telas disponíveis:
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
   sidebar          Lista de sessões (Conversas e Barra lateral), editor das linhas e a cena ao vivo (sidebar_fixture.py)
   dictation        Ditado: pílula com o limite, áudios do rascunho, tirar, Desfazer e parada no limite (sidebar_fixture.py)
+  transcription-models  Modelos da transcrição na página Voz: lista, medindo, chave recusada, serviço sem lista e sem internet (sidebar_fixture.py)
 
 Opções:
   --no-build          Pula o `scripts/cargo-pinned build` e usa o binário já compilado
@@ -36,8 +37,8 @@ Variáveis de ambiente:
   GALERIA_MONITOR     Monitor alvo (padrão: primeiro monitor com scale 1)
   GALERIA_VIDEO_SECS  Duração do vídeo curto em segundos (padrão: 1.8)
   GALERIA_WIDTH       Largura da janela (padrão: 1280; dictation: 964, a do mock)
-  GALERIA_HEIGHT      Altura da janela (padrão: 760; dictation: 480)
-  GALERIA_LOOK        Pasta de configuração do app de onde copiar o tema (new-chat, sidebar e dictation)
+  GALERIA_HEIGHT      Altura da janela (padrão: 760; dictation: 480; transcription-models: 860)
+  GALERIA_LOOK        Pasta de configuração do app de onde copiar o tema (new-chat, sidebar, dictation e transcription-models)
 EOF
 }
 
@@ -656,6 +657,17 @@ run_dictation() {
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
 }
 
+run_transcription_models() {
+    [[ -n ${GALERIA_HEIGHT:-} ]] || WIN_H=860
+    local fixture_args=() specs=() pair
+    [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
+    for pair in list:transcription-models measuring:transcription-models-measuring key-rejected:api-key-form-error \
+        no-list:transcription-models-measure offline:transcription-models-stale; do
+        specs+=("${pair%%:*}|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-models-${pair%%:*}' HANGAR_NATIVE_OPEN=settings:voice HANGAR_TRANSCRIPTION_MODELS_DEMO=${pair%%:*}|1500|${pair#*:}")
+    done
+    run_fixture_screen sidebar_fixture.py "${specs[@]}"
+}
+
 # Captura uma tela servida por dados falsos: o script da fixture (com os `fixture_args` de quem chama) e os estados
 # ("estado|variáveis do app|settle_ms|id a esperar", o último opcional).
 run_fixture_screen() {
@@ -779,7 +791,8 @@ case "$SCREEN" in
     new-chat) run_new_chat ;;
     sidebar) run_sidebar ;;
     dictation) run_dictation ;;
+    transcription-models) run_transcription_models ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs, new-chat, sidebar, dictation)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs, new-chat, sidebar, dictation, transcription-models)" >&2
         exit 2 ;;
 esac
