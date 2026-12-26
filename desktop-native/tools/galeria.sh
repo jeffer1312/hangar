@@ -176,7 +176,10 @@ TMP_ROOT=$(mktemp -d /tmp/galeria-work-XXXXXX)
 HYPR_LUA=0
 
 hypr_detect() {
-    if hyprctl eval 'return true' >/dev/null 2>&1; then HYPR_LUA=1; fi
+    # Sem a configuração em Lua o `eval` recusa por texto e sai 0 mesmo assim.
+    local answer
+    answer=$(hyprctl eval 'return true' 2>&1) && [[ $answer != *"only supported"* ]] && HYPR_LUA=1
+    return 0
 }
 
 hypr_exec_floating_silent() {
