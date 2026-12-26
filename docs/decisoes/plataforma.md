@@ -139,9 +139,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   ator mesmo assim: a fila é dele e não depende do agente de pé. Cada sessão
   tem uma porta de entrada no Rust: o Python a fecha antes de congelar ou transferir a sessão
   (renomear, trocar de conta) e a reabre depois; fechada pela troca de conversa, recusa na hora
-  (409), fechada por congelamento curto, a escrita espera. A saúde diz o que o Rust atende em
-  `owns` (`table::owned_modes`). O convidado (8766) é atendido pelos mesmos handlers do Rust; o
-  Python não tem mais `input`, `broadcast`, `history`, `btw` nem as rotas de mod. Contrato e motivo em
+  (409), fechada por congelamento curto, a escrita espera. O convidado (8766) é atendido pelos
+  mesmos handlers do Rust; o Python não tem mais `input`, `broadcast`, `history`, `btw` nem as
+  rotas de mod. Contrato e motivo em
   [plataforma.md](#escritas-do-claude-no-hangar-server) e
   [fronteira](#perguntas-permissões-e-ciclo-de-vida-no-rust-fronteira-com-o-python).
 - **Pergunta, permissão e menu exibidos levam `interaction_id`, e a resposta devolve o do cartão
@@ -6423,7 +6423,8 @@ pelo Rust, com e sem terminal. Decisões:
   esperaria o passe da própria rota (30 s de travada em todo `/clear`). A decisão de repassar vem
   antes do `enter` ou o passe é solto antes.
 - **Quem o Rust atende vem de `owns` na saúde.** Sessão sem terminal "nasce no Rust"
-  (`_born_in_rust`); `owns` ausente ou inválido é falha de partida, não "nada é do Rust".
+  (`_born_in_rust`); `owns` ausente ou inválido é falha de partida, não "nada é do Rust". O campo
+  saiu da saúde depois do Python, que era o único leitor.
 - **Pergunta respondida pelo chat não empresta mais o teclado ao Python.** O Rust escreve a
   resposta no pane; o texto do "conversar" que não se confirma responde 502 `erro_envio_falhou`
   ("a pergunta foi fechada… confira na sessão"), não 409: o app trata 409 como "nada digitado" e
@@ -6569,19 +6570,6 @@ Antes, parear com `servidor::sessao` fazia um par 1:1 que não crescia, e `--gro
 - **Limites registrados.** Só o Claude reinjeta o protocolo depois de `/clear` ou compactação
   (Codex, Pi, omp e Kimi perdem). A sugestão de tarefa do grupo (`/api/pair/task-suggestion`,
   Python) só lê conversas desta máquina.
-- **Pela 8768, recado a sessão sem entrada no Rust sai depois da rota, pelo próprio Rust.**
-  `group.leave` da ponte e as rotas `/api/groups/*` repassadas da porta do Connect rodam sob o
-  contexto da ponte: o recado a uma sessão sem entrada no Rust não é digitado dentro do pedido;
-  sai depois da rota, em processo (`groups/bridge.rs`, `deliver_deferred`), na ordem por sessão e
-  com as sessões em paralelo. Pela porta do Connect cada sessão tem 3 s; pela ponte do Python, o
-  que sobra de 75 s desde o começo do pedido. Quem não recebeu entra em `failed`/`pulados` (como
-  `servidor::sessão`) ou no `warning`, e no diário como `rust.groups_deferred_failed` ou
-  `rust.groups_bridge_delivery_failed`. Limite aceito: o prazo larga a espera sem cancelar a
-  entrega, então um recado marcado como não entregue ainda pode chegar. O mecanismo anterior, em
-  que o recado voltava ao Python na resposta, está em
-  [superado.md](superado.md#recado-adiado-devolvido-ao-python-na-resposta).
-  Prova: `bridged_leave_never_calls_python`, `connect_forwarded_deliver_never_returns_work_to_python`,
-  `connect_forwarded_notice_delivers_unowned_sessions_after_the_route_within_three_seconds`.
 
 ## Organização opcional do ditado no Rust
 

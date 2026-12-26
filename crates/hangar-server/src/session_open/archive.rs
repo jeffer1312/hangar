@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use hangar_archive_resume::{ArchiveRecords, CodexAccounts};
 use hangar_core::account_env::AccountEnvironment;
-use serde_json::Value;
 
 use super::{AgentProvider, OpenError, OpenFacts, SessionSpec};
 use crate::accounts::{AccountService, Provider};
@@ -44,12 +43,7 @@ pub fn plan(w: &Where, facts: &dyn OpenFacts, project: &str, sid: &str, body: Ar
 /// Abre a retomada resolvida: a conversa muda para a conta em que a sessão vai nascer (a pedida, ou a de
 /// mais folga pela regra dos 95%) e para a pasta de projeto dela quando a pasta mudou, senão o Hangar não
 /// a acha; volta para onde estava se a abertura falhar.
-pub async fn open(host: &dyn super::open::OpenHost, plan: Plan, resolved: super::Resolved, project: &str, sid: &str)
-    -> Result<Value, OpenError> {
-    open_as(host, plan, resolved, project, sid, &super::OpenCaller::Owner).await.map(|opened| opened.body)
-}
-
-/// `open` com quem pede: o convidado abre preso à pasta dele.
+/// `caller` é quem pede: o convidado abre preso à pasta dele.
 pub async fn open_as(host: &dyn super::open::OpenHost, plan: Plan, mut resolved: super::Resolved, project: &str, sid: &str,
     caller: &super::OpenCaller) -> Result<super::open::Opened, OpenError> {
     resolved.resume = Some(sid.to_owned());

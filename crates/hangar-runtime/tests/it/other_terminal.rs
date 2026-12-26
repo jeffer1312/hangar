@@ -443,7 +443,7 @@ async fn other_terminal_disconnect_before_write_stays_pending_and_reconnect_drai
         loop {if frames.borrow().is_some() {break;}frames.changed().await.unwrap();}
     }).await.expect("primeira rodada deve terminar antes de armar a desconexão");
     let (closing,line)=(inbox.clone(),registered.clone());
-    *io.before_prove.lock().unwrap()=Some(Box::new(move ||closing.remove("pi-a",&line)));
+    *io.before_prove.lock().unwrap()=Some(Box::new(move ||closing.remove(&line)));
     let first=handle.command(RuntimeCommand {operation_id:"request-a".into(),kind:OperationKind::Input,payload:json!({"text":"seguir com a tarefa"})}).await;
     let pending=handle.snapshot().await.unwrap();let original_frame=incoming.try_recv().ok();
     let (new_tx,mut new_rx)=tokio::sync::mpsc::unbounded_channel();let new_line=inbox.register("pi-a",new_tx);

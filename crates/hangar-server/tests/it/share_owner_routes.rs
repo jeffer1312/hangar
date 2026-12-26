@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use futures_util::future::BoxFuture;
 use hangar_server::share::ShareState;
 use hangar_server::share::life::{LifeFacts, LifeProbe, Lives};
-use hangar_server::share::owner_routes::{owner_router, sweep_once, sync_tunnel, LocalNet, OwnerShareState, Reach, ENDED_GRACE};
+use hangar_server::share::owner_routes::{owner_router, sweep_once_for_app, sync_tunnel, LocalNet, OwnerShareState, Reach, ENDED_GRACE};
 use hangar_server::share::pairs::PairStore;
 use hangar_server::share::store::{Kind, ShareStore};
 use hangar_server::share::tunnel::{Output, Tailscale};
@@ -366,7 +366,8 @@ async fn sweep_once_revokes_reborn_session_and_keeps_funnel_in_grace() {
     let e = env();
     e.share.store.create("proj", Some("t:1".into()), Kind::Share, false).unwrap();
     e.life.births.lock().unwrap().insert("proj".into(), 2);
-    sweep_once(&e.share).await;
+    let app = hangar_server::routes::AppState::new(crate::fake::config(""));
+    sweep_once_for_app(&app, &e.share, Arc::new(hangar_server::share::pair_routes::Direct)).await;
     assert!(!e.share.store.has_active(false));
     assert!(e.ts.on(), "carência do funnel");
 }
@@ -389,7 +390,7 @@ async fn sweep_once_prunes_revoked_pair_orphan_from_external_pairs() {
     e.share.access_requests.ask(&root.id, "proj").unwrap();
     // Sessão renasceu com outra vida: a varredura revoga a raiz e deve podar external_pairs.json.
     e.life.births.lock().unwrap().insert("proj".into(), 2);
-    hangar_server::share::owner_routes::sweep_once_for_app(
+    sweep_once_for_app(
         &app,
         &e.share,
         Arc::new(hangar_server::share::pair_routes::Direct),

@@ -19,33 +19,21 @@ struct NativeSetup {
     release: Option<Arc<tokio::sync::Semaphore>>,
 }
 impl CodexSetup for NativeSetup {
-    fn update(self: Arc<Self>, force: bool) -> BoxFuture<'static, Result<Value, String>> {
-        Box::pin(async move {
-            self.calls.lock().unwrap().push(format!("source:{force}"));
-            Ok(json!({"estado":"ok"}))
-        })
+    fn update(self: Arc<Self>, _force: bool) -> BoxFuture<'static, Result<Value, String>> {
+        Box::pin(async move { Ok(json!({"estado":"ok"})) })
     }
     fn repair(
         self: Arc<Self>,
-        account: Account,
+        _account: Account,
     ) -> BoxFuture<'static, Result<Option<bool>, String>> {
-        Box::pin(async move {
-            self.calls
-                .lock()
-                .unwrap()
-                .push(format!("repair:{}", account.id));
-            Ok(Some(true))
-        })
+        Box::pin(async move { Ok(Some(true)) })
     }
     fn project(
         self: Arc<Self>,
         _account: Account,
         _cwd: String,
     ) -> BoxFuture<'static, Result<(), String>> {
-        Box::pin(async move {
-            self.calls.lock().unwrap().push("project".into());
-            Ok(())
-        })
+        Box::pin(async move { Ok(()) })
     }
     fn inherit(
         self: Arc<Self>,

@@ -125,21 +125,8 @@ pub async fn auto_disable(st: &SharedHost, probe: &dyn Probe) -> Result<bool, Er
     Ok(turned)
 }
 
-/// O `PUT /settings`: o dono mexeu (`configured`). O Beta fica como está gravado: só o `PUT /beta` (`set_beta`) o
-/// muda. Lê e grava o banco: no async, só dentro de `blocking`.
-///
-/// # Errors
-///
-/// `assistant_invalid` para configuração inválida; `assistant_unavailable` quando o banco falha.
-pub fn save(st: &dyn Host, store: &Store, mut settings: Settings, now: DateTime<Utc>) -> Result<Settings, Error> {
-    store_settings(st, store, now, |before| {
-        settings.beta = before.beta;
-        settings.configured = true;
-        settings
-    })
-}
-
-/// O `PUT /settings`: junta o que veio à configuração gravada dentro da trava da gravação, para duas telas mudando campos
+/// O `PUT /settings`: o dono mexeu (`configured`), e o Beta fica como está gravado: só o `PUT /beta` (`set_beta`) o muda.
+/// Junta o que veio à configuração gravada dentro da trava da gravação, para duas telas mudando campos
 /// diferentes ao mesmo tempo não desfazerem uma a outra; o campo ausente fica como está. Lê e grava o banco: no async, só
 /// dentro de `blocking`.
 ///

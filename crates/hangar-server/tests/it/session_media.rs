@@ -217,8 +217,7 @@ async fn transcript_image_of_an_invalid_transfer_is_refused_without_python() {
     scene.claude("s", &[image_line("u", "image/png", PNG)]);
     let path = "/api/sessions/s/transcript-image/transfer:rec:claude:u/0";
     let response = scene.get_raw(path).await;
-    assert!(!response.status().is_success());
-    let _ = scene.get_raw("/api/sessions/s/transcript-image/u/0").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

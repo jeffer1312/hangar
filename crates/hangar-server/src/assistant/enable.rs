@@ -120,15 +120,6 @@ pub async fn settle_conflict(st: &Arc<AppState>, probe: &dyn Probe) -> Result<Op
     service::enable::settle_conflict(&shared(st), probe).await
 }
 
-/// [`service::enable::save`] neste servidor. Lê e grava o banco: no async, só dentro de `blocking`.
-///
-/// # Errors
-///
-/// `assistant_invalid` para configuração inválida; `assistant_unavailable` quando o banco falha.
-pub fn save(st: &AppState, store: &Store, settings: Settings, now: DateTime<Utc>) -> Result<Settings, Error> {
-    service::enable::save(st, store, settings, now)
-}
-
 /// [`service::enable::save_patch`] neste servidor. Lê e grava o banco: no async, só dentro de `blocking`.
 ///
 /// # Errors
@@ -265,7 +256,7 @@ mod tests {
         tokio::spawn(dispatcher.run());
         let changed = st.assistant.changed();
 
-        let saved = super::save(&st, &store, Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
+        let saved = super::save_patch(&st, &store, serde_json::json!({"enabled": true, "beta": true}).as_object().unwrap(), now).unwrap();
 
         assert!(saved.configured, "ligar à mão é o dono mexendo");
         assert_eq!(saved.enabled_at.as_deref(), Some("2026-12-15T11:00:00Z"));

@@ -614,7 +614,7 @@ async fn link_child(st: &Arc<AppState>, link: super::LinkPlan, child: &str) -> O
         }
         super::LinkPlan::Join { parent, asked } => (parent, asked),
     };
-    let (code, uncertain) = match crate::groups::bridge::route(st.clone(), "POST", &parent, "pair", json!({"peer": child, "link": true})).await {
+    let (code, uncertain) = match crate::groups::bridge::route(st.clone(), &parent, json!({"peer": child, "link": true})).await {
         Ok(reply) => {
             let warning = &reply["body"]["warning"];
             if reply["status"] == 200 && !warning.is_null() {

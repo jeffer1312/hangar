@@ -10,9 +10,8 @@ use tokio::sync::watch;
 pub struct IngressGates { inner: Arc<Mutex<HashMap<String, Gate>>> }
 
 // Fechamentos em curso (contador, não flag: dois `close` não desfazem um ao outro), quantos deles são
-// retidos, quantos deles são da transferência, quantos são exclusivos (rename), escritas em curso e
-// repasses ao Python em curso (só a transferência os espera).
-struct Gate { closes: watch::Sender<usize>, holds: usize, transfers: usize, exclusive: usize, passes: watch::Sender<usize>, forwarded: watch::Sender<usize> }
+// retidos, quantos deles são da transferência, quantos são exclusivos (rename) e escritas em curso.
+struct Gate { closes: watch::Sender<usize>, holds: usize, transfers: usize, exclusive: usize, passes: watch::Sender<usize> }
 
 #[derive(Debug)]
 pub struct GateClosed;
@@ -20,7 +19,7 @@ pub struct GateClosed;
 pub struct IngressBusy;
 #[derive(Debug)]
 pub enum CloseRefused { Busy, Held }
-pub struct IngressPass { gates: IngressGates, name: String, forwarded: bool }
+pub struct IngressPass { gates: IngressGates, name: String }
 
 /// Desfaz o fechamento de um `close` que desistiu ou foi cancelado no meio da espera.
 struct CloseGuard<'a> { gates: &'a IngressGates, name: &'a str, held: bool, transfer: bool, exclusive: bool, armed: bool }
@@ -30,15 +29,15 @@ impl Drop for CloseGuard<'_> {
 
 impl Gate {
     fn idle(&self) -> bool {
-        *self.closes.borrow() == 0 && self.holds == 0 && self.transfers == 0 && self.exclusive == 0 && *self.passes.borrow() == 0 && *self.forwarded.borrow() == 0
-            && self.closes.receiver_count() == 0 && self.passes.receiver_count() == 0 && self.forwarded.receiver_count() == 0
+        *self.closes.borrow() == 0 && self.holds == 0 && self.transfers == 0 && self.exclusive == 0 && *self.passes.borrow() == 0
+            && self.closes.receiver_count() == 0 && self.passes.receiver_count() == 0
     }
 }
 
 impl IngressGates {
     fn with_gate<T>(&self, name: &str, f: impl FnOnce(&mut Gate) -> T) -> T {
         let mut map = self.inner.lock().unwrap();
-        f(map.entry(name.into()).or_insert_with(|| Gate { closes: watch::channel(0).0, holds: 0, transfers: 0, exclusive: 0, passes: watch::channel(0).0, forwarded: watch::channel(0).0 }))
+        f(map.entry(name.into()).or_insert_with(|| Gate { closes: watch::channel(0).0, holds: 0, transfers: 0, exclusive: 0, passes: watch::channel(0).0 }))
     }
     pub async fn enter(&self, name: &str, wait: Duration) -> Result<IngressPass, GateClosed> {
         let deadline = tokio::time::Instant::now() + wait;
@@ -49,7 +48,7 @@ impl IngressGates {
                 else if *g.closes.borrow() > 0 { Err(g.closes.subscribe()) }
                 else { g.passes.send_modify(|n| *n += 1); Ok(Some(())) }
             }) {
-                Ok(Some(())) => return Ok(IngressPass { gates: self.clone(), name: name.into(), forwarded: false }),
+                Ok(Some(())) => return Ok(IngressPass { gates: self.clone(), name: name.into() }),
                 Ok(None) => return Err(GateClosed),
                 Err(rx) => rx,
             };
@@ -74,13 +73,13 @@ impl IngressGates {
     }
     /// Fechamento retido: enquanto durar, `enter` recusa sem esperar. Desfeito por `release`.
     pub async fn hold(&self, name: &str, wait: Duration) -> Result<(), IngressBusy> { self.close_as(name, wait, true, false, false, false).await.map_err(|_| IngressBusy) }
-    /// Retenção da transferência: também recusa e espera os repasses ao Python. Desfeita por `release_transfer`.
+    /// Retenção da transferência, a que `held` confere. Desfeita por `release_transfer`.
     pub(crate) async fn hold_transfer(&self, name: &str, wait: Duration) -> Result<(), IngressBusy> { self.close_as(name, wait, true, true, false, false).await.map_err(|_| IngressBusy) }
     async fn close_as(&self, name: &str, wait: Duration, held: bool, transfer: bool, refuse_held: bool, exclusive: bool) -> Result<(), CloseRefused> {
         // Declarado antes de `passes`: o receptor cai primeiro e a porta desistida pode sair do mapa.
         let mut guard = CloseGuard { gates: self, name, held, transfer, exclusive, armed: false };
         // Conferido sob a mesma trava que conta o fechamento: uma retenção não passa entre os dois.
-        let (mut passes, mut forwarded) = self.with_gate(name, |g| {
+        let mut passes = self.with_gate(name, |g| {
             if (g.holds > 0 && g.exclusive > 0) || (held && exclusive && *g.closes.borrow() > 0) {
                 return Err(CloseRefused::Busy);
             }
@@ -90,15 +89,10 @@ impl IngressGates {
             if held { g.holds += 1; }
             if transfer { g.transfers += 1; }
             if exclusive { g.exclusive += 1; }
-            Ok((g.passes.subscribe(), transfer.then(|| g.forwarded.subscribe())))
+            Ok(g.passes.subscribe())
         })?;
         guard.armed = true;
-        // Depois de contada, a retenção recusa escritas e repasses novos: esperar um e depois o outro basta.
-        let drained = async {
-            let _ = passes.wait_for(|n| *n == 0).await;
-            if let Some(forwarded) = &mut forwarded { let _ = forwarded.wait_for(|n| *n == 0).await; }
-        };
-        if tokio::time::timeout(wait, drained).await.is_err() { return Err(CloseRefused::Busy); }
+        if tokio::time::timeout(wait, passes.wait_for(|n| *n == 0)).await.is_err() { return Err(CloseRefused::Busy); }
         guard.armed = false;
         Ok(())
     }
@@ -134,7 +128,7 @@ impl Drop for IngressPass {
     fn drop(&mut self) {
         let mut map = self.gates.inner.lock().unwrap();
         let Some(g) = map.get(&self.name) else { return };
-        if self.forwarded { g.forwarded.send_modify(|n| *n -= 1) } else { g.passes.send_modify(|n| *n -= 1) }
+        g.passes.send_modify(|n| *n -= 1);
         if g.idle() { map.remove(&self.name); }
     }
 }

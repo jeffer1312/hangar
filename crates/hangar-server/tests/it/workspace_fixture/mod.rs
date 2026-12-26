@@ -1,5 +1,4 @@
 //! Contexto de teste das rotas de Git/arquivos, com diário Rust em arquivo isolado.
-#![allow(dead_code)]
 use crate::fake::config;
 use serde_json::Value;
 use std::sync::Arc;
@@ -120,7 +119,6 @@ async fn serve_policy(mut state: hangar_server::routes::AppState, home: &std::pa
         state.list.env().dirs.as_ref(), mux.as_os_str().to_owned(), None).unwrap();
     state.login_guests = login.clone();
     state.share = Some(share.clone());
-    state.side.locate = Arc::new(hangar_server::locate::ListLocate { list:state.list.clone() });
     let state = Arc::new(state);
     let owner = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let guest = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

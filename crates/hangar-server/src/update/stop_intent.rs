@@ -124,14 +124,8 @@ pub(crate) fn mark_this_process_running(hangar_dir: &Path, now: &str) -> u32 {
 /// Subida: a vida anterior vira a linha `hangar_server.saida`, com o journal desta máquina.
 /// `update_state`: a pasta do estado da atualização (`<claude>/.hangar-update`). `trace`: até onde a subida da
 /// última vida chegou (`hangar_boot::trace`), que explica também a que morreu antes do pronto.
-pub fn record_previous(hangar_dir: &Path, update_state: &Path, previous: Option<&Previous>, pid: Option<u32>,
-    trace: Option<&Trace>, errors: impl FnOnce() -> String) -> Vec<Value> {
-    record_previous_at(hangar_dir, update_state, previous, pid, trace, None, errors)
-}
-
-/// Como `record_previous`, levando também `current_boot` (segundos desde a época Unix do boot atual do SO)
-/// para distinguir reinício/desligamento da máquina (`os_reboot`) e queda do lançador (`launcher_gone`) de
-/// crash sem causa.
+/// `current_boot` (segundos desde a época Unix do boot atual do SO) distingue reinício/desligamento da máquina
+/// (`os_reboot`) e queda do lançador (`launcher_gone`) de crash sem causa.
 pub fn record_previous_at(hangar_dir: &Path, update_state: &Path, previous: Option<&Previous>, pid: Option<u32>,
     trace: Option<&Trace>, current_boot: Option<u64>, errors: impl FnOnce() -> String) -> Vec<Value> {
     let now = now_secs();

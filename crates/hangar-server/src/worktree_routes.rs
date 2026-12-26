@@ -51,7 +51,6 @@ pub async fn route(st: Arc<AppState>, peer: std::net::SocketAddr, req: Request) 
 
 async fn route_inner(st: Arc<AppState>, peer: std::net::SocketAddr, req: Request) -> Response {
     let path = crate::workspace_http::decoded(req.uri().path());
-    if path.trim_end_matches('/') == "/api/worktrees/fetch" { return crate::worktree_fetch::route(st, peer, req).await; }
     if let Some(response) = crate::http_cors::preflight(req.method(), req.headers()) { return response; }
     let decision = crate::http_contract::resolve(ROUTES, req.method().as_str(), &path);
     let forward = crate::routes::forward_for(&st, peer, &req);
@@ -169,13 +168,8 @@ fn refuse(st: &AppState, route: &str, code: &'static str, motivo: &str) -> Respo
     resp
 }
 
-pub async fn public(st: Arc<AppState>, req: Request) -> Response { public_as(st, req, None).await }
-
 async fn public_as(st: Arc<AppState>, req: Request, guest: Option<crate::login_guests::store::Guest>) -> Response {
     let route = crate::workspace_http::decoded(req.uri().path()).into_owned();
-    if req.method() == Method::POST && route == "/api/worktrees/fetch" {
-        return crate::worktree_fetch::public_as(st, req, guest.as_ref().map(guest_root)).await;
-    }
     if route == "/api/worktrees/settings" {
         return settings(st, req).await;
     }

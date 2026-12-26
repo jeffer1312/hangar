@@ -180,10 +180,6 @@ fn public_loop(mut d: Option<Loop>) -> Option<Loop> {
 fn loop_reply(d: Option<Loop>) -> Reply { (StatusCode::OK, json!({"loop": public_loop(d)})) }
 
 /// Uma rota já autorizada e com a trava de transferência (menos o `GET`).
-pub async fn handle(b: &dyn Backend, name: &str, op: Op, body: &[u8]) -> Reply {
-    handle_request(b, name, op, body, None).await
-}
-
 async fn handle_request(b: &dyn Backend, name: &str, op: Op, body: &[u8], owner: Option<&AppState>) -> Reply {
     match op {
         Op::Get => get(b, name).await,

@@ -278,7 +278,7 @@ async fn dead_session_with_sanitized_name_ends_its_external_pair_by_the_raw_name
     assert!(!root.join("nome-com-espa-o.json").exists());
 }
 
-/// Servidor montado sem a subida principal (`serve_until` dos testes) enxerga a `HOME` real: a
+/// Servidor montado sem a subida principal (`serve_until_with_state` dos testes) enxerga a `HOME` real: a
 /// varredura nele daria como mortas as sessões do servidor de verdade. Só o principal varre.
 #[tokio::test]
 async fn only_the_main_server_sweeps() {

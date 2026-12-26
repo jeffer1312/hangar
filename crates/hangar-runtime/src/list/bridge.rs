@@ -829,8 +829,7 @@ impl ListBridge {
         let sessions = (!unproved).then_some(seen);
         let shortcuts = self.shortcuts.round(move || async move { local_shortcuts::list_all(&program, &kids, sessions).await });
         let (runtime, plugins) = tokio::join!(runtime, self.plugin_facts(&rows));
-        let list_facts::Fetched { states, fresh: facts_fresh } = fetched;
-        let facts = Arc::new(self.local_facts(&rows, &dirs, states, shortcuts).await?);
+        let facts = Arc::new(self.local_facts(&rows, &dirs, fetched.states, shortcuts).await?);
         let (mut rows, mut aside) = list_facts::apply(Arc::unwrap_or_clone(rows), &facts);
         if let Some(share) = self.shares.get() { share.mark(&mut rows, &mut aside); }
         let mut targets = pane_targets(&panes, &agent_pids, &children);
@@ -924,7 +923,7 @@ impl ListBridge {
         crate::session_visibility::fill::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         self.gate_problems(&mut rows, true);
         self.prune_gone(&rows, Instant::now());
-        self.record_live(&rows, facts_fresh && !facts.unknown);
+        self.record_live(&rows, fetched.fresh && !facts.unknown);
         let round = keep.then(|| Arc::new(Round { inputs, pre }));
         Ok((Produced { rows: Arc::new(rows), facts }, round))
     }
@@ -1108,7 +1107,7 @@ impl ListBridge {
 
     /// `_forget`: nome reusado por outra sessão não herda nada da morta. Não espera, como `seed`.
     pub fn forget(&self, name: &str) {
-        self.nav.forget(name);
+        self.nav.confirm(name);
         lock(&self.plugin_projection).remove(name);
         lock(&self.problems).remove(name);
         crate::dictation::rename_suggestion::index::forget_pane_key(name);

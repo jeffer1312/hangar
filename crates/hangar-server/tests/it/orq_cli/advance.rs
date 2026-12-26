@@ -232,8 +232,6 @@ fn advance_merges_no_ff_sequential_and_handles_red_integration_and_jev_retry() {
     close_now(&d3, 1, &branch_commit(&r3, "main-t1", "b.txt", "b\n"));
     assert!(run_orq_ok(&e3, &["advance"]).contains("red T1: back to its executor"));
     assert_eq!(std::fs::read_to_string(&counter).unwrap(), "x\n");
-    let tipos: Vec<&str> = events(&d3).iter().map(|x| x["tipo"].as_str().unwrap().to_owned()).collect::<Vec<_>>().iter().map(|_| "").collect();
-    let _ = tipos;
     let evs3 = events(&d3);
     let last2: Vec<&str> = evs3[evs3.len() - 2..].iter().map(|x| x["tipo"].as_str().unwrap()).collect();
     assert_eq!(last2, vec!["integracao_vermelha", "task_inicio"]);

@@ -148,7 +148,7 @@ async fn codex_terminal_answers_and_refuses_in_rust() {
     registry.bind_watcher(watcher.clone());
     watcher.round(&registry).await;
     assert!(registry.owns_codex_terminal("cx-proof"));
-    let (_, server) = serve_owner(registry.clone()).await;
+    let server = serve_owner(registry.clone()).await;
     for route in ["answer", "select"] {
         let missing = if route == "answer" { json!({"answers": [option()]}) } else { json!({"option": 1}) };
         assert_eq!(code(server, "cx-proof", route, &missing.to_string()).await, (409, json!(MISSING)), "{route}");

@@ -299,7 +299,6 @@ async fn search_context_is_answered_by_rust_only_for_the_owner() {
     let response = client().get(format!("http://{}/api/search/context?project={NORMAL_P}&session_id={NORMAL_S}&event_id={MID}", scene.address))
         .send().await.unwrap();
     assert_eq!(response.status().as_u16(), 401);
-    scene.ctx(NORMAL_P, NORMAL_S, MID, None).await;
     assert!(hangar_server::owned_routes::rust_route(&axum::http::Method::GET, "/api/search/context"));
 }
 

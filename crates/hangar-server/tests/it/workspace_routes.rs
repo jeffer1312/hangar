@@ -851,8 +851,6 @@ impl TransferredFiles {
     pub(super) fn put_sidecar(&self, meta: &Value) {
         hangar_server::runtime::codex_sidecar::put(self.sidecar.parent().unwrap(), "fixture", meta.as_object().unwrap()).unwrap();
     }
-    pub(super) fn no_python(&self) {
-    }
 }
 
 #[tokio::test]
@@ -889,7 +887,6 @@ async fn task3_f03_verified_raw_rows_authorize_old_and_active_files_without_a_vi
         let response = c.get(h.url("file/text", file)).bearer_auth(OWNER).send().await.unwrap();
         assert_eq!(response.status(), 403, "{file}");
     }
-    h.no_python();
 }
 
 #[tokio::test]
@@ -909,7 +906,6 @@ async fn task3_f03_archive_relocation_uses_account_thread_not_the_old_name() {
     let response = client().get(h.url("file/text", "historical-report.md")).bearer_auth(OWNER).send().await.unwrap();
     assert_eq!(response.status(), 200);
     assert_eq!(response.json::<Value>().await.unwrap()["text"], "original");
-    h.no_python();
 }
 
 #[tokio::test]
@@ -942,7 +938,6 @@ async fn task3_f03_clear_and_other_account_do_not_inherit_frozen_citations() {
         assert_eq!(post.status(), 403, "other_account={other_account}");
         assert_eq!(std::fs::read_to_string(h.old.join("historical-report.md")).unwrap(), "original");
     }
-    h.no_python();
 }
 
 #[cfg(unix)]
@@ -977,7 +972,6 @@ async fn task3_f03_snapshot_alias_to_git_is_denied_and_partial_active_line_is_no
     let get = c.get(h.url("file/text", "uncited.md")).bearer_auth(OWNER).send().await.unwrap();
     assert_eq!(get.status(), 403);
     assert_eq!(std::fs::read_to_string(h.old.join(".git/config")).unwrap(), "private");
-    h.no_python();
 }
 
 #[tokio::test]
@@ -1021,7 +1015,6 @@ async fn task3_f03_corrupt_source_and_boundary_refuse_before_cache_or_write() {
         std::fs::write(&h.snapshot, &snapshot).unwrap();
         std::fs::write(&h.rollout, &rollout).unwrap();
     }
-    h.no_python();
 }
 
 #[tokio::test]
@@ -1041,7 +1034,6 @@ async fn reads_the_python_guarded_answer_busy_while_the_transfer_runs() {
         assert_eq!(response.json::<Value>().await.unwrap(), json!({"detail":{"code":"session_transfer_busy",
             "msg":"A sessão está trocando de agente; tente novamente quando terminar.","params":{}}}), "{route}");
     }
-    h.no_python();
 }
 
 #[tokio::test]
@@ -1067,7 +1059,6 @@ async fn task3_review_p2_unrelated_corrupt_transfer_does_not_block_healthy_codex
     let resolved=c.post(format!("http://{}/api/sessions/fixture/files/resolver",h.f.addr)).bearer_auth(OWNER)
         .json(&json!({"caminhos":[target]})).send().await.unwrap();
     let status=resolved.status().as_u16(); assert_eq!(status,200,"{}",resolved.text().await.unwrap());
-    h.no_python();
 }
 
 #[tokio::test]
@@ -1085,7 +1076,7 @@ async fn task3_review_p1_missing_indexed_transfer_record_never_authorizes_import
     assert_eq!([get_status,post_status],[409,409],"GET={get_body}; POST={post_body}");
     let invalid=json!({"detail":{"code":"session_transfer_history_invalid","params":{},"msg":"histórico da transferência indisponível"}});
     assert_eq!(get_body,invalid); assert_eq!(post_body,invalid);
-    assert_eq!(std::fs::read_to_string(target).unwrap(),"private"); h.no_python();
+    assert_eq!(std::fs::read_to_string(target).unwrap(),"private");
 }
 
 #[tokio::test]
@@ -1096,7 +1087,7 @@ async fn task3_f03_incomplete_destination_never_reads_imported_account_citations
     let get=client().get(h.url("file/text",path.to_str().unwrap())).bearer_auth(OWNER).send().await.unwrap();
     assert_eq!(get.status(),409,"o destino incompleto não autoriza linhas importadas do rollout cru");
     assert_eq!(get.json::<Value>().await.unwrap(),json!({"detail":{"code":"session_transfer_history_invalid","params":{},"msg":"histórico da transferência indisponível"}}));
-    assert_eq!(std::fs::read_to_string(path).unwrap(),"private"); h.no_python();
+    assert_eq!(std::fs::read_to_string(path).unwrap(),"private");
 }
 
 #[tokio::test]
@@ -1109,7 +1100,7 @@ async fn task3_f03_rewritten_prefix_with_restored_mtime_is_rejected_before_304()
     assert_ne!(raw,changed); assert_eq!(raw.len(),changed.len());
     std::fs::write(&h.rollout,changed).unwrap(); std::fs::OpenOptions::new().write(true).truncate(false).open(&h.rollout).unwrap().set_modified(modified).unwrap();
     let denied=c.get(h.url("file","historical-report.md")).bearer_auth(OWNER).header("if-none-match",etag).send().await.unwrap();
-    assert_eq!(denied.status(),409); assert_eq!(denied.json::<Value>().await.unwrap()["detail"]["code"],"session_transfer_history_invalid"); h.no_python();
+    assert_eq!(denied.status(),409); assert_eq!(denied.json::<Value>().await.unwrap()["detail"]["code"],"session_transfer_history_invalid");
 }
 
 #[tokio::test]
@@ -1126,7 +1117,6 @@ async fn task3_f03_literal_unicode_line_separators_remain_original_citations() {
         let response=client().get(h.url("file/text",path.to_str().unwrap())).bearer_auth(OWNER).send().await.unwrap();
         assert_eq!(response.status(),200); assert_eq!(response.json::<Value>().await.unwrap(),json!({"path":path,"text":"original","size":8,"truncated":false,"digest":ORIGINAL_DIGEST}));
     }
-    h.no_python();
 }
 
 #[tokio::test]

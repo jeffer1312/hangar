@@ -33,23 +33,20 @@ impl Fixture {
     }
 
     fn file(&self) -> std::path::PathBuf { self.home.path().join(".hangar/tour-progress.json") }
-
-    async fn stop(&mut self) { self.task.abort(); let _ = (&mut self.task).await; }
 }
 
 impl Drop for Fixture { fn drop(&mut self) { self.task.abort(); } }
 
 #[tokio::test]
 async fn empty_server_answers_nothing_seen() {
-    let mut fixture = Fixture::start().await;
+    let fixture = Fixture::start().await;
     assert_eq!(fixture.get().await, json!({"tour": null, "tips": [], "tips_off": null}));
     assert!(!fixture.file().exists(), "GET não cria o arquivo");
-    fixture.stop().await;
 }
 
 #[tokio::test]
 async fn tour_state_never_downgrades() {
-    let mut fixture = Fixture::start().await;
+    let fixture = Fixture::start().await;
     assert_eq!(fixture.put(json!({"tour": "skipped"})).await["tour"], "skipped");
     assert_eq!(fixture.put(json!({"tour": null})).await["tour"], "skipped");
     assert_eq!(fixture.put(json!({})).await["tour"], "skipped");
@@ -61,12 +58,11 @@ async fn tour_state_never_downgrades() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(fixture.file()).unwrap().permissions().mode() & 0o777, 0o600);
     }
-    fixture.stop().await;
 }
 
 #[tokio::test]
 async fn tips_are_united_and_the_newest_switch_wins() {
-    let mut fixture = Fixture::start().await;
+    let fixture = Fixture::start().await;
     fixture.put(json!({"tips": ["composer", "board"], "tips_off": {"on": true, "at": "2026-10-30T12:00:00Z"}})).await;
     let merged = fixture.put(json!({"tips": ["board", "archive"], "tips_off": {"on": false, "at": "2026-10-30T11:00:00Z"}})).await;
     assert_eq!(merged["tips"], json!(["archive", "board", "composer"]));
@@ -75,12 +71,11 @@ async fn tips_are_united_and_the_newest_switch_wins() {
     assert_eq!(newer["tips_off"], json!({"on": false, "at": "2026-10-30T13:00:00Z"}));
     assert_eq!(newer["tips"], json!(["archive", "board", "composer"]));
     assert_eq!(fixture.get().await, newer);
-    fixture.stop().await;
 }
 
 #[tokio::test]
 async fn unreadable_file_is_503_and_stays_untouched() {
-    let mut fixture = Fixture::start().await;
+    let fixture = Fixture::start().await;
     let path = fixture.file();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     for broken in [b"broken".as_slice(), br#"{"tour":null,"tips":[],"tips_off":{"on":true,"at":"ontem"}}"#.as_slice()] {
@@ -92,12 +87,11 @@ async fn unreadable_file_is_503_and_stays_untouched() {
         }
         assert_eq!(std::fs::read(&path).unwrap(), broken);
     }
-    fixture.stop().await;
 }
 
 #[tokio::test]
 async fn malformed_body_is_422_and_saves_nothing() {
-    let mut fixture = Fixture::start().await;
+    let fixture = Fixture::start().await;
     for body in ["not json", r#"{"tour":"visto"}"#, r#"{"tips":"composer"}"#,
         r#"{"tips_off":{"on":true,"at":"ontem"}}"#, r#"{"tips_off":{"on":true}}"#] {
         let response = fixture.send(reqwest::Method::PUT, Some(body)).await;
@@ -106,21 +100,19 @@ async fn malformed_body_is_422_and_saves_nothing() {
         assert_eq!(value["detail"]["code"], "erro_corpo_invalido", "{body}");
     }
     assert!(!fixture.file().exists());
-    fixture.stop().await;
 }
 
 #[tokio::test]
 async fn a_field_from_a_newer_app_is_ignored() {
-    let mut fixture = Fixture::start().await;
+    let fixture = Fixture::start().await;
     let merged = fixture.put(json!({"tour": "done", "extra": 1, "tips_off": {"on": true, "at": "2026-10-30T12:00:00Z", "by": "x"}})).await;
     assert_eq!(merged, json!({"tour": "done", "tips": [], "tips_off": {"on": true, "at": "2026-10-30T12:00:00Z"}}));
     assert_eq!(fixture.get().await, merged);
-    fixture.stop().await;
 }
 
 #[tokio::test]
 async fn tour_progress_requires_owner_credentials() {
-    let mut fixture = Fixture::start().await;
+    let fixture = Fixture::start().await;
     let client = reqwest::Client::new();
     for method in [reqwest::Method::GET, reqwest::Method::PUT] {
         let response = client.request(method, &fixture.base)
@@ -128,5 +120,4 @@ async fn tour_progress_requires_owner_credentials() {
         assert_eq!(response.status(), 403);
     }
     assert!(!fixture.file().exists());
-    fixture.stop().await;
 }

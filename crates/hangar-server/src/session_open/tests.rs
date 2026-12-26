@@ -195,7 +195,7 @@ fn a_linked_child_gets_the_child_line_in_the_first_prompt() {
         let mut resolved = resolved.clone();
         resolved.spec.provider = provider;
         resolved.initial_prompt = prompt.map(str::to_owned);
-        let lined = prefix_child_line(&mut resolved, "pai");
+        let lined = prefix_child_line_for(&mut resolved, "pai", false);
         // Só a filha que leu a linha recebe o recado quando a ligação não se faz.
         assert_eq!(lined, resolved.initial_prompt.as_deref().is_some_and(|p| p.starts_with(&child_prefix("pai"))), "{provider:?} {prompt:?}");
         resolved.initial_prompt
@@ -3400,11 +3400,10 @@ fn an_archived_conversation_resumes_as_expected() {
 #[test]
 fn a_conversation_resumes_by_id_alone_with_the_surface_asked() {
     const SID: &str = "11111111-1111-4111-8111-111111111111";
-    let nothing: &dyn Fn(&std::path::Path) = &|_| {};
     let (raw, _dir, _root) = run_contract_with("archive_resume_claude", |s| {
         s["steps"][0]["path"] = json!(format!("/api/archive/-/{SID}/resume"));
         s["steps"][0]["json"] = json!({"name": "retomada", "headless": false});
-    }, nothing);
+    }, |_| {});
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
     assert_eq!((&raw["steps"][0]["body"]["name"], &raw["steps"][0]["body"]["headless"]), (&json!("retomada"), &json!(false)));
     let created = raw["subprocesses"].as_array().unwrap().iter().find(|p| p["argv"][0] == "new-session").expect("com terminal");
@@ -3503,7 +3502,7 @@ fn pi_omp_kimi_and_codex_resume_from_the_archive_with_their_own_verb() {
         assert!(command.contains(&verb), "{provider}: {command}");
         if provider == "omp" { assert!(command.contains(&format!("_{ID}.jsonl")), "o omp retoma pelo caminho: {command}"); }
     }
-    let (raw, _dir, root) = run("codex", ID, &terminal);
+    let (raw, _dir, _root) = run("codex", ID, &terminal);
     assert_eq!(raw["steps"][0]["status"], 200, "codex: {}", raw["steps"][0]["body"]);
     let created = raw["subprocesses"].as_array().unwrap().iter().find(|p| p["argv"][0] == "new-session").expect("com terminal");
     assert!(created["argv"].as_array().unwrap().last().unwrap().as_str().unwrap().contains(&format!("--resume {ID}")), "{created}");
@@ -3511,7 +3510,6 @@ fn pi_omp_kimi_and_codex_resume_from_the_archive_with_their_own_verb() {
     assert_eq!(raw["steps"][0]["status"], 200, "codex sem terminal: {}", raw["steps"][0]["body"]);
     let sidecar: Value = serde_json::from_slice(&std::fs::read(root2.join("home/.hangar/codex-sessions/proj.json")).unwrap()).unwrap();
     assert_eq!(sidecar["thread_id"], ID, "a subida retoma a thread do Arquivo");
-    let _ = root;
     // A transferência: o índice da thread na conta dona.
     let transferred = |root: &std::path::Path| {
         let home = root.join("home/.codex").canonicalize().unwrap().to_string_lossy().into_owned();

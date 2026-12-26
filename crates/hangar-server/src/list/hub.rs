@@ -181,8 +181,6 @@ impl Drop for Subscription {
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 impl ListHub {
-    pub fn with_vault(vault: watch::Receiver<Arc<crate::vault::requests::Feed>>) -> Self { Self { vault, ..Self::default() } }
-
     pub fn with_feeds(
         vault: watch::Receiver<Arc<crate::vault::requests::Feed>>,
         integrations_approvals: watch::Receiver<Arc<hangar_integrations::approvals::ApprovalFeed>>,
@@ -1680,7 +1678,7 @@ mod tests {
     async fn the_vault_event_reaches_the_owner_list_and_never_a_guest() {
         assert!(crate::side::owner_only(b"event: vault\r\ndata: {}\r\n\r\n"), "no chat também é só do dono");
         let requests = crate::vault::requests::Requests::default();
-        let hub = Arc::new(ListHub::with_vault(requests.feed()));
+        let hub = Arc::new(ListHub { vault: requests.feed(), ..ListHub::default() });
         requests.note_state(crate::vault::State::Open);
         publish_vault(&hub.tx, &mut Last::default(), hub.vault.clone().borrow_and_update().clone());
         let (owner, guest) = owner_and_guest_frames(hub).await;

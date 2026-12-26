@@ -23,7 +23,6 @@ use cache::{Cache, Entry};
 pub const PATH: &str = "/api/mermaid";
 pub const MERMAID_VERSION: &str = "12.2.0";
 pub const SOURCE_MAX_CHARS: usize = 50_000;
-pub const WIDTH_MIN: u32 = 240;
 pub const WIDTH_MAX: u32 = 1600;
 /// Diagrama mais alto que isto sai cortado: na largura máxima, em escala 2, já são uns 200 MB no Chromium.
 pub const HEIGHT_MAX: u32 = 8000;
@@ -42,19 +41,18 @@ static LIBRARY: LazyLock<Option<String>> = LazyLock::new(|| {
 });
 
 #[derive(Deserialize)]
-struct Wire { source: String, theme: String, width: f64 }
+struct Wire { source: String, theme: String }
 
 #[derive(Debug, PartialEq)]
-pub struct Diagram { pub source: String, pub theme: Theme, pub width: u32 }
+pub struct Diagram { pub source: String, pub theme: Theme }
 
-/// Corpo fora de forma é `None`. A largura é da coluna do cliente: fora da faixa, vale a borda.
+/// Corpo fora de forma é `None`. A `width` da coluna, que os clientes ainda mandam, é ignorada.
 pub fn parse(bytes: &[u8]) -> Option<Diagram> {
     let b: Wire = serde_json::from_slice(bytes).ok()?;
     let theme = Theme::parse(&b.theme)?;
     let source = b.source.trim();
     if source.is_empty() || source.chars().count() > SOURCE_MAX_CHARS { return None; }
-    let width = b.width.round().clamp(f64::from(WIDTH_MIN), f64::from(WIDTH_MAX)) as u32;
-    Some(Diagram { source: source.to_owned(), theme, width })
+    Some(Diagram { source: source.to_owned(), theme })
 }
 
 /// Política da página do desenho: só roda o script da biblioteca (pelo hash, então atributo `on*` e
@@ -148,7 +146,7 @@ impl IntoResponse for Reply {
 /// Pedidos iguais ao mesmo tempo dividem um voo: um desenho só, o mesmo resultado para todos.
 pub async fn reply(cache: Arc<Cache>, chromium: fn() -> Option<PathBuf>, body: &[u8]) -> Reply {
     let Some(req) = parse(body) else { return Reply::BadBody };
-    // Desenha na largura máxima, não na da coluna (a largura do corpo só é validada): na coluna estreita um
+    // Desenha na largura máxima, não na da coluna: na coluna estreita um
     // diagrama largo ficaria minúsculo, e a tela cheia herdaria a resolução baixa.
     let key = cache::key(MERMAID_VERSION, req.theme, WIDTH_MAX, &req.source);
     match cache.once(&key, || produce(cache.clone(), chromium, req, key.clone())).await {
@@ -229,19 +227,15 @@ mod tests {
     }
 
     #[test]
-    fn body_is_validated_and_width_clamped() {
+    fn body_is_validated_and_width_ignored() {
         let p = |v: serde_json::Value| parse(v.to_string().as_bytes());
         assert_eq!(p(json!({"source": "  graph TD; A-->B\n", "theme": "dark", "width": 727.6})),
-            Some(Diagram { source: "graph TD; A-->B".into(), theme: Theme::Dark, width: 728 }));
-        assert_eq!(p(json!({"source": "x", "theme": "light", "width": 10})).unwrap().width, WIDTH_MIN);
-        assert_eq!(p(json!({"source": "x", "theme": "light", "width": 99999})).unwrap().width, WIDTH_MAX);
-        assert_eq!(p(json!({"source": "x", "theme": "light", "width": -5})).unwrap().width, WIDTH_MIN);
+            Some(Diagram { source: "graph TD; A-->B".into(), theme: Theme::Dark }));
         assert!(p(json!({"source": "x", "theme": "light", "width": 300, "extra": 1})).is_some(), "campo novo de cliente mais novo não quebra");
         assert!(p(json!({"source": "é".repeat(SOURCE_MAX_CHARS), "theme": "dark", "width": 300})).is_some());
         for bad in [json!({"source": "", "theme": "dark", "width": 300}), json!({"source": " \n ", "theme": "dark", "width": 300}),
             json!({"source": "x".repeat(SOURCE_MAX_CHARS + 1), "theme": "dark", "width": 300}),
-            json!({"source": "x", "theme": "sepia", "width": 300}), json!({"source": "x", "theme": "dark", "width": "300"}),
-            json!({"source": "x", "theme": "dark"}), json!({"source": 1, "theme": "dark", "width": 300}), json!([1])] {
+            json!({"source": "x", "theme": "sepia", "width": 300}), json!({"source": 1, "theme": "dark", "width": 300}), json!([1])] {
             assert_eq!(p(bad.clone()), None, "{bad}");
         }
         assert_eq!(parse(b"{nao e json"), None);

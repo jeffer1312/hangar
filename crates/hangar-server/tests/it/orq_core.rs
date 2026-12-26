@@ -243,7 +243,7 @@ impl CtxFixture {
 
     fn save(&self, name: &str) -> (oc::Context, f64) {
         let ctx = oc::resolve(&self.home, &self.pair_dir, name, "tmux").unwrap();
-        let mut r = roles::Role {
+        let r = roles::Role {
             papel: "executor".into(),
             sessao: "mobile-t*".into(),
             provider: "codex".into(),
@@ -254,7 +254,6 @@ impl CtxFixture {
             ..Default::default()
         };
         let text = roles::write("", &r).unwrap();
-        r.papel.clear();
         let mt = oc::write(&self.home, &self.pair_dir, &ctx, &text, 0.0).unwrap();
         (ctx, mt)
     }

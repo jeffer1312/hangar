@@ -39,7 +39,6 @@ pub struct AppState {
     pub desktop_theme: Arc<hangar_desktop_theme::DesktopTheme>,
     pub startup: crate::startup::Readiness,
     pub startup_producers: Arc<crate::startup::Producers>,
-    pub config_sync_context: Option<crate::config_sync::export::Context>,
     settings_snapshot: std::sync::OnceLock<Arc<crate::machine_peers::dotenv::SettingsSnapshot>>,
     pub login_guests: Arc<crate::login_guests::Service>,
     pub omp_sync: Arc<std::sync::OnceLock<Arc<crate::omp_sync::Service>>>,
@@ -382,7 +381,6 @@ impl AppState {
             browser_host: Arc::new(hangar_browser_host::Registry::with_local(move |session| hangar_browser_host::Local {
                 open: matches!(hangar_nav_client::local_app(&nav_home), Ok(true)), focus: hangar_nav_client::local_focus(&nav_home, session) })),
             transcription: Arc::default(),
-            config_sync_context: None,
             omp_sync: Arc::default(),
             codex_setup: Arc::default(),
             harness_installer: Arc::default(),
@@ -1500,17 +1498,10 @@ fn plugin_router(state: Arc<AppState>) -> Router {
 }
 
 async fn health(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let owns: Vec<_> = crate::session_write::table::owned_modes().into_iter()
-        .map(|(provider, headless)| serde_json::json!({"provider": provider.name(), "headless": headless})).collect();
     let mut body = serde_json::json!({"ok": true, "version": env!("CARGO_PKG_VERSION"),
         "protocol": crate::INTERNAL_PROTOCOL,
         // A prova de vida do atualizador (`update::HttpHealth`): pid novo = processo novo.
         "pid": std::process::id(),
-        "owns": owns,
-        // O painel de terminal real é do Rust em todas as plataformas.
-        "terminal_panel": true,
-        // Sem as pastas da lista não há serviço de grupos: as rotas dele respondem 503.
-        "groups": st.groups.is_some(),
         "guest_port_bound": st.guest_bound.load(Ordering::Relaxed)});
     // Versão e commit do pacote de onde este processo subiu; ausentes no modo desenvolvedor.
     if let Some(package) = crate::update::running_package() {

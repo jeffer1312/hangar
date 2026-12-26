@@ -7,7 +7,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{EngineProvider, EngineSlot, Message, MessageKind, Round, RoundCall, RoundStatus, RoundStep, RoundStepApp, RoundTrigger};
 use hangar_assistant::RoundOutcome;
-use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round};
+use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round_from};
 use hangar_server::claude_p::Output;
 use hangar_server::assistant::engine::Failure;
 use hangar_server::routes::AppState;
@@ -114,7 +114,7 @@ fn state(dir: &Path) -> Arc<AppState> {
 
 async fn round(state: &Arc<AppState>, fake: &dyn Executor) -> (Round, Message) {
     let since = Some(now() - chrono::Duration::hours(3));
-    let round = run_round(state, fake, RoundTrigger::Schedule, since, now()).await.unwrap();
+    let round = run_round_from(state, fake, RoundTrigger::Schedule, since, None, now()).await.unwrap();
     let store = state.assistant.store(&state.hangar_dir).unwrap();
     let last = store.messages(None, 1).unwrap().pop().expect("a rodada deixa uma linha na conversa");
     assert_eq!(last.round.as_deref(), Some(round.id.as_str()));
@@ -320,7 +320,7 @@ async fn assistant_round_stopped_fails_and_closes_the_token() {
     let state = state(dir.path());
     let stopping = Stopping(state.clone());
 
-    let round = run_round(&state, &stopping, RoundTrigger::Schedule, None, now()).await.unwrap();
+    let round = run_round_from(&state, &stopping, RoundTrigger::Schedule, None, None, now()).await.unwrap();
     assert_eq!(round.status, RoundStatus::Failed);
     let store = state.assistant.store(&state.hangar_dir).unwrap();
     let last = store.messages(None, 1).unwrap().pop().unwrap();
@@ -346,7 +346,7 @@ async fn assistant_round_limit_after_a_write_does_not_retry() {
         Ok(Output { code: 1, stdout: String::new(), stderr: LIMIT_STDERR.to_owned() })
     } };
 
-    let round = run_round(&state, &posts, RoundTrigger::Schedule, None, now()).await.unwrap();
+    let round = run_round_from(&state, &posts, RoundTrigger::Schedule, None, None, now()).await.unwrap();
     assert_eq!(*runs.lock().unwrap(), 1, "a outra conta repetiria o que já foi gravado");
     assert_eq!(round.status, RoundStatus::Limited);
 }
@@ -469,14 +469,14 @@ async fn assistant_owner_round_takes_the_owner_images_along() {
     store.add_owner_message_with_mentions("olha isso", names, Vec::new(), now()).unwrap();
 
     let sees = Sees::default();
-    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    run_round_from(&state, &sees, RoundTrigger::Owner, None, None, now()).await.unwrap();
     let (images, prompt) = sees.seen.lock().unwrap().clone().expect("a rodada rodou");
     assert_eq!(images, 1, "só a imagem que existe vai como imagem");
     assert!(prompt.contains("vão junto deste pedido: 1-a.png"), "{prompt}");
     assert!(prompt.contains("2-b.pdf: não é imagem") && prompt.contains("3-c.png: o arquivo não abriu"), "{prompt}");
 
     let sees = Sees::default();
-    run_round(&state, &sees, RoundTrigger::Schedule, None, now()).await.unwrap();
+    run_round_from(&state, &sees, RoundTrigger::Schedule, None, None, now()).await.unwrap();
     assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(0), "rodada agendada não leva anexo");
 }
 
@@ -496,7 +496,7 @@ async fn assistant_owner_round_keeps_the_newest_images_when_over_the_cap() {
     store.add_owner_message_with_mentions("e esta", vec!["6-nova.png".to_owned()], Vec::new(), now()).unwrap();
 
     let sees = Sees::default();
-    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    run_round_from(&state, &sees, RoundTrigger::Owner, None, None, now()).await.unwrap();
     let (images, prompt) = sees.seen.lock().unwrap().clone().expect("a rodada rodou");
     assert_eq!(images, 5, "{prompt}");
     assert!(prompt.contains("vão junto deste pedido: 6-nova.png"), "a da última mensagem vai: {prompt}");
@@ -519,13 +519,13 @@ async fn assistant_owner_round_keeps_images_sent_while_another_round_wrote() {
     store.finish_round_with(&scheduled.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), now()).unwrap();
 
     let sees = Sees::default();
-    let first = run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    let first = run_round_from(&state, &sees, RoundTrigger::Owner, None, None, now()).await.unwrap();
     assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(1), "a rodada agendada não respondeu ao dono");
     assert!(first.last_owner_message.is_some(), "a rodada do dono guarda a última mensagem dele que leu");
 
     store.add_owner_message_with_mentions("e agora?", Vec::new(), Vec::new(), now()).unwrap();
     let sees = Sees::default();
-    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    run_round_from(&state, &sees, RoundTrigger::Owner, None, None, now()).await.unwrap();
     assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(0), "o que a rodada do dono respondeu não volta");
 }
 
@@ -548,7 +548,7 @@ async fn assistant_owner_round_keeps_images_sent_while_an_owner_round_ran() {
     store.finish_round_with(&running.id, RoundStatus::Done, None, Vec::new(), RoundOutcome::default(), now()).unwrap();
 
     let sees = Sees::default();
-    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    run_round_from(&state, &sees, RoundTrigger::Owner, None, None, now()).await.unwrap();
     let (images, prompt) = sees.seen.lock().unwrap().clone().expect("a rodada rodou");
     assert_eq!(images, 1, "{prompt}");
     assert!(prompt.contains("vão junto deste pedido: 2-b.png"), "{prompt}");
@@ -570,7 +570,7 @@ async fn assistant_owner_round_after_a_limited_one_takes_the_images_again() {
     store.finish_round_with(&limited.id, RoundStatus::Limited, None, Vec::new(), RoundOutcome::default(), now()).unwrap();
 
     let sees = Sees::default();
-    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    run_round_from(&state, &sees, RoundTrigger::Owner, None, None, now()).await.unwrap();
     assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(1));
 }
 
@@ -606,7 +606,7 @@ async fn assistant_round_that_only_saved_a_note_is_not_quiet() {
         (attempt.on_line)(SUCCESS);
         Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
     } };
-    let round = run_round(&state, &only_notes, RoundTrigger::Owner, None, now()).await.unwrap();
+    let round = run_round_from(&state, &only_notes, RoundTrigger::Owner, None, None, now()).await.unwrap();
     assert_eq!(round.status, RoundStatus::Done);
     let store = state.assistant.store(&state.hangar_dir).unwrap();
     assert!(store.messages(None, 10).unwrap().iter().all(|m| m.kind != MessageKind::Quiet), "nota é gravação da rodada");

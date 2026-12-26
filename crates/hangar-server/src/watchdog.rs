@@ -210,9 +210,8 @@ impl HealthReply {
     }
 }
 
-/// `health_answers` sem runtime, para o lançador. `limit` vale para a troca inteira, não para cada
-/// leitura: resposta em pedaços que passa do prazo é falha. O que ela respondeu separa a porta recusada, o prazo, outro programa
-/// na porta e o servidor que responde com erro.
+/// A troca da saúde inteira dentro de `limit`, e não cada leitura: resposta em pedaços que passa do prazo é falha.
+/// O que ela respondeu separa a porta recusada, o prazo, outro programa na porta e o servidor que responde com erro.
 pub fn health_reply_blocking(addr: SocketAddr, limit: Duration) -> HealthReply {
     use std::io::{ErrorKind, Read, Write};
     let deadline = std::time::Instant::now() + limit;

@@ -17,7 +17,7 @@ use hangar_assistant::{Next, RoundOutcome, next_round};
 use hangar_integrations::{
     AuthConfig, DiscoveredTool, IntegrationConfig, IntegrationSecrets, MemoryKeyStore, OAuthTokens, PermissionPolicy, Transport,
 };
-use hangar_server::assistant::enable::{Machine, Probe, auto_disable, auto_enable, run, save, set_beta, settle_conflict};
+use hangar_server::assistant::enable::{Machine, Probe, auto_disable, auto_enable, run, save_patch, set_beta, settle_conflict};
 use hangar_server::groups::peers::{PeerBook, PeerClient};
 use hangar_server::integrations::IntegrationsService;
 use hangar_server::routes::AppState;
@@ -165,8 +165,8 @@ async fn assistant_enable_beta_switch_does_not_count_as_the_owner_configuring() 
     assert!(!saved.configured, "o interruptor do Beta não é o dono mexendo no Assistente");
     assert!(auto_enable(&state, &peer(Ok(Status::default()))).await.unwrap(), "com o Beta, o liga-sozinho segue como antes");
 
-    let times = Settings { beta: false, enabled: true, times: vec!["09:00".into()], ..Settings::default() };
-    let saved = save(&state, &store, times, now()).unwrap();
+    let patch = json!({"beta": false, "enabled": true, "times": ["09:00"]});
+    let saved = save_patch(&state, &store, patch.as_object().unwrap(), now()).unwrap();
     assert!(saved.configured, "a tela do Assistente é o dono mexendo");
     assert!(saved.beta, "o `PUT /settings` não muda o Beta");
 }
@@ -232,7 +232,7 @@ async fn assistant_enable_turning_on_by_hand_checks_the_machines_at_once() {
     // Relógio parado: ele só avança quando o laço já fez a primeira conferência e espera os 15 min.
     tokio::time::sleep(Duration::from_secs(1)).await;
 
-    save(&state, &store, Settings { enabled: true, beta: true, ..Settings::default() }, now()).unwrap();
+    save_patch(&state, &store, json!({"enabled": true, "beta": true}).as_object().unwrap(), now()).unwrap();
 
     tokio::time::timeout(Duration::from_secs(10), async {
         while settings(&state).enabled {
@@ -308,7 +308,7 @@ async fn assistant_enable_turning_off_leaves_what_the_owner_configured() {
     let state = state(dir.path());
     let store = state.assistant.store(&state.hangar_dir).unwrap();
     beta_on(&state);
-    save(&state, &store, Settings { enabled: true, beta: true, ..Settings::default() }, now()).unwrap();
+    save_patch(&state, &store, json!({"enabled": true, "beta": true}).as_object().unwrap(), now()).unwrap();
 
     let nothing = Fake { reads: Ok(false), ..peer(Ok(Status::default())) };
     assert!(!auto_disable(&state, &nothing).await.unwrap());

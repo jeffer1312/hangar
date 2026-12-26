@@ -123,7 +123,6 @@ fn codex_home_of(current: &Current) -> Option<&str> {
     match &current.life { Life::Codex { meta, .. } => meta["codex_home"].as_str(), _ => None }
 }
 
-#[allow(dead_code)] // consumido por transfer_for_limit_switch (Task 4)
 pub(super) fn source_life_for_current(current: &Current) -> String {
     match &current.life {
         Life::Antigravity { meta: None, .. } | Life::Kimi { .. } => {
@@ -1830,7 +1829,7 @@ impl RuntimeRegistry {
             }
         }
         if spec.provider == crate::session_open::AgentProvider::Antigravity {
-            self.restore_antigravity_transfer(store,record,&private,&spec).await?;
+            self.restore_antigravity_transfer(record,&private,&spec).await?;
             return Ok(spec.provider);
         }
         if spec.provider == crate::session_open::AgentProvider::Codex {
@@ -2392,7 +2391,7 @@ impl RuntimeRegistry {
         Ok((context.items.len() > 1 || context.omitted_images > 0).then_some(context))
     }
 
-    async fn restore_antigravity_transfer(&self,store:&Store,record:&TransferRecord,private:&Value,spec:&SessionSpec) -> Result<(),TransferError> {
+    async fn restore_antigravity_transfer(&self,record:&TransferRecord,private:&Value,spec:&SessionSpec) -> Result<(),TransferError> {
         let env = self.codex_environment();
         if private["source_stopped"] != true {
             if let Some(root) = private["root_pid"].as_i64() && recorded_alive(&private["processes"],root)? { return Ok(()); }
@@ -2478,7 +2477,6 @@ impl RuntimeRegistry {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }
-        let _ = store;
         Ok(())
     }
 }
