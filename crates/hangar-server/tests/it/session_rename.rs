@@ -356,6 +356,7 @@ async fn rename_keeps_the_description_and_drops_the_suggested_one() {
     assert_eq!(srv.describe("etiquetas", json!({"text": "Etiquetas na lista"}), OWNER).await.0, 200);
     let spec = srv.read(srv.home.join(format!(".hangar/session-specs/{key}.json"))).unwrap();
     assert_eq!((spec.get("rename_suggestion"), spec.get("description_suggestion")), (None, None));
+    assert_eq!(spec["name"], json!("etiquetas"), "sem fotografia do restore, o registro acompanha o nome");
     assert_eq!(spec["description"], json!("Etiquetas na lista"));
     assert_eq!(srv.rename("etiquetas", json!({"new": "etiquetas-2"})).await.0, 200);
     let spec = srv.read(srv.home.join(format!(".hangar/session-specs/{key}.json"))).unwrap();

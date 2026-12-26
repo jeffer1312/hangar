@@ -35,11 +35,8 @@ fn transfer_error(e: RuntimeError) -> TransferError {
         _ => "session_transfer_source_changed",
     })
 }
-/// O registro da sessão viva, com o nome de agora: a chave já é a dela, e o `name` gravado pode ser de antes de renomear.
 pub(super) fn recorded_spec(home: &Path, key: &str, name: &str) -> Result<Option<SessionSpec>, RuntimeError> {
-    crate::session_open::record::read(home, key)
-        .map(|spec| spec.map(|spec| SessionSpec { name: name.into(), ..spec }))
-        .map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))
+    crate::session_open::record::read_as(home, key, name).map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))
 }
 fn destination_error(failure:RuntimeError) -> TransferError {
     error("session_transfer_destination_failed").with_status(502).with_params(json!({"runtime_code":failure.code,"stage":"destination"}))

@@ -35,8 +35,8 @@ async function mount(props: Partial<Parameters<typeof StopSlider>[0]>) {
   const container = document.createElement('div');
   const root = createRoot(container);
   cleanup.push(() => act(() => root.unmount()));
-  await act(async () => root.render(createElement(StopSlider, { label: 'Raciocínio', stops, index: 0, onChange: () => {}, ...props })));
   const redraw = () => act(async () => root.render(createElement(StopSlider, { label: 'Raciocínio', stops, index: 0, onChange: () => {}, ...props })));
+  await redraw();
   const bar = () => container.querySelector<HTMLElement>('[role="adjustable"]')!;
   return { bar, redraw, press: (key: string) => act(async () => { bar().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); }) };
 }

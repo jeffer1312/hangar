@@ -790,8 +790,8 @@ impl RuntimeRegistry {
             if !matches!(provider.as_str(), "antigravity" | "codex" | "kimi" | "opencode") {
                 return None;
             }
-            let home = env.home.clone();
-            let read = tokio::task::spawn_blocking(move || crate::session_open::record::read(&home, &key))
+            let (home, now) = (env.home.clone(), name.to_owned());
+            let read = tokio::task::spawn_blocking(move || crate::session_open::record::read_as(&home, &key, &now))
                 .await
                 .map_err(|_| refused("session_spec_read", "a leitura do registro da sessão foi interrompida"));
             match read {

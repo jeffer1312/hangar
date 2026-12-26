@@ -86,38 +86,25 @@ pub fn move_guest(claude_base: &Path, old: &str, new: &str) -> io::Result<bool> 
 }
 
 /// O spec da sessão (`session-specs/<chave>.json`) e a fotografia do restore passam ao nome novo: depois
-/// do reboot ela volta com ele. A sessão recém-aberta ainda não está na fotografia: o spec dela é achado pela
-/// `key` de quem chama, e só sem ela a chave sai da fotografia.
-pub fn move_spec(home: &Path, key: Option<&str>, old: &str, new: &str) -> io::Result<bool> {
+/// do reboot ela volta com ele. A fotografia é periódica e pode ainda não ter a sessão: a chave dela só serve
+/// quando quem chama não tem a sua. Devolve a chave do que mudou.
+pub fn move_spec(home: &Path, key: Option<&str>, old: &str, new: &str) -> io::Result<Option<String>> {
     let snapshot = home.join(".hangar").join("session-restore.json");
     let mut snap: Value = if exists(&snapshot)? {
         serde_json::from_slice(&std::fs::read(&snapshot)?).ok().filter(Value::is_object)
             .ok_or_else(|| Error::new(ErrorKind::InvalidData, "fotografia das sessões ilegível"))?
     } else { json!({}) };
-    let listed = snap.get_mut("sessions").and_then(Value::as_object_mut)
-        .and_then(|sessions| sessions.iter_mut().find(|(k, e)| key.map_or_else(|| e["name"] == old, |key| k.as_str() == key)))
-        .map(|(k, entry)| { entry["name"] = json!(new); k.clone() });
-    let Some(key) = key.map(str::to_owned).or_else(|| listed.clone()) else { return Ok(false) };
-    let spec_path = crate::session_open::record::path(home, &key).ok().filter(|p| p.exists());
-    let spec = match &spec_path {
-        Some(p) => Some(serde_json::from_slice::<Value>(&read_replaced(p)?).ok().filter(Value::is_object)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "spec ilegível"))?),
-        None => None,
-    };
-    if listed.is_none() && spec.is_none() { return Ok(false); }
-    if listed.is_some() { atomic_write(&snapshot, &serde_json::to_vec_pretty(&snap)?)?; }
-    if let (Some(p), Some(mut spec)) = (spec_path, spec) {
-        spec["name"] = json!(new);
-        if let Err(error) = atomic_write(&p, &serde_json::to_vec_pretty(&spec)?) {
-            // O spec não mudou: a fotografia volta, para os dois seguirem no nome antigo.
-            if listed.is_some() {
-                snap["sessions"][&key]["name"] = json!(old);
-                atomic_write(&snapshot, &serde_json::to_vec_pretty(&snap)?)?;
-            }
-            return Err(error);
-        }
+    let mut sessions = snap.get_mut("sessions").and_then(Value::as_object_mut);
+    let found = || sessions.as_ref()?.iter().find(|(_, e)| e["name"] == old).map(|(key, _)| key.clone());
+    let Some(key) = key.map(str::to_owned).or_else(found) else { return Ok(None) };
+    let listed = sessions.as_mut().and_then(|all| all.get_mut(&key)).map(|entry| entry["name"] = json!(new)).is_some();
+    let recorded = crate::session_open::record::rename(home, &key, new)?;
+    if listed && let Err(error) = serde_json::to_vec_pretty(&snap).map_err(Error::from).and_then(|raw| atomic_write(&snapshot, &raw)) {
+        // A fotografia não mudou: o spec volta, para os dois seguirem no nome antigo.
+        if recorded { crate::session_open::record::rename(home, &key, old)?; }
+        return Err(error);
     }
-    Ok(true)
+    Ok((listed || recorded).then_some(key))
 }
 
 /// Pasta das trocas de conversa (Claude → Codex), que continuam no Python.
@@ -279,7 +266,7 @@ mod tests {
         let key = "0123456789abcdef0123456789abcdef";
         write(&home.path().join(".hangar/session-restore.json"), json!({"sessions": {key: {"name": "a", "provider": "claude", "conversation": null}}}));
         write(&home.path().join(format!(".hangar/session-specs/{key}.json")), json!({"key": key, "name": "a"}));
-        assert!(move_spec(home.path(), None, "a", "b").unwrap());
+        assert_eq!(move_spec(home.path(), None, "a", "b").unwrap().as_deref(), Some(key));
         let snap: Value = serde_json::from_slice(&std::fs::read(home.path().join(".hangar/session-restore.json")).unwrap()).unwrap();
         assert_eq!(snap["sessions"][key]["name"], "b");
         let spec: Value = serde_json::from_slice(&std::fs::read(home.path().join(format!(".hangar/session-specs/{key}.json"))).unwrap()).unwrap();
@@ -294,14 +281,14 @@ mod tests {
         let snapshot = home.path().join(".hangar/session-restore.json");
         let load = |path: &Path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap();
         write(&spec_file, json!({"key": key, "name": "a"}));
-        assert!(move_spec(home.path(), Some(key), "a", "b").unwrap());
+        assert_eq!(move_spec(home.path(), Some(key), "a", "b").unwrap().as_deref(), Some(key));
         assert_eq!(load(&spec_file)["name"], "b");
         assert!(!snapshot.exists(), "sem fotografia, nenhuma é criada");
         // A de outra sessão com o mesmo nome antigo não muda.
         write(&snapshot, json!({"sessions": {other: {"name": "b", "provider": "claude", "conversation": null}}}));
-        assert!(move_spec(home.path(), Some(key), "b", "c").unwrap());
+        assert_eq!(move_spec(home.path(), Some(key), "b", "c").unwrap().as_deref(), Some(key));
         assert_eq!((load(&spec_file), load(&snapshot)["sessions"][other]["name"].clone()), (json!({"key": key, "name": "c"}), json!("b")));
-        assert!(!move_spec(home.path(), Some("11111111111111111111111111111111"), "x", "y").unwrap(), "sem registro nem fotografia, nada muda");
+        assert_eq!(move_spec(home.path(), Some("11111111111111111111111111111111"), "x", "y").unwrap(), None, "sem registro nem fotografia, nada muda");
     }
 
     fn transfer(home: &Path, id: &str, name: &str, phase: &str, life: &str) {

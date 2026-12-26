@@ -69,7 +69,7 @@ fn mux_down() -> Refusal { no(StatusCode::SERVICE_UNAVAILABLE, "erro_mux_indispo
 struct Ctx { st: Arc<AppState>, runtime: Arc<RuntimeRegistry>, home: PathBuf, claude: PathBuf, mux: MuxProcess }
 
 /// O que já mudou, na ordem: o desfazer percorre ao contrário.
-enum Done { Group, Mux, Sidecar(PathBuf), File(PathBuf, PathBuf), LoopFile(PathBuf, PathBuf), LoopBackup(PathBuf, PathBuf), ParkedQueue(String), Guest, Spec(Option<String>), Mission, Visual, Transfer, Share, Pairs, Shortcuts(Vec<String>), HiddenShell }
+enum Done { Group, Mux, Sidecar(PathBuf), File(PathBuf, PathBuf), LoopFile(PathBuf, PathBuf), LoopBackup(PathBuf, PathBuf), ParkedQueue(String), Guest, Spec(String), Mission, Visual, Transfer, Share, Pairs, Shortcuts(Vec<String>), HiddenShell }
 
 #[derive(PartialEq)]
 enum Kind { ClaudeHeadless, CodexHeadless, AntigravityHeadless, OpenCode, Terminal }
@@ -213,8 +213,8 @@ impl Ctx {
         if blocking(move || files::move_guest(&claude, &o, &n)).await.map_err(|e| ("guest", io_code(&e)))? { done.push(Done::Guest); }
         let (meta, life) = self.identity(new).await;
         let key = crate::dictation::rename_suggestion::key_of(&self.st, new, life.as_deref()).await;
-        let (home, k, o, n) = (self.home.clone(), key.clone(), old.to_owned(), new.to_owned());
-        if blocking(move || files::move_spec(&home, k.as_deref(), &o, &n)).await.map_err(|e| ("spec", io_code(&e)))? { done.push(Done::Spec(key)); }
+        let (home, o, n) = (self.home.clone(), old.to_owned(), new.to_owned());
+        if let Some(key) = blocking(move || files::move_spec(&home, key.as_deref(), &o, &n)).await.map_err(|e| ("spec", io_code(&e)))? { done.push(Done::Spec(key)); }
         let (mission,o,n)=(self.st.mission.clone(),old.to_owned(),new.to_owned());
         if blocking(move||mission.rename_session(&o,&n)).await.map_err(|e|("mission",e.code.to_owned()))? {done.push(Done::Mission);}
         let (visual, o, n) = (self.st.visual.clone(), old.to_owned(), new.to_owned());
@@ -356,8 +356,8 @@ impl Ctx {
             tracing::warn!(session = %new, code = "hidden_shell_kept", "o shell escondido do nome antigo não fechou no rename");
             self.st.diag.report("sessao.rename_shell", new, "hidden_shell_kept", "o shell escondido do nome antigo ficou aberto");
         }
-        let life = self.identity(new).await.1;
-        if let Some(key) = crate::dictation::rename_suggestion::key_of(&self.st, new, life.as_deref()).await {
+        // Sem spec movido não há registro, nem marca de nome a apagar.
+        if let Some(key) = done.iter().find_map(|d| if let Done::Spec(key) = d { Some(key.clone()) } else { None }) {
             let home = self.home.clone();
             if let Err(error) = blocking(move || crate::dictation::rename_suggestion::forget_after_rename(&home, &key)).await {
                 tracing::warn!(session = %new, %error, "marca de nome genérico não apagada no rename");
@@ -397,7 +397,7 @@ impl Ctx {
                 },
                 Done::Spec(key) => {
                     let (h, o, n) = (self.home.clone(), old.to_owned(), new.to_owned());
-                    ("spec", matches!(blocking(move || files::move_spec(&h, key.as_deref(), &n, &o)).await, Ok(true)))
+                    ("spec", matches!(blocking(move || files::move_spec(&h, Some(&key), &n, &o)).await, Ok(Some(_))))
                 },
                 Done::Transfer => {
                     let (meta, life) = self.identity(old).await;
