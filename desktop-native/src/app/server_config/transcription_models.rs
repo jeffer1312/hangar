@@ -6,6 +6,10 @@ use super::super::settings::{fold, segments, settings_table_head, table_line, ta
 /// A linha da busca das Configurações que leva à lista.
 const ROW: &str = "voice_transcription_model";
 const WIDTHS: [Option<f32>; 5] = [None, Some(90.), Some(66.), Some(132.), Some(15.)];
+/// Sem espaço, sai o dia da medida, para o nome do modelo caber inteiro.
+const NARROW_WIDTHS: [Option<f32>; 4] = [None, Some(90.), Some(131.), Some(15.)];
+const NARROW_INSET: f32 = 12.;
+const NARROW_BELOW: f32 = 600.;
 
 fn t(key: &str) -> String { tr_shared(&format!("transcription_models_{key}"), &[]) }
 
@@ -396,11 +400,12 @@ impl Hangar {
     }
 
     /// O bloco Modelo, embaixo da chave. `None`: servidor sem a rota, nenhum serviço ou o whisper.cpp, que tem arquivo de modelo.
-    pub(super) fn render_transcription_models(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn render_transcription_models(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
         let s = &self.server_config;
         let m = &s.models;
         if m.unsupported { return None; }
-        let head = |help: String| models_head(help, true);
+        let narrow = models_narrow(width);
+        let head = |help: String| models_head(help, true, narrow);
         let line = |head: Div| self.mark(models_bar().child(head), ROW);
         let retry = |cx: &mut Context<Self>| Button::new("transcription-models-retry").outline().small().label(t("retry"))
             .loading(m.list.loading).disabled(m.list.loading).on_click(cx.listener(|this, _, _, cx| this.load_transcription_models(true, cx)));
@@ -441,10 +446,10 @@ impl Hangar {
         let sort = segments("transcription-models-sort", &[t("fastest"), t("cheapest")], usize::from(m.cheapest), 2, run.is_some(), String::new(),
             |this, n, _, cx| { this.server_config.models.cheapest = n == 1; cx.notify(); }, cx);
         let (top, others) = m.split();
-        let rows = top.into_iter().enumerate().map(|(n, model)| self.transcription_model_row(model, n == 0, cx)).collect::<Vec<_>>();
-        let bar = popup::anchor(line(head(help)).relative().child(sort).child(measure), crate::tour::anchors::TRANSCRIPTION_MODELS);
+        let rows = top.into_iter().enumerate().map(|(n, model)| self.transcription_model_row(model, n == 0, narrow, cx)).collect::<Vec<_>>();
+        let bar = popup::anchor(line(head(help)).relative().child(models_controls(sort, measure)), crate::tour::anchors::TRANSCRIPTION_MODELS);
         let block = block.child(bar).children(stale).children(error)
-            .child(models_table().id("transcription-models").role(Role::RadioGroup).aria_label(t("title")).children(rows));
+            .child(models_table(narrow).id("transcription-models").role(Role::RadioGroup).aria_label(t("title")).children(rows));
         if others.is_empty() { return Some(block); }
         let label = if m.others { t("fewer") } else { tr_shared("transcription_models_others", &[("n", &others.len().to_string())]) };
         let this = cx.entity().downgrade();
@@ -454,7 +459,7 @@ impl Hangar {
         if !m.others { return Some(block); }
         let query = m.search.as_ref().map(|input| fold(input.read(cx).value().trim())).unwrap_or_default();
         let found = others.into_iter().filter(|model| fold(&model.name).contains(&query) || fold(&model.id).contains(&query))
-            .enumerate().map(|(n, model)| self.transcription_model_row(model, n == 0, cx)).collect::<Vec<_>>();
+            .enumerate().map(|(n, model)| self.transcription_model_row(model, n == 0, narrow, cx)).collect::<Vec<_>>();
         Some(block
             .children(m.search.as_ref().map(|input| div().mt(px(8.)).child(Input::new(input).small().aria_label(t("search"))
                 .prefix(chrome::small_icon(IconName::Search, 14., theme::faint())))))
@@ -465,12 +470,12 @@ impl Hangar {
             }))
     }
 
-    fn transcription_model_row(&self, model: &Model, first: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn transcription_model_row(&self, model: &Model, first: bool, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let m = &self.server_config.models;
         let time = m.time(&model.id, Some(model));
         let day = model.measured.as_ref().filter(|_| matches!(time, ModelTime::Ms(_))).map(|measured| measured_day(measured.at, &chrono::Local::now())).unwrap_or_default();
         let id = model.id.clone();
-        model_row(first, model_button(ModelFace { id: &model.id, name: &model.name, time, day, price: model.price_per_hour, on: m.in_use() == model.id }, cx)
+        model_row(first, model_button(ModelFace { id: &model.id, name: &model.name, time, day, price: model.price_per_hour, on: m.in_use() == model.id }, narrow, cx)
             .disabled(self.server_config.saving)
             .on_click(cx.listener(move |this, _, _, cx| this.pick_transcription_model(id.clone(), cx)))).into_any_element()
     }
@@ -497,22 +502,34 @@ pub(crate) struct ModelFace<'a> {
     pub(crate) on: bool,
 }
 
+/// A lista nesta largura fica sem a coluna Medido, e a ordem e Medir descem juntos para baixo da ajuda.
+pub(crate) fn models_narrow(width: f32) -> bool { width < NARROW_BELOW }
+
 /// `live`: o leitor de tela anuncia a troca do texto.
-pub(crate) fn models_head(help: String, live: bool) -> Div {
-    div().flex_1().min_w(px(220.)).flex().flex_col().gap(px(4.))
+pub(crate) fn models_head(help: String, live: bool, narrow: bool) -> Div {
+    div().map(|el| if narrow { el.w_full() } else { el.flex_1().min_w(px(220.)) }).flex().flex_col().gap(px(4.))
         .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(t("title")))
         .child(div().id("transcription-models-help").when(live, |el| el.role(Role::Status)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(help))
 }
 
 pub(crate) fn models_bar() -> Div { div().mb(px(10.)).flex().flex_wrap().items_center().gap(px(10.)) }
 
+/// A ordem e Medir, sempre na mesma linha.
+pub(crate) fn models_controls(sort: impl IntoElement, measure: Button) -> Div {
+    div().flex_shrink_0().flex().items_center().gap(px(10.)).child(sort).child(measure)
+}
+
 pub(crate) fn measure_button(running: bool) -> Button {
     Button::new("transcription-models-measure").outline().small().label(t(if running { "stop" } else { "measure" }))
 }
 
-pub(crate) fn models_table() -> Div {
-    let labels = [t("title"), t("col_time"), t("col_measured"), t("col_price"), String::new()];
-    settings_box().child(settings_table_head(&labels.into_iter().zip(WIDTHS).collect::<Vec<_>>()))
+pub(crate) fn models_table(narrow: bool) -> Div {
+    let head = if narrow {
+        settings_table_head(&[t("title"), t("col_time"), t("col_price"), String::new()].into_iter().zip(NARROW_WIDTHS).collect::<Vec<_>>()).px(px(NARROW_INSET))
+    } else {
+        settings_table_head(&[t("title"), t("col_time"), t("col_measured"), t("col_price"), String::new()].into_iter().zip(WIDTHS).collect::<Vec<_>>())
+    };
+    settings_box().child(head)
 }
 
 fn time_cell(time: ModelTime) -> AnyElement {
@@ -527,24 +544,27 @@ fn time_cell(time: ModelTime) -> AnyElement {
     }
 }
 
-pub(crate) fn model_button(face: ModelFace, cx: &App) -> Button {
+pub(crate) fn model_button(face: ModelFace, narrow: bool, cx: &App) -> Button {
     let ModelFace { id, name, time, day, price: value, on } = face;
     let cost = price(value);
     let spoken = [name.to_owned(), time.text(), day.clone(), cost.clone()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ");
-    let cells = [
+    // O nome quebra em vez de cortar: dois modelos da mesma família só diferem no fim dele.
+    let [name, time, day, cost, check] = [
         div().flex().flex_col().gap(px(2.))
-            .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(name.to_owned()))
+            .child(div().whitespace_normal().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(name.to_owned()))
             .child(div().truncate().text_size(px(12.)).text_color(theme::muted()).child(id.to_owned())).into_any_element(),
         time_cell(time),
         div().text_size(px(13.)).text_color(theme::muted()).child(day).into_any_element(),
         table_number(cost).when(value.is_none(), |el| el.text_color(theme::muted())).into_any_element(),
         div().size(px(15.)).when(on, |el| el.child(chrome::small_icon(IconName::Check, 15., theme::accent_text()))).into_any_element(),
     ];
+    let line = if narrow { table_line(NARROW_WIDTHS.into_iter(), [name, time, cost, check]).px(px(NARROW_INSET)) }
+        else { table_line(WIDTHS.into_iter(), [name, time, day, cost, check]) };
     Button::new(SharedString::from(format!("transcription-model-{id}"))).role(Role::RadioButton).aria_selected(on).accessibility_label(spoken)
         .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() }).foreground(theme::text())
             .hover(if on { theme::accent_dim() } else { theme::hover() }).active(theme::hover()))
         .w_full().h_auto().min_h(px(54.)).p(px(0.)).rounded(px(0.)).when(on, |el| el.bg(theme::accent_dim()))
-        .child(table_line(WIDTHS.into_iter(), cells).w_full().py(px(9.)))
+        .child(line.w_full().py(px(9.)))
 }
 
 /// A linha da lista, com o traço que a separa da de cima.
@@ -683,6 +703,15 @@ mod tests {
         s.transcription_model_chosen("novo");
         assert!(s.draft.is_empty());
         assert_eq!(s.current("transcription_model"), "novo");
+    }
+
+    #[test]
+    fn the_longest_suggested_name_fits_in_both_layouts() {
+        // "Voxtral Mini Transcribe 3.1" na Geist média de 14 px; borda da caixa e vão de 14 px do `table_line`.
+        let longest = 176.;
+        let name = |width: f32, inset: f32, widths: &[Option<f32>]| width - 2. - 2. * inset - widths.iter().flatten().sum::<f32>() - 14. * (widths.len() - 1) as f32;
+        assert!(super::models_narrow(482.) && name(482., super::NARROW_INSET, &super::NARROW_WIDTHS) >= longest, "a novidade com 500 px");
+        assert!(name(super::NARROW_BELOW, 18., &super::WIDTHS) >= longest);
     }
 
     #[test]

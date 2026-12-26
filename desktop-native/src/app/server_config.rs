@@ -4,14 +4,14 @@
 //! fora do rascunho: são gravadas no servidor e silenciam o push que chega no celular. A Voz usa o mesmo rascunho.
 use super::*;
 use super::device::Remote;
-use super::settings::{row_text, section_head, segments_with_hints, settings_alert_banner, settings_box, settings_footer, Disclosure, Page, PageHeader, SettingsPage};
+use super::settings::{page_column_width, row_text, section_head, segments_with_hints, settings_alert_banner, settings_box, settings_footer, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::{select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListDelegate, SearchableListItem},
     slider::{SliderEvent, SliderState}, switch::Switch, tooltip::Tooltip, combobox::{Combobox, ComboboxEvent, ComboboxState}, IndexPath};
 use serde_json::Map;
 
 mod transcription_models;
 use transcription_models::{ModelsReply, TranscriptionModels};
-pub(crate) use transcription_models::{ModelFace, ModelTime, measure_button, model_button, model_row, models_bar, models_head, models_table};
+pub(crate) use transcription_models::{ModelFace, ModelTime, measure_button, model_button, model_row, models_bar, models_controls, models_head, models_narrow, models_table};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Toggle, Number(&'static str), Text,
@@ -1513,7 +1513,7 @@ impl Hangar {
         cx.notify();
     }
 
-    pub(super) fn render_server_page(&mut self, page: Page, cx: &mut Context<Self>) -> SettingsPage {
+    pub(super) fn render_server_page(&mut self, page: Page, window: f32, cx: &mut Context<Self>) -> SettingsPage {
         let s = &self.server_config;
         let body = if self.api.is_none() {
             div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))
@@ -1527,7 +1527,7 @@ impl Hangar {
         } else if page == Page::Jev {
             self.render_jev(cx)
         } else if page == Page::Voice {
-            self.render_voice(cx)
+            self.render_voice(page_column_width(window), cx)
         } else {
             let rows = FIELDS.iter().filter(|f| f.page == page).map(|f| if f.kind == Kind::Slider { self.limit_row(f, cx) } else { self.config_row(f, cx) }).collect::<Vec<_>>();
             div().flex().flex_col().gap(px(16.)).child(settings_box().children(rows))
@@ -1958,7 +1958,7 @@ impl Hangar {
     }
 
     /// Voz (`VozSettings.svelte`), na ordem do caminho do áudio: transcrever, o que vem depois, organizar o texto.
-    fn render_voice(&self, cx: &mut Context<Self>) -> Div {
+    fn render_voice(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let s = &self.server_config;
         // O ícone de cada trecho fica no cabeçalho dele: as linhas das caixas vão sem o seu.
         let rows = |keys: &[&str], cx: &mut Context<Self>| settings_box().children(keys.iter().map(|k| self.config_row_plain(field(k), cx)).collect::<Vec<_>>());
@@ -1969,7 +1969,7 @@ impl Hangar {
             .when(transcribe.is_none(), |el| el.child(div().mb(px(10.)).text_sm().text_color(theme::muted()).whitespace_normal()
                 .child(tr("voice_transcribe_no_key"))))
             .child(rows(&["groq_api_key"], cx))
-            .children(self.render_transcription_models(cx))
+            .children(self.render_transcription_models(width, cx))
             .child(div().mt(px(8.)).flex().flex_wrap().items_center().gap(px(12.))
                 .child(Button::new("voice-create-key").link().small().icon(IconName::ExternalLink).label(tr("voice_create_key"))
                     .on_click(|_, _, cx| cx.open_url("https://console.groq.com/keys")))

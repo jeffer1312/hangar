@@ -1,7 +1,7 @@
 //! `modelos-transcricao`: Medir passa por cada modelo da transcrição, a lista fica do mais rápido e o primeiro vira o escolhido.
 
 use std::time::Instant;
-use gpui_kit::{base::Selectable, *};
+use gpui_kit::{base::Selectable, prelude::FluentBuilder, *};
 use crate::{app::{self, TranscriptionModelFace as Face, TranscriptionModelTime as Time}, i18n::tr_shared, theme};
 
 const CYCLE: f32 = 6.5;
@@ -54,22 +54,24 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let help = if running {
         tr_shared("transcription_models_measuring_progress", &[("n", &(step - MEASURING + 1).to_string()), ("total", &MODELS.len().to_string())])
     } else { t("help") };
+    // A lista fica dentro da folga e da borda do quadro.
+    let narrow = app::transcription_models_narrow(f32::from(width) - 18.);
     let order = order(step);
     let chosen = if step >= PICKED { order[0] } else { 0 };
     let rows = order.into_iter().enumerate().map(|(place, n)| {
         let (name, id, price, _) = MODELS[n];
         let time = time(step, n);
         let day = if matches!(time, Time::Ms(_)) { t("today") } else { String::new() };
-        app::transcription_model_row(place == 0, app::transcription_model_button(Face { id, name, time, day, price: Some(price), on: n == chosen }, cx).tab_stop(false))
+        app::transcription_model_row(place == 0, app::transcription_model_button(Face { id, name, time, day, price: Some(price), on: n == chosen }, narrow, cx).tab_stop(false))
     }).collect::<Vec<_>>();
-    let sort = div().w(px(210.)).flex_shrink_0()
+    let sort = div().w(px(204.)).flex_shrink_0()
         .child(app::segments_preview("news-transcription-models-sort", &[t("fastest"), t("cheapest")], usize::from(step < FASTEST), cx));
     div().id("news-transcription-models").relative().w(width).p(px(8.)).rounded(px(9.)).border_1().border_color(theme::border()).bg(theme::background())
         .text_color(theme::text()).overflow_hidden().flex().flex_col()
         // Altura da ajuda em duas linhas: a lista não sobe quando o andamento, mais curto, toma o lugar dela.
-        .child(app::transcription_models_bar().min_h(px(64.)).child(app::transcription_models_head(help, false)).child(sort)
-            .child(app::transcription_measure_button(running).selected(step == 1).tab_stop(false)))
-        .child(app::transcription_models_table().children(rows))
+        .child(app::transcription_models_bar().when(!narrow, |el| el.min_h(px(64.))).child(app::transcription_models_head(help, false, narrow))
+            .child(app::transcription_models_controls(sort, app::transcription_measure_button(running).selected(step == 1).tab_stop(false))))
+        .child(app::transcription_models_table(narrow).children(rows))
         // Miniatura só leitura: nada aqui dentro recebe o mouse.
         .child(div().absolute().top_0().left_0().size_full().block_mouse_except_scroll())
         .into_any_element()

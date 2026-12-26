@@ -1393,7 +1393,7 @@ impl Hangar {
             Page::Worktrees => self.render_worktree_settings(window, cx),
             Page::Placement => self.render_placement(window, cx),
             Page::Harnesses => self.render_harness(cx),
-            Page::Voice | Page::Jev | Page::Notifications | Page::Attachments | Page::Advanced => self.render_server_page(page, cx),
+            Page::Voice | Page::Jev | Page::Notifications | Page::Attachments | Page::Advanced => self.render_server_page(page, f32::from(window.viewport_size().width), cx),
             Page::Servers => self.render_machines(window.viewport_size().width, cx),
             Page::Sync => self.render_sync(cx),
             Page::Guests => self.render_guests_page(cx),
@@ -1706,6 +1706,9 @@ const FLOATING_GAP: f32 = 10.;
 fn panel_width(window: f32) -> f32 {
     window - NAV_WIDTH - if theme::is_floating() { 3. * FLOATING_GAP } else { 0. }
 }
+
+/// Largura útil da coluna de `page_column` para a janela dada.
+pub(super) fn page_column_width(window: f32) -> f32 { panel_width(window).min(COMFORT_WIDTH) - 2. * COLUMN_INSET }
 
 /// Largura útil da coluna larga para a janela dada: menos a navegação, as margens da caixa solta (as duas pontas e o vão
 /// entre os painéis) e o recuo da coluna. Quem decide colunas pela largura conta com isto, senão a janela grande abre
