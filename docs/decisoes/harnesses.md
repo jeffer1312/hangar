@@ -881,6 +881,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   motivo vai no `state` (`recarregar_motivo`: a marca do `mcpServers` + `settings.json` gravada
   na subida mudou — nunca mtime do `.claude.json`, que o Claude Code reescreve a toda hora) e a
   tela só oferece o botão com motivo; no menu ele fica sempre.
+- **A marca de recarga só relê os arquivos quando a versão de um deles muda.** `config_stamp` guarda a última marca por
+  par `.claude.json` + `settings.json`, para todas as sessões. Data com 2 s ou menos na hora da leitura não vale para a
+  próxima consulta, e arquivo novo que entrar na marca entra também na versão. Ver
+  [marca de recarga sem reler](#marca-de-recarga-sem-reler-os-arquivos-26122026).
 - **A conta padrão do Claude sobe sem `CLAUDE_CONFIG_DIR`, com e sem terminal.** Com a variável o
   CLI lê `~/.claude/.claude.json`, sem o MCP `hangar`. Uma regra só,
   `terminal::config_dir_to_export`, decide a variável, o arquivo da pré-confiança e o da marca de
@@ -1699,6 +1703,41 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `HANGAR_MEMORY_BETA` no Claude, sem os hooks de lembrança no `thread/start` do Codex. A memória do próprio harness
   só sai no `clean` e no `user_no_memory`. Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
   desliga a memória. Sem `env_left_on` nem conferência das instruções: o ambiente do usuário carrega as dele.
+
+## Marca de recarga sem reler os arquivos (26/12/2026)
+
+Cada sessão Claude sem terminal confere a marca de recarga a cada 10 s, e a conta lia e interpretava o `.claude.json` inteiro
+(503 KB) e o `settings.json` (15 KB) toda vez. Com cerca de 6 sessões, o servidor gastava de 0,20 a 0,34 s de CPU a cada
+10 s, perto de 2,5% de um núcleo; em proporção, 50 sessões gastariam uns 20%.
+
+Agora a marca fica guardada por par de arquivos, com a versão de cada um: data, tamanho e, no Unix, volume e inode; fora
+dele, a data de criação. Sessões da mesma conta que perguntam juntas esperam uma leitura só, salvo com arquivo gravado há 2 s
+ou menos: ali nada se guarda, e cada uma lê sem esperar as outras. Contas diferentes não se esperam.
+
+- **A data recente se julga na hora de guardar, não na de consultar.** A consulta seguinte vem 10 s depois,
+  quando qualquer data já passou dos 2 s: a leitura feita entre duas gravações do mesmo instante e do mesmo tamanho pareceria
+  assentada e ficaria presa.
+- **O arquivo é aberto a cada consulta.** Olhar só os metadados esconderia o que perdeu a permissão de leitura.
+- **Quanto o arquivo muda.** Em 150 s de observação de quatro contas desta máquina, só o `.claude.json` da conta em uso mudou, 3 vezes;
+  nenhum `settings.json` mudou. Cada mudança custa uma leitura por conta, ou uma por sessão que
+  perguntar nos 2 s seguintes, e a marca só muda se o `mcpServers` mudar.
+- **O que passa.** Arquivo trocado por outro do mesmo tamanho com a data copiada do anterior: no Unix, só se gravado no
+  lugar; fora dele, também na troca que herdar a data de criação. O botão Recarregar não apareceria; o do menu continua.
+
+Medido com o `hangar-session-base` em release, arquivos inventados do mesmo tamanho, 10 rajadas por rodada, mediana de 14
+rodadas em duas execuções alternadas. A CPU vem em degraus de 10 ms e inclui a leitura da primeira rajada. As marcas saíram
+idênticas nos dois códigos.
+
+| Cenário | Sessões | CPU antes | CPU depois | Tempo de parede antes | Tempo de parede depois |
+|---|---:|---:|---:|---:|---:|
+| Nada muda | 6 | 2.260 ms | 10 ms | 561 ms | 31 ms |
+| Nada muda | 50 | 88.740 ms | 50 ms | 6.351 ms | 76 ms |
+| `.claude.json` regravado a cada 5 rajadas | 6 | 2.310 ms | 30 ms | 580 ms | 44 ms |
+| `.claude.json` regravado a cada 5 rajadas | 50 | 90.890 ms | 50 ms | 6.423 ms | 31 ms |
+| Regravado logo antes de cada rajada | 50 | 89.320 ms | 89.700 ms | 6.535 ms | 6.544 ms |
+
+Antes, o custo crescia mais que o número de sessões: uma só gastava 70 ms nas 10 rajadas. O ganho no servidor em uso não foi
+medido.
 
 ## OpenCode com chat e terminal (23/12/2026)
 
