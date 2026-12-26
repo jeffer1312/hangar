@@ -172,9 +172,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   avisos no celular; antes do primeiro retrato não grava, porque "parado" avisaria um fim que não houve.
   O id da mensagem sai do id da linha da fila, então repetir o envio devolve a mesma mensagem, e o recibo confere o id,
   não o texto.
-  Permissão é regra da conversa (`modes.rs`) e vale para os subagentes: sem escolha ficam as regras do próprio
-  OpenCode; o modo gravado volta a valer se alguém mudar a regra por fora, e a conversa retomada sem modo perde a regra da
-  sessão que fechou. Nenhuma mensagem sai com a troca de modo pendente nem depois de uma que falhou: a conversa é relida
+  Permissão é regra da conversa (`modes.rs`) e vale para os subagentes: a conversa nova sem escolha nem padrão salvo abre no
+  modo do Claude da máquina, como o Antigravity (`antigravity_default`: ausente é bypass; `default`, `auto`, `dontAsk` ou leitura
+  que falha deixam as regras do próprio OpenCode), e a tela o mostra pelo `account_permission`. O modo se decide na abertura:
+  sidecar que já existe sem modo e conversa retomada sem escolha ficam nas regras do OpenCode, e a mudança de máquina de uma
+  dessas leva `manual`. O modo gravado volta a valer se alguém mudar a regra por fora, e a conversa retomada sem modo perde a regra da
+  sessão que fechou. Em bypass, o motor responde sozinho só ao consentimento único da busca na internet (`web_search_consent`),
+  com `allow`; outro formulário, ou resposta que falha, vira cartão. Ver
+  [OpenCode abre em bypass](#opencode-abre-em-bypass-26122026). Nenhuma mensagem sai com a troca de modo pendente nem depois de uma que falhou: a conversa é relida
   antes. O modelo escolhido ao retomar segura as mensagens do mesmo jeito, até o OpenCode aceitar ou recusar. Regra recusada
   outra vez continua segurando, com o motivo na tela. Chat que parou de acompanhar a conversa vai ao diário, não à tela.
   Os modos que perguntam cobrem também as ferramentas de servidor MCP (`*_*`), que o OpenCode libera; o que a
@@ -1723,6 +1728,23 @@ banco dele.
   a máquina; a conversa volta no chat.
 - **Sem prova:** Windows e macOS, e o caminho inteiro com o servidor do Hangar no ar. As provas acima são da API, com o
   provedor falso.
+
+## OpenCode abre em bypass (26/12/2026)
+
+- **O motivo:** sem escolha, o sidecar gravava `permission_mode` nulo e a conversa perguntava, enquanto Claude, Codex e
+  Antigravity abertos do mesmo jeito não perguntavam. O dono pediu o mesmo comportamento do Antigravity.
+- **Um lugar só decide:** `resolve_open`, por onde passam a rota de criação, `hangar-send --new`, a tarefa agendada e o bastão.
+  A tarefa já agendada sem modo passa a abrir em bypass na próxima execução. A troca de agente leva o modo da origem, e a restauração lê o
+  spec gravado: nenhuma das duas consulta o padrão. Com `inherit: true`, o padrão salvo do OpenCode passou a valer, porque o
+  modo de quem cria não é herdado por ele e o salvo era ignorado.
+- **Convidado:** o marcado para pedir aprovação continua em `manual`; o outro abre como o dono, como no Antigravity.
+- **O consentimento da busca** não é permissão, é formulário, e a regra `* allow` não o cobre: na primeira busca da máquina o
+  OpenCode espera até 1 minuto e, sem resposta, devolve "Web search cancelled" ao modelo. Formato lido no
+  código embutido no binário 2.6.7 (`opencode.tool.websearch`): `metadata.kind` = `websearch.provider`, um campo `choice` com
+  `allow`, `choose` e `disable`. `allow` grava `websearch:provider` = `"random"` na tabela `kv`, valor conferido no banco local, e a
+  pergunta não volta em nenhuma conversa. O formulário seguinte a `choose` tem o mesmo `kind` e o campo `provider`: esse fica com a pessoa.
+- **Sem prova:** nada foi compilado nem rodado com o OpenCode no ar, e o formato não foi conferido nas versões anteriores à
+  2.6.7; formato diferente cai no cartão de sempre.
 
 ## Provedores do OpenCode em Contas (24/12/2026)
 

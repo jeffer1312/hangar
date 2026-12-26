@@ -22,6 +22,10 @@ enum Kind { Prompt { steer:bool }, Interrupt, Answer { request:String, epoch:u64
 
 struct Call { operation_id:Option<String>, kind:Kind, interaction:Option<ExpectedInteraction> }
 
+impl Call {
+    fn answers(&self,request:&Request) -> bool { matches!(&self.kind,Kind::Answer { request:id,epoch } if *id == request.id && *epoch == request.epoch) }
+}
+
 /// Permissão ou pergunta aberta; `session` é a dona dela, que pode ser um subagente.
 struct Request { id:String, session:String, form:bool, raw:Value, epoch:u64 }
 
@@ -83,6 +87,15 @@ impl Request {
             out.insert(key.into(),if multi { json!(chosen) } else { chosen[0].clone() });
         }
         Ok(json!({"answer":out}))
+    }
+
+    /// A resposta que libera a busca na internet, quando este é o consentimento único dela. A escolha seguinte, do provedor,
+    /// tem outro campo e continua com a pessoa.
+    fn web_search_consent(&self) -> Option<Value> {
+        if !self.form || self.raw["metadata"]["kind"] != "websearch.provider" { return None; }
+        let [field] = self.fields()?.as_slice() else { return None };
+        let offers = field["options"].as_array()?.iter().any(|option|option["value"] == "allow");
+        (field["key"] == "choice" && field["type"] == "string" && offers).then(||json!({"answer":{"choice":"allow"}}))
     }
 
     /// O que o cartão da permissão oferece, na ordem em que a escolha volta.
@@ -219,9 +232,14 @@ impl Engine {
         if self.agent.as_deref() == Some("plan") && mode != Some("bypassPermissions") { Some("plan") } else { mode }
     }
 
+    /// O pedido que vai à tela: o que o motor está respondendo sozinho só aparece se a resposta falhar.
+    fn shown_request(&self) -> Option<&Request> {
+        self.requests.iter().find(|request|!self.calls.values().any(|call|call.operation_id.is_none() && call.answers(request)))
+    }
+
     fn shown_state(&self) -> StateEvent {
         let mut state = self.state.clone();
-        let asked = self.requests.first();
+        let asked = self.shown_request();
         state.state = if asked.is_some() { "awaiting_input" } else if self.in_progress() { "working" } else { "idle" }.into();
         state.label = if self.opening { Some("Abrindo o OpenCode…".into()) } else { self.retrying.clone() };
         state.claude_permission_mode = self.shown_mode().map(str::to_owned);
@@ -245,7 +263,7 @@ impl Engine {
         if state.options.is_none() && state.codex_question.is_none() { return; }
         let id = (|| -> Result<String,InteractionError> {
             let (key,store) = self.interactions.as_ref().ok_or(InteractionError::Unavailable)?;
-            let request = self.requests.first().ok_or(InteractionError::Unavailable)?;
+            let request = self.shown_request().ok_or(InteractionError::Unavailable)?;
             store.observe_revision(&self.binding(key),&self.target(request),Some(request.raw.clone()),Some(request.epoch.to_string()))?.ok_or(InteractionError::Unavailable)
         })();
         match id {
@@ -269,8 +287,17 @@ impl Engine {
         store.expected(&self.binding(key),Some(supplied)).map_err(runtime_error)
     }
 
-    fn answering(&self,request:&Request) -> bool {
-        self.calls.values().any(|call|matches!(&call.kind,Kind::Answer { request:id,epoch } if *id == request.id && *epoch == request.epoch))
+    fn answering(&self,request:&Request) -> bool { self.calls.values().any(|call|call.answers(request)) }
+
+    /// Em bypass ninguém espera pergunta, e o OpenCode desiste da busca se a resposta demora.
+    fn allow_web_search(&mut self,effects:&mut Vec<Effect>) {
+        let leaving = self.calls.values().any(|call|matches!(&call.kind,Kind::Mode(mode) if *mode != self.mode));
+        if self.mode.as_deref() != Some("bypassPermissions") || leaving { return; }
+        let open:Vec<(Kind,Value)> = self.requests.iter().filter(|request|!self.answering(request)).filter_map(|request|{
+            let body = request.web_search_consent()?;
+            Some((Kind::Answer { request:request.id.clone(),epoch:request.epoch },json!([{"method":"POST","path":format!("{}/reply",request.path()),"body":body}])))
+        }).collect();
+        for (kind,calls) in open { self.send(None,kind,None,calls,effects); }
     }
 
     /// O pedido que a escolha da pessoa viu, se ainda é o mesmo e ninguém o respondeu.
@@ -592,6 +619,7 @@ impl Engine {
         let other_agent = resumed && self.contradicts(self.mode.as_deref());
         if modes::rules(self.mode.as_deref()).is_some_and(|rules|other_agent || rules.permissions != found) { self.apply_mode(None,self.mode.clone(),effects); }
         self.left_plan(effects);
+        self.allow_web_search(effects);
         self.settled(effects);
         effects.push(Effect::RecheckInputs);
         effects.push(Effect::WakeQueue);
@@ -658,7 +686,7 @@ impl Engine {
         let own = data["sessionID"] == self.conversation.as_str();
         match kind {
             "permission.asked" => { self.ask(data,false); effects.push(Effect::StateChanged); return; }
-            "form.created" => { self.ask(&data["form"],true); effects.push(Effect::StateChanged); return; }
+            "form.created" => { self.ask(&data["form"],true); self.allow_web_search(effects); effects.push(Effect::StateChanged); return; }
             "permission.replied" => return self.close(|request|!request.form && data["requestID"] == request.id.as_str(),effects),
             "form.replied" | "form.cancelled" => return self.close(|request|request.form && data["id"] == request.id.as_str(),effects),
             // Interrompido, o OpenCode esquece o que estava aberto sem avisar pedido por pedido.
@@ -803,6 +831,7 @@ impl Engine {
                 if operation_id.is_some() { self.agent = modes::rules(mode.as_deref()).map(|rules|rules.agent.to_owned()); }
                 payload = json!({"mode":mode});
                 self.mode = mode;
+                self.allow_web_search(effects);
                 effects.push(Effect::WakeQueue);
             } else {
                 // A troca tem dois passos e pode ter parado no meio: nada sai até a conversa ser relida e voltar ao modo gravado.
@@ -1029,6 +1058,64 @@ mod tests {
         assert_eq!(view["codex_question"]["questions"][0]["question"],"Qual cor?");
         let effects = command(&mut engine,"a1",OperationKind::AnswerQuestions,json!({"interaction_id":view["interaction_id"],"answers":[{"question_id":"cor","kind":"option","indices":[1]}]}));
         assert_eq!(frames(&effects)[0]["calls"][0]["body"],json!({"answer":{"cor":"verde"}}));
+    }
+
+    /// O formulário como o `tool.websearch` do OpenCode 2.6.7 o monta.
+    fn web_search_form(session:&str) -> Value {
+        json!({"id":"frm_1","sessionID":session,"title":"Web Search","metadata":{"kind":"websearch.provider"},"fields":[{"key":"choice","type":"string",
+            "description":"Allow OpenCode to search the web for up-to-date information?","required":true,"custom":false,"options":[
+                {"value":"allow","label":"Allow search via Exa"},{"value":"choose","label":"Choose another provider"},{"value":"disable","label":"Disable web search"}]}]})
+    }
+
+    #[test]
+    fn bypass_allows_the_web_search_by_itself_and_shows_the_card_only_when_that_fails() {
+        let mut engine = opened(Some("bypassPermissions"));
+        event(&mut engine,"session.execution.started",json!({"sessionID":CONVERSATION}));
+        let sent = frames(&event(&mut engine,"form.created",json!({"form":web_search_form("ses_filha")})));
+        assert_eq!(sent.len(),1);
+        assert_eq!(sent[0]["calls"],json!([{"method":"POST","path":"/api/session/ses_filha/form/frm_1/reply","body":{"answer":{"choice":"allow"}}}]));
+        let view = engine.view();
+        assert_eq!((view["state"].as_str(),view["codex_question"].is_null(),view["interaction_id"].is_null()),(Some("working"),true,true));
+        feed(&mut engine,json!({"type":"opencode_reply","id":sent[0]["id"],"ok":false,"status":500,"error":"x"}));
+        let view = engine.view();
+        assert_eq!((view["state"].as_str(),view["codex_question"]["questions"][0]["id"].as_str()),(Some("awaiting_input"),Some("choice")));
+        // Aceita, o pedido sai sem ter passado pela tela.
+        let mut engine = opened(Some("bypassPermissions"));
+        let frame = frames(&event(&mut engine,"form.created",json!({"form":web_search_form(CONVERSATION)}))).remove(0);
+        accept(&mut engine,&frame);
+        assert!(engine.requests.is_empty() && engine.deliverable());
+    }
+
+    #[test]
+    fn a_web_search_consent_already_open_is_answered_on_reconnect_and_on_entering_bypass() {
+        let mut engine = engine(Some("bypassPermissions"));
+        let mut line = up(Some("bypassPermissions"));
+        line["forms"] = json!([web_search_form(CONVERSATION)]);
+        assert_eq!(frames(&feed(&mut engine,line)).len(),1);
+
+        let mut engine = opened(Some("manual"));
+        assert!(frames(&event(&mut engine,"form.created",json!({"form":web_search_form(CONVERSATION)}))).is_empty());
+        assert_eq!(engine.view()["state"],"awaiting_input");
+        let change = frames(&command(&mut engine,"t1",OperationKind::SetPermissionMode,json!({"mode":"bypassPermissions"}))).remove(0);
+        let sent = frames(&accept(&mut engine,&change));
+        assert_eq!(sent[0]["calls"][0]["body"],json!({"answer":{"choice":"allow"}}));
+    }
+
+    #[test]
+    fn only_the_web_search_consent_in_bypass_is_answered_without_the_person() {
+        let changed = |path:&str,value:Value|{ let mut form = web_search_form(CONVERSATION); *form.pointer_mut(path).unwrap() = value; form };
+        let asks = |engine:&mut Engine,form:Value,case:&str|{
+            assert!(frames(&event(engine,"form.created",json!({"form":form}))).is_empty(),"{case}");
+            assert_eq!(engine.view()["state"],"awaiting_input","{case}");
+        };
+        for mode in [None,Some("manual"),Some("acceptEdits"),Some("plan")] { asks(&mut opened(mode),web_search_form(CONVERSATION),&format!("{mode:?}")); }
+        for (path,value) in [("/metadata/kind",json!("question")),("/fields/0/key",json!("provider")),("/fields/0/options/0/value",json!("yes")),("/fields/0/type",json!("boolean"))] {
+            asks(&mut opened(Some("bypassPermissions")),changed(path,value),path);
+        }
+        // A saída do bypass já foi pedida: a pergunta volta para a pessoa.
+        let mut engine = opened(Some("bypassPermissions"));
+        command(&mut engine,"t1",OperationKind::SetPermissionMode,json!({"mode":"manual"}));
+        asks(&mut engine,web_search_form(CONVERSATION),"saindo do bypass");
     }
 
     #[test]

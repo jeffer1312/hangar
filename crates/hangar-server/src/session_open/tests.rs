@@ -957,17 +957,16 @@ fn antigravity_without_a_choice_follows_the_claude_default_mode() {
     assert!(resolved.warnings.iter().any(|w| w.contains("modo padrão do Claude")));
 }
 
-/// Sem escolha, valem as regras do próprio OpenCode, também para o convidado; o marcado abre no modo que pergunta e só no chat.
+/// Sem escolha, o OpenCode abre como o Claude da máquina, também para o convidado; o marcado abre no modo que pergunta e só no chat.
 #[test]
-fn opencode_opens_with_its_own_rules_and_the_marked_guest_with_the_mode_that_asks() {
+fn opencode_opens_in_the_machine_default_and_the_marked_guest_with_the_mode_that_asks() {
     let open = |caller: &resolve::OpenCaller, extra: Value| resolve_as("create_claude_terminal_default", caller, |body| {
         body["provider"] = json!("opencode");
         for (key, value) in extra.as_object().unwrap() { body[key] = value.clone(); }
     }, |f| f);
     let spec = open(&OWNER, json!({"model": "openai/gpt-x", "effort": "high", "headless": false})).unwrap().spec;
     assert_eq!((spec.provider, spec.surface, spec.account.clone()), (AgentProvider::OpenCode, Surface::Terminal, Account::Default));
-    assert_eq!(choice(&spec), (Some("openai/gpt-x"), Some("high"), None));
-    assert_eq!(open(&OWNER, json!({"permission_mode": "plan"})).unwrap().spec.permission_mode, Some(PermissionMode::Plan));
+    assert_eq!(choice(&spec), (Some("openai/gpt-x"), Some("high"), Some(PermissionMode::BypassPermissions)));    assert_eq!(open(&OWNER, json!({"permission_mode": "plan"})).unwrap().spec.permission_mode, Some(PermissionMode::Plan));
     assert!(open(&OWNER, json!({"permission_mode": "dontAsk"})).is_err(), "modo que o OpenCode não tem");
     // Sem o provedor, ou só com o esforço, a conversa abriria no modelo padrão sem avisar.
     for choice in [json!({"model": "sonnet"}), json!({"model": "fake/"}), json!({"effort": "high"})] {
@@ -978,9 +977,44 @@ fn opencode_opens_with_its_own_rules_and_the_marked_guest_with_the_mode_that_ask
         assert!(open(&OWNER, json!({"model": model, "effort": effort})).is_ok(), "{model} {effort}");
     }
     let guest = |asks_approval| resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval };
-    assert_eq!(open(&guest(false), json!({})).unwrap().spec.permission_mode, None);
+    assert_eq!(open(&guest(false), json!({})).unwrap().spec.permission_mode, Some(PermissionMode::BypassPermissions));
     let marked = open(&guest(true), json!({"headless": false})).unwrap().spec;
     assert_eq!((marked.permission_mode, marked.surface), (Some(PermissionMode::Manual), Surface::Headless));
+}
+
+/// O padrão do Claude da máquina vale só na conversa nova; o pedido e o padrão salvo do OpenCode vencem, e a retomada sem
+/// escolha continua nas regras do próprio OpenCode.
+#[test]
+fn opencode_without_a_choice_follows_the_claude_default_mode_only_in_a_new_conversation() {
+    let settings = "<ROOT>/home/.claude/settings.json";
+    let scene = |claude: Option<&str>, saved: Value| {
+        let mut fixture = with_saved_default("opencode", saved);
+        fixture["scenario"]["steps"][0]["json"]["provider"] = json!("opencode");
+        let files = fixture["scenario"]["state"]["files"].as_object_mut().unwrap();
+        files.remove(settings);
+        if let Some(mode) = claude { files.insert(settings.into(), json!({"permissions": {"defaultMode": mode}})); }
+        fixture
+    };
+    for (claude, expected) in [(None, Some(PermissionMode::BypassPermissions)), (Some("acceptEdits"), Some(PermissionMode::AcceptEdits)),
+        (Some("plan"), Some(PermissionMode::Plan)), (Some("default"), None), (Some("auto"), None)] {
+        assert_eq!(resolve_fixture(&scene(claude, Value::Null)).unwrap().spec.permission_mode, expected, "{claude:?}");
+    }
+    let mut saved = scene(None, json!({"model": "", "effort": "", "permission": "manual"}));
+    for inherit in [json!(null), json!(true)] {
+        saved["scenario"]["steps"][0]["json"]["inherit"] = inherit.clone();
+        assert_eq!(resolve_fixture(&saved).unwrap().spec.permission_mode, Some(PermissionMode::Manual), "o padrão salvo vence (inherit={inherit})");
+    }
+    saved["scenario"]["steps"][0]["json"]["permission_mode"] = json!("acceptEdits");
+    assert_eq!(resolve_fixture(&saved).unwrap().spec.permission_mode, Some(PermissionMode::AcceptEdits), "o pedido vence");
+
+    let fixture = scene(None, Value::Null);
+    let mut request = SessionOpenRequest::parse(&request_body(&fixture)).unwrap();
+    let broken = FixtureFacts { broken_mode: true, ..FixtureFacts::of(&fixture) };
+    let resolved = resolve::resolve_open(&request, &OWNER, &broken).expect("settings ilegível não impede abrir");
+    assert_eq!(resolved.spec.permission_mode, None);
+    assert!(resolved.warnings.iter().any(|w| w.contains("o OpenCode abre no padrão dele")), "{:?}", resolved.warnings);
+    request.resume_existing = true;
+    assert_eq!(resolve::resolve_open(&request, &OWNER, &FixtureFacts::of(&fixture)).unwrap().spec.permission_mode, None, "a retomada fica como estava");
 }
 
 /// O `agy` com terminal só lê `~/.gemini`: a conta adicional abre só sem terminal, e escolhê-la sem dizer a
