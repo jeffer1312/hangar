@@ -387,8 +387,11 @@ async fn reaps_owned_orphan(at_startup: bool) {
     let pid = child.id().unwrap();
     // O `spawn` volta antes de o Linux publicar o ambiente do processo, que é por onde o dono dele é conferido: só
     // depois do sinal da fixture ele está de pé.
-    let (mut started, _) = tokio::time::timeout(Duration::from_secs(30), gate.accept()).await.expect("a fixture não partiu").unwrap();
-    started.read_exact(&mut [0]).await.unwrap();
+    let _started = tokio::time::timeout(Duration::from_secs(30), async {
+        let (mut started, _) = gate.accept().await.unwrap();
+        started.read_exact(&mut [0]).await.unwrap();
+        started
+    }).await.expect("a fixture não partiu");
     let view = SystemProcs::default(); view.prefetch(&[pid as i64]);
     let birth = view.start_time(pid as i64).unwrap();
     std::fs::create_dir(temp.path().join(".hangar")).unwrap();
