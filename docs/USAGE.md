@@ -237,7 +237,6 @@ ou em `backend/.env`):
 | `CP_PUBLIC_URL` | — | sobrescreve a URL base do QR (ex: hostname Tailscale) |
 | `CP_TERM_ORIGINS` | — | origens EXTRAS de onde o convidado com login pode abrir o terminal (csv). O dono não precisa: o acesso dele (`?token=`) abre o terminal de qualquer endereço. Vale quando o convidado usa um app servido de um host que não é este backend, nem a `CP_PUBLIC_URL`, nem um peer. |
 | `CP_SCAN_ROOTS` | — | pastas que o seletor "Nova sessão" pode listar (csv) |
-| `CP_TERMINAL` | — | emulador do botão **terminal nativo** (`wezterm`, `kitty`, `alacritty`, `konsole`, `gnome-terminal`, `xterm`). Vazio = procura nessa ordem no PATH. |
 
 > Guarda de segurança: com `CP_AUTH_TOKEN=change-me` ele **recusa** subir num bind não-loopback.
 
@@ -1175,14 +1174,6 @@ No Windows ele roda sobre o ConPTY.
   agente pelo app encerra o shell junto; **renomear** a sessão renomeia o shell junto — o que estiver
   rodando nele (um `npm run dev`) continua rodando, no mesmo diretório. Só se o nome de destino já
   estiver ocupado por um shell antigo é que o seu é encerrado, pra não virar sessão órfã.
-- **Terminal nativo.** O botão de janela abre a MESMA sessão tmux numa janela de verdade do seu
-  sistema (`tmux attach`), e fecha o painel embutido — os dois anexados brigariam pelo tamanho.
-  Fechar o painel não desanexa essa janela. **Reiniciar o serviço do backend, porém, só é inofensivo
-  quando o `systemd-run --user --scope` funciona nesta máquina** — é ele que põe o emulador num cgroup
-  próprio. Quando o systemd do usuário recusa criar scope transiente (acontece; o backend loga
-  `systemd-run --user --scope indisponivel` ao criar a primeira sessão), a janela nasce no cgroup do serviço e
-  um `systemctl --user restart` a derruba junto. Sem emulador conhecido no PATH ele diz isso; pra
-  escolher qual usar, `CP_TERMINAL` (tabela da seção 2).
 
 ### Navegador embutido
 
@@ -1391,10 +1382,7 @@ Três abas, com a contagem no rótulo:
 Cada aba lembra em que nível estava: trocar de aba e voltar não perde o lugar.
 
 - **Ações por commit:** o botão **⋯** (na lista ou no painel de arquivos) abre o menu do commit:
-  diff completo num único texto, comparar o commit com a working tree, copiar hash/mensagem/detalhes
-  completos, ver as branches que contêm aquele commit, criar branch ou tag naquele ponto,
-  cherry-pick, revert (cria um commit novo desfazendo) e reset até ali (soft/mixed/hard — o hard
-  pede confirmação dupla).
+  diff completo num único texto, copiar hash/mensagem/detalhes completos e criar branch naquele ponto.
 - **Ações do repositório:** o **⋯** do cabeçalho traz status, log, fetch, pull, push, stash e pop.
 - **Faixa do rodapé:** mostra o erro do git e a saída do último comando, visível de qualquer aba. Se
   um cherry-pick/revert der conflito, o aviso e o botão **abortar** ficam ali até você resolver —

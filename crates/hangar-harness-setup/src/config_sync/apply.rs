@@ -47,7 +47,7 @@ impl hangar_config_bundle::Services for Services {
     fn status_line_command(&self) -> Option<String> {
         crate::harness_setup::claude_statusline::status_line_command(&self.accounts.env.home)
             .inspect_err(|error| tracing::warn!(code = "config_sync_statusline_command", %error,
-                "comando da barra do Hangar indisponível; a forma de antes fica no settings.json"))
+                "comando da barra do Hangar indisponível; a barra desta máquina fica como está"))
             .ok()
     }
     fn is_own_hook(command: &str, own: &BTreeSet<String>) -> bool {

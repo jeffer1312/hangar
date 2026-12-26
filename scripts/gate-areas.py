@@ -31,8 +31,8 @@ CRATES = ROOT / "crates"
 RUST_READS = ("backend/tests/fixtures/", "resources/", "docs/atualizacoes/", "scripts/shell/",
               "scripts/omp/", "scripts/hangar-codex", "scripts/tests/",
               "scripts/test-wrappers.sh", "scripts/hangar-send", "scripts/hangar-preview",
-              "scripts/install-skills-bridge.sh", "scripts/install-claude-wrapper.sh", "scripts/test-statusline.sh",
-              "scripts/statusline.js", "scripts/test-install-hangar-send.sh", "scripts/hangar-engine",
+              "scripts/install-skills-bridge.sh", "scripts/install-claude-wrapper.sh",
+              "scripts/test-install-hangar-send.sh", "scripts/hangar-engine",
               "skills/orquestrar/", "examples/connectors/", "scripts/install-hangar-send.sh")
 # O código dos clientes: aqui vale o arquivo citado, não a pasta inteira, e leitura feita só por teste roda o crate que
 # lê sem os que dependem dele (o teste de um crate não entra em quem o usa).
@@ -49,7 +49,6 @@ CI_ALL = (".github/workflows/ci.yml", "scripts/gate-areas.py", "scripts/test_ci_
 CI_OMP = ("plugins/hangar/", "scripts/omp/", "scripts/pi/", "scripts/tests/", "scripts/test-omp-extensions.mjs") + NODE
 CI_CORE = ("packages/", "crates/hangar-api/tests/fixtures/status.json",
            "plugins/hangar/hooks/contextRefs.ts", "scripts/test-i18n-compile.mjs") + NODE + INLANG
-CI_STATUSLINE = (".node-version", "scripts/configure-statusline.cjs", "scripts/test-configure-statusline.cjs")
 
 
 @cache
@@ -219,7 +218,7 @@ def main() -> None:
     if "--ci" in sys.argv[1:]:
         files = [] if "--all" in sys.argv[1:] else sys.stdin.read().split("\0")
         every = "--all" in sys.argv[1:] or touches(files, CI_ALL)
-        for name, paths in zip(("omp", "core", "statusline"), (CI_OMP, CI_CORE, CI_STATUSLINE)):
+        for name, paths in zip(("omp", "core"), (CI_OMP, CI_CORE)):
             print(f"{name}={'true' if every or touches(files, paths) else 'false'}")
         return
     if "--rust-packages" in sys.argv[1:]:

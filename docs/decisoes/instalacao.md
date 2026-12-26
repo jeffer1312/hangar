@@ -440,8 +440,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
 - **Instaladores sem Python nem `uv`.** `install.sh` e `install.ps1` não instalam nem exigem
   Python, `uv` ou `uv sync`, e não criam atalho de Python (`hangar-python`, `python3`,
   `hangar-python.cmd`); os antigos ficam (a versão anterior, na volta, usa), e o pacote não leva
-  mais a `python/`. Chaves do
-  push (`vapid-setup`, depois dos binários Rust), token sem `openssl` (`install-token`, senão o
+  mais a `python/`. Token sem `openssl` (`install-token`, senão o
   `/dev/urandom`; nenhum gerador = a instalação para), nome do Tailscale (`tailscale-dns-name`) e a
   fumaça 7/7 (o `hangar-server` executa) são do `hangar-server`, achado por
   `scripts/hangar-server-command`. Instalação do zero pelo checkout marca os passos com
@@ -576,7 +575,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `install.ps1` do pacote pula `rust_release` e o hook de `git pull`; marca os passos com `install-package --mark-steps` depois da fumaça, com a mesma
   condição do `HANGAR_FRESH_PACKAGE`. O download do `bootstrap.ps1` tem teto total (o
   `--max-time` do curl), não só por leitura. A barra de status do
-  Claude grava o caminho pelo `current` (`configure-statusline.cjs`), nos dois sistemas.
+  Claude chama a cópia dos hooks (`~/.hangar/bin/hangar-hooks`), nos dois sistemas.
 - **No assistente do app nativo, o pacote em `~/.hangar/current` vence a pasta de trabalho do serviço**
   (`setup/local.rs::pick`). A migração no Windows troca só o `.vbs`: a tarefa segue com a pasta do clone, e
   escolher o clone faz o bootstrap recusar toda tentativa. Conferência interrompida procura a instalação de novo
@@ -719,7 +718,7 @@ Medido nas provas de base (Task 1, Linux e DELPHI-02):
   seguem o link. Por isso serviço, lançador e todo `sys.executable` gravado usam o caminho real.
 - **`resources/` vai na raiz do pacote**: `transcribe.py` o lê na importação.
 - **Node fica na máquina** (`hangar-preview`, `folha`; a statusline do Claude é o subcomando
-  `claude-statusline` desde 01/12/2026, e o script Node dela fica só por uma versão); a aceitação "sem `git`,
+  `claude-statusline` desde 01/12/2026, sem Node); a aceitação "sem `git`,
   `uv`, `npm` ou `winget`" não inclui o Node. Máquinas em `SERVE=preview` (esta e a VPS) viram modo
   desenvolvedor, sem mudar endereço nem o que o navegador guardou; a VPS segue no `deploy.sh`.
 

@@ -127,11 +127,11 @@ async function runOmpDriver(driver, home, extraEnv = {}, { cwd = null, loadRules
   assert.ok(payload.run === runId && payload.ok === true, `Driver falhou; logs: ${proof}\n${JSON.stringify(payload)}`);
 }
 
-const BRIDGE_SCENARIOS = ['discovery', 'conversion', 'ownership', 'memory', 'disabled', 'context', 'legacy'];
+const BRIDGE_SCENARIOS = ['discovery', 'conversion', 'ownership', 'memory', 'disabled', 'context'];
 const CHECKPOINT_SCENARIOS = [
   'capture_deadline',
   'capture_restore', 'resume_fork', 'before_branch', 'branch_scope', 'late_capture',
-  'subagent', 'invalid_reference', 'selection_and_partial', 'legacy_pi', 'directory_replaced',
+  'subagent', 'invalid_reference', 'selection_and_partial', 'pi_harness', 'directory_replaced',
   'native_timeout',
 ];
 

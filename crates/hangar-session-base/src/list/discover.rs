@@ -124,8 +124,6 @@ const PKG_PROVIDER: [(&str, &str); 1] = [("pi-coding-agent", "pi")];
 
 static SID: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
     r"--(?:session-id|resume)[ =]([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})").unwrap());
-static PYTHON: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$").unwrap());
 
 pub fn basename(arg: &str) -> &str {
     Path::new(arg).file_name().and_then(|n| n.to_str()).unwrap_or(arg)
@@ -144,12 +142,8 @@ pub fn provider_from_argv(argv: &[String]) -> Option<&'static str> {
     if let Some(p) = exec_provider(base) {
         return Some(p);
     }
-    // A integração roda no lançador antes de existir qualquer processo `codex`: o subcomando do
-    // servidor e, nos panes da versão anterior, o script Python.
+    // A integração roda no lançador antes de existir qualquer processo `codex`.
     if base == "hangar-server" && argv.get(1).is_some_and(|a| a == "codex-tui") {
-        return Some("codex");
-    }
-    if PYTHON.is_match(base) && argv.get(1).is_some_and(|a| a.replace('\\', "/").rsplit('/').next() == Some("hangar-codex-tui")) {
         return Some("codex");
     }
     // Lançado por node: quem diz o agente é o caminho do script.
@@ -965,7 +959,6 @@ mod tests {
     fn provider_from_argv_cases() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(provider_from_argv(&v(&["/usr/bin/claude", "--session-id", "x"])), Some("claude"));
-        assert_eq!(provider_from_argv(&v(&["python3.14", "/x/hangar-codex-tui"])), Some("codex"), "pane da versão anterior");
         assert_eq!(provider_from_argv(&v(&["hangar-codex-tui", "--cwd", "/w"])), Some("codex"));
         assert_eq!(provider_from_argv(&v(&["/h/.hangar/current/bin/hangar-server", "codex-tui", "--cwd", "/w"])), Some("codex"));
         assert_eq!(provider_from_argv(&v(&["hangar-server", "open", "{}"])), None, "outro subcomando não é a abertura do Codex");

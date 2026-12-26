@@ -124,8 +124,7 @@ impl Host for AppState {
     }
 
     fn push(self: Arc<Self>, message_id: &str, text: &str) -> Result<(), &'static str> {
-        let server_id = self.current_server_id();
-        crate::push::send::Sender::from_state(self)?.assistant(&server_id, message_id, text);
+        crate::push::send::Sender::from_state(self)?.assistant(message_id, text);
         Ok(())
     }
 

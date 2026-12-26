@@ -365,9 +365,33 @@ O que fica, e por quê:
 - **A porta do front (`CP_FRONT_PORT`).** O serviço antigo `hangar-frontend` também repassava a `/api`, e há celular
   pareado por ele. O `hangar-server` atende a porta, só com a API, e aposenta o serviço 10 min depois de pronto: antes disso,
   uma volta de versão deixaria a porta sem ninguém.
-- **Web push, as chaves dele e o que só a web usava em `packages/core` e `messages/`** saem num trabalho próprio.
+- **`GET /api/push/vapid`, que responde `{"key":""}`.** O resto do web push saiu em
+  [O que só a web usava saiu](#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
 
 Nenhuma atualização real foi feita com esta versão até o registro desta entrada.
+
+## O que só a web usava saiu do servidor e do core (26/12/2026)
+
+**Web push.** Saíram o envio (`push/webpush.rs`), as inscrições, as chaves VAPID, o `vapid-setup` dos instaladores e a
+nota de atualização dele. O aviso do iPhone e do Android nunca passou por ali: o app pede o token do Expo e o entrega em
+`POST /api/push/expo/subscribe` (`mobile/src/features/push/expoPush.ts`), e nenhum commit de `mobile/` ou de
+`desktop-native/` citou `/api/push/vapid` ou `/api/push/subscribe`. O silêncio por sessão e o horário de silêncio valiam
+para os dois canais e ficaram.
+
+**Página antiga ainda aberta no navegador.** Ela lê a chave antes de oferecer o aviso: vazia, trata o push como desligado
+(`GET /api/push/vapid` responde `{"key":""}` só por isso). A inscrição devolve 404, que ela pula. As chaves que já estão no
+`.env` ficam lá, sem uso.
+
+**Rotas que nenhum app chamava.** Narração guiada (`/api/tts/narrar`), terminal nativo (`open-terminal` e `CP_TERMINAL`),
+imagem de conversa do Arquivo, feed do condutor (`/api/orq/{id}/conductor`) e, no git da sessão, arquivos, diff, branches e
+comparação por commit, revert, cherry-pick, reset e tag. Abortar um cherry-pick ou revert em conflito continua.
+
+**Armadilha:** o desktop monta caminho por pedaços (`&["credenciais", "kimi", nome]`), e a busca pela rota inteira diz que
+ninguém a chama. Antes de apagar uma rota, procure também os pedaços dela em `desktop-native/src`.
+
+**O que ficou, por dúvida:** as rotas de plano (`plan`, `plans`, `plan-pin`, `plan-step`, `plan-archive`), que o app do
+celular anterior a 02/10/2026 (`97842b553`) chama. Aparelho com OTA não chama: o `expo-updates` só entrou em 17/10/2026, já
+sem o painel. Resta o binário gerado antes disso, que não recebe OTA; falta saber se alguém ainda tem um instalado. Ficaram também `/api/pensamento/pt`, que tem opção nas configurações; e `tool-progress`, em que o Computer Use grava.
 
 ## Bolinha da linha "trabalhando" (22/12/2026)
 
@@ -723,9 +747,10 @@ conta Claude. O padrão marcado no Hangar não chegava à abertura do celular.
 
 `GET` e `PUT /api/session-defaults` leem e guardam o padrão no servidor Rust, separado por provedor,
 motor e conta do motor. O arquivo `session-defaults.json` fica na pasta de dados do Hangar, com
-escrita atômica sob trava. Remover grava uma entrada nula: o arquivo antigo de outro desktop não
-pode ressuscitar uma escolha removida. Ao conectar, o desktop importa seus padrões locais daquele
-servidor apenas onde ainda não há registro; a leitura do seletor também faz essa importação. O
+escrita atômica sob trava. Remover grava uma entrada nula: desktop anterior a 26/12/2026 ainda importa o
+arquivo antigo dele (`if_absent`), e não pode ressuscitar uma escolha removida. O desktop atual não lê mais
+esse arquivo ([o que saiu](superado.md#suporte-a-versões-antigas-do-hangar-até-26122026)); a importação das
+opções da tela Beta continua. O
 Claude sem motor continua espelhando a escolha marcada no `settings.json` principal. O APK lê o
 registro antes de habilitar a criação; opções alteradas à mão valem só para aquela abertura. Uma
 falha de leitura é exibida e pode ser repetida, sem abrir com outra permissão. O Connect só

@@ -163,8 +163,6 @@ static CACHE_GEN: AtomicU64 = AtomicU64::new(0);
 type BaseResult = (Option<String>, Option<&'static str>);
 static BASE_CACHE: LazyLock<Mutex<HashMap<PathBuf, (Instant, Vec<u128>, u64, BaseResult)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static COMMIT_FILES_CACHE: LazyLock<Mutex<HashMap<(PathBuf, String), Value>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 const ANTI_RACY_MARGIN: Duration = Duration::from_secs(2);
 const BASE_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -1196,82 +1194,6 @@ pub fn discard(cwd: &Path, path: &str) -> Result<Value> {
     invalidate(cwd);
     Ok(json!({"ok":true,"path":path}))
 }
-pub fn commit_files(cwd: &Path, revision: &str) -> Result<Value> {
-    sha(revision)?;
-    let cache_key = if revision.len() == 40
-        && !has_git_discovery_env()
-        && let crate::repo_layout::Layout::Repo { common, .. } = crate::repo_layout::layout(cwd)
-        && !common.join("refs").join("replace").exists()
-        && !common.join("shallow").exists()
-    {
-        Some((common, revision.to_ascii_lowercase()))
-    } else {
-        None
-    };
-    if let Some(key) = cache_key.as_ref()
-        && let Some(hit) = COMMIT_FILES_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned()
-    {
-        return Ok(hit);
-    }
-    let out = checked(
-        cwd,
-        &[
-            "show",
-            "--name-status",
-            "-z",
-            "--format=",
-            "-m",
-            "--first-parent",
-            revision,
-        ],
-        409,
-    )?;
-    let mut f = out.stdout.split('\0').filter(|s| !s.is_empty());
-    let mut list = Vec::new();
-    while let Some(code) = f.next() {
-        let Some(mut path) = f.next() else { break };
-        if code.starts_with(['R', 'C']) {
-            path = f.next().unwrap_or(path);
-        }
-        list.push(json!({"path":path,"code":code.chars().next().map(|c|c.to_string()).unwrap_or_default()}));
-    }
-    let value = json!(list);
-    if let Some(key) = cache_key {
-        let mut cache = COMMIT_FILES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= 128 {
-            cache.clear();
-        }
-        cache.insert(key, value.clone());
-    }
-    Ok(value)
-}
-pub fn commit_file_diff(cwd: &Path, revision: &str, path: &str) -> Result<Value> {
-    if !commit_files(cwd, revision)?
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["path"] == path)
-    {
-        return Err(error(400, "arquivo não está nesse commit"));
-    }
-    let out = command(
-        cwd,
-        &[
-            "--literal-pathspecs",
-            "show",
-            "--format=",
-            "-m",
-            "--first-parent",
-            revision,
-            "--",
-            path,
-        ],
-    )?;
-    if out.code >= 128 {
-        return Err(error(409, out.reason("git show falhou")));
-    }
-    Ok(json!({"path":path,"diff":out.stdout}))
-}
 pub fn commit_diff(cwd: &Path, revision: &str) -> Result<Value> {
     sha(revision)?;
     let out = command(
@@ -1473,18 +1395,7 @@ pub fn path_diff(cwd: &Path, path: &str, scope: &str) -> Result<Value> {
         json!({"path":path,"diff":diff,"truncated":truncated,"original":original,"escopo_pedido":scope,"escopo_usado":used,"base":base,"motivo":reason}),
     )
 }
-pub fn revision_action(cwd: &Path, revision: &str, prefix: &[&str]) -> Result<Value> {
-    sha(revision)?;
-    let mut args = prefix.to_vec();
-    args.push(revision);
-    let out = command(cwd, &args)?;
-    invalidate(cwd);
-    if out.code != 0 {
-        return Err(error(409, scrub(&out.both())));
-    }
-    Ok(json!({"ok":true,"output":scrub(&out.both())}))
-}
-pub fn validate_ref(cwd: &Path, kind: &str, name: &str) -> Result<()> {
+pub fn validate_ref(cwd: &Path, name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 128
         || !name.as_bytes()[0].is_ascii_alphanumeric()
@@ -1493,60 +1404,33 @@ pub fn validate_ref(cwd: &Path, kind: &str, name: &str) -> Result<()> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
     {
-        return Err(error(
-            400,
-            format!(
-                "nome de {} inválido",
-                if kind == "heads" { "branch" } else { "tag" }
-            ),
-        ));
+        return Err(error(400, "nome de branch inválido"));
     }
     checked(
         cwd,
-        &["check-ref-format", &format!("refs/{kind}/{name}")],
+        &["check-ref-format", &format!("refs/heads/{name}")],
         400,
     )?;
-    if command(
-        cwd,
-        &[
-            if kind == "heads" { "branch" } else { "tag" },
-            "--format=%(refname:short)",
-        ],
-    )?
-    .stdout
-    .lines()
-    .any(|s| s.trim() == name)
+    if command(cwd, &["branch", "--format=%(refname:short)"])?
+        .stdout
+        .lines()
+        .any(|s| s.trim() == name)
     {
-        return Err(error(
-            400,
-            format!(
-                "{} já existe: {name}",
-                if kind == "heads" { "branch" } else { "tag" }
-            ),
-        ));
+        return Err(error(400, format!("branch já existe: {name}")));
     }
     Ok(())
 }
 pub fn create_ref(
     cwd: &Path,
-    kind: &str,
     name: &str,
     revision: Option<&str>,
-    message: Option<&str>,
     switch: bool,
 ) -> Result<Value> {
-    validate_ref(cwd, kind, name)?;
+    validate_ref(cwd, name)?;
     if let Some(s) = revision {
         sha(s)?;
     }
-    let message = message.filter(|m| !m.trim().is_empty());
-    let mut args = if kind == "tags" {
-        if let Some(message) = message {
-            vec!["tag", "-a", name, "-m", message]
-        } else {
-            vec!["tag", name]
-        }
-    } else if switch {
+    let mut args = if switch {
         vec!["switch", "-c", name]
     } else {
         vec!["branch", name]
@@ -1557,12 +1441,6 @@ pub fn create_ref(
     let out = checked(cwd, &args, 409)?;
     invalidate(cwd);
     Ok(json!({"ok":true,"output":out.both()}))
-}
-pub fn diff_worktree(cwd: &Path, revision: &str) -> Result<Value> {
-    sha(revision)?;
-    let out = checked(cwd, &["diff", revision], 409)?;
-    let (diff, truncated) = cap(&out.stdout);
-    Ok(json!({"sha":revision,"diff":diff,"truncated":truncated}))
 }
 pub fn sequencer(cwd: &Path) -> Result<Value> {
     for (marker, label) in [
@@ -1575,33 +1453,6 @@ pub fn sequencer(cwd: &Path) -> Result<Value> {
         }
     }
     Ok(Value::Null)
-}
-pub fn containing(cwd: &Path, revision: &str) -> Result<Value> {
-    sha(revision)?;
-    let out = checked(
-        cwd,
-        &[
-            "branch",
-            "-a",
-            "--contains",
-            revision,
-            "--format=%(refname)",
-        ],
-        409,
-    )?;
-    let mut local = Vec::new();
-    let mut remote = Vec::new();
-    for r in out.stdout.lines() {
-        if let Some(s) = r.strip_prefix("refs/heads/") {
-            local.push(s);
-        } else if let Some(s) = r
-            .strip_prefix("refs/remotes/")
-            .filter(|s| !s.ends_with("/HEAD"))
-        {
-            remote.push(s);
-        }
-    }
-    Ok(json!({"local":local,"remote":remote}))
 }
 pub fn folder_status(cwd: &Path) -> Result<Value> {
     let out = command(cwd, &["status", "--porcelain=v2", "--branch"])?;
@@ -1775,7 +1626,7 @@ pub fn folder_create(
     } else {
         None
     };
-    create_ref(cwd, "heads", name, hash.as_deref(), None, checkout)?;
+    create_ref(cwd, name, hash.as_deref(), checkout)?;
     folder_status(cwd)
 }
 pub fn last_message(cwd: &Path) -> Result<Value> {
@@ -1815,7 +1666,7 @@ pub fn commit(
         last_message(cwd)?;
     }
     if let Some(name) = new_branch {
-        validate_ref(cwd, "heads", name)?;
+        validate_ref(cwd, name)?;
         checked(cwd, &["switch", "-c", name], 409)?;
     }
     // Cópia e renomeação trazem a origem no campo seguinte; só a renomeação entra no commit.

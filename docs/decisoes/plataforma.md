@@ -3239,7 +3239,7 @@ Do lado do Hangar (C6):
 - **Na subida do Hangar, todo rascunho pendente é recusado**: nenhuma tool espera por ele depois do
   reinício.
 - **Push sem conteúdo.** "Rascunho de WhatsApp aguardando aprovação", sem nome, número nem texto,
-  porque passa pelo Expo e pelo Web Push; mesmo caminho do pedido do cofre.
+  porque passa pelo Expo; mesmo caminho do pedido do cofre.
 
 Fora: PWA Svelte, áudio, imagem com miniatura, prévia de link, lista de transmissão e canal.
 
@@ -7290,6 +7290,8 @@ virando em 3 dias; a regra antiga escolhia B.
 Etapa histórica de 18/10/2026, substituída pela migração completa descrita em
 [Provedores e orquestração no Rust](#provedores-e-orquestração-no-rust).
 
+A rota saiu em 26/12/2026, sem app que a lesse: [O que só a web usava saiu](frontend.md#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
+
 Em 18/10/2026, `GET /api/orq/{exec_id}/conductor` passou a montar registro, sombra do Jev e eventos
 no `hangar-server`. O contrato foi congelado executando `orq_conductor.py` e `orq.py` do commit
 `70d0b9ef4`; os 93 casos, com o esperado escrito, moram em
@@ -8300,8 +8302,8 @@ largar a espera cancela o pedido na dona. Desde 27/11/2026 o prazo gravado é 90
 noutra máquina espera o clone e a abertura lá ([Balanceamento](#balanceamento-de-sessões-entre-máquinas-27112026)).
 
 **O que sai da máquina e quando a cópia tenta de novo.** O aviso de pedido do cofre leva o nome da
-senha (ou o rótulo do cadastro) e o `servidor::sessao` de quem pede aos provedores de push (Expo e
-Web Push); o valor nunca. A cópia diária que falha (máquina da cópia fora, chaveiro trancado) tenta
+senha (ou o rótulo do cadastro) e o `servidor::sessao` de quem pede ao provedor de push (o
+Expo); o valor nunca. A cópia diária que falha (máquina da cópia fora, chaveiro trancado) tenta
 de novo em 1 h, não no dia seguinte.
 
 **Windows: a chave no Gerenciador de Credenciais (12/11/2026).** No Windows a chave e o item da
@@ -8686,7 +8688,7 @@ módulos mantêm o nome, e o servidor os reexporta no mesmo caminho. `crates/han
 
 - Ficaram no servidor `list/hub.rs`, `list/pair_levels.rs` e `state/pane.rs`, que dependem das rotas e dos convites, as
   implementações dos quatro traits em `runtime_host.rs` e, da abertura, a rota, a CLI, o vínculo com a criadora, a volta
-  depois de reinício (`restore.rs`, `legacy_restore.rs`, `fallen.rs`), o Arquivo, o bastão e o terminal do OpenCode. O spec, a
+  depois de reinício (`restore.rs`, `fallen.rs`), o Arquivo, o bastão e o terminal do OpenCode. O spec, a
   conversa e o modo de permissão com que a caída reabre são de `session_open/restore_spec.rs`, no crate.
 - A decisão de quem atende uma escrita é `session_write/route.rs`, no crate: porta, entrada no registro e tabela, sem
   responder HTTP. A medida de contexto do plugin é `plugin/context.rs`. As rotas dos dois ficam no servidor.
@@ -9020,7 +9022,7 @@ travado nenhuma atualização futura seria gravada.
 **Caso que motivou:** a tela de Plugins chegou pela atualização automática das 08:26 (0.1.0.9940 →
 0.1.0.9967). O clique em "Atualizar?" às 08:59 achou o servidor já na versão nova, a lista de
 novidades veio vazia e "O que chegou para você" não abriu. A lista só existia no aparelho que clicava
-(`novidades-pendentes.json` no nativo, `update.whatsNew.v1` no Expo).
+(`novidades-pendentes.json` no nativo, que a versão atual não lê mais, e `update.whatsNew.v1` no Expo).
 
 **Por que na subida e não no executor:** o executor da atualização roda o binário que estava de pé
 (`update/executor.rs`, `current_exe`); gravar ali deixaria a atualização que instala o recurso sem
@@ -9032,6 +9034,8 @@ versão que tem a rota, por isso o clique não guarda reserva própria. Marcaç�
 mostra o modal de novo. O nativo lê só o servidor local, como antes.
 
 ## Editor, shell e terminal externo no Rust (11/11/2026)
+
+O `/open-terminal` saiu em 26/12/2026: [O que só a web usava saiu](frontend.md#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
 
 As rotas `POST /api/sessions/{name}/open-editor`, `/shell` e `/open-terminal` são atendidas
 pelo `hangar-server`, com os efeitos no crate `hangar-session-tools`, sobre o `hangar-core`.

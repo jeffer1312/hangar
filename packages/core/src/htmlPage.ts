@@ -11,8 +11,6 @@ export type PageFetchState = 'loading' | 'ready' | 'error' | 'expired';
 
 const MIN = 80;
 const MAX = 4000;
-// Até onde o navegador mostra a página inteira; a WebView do Expo fica no `MAX`.
-export const PAGE_MAX_WEB = 20_000;
 const FALLBACK = 240;
 // Mesma regra do `is_page_call` do nativo.
 export function isHtmlRenderTool(name: string | null | undefined): boolean {
@@ -105,18 +103,6 @@ export function frameHeight(ref: HtmlPageRef, width: number, reported: number | 
   return clamp(ref.height != null ? Math.min(ref.height, natural) : natural, max);
 }
 
-// Página com `100vh` e mais alguma coisa mede sempre um pouco além da moldura: crescer com ela não acaba nunca. Recusa a
-// mesma sobra repetida, só quando foi a moldura que mexeu na altura (`viewport`): conteúdo novo sempre passa.
-export function frameGrowthGuard(): (reported: number, frame: number, viewport: boolean) => boolean {
-  let extra = 0, times = 0;
-  return (reported, frame, viewport) => {
-    const next = reported - frame;
-    times = viewport && next > 0 && next <= 64 && next === extra ? times + 1 : 0;
-    extra = next;
-    return times < 2;
-  };
-}
-
 // `code` é o `detail.code` do corpo JSON da resposta: só o servidor de páginas diz `erro_pagina_expirou`;
 // um 404 genérico (convidado, rota ausente no Python) é erro, não página vencida.
 export function pageFetchState(status: number | 'network', code?: string | null): PageFetchState {
@@ -173,39 +159,6 @@ export function pageFileName(title: string): string {
   return `${name || 'pagina'}.html`;
 }
 
-// Tela cheia da página (como o HtmlRenderDialog do T3): zoom de 50% a 200% em degraus de 25%.
-export const PAGE_ZOOM_MIN = 0.5;
-export const PAGE_ZOOM_MAX = 2;
-export const PAGE_ZOOM_STEP = 0.25;
-// Roda (px) que vale um degrau: touchpad manda muitos eventos pequenos.
-export const PAGE_ZOOM_WHEEL_STEP = 50;
-export type PageZoomAction = 'in' | 'out' | 'reset';
-
-export function stepPageZoom(zoom: number, action: PageZoomAction): number {
-  if (action === 'reset') return 1;
-  const next = zoom + (action === 'in' ? PAGE_ZOOM_STEP : -PAGE_ZOOM_STEP);
-  // Arredonda ao degrau: somar 0,25 seguidas vezes não acumula erro de ponto flutuante.
-  return Math.min(PAGE_ZOOM_MAX, Math.max(PAGE_ZOOM_MIN, Math.round(next / PAGE_ZOOM_STEP) * PAGE_ZOOM_STEP));
-}
-
-export function pageZoomLabel(zoom: number): string {
-  return `${Math.round(zoom * 100)}%`;
-}
-
-export function pageZoomKey(e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey?: boolean }): PageZoomAction | null {
-  if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
-  if (e.key === '=' || e.key === '+') return 'in';
-  if (e.key === '-' || e.key === '_') return 'out';
-  if (e.key === '0') return 'reset';
-  return null;
-}
-
-// Convenção do DOM: delta negativo é roda para cima, que amplia, como no navegador.
-export function wheelZoom(pending: number, deltaY: number): { action: PageZoomAction | null; pending: number } {
-  const total = pending + deltaY;
-  if (Math.abs(total) < PAGE_ZOOM_WHEEL_STEP) return { action: null, pending: total };
-  return { action: total < 0 ? 'in' : 'out', pending: 0 };
-}
 
 // Endereço que só existe na máquina da sessão: o celular abriria o próprio 127.0.0.1.
 export function localSiteUrl(url: string): boolean {
@@ -234,16 +187,6 @@ export function pageExpandable(ref: HtmlPageRef, state: PageFetchState): boolean
 }
 
 export type HostMessage = { kind: 'height'; height: number; viewport: boolean } | { kind: 'link'; url: string } | { kind: 'copy'; text: string };
-
-// A ponte que o servidor injeta segura o envio de formulário na página (`form.submit()` vira nada); a de servidor
-// anterior não, e o envio trocaria a página da moldura por outra. O trecho é o mesmo que o teste do servidor confere
-// (`form_submit_stays_in_the_page_except_method_dialog`, em `pages/theme.rs`).
-const FORM_GUARD = 'HTMLFormElement.prototype.submit=function(){';
-
-// Sandbox da moldura da página na PWA: formulário só liberado com a ponte que o segura.
-export function pageSandbox(html: string): string {
-  return html.includes(FORM_GUARD) ? 'allow-scripts allow-forms allow-modals' : 'allow-scripts allow-modals';
-}
 
 // Mensagem da página do agente, não confiável: só altura finita positiva, link http(s) e texto a copiar. Chega como texto
 // do WebView do app ou como objeto do postMessage do PWA.

@@ -32,11 +32,6 @@ export interface Papel {
 /** Campos de abertura de sessão de um papel, na forma que as rotas de gravação aceitam. */
 export type AberturaPapel = Required<Pick<Papel, 'headless' | 'permissao' | 'motor' | 'jev' | 'subagente' | 'perfil'>>;
 
-// Dois modos, e não três: "rodar Tasks em paralelo" é outra coisa e já existe na skill (Tasks
-// independentes, uma worktree cada, cada uma com seu executor e seu revisor). Aquilo se declara no
-// PLANO — ver references/paralelo-worktree.md —, não na configuração de um papel.
-export type ModoPapel = 'unica' | 'reveza';
-
 // Faixa = a letra da Task no plano, quando Tasks correm em paralelo. O contrato não tem coluna
 // para ela: o árbitro escreve no nome do papel ("executor faixa A").
 const FAIXA = /^(.*?)\s+faixa\s+(\S+)$/i;
@@ -69,53 +64,6 @@ export function etapasDoTime(papeis: Papel[]): Etapa[] {
     .sort((a, b) => pos(a.e) - pos(b.e) || a.i - b.i).map(({ e }) => e);
 }
 
-/** Quantas linhas do time usam cada conta (`provider::conta`). */
-export function contasEmUso(papeis: Papel[]): Map<string, number> {
-  const uso = new Map<string, number>();
-  for (const p of papeis) {
-    if (!p.conta) continue;
-    const k = `${p.provider || 'claude'}::${p.conta}`;
-    uso.set(k, (uso.get(k) ?? 0) + 1);
-  }
-  return uso;
-}
-
-export type CampoMudado = 'provider' | 'conta' | 'modelo' | 'esforco' | 'janela' | 'headless'
-  | 'permissao' | 'motor' | 'subagente' | 'jev' | 'perfil' | 'sessao';
-export interface Mudanca { campo: CampoMudado; de: string; para: string }
-
-/** O que um rascunho muda numa linha do contrato, campo a campo (vazio = nada muda). */
-export function mudancasDe(orig: Papel | null, novo: Omit<Papel, 'viva'>): Mudanca[] {
-  const txt = (v: unknown) => (typeof v === 'boolean' ? (v ? '1' : '') : String(v ?? ''));
-  const campos: CampoMudado[] = ['provider', 'conta', 'modelo', 'esforco', 'janela', 'headless',
-    'permissao', 'motor', 'subagente', 'jev', 'perfil', 'sessao'];
-  return campos
-    .map((campo) => ({
-      campo,
-      // Provider vazio no contrato é claude (formato antigo): não conta como mudança.
-      de: campo === 'provider' ? (orig ? orig.provider || 'claude' : '') : txt(orig?.[campo]),
-      para: campo === 'provider' ? novo.provider || 'claude' : txt(novo[campo]),
-    }))
-    .filter((c) => c.de !== c.para);
-}
-
-/** Agrupa as linhas de um mesmo papel: o contrato tem uma linha por conta quando há rodízio. */
-export function agruparPorPapel(papeis: Papel[]): { papel: string; linhas: Papel[]; modo: ModoPapel }[] {
-  const ordem: string[] = [];
-  const mapa = new Map<string, Papel[]>();
-  for (const p of papeis) {
-    const k = p.papel.trim().toLowerCase();
-    if (!mapa.has(k)) { mapa.set(k, []); ordem.push(k); }
-    mapa.get(k)!.push(p);
-  }
-  return ordem.map((k) => {
-    const linhas = mapa.get(k)!;
-    // O modo sai do CONTEÚDO, não de um campo à parte: uma linha é conta única, várias é rodízio.
-    // Assim não há como o modo discordar das linhas.
-    const modo: ModoPapel = linhas.length < 2 ? 'unica' : 'reveza';
-    return { papel: linhas[0].papel, linhas, modo };
-  });
-}
 
 export interface RespostaPapel {
   papel: Omit<Papel, 'viva' | 'id_cota'>;
@@ -207,10 +155,6 @@ export function modelosLiberados(inv: ContaInventario | null, pol: ContaPolitica
   const vistos = new Set(doCatalogo.map((m) => m.id));
   return [...doCatalogo, ...pol.modelos.filter((id) => !vistos.has(id)).map((id) => ({ id }))];
 }
-
-export const iniciais = (nome: string) =>
-  nome.split(/[\s_\-:/]+/).filter((p) => p && !/^(e|and|de|da|do|&)$/i.test(p))
-    .slice(0, 2).map((p) => p[0]!.toUpperCase()).join('') || '?';
 
 export interface OrqPolitica {
   active?: boolean;

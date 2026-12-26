@@ -2357,7 +2357,7 @@ fn fill_menu(menu: PopupMenu, hangar: &WeakEntity<Hangar>, target: &Target, sess
         PopupMenuItem::new(tr_shared("auto_continue_toggle", &[])).checked(on)
             .on_click(move |_, _, cx| { let _ = hangar.update(cx, |this, cx| this.write(target.clone(), Write::AutoContinue(!on), cx)); })
     });
-    let pairs = session.outside_pairs().into_owned();
+    let pairs = session.outside_pairs().to_vec();
     let (undo_weak, undo_target) = (hangar.clone(), target.clone());
     let git = has_git(session);
     let chain_label = match &session.then_target {

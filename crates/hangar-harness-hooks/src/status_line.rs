@@ -5,7 +5,7 @@ use crate::{runs_subcommand, tokens};
 
 /// O subcomando gravado no `statusLine` (o mesmo nome do modo de `hangar-claude-statusline`).
 pub const MODE: &str = "claude-statusline";
-/// O script Node de antes, que máquinas de versão anterior ainda gravam e entendem.
+/// O script Node de antes: o Hangar não o traz mais, mas máquina de versão anterior ainda o grava e entende.
 pub const LEGACY_SCRIPT: &str = "omniroute-statusline.js";
 /// A forma que viaja na configuração compartilhada: a de antes, que toda versão entende, e o destino
 /// novo troca pelo subcomando. O `node` vai por um caminho absoluto para o destino pôr o dele no lugar.
@@ -16,16 +16,19 @@ pub fn is_current(command: &str) -> bool {
     [false, true].into_iter().any(|windows| runs_subcommand(&json!(command), MODE, windows))
 }
 
-/// O script Node de antes, na pasta `scripts` de onde o Hangar o gravava; o mesmo nome noutra pasta é da pessoa.
-pub fn is_legacy(command: &str) -> bool {
-    [false, true].into_iter().any(|windows| {
+/// O caminho do script Node de antes, na pasta `scripts` de onde o Hangar o gravava; o mesmo nome noutra pasta é da pessoa.
+pub fn legacy_script(command: &str) -> Option<String> {
+    [false, true].into_iter().find_map(|windows| {
         let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
-        tokens(command, windows).iter().any(|token| {
-            let mut parts = token.trim_matches(['"', '\'']).rsplit(separators);
-            parts.next() == Some(LEGACY_SCRIPT) && parts.next() == Some("scripts")
+        tokens(command, windows).iter().find_map(|token| {
+            let path = token.trim_matches(['"', '\'']);
+            let mut parts = path.rsplit(separators);
+            (parts.next() == Some(LEGACY_SCRIPT) && parts.next() == Some("scripts")).then(|| path.to_owned())
         })
     })
 }
+
+pub fn is_legacy(command: &str) -> bool { legacy_script(command).is_some() }
 
 /// A barra gravada é a do Hangar, em qualquer das duas formas.
 pub fn is_ours(command: &str) -> bool {
@@ -61,7 +64,8 @@ mod tests {
         assert!(is_current(r#""/home/a/.hangar/bin/hangar-hooks" claude-statusline"#));
         assert!(is_current(r#""C:\Users\a\.hangar\bin\hangar-hooks.exe" claude-statusline"#));
         assert!(is_legacy("'/usr/bin/node' '/home/a/.hangar/current/scripts/omniroute-statusline.js'"));
-        assert!(is_legacy(r#""C:\Program Files\nodejs\node.exe" "C:\h\scripts\omniroute-statusline.js""#));
+        assert_eq!(legacy_script(r#""C:\Program Files\nodejs\node.exe" "C:\h\scripts\omniroute-statusline.js""#).as_deref(),
+            Some(r"C:\h\scripts\omniroute-statusline.js"));
         assert!(is_legacy(PORTABLE));
         assert!(!is_ours("echo claude-statusline"));
         assert!(!is_ours("bash ~/minha-barra.sh"));

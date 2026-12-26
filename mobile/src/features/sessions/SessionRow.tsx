@@ -35,7 +35,6 @@ import { readSessionSummary, useCoordinationSummary } from './keptSummary';
 import { MachineMovePhase } from '../machineMove/MachineMovePhase';
 import { machineNameOf, moveBackHere } from '../machineMove/machines';
 
-// LOOP_TONE_COLOR do core é CSS var (`var(--accent)`) — não serve em RN; o tom vira `Chip tone`.
 const TOM_DO_LOOP: Record<'ok' | 'warn' | 'attention' | 'muted', Tone> = {
   ok: 'success',
   warn: 'warning',

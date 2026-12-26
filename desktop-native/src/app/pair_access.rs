@@ -223,7 +223,7 @@ impl Hangar {
                 .collect();
         }
         let focus = self.pair_access.focus.get_or_insert_with(|| [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)]).clone();
-        let pairs = session.outside_pairs().into_owned();
+        let pairs = session.outside_pairs().to_vec();
         let (people, single) = chip_groups(&pairs);
         let mut chips: Vec<AnyElement> = Vec::new();
         if !people.is_empty() {

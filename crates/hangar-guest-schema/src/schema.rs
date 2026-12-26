@@ -12,8 +12,6 @@ enum Kind {
     IntegerRange(i64, i64),
     PlainText,
     Dictionary,
-    StrictDictionary,
-    DefaultText,
     Blob,
     Credential(usize),
     User(bool),
@@ -42,15 +40,6 @@ fn schema(name: &str) -> (Vec<Field>, bool) {
     use Kind::*;
     match name {
         "PreviewBody" => (vec![field("port", IntegerRange(1, 65535))], true),
-        "PushSubscribeBody" => (
-            vec![
-                field("subscription", StrictDictionary),
-                field("label", Text(1, usize::MAX)),
-                field("serverId", Text(1, usize::MAX)),
-                optional("locale", DefaultText),
-            ],
-            true,
-        ),
         "PushMuteBody" => (
             vec![
                 field("session", Text(1, usize::MAX)),
@@ -251,7 +240,7 @@ fn collect(name: &str, body: &Value, loc: Vec<Value>, errors: &mut Vec<Value>) -
             && value.is_null()
             && !matches!(
                 f.kind,
-                Kind::Boolean(_) | Kind::IntegerRange(..) | Kind::DefaultText
+                Kind::Boolean(_) | Kind::IntegerRange(..)
             )
         {
             output.insert(f.name.into(), Value::Null);
@@ -368,7 +357,7 @@ fn collect(name: &str, body: &Value, loc: Vec<Value>, errors: &mut Vec<Value>) -
                         continue;
                     }
                 },
-                Kind::PlainText | Kind::DefaultText => match value.as_str() {
+                Kind::PlainText => match value.as_str() {
                     Some(text) => Value::String(text.to_owned()),
                     None => {
                         errors.push(issue(
@@ -381,13 +370,10 @@ fn collect(name: &str, body: &Value, loc: Vec<Value>, errors: &mut Vec<Value>) -
                         continue;
                     }
                 },
-                Kind::Dictionary | Kind::StrictDictionary
-                    if value.is_object()
-                        || (matches!(f.kind, Kind::Dictionary) && value.is_null()) =>
-                {
+                Kind::Dictionary if value.is_object() || value.is_null() => {
                     hangar_core::orq_codec::codec::clone_value(value)
                 }
-                Kind::Dictionary | Kind::StrictDictionary => {
+                Kind::Dictionary => {
                     errors.push(issue(
                         at,
                         "dict_type",

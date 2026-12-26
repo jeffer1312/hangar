@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import fixtures from './letteredQuestions.fixtures.json';
-import { composeLettered, letteredComplete, letteredCuts, mergeLettered, parseLettered, toggleLettered } from './letteredQuestions';
+import { composeLettered, letteredComplete, letteredCuts, mergeLettered, toggleLettered } from './letteredQuestions';
+
+const questions = (text: string) => letteredCuts(text).map(([, question]) => question);
 
 describe('perguntas com letras', () => {
   it.each(fixtures.cases)('$name', ({ text, expected }) => {
-    expect(parseLettered(text)).toEqual(expected);
+    expect(questions(text)).toEqual(expected);
   });
 
   it.each(fixtures.merges)('merge: $name', ({ draft, previous, next, expected }) => {
@@ -38,11 +40,11 @@ describe('perguntas com letras', () => {
   });
 
   it('as respostas só ficam completas com uma letra em cada pergunta', () => {
-    const two = parseLettered('1. Um?\n- A) x\n- B) y\n\n2. Dois?\n- A) x\n- B) y');
+    const two = questions('1. Um?\n- A) x\n- B) y\n\n2. Dois?\n- A) x\n- B) y');
     expect(letteredComplete(two, undefined)).toBe(false);
     expect(letteredComplete(two, new Map([[1, 'A']]))).toBe(false);
     expect(letteredComplete(two, new Map([[1, 'A'], [2, 'B']]))).toBe(true);
-    expect(letteredComplete(parseLettered('Qual?\n- A) x\n- B) y'), new Map([[null, 'B']]))).toBe(true);
+    expect(letteredComplete(questions('Qual?\n- A) x\n- B) y'), new Map([[null, 'B']]))).toBe(true);
     expect(letteredComplete([], new Map())).toBe(false);
   });
 

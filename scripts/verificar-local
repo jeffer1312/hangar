@@ -103,7 +103,7 @@ base_padrao() {
 # Imprime "linux: p1 p2" e "windows: p1" a partir da lista de arquivos no stdin.
 classificar() {
     local f lin=() win=()
-    local rust=0 omp=0 core=0 mobile=0 nativo=0 wrap=0 status=0 pi=0 winback=0 winwrap=0
+    local rust=0 omp=0 core=0 mobile=0 nativo=0 wrap=0 pi=0 winback=0 winwrap=0
     while IFS= read -r f; do
         [[ -z "$f" ]] && continue
         case "$f" in
@@ -132,9 +132,6 @@ classificar() {
             scripts/hooks/*) wrap=1 ;;
         esac
         case "$f" in
-            scripts/*statusline*) status=1 ;;
-        esac
-        case "$f" in
             scripts/pi/*|scripts/test-pi-hangar-state.mjs) pi=1 ;;
         esac
         case "$f" in
@@ -150,7 +147,6 @@ classificar() {
     (( mobile )) && lin+=(mobile)
     (( nativo )) && lin+=(nativo)
     (( wrap )) && lin+=(shell)
-    (( status )) && lin+=(statusline) && win+=(statusline)
     (( pi )) && lin+=(pi)
     (( winback && ! rust )) && win+=(runtime)
     (( winwrap )) && win+=(wrappers)
@@ -158,15 +154,15 @@ classificar() {
     echo "windows: ${win[*]}"
 }
 
-TODOS_LINUX="rust omp core mobile nativo shell statusline pi"
-TODOS_WINDOWS="rust statusline wrappers"
+TODOS_LINUX="rust omp core mobile nativo shell pi"
+TODOS_WINDOWS="rust wrappers"
 RAPIDOS="rust_rapido core_rapido mobile_rapido"
 
 # O plano padrão: só o ligado aos arquivos mudados (cada passo `*_rapido` lê a
 # lista); a bateria inteira é do CI e do `--completo`. Windows só com arquivo de Windows no diff.
 classificar_rapido() {
     local f lin=() win=()
-    local rust=0 omp=0 core=0 mobile=0 nativo=0 wrap=0 status=0 pi=0 winback=0 winwrap=0
+    local rust=0 omp=0 core=0 mobile=0 nativo=0 wrap=0 pi=0 winback=0 winwrap=0
     while IFS= read -r f; do
         [[ -z "$f" ]] && continue
         case "$f" in crates/*|skills/orquestrar/*) rust=1 ;; esac
@@ -183,7 +179,6 @@ classificar_rapido() {
             scripts/test-claude-conta.sh|scripts/services-launchd.sh|scripts/test-services-launchd.sh|\
             scripts/hooks/*) wrap=1 ;;
         esac
-        case "$f" in scripts/*statusline*) status=1 ;; esac
         case "$f" in scripts/pi/*|scripts/test-pi-hangar-state.mjs) pi=1 ;; esac
         case "$f" in *.ps1|crates/hangar-core/src/fs.rs) winback=1 ;; esac
         case "$f" in
@@ -196,7 +191,6 @@ classificar_rapido() {
     (( mobile )) && lin+=(mobile_rapido)
     (( nativo )) && lin+=(nativo)
     (( wrap )) && lin+=(shell)
-    (( status )) && lin+=(statusline) && win+=(statusline)
     (( pi )) && lin+=(pi)
     (( winback )) && win+=(runtime)
     (( winwrap )) && win+=(wrappers)
@@ -325,11 +319,6 @@ passo_shell() {
     if [[ "$SO" == linux ]] && command -v pwsh >/dev/null 2>&1; then
         pwsh -NoProfile -NonInteractive -File scripts/test-windows-wrappers.ps1 || return 1
     fi
-    return 0
-}
-passo_statusline() {
-    node --test scripts/test-configure-statusline.cjs || return 1
-    [[ "$SO" == linux ]] && { bash scripts/test-statusline.sh || return 1; }
     return 0
 }
 passo_pi() { node scripts/test-pi-hangar-state.mjs; }

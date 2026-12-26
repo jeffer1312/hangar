@@ -331,7 +331,7 @@ $script:saida.Clear(); foreach ($i in $itensFalha) { $script:saida.Add($i) }
 $itens = @($script:saida | Where-Object { $_ -like '##HANGAR-ITEM## psmux *' })
 Assert (($itens -join '|') -eq '##HANGAR-ITEM## psmux fazendo psmux (multiplexador)|##HANGAR-ITEM## psmux falhou psmux (multiplexador)') 'Instale marca fazendo e falhou'
 $SoChecar = $true; Limpa
-[void](Instale 'Node LTS (minimo 20)' 'node' 'OpenJS.NodeJS.LTS' 'statusline do Claude')
+[void](Instale 'Node LTS (minimo 20)' 'node' 'OpenJS.NodeJS.LTS' 'hangar-preview')
 Assert ($script:saida -contains '##HANGAR-ITEM## node fila Node LTS (minimo 20)') 'no -SoChecar o que falta fica na fila'
 Assert (-not ($texto -match "Instale '(Python|uv)'")) 'o instalador nao instala Python nem uv'
 $SoChecar = $false

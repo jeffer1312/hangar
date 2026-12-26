@@ -45,7 +45,6 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if (*method == Method::GET && path == "/api/atualizacao")
         || (*method == Method::POST && matches!(path, "/api/atualizacao/iniciar" | "/api/atualizacao/reiniciar" | "/api/atualizacao/dev-mode")) { return true; }
     if *method == Method::POST && path == "/api/push/expo/subscribe" { return true; }
-    if crate::orq_conductor::matches(method, path) { return true; }
     if crate::orchestration::matches(method, path) || crate::provider_models::matches(method, path)
         || crate::omp_sync::matches(method, path) { return true; }
     if crate::prewarm::http::matches(method, path) { return true; }
@@ -353,7 +352,7 @@ mod tests {
             assert!(rust_route(&method, path), "rota migrada ainda marcada como Python: {method} {path}");
         }
         for (method, path) in [
-            (Method::GET, "/api/voice"), (Method::POST, "/api/tts"), (Method::POST, "/api/tts/narrar"),
+            (Method::GET, "/api/voice"), (Method::POST, "/api/tts"),
             (Method::GET, "/api/tts/voices"), (Method::GET, "/api/tts/saldo"), (Method::GET, "/api/tts/audio/x"),
         ] {
             assert!(rust_route(&method, path), "rota de voz fora do Rust: {method} {path}");

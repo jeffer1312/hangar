@@ -1236,7 +1236,7 @@ if ($listaAgentes.Count) {
 } else {
     Instale-ClaudeCode 'nenhum agente de codigo encontrado; o Claude Code e o padrao' | Out-Null
 }
-$praQueNode = 'statusline do Claude e hangar-preview'
+$praQueNode = 'hangar-preview'
 Instale 'Node LTS (minimo 20)'  'node'   'OpenJS.NodeJS.LTS'    $praQueNode                 | Out-Null
 
 # O backend chama o multiplexador por `tmux`. O psmux publica esse alias; se um dia parar,
@@ -1469,16 +1469,6 @@ foreach ($a in @('pi', 'omp')) {
         else { Add-AppPending "extensoes do $nome" 'outro' }
     }
 }
-# Sem o par VAPID o push para o celular sai calado e o celular nem se inscreve. Depois dos
-# binarios: no checkout novo o hangar-server so existe a partir daqui.
-# @(...) por fora: `$x = if (...) { @('um') }` desembrulha a lista de um item em texto, e o
-# splat passaria letra por letra.
-$argsVapid = @(if ($pacote) { 'vapid-setup' } else { 'vapid-setup', '--root', $raiz })
-$rcVapid = Srv @argsVapid
-if ($rcVapid -eq 0) { Ok 'chaves do push para o celular prontas' }
-elseif (ServerTooOld $rcVapid 'chaves do push para o celular' 'vapid-setup') { }
-elseif ($pacote) { Falha 'chaves do push para o celular' 'rodar na mao:  ~\.hangar\current\bin\hangar-server.exe vapid-setup' }
-else { Falha 'chaves do push para o celular' "rodar na mao:  powershell -File scripts\hangar-server-command.ps1 vapid-setup --root `"$raiz`"" }
 # Prova do minimo: sem nenhum agente o app abre, mas nao tem o que pilotar.
 if (-not @($todosAgentes | Where-Object { Tem (Programa-Agente $_) }).Count) {
     Pare 'nenhum agente de codigo instalado - o Hangar precisa de pelo menos um' @('powershell -ExecutionPolicy Bypass -File install.ps1 -Agentes claude') 'sem-agente'
@@ -1590,22 +1580,14 @@ if (-not (Test-Path $setupTmux)) {
 }
 
 # -- 4c/7 Statusline ---------------------------------------------------------
-# A barra do Hangar no statusLine do Claude Code: o subcomando claude-statusline do servidor, sem Node.
-# Saida 2 e servidor anterior ao subcomando (modo desenvolvedor sem recompilar): fica a barra em Node.
+# A barra do Hangar no statusLine do Claude Code: o subcomando claude-statusline do servidor.
 Titulo '4c/7 Statusline do Claude Code'
 $statusLineRc = Srv 'harness-setup' 'statusline'
 if ($statusLineRc -eq 0) {
     # A saída diz se a barra foi gravada ou ficou pela preferência.
     Ok $script:serverOutput.Trim()
-} elseif ($statusLineRc -ne 2) {
-    Falta 'Não foi possível configurar a barra de status do Claude Code'
-} elseif (-not (Test-Path "$raiz\scripts\omniroute-statusline.js")) {
-    Falta 'omniroute-statusline.js nao encontrado - pulando'
-} elseif (-not (Tem 'node')) {
-    Falta 'node nao encontrado - a statusline desta versao do servidor precisa dele'
 } else {
-    & node (Join-Path $raiz 'scripts\configure-statusline.cjs')
-    if ($LASTEXITCODE -ne 0) { Falta 'Não foi possível configurar a barra de status do Claude Code' }
+    Falta 'Não foi possível configurar a barra de status do Claude Code'
 }
 
 # -- 4d/7 Publicar o backend no Tailscale -------------------------------------
