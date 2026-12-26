@@ -199,12 +199,42 @@ def render_faq(i):
     )
 
 
+def render_json_ld(i, image):
+    root = S.BASE_URL + "/"
+    repo = "https://github.com/jeffer1312/hangar"
+    graph = [
+        {"@type": "WebSite", "@id": root + "#website", "url": root, "name": "Hangar", "alternateName": "hangar.dev.br"},
+        {
+            "@type": "SoftwareApplication",
+            "@id": root + "#app",
+            "name": "Hangar",
+            "url": root,
+            "description": S.T["description"][i],
+            "image": image,
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Linux, Windows, macOS, Android, iOS",
+            "downloadUrl": repo + "/releases",
+            "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+            "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+            "sameAs": [repo, *(d[4] for d in S.DOWNLOADS if d[0] in ("iphone", "android"))],
+        },
+    ]
+    # </script> dentro do texto encerraria a tag
+    return json.dumps({"@context": "https://schema.org", "@graph": graph}, ensure_ascii=False).replace("</", "<\\/")
+
+
 def render_page(i):
     lang = S.LANGS[i]
     page = (SITE / "src" / "page.html").read_text(encoding="utf-8")
     extra = {
         "canonical": S.BASE_URL + ("/" if lang == "pt" else "/en/"),
         "og_image": S.BASE_URL + media(f"og-card-{lang}-v3.png"),
+        "og_locale": "pt_BR" if lang == "pt" else "en_US",
+        "og_locale_alt": "en_US" if lang == "pt" else "pt_BR",
+        "og_image_alt": esc(S.T["og_alt"][i]),
+        "JSON_LD": render_json_ld(i, S.BASE_URL + media(f"og-card-{lang}-v3.png")),
+        # a página /gratis só existe em português
+        "GRATIS_LINK": '<a href="/gratis">5 programas grátis</a>\n' if lang == "pt" else "",
         "APPSTORE_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "iphone"),
         **{f"LUCIDE:{name}": lucide(name) for name in LUCIDE},
         "PLAY_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "android"),
@@ -371,6 +401,9 @@ def render_telemetry(i):
         "privacy": "/privacidade" if lang == "pt" else "/privacy",
         "source": REPO_BLOB + "docs/telemetria.md",
         "lang_switch": switch,
+        "og_image": S.BASE_URL + media(f"og-card-{lang}-v3.png"),
+        "og_locale": "pt_BR" if lang == "pt" else "en_US",
+        "og_image_alt": esc(S.T["og_alt"][i]),
     }
     page = (SITE / "src" / "telemetry.html").read_text(encoding="utf-8")
     for key, value in values.items():
