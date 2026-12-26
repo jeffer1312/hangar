@@ -6,7 +6,7 @@ experimente: Abra Configurações › Voz e, em Modelo, use Medir.
 manual: ditado-e-voz
 animacao: modelos-transcricao
 ancora: settings-transcription-models
-app: 26
+app: 27
 ---
 
 Em Configurações › Voz, os modelos do seu serviço de transcrição aparecem numa lista, com o preço por hora de fala quando conhecido. Medir mostra quanto cada um demora, e escolher um deles troca na hora.
