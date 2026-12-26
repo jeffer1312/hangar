@@ -208,7 +208,7 @@ pub(crate) async fn measure(state: &AppState, model: String) -> Result<Value, Tr
     let mut provider = remote(snapshot)?;
     provider.model = model.clone();
     let started = Instant::now();
-    cloud::transcribe(state.transcription.client(), &provider, bytes::Bytes::from_static(MEASURE_AUDIO), Some("audio.wav"),
+    cloud::transcribe(state.transcription.client(), &Default::default(), &provider, bytes::Bytes::from_static(MEASURE_AUDIO), Some("audio.wav"),
         &vocabulary, MEASURE_TIMEOUT).await.map_err(|failure| failure.error)?;
     let measured = Measured { ms: started.elapsed().as_millis() as u64, at: now() };
     let id = model.clone();

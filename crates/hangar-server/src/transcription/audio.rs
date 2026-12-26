@@ -65,6 +65,11 @@ pub(crate) fn split_wav(content: Bytes, max: usize) -> Vec<Bytes> {
     if parts.is_empty() { vec![content] } else { parts }
 }
 
+/// WAV de qualquer formato interno, pelo conteúdo: o nome vem do aparelho e pode errar.
+pub(crate) fn is_wav(content: &[u8]) -> bool {
+    content.starts_with(b"RIFF") && content.get(8..12) == Some(b"WAVE".as_slice())
+}
+
 fn pcm_wav(content: &[u8]) -> bool {
     content.len() >= 44 && &content[..4] == b"RIFF" && &content[8..16] == b"WAVEfmt "
         && &content[20..24] == b"\x01\x00\x01\x00" && &content[24..28] == b"\x80\x3e\x00\x00"
