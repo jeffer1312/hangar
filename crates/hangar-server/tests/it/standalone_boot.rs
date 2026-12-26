@@ -118,16 +118,6 @@ async fn b01_b05_b13_b29_serves_from_the_env_file_without_python_and_ignores_std
     let port = free_port();
     write_env(home.path(), &format!("CP_PORT={port}\nCP_AUTH_TOKEN=\"proof\" # do .env\n"));
     let mut server = start(home.path(), port);
-    // B-13: a identidade da instância nasce sem o Python, e com ela o registro de sessões.
-    let stdout = server.0.stdout.take().unwrap();
-    let first = tokio::task::spawn_blocking(move || {
-        let mut line = String::new();
-        std::io::BufReader::new(stdout).read_line(&mut line).unwrap();
-        line
-    });
-    let first: Value = serde_json::from_str(tokio::time::timeout(Duration::from_secs(30), first).await.unwrap().unwrap().trim()).unwrap();
-    assert_eq!(first["type"], "runtime_ready");
-    assert_eq!(first["instance"].as_str().unwrap().len(), 32);
     // B-05: o token vem do `.env`; B-01: a porta também.
     let client = reqwest::Client::new();
     // Rota só do dono, sem repasse: o token certo abre, o errado é recusado.
@@ -140,6 +130,10 @@ async fn b01_b05_b13_b29_serves_from_the_env_file_without_python_and_ignores_std
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(client.get(&url).bearer_auth("errado").send().await.unwrap().status(), 403);
+    // B-13: o registro de sessões nasce sem o Python; sem ele a escrita seria 503 `runtime_unavailable`.
+    let steer = client.post(format!("http://127.0.0.1:{port}/api/sessions/nada/queue/nada/steer")).bearer_auth("proof").send().await.unwrap();
+    let body: Value = serde_json::from_str(&steer.text().await.unwrap()).unwrap();
+    assert_ne!(body["detail"]["code"].as_str().unwrap_or_else(|| panic!("recusa sem código: {body}")), "runtime_unavailable");
     // B-29: sem o Python o stdin é /dev/null (systemd) e o servidor segue de pé.
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(server.0.try_wait().unwrap().is_none() && health(port));

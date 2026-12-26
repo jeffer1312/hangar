@@ -57,7 +57,6 @@ hangar-transcript.workspace = true
 hangar-usage-diary.workspace = true
 hangar-work-review.workspace = true
 hangar-workspace = { path = "../hangar-workspace" }
-axum = { workspace = true, features = ["matched-path"] }
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
@@ -97,7 +96,6 @@ hangar-telemetry = { workspace = true, features = ["test-util"] }
 hangar-telemetry-marks = { workspace = true, features = ["test-support"] }
 hangar-terminal-launch = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
-reqwest = { workspace = true, features = ["rustls", "multipart"] }
 # Relógio pausado: as rodadas do monitor contadas sem esperar o tempo real.
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite.workspace = true

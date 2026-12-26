@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 use super::agent_pane::AgentPanes;
 use super::capture::{MuxProcess, PaneCapture};
 use super::edges::RuntimeView;
-use super::facts::{Dead, FactsStore};
+use super::facts::Dead;
 use super::monitor::{CaptureFailed, FileFacts, Frame, LoopInfo, Monitor, RoundFacts, Sources, wall_now};
 use super::preview::{HookFile, HookFiles};
 use crate::list::bridge::{ListBridge, pid_alive};
@@ -134,8 +134,6 @@ impl StateEnv {
         Self { pool, list, diag, runtime: OnceLock::new(), permissions: Arc::default(), lifecycle: Arc::default(), agents: AgentPanes::default(), hooks: Mutex::new(Hooks::new(hooks)) }
     }
 
-    fn facts(&self) -> &FactsStore { &self.list.state_facts }
-
     fn program(&self) -> std::ffi::OsString { self.list.env().capture_program.clone() }
 
     /// Pane do agente (cache de 60 s); sem resposta da descoberta, `=nome:` sem guardar.
@@ -170,8 +168,7 @@ pub fn spawner(env: Arc<StateEnv>) -> SpawnMonitor {
         // Sem terminal, ou Codex com terminal cujo ator é do Rust: o feed do runtime.
         if hub.runtime_feed() {
             let live = env.runtime.get().map(|registry| registry.live(&hub.name));
-            let facts = super::runtime_feed::FeedFacts { store: env.list.state_facts.clone(), diag: env.diag.clone() };
-            let feed = super::runtime_feed::RuntimeFeed::new(hub, live, env.list.published.clone(), Some(facts)).with_registry(env.runtime.get().cloned()).with_lifecycle(env.lifecycle.clone());
+            let feed = super::runtime_feed::RuntimeFeed::new(hub, live, env.list.published.clone(), true).with_registry(env.runtime.get().cloned()).with_lifecycle(env.lifecycle.clone());
             let diag = env.diag.clone();
             return tokio::spawn(super::runtime_feed::guarded(Arc::downgrade(hub), feed.run(), move |name| {
                 diag.report("rust.state_feed_failed", name, "state_feed_panic", "o estado da sessão sem terminal caiu; volta com o próximo assinante");
@@ -264,7 +261,7 @@ impl LiveSources {
         let name = hub.name.clone();
         let owner = next_owner();
         crate::telemetry_hooks::speed_watch(&name, owner);
-        let wake = env.facts().watch(&name);
+        let wake = Arc::new(Notify::new());
         let (runtime_wake, runtime_view) = (Arc::new(Notify::new()), Arc::new(Mutex::new(RuntimeView::default())));
         let runtime_task = env.runtime.get().map(|registry| {
             tokio::spawn(watch_runtime(registry.clone(), name.clone(), runtime_view.clone(), runtime_wake.clone(), wake.clone())).abort_handle()
@@ -340,7 +337,6 @@ impl Drop for LiveSources {
         if let Some(t) = self.runtime_task.take() {
             t.abort();
         }
-        self.env.facts().forget_watcher(&self.name, &self.wake);
         crate::telemetry_hooks::speed_unwatch(&self.name, self.owner);
         // Sem `Monitor`, a lista volta a classificar sozinha: estado dele parado aqui mentiria.
         self.env.list.published.clear(self.owner, &self.name);

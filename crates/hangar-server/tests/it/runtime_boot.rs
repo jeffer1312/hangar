@@ -97,7 +97,7 @@ fn probe(hold_version:bool) {
 #[tokio::test]
 #[ignore]
 async fn startup_barrier_child() {
-    use hangar_server::{startup::Readiness, runtime::gateway::{self, RuntimeRegistry}};
+    use hangar_server::{startup::Readiness, runtime::gateway::RuntimeRegistry};
     use std::{sync::Arc, time::Duration};
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -113,29 +113,23 @@ async fn startup_barrier_child() {
     state.share = None;
     let readiness = Readiness::pending();
     state.startup = readiness.clone();
-    let private = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let private_address = private.local_addr().unwrap();
     let registry = Arc::new(RuntimeRegistry::new("fixture".into()).with_startup(readiness.clone()));
-    let adoption = tokio::spawn(registry.clone().register_claude_headless());
-    let gateway = tokio::spawn(gateway::serve(private, registry, "fixture".into(), "fixture".into(), hangar_server::INTERNAL_PROTOCOL));
+    let adoption = tokio::spawn(registry.register_claude_headless());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(hangar_server::serve_until_with_state(listener,state,async {let _=stopped.await;}));
     let client = reqwest::Client::builder().timeout(Duration::from_secs(2)).build().unwrap();
     let health = client.get(format!("http://{address}/__hangar_server/health")).send().await.unwrap();
     assert_eq!(health.status(),200,"saúde disponível durante preparação bloqueada");
-    for url in [format!("http://{address}/api/config"), format!("http://{private_address}/runtime/op")] {
-        let response = client.post(url).header("x-hangar-internal","fixture").header("x-hangar-runtime-instance","fixture").send().await.unwrap();
-        assert_eq!(response.status(),503);
-        assert_eq!(response.json::<Value>().await.unwrap(),serde_json::json!({"detail":"server_starting"}));
-    }
+    let response = client.post(format!("http://{address}/api/config")).send().await.unwrap();
+    assert_eq!(response.status(),503);
+    assert_eq!(response.json::<Value>().await.unwrap(),serde_json::json!({"detail":"server_starting"}));
     assert!(!adoption.is_finished(),"não adota atores nem drena a fila antes da preparação");
     readiness.finish();
     tokio::time::timeout(Duration::from_secs(2),adoption).await.unwrap().unwrap();
-    let response = client.post(format!("http://{private_address}/runtime/op")).header("x-hangar-internal","fixture").header("x-hangar-runtime-instance","fixture").send().await.unwrap();
-    assert_eq!(response.status(),400,"depois da preparação o gateway valida a operação");
+    let response = client.post(format!("http://{address}/api/config")).send().await.unwrap();
+    assert_ne!(response.status(),503,"depois da preparação a rota responde");
     let _ = stop.send(());
     server.await.unwrap().unwrap();
-    gateway.abort();
 }
 
 #[test]

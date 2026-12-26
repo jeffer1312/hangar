@@ -2757,7 +2757,6 @@ dependencies = [
 name = "hangar-runtime"
 version = "0.1.0"
 dependencies = [
- "axum",
  "base64 0.23.1",
  "bytes",
  "chrono",
@@ -2817,7 +2816,6 @@ dependencies = [
  "num-bigint 0.5.1",
  "proptest",
  "regex",
- "reqwest",
  "ring",
  "serde",
  "serde_json",

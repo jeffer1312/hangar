@@ -1,96 +1,27 @@
-use hangar_server::runtime::gateway::{self,RuntimeRegistry};
+use hangar_server::runtime::gateway::RuntimeRegistry;
 use std::sync::Arc;
 
 #[tokio::test]
-async fn wrong_secret_instance_or_generation_denied() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let registry = Arc::new(RuntimeRegistry::new("instance-test".into()));
-    let server = tokio::spawn(gateway::serve(listener,registry,"secret-test".into(),"instance-test".into(),hangar_server::INTERNAL_PROTOCOL));
-    let client = reqwest::Client::new();
-    for (secret,instance) in [("wrong","instance-test"),("secret-test","wrong")] {
-        let response = client.post(format!("http://{address}/runtime/op"))
-            .header("x-hangar-internal",secret).header("x-hangar-runtime-instance",instance)
-            .body("not-json").send().await.unwrap();
-        assert_eq!(response.status(),404);
-    }
-    server.abort();
-}
-
-#[tokio::test]
-async fn private_port_loopback_only() {
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
-    let registry = Arc::new(RuntimeRegistry::new("instance-test".into()));
-    assert!(gateway::serve(listener,registry,"secret-test".into(),"instance-test".into(),hangar_server::INTERNAL_PROTOCOL).await.is_err());
-}
-
-#[test]
-fn startup_one_line_no_secret() {
-    let line = gateway::startup_line(hangar_server::INTERNAL_PROTOCOL,"instance-test",1234);
-    assert!(!line.contains("secret-test"));
-    let value:serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(value["type"],"runtime_ready");
-    assert_eq!(value["port"],1234);
-    assert_eq!(value.as_object().unwrap().len(),4);
-}
-
-#[tokio::test]
-async fn unknown_command_fields_are_rejected() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let registry = Arc::new(RuntimeRegistry::new("instance-test".into()));
-    let server = tokio::spawn(gateway::serve(listener,registry,"secret-test".into(),"instance-test".into(),hangar_server::INTERNAL_PROTOCOL));
-    let response = reqwest::Client::new().post(format!("http://{address}/runtime/op"))
-        .header("x-hangar-internal","secret-test").header("x-hangar-runtime-instance","instance-test")
-        .header("content-type","application/json")
-        .body(serde_json::json!({"protocol":hangar_server::INTERNAL_PROTOCOL,"instance":"instance-test","key":"key",
-            "generation":1,"operation_id":"op","clock":{"monotonic_s":0.0,"epoch_s":0.0},
-            "command":{"kind":"close","unexpected":true}}).to_string()).send().await.unwrap();
-    assert!(!response.status().is_success());
-    server.abort();
-}
-
-#[tokio::test]
-async fn open_refuses_carry() {
+async fn terminal_opens_without_cano_and_fences_generation() {
+    use hangar_server::{terminal_facts::{TerminalMetadata,TerminalTarget,agent_birth},terminal_input::TerminalBinding};
     let dir=tempfile::tempdir().unwrap();
-    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let address=listener.local_addr().unwrap();
-    let registry=Arc::new(RuntimeRegistry::new("instance-test".into()));
-    let server=tokio::spawn(gateway::serve(listener,registry,"secret-test".into(),"instance-test".into(),hangar_server::INTERNAL_PROTOCOL));
-    let binding=serde_json::json!({"name":"session","pane":"%1","conversation":"sid","generation":1,"created":1,"mux_argv":["fake"],"windows":false,"clipboard_lock_path":null});
-    let descriptor=serde_json::json!({"name":"session","key":"key","provider":"claude","headless":false,"meta":{"key":"key","terminal":binding,"config_dir":dir.path(),"agent_pid":std::process::id(),"agent_birth":hangar_server::terminal_facts::agent_birth(std::process::id()).unwrap(),"fingerprint":"fixture-life","message_origin":"uds:fixture"},"jsonl":dir.path().join("chat.jsonl"),"projection_dir":dir.path().join("projection"),"state_path":dir.path().join("state"),"lock_path":dir.path().join("lease"),"generation":1});
-    // Trava presa por outro dono: se o `carry` passasse, a resposta seria `runtime_lease` depois de 3 s.
-    let _held=hangar_server::runtime::queue::acquire_lease(&dir.path().join("lease")).unwrap();
-    let response=reqwest::Client::new().post(format!("http://{address}/runtime/op")).header("x-hangar-internal","secret-test").header("x-hangar-runtime-instance","instance-test").header("content-type","application/json")
-        .body(serde_json::json!({"protocol":hangar_server::INTERNAL_PROTOCOL,"instance":"instance-test","key":"key","generation":1,"operation_id":"op","clock":{"monotonic_s":0.0,"epoch_s":0.0},
-            "command":{"kind":"open","descriptor":descriptor,"carry":{"runtime_state":{}}}}).to_string()).send().await.unwrap();
-    assert_eq!(response.status(),503);
-    let value:serde_json::Value=serde_json::from_str(&response.text().await.unwrap()).unwrap();
-    assert_eq!(value["error_code"],"command_fields","recusado antes de pegar a trava");
-    server.abort();
-}
-
-#[tokio::test]
-async fn terminal_runtime_gateway_opens_without_cano_and_fences_generation() {
-    let dir=tempfile::tempdir().unwrap();
-    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let address=listener.local_addr().unwrap();
     // Ligado aos hubs como o servidor monta: fechar a vida do terminal esquece a cota pelo hub.
     let registry=crate::runtime_open::with_hubs(RuntimeRegistry::new("instance-test".into()));
-    let server=tokio::spawn(gateway::serve(listener,registry.clone(),"secret-test".into(),"instance-test".into(),hangar_server::INTERNAL_PROTOCOL));
-    let binding=serde_json::json!({"name":"session","pane":"%1","conversation":"sid","generation":1,"created":1,"mux_argv":["fake"],"windows":false,"clipboard_lock_path":null});
-    let descriptor=serde_json::json!({"name":"session","key":"key","provider":"claude","headless":false,"meta":{"key":"key","terminal":binding,"config_dir":dir.path(),"agent_pid":std::process::id(),"agent_birth":hangar_server::terminal_facts::agent_birth(std::process::id()).unwrap(),"fingerprint":"fixture-life","message_origin":"uds:fixture"},"jsonl":dir.path().join("chat.jsonl"),"projection_dir":dir.path().join("projection"),"state_path":dir.path().join("state"),"lock_path":dir.path().join("lease"),"generation":1});
-    let client=reqwest::Client::new();
-    let send=|generation,command|client.post(format!("http://{address}/runtime/op")).header("x-hangar-internal","secret-test").header("x-hangar-runtime-instance","instance-test").header("content-type","application/json").body(serde_json::json!({"protocol":hangar_server::INTERNAL_PROTOCOL,"instance":"instance-test","key":"key","generation":generation,"operation_id":"gateway","clock":{"monotonic_s":0.0,"epoch_s":0.0},"command":command}).to_string());
-    let response=send(1,serde_json::json!({"kind":"open","descriptor":descriptor})).send().await.unwrap(); assert!(response.status().is_success());
-    let value:serde_json::Value=serde_json::from_str(&response.text().await.unwrap()).unwrap(); assert_eq!(value["result"]["state"]["view"]["terminal"],true); assert!(value["result"]["state"]["view"].get("public_state").is_none());
+    let pid=std::process::id();
+    let value=registry.open_terminal(TerminalTarget {key:"key".into(),generation:1,name:"session".into(),
+        binding:TerminalBinding {name:"session".into(),pane:"%1".into(),conversation:"sid".into(),generation:1,created:1,mux_argv:vec!["fake".into()],windows:false,clipboard_lock_path:None},
+        metadata:TerminalMetadata {config_dir:dir.path().into(),agent_pid:pid,agent_birth:agent_birth(pid).unwrap(),legacy_import_after:None,fingerprint:"fixture-life".into(),origin:"uds:fixture".into()},
+        lease_path:dir.path().join("lease"),state_path:dir.path().join("state"),projection_dir:dir.path().join("projection"),transcript:dir.path().join("chat.jsonl"),created:0.0,plugin_key:None}).await.unwrap();
+    assert_eq!(value["state"]["view"]["terminal"],true); assert!(value["state"]["view"].get("public_state").is_none());
     assert!(registry.handle("key",1).await.is_err());
     let readonly=registry.terminal_target("session").await.unwrap().unwrap();assert_eq!(readonly.binding.conversation,"sid");
     assert_eq!(registry.interaction_binding_readonly("session").await.unwrap().generation,1);
     assert_eq!(registry.claude_info("session").await.unwrap().session_key,"sid","chave do hub é a conversa, não a do runtime");
     assert_eq!(registry.list_snapshots_readonly().await["key"]["error"],"runtime_live_unavailable","sem Published não inventa estado parado");
-    assert_eq!(send(2,serde_json::json!({"kind":"snapshot"})).send().await.unwrap().status(),503);
+    assert_eq!(registry.close("key",2).await.unwrap_err().code,"runtime_generation");
     assert!(hangar_server::runtime::queue::acquire_lease(&dir.path().join("lease")).is_err());
-    assert!(send(1,serde_json::json!({"kind":"close"})).send().await.unwrap().status().is_success());
-    drop(crate::lease_when_free(&dir.path().join("lease"))); server.abort();
+    registry.close("key",1).await.unwrap();
+    drop(crate::lease_when_free(&dir.path().join("lease")));
 }
 
 /// Registro com um cano Claude falso que só aceita entradas; a política aponta para uma porta fechada.
@@ -256,10 +187,10 @@ async fn close_with_kill_that_cannot_kill_releases_and_says_not_killed() {
 }
 
 #[tokio::test]
-async fn codex_cano_without_version_reopens_without_launch() {
+async fn a_managed_codex_reconnects_to_its_live_cano_without_launching() {
+    use hangar_server::runtime::protocol::{CanoBinding,RuntimeTarget};
     use serde_json::json;
     use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
-    // Cano subido pelo Python grava o `cano` sem `versao`; reabrir sem subir conecta mesmo assim.
     let dir = tempfile::tempdir().unwrap();
     let cano_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cano_address = cano_listener.local_addr().unwrap();
@@ -273,50 +204,15 @@ async fn codex_cano_without_version_reopens_without_launch() {
         let mut raw = String::new();
         while reader.read_line(&mut raw).await.unwrap_or(0) > 0 { raw.clear(); }
     });
-    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let address=listener.local_addr().unwrap();
     let registry=Arc::new(RuntimeRegistry::new("instance-test".into()));
-    let server=tokio::spawn(gateway::serve(listener,registry.clone(),"secret-test".into(),"instance-test".into(),hangar_server::INTERNAL_PROTOCOL));
+    let escuta=format!("tcp:{cano_address}");
     let meta=json!({"name":"cx","key":"key","headless":true,"thread_id":"thread-1",
-        "cano":{"pid":42,"escuta":format!("tcp:{cano_address}"),"token":"secret-test","ts":1.0}});
+        "cano":{"pid":42,"escuta":escuta,"token":"secret-test","ts":1.0,"versao":2}});
     std::fs::write(dir.path().join("cx.json"),meta.to_string()).unwrap();
-    // Codex sem terminal sempre vem com a pasta do sidecar (`_open_codex`); sem ela o gateway recusa.
-    let descriptor=json!({"name":"cx","key":"key","provider":"codex","headless":true,"meta":meta,"jsonl":dir.path().join("rollout.jsonl"),"projection_dir":dir.path().join("projection"),"state_path":dir.path().join("state"),"lock_path":dir.path().join("lease"),"generation":1,"sidecar_dir":dir.path()});
-    let mut bare=descriptor.clone(); bare.as_object_mut().unwrap().remove("sidecar_dir");
-    let refused=reqwest::Client::new().post(format!("http://{address}/runtime/op")).header("x-hangar-internal","secret-test").header("x-hangar-runtime-instance","instance-test").header("content-type","application/json")
-        .body(json!({"protocol":hangar_server::INTERNAL_PROTOCOL,"instance":"instance-test","key":"key","generation":1,"operation_id":"op-bare","clock":{"monotonic_s":0.0,"epoch_s":0.0},
-            "command":{"kind":"open","descriptor":bare}}).to_string()).send().await.unwrap();
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&refused.text().await.unwrap()).unwrap()["error_code"],"launch_sidecar_dir");
-    let response=reqwest::Client::new().post(format!("http://{address}/runtime/op")).header("x-hangar-internal","secret-test").header("x-hangar-runtime-instance","instance-test").header("content-type","application/json")
-        .body(json!({"protocol":hangar_server::INTERNAL_PROTOCOL,"instance":"instance-test","key":"key","generation":1,"operation_id":"op","clock":{"monotonic_s":0.0,"epoch_s":0.0},
-            "command":{"kind":"open","descriptor":descriptor}}).to_string()).send().await.unwrap();
-    let status=response.status(); let text=response.text().await.unwrap();
-    assert!(status.is_success(),"{status} {text}");
+    let opened=registry.open_managed(RuntimeTarget {key:"key".into(),generation:1,name:"cx".into(),provider:"codex".into(),metadata:meta,
+        binding:CanoBinding {pid:42,escuta,token:"secret-test".into(),versao:2},lease_path:dir.path().join("lease"),state_path:dir.path().join("state"),
+        projection_dir:dir.path().join("projection"),transcript:dir.path().join("rollout.jsonl"),created:0.0},dir.path().into()).await.unwrap();
+    assert_eq!(opened["opened"],true);
     registry.close("key",1).await.unwrap();
-    server.abort(); cano.abort();
-}
-
-/// O Codex com terminal não abre pelo gateway: quem o adota é a vigia do Rust (`runtime_codex_watch`).
-#[cfg(unix)]
-#[tokio::test]
-async fn codex_terminal_never_opens_over_the_gateway() {
-    use serde_json::{Value,json};
-    let dir=tempfile::tempdir().unwrap();
-    let app=crate::runtime_open::fake_app_server(true).await;
-    let mut child=crate::runtime_open::app_server_process(&app.endpoint);
-    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let address=listener.local_addr().unwrap();
-    let registry=crate::runtime_open::registry().await;
-    let server=tokio::spawn(gateway::serve(listener,registry.clone(),"secret-test".into(),"instance-test".into(),hangar_server::INTERNAL_PROTOCOL));
-    let descriptor=json!({"name":"cx-proof","key":"codex-key","provider":"codex","headless":false,
-        "meta":{"key":"codex-key","thread_id":"thread-1","endpoint":app.endpoint.clone(),"app_pid":child.id(),"codex_home":dir.path().join("codex-home"),"cano":null,
-            "terminal":{"name":"cx-proof","pane":"%7","conversation":"thread-1","generation":1,"created":1,"mux_argv":["tmux"],"windows":false,"clipboard_lock_path":null}},
-        "jsonl":"","projection_dir":dir.path().join("projection"),"state_path":dir.path().join("state"),"lock_path":dir.path().join("lease"),"generation":1});
-    let response=reqwest::Client::new().post(format!("http://{address}/runtime/op")).header("x-hangar-internal","secret-test").header("x-hangar-runtime-instance","instance-test")
-        .header("content-type","application/json").body(json!({"protocol":hangar_server::INTERNAL_PROTOCOL,"instance":"instance-test","key":"codex-key","generation":1,
-            "operation_id":"open","clock":{"monotonic_s":0.0,"epoch_s":0.0},"command":{"kind":"open","descriptor":descriptor}}).to_string()).send().await.unwrap();
-    assert_eq!(response.status(),503);
-    assert_eq!(serde_json::from_str::<Value>(&response.text().await.unwrap()).unwrap()["error_code"],"descriptor_provider");
-    assert_eq!(app.connections.load(std::sync::atomic::Ordering::SeqCst),0,"nada conectou");
-    assert!(!registry.owns_codex_terminal("cx-proof"));
-    server.abort();
-    child.kill().unwrap(); child.wait().unwrap();
+    cano.abort();
 }

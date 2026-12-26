@@ -2,7 +2,7 @@
 //! A fonte integra a captura, os fatos e a publicação; a memória temporal avança por rodada.
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hangar_api::ask::AskQuestion;
 use hangar_api::preview::PreviewEvent;
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::edges::{self, Edges};
-use super::facts::{Dead, Received, UNAVAILABLE};
+use super::facts::{Dead, UNAVAILABLE};
 use super::{ask, permission};
 use super::preview::{self, HookFile};
 use hangar_core::terminal_state::{self, PaneAnalysis, ReducerFacts, ReducerMemory, TerminalQuestion};
@@ -35,7 +35,7 @@ pub struct Frame { pub text: String, pub analysis: PaneAnalysis }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CaptureFailed { pub code: String, pub attempt: Option<u32> }
 
-/// Fatos do Python valendo agora.
+/// Fatos da sessão valendo agora.
 #[derive(Clone, Debug, Default)]
 pub struct RoundFacts {
     pub plugin_state: Option<String>,
@@ -58,24 +58,6 @@ pub struct RoundFacts {
     /// Largura da conversa com painel ancorado e começo da faixa dos mods: cortes da prévia.
     pub body_columns: Option<u32>,
     pub band_anchor: Option<String>,
-}
-
-impl RoundFacts {
-    pub fn from_received(r: Option<&Received>, now: Instant, unavailable: Option<String>) -> Self {
-        let Some(r) = r else { return Self { unavailable, ..Self::default() } };
-        Self {
-            plugin_state: r.plugin_state(now).map(|p| p.state.clone()),
-            plugin_state_at: r.plugin_state_age(now).map(|age| wall_now() - age.as_secs_f64()),
-            question: r.question(now).map(|q| json!({"id": q.id, "questions": q.questions, "tool": q.tool, "resumo": q.resumo})),
-            questions: Vec::new(), binding: None, native_selector: None, plan_pending: None,
-            in_transfer: r.in_transfer(now),
-            permission_uncertain: false, permission_revision: None,
-            suggestion: Some(r.facts.suggestion.clone()),
-            unavailable,
-            body_columns: r.facts.body_columns,
-            band_anchor: r.facts.band_anchor.clone(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,7 +84,7 @@ pub trait Sources: Send + Sync {
     fn sid(&self) -> Option<String>;
     /// Muda no `rebind` do hub (`/clear`, troca do filho): a rodada em curso não vale mais.
     fn epoch(&self) -> u64;
-    /// Avisado quando o Python empurra fatos novos desta sessão.
+    /// Avisado quando a tela do pane muda ou o plugin publica.
     fn wake(&self) -> Arc<Notify>;
     /// Avisado (`notify_one`) pelo hub no `rebind` (rodada já) e quando uma resposta entra no
     /// transcript (a prévia que a repetia sai já); lido uma vez no `run`.

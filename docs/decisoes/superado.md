@@ -421,3 +421,21 @@ As fontes ficam no histórico do git, em `frontend/`.
   `.gitignore`, senão virava mudança local.
 - **Lista de máquinas da web.** Item ilegível do `cp_servers` virava aviso na página Máquinas, e a lista inteira quebrada ia para
   `cp_servers_unread` antes de a nova ser gravada.
+
+## Porta interna de comandos das sessões (até 26/12/2026)
+
+(Saiu com o que só ela usava; quem comanda sessão chama o `RuntimeRegistry` em processo.) O Python que servia as rotas
+públicas mandava ordens ao Rust por uma segunda porta de loopback. O backend em Python acabou em 16/11/2026 e a porta
+continuou abrindo a cada subida, sem ninguém do outro lado.
+
+- **Porta e anúncio.** `POST /runtime/op` (abrir, enviar, fila, controle, fechar, travar a entrada) e `GET /runtime/events`,
+  com segredo, instância e protocolo conferidos. O servidor imprimia `runtime_ready` com a porta na saída padrão, que o
+  supervisor em Python lia. A trava de estacionar só para envio vindo por ela, e a reabertura da sessão estacionada no
+  mesmo caminho, saíram juntas: a porta da sessão (`IngressGates`) e o `route_write` já fazem as duas coisas.
+- **Memória de fatos empurrados** (`FactsStore`, `state.facts`). Guardava, por sequência, os fatos do plugin que o Python
+  mandava. O estado lê o `plugin::Store` direto.
+- **Empréstimo do teclado** (`keyboard_loan`, `keyboard_return`). O Python pedia o pane por até 120 s para digitar nele. Quem
+  segura o pane hoje é a reserva do clique de mod (`PaneOp::Hold`) e a trava do `/clear`.
+- **Comandos internos sem quem mandasse** (`open_terminal`, `reload`, `cwd`, `detach`). Registro antigo com um desses nomes no
+  diário da fila continua legível: o pedido não reconhecido é ignorado na recuperação.
+- **Vista publicada de novo quando o arquivo da sessão gravava a conversa nova.** Só o Python esperava esse segundo aviso.

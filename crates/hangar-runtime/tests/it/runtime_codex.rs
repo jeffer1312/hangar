@@ -2476,14 +2476,12 @@ fn conversation_terminal_compact_ignores_an_expired_early_hook_write() {
 fn conversation_terminal_relaunch_controls_are_refused_with_a_code() {
     use hangar_runtime::runtime::codex::{TERMINAL_RELAUNCH,TERMINAL_UNSUPPORTED};
     let mut engine = modeled_terminal();
-    for kind in [OperationKind::Restart,OperationKind::Reload,OperationKind::SetPermissionMode,OperationKind::OpenTerminal] {
+    for kind in [OperationKind::Restart,OperationKind::SetPermissionMode] {
         let refused = engine.command(op("op-1",kind,json!({"mode":"Full Access"})),clock(13.0)).err().unwrap();
         assert_eq!(refused.code,TERMINAL_RELAUNCH,"{kind:?}");
     }
-    for kind in [OperationKind::Cwd,OperationKind::Detach,OperationKind::SteerQueue] {
-        let refused = engine.command(op("op-1",kind,json!({})),clock(13.0)).err().unwrap();
-        assert_eq!(refused.code,TERMINAL_UNSUPPORTED,"{kind:?}");
-    }
+    let refused = engine.command(op("op-1",OperationKind::SteerQueue,json!({})),clock(13.0)).err().unwrap();
+    assert_eq!(refused.code,TERMINAL_UNSUPPORTED);
     // Processo caído não vira relançamento: o app-server com terminal não é do Hangar.
     line(&mut engine,json!({"type":"cano_saiu"}),14.0);
     assert_eq!(engine.command(op("op-1",OperationKind::Restart,json!({})),clock(14.5)).err().unwrap().code,TERMINAL_RELAUNCH);

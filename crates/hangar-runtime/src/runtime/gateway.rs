@@ -1,17 +1,11 @@
 use super::{actor::{LaunchConfig,PolicyClient,RuntimeActor,RuntimeEngine,RuntimeHandle},cano,process,protocol::*,queue::{Action,QueueActor,State as QueueState,Status,Store,acquire_lease_within,open_observed_store}};
 use super::codex_terminal::{Adoption,AdoptionCell,CodexTerminalTarget};
-use axum::{Router,body::to_bytes,extract::{ConnectInfo,State,Request},http::StatusCode,
-    middleware::{self,Next},response::{IntoResponse,Response,sse::{Event,KeepAlive,Sse}},routing::{get,post}};
-use serde::Deserialize;
 use serde_json::{Value,json};
 use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration,SystemTime,UNIX_EPOCH};
-use subtle::ConstantTimeEq;
 use tokio::sync::{broadcast,Mutex};
 
 mod rename;
@@ -63,7 +57,7 @@ async fn runtime_account_guard(provider: &str, metadata: &Value) -> Result<crate
 fn conversation_field(provider:&str) -> &'static str { match provider { "claude" => "session_id", "antigravity" | "opencode" => "conversation_id", _ => "thread_id" } }
 
 /// Até aqui o ator ocupado entregando (leitura de tela lenta no psmux) só faz a escrita esperar; depois conta como
-/// travado. Igual ao prazo do fechamento da porta e abaixo do transporte do Python.
+/// travado.
 const WRITE_BUSY_LIMIT:Duration = Duration::from_secs(60);
 
 /// Retrato do ator em até 1 s: `None` no prazo esgotado, `Some(false)` doente ou fora.
@@ -80,8 +74,6 @@ async fn probe_within(handle:&EntryHandle,limit:Duration) -> Option<bool> {
 /// `busy`: o ator não respondeu em 1 s; quem escreve decide se espera por ele (`settle_busy`).
 pub struct WriteTarget { pub key:String,pub generation:u64,pub provider:String,pub terminal:bool,pub healthy:bool,pub busy:bool,pub handle:EntryHandle }
 
-/// Prazo do fechamento da porta.
-const INGRESS_CLOSE_WAIT:Duration = Duration::from_secs(60);
 /// Teto da espera pela vigia do Codex na janela da subida (`wait_watcher`).
 const WATCHER_WAIT:Duration = Duration::from_secs(10);
 pub struct RuntimeRegistry {
@@ -1566,7 +1558,6 @@ impl RuntimeRegistry {
         let barrier=self.barrier(key).await;
         if barrier.operation.lock().map_err(|_|failure("lifecycle_operation"))?.is_some() {return Ok(None);}
         let Ok(_guard)=barrier.try_lock() else {return Ok(None)};
-        let Ok(_parking)=barrier.park.try_write() else {return Ok(None)};
         let found=self.entries.lock().await.get(key).filter(|entry|entry.generation==generation && !entry.respawn_inflight)
             .and_then(|entry|Some((entry.runtime_target.clone()?,entry.cano_birth?)));
         let Some((target,born))=found else {return Ok(None)};
@@ -1576,7 +1567,6 @@ impl RuntimeRegistry {
         let procs=self.processes.clone();
         if !cano_is_ours(procs.as_ref(),&target,born,key)? {return Err(failure("lifecycle_process_changed"));}
         self.close_locked_as(key,generation,true,true).await?;
-        *barrier.parked.lock().map_err(|_|failure("lifecycle_parked"))?=Some(name.to_owned());
         Ok(Some(idle))
     }
     /// Nada em aberto na sessão sem terminal `name`: nem turno, nem pergunta, nem tarefa em segundo plano. Sem entrada, ela está
@@ -1608,7 +1598,6 @@ impl RuntimeRegistry {
         let barrier=self.barrier(&key).await;
         if barrier.operation.lock().map_err(|_|failure("lifecycle_operation"))?.is_some() {return Ok(None);}
         let Ok(_guard)=barrier.try_lock() else {return Ok(None)};
-        let Ok(_parking)=barrier.park.try_write() else {return Ok(None)};
         if !self.entries.lock().await.get(&key).is_some_and(|entry|entry.generation==generation) {return Ok(None);}
         let Some(idle)=idle(&handle.view().await?) else {return Ok(None)};
         let state_path=super::codex_terminal::queue_files(&self.claude_dirs().1,&key).0;
@@ -2587,7 +2576,6 @@ impl RuntimeRegistry {
             Some(connection)=>RuntimeActor::spawn_with(target.clone(),queue,connection,engine,attach),
             None=>RuntimeActor::spawn_unconnected_with(target.clone(),queue,engine,attach),
         };
-        if let Ok(mut parked)=self.barrier(&target.key).await.parked.lock() {*parked=None;}
         self.entries.lock().await.insert(target.key.clone(),Entry { generation:target.generation,handle:EntryHandle::Headless(handle.clone()),
             lease_path:target.lease_path.clone(),name:target.name.clone(),mods_life:life,provider:target.provider.clone(),account_key:account_guard.as_ref().map(|guard|guard.key.clone()),relaunch:claude_recipe,settings_owner:None,
             mode_source:crate::terminal_facts::ModeSource {binding:crate::interactions::InteractionBinding {key:target.key.clone(),generation:target.generation,conversation:target.metadata[conversation_field(&target.provider)].as_str().unwrap_or("").into()},transcript:target.transcript.clone(),confirmed:target.metadata["permission_mode"].as_str().filter(|mode|*mode!="plan").map(str::to_owned)},
@@ -2789,11 +2777,7 @@ impl RuntimeRegistry {
     /// `park`: mata como o encerrar, mas a fila e o arquivo da sessão ficam para a próxima vida.
     async fn close_locked_as(&self,key:&str,generation:u64,kill:bool,park:bool) -> Result<Value,RuntimeError> {
         let (handle,lease_path,name,life,runtime_target,cano_birth,recipe,_settings_owner) = match self.entries.lock().await.get(key) {
-            None=>{
-                // Fechar a estacionada é fechar: o próximo envio não a reabre.
-                if let Ok(mut parked)=self.barrier(key).await.parked.lock() {*parked=None;}
-                return Ok(if kill { json!({"closed":true,"killed":false}) } else { json!({"closed":true}) });
-            },
+            None=>return Ok(if kill { json!({"closed":true,"killed":false}) } else { json!({"closed":true}) }),
             Some(entry) if entry.generation == generation=>(entry.handle.clone(),entry.lease_path.clone(),entry.name.clone(),entry.mods_life,entry.runtime_target.clone(),entry.cano_birth,entry.relaunch.clone(),entry.settings_owner.clone()),
             _=>return Err(failure("runtime_generation")),
         };
@@ -3880,68 +3864,6 @@ impl RuntimeRegistry {
     }
 }
 
-#[derive(Clone)]
-struct Gateway { registry:Arc<RuntimeRegistry>,secret:String,instance:String,protocol:u32 }
-
-pub fn startup_line(protocol:u32,instance:&str,port:u16) -> String {
-    json!({"type":"runtime_ready","protocol":protocol,"instance":instance,"port":port}).to_string()
-}
-
-pub async fn serve(listener:tokio::net::TcpListener,registry:Arc<RuntimeRegistry>,secret:String,instance:String,protocol:u32) -> std::io::Result<()> {
-    if !listener.local_addr()?.ip().is_loopback() { return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"IPC somente no loopback")); }
-    let state = Gateway { registry,secret,instance,protocol };
-    let router = Router::new().route("/runtime/op",post(operation)).route("/runtime/events",get(events))
-        .layer(middleware::from_fn_with_state(state.clone(),authorize)).with_state(state);
-    axum::serve(axum::serve::ListenerExt::tap_io(listener,crate::nodelay),router.into_make_service_with_connect_info::<SocketAddr>()).await
-}
-
-async fn authorize(State(state):State<Gateway>,request:Request,next:Next) -> Response {
-    let local = request.extensions().get::<ConnectInfo<SocketAddr>>().is_some_and(|info|info.0.ip().is_loopback());
-    let secret = request.headers().get("x-hangar-internal").map(|h|h.as_bytes()).unwrap_or(&[]);
-    let instance = request.headers().get("x-hangar-runtime-instance").map(|h|h.as_bytes()).unwrap_or(&[]);
-    if !local || secret.ct_eq(state.secret.as_bytes()).unwrap_u8() != 1 || instance.ct_eq(state.instance.as_bytes()).unwrap_u8() != 1 {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if !state.registry.startup.is_ready() { return hangar_core::startup::unavailable(); }
-    next.run(request).await
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Envelope {
-    protocol:u32,instance:String,key:String,generation:u64,operation_id:String,clock:ClockSample,command:Value,
-}
-
-async fn operation(State(state):State<Gateway>,request:Request) -> Response {
-    let body = match to_bytes(request.into_body(),MAX_ENVELOPE).await { Ok(body)=>body,Err(_)=>return refuse(StatusCode::PAYLOAD_TOO_LARGE,None,"body") };
-    let envelope:Envelope = match serde_json::from_slice(&body) { Ok(envelope)=>envelope,Err(_)=>return refuse(StatusCode::BAD_REQUEST,None,"envelope") };
-    let _ = envelope.clock;
-    let mismatch = if envelope.protocol != state.protocol { Some("protocol") } else if envelope.instance != state.instance { Some("instance") }
-        else if envelope.operation_id.is_empty() { Some("operation_id") } else { None };
-    if let Some(check) = mismatch { return refuse(StatusCode::CONFLICT,Some(&envelope.key),check); }
-    let result = dispatch(&state.registry,&envelope).await;
-    match result {
-        Ok(result)=>json_response(StatusCode::OK,json!({"ok":true,"result":result})),
-        Err(error)=>{
-            if crate::warn_limit::allow(Some(&envelope.key),&error.code) {
-                // Só o nome vem do descritor: o resto dele é caminho e credencial do cano.
-                let name = envelope.command["descriptor"]["name"].as_str().unwrap_or("");
-                tracing::warn!(key=%envelope.key,session=%name,kind=%envelope.command["kind"].as_str().unwrap_or("?"),
-                    code=%error.code,reason=%error.message,"runtime recusou operação");
-            }
-            json_response(StatusCode::SERVICE_UNAVAILABLE,json!({"ok":false,"error_code":error.code,"message":error.message}))
-        }
-    }
-}
-
-/// Recusa antes do despacho: diz qual conferência falhou, sem o corpo.
-fn refuse(status:StatusCode,key:Option<&str>,check:&'static str) -> Response {
-    if crate::warn_limit::allow(key,check) {
-        tracing::warn!(status=status.as_u16(),key=%key.unwrap_or(""),check=%check,"runtime recusou envelope");
-    }
-    status.into_response()
-}
-
 /// `EnterWorktree` e `ExitWorktree` movem o transcript sem trocar a conversa. A pasta sai do registro nativo;
 /// só sem ele a busca varre `projects/`, porque transcript ainda não nascido passa por aqui a cada tique.
 fn moved_transcript(target:&super::terminal::TerminalTarget)->Option<PathBuf> {
@@ -3960,199 +3882,6 @@ fn same_terminal_life(old:&super::terminal::TerminalTarget,new:&super::terminal:
         && old.binding.conversation==new.binding.conversation && old.binding.generation==new.binding.generation
         && old.metadata.agent_pid==new.metadata.agent_pid && crate::terminal_facts::same_birth(old.metadata.agent_birth,new.metadata.agent_birth)
         && old.state_path==new.state_path && old.projection_dir==new.projection_dir && old.lease_path==new.lease_path
-}
-
-fn json_response(status:StatusCode,value:Value) -> Response {
-    (status,[("content-type","application/json")],value.to_string()).into_response()
-}
-
-async fn dispatch(registry:&RuntimeRegistry,envelope:&Envelope) -> Result<Value,RuntimeError> {
-    let command = &envelope.command;
-    let kind = command["kind"].as_str().ok_or_else(||failure("command_kind"))?;
-    let fields:&[&str] = match kind {
-        "open"=>&["kind","descriptor","launch"],
-        "submit"=>&["kind","text","steer","pre_transcript"],
-        "control"=>&["kind","control","payload"],
-        "queue"=>&["kind","action"],
-        "ingress"=>&["kind","name","closed","held"],
-        "close"=>&["kind","kill"],
-        "snapshot" | "drain" | "confirm" | "ensure_projection"=>&["kind"],
-        _=>return Err(failure("command_kind")),
-    };
-    if !command.as_object().is_some_and(|object|object.keys().all(|key|fields.contains(&key.as_str()))) {
-        return Err(failure("command_fields"));
-    }
-    if kind == "ingress" {
-        let name = command["name"].as_str().filter(|n|!n.is_empty()).ok_or_else(||failure("ingress_payload"))?;
-        let closed = command["closed"].as_bool().ok_or_else(||failure("ingress_payload"))?;
-        // `held`: fechamento da troca de conversa; a reabertura correspondente leva o mesmo `held`.
-        let held = match &command["held"] { Value::Null=>false, value=>value.as_bool().ok_or_else(||failure("ingress_payload"))? };
-        let gates = registry.ingress();
-        if closed {registry.cancel_lifecycle_name(name).await;}
-        match (closed,held) {
-            (true,false)=>gates.close(name,INGRESS_CLOSE_WAIT).await.map_err(|_|failure("ingress_busy"))?,
-            (true,true)=>gates.hold(name,INGRESS_CLOSE_WAIT).await.map_err(|_|failure("ingress_busy"))?,
-            (false,false)=>gates.open(name),
-            (false,true)=>gates.release(name),
-        }
-        return Ok(json!({"closed":closed}));
-    }
-    if kind == "open" {
-        // `launch`: quem abre pode subir o processo (só sem terminal, e só se o gravado não for nosso).
-        let launch = match &command["launch"] { Value::Null=>false, value=>value.as_bool().ok_or_else(||failure("open_launch"))? };
-        let mut value=command["descriptor"].clone();
-        if value["provider"]=="claude" && value["headless"]==false {
-            let parsed:Descriptor=serde_json::from_value(value.clone()).map_err(|_|failure("descriptor_shape"))?;
-            let binding=terminal_binding(&parsed)?;
-            let metadata=crate::terminal_facts::TerminalMetadata::resolve(&parsed.meta,&binding,std::path::Path::new(&parsed.jsonl),None).await.map_err(|error|failure(error.0))?;
-            value["meta"]["config_dir"]=json!(metadata.config_dir);value["meta"]["agent_pid"]=json!(metadata.agent_pid);
-            value["meta"]["agent_birth"]=json!(metadata.agent_birth);value["meta"]["fingerprint"]=json!(metadata.fingerprint);value["meta"]["message_origin"]=json!(metadata.origin);
-        }
-        return match descriptor(&value,launch)? {
-            Target::Headless(target,sidecar_dir) if launch=>{
-                if target.key!=envelope.key || target.generation!=envelope.generation{return Err(failure("runtime_binding"));}
-                let sidecar_dir = sidecar_dir.filter(|dir|!dir.as_os_str().is_empty()).ok_or_else(||failure("launch_sidecar_dir"))?;
-                registry.open_with_launch(target,sidecar_dir).await
-            },
-            // Sem terminal com a pasta do arquivo: o Rust administra o processo mesmo sem subir agora (o
-            // Claude que cai é religado aqui).
-            Target::Headless(target,Some(sidecar_dir)) if !sidecar_dir.as_os_str().is_empty()=>{
-                if target.key!=envelope.key || target.generation!=envelope.generation{return Err(failure("runtime_binding"));}
-                registry.open_managed(target,sidecar_dir).await
-            },
-            // Codex sem a pasta do sidecar gravaria o arquivo da sessão pelo Python: recusa.
-            Target::Headless(target,_) if target.provider == "codex"=>Err(failure("launch_sidecar_dir")),
-            Target::Headless(target,_)=>{
-                if target.key!=envelope.key || target.generation!=envelope.generation{return Err(failure("runtime_binding"));}
-                registry.open(target).await
-            },
-            Target::Terminal(_) if launch=>Err(failure("open_launch")),
-            Target::Terminal(target)=>{
-                if target.key!=envelope.key || target.generation!=envelope.generation{return Err(failure("runtime_binding"));}
-                registry.open_terminal(target).await
-            }
-        };
-    }
-    if kind == "close" {
-        let kill = match &command["kill"] { Value::Null=>false, value=>value.as_bool().ok_or_else(||failure("close_kill"))? };
-        return if kill { registry.close_with_kill(&envelope.key,envelope.generation).await } else { registry.close(&envelope.key,envelope.generation).await };
-    }
-    // Envio, fila e controle seguram a leitura da trava de estacionar: o processo não morre no meio deles, e a
-    // sessão estacionada é reaberta pelo arquivo dela antes de atender.
-    let resumable = matches!(kind,"submit"|"queue"|"control");
-    let barrier = registry.barrier(&envelope.key).await;
-    let _parking = if resumable { Some(barrier.park.read().await) } else { None };
-    let handle = match registry.entry(&envelope.key,envelope.generation).await {
-        Err(missing) if resumable => {
-            let parked = barrier.parked.lock().map_err(|_|failure("lifecycle_parked"))?.clone();
-            match parked { Some(name) => match registry.open_claude_headless(&name,true).await {
-                Some(opened) => { opened?; registry.entry(&envelope.key,envelope.generation).await? },
-                None => return Err(missing),
-            }, None => return Err(missing) }
-        },
-        found => found?,
-    };
-    match kind {
-        "submit"=> {
-            if matches!(&handle,EntryHandle::Terminal {..}) && (command.get("steer").is_some_and(|value|!value.is_boolean())
-                || command.get("pre_transcript").is_some_and(|value|!value.is_boolean())) {return Err(failure("terminal_payload"));}
-            // O `steer` do Kimi só aperta Ctrl+S e perderia o texto: lá ele é digitado.
-            let typed = matches!(&handle,EntryHandle::Terminal {..})
-                || matches!(&handle,EntryHandle::OtherTerminal {target,..} if target.provider == hangar_transcript::Provider::Kimi);
-            let kind = if command["steer"] == true && !typed { OperationKind::Steer } else { OperationKind::Input };
-            let reply = handle.command(RuntimeCommand { operation_id:envelope.operation_id.clone(),kind,
-                payload:json!({"text":command["text"],"pre_transcript":command["pre_transcript"].as_bool().unwrap_or(false)}) }).await?;
-            serde_json::to_value(reply).map_err(|_|failure("reply_json"))
-        }
-        "control"=> {
-            if let EntryHandle::Terminal {handle,..}=&handle {
-                let control=command["control"].as_str().ok_or_else(||failure("control_kind"))?;
-                let reply=handle.control(envelope.operation_id.clone(),control.into(),command["payload"].clone()).await?;
-                return serde_json::to_value(reply).map_err(|_|failure("reply_json"));
-            }
-            let control:OperationKind = serde_json::from_value(command["control"].clone()).map_err(|_|failure("control_kind"))?;
-            let reply = handle.command(RuntimeCommand { operation_id:envelope.operation_id.clone(),kind:control,payload:command["payload"].clone() }).await?;
-            serde_json::to_value(reply).map_err(|_|failure("reply_json"))
-        }
-        "queue"=>handle.queue(envelope.operation_id.clone(),serde_json::from_value::<Action>(command["action"].clone()).map_err(|_|failure("queue_action"))?).await,
-        "snapshot"=>handle.snapshot().await,
-        "drain"=>handle.drain().await,
-        "confirm"=>handle.confirm().await,
-        "ensure_projection"=>handle.ensure_projection().await,
-        _=>Err(failure("command_kind")),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Descriptor {
-    name:String,key:String,provider:String,headless:bool,meta:Value,jsonl:String,
-    projection_dir:std::path::PathBuf,state_path:std::path::PathBuf,lock_path:std::path::PathBuf,generation:u64,
-    /// Pasta do arquivo da sessão, onde o cano subido pelo Rust põe socket e log; só no `open` com `launch`.
-    #[serde(default)] sidecar_dir:Option<std::path::PathBuf>,
-}
-
-/// Sem terminal leva a pasta do arquivo da sessão (`sidecar_dir`), que só o `open` com `launch` usa. O
-/// Codex com terminal não abre por aqui: quem o adota é a vigia do Rust.
-enum Target {Headless(RuntimeTarget,Option<std::path::PathBuf>),Terminal(super::terminal::TerminalTarget)}
-
-/// Vínculo do pane do Claude com terminal.
-fn terminal_binding(descriptor:&Descriptor) -> Result<crate::terminal_input::TerminalBinding,RuntimeError> {
-    let binding:crate::terminal_input::TerminalBinding=serde_json::from_value(descriptor.meta["terminal"].clone()).map_err(|_|failure("terminal_binding"))?;
-    if binding.generation!=descriptor.generation || binding.name!=descriptor.name || binding.conversation.is_empty() || binding.mux_argv.is_empty()
-        || binding.mux_argv.iter().any(|v|v.contains('\0'))
-        || (!binding.windows && (!binding.pane.starts_with('%') || binding.pane[1..].parse::<u64>().is_err()))
-        || (binding.windows && !binding.pane.starts_with(&format!("={}:",binding.name))) {return Err(failure("terminal_binding"));}
-    Ok(binding)
-}
-
-fn descriptor(value:&Value,launch:bool) -> Result<Target,RuntimeError> {
-    let descriptor:Descriptor = serde_json::from_value(value.clone()).map_err(|_|failure("descriptor_shape"))?;
-    if descriptor.meta["key"] != descriptor.key || descriptor.key.is_empty() { return Err(failure("descriptor_binding")); }
-    if !descriptor.headless {
-        if descriptor.meta.get("cano").is_some(){return Err(failure("descriptor_provider"));}
-        if descriptor.provider!="claude" {return Err(failure("descriptor_provider"));}
-        let binding = terminal_binding(&descriptor)?;
-        if descriptor.jsonl.is_empty() {return Err(failure("terminal_binding"));}
-        let metadata=crate::terminal_facts::TerminalMetadata::from_descriptor(&descriptor.meta).map_err(|error|failure(error.0))?;
-        return Ok(Target::Terminal(super::terminal::TerminalTarget {metadata,key:descriptor.key,generation:descriptor.generation,name:descriptor.name,
-            created:descriptor.meta["created"].as_f64().unwrap_or(binding.created as f64),binding,
-            plugin_key:descriptor.meta["plugin_key"].as_str().filter(|key|!key.is_empty()).map(str::to_owned),
-            lease_path:descriptor.lock_path,state_path:descriptor.state_path,projection_dir:descriptor.projection_dir,transcript:descriptor.jsonl.into()}));
-    }
-    if descriptor.meta.get("terminal").is_some(){return Err(failure("descriptor_provider"));}
-    let cano = &descriptor.meta["cano"];
-    // Subida pedida sem cano gravado: pid 0 é "nenhum", e a subida grava o novo antes de conectar.
-    let binding = if launch && cano["pid"].as_u64().is_none_or(|pid|pid == 0) { CanoBinding { pid:0,escuta:String::new(),token:String::new(),versao:2 } }
-    else if launch { CanoBinding { pid:cano["pid"].as_u64().and_then(|pid|u32::try_from(pid).ok()).ok_or_else(||failure("cano_pid"))?,
-        escuta:cano["escuta"].as_str().unwrap_or_default().into(),token:cano["token"].as_str().unwrap_or_default().into(),
-        // Cano vivo da sessão sem `versao` gravada já fala a 2.
-        versao:cano["versao"].as_u64().and_then(|version|u32::try_from(version).ok()).unwrap_or(2) } }
-    else { CanoBinding { pid:cano["pid"].as_u64().and_then(|pid|u32::try_from(pid).ok()).ok_or_else(||failure("cano_pid"))?,
-        escuta:cano["escuta"].as_str().ok_or_else(||failure("cano_address"))?.into(),
-        token:cano["token"].as_str().ok_or_else(||failure("cano_token"))?.into(),
-        // O Codex subido pelo Python grava o `cano` antes de conectar, sem `versao`, e já fala a 2.
-        versao:match cano["versao"].as_u64().and_then(|version|u32::try_from(version).ok()) {
-            Some(version)=>version, None if descriptor.provider == "codex"=>2, None=>return Err(failure("cano_version")) } } };
-    Ok(Target::Headless(RuntimeTarget { key:descriptor.key,generation:descriptor.generation,name:descriptor.name,provider:descriptor.provider,
-        created:descriptor.meta["created"].as_f64().unwrap_or(0.0),metadata:descriptor.meta,binding,
-        lease_path:descriptor.lock_path,state_path:descriptor.state_path,projection_dir:descriptor.projection_dir,transcript:descriptor.jsonl.into() },
-        descriptor.sidecar_dir))
-}
-
-async fn events(State(state):State<Gateway>) -> Response {
-    let receiver = state.registry.subscribe();
-    let initial = match state.registry.snapshots().await { Ok(events)=>std::collections::VecDeque::from(events),Err(error)=>{
-        tracing::warn!(code=%error.code,reason=%error.message,"runtime sem retrato inicial dos eventos");
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    } };
-    let stream = futures_util::stream::unfold((receiver,initial),| (mut receiver,mut initial) | async move {
-        let event = if let Some(event) = initial.pop_front() { event } else {
-            match receiver.recv().await { Ok(event)=>event,Err(_)=>return None }
-        };
-        Some((Ok::<_,Infallible>(Event::default().event("runtime").data(serde_json::to_string(&event).unwrap())),(receiver,initial)))
-    });
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))).into_response()
 }
 
 /// Cada texto que ainda espera troca de linha pela cópia com a hora de agora.
@@ -4479,7 +4208,8 @@ mod tests {
         let (escuta,server)=fake_cano().await;
         let key="ab".repeat(16);
         let (registry,_hubs)=claude_registry(home.path(),&[json!({"name":"cl","key":key,"cwd":home.path(),"session_id":"a","headless":true,
-            "permission_mode":"manual","cano":{"pid":42,"escuta":escuta,"token":"fixture","versao":2}})]);
+            // Cano gravado sem `versao` fala a 2: a sessão conecta sem subir outro.
+            "permission_mode":"manual","cano":{"pid":42,"escuta":escuta,"token":"fixture"}})]);
         assert!(registry.open_claude_headless("outra",false).await.is_none(),"sem sidecar, não é sessão Claude sem terminal");
         registry.open_claude_headless("cl",false).await.expect("é dela").expect("abriu");
         assert!(registry.entries.lock().await.get(&key).unwrap().auto_respawn.is_some(),"o processo que cai é religado aqui");
@@ -4631,8 +4361,8 @@ mod tests {
     }
     struct OwnSidecar(std::path::PathBuf);
     impl Drop for OwnSidecar {fn drop(&mut self) {let _=std::fs::remove_file(&self.0);}}
-    /// Parity A3: Claude sem terminal aberto pelo Python com a pasta do sidecar fica administrado: o processo
-    /// que cai é religado pelo Rust (`auto_respawn`), como o adapter antigo fazia.
+    /// Claude sem terminal aberto com a pasta do sidecar fica administrado: o processo que cai é religado
+    /// (`auto_respawn`).
     #[tokio::test]
     async fn claude_headless_opened_with_sidecar_dir_is_managed() {
         use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
@@ -4646,13 +4376,12 @@ mod tests {
         });
         let meta=json!({"key":"key","name":"cl","session_id":"a","headless":true,"initialized":true,"config_dir":dir.path(),"permission_mode":"manual",
             "cano":{"pid":42,"escuta":format!("tcp:{address}"),"token":"fixture","versao":2}});
-        let descriptor=json!({"name":"cl","key":"key","provider":"claude","headless":true,"meta":meta,"jsonl":dir.path().join("a.jsonl"),
-            "projection_dir":dir.path().join("projection"),"state_path":dir.path().join("state"),"lock_path":dir.path().join("lease"),"generation":1,"sidecar_dir":dir.path()});
         let registry=Arc::new(RuntimeRegistry::new("instance".into()).with_processes(Arc::new(SidRecipeProcesses {dir:dir.path().into()})));
         let hubs=crate::side::Hubs::default();registry.bind_hubs(hubs.downgrade());
-        let envelope=Envelope {protocol:0,instance:"instance".into(),key:"key".into(),generation:1,operation_id:"op".into(),clock:ClockSample {monotonic_s:0.0,epoch_s:0.0},
-            command:json!({"kind":"open","descriptor":descriptor})};
-        dispatch(&registry,&envelope).await.unwrap();
+        let target=RuntimeTarget {key:"key".into(),generation:1,name:"cl".into(),provider:"claude".into(),metadata:meta,
+            binding:CanoBinding {pid:42,escuta:format!("tcp:{address}"),token:"fixture".into(),versao:2},lease_path:dir.path().join("lease"),
+            state_path:dir.path().join("state"),projection_dir:dir.path().join("projection"),transcript:dir.path().join("a.jsonl"),created:0.0};
+        registry.open_managed(target,dir.path().into()).await.unwrap();
         assert!(registry.entries.lock().await.get("key").unwrap().auto_respawn.is_some(),"processo que cai fica sem dono");
         registry.close("key",1).await.unwrap();server.abort();
     }
@@ -5167,30 +4896,6 @@ mod tests {
     }
 
     #[test]
-    fn terminal_and_headless_sources_do_not_overlap() {
-        let value = json!({"name":"session","key":"key","provider":"codex","headless":false,
-            "meta":{"key":"key","cano":{"pid":42,"escuta":"tcp:127.0.0.1:1","token":"test","versao":2}},
-            "jsonl":"chat.jsonl","projection_dir":"projection","state_path":"state","lock_path":"lock","generation":1});
-        assert!(descriptor(&value,false).is_err());
-        let mut headless = value;
-        headless["headless"] = json!(true);
-        assert!(descriptor(&headless,false).is_ok());
-    }
-
-    #[test]
-    fn codex_terminal_never_opens_over_the_gateway() {
-        // Quem adota o Codex com terminal é a vigia do Rust: o descritor do Python é recusado, com ou sem `cano`.
-        let value = json!({"name":"cx-proof","key":"codex-key","provider":"codex","headless":false,
-            "meta":{"key":"codex-key","thread_id":"thread-1","endpoint":"ws://127.0.0.1:43210","app_pid":12345,"cano":null,
-                "terminal":{"name":"cx-proof","pane":"%7","conversation":"thread-1","generation":1,"created":1,"mux_argv":["tmux"],"windows":false,"clipboard_lock_path":null}},
-            "jsonl":"","projection_dir":"projection","state_path":"state","lock_path":"lock","generation":1});
-        for launch in [false,true] { assert_eq!(descriptor(&value,launch).err().map(|e|e.code).as_deref(),Some("descriptor_provider")); }
-        let mut without = value;
-        without["meta"].as_object_mut().unwrap().remove("cano");
-        assert_eq!(descriptor(&without,false).err().map(|e|e.code).as_deref(),Some("descriptor_provider"));
-    }
-
-    #[test]
     fn closing_an_old_life_does_not_unmark_the_live_owner_of_the_same_name() {
         let registry = RuntimeRegistry::new("instance".into());
         registry.mark_codex_owner("cx","old-key",1,true);
@@ -5201,16 +4906,6 @@ mod tests {
         assert!(registry.owns_codex_terminal("cx"),"outra geração da mesma chave também não desmarca");
         registry.mark_codex_owner("cx","new-key",1,false);
         assert!(!registry.owns_codex_terminal("cx"));
-    }
-
-    #[test]
-    fn launch_accepts_a_session_without_cano() {
-        let value = json!({"name":"session","key":"key","provider":"codex","headless":true,"meta":{"key":"key","cano":null},
-            "jsonl":"","projection_dir":"projection","state_path":"state","lock_path":"lock","generation":1,"sidecar_dir":"dir"});
-        assert!(descriptor(&value,false).is_err(),"sem `launch`, sem cano não abre");
-        let Ok(Target::Headless(target,sidecar_dir)) = descriptor(&value,true) else { panic!("subida sem cano gravado") };
-        assert_eq!((target.binding.pid,target.binding.versao),(0,2));
-        assert_eq!(sidecar_dir.as_deref(),Some(std::path::Path::new("dir")));
     }
 
     /// Nada da subida vai ao Python (porta fechada): o Codex grava o arquivo da sessão e monta o comando;
@@ -5552,6 +5247,11 @@ mod tests {
         assert_eq!(registry.queue_action("cl","x-cancel".into(),Action::Cancel {entry_id:"x".into()}).await.unwrap(),json!("cancelled"));
         registry.release_limit("cl");
 
+        let pass=registry.ingress().enter("cl",Duration::from_secs(1)).await.ok().expect("a porta está aberta");
+        registry.park_idle_claude(Duration::ZERO).await;
+        assert!(registry.has_entry(Some(&key),"cl").await && process::probe_alive(first.0.id()),"envio em curso impede estacionar");
+        drop(pass);
+
         let before=std::fs::read(dir.join("cl.json")).unwrap();
         registry.park_idle_claude(Duration::ZERO).await;
         assert!(!registry.has_entry(None,"cl").await,"estacionada sai do Rust");
@@ -5587,58 +5287,6 @@ mod tests {
         let deadline=std::time::Instant::now()+Duration::from_secs(10);
         while delivered()==0 {
             assert!(std::time::Instant::now()<deadline,"a mensagem chegou ao processo novo");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(delivered(),1,"entregue uma vez");
-        send.abort();
-        registry.close(&key,1).await.unwrap();
-        server.abort();
-    }
-
-    /// Texto que nasce no Python (orq, recibo, recado) chega pela porta privada com chave e geração: na sessão
-    /// estacionada ele reabre pelo arquivo e é entregue uma vez; um envio em curso impede estacionar.
-    #[cfg(target_os="linux")]
-    #[tokio::test]
-    async fn a_private_submit_reopens_a_parked_claude_and_one_in_flight_blocks_parking() {
-        let home=tempfile::tempdir().unwrap();
-        let key="cd".repeat(16);
-        let (first,escuta,_,server)=park_cano(home.path(),&key).await;
-        let sidecar=json!({"name":"cl","key":key,"cwd":home.path(),"session_id":"a","headless":true,"initialized":true,"permission_mode":"manual",
-            "cano":{"pid":first.0.id(),"escuta":escuta,"token":"fixture","versao":2}});
-        let dir=home.path().join(".hangar/claude-headless");std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("cl.json"),sidecar.to_string()).unwrap();
-        let processes=Arc::new(ParkProcesses {canos:std::sync::Mutex::new(vec![i64::from(first.0.id())]),dir:home.path().into(),agent:Default::default()});
-        let env=crate::accounts::environment::AccountEnvironment::from_map([("HOME".to_owned(),home.path().to_string_lossy().into_owned())].into());
-        let registry=Arc::new(RuntimeRegistry::new("instance".into()).with_processes(processes.clone()).with_codex_environment(env));
-        registry.bind_lifecycle();
-        let hubs=crate::side::Hubs::default();registry.bind_hubs(hubs.downgrade());
-        registry.open_claude_headless("cl",false).await.unwrap().unwrap();
-
-        {
-            let barrier=registry.barrier(&key).await;
-            let _in_flight=barrier.park.read().await;
-            registry.park_idle_claude(Duration::ZERO).await;
-            assert!(registry.has_entry(Some(&key),"cl").await,"envio em curso pela porta privada impede estacionar");
-        }
-        registry.park_idle_claude(Duration::ZERO).await;
-        assert!(!registry.has_entry(None,"cl").await,"estacionada");
-        server.abort();
-
-        let (second,escuta,lines,server)=park_cano(home.path(),&key).await;
-        let mut relaunched=sidecar.clone();
-        relaunched["cano"]=json!({"pid":second.0.id(),"escuta":escuta,"token":"fixture","versao":2});
-        std::fs::write(dir.join("cl.json"),relaunched.to_string()).unwrap();
-        processes.canos.lock().unwrap().push(i64::from(second.0.id()));
-        let envelope=Envelope {protocol:0,instance:"instance".into(),key:key.clone(),generation:1,operation_id:"orq".into(),
-            clock:ClockSample {monotonic_s:0.0,epoch_s:0.0},command:json!({"kind":"submit","text":"orq-depois-de-estacionar","pre_transcript":false})};
-        // O cano falso não confirma a escrita: o envio fica esperando, e o que conta é a linha que chegou.
-        let send={let registry=registry.clone();tokio::spawn(async move {dispatch(&registry,&envelope).await})};
-        let delivered=||lines.lock().unwrap().iter().filter(|line|line.contains("orq-depois-de-estacionar")).count();
-        let deadline=std::time::Instant::now()+Duration::from_secs(10);
-        while delivered()==0 {
-            assert!(!send.is_finished(),"o envio do Python falhou: {:?}",send.is_finished());
-            assert!(std::time::Instant::now()<deadline,"o texto do Python chegou ao processo novo");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         tokio::time::sleep(Duration::from_millis(300)).await;

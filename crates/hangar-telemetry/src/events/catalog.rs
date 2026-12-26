@@ -322,7 +322,7 @@ pub const WARN_CODES: &[&str] = &[
     "integrations_secrets_unreadable",
     "integrations_sync_adopt_failed", "integrations_sync_delivered", "integrations_sync_member_gone",
     "integrations_sync_members_failed", "integrations_sync_peer_gone", "integrations_sync_queue_write_failed",
-    "integrations_sync_records_write_failed", "integrations_sync_token_failed", "jev_aux_usage_record_failed", "jev_aux_usage_unreadable", "jev_startup_migration_failed", "keyboard_loan_expired",
+    "integrations_sync_records_write_failed", "integrations_sync_token_failed", "jev_aux_usage_record_failed", "jev_aux_usage_unreadable", "jev_startup_migration_failed",
     "keyring_ask_out_of_time", "keyring_bus_failed", "keyring_default_bus_failed", "keyring_default_failed",
     "keyring_default_no_answer", "keyring_default_no_display", "keyring_default_opened", "keyring_default_refused",
     "keyring_default_skipped_stuck", "keyring_default_task_failed", "keyring_default_unread_gave_up",

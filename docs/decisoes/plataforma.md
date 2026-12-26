@@ -119,8 +119,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [accounts-uploads-rust.md](accounts-uploads-rust.md#anexos). Caminho sem handler
   leva 404 do Rust. A 8766 e a 8768 são do Rust. Quem sobe e religa o servidor é o gerenciador do
   sistema (systemd nunca desiste, com espera crescente até 10 min e `WatchdogSec`; tarefa do Windows
-  com reinício em falha), pelo `hangar-launcher launch backend`. Formato de `ChatEvent`, ids de
-  evento e contrato da porta privada sobem `INTERNAL_PROTOCOL`.
+  com reinício em falha), pelo `hangar-launcher launch backend`. Mudança no formato de `ChatEvent` ou
+  nos ids de evento sobe `INTERNAL_PROTOCOL`.
   Medidas e motivo em [plataforma.md](#hangar-server-a-porta-pública-em-rust-o-python-atrás).
   Índice, paridade e medidas de custos em [plataforma.md](#custos-e-uso-no-hangar-server).
 - **As escritas do dono em sessão Claude e Codex, com e sem terminal, são do Rust.** `/input`
@@ -290,9 +290,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Medição](#custo-na-linha-da-lista-sem-reabrir-o-índice-25122026).
 - **Ajuste do servidor que não se leu é lido de novo.** `AppState::settings_snapshot` guarda só a leitura
   boa (a da vida do servidor); a subida insiste até 3 s antes dos serviços que nascem dela uma vez só.
-- **A porta privada de loopback do Rust mora no mesmo processo**, anunciada na saúde somente como
-  endereço; o segredo é gerado na subida e nunca sai dele. O pane é lido da tela-sombra do
-  `TerminalPool` (`hangar-terminal-shadow`, alimentada pelo `%output` do observador `-C`), com
+- **O pane é lido da tela-sombra do `TerminalPool`, e sessão se comanda em processo, pelo `RuntimeRegistry`**: a porta
+  interna de comandos [saiu](superado.md#porta-interna-de-comandos-das-sessões-até-26122026). A tela-sombra
+  (`hangar-terminal-shadow`, alimentada pelo `%output` do observador `-C`), com
   `capture-pane` só quando ela não pode responder: quem lê o pane de Claude com terminal para o
   estado ao vivo é o `Monitor` (abaixo; modo de permissão, entrega e captura avulsa do push também
   são do Rust); o Python não observa pane para estado nem prévia. Pi, omp e Kimi compartilham a captura
@@ -312,7 +312,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Codex (`info.headless`), Claude (provider `ClaudeHeadless`) sem terminal e Codex com terminal
   cujo ator é do Rust (`codex_terminal_owned` em `side.rs`) têm no lugar do `Monitor` o feed do runtime
   (`state/runtime_feed.rs`): o ator escreve vista, erro e prévia num canal em processo
-  (`RuntimeRegistry::live`), fora do `/runtime/events`, e o feed publica os seis eventos (os quatro
+  (`RuntimeRegistry::live`), e o feed publica os seis eventos (os quatro
   mais `pensamento`/`ferramenta`) coalescidos em 150 ms; o Python não os produz nem os repassa. No
   Claude a sugestão sai do `plugin::Store`, e a sessão parada mostra o estado
   estacionado (linha de status, modo de permissão, `dead` sem sidecar nem troca), tudo no Rust; o
