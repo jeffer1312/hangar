@@ -117,56 +117,114 @@ pub fn merged_history_with_notices(req: &HistoryRequest) -> io::Result<Vec<ChatE
 pub fn read_page<T>(req: &HistoryRequest, limit: Option<usize>, mut page: impl FnMut(Vec<ChatEvent>, usize) -> Option<T>) -> io::Result<Option<T>> {
     // A prova é pela hora das linhas, que só estes gravam sempre no mesmo formato.
     let dated = req.provider.claude_lines() || req.provider == Provider::Codex;
-    let mut want = limit.filter(|_| dated).map(|limit| limit.saturating_mul(4));
-    loop {
-        let mut parsed = match want {
-            Some(want) => read_incremental_tail(req, u64::MAX, true, want, false, |_| true)?,
-            None => parse_from(req, 0, 0.0, true)?,
-        };
-        if let Some(queue) = &req.queue {
-            merge_queue(queue, &mut parsed)?;
+    let mut probe = match (File::open(&req.jsonl), limit) {
+        (Ok(file), Some(_)) if dated => file,
+        (Err(e), _) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {
+            let whole = parse_from(req, 0, 0.0, true)?;
+            return Ok(page(settled(req, whole, 0.0)?.0, 0));
         }
-        sort_items(&mut parsed.items);
-        let whole = parsed.from == 0;
-        let newer = if whole { 0 } else {
-            // Mais novo que todas as linhas não lidas: nenhuma delas cairia no meio, nem descartaria este como regravado.
-            let unread = newest_before(&req.jsonl, parsed.from)?.max(parsed.unsure_until);
-            parsed.items.partition_point(|(ts, ..)| *ts <= unread).max(1)
+    };
+    let size = probe.metadata()?.len();
+    let mut window = req.tail_window.max(1);
+    // Do mais novo para o mais antigo: o que já foi lido não é lido de novo quando a janela cresce.
+    let mut chunks: Vec<Chunk> = Vec::new();
+    let mut loaded_from = size;
+    let (mut times, mut start_ts) = (None, None);
+    loop {
+        let off = tail_offset_in(&mut probe, size, window)?;
+        window = window.saturating_mul(2);
+        // A janela ainda não passou do começo de uma linha gigante.
+        if off == loaded_from && off > 0 { continue; }
+        chunks.push(parse_range(req, off, (!chunks.is_empty()).then_some(loaded_from), true)?);
+        loaded_from = off;
+        if chunks_need_reparse_rev(&chunks) {
+            chunks = vec![parse_range(req, off, None, true)?];
+            window = window.saturating_mul(2);
+        }
+        let start_ts = if off == 0 || req.queue.is_none() { 0.0 } else { *start_ts.get_or_insert_with(|| transcript_start_ts(&req.jsonl)) };
+        let parsed = Parsed { from: off, ..assemble_chunks(chunks.iter().rev().cloned().collect(), start_ts) };
+        let unread = if off == 0 { 0.0 } else {
+            if times.is_none() { times = Some(UnreadTimes::read(&req.jsonl, off)?); }
+            times.as_ref().map_or(Ok(f64::INFINITY), |times| times.newest_before(off))?.max(parsed.unsure_until)
         };
-        let guessed = settle_coord(req, 0, newer, parsed.items.iter_mut().map(|(_, _, _, ev)| ev));
-        let trusted = if whole { 0 } else { newer.max(guessed) };
-        let found = page(parsed.items.into_iter().map(|(_, _, _, ev)| ev).collect(), trusted);
-        if found.is_some() || whole { return Ok(found); }
-        want = want.map(|want| want.saturating_mul(4));
+        let (events, trusted) = settled(req, parsed, unread)?;
+        let found = page(events, trusted);
+        if found.is_some() || off == 0 { return Ok(found); }
     }
 }
 
-/// A maior hora gravada nos bytes antes de `end`; infinito quando nenhuma é reconhecida.
-fn newest_before(path: &Path, end: u64) -> io::Result<f64> {
+/// Os eventos na ordem da conversa, com a fila, e a posição confiável deles (0 = leitura desde o começo do arquivo).
+fn settled(req: &HistoryRequest, mut parsed: Parsed, unread: f64) -> io::Result<(Vec<ChatEvent>, usize)> {
+    if let Some(queue) = &req.queue {
+        merge_queue(queue, &mut parsed)?;
+    }
+    sort_items(&mut parsed.items);
+    let whole = parsed.from == 0;
+    // Mais novo que todas as linhas não lidas: nenhuma delas cairia no meio, nem descartaria este como regravado.
+    let newer = if whole { 0 } else { parsed.items.partition_point(|(ts, ..)| *ts <= unread).max(1) };
+    let guessed = settle_coord(req, 0, newer, parsed.items.iter_mut().map(|(_, _, _, ev)| ev));
+    let trusted = if whole { 0 } else { newer.max(guessed) };
+    Ok((parsed.items.into_iter().map(|(_, _, _, ev)| ev).collect(), trusted))
+}
+
+/// A maior hora gravada do começo do arquivo até o fim de cada bloco: a janela que cresce pergunta de novo sem reler tudo.
+struct UnreadTimes<'a> {
+    path: &'a Path,
+    marks: Vec<(u64, Option<f64>)>,
+}
+
+impl<'a> UnreadTimes<'a> {
+    fn read(path: &'a Path, end: u64) -> io::Result<Self> {
+        let mut marks = Vec::new();
+        scan_times(path, 0, end, |at, newest| marks.push((at, newest)))?;
+        Ok(Self { path, marks })
+    }
+
+    /// A maior hora nos bytes antes de `end`; infinito quando nenhuma é reconhecida.
+    fn newest_before(&self, end: u64) -> io::Result<f64> {
+        let known = self.marks.partition_point(|(at, _)| *at <= end).checked_sub(1).map(|i| self.marks[i]);
+        let (from, mut newest) = known.unwrap_or((0, None));
+        if from < end {
+            // Volta um pouco: a hora que cai na emenda não está na marca.
+            scan_times(self.path, from.saturating_sub(TIME_REACH as u64), end, |_, ts| newest = newest.into_iter().chain(ts).reduce(f64::max))?;
+        }
+        Ok(newest.unwrap_or(f64::INFINITY))
+    }
+}
+
+/// O que cabe da chave ao fim da hora.
+const TIME_REACH: usize = 64;
+
+/// Passa `[from, end)` por blocos e dá, no fim de cada um, a maior hora vista até ali.
+fn scan_times(path: &Path, from: u64, end: u64, mut mark: impl FnMut(u64, Option<f64>)) -> io::Result<()> {
     const KEY: &[u8] = b"\"timestamp\":\"";
-    const REACH: usize = 64;
     // Só neste formato a ordem do texto, até os segundos, é a da hora.
     let plain = |text: &str| text.len() >= 20 && text.ends_with('Z') && text.as_bytes()[4] == b'-' && text.as_bytes()[10] == b'T';
     let finder = memchr::memmem::Finder::new(KEY);
-    let mut file = File::open(path)?.take(end);
-    let (mut buf, mut kept) = (vec![0; BACK_BLOCK as usize + REACH], 0);
-    let (mut newest, mut newest_ts) = (String::new(), f64::INFINITY);
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(from))?;
+    let mut file = file.take(end - from);
+    let (mut buf, mut kept, mut at) = (vec![0; BACK_BLOCK as usize + TIME_REACH], 0, from);
+    let (mut newest, mut newest_ts) = (String::new(), None);
     loop {
         let read = file.read(&mut buf[kept..])?;
+        if read == 0 { return Ok(()); }
         let filled = kept + read;
-        for at in finder.find_iter(&buf[..filled]) {
-            let value = &buf[at + KEY.len()..filled];
+        for hit in finder.find_iter(&buf[..filled]) {
+            let value = &buf[hit + KEY.len()..filled];
             // Sem o fim da hora ainda: ela está no pedaço guardado para a volta seguinte.
-            let Some(len) = memchr::memchr(b'"', value).filter(|len| *len < REACH - KEY.len()) else { continue };
+            let Some(len) = memchr::memchr(b'"', value).filter(|len| *len < TIME_REACH - KEY.len()) else { continue };
             let Ok(text) = std::str::from_utf8(&value[..len]) else { continue };
             if plain(text) && plain(&newest) && text.get(..19) < newest.get(..19) { continue; }
-            if let Some(ts) = py::iso_timestamp(&text.replace('Z', "+00:00")) && (newest.is_empty() || ts > newest_ts) {
-                newest_ts = ts;
+            if let Some(ts) = py::iso_timestamp(&text.replace('Z', "+00:00")) && newest_ts.is_none_or(|newest| ts > newest) {
+                newest_ts = Some(ts);
                 newest = text.to_owned();
             }
         }
-        if read == 0 { return Ok(newest_ts); }
-        kept = filled.min(REACH);
+        at += read as u64;
+        mark(at, newest_ts);
+        kept = filled.min(TIME_REACH);
         buf.copy_within(filled - kept..filled, 0);
     }
 }
@@ -699,6 +757,7 @@ pub fn transcript_start_ts(path: &Path) -> f64 {
     }
 }
 
+#[derive(Clone)]
 struct ChunkItem {
     ts: f64,
     /// `true` quando a linha não tinha relógio próprio e estava antes do primeiro relógio do bloco:
@@ -708,12 +767,17 @@ struct ChunkItem {
     ev: ChatEvent,
 }
 
+#[derive(Clone)]
 struct Chunk {
     items: Vec<ChunkItem>,
     first_ts: f64,
     last_ts: f64,
     rewrite_max: f64,
-    rewrite_min_ts: Option<f64>,
+    /// Marca das linhas que o filtro do `--resume` ainda compara no fim do bloco.
+    rewrite_recent: Vec<u64>,
+    /// Hora e marca das linhas que o filtro deixou passar.
+    rewrite_kept: Vec<(f64, u64)>,
+    /// Alguma nota do bloco depende do turno que começou no anterior.
     notice_unsynced_at_start: bool,
     unsure_until: f64,
     final_notices: Option<claude::NoticeFold>,
@@ -735,17 +799,15 @@ pub(crate) fn is_dedup_id(id: &str) -> bool {
 /// Verifica se alguma fronteira de `chunks` (armazenados do mais novo para o mais antigo) tem estado
 /// cross-bloco que exige `parse_from` contínuo a partir de `loaded_from`.
 fn chunks_need_reparse_rev(chunks_rev: &[Chunk]) -> bool {
-    let mut running_rewrite_max = 0.0f64;
+    let (mut max, mut recent) = (0.0f64, HashSet::new());
     for (idx, chunk) in chunks_rev.iter().rev().enumerate() {
-        if idx > 0
-            && ((running_rewrite_max > 0.0 && chunk.rewrite_min_ts.is_some_and(|min_ts| min_ts <= running_rewrite_max))
-                || chunk.notice_unsynced_at_start)
-        {
+        // Descartada com o bloco anterior lido junto: velha demais, ou igual a uma linha que ele ainda compara.
+        let rewritten = |(ts, mark): &(f64, u64)| *ts < max - REWRITE_WINDOW_S || recent.contains(mark);
+        if idx > 0 && (chunk.notice_unsynced_at_start || chunk.rewrite_kept.iter().any(rewritten)) {
             return true;
         }
-        if chunk.rewrite_max > running_rewrite_max {
-            running_rewrite_max = chunk.rewrite_max;
-        }
+        max = max.max(chunk.rewrite_max);
+        recent.extend(chunk.rewrite_recent.iter().copied());
     }
     false
 }
@@ -924,7 +986,8 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
         first_ts: 0.0,
         last_ts: 0.0,
         rewrite_max: 0.0,
-        rewrite_min_ts: None,
+        rewrite_recent: Vec::new(),
+        rewrite_kept: Vec::new(),
         notice_unsynced_at_start: false,
         unsure_until: 0.0,
         final_notices: None,
@@ -1025,12 +1088,7 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
                     if !rw.keep(obj) {
                         continue;
                     }
-                    if matches!(obj.get("type").and_then(Value::as_str), Some("user" | "assistant"))
-                        && let Some(t) = obj.get("timestamp").and_then(Value::as_str)
-                        && let Some(ts) = py::iso_timestamp(&t.replace('Z', "+00:00"))
-                    {
-                        chunk.rewrite_min_ts = Some(chunk.rewrite_min_ts.map_or(ts, |m| m.min(ts)));
-                    }
+                    chunk.rewrite_kept.extend(rw.last_kept());
                 }
                 let mut evs = match req.provider {
                     Provider::Claude | Provider::ClaudeHeadless | Provider::OpenCode => {
@@ -1075,9 +1133,11 @@ fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, noti
             }
         }
     }
+    chunk.notice_unsynced_at_start &= notices_fold.as_ref().is_some_and(claude::NoticeFold::guessed_turn);
     chunk.last_ts = prev_ts;
     if let Some(rw) = &rewrite {
         chunk.rewrite_max = rw.max_ts();
+        chunk.rewrite_recent = rw.recent_marks().collect();
     }
     if end_at.is_none() {
         let needs_carry_ts = prev_ts == 0.0;
@@ -1702,22 +1762,53 @@ mod tests {
     }
 
     #[test]
+    fn a_growing_window_does_not_reread_what_it_already_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("headless.jsonl");
+        // Sem terminal não há `turn_duration`, e a saída grande deixa o começo do turno fora de alcance.
+        let mut lines = vec![said("user", "u", "começa"), called("grande", "Bash"), answered("grande", &"x".repeat(4_500_000))];
+        for i in 0..600 {
+            lines.push(called(&format!("c{i}"), "Bash"));
+            lines.push(answered(&format!("c{i}"), "ok"));
+            if i % 5 == 4 { lines.push(said("assistant", &format!("a{i}"), &format!("resposta {i}"))); }
+        }
+        let count = lines.len();
+        // Cada hora se repete em três linhas seguidas, como nos blocos de uma mesma resposta.
+        let text: String = lines.into_iter().enumerate().map(|(at, mut line)| { line["entrypoint"] = "sdk-cli".into(); stamped(line, at / 3) }).collect();
+        std::fs::write(&jsonl, text).unwrap();
+        let (req, all) = whole(jsonl);
+        for at in [all.len() - 20, all.len() / 2, 40] {
+            for summary in [false, true] {
+                super::TEST_PARSED_LINES.with(|c| c.set(0));
+                checked_page(&req, &all, &all[at].id, summary, 30);
+                let read = super::TEST_PARSED_LINES.with(|c| c.get());
+                assert!(read <= count, "antes do item {at}, resumo {summary}: leu {read} de {count} linhas");
+            }
+        }
+    }
+
+    #[test]
     fn the_newest_unread_time_is_found_across_blocks() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
         let time = r#""timestamp":"2026-01-01T00:00:09.250Z""#;
+        let newest = |end: usize| super::UnreadTimes::read(&path, end as u64).unwrap().newest_before(end as u64).unwrap();
         for split in 0..=time.len() {
             // A hora cai na emenda dos blocos em cada posição.
             let pad = "x".repeat(super::BACK_BLOCK as usize + 64 - split);
             let text = format!(r#"{pad}{time},"timestamp":"2026-01-01T00:00:01Z","fim":1"#);
             std::fs::write(&path, &text).unwrap();
-            assert_eq!(super::newest_before(&path, text.len() as u64).unwrap(), crate::ts_of_iso("2026-01-01T00:00:09.250Z").unwrap(), "{split}");
+            assert_eq!(newest(text.len()), crate::ts_of_iso("2026-01-01T00:00:09.250Z").unwrap(), "{split}");
+            // Perguntada depois para um trecho menor, com a hora ainda dentro ou já cortada.
+            let times = super::UnreadTimes::read(&path, text.len() as u64).unwrap();
+            assert_eq!(times.newest_before((pad.len() + time.len()) as u64).unwrap(), crate::ts_of_iso("2026-01-01T00:00:09.250Z").unwrap(), "{split}");
+            assert_eq!(times.newest_before((pad.len() + time.len() - 1) as u64).unwrap(), f64::INFINITY, "{split}");
         }
-        assert_eq!(super::newest_before(&path, 100).unwrap(), f64::INFINITY);
+        assert_eq!(newest(100), f64::INFINITY);
         // Hora de outro fuso, maior só como texto.
         let text = r#"{"timestamp":"2026-01-01T20:00:00+09:00"}{"timestamp":"2026-01-01T12:00:00Z"}"#;
         std::fs::write(&path, text).unwrap();
-        assert_eq!(super::newest_before(&path, text.len() as u64).unwrap(), crate::ts_of_iso("2026-01-01T12:00:00Z").unwrap());
+        assert_eq!(newest(text.len()), crate::ts_of_iso("2026-01-01T12:00:00Z").unwrap());
     }
 
     #[test]

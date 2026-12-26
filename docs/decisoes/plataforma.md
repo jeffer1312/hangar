@@ -819,7 +819,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Página antiga do `/history` é lida do fim para trás, em janelas que crescem (`read_page`).** Ela só sai da leitura
   parcial quando é, comprovadamente, a mesma do histórico inteiro: todos os itens mais novos que a maior hora das linhas não
   lidas (`newest_before`), nenhum trecho de ferramentas começado antes, nenhum resultado sem a chamada, nem nota ou boletim
-  que dependa do começo de um turno não lido. Sem a prova a janela cresce, até a conversa inteira. Pi, omp, Kimi,
+  que dependa do começo de um turno não lido. Sem a prova a janela dobra, até a conversa inteira, e **só o pedaço novo é
+  lido**: o já lido fica guardado e só é remontado quando o anterior muda algo nele (linha regravada pelo `--resume` ou
+  nota do Claude com terminal). Página do app é pequena: cada item pode resumir dezenas de ferramentas. Pi, omp, Kimi,
   Antigravity e conversa vinda de outro agente continuam lidas inteiras. [Medição](#página-antiga-lida-do-fim-para-trás-25122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
@@ -1867,9 +1869,17 @@ Cada página antiga relia o transcript do começo. No notebook, uma leitura de c
 de 1 s. Na de 897 MB, abrir com as gravações gigantes dentro da janela levava de 12,7 a 16,5 s: são oito linhas de 70 MB
 (o Claude grava cada `Write` na chamada e de novo no `toolUseResult`), montadas inteiras para mandar 128 KB de cada.
 
-A janela começa em quatro vezes o `limit` e quadruplica, relendo o fim a cada volta: no pior caso, com a página no começo
-da conversa, a leitura passa um pouco da de antes. Guardar a posição de cada evento no servidor evitaria isso, mas criaria
-um índice para manter em dia. O ganho depois da mudança ainda não foi medido.
+A primeira publicação (0.1.0.16915) relia o fim a cada volta e **não ficou mais rápida**: das 18 conversas medidas no
+notebook, 15 pioraram. Na de 918 MB, uma página lia 2.952 MB. Três causas: a janela crescia até oito vezes de uma vez; a
+hora mais nova do que faltava era procurada no arquivo inteiro a cada volta; e quase toda volta remontava do zero o que já
+tinha lido, porque o Claude sem terminal não grava `turn_duration` e porque bastava uma linha fora de ordem por
+milissegundos na emenda. A página de 400 itens resumidos também cobria até 589 MB, e o app passou a pedir 100.
+
+Leitor sozinho, compilado para medir, uma leitura de cada no notebook, a partir de 400 eventos antes do fim: 100 itens
+resumidos levam 0,25, 0,26, 0,19, 0,38, 0,09 e 0,34 s em conversas de 920, 725, 287, 289, 55 e 564 MB (antes: 0,49, 0,45,
+1,47, 0,90, 0,31 e 1,02 s). Com 400 itens, o que os apps já instalados pedem: 3,56, 0,94, 0,40, 1,05, 0,29 e 1,21 s
+(antes: 4,99, 1,70, 1,27, 1,96, 0,67 e 0,78 s). Subir além das oito linhas de 70 MB da maior conversa ainda custa perto
+de 3 s por página, porque elas são relidas a cada pedido; guardar o texto já cortado delas evitaria isso.
 
 A primeira versão aceitava a janela só por ela conter o cursor e um item a mais. A revisão achou páginas diferentes da do
 histórico inteiro: linha regravada pelo `--resume` tomada por mensagem antiga, pedido barrado duas vezes que fazia a página
