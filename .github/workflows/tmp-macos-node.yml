@@ -3,15 +3,6 @@ on:
   push:
     branches: [fix/macos-node-install]
 jobs:
-  linux-test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: ./scripts/test-install-pacote.sh
-      - if: always()
-        run: ./scripts/test-services-launchd.sh
-      - if: always()
-        run: ./scripts/test-install-app.sh
   mac:
     strategy:
       fail-fast: false
@@ -31,13 +22,13 @@ jobs:
           chmod +x /tmp/clean
           ls -la ~/.fnm ~/.local/share/fnm "$HOME/Library/Application Support/fnm" 2>&1 || true
           /tmp/clean bash -c 'command -v node brew tmux claude git unzip' || true
-      - name: Antes (install.sh da main)
-        continue-on-error: true
+      - name: Como na main e sem Homebrew
         run: |
-          git show origin/main:install.sh > install-main.sh; chmod +x install-main.sh
-          /tmp/clean ./install-main.sh --yes --tailscale=nao --sem-nativo </dev/null
+          git checkout -q -B main
+          for b in /usr/local/bin/brew /opt/homebrew/bin/brew; do [ -e "$b" ] && sudo mv "$b" "$b.off"; done; true
       - name: Depois (install.sh do PR)
         id: depois
+        continue-on-error: true
         run: /tmp/clean ./install.sh --yes --tailscale=nao --sem-nativo </dev/null
       - name: Confere
         if: always()
@@ -58,3 +49,15 @@ jobs:
           before=$(shasum ~/Library/LaunchAgents/br.dev.hangar.backend.plist)
           /tmp/clean zsh -ic 'command -v node; bash scripts/services-launchd.sh'
           [ "$before" = "$(shasum ~/Library/LaunchAgents/br.dev.hangar.backend.plist)" ]
+      - name: O servidor fica pronto?
+        if: always()
+        run: |
+          for i in $(seq 1 40); do c=$(curl -s -o /tmp/b -w '%{http_code}' http://127.0.0.1:8765/); echo "$i $c $(head -c 80 /tmp/b)"; [ "$c" = 200 ] && break; sleep 10; done
+      - name: Logs
+        if: always()
+        run: |
+          launchctl print gui/$(id -u)/br.dev.hangar.backend | head -40
+          pid=$(pgrep -f hangar-server | head -1); ps -axo pid,ppid,etime,command | grep -i hangar | head
+          sample "$pid" 3 -file /tmp/sample.txt >/dev/null 2>&1; head -150 /tmp/sample.txt | cut -c1-220
+          find ~/.hangar -type f -name '*.log' -o -type f -name '*.jsonl' | head -20
+          for f in $(find ~/.hangar/logs -type f | head -12); do echo "== $f"; tail -c 6000 "$f" | sed -E 's/(TOKEN|token)[=:][^ ,]+/\1=***/g'; done
