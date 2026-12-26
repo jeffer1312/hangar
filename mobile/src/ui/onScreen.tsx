@@ -23,9 +23,9 @@ export function useOnScreen() {
   const watch = useContext(ScrollWatch);
   const { height: screen } = useWindowDimensions();
   const [visible, setVisible] = useState(true);
-  // Pelo menos 15% à vista. Antes do primeiro layout não há medida: continua como estava.
+  // Pelo menos 15% à vista, dele ou da tela quando ele é mais alto que ela. Antes do primeiro layout não há medida: continua como estava.
   const measure = useCallback(() => ref.current?.measureInWindow((_x, y, _w, h) => {
-    if (h > 0) setVisible(Math.min(y + h, screen) - Math.max(y, 0) >= h * 0.15);
+    if (h > 0) setVisible(Math.min(y + h, screen) - Math.max(y, 0) >= Math.min(h, screen) * 0.15);
   }), [screen]);
   useEffect(() => (watch ? watch.subscribe(measure) : undefined), [watch, measure]);
   useEffect(() => {

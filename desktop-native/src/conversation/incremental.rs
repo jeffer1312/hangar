@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use serde_json::Value;
 use super::{Activity, ActivityTask, AgentBatches, AgentRun, Item, ShellRun, Task, TaskStatus, Tool, View,
-    active_tasks_slot, command_label, fold_tasks, has_open_tasks, is_agent_call, is_linked_call, is_task_call, joins_thinking, loose_id,
+    active_tasks_slot, command_label, fold_tasks, has_open_tasks, is_agent_call, is_computer_call, is_linked_call, is_task_call, joins_thinking, loose_id,
     task_status, tool_key, whole_list, word_after, shown_agent_id, agent_run, codex_agent_identity,
     is_codex_agent_spawn, is_codex_agent_followup, opens_card, GROUP_MIN};
 use crate::api::dto::ChatEvent;
@@ -309,7 +309,7 @@ impl Incremental {
                     tasks_at = Some((items.len(), i));
                     continue;
                 }
-                "tool_use" if !thinking.is_empty() && joins_thinking(view.thinking, event.tool_name.as_deref()) && !is_linked_call(event) => { thinking.push(i); continue; }
+                "tool_use" if !thinking.is_empty() && joins_thinking(view.thinking, event.tool_name.as_deref()) && !is_linked_call(event) && !is_computer_call(event) => { thinking.push(i); continue; }
                 _ => {}
             }
             if self.hidden[i] { continue; }

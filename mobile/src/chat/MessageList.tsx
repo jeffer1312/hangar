@@ -27,6 +27,7 @@ import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet'
 import { detailResult, WorkDetailContext } from './tools/workDetail';
 import { MessageRail, type MessageRailHandle, type OwnMessage } from './MessageRail';
 import { HtmlPageCard } from './tools/HtmlPageCard';
+import { ComputerRun, openComputerRuns } from './tools/ComputerRun';
 import { SentFiles } from './CitedFiles';
 import { isAgentSpeech, isOwnMessage, isSendUserFile, isSubagent, locateInMarkdown, modelDisplay, reachedAgent, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
@@ -67,8 +68,10 @@ interface RowLive {
   problem: StateEvent['problema'];
   headless: boolean | undefined;
   fixes: ReadonlyMap<string, FixState>;
+  /** Chamadas do Computer Use que ainda rodam. */
+  computerRuns: ReadonlySet<string>;
 }
-const RowLiveContext = createContext<RowLive>({ letteredId: null, working: false, canQuote: false, problem: undefined, headless: undefined, fixes: new Map() });
+const RowLiveContext = createContext<RowLive>({ letteredId: null, working: false, canQuote: false, problem: undefined, headless: undefined, fixes: new Map(), computerRuns: new Set() });
 
 // A linha ao vivo e o trecho em que ela mora. Contexto próprio: a ação que troca redesenha só esse trecho.
 const WorkContext = createContext<{ host: string; work: Work } | null>(null);
@@ -91,6 +94,11 @@ function LiveQueued(props: Omit<ComponentProps<typeof QueuedBubble>, 'working' |
 function LiveNotice(props: Omit<ComponentProps<typeof ClaudeNotice>, 'fix'>) {
   const { fixes } = useContext(RowLiveContext);
   return <ClaudeNotice {...props} fix={fixes.get(props.event.id)} />;
+}
+
+function LiveComputer(props: Omit<ComponentProps<typeof ComputerRun>, 'live'>) {
+  const { computerRuns } = useContext(RowLiveContext);
+  return <ComputerRun {...props} live={computerRuns.has(props.use.tool_use_id ?? '')} />;
 }
 
 interface Props {
@@ -532,7 +540,11 @@ export function MessageList({
   }, [filteredEvents, eventsRevision, canQuote, working]);
   const problem = stateEvent?.problema;
   const headless = stateEvent?.headless ?? directChat(session?.provider, session?.headless);
-  const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, headless, fixes }), [letteredId, working, canQuote, problem, headless, fixes]);
+  // Sem estado lido ainda, a chamada sem resultado conta como rodando. O conjunto só troca quando uma delas começa ou acaba.
+  const turnOpen = !stateEvent?.state || working || stateEvent.state === 'awaiting_input';
+  const computerIds = useMemo(() => (turnOpen ? openComputerRuns(projection.rows, events).join('\0') : ''), [turnOpen, projection, events]);
+  const computerRuns = useMemo(() => new Set(computerIds ? computerIds.split('\0') : []), [computerIds]);
+  const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, headless, fixes, computerRuns }), [letteredId, working, canQuote, problem, headless, fixes, computerRuns]);
   const ferramentaEv = useMemo<ChatEvent | null>(
     () => (ferramenta ? { kind: 'tool_use', id: 'ferramenta-viva', tool_name: ferramenta.nome, tool_input: ferramenta.input } : null),
     [ferramenta],
@@ -554,6 +566,16 @@ export function MessageList({
   const tail = data.findLast((row) => row.type !== 'tasks' && !(row.type === 'event' && row.ev.id.startsWith('queued-')));
   const workHost = look === 'tree' && !hideTools && liveLine && tail?.type === 'fold' && !visiblePreview && !waitingPages.length
     && !pending.some((p) => p.solid && !p.queue) ? tail.id : null;
+  // O cartão do Computer Use no fim já diz o que acontece agora.
+  const [plainRuns, setPlainRuns] = useState<ReadonlySet<string>>(() => new Set());
+  const onPlainRun = useCallback((id: string, plain: boolean) => setPlainRuns((now) => {
+    if (now.has(id) === plain) return now;
+    const next = new Set(now);
+    if (plain) next.add(id); else next.delete(id);
+    return next;
+  }), []);
+  const computerLive = tail?.type === 'computer' && !!sessionName && !!serverId && computerRuns.has(tail.ev.tool_use_id ?? '')
+    && !plainRuns.has(tail.ev.tool_use_id ?? '') && !thinking && !ferramentaEv;
   const hosted = useMemo(() => (workHost ? { host: workHost, work } : null), [workHost, work]);
 
   // Na conversa do subagente, o primeiro pedido é de quem o abriu, não de quem lê.
@@ -580,6 +602,15 @@ export function MessageList({
         return <TaskList tasks={item.tasks} columns={taskColsCap} />;
       case 'page':
         return <HtmlPageCard page={item.page} sessionName={sessionName ?? ''} serverId={serverId} />;
+      case 'computer': {
+        const onExpand = preserveExpansion ? pauseForToolGroup : undefined;
+        const result = item.resultOf?.(item.ev) ?? null;
+        const common = <FoldGroup id={item.id} parts={[item.ev]} resultOf={() => result} onAbrir={abrirDetalhe} onExpand={onExpand} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />;
+        // Conversa arquivada não tem a sessão de onde ler as etapas.
+        return sessionName && serverId
+          ? <LiveComputer use={item.ev} result={result} sessionName={sessionName} serverId={serverId} onOpen={abrirDetalhe} onExpand={onExpand} onPlain={onPlainRun} fallback={common} />
+          : common;
+      }
       case 'event': {
         const ev = item.ev;
         if (ev.kind === 'user_msg') {
@@ -847,7 +878,7 @@ export function MessageList({
           {/* Mesma ordem do fim da conversa na PWA: o trabalho em voo, depois o que a pessoa mandou. */}
           {ferramentaEv && look !== 'tree' ? <ToolCard use={ferramentaEv} result={null} onPress={abrirDetalhe} look={look} onExpand={preserveExpansion ? pauseForToolGroup : undefined} escrevendo /> : null}
           {visiblePreview ? <PreviewBubble text={visiblePreview} md={previewMd} streaming={working} /> : null}
-          {!workHost && (look === 'tree' ? liveLine : thinking || (working && !ferramentaEv)) ? <PauseOffScreen><WorkingLine label={work.label} doing={doing}
+          {!workHost && !computerLive && (look === 'tree' ? liveLine : thinking || (working && !ferramentaEv)) ? <PauseOffScreen><WorkingLine label={work.label} doing={doing}
             since={desde} activity={activity} thinking={thinking}
             onPress={look === 'tree' && ferramentaEv ? () => abrirDetalhe(ferramentaEv) : undefined} /></PauseOffScreen> : null}
           {subagents || projection.held.length || agentesRodando.length ? <RunningAgents held={projection.held} running={agentesRodando}

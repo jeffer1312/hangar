@@ -1,4 +1,4 @@
-import { familiaTool, isMemorySaved, toolPhase, type FamiliaTool, type ChatEvent, type HtmlPageRef, type ItemConversa, type Task } from '@hangar/core';
+import { familiaTool, isComputerRun, isMemorySaved, toolPhase, type FamiliaTool, type ChatEvent, type HtmlPageRef, type ItemConversa, type Task } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Linha da lista do chat no layout do nativo: mensagem, ou um trecho de trabalho (raciocínios e
@@ -8,7 +8,9 @@ export type ConversationRow =
   | { type: 'fold'; id: string; parts: ChatEvent[] }
   | { type: 'tasks'; id: string; tasks: Task[] }
   /** Página publicada pelo html_render: fora de qualquer trecho, ela existe para ser vista. */
-  | { type: 'page'; id: string; ev: ChatEvent; page: HtmlPageRef };
+  | { type: 'page'; id: string; ev: ChatEvent; page: HtmlPageRef }
+  /** Chamada do Computer Use: fora de qualquer trecho, em toda pele, porque mostra as etapas ao vivo. */
+  | { type: 'computer'; id: string; ev: ChatEvent };
 
 // Na Árvore (`merge`), junta o que o agruparConversa separou (pensamento, chamada solta, grupo)
 // quando vem em sequência: entre duas mensagens o nativo mostra UM resumo, não um bloco por tipo.
@@ -30,6 +32,11 @@ export function foldConversation(
       continue;
     }
     if (item.type === 'tool') {
+      if (isComputerRun(item.ev)) {
+        open = null;
+        rows.push({ type: 'computer', id: `c-${item.id}`, ev: item.ev });
+        continue;
+      }
       const page = pageOf(item.ev);
       if (page) {
         open = null;

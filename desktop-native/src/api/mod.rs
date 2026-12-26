@@ -673,6 +673,14 @@ impl Api {
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
+    /// As etapas que o Computer Use gravou para a chamada `id`, em ordem; vazio quando não há arquivo.
+    pub async fn tool_progress(&self, name: &str, id: &str) -> Result<Vec<hangar_api::computer_use::ComputerStep>, Failure> {
+        let mut url = self.endpoint(Some(name), Some("tool-progress"));
+        url.path_segments_mut().expect("validated HTTP base").push(id);
+        let r = self.client.get(url).timeout(Duration::from_secs(10)).send_by(self).await.map_err(|_| Failure::transport(false))?;
+        self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
+    }
+
     /// A lista do `/` da conversa que ainda vai nascer: Claude, na pasta e conta escolhidas (sem elas, as da conta padrão).
     pub async fn new_chat_commands(&self, cwd: Option<&str>, config_dir: Option<&str>, headless: bool) -> Result<Vec<CommandInfo>, Failure> {
         let mut query = Vec::new();

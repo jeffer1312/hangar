@@ -79,7 +79,7 @@ pub(super) struct Panes {
 
 /// O que se pinta num lugar: a marca animada, o avatar trabalhando ou os segundos da linha "trabalhando".
 #[derive(Clone)]
-pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla) }
+pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla) }
 
 /// Um lugar vazio deixado por uma área guardada: posição, recorte dela e quando o lugar nasceu. A área que não repinta
 /// deixa os lugares do último desenho, que continuam certos; a que redesenha apaga os seus e grava os que aparecerem.
@@ -298,6 +298,11 @@ impl Hangar {
         div().size(px(size)).flex_shrink_0().child(self.place(area, key, Floating::Mark(color))).into_any_element()
     }
 
+    /// O anel que gira no passo de agora do Computer Use, pintado fora da view guardada como a marca.
+    pub(super) fn spin_ring_slot(&self, area: Area, key: impl Into<SharedString>, size: f32, color: Hsla) -> AnyElement {
+        div().size(px(size)).flex_shrink_0().child(self.place(area, key, Floating::SpinRing(color))).into_any_element()
+    }
+
     /// O avatar da sessão: trabalhando ou com subagente rodando, ele é pintado fora da view guardada (a animação não
     /// redesenha a área); nos outros estados é parado, dentro dela.
     pub(super) fn avatar_slot(&self, area: Area, key: impl Into<SharedString>, look: super::chrome::AvatarLook, size: f32) -> AnyElement {
@@ -473,6 +478,7 @@ impl Element for FloatingMark {
                 Floating::OrbLabel(activity, text, style) => super::working_orb::OrbLabel::new(place.key.clone(), activity, text, style).into_any_element(),
                 Floating::BrainPulse(icon_size) => super::chrome::BrainPulse::new(place.key.clone(), icon_size).into_any_element(),
                 Floating::SlideBar(color) => super::chrome::SlideBar::new(place.key.clone(), color).into_any_element(),
+                Floating::SpinRing(color) => super::chrome::SpinRing::new(place.key.clone(), width, color).into_any_element(),
             };
             let mut child = div().size_full().opacity(t).child(inner).into_any_element();
             window.with_content_mask(Some(ContentMask { bounds: place.clip }), |window| {

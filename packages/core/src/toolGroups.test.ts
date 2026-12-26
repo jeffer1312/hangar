@@ -30,6 +30,14 @@ describe('agruparConversa', () => {
     expect(r.map((i) => `${i.type}:${i.id}`)).toEqual(['pensamento:p-p1', 'tool:h']);
   });
 
+  it('o Computer Use fica fora do grupo e do pensamento e parte a sequência', () => {
+    const run = ev('tool_use', 'c', { tool_name: 'mcp__hangar-computer-control__objetivo', tool_use_id: 'toolu_c' });
+    const r = agruparConversa([tool('a'), run, tool('b')], { entraNoPensamento: semPensamento, groupMin: 1 });
+    expect(r.map((i) => `${i.type}:${i.id}`)).toEqual(['group:g-a', 'tool:c', 'group:g-b']);
+    const thought = agruparConversa([ev('thinking', 'p1'), run], { entraNoPensamento: () => true });
+    expect(thought.map((i) => `${i.type}:${i.id}`)).toEqual(['pensamento:p-p1', 'tool:c']);
+  });
+
   it('tool_result nunca vira item', () => {
     const r = agruparConversa([tool('a'), ev('tool_result', 'r', { tool_use_id: 'a' })], { entraNoPensamento: semPensamento });
     expect(r.map((i) => i.id)).toEqual(['a']);

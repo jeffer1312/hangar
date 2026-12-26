@@ -7,6 +7,7 @@ pub mod assistant;
 pub mod auto_continue;
 pub mod central;
 pub mod chat;
+pub mod computer_use;
 pub mod current_tool;
 pub mod ext_float;
 pub mod lettered;
@@ -18,4 +19,4 @@ pub mod status;
 pub mod workspace;
 
 /// Versão da API que o servidor fala; o app nativo compilado exige essa mesma. Suba ao mudar o que o app consome.
-pub const CLIENT_API: u32 = 75;
+pub const CLIENT_API: u32 = 76;
