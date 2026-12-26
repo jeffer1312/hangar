@@ -24,3 +24,14 @@ pub fn webhook_listen(listen: SocketAddr) -> Option<SocketAddr> {
     let port = crate::connect::WEBHOOK_PORT;
     (listen.port() != port).then(|| SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)))
 }
+
+#[cfg(test)]
+pub(crate) fn test_config(secret: &str, token: &str) -> Config {
+    Config {
+        listen: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+        internal_secret: secret.into(),
+        auth_token: token.into(),
+        log_path: None,
+        trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
+    }
+}

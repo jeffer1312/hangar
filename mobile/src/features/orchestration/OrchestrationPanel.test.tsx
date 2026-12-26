@@ -52,7 +52,6 @@ const reply = (data: unknown) => new Response(JSON.stringify(data));
 const renderContent = (panel = panelFixture(), history = false) => act(async () => root.render(createElement(OrchestrationContent, { panel, serverId: 'b', name: 'orq-fixture', history })));
 const renderPanel = () => act(async () => root.render(createElement(OrchestrationPanel)));
 const click = (label: string) => act(async () => { const button = [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === label || b.textContent === label || b.querySelector('span')?.textContent === label); expect(button, label).toBeTruthy(); button!.click(); });
-function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 beforeEach(() => {
   container = document.createElement('div'); root = createRoot(container);
   navigation.focused = true; navigation.push.mockClear(); navigation.back.mockClear(); nativeRender.texts = [];
@@ -226,7 +225,7 @@ it('painel vivo consulta servidor da rota, pausa fora do foco e conserva dado bo
   vi.useFakeTimers();
   let appState: ((state: string) => void) | undefined;
   vi.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => { appState = listener as (state: string) => void; return { remove() {} } as never; });
-  const initial = deferred<Response>();
+  const initial = Promise.withResolvers<Response>();
   let panelCalls = 0;
   const urls: string[] = [];
   fetcher.mockImplementation((url: string) => {
@@ -261,7 +260,7 @@ it('painel vivo consulta servidor da rota, pausa fora do foco e conserva dado bo
 });
 
 it('painel vivo descarta resposta após desfocar e bloqueia convite ou servidor removido', async () => {
-  const old = deferred<Response>();
+  const old = Promise.withResolvers<Response>();
   const requested: string[] = [];
   fetcher.mockImplementation((url: string) => { requested.push(url); return url.endsWith('/orq/panel') ? old.promise : Promise.resolve(reply([])); });
   await renderPanel();

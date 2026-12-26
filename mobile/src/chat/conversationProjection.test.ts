@@ -173,8 +173,8 @@ it('a frase de andamento do Claude fica aberta, fora do trecho recolhido', () =>
 it('Claude Desktop agrupa sequência de uma chamada e o Agent corta o grupo', () => {
   const events = [message('a'), tool('one'), message('b'), tool('t1'), tool('agent', 'Agent'), tool('t2'), tool('t3')];
   const rows = projectConversation(null, input(events, { merge: false, everyRun: true })).data;
-  expect(rows.map((row) => row.type === 'fold' ? [row.source, row.parts.map((p) => p.id)] : row.id)).toEqual([
-    'a', ['group', ['one']], 'b', ['group', ['t1']], ['tool', ['agent']], ['group', ['t2', 't3']],
+  expect(rows.map((row) => row.type === 'fold' ? row.parts.map((p) => p.id) : row.id)).toEqual([
+    'a', ['one'], 'b', ['t1'], ['agent'], ['t2', 't3'],
   ]);
   expect(projectConversation(null, input(events, { merge: false })).config)
     .not.toBe(projectConversation(null, input(events, { merge: false, everyRun: true })).config);
@@ -254,7 +254,7 @@ it.each([false, true])('promoção em lote conta o erro da segunda uma vez, resu
   ], { merge: false }));
 
   expect(after.data).toHaveLength(1);
-  expect(after.data[0]).toMatchObject({ type: 'fold', source: 'group', summary: {
+  expect(after.data[0]).toMatchObject({ type: 'fold', summary: {
     lines: [...events, third], counts: [0, 0, 0, 0, 3, 0], calls: 3, thoughts: 0, failures: 1,
   } });
   expect(after.data[0].summary?.live).toEqual(new Set(thirdResolved ? [events[0]] : [events[0], third]));
@@ -299,7 +299,6 @@ it.each([true, false])('lote frio de 400 ferramentas mantém trabalho linear, á
   const row = state.data[0];
   if (row.type !== 'fold') throw new Error('expected fold');
   const ids = Array.from({ length: 400 }, (_, i) => `t${i}`);
-  expect(row.source).toBe(merge ? undefined : 'group');
   expect(row.parts.map((ev) => ev.id)).toEqual(ids);
   expect(row.parts.every((ev, i) => ev === events[i])).toBe(true);
   expect(row.summary).toMatchObject({ calls: 400, thoughts: 0, failures: 0, counts: [0, 0, 0, 0, 400, 0] });
@@ -332,7 +331,6 @@ it.each([true, false])('lote appended preserva snapshots na promoção e no resu
   const row = grown.data[1];
   if (row.type !== 'fold') throw new Error('expected fold');
   expect(row.parts).toEqual(calls);
-  expect(row.source).toBe(merge ? undefined : 'group');
   expect(row.summary).toMatchObject({ lines: calls, calls: 400, thoughts: 0, failures: 0, counts: [0, 0, 0, 0, 400, 0] });
   expect([...row.summary!.live]).toEqual(calls);
   expect(grown.data[0]).toBe(before.data[0]);

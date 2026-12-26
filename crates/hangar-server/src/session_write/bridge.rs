@@ -230,7 +230,7 @@ async fn leave_warnings(st: &AppState, groups: &crate::groups::service::GroupSer
         Ok((_, warnings)) => warnings,
         Err(error) => {
             tracing::warn!(session = %name, error = %error, "saída do grupo falhou ao encerrar a sessão");
-            let code = crate::groups::bridge::group_failed(error).code;
+            let code = crate::groups::bridge::group_failed(error);
             vec![json!({"sessao": name, "erro": {"code": "erro_grupo_indisponivel", "params": {"detalhe": code},
                 "msg": "os grupos estão indisponíveis agora"}})]
         }

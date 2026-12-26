@@ -5,8 +5,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 // chamadas seguidas) dobrado numa linha só.
 export type ConversationRow =
   | { type: 'event'; id: string; ev: ChatEvent }
-  /** `source`: de que item do core o trecho veio; ausente quando a Árvore juntou vários. */
-  | { type: 'fold'; id: string; parts: ChatEvent[]; source?: 'tool' | 'group' | 'pensamento' }
+  | { type: 'fold'; id: string; parts: ChatEvent[] }
   | { type: 'tasks'; id: string; tasks: Task[] }
   /** Página publicada pelo html_render: fora de qualquer trecho, ela existe para ser vista. */
   | { type: 'page'; id: string; ev: ChatEvent; page: HtmlPageRef };
@@ -39,7 +38,7 @@ export function foldConversation(
       }
     }
     const parts = item.type === 'tool' ? [item.ev] : item.type === 'group' ? item.tools : item.eventos;
-    if (!merge) rows.push({ type: 'fold', id: `f-${item.id}`, parts, source: item.type });
+    if (!merge) rows.push({ type: 'fold', id: `f-${item.id}`, parts });
     else if (open) { for (const part of parts) open.parts.push(part); }
     else {
       open = { type: 'fold', id: `f-${item.id}`, parts: parts.slice() };

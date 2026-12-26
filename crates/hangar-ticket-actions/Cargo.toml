@@ -13,8 +13,6 @@ serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unboun
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "fs"] }
 axum.workspace = true
 form_urlencoded.workspace = true
-percent-encoding.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tower = { version = "=0.5.3", default-features = false, features = ["util"] }

@@ -1,5 +1,4 @@
-//! Provas CLI da orquestração (`skills/orquestrar/scripts/orq`, `vigia.sh` e `provider-info`),
-//! portadas das suítes `backend/tests/test_orq_{plano,patch,revisao,storage_cli,readonly,vigia,advance,condutor}.py`.
+//! Provas CLI da orquestração (`skills/orquestrar/scripts/orq`, `vigia.sh` e `provider-info`).
 
 #[cfg(unix)]
 mod advance;
@@ -270,7 +269,7 @@ fi
         pred()
     }
 
-    /// Jev HTTP falso em loopback, sem Python nem runtime assíncrono pesado.
+    /// Jev HTTP falso em loopback, sem runtime assíncrono pesado.
     pub struct JevState {
         pub status: u16,
         pub resp: Value,

@@ -6,31 +6,13 @@
 //! só a que o índice já marcou) e F9 (conversa que mudou de pasta só na pasta do caminho mais novo).
 // O multiplexador falso é um script de shell (`write_executable`).
 #![cfg(unix)]
-use hangar_server::{auth::TrustedHosts, config::Config, routes::{AppState, router}};
+use hangar_server::routes::router;
+use crate::common::search_home::{MTIMES, RESERVE, T0};
 use serde_json::{Value, json};
 use std::{net::SocketAddr, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 const OWNER: &str = "dono-de-teste";
 const SECRET: &str = "interno-de-teste";
-const T0: u64 = 1_793_000_000;
-// Os mtimes da captura, do mais velho ao mais novo (T0 + 100 * posição).
-const MTIMES: [&str; 14] = [
-    ".codex/sessions/2026/08/30/rollout-2026-08-30T20-47-12-01a05511-e980-71b3-93a9-befda5704b20.jsonl",
-    ".pi/agent/sessions/--home-jefferson-Projetos-hangar-.worktrees-contas-modelos--/2026-08-11T09-37-57-248Z_d337d6b8-0b3c-4bbe-8034-939d7c48f246.jsonl",
-    ".omp/agent/sessions/-tmp-omp-teste/2026-09-03T21-35-10-766Z_01a06932-79ae-77e9-b95a-286b6e2e9288.jsonl",
-    ".kimi-code/sessions/wd_hangar_5112ff7a84e0/session_ab697d05-66da-4b2a-8e80-3d769951e752/agents/main/wire.jsonl",
-    ".codex-b/sessions/2026/09/23/rollout-2026-09-23T17-41-59-01a0d000-f6ac-74e3-b19b-98d42af1a712.jsonl",
-    ".claude-b/projects/-tmp-cx-probe-work/f8f12de6-7941-4bd0-8f0c-02bc0b4b7f53.jsonl",
-    ".claude-a/projects/-home-jefferson/42a7c450-7f7e-4fd7-84ed-ee699d11098d.jsonl",
-    ".claude-b/projects/-home-jefferson-Projetos-hangar-mobile-deliveries-cad3e6fe-t32/db401d8f-fc08-463c-a3cc-4734fc5dc634.jsonl",
-    ".claude-b/projects/-home-jefferson-Projetos-hangar/db401d8f-fc08-463c-a3cc-4734fc5dc634.jsonl",
-    ".claude-b/projects/-home-jefferson-Projetos-hangar-computer-control-9c0b634f-t1/0cc60e6c-eafc-4915-9936-f0c7b81191d9.from-a.jsonl",
-    ".claude-b/projects/-home-jefferson-Projetos-hangar/a5a5a5a5-0000-4000-8000-000000000001.jsonl",
-    ".claude-a/projects/-home-jefferson-Projetos-hangar/75fea57d-2237-43fe-a669-bb1ed97c6eae.jsonl",
-    ".claude-a/projects/-home-jefferson-Projetos-hangar/75fea57d-2237-43fe-a669-bb1ed97c6eae/subagents/agent-a23f817306f1d1b6a.jsonl",
-    ".claude-a/projects/-home-jefferson-Projetos-hangar-computer-control-9c0b634f-t1/0cc60e6c-eafc-4915-9936-f0c7b81191d9.jsonl",
-];
-const RESERVE: &str = ".claude-a/projects/-home-jefferson/f2afaa93-d2aa-45db-9d68-b430c22deab2.jsonl";
 const NORMAL_CWD: &str = "/home/jefferson/Projetos/hangar-computer-control-9c0b634f-t1";
 const HANGAR: &str = "-home-jefferson-Projetos-hangar";
 const INTERNAL: &str = "a5a5a5a5-0000-4000-8000-000000000001";
@@ -44,14 +26,6 @@ fn fixtures() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests
 fn capture() -> Value {
     let raw = std::fs::read_to_string(fixtures().join("contract/archive/archive_index.json")).unwrap();
     serde_json::from_str::<Value>(&raw).unwrap()["data"].clone()
-}
-
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap().flatten() {
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() { copy_tree(&entry.path(), &target) } else { std::fs::copy(entry.path(), &target).unwrap(); }
-    }
 }
 
 fn set_mtime(path: &Path, at: SystemTime) {
@@ -82,11 +56,7 @@ impl Drop for Harness {
 /// O HOME da captura: fixtures copiadas, mtimes fixos, a reserva de agora há pouco e o nome fechado
 /// da cópia mais nova de `db401d8f`.
 fn prepare_home(home: &Path) {
-    copy_tree(&fixtures().join("home"), home);
-    let index = home.join(".kimi-code/session_index.jsonl");
-    // Escapado como texto JSON: o `\` do caminho do Windows quebrava a linha do índice do Kimi.
-    let escaped = serde_json::to_string(&*home.to_string_lossy()).unwrap();
-    std::fs::write(&index, std::fs::read_to_string(&index).unwrap().replace("{HOME}", escaped.trim_matches('"'))).unwrap();
+    crate::common::copy_search_home(home);
     for (i, rel) in MTIMES.iter().enumerate() {
         set_mtime(&home.join(rel), UNIX_EPOCH + Duration::from_secs(T0 + 100 * (i as u64 + 1)));
     }
@@ -110,8 +80,7 @@ impl Harness {
         edit(&home);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config { listen: address, internal_secret: SECRET.into(), auth_token: OWNER.into(),
-            log_path: None, trusted: TrustedHosts::parse("127.0.0.1") });
+        let mut state = crate::common::test_state(address, SECRET, OWNER);
         hangar_server::accounts::quotas::disable_open_network_read();
         let claude = home.join(".claude-a");
         let env = [("HOME", home.to_string_lossy().into_owned()), ("USERPROFILE", home.to_string_lossy().into_owned()),

@@ -1604,40 +1604,9 @@ mod tests {
         let main = root.join("group/repository");
         let linked = dir.path().join("old-worktree");
         std::fs::create_dir_all(&main).unwrap();
-        let empty = dir.path().join("empty-gitconfig");
-        std::fs::write(&empty, "").unwrap();
-        let run = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&main)
-                .args(args)
-                .env("GIT_CONFIG_GLOBAL", &empty)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("HOME", dir.path())
-                .env("GIT_AUTHOR_NAME", "Teste")
-                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-                .env("GIT_COMMITTER_NAME", "Teste")
-                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
-        run(&["init", "-b", "main"]);
-        run(&["config", "core.hooksPath", ""]);
-        run(&["config", "commit.gpgSign", "false"]);
-        run(&["commit", "--allow-empty", "-m", "Base"]);
-        run(&[
-            "worktree",
-            "add",
-            "-b",
-            "old-feature",
-            linked.to_str().unwrap(),
-            "main",
-        ]);
+        fixture_git(&main, &["init", "-b", "main"]);
+        fixture_git(&main, &["commit", "--allow-empty", "-m", "Base"]);
+        fixture_git(&main, &["worktree", "add", "-b", "old-feature", linked.to_str().unwrap(), "main"]);
         let rows = list_all(&[], &[], Some(&[text(&root)]), None, false, &[]);
         let repos = rows.as_array().unwrap();
         assert_eq!(
@@ -1676,14 +1645,7 @@ mod tests {
         std::fs::create_dir_all(&assets).unwrap();
         std::fs::create_dir_all(&nested).unwrap();
         for repo in [&parent, &nested] {
-            let out = std::process::Command::new("git")
-                .args(["init", "-b", "main"])
-                .arg(repo)
-                .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("HOME", dir.path())
-                .output().unwrap();
-            assert!(out.status.success());
+            fixture_git(repo, &["init", "-b", "main"]);
         }
         for i in 0..20_001 {
             std::fs::write(assets.join(format!("asset-{i}.js")), "").unwrap();

@@ -230,20 +230,12 @@ fn child_family(snapshot: &Directory, root: &Path, own: &Identity) -> std::io::R
     Ok(out)
 }
 
-pub(super) fn list(parent: &Path) -> Vec<Map<String, Value>> {
-    list_checked(parent).unwrap_or_default()
-}
-
 pub fn list_checked(parent: &Path) -> Result<Vec<Map<String, Value>>, &'static str> {
     let mut out = children(parent)?.into_iter().map(|(path, identity)| {
         read(&path, &identity, LIST_TAIL, 0).unwrap_or_else(|| unreadable(&identity.id, mtime(&path)))
     }).collect::<Vec<_>>();
     out.sort_by(|a, b| super::read::num(b, "mtime").total_cmp(&super::read::num(a, "mtime")));
     Ok(out)
-}
-
-pub(super) fn get(parent: &Path, id: &str, events: i64) -> Option<Map<String, Value>> {
-    get_checked(parent, id, events).ok().flatten()
 }
 
 pub fn get_checked(parent: &Path, id: &str, events: i64) -> Result<Option<Map<String, Value>>, &'static str> {
@@ -392,14 +384,14 @@ mod tests {
         write(root.path(), "grandchild", Some("mine"), &[]);
         let other_account = tempfile::tempdir().unwrap();
         write(other_account.path(), "outside", Some("parent"), &[]);
-        let rows = list(&parent);
+        let rows = list_checked(&parent).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["agentId"], "mine");
         assert_eq!(rows[0]["agentPath"], "/root/parent");
-        assert!(get(&parent, "other", 200).is_none());
-        assert!(get(&parent, "outside", 200).is_none());
-        assert!(get(&parent, "../mine", 200).is_none());
-        assert!(get(&parent, "C:mine", 200).is_none());
+        assert!(get_checked(&parent, "other", 200).unwrap().is_none());
+        assert!(get_checked(&parent, "outside", 200).unwrap().is_none());
+        assert!(get_checked(&parent, "../mine", 200).unwrap().is_none());
+        assert!(get_checked(&parent, "C:mine", 200).unwrap().is_none());
     }
 
     #[test]
@@ -590,7 +582,7 @@ mod tests {
             json!({"timestamp":"2026-10-28T09:00:03Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"own","arguments":"{\"cmd\":\"pwd\"}"}}),
             event("2026-10-28T09:00:04Z", "task_complete"),
         ]);
-        let detail = get(&parent, "mine", 200).unwrap();
+        let detail = get_checked(&parent, "mine", 200).unwrap().unwrap();
         assert_eq!(detail["state"], "finished");
         assert_eq!(detail["toolCalls"], 1);
         assert_eq!(detail["recent"][0]["target"], "pwd");
@@ -598,7 +590,7 @@ mod tests {
         assert!(detail["events"].as_array().unwrap().iter().all(|e| e["tool_name"] != "inherited"));
         let mut file = std::fs::OpenOptions::new().append(true).open(child).unwrap();
         writeln!(file, "{}", event("2026-10-28T09:01:00Z", "task_started")).unwrap();
-        let resumed = get(&parent, "mine", 200).unwrap();
+        let resumed = get_checked(&parent, "mine", 200).unwrap().unwrap();
         assert_eq!(resumed["state"], "running");
         assert!(resumed["endedAt"].is_null());
         assert_eq!(resumed["toolCalls"], 1);
@@ -629,7 +621,7 @@ mod tests {
         write(root.path(), "mine", Some("parent"), &[
             json!({"timestamp":"2026-10-28T09:00:01Z","type":"response_item","payload":{"type":"agent_message","content":[{"type":"input_text","text":"Message Type: NEW_TASK\nPayload:\n"},{"type":"encrypted_content","encrypted_content":"secret"}]}}),
         ]);
-        let detail = get(&parent, "mine", 200).unwrap();
+        let detail = get_checked(&parent, "mine", 200).unwrap().unwrap();
         assert!(detail["state"].is_null());
         assert!(detail["prompt"].is_null());
         assert!(!serde_json::to_string(&detail).unwrap().contains("secret"));
@@ -647,12 +639,12 @@ mod tests {
             event("2026-10-28T09:00:00Z", "task_complete"),
         ]);
         std::fs::write(&path, records.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        assert!(get(&parent, "mine", 200).unwrap()["state"].is_null());
+        assert!(get_checked(&parent, "mine", 200).unwrap().unwrap()["state"].is_null());
         let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
         writeln!(file, "{}", json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"mine"}})).unwrap();
         writeln!(file, "{}", json!({"type":"event_msg","payload":{"type":"task_started"}})).unwrap();
         writeln!(file, "{}", json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"own","arguments":"{\"cmd\":\"pwd\"}"}})).unwrap();
-        let own = get(&parent, "mine", 200).unwrap();
+        let own = get_checked(&parent, "mine", 200).unwrap().unwrap();
         assert_eq!(own["state"], "running");
         assert_eq!(own["toolCalls"], 1);
         assert_eq!(own["events"].as_array().unwrap().len(), 1);
@@ -677,6 +669,6 @@ mod tests {
         let child = write(foreign.path(), "mine", Some("parent"), &[]);
         std::os::unix::fs::symlink(&child, parent.parent().unwrap().join(child.file_name().unwrap())).unwrap();
         assert!(list_checked(&parent).unwrap().is_empty());
-        assert!(get(&parent, "mine", 200).is_none());
+        assert!(get_checked(&parent, "mine", 200).unwrap().is_none());
     }
 }

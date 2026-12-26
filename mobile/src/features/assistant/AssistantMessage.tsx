@@ -707,7 +707,6 @@ const styles = StyleSheet.create((theme) => ({
   draft: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary, backgroundColor: withAlpha(theme.tokens.text.primary, 0.06),
     borderRadius: theme.base.radius.sm, padding: theme.base.space[2] },
   draftInput: { borderWidth: 1, minHeight: 88, textAlignVertical: 'top' },
-  meta: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
   menu: { borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[1] },
   menuItem: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[1.5] },
   menuTitle: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },

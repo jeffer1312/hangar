@@ -736,51 +736,39 @@ mod tests {
         );
     }
 
+    fn transcript(home: &Path, name: &str, lines: &[Value]) -> std::path::PathBuf {
+        let path = home.join(name);
+        fs::write(&path, lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+        path
+    }
+
     #[test]
     fn check_stop_works_across_claude_codex_and_antigravity_and_never_loops() {
         let home = tempfile::tempdir().unwrap();
         coord_beta::write(home.path(), true).unwrap();
 
         // 1. Claude JSONL
-        let claude = home.path().join("claude.jsonl");
-        fs::write(
-            &claude,
-            format!(
-                "{}\n{}\n",
-                json!({"type":"user","message":{"content":"[de: f1] [filha] Corrigi src/a.rs e cargo test passou"}}),
-                json!({"type":"assistant","message":{"content":[{"type":"text","text":"Pronto, tudo corrigido!"}]}}),
-            ),
-        )
-        .unwrap();
+        let claude = transcript(home.path(), "claude.jsonl", &[
+            json!({"type":"user","message":{"content":"[de: f1] [filha] Corrigi src/a.rs e cargo test passou"}}),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Pronto, tudo corrigido!"}]}}),
+        ]);
         assert!(check_stop(home.path(), HarnessTranscript::Claude, "s-claude", Some(&claude), false).is_some());
         // Segunda tentativa no mesmo turno nunca entra em loop mesmo se stop_hook_active vier false.
         assert!(check_stop(home.path(), HarnessTranscript::Claude, "s-claude", Some(&claude), false).is_none());
 
         // 2. Codex rollout JSONL
-        let codex = home.path().join("codex.jsonl");
-        fs::write(
-            &codex,
-            format!(
-                "{}\n{}\n",
-                json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"[de: f2] [filha] Atualizei packages/core/src/api.ts e vitest passou"}]}}),
-                json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Feito pela filha!"}]}}),
-            ),
-        )
-        .unwrap();
+        let codex = transcript(home.path(), "codex.jsonl", &[
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"[de: f2] [filha] Atualizei packages/core/src/api.ts e vitest passou"}]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Feito pela filha!"}]}}),
+        ]);
         assert!(check_stop(home.path(), HarnessTranscript::Codex, "s-codex", Some(&codex), false).is_some());
         assert!(check_stop(home.path(), HarnessTranscript::Codex, "s-codex", Some(&codex), true).is_none());
 
         // 3. Antigravity transcript.jsonl
-        let agy = home.path().join("agy.jsonl");
-        fs::write(
-            &agy,
-            format!(
-                "{}\n{}\n",
-                json!({"type":"USER_INPUT","content":"<USER_REQUEST>\n[de: f3] [filha] Rota /api/foo implementada em crates/a.rs\n</USER_REQUEST>"}),
-                json!({"type":"PLANNER_RESPONSE","content":"A rota foi implementada!"}),
-            ),
-        )
-        .unwrap();
+        let agy = transcript(home.path(), "agy.jsonl", &[
+            json!({"type":"USER_INPUT","content":"<USER_REQUEST>\n[de: f3] [filha] Rota /api/foo implementada em crates/a.rs\n</USER_REQUEST>"}),
+            json!({"type":"PLANNER_RESPONSE","content":"A rota foi implementada!"}),
+        ]);
         assert!(check_stop(home.path(), HarnessTranscript::Antigravity, "s-agy", Some(&agy), false).is_some());
         assert!(check_stop(home.path(), HarnessTranscript::Antigravity, "s-agy", Some(&agy), false).is_none());
 
@@ -795,71 +783,41 @@ mod tests {
         coord_beta::write(home.path(), true).unwrap();
 
         // 1. Antigravity real com <ADDITIONAL_METADATA> após </USER_REQUEST> dispara o gate.
-        let agy_meta = home.path().join("agy-meta.jsonl");
-        fs::write(
-            &agy_meta,
-            format!(
-                "{}\n{}\n",
-                json!({"type":"USER_INPUT","content":"<USER_REQUEST>\n[de: f1] [filha] Editei src/a.rs e passou\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ok</ADDITIONAL_METADATA>"}),
-                json!({"type":"PLANNER_RESPONSE","content":"Tudo pronto!"}),
-            ),
-        )
-        .unwrap();
+        let agy_meta = transcript(home.path(), "agy-meta.jsonl", &[
+            json!({"type":"USER_INPUT","content":"<USER_REQUEST>\n[de: f1] [filha] Editei src/a.rs e passou\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ok</ADDITIONAL_METADATA>"}),
+            json!({"type":"PLANNER_RESPONSE","content":"Tudo pronto!"}),
+        ]);
         assert!(check_stop(home.path(), HarnessTranscript::Antigravity, "s-agy-meta", Some(&agy_meta), false).is_some());
 
         // 2. Antigravity com call_mcp_tool(send) libera sem falso bloqueio.
-        let agy_mcp = home.path().join("agy-mcp.jsonl");
-        fs::write(
-            &agy_mcp,
-            format!(
-                "{}\n{}\n",
-                json!({"type":"USER_INPUT","content":"<USER_REQUEST>\n[de: f1] [filha] Editei src/a.rs\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ok</ADDITIONAL_METADATA>"}),
-                json!({"type":"PLANNER_RESPONSE","tool_calls":[{"name":"call_mcp_tool","args":{"ToolName":"send","Arguments":{"session":"f1","message":"ajusta"}}}],"content":"Pedi ajuste."}),
-            ),
-        )
-        .unwrap();
+        let agy_mcp = transcript(home.path(), "agy-mcp.jsonl", &[
+            json!({"type":"USER_INPUT","content":"<USER_REQUEST>\n[de: f1] [filha] Editei src/a.rs\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ok</ADDITIONAL_METADATA>"}),
+            json!({"type":"PLANNER_RESPONSE","tool_calls":[{"name":"call_mcp_tool","args":{"ToolName":"send","Arguments":{"session":"f1","message":"ajusta"}}}],"content":"Pedi ajuste."}),
+        ]);
         assert!(check_stop(home.path(), HarnessTranscript::Antigravity, "s-agy-mcp", Some(&agy_mcp), false).is_none());
 
         // 3. Codex com <environment_context> após [filha] não burla o gate; shell com array libera.
-        let codex_wrap = home.path().join("codex-wrap.jsonl");
-        fs::write(
-            &codex_wrap,
-            format!(
-                "{}\n{}\n{}\n",
-                json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"[de: f1] [filha] Editei src/a.rs"}]}}),
-                json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>cwd=/tmp</environment_context>"}]}}),
-                json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Feito!"}]}}),
-            ),
-        )
-        .unwrap();
+        let codex_wrap = transcript(home.path(), "codex-wrap.jsonl", &[
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"[de: f1] [filha] Editei src/a.rs"}]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>cwd=/tmp</environment_context>"}]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Feito!"}]}}),
+        ]);
         assert!(check_stop(home.path(), HarnessTranscript::Codex, "s-codex-wrap", Some(&codex_wrap), false).is_some());
 
-        let codex_arr = home.path().join("codex-arr.jsonl");
-        fs::write(
-            &codex_arr,
-            format!(
-                "{}\n{}\n{}\n",
-                json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"[de: f1] [filha] Editei src/a.rs"}]}}),
-                json!({"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"git diff\"]}"}}),
-                json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Conferido!"}]}}),
-            ),
-        )
-        .unwrap();
+        let codex_arr = transcript(home.path(), "codex-arr.jsonl", &[
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"[de: f1] [filha] Editei src/a.rs"}]}}),
+            json!({"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"git diff\"]}"}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Conferido!"}]}}),
+        ]);
         assert!(check_stop(home.path(), HarnessTranscript::Codex, "s-codex-arr", Some(&codex_arr), false).is_none());
 
         // 4. Claude com tool_result + text (<system-reminder>) não burla o gate.
-        let claude_tr = home.path().join("claude-tr.jsonl");
-        fs::write(
-            &claude_tr,
-            format!(
-                "{}\n{}\n{}\n{}\n",
-                json!({"type":"user","message":{"content":"[de: f1] [filha] Corrigi src/a.rs"}}),
-                json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__hangar__session_read","input":{}}]}}),
-                json!({"type":"user","message":{"content":[{"type":"tool_result","content":"ok"},{"type":"text","text":"<system-reminder>lembrete</system-reminder>"}]}}),
-                json!({"type":"assistant","message":{"content":[{"type":"text","text":"Tudo pronto!"}]}}),
-            ),
-        )
-        .unwrap();
+        let claude_tr = transcript(home.path(), "claude-tr.jsonl", &[
+            json!({"type":"user","message":{"content":"[de: f1] [filha] Corrigi src/a.rs"}}),
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__hangar__session_read","input":{}}]}}),
+            json!({"type":"user","message":{"content":[{"type":"tool_result","content":"ok"},{"type":"text","text":"<system-reminder>lembrete</system-reminder>"}]}}),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Tudo pronto!"}]}}),
+        ]);
         assert!(check_stop(home.path(), HarnessTranscript::Claude, "s-claude-tr", Some(&claude_tr), false).is_some());
 
         // 5. Avisos de controle de link_return não sofrem falso bloqueio.
@@ -891,18 +849,12 @@ mod tests {
         );
 
         // 7. Claude isMeta / isSidechain após [filha] não burlam o gate.
-        let claude_meta = home.path().join("claude-meta.jsonl");
-        fs::write(
-            &claude_meta,
-            format!(
-                "{}\n{}\n{}\n{}\n",
-                json!({"type":"user","message":{"content":"[de: f1] [filha] Corrigi src/a.rs"}}),
-                json!({"type":"user","isMeta":true,"message":{"content":"<local-command-caveat>x</local-command-caveat>"}}),
-                json!({"type":"user","isSidechain":true,"message":{"content":"subagente"}}),
-                json!({"type":"assistant","message":{"content":[{"type":"text","text":"Tudo pronto!"}]}}),
-            ),
-        )
-        .unwrap();
+        let claude_meta = transcript(home.path(), "claude-meta.jsonl", &[
+            json!({"type":"user","message":{"content":"[de: f1] [filha] Corrigi src/a.rs"}}),
+            json!({"type":"user","isMeta":true,"message":{"content":"<local-command-caveat>x</local-command-caveat>"}}),
+            json!({"type":"user","isSidechain":true,"message":{"content":"subagente"}}),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Tudo pronto!"}]}}),
+        ]);
         assert!(check_stop(home.path(), HarnessTranscript::Claude, "s-claude-meta", Some(&claude_meta), false).is_some());
 
         // 8. Recado direto [filha-recado] com afirmação técnica também exige verificação real.

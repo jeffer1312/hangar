@@ -1,10 +1,8 @@
 use super::fake::{OWNER, append_raw, client};
 use axum::http::StatusCode;
 use hangar_server::{
-    auth::TrustedHosts,
-    config::Config,
     locate::{BoxFuture, InfoFailed, Locate},
-    routes::{AppState, router},
+    routes::router,
     transcript::InternalInfo,
 };
 use serde_json::{Value, json};
@@ -48,14 +46,7 @@ impl Scene {
             .lock()
             .unwrap()
             .insert("s".into(), info(&path, "life-a", "claude"));
-        let cfg = Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            auth_token: OWNER.into(),
-            internal_secret: "isolated".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        };
-        let mut state = AppState::new(cfg);
+        let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "isolated", OWNER);
         state.side.locate = sessions.clone();
         // Só o Router: sem supervisor, runtime, varredura de órfãos ou backend Python.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

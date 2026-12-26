@@ -540,7 +540,7 @@ async fn take_client_waits_for_inflight_put_and_adopts_it() {
         tokio::pin!(take);
         // Ainda preso no spawn: só conclui quando o PUT terminar.
         tokio::select! {
-            res = &mut take => panic!("take_client não deveria concluir antes do PUT: {:?}", res.map(|r| r.id)),
+            res = &mut take => panic!("take_client não deveria concluir antes do PUT: {:?}", res.map(|r| r.key)),
             () = tokio::task::yield_now() => {}
         }
         drop(held);
@@ -549,7 +549,7 @@ async fn take_client_waits_for_inflight_put_and_adopts_it() {
     let (ticket, taken) = tokio::join!(put, adopt);
     let ticket = ticket.expect("PUT concluiu");
     let reserve = taken.expect("take_client adotou a reserva recém-aquecida");
-    assert_eq!(reserve.id, ticket.id);
+    assert_eq!(reserve.key, ticket.id);
     assert_eq!(reserve.name, ticket.name);
     assert_eq!(reserve.cano.pid, FAKE_PID);
     assert!(w.store.is_empty(), "reserva adotada saiu do Store");
@@ -562,7 +562,7 @@ async fn take_client_returns_immediately_when_ready_absent_or_released() {
     assert!(w.store.take_client("inexistente").await.is_none(), "sem PUT em voo volta None na hora");
     let ticket = w.reserve("opus", "tela").await;
     let ready = w.store.take_client("tela").await.expect("reserva já pronta volta na hora");
-    assert_eq!(ready.id, ticket.id);
+    assert_eq!(ready.key, ticket.id);
     assert!(w.store.take_client("tela").await.is_none());
 
     // Se o PUT em voo for solto pelo DELETE, `take_client` acorda e volta None.

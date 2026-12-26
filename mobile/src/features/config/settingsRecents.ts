@@ -40,8 +40,3 @@ export const useSettingsRecents = create<{
     set({ recents: next });
   },
 }));
-
-export function _resetRecentsForTests() {
-  prefs.remove(KEY);
-  useSettingsRecents.setState({ recents: [] });
-}

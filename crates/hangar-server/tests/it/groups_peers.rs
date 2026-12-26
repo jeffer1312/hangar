@@ -9,12 +9,7 @@ use axum::routing::{any, get};
 use hangar_server::groups::peers::{ConnectRoute, PeerBook, PeerCfg, PeerClient, PeerError, Route};
 use serde_json::json;
 
-async fn serve(app: Router) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    addr
-}
+use crate::fake::serve;
 
 fn js(status: StatusCode, body: serde_json::Value) -> Response {
     Response::builder().status(status).header("content-type", "application/json").body(axum::body::Body::from(body.to_string())).unwrap()

@@ -46,5 +46,3 @@ export const useRowOptions = create<RowOptionsState>((set, get) => ({
     set({ options: allOptions(true) });
   },
 }));
-
-export const useRowOption = (option: RowOption): boolean => useRowOptions((s) => s.options[option]);

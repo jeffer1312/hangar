@@ -31,7 +31,6 @@ interface LiveVoiceStore {
   settingsByServer: Record<string, SettingsEntry>;
   foreground: boolean;
   route: LiveVoiceRoute;
-  chatControls: { serverId: string; name: string } | null;
   openFor(serverId: string, name: string): void;
   selectServer(serverId: string): void;
   dismiss(): void;
@@ -47,7 +46,7 @@ interface LiveVoiceStore {
   refreshMemory(): Promise<void>;
   forgetMemory(id: string): Promise<void>;
   registerNavigation(navigate: Navigation): () => void;
-  registerChat(context: { serverId: string; name: string; terminal: boolean; controls?: boolean }): () => void;
+  registerChat(context: { serverId: string; name: string; terminal: boolean }): () => void;
   setRoute(route: LiveVoiceRoute): void;
   setForeground(active: boolean): void;
   reconcileServers(): void;
@@ -318,7 +317,7 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
   });
 
   return {
-    open: false, server: null, view: emptyView(), settingsByServer: {}, foreground: true, route: null, chatControls: null,
+    open: false, server: null, view: emptyView(), settingsByServer: {}, foreground: true, route: null,
     openFor(serverId, _name) {
       if (inCall(get().view) || get().view.error && currentServer()) { set({ open: true }); return; }
       const saved = availableServer(selectedServerId ?? serverId);
@@ -499,8 +498,7 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
     registerChat(context) {
       const registration = { ...context };
       chat = registration;
-      set({ chatControls: context.controls ? { serverId: context.serverId, name: context.name } : null });
-      return () => { if (chat === registration) { chat = null; set({ chatControls: null }); } };
+      return () => { if (chat === registration) chat = null; };
     },
     setRoute(route) { set({ route }); publishScreen(); },
     setForeground(foreground) {

@@ -18,9 +18,6 @@ impl Tone {
 #[derive(Clone, Debug, PartialEq)]
 struct ToolRow { key: String, call: usize, result: Option<usize>, orphan: bool, name: String, summary: String, status: String, tone: Tone }
 
-#[derive(Clone, Debug, PartialEq)]
-enum Part { Thought(String, String), Tool(ToolRow) }
-
 /// Uma linha preparada quando a conversa muda; o desenho só lê.
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
@@ -28,12 +25,11 @@ enum Row {
     Message { id: String, markdown: String, user: bool, label: Option<(String, bool)>, at: Option<String> },
     Tool(ToolRow),
     Group { id: String, label: String, summary: String, status: String, tone: Tone, tools: Vec<ToolRow> },
-    Thinking { id: String, summary: String, count: Option<String>, parts: Vec<Part> },
 }
 
 impl Row {
     fn id(&self) -> &str {
-        match self { Row::Message { id, .. } | Row::Group { id, .. } | Row::Thinking { id, .. } => id, Row::Tool(tool) => &tool.key }
+        match self { Row::Message { id, .. } | Row::Group { id, .. } => id, Row::Tool(tool) => &tool.key }
     }
 }
 
@@ -75,7 +71,6 @@ fn prepare(events: &[ChatEvent], finished: bool, started: Option<f64>) -> Vec<Ro
     let a = appearance::get();
     let view = conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, false, true);
     let items = conversation::build(events, view, &HashSet::new());
-    let paired = conversation::pair_results(events).0;
     let last = events.iter().rposition(|e| e.kind == "assistant_msg" || e.kind == "user_msg");
     let tool = |t: &Tool| tool_row(events, t.call, t.result, finished, last);
     items.iter().filter_map(|item| Some(match item {
@@ -112,38 +107,19 @@ fn prepare(events: &[ChatEvent], finished: bool, started: Option<f64>) -> Vec<Ro
                 else if counted.iter().any(|r| r.tone == Tone::Accent) { (tr("tool_running"), Tone::Accent) } else { (String::new(), Tone::Muted) };
             Row::Group { id: id.clone(), label, summary, status, tone, tools: rows }
         }
-        Item::Thinking { id, parts } => {
-            let thoughts: Vec<&ChatEvent> = parts.iter().map(|&i| &events[i]).filter(|e| e.kind == "thinking").collect();
-            let summary = conversation::thought_summary(thoughts.first().and_then(|e| e.text.as_deref()).unwrap_or(""));
-            let calls: Vec<&ChatEvent> = parts.iter().map(|&i| &events[i]).filter(|e| e.kind != "thinking" && e.tool_name.as_deref() != Some("ToolSearch")).collect();
-            let searches = calls.iter().all(|e| conversation::is_search(e.tool_name.as_deref()));
-            let count = match (calls.len(), searches) {
-                (0, _) => None,
-                (1, true) => Some(tr("thinking_search")),
-                (n, true) => Some(tr("thinking_searches").replace("{n}", &n.to_string())),
-                (1, false) => Some(tr("thinking_call")),
-                (n, false) => Some(tr("thinking_calls").replace("{n}", &n.to_string())),
-            };
-            let parts = parts.iter().filter(|&&i| events[i].tool_name.as_deref() != Some("ToolSearch")).map(|&i| {
-                let event = &events[i];
-                if event.kind == "thinking" { Part::Thought(format!("{}:thought", event.id), safe_markdown(event.text.as_deref().unwrap_or(""))) }
-                else { Part::Tool(tool_row(events, i, paired.get(&i).copied(), finished, last)) }
-            }).collect();
-            Row::Thinking { id: id.clone(), summary, count, parts }
-        }
-        Item::Tasks { .. } => return None,
+        // Com a cápsula sempre ligada o pensamento entra no grupo: o bloco avulso não acontece aqui.
+        Item::Thinking { .. } | Item::Tasks { .. } => return None,
     })).collect()
 }
 
 /// A linha dona da chave: id igual, senão o id mais longo seguido de `:` — o backend dá `U`, `U:1`, `U:2`… às partes da
-/// mesma mensagem, e `U:1:input` é da linha `U:1`, não da `U`. A chamada (e o pensamento) dentro de um grupo ou bloco de
-/// pensamento tem a chave dela, não a do bloco: a linha dona é a do bloco.
+/// mesma mensagem, e `U:1:input` é da linha `U:1`, não da `U`. A chamada (e o pensamento) dentro de um grupo tem a chave
+/// dela, não a do grupo: a linha dona é a do grupo.
 fn owner(rows: &[Row], key: &str) -> Option<usize> {
     let owns = |id: &str| key.strip_prefix(id).is_some_and(|rest| rest.is_empty() || rest.starts_with(':'));
     rows.iter().enumerate().filter_map(|(i, r)| {
         let inner: Vec<&str> = match r {
             Row::Group { tools, .. } => tools.iter().map(|t| t.key.as_str()).collect(),
-            Row::Thinking { parts, .. } => parts.iter().map(|p| match p { Part::Thought(key, _) => key.as_str(), Part::Tool(t) => t.key.as_str() }).collect(),
             _ => Vec::new(),
         };
         std::iter::once(r.id()).chain(inner).filter(|id| owns(id)).map(str::len).max().map(|len| (i, len))
@@ -588,23 +564,6 @@ impl SubConversation {
                     div().flex().flex_col().child(header).when(open, |el| el.child(div().flex().flex_col().pl_5().children(children))).into_any_element()
                 }
             } } },
-            Row::Thinking { id, summary, count, parts } => {
-                let open = self.expanded.contains(&id);
-                let header = self.header(&id, cx).accessibility_label(format!("{}: {summary}", tr("thinking")))
-                    .child(super::chrome::small_icon(IconName::Brain, 14., theme::muted()))
-                    .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(tr("thinking")))
-                    .child(div().flex_1().min_w_0().truncate().italic().text_color(theme::muted()).child(summary))
-                    .when_some(count, |el, count| el.child(div().flex_shrink_0().text_color(theme::muted()).child(count)));
-                let body: Vec<AnyElement> = if open { parts.iter().map(|part| match part {
-                    Part::Thought(key, source) => {
-                        let view = self.text(key.clone(), source.clone(), cx);
-                        chat_text(&view, cx).text_color(theme::muted()).into_any_element()
-                    }
-                    Part::Tool(tool) => self.render_tool(tool, cx),
-                }).collect() } else { Vec::new() };
-                div().flex().flex_col().child(header)
-                    .when(open, |el| el.child(div().flex().flex_col().gap_2().pl_6().pt_1().pb_2().children(body))).into_any_element()
-            }
         };
         div().id(row_id).w_full().px_4().when(message, |el| el.py(px(8.))).when(!message, |el| el.py(px(2.)))
             .child(inner).into_any_element()
@@ -613,7 +572,7 @@ impl SubConversation {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatEvent, Part, Row, Tone, ToolRow, owner, prepare, prepended_anchor};
+    use super::{ChatEvent, Row, Tone, ToolRow, owner, prepare, prepended_anchor};
 
     #[test]
     fn older_events_in_front_anchor_the_previous_first_event_and_a_sliding_window_does_not() {
@@ -632,15 +591,14 @@ mod tests {
     }
 
     #[test]
-    fn a_call_inside_a_group_or_a_thought_belongs_to_the_block_row() {
+    fn a_call_inside_a_group_belongs_to_the_block_row() {
         let tool = |key: &str| ToolRow { key: key.into(), call: 0, result: None, orphan: false, name: String::new(), summary: String::new(),
             status: String::new(), tone: Tone::Muted };
         let rows = vec![
             Row::Message { id: "m".into(), markdown: String::new(), user: false, label: None, at: None },
             Row::Group { id: "g-u1".into(), label: String::new(), summary: String::new(), status: String::new(), tone: Tone::Muted, tools: vec![tool("u1")] },
-            Row::Thinking { id: "t-th".into(), summary: String::new(), count: None, parts: vec![Part::Thought("th:thought".into(), String::new()), Part::Tool(tool("u2"))] },
         ];
-        assert_eq!((owner(&rows, "u1:result"), owner(&rows, "u2:input"), owner(&rows, "th:thought")), (Some(1), Some(2), Some(2)));
+        assert_eq!(owner(&rows, "u1:result"), Some(1));
     }
 
     fn event(kind: &str, id: &str, tool: Option<&str>, key: Option<&str>) -> ChatEvent {

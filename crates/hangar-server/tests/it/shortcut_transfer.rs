@@ -38,29 +38,33 @@ const AT: &str = "@";
 
 // ── cenário: servidor de verdade num HOME temporário, Python inalcançável ─────────────────────────
 
-struct Scene {
+pub(super) struct Scene {
     _root: tempfile::TempDir,
-    home: PathBuf,
-    state: Arc<AppState>,
+    pub(super) home: PathBuf,
+    pub(super) state: Arc<AppState>,
     app: axum::Router,
 }
 
 impl Scene {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with_env(&[])
     }
 
     fn with_env(extra: &[(&str, String)]) -> Self {
+        Self::with_shell(Some("/bin/sh"), extra)
+    }
+
+    pub(super) fn with_shell(shell: Option<&str>, extra: &[(&str, String)]) -> Self {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         let mut env: BTreeMap<String, String> = [
             ("HOME", home.to_string_lossy().into_owned()),
             ("USERPROFILE", home.to_string_lossy().into_owned()),
-            ("SHELL", "/bin/sh".to_owned()),
             ("PATH", "/usr/bin:/bin".to_owned()),
         ]
         .into_iter()
+        .chain(shell.map(|shell| ("SHELL", shell.to_owned())))
         .map(|(k, v)| (k.to_owned(), v))
         .collect();
         for (key, value) in extra {
@@ -84,12 +88,12 @@ impl Scene {
         map_strings(&value, &|text: &str| text.replace("«HOME»", &home))
     }
 
-    fn config_path(&self) -> PathBuf {
+    pub(super) fn config_path(&self) -> PathBuf {
         self.home.join(".claude/runtime-config.json")
     }
 
     /// `runtime-config.json` com `shortcuts` serializado como o Python (`json.dumps(items)`).
-    fn save(&self, items: Value) {
+    pub(super) fn save(&self, items: Value) {
         let text = hangar_core::pycompat::pyjson::dumps(&items, false);
         self.write_config(&json!({"shortcuts": text}));
     }
@@ -103,11 +107,11 @@ impl Scene {
         serde_json::from_slice(&std::fs::read(self.config_path()).unwrap()).unwrap()
     }
 
-    fn saved(&self) -> String {
+    pub(super) fn saved(&self) -> String {
         self.config()["shortcuts"].as_str().unwrap().to_owned()
     }
 
-    fn script(&self, relative: &str, content: &str, mode: u32) -> PathBuf {
+    pub(super) fn script(&self, relative: &str, content: impl AsRef<[u8]>, mode: u32) -> PathBuf {
         let target = self.home.join(relative);
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(&target, content).unwrap();
@@ -115,7 +119,7 @@ impl Scene {
         target
     }
 
-    fn host(&self) -> ServerHost {
+    pub(super) fn host(&self) -> ServerHost {
         ServerHost(self.state.clone())
     }
 
@@ -144,15 +148,15 @@ impl Scene {
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
-    async fn export(&self, query: &str) -> (u16, Value) {
+    pub(super) async fn export(&self, query: &str) -> (u16, Value) {
         self.send("GET", &format!("/api/shortcuts/export{query}"), None, true, false).await
     }
 
-    async fn import(&self, body: Value) -> (u16, Value) {
+    pub(super) async fn import(&self, body: Value) -> (u16, Value) {
         self.send("POST", "/api/shortcuts/import", Some(Body::from(body.to_string())), true, false).await
     }
 
-    async fn verify(&self, body: Value) -> (u16, Value) {
+    pub(super) async fn verify(&self, body: Value) -> (u16, Value) {
         self.send("POST", "/api/shortcuts/verify", Some(Body::from(body.to_string())), true, false).await
     }
 }
@@ -206,7 +210,7 @@ impl Host for Injected {
 }
 
 /// O servidor com a leitura da configuração quebrada (disco).
-struct Broken(ServerHost);
+pub(super) struct Broken(pub(super) ServerHost);
 
 impl Host for Broken {
     fn machine(&self) -> Machine {
@@ -258,7 +262,7 @@ fn read_only(dir: &Path) -> bool {
     true
 }
 
-fn invalid(code: &str, motivo: &str) -> Value {
+pub(super) fn invalid(code: &str, motivo: &str) -> Value {
     json!({"detail": {"code": code, "params": {"motivo": motivo}, "msg": motivo}})
 }
 
@@ -285,7 +289,7 @@ fn request(data: Value, apply: bool, secrets: Value) -> ImportRequest {
     ImportRequest { data, apply, secrets: secrets.as_object().cloned().unwrap_or_default() }
 }
 
-fn fake(prefix: &str) -> String {
+pub(super) fn fake(prefix: &str) -> String {
     format!("{prefix}{}", "x1Y2".repeat(7))
 }
 

@@ -44,7 +44,6 @@ export const OrgPhoto = memo(function OrgPhoto({ server, slug, account, displayN
     });
     return () => { alive = false; };
     // `next` só lê `sources`, que já está aqui.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sources, step, server, account, avatarVersion]);
 
   return <PersonCircle uri={uri} name={personName({ account, display_name: displayName })} size={size} onError={next} />;

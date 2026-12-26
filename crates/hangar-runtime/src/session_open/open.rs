@@ -441,7 +441,7 @@ impl WorktreeUndo {
 
 /// O que a abertura devolve: o corpo da resposta e a worktree criada (quem registra o convidado a
 /// desfaz se o registro falhar).
-/// `child_line`: o primeiro prompt levou a linha de filha (`prefix_child_line`).
+/// `child_line`: o primeiro prompt levou a linha de filha (`prefix_child_line_for`).
 pub struct Opened { pub body: Value, pub undo: Option<WorktreeUndo>, pub key: String, pub life: Option<String>, pub child_line: bool }
 
 /// O provedor pedido, para o diário das recusas de antes da resolução.

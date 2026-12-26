@@ -3335,9 +3335,8 @@ da TUI. A fronteira com o Python está em
 
 - **Adotar, não abrir.** A vigia (`Watcher` em `codex_terminal.rs`) adota pelo sidecar e pelo
   pane: endpoint de loopback, `app_pid`, chave e geração conferidos antes de conectar. Nada ali sobe
-  app-server; abrir sessão nova segue no lançador Python. A posse é anunciada na saúde
-  (`table::owned_modes` inclui Codex com terminal) e avisada ao hub (`codex_terminal_owned`), que
-  passa a servir o feed do runtime em vez do `Monitor`.
+  app-server; abrir sessão nova segue no lançador Python. A posse é avisada ao
+  hub (`codex_terminal_owned`), que passa a servir o feed do runtime em vez do `Monitor`.
 - **Primeiro envio sem rollout.** Thread recém-criada sem turno não tem rollout e o `thread/resume`
   responde `no rollout found for thread id`; o primeiro envio vai mesmo assim, depois de conferir
   conexão e identidade, e a assinatura é retomada com espera crescente. Thread inválida, processo
@@ -3736,6 +3735,12 @@ C-u e a leitura seguinte via o composer vazio porque o Enter atrasado tinha sido
 `limpou=True` afirmava "NÃO enviada" (e o `drain` reenfileiraria, duplicando). Pela rota
 `/input`, 1 de 3 sessões novas falhou já na prova antes do Enter. Com prazo de 6,0 s (≈2× o pico),
 4 de 4 sessões novas voltaram `sent` com a mensagem entregue.
+
+Em 25/12/2026 o omp 18.1.10 tinha o mesmo defeito: Pi, omp, Kimi e Antigravity passam pelo `drive.rs`, que ainda
+esperava 2 s pelo texto na caixa. Em 23 aberturas com `initial_prompt`, as 18 em que o texto apareceu em 1,44 a
+1,90 s enviaram, e as 5 em 2,16 a 3,76 s ficaram com o texto parado, sem Enter e com `input_unproved`. O prazo
+passou a 8 s (≈2× o pico) no primeiro minuto de vida do agente; depois dele seguem os 2 s, porque o ator só atende
+Parar e fechar quando o envio termina.
 
 ## /history de transcript grande: anexos sem bolha
 

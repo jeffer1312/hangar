@@ -106,14 +106,6 @@ pub fn kimi_account(env: &AccountEnvironment) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::collections::BTreeMap;
-
-    fn environment(home: &std::path::Path) -> AccountEnvironment {
-        AccountEnvironment::from_map(BTreeMap::from([
-            ("HOME".into(), home.to_string_lossy().into_owned()),
-            ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
-        ]))
-    }
 
     fn at(path: &Path, time: SystemTime) {
         std::fs::OpenOptions::new().write(true).open(path).unwrap()
@@ -127,7 +119,7 @@ mod tests {
         const DELTA_NS: u64 = 1;
         let expected = serde_json::json!({"kimi": "apikey", "pi": "kimi:apikey"});
         let home = tempfile::tempdir().unwrap();
-        let env = environment(home.path());
+        let env = AccountEnvironment::for_home(home.path());
         let kimi = home.path().join(".kimi-code/config.toml");
         let auth = home.path().join(".pi/agent/auth.json");
         for path in [&kimi, &auth] { std::fs::create_dir_all(path.parent().unwrap()).unwrap(); }
@@ -149,7 +141,7 @@ mod tests {
     #[test]
     fn kimi_missing_and_invalid_config_recover_only_when_the_mtime_changes() {
         let home = tempfile::tempdir().unwrap();
-        let env = environment(home.path());
+        let env = AccountEnvironment::for_home(home.path());
         let path = home.path().join(".kimi-code/config.toml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         assert_eq!(kimi_account(&env), None);
@@ -173,7 +165,7 @@ mod tests {
     #[test]
     fn pi_credential_cache_uses_all_source_mtimes_and_never_invents_an_account() {
         let home = tempfile::tempdir().unwrap();
-        let env = environment(home.path());
+        let env = AccountEnvironment::for_home(home.path());
         let auth = home.path().join(".pi/agent/auth.json");
         std::fs::create_dir_all(auth.parent().unwrap()).unwrap();
         std::fs::create_dir_all(home.path().join(".kimi-code")).unwrap();
@@ -217,7 +209,7 @@ mod tests {
                 std::fs::write(home.path().join(path), value.to_string()).unwrap();
             }
             std::fs::write(home.path().join(".kimi-code/config.toml"), kimi).unwrap();
-            let env = environment(home.path());
+            let env = AccountEnvironment::for_home(home.path());
             assert_eq!(pi_account(&env, provider).as_deref(), pi_expected, "{name}");
             let got = kimi_account(&env).map(|account| account.strip_prefix("kimi:").unwrap().to_owned());
             assert_eq!(got.as_deref(), kimi_expected, "{name}");

@@ -55,8 +55,8 @@ fn children_of_one_task_are_the_same_conversation() {
     let row = |name: &str, parent: Option<&str>| serde_json::from_value::<hangar_api::session::SessionRow>(
         serde_json::json!({"name": name, "jsonl": format!("/{name}.jsonl"), "linked_by": parent})).unwrap();
     let rows = [row("mae", None), row("f1", Some("mae")), row("f2", Some("mae")), row("neta", Some("f1")), row("outra", None), row("longe", Some("pc::x"))];
-    assert_eq!([0, 1, 2, 3].map(|i| thread(&rows[i], &rows)), ["/mae.jsonl"; 4]);
-    assert_eq!([4, 5].map(|i| thread(&rows[i], &rows)), ["/outra.jsonl", "pc::x"]);
+    assert_eq!([0, 1, 2, 3].map(|i| thread(&rows[i], &rows)), ["mae.jsonl"; 4]);
+    assert_eq!([4, 5].map(|i| thread(&rows[i], &rows)), ["outra.jsonl", "pc::x"]);
     let looped = [row("a", Some("b")), row("b", Some("a"))];
     assert!(!thread(&looped[0], &looped).is_empty());
 }
@@ -73,7 +73,7 @@ fn the_month_cap_stops_only_the_paid_engine() {
 fn the_owner_moves_a_habit_to_every_project_and_turning_off_drops_the_queue() {
     let dir = tempfile::tempdir().unwrap();
     let (root, project) = (dir.path(), "a".repeat(64));
-    let habit = Habit { id: "x".into(), trigger: "ao testar".into(), action: "rodar".into(), count: 3, last_seen: super::now(), ..Default::default() };
+    let habit = Habit { id: "x".into(), trigger: "ao testar".into(), action: "rodar".into(), said: ["a".to_owned()].into(), last_seen: super::now(), ..Default::default() };
     files::set_book(root, &project, &Book { habits: vec![habit] }).unwrap();
     change(root, root, Action::Everywhere { place: project.clone(), id: "x".into() }).unwrap();
     assert!(files::book(root, &project).unwrap().habits.is_empty());
@@ -101,9 +101,9 @@ async fn an_agent_receives_the_habit_when_the_conversation_opens_and_only_the_ow
     let api = super::super::router(st.clone());
     let project = post(&api, json!({"action":"search"}), None, StatusCode::OK).await["scope_id"].as_str().unwrap().to_owned();
     let root = st.hangar_dir.join("memory");
-    let habit = |id: &str, count| Habit { id: id.into(), trigger: "ao testar".into(), action: format!("rodar {id}"), count,
-        last_seen: super::now(), sessions: ["a", "b", "c"].map(String::from).into(), ..Default::default() };
-    files::set_book(&root, &project, &Book { habits: vec![habit("forte", 6), habit("fraco", 3)] }).unwrap();
+    let habit = |id: &str, rule| Habit { id: id.into(), trigger: "ao testar".into(), action: format!("rodar {id}"), rule,
+        last_seen: super::now(), said: ["a".to_owned()].into(), ..Default::default() };
+    files::set_book(&root, &project, &Book { habits: vec![habit("forte", true), habit("fraco", false)] }).unwrap();
     let open = || post(&api, json!({"action":"brief"}), Some(SID), StatusCode::OK);
     assert!(!open().await["context"].as_str().unwrap().contains("rodar"), "desligado, nada é entregue");
     files::set_choice(&root, &Choice { enabled: true, ..Default::default() }).unwrap();

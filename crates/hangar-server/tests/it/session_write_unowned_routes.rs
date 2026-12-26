@@ -17,11 +17,8 @@ fn detail(code: &str, msg: &str, params: Value) -> Value { json!({"detail": {"co
 fn unbound() -> (u16, Value) { (502, detail("erro_envio_falhou", MSG_UNBOUND, json!({"erro": MSG_UNBOUND}))) }
 
 async fn request(rig: &Rig, method: reqwest::Method, path: &str, body: &str) -> (u16, Value) {
-    let response = client().request(method, format!("http://{}/api/sessions/{path}", rig.server)).header("content-type", "application/json")
-        .bearer_auth(OWNER).body(body.to_owned()).send().await.unwrap();
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap();
-    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    crate::fake::replied(client().request(method, format!("http://{}/api/sessions/{path}", rig.server)).header("content-type", "application/json")
+        .bearer_auth(OWNER).body(body.to_owned())).await
 }
 
 async fn post(rig: &Rig, path: &str, body: &str) -> (u16, Value) { request(rig, reqwest::Method::POST, path, body).await }

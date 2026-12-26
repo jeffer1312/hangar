@@ -8,9 +8,9 @@ use axum::routing::get;
 use hangar_server::voice::machines::voice_signature;
 use serde_json::{Value, json};
 
-use crate::fake::{OWNER, SECRET, client};
+use crate::fake::{OWNER, SECRET};
 use crate::mcp_integrations::{
-    McpClient, MockMcpHooks, MockMcpServer, SceneBuilder, TestScene, first_text, is_error, pane_key, spawn_call,
+    McpClient, MockMcpHooks, MockMcpServer, SceneBuilder, TestScene, first_text, is_error, owner_json, pane_key, spawn_call,
     structured,
 };
 
@@ -46,22 +46,8 @@ pub(crate) async fn pair() -> Pair {
     Pair { owner, caller, mock, peers, _peers_dir: peers_dir }
 }
 
-async fn get_json(scene: &TestScene, path: &str) -> (u16, Value) {
-    let resp = client().get(format!("http://{}{path}", scene.addr)).bearer_auth(OWNER).send().await.unwrap();
-    let status = resp.status().as_u16();
-    (status, serde_json::from_str(&resp.text().await.unwrap()).unwrap_or(Value::Null))
-}
-
 pub(crate) async fn hide(scene: &TestScene, key: &str, hidden: bool) -> (u16, Value) {
-    let resp = client()
-        .put(format!("http://{}/api/integrations/remote/hidden", scene.addr))
-        .bearer_auth(OWNER)
-        .json(&json!({"key": key, "hidden": hidden}))
-        .send()
-        .await
-        .unwrap();
-    let status = resp.status().as_u16();
-    (status, serde_json::from_str(&resp.text().await.unwrap()).unwrap_or(Value::Null))
+    owner_json(scene.addr, reqwest::Method::PUT, "/api/integrations/remote/hidden", Some(json!({"key": key, "hidden": hidden}))).await
 }
 
 async fn listed(mcp: &mut McpClient) -> Vec<Value> {
@@ -160,7 +146,7 @@ async fn integrations_remote_caller_owner_offline_and_outdated() {
         write_peers(&pair.peers, &[("notebook", closed_port().await), ("velho", old_url)]);
         pair.caller.state.fleet.refresh(&pair.caller.state).await;
 
-        let (status, body) = get_json(&pair.caller, "/api/integrations/remote").await;
+        let (status, body) = owner_json(pair.caller.addr, reqwest::Method::GET, "/api/integrations/remote", None).await;
         assert_eq!(status, 200, "{body}");
         let machines = body.as_array().unwrap();
         let dona = machines.iter().find(|m| m["server_id"] == "dona").unwrap_or_else(|| panic!("{body}"));
@@ -217,7 +203,7 @@ async fn integrations_remote_caller_old_router_is_outdated() {
         write_peers(&pair.peers, &[("velho", old_url)]);
         pair.caller.state.fleet.refresh(&pair.caller.state).await;
 
-        let (_, body) = get_json(&pair.caller, "/api/integrations/remote").await;
+        let (_, body) = owner_json(pair.caller.addr, reqwest::Method::GET, "/api/integrations/remote", None).await;
         let antiga = body.as_array().unwrap().iter().find(|m| m["server_id"] == "antiga").unwrap_or_else(|| panic!("{body}"));
         assert_eq!((&antiga["online"], &antiga["outdated"]), (&json!(true), &json!(true)), "{antiga}");
 
@@ -264,7 +250,7 @@ async fn integrations_remote_caller_hidden_here_leaves_the_agent_list() {
         let call = mcp.call("integration_call", json!({"integration": "gmail@notebook", "tool": "read_info"})).await;
         assert!(is_error(&call) && first_text(&call).starts_with("integration_hidden_here"), "{call}");
         assert!(pair.mock.tool_calls().is_empty());
-        let (_, body) = get_json(&pair.caller, "/api/integrations/remote").await;
+        let (_, body) = owner_json(pair.caller.addr, reqwest::Method::GET, "/api/integrations/remote", None).await;
         assert_eq!(body[0]["integrations"][0]["hidden_here"], true, "{body}");
 
         let (status, _) = hide(&pair.caller, "sem-maquina", true).await;
@@ -293,7 +279,7 @@ async fn integrations_remote_caller_unreadable_hidden_list_frees_nothing_and_rec
         let gmail = find(&items, "gmail@notebook").unwrap_or_else(|| panic!("sem gmail@notebook: {items:?}"));
         assert_eq!(gmail["status"], "error", "{gmail}");
         assert!(gmail["last_error"].as_str().is_some_and(|reason| reason.contains("remote-hidden.json")), "{gmail}");
-        let (_, body) = get_json(&pair.caller, "/api/integrations/remote").await;
+        let (_, body) = owner_json(pair.caller.addr, reqwest::Method::GET, "/api/integrations/remote", None).await;
         assert_eq!(body[0]["integrations"][0]["hidden_here"], true, "{body}");
 
         // Ligar na tela responde o motivo e não grava por cima.
@@ -318,14 +304,9 @@ async fn integrations_remote_caller_project_bound_follows_the_session_folder() {
         pair.owner.register_http("fora", &pair.mock.url());
         // Projeto gravado com o caminho da dona; a sessão daqui (`s1`) fica numa pasta de mesmo nome noutra casa.
         for (id, project) in [("docs", "/home/outro/proj-default"), ("fora", "/home/outro/outra-coisa")] {
-            let resp = client()
-                .patch(format!("http://{}/api/integrations/{id}", pair.owner.addr))
-                .bearer_auth(OWNER)
-                .json(&json!({"projects": [project]}))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(resp.status(), 200, "{}", resp.text().await.unwrap());
+            let path = format!("/api/integrations/{id}");
+            let (status, body) = owner_json(pair.owner.addr, reqwest::Method::PATCH, &path, Some(json!({"projects": [project]}))).await;
+            assert_eq!(status, 200, "{body}");
         }
         pair.caller.state.fleet.refresh(&pair.caller.state).await;
         let mut mcp = McpClient::open(pair.caller.addr, &[("x-hangar-key", &pane_key("s1"))]).await;

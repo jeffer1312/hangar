@@ -80,7 +80,7 @@ export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: 
         : <View testID="session-avatar-ring" style={[styles.ring, { borderRadius: size / 2, borderColor: warning ? theme.tokens.status.warning : working && reduced ? accent : theme.tokens.border.default }]} />}
       {/* O arco cobre a borda (inset 1, 1.5 de largura), começando no topo. */}
       {ctxPct !== null ? <View testID="session-avatar-context" style={styles.context}>
-        <ContextRing pct={ctxPct} size={size} showValue={false} stroke={2} compact={sessionCompactPct(session)} />
+        <ContextRing pct={ctxPct} size={size} stroke={2} compact={sessionCompactPct(session)} />
       </View> : null}
       {working ? <Animated.View style={[styles.orbit, orbit]}>
         <View testID="session-avatar-dot" style={[styles.dot, { left: (size - 5) / 2, backgroundColor: accent }]} />

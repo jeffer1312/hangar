@@ -2,7 +2,7 @@
 titulo: O Hangar aprende o que você repete
 tipo: novo
 onde: todos
-experimente: Abra a Memória, entre em Hábitos e ligue "Aprender com o que se repete".
+experimente: Abra a Memória, entre em Hábitos e ligue "Aprender com o que você pede".
 animacao: memory-habits
 ancora: settings-memory-habits
 ---

@@ -461,13 +461,6 @@ async fn codex_operation(state:&crate::routes::AppState,action:&str,id:&str,atte
     let account=match state.accounts.resolve(Provider::Codex,id) {Ok(account)=>account,Err(err)=>return error(err)};
     let result=match action {
         "status"=>Ok(state.accounts.codex_login_status(&account)),
-        "refresh_hooks"=>match state.state.runtime.get() {
-            Some(runtime)=>match AccountKey::new(Provider::Codex,&account.home) {
-                Ok(key)=>Ok(runtime.refresh_hooks(&key).await),
-                Err(_)=>Err(AccountError::io()),
-            },
-            None=>Err(AccountError::io()),
-        },
         "login"=>state.accounts.start_codex_login(&account,account_runtime(state),
             super::codex_login::CodexInvalidator::new(state.dictation_models.clone())).await,
         "cancel"=>state.accounts.cancel_codex_login(&account,attempt_id).await,
@@ -505,7 +498,6 @@ async fn device_operation(state: &crate::routes::AppState, action: &str, attempt
     let runtime=account_runtime(state);
     let result=match action {
         "start"=>state.accounts.start_device_login(runtime,invalidator).await,
-        "propagate"|"import"=>state.accounts.propagate_device(runtime,invalidator,action=="import").await,
         "state"=>state.accounts.device_state().await,
         _=>Err(AccountError::io()),
     };

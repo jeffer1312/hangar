@@ -65,6 +65,15 @@ fn conta(h: &Path, name: &str) {
     mkdirs(&dir.join("projects"));
 }
 
+/// HOME de `casa` com a conta `conta2`; vive enquanto o `TempDir` viver.
+fn home_with_account() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    casa(&home);
+    conta(&home, "conta2");
+    (dir, home)
+}
+
 fn long_name() -> String { format!("{}.md", "l".repeat(240)) }
 
 // ── cenários ────────────────────────────────────────────────────────────────────────────────
@@ -86,8 +95,6 @@ struct Rules {
     path: Vec<(usize, usize, &'static str)>,
     /// D3: o comando sai com o código da tabela e uma só linha `hangar-conta:` em português.
     d3: Vec<usize>,
-    /// D6: avisos de memória sem ordem, e as `.drift/memory.N` comparadas pelo conteúdo.
-    d6: bool,
 }
 
 struct Scenario { build: Build, steps: Vec<Step>, env: Vec<(&'static str, &'static str)>, rules: Rules }
@@ -474,9 +481,9 @@ fn scenario(name: &str) -> Scenario {
             mkdirs(&h.join(".claude-conta2/skills")); }, vec![cli(&PREP)]),
         "drift_slot_dead_link_file" => sc(|h| { casa(h); conta(h, "conta2"); mkdirs(&h.join(".claude/hooks"));
             ln(&h.join(".claude-conta2/.drift/hooks.1"), h.join("nada")); put(&h.join(".claude-conta2/hooks"), "meu"); }, vec![cli(&PREP)]),
-        "drift_slot_dead_link_dir" => with_path(d2(sc(|h| { casa(h); conta(h, "conta2");
+        "drift_slot_dead_link_dir" => sc(|h| { casa(h); conta(h, "conta2");
             ln(&h.join(".claude-conta2/.drift/skills.1"), h.join("nada")); put(&h.join(".claude-conta2/skills/a.md"), "meu"); },
-            vec![cli(&PREP)]), 0, 0, FAILED, ""), 0, 0, "<HOME>/.claude-conta2/.drift/skills.1"),
+            vec![cli(&PREP)]),
         "drift_unicode_digit" => sc(|h| {
             casa(h);
             conta(h, "conta2");
@@ -509,21 +516,17 @@ fn scenario(name: &str) -> Scenario {
             }
         }, vec![cli(&PREP)]),
         "fifo_goes_to_drift" => sc(|h| { casa(h); conta(h, "conta2"); fifo(&h.join(".claude-conta2/CLAUDE.md")); }, vec![cli(&PREP)]),
-        "memory_cases" => {
-            let mut s = sc(|h| {
-                casa(h);
-                conta(h, "conta2");
-                mkdirs(&h.join(".claude/projects/-sem-memoria"));
-                put(&h.join(".claude/projects/-link-errado/memory/MEMORY.md"), "le");
-                put(&h.join(".claude/projects/-arquivo/memory/MEMORY.md"), "ar");
-                mkdirs(&h.join("outro"));
-                ln(&h.join(".claude-conta2/projects/-link-errado/memory"), h.join("outro"));
-                put(&h.join(".claude-conta2/projects/-arquivo/memory"), "x");
-                put(&h.join(".claude-conta2/projects/-removido/memory/MEMORY.md"), "fica");
-            }, vec![cli(&PREP), cli(&PREP)]);
-            s.rules.d6 = true;
-            s
-        }
+        "memory_cases" => sc(|h| {
+            casa(h);
+            conta(h, "conta2");
+            mkdirs(&h.join(".claude/projects/-sem-memoria"));
+            put(&h.join(".claude/projects/-link-errado/memory/MEMORY.md"), "le");
+            put(&h.join(".claude/projects/-arquivo/memory/MEMORY.md"), "ar");
+            mkdirs(&h.join("outro"));
+            ln(&h.join(".claude-conta2/projects/-link-errado/memory"), h.join("outro"));
+            put(&h.join(".claude-conta2/projects/-arquivo/memory"), "x");
+            put(&h.join(".claude-conta2/projects/-removido/memory/MEMORY.md"), "fica");
+        }, vec![cli(&PREP), cli(&PREP)]),
         "memory_local_project_is_file" => with_path(d2(sc(|h| { casa(h); conta(h, "conta2"); put(&h.join(".claude-conta2/projects/-tmp-x"), "x"); },
             vec![cli(&PREP)]), 0, 0, NOT_SYNCED, ""), 0, 0, "<HOME>/.claude-conta2/projects/-tmp-x"),
         "shared_pending_marker" => sc(|h| { casa(h); conta(h, "conta2"); put(&h.join(".claude/.hangar-account-pending"), ""); },
@@ -542,21 +545,17 @@ fn scenario(name: &str) -> Scenario {
             mkdirs(&h.join(".claude-conta2/.claude.json.lock"));
             put(&h.join(".claude-conta2/mcp-needs-auth-cache.json"), r#"{"conta": 1}"#);
         }, vec![cli(&PREP)]),
-        // B3 (mantido): a memória de todos os projetos divide o mesmo teto da gaveta.
-        "b3_memory_shared_bucket" => {
-            let mut s = sc(|h| {
-                casa(h);
-                conta(h, "conta2");
-                for (i, p) in ["-p1", "-p2", "-p3", "-p4"].iter().enumerate() {
-                    put(&h.join(format!(".claude/projects/{p}/memory/MEMORY.md")), *p);
-                    let local = h.join(format!(".claude-conta2/projects/{p}/memory"));
-                    put(&local.join("MEMORY.md"), format!("local {p}"));
-                    mtime(&local, 1_900_000_000 + i as i64);
-                }
-            }, vec![cli(&PREP)]);
-            s.rules.d6 = true;
-            s
-        }
+        // B3: cada projeto tem o nome dele na gaveta de memória, e o teto conta por projeto.
+        "b3_memory_shared_bucket" => sc(|h| {
+            casa(h);
+            conta(h, "conta2");
+            for (i, p) in ["-p1", "-p2", "-p3", "-p4"].iter().enumerate() {
+                put(&h.join(format!(".claude/projects/{p}/memory/MEMORY.md")), *p);
+                let local = h.join(format!(".claude-conta2/projects/{p}/memory"));
+                put(&local.join("MEMORY.md"), format!("local {p}"));
+                mtime(&local, 1_900_000_000 + i as i64);
+            }
+        }, vec![cli(&PREP)]),
         "prep_ignores_claude_config_dir" => Scenario { env: vec![("CLAUDE_CONFIG_DIR", "<HOME>/outra")], ..sc(|h| {
             casa(h);
             conta(h, "conta2");
@@ -961,10 +960,6 @@ fn compare_step(name: &str, i: usize, want: &Value, got: &Value, rules: &Rules) 
             lines[*line] = format!("{prefix}<ERRO>{suffix}");
         }
     }
-    if rules.d6 {
-        want_err.sort();
-        got_err.sort();
-    }
     assert_eq!(want_err, got_err, "{name}[{i}] {}: stderr", want["args"]);
 }
 
@@ -977,8 +972,7 @@ fn check(name: &str) {
         compare_step(name, i, want, got, &rules);
     });
     assert_eq!(want_steps.len(), got.steps.len(), "{name}: passos");
-    let (want_tree, got_tree) = if rules.d6 { (d6_tree(&expected["tree"]), d6_tree(&got.tree)) } else { (expected["tree"].clone(), got.tree.clone()) };
-    assert_tree(name, &want_tree, &got_tree);
+    assert_tree(name, &expected["tree"], &got.tree);
     assert_eq!(expected["diary"], json!(got.diary), "{name}: diário");
     one_operation_per_run(name, &got.raw_diary);
 }
@@ -1131,10 +1125,7 @@ fn b3_memory_shared_bucket() {
 /// projeto longo que a pasta aceita, e continua um por projeto e o mesmo a cada passada.
 #[test]
 fn a_long_project_name_still_fits_the_memory_drawer() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     let (long_a, long_b) = (format!("-{}", "a".repeat(249)), format!("-{}b", "a".repeat(248)));
     let local = |p: &str| home.join(format!(".claude-conta2/projects/{p}/memory"));
     for p in [&long_a, &long_b] {
@@ -1169,10 +1160,7 @@ fn a_long_project_name_still_fits_the_memory_drawer() {
 /// Um item que não sincroniza é o único que fica de fora, com o motivo; consertado, a passada seguinte o traz.
 #[test]
 fn what_cannot_be_synced_is_a_warning_and_the_rest_goes_on() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     let account = home.join(".claude-conta2");
     put(&home.join(".claude/settings.json"), "{bad");
     put(&home.join(".claude/projects/-tmp-y/memory/MEMORY.md"), "m");
@@ -1204,10 +1192,7 @@ fn what_cannot_be_synced_is_a_warning_and_the_rest_goes_on() {
 /// Com o `~/.claude` fora do ar todo atalho da conta parece morto: nenhum é apagado.
 #[test]
 fn a_missing_shared_folder_leaves_the_account_links_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     let account = home.join(".claude-conta2");
     let prep = || claude_config::reconcile_account(&home, Some(home.join(".claude.json").as_path()), "conta2", None, EACH).result.unwrap();
     assert_eq!(prep(), Vec::<String>::new());
@@ -1244,10 +1229,7 @@ fn drift_slot_dead_link_file() {
 /// B1: o link antigo desses dois para o `~/.claude` é desfeito, como o dos outros arquivos de runtime.
 #[test]
 fn b1_runtime_links_into_the_shared_folder_are_undone() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     mkdirs(&home.join(".claude/.claude.json.lock"));
     put(&home.join(".claude/mcp-needs-auth-cache.json"), "{}");
     let account = home.join(".claude-conta2");
@@ -1268,10 +1250,7 @@ fn b1_runtime_links_into_the_shared_folder_are_undone() {
 /// para o `~/.claude`.
 #[test]
 fn oauth_refresh_lock_stays_in_each_account() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     mkdirs(&home.join(".claude/.oauth_refresh.lock"));
     put(&home.join(".claude/.oauth_refresh.lock.owner"), "principal");
     let account = home.join(".claude-conta2");
@@ -1340,10 +1319,7 @@ fn two_accounts_reconciling_together_keep_one_whole_version() {
 /// contas presa por fora ele espera dentro da reconciliação, e a exclusão da conta (exclusiva) não passa.
 #[test]
 fn the_prep_command_holds_the_account_guard_while_reconciling() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     let holder = std::fs::OpenOptions::new().read(true).append(true).create(true).open(home.join(".hangar-contas.lock")).unwrap();
     holder.lock().unwrap();
     let mut child = command(&home, &PREP.map(str::to_owned), &[])
@@ -1370,10 +1346,7 @@ fn the_prep_command_holds_the_account_guard_while_reconciling() {
 /// a mesma pasta local para a gaveta e a segunda falha no meio) e as duas terminam sem erro.
 #[test]
 fn the_same_account_reconciling_twice_at_once_never_fails() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     for i in 0..30 {
         // Uma pasta local no lugar do link: as duas querem tirá-la para a gaveta ao mesmo tempo.
         let skills = home.join(".claude-conta2/skills");
@@ -1395,10 +1368,7 @@ fn the_same_account_reconciling_twice_at_once_never_fails() {
 /// M3: trava presa por outro dono recusa no teto, com o caminho dela, sem entrar na reconciliação.
 #[test]
 fn a_held_configuration_lock_refuses_at_the_deadline() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     let account = home.join(".claude-conta2");
     for (path, create) in [(home.join(".hangar-contas.lock"), true), (account.join(".hangar-conta"), false)] {
         let holder = std::fs::OpenOptions::new().read(true).write(true).create(create).truncate(false).open(&path).unwrap();
@@ -1455,10 +1425,7 @@ fn a_busy_guard_waits_before_refusing() {
 /// C40/H33: quem segura a guarda da conta em compartilhado (outra sessão abrindo) não barra o `--prep`.
 #[test]
 fn a_shared_holder_of_the_guard_does_not_block_the_prep() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     let key = AccountKey::new(Provider::Claude, &home.join(".claude-conta2")).unwrap();
     let lock = hangar_server::accounts::AccountLocks::new(home.join(".hangar/account-locks")).path(&key).unwrap();
     mkdirs(lock.parent().unwrap());
@@ -1478,10 +1445,7 @@ fn a_shared_holder_of_the_guard_does_not_block_the_prep() {
 /// espera nela já segurando a das contas.
 #[test]
 fn the_accounts_lock_is_taken_before_the_account_lock() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     let own = std::fs::OpenOptions::new().read(true).write(true).open(home.join(".claude-conta2/.hangar-conta")).unwrap();
     own.lock().unwrap();
     let mut child = command(&home, &PREP.map(str::to_owned), &[])
@@ -1509,10 +1473,7 @@ fn the_accounts_lock_is_taken_before_the_account_lock() {
 #[test]
 fn the_mirror_replaces_the_account_copies_instead_of_writing_in_place() {
     use std::os::unix::fs::MetadataExt;
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     put(&home.join(".claude-conta2/settings.json"), r#"{"theme": "light"}"#);
     put(&home.join(".claude.json"), r#"{"mcpServers": {"tavily": {}, "novo": {}}}"#);
     let files = ["settings.json", ".claude.json"].map(|f| home.join(".claude-conta2").join(f));
@@ -1531,10 +1492,7 @@ fn the_mirror_replaces_the_account_copies_instead_of_writing_in_place() {
 #[test]
 fn a_second_prep_with_nothing_to_change_rewrites_nothing() {
     use std::os::unix::fs::MetadataExt;
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     put(&home.join(".claude.json"), r#"{"mcpServers": {"tavily": {}, "novo": {}}}"#);
     let prep = || {
         let out = command(&home, &PREP.map(str::to_owned), &[]).output().unwrap();
@@ -1623,10 +1581,7 @@ fn the_mcp_mirror_without_the_config_lock_writes_and_warns() {
 #[test]
 fn a_non_utf8_environment_variable_does_not_crash_the_command() {
     use std::os::unix::ffi::OsStrExt;
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     let out = command(&home, &["--list".into()], &[]).env("NAO_UTF8", std::ffi::OsStr::from_bytes(b"\xff\xfe")).output().unwrap();
     assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).trim()), (Some(0), "conta2"), "{}", String::from_utf8_lossy(&out.stderr));
 }
@@ -1636,10 +1591,7 @@ fn a_non_utf8_environment_variable_does_not_crash_the_command() {
 #[test]
 fn a_non_utf8_path_variable_refuses_the_command() {
     use std::os::unix::ffi::OsStrExt;
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     let bad = [home.as_os_str().as_bytes(), b"/\xff"].concat();
     let out = command(&home, &PREP.map(str::to_owned), &[]).env("HOME", std::ffi::OsStr::from_bytes(&bad)).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1669,10 +1621,7 @@ fn the_prep_command_leaves_the_account_mcp_copy_alone() {
 /// Travas livres mas o prazo da abertura já passado: nada da reconciliação roda, e a recusa é a do limite.
 #[test]
 fn locks_taken_after_the_opening_deadline_reconcile_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
-    casa(&home);
-    conta(&home, "conta2");
+    let (_dir, home) = home_with_account();
     let account = home.join(".claude-conta2");
     let limit = std::time::Duration::from_millis(300);
     let wait = claude_config::Wait::Within { limit, deadline: std::time::Instant::now() };
@@ -1692,10 +1641,7 @@ proptest::proptest! {
     /// Qualquer argumento sai com um dos códigos do contrato.
     #[test]
     fn any_arguments_end_with_a_contract_code(args in proptest::collection::vec("--prep|--new|--list|--help|-h|conta2|[a-z0-9_/.\\- \n]{0,6}", 0..4)) {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().canonicalize().unwrap();
-        casa(&home);
-        conta(&home, "conta2");
+        let (_dir, home) = home_with_account();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = claude_config::run(&args, &env_of(&home), &mut out, &mut err);
         proptest::prop_assert!([0, 1, 2, 126].contains(&code), "{args:?} → {code}");
@@ -1711,10 +1657,7 @@ struct App {
 }
 
 async fn app(home: &Path) -> App {
-    use hangar_server::{auth::TrustedHosts, config::Config, routes::AppState};
-    let mut state = AppState::new(Config { listen: "127.0.0.1:9".parse().unwrap(),
-        internal_secret: "contract-internal".into(), auth_token: "contract-only".into(), log_path: None,
-        trusted: TrustedHosts::parse("127.0.0.1") });
+    let mut state = crate::common::test_state("127.0.0.1:9".parse().unwrap(), "contract-internal", "contract-only");
     state.accounts = hangar_server::accounts::AccountService::new(env_of(home));
     App { state: std::sync::Arc::new(state) }
 }

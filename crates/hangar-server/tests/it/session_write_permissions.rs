@@ -42,9 +42,7 @@ async fn serve(root: &Path, headless: bool) -> std::net::SocketAddr {
         "#!/bin/sh\necho \"$1\" >> '{}'\n[ \"$1\" = list-panes ] || {{ printf '● pronto\\n❯\\n'; exit 0; }}\nprintf 's0\\t1\\t\\t{}\\t%%0\\t\\t\\t\\t0\\t0\\np0\\t1\\t\\t{}\\t%%1\\t\\tpi\\t\\t0\\t0\\n'\n",
         root.join("calls.log").display(), root.join("w0").display(), pi.display()));
     let home = root.join("home");
-    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"), "omp_agent": home.join(".omp/agent"),
-        "kimi_home": home.join(".kimi-code")}).to_string());
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     // A pasta da prova: os sidecars e specs que o registro lê são os dela, nunca os da máquina.
     let env = hangar_server::accounts::environment::AccountEnvironment::from_map([("HOME".to_owned(), home.to_string_lossy().into_owned())].into());
     let registry = Arc::new(RuntimeRegistry::new("instance-test".into())

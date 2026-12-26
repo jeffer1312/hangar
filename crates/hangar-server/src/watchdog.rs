@@ -197,10 +197,6 @@ impl LauncherWatch {
     }
 }
 
-/// `health_answers` sem runtime, para o lançador. `limit` vale para a troca inteira, não para cada
-/// leitura: resposta em pedaços que passa do prazo é falha.
-pub fn health_answers_blocking(addr: SocketAddr, limit: Duration) -> bool { health_reply_blocking(addr, limit) == HealthReply::Ok }
-
 /// O que a saúde respondeu, nos nomes de `events::HEALTH_REPLIES`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthReply { Ok, Refused, Timeout, Closed, NotHttp, HttpError }
@@ -214,8 +210,8 @@ impl HealthReply {
     }
 }
 
-/// A troca da saúde inteira dentro de `limit`; o que ela respondeu separa a porta recusada, o prazo, outro programa
-/// na porta e o servidor que responde com erro.
+/// A troca da saúde inteira dentro de `limit`, e não cada leitura: resposta em pedaços que passa do prazo é falha.
+/// O que ela respondeu separa a porta recusada, o prazo, outro programa na porta e o servidor que responde com erro.
 pub fn health_reply_blocking(addr: SocketAddr, limit: Duration) -> HealthReply {
     use std::io::{ErrorKind, Read, Write};
     let deadline = std::time::Instant::now() + limit;
@@ -384,7 +380,7 @@ mod tests {
                 }
             }
         });
-        assert!(health_answers_blocking(addr, Duration::from_secs(5)));
+        assert_eq!(health_reply_blocking(addr, Duration::from_secs(5)), HealthReply::Ok);
         assert_eq!(health_reply_blocking(addr, Duration::from_secs(5)), HealthReply::HttpError);
         assert_eq!(health_reply_blocking(addr, Duration::from_millis(100)), HealthReply::Timeout, "aceitou e não respondeu no prazo");
         accepted.recv_timeout(Duration::from_secs(10)).expect("o servidor aceitou a terceira conexão: a falha foi o prazo de resposta");

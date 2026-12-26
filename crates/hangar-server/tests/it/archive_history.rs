@@ -1,7 +1,7 @@
 //! R8: `GET /api/archive/{project}/{session_id}/history` e `.../transcript-image/{uuid}/{idx}` no Rust,
 //! comparados com a captura do Python (`tests/fixtures/search/contract/archive/`) sobre o HOME real de
 //! `tests/fixtures/search/home/`.
-use hangar_server::{auth::TrustedHosts, config::Config, routes::{AppState, router}};
+use hangar_server::routes::router;
 use serde_json::{Value, json};
 use std::{net::SocketAddr, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
@@ -18,14 +18,6 @@ fn fixtures() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests
 fn capture(name: &str) -> Value {
     let raw = std::fs::read_to_string(fixtures().join("contract/archive").join(name)).unwrap();
     serde_json::from_str::<Value>(&raw).unwrap()["data"].clone()
-}
-
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap().flatten() {
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() { copy_tree(&entry.path(), &target) } else { std::fs::copy(entry.path(), &target).unwrap(); }
-    }
 }
 
 struct Harness {
@@ -46,7 +38,7 @@ impl Harness {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap().join("home");
-        copy_tree(&fixtures().join("home"), &home);
+        crate::common::copy_dir(&fixtures().join("home"), &home);
         let index = home.join(".kimi-code/session_index.jsonl");
         // Escapado como texto JSON: o `\` do caminho do Windows quebrava a linha do índice do Kimi. Sem o
         // `\\?\` do canonicalize, que o Kimi nunca grava: nele o `/` da fixture não separa pastas.
@@ -55,8 +47,7 @@ impl Harness {
         std::fs::write(&index, std::fs::read_to_string(&index).unwrap().replace("{HOME}", escaped.trim_matches('"'))).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let mut state = AppState::new(Config { listen: address, internal_secret: SECRET.into(), auth_token: OWNER.into(),
-            log_path: None, trusted: TrustedHosts::parse("127.0.0.1") });
+        let mut state = crate::common::test_state(address, SECRET, OWNER);
         hangar_server::accounts::quotas::disable_open_network_read();
         let env = [("HOME", home.to_string_lossy().into_owned()), ("USERPROFILE", home.to_string_lossy().into_owned()),
             ("CLAUDE_CONFIG_DIR", home.join(".claude-a").to_string_lossy().into_owned())];

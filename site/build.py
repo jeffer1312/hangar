@@ -402,12 +402,12 @@ def build(out: pathlib.Path) -> list[pathlib.Path]:
         pages.append(dest)
     (out / "sitemap.xml").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-        + "".join(f"<url><loc>{S.BASE_URL}{p}</loc></url>" for p in ("/", "/en/", *TELEMETRY_PATH)) + "</urlset>\n",
+        + "".join(f"<url><loc>{S.BASE_URL}{p}</loc></url>" for p in ("/", "/en/", *TELEMETRY_PATH, "/gratis")) + "</urlset>\n",
         encoding="utf-8",
     )
     # referência local quebrada vira 404 no ar; o deploy.sh roda o build, então falha aqui
     missing = []
-    for page in pages + [out / "privacidade.html", out / "privacy.html"]:
+    for page in sorted(out.rglob("*.html")):
         for ref in re.findall(r'(?:src|href|poster|data-src|data-poster)="(/[^"#]*)"', page.read_text(encoding="utf-8")):
             target = out / ref.lstrip("/")
             if ref.endswith("/"):

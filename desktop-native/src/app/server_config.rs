@@ -332,7 +332,6 @@ pub(in crate::app) struct ServerConfig {
     /// Espera de cota de cada serviço, relida ao abrir a Voz.
     provider_status: Remote<Vec<ProviderStatus>>,
     dictation_catalog: Remote<Value>,
-    dictation_catalog_target: Option<String>,
     provider_tests: std::collections::HashMap<String, Remote<String>>,
     /// Serviços da última confirmação do servidor. Sobrevive à limpeza de `fields` ao reler: é com ela que um teste é comparado.
     confirmed_providers: Vec<Value>,
@@ -446,7 +445,6 @@ impl ServerConfig {
         (self.voices, self.usage, self.voice_picker) = (Remote::default(), Remote::default(), None);
         self.provider_status = Remote::default();
         self.dictation_catalog.reset();
-        self.dictation_catalog_target = None;
         self.provider_tests.clear();
         (self.aux_cliproxy, self.aux_models, self.computer_on) = (Remote::default(), Remote::default(), Remote::default());
     }
@@ -1066,7 +1064,6 @@ impl Hangar {
         let target=format!("{}|{}|{:?}|{:?}",api.identity(),session.name,session.lifecycle_id,session.conta);
         let name=session.name.clone();
         let seq=self.server_config.dictation_catalog.start();
-        self.server_config.dictation_catalog_target=Some(target.clone());
         let done=self.server_config_send_later();
         self.runtime.spawn(async move{done(ServerConfigReply::DictationModels(seq,target,api.dictation_models(&name,fresh).await)).await;});
         cx.notify();
@@ -2528,10 +2525,8 @@ mod tests {
         let mut state = ServerConfig::default();
         state.reconnected("servidor".into());
         let old = state.dictation_catalog.start();
-        state.dictation_catalog_target = Some("conversa-antiga".into());
         state.reconnected("servidor".into());
         assert!(!state.dictation_catalog.loading, "a resposta descartada não pode bloquear uma nova consulta");
-        assert!(state.dictation_catalog_target.is_none());
         let next = state.dictation_catalog.start();
         assert!(state.dictation_catalog.finish(next, Ok(json!({"models":[]}))));
         assert!(!state.dictation_catalog.finish(old, Ok(json!({"models":["antigo"]}))));

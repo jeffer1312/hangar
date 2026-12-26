@@ -160,16 +160,4 @@ mod tests {
         let got: Vec<_> = reports.lock().unwrap().iter().map(|(c, _)| *c).collect();
         assert_eq!(got, ["busca.ponte_contas_falhou"]);
     }
-
-    #[test]
-    fn kill_switch_reads_cp_automations_from_the_environment() {
-        // ASK-05: sem `runtime-config.json`, `CP_AUTOMATIONS=0` desliga; o arquivo vence o ambiente.
-        let dir = tempfile::tempdir().unwrap();
-        let read = |env: &[(&str, &str)]| crate::push::watch::Settings::read(dir.path(),
-            &env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()).automations;
-        assert!(read(&[]));
-        assert!(!read(&[("CP_AUTOMATIONS", "0")]));
-        std::fs::write(dir.path().join("runtime-config.json"), r#"{"automations": true}"#).unwrap();
-        assert!(read(&[("CP_AUTOMATIONS", "0")]));
-    }
 }

@@ -139,9 +139,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   ator mesmo assim: a fila é dele e não depende do agente de pé. Cada sessão
   tem uma porta de entrada no Rust: o Python a fecha antes de congelar ou transferir a sessão
   (renomear, trocar de conta) e a reabre depois; fechada pela troca de conversa, recusa na hora
-  (409), fechada por congelamento curto, a escrita espera. A saúde diz o que o Rust atende em
-  `owns` (`table::owned_modes`). O convidado (8766) é atendido pelos mesmos handlers do Rust; o
-  Python não tem mais `input`, `broadcast`, `history`, `btw` nem as rotas de mod. Contrato e motivo em
+  (409), fechada por congelamento curto, a escrita espera. O convidado (8766) é atendido pelos
+  mesmos handlers do Rust; o Python não tem mais `input`, `broadcast`, `history`, `btw` nem as
+  rotas de mod. Contrato e motivo em
   [plataforma.md](#escritas-do-claude-no-hangar-server) e
   [fronteira](#perguntas-permissões-e-ciclo-de-vida-no-rust-fronteira-com-o-python).
 - **Pergunta, permissão e menu exibidos levam `interaction_id`, e a resposta devolve o do cartão
@@ -813,7 +813,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   acima de `WIRE_PATCH_MAX` perde o fim das linhas longas, nunca uma linha. A ferramenta ao vivo (`ferramenta`) sai só
   com o rabo de cada texto, em `live_tool_text`, para todos os agentes. `text` nunca é cortado: os clientes casam a
   mensagem enviada pelo texto. O corte fica na saída, nunca no parser: transferência, busca e memória leem a conversa
-  inteira. Rota nova que mande `ChatEvent` a aparelho passa por ali. [Medição](#conteúdo-gigante-cortado-na-saída-25122026).
+  inteira. Rota nova que mande `ChatEvent` a aparelho passa por ali. A leitura do chat (a que pede as notas) já corta na
+  linha crua o texto acima de `GIANT_TEXT` (`shrink_line`), com o mesmo resultado do corte na saída.
+  [Medição](#conteúdo-gigante-cortado-na-saída-25122026).
+- **Página antiga do `/history` é lida do fim para trás, em janelas que crescem (`read_page`).** Ela só sai da leitura
+  parcial quando é, comprovadamente, a mesma do histórico inteiro: todos os itens mais novos que a maior hora das linhas não
+  lidas (`newest_before`), nenhum trecho de ferramentas começado antes, nenhum resultado sem a chamada, nem nota ou boletim
+  que dependa do começo de um turno não lido. Sem a prova a janela cresce, até a conversa inteira. Pi, omp, Kimi,
+  Antigravity e conversa vinda de outro agente continuam lidas inteiras. [Medição](#página-antiga-lida-do-fim-para-trás-25122026).
 - **Página da conversa mora no Rust e some com a sessão.** `html_render` publica dentro do processo
   do Rust (`pages::routes::publish_value`); lê o dono, convidado não vê. Link e URL do rascunho nunca
   levam token ao transcript; o documento da página nunca tem `allow-same-origin` nem token na URL
@@ -1094,15 +1101,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   com quem quiser e ela segue igual ([motivo](#compartilhar-conversa-que-recebeu-memória-15122026)). A revisão do Sonho na beta usa somente o acervo
   local de projetos habilitados, em vez do destino Claude descrito a seguir.
   [Contrato e provas](#memória-privada-do-hangar-13122026).
-- **Os hábitos contam repetição, e quem conta é o Hangar, não o modelo.** `hangar-memory/src/habits*` e `hangar-memory-service/src/memory/habits.rs`:
-  o modelo só cita os números das linhas do lote, e a contagem, a confiança e a gravação são daqui. Nascem desligados,
-  por máquina, em `memory/habits/` (fora da réplica, do Sonho e do export). Só sai o corte: mensagem do dono, começo do
+- **Hábito vem do que o dono pede, nunca do que o agente repete, e vale sem ele aprovar nada.** `hangar-memory/src/habits*` e
+  `hangar-memory-service/src/memory/habits.rs`: o modelo cita as linhas, e o código só aceita as que são mensagem do dono. Regra
+  permanente vale na primeira vez, desde que o modelo copie as palavras que a tornam permanente ("sempre", "para de") e elas
+  estejam mesmo na mensagem, curta e sem contar texto colado; pedido comum vale na segunda conversa. O que serve a qualquer projeto já nasce em todos, e sai quando o projeto de origem é esquecido. Conversa compartilhada não ensina: ela não diz quem escreveu. Nascem
+  desligados, por máquina, em `memory/habits/` (fora da réplica, do Sonho e do export). Só sai o corte: mensagem do dono, começo do
   comando e do erro, mascarados; resultado que deu certo, conteúdo gravado (patch, heredoc, `python -c`), recado de outra sessão e texto de
-  tarefa agendada nunca saem. Hábito com 0,7 ou
-  mais entra na abertura com o gatilho, até seis, no mesmo teto dela. Só chega a 0,7 com três conversas distintas (duas, se a
-  pessoa disse nas duas; nenhuma, se ela mandou valer); as filhas contam com a conversa
-  que as abriu, guardada na posição de leitura; padrão com ticket ou caminho temporário de verdade não é gravado. Skill só é gravada depois de o dono ver o rascunho,
-  e nunca troca uma existente. [Motivo](#hábitos-aprendidos-com-o-que-se-repete-24122026).
+  tarefa agendada nunca saem. Até doze entram na abertura com o gatilho, no mesmo teto dela. As filhas contam com a conversa que
+  as abriu, guardada na posição de leitura. "Valer já" e a skill continuam opcionais; skill só é gravada depois de o dono ver o
+  rascunho, e nunca troca uma existente. [Motivo](#hábitos-só-do-que-o-dono-pede-25122026).
 - **O sonho da memória é do Rust (`hangar-dream` + `dream/` no `hangar-memory-service`); uma máquina sonha por
   todas.** Ela é a `machine` de `~/.hangar/dream/config.json`, que guarda a chave e nunca entra na
   configuração compartilhada. O `claude -p` do sonho não herda `ANTHROPIC_*`/`CLAUDE_*` e só tem
@@ -1852,6 +1859,22 @@ novo, o motor ignora o `init` antigo do retrato. A conferência de chave, vida e
 
 Num dos casos o hook levou 3 s: é o prazo dele, compatível com a espera pela [trava da
 memória](#trava-da-memória-e-troca-de-conta-24122026).
+
+## Página antiga lida do fim para trás (25/12/2026)
+
+Cada página antiga relia o transcript do começo. No notebook, uma leitura de cada: 8,3 s na conversa de 897 MB, e 3,5 s,
+3,2 s, 2,2 s e 1,6 s em outras quatro que abriam em 0,14 a 0,4 s. Das 21 conversas com pelo menos 400 eventos, 6 passavam
+de 1 s. Na de 897 MB, abrir com as gravações gigantes dentro da janela levava de 12,7 a 16,5 s: são oito linhas de 70 MB
+(o Claude grava cada `Write` na chamada e de novo no `toolUseResult`), montadas inteiras para mandar 128 KB de cada.
+
+A janela começa em quatro vezes o `limit` e quadruplica, relendo o fim a cada volta: no pior caso, com a página no começo
+da conversa, a leitura passa um pouco da de antes. Guardar a posição de cada evento no servidor evitaria isso, mas criaria
+um índice para manter em dia. O ganho depois da mudança ainda não foi medido.
+
+A primeira versão aceitava a janela só por ela conter o cursor e um item a mais. A revisão achou páginas diferentes da do
+histórico inteiro: linha regravada pelo `--resume` tomada por mensagem antiga, pedido barrado duas vezes que fazia a página
+seguinte pular o que havia entre as duas, resposta ao dono lida como boletim. Por isso a prova é pela hora de tudo o que
+ficou sem ler, que custa uma varredura do resto do arquivo sem montar o JSON.
 
 ## Conteúdo gigante cortado na saída (25/12/2026)
 
@@ -5880,7 +5903,7 @@ os dois é o pai de `0626ed24c`.
 
 ### Visão resumida da tela inicial (`?view=summary`)
 
-O card de uso da tela inicial (web, app e nativo) lê só `totals`, `by_day`, `by_model`,
+O card de uso da tela inicial (web e nativo) e a gaveta do app leem só `totals`, `by_day`, `by_model`,
 `sem_tarifa`, `applied` e `usd_brl`; o relatório inteiro tinha ~1 MB, quase todo `combos`.
 O detalhamento por projeto da Central (nativo, API 39) lê também `by_source`, `by_project` e
 `anterior`, que são pequenos. `GET /api/costs?view=summary` monta só esses nove campos pelas
@@ -6414,7 +6437,8 @@ pelo Rust, com e sem terminal. Decisões:
   esperaria o passe da própria rota (30 s de travada em todo `/clear`). A decisão de repassar vem
   antes do `enter` ou o passe é solto antes.
 - **Quem o Rust atende vem de `owns` na saúde.** Sessão sem terminal "nasce no Rust"
-  (`_born_in_rust`); `owns` ausente ou inválido é falha de partida, não "nada é do Rust".
+  (`_born_in_rust`); `owns` ausente ou inválido é falha de partida, não "nada é do Rust". O campo
+  saiu da saúde depois do Python, que era o único leitor.
 - **Pergunta respondida pelo chat não empresta mais o teclado ao Python.** O Rust escreve a
   resposta no pane; o texto do "conversar" que não se confirma responde 502 `erro_envio_falhou`
   ("a pergunta foi fechada… confira na sessão"), não 409: o app trata 409 como "nada digitado" e
@@ -6560,19 +6584,6 @@ Antes, parear com `servidor::sessao` fazia um par 1:1 que não crescia, e `--gro
 - **Limites registrados.** Só o Claude reinjeta o protocolo depois de `/clear` ou compactação
   (Codex, Pi, omp e Kimi perdem). A sugestão de tarefa do grupo (`/api/pair/task-suggestion`,
   Python) só lê conversas desta máquina.
-- **Pela 8768, recado a sessão sem entrada no Rust sai depois da rota, pelo próprio Rust.**
-  `group.leave` da ponte e as rotas `/api/groups/*` repassadas da porta do Connect rodam sob o
-  contexto da ponte: o recado a uma sessão sem entrada no Rust não é digitado dentro do pedido;
-  sai depois da rota, em processo (`groups/bridge.rs`, `deliver_deferred`), na ordem por sessão e
-  com as sessões em paralelo. Pela porta do Connect cada sessão tem 3 s; pela ponte do Python, o
-  que sobra de 75 s desde o começo do pedido. Quem não recebeu entra em `failed`/`pulados` (como
-  `servidor::sessão`) ou no `warning`, e no diário como `rust.groups_deferred_failed` ou
-  `rust.groups_bridge_delivery_failed`. Limite aceito: o prazo larga a espera sem cancelar a
-  entrega, então um recado marcado como não entregue ainda pode chegar. O mecanismo anterior, em
-  que o recado voltava ao Python na resposta, está em
-  [superado.md](superado.md#recado-adiado-devolvido-ao-python-na-resposta).
-  Prova: `bridged_leave_never_calls_python`, `connect_forwarded_deliver_never_returns_work_to_python`,
-  `connect_forwarded_notice_delivers_unowned_sessions_after_the_route_within_three_seconds`.
 
 ## Organização opcional do ditado no Rust
 
@@ -7068,8 +7079,8 @@ Python fica com Pi, omp, Kimi e o modo `python`.
   Claude Code real: um trecho com `</hangar-text>` e `<hangar-ref>` dentro chegou ao modelo inteiro,
   que contou as linhas e repetiu o comentário.
 - Três leitores, porque o nativo não importa `packages/core` e o plugin não alcança `packages/`. Os
-  casos de `contextRefs.fixtures.json` são a especificação dos três; o plugin guarda uma cópia
-  (`contextRefs.fixtures.ts`, o kit de teste dele não lê JSON) conferida por um teste do core.
+  casos de `contextRefs.fixtures.json` são a especificação dos três; o teste do core roda neles também o
+  leitor do plugin, porque o kit de teste do plugin não lê JSON.
 - No terminal do Claude, o plugin reescreve só o desenho da linha da mensagem (`ui.render` de
   `UserMessage`): `> trecho` e o comentário. Com Ctrl+O a linha volta ao bloco inteiro.
 - O nativo cita a fonte Markdown (`selected_source_range()`); a web e o app, o texto selecionado. A
@@ -11089,6 +11100,27 @@ confiança 0,7 e até seis por conversa. O código do Hangar é próprio. O que 
 Padrão: DeepSeek Flash pela OpenRouter, com provedor pelo menor preço e raciocínio desligado, e teto de US$ 5 por mês. O teto
 só existe na OpenRouter: conta de assinatura não tem custo em dólar. Por isso "O mesmo de Quem anota" só vale com conta: na API
 paga o gasto não chegaria ao teto.
+
+## Hábitos só do que o dono pede (25/12/2026)
+
+Substitui a contagem de repetições da seção acima. Depois de um dia de uso, 25 dos 26 hábitos que valiam eram comandos que o
+agente já repetia sozinho (ler arquivo com `sed`, `python3 -I`), e nenhuma fala do dono tinha chegado a valer: ela precisava de
+seis repetições. Pedir ao modelo, em texto, que ignorasse o jeito do agente não bastou; por isso o corte passou para o código.
+O dono também não quer aprovar nada: se depender de clique, ele não usa.
+
+Medido com as mensagens dele de três dias, no DeepSeek Flash, por um roteiro que repete a regra fora do servidor:
+
+| Regra permanente decidida por | Valendo |
+|---|---|
+| resposta sim ou não do modelo | 78, com pedido de momento no meio ("não aumente o CPU") |
+| palavras copiadas da mensagem, conferidas | 41, muitas repetidas |
+| até oito palavras, e comparar com os conhecidos antes de criar | 18 |
+| o mesmo, sem texto colado e sem aceitar a mensagem inteira como prova (a que ficou) | 23; uma fraca, tirada de um desabafo |
+
+As rodadas variam entre si, porque o modelo não responde igual duas vezes: a diferença entre 18 e 23 não mede a última regra.
+
+O peso do projeto na escolha caiu de 0,25 para 0,1, para a regra que vale em todo lugar não perder a vaga. O que se perde: o erro
+que o agente resolve sempre do mesmo jeito não vira hábito se o dono não falar dele.
 
 ## Custo na linha da lista sem reabrir o índice (25/12/2026)
 

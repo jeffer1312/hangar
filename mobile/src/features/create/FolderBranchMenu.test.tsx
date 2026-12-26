@@ -34,6 +34,7 @@ const api = vi.hoisted(() => ({ switchTo: vi.fn(), create: vi.fn(), remove: vi.f
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(),
   folderGitSwitchForServer: api.switchTo, folderGitBranchForServer: api.create, deleteWorktreeForServer: api.remove }));
 import { FolderBranchMenu } from './FolderBranchMenu';
+import { setFieldValue } from '../../tests/dom';
 
 const INFO = { current: 'main', branches: ['main', 'dev', 'presa'], remotes: ['so-remota'], dirty: false,
   elsewhere: { presa: { path: '/wt/presa', main: false } } };
@@ -47,11 +48,8 @@ async function mount(git: Partial<typeof GIT> = {}, locked = false) {
   return { el, ...props };
 }
 const press = (el: HTMLElement, label: string) => act(async () => { (el.querySelector(`[aria-label="${label}"]`) as HTMLElement).click(); });
-const type = (el: HTMLElement, label: string, text: string) => act(async () => {
-  const input = el.querySelector(`[aria-label="${label}"]`) as HTMLInputElement;
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
-  input.dispatchEvent(new Event('input', { bubbles: true }));
-});
+const type = (el: HTMLElement, label: string, text: string) => act(async () =>
+  setFieldValue(el.querySelector(`[aria-label="${label}"]`) as HTMLInputElement, text));
 
 describe('FolderBranchMenu', () => {
   beforeEach(() => { api.switchTo.mockReset(); api.create.mockReset(); api.remove.mockReset(); });

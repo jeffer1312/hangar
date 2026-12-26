@@ -5,42 +5,22 @@
 // O multiplexador falso é um script de shell (`write_executable`).
 #![cfg(unix)]
 use super::fake::{OWNER, client};
+use crate::common::search_home::{MTIMES, RESERVE, T0};
 use axum::http::StatusCode;
 use hangar_server::{
     accounts::{AccountService, environment::AccountEnvironment},
-    auth::TrustedHosts,
     claude_p::Runner,
-    config::Config,
     list::{bridge::{ListBridge, ListEnv, parse_dirs}, facts::FactsClient, mux::Mux},
-    routes::{AppState, router},
+    routes::router,
     search::{Index, Reporter, Timing},
 };
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, HashSet}, net::SocketAddr, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration, SystemTime}};
 
-const NORMAL: &str = ".claude-a/projects/-home-jefferson-Projetos-hangar-computer-control-9c0b634f-t1/0cc60e6c-eafc-4915-9936-f0c7b81191d9.jsonl";
+const NORMAL: &str = MTIMES[13];
 const LIVE_NAME: &str = "sessao-viva";
 const GUEST: &str = "token-da-convidada";
 pub(super) const NORMAL_CWD: &str = "/home/jefferson/Projetos/hangar-computer-control-9c0b634f-t1";
-const T0: u64 = 1_793_000_000;
-/// Os mtimes da captura: o i-ésimo arquivo fica em `T0 + 100 * (i + 1)`.
-const MTIMES: [&str; 14] = [
-    ".codex/sessions/2026/08/30/rollout-2026-08-30T20-47-12-01a05511-e980-71b3-93a9-befda5704b20.jsonl",
-    ".pi/agent/sessions/--home-jefferson-Projetos-hangar-.worktrees-contas-modelos--/2026-08-11T09-37-57-248Z_d337d6b8-0b3c-4bbe-8034-939d7c48f246.jsonl",
-    ".omp/agent/sessions/-tmp-omp-teste/2026-09-03T21-35-10-766Z_01a06932-79ae-77e9-b95a-286b6e2e9288.jsonl",
-    ".kimi-code/sessions/wd_hangar_5112ff7a84e0/session_ab697d05-66da-4b2a-8e80-3d769951e752/agents/main/wire.jsonl",
-    ".codex-b/sessions/2026/09/23/rollout-2026-09-23T17-41-59-01a0d000-f6ac-74e3-b19b-98d42af1a712.jsonl",
-    ".claude-b/projects/-tmp-cx-probe-work/f8f12de6-7941-4bd0-8f0c-02bc0b4b7f53.jsonl",
-    ".claude-a/projects/-home-jefferson/42a7c450-7f7e-4fd7-84ed-ee699d11098d.jsonl",
-    ".claude-b/projects/-home-jefferson-Projetos-hangar-mobile-deliveries-cad3e6fe-t32/db401d8f-fc08-463c-a3cc-4734fc5dc634.jsonl",
-    ".claude-b/projects/-home-jefferson-Projetos-hangar/db401d8f-fc08-463c-a3cc-4734fc5dc634.jsonl",
-    ".claude-b/projects/-home-jefferson-Projetos-hangar-computer-control-9c0b634f-t1/0cc60e6c-eafc-4915-9936-f0c7b81191d9.from-a.jsonl",
-    ".claude-b/projects/-home-jefferson-Projetos-hangar/a5a5a5a5-0000-4000-8000-000000000001.jsonl",
-    ".claude-a/projects/-home-jefferson-Projetos-hangar/75fea57d-2237-43fe-a669-bb1ed97c6eae.jsonl",
-    ".claude-a/projects/-home-jefferson-Projetos-hangar/75fea57d-2237-43fe-a669-bb1ed97c6eae/subagents/agent-a23f817306f1d1b6a.jsonl",
-    NORMAL,
-];
-const RESERVE: &str = ".claude-a/projects/-home-jefferson/f2afaa93-d2aa-45db-9d68-b430c22deab2.jsonl";
 /// mtime da cópia `.from-a` na captura (índice 9 de `MTIMES`): só o `rg` a lia (F4).
 pub(super) const FROM_COPY_MTIME: f64 = 1_793_001_000.0;
 /// O `/compact` que o `--resume` regravou: o índice do Python o tinha, o histórico não (M8, F5).
@@ -73,14 +53,6 @@ impl Drop for Scene {
     fn drop(&mut self) { self.task.abort(); }
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap().flatten() {
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() { copy_tree(&entry.path(), &target) } else { std::fs::copy(entry.path(), target).unwrap(); }
-    }
-}
-
 fn set_mtime(path: &Path, secs: u64) {
     std::fs::File::options().write(true).open(path).unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
 }
@@ -90,29 +62,17 @@ impl Scene {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap().join("home");
         if opts.fixtures {
-            copy_tree(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search/home"), &home);
+            crate::common::copy_search_home(&home);
             for (i, rel) in MTIMES.iter().enumerate() { set_mtime(&home.join(rel), T0 + 100 * (i as u64 + 1)); }
             let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
             set_mtime(&home.join(RESERVE), now - 60);
-            // R5: o índice do Kimi aponta para este HOME, e credenciais de mentira dão conta ao Pi, ao omp
-            // e ao Kimi (o mtime de cada transcript fica o da captura).
-            let kimi = home.join(".kimi-code/session_index.jsonl");
-            // Escapado como texto JSON: o `\` do caminho do Windows quebrava a linha do índice do Kimi.
-            let escaped = serde_json::to_string(&*home.to_string_lossy()).unwrap();
-            std::fs::write(&kimi, std::fs::read_to_string(&kimi).unwrap().replace("{HOME}", escaped.trim_matches('"'))).unwrap();
+            // R5: credenciais de mentira dão conta ao Pi, ao omp e ao Kimi (o mtime de cada transcript fica o da captura).
             std::fs::write(home.join(".kimi-code/config.toml"), KIMI_CONFIG).unwrap();
             std::fs::write(home.join(".pi/agent/auth.json"), PI_AUTH).unwrap();
         } else {
             std::fs::create_dir_all(&home).unwrap();
         }
-        let cfg = Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            auth_token: OWNER.into(),
-            internal_secret: "isolated".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        };
-        let mut state = AppState::new(cfg);
+        let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "isolated", OWNER);
         state.hangar_dir = dir.path().join(".hangar");
         let text = |p: &Path| p.to_string_lossy().into_owned();
         state.accounts = AccountService::new(AccountEnvironment::from_map(BTreeMap::from([

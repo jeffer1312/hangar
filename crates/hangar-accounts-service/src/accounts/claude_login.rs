@@ -908,10 +908,7 @@ mod tests {
     }
     fn logged_out_service() -> (tempfile::TempDir, AccountService, AccountKey) {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().to_string_lossy().into_owned();
-        let service = AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-        ));
+        let service = AccountService::new(AccountEnvironment::for_home(root.path()));
         let account = service.create(Provider::Claude, "work", |_| Ok(())).unwrap();
         let key = AccountKey::new(Provider::Claude, &account.home).unwrap();
         (root, service, key)
@@ -1187,23 +1184,8 @@ mod tests {
     /// Serviço com uma CLI falsa que responde a conta logada.
     fn logged_in_service() -> (tempfile::TempDir, AccountService, Account) {
         let root = tempfile::tempdir().unwrap();
-        let fixture = root.path().join("native");
-        let script = fixture.join("node_modules/@anthropic-ai/claude-code/cli.js");
-        fs::create_dir_all(script.parent().unwrap()).unwrap();
         let source = "const fs=require('fs'),p=require('path');process.stdout.write(JSON.stringify({loggedIn:true,email:'fixture@example.test',subscriptionType:'pro'}));process.exit(0);";
-        fs::write(script, source).unwrap();
-        #[cfg(unix)]
-        hangar_core::terminal_process::write_test_executable(&fixture.join("claude"), format!("#!/usr/bin/env node\n{source}"));
-        let separator = if cfg!(windows) { ";" } else { ":" };
-        let path = format!("{}{separator}{}", fixture.display(), std::env::var("PATH").unwrap());
-        let home = root.path().to_string_lossy().into_owned();
-        let mut service = AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home), ("PATH".into(), path)]
-                .into_iter()
-                .chain(std::env::vars().filter(|(key, _)| cfg!(windows) && key.eq_ignore_ascii_case("SystemRoot")))
-                .collect(),
-        ));
-        service.claude_auth.cli_timeout = Some(Duration::from_secs(3600));
+        let service = service_with_cli(root.path(), source);
         let account = service.create(Provider::Claude, "work", |_| Ok(())).unwrap();
         (root, service, account)
     }
@@ -1273,10 +1255,7 @@ mod tests {
     #[tokio::test]
     async fn recovery_serializes_with_new_login_and_preserves_current_attempt() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().to_string_lossy().into_owned();
-        let service = AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-        ));
+        let service = AccountService::new(AccountEnvironment::for_home(root.path()));
         let account = service.create(Provider::Claude, "work", |_| Ok(())).unwrap();
         let key = AccountKey::new(Provider::Claude, &account.home).unwrap();
         let record = service.login_record(&key).unwrap();
@@ -1323,10 +1302,7 @@ mod tests {
     #[tokio::test]
     async fn new_login_replaces_abandoned_attempt() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().to_string_lossy().into_owned();
-        let service = AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-        ));
+        let service = AccountService::new(AccountEnvironment::for_home(root.path()));
         let account = service
             .create(Provider::Claude, "work", |_| Ok(()))
             .unwrap();
@@ -1359,39 +1335,8 @@ mod tests {
     #[tokio::test]
     async fn confirmation_has_300_seconds_after_protected_code_not_after_open() {
         let root = tempfile::tempdir().unwrap();
-        let fixture = root.path().join("native");
-        let script = fixture.join("node_modules/@anthropic-ai/claude-code/cli.js");
-        fs::create_dir_all(script.parent().unwrap()).unwrap();
         let source = "const fs=require('fs'),p=require('path');fs.appendFileSync(p.join(process.env.CLAUDE_CONFIG_DIR,'status-called'), 'status\\n');process.stdout.write(JSON.stringify({loggedIn:false}));process.exit(1);";
-        fs::write(script, source).unwrap();
-        #[cfg(unix)]
-        {
-            
-            hangar_core::terminal_process::write_test_executable(&fixture.join("claude"), format!("#!/usr/bin/env node\n{source}"));
-        }
-        let separator = if cfg!(windows) { ";" } else { ":" };
-        let path = format!(
-            "{}{separator}{}",
-            fixture.display(),
-            std::env::var("PATH").unwrap()
-        );
-        let home = root.path().to_string_lossy().into_owned();
-        let mut service = AccountService::new(AccountEnvironment::from_map(
-            [
-                ("HOME".into(), home.clone()),
-                ("USERPROFILE".into(), home),
-                ("PATH".into(), path),
-            ]
-            .into_iter()
-            .chain(
-                std::env::vars()
-                    .filter(|(key, _)| cfg!(windows) && key.eq_ignore_ascii_case("SystemRoot")),
-            )
-            .collect(),
-        ));
-        // A CLI falsa é um `node`: no Windows do CI a subida dele passa dos 10 s de produção, e o que este teste
-        // mede é a janela de 300 s.
-        service.claude_auth.cli_timeout = Some(Duration::from_secs(3600));
+        let service = service_with_cli(root.path(), source);
         let account = service
             .create(Provider::Claude, "work", |_| Ok(()))
             .unwrap();
@@ -1483,39 +1428,8 @@ mod tests {
     #[tokio::test]
     async fn cancel_after_the_cli_wrote_the_token_still_completes_the_login() {
         let root = tempfile::tempdir().unwrap();
-        let fixture = root.path().join("native");
-        let script = fixture.join("node_modules/@anthropic-ai/claude-code/cli.js");
-        fs::create_dir_all(script.parent().unwrap()).unwrap();
         let source = "const fs=require('fs'),p=require('path'),d=process.env.CLAUDE_CONFIG_DIR;fs.appendFileSync(p.join(d,'status-called'),'status\\n');process.stdout.write(fs.readFileSync(p.join(d,'reply.json')));process.exit(1);";
-        fs::write(script, source).unwrap();
-        #[cfg(unix)]
-        {
-            
-            hangar_core::terminal_process::write_test_executable(&fixture.join("claude"), format!("#!/usr/bin/env node\n{source}"));
-        }
-        let separator = if cfg!(windows) { ";" } else { ":" };
-        let path = format!(
-            "{}{separator}{}",
-            fixture.display(),
-            std::env::var("PATH").unwrap()
-        );
-        let home = root.path().to_string_lossy().into_owned();
-        let mut service = AccountService::new(AccountEnvironment::from_map(
-            [
-                ("HOME".into(), home.clone()),
-                ("USERPROFILE".into(), home),
-                ("PATH".into(), path),
-            ]
-            .into_iter()
-            .chain(
-                std::env::vars()
-                    .filter(|(key, _)| cfg!(windows) && key.eq_ignore_ascii_case("SystemRoot")),
-            )
-            .collect(),
-        ));
-        // A CLI falsa é um `node`: no Windows do CI a subida dele passa dos 10 s de produção, e o que este teste
-        // mede é o cancelar entre duas leituras.
-        service.claude_auth.cli_timeout = Some(Duration::from_secs(3600));
+        let service = service_with_cli(root.path(), source);
         let account = service
             .create(Provider::Claude, "work", |_| Ok(()))
             .unwrap();
@@ -1617,6 +1531,7 @@ mod tests {
                 .chain(std::env::vars().filter(|(key, _)| cfg!(windows) && key.eq_ignore_ascii_case("SystemRoot")))
                 .collect(),
         ));
+        // A CLI falsa é um `node`: no Windows do CI a subida dele passa dos 10 s de produção.
         service.claude_auth.cli_timeout = Some(Duration::from_secs(3600));
         service
     }
@@ -1767,10 +1682,7 @@ mod tests {
     #[tokio::test]
     async fn one_unrecoverable_login_does_not_block_the_others() {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().to_string_lossy().into_owned();
-        let service = AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-        ));
+        let service = AccountService::new(AccountEnvironment::for_home(root.path()));
         let broken = service.create(Provider::Claude, "broken", |_| Ok(())).unwrap();
         let healthy = service.create(Provider::Claude, "healthy", |_| Ok(())).unwrap();
         let broken_record = service

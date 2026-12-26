@@ -351,9 +351,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("arquivo");
         fs::write(&home, "").unwrap();
-        let home = home.to_string_lossy().into_owned();
-        let accounts = AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into()));
+        let accounts = AccountService::new(crate::accounts::environment::AccountEnvironment::for_home(&home));
         let (found, catalog) = bases(&accounts);
         assert!(!catalog);
         assert_eq!(found, vec![accounts.env.claude_base.clone()]);
@@ -385,9 +383,7 @@ mod tests {
         fs::write(account.join(".credentials.json"), "{}").unwrap();
         fs::create_dir_all(home.join(".claude-pocket-uploads")).unwrap();
         fs::create_dir_all(home.join(".claude")).unwrap();
-        let text = home.to_string_lossy().into_owned();
-        let accounts = AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
-            [("HOME".into(), text.clone()), ("USERPROFILE".into(), text)].into()));
+        let accounts = AccountService::new(crate::accounts::environment::AccountEnvironment::for_home(&home));
         let (found, catalog) = bases(&accounts);
         assert!(catalog);
         let found: HashSet<PathBuf> = found.iter().map(|path| fs::canonicalize(path).unwrap()).collect();
@@ -400,9 +396,7 @@ mod tests {
         let cfg = crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(),
             internal_secret: "s".into(), auth_token: "dono".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") };
         let mut state = AppState::new(cfg);
-        let text = home.to_string_lossy().into_owned();
-        state.accounts = AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
-            [("HOME".into(), text.clone()), ("USERPROFILE".into(), text)].into()));
+        state.accounts = AccountService::new(crate::accounts::environment::AccountEnvironment::for_home(home));
         let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
             "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"), "omp_agent": home.join(".omp/agent"),
             "kimi_home": home.join(".kimi-code")}).to_string());

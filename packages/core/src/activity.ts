@@ -193,7 +193,7 @@ export interface ActivityFolder {
 }
 
 // Fold INCREMENTAL: o Chat alimenta evento a evento (push) conforme chegam do SSE, em vez de
-// re-varrer o array inteiro a cada mensagem (deriveActivity como $derived era O(n) por evento e
+// re-varrer o array inteiro a cada mensagem (refazer tudo num $derived era O(n) por evento e
 // crescia com o historico). reset() refaz do zero (reseed do history / /clear); snapshot()
 // materializa o Activity (custo O(tasks+agentes), pequeno).
 export function createActivityFolder(): ActivityFolder {
@@ -533,10 +533,4 @@ export function createActivityFolder(): ActivityFolder {
   }
 
   return { push, reset, snapshot };
-}
-
-export function deriveActivity(events: ChatEvent[]): Activity {
-  const f = createActivityFolder();
-  f.reset(events);
-  return f.snapshot();
 }

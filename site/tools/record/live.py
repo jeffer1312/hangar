@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 HERE = pathlib.Path(__file__).resolve().parent
 SRC = (HERE / "fixture.py").read_text(encoding="utf-8")
 FX = {"__name__": "landing_fx", "__file__": str(HERE / "fixture.py")}
-exec(compile(SRC[:SRC.rindex("\nserver = BASE[")], "fixture.py", "exec"), FX)
+exec(compile(SRC, "fixture.py", "exec"), FX)
 BASE, SESSIONS = FX["BASE"], FX["SESSIONS"]
 LOCK, bump, info, state, msg, call, result = (BASE[k] for k in ("LOCK", "bump", "info", "state", "msg", "call", "result"))
 LIVE = {}
@@ -17,7 +17,7 @@ SCRIPT = []
 
 
 def live(name):
-    return LIVE.setdefault(name, {"preview": "", "thinking": "", "tool": "", "label": None, "ask": None})
+    return LIVE.setdefault(name, {"preview": "", "thinking": "", "label": None, "ask": None})
 
 
 SL = {"claude": "🤖 Opus5.5·1M (high✦) │ 📁 {repo} [{branch}*] │ 💬 9k/1.2k {ctx}k/1M │ 💵 $0.74 │ ⏱ 6m",
@@ -337,8 +337,6 @@ def scene_group(t):
         data["cwd"] = cwd; data["last_activity"] = extra.get("last_activity", time.time())
         SESSIONS[name] = {"info": data, "state": state(st_, **sextra), "events": [dict(e) for e in events], "stats": None, "modes": [],
                           "model": {"claude": "Opus 5.5", "codex": "gpt-6", "pi": "kimi-k3", "kimi": "K3"}[prov]}
-    ev0 = SESSIONS["checkout-review"]["events"][0]
-    ev0["text"] = ev0["text"].replace("[from: checkout-redesign]", "[de: checkout-redesign]")
     return "checkout-review", []
 
 
@@ -467,7 +465,7 @@ class L(FX["H"]):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         sent, version, epoch = set(), -1, EPOCH["n"]
-        shown = {"thinking": None, "tool": None, "preview": None, "ask": None}
+        shown = {"thinking": None, "preview": None, "ask": None}
         try:
             while True:
                 frames = []
@@ -487,10 +485,9 @@ class L(FX["H"]):
                             if event["id"].startswith("live-") and event["id"] not in sent:
                                 sent.add(event["id"])
                                 frames.append(("message", event, f"fixture:{event['id']}"))
-                        for slot, kind in (("thinking", "pensamento"), ("tool", "ferramenta")):
-                            if shown[slot] != lv[slot]:
-                                shown[slot] = lv[slot]
-                                frames.append((kind, {"text": lv[slot]}, None))
+                        if shown["thinking"] != lv["thinking"]:
+                            shown["thinking"] = lv["thinking"]
+                            frames.append(("pensamento", {"text": lv["thinking"]}, None))
                         if shown["ask"] != lv["ask"]:
                             shown["ask"] = lv["ask"]
                             frames.append(("ask_question", lv["ask"], None))

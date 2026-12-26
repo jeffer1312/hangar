@@ -30,11 +30,11 @@ use serde_json::{Value, json};
 
 const MACHINE_KEY: &str = "chave-de-maquina-de-teste";
 
-fn vector() -> Value {
+pub(crate) fn vector() -> Value {
     serde_json::from_str(include_str!("../fixtures/connect-ticket-vector.json")).unwrap()
 }
 
-fn sign(text: &str) -> String {
+pub(crate) fn sign(text: &str) -> String {
     let seed = vector()["seed_hex"].as_str().unwrap().to_owned();
     let seed: Vec<u8> = (0..seed.len()).step_by(2).map(|i| u8::from_str_radix(&seed[i..i + 2], 16).unwrap()).collect();
     STANDARD.encode(ring::signature::Ed25519KeyPair::from_seed_unchecked(&seed).unwrap().sign(text.as_bytes()))
@@ -52,7 +52,7 @@ struct Account {
     preapproved: AtomicBool,
 }
 
-fn holds_the_key(headers: &HeaderMap) -> bool {
+pub(crate) fn holds_the_key(headers: &HeaderMap) -> bool {
     headers.get(header::AUTHORIZATION).is_some_and(|value| value.as_bytes() == format!("Bearer {MACHINE_KEY}").as_bytes())
 }
 
@@ -101,9 +101,9 @@ struct Machine {
     dir: tempfile::TempDir,
 }
 
-fn linked_as(id: &str, service: SocketAddr) -> Linked {
+pub(crate) fn linked_as(id: &str, service: SocketAddr) -> Linked {
     Linked { service_url: format!("http://{service}"), account: "acme".into(), machine_id: id.into(), machine_key: MACHINE_KEY.into(),
-        host: host_of(id), guest_host: format!("{id}-guest.acme.hangar.dev.br"), preview_host: format!("{id}-preview.acme.hangar.dev.br"),
+        host: host_of(id), guest_host: format!("{id}--guest.acme.hangar.dev.br"), preview_host: format!("{id}--preview.acme.hangar.dev.br"),
         frps_addr: "frps.hangar.dev.br:443".into(), frps_token: "token-do-frps-de-teste".into(),
         service_public_key: vector()["public_key"].as_str().unwrap().to_owned(), hook_host: None, guest_published: false, preview_published: false, hook_published: false }
 }

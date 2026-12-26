@@ -1,18 +1,16 @@
 //! Rotas HTTP da orquestração (`/api/orquestracao/politica`, `/api/sessions/*/orq*`,
 //! `/api/orq/*/conductor`, `/api/orq/*/panel`, provider `orq` na lista/SSE/recusas).
-//! Portado de `backend/tests/{test_orq_api,test_orq_conductor_panel,test_orq_provider}.py`.
 
-use axum::{body::{Body, to_bytes}, extract::Request, response::IntoResponse, routing::any};
+use axum::{body::{Body, to_bytes}, extract::Request};
 use futures_util::StreamExt;
 use hangar_server::{
     list::{bridge::{ListBridge, ListEnv, parse_dirs}, facts::FactsClient, mux::Mux, procs::SystemProcs},
     orchestration::{self as orq, plan, roles, runs},
-    routes::AppState,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tower_service::Service;
 
@@ -30,7 +28,6 @@ struct OrqHttp {
     public: bool,
     poll_panel: bool,
     comecar_seq: usize,
-    deliveries: Vec<Value>,
     sent: Vec<(String, String)>,
 }
 
@@ -107,7 +104,7 @@ impl OrqHttp {
 
         Self {
             _tmp: tmp, root, home, base, rules, policy, sidecars, mux, env, dirs,
-            public: false, poll_panel: false, comecar_seq: 0, deliveries: Vec::new(), sent: Vec::new(),
+            public: false, poll_panel: false, comecar_seq: 0, sent: Vec::new(),
         }
     }
 
@@ -120,35 +117,7 @@ impl OrqHttp {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + 'a>> {
         Box::pin(async move {
         hangar_server::transcript::set_orq_parser(orq::timeline::parse_obj);
-        let deliveries = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let saved = deliveries.clone();
-        let upstream = axum::Router::new().fallback(any(move |req: Request| {
-            let saved = saved.clone();
-            async move {
-                let p = req.uri().path().to_owned();
-                let m = req.method().to_string();
-                let bytes = to_bytes(req.into_body(), 1024 * 1024).await.unwrap();
-                let b: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-                saved.lock().unwrap().push(json!({"method": m, "path": p, "body": b}));
-                axum::http::Response::builder()
-                    .status(200)
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"ok":true,"delivered":true}"#))
-                    .unwrap()
-                    .into_response()
-            }
-        }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let _addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, upstream).await });
-
-        let mut state = AppState::new(hangar_server::config::Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(),
-            log_path: None,
-            trusted: hangar_server::auth::TrustedHosts::parse("127.0.0.1"),
-        });
+        let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "fixture-internal", "fixture-owner");
         state.accounts.env = hangar_server::accounts::environment::AccountEnvironment::from_map(self.env.clone());
         state.groups = None;
         let mux_str = self.mux.display().to_string();
@@ -245,13 +214,7 @@ impl OrqHttp {
             parsed
         };
 
-        server.abort();
-        let mut out_deliv = deliveries.lock().unwrap().clone();
-        for (name, text) in sink.order() {
-            out_deliv.push(json!({"method": "POST", "path": format!("/api/sessions/{name}/input"), "body": {"text": text}}));
-            self.sent.push((name, text));
-        }
-        self.deliveries.extend(out_deliv);
+        self.sent.extend(sink.order());
         (status, final_body)
         })
     }
@@ -261,10 +224,6 @@ impl OrqHttp {
     async fn post(&mut self, path: &str, body: Value) -> (u16, Value) { self.req("POST", path, Some(body), true).await }
     async fn delete(&mut self, path: &str, body: Option<Value>) -> (u16, Value) { self.req("DELETE", path, body, true).await }
 }
-
-// =========================================================================
-// test_orq_api.py
-// =========================================================================
 
 #[tokio::test]
 async fn api_policy_put_get_conflicts_and_disable() {
@@ -476,10 +435,6 @@ fn plan_find_ignores_code_fence_and_finished_plans() {
     assert!(plan::kickoff(&missing, "/c/regras.md").contains("confira se já existe"));
 }
 
-// =========================================================================
-// test_orq_conductor_panel.py
-// =========================================================================
-
 #[test]
 fn conductor_watchdog_heartbeat_stale_dead_pid_and_systemd_units() {
     let now = 1_790_349_000.0_f64;
@@ -565,10 +520,6 @@ async fn conductor_route_validates_path_without_requiring_events() {
         assert_eq!(err["detail"]["code"], "erro_nao_encontrado");
     }
 }
-
-// =========================================================================
-// test_orq_provider.py
-// =========================================================================
 
 fn seed_provider_run(root: &Path, name: &str, gid: &str, auto: bool, ended: bool) -> PathBuf {
     let d = root.join(name);
@@ -704,6 +655,7 @@ fn held_advance_lock_stays_working_regardless_of_age() {
     let f = std::fs::OpenOptions::new().append(true).open(&lock).unwrap();
     f.lock().unwrap();
     assert_eq!(runs::activity(&tl, now).0, "working");
-    drop(f);
+    // Fechar não basta: um filho de outro teste pode ter herdado o arquivo por instantes, e a trava seguiria com ele.
+    f.unlock().unwrap();
     assert_eq!(runs::activity(&tl, now).0, "idle");
 }

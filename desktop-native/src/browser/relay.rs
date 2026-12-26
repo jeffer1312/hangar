@@ -259,7 +259,7 @@ pub async fn serve(mut stream: TcpStream, ws_key: &str, key: String, requests: a
         ws::accept_key(ws_key));
     if tokio::io::AsyncWriteExt::write_all(&mut stream, accept.as_bytes()).await.is_ok()
         && let Err(e) = pump(&mut stream, &key, received, &requests).await {
-        eprintln!("[nav] tela remota de {key} caiu: {e}");
+        eprintln!("[nav] tela remota de {key} caiu: {e:?}");
     }
     let _ = requests.send(Request::Unwatch { key, id }).await;
 }
@@ -356,28 +356,10 @@ async fn call(bytes: &[u8], key: &str, requests: &async_channel::Sender<Request>
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
+    use crate::ws::server_text;
 
-    /// Quadro de texto como o cliente manda: mascarado (máscara zero, o que mantém os bytes legíveis no teste).
-    fn client_text(text: &str) -> Vec<u8> {
-        assert!(text.len() <= u16::MAX as usize);
-        let mut wire = vec![0x81];
-        if text.len() < 126 { wire.push(0x80 | text.len() as u8); }
-        else { wire.push(0xfe); wire.extend_from_slice(&(text.len() as u16).to_be_bytes()); }
-        wire.extend_from_slice(&[0, 0, 0, 0]);
-        wire.extend_from_slice(text.as_bytes());
-        wire
-    }
-
-    async fn server_text(socket: &mut (impl AsyncRead + Unpin)) -> (u8, Value) {
-        let mut head = [0; 2];
-        socket.read_exact(&mut head).await.unwrap();
-        assert_eq!(head[1] & 128, 0, "servidor nunca mascara");
-        let len = match head[1] & 127 { 126 => usize::from(socket.read_u16().await.unwrap()), n => usize::from(n) };
-        let mut data = vec![0; len];
-        socket.read_exact(&mut data).await.unwrap();
-        (head[0] & 15, serde_json::from_slice(&data).unwrap_or(Value::Null))
-    }
+    fn client_text(text: &str) -> Vec<u8> { ws::client_frame(1, text.as_bytes()).unwrap() }
 
     #[test]
     fn the_last_screencast_request_is_remembered_and_stop_forgets_it() {

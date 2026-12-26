@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseBenchEvent, parseHideChildren, parseIntegrationApprovalEvent, parseLoginExpiringEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync, knownMachineId } from '@hangar/core';
 import type { AccountSession, EventSourceLike, HideChildrenChoice, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent, LoginExpiringEvent } from '@hangar/core';
-import { RETRY_DELAYS_MS, sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
+import { RETRY_DELAYS_MS, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
 import { serverIdents } from './serverIdents';
 import { useServers } from './servers';
@@ -19,7 +19,7 @@ import { raceWarmProbe } from './warmResumeProbe';
 
 // Store vivo da lista de sessões — porte de frontend/src/lib/sessionsStore.svelte.ts
 // para zustand. Um EventSource por servidor, refcount compartilhado, agregação via
-// aggregateSessions (pura) e ordenação via sortSessions.
+// aggregateSessions (pura).
 //
 // Watchdog: o adapter mobile/src/net/sse.ts JÁ tem watchdog de 25s (fecha + onerror type
 // timeout quando 25s sem evento; ping a cada ~10s rearma via wrap). Duplicar o relógio aqui
@@ -47,11 +47,8 @@ export interface SessionsState {
   loading: boolean;
   servers: Server[];
   retain: () => () => void;
-  release: () => void;
-  order: () => AggSession[];
   reconnect: () => void;
   setForeground: (active: boolean) => void;
-  refreshServers: () => void;
   markDeleting: (serverId: string, name: string) => void;
   unmarkDeleting: (serverId: string, name: string) => void;
 }
@@ -1356,14 +1353,8 @@ export const useSessions = create<SessionsState>((set, get) => {
   servers: [],
   retain() {
     if (++refs === 1) start(get, set);
-    // retorna release para uso como cleanup de useEffect
-    return () => get().release();
-  },
-  release() {
-    if (refs > 0 && --refs === 0) stop(set);
-  },
-  order() {
-    return sortSessions(get().rows);
+    // a volta serve de cleanup do useEffect
+    return () => { if (refs > 0 && --refs === 0) stop(set); };
   },
   reconnect() {
     if (refs === 0 || !foreground) return;
@@ -1402,10 +1393,6 @@ export const useSessions = create<SessionsState>((set, get) => {
       scheduleParkedCheck(PARKED_CHECK_FIRST_MS, get, set);
       syncMachineEvents(get, set);
     }
-  },
-  refreshServers() {
-    if (foreground && refs > 0) refused.clear();
-    refresh(get, set);
   },
   markDeleting(serverId: string, name: string) {
     cancelWarmBatch();

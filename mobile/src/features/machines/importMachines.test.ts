@@ -22,7 +22,6 @@ const remote: Server = { id: 'remote', label: 'fixture-remote', baseUrl: 'https:
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const paths = () => mocks.fetch.mock.calls.map(([url]) => String(url));
 const stored = () => JSON.parse(mocks.vault.get('cp_servers_v1')!);
-function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; }
 const settle = () => new Promise<void>((r) => setImmediate(r));
 
 beforeEach(async () => {
@@ -178,7 +177,7 @@ describe('identidades confirmadas das máquinas', () => {
   });
 
   test('duas importações concorrentes de aliases revalidam a identidade depois da rede', async () => {
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     network((url) => url.startsWith('https://remote') && url.endsWith('/identificador') ? pending.promise : undefined);
     const first = importMachines([remote]);
     const second = importMachines([{ ...remote, id: 'alias', baseUrl: 'https://remote-alias.test' }]);
@@ -213,7 +212,7 @@ describe('identidades confirmadas das máquinas', () => {
   });
 
   test.each(['baseUrl', 'token'] as const)('resposta antiga da identidade não atualiza cadastro cujo %s mudou', async (field) => {
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     network((url) => url === `${owner.baseUrl}/api/peers/identificador` ? pending.promise : undefined);
     const importing = importMachines([remote]); await settle();
     if (field === 'baseUrl') useServers.getState().update(owner.id, { baseUrl: 'https://owner-changed.test' });
@@ -317,7 +316,7 @@ describe('descoberta autenticada só acrescenta', () => {
     const guest = { ...owner, id: 'guest', baseUrl: 'https://guest.test', invite: true };
     useServers.setState({ servers: [owner, other, guest, { ...guest, id: 'temporary', invite: false, ephemeral: true },
       { ...guest, id: 'removed', invite: false, removed: true }], activeId: other.id });
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     network((url, init) => {
       const auth = new Headers(init.headers).get('Authorization');
       if (url.startsWith(owner.baseUrl)) expect(auth).toBe('Bearer owner-secret');
@@ -408,7 +407,7 @@ describe('descoberta autenticada só acrescenta', () => {
 
   test('fonte explícita usa a rota local já confirmada, sem consultar ativo global', async () => {
     const routed = { ...owner, lan: { url: 'http://192.168.0.5:8765', id: 'home' } };
-    const principal = deferred<Response>();
+    const principal = Promise.withResolvers<Response>();
     mocks.fetch.mockImplementation(async (url: string) => {
       if (url.startsWith(owner.baseUrl)) return principal.promise;
       const challenge = new URL(url).searchParams.get('desafio');
@@ -436,7 +435,7 @@ describe('confirmação reutilizada pelo link', () => {
   });
   test('sem ativa escolhe a primeira nova da lista, mesmo quando outra confirma antes', async () => {
     useServers.setState({ servers: [], activeId: null });
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     network((url) => url === `${remote.baseUrl}/api/peers/identificador` ? pending.promise : undefined);
     const importing = importMachines([remote, other]);
     await settle();
@@ -446,7 +445,7 @@ describe('confirmação reutilizada pelo link', () => {
     expect(useServers.getState().servers.map((s) => s.baseUrl)).toEqual([remote.baseUrl, other.baseUrl]);
   });
   test('duas importações em voo e cadastro concorrente não sobrescrevem nada e não duplicam IDs', async () => {
-    const pending = deferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     network((url) => url === `${remote.baseUrl}/api/peers/identificador` ? pending.promise : undefined);
     const first = importMachines([remote]); const second = importMachines([remote]);
     await settle();

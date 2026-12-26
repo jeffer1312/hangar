@@ -55,7 +55,7 @@ function SamplePage({ side }: { side: Side }) {
 
 const result = (won: boolean): BenchDuelResult => ({
   competitor: { id: won ? 'a' : 'b', name: won ? m.news_bench_duel_agent_a() : m.news_bench_duel_agent_b(), harness: won ? 'claude' : 'codex', engine: null, model: '', effort: null },
-  position: won ? 1 : 2, wins: won ? 1 : 0, ties: 0, losses: won ? 0 : 1, points: won ? 1 : 0,
+  position: won ? 1 : 2, wins: won ? 1 : 0, ties: 0, losses: won ? 0 : 1,
   agent_s: won ? 360 : 480, usd: won ? 0.92 : 0.58, usd_partial: false, pages: [], failed: [], thumb: null,
 });
 

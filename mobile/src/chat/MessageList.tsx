@@ -98,7 +98,6 @@ interface Props {
   eventsRevision?: number;
   preview: string;
   previewMd?: boolean; // prévia do agente = markdown (default true = comportamento antigo)
-  previewFull?: boolean;
   session?: Pick<SessionInfo, 'provider' | 'headless' | 'plugin_tool_servers' | 'cwd'> | null;
   olderFailed: '' | 'failed' | 'unjoinable';
   olderLoading?: boolean;
@@ -171,7 +170,6 @@ export function MessageList({
   eventsRevision,
   preview,
   previewMd = true,
-  previewFull = false,
   session,
   olderFailed,
   olderLoading,
@@ -613,7 +611,7 @@ export function MessageList({
         return nunca;
       }
     }
-  }, [abrirDetalhe, sessionName, serverId, look, hideTools, session?.provider, headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId, lastSubagentsId, lastCompactedId, requestFrom]);
+  }, [abrirDetalhe, sessionName, serverId, look, hideTools, session?.provider, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId, lastSubagentsId, lastCompactedId, requestFrom]);
   const renderItem = useCallback(({ item }: { item: ListRow }) => {
     const row = renderRow(item);
     const arrived = arrivals.current.at.get(item.id);
@@ -848,7 +846,7 @@ export function MessageList({
           ))}
           {/* Mesma ordem do fim da conversa na PWA: o trabalho em voo, depois o que a pessoa mandou. */}
           {ferramentaEv && look !== 'tree' ? <ToolCard use={ferramentaEv} result={null} onPress={abrirDetalhe} look={look} onExpand={preserveExpansion ? pauseForToolGroup : undefined} escrevendo /> : null}
-          {visiblePreview ? <PreviewBubble text={visiblePreview} md={previewMd} full={previewFull} streaming={working} /> : null}
+          {visiblePreview ? <PreviewBubble text={visiblePreview} md={previewMd} streaming={working} /> : null}
           {!workHost && (look === 'tree' ? liveLine : thinking || (working && !ferramentaEv)) ? <PauseOffScreen><WorkingLine label={work.label} doing={doing}
             since={desde} activity={activity} thinking={thinking}
             onPress={look === 'tree' && ferramentaEv ? () => abrirDetalhe(ferramentaEv) : undefined} /></PauseOffScreen> : null}

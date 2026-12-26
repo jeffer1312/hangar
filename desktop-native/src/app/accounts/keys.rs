@@ -324,9 +324,7 @@ impl Hangar {
         let engine = Engine { base_url: p.url.into(), ..Default::default() };
         let kind = if model { FormKind::Model } else { FormKind::Key };
         // Como no web: os ligados por padrão nascem ligados, o resto desligado.
-        // Como no web: os ligados por padrão nascem ligados, o resto desligado; o CLIProxyAPI aceita os betas, e
-        // com eles o resumo do raciocínio aparece.
-        let flags = [false, p.id == "cliproxy", true, true, false, false, false, false];
+        let flags = [false, false, true, true, false, false, false, false];
         self.build_form(kind, None, p.name(), Some(p.desc()), engine, flags, String::new(), window, cx);
         if p.id == "cliproxy" { self.detect_cliproxy(cx); }
     }
@@ -932,7 +930,7 @@ impl Hangar {
         let d = &f.derived;
         let tested = f.models.as_ref().map_or(0, Vec::len);
         let betas = f.flags[BETAS];
-        let cliproxy = f.keyless || f.gateway.as_deref() == Some("cliproxyapi");
+        let cliproxy = f.gateway.as_deref() == Some("cliproxyapi");
         let why = |index: usize| -> String {
             match index {
                 BETAS if cliproxy => tr("accounts_engine_why_experimental_betas_cliproxy"),

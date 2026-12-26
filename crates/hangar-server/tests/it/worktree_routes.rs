@@ -209,11 +209,7 @@ async fn cleanup_known_repo_is_safe_when_another_discovery_root_is_missing() {
         std::fs::set_permissions(&mux, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let mut env = ListEnv::from_env();
-    env.dirs = hangar_server::list::bridge::parse_dirs(&serde_json::json!({
-        "home":home,"claude":home.join(".claude"),"codex_home":home.join(".codex"),
-        "pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),
-        "omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")
-    }).to_string());
+    env.dirs = hangar_server::list::bridge::parse_dirs(&crate::fake::dirs_json(&home));
     env.mux = Mux::with_program(&mux, Duration::from_secs(5));
     state.list = Arc::new(ListBridge::new(env, FactsClient::new()));
     let settings=hangar_workspace::worktree_settings::WorktreeSettings { delete_unchanged: true, ..Default::default() };
@@ -421,8 +417,7 @@ fn t4_location_native_transcripts_preserve_worktree_and_opening_identity() {
     git(&other, &["init", "-b", "main"]);
     git(&other, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "--allow-empty", "-m", "other"]);
     let home = root.join("home");
-    let dirs = parse_dirs(&serde_json::json!({"home":home,"claude":home.join(".claude"),"codex_home":home.join(".codex"),
-        "pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),"omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")}).to_string()).unwrap();
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home)).unwrap();
     let tool = |cwd: &std::path::Path, name, input:Value| serde_json::json!({"type":"assistant","cwd":cwd,
         "message":{"content":[{"type":"tool_use","name":name,"input":input}]}}).to_string();
     let call = |input:Value| serde_json::json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":input.to_string()}}).to_string();
@@ -496,8 +491,7 @@ fn t4_remaining_reader_io_failure_keeps_the_opening_checkout() {
     let error = std::fs::File::open(&unreadable).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     let home = root.join("home");
-    let dirs = parse_dirs(&serde_json::json!({"home":home,"claude":home.join(".claude"),"codex_home":home.join(".codex"),
-        "pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),"omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")}).to_string()).unwrap();
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home)).unwrap();
     for provider in ["claude", "codex"] {
         let mut problems = Problems::default();
         let location = locate(provider, repo.to_str(), unreadable.to_str(), &dirs, &mut problems);

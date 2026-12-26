@@ -1,6 +1,6 @@
 use super::fake::{OWNER, client};
 use axum::http::StatusCode;
-use hangar_server::{auth::TrustedHosts, config::Config, locate::{BoxFuture, InfoFailed, Locate}, routes::{AppState, router}, runtime::gateway::RuntimeRegistry, transcript::InternalInfo};
+use hangar_server::{locate::{BoxFuture, InfoFailed, Locate}, routes::router, runtime::gateway::RuntimeRegistry, transcript::InternalInfo};
 use serde_json::{Value, json};
 use std::{collections::HashMap, net::SocketAddr, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
@@ -34,21 +34,12 @@ impl Scene {
     }
     async fn build(isolated: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            auth_token: OWNER.into(),
-            internal_secret: "isolated".into(),
-            log_path: None,
-            trusted: TrustedHosts::parse("127.0.0.1"),
-        };
         let sessions = Arc::new(Sessions::default());
-        let mut state = AppState::new(cfg);
+        let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "isolated", OWNER);
         state.side.locate = sessions.clone();
         state.hangar_dir = dir.path().join(".hangar");
         if isolated {
-            let home = dir.path().to_string_lossy().into_owned();
-            state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::from_map(
-                [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into()));
+            state.accounts = hangar_server::accounts::AccountService::new(hangar_server::accounts::environment::AccountEnvironment::for_home(dir.path()));
         }
         let runtime = Arc::new(RuntimeRegistry::new("i".into()));
         assert!(state.state.runtime.set(runtime.clone()).is_ok());
@@ -226,8 +217,7 @@ async fn transcript_image_of_an_invalid_transfer_is_refused_without_python() {
     scene.claude("s", &[image_line("u", "image/png", PNG)]);
     let path = "/api/sessions/s/transcript-image/transfer:rec:claude:u/0";
     let response = scene.get_raw(path).await;
-    assert!(!response.status().is_success());
-    let _ = scene.get_raw("/api/sessions/s/transcript-image/u/0").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -371,8 +361,7 @@ fn upload_retention_follows_runtime_config_then_environment_then_thirty_days() {
 
 #[tokio::test]
 async fn video_transcription_without_provider_is_empty() {
-    let state = AppState::new(Config { listen: "127.0.0.1:0".parse().unwrap(), auth_token: OWNER.into(),
-        internal_secret: "isolated".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1") });
+    let state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "isolated", OWNER);
     let text = hangar_server::uploads::media::transcribe(&state, b"audio".to_vec()).await;
     assert_eq!(text, "");
 }
@@ -404,9 +393,7 @@ impl Speech {
         let config = json!({"providers": providers, "organization": {"dictation_organization_mode": "none"}});
         let mut scene = Scene::new().await;
         scene.task.abort();
-        let cfg = Config { listen: "127.0.0.1:0".parse().unwrap(), auth_token: OWNER.into(), internal_secret: "isolated".into(),
-            log_path: None, trusted: TrustedHosts::parse("127.0.0.1") };
-        let mut state = AppState::new(cfg);
+        let mut state = crate::common::test_state("127.0.0.1:0".parse().unwrap(), "isolated", OWNER);
         state.side.locate = scene.sessions.clone();
         state.hangar_dir = scene.dir.path().join(".hangar");
         // O `dictation.timing` destes pedidos não pode cair no diário da máquina.

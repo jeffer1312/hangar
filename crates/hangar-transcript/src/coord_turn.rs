@@ -9,6 +9,10 @@ pub(crate) struct CoordTurn {
     from_owner: Option<bool>,
     /// O último evento foi fala do agente: mensagem que chega agora abre turno, e não entra no meio do de antes.
     replied: bool,
+    /// `replied` já foi visto acontecer ou deixar de acontecer, e não é só o valor de partida.
+    reply_known: bool,
+    /// Quem abriu o turno sairia igual com a conversa lida do começo.
+    certain: bool,
 }
 
 /// `true` para mensagem do dono, `false` para automática, inclusive o aviso de tarefa em segundo plano. Não dizem nada o
@@ -30,6 +34,8 @@ impl CoordTurn {
     /// Conta quem abriu o turno. A mensagem automática que entra no meio do turno do dono não o tira dele.
     pub(crate) fn see(&mut self, ev: &ChatEvent) {
         let opener = opened_by_owner(ev);
+        self.certain |= opener == Some(true) || opener == Some(false) && self.reply_known && self.replied;
+        self.reply_known |= opener.is_some() || ev.is_agent_speech() || ev.kind == ChatKind::ToolUse;
         match opener {
             Some(false) if self.from_owner == Some(true) && !self.replied => {}
             Some(owner) => self.from_owner = Some(owner),
@@ -38,16 +44,25 @@ impl CoordTurn {
         self.replied = ev.is_agent_speech() || (self.replied && opener.is_none() && ev.kind != ChatKind::ToolUse);
     }
 
+    /// O que foi visto até aqui pode não estar na conversa inteira, ou vir depois de algo que não foi lido.
+    pub(crate) fn doubt(&mut self) {
+        self.certain = false;
+        self.reply_known = false;
+    }
+
     /// `earlier` procura quem abriu o turno antes do trecho lido. Só é chamado com marcador no fim e turno
     /// desconhecido. Sem saber quem abriu, o marcador só sai: melhor um boletim à vista que uma resposta escondida.
-    pub(crate) fn apply(&mut self, ev: &mut ChatEvent, earlier: impl FnOnce() -> Option<bool>) {
+    /// Devolve `true` quando acertou o marcador sem a certeza de quem abriu o turno.
+    pub(crate) fn apply(&mut self, ev: &mut ChatEvent, earlier: impl FnOnce() -> Option<bool>) -> bool {
         self.see(ev);
         if ev.is_agent_speech()
             && let Some(text) = ev.text.as_deref()
             && let Some(settled) = settle_trailing_marker(text, || *self.from_owner.get_or_insert_with(|| earlier().unwrap_or(true)))
         {
             ev.text = Some(settled);
+            return !self.certain;
         }
+        false
     }
 }
 

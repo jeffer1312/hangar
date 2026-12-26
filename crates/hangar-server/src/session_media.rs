@@ -439,28 +439,6 @@ pub fn is_media(method: &axum::http::Method, path: &str) -> bool {
         || (*method == Method::GET && (tail.starts_with("tool-progress/") || tail.starts_with("transcript-image/")))
 }
 
-/// Rotas de mídia da sessão que chegam pelas portas do Python (Connect, convidado com login), já
-/// autenticadas lá. `guest` diz se quem pediu é convidado.
-pub async fn serve_forwarded(st: &Arc<AppState>, path: &str, req: Request, guest: bool) -> Option<Response> {
-    let decode = |s: &str| percent_encoding::percent_decode_str(s).decode_utf8().ok().map(|s| s.into_owned());
-    let (name, tail) = path.strip_prefix("/api/sessions/")?.split_once('/')?;
-    let name = decode(name)?;
-    let method = req.method().clone();
-    let get = method == axum::http::Method::GET;
-    let parts: Vec<&str> = tail.split('/').collect();
-    Some(match (parts.as_slice(), method == axum::http::Method::POST) {
-        (["tool-progress", id], false) if get => serve_tool_progress(st, &name, &decode(id)?, req.headers()).await,
-        (["transcript-image", uuid, idx], false) if get => {
-            let uuid = decode(uuid)?;
-            serve_transcript_image(st, &name, uuid, &decode(idx)?, req.headers()).await
-        }
-        (["bash-output"], true) => serve_bash_output(st, &name, req).await,
-        (["transcribe"], true) => crate::uploads::transcribe::serve(st, &name, req, guest).await,
-        _ if crate::uploads::http::matches(&method, path) => crate::uploads::http::public(st.clone(), req).await,
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

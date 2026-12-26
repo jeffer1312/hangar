@@ -29,12 +29,7 @@ async fn scene() -> (tempfile::TempDir, axum::Router, PathBuf) {
                 root.path().join("w1").to_str().unwrap(),
             ));
     std::fs::remove_file(empty_project.join("00000000-0000-0000-0000-000000000001.jsonl")).unwrap();
-    let dirs = parse_dirs(
-        &json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
-        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"),
-        "omp_agent": home.join(".omp/agent"), "kimi_home": home.join(".kimi-code")})
-        .to_string(),
-    );
+    let dirs = parse_dirs(&crate::fake::dirs_json(&home));
     let mut state = AppState::new(config(""));
     state.origins_home = home.clone();
     let list = Arc::new(ListBridge::new(

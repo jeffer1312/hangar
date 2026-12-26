@@ -60,6 +60,8 @@ pub mod terminal_lock;
 pub mod terminal_process;
 pub mod terminal_state;
 pub mod terminal_status;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod user_data;
 // Consulta do `passwd`: chamadas de `libc`.
 #[cfg(unix)]

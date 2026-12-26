@@ -35,13 +35,13 @@ it('grava antes de encadear o fatal original e recupera após reiniciar o JS', a
     componentStack: '\n    at Activity (file:///private/app/main.jsbundle:1:4567)',
   });
   app.original.mockImplementation(() => {
-    expect(app.errors.readFatalError()?.route).toBe('/s/[server]/[name]/activity');
+    expect(app.errors.readFatalErrorState()?.report.route).toBe('/s/[server]/[name]/activity');
     throw Error('native-abort');
   });
   expect(() => app.report(error)).toThrow('native-abort');
   expect(app.original).toHaveBeenCalledWith(error, true);
   vi.resetModules();
-  const recovered = (await import('./fatalErrors')).readFatalError();
+  const recovered = (await import('./fatalErrors')).readFatalErrorState()?.report;
   expect(recovered).toMatchObject({ name: 'TypeError', metadata: { runtime: 'native-2', updateId: 'ota-one' },
     stack: '    at SubagentLive (main.jsbundle:1:9234)', componentStack: '    at Activity (main.jsbundle:1:4567)' });
   expect(recovered?.message).toContain('Cannot read properties of undefined');
@@ -54,11 +54,11 @@ it('captura fatal do React e da esteira nativa sem alterar o relatório original
     componentStack: '\n    at Activity (main.jsbundle:1:45)',
     stack: [{ methodName: 'Activity', file: 'file:///private/main.jsbundle', lineNumber: 1, column: 45 }] };
   expect(app.decorate(data)).toBe(data);
-  expect(app.errors.readFatalError()?.message).toBe('Maximum update depth exceeded.');
+  expect(app.errors.readFatalErrorState()?.report.message).toBe('Maximum update depth exceeded.');
   vi.resetModules();
   const second = await boot();
   second.native(data);
-  expect(second.errors.readFatalError()?.stack).toContain('Activity@main.jsbundle:1:45');
+  expect(second.errors.readFatalErrorState()?.report.stack).toContain('Activity@main.jsbundle:1:45');
 });
 
 it('ignora erro não fatal e instala uma vez', async () => {
@@ -68,7 +68,7 @@ it('ignora erro não fatal e instala uma vez', async () => {
   expect(set).not.toHaveBeenCalled();
   app.report(Error('nonfatal'), false);
   expect(app.original).toHaveBeenCalledOnce();
-  expect(app.errors.readFatalError()).toBeNull();
+  expect(app.errors.readFatalErrorState()).toBeNull();
 });
 
 it('preserva o original mesmo quando o armazenamento falha', async () => {
@@ -87,13 +87,13 @@ it('remove credenciais, caminho privado, query, dados interpolados e mensagem de
   const error = Error('Cannot read "texto privado da conversa" token=super-secret https://server.test/s/private?token=other-secret');
   error.stack = `${error.message}\nfn@https://server.test/private/index.bundle?token=other-secret:1:99\nBearer super-secret`;
   app.report(error);
-  const text = JSON.stringify(app.errors.readFatalError());
+  const text = JSON.stringify(app.errors.readFatalErrorState()?.report);
   for (const secret of ['texto privado', 'super-secret', 'other-secret', 'server.test', '/private/']) expect(text).not.toContain(secret);
   expect(text).toContain('index.bundle:1:99');
   vi.resetModules();
   const next = await boot();
   next.report(Error('texto livre de uma conversa'));
-  expect(next.errors.readFatalError()?.message).toBe('[redacted]');
+  expect(next.errors.readFatalErrorState()?.report.message).toBe('[redacted]');
 });
 
 it('reenvia ao diário após reiniciar e só confirma após aceitação, sem apagar o relatório', async () => {
@@ -107,7 +107,7 @@ it('reenvia ao diário após reiniciar e só confirma após aceitação, sem apa
   await recovered.replayFatalError(send);
   expect(send).toHaveBeenCalledTimes(2);
   expect(send.mock.calls[0][0]).toMatchObject({ name: 'TypeError', route: '/startup' });
-  expect(recovered.readFatalError()).not.toBeNull();
+  expect(recovered.readFatalErrorState()).not.toBeNull();
 });
 
 it('registra um novo fatal mesmo depois de outro erro fatal tratado pelo ambiente de desenvolvimento', async () => {
@@ -115,7 +115,7 @@ it('registra um novo fatal mesmo depois de outro erro fatal tratado pelo ambient
   app.report(new TypeError('Cannot read property of undefined'));
   app.errors.setFatalErrorRoute(['config', 'sobre']);
   app.report(new RangeError('Maximum call stack size exceeded'));
-  expect(app.errors.readFatalError()).toMatchObject({ name: 'RangeError', route: '/config/sobre' });
+  expect(app.errors.readFatalErrorState()?.report).toMatchObject({ name: 'RangeError', route: '/config/sobre' });
 });
 
 it('não vaza dados anexados depois de posições da pilha ou de um diagnóstico conhecido', async () => {
@@ -123,7 +123,7 @@ it('não vaza dados anexados depois de posições da pilha ou de um diagnóstico
   const error = Error('Cannot read properties of undefined (reading \'map\'): texto da conversa');
   error.stack = 'Error: texto da conversa\n    at Activity (main.jsbundle:1:99) texto da conversa\nfn@main.jsbundle:1:40 token=secret';
   app.report(error);
-  const report = JSON.stringify(app.errors.readFatalError());
+  const report = JSON.stringify(app.errors.readFatalErrorState()?.report);
   expect(report).not.toContain('texto da conversa');
   expect(report).not.toContain('secret');
   expect(report).toContain('main.jsbundle:1:99');
@@ -151,7 +151,7 @@ it.each([
 ])('preserva a causa de %s do Hermes sem o valor variável', async (name, message, expected) => {
   const app = await boot();
   app.report(Object.assign(Error(message), { name }));
-  expect(app.errors.readFatalError()?.message).toBe(expected);
+  expect(app.errors.readFatalErrorState()?.report.message).toBe(expected);
 });
 
 it('preserva posições do bytecode Hermes sem nome de arquivo', async () => {
@@ -159,7 +159,7 @@ it('preserva posições do bytecode Hermes sem nome de arquivo', async () => {
   const error = Error('Out of memory');
   error.stack = 'RangeError: private-text\nSubagentLive@1:9234\nglobal code@1:4567';
   app.report(error);
-  expect(app.errors.readFatalError()?.stack).toBe('SubagentLive@1:9234\nglobal code@1:4567');
+  expect(app.errors.readFatalErrorState()?.report.stack).toBe('SubagentLive@1:9234\nglobal code@1:4567');
 });
 
 it('preserva a pilha do bundle de OTA, que no iOS mora em Application Support', async () => {
@@ -168,7 +168,7 @@ it('preserva a pilha do bundle de OTA, que no iOS mora em Application Support', 
   const error = Error('Out of memory');
   error.stack = `Error: private-text\n    at Chat (address at ${ota}:1:9234)\nSubagentLive@${ota}:1:4567\n    at Activity (file://${ota}:1:45)`;
   app.report(error);
-  const report = app.errors.readFatalError();
+  const report = app.errors.readFatalErrorState()?.report;
   expect(report?.stack).toBe('    at Chat (address at 01a1748f.hbc:1:9234)\nSubagentLive@01a1748f.hbc:1:4567\n    at Activity (01a1748f.hbc:1:45)');
   expect(JSON.stringify(report)).not.toContain('Containers');
 });
@@ -176,7 +176,7 @@ it('preserva a pilha do bundle de OTA, que no iOS mora em Application Support', 
 it.each(['Rendered more hooks texto da conversa.', "Couldn't find the header height texto da conversa.", 'Invalid hook call texto da conversa.'])('não aceita texto livre depois de um prefixo conhecido: %s', async message => {
   const app = await boot();
   app.report(Error(message));
-  expect(app.errors.readFatalError()?.message).toBe('[redacted]');
+  expect(app.errors.readFatalErrorState()?.report.message).toBe('[redacted]');
 });
 
 it('avisa uma vez por erro e de novo quando surge outro', async () => {
@@ -185,7 +185,7 @@ it('avisa uma vez por erro e de novo quando surge outro', async () => {
   app.decorate({ isFatal: true, name: 'Error', message: 'Out of memory' });
   expect(app.errors.takeFatalErrorNotice()).toBe(true);
   expect(app.errors.takeFatalErrorNotice()).toBe(false);
-  expect(app.errors.readFatalError()?.message).toBe('Out of memory');
+  expect(app.errors.readFatalErrorState()?.report.message).toBe('Out of memory');
   app.decorate({ isFatal: true, name: 'Error', message: 'Maximum update depth exceeded.' });
   expect(app.errors.takeFatalErrorNotice()).toBe(true);
 });
@@ -211,7 +211,7 @@ it('converte a queda nativa no relatório guardado, sem texto livre', async () =
   const errors = await import('./fatalErrors');
   const native = fakeNative({ ...crash, exceptionName: 'RCTFatalException: texto da conversa', frames: [...crash.frames, 'texto livre'] });
   errors.installNativeCrashCapture(native, meta);
-  const report = errors.readFatalError();
+  const report = errors.readFatalErrorState()?.report;
   expect(report).toMatchObject({ kind: 'native', name: 'SIGABRT', message: 'EXC_CRASH · SIGABRT', route: '', timestamp: crash.timestamp,
     stack: crash.frames.join('\n'), componentStack: '', metadata: { platform: 'ios', version: '0.1.0', runtime: 'native-8' },
     native: { exceptionType: 10, exceptionCode: 0, signal: 6, terminationReason: crash.terminationReason, exceptionClass: 'NSException',
@@ -229,14 +229,14 @@ it('lê o relatório do JS gravado sem os campos da queda nativa', async () => {
     stack: '', componentStack: '', metadata: { platform: 'ios', runtime: 'native-7' } };
   disk.set('diagnostics.lastFatalError', JSON.stringify({ report, pending: true }));
   const errors = await import('./fatalErrors');
-  expect(errors.readFatalError()).toEqual(report);
+  expect(errors.readFatalErrorState()?.report).toEqual(report);
   expect(errors.fatalTelemetryEvent(report)).toEqual({ evento: 'app.crash', ts: report.timestamp, codigo: 'TypeError', tela: '/startup' });
 });
 
 it.each([null, undefined])('binário sem o módulo nativo (%s) não faz nada', async (native) => {
   const errors = await import('./fatalErrors');
   expect(() => errors.installNativeCrashCapture(native, meta)).not.toThrow();
-  expect(errors.readFatalError()).toBeNull();
+  expect(errors.readFatalErrorState()).toBeNull();
   expect(disk.size).toBe(0);
 });
 
@@ -252,11 +252,11 @@ it('a queda nativa que chega depois da abertura avisa uma vez', async () => {
   // O passado do MetricKit pode vir de novo: a mesma queda não troca o relatório nem avisa outra vez.
   native.deliver(crash);
   expect(toast).toHaveBeenCalledOnce();
-  expect(errors.readFatalError()?.name).toBe('SIGABRT');
+  expect(errors.readFatalErrorState()?.report.name).toBe('SIGABRT');
   stop();
   native.deliver({ ...crash, timestamp: '2026-12-13T11:00:00.000Z', signal: 5, exceptionType: 6 });
   expect(toast).toHaveBeenCalledOnce();
-  expect(errors.readFatalError()?.name).toBe('SIGTRAP');
+  expect(errors.readFatalErrorState()?.report.name).toBe('SIGTRAP');
 });
 
 it('o abort que segue um fatal do JS completa o mesmo relatório, sem novo aviso nem nova contagem', async () => {
@@ -270,7 +270,7 @@ it('o abort que segue um fatal do JS completa o mesmo relatório, sem novo aviso
     const stored = vi.fn();
     app.errors.onFatalErrorStored(stored);
     app.errors.installNativeCrashCapture(fakeNative({ ...crash, exceptionName: 'RCTFatalException' }), meta);
-    const report = app.errors.readFatalError()!;
+    const report = app.errors.readFatalErrorState()!.report;
     expect(report).toMatchObject({ name: 'TypeError', route: '/startup', timestamp: '2026-12-13T09:59:00.000Z',
       native: { signal: 6, exceptionName: 'RCTFatalException' } });
     expect(report.kind).toBeUndefined();
@@ -291,10 +291,10 @@ it('no iOS 16, sem o nome RCTFatal, o abort horas depois ainda é a mesma queda;
     const { exceptionName: _ios17Only, ...ios16 } = crash;
     const native = fakeNative(ios16);
     app.errors.installNativeCrashCapture(native, meta);
-    expect(app.errors.readFatalError()).toMatchObject({ name: 'TypeError', native: { signal: 6 } });
+    expect(app.errors.readFatalErrorState()?.report).toMatchObject({ name: 'TypeError', native: { signal: 6 } });
     expect(app.errors.takeFatalErrorNotice()).toBe(false);
     native.deliver({ ...ios16, timestamp: '2026-12-13T11:00:00.000Z', signal: 11, exceptionType: 1 });
-    expect(app.errors.readFatalError()).toMatchObject({ kind: 'native', name: 'SIGSEGV' });
+    expect(app.errors.readFatalErrorState()?.report).toMatchObject({ kind: 'native', name: 'SIGSEGV' });
     expect(app.errors.takeFatalErrorNotice()).toBe(true);
   } finally { vi.useRealTimers(); }
 });
@@ -329,7 +329,7 @@ it('a queda nativa traz a tela da vida que caiu, não a desta abertura', async (
     errors.installNativeCrashCapture(native, meta);
     errors.setFatalErrorRoute(['index']);
     native.deliver(crash);
-    expect(errors.readFatalError()?.route).toBe('/s/[server]/[name]');
+    expect(errors.readFatalErrorState()?.report.route).toBe('/s/[server]/[name]');
     expect(errors.nativeCrashReport({ ...crash, sameBinary: false }, meta)?.route).toBe('');
   } finally { vi.useRealTimers(); }
 });
@@ -395,7 +395,7 @@ it('um abort três aberturas depois do fatal do JS é queda nova, com aviso', as
   vi.resetModules();
   const later = await boot();
   later.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: '2026-12-13T07:01:00.000Z' }), meta);
-  expect(later.errors.readFatalError()).toMatchObject({ kind: 'native', name: 'SIGABRT' });
+  expect(later.errors.readFatalErrorState()?.report).toMatchObject({ kind: 'native', name: 'SIGABRT' });
   expect(later.errors.takeFatalErrorNotice()).toBe(true);
 });
 
@@ -461,7 +461,7 @@ it('a queda nativa só sai do iOS depois de gravada; se a gravação falha, fica
   native.deliver(crash);
   expect(native.consume).toHaveBeenCalledOnce();
   expect(native.pending()).toBeNull();
-  expect(errors.readFatalError()?.name).toBe('SIGABRT');
+  expect(errors.readFatalErrorState()?.report.name).toBe('SIGABRT');
 });
 
 it('resumo nativo ilegível sai do iOS em vez de travar', async () => {
@@ -471,7 +471,7 @@ it('resumo nativo ilegível sai do iOS em vez de travar', async () => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   try { errors.installNativeCrashCapture(native, meta); } finally { warn.mockRestore(); }
   expect(native.consume).toHaveBeenCalledWith('{quebrado');
-  expect(errors.readFatalError()).toBeNull();
+  expect(errors.readFatalErrorState()).toBeNull();
 });
 
 it('o mesmo fatal do JS em outra abertura conta de novo', async () => {

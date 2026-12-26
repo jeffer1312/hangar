@@ -46,6 +46,7 @@ import { useServers } from '../../stores/servers';
 import { CONNECT_SERVICE_URL, useConnect } from '../connect/connectStore';
 import { LoginScreen } from './LoginScreen';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { setFieldValue } from '../../tests/dom';
 
 const GUEST_HOST = 'https://notebook.acme.hangar.dev.br';
 const MACHINE_HOST = 'https://pc2.acme.hangar.dev.br';
@@ -68,7 +69,7 @@ const click = async (label: string) => {
 async function type(label: string, value: string) {
   const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect(input, label).toBeTruthy();
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => setFieldValue(input, value));
 }
 const signIn = async (name: string, password: string) => {
   await type(m.login_account_or_user(), name);

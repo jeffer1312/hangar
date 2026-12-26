@@ -375,11 +375,10 @@ pub(crate) fn model_pill(id: impl Into<ElementId>, provider: &str, text: String,
         .when_some(fast, |el, fast| el.child(div().id("ctl-fast-active").flex_shrink_0().text_xs().text_color(theme::muted()).child(fast)))
 }
 
-/// Pílula de um seletor da sessão sem esforço ao lado: a ✦ no esforço do Claude (`star`) e o símbolo do agente na do
-/// modelo (`provider`), como a do Antigravity e a do Haiku.
-pub(crate) fn ctl_pill(id: impl Into<ElementId>, text: String, provider: Option<&str>, star: bool, cx: &App) -> Button {
+/// Pílula de um seletor da sessão sem esforço ao lado, com o símbolo do agente na do modelo (`provider`), como a do
+/// Antigravity e a do Haiku.
+pub(crate) fn ctl_pill(id: impl Into<ElementId>, text: String, provider: Option<&str>, cx: &App) -> Button {
     chrome::pill_button(id, cx).gap(px(4.))
-        .when(star, |el| el.child(div().text_size(px(10.)).text_color(theme::faint()).child("✦")))
         .when_some(provider, |el, provider| el.child(chrome::provider_glyph(provider, 14.)))
         .child(div().max_w(px(130.)).truncate().text_xs().font_weight(FontWeight::SEMIBOLD).child(text))
 }
@@ -4942,8 +4941,6 @@ impl Hangar {
             for index in (0..self.pending_chat.len()).rev() {
                 let held = &self.pending_chat[index].0;
                 let Some(old) = kind(held) else { break };
-                // O estado que encerra o turno é quem tira a ferramenta ao vivo: não se junta por cima dela.
-                if new == 4 && old == 2 { break; }
                 if old != new { continue; }
                 let replaced = match (held, &update) {
                     (ChatUpdate::State(before), ChatUpdate::State(after)) => {
@@ -7042,7 +7039,7 @@ impl Hangar {
     /// Mensagens preparadas de novo depois que o conjunto de chips mortos mudou.
     fn refresh_cites(&mut self, cx: &mut Context<Self>) {
         self.sync_row_ids(Some(conversation::incremental::Delta {
-            from: 0, previous_len: self.conversation.items.len(), stable_events: 0, full: true, activity_changed: false,
+            from: 0, stable_events: 0, full: true, activity_changed: false,
         }), cx);
         cx.notify();
     }
@@ -8067,26 +8064,9 @@ impl Hangar {
         // Menu do AskUserQuestion no pane: quem responde é o card nativo (depois de enviar, este seletor piscava por cima).
         if self.chat.ask_pane() { return None; }
         let snapshot = select_snapshot(state);
-        let plan = plan_pending(state).filter(|p| !p.plan.trim().is_empty());
         let multi = options.iter().any(|o| interaction::checkbox(o).is_some());
         let marked = options.iter().filter(|o| interaction::checkbox(o).is_some_and(|(on, _)| on)).count();
         let mut body = div().flex().flex_col().gap_2();
-        if let Some(plan) = plan {
-            let source = safe_markdown(&plan.plan);
-            let view = match &self.plan_view {
-                Some((cached, view)) if *cached == source => view.clone(),
-                _ => {
-                    let view = cx.new(|cx| TextViewState::markdown(&source, cx));
-                    self.plan_view = Some((source, view.clone()));
-                    view
-                }
-            };
-            let source = self.plan_view.as_ref().map(|(source, _)| source.clone()).unwrap_or_default();
-            if self.plan_scroll.0 != source { self.plan_scroll = (source, ScrollHandle::new()); }
-            body = body.child(div().rounded_md().bg(theme::raised())
-                .child(scrolled("plan-scroll", &self.plan_scroll.1, 320., div().p_3().child(TextView::new(&view).selectable(true).scrollable(false).code_block_actions(copy_code).on_link_click(open_web_link)))))
-                .when_some(plan.path, |el, path| el.child(div().text_xs().text_color(theme::muted()).child(path)));
-        }
         body = body.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(questions::question_text(&question, "menu-question")));
         for (i, option) in options.iter().enumerate() {
             let label = match interaction::checkbox(option) { Some((_, rest)) if multi => rest.to_owned(), _ => option.clone() };
@@ -8112,8 +8092,7 @@ impl Hangar {
             .when(multi, |el| el.child(Button::new("option-submit").primary().disabled(busy || marked == 0)
                 .label(tr("options_submit").replace("{n}", &marked.to_string()))
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Submit, snap.clone(), cx)))));
-        let title = if self.chat.state.claude_plan_pending.is_some() { tr("plan_pending_title") } else { tr("options_title") };
-        Some(self.interaction_card(title, body.into_any_element(), footer.into_any_element()))
+        Some(self.interaction_card(tr("options_title"), body.into_any_element(), footer.into_any_element()))
     }
 
     fn render_plan_bar(&mut self, busy: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -12884,7 +12863,7 @@ impl Render for Hangar {
         let page_open = self.page_open();
         let vault_float = self.render_vault_float(cx);
         let integration_float = (!page_open)
-            .then(|| self.render_integration_float_at(if vault_float.is_some() { 392. } else { 0. }, window, cx))
+            .then(|| self.render_integration_float_from(52., if vault_float.is_some() { 392. } else { 0. }, window, cx))
             .flatten();
         // Quando outra página cobre a conversa, mantém um ponto flutuante na raiz para aprovações pendentes.
         let root_integration_float = (!self.connection_dialog && page_open)

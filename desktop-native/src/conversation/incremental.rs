@@ -10,7 +10,6 @@ use crate::api::dto::ChatEvent;
 #[derive(Clone, Copy, Debug)]
 pub struct Delta {
     pub from: usize,
-    pub previous_len: usize,
     pub stable_events: usize,
     pub full: bool,
     pub activity_changed: bool,
@@ -158,7 +157,7 @@ impl Incremental {
             if view.filter_child_chatter { self.turn = super::mid_turn::MidTurn::of(events, &self.known_children); }
         }
         if !full && turned.is_empty() && self.cursor == events.len() && !self.agents_dirty {
-            return Delta { from: previous_len, previous_len, stable_events: stable, full: false, activity_changed: false };
+            return Delta { from: previous_len, stable_events: stable, full: false, activity_changed: false };
         }
         let stable = turned.first().map_or(stable, |&first| stable.min(first));
         let mut boundary = self.turn_over(events, view, &turned).min(self.frontier);
@@ -251,7 +250,7 @@ impl Incremental {
         }
         self.cursor = events.len();
         self.view = Some(view);
-        Delta { from, previous_len, stable_events: if full { 0 } else { stable }, full, activity_changed }
+        Delta { from, stable_events: if full { 0 } else { stable }, full, activity_changed }
     }
 
     /// Falas já lidas, em ordem, que saem da conversa ou voltam a ela: refaz os trechos dali em diante e devolve de onde as linhas mudam.

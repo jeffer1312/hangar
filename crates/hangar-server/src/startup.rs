@@ -97,7 +97,7 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
             }
         });
     }
-    // Só aqui, nunca no `serve_until`: os testes sobem servidores contra o tmux de verdade.
+    // Só aqui, nunca no `serve_until_with_state`: os testes sobem servidores contra o tmux de verdade.
     #[cfg(unix)]
     tokio::spawn({
         let term = state.term.clone();
@@ -124,15 +124,11 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
     std::future::pending::<()>().await;
 }
 
-pub async fn prepare_sessions(env: crate::accounts::environment::AccountEnvironment) {
-    prepare_sessions_with(env, None).await;
-}
-
 /// Prepara sessões, chegada da atualização e limpeza de reservas em paralelo, preservando a ordem entre
 /// `settle_switches` (que pode ajustar sidecars) e as leituras de `claude-headless/` (`clean_receipts` e `sweep_orphans`).
 pub async fn prepare_sessions_with(
     env: crate::accounts::environment::AccountEnvironment,
-    prewarm: Option<&crate::prewarm::Store>,
+    prewarm: &crate::prewarm::Store,
 ) {
     // Fora do caminho da subida: nada nela depende da origem gravada.
     let origin_home = env.home.clone();
@@ -161,9 +157,7 @@ pub async fn prepare_sessions_with(
         }
         // `clean_receipts` encerra processos e limpa rastros de reservas antes de `sweep_orphans` varrer `/proc`,
         // evitando que o cano morra antes de `remove_traces` encerrar o grupo de processos da reserva.
-        if let Some(store) = prewarm {
-            store.clean_receipts().await;
-        }
+        prewarm.clean_receipts().await;
         // Órfãos do cano têm dono só: com o runtime ligado, o Rust varre uma vez, antes de anunciar o
         // gateway (o Python só abre sessões depois do anúncio). Só aqui, pelo mesmo motivo do tmux acima.
         // `CP_RUST_NO_ORPHAN_SWEEP=1`: o teste que sobe este binário de verdade nunca varre processos da máquina.

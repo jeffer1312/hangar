@@ -120,19 +120,12 @@ pub async fn public(
         Err(access::AccessError::Unavailable(error)) => return crate::auth::unavailable(error),
         Err(_) => return StatusCode::FORBIDDEN.into_response(),
     }
-    serve(st, name, req, false, guest == Some(true)).await
+    serve(st, name, req, guest == Some(true)).await
 }
-fn refuse(reason: &'static str, forwarded: bool) -> Response {
-    if forwarded {
-        (StatusCode::FORBIDDEN, reason).into_response()
-    } else {
-        StatusCode::FORBIDDEN.into_response()
-    }
-}
-async fn serve(st: Arc<AppState>, name: String, req: Request, forwarded: bool, is_guest: bool) -> Response {
+async fn serve(st: Arc<AppState>, name: String, req: Request, is_guest: bool) -> Response {
     let life = match st.list.discovered_session(&name).await {
         Ok(Some((row, _))) => row.lifecycle_id,
-        Ok(None) => return refuse("sessao nao existe", forwarded),
+        Ok(None) => return StatusCode::FORBIDDEN.into_response(),
         Err(_) => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -178,7 +171,7 @@ async fn serve(st: Arc<AppState>, name: String, req: Request, forwarded: bool, i
     .ok()
     .flatten();
     let Some((url, token, sc)) = target else {
-        return refuse("sessao sem navegador", forwarded);
+        return StatusCode::FORBIDDEN.into_response();
     };
     let width = number(req.uri().query(), "w", 0, 1400, 0);
     let quality = number(req.uri().query(), "q", 30, 90, 45);

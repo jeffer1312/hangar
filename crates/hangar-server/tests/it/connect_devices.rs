@@ -1,6 +1,7 @@
 //! Credencial de dono por aparelho: resgate do bilhete, aprovação, a recusa por padrão da entrada do
 //! Connect e o fim do acesso. Listener de verdade contra o Python falso.
 #![cfg(unix)]
+use crate::connect_peers::{sign, vector};
 use crate::connect_port::{GUEST, free_port, get, guest_server, wait_up};
 use crate::fake::{OWNER, client, config, spawn_fake, spawn_state_for};
 use crate::voice_support;
@@ -30,19 +31,9 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
 
-fn vector() -> Value {
-    serde_json::from_str(include_str!("../fixtures/connect-ticket-vector.json")).unwrap()
-}
-
 fn identity() -> ServiceIdentity {
     let key = STANDARD.decode(vector()["public_key"].as_str().unwrap()).unwrap();
     ServiceIdentity { public_key: key.try_into().unwrap(), machine_id: "pc1".into(), account: "acme".into() }
-}
-
-fn sign(text: &str) -> String {
-    let seed = vector()["seed_hex"].as_str().unwrap().to_owned();
-    let seed: Vec<u8> = (0..seed.len()).step_by(2).map(|i| u8::from_str_radix(&seed[i..i + 2], 16).unwrap()).collect();
-    STANDARD.encode(ring::signature::Ed25519KeyPair::from_seed_unchecked(&seed).unwrap().sign(text.as_bytes()))
 }
 
 fn real_now() -> u64 {

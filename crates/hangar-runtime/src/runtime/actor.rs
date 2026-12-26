@@ -798,7 +798,7 @@ enum Job {
     Write { wire:String,generation:u64,result:Result<(),RuntimeError> },
     Ack { logical_id:String,outcome:WriteOutcome,guard_error:Option<RuntimeError>,result:Result<(),RuntimeError> },
     Finished {generation:u64,reply:RuntimeReply,result:Result<(),RuntimeError>,wake_unclaimed:bool },
-    Policy { request_id:RequestId,kind:String,phase_id:String,conversation:Option<Value>,result:Result<Value,RuntimeError> },
+    Policy { request_id:RequestId,kind:String,conversation:Option<Value>,result:Result<Value,RuntimeError> },
     PreparedInput { id:String,result:Result<Value,RuntimeError> },
     Saved(Result<(),RuntimeError>),
     ClaudeSid {context:SidCommitAttempt,result:Result<RuntimeTarget,RuntimeError>},
@@ -1014,8 +1014,6 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
     // Claude sem terminal: próxima conferência da fila enquanto houver entrada entregue sem prova. Nasce
     // vencida para a subida acertar o que ficou da vida anterior.
     let mut confirm_recheck: Option<tokio::time::Instant> = (target.provider == "claude").then(tokio::time::Instant::now);
-    let mut channels:BTreeMap<String,Value> = ["preview","thinking","tool","output"].into_iter().map(|channel|
-        (channel.into(),json!({"session":target.name,"text":"","md":true,"full":true,"vivo":true}))).collect();
     let mut live = LiveOut { sender:engine.live.clone(),state:LiveState {
         binding:engine.view()["conversation"].as_str().filter(|conversation|!conversation.is_empty()).map(|conversation|crate::interactions::InteractionBinding {key:target.key.clone(),generation:target.generation,conversation:conversation.into()}),
         public_state:engine.view()["public_state"].clone(),..Default::default() } };
@@ -1354,7 +1352,6 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 Effect::Publish { channel,data } => {
                     if ["preview","thinking","tool","output"].contains(&channel.as_str()) {
                         if channel == "preview" && data["text"].as_str().is_some_and(|text|!text.trim().is_empty()) { crate::telemetry_hooks::speed_replied(&target.name); }
-                        channels.insert(channel.clone(),data.clone());
                         // Prévia só pelo canal do hub: no `events` ela subiria a
                         // revisão e o Python a decodificaria a cada delta.
                         if !live.channel(&channel,&data) { publish(&events,&target,&mut revision,&channel,data); }
@@ -1480,7 +1477,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                     None => json!({"active":false}),
                                 }
                             }).await.unwrap_or_else(|_|json!({"active":false}));
-                            Job::Policy { request_id,kind,phase_id:String::new(),conversation:None,result:Ok(payload) }
+                            Job::Policy { request_id,kind,conversation:None,result:Ok(payload) }
                         });
                         continue;
                     }
@@ -1496,8 +1493,6 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             Action::AppendLocal { text,entry_id,confirms,hook_error,notice,meta }).await.map(|_|()).map_err(io_failure)) });
                         continue;
                     }
-                    sequence += 1;
-                    let phase_id = format!("policy:{}:{sequence}",target.generation);
                     let target = target.clone(); let policy = engine.policy.clone();
                     // O Python recusa como velho o campo que difere da vista salva (thread nova, modo, Fast,
                     // modelo): ela vai antes de todo patch. Sem mudança durável a gravação não toca o disco.
@@ -1543,10 +1538,10 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                 };
                                 return run_local(kind.clone(),payload,&target,quota).await;
                             }
-                            let _ = (payload,&request_id,&phase_id);
+                            let _ = (payload,&request_id);
                             Err(RuntimeError::new("policy_unknown","serviço do ator sem atendimento no Rust"))
                         }.await;
-                        Job::Policy { request_id,kind,phase_id,conversation,result }
+                        Job::Policy { request_id,kind,conversation,result }
                     });
                 }
                 Effect::PersistClaude {operation_id,patch}=> {
@@ -1962,7 +1957,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         if view.get("public_state").is_none() { view["public_state"] = engine.view()["public_state"].clone(); }
                         if sid_transition || target.metadata["lifecycle_pending"]==true {view["deliverable"]=json!(false);view["lifecycle_pending"]=json!(true);}
                         let _ = response.send(Ok(json!({"key":target.key,"generation":target.generation,"revision":revision.value,
-                            "view":view,"channels":channels,"error":error.as_ref().map(|e|e.code.clone())})));
+                            "view":view,"error":error.as_ref().map(|e|e.code.clone())})));
                     }
                     Message::View(response) => {
                         let mut view=engine.view();
@@ -2537,8 +2532,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             Err(failure)=>enter_error(&mut error,&target,failure),
                         }
                     }
-                    Job::Policy { request_id,kind,phase_id,conversation,result } => {
-                        let _ = phase_id;
+                    Job::Policy { request_id,kind,conversation,result } => {
                         match result {
                             Ok(payload) => {
                                 // O Python só religa quando o arquivo da sessão já tem a conversa da vista: a
@@ -3430,7 +3424,6 @@ async fn transcript_turn_ended(queue:Arc<QueueActor>,receipt:Arc<std::sync::Mute
     Ok(consumed.then_some(end))
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Antes de devolver, o rollout: o Codex o grava antes de fechar o turno, e o aviso da leitura pode ter se
 /// perdido numa religação. A entrada que já está lá se confirma em vez de entrar duas vezes.
 #[allow(clippy::too_many_arguments)]
@@ -3759,13 +3752,11 @@ impl InflightWrite {
             persisted: Arc::new(AtomicBool::new(false)),
         }
     }
-    fn cancel_if_preparing(&self) -> bool {
+    fn cancel_if_preparing(&self) {
         let mut state = self.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if *state == WriteGate::Preparing {
             *state = WriteGate::Cancelled;
-            return true;
         }
-        false
     }
     fn finish(&self, persisted: bool) {
         if persisted {

@@ -208,12 +208,6 @@ afterEach(async () => {
   useVoiceAudioState.setState({ voiceActive: false, dictations: 0 });
 });
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
 function changeAppState(next: string) {
   appState.currentState = next;
   appState.listener?.(next);
@@ -357,7 +351,7 @@ describe('useDitado — parar() propaga falha via onErroParada', () => {
 
 describe('useDitado — interrupção e origem da gravação', () => {
   it('bloqueia preparação dupla e conserva o callback capturado antes da permissão', async () => {
-    const permission = deferred<{ granted: boolean }>();
+    const permission = Promise.withResolvers<{ granted: boolean }>();
     requestPermission.mockReturnValue(permission.promise);
     const original = vi.fn();
     const replacement = vi.fn();
@@ -385,7 +379,7 @@ describe('useDitado — interrupção e origem da gravação', () => {
   });
 
   it('permite o primeiro ditado após inactive transitório do pedido de permissão', async () => {
-    const permission = deferred<{ granted: boolean }>();
+    const permission = Promise.withResolvers<{ granted: boolean }>();
     requestPermission.mockReturnValue(permission.promise);
     const onFim = vi.fn();
     const h = mountHook({ onFim });
@@ -409,8 +403,8 @@ describe('useDitado — interrupção e origem da gravação', () => {
     ['mode', 'unmount'], ['mode', 'cancel'],
     ['prepare', 'background'], ['prepare', 'unmount'], ['prepare', 'inactive'], ['prepare', 'cancel'],
   ] as const)('cancela início pendente em %s após %s', async (stage, interruption) => {
-    const permission = deferred<{ granted: boolean }>();
-    const preparation = deferred<void>();
+    const permission = Promise.withResolvers<{ granted: boolean }>();
+    const preparation = Promise.withResolvers<void>();
     if (stage === 'permission') requestPermission.mockReturnValue(permission.promise);
     else if (stage === 'mode') setAudioMode.mockReturnValue(preparation.promise);
     else fakeRec.prepareToRecordAsync.mockReturnValue(preparation.promise);
@@ -452,7 +446,7 @@ describe('useDitado — interrupção e origem da gravação', () => {
   it.each([
     ['Android', 'background'], ['iOS', 'inactive'],
   ] as const)('%s: permissão resolvida antes do active inicia o primeiro ditado', async (_platform, suspended) => {
-    const permission = deferred<{ granted: boolean }>();
+    const permission = Promise.withResolvers<{ granted: boolean }>();
     requestPermission.mockReturnValue(permission.promise);
     const onFim = vi.fn();
     const h = mountHook({ onFim });
@@ -496,8 +490,8 @@ describe('useDitado — interrupção e origem da gravação', () => {
   });
 
   it('desmontar aguarda a parada e leitura do áudio antes de liberar o recorder', async () => {
-    const stop = deferred<void>();
-    const delivered = deferred<void>();
+    const stop = Promise.withResolvers<void>();
+    const delivered = Promise.withResolvers<void>();
     fakeRec.stop.mockReturnValue(stop.promise);
     const onFim = vi.fn(() => {
       expect(fakeRec.release).not.toHaveBeenCalled();
@@ -527,8 +521,8 @@ describe('useDitado — interrupção e origem da gravação', () => {
   });
 
   it('não reinicia nem para duas vezes durante a parada e leitura do áudio', async () => {
-    const stop = deferred<void>();
-    const audio = deferred<Blob>();
+    const stop = Promise.withResolvers<void>();
+    const audio = Promise.withResolvers<Blob>();
     fakeRec.stop.mockReturnValue(stop.promise);
     vi.stubGlobal('fetch', vi.fn(async () => ({ blob: () => audio.promise })));
     const onFim = vi.fn();
@@ -608,7 +602,7 @@ describe('useDitado — interrupção e origem da gravação', () => {
   });
 
   it.each(['stop', 'status'] as const)('falha de forma finita quando %s não confirma a parada', async (missing) => {
-    const stop = deferred<void>();
+    const stop = Promise.withResolvers<void>();
     fakeRec.stop = vi.fn(() => missing === 'stop' ? stop.promise : Promise.resolve());
     const onFim = vi.fn();
     const onErroParada = vi.fn();
@@ -653,7 +647,7 @@ describe('useDitado — interrupção e origem da gravação', () => {
   });
 
   it('falha ao liberar no cleanup é informada sem rejeição pendente', async () => {
-    const released = deferred<void>();
+    const released = Promise.withResolvers<void>();
     const erro = new Error('release falhou');
     fakeRec.release = vi.fn(() => { throw erro; });
     const onFim = vi.fn();
@@ -682,7 +676,7 @@ describe('useDitado — interrupção e origem da gravação', () => {
 
 describe('useDitado — medidor e segundo plano', () => {
   it('aplica ao teto nativo a configuração relida antes de abrir a captação', async () => {
-    const refresh = deferred<void>();
+    const refresh = Promise.withResolvers<void>();
     const old = useDitadoEstiloStore.getState();
     useDitadoEstiloStore.setState({ ceilingMs: 60_000, refreshCeiling: () => refresh.promise });
     const onFim = vi.fn();

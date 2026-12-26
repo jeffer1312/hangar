@@ -34,7 +34,6 @@ interface InboxStore {
     requestStartedSeq: number,
   ): void;
   markPendingComplete(recoveryKey: string, id: string): void;
-  clearPendingComplete(recoveryKey: string, id: string): void;
   markCompleted(recoveryKey: string, id: string, completedSeq: number): void;
   markRevokedLocal(recoveryKey: string, id: string): void;
   clearRevokedLocal(recoveryKey: string, id: string): void;
@@ -137,17 +136,6 @@ export const useCompanyInvites = create<InboxStore>((set) => ({
       return {
         pendingCompleteByServer: { ...s.pendingCompleteByServer, [recoveryKey]: [...prev, id] },
       };
-    }),
-  clearPendingComplete: (recoveryKey, id) =>
-    set((s) => {
-      if (!recoveryKey) return s;
-      const prev = s.pendingCompleteByServer[recoveryKey];
-      if (!prev) return s;
-      const next = prev.filter((item) => item !== id);
-      const pendingCompleteByServer = { ...s.pendingCompleteByServer };
-      if (next.length > 0) pendingCompleteByServer[recoveryKey] = next;
-      else delete pendingCompleteByServer[recoveryKey];
-      return { pendingCompleteByServer };
     }),
   markCompleted: (recoveryKey, id, completedSeq) =>
     set((s) => {

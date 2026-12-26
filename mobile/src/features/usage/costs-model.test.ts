@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { mergeReports, type ComboRow } from '@hangar/core';
-import { comparison, compactMoney, compactTokens, costView, filterCombos, monthForecast, outlierDays, priceLabel, setCostFilter, sumCombos } from './costs-model';
+import { comparison, compactMoney, compactTokens, costView, filterCombos, monthForecast, outlierDays, setCostFilter, sumCombos } from './costs-model';
 
 const combo = (patch: Partial<ComboRow> = {}): ComboRow => ({ dia: '2026-10-01', provider: 'a', source: 'claude', project: '/one', model: 'known', subagente: false, sessions: 1, session_ids: ['same-id'], input: 100, output: 20, cache_write: 0, cache_read: 10, cost: 2, cost_input: 1, cost_output: 1, cost_cache_write: 0, cost_cache_read: 0, ...patch });
 const report = () => mergeReports([
@@ -30,12 +30,6 @@ describe('recortes de custos mobile', () => {
     expect(c[0].total.cost).toBe(2);
     expect(c[0].days[0].key).toBe('2026-10-01');
     expect(c[1].total.cost).toBe(0);
-  });
-  it('volume sem tarifa é desconhecido, não zero grátis', () => {
-    const b = { ...sumCombos([]), input: 42 };
-    expect(priceLabel(b, 'missing')).toBe('unknown');
-    expect(priceLabel(b, 'kimi-free:high')).toBe('free');
-    expect(priceLabel({ ...b, cost: 1 }, 'known')).toBe('priced');
   });
 });
 
