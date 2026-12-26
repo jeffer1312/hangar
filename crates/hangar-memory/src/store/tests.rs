@@ -1061,6 +1061,30 @@ fn a_permanently_broken_note_does_not_rewrite_the_index_on_every_read() {
 }
 
 #[test]
+fn the_disk_stamp_sees_a_hand_edit_and_ignores_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("a", 0, "Azul")).unwrap();
+    store.save(draft("notes/b", 0, "Verde")).unwrap();
+    assert_eq!(ids(&store), ["a", "notes/b"]);
+    let stamp = store.disk_stamp();
+    assert!(stamp.is_some());
+    assert_eq!(ids(&store), ["a", "notes/b"]);
+    assert_eq!(store.disk_stamp(), stamp);
+
+    let notes = store.notes_stamp();
+    let path = dir.path().join("notes/b.md");
+    let edited = std::fs::read_to_string(&path).unwrap() + "\nMais uma linha.\n";
+    std::fs::write(&path, edited).unwrap();
+    assert_eq!(store.notes_stamp(), notes, "a edição à mão só aparece no arquivo da nota");
+    let after = store.disk_stamp();
+    assert_ne!(after, stamp);
+
+    std::fs::remove_file(dir.path().join("a.md")).unwrap();
+    assert_ne!(store.disk_stamp(), after);
+}
+
+#[test]
 fn a_note_of_another_revision_waits_for_the_file_or_the_revision_to_change() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());

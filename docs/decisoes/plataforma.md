@@ -1089,6 +1089,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
   locais. A falta de um índice completo e compatível mantém a busca por texto.
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
+- **O índice por significado só relê o projeto que mudou no disco.** A volta de 30 s compara `Store::disk_stamp`, sem
+  trava, e revê todos a cada 10 min. `notes_stamp` e `status_stamp` sozinhos não servem: a nota editada à mão só muda o
+  arquivo dela, e ela entra na busca na volta seguinte. [Medição](#projeto-parado-fora-da-volta-do-índice-26122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
   configuração e confirma exclusões. O agente fica preso à vida e ao projeto da própria sessão;
   o dono, pela página Memória (`POST /api/memory/place`), lê e edita as notas de qualquer projeto
@@ -1887,6 +1890,26 @@ O teto de 128 KB por texto deixa arquivo de código comum chegar inteiro. No dif
 linhas vale só para o pedaço enviado, e o aviso aparece no fim. A queda (`SIGTRAP` em `ExpoModulesJSI`, 12h54) é
 compatível com a entrega desse corpo ao JavaScript, mas os endereços não foram traduzidos: a ligação é inferência. O
 tempo depois do corte não foi medido; o servidor ainda lê as linhas grandes do disco.
+
+## Projeto parado fora da volta do índice (26/12/2026)
+
+Com o servidor parado, o laço do índice por significado relia cerca de 55 projetos a cada volta: 8 voltas em 150 s, perto de
+0,5 s de CPU cada, sem nada ter mudado, e cada projeto tomava o `access.lock` e o `store.lock`. A mudança de 25/12
+reduziu o que acorda o laço, não o custo da volta.
+
+Agora o projeto achado completo guarda o carimbo do disco, tirado antes da leitura, e a volta o pula enquanto ele não mudar.
+O `index.md` e os dois bancos (`notes_stamp` e `status_stamp`) não bastam: a edição à mão não mexe em nenhum deles. Por
+isso `disk_stamp` soma o nome, o tamanho e o mtime de cada arquivo da raiz e das subpastas. O carimbo também vale quando
+um aviso acorda o laço, e a troca do aceite ou da geração da configuração obriga a rever.
+
+A lista e os metadados das 3.250 notas de 52 projetos levaram de 6 a 8 ms num script Python à parte.
+Na cópia da memória, com 20 voltas de 30 s (uma delas a revisão completa) e 7 rodadas: CPU TODO-MEDIR antes e TODO-MEDIR
+depois; mediana por volta TODO-MEDIR antes e TODO-MEDIR depois. O índice resultante (nota, total e impressão digital por
+projeto) foi TODO-MEDIR nos dois, e a nota regravada à mão foi publicada na volta TODO-MEDIR.
+
+Limite: a falha passageira de leitura de uma nota e a referência do Git trocada por fora não mudam o carimbo. Se ninguém
+consultar o projeto, elas esperam a revisão de 10 min, e não mais os 30 s. A busca não devolve índice velho por isso: ela
+confere as revisões na hora e, na dúvida, usa o texto.
 
 ## Lote vazio da memória não acorda o índice (25/12/2026)
 

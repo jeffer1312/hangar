@@ -602,6 +602,53 @@ async fn memory_embedding_keeps_plain_ids_local_and_does_not_suspend_query_failu
     assert!(!marker_path(&st, &grant).exists());
 }
 
+#[tokio::test(start_paused = true)]
+async fn memory_embedding_idle_pass_skips_the_project_until_the_disk_changes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static EDITED: AtomicBool = AtomicBool::new(false);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = setup(dir.path());
+    transport(&mut app, |inputs| {
+        if inputs.iter().any(|text| text.contains("Trocada à mão")) {
+            EDITED.store(true, Ordering::SeqCst);
+        }
+        sample(inputs)
+    });
+    let st = Arc::new(app);
+    let note = create(&st, "entrega");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    // A revisão de um projeto completo apaga a marca vencida; a volta que o pula não mexe nela.
+    let mark = marker_path(&st, &grant);
+    let leave_mark = || Marker::default().write(&mark).unwrap();
+    let pass = |seconds| tokio::time::sleep(Duration::from_secs(seconds));
+    let worker = spawn(st.clone());
+    pass(100).await;
+    leave_mark();
+    pass(100).await;
+    assert!(mark.exists(), "o projeto parado foi relido");
+
+    let path = with_project(&st, generation, &id, &grant, |store| {
+        Ok(store.path().join(format!("{note}.md")))
+    })
+    .unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("Uma nota de projeto", "Trocada à mão")).unwrap();
+    pass(31).await;
+    assert!(EDITED.load(Ordering::SeqCst), "a edição à mão entra na volta seguinte");
+    assert!(!mark.exists());
+
+    pass(100).await;
+    leave_mark();
+    pass(100).await;
+    assert!(mark.exists());
+    pass(REVIEW_EVERY.as_secs()).await;
+    assert!(!mark.exists(), "a revisão completa não aconteceu");
+    worker.abort();
+}
+
 #[tokio::test]
 async fn memory_first_prompt_only_uses_vectors_with_the_specific_permission() {
     use std::sync::atomic::{AtomicUsize, Ordering};

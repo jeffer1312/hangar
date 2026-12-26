@@ -8,6 +8,7 @@ mod query;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -376,6 +377,29 @@ impl Store {
             path_stamp(&self.root.join("index.md")),
             path_stamp(&self.runtime_dir().join(index::FILE)),
         )
+    }
+
+    /// Os dois carimbos acima com o nome, o tamanho e o mtime de cada arquivo de nota, onde a edição
+    /// à mão aparece. Só lê metadados e dispensa a trava; `None` se uma pasta não puder ser listada.
+    pub fn disk_stamp(&self) -> Option<u64> {
+        let mut hasher = DefaultHasher::new();
+        (self.status_stamp(), self.notes_stamp()).hash(&mut hasher);
+        let mut folders = vec![self.root.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(&folder).ok()? {
+                let entry = entry.ok()?;
+                if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                    continue;
+                }
+                let path = entry.path();
+                (&path, path_stamp(&path)).hash(&mut hasher);
+                // As notas ficam na raiz ou numa subpasta dela, nunca mais fundo.
+                if folder == self.root && entry.file_type().ok()?.is_dir() {
+                    folders.push(path);
+                }
+            }
+        }
+        Some(hasher.finish())
     }
 
     /// Notas deixadas fora da lista e da busca. A consertada no disco sai daqui sozinha.

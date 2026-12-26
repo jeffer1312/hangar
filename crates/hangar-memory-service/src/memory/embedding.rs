@@ -16,6 +16,7 @@ use hangar_memory::store::{Stamp, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
+use tokio::time::Instant as Clock;
 
 use super::MemoryState;
 use openrouter::Failure;
@@ -47,6 +48,16 @@ struct StatusKey {
     failing: Option<Failing>,
 }
 
+/// O disco na última revisão que achou completo o índice de um projeto.
+#[derive(Clone)]
+struct Reviewed {
+    store: Store,
+    disk: u64,
+    generation: u64,
+    nonce: String,
+    until: Clock,
+}
+
 pub struct Service {
     #[cfg(test)]
     transport: Option<fn(&[&str]) -> Result<Vec<Vec<f32>>, Failure>>,
@@ -55,6 +66,7 @@ pub struct Service {
     active_batch: Arc<Mutex<Option<String>>>,
     failures: Mutex<HashMap<String, Block>>,
     status_cache: Mutex<HashMap<String, (StatusKey, Value)>>,
+    reviewed: Mutex<HashMap<String, Reviewed>>,
 }
 
 impl Default for Service {
@@ -67,6 +79,7 @@ impl Default for Service {
             active_batch: Arc::default(),
             failures: Mutex::default(),
             status_cache: Mutex::default(),
+            reviewed: Mutex::default(),
         }
     }
 }
@@ -231,6 +244,9 @@ const SUSPENDED_AFTER: u32 = 3;
 /// Recusas seguidas antes de a nota sozinha no lote ficar de fora.
 const SKIP_AFTER: u32 = 3;
 const PROBE: &str = "Hangar";
+/// De quanto em quanto o projeto parado é revisto assim mesmo: falha passageira de leitura e
+/// referência do Git trocada por fora não mudam o carimbo do disco.
+const REVIEW_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// O que a falha do lote de um projeto deixa em disco, para a nova tentativa sobreviver a um
 /// reinício. O sucesso apaga.
@@ -592,6 +608,9 @@ pub fn spawn(st: Arc<MemoryState>) -> tokio::task::JoinHandle<()> {
                 {
                     continue;
                 }
+                if unchanged(&st, config.generation, &id, &grant).await {
+                    continue;
+                }
                 match advance(&st, config.generation, &id, &grant).await {
                     Ok(more) => {
                         stuck.remove(&id);
@@ -658,6 +677,26 @@ async fn in_project<T: Send + 'static>(
     .unwrap_or(Err(Error::Unavailable))
 }
 
+/// Nada mudou no disco desde que o índice foi achado completo: a volta dispensa as travas e a releitura.
+async fn unchanged(st: &MemoryState, generation: u64, id: &str, grant: &SemanticGrant) -> bool {
+    let known = st
+        .embeddings
+        .reviewed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(id)
+        .filter(|seen| {
+            seen.generation == generation && seen.nonce == grant.nonce && seen.until > Clock::now()
+        })
+        .cloned();
+    let Some(seen) = known else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || seen.store.disk_stamp() == Some(seen.disk))
+        .await
+        .unwrap_or(false)
+}
+
 async fn advance(
     st: &Arc<MemoryState>,
     generation: u64,
@@ -674,15 +713,30 @@ async fn advance(
     if !valid(st, generation, id, grant) {
         return Err(Error::Disabled);
     }
-    let plan = in_project(st, generation, id, grant, move |st, store, grant| {
+    let (plan, seen) = in_project(st, generation, id, grant, move |st, store, grant| {
         if !valid(st, generation, store.project_id()?, grant) {
             return Err(Error::Disabled);
         }
-        next_plan(st, store, grant)
+        // Antes da leitura: uma mudança no meio deixa o carimbo velho, nunca adiantado.
+        let seen = store.disk_stamp().map(|disk| Reviewed {
+            store: store.clone(),
+            disk,
+            generation,
+            nonce: grant.nonce.clone(),
+            until: Clock::now() + REVIEW_EVERY,
+        });
+        Ok((next_plan(st, store, grant)?, seen))
     })
     .await?;
     if plan.ready {
         settings::remove_if_present(&marker_path(st, grant))?;
+        if let Some(seen) = seen {
+            st.embeddings
+                .reviewed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(id.to_owned(), seen);
+        }
         return Ok(false);
     }
     if plan.batch.is_empty() {
