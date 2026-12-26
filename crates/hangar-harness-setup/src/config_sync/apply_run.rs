@@ -1,5 +1,5 @@
 //! Ordem dos itens e execução dos CLIs; o pós-aplicar recebe o relatório parcial inteiro.
-use super::{apply::Apply,bundle::{Bundle,Error,Expected,ITEMS,Outcome},command,export};
+use super::{apply::Apply,bundle::{Bundle,Error,Expected,ITEMS,Outcome},command,entries::can_delete,export};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},time::Duration};
 
@@ -21,6 +21,13 @@ pub async fn run_entries(mut apply:Apply,expected:Expected)->Result<Apply,Error>
             let name=item.clone();
             let now=tokio::task::spawn_blocking(move||hashes(&context,&name)).await.map_err(|_|failed(&item))?;
             check_whole(&mut apply,&item,&entries,now);
+            // Sem o programa que grava, nada seria aplicado.
+            let program=match item.as_str() {"claude_plugins"=>"claude","codex"=>"codex",_=>""};
+            if !program.is_empty()&&!apply.programs.contains_key(program) {
+                for entry in entries.iter().filter(|entry|entry.as_str()!="codex/AGENTS.md") {
+                    if !apply.outcomes.contains_key(*entry) {apply.settle(entry,Outcome::refused("config_sync_missing_program"));}
+                }
+            }
         }else if !BY_ENTRY.contains(&item.as_str()) {
             for entry in &entries {apply.settle(entry,Outcome::refused("config_sync_entry_unsupported"));}
         }
@@ -33,7 +40,9 @@ pub async fn run_entries(mut apply:Apply,expected:Expected)->Result<Apply,Error>
         let code=if apply.result(&item)["status"]=="failed" {Some("config_sync_item_failed")}
             else if WHOLE.contains(&item.as_str()) {None} else {Some("config_sync_entry_missing")};
         if let Some(code)=code {
-            for entry in missing {apply.settle(&entry,Outcome::refused(code));}
+            let detail=apply.result(&item)["warnings"].as_array().into_iter().flatten()
+                .find(|warning|warning["code"]==code).and_then(|warning|warning["params"]["error"].as_str()).unwrap_or("").to_owned();
+            for entry in missing {apply.settle(&entry,Outcome::failed(code,&detail));}
             continue;
         }
         let context=apply.context.clone();
@@ -49,7 +58,8 @@ pub async fn run_entries(mut apply:Apply,expected:Expected)->Result<Apply,Error>
                     let stored=pick(&now,&entry);
                     let before=expected[&entry].clone();
                     let replaced=before.is_some()&&before!=stored;
-                    Outcome::Applied {stored,received,replaced}
+                    // Aplicado sem erro e ainda assim ausente: o programa disse que instalou e não instalou.
+                    if stored.is_none() {Outcome::refused("config_sync_item_failed")} else {Outcome::Applied {stored,received,replaced}}
                 }
             };
             apply.settle(&entry,outcome);
@@ -72,7 +82,9 @@ fn prints(bundle:&Bundle,item:&str)->BTreeMap<String,Print> {
 }
 fn hashes(context:&export::Context,item:&str)->Result<BTreeMap<String,Print>,Error> {
     let bundle=export::export(context,&[item.to_owned()],None,false)?;
-    if bundle.items.contains_key(item) {Ok(prints(&bundle,item))} else {Err(Error::new("config_sync_unreadable","item ilegível",json!({"item":item})))}
+    let mut found=prints(&bundle,item);
+    if item=="claude_plugins" {export::without_missing_plugins(context,&mut found)?;}
+    if bundle.items.contains_key(item) {Ok(found)} else {Err(Error::new("config_sync_unreadable","item ilegível",json!({"item":item})))}
 }
 /// O item entra inteiro ou não entra: o motor dele não separa as entradas. A conferência é logo antes da gravação, sem
 /// a trava dos arquivos, porque só chega aqui o que a pessoa mandou com o toque.
@@ -80,7 +92,7 @@ fn check_whole(apply:&mut Apply,item:&str,entries:&[&String],now:Result<BTreeMap
     let refused:Vec<Option<Outcome>>=match &now {
         Err(error)=>vec![Some(Outcome::refused(error.code));entries.len()],
         Ok(now)=>entries.iter().map(|entry| {
-            if apply.bundle.removed.get(item).is_some_and(|keys|keys.contains(&entry[item.len()+1..])) {
+            if !can_delete(entry)&&apply.bundle.removed.get(item).is_some_and(|keys|keys.contains(&entry[item.len()+1..])) {
                 return Some(Outcome::refused("config_sync_entry_unsupported"));
             }
             match now.get(*entry) {

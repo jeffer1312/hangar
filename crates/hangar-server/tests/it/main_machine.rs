@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 const RULE: &str = "claude_instructions/rules/a.md";
+const SKILL: &str = "claude_skills/skills/x";
+const SYNC: &str = "/api/main-machine/differences/sync";
+const BACKUPS: &str = ".hangar/config-sync/backups";
 /// Bem menos que a volta do ciclo (60 s): o que chega antes dela chegou pelo aviso.
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -88,6 +91,38 @@ impl Machine {
         serde_json::from_slice(&std::fs::read(self.path(".claude/runtime-config.json")).unwrap()).unwrap()
     }
 
+    /// Grava a skill `x` sem esperar a hora de conferir o que só vai com o toque.
+    fn teach(&self, text: &str) {
+        std::fs::create_dir_all(self.path(".claude/skills/x")).unwrap();
+        std::fs::write(self.path(".claude/skills/x/SKILL.md"), text).unwrap();
+        self.st.main_machine.remeasure();
+    }
+
+    fn skill(&self) -> Option<String> {
+        std::fs::read_to_string(self.path(".claude/skills/x/SKILL.md")).ok()
+    }
+
+    /// Toca em "Sincronizar" e vai até o fim, com as rodadas que o ciclo faria. Devolve a linha do andamento.
+    async fn tap(&self, entry: &str, keep: &str) -> Value {
+        let mut changes = self.st.main_machine.changes();
+        let (status, reply) = self.ask(Method::POST, SYNC, Some(json!({"entries": [{"entry": entry, "keep": keep}]}))).await;
+        assert_eq!(status, 200, "{reply}");
+        let finished = async {
+            loop {
+                changes.borrow_and_update();
+                let view = self.view().await;
+                let row = view["syncs"].as_array().unwrap().iter().find(|row| row["id"] == reply["id"]).cloned().unwrap();
+                assert_eq!((&row["entry"], &row["keep"]), (&json!(entry), &json!(keep)));
+                if row["state"] != "sending" {
+                    return row;
+                }
+                // Só a rodada daqui aplica o que a principal liberou; a versão daqui não depende dela.
+                if keep == "here" { changes.changed().await.unwrap() } else { self.round().await }
+            }
+        };
+        tokio::time::timeout(LIMIT, finished).await.expect("o toque não terminou")
+    }
+
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
         let mut request = reqwest::Client::new().request(method, format!("http://{}{path}", self.address)).bearer_auth("fixture-owner");
         if let Some(body) = body {
@@ -161,6 +196,10 @@ async fn pair() -> (Machine, Machine) {
 fn kinds(view: &Value) -> Vec<(&str, &str)> {
     let rows = view["differences"].as_array().unwrap();
     rows.iter().map(|row| (row["entry"].as_str().unwrap(), row["kind"].as_str().unwrap())).collect()
+}
+
+fn difference(view: &Value, entry: &str) -> Option<Value> {
+    view["differences"].as_array().unwrap().iter().find(|row| row["entry"] == entry).cloned()
 }
 
 /// O caminho até `to` por um intermediário, que chama `before` com a rota de cada pedido antes de repassá-lo.
@@ -567,6 +606,10 @@ async fn only_the_owner_touches_the_main_machine() {
         (Method::POST, "/api/main-machine/deposit"),
         (Method::POST, "/api/main-machine/wake"),
         (Method::POST, "/api/main-machine/conflicts/seen"),
+        (Method::GET, "/api/main-machine/heavy"),
+        (Method::POST, "/api/main-machine/heavy"),
+        (Method::POST, SYNC),
+        (Method::POST, "/api/main-machine/differences/ignore"),
     ];
     for (method, path) in paths {
         let request = reqwest::Client::new().request(method, format!("http://{}{path}", a.address)).json(&json!({"main": "a"}));
@@ -575,6 +618,122 @@ async fn only_the_owner_touches_the_main_machine() {
     assert_eq!(a.view().await["choice"], Value::Null);
     let (status, refused) = a.ask(Method::PUT, "/api/main-machine", Some(json!({"main": " "}))).await;
     assert_eq!((status, &refused["detail"]["code"]), (422, &json!("main_machine_invalid")));
+}
+
+#[tokio::test]
+async fn a_skill_of_one_machine_goes_to_the_others_only_with_a_tap() {
+    let (a, b, c) = three().await;
+    c.round().await;
+    b.teach("1");
+    b.round().await;
+    assert_eq!(a.skill(), None, "nada vai sem o toque");
+    let shown = difference(&b.view().await, SKILL).unwrap();
+    assert_eq!(shown, json!({"entry": SKILL, "kind": "only_here", "name": "x", "can_delete": true}));
+    // A terceira está desligada na hora do toque.
+    c.knows(&[("a", closed().await)]);
+    assert_eq!(b.tap(SKILL, "here").await["state"], "done");
+    c.round().await;
+    assert_eq!((a.skill().as_deref(), c.skill()), (Some("1"), None));
+    c.knows(&[("a", a.address)]);
+    c.round().await;
+    assert_eq!(c.skill().as_deref(), Some("1"));
+    b.round().await;
+    for machine in [&b, &c] {
+        assert_eq!(difference(&machine.view().await, SKILL), None);
+    }
+}
+
+#[tokio::test]
+async fn a_difference_left_as_it_is_returns_when_a_side_changes() {
+    let (_a, b) = pair().await;
+    b.teach("1");
+    b.round().await;
+    let (status, view) = b.ask(Method::POST, "/api/main-machine/differences/ignore", Some(json!({"entries": [SKILL]}))).await;
+    assert_eq!((status, difference(&view, SKILL)), (200, None));
+    b.round().await;
+    assert_eq!(difference(&b.view().await, SKILL), None);
+    b.teach("2");
+    b.round().await;
+    assert_eq!(difference(&b.view().await, SKILL).unwrap()["kind"], "only_here");
+}
+
+#[tokio::test]
+async fn the_chosen_version_wins_on_the_three_and_a_later_edit_is_not_undone() {
+    let (a, b, c) = three().await;
+    for (machine, text) in [(&a, "da principal"), (&b, "da b"), (&c, "da c")] {
+        machine.teach(text);
+    }
+    b.round().await;
+    assert_eq!(difference(&b.view().await, SKILL).unwrap()["kind"], "changed");
+    assert_eq!(b.tap(SKILL, "here").await["state"], "done");
+    c.round().await;
+    let skills = || [&a, &b, &c].map(|machine| machine.skill().unwrap());
+    assert_eq!(skills(), ["da b", "da b", "da b"]);
+    assert!(found(&a.path(BACKUPS), "da principal") && found(&c.path(BACKUPS), "da c"));
+    c.teach("editada depois");
+    c.round().await;
+    assert_eq!(skills(), ["da b", "da b", "editada depois"]);
+    assert_eq!(difference(&c.view().await, SKILL).unwrap()["kind"], "changed");
+    assert_eq!(c.tap(SKILL, "main").await["state"], "done");
+    assert_eq!(skills(), ["da b", "da b", "da b"]);
+}
+
+#[tokio::test]
+async fn deleting_from_all_erases_on_each_one_and_keeps_a_copy() {
+    let (a, b, c) = three().await;
+    a.teach("1");
+    c.teach("1");
+    b.round().await;
+    c.round().await;
+    assert_eq!(difference(&b.view().await, SKILL).unwrap()["kind"], "only_main");
+    assert_eq!(b.tap(SKILL, "delete").await["state"], "done");
+    c.round().await;
+    assert_eq!((a.skill(), b.skill(), c.skill()), (None, None, None));
+    assert!(found(&a.path(BACKUPS), "1") && found(&c.path(BACKUPS), "1"));
+    c.teach("de novo");
+    c.round().await;
+    assert_eq!(c.skill().as_deref(), Some("de novo"), "a ordem de apagar vale uma vez");
+}
+
+#[tokio::test]
+async fn what_the_old_main_machine_released_is_not_what_the_new_one_releases() {
+    let (a, b, c) = three().await;
+    b.teach("da b");
+    b.round().await;
+    assert_eq!(b.tap(SKILL, "here").await["state"], "done");
+    c.round().await;
+    b.choose("b", &[]).await;
+    c.teach("da c");
+    for machine in [&a, &c] {
+        machine.round().await;
+    }
+    assert_eq!((a.skill().as_deref(), c.skill().as_deref()), (Some("da b"), Some("da c")));
+    assert_eq!(difference(&c.view().await, SKILL).unwrap()["kind"], "changed");
+    // Tocado na própria principal, vale a versão dela.
+    assert_eq!(b.tap(SKILL, "main").await["state"], "done");
+    c.round().await;
+    assert_eq!(c.skill().as_deref(), Some("da b"));
+}
+
+#[tokio::test]
+async fn a_tap_that_cannot_be_done_says_why_and_changes_nothing() {
+    let (a, b) = pair().await;
+    let settings = json!({"model": "opus"}).to_string();
+    std::fs::write(a.path(".claude/settings.json"), &settings).unwrap();
+    a.st.main_machine.remeasure();
+    b.round().await;
+    let model = "claude_settings/model";
+    assert_eq!(difference(&b.view().await, model).unwrap(), json!({"entry": model, "kind": "only_main", "name": "model", "can_delete": false}));
+    assert_eq!(b.tap(model, "delete").await["code"], "config_sync_entry_unsupported");
+    assert_eq!(b.tap(SKILL, "here").await["code"], "main_machine_no_difference");
+    assert_eq!(std::fs::read_to_string(a.path(".claude/settings.json")).unwrap(), settings);
+    for entries in [json!([]), json!([{"entry": "claude_accounts/x", "keep": "here"}]), json!([{"entry": SKILL, "keep": "outro"}])] {
+        let (status, refused) = b.ask(Method::POST, SYNC, Some(json!({"entries": entries}))).await;
+        assert_eq!((status, &refused["detail"]["code"]), (422, &json!("main_machine_invalid")), "{entries}");
+    }
+    let job = format!("/api/main-machine/heavy?machine=b&id=nenhum&entry={SKILL}");
+    assert_eq!(a.ask(Method::GET, &job, None).await.1["detail"]["code"], "main_machine_job_unknown");
+    assert_eq!(b.ask(Method::GET, &job, None).await.1["detail"]["code"], "main_machine_not_main");
 }
 
 /// Com os ciclos de verdade: a principal acorda a outra, que traz sem esperar a volta.

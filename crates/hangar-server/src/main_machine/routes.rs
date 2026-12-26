@@ -1,8 +1,14 @@
 //! As rotas da máquina principal: as que o app usa e as que uma máquina do dono usa com a outra. Só do dono.
-use std::{collections::BTreeSet, io, net::SocketAddr, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    net::SocketAddr,
+    sync::Arc,
+};
 
 use axum::{
     extract::{ConnectInfo, Request, State},
+    body::Bytes,
     http::{Method, StatusCode},
     middleware::Next,
     response::Response,
@@ -12,10 +18,15 @@ use hangar_main_machine::{Choice, Entry, Role, choose, is_automatic, receive_cho
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{blocking, cycle::FRAGILE, now_ms, publish, settle_choice, snapshot, unavailable, view};
+use super::{
+    Standing, blocking,
+    cycle::FRAGILE,
+    differences::{self, JOB_UNKNOWN, Keep, Order},
+    now_ms, publish, settle_choice, snapshot, unavailable, view,
+};
 use crate::{
     config_sync::{
-        apply_http::{BUSY, apply_entries},
+        apply_http::{BUSY, PATIENCE, apply_entries},
         bundle::{Bundle, Error, Expected, Outcome},
     },
     routes::{AppState, cors},
@@ -27,6 +38,10 @@ const SEEN: &str = "/api/main-machine/conflicts/seen";
 pub(super) const ENTRIES: &str = "/api/main-machine/entries";
 pub(super) const DEPOSIT: &str = "/api/main-machine/deposit";
 pub(super) const WAKE: &str = "/api/main-machine/wake";
+/// A ordem de quem segue sobre uma entrada que só vai com o toque, e a pergunta por ela.
+pub(super) const HEAVY: &str = "/api/main-machine/heavy";
+const SYNC: &str = "/api/main-machine/differences/sync";
+const IGNORE: &str = "/api/main-machine/differences/ignore";
 
 pub(super) const NOT_MAIN: &str = "main_machine_not_main";
 pub(super) const APART: &str = "main_machine_apart";
@@ -77,6 +92,22 @@ struct SeenConflict {
 }
 
 #[derive(Deserialize)]
+struct Tapped {
+    entries: Vec<TappedEntry>,
+}
+
+#[derive(Deserialize)]
+struct TappedEntry {
+    entry: Entry,
+    keep: Keep,
+}
+
+#[derive(Deserialize)]
+struct Ignored {
+    entries: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
 struct Deposit {
     machine: String,
     #[serde(default)]
@@ -118,6 +149,28 @@ async fn answer(st: &Arc<AppState>, request: Request) -> Result<Response, Respon
             entries(st, query.as_deref()).await
         }
         DEPOSIT => deposit(st, request).await,
+        HEAVY if request.method() == Method::POST => heavy(st, request).await,
+        HEAVY => {
+            let query = request.uri().query().map(str::to_owned);
+            job(st, query.as_deref()).await
+        }
+        SYNC => {
+            let tapped: Tapped = body(request).await?;
+            if tapped.entries.is_empty() || !tapped.entries.iter().all(|tapped| snapshot::travels(&tapped.entry)) {
+                return Err(invalid());
+            }
+            let standing = taking_part(st).await?;
+            let wanted: BTreeMap<Entry, Keep> = tapped.entries.into_iter().map(|tapped| (tapped.entry, tapped.keep)).collect();
+            Ok(json_response(StatusCode::OK, json!({"id": differences::start(st, standing, wanted)})))
+        }
+        IGNORE => {
+            let ignored: Ignored = body(request).await?;
+            taking_part(st).await?;
+            shown(blocking(st, move |st| {
+                differences::ignore(st, &ignored.entries)?;
+                view(st)
+            }).await)
+        }
         WAKE => {
             st.main_machine.wake();
             let standing = blocking(st, super::standing).await.map_err(|error| unreadable(&error))?;
@@ -170,6 +223,16 @@ async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
     serde_json::from_slice(&raw).map_err(|_| invalid())
 }
 
+/// O papel desta máquina, se ela é a principal ou segue uma.
+async fn taking_part(st: &Arc<AppState>) -> Result<Standing, Response> {
+    let refused = |code, message, choice| Err(failure(StatusCode::CONFLICT, code, message, choice));
+    match blocking(st, super::standing).await.map_err(|error| unreadable(&error))? {
+        Some(standing) if standing.role == Role::Apart => refused(APART, "esta máquina ficou separada da principal", Some(&standing.choice)),
+        Some(standing) => Ok(standing),
+        None => refused(NOT_MAIN, "nenhuma máquina principal foi escolhida", None),
+    }
+}
+
 /// A escolha em vigor, só se esta é a principal dela e `machine` não ficou separada.
 async fn commanding(st: &Arc<AppState>, machine: &str) -> Result<Choice, Response> {
     let standing = blocking(st, super::standing).await.map_err(|error| unreadable(&error))?;
@@ -211,13 +274,55 @@ async fn entries(st: &Arc<AppState>, query: Option<&str>) -> Result<Response, Re
     Ok(json_response(StatusCode::OK, reply))
 }
 
-async fn deposit(st: &Arc<AppState>, request: Request) -> Result<Response, Response> {
+/// O corpo que pode trazer um pacote.
+async fn packed(request: Request) -> Result<Bytes, Response> {
     if let Some(rejected) = crate::http_body_limit::precheck(request.headers()) {
         return Err(rejected);
     }
-    let raw = crate::http_body_limit::read(request.into_body()).await.map_err(|error| {
+    crate::http_body_limit::read(request.into_body()).await.map_err(|error| {
         if crate::http_body_limit::is_limit(&error) { crate::http_body_limit::rejected() } else { invalid() }
-    })?;
+    })
+}
+
+/// Uma ordem de quem segue. Responde logo que a aceita: o resultado sai em `GET` pela mesma rota.
+async fn heavy(st: &Arc<AppState>, request: Request) -> Result<Response, Response> {
+    let raw = packed(request).await?;
+    let opened = tokio::task::spawn_blocking(move || {
+        let end = raw.iter().position(|byte| *byte == b'\n').ok_or(None::<Error>)?;
+        let order: Order = serde_json::from_slice(&raw[..end]).map_err(|_| None::<Error>)?;
+        let bundle = if raw.len() == end + 1 { None } else { Some(Bundle::unpack(&raw[end + 1..]).map_err(Some)?) };
+        Ok::<_, Option<Error>>((order, bundle))
+    });
+    let (order, bundle) = match opened.await {
+        Ok(Ok(opened)) => opened,
+        Ok(Err(Some(error))) => return Err(failure(StatusCode::BAD_REQUEST, error.code, "pacote recusado", None)),
+        Ok(Err(None)) | Err(_) => return Err(invalid()),
+    };
+    let choice = commanding(st, &order.machine).await?;
+    let item = order.entry.split_once('/').map_or("", |(item, _)| item);
+    let only_it = |bundle: &Bundle| bundle.removed.is_empty() && bundle.items.keys().all(|key| key == item);
+    let named = (1..=32).contains(&order.id.len()) && order.id.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    let whole = bundle.is_some() == (order.keep == Keep::Here) && bundle.as_ref().is_none_or(only_it);
+    if !named || !whole || !snapshot::travels(&order.entry) {
+        return Err(invalid());
+    }
+    let id = order.id.clone();
+    differences::accept(st, order, bundle);
+    Ok(json_response(StatusCode::OK, json!({"id": id, "choice": choice})))
+}
+
+async fn job(st: &Arc<AppState>, query: Option<&str>) -> Result<Response, Response> {
+    let asked = |key| crate::auth::query_param(query, key).unwrap_or_default();
+    let (machine, id, entry) = (asked("machine"), asked("id"), asked("entry"));
+    commanding(st, &machine).await?;
+    match differences::state_of(st, &id, &entry).await {
+        Some(state) => Ok(json_response(StatusCode::OK, state)),
+        None => Err(failure(StatusCode::NOT_FOUND, JOB_UNKNOWN, "esta máquina não tem esse pedido", None)),
+    }
+}
+
+async fn deposit(st: &Arc<AppState>, request: Request) -> Result<Response, Response> {
+    let raw = packed(request).await?;
     let opened = tokio::task::spawn_blocking(move || {
         let deposit: Deposit = serde_json::from_slice(&raw).map_err(|_| None::<Error>)?;
         let packed = STANDARD.decode(&deposit.bundle).map_err(|_| None::<Error>)?;
@@ -237,7 +342,7 @@ async fn deposit(st: &Arc<AppState>, request: Request) -> Result<Response, Respo
         let message = "o pacote traz algo que só vai com o toque";
         return Err(failure(StatusCode::UNPROCESSABLE_ENTITY, "main_machine_not_automatic", message, Some(&choice)));
     }
-    let mut outcomes = std::collections::BTreeMap::new();
+    let mut outcomes = BTreeMap::new();
     if snapshot::older(&version, &st.main_machine.version) {
         for entry in FRAGILE.into_iter().filter(|entry| expected.contains_key(*entry)).collect::<Vec<_>>() {
             expected.remove(entry);
@@ -246,7 +351,7 @@ async fn deposit(st: &Arc<AppState>, request: Request) -> Result<Response, Respo
     }
     if !expected.is_empty() {
         let asked: BTreeSet<Entry> = expected.keys().cloned().collect();
-        let applied = apply_entries(st.clone(), bundle, expected).await;
+        let applied = apply_entries(st.clone(), bundle, expected, PATIENCE).await;
         // Também na falha: parte pode ter sido gravada antes dela.
         st.main_machine.wake();
         let (applied, _backup) = applied.map_err(|error| {

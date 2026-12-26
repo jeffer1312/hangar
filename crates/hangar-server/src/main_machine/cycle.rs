@@ -15,13 +15,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Live, Standing, announceable, blocking, learn, lock, now_ms, publish,
+    Live, Standing, announceable, blocking, differences, learn, lock, now_ms, publish,
     routes::{APART, DEPOSIT, ENTRIES, NOT_MAIN, OLDER, PATH, UNAVAILABLE, WAKE},
     snapshot, steps, unavailable,
 };
 use crate::{
     config_sync::{
-        apply_http::{BUSY, apply_entries},
+        apply_http::{BUSY, PATIENCE, apply_entries},
         bundle::{Bundle, Expected, ITEMS, MAX_BUNDLE, Outcome},
         entries::{self, Snapshot},
         http::full_context,
@@ -33,13 +33,13 @@ use crate::{
 /// A cada volta a escolha vai de novo a todas e a que segue confere a principal: a que estava desligada fica em dia.
 const EVERY: Duration = Duration::from_secs(60);
 /// Algo mudou no meio da rodada: poucas tentativas logo em seguida, e depois só na volta.
-const SOON: Duration = Duration::from_secs(2);
+pub(super) const SOON: Duration = Duration::from_secs(2);
 const TRIES: u32 = 3;
 /// Gravações seguidas viram uma rodada só.
 const GATHER: Duration = Duration::from_millis(300);
 /// O pedido leva os nomes na URL.
 const MAX_KEYS: usize = 6_000;
-const MAX_REPLY: usize = 1 << 20;
+pub(super) const MAX_REPLY: usize = 1 << 20;
 /// A última vez em dia sobrevive ao reinício sem uma gravação por minuto.
 const REMEMBER_MS: i64 = 10 * 60 * 1000;
 
@@ -47,11 +47,11 @@ const NO_IDENTIFIER: &str = "main_machine_no_identifier";
 const NOT_LINKED: &str = "main_machine_not_linked";
 const OUTDATED: &str = "main_machine_outdated";
 const TOKEN_REFUSED: &str = "main_machine_token_refused";
-const OFFLINE: &str = "main_machine_main_offline";
+pub(super) const OFFLINE: &str = "main_machine_main_offline";
 const UNREACHABLE: &str = "main_machine_main_unreachable";
 /// No endereço da principal atende uma máquina com outro nome: o escolhido não é mais de ninguém.
 pub(super) const UNKNOWN: &str = "main_machine_main_unknown";
-const FAILED: &str = "main_machine_failed";
+pub(super) const FAILED: &str = "main_machine_failed";
 const MISSING: &str = "config_sync_entry_missing";
 
 /// A máquina mais antiga apagaria delas o campo que não conhece.
@@ -61,14 +61,14 @@ const PASSING: [&str; 4] = [MISSING, "config_sync_item_failed", "config_sync_ite
 
 /// A resposta de `GET /api/main-machine/entries`.
 #[derive(Deserialize)]
-struct Remote {
+pub(super) struct Remote {
     store_id: String,
     /// As marcas dos passos dela, da mais velha à de agora.
     trail: Vec<String>,
     revision: String,
     version: String,
-    snapshot: Snapshot,
-    released: BTreeMap<Entry, Release>,
+    pub(super) snapshot: Snapshot,
+    pub(super) released: BTreeMap<Entry, Release>,
 }
 
 /// O que uma rodada deixa para a seguinte. Vale para uma principal e um nome desta máquina.
@@ -166,10 +166,15 @@ pub async fn sync(st: &Arc<AppState>) -> bool {
     };
     let Some(standing) = standing.filter(|standing| standing.role != Role::Apart) else {
         *memory = Memory::default();
+        lock(&st.main_machine.taps).clear();
         st.main_machine.show(Live::default());
         return false;
     };
     if memory.main != standing.choice.main || memory.id != standing.id {
+        // Na subida a memória está vazia, e o toque já pode ter começado.
+        if !memory.main.is_empty() {
+            lock(&st.main_machine.taps).clear();
+        }
         *memory = Memory { main: standing.choice.main.clone(), id: standing.id.clone(), ..Memory::default() };
     }
     if standing.role == Role::Main {
@@ -191,8 +196,9 @@ async fn lead(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) {
         Ok(published) => published,
         Err(error) => return unavailable(&error),
     };
-    let failures = published.snapshot.unread;
-    report(memory, &failures);
+    let unread = published.snapshot.unread;
+    report(memory, &unread);
+    let failures = automatic(unread);
     let main = standing.choice.main.clone();
     st.main_machine.show(Live { main, steps: steps(&[], [], &failures), failures, ..Live::default() });
     let news = format!("{}@{}", published.revision, standing.choice.stamp);
@@ -207,27 +213,35 @@ async fn lead(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) {
     tokio::spawn(async move { tell(&st, peers, Method::POST, WAKE, None).await });
 }
 
+/// O que não se lê e só iria com o toque fica no log: a tela não tem ação para ele, e o resto está em dia sem ele.
+fn automatic(unread: BTreeMap<Entry, String>) -> BTreeMap<Entry, String> {
+    unread.into_iter().filter(|(entry, _)| is_automatic(entry)).collect()
+}
+
 /// O que para a rodada, ou só o lote.
-enum Stop {
+pub(super) enum Stop {
     Round(&'static str),
     Lot(String),
 }
 
 /// Só estes códigos do outro lado chegam ao estado; qualquer outro texto vira falha comum.
-fn refused_with(error: &PeerError) -> Stop {
+pub(super) fn refused_with(error: &PeerError) -> Stop {
     let cause = refusal(error, true);
     let PeerError::Refused { detail, .. } = error else { return Stop::Round(cause) };
     if cause != FAILED {
         return Stop::Round(cause);
     }
-    let named = |code: &&str| {
-        code.starts_with("config_sync_") && code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-    };
-    Stop::Lot(detail["code"].as_str().filter(named).unwrap_or(FAILED).to_owned())
+    Stop::Lot(detail["code"].as_str().filter(|code| known_code(code)).unwrap_or(FAILED).to_owned())
+}
+
+pub(super) fn known_code(code: &str) -> bool {
+    ["config_sync_", "main_machine_", "api_keys_"].iter().any(|prefix| code.starts_with(prefix))
+        && code.len() <= 64
+        && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_')
 }
 
 /// `reached`: esta máquina já se acertou com ela alguma vez.
-fn refusal(error: &PeerError, reached: bool) -> &'static str {
+pub(super) fn refusal(error: &PeerError, reached: bool) -> &'static str {
     let offline = if reached { OFFLINE } else { UNREACHABLE };
     match error {
         PeerError::Unknown => NOT_LINKED,
@@ -243,26 +257,26 @@ fn refusal(error: &PeerError, reached: bool) -> &'static str {
 }
 
 /// A recusa entre máquinas também traz a escolha que vale lá.
-async fn heard(st: &Arc<AppState>, error: &PeerError) {
+pub(super) async fn heard(st: &Arc<AppState>, error: &PeerError) {
     if let PeerError::Refused { detail, .. } = error {
         learn(st, &detail["params"]["choice"]).await;
     }
 }
 
-fn local(error: io::Error) -> &'static str {
+pub(super) fn local(error: io::Error) -> &'static str {
     unavailable(&error);
     UNAVAILABLE
 }
 
-async fn still(st: &Arc<AppState>, standing: &Standing) -> bool {
+pub(super) async fn still(st: &Arc<AppState>, standing: &Standing) -> bool {
     blocking(st, super::standing).await.is_ok_and(|now| now.as_ref() == Some(standing))
 }
 
-fn encoded(text: &str) -> String {
+pub(super) fn encoded(text: &str) -> String {
     form_urlencoded::byte_serialize(text.as_bytes()).collect()
 }
 
-fn hash_of(sides: &Sides, entry: &str) -> Option<String> {
+pub(super) fn hash_of(sides: &Sides, entry: &str) -> Option<String> {
     match sides.get(entry) {
         Some(Side::Present(hash)) => Some(hash.clone()),
         _ => None,
@@ -308,10 +322,16 @@ async fn fetch(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory, rea
     Ok(remote)
 }
 
-async fn bundle_of(st: &Arc<AppState>, main: &str, wanted: &[Entry]) -> Result<Bundle, Stop> {
+/// `heavy`: o prazo é pelo tamanho que um pacote pode ter.
+pub(super) async fn bundle_of(st: &Arc<AppState>, main: &str, wanted: &[Entry], heavy: bool) -> Result<Bundle, Stop> {
     let (items, keys) = entries::request(wanted);
     let path = format!("/api/config-sync/bundle?items={}&keys={}", items.join(","), encoded(&Value::Object(keys).to_string()));
-    let (_, raw) = st.peers.send_secret(true, main, Method::GET, &path, None, MAX_BUNDLE).await.map_err(|error| refused_with(&error))?;
+    let reply = if heavy {
+        st.peers.send_heavy(main, Method::GET, &path, None, MAX_BUNDLE).await
+    } else {
+        st.peers.send_secret(true, main, Method::GET, &path, None, MAX_BUNDLE).await
+    };
+    let (_, raw) = reply.map_err(|error| refused_with(&error))?;
     let unpacked = tokio::task::spawn_blocking(move || Bundle::unpack(&raw)).await;
     unpacked.map_err(|_| Stop::Round(FAILED))?.map_err(|error| Stop::Lot(error.code.to_owned()))
 }
@@ -326,7 +346,7 @@ async fn adopt(st: &Arc<AppState>, main: &str, here: Snapshot, remote: &Remote) 
     if keys(&here).is_empty() || theirs.iter().all(|entry| here.sides.contains_key(entry)) {
         return Ok(here);
     }
-    let bundle = bundle_of(st, main, &theirs).await.map_err(|stop| match stop {
+    let bundle = bundle_of(st, main, &theirs, false).await.map_err(|stop| match stop {
         Stop::Round(cause) => cause,
         Stop::Lot(_) => FAILED,
     })?;
@@ -368,11 +388,11 @@ enum Way {
 type Done = (BTreeMap<Entry, Outcome>, String);
 
 async fn bring(st: &Arc<AppState>, main: &str, lot: &[Entry], here: &Sides) -> Result<Done, Stop> {
-    let mut bundle = bundle_of(st, main, lot).await?;
+    let mut bundle = bundle_of(st, main, lot, false).await?;
     // Só o toque apaga, e ele não passa por aqui.
     bundle.removed.clear();
     let expected: Expected = lot.iter().map(|entry| (entry.clone(), hash_of(here, entry))).collect();
-    apply_entries(st.clone(), bundle, expected).await.map_err(|error| match error.code {
+    apply_entries(st.clone(), bundle, expected, PATIENCE).await.map_err(|error| match error.code {
         BUSY => Stop::Round(BUSY),
         code => Stop::Lot(code.to_owned()),
     })
@@ -427,7 +447,9 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
     if state.main_store != remote.store_id || !state.first_done.contains("api_keys") {
         here = adopt(st, main, here, &remote).await?;
     }
-    let (compared, plan, mut failures) = {
+    let mut names = remote.snapshot.names.clone();
+    names.extend(here.names.clone());
+    let (compared, plan, unread) = {
         let (main, remote) = (main.clone(), remote.clone());
         let decided = blocking(st, move |st| {
             let compared = entries::compare(&here, &remote.snapshot, &remote.released);
@@ -444,6 +466,7 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
         });
         decided.await.map_err(local)?
     };
+    let mut failures = automatic(unread.clone());
     let older = snapshot::older(&st.main_machine.version, &remote.version);
     let mut allowed = |entries: &mut dyn Iterator<Item = &Entry>, sending: bool| -> Vec<Entry> {
         let mut allowed = Vec::new();
@@ -464,7 +487,8 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
         lots(take).into_iter().map(|lot| (Way::Take, lot)).chain(lots(send).into_iter().map(|lot| (Way::Send, lot))).collect();
 
     let before = shown(st, main);
-    let mut live = Live { main: main.clone(), differences: plan.differences.clone(), synced_at: before.synced_at, ..Live::default() };
+    let mut live =
+        Live { main: main.clone(), differences: plan.differences.clone(), names, synced_at: before.synced_at, ..Live::default() };
     let mut stale: Vec<Entry> = Vec::new();
     while let Some((way, lot)) = queue.pop_front() {
         // A escolha pode ter mudado durante o lote anterior: nada mais vai a quem deixou de ser a principal.
@@ -495,7 +519,7 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
                     settled.push((entry, hashes, conflict));
                 }
                 Some(Outcome::Stale) => stale.push(entry),
-                Some(Outcome::Refused { code }) => {
+                Some(Outcome::Refused { code, .. }) => {
                     if !PASSING.contains(&code.as_str()) {
                         memory.refused.insert(entry.clone(), code.clone());
                     }
@@ -534,15 +558,18 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
         });
         remembered.await.map_err(local)?;
     }
-    report(memory, &failures);
+    let mut noted = unread;
+    noted.extend(failures.clone());
+    report(memory, &noted);
     live.steps = steps(&[], &stale, &failures);
     live.failures = failures;
     st.main_machine.show(live);
-    Ok(again)
+    // Por último: instalar um plugin leva minutos, e o que vai sozinho não espera por ele.
+    Ok(differences::apply_released(st, standing, &plan.releases, &compared, &remote).await? || again)
 }
 
 /// O que as telas veem agora desta principal.
-fn shown(st: &AppState, main: &str) -> Live {
+pub(super) fn shown(st: &AppState, main: &str) -> Live {
     let live = lock(&st.main_machine.live).clone();
     if live.main == main { live } else { Live { main: main.to_owned(), ..Live::default() } }
 }
@@ -583,7 +610,7 @@ fn waiting(st: &Arc<AppState>, main: &str) -> io::Result<Vec<Entry>> {
     }
     let mut waiting: Vec<Entry> = automatic.filter(|item| !state.first_done.contains(item)).collect();
     let here = snapshot::read(st);
-    for (entry, side) in &here.sides {
+    for (entry, side) in here.sides.iter().filter(|(entry, _)| is_automatic(entry)) {
         let Side::Present(hash) = side else { continue };
         let agreed = state.base.get(entry).is_some_and(|base| base.here == *hash || here.plain.get(entry) == Some(&base.here));
         if !agreed && !state.held.contains(entry) && !state.ignored.contains_key(entry) {

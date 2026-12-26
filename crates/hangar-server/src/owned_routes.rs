@@ -40,8 +40,9 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if matches!(path, "/mcp" | "/mcp/" | "/mcp/assistant" | "/mcp/assistant/" | "/mcp/call" | "/mcp/call/") { return true; }
     if *method == Method::GET && matches!(path, "/api/whoami" | "/api/resource-catalog") { return true; }
     if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/coordination/beta" | "/api/tags" | "/api/notice-ignores" | "/api/hide-children" | "/api/main-machine" | "/api/tour-progress" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
-    if (*method == Method::GET && path == "/api/main-machine/entries")
-        || (*method == Method::POST && matches!(path, "/api/main-machine/conflicts/seen" | "/api/main-machine/deposit" | "/api/main-machine/wake")) { return true; }
+    if (*method == Method::GET && matches!(path, "/api/main-machine/entries" | "/api/main-machine/heavy"))
+        || (*method == Method::POST && matches!(path, "/api/main-machine/conflicts/seen" | "/api/main-machine/deposit" | "/api/main-machine/wake"
+            | "/api/main-machine/heavy" | "/api/main-machine/differences/sync" | "/api/main-machine/differences/ignore")) { return true; }
     if (*method == Method::GET && path == "/api/telemetry/owner") || (*method == Method::POST && path == "/api/telemetry") { return true; }
     if (matches!(*method, Method::GET | Method::PUT) && path == "/api/update-channel") { return true; }
     if (*method == Method::GET && path == "/api/atualizacao")

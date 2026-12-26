@@ -519,10 +519,27 @@ impl PeerClient {
                 slot.get_or_init(|| built)
             }
         };
+        self.secret_over(http, server, &cfg, method, path, body, limit).await
+    }
+
+    /// Como `send_secret`, para o pacote pesado: o prazo total é pelo tamanho do que vai, ou de `limit` quando nada vai.
+    pub async fn send_heavy(&self, server: &str, method: reqwest::Method, path: &str, body: Option<(Vec<u8>, &'static str)>, limit: usize)
+        -> Result<(u16, Zeroizing<Vec<u8>>), PeerError> {
+        let book = self.book.clone();
+        let key = server.to_owned();
+        let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or(PeerError::Unknown)?;
+        let bytes = body.as_ref().map_or(limit, |(body, _)| body.len()) as u64;
+        let http = hangar_core::net::http_client().redirect(reqwest::redirect::Policy::none()).connect_timeout(READ_TIMEOUT)
+            .timeout(upload_timeout(bytes)).build().map_err(|e| transport(server, &e))?;
+        self.secret_over(&http, server, &cfg, method, path, body, limit).await
+    }
+
+    async fn secret_over(&self, http: &reqwest::Client, server: &str, cfg: &PeerCfg, method: reqwest::Method, path: &str,
+                         body: Option<(Vec<u8>, &'static str)>, limit: usize) -> Result<(u16, Zeroizing<Vec<u8>>), PeerError> {
         let kind = body.as_ref().map_or("application/json", |(_, kind)| *kind);
         // `Bytes` divide o mesmo buffer entre as tentativas: a senha não ganha cópia.
         let body = body.map(|(body, _)| bytes::Bytes::from(body));
-        self.over_routes(server, &cfg, true, |_, _, base, token| {
+        self.over_routes(server, cfg, true, |_, _, base, token| {
             let (url, method, body) = (format!("{base}{path}"), method.clone(), body.clone());
             async move { secret_once(http, server, &url, token, method, kind, body, limit).await }
         }).await.map_err(|(e, _)| e)

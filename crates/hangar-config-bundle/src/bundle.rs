@@ -59,13 +59,21 @@ pub enum Outcome {
     },
     Refused {
         code: String,
+        /// O motivo que o programa deu, já sem credencial.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     /// O destino mudou depois da decisão: nada foi gravado.
     Stale,
 }
 impl Outcome {
     pub fn refused(code: &str) -> Self {
-        Self::Refused { code: code.to_owned() }
+        Self::Refused { code: code.to_owned(), detail: None }
+    }
+    /// A saída de um programa pode repetir a credencial do endereço que ele abriu.
+    pub fn failed(code: &str, detail: &str) -> Self {
+        let detail = hangar_core::secrets::scrub(detail).chars().take(300).collect();
+        Self::Refused { code: code.to_owned(), detail: Some(detail).filter(|detail: &String| !detail.is_empty()) }
     }
 }
 

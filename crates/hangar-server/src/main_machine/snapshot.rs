@@ -7,22 +7,38 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use hangar_core::path_markers::HEAVY_DIRS;
+use hangar_core::{
+    ids::sha256_hex,
+    path_markers::{HEAVY_DIRS, resolve},
+};
 use hangar_local_server::versions::parse;
 use hangar_main_machine::{Entry, is_automatic, load_state};
 
 use crate::{
     config_sync::{
         bundle::ITEMS,
-        entries::{self, Snapshot},
+        entries::{self, Folder, Snapshot},
         http::full_context,
-        source::Context,
+        source::{Context, read_json},
     },
     routes::AppState,
 };
 
 /// Arquivo gravado há menos que isto pode mudar de novo com a mesma data e o mesmo tamanho: a leitura dele não se guarda.
 const SETTLED: Duration = Duration::from_secs(2);
+
+/// O que só vai com o toque.
+const HEAVY: [&str; 8] =
+    ["claude_skills", "claude_agents", "claude_hooks", "claude_plugins", "claude_mcp", "claude_env", "claude_settings", "codex"];
+/// São muitos arquivos, e a diferença deles só espera a pessoa: entre uma conferência e outra vale a última.
+const HEAVY_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Uma pasta por entrada: só a que mudou é lida de novo.
+const FOLDERS: [&str; 2] = ["claude_skills", "claude_agents"];
+
+/// A entrada pode andar entre as máquinas, sozinha ou com o toque.
+pub(super) fn travels(entry: &str) -> bool {
+    entry.split_once('/').is_some_and(|(item, key)| !key.is_empty() && (is_automatic(entry) || HEAVY.contains(&item)))
+}
 
 #[derive(PartialEq)]
 struct Seen {
@@ -39,9 +55,11 @@ impl Seen {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Default, PartialEq)]
 struct Signature {
     files: Vec<Seen>,
+    /// O resumo dos `mcpServers`: o Claude regrava o resto do `.claude.json` durante o uso.
+    servers: Option<String>,
     /// As preferências devolvidas ao padrão moram no estado, que muda por outros motivos.
     resets: BTreeSet<Entry>,
 }
@@ -51,6 +69,8 @@ impl Signature {
     fn of(ctx: &Context, item: &str) -> Option<Self> {
         let home = Path::new(&ctx.roots.home);
         let hangar = home.join(".hangar");
+        let claude = Path::new(&ctx.roots.claude);
+        let settings = claude.join("settings.json");
         let mut resets = BTreeSet::new();
         let paths = match item {
             "hangar_prefs" => {
@@ -63,15 +83,32 @@ impl Signature {
                 ]
             }
             "claude_instructions" => {
-                let claude = Path::new(&ctx.roots.claude);
                 let mut paths = vec![hangar.join("config-sync/link-copies.json")];
                 paths.extend(children(claude).into_iter().filter(|path| path.extension().is_some_and(|extension| extension == "md")));
                 tree(&claude.join("rules"), &mut paths, &mut HashSet::new());
                 paths
             }
+            "claude_hooks" => {
+                let mut paths = vec![settings];
+                tree(&claude.join("hooks"), &mut paths, &mut HashSet::new());
+                paths
+            }
+            "claude_plugins" => {
+                vec![settings, claude.join("plugins/installed_plugins.json"), claude.join("plugins/known_marketplaces.json")]
+            }
+            "claude_env" | "claude_settings" => vec![settings],
+            "codex" => ["AGENTS.md", "config.toml"].map(|name| Path::new(&ctx.roots.codex).join(name)).to_vec(),
             _ => ctx.value_files(item),
         };
-        Some(Self { files: paths.into_iter().map(Seen::at).collect(), resets })
+        Some(Self { files: paths.into_iter().map(Seen::at).collect(), resets, servers: None })
+    }
+
+    /// Tudo o que há numa pasta, ou o próprio arquivo.
+    fn inside(path: PathBuf) -> Self {
+        let mut paths = Vec::new();
+        tree(&path, &mut paths, &mut HashSet::new());
+        paths.push(path);
+        Self { files: paths.into_iter().map(Seen::at).collect(), ..Self::default() }
     }
 
     fn settled(&self, now: SystemTime) -> bool {
@@ -103,56 +140,140 @@ fn tree(dir: &Path, paths: &mut Vec<PathBuf>, visited: &mut HashSet<PathBuf>) {
 /// A assinatura da última leitura e, quando ela se guarda, o que foi lido.
 type Part = (Option<Signature>, Option<Snapshot>);
 
+/// Os scripts que os hooks e os MCP usam, onde estiverem, com a pasta deles: um arquivo novo nela também vai junto.
+fn scripts(ctx: &Context, item: &str, part: &Snapshot) -> Vec<Seen> {
+    let prefix = format!("{item}/ref:");
+    let mut seen = Vec::new();
+    for marked in part.sides.keys().filter_map(|entry| entry.strip_prefix(&prefix)) {
+        let path = PathBuf::from(resolve(marked, &ctx.roots));
+        seen.extend(path.parent().map(|dir| Seen::at(dir.to_owned())));
+        seen.push(Seen::at(path));
+    }
+    seen
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
-    parts: BTreeMap<&'static str, Part>,
-    /// Sobe quando qualquer arquivo de um item muda, também no que o retrato não mostra (o transcritor daqui).
+    /// Por item, ou por entrada nos de pastas.
+    parts: BTreeMap<String, Part>,
+    /// Sobe quando qualquer arquivo do que vai sozinho muda, também no que o retrato não mostra (o transcritor daqui).
     changes: u64,
+    /// A última conferência do que só vai com o toque.
+    heavy: Option<(SystemTime, Snapshot)>,
+    servers: Option<(Seen, String)>,
 }
 
 impl Cache {
-    fn item(&mut self, ctx: &Context, item: &'static str, now: SystemTime) -> Snapshot {
-        // Antes de ler: o que mudar durante a leitura aparece na próxima.
-        let signature = Signature::of(ctx, item);
-        match self.parts.get(item) {
+    /// `signature` é de antes de `read`: o que mudar durante a leitura aparece na próxima.
+    fn part(&mut self, key: &str, signature: Option<Signature>, now: SystemTime, read: impl FnOnce() -> Snapshot) -> Snapshot {
+        match self.parts.get(key) {
             Some((seen, part)) if *seen == signature => {
                 if let Some(part) = part {
                     return part.clone();
                 }
             }
-            _ => self.changes += 1,
+            _ => self.changes += u64::from(is_automatic(key)),
         }
-        let part = entries::snapshot(ctx, &[item]);
+        let part = read();
         let keep = part.unread.is_empty() && signature.as_ref().is_some_and(|signature| signature.settled(now));
-        self.parts.insert(item, (signature, keep.then(|| part.clone())));
+        self.parts.insert(key.to_owned(), (signature, keep.then(|| part.clone())));
         part
+    }
+
+    fn servers(&mut self, path: &Path) -> Option<String> {
+        let seen = Seen::at(path.to_owned());
+        if let Some((last, servers)) = &self.servers
+            && *last == seen
+        {
+            return Some(servers.clone());
+        }
+        let servers = sha256_hex(&serde_json::to_vec(&read_json(path).ok()?["mcpServers"]).ok()?);
+        self.servers = Some((seen, servers.clone()));
+        Some(servers)
+    }
+
+    fn signature(&mut self, ctx: &Context, item: &str) -> Option<Signature> {
+        let mut signature = Signature::of(ctx, item)?;
+        if item == "claude_mcp" {
+            signature.servers = Some(self.servers(&ctx.claude_json)?);
+        }
+        if let Some((_, Some(part))) = self.parts.get(item) {
+            signature.files.extend(scripts(ctx, item, part));
+        }
+        Some(signature)
+    }
+
+    fn folder(&mut self, ctx: &Context, item: &str, now: SystemTime) -> Snapshot {
+        let Ok(folder) = Folder::open(ctx, item) else { return entries::snapshot(ctx, &[item]) };
+        let mut all = Snapshot::default();
+        let mut found = BTreeSet::new();
+        for name in folder.names() {
+            let key = format!("{item}/{name}");
+            let signature = Signature::inside(Path::new(&ctx.roots.claude).join(name));
+            absorb(&mut all, self.part(&key, Some(signature), now, || folder.read(name)));
+            found.insert(key);
+        }
+        self.parts.retain(|key, _| found.contains(key) || key.split_once('/').is_none_or(|(of, _)| of != item));
+        all
     }
 
     fn read(&mut self, ctx: &Context, items: impl IntoIterator<Item = &'static str>, now: SystemTime) -> Snapshot {
         let mut all = Snapshot { exec_unknown: ctx.exec_unknown, ..Default::default() };
         for item in items {
-            let part = self.item(ctx, item, now);
-            all.sides.extend(part.sides);
-            all.plain.extend(part.plain);
-            all.known.extend(part.known);
-            all.fields.extend(part.fields);
-            all.unread.extend(part.unread);
+            let part = if FOLDERS.contains(&item) {
+                self.folder(ctx, item, now)
+            } else {
+                let signature = self.signature(ctx, item);
+                self.part(item, signature, now, || entries::snapshot(ctx, &[item]))
+            };
+            absorb(&mut all, part);
         }
         all
     }
+
+    fn everything(&mut self, ctx: &Context, now: SystemTime) -> Snapshot {
+        let mut all = self.read(ctx, ITEMS.into_iter().filter(|item| is_automatic(item)), now);
+        let recent = |at: &SystemTime| now.duration_since(*at).is_ok_and(|age| age < HEAVY_EVERY);
+        let heavy = match self.heavy.take() {
+            Some((at, heavy)) if recent(&at) => (at, heavy),
+            _ => (now, self.read(ctx, HEAVY, now)),
+        };
+        absorb(&mut all, heavy.1.clone());
+        self.heavy = Some(heavy);
+        all
+    }
+
+    /// Algo do que só vai com o toque foi gravado: a próxima leitura confere já.
+    pub(super) fn measure_again(&mut self) {
+        self.heavy = None;
+    }
 }
 
-/// O que esta máquina tem agora nos itens que vão sozinhos. Lê disco: fora da thread assíncrona.
+fn absorb(all: &mut Snapshot, part: Snapshot) {
+    all.sides.extend(part.sides);
+    all.plain.extend(part.plain);
+    all.known.extend(part.known);
+    all.fields.extend(part.fields);
+    all.unread.extend(part.unread);
+    all.names.extend(part.names);
+}
+
+/// O que esta máquina tem agora. Lê disco: fora da thread assíncrona.
 pub(super) fn read(st: &Arc<AppState>) -> Snapshot {
     read_counted(st).0
+}
+
+/// O retrato sem esperar a hora de conferir o que só vai com o toque.
+pub(super) fn fresh(st: &Arc<AppState>) -> Snapshot {
+    st.main_machine.remeasure();
+    read(st)
 }
 
 /// O retrato e quantas vezes um arquivo dele já mudou desde a subida.
 pub(super) fn read_counted(st: &Arc<AppState>) -> (Snapshot, u64) {
     let ctx = full_context(st);
-    let items = ITEMS.into_iter().filter(|item| is_automatic(item));
     let mut cache = super::lock(&st.main_machine.cache);
-    let snapshot = cache.read(&ctx, items, SystemTime::now());
+    let snapshot = cache.everything(&ctx, SystemTime::now());
     (snapshot, cache.changes)
 }
 
@@ -222,6 +343,66 @@ mod tests {
         write(&ctx.engines, "{}", at(1_000));
         cache.read(&ctx, ["engines"], at(2_000));
         assert!(cache.parts["engines"].1.is_some());
+    }
+
+    /// Uma marca no que está guardado: some se o item for lido de novo.
+    fn marked(cache: &mut Cache, key: &str) {
+        let part = cache.parts.get_mut(key).unwrap().1.as_mut().unwrap();
+        part.sides.insert(format!("marca/{key}"), hangar_main_machine::Side::Retained);
+    }
+
+    #[test]
+    fn only_the_skill_whose_file_changed_is_read_again_and_only_every_few_minutes() {
+        let home = tempfile::tempdir().unwrap();
+        let ctx = context(home.path());
+        let script = home.path().join(".claude/skills/x/scripts/y");
+        write(&script, "1", at(1_000));
+        write(&home.path().join(".claude/skills/z/SKILL.md"), "1", at(1_000));
+        let mut cache = Cache::default();
+        let start = at(2_000);
+        let first = cache.everything(&ctx, start);
+        for key in ["claude_skills/skills/x", "claude_skills/skills/z"] {
+            marked(&mut cache, key);
+        }
+        let changes = cache.changes;
+        write(&script, "2", at(1_500));
+        let soon = cache.everything(&ctx, start + HEAVY_EVERY / 2);
+        assert_eq!(soon.sides["claude_skills/skills/x"], first.sides["claude_skills/skills/x"], "ainda não era hora");
+        let later = cache.everything(&ctx, start + HEAVY_EVERY);
+        assert_ne!(later.sides["claude_skills/skills/x"], first.sides["claude_skills/skills/x"]);
+        assert!(!later.sides.contains_key("marca/claude_skills/skills/x"));
+        assert!(later.sides.contains_key("marca/claude_skills/skills/z"), "a que não mudou não é relida");
+        assert_eq!(cache.changes, changes, "o que espera o toque não desfaz recusa");
+        std::fs::remove_dir_all(home.path().join(".claude/skills/z")).unwrap();
+        cache.measure_again();
+        assert!(!cache.everything(&ctx, start + HEAVY_EVERY).sides.contains_key("claude_skills/skills/z"));
+    }
+
+    #[test]
+    fn the_rest_of_the_claude_file_reads_nothing_again_but_a_server_or_its_script_does() {
+        let home = tempfile::tempdir().unwrap();
+        let ctx = context(home.path());
+        let script = home.path().join("tools/server.sh");
+        write(&script, "echo 1", at(1_000));
+        let saved = |projects: u32, argument: &str| {
+            serde_json::json!({"projects": projects, "mcpServers": {"meu": {"command": "sh", "args": [script, argument]}}}).to_string()
+        };
+        write(&ctx.claude_json, &saved(1, "a"), at(1_000));
+        let mut cache = Cache::default();
+        let mut read = || cache.read(&ctx, ["claude_mcp"], at(2_000));
+        let first = read();
+        assert!(first.sides.keys().any(|entry| entry.starts_with("claude_mcp/ref:")), "{:?}", first.sides.keys());
+        // A segunda leitura já conhece o script e passa a vigiá-lo.
+        read();
+        marked(&mut cache, "claude_mcp");
+        write(&ctx.claude_json, &saved(2, "a"), at(1_100));
+        assert!(cache.read(&ctx, ["claude_mcp"], at(2_000)).sides.contains_key("marca/claude_mcp"));
+        write(&script, "echo 2", at(1_200));
+        let edited = cache.read(&ctx, ["claude_mcp"], at(2_000));
+        assert!(!edited.sides.contains_key("marca/claude_mcp"));
+        assert_ne!(edited.sides, first.sides);
+        write(&ctx.claude_json, &saved(2, "b"), at(1_300));
+        assert_ne!(cache.read(&ctx, ["claude_mcp"], at(2_000)).sides["claude_mcp/meu"], first.sides["claude_mcp/meu"]);
     }
 
     #[test]

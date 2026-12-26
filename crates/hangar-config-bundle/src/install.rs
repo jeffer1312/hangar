@@ -1,11 +1,20 @@
 //! Instalação pelo CLI do destino, preservando os registros e avisos de cada plugin.
-use std::{collections::BTreeMap, future::Future, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    path::Path,
+};
 
 use serde_json::json;
 
 use hangar_core::pycompat::truthy;
 
-use crate::{Services, apply::Apply, bundle::Error, source as export};
+use crate::{
+    Services,
+    apply::Apply,
+    bundle::{Error, Outcome},
+    files, source as export,
+};
 
 impl<S: Services> Apply<S> {
     pub async fn apply_codex_config(&mut self) -> Result<(), Error> {
@@ -37,6 +46,9 @@ impl<S: Services> Apply<S> {
         Fut: Future<Output = (bool, String)>,
     {
         let item = "claude_plugins";
+        // Entrada por entrada, a que falhou não é ligada e diz por quê.
+        let checked = self.expected.is_some();
+        let mut failed = BTreeSet::new();
         let Some(program) = self.programs.get("claude").cloned() else {
             return Ok(());
         };
@@ -44,6 +56,14 @@ impl<S: Services> Apply<S> {
         let path = Path::new(&self.context.roots.claude).join("plugins");
         let known = export::read_json(&path.join("known_marketplaces.json"))?;
         let installed = export::read_json(&path.join("installed_plugins.json"))?;
+        if checked {
+            // O próprio CLI regrava os dois.
+            for path in [Path::new(&self.context.roots.claude).join("settings.json"), path.join("installed_plugins.json")] {
+                if path.exists() {
+                    std::fs::copy(&path, files::backup_target(&path, &self.context.roots, &self.backups)?)?;
+                }
+            }
+        }
         let sources: BTreeMap<_, _> = data["sources"].as_object().into_iter().flatten().collect();
         for (name, source) in sources {
             if known.get(name).is_some() {
@@ -62,6 +82,7 @@ impl<S: Services> Apply<S> {
                     "config_sync_marketplace_unknown",
                     json!({"marketplace":name}),
                 );
+                self.fail_plugin(&mut failed, format!("marketplace:{name}"), "config_sync_marketplace_unknown", "");
                 continue;
             };
             self.context
@@ -82,6 +103,7 @@ impl<S: Services> Apply<S> {
                     "config_sync_marketplace_failed",
                     json!({"marketplace":name,"detail":detail}),
                 );
+                self.fail_plugin(&mut failed, format!("marketplace:{name}"), "config_sync_marketplace_failed", &detail);
             }
         }
         let enabled: BTreeMap<_, _> = data["enabledPlugins"]
@@ -90,7 +112,8 @@ impl<S: Services> Apply<S> {
             .flatten()
             .collect();
         for (plugin, enabled) in enabled {
-            if !truthy(enabled) || installed["plugins"].get(plugin).is_some() {
+            // Desligado mas instalado também é ter o plugin; a cópia manual só leva o que está ligado.
+            if !(checked || truthy(enabled)) || installed["plugins"].get(plugin).is_some() {
                 continue;
             }
             self.context
@@ -110,8 +133,38 @@ impl<S: Services> Apply<S> {
                     "config_sync_plugin_failed",
                     json!({"plugin":plugin,"detail":detail}),
                 );
+                self.fail_plugin(&mut failed, format!("plugin:{plugin}"), "config_sync_plugin_failed", &detail);
             }
         }
+        if !checked {
+            return Ok(());
+        }
+        self.plugin_settings(&failed)?;
+        for key in self.bundle.removed.get(item).cloned().unwrap_or_default() {
+            let Some(plugin) = key.strip_prefix("plugin:") else { continue };
+            self.context.emit(json!({"phase":"install","item":item,"entry":key}));
+            let command = ["plugin", "uninstall", "-s", "user", "--", plugin].map(str::to_owned);
+            let (ok, detail) = run(std::iter::once(program.clone()).chain(command).collect()).await;
+            if !ok {
+                self.fail_plugin(&mut failed, key, "config_sync_plugin_failed", &detail);
+                continue;
+            }
+            // Desligado, e não ausente: o espelho das contas não tira delas o que falta no principal.
+            files::edit_json(&Path::new(&self.context.roots.claude).join("settings.json"), &self.backups, |settings| {
+                if !settings["enabledPlugins"].is_object() {
+                    settings["enabledPlugins"] = json!({});
+                }
+                settings["enabledPlugins"][plugin] = json!(false);
+                Ok(())
+            })?;
+            self.settle(&format!("{item}/{key}"), Outcome::Applied { stored: None, received: None, replaced: true });
+            self.changed(item, key);
+        }
         Ok(())
+    }
+
+    fn fail_plugin(&mut self, failed: &mut BTreeSet<String>, key: String, code: &str, detail: &str) {
+        self.settle(&format!("claude_plugins/{key}"), Outcome::failed(code, detail));
+        failed.insert(key);
     }
 }

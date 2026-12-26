@@ -8,6 +8,7 @@ use hangar_config_bundle::{
     apply::{placement_hash, worktrees_hash},
     source::Context,
 };
+pub use hangar_config_bundle::apply::can_delete;
 use hangar_main_machine::{Entry, Release, Side, Sides, load_state, update_state};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -39,6 +40,8 @@ pub struct Snapshot {
     pub fields: BTreeMap<Entry, BTreeSet<Entry>>,
     /// O código do que não deu para ler, por entrada ou item.
     pub unread: BTreeMap<Entry, String>,
+    /// O nome que a pessoa deu a cada chave de API: o id não diz nada na tela.
+    pub names: BTreeMap<Entry, String>,
     pub exec_unknown: bool,
 }
 
@@ -140,6 +143,9 @@ fn preferences(ctx: &Context, snapshot: &mut Snapshot) -> Result<(), Error> {
 fn values_of(ctx: &Context, item: &str, values: Map<String, Value>, snapshot: &mut Snapshot) {
     for (key, value) in values {
         let entry = format!("{item}/{key}");
+        if let Some(name) = value["name"].as_str().filter(|_| item == KEYS) {
+            snapshot.names.insert(entry.clone(), name.to_owned());
+        }
         if portable::stays(item, &key, &value) {
             snapshot.sides.insert(entry, Side::Retained);
         } else {
@@ -148,11 +154,29 @@ fn values_of(ctx: &Context, item: &str, values: Map<String, Value>, snapshot: &m
     }
 }
 
-fn files(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Error> {
-    let members = export::members(ctx, item)?;
-    for name in members.names() {
-        let entry = format!("{item}/{name}");
-        match members.fingerprint(ctx, item, name) {
+/// Um item de pastas e arquivos aberto, para ler só as entradas que interessam.
+pub struct Folder<'a> {
+    ctx: &'a Context,
+    item: &'a str,
+    members: export::Members,
+}
+
+impl<'a> Folder<'a> {
+    pub fn open(ctx: &'a Context, item: &'a str) -> Result<Self, Error> {
+        Ok(Self { ctx, item, members: export::members(ctx, item)? })
+    }
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.members.names()
+    }
+    /// O retrato só desta entrada.
+    pub fn read(&self, name: &str) -> Snapshot {
+        let mut snapshot = Snapshot::default();
+        self.read_into(name, &mut snapshot);
+        snapshot
+    }
+    fn read_into(&self, name: &str, snapshot: &mut Snapshot) {
+        let entry = format!("{}/{name}", self.item);
+        match self.members.fingerprint(self.ctx, self.item, name) {
             Ok(Some(print)) => {
                 if print.plain != print.full {
                     snapshot.plain.insert(entry.clone(), print.plain);
@@ -162,6 +186,13 @@ fn files(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Error
             Ok(None) => {}
             Err(error) => snapshot.unread(&entry, error.code),
         }
+    }
+}
+
+fn files(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Error> {
+    let folder = Folder::open(ctx, item)?;
+    for name in folder.names() {
+        folder.read_into(name, snapshot);
     }
     Ok(())
 }
@@ -180,6 +211,9 @@ fn others(ctx: &Context, item: &str, snapshot: &mut Snapshot) -> Result<(), Erro
             snapshot.plain.insert(entry.clone(), plain.to_owned());
         }
         snapshot.present(entry, full.to_owned());
+    }
+    if item == "claude_plugins" {
+        export::without_missing_plugins(ctx, &mut snapshot.sides)?;
     }
     Ok(())
 }

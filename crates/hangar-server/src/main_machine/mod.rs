@@ -1,6 +1,7 @@
 //! A máquina principal: a escolha, o papel desta máquina e o estado que as telas mostram. Quem decide o que vai de um
 //! lado para o outro é o crate `hangar-main-machine`; ler e gravar a configuração é do `config_sync`.
 pub mod cycle;
+mod differences;
 pub mod routes;
 mod snapshot;
 
@@ -84,6 +85,8 @@ struct Live {
     error: Option<&'static str>,
     failures: BTreeMap<Entry, String>,
     differences: Vec<Difference>,
+    /// Os nomes das chaves de API dos dois lados.
+    names: BTreeMap<Entry, String>,
     synced_at: i64,
 }
 
@@ -94,6 +97,9 @@ pub struct MainMachine {
     choosing: Mutex<()>,
     cache: Mutex<snapshot::Cache>,
     live: Mutex<Live>,
+    taps: Mutex<differences::Taps>,
+    /// Na principal, uma ordem por vez: a gravação e a liberação são um passo só.
+    ordering: tokio::sync::Mutex<()>,
     /// Quem a tem na mão está numa rodada; só há uma por vez.
     memory: tokio::sync::Mutex<cycle::Memory>,
     wake: Notify,
@@ -108,6 +114,8 @@ impl Default for MainMachine {
             choosing: Mutex::default(),
             cache: Mutex::default(),
             live: Mutex::default(),
+            taps: Mutex::default(),
+            ordering: tokio::sync::Mutex::default(),
             memory: tokio::sync::Mutex::default(),
             wake: Notify::new(),
             relay: Notify::new(),
@@ -130,6 +138,11 @@ impl MainMachine {
     /// Algo daqui pode ter mudado: a próxima rodada começa já.
     pub fn wake(&self) {
         self.wake.notify_one();
+    }
+
+    /// O que só vai com o toque é conferido na próxima leitura, sem esperar a hora.
+    pub fn remeasure(&self) {
+        lock(&self.cache).measure_again();
     }
 
     fn touch(&self) {
@@ -302,11 +315,10 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
         None
     };
     let named = |entry: &Entry| entry.starts_with("api_keys/");
-    let names = if live.failures.keys().chain(state.conflicts.keys()).chain(live.differences.iter().map(|found| &found.entry)).any(named) {
-        key_names(st)
-    } else {
-        BTreeMap::new()
-    };
+    let mut names = live.names;
+    if live.failures.keys().chain(state.conflicts.keys()).any(named) {
+        names.extend(key_names(st));
+    }
     let row = |entry: &Entry| {
         let mut row = Map::new();
         row.insert("entry".into(), json!(entry));
@@ -328,7 +340,7 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
     }).collect();
     let differences: Vec<Value> = live.differences.iter().map(|found| {
         let mut row = row(&found.entry);
-        row.insert("kind".into(), json!(kind_name(found.kind)));
+        differences::describe(&mut row, &found.entry, found.kind);
         Value::Object(row)
     }).collect();
     let steps: Map<String, Value> = STEPS
@@ -350,6 +362,7 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
         "failures": failures,
         "conflicts": conflicts,
         "differences": differences,
+        "syncs": differences::rows(st),
     }))
 }
 

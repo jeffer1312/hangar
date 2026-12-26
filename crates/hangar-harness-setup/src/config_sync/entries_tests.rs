@@ -2,7 +2,7 @@
 //! dono no servidor, e as provas deles ficam lá.
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use hangar_main_machine::{MainView, Side, State, plan};
@@ -12,8 +12,8 @@ use super::{
     apply::Apply,
     apply_run::run_entries,
     bundle::{Bundle, Outcome},
-    entries::{Snapshot, compare, note_resets, pack, snapshot},
-    export::{Context, read_json},
+    entries::{Snapshot, can_delete, compare, note_resets, pack, snapshot},
+    export::{Context, OWN_HOOKS, read_json},
     files,
     paths::Roots,
     portable::reset_hash,
@@ -415,4 +415,101 @@ async fn a_machine_that_cannot_see_the_exec_bit_does_not_take_it_away() {
     assert_eq!(std::fs::metadata(here.path(".claude/rules/x.sh")).unwrap().permissions().mode() & 0o777, 0o755);
     let both = compare(&here.snapshot(), &main.snapshot(), &BTreeMap::new());
     assert_eq!(both.here, both.main);
+}
+
+fn hash_here(here: &Machine, entry: &str) -> Option<String> {
+    let (item, _) = entry.split_once('/').unwrap();
+    match snapshot(&here.ctx, &[item]).sides.get(entry) {
+        Some(Side::Present(hash)) => Some(hash.clone()),
+        _ => None,
+    }
+}
+
+/// Uma entrada só, com o toque: a de `main`, ou apagada quando não há `main`.
+async fn tap(here: &Machine, main: Option<&Machine>, entry: &str, claude: Option<&Path>) -> Outcome {
+    let bundle = match main {
+        Some(main) => pack(&main.ctx, &[entry.to_owned()].into()).unwrap(),
+        None => {
+            let mut bundle = Bundle::default();
+            bundle.remove(entry);
+            bundle
+        }
+    };
+    let programs = claude.map(|path| ("claude".to_owned(), path.display().to_string())).into_iter().collect();
+    let expected = [(entry.to_owned(), hash_here(here, entry))].into();
+    run_entries(Apply::new(here.ctx.clone(), bundle, "prova", programs), expected).await.unwrap().outcomes[entry].clone()
+}
+
+fn erased(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Applied { stored: None, received: None, replaced: true })
+}
+
+#[tokio::test]
+async fn erasing_a_setting_takes_only_what_was_asked() {
+    let here = Machine::new();
+    let own = OWN_HOOKS.iter().find(|name| name.ends_with(".py")).unwrap();
+    let hook = |command: &str| json!({"hooks": [{"type": "command", "command": command}]});
+    let hangar = hook(&format!("python3 /x/{own}"));
+    let hooks = json!({"Stop": [hook("echo meu"), hangar], "SessionEnd": [hook("echo fim")]});
+    here.write(".claude/settings.json", json!({"env": {"A": "1", "B": "2"}, "hooks": hooks, "model": "opus"}));
+    std::fs::write(&here.ctx.claude_json, json!({"mcpServers": {"x": {"command": "sh"}}}).to_string()).unwrap();
+    for entry in ["claude_env/A", "claude_env/B", "claude_hooks/hooks:Stop", "claude_hooks/hooks:SessionEnd"] {
+        assert!(can_delete(entry));
+        let outcome = tap(&here, None, entry, None).await;
+        assert!(erased(&outcome), "{entry}: {outcome:?}");
+        assert_eq!(hash_here(&here, entry), None);
+    }
+    let settings = read_json(&here.path(".claude/settings.json")).unwrap();
+    assert_eq!(settings, json!({"env": {}, "hooks": {"Stop": [hangar]}, "model": "opus"}));
+    for entry in ["claude_settings/model", "claude_mcp/x"] {
+        assert!(!can_delete(entry) && hash_here(&here, entry).is_some());
+        assert_eq!(tap(&here, None, entry, None).await, Outcome::refused("config_sync_entry_unsupported"));
+        assert!(hash_here(&here, entry).is_some());
+    }
+}
+
+#[test]
+fn only_what_every_machine_can_erase_offers_to_delete() {
+    for entry in ["engines/x", RULE, "claude_skills/skills/x", "claude_agents/agents/x.md", "claude_hooks/hooks/x.sh", "claude_plugins/plugin:x@y"] {
+        assert!(can_delete(entry), "{entry}");
+    }
+    for entry in ["codex/AGENTS.md", "claude_hooks/statusLine", "claude_hooks/ref:~/x.sh", "claude_plugins/marketplace:y", "claude_accounts/x", "x"] {
+        assert!(!can_delete(entry), "{entry}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_plugin_is_on_only_after_it_is_installed() {
+    let (main, here) = (Machine::new(), Machine::new());
+    for machine in [&main, &here] {
+        std::fs::create_dir_all(machine.path(".claude/plugins")).unwrap();
+    }
+    let registry = ".claude/plugins/installed_plugins.json";
+    main.write(".claude/settings.json", json!({"enabledPlugins": {"bom@loja": true, "ruim@loja": true}}));
+    main.write(registry, json!({"plugins": {"bom@loja": [{}], "ruim@loja": [{}]}}));
+    main.write(".claude/plugins/known_marketplaces.json", json!({"loja": {"source": {"source": "github", "repo": "dona/loja"}}}));
+    let claude = here.path("claude");
+    let script = format!(
+        r#"#!/bin/sh
+case "$2" in
+install)
+  if [ "$3" = ruim@loja ]; then echo 'sem acesso a https://dona:senha@git.example/loja' >&2; exit 1; fi
+  printf '{{"plugins":{{"%s":[{{}}]}}}}' "$3" > '{0}' ;;
+uninstall) printf '{{"plugins":{{}}}}' > '{0}' ;;
+esac
+"#,
+        here.path(registry).display()
+    );
+    hangar_core::terminal_process::write_test_executable(&claude, script);
+    let (good, bad) = ("claude_plugins/plugin:bom@loja", "claude_plugins/plugin:ruim@loja");
+    let Outcome::Refused { code, detail: Some(detail) } = tap(&here, Some(&main), bad, Some(&claude)).await else { panic!("instalou") };
+    assert_eq!(code, "config_sync_plugin_failed");
+    assert!(detail.contains("sem acesso") && !detail.contains("senha"), "{detail}");
+    assert_eq!(hash_here(&here, bad), None, "continua como diferença");
+    assert!(applied(&tap(&here, Some(&main), good, Some(&claude)).await));
+    let enabled = || read_json(&here.path(".claude/settings.json")).unwrap()["enabledPlugins"].clone();
+    assert_eq!(enabled(), json!({"bom@loja": true}));
+    assert!(erased(&tap(&here, None, good, Some(&claude)).await));
+    assert_eq!((enabled(), hash_here(&here, good)), (json!({"bom@loja": false}), None));
 }

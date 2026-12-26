@@ -1,6 +1,6 @@
 //! Aplicação ordenada; erros são por item, e todo arquivo substituído tem recuperação.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -220,7 +220,8 @@ impl<S: Services> Apply<S> {
                 self.settle(&full, Outcome::Applied { stored, received, replaced });
             }
         }
-        for name in self.removed(item) {
+        // Os eventos moram no `settings.json`: quem os apaga é `hooks`.
+        for name in self.removed(item).into_iter().filter(|name| !name.starts_with(EVENT)) {
             let full = format!("{item}/{name}");
             if folder_entry(item, &name).is_none() {
                 self.settle(&full, Outcome::refused("config_sync_invalid_entry"));
@@ -411,7 +412,7 @@ impl<S: Services> Apply<S> {
             self.changed(item, key);
         }
         for (entry, outcome) in outcomes {
-            if !shared && let Outcome::Refused { code } = &outcome {
+            if !shared && let Outcome::Refused { code, .. } = &outcome {
                 let key = entry.split_once('/').map_or("", |(_, key)| key);
                 self.warn(item, "config_sync_pref_rejected", json!({"key":key,"error":code}));
             }
@@ -510,6 +511,43 @@ impl<S: Services> Apply<S> {
         })?;
         for key in changed {
             self.changed(item, key);
+        }
+        Ok(())
+    }
+    /// Tira do `settings.json` as entradas que a liberação manda apagar, conferidas na mesma trava. O objeto que as
+    /// continha fica, mesmo vazio: o espelho das contas não tira delas o que falta no principal.
+    fn erase_settings(
+        &mut self,
+        item: &str,
+        keys: &[String],
+        read: impl Fn(&Value, &str) -> Option<Value>,
+        take: impl Fn(&mut Value, &str),
+    ) -> Result<(), Error> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let roots = self.context.roots.clone();
+        let path = Path::new(&roots.claude).join("settings.json");
+        let mut outcomes = Vec::new();
+        files::edit_json(&path, &self.backups, |settings| {
+            outcomes.clear();
+            for key in keys {
+                let entry = format!("{item}/{key}");
+                let before = read(settings, key).map(|value| hash(&export::canon(&value, &roots)));
+                let refused = self.verdict(&entry, &[before.as_deref()]);
+                if refused.is_none() && before.is_some() {
+                    take(settings, key);
+                }
+                let applied = Outcome::Applied { stored: None, received: None, replaced: before.is_some() };
+                outcomes.push((key.clone(), refused.unwrap_or(applied)));
+            }
+            Ok(())
+        })?;
+        for (key, outcome) in outcomes {
+            if matches!(outcome, Outcome::Applied { replaced: true, .. }) {
+                self.changed(item, key.as_str());
+            }
+            self.settle(&format!("{item}/{key}"), outcome);
         }
         Ok(())
     }
@@ -625,6 +663,46 @@ impl<S: Services> Apply<S> {
             .as_array_mut()
             .unwrap()
             .extend(replaced);
+        let events: Vec<String> = self.removed(item).into_iter().filter(|key| key.starts_with(EVENT)).collect();
+        let groups = |settings: &Value, key: &str, hangar: bool| {
+            let groups = export::split_hooks(&settings["hooks"][&key[EVENT.len()..]], &own, hangar, S::is_own_hook);
+            groups.as_array().is_some_and(|groups| !groups.is_empty()).then_some(groups)
+        };
+        self.erase_settings(item, &events, |settings, key| groups(settings, key, false), |settings, key| {
+            // Os hooks do Hangar no mesmo evento ficam.
+            let kept = groups(settings, key, true);
+            let Some(hooks) = settings["hooks"].as_object_mut() else { return };
+            match kept {
+                Some(kept) => hooks.insert(key[EVENT.len()..].to_owned(), kept),
+                None => hooks.shift_remove(&key[EVENT.len()..]),
+            };
+        })
+    }
+    /// Os plugins ligados e as origens deles no `settings.json`, menos os de `except`.
+    pub(crate) fn plugin_settings(&mut self, except: &BTreeSet<String>) -> Result<(), Error> {
+        let item = "claude_plugins";
+        let data = self.bundle.items[item].clone();
+        let roots = self.context.roots.clone();
+        let mut changed = Vec::new();
+        files::edit_json(&Path::new(&roots.claude).join("settings.json"), &self.backups, |current| {
+            changed.clear();
+            for (key, prefix) in [("enabledPlugins", "plugin:"), ("extraKnownMarketplaces", "marketplace:")] {
+                let mut incoming = export::uncanon(&data[key], &roots);
+                if let Some(incoming) = incoming.as_object_mut() {
+                    incoming.retain(|name, _| !except.contains(&format!("{prefix}{name}")));
+                }
+                if incoming.as_object().is_some_and(|m| !m.is_empty()) {
+                    if !current[key].is_object() {
+                        current[key] = json!({});
+                    }
+                    merge(&mut current[key], &incoming, prefix, &mut changed);
+                }
+            }
+            Ok(())
+        })?;
+        for key in changed {
+            self.changed(item, key);
+        }
         Ok(())
     }
     pub fn apply_item(&mut self, item: &str) -> Result<(), Error> {
@@ -634,13 +712,15 @@ impl<S: Services> Apply<S> {
         match item {
             "claude_instructions" | "claude_skills" | "claude_agents" => self.directory(item),
             "claude_hooks" => self.hooks(),
-            "claude_env" => self.merge_at(
-                item,
-                &settings,
-                Some("env"),
-                export::uncanon(&data["env"], &roots),
-                "",
-            ),
+            "claude_env" => {
+                self.merge_at(item, &settings, Some("env"), export::uncanon(&data["env"], &roots), "")?;
+                let removed = self.removed(item);
+                self.erase_settings(item, &removed, |settings, key| settings["env"].get(key).cloned(), |settings, key| {
+                    if let Some(env) = settings["env"].as_object_mut() {
+                        env.shift_remove(key);
+                    }
+                })
+            }
             "claude_settings" => {
                 let mut incoming = export::uncanon(&data["settings"], &roots);
                 if let Some(map) = incoming.as_object_mut() {
@@ -672,25 +752,9 @@ impl<S: Services> Apply<S> {
                 self.merge_at(item, &claude_json, Some("mcpServers"), incoming, "")
             }
             "claude_plugins" => {
-                let mut changed = Vec::new();
-                files::edit_json(&settings, &self.backups, |current| {
-                    changed.clear();
-                    for (key, prefix) in [
-                        ("enabledPlugins", "plugin:"),
-                        ("extraKnownMarketplaces", "marketplace:"),
-                    ] {
-                        let incoming = export::uncanon(&data[key], &roots);
-                        if incoming.as_object().is_some_and(|m| !m.is_empty()) {
-                            if !current[key].is_object() {
-                                current[key] = json!({});
-                            }
-                            merge(&mut current[key], &incoming, prefix, &mut changed);
-                        }
-                    }
-                    Ok(())
-                })?;
-                for key in changed {
-                    self.changed(item, key);
+                // Conferido entrada por entrada, o plugin só conta como ligado depois de instalado (`install_plugins_with`).
+                if self.expected.is_none() {
+                    self.plugin_settings(&BTreeSet::new())?;
                 }
                 if !self.programs.contains_key("claude") {
                     self.warn(
@@ -1003,6 +1067,21 @@ pub fn placement_hash(context: &Context) -> Result<Option<String>, Error> {
     let config = hangar_placement::store::load(home)
         .map_err(|e| Error::new("config_sync_invalid_json", e.to_string(), json!({})))?;
     Ok(Some(hash(&json!(config))))
+}
+/// Os hooks de um evento, no `settings.json`.
+const EVENT: &str = "hooks:";
+
+/// A liberação "apagar" vale para esta entrada. Ficam de fora o que o espelho das contas não tira delas (ajustes soltos
+/// e MCP), a barra do Claude, que o Hangar também grava, o Codex, e o que só acompanha outra entrada.
+pub fn can_delete(entry: &str) -> bool {
+    let Some((item, key)) = entry.split_once('/') else { return false };
+    match item {
+        "claude_instructions" | "claude_skills" | "claude_agents" | "claude_env" => true,
+        "engines" | "api_keys" | "hangar_prefs" | "hangar_settings" => true,
+        "claude_hooks" => key.starts_with(EVENT) || folder_entry(item, key).is_some(),
+        "claude_plugins" => key.starts_with("plugin:"),
+        _ => false,
+    }
 }
 /// A pasta e o nome de uma entrada de arquivos, quando ela pode existir no item.
 fn folder_entry<'a>(item: &str, name: &'a str) -> Option<(&'a str, &'a str)> {

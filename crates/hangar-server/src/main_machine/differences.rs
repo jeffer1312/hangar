@@ -1,0 +1,516 @@
+//! O que só anda com o toque: o pedido da pessoa vira uma ordem à principal, que grava a entrada como ela escolheu e a
+//! libera; cada máquina aplica a liberação uma vez.
+use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
+
+use hangar_main_machine::{Entry, Kind, Release, ReleaseAction, Role, Side, load_state, update_state};
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use super::{
+    Standing, blocking,
+    cycle::{self, FAILED, FRAGILE, OFFLINE, Remote, SOON, Stop},
+    lock,
+    routes::{HEAVY, NOT_MAIN, OLDER},
+    snapshot, unavailable,
+};
+use crate::{
+    config_sync::{
+        apply_http::{BUSY, apply_entries},
+        bundle::{Bundle, Expected, Outcome},
+        entries::{self, Compared, can_delete},
+        http::full_context,
+    },
+    groups::peers::PeerError,
+    routes::AppState,
+};
+
+/// A entrada mudou depois que a pessoa a viu, ou depois de liberada.
+const CHANGED: &str = "config_sync_item_changed";
+const MISSING: &str = "config_sync_entry_missing";
+const UNSUPPORTED: &str = "config_sync_entry_unsupported";
+const NO_DIFFERENCE: &str = "main_machine_no_difference";
+pub(super) const JOB_UNKNOWN: &str = "main_machine_job_unknown";
+/// Uma instalação de plugin em andamento leva minutos, e a ordem espera a vez dela.
+const PATIENCE: Duration = Duration::from_secs(10 * 60);
+/// Quanto a principal segura a pergunta sobre uma ordem em andamento; menos que o prazo de quem pergunta.
+const HOLD: Duration = Duration::from_secs(5);
+/// Perguntas sem resposta antes de desistir da ordem.
+const SILENT: u32 = 30;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Keep {
+    /// A versão de quem pediu.
+    Here,
+    /// A que a principal já tem.
+    Main,
+    /// Nenhuma: apagar em todas.
+    Delete,
+}
+
+/// O que a principal fez com a ordem: o número da liberação e os hashes do que gravou e do que recebeu.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub(super) struct Receipt {
+    number: u64,
+    #[serde(default)]
+    stored: Option<String>,
+    #[serde(default)]
+    received: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Failure {
+    code: String,
+    /// O motivo que o programa deu, já sem credencial.
+    detail: Option<String>,
+}
+
+impl From<&str> for Failure {
+    fn from(code: &str) -> Self {
+        Self { code: code.to_owned(), detail: None }
+    }
+}
+
+impl From<Stop> for Failure {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Round(cause) => cause.into(),
+            Stop::Lot(code) => Self { code, detail: None },
+        }
+    }
+}
+
+fn local(error: io::Error) -> Failure {
+    cycle::local(error).into()
+}
+
+#[derive(Clone, Debug)]
+enum Phase {
+    Sending,
+    /// A principal liberou; falta a rodada daqui aplicar.
+    Released(u64),
+    Done(Receipt),
+    Failed(Failure),
+}
+
+/// Um toque em andamento, ou o fim dele.
+#[derive(Clone, Debug)]
+pub(super) struct Tap {
+    id: String,
+    keep: Keep,
+    phase: Phase,
+}
+
+/// Por entrada: um toque novo na mesma entrada toma o lugar do antigo.
+pub(super) type Taps = BTreeMap<Entry, Tap>;
+
+fn begin(st: &AppState, entry: &str, id: String, keep: Keep, phase: Phase) {
+    lock(&st.main_machine.taps).insert(entry.to_owned(), Tap { id, keep, phase });
+    st.main_machine.touch();
+}
+
+/// Só enquanto o toque ainda é este.
+fn turn(st: &AppState, entry: &str, id: &str, phase: Phase) {
+    if let Phase::Failed(failure) = &phase {
+        let cause = failure.code.as_str();
+        tracing::warn!(code = "main_machine_sync_failed", entry, cause, "máquina principal: uma entrada pedida não foi sincronizada");
+    }
+    if let Some(tap) = lock(&st.main_machine.taps).get_mut(entry).filter(|tap| tap.id == id) {
+        tap.phase = phase;
+    }
+    st.main_machine.touch();
+}
+
+/// O andamento como as telas o mostram.
+pub(super) fn rows(st: &AppState) -> Vec<Value> {
+    let taps = lock(&st.main_machine.taps);
+    let rows = taps.iter().map(|(entry, tap)| {
+        let mut row = progress(&tap.phase);
+        row["id"] = json!(tap.id);
+        row["entry"] = json!(entry);
+        row["keep"] = json!(tap.keep);
+        row
+    });
+    rows.collect()
+}
+
+fn progress(phase: &Phase) -> Value {
+    match phase {
+        Phase::Sending | Phase::Released(_) => json!({"state": "sending"}),
+        Phase::Done(_) => json!({"state": "done"}),
+        Phase::Failed(Failure { code, detail: None }) => json!({"state": "failed", "code": code}),
+        Phase::Failed(Failure { code, detail }) => json!({"state": "failed", "code": code, "detail": detail}),
+    }
+}
+
+/// O nome que diz algo à pessoa, quando a própria entrada o traz.
+pub(super) fn readable(entry: &str) -> Option<&str> {
+    let (item, key) = entry.split_once('/')?;
+    if key.starts_with("ref:") || key.starts_with("marketplace:") {
+        return None;
+    }
+    let last = || key.rsplit('/').next();
+    match item {
+        "claude_skills" => last(),
+        "claude_agents" => last().map(|name| name.strip_suffix(".md").unwrap_or(name)),
+        "claude_hooks" => key.strip_prefix("hooks:").or_else(last),
+        "claude_plugins" => key.strip_prefix("plugin:"),
+        "claude_mcp" | "claude_env" | "claude_settings" => Some(key),
+        _ => None,
+    }
+}
+
+/// Começa os toques e devolve o id deles na hora; o andamento sai no estado.
+pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Entry, Keep>) -> String {
+    let id = hangar_core::ids::random_hex(8);
+    for (entry, keep) in &wanted {
+        begin(st, entry, id.clone(), *keep, Phase::Sending);
+    }
+    let (st, answer) = (st.clone(), id.clone());
+    tokio::spawn(async move {
+        // Em ordem de nome: a chave de API chega antes do serviço que aponta para ela.
+        for (entry, keep) in wanted {
+            let taken = if standing.role == Role::Main {
+                own(&st, &entry, keep).await.map(Phase::Done)
+            } else {
+                ask(&st, &standing, &id, &entry, keep).await
+            };
+            turn(&st, &entry, &id, taken.unwrap_or_else(Phase::Failed));
+        }
+        st.main_machine.remeasure();
+        st.main_machine.wake();
+    });
+    answer
+}
+
+/// O toque dado na própria principal: a versão que vale é a dela.
+async fn own(st: &Arc<AppState>, entry: &str, keep: Keep) -> Result<Receipt, Failure> {
+    let wanted = entry.to_owned();
+    let now = blocking(st, move |st| Ok(snapshot::fresh(st).sides.get(&wanted).cloned())).await.map_err(local)?;
+    let expected = match now {
+        Some(Side::Present(hash)) => Some(hash),
+        None => None,
+        Some(Side::Retained | Side::Unread) => return Err("config_sync_unreadable".into()),
+    };
+    let keep = if keep == Keep::Delete { keep } else { Keep::Main };
+    order(st, entry, keep, expected, None).await
+}
+
+/// Nesta máquina, a principal: grava a entrada como foi pedida, se ela ainda for `expected`, e a libera para todas.
+pub(super) async fn order(
+    st: &Arc<AppState>,
+    entry: &str,
+    keep: Keep,
+    expected: Option<String>,
+    bundle: Option<Bundle>,
+) -> Result<Receipt, Failure> {
+    let _turn = st.main_machine.ordering.lock().await;
+    let (stored, received) = match (keep, bundle) {
+        (Keep::Here, Some(bundle)) => put(st, entry, bundle, expected).await?,
+        (Keep::Here, None) => return Err(FAILED.into()),
+        (Keep::Main, _) if expected.is_none() => return Err(CHANGED.into()),
+        (Keep::Main, _) => (expected.clone(), expected),
+        (Keep::Delete, _) if !can_delete(entry) => return Err(UNSUPPORTED.into()),
+        (Keep::Delete, _) => {
+            if expected.is_some() {
+                put(st, entry, erasing(entry), expected).await?;
+            }
+            (None, None)
+        }
+    };
+    let (name, wanted) = (entry.to_owned(), stored.clone());
+    let released = blocking(st, move |st| {
+        if super::standing(st)?.is_none_or(|standing| standing.role != Role::Main) {
+            return Ok(Err(NOT_MAIN));
+        }
+        let now = snapshot::fresh(st);
+        let full = match now.sides.get(&name) {
+            Some(Side::Present(hash)) => Some(hash.clone()),
+            None if !now.unread.contains_key(name.split('/').next().unwrap_or("")) => None,
+            _ => return Ok(Err(CHANGED)),
+        };
+        // Editada entre a gravação e a liberação: ninguém escolheu esta versão.
+        if full != wanted && (wanted.is_none() || now.plain.get(&name) != wanted.as_ref()) {
+            return Ok(Err(CHANGED));
+        }
+        update_state(&st.accounts.env.home, |state| state.release(&name, full)).map(Ok)
+    });
+    let number = released.await.map_err(local)??;
+    st.main_machine.wake();
+    Ok(Receipt { number, stored, received })
+}
+
+fn erasing(entry: &str) -> Bundle {
+    let mut bundle = Bundle::default();
+    bundle.remove(entry);
+    bundle
+}
+
+/// Grava uma entrada nesta máquina, com backup. Devolve o hash do que ficou e o do que veio.
+async fn put(st: &Arc<AppState>, entry: &str, bundle: Bundle, expected: Option<String>) -> Result<(Option<String>, Option<String>), Failure> {
+    let asked: Expected = [(entry.to_owned(), expected)].into();
+    let applied = apply_entries(st.clone(), bundle, asked, PATIENCE).await;
+    // Também na falha: parte pode ter sido gravada antes dela.
+    st.main_machine.remeasure();
+    let (mut outcomes, _backup) = applied.map_err(|error| Failure::from(error.code))?;
+    match outcomes.remove(entry) {
+        Some(Outcome::Applied { stored, received, .. }) => Ok((stored, received)),
+        Some(Outcome::Stale) => Err(CHANGED.into()),
+        Some(Outcome::Refused { code, detail }) => Err(Failure { code, detail }),
+        None => Err(FAILED.into()),
+    }
+}
+
+/// A primeira linha do corpo de uma ordem; o pacote vem depois dela, cru. Nada disto vai na URL.
+#[derive(Deserialize, Serialize)]
+pub(super) struct Order {
+    pub machine: String,
+    pub version: String,
+    pub id: String,
+    pub entry: Entry,
+    pub keep: Keep,
+    #[serde(default)]
+    pub expected: Option<String>,
+}
+
+/// Numa que segue: manda a ordem à principal e espera ela terminar.
+async fn ask(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str, keep: Keep) -> Result<Phase, Failure> {
+    let main = &standing.choice.main;
+    let shown = cycle::shown(st, main).differences.into_iter().find(|found| found.entry == entry).ok_or(NO_DIFFERENCE)?;
+    match keep {
+        Keep::Here if shown.here.is_none() => return Err(NO_DIFFERENCE.into()),
+        Keep::Main if shown.main.is_none() => return Err(NO_DIFFERENCE.into()),
+        Keep::Delete if !can_delete(entry) => return Err(UNSUPPORTED.into()),
+        _ => {}
+    }
+    let order = Order {
+        machine: standing.id.clone(),
+        version: st.main_machine.version.clone(),
+        id: id.to_owned(),
+        entry: entry.to_owned(),
+        keep,
+        expected: shown.main,
+    };
+    let body = blocking(st, move |st| {
+        // O toque de agora vale mais que o "Deixar assim" de antes.
+        update_state(&st.accounts.env.home, |state| state.ignored.remove(&order.entry))?;
+        let mut body = serde_json::to_vec(&order)?;
+        body.push(b'\n');
+        if order.keep == Keep::Here {
+            let picked = [order.entry.clone()].into();
+            match entries::pack(&full_context(st), &picked).and_then(|bundle| bundle.pack()) {
+                Ok(raw) => body.extend(raw),
+                Err(error) => return Ok(Err(Failure::from(error.code))),
+            }
+        }
+        Ok(Ok(body))
+    });
+    let body = Some((body.await.map_err(local)??, "application/octet-stream"));
+    if let Err(error) = st.peers.send_heavy(main, Method::POST, HEAVY, body, cycle::MAX_REPLY).await {
+        return Err(refused(st, &error).await);
+    }
+    let receipt = follow_order(st, standing, id, entry).await?;
+    if keep != Keep::Here {
+        return Ok(Phase::Released(receipt.number));
+    }
+    let (name, done) = (entry.to_owned(), receipt.clone());
+    let recorded = blocking(st, move |st| {
+        update_state(&st.accounts.env.home, |state| {
+            match (done.received, done.stored) {
+                (Some(here), Some(main)) => state.agree(&name, here, main),
+                _ => state.forget(&name),
+            }
+            state.applied.insert(name, done.number);
+        })
+    });
+    recorded.await.map_err(local)?;
+    Ok(Phase::Done(receipt))
+}
+
+async fn refused(st: &Arc<AppState>, error: &PeerError) -> Failure {
+    cycle::heard(st, error).await;
+    cycle::refused_with(error).into()
+}
+
+/// Pergunta pela ordem até ela terminar; a principal segura cada resposta enquanto trabalha.
+async fn follow_order(st: &Arc<AppState>, standing: &Standing, id: &str, entry: &str) -> Result<Receipt, Failure> {
+    let path = format!("{HEAVY}?machine={}&id={id}&entry={}", cycle::encoded(&standing.id), cycle::encoded(entry));
+    let mut silent = 0;
+    loop {
+        let reply = match st.peers.call(&standing.choice.main, Method::GET, &path, None).await {
+            Ok(reply) => reply.unwrap_or_default(),
+            Err(error) if cycle::refusal(&error, true) == OFFLINE && silent < SILENT => {
+                silent += 1;
+                tokio::time::sleep(SOON).await;
+                continue;
+            }
+            Err(error) => return Err(refused(st, &error).await),
+        };
+        silent = 0;
+        match reply["state"].as_str() {
+            Some("sending") => {}
+            Some("done") => return serde_json::from_value(reply["receipt"].clone()).map_err(|_| FAILED.into()),
+            _ => {
+                let code = reply["code"].as_str().filter(|code| cycle::known_code(code)).unwrap_or(FAILED).to_owned();
+                return Err(Failure { code, detail: reply["detail"].as_str().map(str::to_owned) });
+            }
+        }
+    }
+}
+
+/// Na principal: aceita a ordem e a cumpre depois de responder. Instalar um plugin leva minutos.
+pub(super) fn accept(st: &Arc<AppState>, order: Order, bundle: Option<Bundle>) {
+    let Order { version, id, entry, keep, expected, .. } = order;
+    // O pedido repetido pela rede é o mesmo.
+    if lock(&st.main_machine.taps).get(&entry).is_some_and(|tap| tap.id == id) {
+        return;
+    }
+    begin(st, &entry, id.clone(), keep, Phase::Sending);
+    let st = st.clone();
+    tokio::spawn(async move {
+        let cut = keep == Keep::Here && FRAGILE.contains(&entry.as_str()) && snapshot::older(&version, &st.main_machine.version);
+        let taken = if cut { Err(OLDER.into()) } else { self::order(&st, &entry, keep, expected, bundle).await };
+        turn(&st, &entry, &id, taken.map_or_else(Phase::Failed, Phase::Done));
+    });
+}
+
+/// Como está a ordem `id`, assim que ela terminar ou no fim do prazo. `None`: não há essa ordem aqui.
+pub(super) async fn state_of(st: &Arc<AppState>, id: &str, entry: &str) -> Option<Value> {
+    let mut changes = st.main_machine.changes();
+    let now = || lock(&st.main_machine.taps).get(entry).filter(|tap| tap.id == id).map(|tap| tap.phase.clone());
+    let finished = async {
+        while now().is_some_and(|phase| matches!(phase, Phase::Sending | Phase::Released(_))) {
+            if changes.changed().await.is_err() {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(HOLD, finished).await;
+    let phase = now()?;
+    let mut reply = progress(&phase);
+    if let Phase::Done(receipt) = phase {
+        reply["receipt"] = json!(receipt);
+    }
+    Some(reply)
+}
+
+/// "Deixar assim": a diferença some enquanto os dois lados continuarem como estão.
+pub(super) fn ignore(st: &Arc<AppState>, entries: &[Entry]) -> io::Result<()> {
+    let listed = |entry: &Entry| entries.contains(entry);
+    let pairs: Vec<_> = {
+        let live = lock(&st.main_machine.live);
+        live.differences.iter().filter(|found| listed(&found.entry)).cloned().collect()
+    };
+    update_state(&st.accounts.env.home, |state| {
+        for found in pairs {
+            state.ignored.insert(found.entry, (found.here, found.main));
+        }
+    })?;
+    lock(&st.main_machine.live).differences.retain(|found| !listed(&found.entry));
+    // A rodada em andamento ainda pode mostrar a lista de antes.
+    st.main_machine.wake();
+    Ok(())
+}
+
+/// Os toques que esperavam esta rodada e não têm mais nada a aplicar nela.
+async fn close_waiting(st: &Arc<AppState>, releases: &[(Entry, ReleaseAction, u64)], released: &BTreeMap<Entry, Release>) -> io::Result<()> {
+    let waiting: Vec<(Entry, String, u64)> = lock(&st.main_machine.taps)
+        .iter()
+        .filter_map(|(entry, tap)| match tap.phase {
+            Phase::Released(number) => Some((entry.clone(), tap.id.clone(), number)),
+            _ => None,
+        })
+        // O retrato da principal pode ser de antes da liberação.
+        .filter(|(entry, _, number)| released.get(entry).is_some_and(|release| release.number >= *number))
+        .filter(|(entry, ..)| !releases.iter().any(|(pending, ..)| pending == entry))
+        .collect();
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    let applied = blocking(st, |st| Ok(load_state(&st.accounts.env.home)?.applied)).await?;
+    for (entry, id, number) in waiting {
+        let done = applied.get(&entry).is_some_and(|applied| *applied >= number);
+        let phase = if done { Phase::Done(Receipt::default()) } else { Phase::Failed(CHANGED.into()) };
+        turn(st, &entry, &id, phase);
+    }
+    Ok(())
+}
+
+/// Aplica o que a principal liberou. `true`: algo foi tentado, e vale comparar de novo já.
+pub(super) async fn apply_released(
+    st: &Arc<AppState>,
+    standing: &Standing,
+    releases: &[(Entry, ReleaseAction, u64)],
+    compared: &Compared,
+    remote: &Remote,
+) -> Result<bool, &'static str> {
+    if let Err(error) = close_waiting(st, releases, &remote.released).await {
+        unavailable(&error);
+    }
+    for (entry, action, number) in releases {
+        if !cycle::still(st, standing).await {
+            return Ok(true);
+        }
+        let id = tapped(st, entry, *action, *number);
+        let expected = cycle::hash_of(&compared.here, entry);
+        let taken = match action {
+            ReleaseAction::Delete => put(st, entry, erasing(entry), expected).await,
+            ReleaseAction::Take => match cycle::bundle_of(st, &standing.choice.main, std::slice::from_ref(entry), true).await {
+                Ok(bundle) if released_content(entry, &bundle, remote) => put(st, entry, bundle, expected).await,
+                Ok(_) => Err(CHANGED.into()),
+                Err(Stop::Round(cause)) => return Err(cause),
+                Err(stop) => Err(stop.into()),
+            },
+        };
+        // Algo mudou no meio: a próxima comparação decide de novo, e a liberação continua valendo.
+        if taken.as_ref().is_err_and(|failure| [CHANGED, MISSING, BUSY].contains(&failure.code.as_str())) {
+            continue;
+        }
+        let (name, number, hashes) = (entry.clone(), *number, taken.as_ref().ok().cloned());
+        let recorded = blocking(st, move |st| {
+            update_state(&st.accounts.env.home, |state| {
+                match hashes {
+                    Some((Some(here), Some(main))) => state.agree(&name, here, main),
+                    Some(_) => state.forget(&name),
+                    None => {}
+                }
+                // Também a que falhou: só outro toque tenta de novo.
+                state.applied.insert(name, number);
+            })
+        });
+        recorded.await.map_err(cycle::local)?;
+        turn(st, entry, &id, taken.map_or_else(Phase::Failed, |_| Phase::Done(Receipt::default())));
+    }
+    Ok(!releases.is_empty())
+}
+
+/// O toque desta máquina que esperava a liberação, ou um novo quando o toque foi em outra.
+fn tapped(st: &AppState, entry: &str, action: ReleaseAction, number: u64) -> String {
+    let waiting = lock(&st.main_machine.taps)
+        .get(entry)
+        .filter(|tap| matches!(tap.phase, Phase::Released(_) | Phase::Sending))
+        .map(|tap| tap.id.clone());
+    waiting.unwrap_or_else(|| {
+        let id = format!("release-{number}");
+        let keep = if action == ReleaseAction::Take { Keep::Main } else { Keep::Delete };
+        begin(st, entry, id.clone(), keep, Phase::Released(number));
+        id
+    })
+}
+
+/// O pacote traz o que foi liberado, e não uma edição posterior. O que vai sozinho não precisa: a edição iria de qualquer jeito.
+fn released_content(entry: &str, bundle: &Bundle, remote: &Remote) -> bool {
+    let Some((item, key)) = entry.split_once('/').filter(|_| !hangar_main_machine::is_automatic(entry)) else { return true };
+    let sent = bundle.items.get(item).and_then(|data| data["hashes"][key].as_str());
+    matches!(remote.snapshot.sides.get(entry), Some(Side::Present(hash)) if sent == Some(hash.as_str()))
+}
+
+/// O que cada diferença diz às telas além da entrada.
+pub(super) fn describe(row: &mut Map<String, Value>, entry: &str, kind: Kind) {
+    row.insert("kind".into(), json!(super::kind_name(kind)));
+    row.insert("can_delete".into(), json!(can_delete(entry)));
+    if let Some(name) = readable(entry) {
+        row.entry("name").or_insert_with(|| json!(name));
+    }
+}

@@ -712,6 +712,15 @@ pub fn export(
     Ok(bundle)
 }
 
+/// Ligado no `settings.json` sem estar instalado não é ter o plugin: a instalação pode ter falhado.
+pub(super) fn without_missing_plugins<T>(ctx: &Context, entries: &mut BTreeMap<String, T>) -> Result<(), Error> {
+    let installed = read_json(&Path::new(&ctx.roots.claude).join("plugins/installed_plugins.json"))?;
+    entries.retain(|entry, _| {
+        entry.strip_prefix("claude_plugins/plugin:").is_none_or(|plugin| installed["plugins"].get(plugin).is_some())
+    });
+    Ok(())
+}
+
 fn plugins(ctx: &Context, bundle: &mut Bundle, keep: Option<&Vec<String>>) -> Result<Value, Error> {
     let roots = &ctx.roots;
     let claude = Path::new(&roots.claude);

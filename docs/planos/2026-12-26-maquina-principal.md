@@ -251,23 +251,26 @@ Status: ready-for-agent
 - Modify: `crates/hangar-config-bundle/src/{apply.rs,install.rs}`, `crates/hangar-harness-setup/src/config_sync/export.rs`,
   `crates/hangar-server/src/{routes.rs,owned_routes.rs}`, `crates/hangar-server/src/main_machine/{routes.rs,cycle.rs}`, `crates/hangar-server/tests/it/main_machine.rs`, `crates/hangar-telemetry/src/events/catalog.rs`
 
-- [ ] **Step 1: Medir só quando muda** — a cada 5 min, `stat` de todos os arquivos de cada skill, agente, comando e hook (sem as pastas
+- [x] **Step 1: Medir só quando muda** — a cada 5 min, `stat` de todos os arquivos de cada skill, agente, comando e hook (sem as pastas
   pesadas que o pacote já pula), do `settings.json` e do `config.toml` do Codex. Só a entrada que mudou é relida. Do `.claude.json`, que
   o Claude regrava durante o uso, só conta `mcpServers`. Teste: editar `skills/x/scripts/y` aparece; mexer no resto do `.claude.json` não relê nada.
-- [ ] **Step 2: Sincronizar** — `POST /api/main-machine/differences/sync { entries: [{entry, keep: "here" | "main" | "delete"}] }`: `here` manda
+- [x] **Step 2: Sincronizar** — `POST /api/main-machine/differences/sync { entries: [{entry, keep: "here" | "main" | "delete"}] }`: `here` manda
   à principal, que libera a entrada; `main` libera a que já está lá; `delete` libera o apagar em todas. Vale também para o que sumiu
   dos itens automáticos. Responde na hora com um `id`, e o andamento por entrada e por máquina sai no `GET /api/main-machine`.
-- [ ] **Step 3: Liberadas** — o ciclo aplica cada liberação uma vez (`applied`), inclusive na máquina que estava desligada, e nunca por cima
+  Só apaga o que `can_delete` diz: o que é automático, skills, agentes, comandos, variáveis, hooks (evento ou arquivo) e plugins. MCP, ajustes soltos do
+  `settings.json`, barra do Claude e Codex ficam de fora: o espelho das contas não tira delas o que falta no principal, ou outro dono também os grava.
+- [x] **Step 3: Liberadas** — o ciclo aplica cada liberação uma vez (`applied`), inclusive na máquina que estava desligada, e nunca por cima
   de "Deixar assim". Conteúdo pesado vai por rota própria, `POST /api/main-machine/heavy`, uma entrada por pacote, prazo pelo tamanho
-  (`upload_timeout`), que responde com `id` e aplica depois: instalar um plugin leva minutos. `deposit` continua síncrono.
-- [ ] **Step 4: Plugin que falhou não conta como igual** — hoje `enabledPlugins` é gravado antes de instalar e a falha vira aviso. Neste
+  (`upload_timeout`), que responde com `id` e aplica depois: instalar um plugin leva minutos. `deposit` continua síncrono. O corpo é uma linha de JSON com a ordem e, em `here`,
+  o pacote cru depois dela; `GET` na mesma rota diz como a ordem está, segurando a resposta por alguns segundos.
+- [x] **Step 4: Plugin que falhou não conta como igual** — hoje `enabledPlugins` é gravado antes de instalar e a falha vira aviso. Neste
   caminho ele só é gravado depois da instalação, e a comparação olha também `installed_plugins.json`. A diferença continua na
   tela com o motivo que o `claude` deu, e só outro toque tenta de novo. Teste com instalação que falha.
-- [ ] **Step 5: Deixar assim** — `POST /api/main-machine/differences/ignore { entries }` grava o par de hashes.
-- [ ] **Step 6: Testes** — skill só numa máquina chega à principal e à terceira; terceira desligada recebe ao voltar; ignorada volta ao mudar; versão escolhida vence nas três;
+- [x] **Step 5: Deixar assim** — `POST /api/main-machine/differences/ignore { entries }` grava o par de hashes.
+- [x] **Step 6: Testes** — skill só numa máquina chega à principal e à terceira; terceira desligada recebe ao voltar; ignorada volta ao mudar; versão escolhida vence nas três;
   editar depois de liberada não é desfeito e vira diferença;
   apagar em todas apaga nas três, com backup; liberação de uma principal nova não é confundida com a da antiga.
-- [ ] **Step 7: Commit** — `feat(main-machine): show what differs and send it with one tap`.
+- [x] **Step 7: Commit** — `feat(main-machine): show what differs and send it with one tap`.
 
 ### Task 5: Núcleo dos clientes
 
