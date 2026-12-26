@@ -1137,6 +1137,8 @@ pub const CLIENT_CODES: &[&str] = &[
     "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception", "company_inbox_poll_failed", "campo_ilegivel",
     "ai_consent_host_missing", "ai_consent_present_timeout", "ai_consent_save_failed", "camera_permission_request_failed", "night_seen_failed",
     "expo_push_register_failed",
+    "leftover_unreadable", "stored_files_not_relocated", "renamed_draft_unread", "ownerless_audio_unread", "pending_audio_missing",
+    "pending_audio_unreadable", "pending_unreadable", "pending_not_stored", "local_copy_failed", "local_copy_not_removed", "retry_failed",
 ];
 
 /// A família de um evento de tela pelo prefixo do nome (`tour.sync_failed` → `tour`). Servidor mais velho que o

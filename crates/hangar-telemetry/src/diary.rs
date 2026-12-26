@@ -248,7 +248,10 @@ fn client_code(code: &str) -> &'static str {
                 exact => exact,
             }
         }
-        other => match Code::known(other, CLIENT_CODES).as_str() { "other" => server_failure(other).0, known => known },
+        other => match Code::known(other, CLIENT_CODES).as_str() {
+            "other" => other.strip_prefix("retry_").map_or_else(|| server_failure(other).0, client_code),
+            known => known,
+        },
     }
 }
 
@@ -563,6 +566,13 @@ mod tests {
                 json!({"cliente": "ios", "codigo": code}))]);
             let record = &detail.records[0];
             assert_eq!((record.event.as_str(), record.fields.get("codigo").map(String::as_str)), ("app.crash_report_failed", Some(code)));
+        }
+    }
+
+    #[test]
+    fn telemetry_dictation_retry_keeps_the_status_of_the_refusal() {
+        for (code, sent) in [("retry_400", "http_400"), ("retry_418", "http_4xx"), ("retry_failed", "retry_failed"), ("pending_audio_missing", "pending_audio_missing")] {
+            assert_eq!(client_code(code), sent);
         }
     }
 

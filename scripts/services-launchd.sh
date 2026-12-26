@@ -66,7 +66,11 @@ xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/
 PROGRAMA="<string>$(xml "$REPO/scripts/hangar-server-command")</string>"
 # O agente nasce sem o PATH do shell: o backend abre `claude`, `tmux`, `node` e `tailscale`.
 PATH_SERVICO="$HOME/.local/bin"
-if command -v node >/dev/null; then PATH_SERVICO="$PATH_SERVICO:$(dirname "$(command -v node)")"; fi
+# O alias default do fnm vem antes, como no services-setup.sh: o `node` do terminal com `fnm env` é um
+# atalho que muda a cada shell, e o plist mudaria junto.
+NODE_BIN="${FNM_DIR:-$HOME/.local/share/fnm}/aliases/default/bin"
+if [[ ! -x "$NODE_BIN/node" ]]; then NODE_BIN="$(dirname "$(command -v node || true)")"; fi
+if [[ -x "$NODE_BIN/node" ]]; then PATH_SERVICO="$PATH_SERVICO:$NODE_BIN"; fi
 PATH_SERVICO="$PATH_SERVICO:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Sem locale o tmux e o Claude desenham acento e símbolo como `_`.
 LOCALE="${LC_ALL:-${LANG:-en_US.UTF-8}}"
