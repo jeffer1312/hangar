@@ -208,6 +208,8 @@ jobs:
       - name: Rodar os testes
         run: |
           set -f
+          # A maioria dos testes espera processo e rede, não CPU: no Linux, 8 ao mesmo tempo nos 4 núcleos do runner.
+          if [ "$RUNNER_OS" = Linux ]; then export RUST_TEST_THREADS=8; fi
           cargo test --locked --no-fail-fast $TESTES
         timeout-minutes: ${{ runner.os == 'macOS' && 120 || 45 }}
         env:
