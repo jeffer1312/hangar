@@ -77,6 +77,26 @@ impl RuntimeConfig {
         write_values(&self.path,&current)?;
         Ok(Ok(answer))
     }
+    /// Troca só o modelo do serviço de transcrição em uso, relido sob a trava: gravar a fila inteira de fora perderia a
+    /// chave ou a ordem trocada no meio. `Ok(false)` = o serviço em uso já não é o `expected`, e nada foi gravado.
+    pub fn set_transcription_model(&self, expected:Option<&str>, model:&str) -> Result<bool, RuntimeError> {
+        let _guard=WRITES.lock().unwrap_or_else(|e|e.into_inner());
+        let mut current=read_for_write(&self.path)?;
+        let mut queue=ValueGuard(self.effective("transcription_providers",&current));
+        let (key,value)=if truthy(&queue) {
+            let first=queue.as_array_mut().and_then(|items|items.first_mut()).and_then(Value::as_object_mut)
+                .ok_or("transcription_providers: esperado uma lista")?;
+            if expected.is_some_and(|id|first.get("id").and_then(Value::as_str)!=Some(id)) {return Ok(false);}
+            first.insert("model".into(),json!(model));
+            ("transcription_providers",preferences::coerce("transcription_providers",&queue)?)
+        } else {
+            if expected.is_some_and(|id|id!="legacy") {return Ok(false);}
+            ("transcription_model",preferences::coerce("transcription_model",&json!(model))?)
+        };
+        current.insert(key.into(),value);
+        write_values(&self.path,&current)?;
+        Ok(true)
+    }
     /// Configuração efetiva compartilhada pela transcrição e pela organização do ditado.
     pub fn transcription_snapshot(&self) -> ValueGuard {
         // Uma leitura só: uma escrita no meio não mistura duas versões do arquivo.

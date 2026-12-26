@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Extension, Router};
 use axum::body::to_bytes;
 use axum::extract::{Path, Request, State};
 use axum::http::{Method, StatusCode};
@@ -13,7 +13,7 @@ use hangar_core::http::json_response;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{CreateRequest, Error, Feature, UpdateRequest};
+use super::{CreateRequest, Error, Feature, Provider, UpdateRequest, check};
 use hangar_core::agent_headers;
 use crate::host::MemoryState;
 
@@ -34,11 +34,20 @@ pub fn matches(method: &Method, path: &str) -> bool {
     false
 }
 
+/// Onde conferir as chaves; `None` = no endereço de cada provedor.
+#[derive(Clone)]
+struct CheckAddress(Option<String>);
+
 pub fn router(st: Arc<MemoryState>) -> Router {
+    router_checking_at(st, None)
+}
+
+pub fn router_checking_at(st: Arc<MemoryState>, address: Option<String>) -> Router {
     Router::new()
         .route("/api/api-keys", get(list).post(create))
         .route("/api/api-keys/{id}", patch(update).delete(delete))
         .route("/api/api-keys/bindings/{feature}", put(bind))
+        .layer(Extension(CheckAddress(address)))
         .with_state(st)
 }
 
@@ -58,6 +67,7 @@ fn fail(err: Error) -> Response {
             "api_key_incompatible",
             "provedor incompatível com este recurso".into(),
         ),
+        Error::Rejected => (StatusCode::BAD_REQUEST, "api_key_rejected", "o provedor recusou esta chave".into()),
         Error::Io(msg) => (StatusCode::INTERNAL_SERVER_ERROR, "api_keys_io", msg),
     };
     json_response(status, json!({"code": code, "detail": message}))
@@ -89,7 +99,11 @@ async fn list(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
     }
 }
 
-async fn create(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
+async fn create(
+    State(st): State<Arc<MemoryState>>,
+    Extension(address): Extension<CheckAddress>,
+    req: Request,
+) -> Response {
     if agent_headers::presented(req.headers()) {
         return denied();
     }
@@ -97,6 +111,12 @@ async fn create(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let secret = payload.secret.trim();
+    if super::valid_secret(secret)
+        && let Err(err) = check::check(payload.provider, secret, address.0.as_deref()).await
+    {
+        return fail(err);
+    }
     match tokio::task::spawn_blocking(move || super::create(&st, payload)).await {
         Ok(Ok((created_id, mut data))) => {
             if let Some(obj) = data.as_object_mut() {
@@ -111,6 +131,7 @@ async fn create(State(st): State<Arc<MemoryState>>, req: Request) -> Response {
 
 async fn update(
     State(st): State<Arc<MemoryState>>,
+    Extension(address): Extension<CheckAddress>,
     Path(id): Path<String>,
     req: Request,
 ) -> Response {
@@ -121,11 +142,26 @@ async fn update(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    match changed_secret(st.clone(), id.clone(), payload.secret.clone()).await {
+        Ok(Some((provider, secret))) => {
+            if let Err(err) = check::check(provider, &secret, address.0.as_deref()).await {
+                return fail(err);
+            }
+        }
+        Ok(None) => {}
+        Err(err) => return fail(err),
+    }
     match tokio::task::spawn_blocking(move || super::update(&st, &id, payload)).await {
         Ok(Ok(data)) => json_response(StatusCode::OK, data),
         Ok(Err(err)) => fail(err),
         Err(_) => fail(Error::Io("tarefa interrompida".into())),
     }
+}
+
+async fn changed_secret(st: Arc<MemoryState>, id: String, secret: Option<String>) -> Result<Option<(Provider, String)>, Error> {
+    tokio::task::spawn_blocking(move || super::changed_secret(&st, &id, secret.as_deref()))
+        .await
+        .unwrap_or_else(|_| Err(Error::Io("tarefa interrompida".into())))
 }
 
 async fn delete(

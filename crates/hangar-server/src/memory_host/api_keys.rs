@@ -25,6 +25,11 @@ fn test_state(home: &Path) -> Arc<AppState> {
     Arc::new(st)
 }
 
+/// As rotas com a conferência apontada para uma porta fechada: sem rede, a chave é gravada como veio.
+fn api(st: &Arc<AppState>) -> Router {
+    routes::router_checking_at(st.memory_state(), Some("http://127.0.0.1:9".into()))
+}
+
 async fn req(
     api: &Router,
     method: Method,
@@ -71,7 +76,7 @@ async fn migrates_and_deduplicates_existing_keys_from_runtime_and_dream() {
     dream_cfg.api_key = "sk-ant-dream-8F10".into();
     dream_cfg.save(&crate::dream::Paths::of(&st.memory_state()).config()).unwrap();
 
-    let api = routes::router(st.memory_state());
+    let api = api(&st);
     let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
 
     // 4 chaves distintas (OpenRouter deduplicada, TypeSafe, ElevenLabs, Anthropic).
@@ -101,7 +106,7 @@ async fn migrates_and_deduplicates_existing_keys_from_runtime_and_dream() {
 async fn create_bind_rotate_and_delete_propagate_to_consumers() {
     let dir = tempfile::tempdir().unwrap();
     let st = test_state(dir.path());
-    let api = routes::router(st.memory_state());
+    let api = api(&st);
 
     // 1. Cria chave OpenRouter já vinculando à busca por significado da memória.
     let created = req(
@@ -216,7 +221,7 @@ async fn create_bind_rotate_and_delete_propagate_to_consumers() {
 async fn custom_provider_requires_http_url_and_propagates_to_briefing() {
     let dir = tempfile::tempdir().unwrap();
     let st = test_state(dir.path());
-    let api = routes::router(st.memory_state());
+    let api = api(&st);
 
     let bad = req(
         &api,
@@ -258,7 +263,7 @@ async fn custom_provider_requires_http_url_and_propagates_to_briefing() {
 async fn rejects_mcp_session_headers() {
     let dir = tempfile::tempdir().unwrap();
     let st = test_state(dir.path());
-    let api = routes::router(st.memory_state());
+    let api = api(&st);
 
     let resp = api
         .oneshot(
@@ -284,7 +289,7 @@ async fn short_secret_omits_tail_and_jev_rotation_preserves_custom_endpoint() {
     initial.insert("jev_endpoint".into(), json!("https://proxy.empresa.local/v1"));
     rt.apply_checked(&initial, &BTreeSet::new()).unwrap();
 
-    let api = routes::router(st.memory_state());
+    let api = api(&st);
     let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     let jev_id = snap["bindings"]["jev_main"].as_str().unwrap().to_owned();
 
@@ -372,7 +377,7 @@ async fn transcription_queue_associates_migrated_items_and_updates_active_queue(
     );
     rt.apply_checked(&initial, &BTreeSet::new()).unwrap();
 
-    let api = routes::router(st.memory_state());
+    let api = api(&st);
     let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     let el_id = snap["bindings"]["voice_transcription"].as_str().unwrap().to_owned();
 
@@ -429,7 +434,7 @@ async fn corrupt_runtime_keeps_migration_pending_and_manual_edit_reconciles() {
     std::fs::create_dir_all(rt_path.parent().unwrap()).unwrap();
     std::fs::write(&rt_path, "{ invalid json").unwrap();
 
-    let api = routes::router(st.memory_state());
+    let api = api(&st);
     req(&api, Method::GET, "/api/api-keys", None, StatusCode::INTERNAL_SERVER_ERROR).await;
     assert!(!path(&st.hangar_dir).exists(), "não deve gravar migrated=true com runtime ilegível");
 
@@ -474,7 +479,7 @@ async fn stt_queue_limit_refuses_11th_item_and_allows_10th_with_openai_model() {
     ten.insert("transcription_providers".into(), Value::Array((0..10).map(local_item).collect()));
     rt.apply_checked(&ten, &BTreeSet::new()).unwrap();
 
-    let api = routes::router(st.memory_state());
+    let api = api(&st);
     let oa = req(
         &api,
         Method::POST,
@@ -537,7 +542,7 @@ async fn switching_same_provider_stt_key_preserves_item_and_explicit_model() {
     );
     rt.apply_checked(&initial, &BTreeSet::new()).unwrap();
 
-    let api = routes::router(st.memory_state());
+    let api = api(&st);
     let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     assert!(snap["bindings"]["voice_transcription"].is_string());
 
@@ -569,7 +574,7 @@ async fn rotating_voice_org_key_preserves_disabled_organization_mode() {
     let dir = tempfile::tempdir().unwrap();
     let st = test_state(dir.path());
     let rt = RuntimeConfig::from_state(&st).unwrap();
-    let api = routes::router(st.memory_state());
+    let api = api(&st);
 
     let created = req(
         &api,
@@ -627,7 +632,7 @@ async fn renaming_semantic_key_preserves_secret_version_and_migration_prefers_ac
     );
     rt.apply_checked(&initial, &BTreeSet::new()).unwrap();
 
-    let api = routes::router(st.memory_state());
+    let api = api(&st);
     let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     let bound_id = snap["bindings"]["voice_transcription"].as_str().unwrap();
     let bound_entry = snap["keys"]
@@ -677,4 +682,100 @@ async fn renaming_semantic_key_preserves_secret_version_and_migration_prefers_ac
     .await;
     let v_after_rotate = semantic_key(&st.memory_state()).unwrap().updated_at;
     assert!(v_after_rotate > v1);
+}
+
+#[tokio::test]
+async fn refused_key_is_not_saved_and_openrouter_transcribes_through_the_queue() {
+    use axum::{http::HeaderMap, routing::get};
+    let dir = tempfile::tempdir().unwrap();
+    let st = test_state(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let provider = Router::new().route("/", get(|headers: HeaderMap| async move {
+        if headers["authorization"] == "Bearer sk-or-v1-good-1111" { StatusCode::OK } else { StatusCode::UNAUTHORIZED }
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let api = routes::router_checking_at(st.memory_state(), Some(address));
+    let key = |secret: &str| json!({"provider": "openrouter", "secret": secret, "bind_feature": "voice_transcription"});
+
+    let refused = req(&api, Method::POST, "/api/api-keys", Some(key("sk-or-v1-wrong-0000")), StatusCode::BAD_REQUEST).await;
+    assert_eq!(refused["code"], "api_key_rejected");
+    let created = req(&api, Method::POST, "/api/api-keys", Some(key("sk-or-v1-good-1111")), StatusCode::CREATED).await;
+    assert_eq!(created["keys"].as_array().unwrap().len(), 1, "a recusada não foi gravada");
+
+    let uri = format!("/api/api-keys/{}", created["created_id"].as_str().unwrap());
+    req(&api, Method::PATCH, &uri, Some(json!({"secret": "sk-or-v1-wrong-0000"})), StatusCode::BAD_REQUEST).await;
+    server.abort();
+    let _ = server.await;
+    req(&api, Method::PATCH, &uri, Some(json!({"name": "Ditado"})), StatusCode::OK).await;
+
+    let saved = RuntimeConfig::from_state(&st).unwrap().read();
+    let queue = saved["transcription_providers"].as_array().unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!((&queue[0]["kind"], &queue[0]["base_url"]), (&json!("openai"), &json!("https://openrouter.ai/api/v1")));
+    assert_eq!((&queue[0]["model"], &queue[0]["api_key"]), (&json!("cohere/transcribe-2"), &json!("sk-or-v1-good-1111")));
+    assert!(saved.get("groq_api_key").is_none(), "a chave do Groq também serve à tradução");
+}
+
+#[tokio::test]
+async fn single_service_model_follows_the_provider_and_the_groq_key_outlives_openrouter() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = test_state(dir.path());
+    let api = api(&st);
+    let rt = RuntimeConfig::from_state(&st).unwrap();
+    let create = async |provider: &str, secret: &str| {
+        let body = json!({"provider": provider, "secret": secret, "bind_feature": "voice_transcription"});
+        req(&api, Method::POST, "/api/api-keys", Some(body), StatusCode::CREATED).await["created_id"].as_str().unwrap().to_owned()
+    };
+    let bind = async |key: Option<&str>| {
+        req(&api, Method::PUT, "/api/api-keys/bindings/voice_transcription", Some(json!({"key_id": key})), StatusCode::OK).await;
+    };
+
+    let groq = create("groq", "gsk_first_1111").await;
+    rt.set_transcription_model(None, "whisper-large-v3-turbo").unwrap();
+    req(&api, Method::PATCH, &format!("/api/api-keys/{groq}"), Some(json!({"secret": "gsk_second_2222"})), StatusCode::OK).await;
+    assert_eq!(rt.read()["transcription_model"], "whisper-large-v3-turbo", "trocar o segredo preserva o modelo");
+
+    let openai = create("openai", "sk-openai-3333").await;
+    assert_eq!(rt.read()["transcription_model"], "whisper-1");
+    rt.set_transcription_model(None, "gpt-4o-transcribe").unwrap();
+    req(&api, Method::PATCH, &format!("/api/api-keys/{openai}"), Some(json!({"secret": "sk-openai-4444"})), StatusCode::OK).await;
+    assert_eq!(rt.read()["transcription_model"], "gpt-4o-transcribe");
+    bind(Some(&groq)).await;
+    assert!(rt.read().get("transcription_model").is_none(), "o modelo da OpenAI não vai ao Groq");
+
+    let openrouter = create("openrouter", "sk-or-dit-5555").await;
+    bind(None).await;
+    assert_eq!(rt.read()["groq_api_key"], "gsk_second_2222");
+    bind(Some(&openrouter)).await;
+    req(&api, Method::DELETE, &format!("/api/api-keys/{openrouter}"), None, StatusCode::OK).await;
+    assert_eq!(rt.read()["groq_api_key"], "gsk_second_2222");
+    assert!(rt.read()["transcription_providers"].as_array().unwrap().is_empty());
+
+    bind(Some(&groq)).await;
+    bind(None).await;
+    assert!(rt.read().get("groq_api_key").is_none(), "tirar a chave do próprio Groq continua limpando");
+}
+
+#[tokio::test]
+async fn deleting_the_groq_key_behind_openrouter_also_drops_it_from_the_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = test_state(dir.path());
+    let api = api(&st);
+    let rt = RuntimeConfig::from_state(&st).unwrap();
+    let create = async |provider: &str, secret: &str, feature: Option<&str>| {
+        let body = json!({"provider": provider, "secret": secret, "bind_feature": feature});
+        req(&api, Method::POST, "/api/api-keys", Some(body), StatusCode::CREATED).await["created_id"].as_str().unwrap().to_owned()
+    };
+    let delete = async |id: &str| { req(&api, Method::DELETE, &format!("/api/api-keys/{id}"), None, StatusCode::OK).await; };
+
+    let groq = create("groq", "gsk_shared_1111", Some("voice_transcription")).await;
+    let twin = create("groq", "gsk_shared_1111", None).await;
+    create("openrouter", "sk-or-dit-2222", Some("voice_transcription")).await;
+    delete(&groq).await;
+    assert_eq!(rt.read()["groq_api_key"], "gsk_shared_1111", "outra chave do cadastro tem o mesmo segredo");
+    delete(&twin).await;
+    let saved = rt.read();
+    assert!(saved.get("groq_api_key").is_none());
+    assert_eq!(saved["transcription_providers"][0]["api_key"], "sk-or-dit-2222", "o ditado segue no OpenRouter");
 }

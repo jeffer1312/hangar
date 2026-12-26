@@ -253,7 +253,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     (Page::Status, &[("status_memory", None), ("status_cpu", None), ("status_days_title", Some("status_legend_crash")),
         ("status_machines_title", Some("status_machines_hint")), ("status_sessions_title", None), ("status_slow_title", Some("status_slow_legend")),
         ("status_host_title", Some("status_disk_usage")), ("status_outside_title", Some("status_keyring"))]),
-    (Page::Voice, &[("voice_transcribe", Some("voice_transcribe_help")), ("voice_groq", Some("voice_groq_help")),
+    (Page::Voice, &[("voice_transcribe", Some("voice_transcribe_help")), ("transcription_models_service", Some("voice_groq_help")),
         ("voice_transcription_endpoint", Some("voice_transcription_endpoint_help")), ("voice_transcription_model", Some("voice_transcription_model_help")),
         ("voice_hands_free", Some("voice_hands_free_help")), ("voice_style", Some("voice_style_help")), ("voice_vocabulary", Some("voice_vocabulary_help")),
         ("voice_dictation_max", Some("voice_dictation_max_help")),
@@ -297,7 +297,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
 ];
 
 /// Texto de uma linha da busca: as chaves sem `native_` são as que o web também usa.
-fn row_text(key: &str) -> String {
+pub(super) fn row_text(key: &str) -> String {
     let text = tr(key);
     if text == key { tr_shared(key, &[]) } else { text }
 }
@@ -826,6 +826,7 @@ impl Hangar {
         if self.settings.take().is_some() {
             self.tour.dismiss_news_for(crate::tour::anchors::API_KEYS);
             self.tour.dismiss_news_for(crate::tour::anchors::TUTORIAL_GALLERY);
+            self.tour.dismiss_news_for(crate::tour::anchors::TRANSCRIPTION_MODELS);
             self.keyboard.cancel_edit();
             self.settings_pages_left(None, window, cx);
             let ui = &mut self.settings_ui;
@@ -1902,7 +1903,7 @@ pub(crate) fn settings_table_row(widths: &[Option<f32>], cells: impl IntoIterato
     table_line(widths.iter().copied(), cells).mt(px(-1.)).border_t_1().border_color(theme::border()).py(px(12.)).hover(|el| el.bg(theme::hover()))
 }
 
-fn table_line(widths: impl Iterator<Item = Option<f32>>, cells: impl IntoIterator<Item = AnyElement>) -> Div {
+pub(super) fn table_line(widths: impl Iterator<Item = Option<f32>>, cells: impl IntoIterator<Item = AnyElement>) -> Div {
     div().flex().items_center().gap(px(14.)).px(px(18.))
         .children(widths.zip(cells).map(|(width, cell)| match width {
             None => div().flex_1().min_w_0().child(cell),
@@ -1924,14 +1925,18 @@ pub(super) struct Disclosure {
     label: String,
     /// O "por quê?" (20px, texto miúdo); sem isso, o tamanho do disparador de seção.
     small: bool,
+    flush: bool,
     name: Option<String>,
     on_change: Option<Rc<dyn Fn(bool, &mut App)>>,
 }
 
 impl Disclosure {
     pub(super) fn new(id: impl Into<SharedString>, open: bool, label: String, small: bool) -> Self {
-        Self { id: id.into(), open, label, small, name: None, on_change: None }
+        Self { id: id.into(), open, label, small, flush: false, name: None, on_change: None }
     }
+
+    /// A seta na borda da coluna e na cor do texto: a continuação da lista de cima.
+    pub(super) fn flush(mut self) -> Self { self.flush = true; self }
 
     /// Nome acessível quando o rótulo sozinho é ambíguo ("Por que: Automações").
     pub(super) fn name(mut self, name: String) -> Self { self.name = Some(name); self }
@@ -1942,16 +1947,17 @@ impl Disclosure {
 
 impl RenderOnce for Disclosure {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, open, label, small, name, on_change } = self;
+        let Self { id, open, label, small, flush, name, on_change } = self;
         let focus = window.use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         AccordionTrigger::new(id).open(open).track_focus(&focus)
             .when_some(name, |el, name| el.aria_label(name))
             .flex().items_center().rounded(px(6.)).border_1().border_color(transparent_black()).text_color(theme::text()).cursor_pointer()
             .map(|el| if small { el.gap(px(4.)).h(px(20.)).px(px(4.)).text_size(px(12.)) }
                 else { el.gap(px(6.)).h(px(28.)).px(px(8.)).text_sm().font_weight(FontWeight::MEDIUM) })
+            .when(flush, |el| el.gap(px(8.)).ml(px(-9.)))
             .hover(|el| el.bg(theme::hover())).focus_visible(|el| el.border_color(theme::accent_focus()))
             .child(chrome::small_icon(if open { IconName::ChevronUp } else { IconName::ChevronDown }, if small { 12. } else { 14. },
-                if small { theme::text() } else { theme::muted() }))
+                if small || flush { theme::text() } else { theme::muted() }))
             .child(label)
             .when_some(on_change, |el, handler| el.on_change(move |open, _, _, cx| handler(open, cx)))
     }

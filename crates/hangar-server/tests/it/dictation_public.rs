@@ -291,6 +291,7 @@ async fn dictation_public_invite_and_external_pair_authorization() {
     for path in [
         "/api/dictation/models?session=s0",
         "/api/transcription/providers/status",
+        "/api/transcription/models",
     ] {
         assert_eq!(
             client

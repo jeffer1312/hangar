@@ -244,7 +244,9 @@ impl Failure {
 
 /// O `code` do envelope `{"detail": {code, params, msg}}`; `detail` em texto ou em lista não tem código.
 fn envelope_code(body: Option<&Value>) -> Option<String> {
-    body?.get("detail")?.get("code")?.as_str().map(str::to_owned)
+    let body = body?;
+    // As rotas das chaves mandam `{"code", "detail": "texto"}`; as outras, `{"detail": {"code"}}`.
+    body.get("detail").and_then(|detail| detail.get("code")).or_else(|| body.get("code"))?.as_str().map(str::to_owned)
 }
 
 /// Recusa ou aviso de grupo `{code, params}`: a frase do web pelo código.
@@ -1656,6 +1658,7 @@ async fn checked_response(response: Response, post: bool, method: &str, identity
 /// - `GET /api/fs/branches` 404: pasta escolhida não é um repositório Git;
 /// - `GET /api/cotas/sugestao` 404: nenhuma conta Claude elegível para sugerir agora;
 /// - `GET /api/orgs/invites` 409 `connect_not_linked`/`connect_unlinked`: máquina sem Connect ligado;
+/// - `GET /api/transcription/models` 404 ou 405: servidor anterior à lista, que fica com o campo de texto;
 /// - `PUT /api/sessions/prewarm` 422 `erro_prewarm_nao_suportado`: máquina/pedido fora do escopo (ex.: Memória ligada).
 fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -> bool {
     let path = path.rfind("/api/").map_or(path, |at| &path[at..]);
@@ -1663,6 +1666,7 @@ fn is_expected_http(method: &str, path: &str, status: u16, code: Option<&str>) -
         (method, path, status, code),
         ("GET", "/api/fs/branches", 404, _)
             | ("GET", "/api/cotas/sugestao", 404, _)
+            | ("GET", "/api/transcription/models", 404 | 405, _)
             | ("GET", "/api/orgs/invites", 409, Some("connect_not_linked" | "connect_unlinked"))
             | ("PUT", "/api/sessions/prewarm", 422, Some("erro_prewarm_nao_suportado"))
     )
@@ -2120,6 +2124,7 @@ mod tests {
     fn the_envelope_code_goes_into_the_failure() {
         let guard = json!({"ok": false, "detail": {"code": "erro_mod_guarda_indisponivel", "params": {"motivo": "x"}, "msg": "x"}});
         assert_eq!(envelope_code(Some(&guard)).as_deref(), Some("erro_mod_guarda_indisponivel"));
+        assert_eq!(envelope_code(Some(&json!({"code": "api_key_rejected", "detail": "texto"}))).as_deref(), Some("api_key_rejected"));
         assert_eq!(envelope_code(Some(&json!({"detail": "texto"}))), None);
         assert_eq!(envelope_code(Some(&json!({"detail": [{"msg": "campo"}]}))), None);
         assert_eq!(envelope_code(None), None);
@@ -2562,6 +2567,7 @@ mod tests {
         assert!(super::is_expected_http("GET", "/api/hangar/api/fs/branches", 404, None));
         assert!(super::is_expected_http("GET", "/api/fs/branches", 404, None));
         assert!(super::is_expected_http("GET", "/api/cotas/sugestao", 404, None));
+        assert!(super::is_expected_http("GET", "/api/transcription/models", 405, None));
         assert!(super::is_expected_http("GET", "/hangar/api/orgs/invites", 409, Some("connect_not_linked")));
         assert!(super::is_expected_http("GET", "/api/orgs/invites", 409, Some("connect_not_linked")));
         assert!(super::is_expected_http("GET", "/api/orgs/invites", 409, Some("connect_unlinked")));

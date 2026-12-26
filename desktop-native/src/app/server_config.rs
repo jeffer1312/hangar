@@ -4,10 +4,14 @@
 //! fora do rascunho: são gravadas no servidor e silenciam o push que chega no celular. A Voz usa o mesmo rascunho.
 use super::*;
 use super::device::Remote;
-use super::settings::{section_head, segments_with_hints, settings_alert_banner, settings_box, settings_footer, Disclosure, Page, PageHeader, SettingsPage};
+use super::settings::{row_text, section_head, segments_with_hints, settings_alert_banner, settings_box, settings_footer, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::{select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListDelegate, SearchableListItem},
     slider::{SliderEvent, SliderState}, switch::Switch, tooltip::Tooltip, combobox::{Combobox, ComboboxEvent, ComboboxState}, IndexPath};
 use serde_json::Map;
+
+mod transcription_models;
+use transcription_models::{ModelsReply, TranscriptionModels};
+pub(crate) use transcription_models::{ModelFace, ModelTime, measure_button, model_button, model_row, models_bar, models_head, models_table};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Toggle, Number(&'static str), Text,
@@ -138,7 +142,7 @@ const FIELDS: [Field; 37] = [
     Field { key: "jev_aux_esforco", label: "server_jev_aux_effort", help: "server_jev_aux_effort_help", icon: IconName::SlidersHorizontal,
         kind: Kind::Choice(&["", "low", "medium", "high"], "server_jev_aux_effort_default"), page: Page::Jev },
     // Voz, na ordem do `VozSettings.svelte`; a página as distribui pelas seções dela.
-    Field { key: "groq_api_key", label: "voice_groq", help: "voice_groq_help", icon: IconName::Key, kind: Kind::Secret, page: Page::Voice },
+    Field { key: "groq_api_key", label: "transcription_models_service", help: "voice_groq_help", icon: IconName::Key, kind: Kind::Secret, page: Page::Voice },
     Field { key: "transcription_base_url", label: "voice_transcription_endpoint", help: "voice_transcription_endpoint_help", icon: IconName::Globe,
         kind: Kind::Text, page: Page::Voice },
     Field { key: "transcription_model", label: "voice_transcription_model", help: "voice_transcription_model_help", icon: IconName::Bot,
@@ -265,6 +269,10 @@ mod draft {
         pub(super) fn contains_key(&self, key: &str) -> bool { self.0.contains_key(key) }
         pub(super) fn is_empty(&self) -> bool { self.0.is_empty() }
         pub(super) fn snapshot(&self) -> Map<String, Value> { self.0.clone() }
+        /// Uma parte da chave que o servidor já gravou por outro caminho: muda no rascunho e no valor sobre o qual ele foi mexido.
+        pub(super) fn adjust(&mut self, key: &str, change: impl Fn(&mut Value)) {
+            for map in [&mut self.0, &mut self.1] { if let Some(value) = map.get_mut(key) { change(value); } }
+        }
         /// Sai só a chave cujo valor ainda é o enviado.
         pub(super) fn settle(&mut self, sent: &Map<String, Value>) {
             for (key, value) in sent {
@@ -332,6 +340,8 @@ pub(in crate::app) struct ServerConfig {
     /// Espera de cota de cada serviço, relida ao abrir a Voz.
     provider_status: Remote<Vec<ProviderStatus>>,
     dictation_catalog: Remote<Value>,
+    /// Modelos do serviço de transcrição em uso, fora do rascunho: a troca na lista grava no clique.
+    models: TranscriptionModels,
     provider_tests: std::collections::HashMap<String, Remote<String>>,
     /// Serviços da última confirmação do servidor. Sobrevive à limpeza de `fields` ao reler: é com ela que um teste é comparado.
     confirmed_providers: Vec<Value>,
@@ -424,6 +434,7 @@ pub(super) enum ServerConfigReply {
     Usage(u64, Result<Value, Failure>),
     ProviderStatus(u64, Result<Value, Failure>),
     ProviderTest(String, u64, Option<Result<Value, Failure>>),
+    TranscriptionModels(ModelsReply),
     DictationModels(u64, String, Result<Value, Failure>),
     AuxCliproxy(u64, Result<Value, Failure>),
     AuxModels(u64, Result<Value, Failure>),
@@ -445,6 +456,7 @@ impl ServerConfig {
         (self.voices, self.usage, self.voice_picker) = (Remote::default(), Remote::default(), None);
         self.provider_status = Remote::default();
         self.dictation_catalog.reset();
+        self.models.reset();
         self.provider_tests.clear();
         (self.aux_cliproxy, self.aux_models, self.computer_on) = (Remote::default(), Remote::default(), Remote::default());
     }
@@ -1040,7 +1052,8 @@ impl Hangar {
 
     fn save_server_config(&mut self, cx: &mut Context<Self>) {
         let s = &mut self.server_config;
-        if s.saving || !s.dirty() || s.provider_missing_key() { return; }
+        // Com a troca de modelo em voo, o rascunho ainda leva o anterior.
+        if s.saving || s.models.selecting() || !s.dirty() || s.provider_missing_key() { return; }
         let Some(api) = self.api.clone() else { return };
         let mut sent = s.draft.snapshot();
         if s.cliproxy_key() { sent.insert("jev_aux_cliproxy".into(), Value::Bool(true)); }
@@ -1126,6 +1139,7 @@ impl Hangar {
                     self.fill_config_inputs(window, cx);
                     self.load_dictation_style(cx);
                     self.load_dictation_models(false,cx);
+                    self.sync_transcription_models(cx);
                 }
             }
             ServerConfigReply::Saved(seq, sent, result) => {
@@ -1156,6 +1170,8 @@ impl Hangar {
                         }
                         self.fill_config_inputs(window, cx);
                         self.load_dictation_style(cx);
+                        self.server_config.models.refusal = None;
+                        self.sync_transcription_models(cx);
                         cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(Duration::from_millis(2500)).await;
                             let _ = this.update(cx, |this, cx| if this.server_config.saved == Some(seq) { this.server_config.saved = None; cx.notify(); });
@@ -1273,6 +1289,7 @@ impl Hangar {
                 }
                 self.load_provider_status(cx);
             }
+            ServerConfigReply::TranscriptionModels(reply) => self.receive_transcription_models(reply, window, cx),
         }
         cx.notify();
     }
@@ -1329,6 +1346,10 @@ impl Hangar {
             });
             self.server_config._subscriptions.push(sub);
             self.server_config.root = Some(root);
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("transcription_models_search", &[])).clean_on_escape());
+            let sub = cx.subscribe_in(&search, window, |_: &mut Hangar, _, event: &InputEvent, _, cx| if matches!(event, InputEvent::Change) { cx.notify() });
+            self.server_config._subscriptions.push(sub);
+            self.server_config.models.search = Some(search);
             for field in FIELDS.iter() {
                 let (key, Kind::Choice(values, empty)) = (field.key, field.kind) else { continue };
                 let items = values.iter().map(|&value| Choice { value, empty }).collect::<Vec<_>>();
@@ -1512,7 +1533,7 @@ impl Hangar {
             div().flex().flex_col().gap(px(16.)).child(settings_box().children(rows))
                 .when(page == Page::Advanced, |el| el.child(self.render_roots(cx)).children(self.render_read()).children(self.render_env()))
         };
-        let replaced = FIELDS.iter().filter(|f| f.page == page && s.replaced.contains(&f.label)).map(|f| tr(f.label)).collect::<Vec<_>>();
+        let replaced = FIELDS.iter().filter(|f| f.page == page && s.replaced.contains(&f.label)).map(|f| row_text(f.label)).collect::<Vec<_>>();
         let replaced = (!replaced.is_empty()).then(|| settings_alert_banner(theme::Alert::Warning,
             tr("server_draft_replaced").replace("{fields}", &replaced.join(", "))).id("server-config-replaced").role(Role::Status));
         let body = div().flex().flex_col().gap(px(16.)).child(body)
@@ -1753,16 +1774,18 @@ impl Hangar {
         // não cabem num campo estreito ao lado.
         let control = match field.kind {
             Kind::Toggle => Some(Switch::new(SharedString::from(format!("server-{key}"))).checked(s.current(key) == Value::Bool(true))
-                .accessibility_label(tr(field.label)).disabled(off)
+                .accessibility_label(row_text(field.label)).disabled(off)
                 .on_click(cx.listener(move |this, on: &bool, _, cx| this.set_config_toggle(key, *on, cx))).into_any_element()),
             Kind::Number(suffix) => Some(div().flex().items_center().gap(px(8.))
-                .children(input.clone().map(|i| div().w(px(96.)).child(Input::new(&i).small().disabled(off).aria_label(tr(field.label)))))
+                .children(input.clone().map(|i| div().w(px(96.)).child(Input::new(&i).small().disabled(off).aria_label(row_text(field.label)))))
                 .child(div().text_size(px(13.)).text_color(theme::muted()).child(tr(suffix)))
                 .into_any_element()),
             Kind::Choice(..) => s.choices.iter().find(|(k, _)| *k == key).map(|(_, picker)| div().w(px(200.))
-                .child(Select::new(picker).small().disabled(off).accessibility_label(tr(field.label))).into_any_element()),
+                .child(Select::new(picker).small().disabled(off).accessibility_label(row_text(field.label))).into_any_element()),
             Kind::Text | Kind::Secret | Kind::Slider => None,
         };
+        // A chave da transcrição cabe numa linha: o seletor diz tudo, e o campo da chave só existe sem nenhuma ligada.
+        let compact = key == "groq_api_key";
         let key_picker = api_keys::Feature::from_config_key(key).map(|feature| {
             let picker_id: &'static str = match feature {
                 api_keys::Feature::JevMain => "api-key-picker-jev-main",
@@ -1775,7 +1798,8 @@ impl Hangar {
                 api_keys::Feature::MemoryDream => "api-key-picker-memory-dream",
             };
             div()
-                .mt(px(8.))
+                .when(!compact, |el| el.mt(px(8.)))
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -1790,10 +1814,10 @@ impl Hangar {
         let key_feature = api_keys::Feature::from_config_key(key);
         let bound_central = key_feature.is_some_and(|f| self.blocks_manual_secret(f));
         let removing = s.removing(key);
-        let below = custom.or_else(|| matches!(field.kind, Kind::Text | Kind::Secret).then_some(input).flatten().map(|i| {
+        let below = custom.or_else(|| (matches!(field.kind, Kind::Text | Kind::Secret) && !(compact && bound_central)).then_some(input).flatten().map(|i| {
             let mask = (field.kind == Kind::Secret && !removing).then(|| s.secret_mask(key)).flatten();
             div().mt(px(8.)).flex().items_center().gap(px(10.))
-                .child(div().flex_1().min_w_0().child(Input::new(&i).small().disabled(off || bound_central).aria_label(tr(field.label))))
+                .child(div().flex_1().min_w_0().child(Input::new(&i).small().disabled(off || bound_central).aria_label(row_text(field.label))))
                 .children(mask.map(|mask| div().id(SharedString::from(format!("server-{key}-mask"))).flex_shrink_0().flex().items_center().gap(px(6.))
                     .text_size(px(12.5)).text_color(theme::muted())
                     .child(div().font_family(theme::MONO).child(mask)).child(tr("server_secret_set"))
@@ -1807,7 +1831,7 @@ impl Hangar {
                 .child(div().text_color(theme::muted()).child(tr(verdict)))
                 .child(Disclosure::new(format!("server-{key}-why"), open, tr("accounts_engine_why"), true)
                     // Na Voz dois "por quê?" ficam à vista juntos: o nome diz de qual linha é, como nas Contas.
-                    .name(tr("accounts_engine_why_of").replace("{name}", &tr(field.label)))
+                    .name(tr("accounts_engine_why_of").replace("{name}", &row_text(field.label)))
                     .on_change(move |open, cx| { let _ = this.update(cx, |this, cx| {
                         let why = &mut this.server_config.why;
                         why.retain(|k| *k != key);
@@ -1824,21 +1848,33 @@ impl Hangar {
                 .into_any_element())
         } else if s.edited_in_app(key) && !bound_central {
             Some(div().flex().child(Button::new(SharedString::from(format!("server-{key}-remove"))).ghost().xsmall().label(tr("server_remove"))
-                .text_color(theme::danger()).accessibility_label(tr("server_root_remove").replace("{p}", &tr(field.label)))
+                .text_color(theme::danger()).accessibility_label(tr("server_root_remove").replace("{p}", &row_text(field.label)))
                 .on_click(cx.listener(move |this, _, window, cx| this.remove_config(key, window, cx))))
                 .into_any_element())
         } else { None }).flatten();
+        let failure = error.map(|error| div().id(SharedString::from(format!("server-{key}-error"))).role(Role::Alert)
+            .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error.to_owned()));
+        if compact {
+            // Com chave ligada, "editado" falaria do valor que o próprio vínculo gravou.
+            let badges = if bound_central { chip(tr("server_scope"), theme::muted(), theme::inset()).into_any_element() }
+                else { self.config_badges(key).into_any_element() };
+            let line = div().flex().items_center().gap(px(8.))
+                .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child(row_text(field.label))).child(badges)
+                .child(div().flex_1()).children(key_picker);
+            let row = div().min_h(px(58.)).px_4().py(px(14.)).flex().flex_col().justify_center()
+                .child(line).children(below).children(removal).children(failure);
+            return self.mark(row, field.label);
+        }
         // Com o campo embaixo a linha fica alta: o ícone sobe para junto do título em vez de flutuar no meio dela.
         let tall = below.is_some() || removal.is_some();
         let head = div().flex_1().min_w_0().flex().gap(px(14.)).map(|el| if tall { el.items_start() } else { el.items_center() })
             .when(!plain, |el| el.child(icon_box(field.icon)))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().flex().flex_wrap().items_center().gap(px(8.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(tr(field.label))).child(self.config_badges(key)))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(row_text(field.label))).child(self.config_badges(key)))
                 .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr(field.help)))
                 .children(self.idle_note(key)).children(verdict).children(key_picker).children(below).children(removal)
-                .children(error.map(|error| div().id(SharedString::from(format!("server-{key}-error"))).role(Role::Alert)
-                    .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error.to_owned()))));
+                .children(failure));
         let row = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_center().gap(px(14.)).px_4().py(px(14.))
             .hover(|el| el.bg(theme::hover()))
             .child(head).children(control.map(|c| div().flex_shrink_0().child(c)));
@@ -1927,16 +1963,18 @@ impl Hangar {
         // O ícone de cada trecho fica no cabeçalho dele: as linhas das caixas vão sem o seu.
         let rows = |keys: &[&str], cx: &mut Context<Self>| settings_box().children(keys.iter().map(|k| self.config_row_plain(field(k), cx)).collect::<Vec<_>>());
         let transcribe = s.transcribe_status();
+        let own_service = SECTIONS[0].iter().copied().filter(|key| *key != "transcription_model" || !s.model_in_list(None)).collect::<Vec<_>>();
         div()
             .child(self.voice_head(IconName::Mic, "voice_transcribe", "voice_transcribe_help", transcribe).pt(px(0.)))
             .when(transcribe.is_none(), |el| el.child(div().mb(px(10.)).text_sm().text_color(theme::muted()).whitespace_normal()
                 .child(tr("voice_transcribe_no_key"))))
             .child(rows(&["groq_api_key"], cx))
+            .children(self.render_transcription_models(cx))
             .child(div().mt(px(8.)).flex().flex_wrap().items_center().gap(px(12.))
                 .child(Button::new("voice-create-key").link().small().icon(IconName::ExternalLink).label(tr("voice_create_key"))
                     .on_click(|_, _, cx| cx.open_url("https://console.groq.com/keys")))
                 .child(self.section_toggle(0, "voice_transcribe_other", cx)))
-            .when(s.open[0], |el| el.child(div().mt(px(8.)).child(rows(SECTIONS[0], cx))))
+            .when(s.open[0], |el| el.child(div().mt(px(8.)).child(rows(&own_service, cx))))
             .children(self.render_providers(cx))
             .child(section_head(IconName::TextQuote, tr("voice_after"), None, None, px(0.)).pt(px(28.)).pb(px(10.)))
             .child(settings_box().child(self.hands_free_row(cx)).child(self.config_row_plain(field("ditado_vocabulario"), cx))
@@ -2039,7 +2077,7 @@ impl Hangar {
                     .child(div().font_family(theme::MONO).child(mask)).child(tr("server_secret_set"))))
                 .when(no_key, |el| el.child(settings_alert_banner(theme::Alert::Warning, tr("voice_provider_missing_key"))
                     .id(SharedString::from(format!("provider-{id}-no-key"))).role(Role::Status)))
-                .child(labeled("voice_provider_model", model))
+                .when(!s.model_in_list(Some(item)), |el| el.child(labeled("voice_provider_model", model)))
             });
             let kinds = div().flex().flex_wrap().gap(px(6.)).children([("openai", "voice_provider_kind_openai"), ("elevenlabs", "voice_provider_kind_elevenlabs"), ("whisper_cpp", "voice_provider_kind_whisper")]
                 .map(|(value, label)| {
@@ -2392,7 +2430,7 @@ impl Hangar {
                 .when(s.saved.is_some(), |el| el.child(div().id("machines-saved").role(Role::Status).text_size(px(12.5))
                     .text_color(theme::success()).child(tr("server_saved"))))
                 .when(dirty || s.saving, |el| el.child(Button::new("machines-config-save").primary().small()
-                    .label(tr(if s.saving { "server_saving" } else { "server_save" })).loading(s.saving).disabled(s.saving || blocked)
+                    .label(tr(if s.saving { "server_saving" } else { "server_save" })).loading(s.saving).disabled(s.saving || s.models.selecting() || blocked)
                     .on_click(cx.listener(|this, _, _, cx| this.save_server_config(cx)))))))
     }
 
@@ -2411,7 +2449,7 @@ impl Hangar {
                 .text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal().child(tr("server_save_blocked_provider_key"))))
             .when(s.saved.is_some(), |el| el.child(div().text_size(px(12.5)).text_color(theme::success()).child(tr("server_saved"))))
             .when(dirty || s.saving, |el| el.child(Button::new("server-config-save").primary().small()
-                .label(tr(if s.saving { "server_saving" } else { "server_save" })).loading(s.saving).disabled(s.saving || blocked)
+                .label(tr(if s.saving { "server_saving" } else { "server_save" })).loading(s.saving).disabled(s.saving || s.models.selecting() || blocked)
                 .on_click(cx.listener(|this, _, _, cx| this.save_server_config(cx)))));
         Some(column)
     }

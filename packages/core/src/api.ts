@@ -189,7 +189,8 @@ async function lerErro(res: Response): Promise<{ msg: string; code?: string; env
   const text = await res.text().catch(() => '');
   try {
     const j = JSON.parse(text);
-    if (j && typeof j.detail === 'string') return { msg: j.detail, detail: j.detail };
+    // As rotas de chaves de API mandam o código ao lado do `detail` em texto.
+    if (j && typeof j.detail === 'string') return { msg: j.detail, detail: j.detail, ...(typeof j.code === 'string' ? { code: j.code } : {}) };
     const envelope = j?.detail ?? j;
     if (envelope && typeof envelope.code === 'string') {
       return { msg: formataErro(envelope)!, code: envelope.code, envelope };
@@ -3117,7 +3118,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 25;
+export const NEWS_APP_LEVEL = 26;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */

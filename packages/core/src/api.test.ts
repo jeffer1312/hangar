@@ -14,6 +14,7 @@ import { configureApi } from './apiEnv';
 import { getConfig, getConfigForServer, patchConfig, patchConfigForServer, createSession, getHistory, getHistoryDesde, getHistoryPage, getWorkDetail, isAbortError, transcribeFileForServer, transcribeUploaded, transcribeUploadedForServer, uploadFile, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
 import { createLoopForServer, createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
+import { createApiKey } from './apiKeys';
 import { mensagemDeErro, formataErro } from './errosApi';
 import { passarBastao, getSyncSetupForServer, setupSyncForServer, disableSyncForServer, getNewChatCommandsForServer } from './api';
 import { fetchSessionsForServer, getSessions, openSessionsStream, probeServerResponse } from './api';
@@ -107,6 +108,11 @@ it('teste de transcrição informa o prazo real do servidor selecionado', async 
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new DOMException('prazo excedido', 'TimeoutError'));
   await expect(testTranscriptionProvider('p', new Blob(['audio']), 'fala.wav', server))
     .rejects.toThrow('Servidor A não respondeu em 300s');
+});
+
+it('chave recusada pelo provedor chega com o código do servidor', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ code: 'api_key_rejected', detail: 'recusada' }, { status: 400 }));
+  await expect(createApiKey(server, { provider: 'openrouter', secret: 'sk-teste' })).rejects.toMatchObject({ status: 400, code: 'api_key_rejected' });
 });
 
 it('exportação leva IDs selecionados ao servidor escolhido e distingue seleção vazia', async () => {
