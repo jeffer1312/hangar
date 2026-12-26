@@ -372,7 +372,7 @@ async fn reorganize(api: &Api, raw: &str, style: &str, session: Option<&str>, op
 
 /// O 503 daqui é da organização: o `dictation_failure` mandaria configurar a transcrição, que funcionou.
 fn organization_failure(error: &Failure) -> String {
-    if error.status == Some(503) { error.detail.clone() } else { Hangar::dictation_failure(error) }
+    if error.status == Some(503) { tr(&error.detail) } else { Hangar::dictation_failure(error) }
 }
 
 /// O cru dos pedaços organizado uma vez, como o `/transcribe` faria com o arquivo inteiro: sem organização (`none`), o
@@ -1366,15 +1366,15 @@ impl Hangar {
         self.dictation.started = None;
         self.dictation.level = 0.;
         self.dictation.bars.clear();
-        self.dictation.cleaning = false;
+        let failure_text = if std::mem::take(&mut self.dictation.cleaning) { organization_failure } else { Self::dictation_failure };
         (self.dictation.error, self.dictation.result_error) = (None, None);
         // O áudio está nos anexos da sessão (upload deste pedido ou `path` da resposta): ouvir e transcrever de novo
         // sem reenviar.
         let saved = path.or_else(|| result.as_ref().ok().and_then(|value| value.get("path")).and_then(Value::as_str).map(str::to_owned));
         if saved.is_some() { self.dictation.server_path = saved; }
         match place {
-            Place::Open => self.receive_dictation_here(result, auto_send && !requested_send, timed_out, window, cx),
-            Place::Away(key) => self.receive_dictation_away(key, result, window, cx),
+            Place::Open => self.receive_dictation_here(result, failure_text, auto_send && !requested_send, timed_out, window, cx),
+            Place::Away(key) => self.receive_dictation_away(key, result, failure_text, window, cx),
             Place::Gone => {
                 let name = self.dictation.target.as_ref().map(|target| target.key.name.clone()).unwrap_or_default();
                 self.cancel_dictation();
@@ -1445,7 +1445,7 @@ impl Hangar {
     }
 
     /// A sessão do ditado está aberta: o texto entra no cursor (ou no lugar da versão anterior), como sempre foi.
-    fn receive_dictation_here(&mut self, result: Result<Value, Failure>, auto_send: bool, timed_out: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn receive_dictation_here(&mut self, result: Result<Value, Failure>, failure_text: fn(&Failure) -> String, auto_send: bool, timed_out: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(field) = self.dictation.field.take() {
             match result {
                 Ok(value) => {
@@ -1502,13 +1502,13 @@ impl Hangar {
                     if auto_send && draft_still_empty && !warning { self.start_dictation_countdown(window, cx); }
                 }
             }
-            Err(error) => self.dictation.result_error = Some(Self::dictation_failure(&error)),
+            Err(error) => self.dictation.result_error = Some(failure_text(&error)),
         }
     }
 
     /// A sessão do ditado está fora da tela: o texto vai para o fim do rascunho dela, sem envio automático, e a falha
     /// fica guardada para aparecer na volta.
-    fn receive_dictation_away(&mut self, key: SessionKey, result: Result<Value, Failure>, window: &mut Window, cx: &mut Context<Self>) {
+    fn receive_dictation_away(&mut self, key: SessionKey, result: Result<Value, Failure>, failure_text: fn(&Failure) -> String, window: &mut Window, cx: &mut Context<Self>) {
         match result {
             Ok(value) => {
                 let text = value.get("text").and_then(Value::as_str).unwrap_or("").trim();
@@ -1530,7 +1530,7 @@ impl Hangar {
                 self.dictation.result = Some(value);
             }
             Err(error) => {
-                let message = Self::dictation_failure(&error);
+                let message = failure_text(&error);
                 // A frase já traz o ponto final dela: "{error}." sairia com dois.
                 window.push_notification(Notification::error(tr("dictation_failed_away")
                     .replace("{session}", &key.name).replace("{error}", message.trim_end_matches('.'))), cx);
@@ -1762,6 +1762,7 @@ mod tests {
         for (response, status, cause) in [
             ("", None, super::tr("connection_failed")),
             ("HTTP/1.1 503 X\r\nContent-Type: application/json\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"detail\":\"ocupado\"}", Some(503), "ocupado".into()),
+            ("HTTP/1.1 503 X\r\nContent-Type: application/json\r\nContent-Length: 28\r\nConnection: close\r\n\r\n{\"detail\":\"server_starting\"}", Some(503), super::tr("server_starting")),
             ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"text\":\" \"}", None, super::tr("invalid_response")),
         ] {
             let api = organizer(response).await;

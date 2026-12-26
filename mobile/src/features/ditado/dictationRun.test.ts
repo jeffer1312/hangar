@@ -199,6 +199,8 @@ describe('runDictation com pedaços', () => {
       () => `${m.native_dictation_organization_failed()} · Network request failed`],
     ['o servidor respondeu erro', () => Promise.reject(Object.assign(new Error('fora do ar'), { status: 502 })), '502',
       () => `${m.native_dictation_organization_failed()} · fora do ar`],
+    ['o servidor ainda sobe', () => Promise.reject(Object.assign(new Error('503: server_starting'), { status: 503, code: 'server_starting' })), '503',
+      () => `${m.native_dictation_organization_failed()} · ${m.native_server_starting()}`],
     ['o prazo estourou', () => Promise.reject(new DOMException('timed out', 'TimeoutError')), 'timeout',
       () => m.native_dictation_organization_timeout()],
     ['o prazo estourou no React Native', () => Promise.reject(new DOMException('Aborted', 'AbortError')), 'timeout',
@@ -241,7 +243,8 @@ describe('runDictation com pedaços', () => {
   it('organização desligada no servidor: o cru juntado é o texto, sem chamar o relimpar', async () => {
     useDictationOrganizationStore.setState({ byServer: { s1: 'off' } });
     core.upload.mockResolvedValueOnce({ path: '/up/sess/ditado.wav' });
-    const v = voice({ estilo: 'prosa' });
+    // Estilo ainda não lido do servidor: sem organização, ele não faz falta.
+    const v = voice();
     writeDictation('s1', 'sess', v);
     const out = await runDictation(server, 's1', 'sess', v, { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ela trava. Não sei', aviso: '' })) },
       { isActive: () => false });

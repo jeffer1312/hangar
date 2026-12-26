@@ -757,8 +757,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Contrato e prova em [plataforma.md](#organização-opcional-do-ditado-no-rust).
 - **No ditado em pedaços, organização que falha entrega o cru que o aparelho já tem.** Rede, HTTP, prazo ou resposta
   sem texto no `/api/ditado/relimpar`: o app não volta ao arquivo inteiro; mostra a causa, marca a versão Cru e deixa os
-  estilos para tentar de novo. Voltam ao arquivo inteiro só o pedaço que falhou, o cru vazio e o estilo desconhecido,
-  este conferido antes de esperar os pedaços. Vale no celular e no desktop. [Medição](#organização-que-falha-no-ditado-em-pedaços-26122026).
+  estilos para tentar de novo. Voltam ao arquivo inteiro só o pedaço que falhou, o cru vazio e, com a organização
+  ligada, o estilo desconhecido, este conferido antes de esperar os pedaços. Vale no celular e no desktop. [Medição](#organização-que-falha-no-ditado-em-pedaços-26122026).
 - **Transcrição é do Rust; Enviar encerra o ditado.** Configuração local aponta para executável e
   modelo instalados pelo usuário na máquina do servidor selecionado. O Hangar inicia e encerra
   o whisper.cpp em loopback, sem instalar componentes. Texto, imagem, arquivo e ditado passam

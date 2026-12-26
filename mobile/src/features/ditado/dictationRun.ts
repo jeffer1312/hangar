@@ -40,25 +40,31 @@ const issueOf = (e: unknown) => {
   return /^(501|503):/.test(detail) ? `${m.composer_ditado_indisponivel()}: ${detail}` : detail;
 };
 
+// No React Native o prazo do pedido chega como AbortError, e ninguém mais aborta o da organização.
+const organizationTimedOut = (e: unknown) => isTimeoutError(e) || isAbortError(e);
+const organizationCause = (e: unknown) => isNoResponse(e) ? m.native_network_error()
+  : (e as { code?: unknown } | null)?.code === 'server_starting' ? m.native_server_starting() : e instanceof Error ? e.message : '';
+
+/** Aviso da tela para a organização que falhou; a transcrição continua com quem chama. */
+export const organizationIssue = (e: unknown): string => organizationTimedOut(e) ? m.native_dictation_organization_timeout()
+  : [m.native_dictation_organization_failed(), organizationCause(e)].filter(Boolean).join(' · ');
+
 // Com o cru em mãos, a organização que falha entrega o cru: voltar ao arquivo inteiro repetiria a transcrição na
 // mesma rede que falhou. Devolve o aviso da tela.
 function organizationFailed(e: unknown): string {
-  // No React Native o prazo do pedido chega como AbortError, e ninguém mais aborta este.
-  const timedOut = isTimeoutError(e) || isAbortError(e);
   const status = (e as { status?: number } | null)?.status;
-  const cause = isNoResponse(e) ? m.native_network_error() : e instanceof Error ? e.message : '';
   // A resposta HTTP pode citar o texto enviado: dela só o status vai ao diário.
   registrarDiag({ evento: 'dictation.organization_failed', nivel: 'aviso',
-    codigo: timedOut ? 'timeout' : String(status ?? 'erro'), detalhe: status === undefined ? cause : undefined });
-  if (timedOut) return m.native_dictation_organization_timeout();
-  return [m.native_dictation_organization_failed(), cause].filter(Boolean).join(' · ');
+    codigo: organizationTimedOut(e) ? 'timeout' : String(status ?? 'erro'), detalhe: status === undefined ? organizationCause(e) : undefined });
+  return organizationIssue(e);
 }
 
 // O cru dos pedaços organizado uma vez, como o `/transcribe` faria com o arquivo inteiro. O relimpar exige
 // estilo: sem o da pílula, o salvo no servidor; antes de lê-lo, o arquivo inteiro deixa o servidor usar o dele.
 async function organizePieces(server: Server, name: string, voice: DictationDraft, pieces: PiecesHandle) {
   const style = dictationStyleStore(server).getState();
-  const estilo = voice.estilo ?? (style.pronto ? style.valor : undefined);
+  const off = useDictationOrganizationStore.getState().byServer[server.id] === 'off';
+  const estilo = off ? 'cru' : voice.estilo ?? (style.pronto ? style.valor : undefined);
   // Antes dos pedaços: esperá-los só para voltar ao arquivo inteiro atrasa o texto.
   if (!estilo) throw new Error('style_unknown');
   const transcribed = await pieces.result;
@@ -67,7 +73,7 @@ async function organizePieces(server: Server, name: string, voice: DictationDraf
   const raw = transcribed.raw.trim();
   if (!raw) throw new Error('pieces_empty');
   let organized: Awaited<ReturnType<typeof relimparDitado>> = { text: raw, aviso: null, estilo_aplicado: 'cru' };
-  if (useDictationOrganizationStore.getState().byServer[server.id] !== 'off') {
+  if (!off) {
     try {
       const reply = await relimparDitado(raw, estilo, server, { session: name });
       if (!reply.text.trim()) throw new Error(m.native_invalid_response());
