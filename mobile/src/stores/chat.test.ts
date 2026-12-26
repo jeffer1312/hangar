@@ -2615,6 +2615,114 @@ describe('primeiro plano', () => {
     }
   });
 
+  test('a primeira volta já pergunta pelo ETag da carga de abertura', async () => {
+    const pedidos = fetchManual();
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    pedidos[0].responder([ev({ id: 'a:1' }), ev({ id: 'a:2' })], { etag: '"v1"' });
+    await tick();
+    chat.setForeground(false);
+    chat.setForeground(true);
+    expect(new Headers(pedidos[1].init?.headers).get('If-None-Match')).toBe('"v1"');
+    pedidos[1].responder(null, { status: 304 });
+    await tick();
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['a:1', 'a:2']);
+    expect(created).toHaveLength(2);
+    chat.release();
+  });
+
+  describe('reenvio curto da conexão sem cursor', () => {
+    const line = (n: number) => ev({ id: `s:${n}`, kind: 'assistant_msg', text: `linha ${n}` });
+    const shown = (chat: ReturnType<typeof chatStore>) => chat.use.getState().events.map((e) => e.id);
+    async function opened(...ids: number[]) {
+      const requests = fetchManual();
+      const chat = chatStore('srv1', 'sess');
+      chat.retain();
+      requests[0].responder(ids.map(line), { etag: '"v1"' });
+      await vi.advanceTimersByTimeAsync(0);
+      return { requests, chat, send: (n: number) => created.at(-1)!.trigger('message', JSON.stringify(line(n)), `s:${n}`) };
+    }
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    test('que alcança o histórico não relê nada', async () => {
+      const { requests, chat, send } = await opened(1, 2, 3);
+      expect(created[0].url).toContain('settled=1&backfill=32');
+      send(2); send(3); send(4);
+      created[0].trigger('caught_up', '{}');
+      expect(requests).toHaveLength(1);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4']);
+      // Com cursor a conexão volta ao pedido de sempre.
+      created[0].fail();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(created[1].url).toContain('last_event_id=s%3A4');
+      expect(created[1].url).not.toContain('settled');
+      chat.release();
+    });
+
+    test('que não alcança relê pelo ETag e põe o que faltou no lugar', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send(5);
+      created[0].trigger('caught_up', '{}');
+      expect(new Headers(requests[1].init?.headers).get('If-None-Match')).toBe('"v1"');
+      send(6);
+      requests[1].responder([2, 3, 4, 5].map(line), { etag: '"v2"' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4', 's:5', 's:6']);
+      chat.release();
+    });
+
+    test('sem nenhum evento da conversa confirma com 304', async () => {
+      const { requests, chat } = await opened(1, 2);
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder(null, { status: 304 });
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(shown(chat)).toEqual(['s:1', 's:2']);
+      expect(requests).toHaveLength(2);
+      chat.release();
+    });
+
+    test('que caiu antes de provar continua devendo a releitura na conexão seguinte', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send(5);
+      created[0].fail();
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(created[1].url).toContain('last_event_id=s%3A5');
+      expect(created[1].url).toContain('settled=1');
+      expect(created[1].url).not.toContain('backfill');
+      send(5);
+      created[1].trigger('caught_up', '{}');
+      requests[1].responder([2, 3, 4, 5].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4', 's:5']);
+      chat.release();
+    });
+
+    test('com a cauda nova além do que a tela tinha troca a lista em vez de deixar o buraco', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send(9);
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([7, 8, 9].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:7', 's:8', 's:9']);
+      chat.release();
+    });
+
+    test('releitura que falhou é repetida com a conexão ainda aberta', async () => {
+      const { requests, chat, send } = await opened(1, 2);
+      send(4);
+      created[0].trigger('caught_up', '{}');
+      requests[1].responder([], { status: 500 });
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(requests).toHaveLength(3);
+      requests[2].responder([1, 2, 3, 4].map(line));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(chat)).toEqual(['s:1', 's:2', 's:3', 's:4']);
+      expect(created).toHaveLength(1);
+      chat.release();
+    });
+  });
+
   test('consulta antiga não sobrescreve a geração atual', async () => {
     const pedidos = fetchManual();
     const chat = chatStore('srv1', 'sess');

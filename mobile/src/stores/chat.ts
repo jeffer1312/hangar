@@ -84,6 +84,8 @@ import { WORK_PAGE, workKey, type WorkDetails } from '../chat/tools/workDetail';
 // Cauda da primeira carga: mesma régua da PWA (400 > _BACKFILL_LINES=200 do SSE, fecha o
 // buraco do resume sem re-baixar tudo).
 export const TAIL_FIRST = 400;
+// Reenvio da conexão sem cursor: o histórico acabou de vir, então bastam linhas que o alcancem.
+const SHORT_REPLAY_LINES = 32;
 
 const SSE_RETRY_MIN_MS = 3_000;
 // Nos testes a soltura fecha na hora (eles conferem o fechamento logo depois); o teste da espera a liga.
@@ -245,6 +247,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let es: EventSourceLike | null = null;
   let lastEventId: string | null = null;
   let etag: string | null = null;
+  // Último evento que a tela tinha ao pedir o reenvio curto, enquanto não há prova de que ele o alcançou.
+  let unprovenAfter: string | null = null;
   let foreground = foregroundAtual;
   // Com base carregada a volta pede só a cauda; sem ela (primeira carga falhou, reset) recarrega tudo.
   let baseLoaded = false;
@@ -447,8 +451,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     try {
       const target = destino();
       if (!target) throw new Error(m.chat_servidor_removido());
-      const tail = await getHistory(name, TAIL_FIRST, signal, undefined, target);
-      if (g !== histGen) return;
+      const r = await getHistoryDesde(name, TAIL_FIRST, null, signal, undefined, target);
+      if (g !== histGen || r === 'igual') return;
+      const tail = r.eventos;
+      etag = r.etag;
       replaceOnHistory = false;
       for (const event of useChatStore.getState().events) if (olderIds.has(event.id)) cachedEvents.add(event);
       olderIds.clear();
@@ -491,7 +497,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     try {
       if (!target) throw new Error(m.chat_servidor_removido());
       const r = await getHistoryDesde(name, TAIL_FIRST, etag, signal, undefined, target);
-      if (g !== histGen || !alive || r === 'igual') return;
+      if (g !== histGen || !alive) return;
+      const edge = unprovenAfter;
+      unprovenAfter = null;
+      if (r === 'igual') return;
       etag = r.etag;
       const atual = useChatStore.getState().events;
       for (const event of atual) if (olderIds.has(event.id)) cachedEvents.add(event);
@@ -503,12 +512,14 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         useChatStore.setState({ olderFailed: '', olderDone: false });
         return;
       }
-      if (!atual.length || !hasSeam(r.eventos, atual)) {
+      // A cauda nem chega ao que a tela tinha antes do reenvio curto: costurar pelo reenvio deixaria o buraco no meio.
+      const gap = edge !== null && !r.eventos.some((event) => event.id === edge);
+      if (!atual.length || gap || !hasSeam(r.eventos, atual)) {
         // Lista trocada pela cauda: o cursor antigo reenviaria o buraco DEPOIS dela, fora de ordem.
         lastEventId = null;
         applied = null;
         olderIds.clear();
-        const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
+        const merged = mergeHistoryWithLiveRetiring(r.eventos, gap ? atual.slice((idIndex.get(edge) ?? -1) + 1) : atual,
           { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
         for (const id of merged.retired) retiredQueuedIds.add(id);
         aplicarEvents(merged.events);
@@ -847,13 +858,18 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       return;
     }
 
+    const lastShown = useChatStore.getState().events.findLast((e) => !e.id.startsWith('queued-') && !e.id.startsWith('local-'))?.id;
+    const shortReplay = !lastEventId && baseLoaded && lastShown !== undefined;
+    // Primeiro quadro já na tela = o reenvio alcançou o histórico. Só vale se nada entrou depois de uma falta anterior.
+    let proving = shortReplay && (unprovenAfter === null || unprovenAfter === lastShown);
+    if (shortReplay) unprovenAfter ??= lastShown;
     const opened = openingChat({
       provider: identity?.provider ?? undefined,
       surface: identity?.headless === undefined ? undefined : identity.headless ? 'headless' : 'terminal',
       route: routeLabel(target),
       history: useChatStore.getState().events.length,
       cache: openedWarm ? 'warm' : 'cold',
-    }, () => openEventStreamForServer(target, name, undefined, lastEventId));
+    }, () => openEventStreamForServer(target, name, undefined, lastEventId, unprovenAfter === null ? undefined : SHORT_REPLAY_LINES));
     // O adapter pode entregar um quadro já enfileirado depois do close.
     es = {
       addEventListener: (type, listener) => opened.addEventListener(type, event => {
@@ -898,6 +914,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const own = transcript && !ev.id.startsWith('queued-') && !ev.id.startsWith('local-');
         const wire = wirePosition(e.lastEventId);
         const pos = own ? wire : null;
+        if (proving && own) {
+          proving = false;
+          if (idIndex.has(ev.id)) unprovenAfter = null;
+        }
         if (replayedFromOldCursor(ev, pos)) {
           // Um aviso por transcript: o reenvio de cursor velho traz muitos quadros seguidos.
           if (applied && !applied.reported && base !== undefined) {
@@ -923,6 +943,14 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     };
     // O retrato (estado, fila, faixa) vem logo depois do reenvio: daí em diante a conexão está em dia.
     for (const type of ['state', 'queue', 'stats']) es.addEventListener(type, () => { catchingUp = false; });
+    // Reenvio curto sem prova: a releitura (304 se nada mudou) põe no lugar o que ficou entre o histórico e a conexão.
+    const closeGap = () => {
+      if (es !== source || unprovenAfter === null) return;
+      void syncTail().then(() => {
+        if (es === source && alive && foreground && unprovenAfter !== null) retryTimer = setTimeout(closeGap, SSE_RETRY_MIN_MS);
+      });
+    };
+    es.addEventListener('caught_up', closeGap);
     es.addEventListener('message', onFrame(true));
     es.addEventListener('queue_confirmed', onFrame(false));
     // Nota que já existia com o total novo: só troca a que está na tela; sem ela, entraria no fim da conversa.
@@ -1133,6 +1161,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       lastEventId = null;
       applied = null;
       etag = null;
+      unprovenAfter = null;
+      proving = false;
       baseLoaded = false;
       replaceOnHistory = false;
       resetAt = Date.now();
@@ -1295,6 +1325,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     lastEventId = null;
     applied = null;
     etag = null;
+    unprovenAfter = null;
     baseLoaded = false;
     replaceOnHistory = false;
     resetAt = Date.now();
@@ -1326,6 +1357,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     lastEventId = null;
     applied = null;
     etag = null;
+    unprovenAfter = null;
     baseLoaded = false;
     replaceOnHistory = true;
     resetAt = Date.now();

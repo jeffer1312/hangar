@@ -105,6 +105,7 @@ vi.mock('@hangar/core', async (original) => ({
   sendInputForServer: realFirstInput.send,
   steerSession: realFirstInput.steer,
   getHistory: realFirstInput.history,
+  getHistoryDesde: async () => ({ eventos: await realFirstInput.history(), etag: null }),
   transcribeUploadedForServer: realFirstInput.transcribe,
   // O ditado sobe o áudio por aqui (`audioOnly`) antes de transcrever.
   uploadFileForServer: realFirstInput.upload,

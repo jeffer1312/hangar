@@ -857,7 +857,12 @@ describe('contratos de conversa com servidor explícito', () => {
     expect(url.searchParams.get('token')).toBe(token);
     expect(create.mock.calls[0][1]).toEqual({ withCredentials: credentials });
     openEventStreamForServer(target, 'sessao', 'req-legado');
-    expect(new URL(create.mock.calls[1][0]).searchParams.has('last_event_id')).toBe(false);
+    const plain = new URL(create.mock.calls[1][0]).searchParams;
+    expect(['last_event_id', 'backfill', 'settled'].filter((key) => plain.has(key))).toEqual([]);
+    openEventStreamForServer(target, 'sessao', 'req', null, 32);
+    openEventStreamForServer(target, 'sessao', 'req', 'arquivo:42', 32);
+    const asked = create.mock.calls.slice(2).map(([url]) => new URL(url).searchParams);
+    expect(asked.map((q) => [q.get('settled'), q.get('backfill')])).toEqual([['1', '32'], ['1', null]]);
   });
 });
 

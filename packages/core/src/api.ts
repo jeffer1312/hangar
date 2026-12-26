@@ -4476,8 +4476,8 @@ export function openSessionsStream(s: Server, req = novoReq()): EventSourceLike 
 // EventSource de UMA sessão de um servidor ESPECÍFICO (baseUrl/token explícitos, sem tocar no
 // ativo) — usado pela grade de comparação (feature #11), que pode misturar sessões de servidores
 // diferentes no mesmo relance. Mesma convenção de openSessionsStream (?token cross-origin,
-// withCredentials same-origin).
-export function openEventStreamForServer(s: Server, name: string, req = novoReq(), lastEventId?: string | null): EventSourceLike {
+// withCredentials same-origin). `replay` sem cursor: pede só as últimas linhas e o quadro `caught_up` no fim delas.
+export function openEventStreamForServer(s: Server, name: string, req = novoReq(), lastEventId?: string | null, replay?: number): EventSourceLike {
   const path = `/api/sessions/${encodeURIComponent(name)}/events`;
   const o = apiEnv().origin;
   const base = baseOf(s);
@@ -4489,6 +4489,10 @@ export function openEventStreamForServer(s: Server, name: string, req = novoReq(
   if (req) params.set('diag_req', req);
   // O app junta a diferença da vista dos mods (`plugin_ui_delta`, `applyPluginUiDelta`).
   params.set('ui_delta', '1');
+  if (replay !== undefined) {
+    params.set('settled', '1');
+    if (!lastEventId) params.set('backfill', String(replay));
+  }
   const qs = params.toString();
   const url = `${base}${path}${qs ? `?${qs}` : ''}`;
   return apiEnv().createEventSource(url, { withCredentials: isSameOrigin });

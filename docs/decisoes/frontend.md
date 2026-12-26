@@ -254,6 +254,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - "Ferramentas na conversa" (⋯ e Aparência) tira os resumos na hora, sem mexer no ponto de leitura; a linha ao vivo fica.
   - As marcas das mensagens da pessoa aparecem só com a rolagem dela e somem 2 s depois; a conversa que anda sozinha não as mostra.
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
+  - Toda leitura da cauda guarda o ETag, a de abertura também, e a conexão sem cursor pede só 32 linhas (`backfill`). Se o
+    primeiro evento delas ainda não está na tela, a cauda é relida pelo ETag no `caught_up`: sem essa releitura o reenvio curto
+    abre buraco. [Medição](#abrir-e-voltar-à-conversa-baixando-menos-no-celular-26122026).
 - **Atividade do Expo: a lista fica montada e o detalhe entra por cima dela.** Coberta, a lista sai do leitor de tela
   (`aria-hidden`) e para as animações; o tempo que corre mora num componente próprio (`Elapsed`), para o segundo não
   redesenhar a lista. Na coluna do tablet o detalhe só troca de lugar.
@@ -2825,6 +2828,42 @@ dependências dos 5.312 módulos do iOS e dos 5.401 do Android saíram iguais.
 A chave do Actions leva o que o Metro não vê: lock, `app.json`, configuração do Babel e do Metro e as `EXPO_PUBLIC_*`. O
 `restore-keys` exige o mesmo hash: cache de outra versão dos plugins daria módulo velho. A semana no fim da chave regrava o
 cache; com ela parada, os cerca de 580 arquivos editados entre 15 e 25/12 seriam refeitos em toda OTA.
+
+## Abrir e voltar à conversa baixando menos no celular (26/12/2026)
+
+A carga de abertura descartava o ETag, então a primeira volta do fundo baixava os 400 eventos de novo mesmo sem mudança. E a
+conexão sem cursor recebia 200 linhas, sem gzip, que o histórico acabara de trazer.
+
+- **ETag desde a abertura.** `loadHistory` lê por `getHistoryDesde`, sem validador, e guarda o que veio; a volta recebe 304.
+- **Reenvio de 32 linhas, com prova.** Se o primeiro evento do reenvio já está na tela, ele alcançou o histórico e nada ficou no
+  meio. Sem essa prova (mais linhas gravadas que o reenvio, ou nenhuma delas com evento), o `caught_up` dispara a releitura da
+  cauda com o ETag. A dívida sobrevive à queda da conexão e à releitura que falha. O nativo relê sempre; aqui a releitura custa
+  dados móveis, por isso só sem prova.
+- **Por que 32 e não os 16 do nativo.** Em 39 conversas Claude reais, com a conexão 1 s depois do histórico e instantes sorteados
+  com o agente trabalhando, 16 linhas pedem a cauda inteira de novo em 12% das aberturas e 32 em 5%. Média baixada depois do
+  histórico, trabalhando: 14 KB com 32 linhas, 80 KB com 200; parada: 3,6 e 51 KB.
+
+Medido em Node com o `chat.ts`, o `sse.ts` e a `react-native-sse` reais (dublês só do que é nativo), servidor local com a mesma
+regra de ETag, gzip, cursor e `backfill`, por um cano de 300 ms de ida e volta e 1 Mbps. Conversas sintéticas do tamanho p50 e p90
+das reais; antes e depois alternados, mediana de 7. Bytes baixados, com cabeçalhos, e tempo até o estado ao vivo chegar:
+
+| Cenário | p50 antes | p50 depois | p90 antes | p90 depois |
+|---|---|---|---|---|
+| Abrir | 115,9 KB, 2,70 s | 87,6 KB, 2,42 s | 309,5 KB, 4,20 s | 227,2 KB, 3,54 s |
+| Abrir, fim sem evento (40 linhas) | 109,1 KB, 2,59 s | 82,9 KB, 2,38 s | 290,7 KB, 4,05 s | 210,8 KB, 3,41 s |
+| 1ª volta, conversa parada | 83,5 KB, 2,08 s | 1,1 KB, 1,42 s | 211,8 KB, 3,12 s | 1,6 KB, 1,42 s |
+| Volta com 5, 50 ou 300 linhas novas | 84,7 a 131,8 KB | igual | 213,4 a 323,5 KB | igual |
+| Abrir e a conexão cair no meio | 118,8 KB, 6,95 s | 90,4 KB, 6,73 s | 315,6 KB, 8,52 s | 233,2 KB, 7,86 s |
+| 50 linhas gravadas antes de conectar | 115,9 KB, 2,64 s | 170,4 KB, 3,39 s | 309,4 KB, 4,19 s | 431,1 KB, 5,48 s |
+| 300 linhas gravadas antes de conectar | buraco de 25 eventos | completa | buraco de 42 | completa |
+
+No cenário das 50 linhas o tempo de depois vai até a conversa ficar completa; o estado ao vivo chega antes (2,42 s no p50 e
+3,54 s no p90). A lista final (ids, ordem e
+conteúdo) foi idêntica em todos os cenários, menos no de 300 linhas, em que a de antes ficava com um buraco para sempre.
+
+- **Custo aceito.** Quando o reenvio não alcança, a cauda inteira vem de novo: cerca de 55 KB a mais no p50.
+- **A volta com linhas novas não mudou:** o ETag não serve e a cauda inteira vem. Baixar só a diferença pediria rota nova.
+- **Não medido no aparelho**, nem em provedor que não seja o Claude.
 
 ## Ferramentas em resumo e marcas das próprias mensagens no celular (24/12/2026)
 
