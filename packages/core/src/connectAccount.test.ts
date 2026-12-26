@@ -205,14 +205,14 @@ describe('e-mail e recuperação de senha', () => {
 });
 
 describe('askHelp', () => {
-  it('manda a pergunta com as últimas falas cortadas no teto do serviço', async () => {
+  it('manda a pergunta só com as falas que o serviço aceita', async () => {
     const calls = network(() => json({ answer: 'Instale no computador.', remaining: 19 }));
-    const history = Array.from({ length: 8 }, (_, i) => ({ role: i % 2 ? 'assistant' as const : 'user' as const, text: i === 7 ? '😀'.repeat(2001) : `t${i}` }));
+    const history = Array.from({ length: 8 }, (_, i) => ({ role: i % 2 ? 'assistant' as const : 'user' as const, text: `t${i}` }));
     expect(await askHelp(session, 'Funciona no Mac?', history, 'pt')).toBe('Instale no computador.');
     expect([calls[0].method, calls[0].url.pathname, calls[0].auth]).toEqual(['POST', '/v1/help', 'Bearer account-token']);
     const sent = calls[0].body as { question: string; locale: string; history: { text: string }[] };
     expect([sent.question, sent.locale, sent.history.map((turn) => turn.text)])
-      .toEqual(['Funciona no Mac?', 'pt', ['t2', 't3', 't4', 't5', 't6', '😀'.repeat(2000)]]);
+      .toEqual(['Funciona no Mac?', 'pt', ['t2', 't3', 't4', 't5', 't6', 't7']]);
   });
 
   it.each([

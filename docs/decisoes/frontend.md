@@ -295,6 +295,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Demonstração do Expo (`net/demo.ts`) responde dentro do app, sem rede, e some quando entra máquina ou convite.** Só aparece a quem
   não tem servidor. O texto nunca promete uso sem limite: diz para instalar no computador e usar as assinaturas da pessoa. Conta do
   Connect sem computador mostra os passos de instalação, nunca "Esperando liberação": sem outro aparelho, não há quem libere.
+  Pergunta digitada na Ajuda tem aceite próprio, e a política de privacidade nomeia os provedores dela: trocou o provedor no
+  OmniRoute, muda o texto nos dois idiomas.
   [Motivo](#demonstração-e-instalação-para-quem-só-tem-o-celular-26122026).
 - **O app Expo tem o TypeScript 7 instalado; o core fica no 6.** A checagem de tipos dos dois é do `tsrs`, não do `tsc`. No lock da
   raiz, o 6 fica em `node_modules` e o 7 em `mobile/node_modules`: atualizar um não pode subir nem descer o outro.

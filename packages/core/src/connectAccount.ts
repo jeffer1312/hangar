@@ -170,16 +170,14 @@ export async function accountEmail(session: AccountSession): Promise<AccountEmai
 
 /** Fala anterior da conversa com a Ajuda. */
 export interface HelpTurn { role: 'user' | 'assistant'; text: string }
-// Tetos do serviço: acima deles ele recusa a pergunta inteira.
+// Tetos do serviço: acima deles ele recusa a pergunta inteira. Fala comprida ele mesmo corta.
 export const HELP_QUESTION_MAX = 1000;
 const HELP_HISTORY_MAX = 6;
-const HELP_TURN_MAX = 2000;
 
 /** Pergunta digitada à Ajuda. Só a conta com e-mail confirmado pergunta: `connect_email_unconfirmed`,
  *  `connect_help_limit` (acabaram as do dia), `connect_help_unavailable`. */
 export async function askHelp(session: AccountSession, question: string, history: HelpTurn[], locale: string): Promise<string> {
-  const recent = history.slice(-HELP_HISTORY_MAX).map(({ role, text }) => ({ role, text: Array.from(text).slice(0, HELP_TURN_MAX).join('') }));
-  const { answer } = record(await overNetwork(() => post(session.serviceUrl, '/v1/help', { question, history: recent, locale }, auth(session))));
+  const { answer } = record(await overNetwork(() => post(session.serviceUrl, '/v1/help', { question, history: history.slice(-HELP_HISTORY_MAX), locale }, auth(session))));
   if (!filled(answer)) throw fail('connect_response_invalid');
   return answer;
 }

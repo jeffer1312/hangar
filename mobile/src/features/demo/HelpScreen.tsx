@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import { Keyboard, Pressable, Text, View, type ScrollView } from 'react-native';
+import { useMemo, useRef, useState } from 'react';
+import { AccessibilityInfo, Keyboard, Platform, Pressable, Text, View } from 'react-native';
+import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { useRouter } from 'expo-router';
+import { usePreventRemove } from 'expo-router/react-navigation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HELP_QUESTION_MAX, registrarDiag } from '@hangar/core';
+import { mkMarkdownStyle } from '../../chat/AssistantBubble';
+import { onMarkdownLinkPress } from '../../chat/openTextLink';
 import { useSettingsColors } from '../config/colors';
 import { useKept, useKeptPage } from '../config/keptState';
 import { useConnect } from '../connect/connectStore';
@@ -20,6 +24,14 @@ import * as m from '@hangar/core/src/paraglide/messages';
 // Aceite próprio: o da conversa descreve o envio ao computador da pessoa, e aqui a pergunta passa pelo serviço do Hangar.
 const CONSENT_KEY = 'ai.help.consent.v1';
 
+const SUGGESTIONS = 3;
+
+function readConsent(): boolean {
+  try { return prefs.getBoolean(CONSENT_KEY) === true; } catch { return false; /* ilegível: o aviso volta */ }
+}
+// No Android quem fala é a região viva do próprio texto.
+const announce = (text: string) => { if (Platform.OS === 'ios') AccessibilityInfo.announceForAccessibility(text); };
+
 type Turn = { question: string; answer: string | null };
 type Problem = { code?: string; text: string };
 
@@ -35,27 +47,23 @@ export function HelpScreen() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [notice, setNotice] = useState(false);
-  const accepted = useRef(prefs.getBoolean(CONSENT_KEY) === true);
+  const [accepted, setAccepted] = useState(readConsent);
   const sending = useRef(false);
-  const scroll = useRef<ScrollView>(null);
+  const markdown = useMemo(() => mkMarkdownStyle(theme), [theme]);
   const busy = turns.some((turn) => turn.answer === null);
   const ready = !busy && !!text.trim();
   const left = HELP_ANSWERS.filter((item) => !turns.some((turn) => turn.question === item.question()));
 
-  useEffect(() => { void useConnect.getState().load(); }, []);
-  useEffect(() => {
-    if (!turns.length && !problem) return;
-    const frame = requestAnimationFrame(() => scroll.current?.scrollToEnd({ animated: true }));
-    return () => cancelAnimationFrame(frame);
-  }, [turns, problem]);
+  // O aviso ocupa a mesma rota: voltar fecha só ele, e a conversa continua.
+  usePreventRemove(notice, () => setNotice(false));
 
-  const send = async () => {
+  const send = async (consented = accepted) => {
     const question = text.trim();
     if (!question || sending.current) return;
     sending.current = true;
     try {
       await useConnect.getState().load();
-      if (!accepted.current || !useConnect.getState().account) { Keyboard.dismiss(); setNotice(true); return; }
+      if (!consented || !useConnect.getState().account) { Keyboard.dismiss(); setNotice(true); return; }
       const history = turns.flatMap(({ question: asked, answer }) => (answer === null ? []
         : [{ role: 'user' as const, text: asked }, { role: 'assistant' as const, text: answer }]));
       setProblem(null); setText('');
@@ -63,23 +71,25 @@ export function HelpScreen() {
       try {
         const answer = await useConnect.getState().askHelp(question, history);
         setTurns((all) => all.map((turn) => (turn.answer === null ? { ...turn, answer } : turn)));
+        announce(answer);
       } catch (error) {
         haptic.error();
         setTurns((all) => all.filter((turn) => turn.answer !== null));
         setText((now) => now || question);
         const { code, message } = error as { code?: string; message: string };
         setProblem({ code, text: message });
+        announce(message);
       }
     } finally { sending.current = false; }
   };
   const accept = () => {
-    accepted.current = true;
+    setAccepted(true);
     try { prefs.set(CONSENT_KEY, true); } catch (e) {
-      registrarDiag({ evento: 'help_consent.save_failed', nivel: 'aviso', codigo: 'help_consent_save_failed', detalhe: e instanceof Error ? e.message : String(e) });
+      registrarDiag({ evento: 'ai_consent.save_failed', nivel: 'aviso', codigo: 'ai_consent_save_failed', detalhe: e instanceof Error ? e.message : String(e) });
     }
-    setNotice(false);
-    if (signedIn) void send();
-    else router.push('/connect?mode=create');
+    setNotice(false); setProblem(null);
+    if (signedIn) void send(true);
+    else router.push('/connect?mode=create' as never);
   };
 
   if (notice) return <MachinePage title={m.help_title()}>
@@ -92,7 +102,7 @@ export function HelpScreen() {
     </View>
   </MachinePage>;
 
-  return <MachinePage title={m.help_title()} scrollRef={scroll} bottom={<View style={[styles.composer, { borderColor: c.borderStrong, backgroundColor: superficie(theme, 0.8) }]}>
+  return <MachinePage title={m.help_title()} followEnd={turns.length || problem ? turns : undefined} bottom={<View style={[styles.composer, { borderColor: c.borderStrong, backgroundColor: superficie(theme, 0.8) }]}>
     <MultilineInput style={styles.input} accessibilityLabel={m.help_placeholder()} placeholder={m.help_placeholder()} value={text} onChangeText={setText}
       editable={!busy} maxLength={HELP_QUESTION_MAX} />
     <Pressable accessibilityRole="button" accessibilityLabel={m.pergunta_enviar()} accessibilityState={{ disabled: !ready, busy }} disabled={!ready}
@@ -105,15 +115,18 @@ export function HelpScreen() {
       <Text style={[styles.text, { color: c.text }]}>{m.help_greeting()}</Text>
       {turns.map((turn, index) => <View key={index} style={styles.chat}>
         <View style={styles.mine}><Text style={[styles.text, { color: c.text }]}>{turn.question}</Text></View>
-        <Text selectable accessibilityLiveRegion="polite" style={[styles.text, { color: turn.answer === null ? c.muted : c.text }]}>{turn.answer ?? m.btw_respondendo()}</Text>
+        <View accessibilityLiveRegion="polite">
+          {turn.answer === null ? <Text style={[styles.text, { color: c.muted }]}>{m.btw_respondendo()}</Text>
+            : <EnrichedMarkdownText markdown={turn.answer} markdownStyle={markdown} flavor="github" onLinkPress={onMarkdownLinkPress} />}
+        </View>
       </View>)}
-      {problem?.code === 'connect_help_limit' ? <View accessibilityRole="alert" style={[styles.card, { backgroundColor: superficie(theme, 0.8) }]}>
+      {problem?.code === 'connect_help_limit' ? <View accessibilityRole="alert" accessibilityLiveRegion="polite" style={[styles.card, { backgroundColor: superficie(theme, 0.8) }]}>
         <Text style={[styles.cardTitle, { color: c.text }]}>{m.help_limit_title()}</Text>
         <Text style={[styles.small, { color: c.muted }]}>{m.help_limit_body()}</Text>
       </View> : <Notice text={problem?.text ?? ''} error />}
-      {problem?.code === 'connect_email_unconfirmed' ? <DemoButton label={m.help_email_confirm()} onPress={() => { setProblem(null); router.push('/connect'); }} /> : null}
+      {problem?.code === 'connect_email_unconfirmed' ? <DemoButton label={m.help_email_confirm()} onPress={() => { setProblem(null); router.push('/connect' as never); }} /> : null}
       <View style={styles.suggestions}>
-        {left.map((item) => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={item.question()}
+        {left.slice(0, SUGGESTIONS).map((item) => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={item.question()}
           style={[styles.suggestion, { borderColor: c.borderStrong }]}
           onPress={() => { haptic.selection(); setTurns((all) => [...all, { question: item.question(), answer: item.answer() }]); }}>
           <Text style={[styles.suggestionText, { color: c.text }]}>{item.question()}</Text>

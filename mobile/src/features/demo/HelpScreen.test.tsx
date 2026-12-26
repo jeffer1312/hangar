@@ -3,13 +3,16 @@ import React, { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ push: vi.fn(), disk: new Map<string, unknown>() }));
+const mocks = vi.hoisted(() => ({ push: vi.fn(), disk: new Map<string, unknown>(), back: null as (() => void) | null }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {}, deleteItemAsync: async () => {} }));
 vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: (key: string) => mocks.disk.get(key), getNumber: (key: string) => mocks.disk.get(key),
   getBoolean: (key: string) => mocks.disk.get(key), set: (key: string, value: unknown) => { mocks.disk.set(key, value); }, remove: (key: string) => mocks.disk.delete(key) }) }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: mocks.push }), useIsFocused: () => true, useFocusEffect: () => {}, Stack: { Screen: () => null } }));
-vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 64 }));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 64, usePreventRemove: (on: boolean, back: () => void) => { mocks.back = on ? back : null; } }));
+vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => <article>{markdown}</article> }));
+vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}) }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 vi.mock('expo-blur', () => ({ BlurView: ({ children }: { children: ReactNode }) => children, BlurTargetView: ({ children }: { children: ReactNode }) => children }));
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: { children: ReactNode }) => children, isLiquidGlassAvailable: () => false }));
@@ -47,12 +50,10 @@ const open = async (signedIn: boolean, consent: boolean) => {
 beforeEach(() => {
   mocks.disk.clear();
   mocks.push.mockReset();
-  Object.assign(HTMLElement.prototype, { scrollToEnd: () => {} });
   reply(() => json({ answer: 'fixture-answer', remaining: 19 }));
 });
 afterEach(async () => {
   await unmountAll();
-  Reflect.deleteProperty(HTMLElement.prototype, 'scrollToEnd');
   vi.unstubAllGlobals();
 });
 
@@ -73,6 +74,17 @@ it('sem o aceite nada é enviado, e recusar devolve a pergunta ao campo', async 
   expect(field().value).toBe('Funciona no Mac?');
   expect(mocks.disk.has(CONSENT)).toBe(false);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('voltar no aviso fecha só o aviso e mantém a conversa', async () => {
+  await open(true, false);
+  const [picked] = HELP_ANSWERS;
+  await click(picked.question());
+  expect(mocks.back).toBeNull();
+  await ask('Funciona no Mac?');
+  await act(async () => mocks.back!());
+  expect(el.textContent).toContain(picked.answer());
+  expect(field().value).toBe('Funciona no Mac?');
 });
 
 it('sem conta o aceite leva ao cadastro e guarda a pergunta', async () => {
