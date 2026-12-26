@@ -52,6 +52,8 @@ pub struct Plan {
     pub send: Vec<Entry>,
     /// Mudou dos dois lados: vale a principal, e o daqui vai para o backup antes.
     pub conflicts: Vec<Entry>,
+    /// Os de `conflicts` que já diferiam na primeira vez.
+    pub first: Vec<Entry>,
     /// O único caminho que apaga.
     pub releases: Vec<(Entry, ReleaseAction, u64)>,
     pub differences: Vec<Difference>,
@@ -110,12 +112,15 @@ pub fn follow(state: &mut State, main: &str, store: &str, trail: &[String], view
         state.held.clear();
         state.first_done.clear();
         state.rewound.clear();
+        state.first.clear();
+        state.blocked.clear();
         state.applied = existing();
         state.synced_at = 0;
         state.main_store = store.to_owned();
     } else if !state.main_mark.is_empty() && !trail.contains(&state.main_mark) {
         // Voltou de um backup, ou andou mais que a trilha: o que ela tem pode ser velho.
         state.rewound.extend(AUTOMATIC.map(str::to_owned));
+        state.blocked.clear();
         state.applied = existing();
     }
     state.main_mark = trail.last().cloned().unwrap_or_default();
@@ -228,7 +233,12 @@ impl Plan {
             (None, None, _) if rewound => self.differ(entry, Kind::OnlyMain, here, there),
             (None, None, _) => self.take.push(entry.to_owned()),
             (None, Some(_), Some(_)) if rewound => self.differ(entry, Kind::Changed, here, there),
-            (None, Some(_), Some(_)) => self.conflicts.push(entry.to_owned()),
+            (None, Some(_), Some(_)) => {
+                if state.first.contains(entry) || !state.first_done.contains(item(entry)) {
+                    self.first.push(entry.to_owned());
+                }
+                self.conflicts.push(entry.to_owned());
+            }
             (None, Some(_), None) => {
                 if state.first_done.contains(item(entry)) && !state.held.contains(entry) {
                     self.send.push(entry.to_owned());
@@ -259,6 +269,7 @@ impl Plan {
             state.forget(entry);
         }
         state.held.extend(self.held.iter().cloned());
+        state.first.extend(self.first.iter().cloned());
         state.applied.extend(self.seen.iter().cloned());
         state.first_done.extend(self.first_done.iter().cloned());
         for entry in &self.trusted {
@@ -381,6 +392,29 @@ mod tests {
         assert_eq!(b.get(RULE), Some("de lá"));
         let mut first = Machine::with(&[(RULE, "outra")]);
         assert_eq!(first.round(&mut main).conflicts, [RULE], "na primeira vez também");
+    }
+
+    #[test]
+    fn a_first_time_stays_one_until_it_is_settled() {
+        let mut main = Machine::main("a", &[(RULE, "de lá")]);
+        let mut b = Machine::with(&[(RULE, "daqui")]);
+        let decide = |b: &mut Machine, main: &Machine| {
+            let view = MainView { sides: &main.sides, released: &main.state.released };
+            follow(&mut b.state, "a", &main.state.store_id, &main.state.trail, &view);
+            let plan = plan(&b.sides, &view, &b.state);
+            plan.record(&mut b.state);
+            plan.first
+        };
+        // A troca da primeira rodada não aconteceu.
+        assert_eq!(decide(&mut b, &main), [RULE]);
+        assert_eq!(decide(&mut b, &main), [RULE]);
+        b.round(&mut main);
+        for machine in [&mut b, &mut main] {
+            machine.set(RULE, if machine.state.main.is_empty() { "lá de novo" } else { "aqui de novo" });
+            machine.set("engines/nova", if machine.state.main.is_empty() { "lá" } else { "aqui" });
+        }
+        let plan = b.round(&mut main);
+        assert_eq!((plan.conflicts.len(), plan.first), (2, vec![]), "depois disso, mudou dos dois lados");
     }
 
     #[test]

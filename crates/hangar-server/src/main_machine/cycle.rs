@@ -8,7 +8,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hangar_main_machine::{
-    Conflict, Entry, MainView, Pair, Release, Role, Side, Sides, follow, is_automatic, load_state, plan as decide, update_state,
+    Conflict, Entry, MainView, Pair, Reason, Release, Role, Side, Sides, follow, is_automatic, load_state, plan as decide, update_state,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -518,13 +518,14 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
                 continue;
             }
         };
-        let mut settled: Vec<(Entry, Pair, bool)> = Vec::new();
+        let mut settled: Vec<(Entry, Pair, Option<Reason>)> = Vec::new();
         for entry in lot {
             match outcomes.remove(&entry) {
                 Some(Outcome::Applied { stored, received, replaced }) => {
                     let hashes = if way == Way::Take { (stored, received) } else { (received, stored) };
                     let conflict = way == Way::Take && replaced && plan.conflicts.contains(&entry);
-                    settled.push((entry, hashes, conflict));
+                    let reason = if plan.first.contains(&entry) { Reason::First } else { Reason::Both };
+                    settled.push((entry, hashes, conflict.then_some(reason)));
                 }
                 Some(Outcome::Stale) => stale.push(entry),
                 Some(Outcome::Refused { code, .. }) => {
@@ -541,8 +542,8 @@ async fn pull(st: &Arc<AppState>, standing: &Standing, memory: &mut Memory) -> R
         let recorded = blocking(st, move |st| {
             update_state(&st.accounts.env.home, |state| {
                 for (entry, hashes, conflict) in settled {
-                    if conflict {
-                        state.conflicts.insert(entry.clone(), Conflict { at: now_ms(), backup: backup.clone() });
+                    if let Some(reason) = conflict {
+                        state.conflicts.insert(entry.clone(), Conflict { at: now_ms(), backup: backup.clone(), reason });
                     }
                     match hashes {
                         (Some(here), Some(main)) => state.agree(&entry, here, main),

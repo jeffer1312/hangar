@@ -14,6 +14,8 @@ use tokio::task::JoinHandle;
 
 const RULE: &str = "claude_instructions/rules/a.md";
 const SKILL: &str = "claude_skills/skills/x";
+#[cfg(unix)]
+const HOOK: &str = "claude_hooks/hooks:Stop";
 const SYNC: &str = "/api/main-machine/differences/sync";
 const BACKUPS: &str = ".hangar/config-sync/backups";
 /// Bem menos que a volta do ciclo (60 s): o que chega antes dela chegou pelo aviso.
@@ -102,22 +104,45 @@ impl Machine {
         std::fs::read_to_string(self.path(".claude/skills/x/SKILL.md")).ok()
     }
 
+    /// Um hook que roda o arquivo da skill `x` desta máquina.
+    #[cfg(unix)]
+    fn hook(&self) {
+        let command = self.path(".claude/skills/x/SKILL.md").display().to_string();
+        let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": command}]}]});
+        std::fs::write(self.path(".claude/settings.json"), json!({"hooks": hooks}).to_string()).unwrap();
+        self.st.main_machine.remeasure();
+    }
+
+    #[cfg(unix)]
+    fn hooked(&self) -> bool {
+        std::fs::read_to_string(self.path(".claude/settings.json")).is_ok_and(|text| text.contains("skills/x/SKILL.md"))
+    }
+
     /// Toca em "Sincronizar" e vai até o fim, com as rodadas que o ciclo faria. Devolve a linha do andamento.
     async fn tap(&self, entry: &str, keep: &str) -> Value {
+        self.tap_all(&[(entry, keep)]).await.remove(0)
+    }
+
+    /// Várias num toque só; as linhas saem em ordem de nome.
+    async fn tap_all(&self, picks: &[(&str, &str)]) -> Vec<Value> {
         let mut changes = self.st.main_machine.changes();
-        let (status, reply) = self.ask(Method::POST, SYNC, Some(json!({"entries": [{"entry": entry, "keep": keep}]}))).await;
+        let entries: Vec<Value> = picks.iter().map(|(entry, keep)| json!({"entry": entry, "keep": keep})).collect();
+        let (status, reply) = self.ask(Method::POST, SYNC, Some(json!({"entries": entries}))).await;
         assert_eq!(status, 200, "{reply}");
         let finished = async {
             loop {
                 changes.borrow_and_update();
                 let view = self.view().await;
-                let row = view["syncs"].as_array().unwrap().iter().find(|row| row["id"] == reply["id"]).cloned().unwrap();
-                assert_eq!((&row["entry"], &row["keep"]), (&json!(entry), &json!(keep)));
-                if row["state"] != "sending" {
-                    return row;
+                let rows: Vec<Value> = view["syncs"].as_array().unwrap().iter().filter(|row| row["id"] == reply["id"]).cloned().collect();
+                assert_eq!(rows.len(), picks.len());
+                for (entry, keep) in picks {
+                    assert!(rows.iter().any(|row| row["entry"] == *entry && row["keep"] == *keep), "{rows:?}");
+                }
+                if rows.iter().all(|row| row["state"] != "sending") {
+                    return rows;
                 }
                 // Só a rodada daqui aplica o que a principal liberou; a versão daqui não depende dela.
-                if keep == "here" { changes.changed().await.unwrap() } else { self.round().await }
+                if picks.iter().all(|(_, keep)| *keep == "here") { changes.changed().await.unwrap() } else { self.round().await }
             }
         };
         tokio::time::timeout(LIMIT, finished).await.expect("o toque não terminou")
@@ -268,7 +293,7 @@ async fn the_main_one_wins_when_both_changed_and_the_other_text_goes_to_the_back
     assert_eq!((a.text().as_deref(), b.text().as_deref()), (Some("da principal"), Some("da principal")));
     let view = b.view().await;
     let conflict = &view["conflicts"][0];
-    assert_eq!(conflict["entry"], RULE);
+    assert_eq!((&conflict["entry"], &conflict["reason"]), (&json!(RULE), &json!("both")));
     assert!(found(Path::new(conflict["backup"].as_str().unwrap()), "da outra"), "{conflict}");
     let at = conflict["at"].as_i64().unwrap();
     let seen = |at: i64| Some(json!({"seen": [{"entry": RULE, "at": at}]}));
@@ -411,6 +436,7 @@ async fn a_machine_that_was_apart_receives_again_without_overwriting_the_others(
     assert_eq!((&a.preferences()["finish_min_seconds"], &b.preferences()["finish_min_seconds"]), (&json!(42), &json!(42)));
     let view = b.view().await;
     assert_eq!(kinds(&view), [("claude_instructions/rules/b.md", "only_here")]);
+    assert!(view["conflicts"].as_array().unwrap().iter().all(|row| row["reason"] == "first"), "{view}");
     assert!(found(Path::new(view["conflicts"][0]["backup"].as_str().unwrap()), "só da separada"), "{view}");
 }
 
@@ -682,7 +708,7 @@ async fn the_chosen_version_wins_on_the_three_and_a_later_edit_is_not_undone() {
     assert!(found(&a.path(BACKUPS), "da principal") && found(&c.path(BACKUPS), "da c"));
     // Em C ninguém tocou: a troca aparece, com o caminho do que havia.
     let lost = c.view().await["conflicts"][0].clone();
-    assert_eq!(lost["entry"], SKILL);
+    assert_eq!((&lost["entry"], &lost["reason"]), (&json!(SKILL), &json!("release")));
     assert!(found(Path::new(lost["backup"].as_str().unwrap()), "da c"), "{lost}");
     c.teach("editada depois");
     c.round().await;
@@ -705,7 +731,8 @@ async fn deleting_from_all_erases_on_each_one_and_keeps_a_copy() {
     c.round().await;
     assert_eq!((a.skill(), b.skill(), c.skill()), (None, None, None));
     assert!(found(&a.path(BACKUPS), "1") && found(&c.path(BACKUPS), "1"));
-    assert_eq!(c.view().await["conflicts"][0]["entry"], SKILL, "o apagado também se conta");
+    let erased = c.view().await["conflicts"][0].clone();
+    assert_eq!((&erased["entry"], &erased["reason"]), (&json!(SKILL), &json!("delete")), "o apagado também se conta");
     c.teach("de novo");
     c.round().await;
     assert_eq!(c.skill().as_deref(), Some("de novo"), "a ordem de apagar vale uma vez");
@@ -775,6 +802,55 @@ async fn a_release_that_never_fits_ends_as_a_failure() {
     assert_eq!(b.skill(), Some(format!("edição {}", tries - 1)));
     b.round().await;
     assert_eq!(seen.load(Ordering::SeqCst), tries, "só outro toque tenta de novo");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_and_its_script_go_in_the_same_tap() {
+    let (a, b, c) = three().await;
+    for (machine, text) in [(&a, "velho"), (&b, "novo"), (&c, "velho")] {
+        machine.teach(text);
+    }
+    b.hook();
+    b.round().await;
+    let rows = b.tap_all(&[(HOOK, "here"), (SKILL, "here")]).await;
+    assert!(rows.iter().all(|row| row["state"] == "done"), "{rows:?}");
+    c.round().await;
+    for machine in [&a, &c] {
+        assert_eq!((machine.skill().as_deref(), machine.hooked()), (Some("novo"), true));
+    }
+    let view = c.view().await;
+    assert!(view["syncs"].as_array().unwrap().iter().all(|row| row["state"] == "done"), "{view}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_goes_with_the_script_chosen_in_the_same_tap() {
+    let (a, b) = pair().await;
+    a.teach("da principal");
+    b.teach("da b");
+    b.hook();
+    b.round().await;
+    let rows = b.tap_all(&[(HOOK, "here"), (SKILL, "main")]).await;
+    assert!(rows.iter().all(|row| row["state"] == "done"), "{rows:?}");
+    assert_eq!((a.skill().as_deref(), b.skill().as_deref()), (Some("da principal"), Some("da principal")));
+    assert!(a.hooked());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_refused_by_a_script_enters_when_the_script_arrives_later() {
+    let (a, b) = pair().await;
+    a.teach("novo");
+    a.hook();
+    b.teach("velho");
+    let state = |view: &Value, entry: &str| view["syncs"].as_array().unwrap().iter().find(|row| row["entry"] == entry).unwrap()["state"].clone();
+    assert_eq!(a.tap(HOOK, "main").await["state"], "done");
+    b.round().await;
+    assert_eq!((b.skill().as_deref(), b.hooked(), state(&b.view().await, HOOK)), (Some("velho"), false, json!("failed")));
+    assert_eq!(a.tap(SKILL, "main").await["state"], "done");
+    b.round().await;
+    assert_eq!((b.skill().as_deref(), b.hooked(), state(&b.view().await, HOOK)), (Some("novo"), true, json!("done")));
 }
 
 #[tokio::test]

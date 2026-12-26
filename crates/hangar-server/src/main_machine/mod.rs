@@ -344,6 +344,7 @@ fn view(st: &Arc<AppState>) -> io::Result<Value> {
         let mut row = row(entry);
         row.insert("at".into(), json!(conflict.at));
         row.insert("backup".into(), json!(conflict.backup));
+        row.insert("reason".into(), json!(conflict.reason));
         Value::Object(row)
     }).collect();
     let differences: Vec<Value> = live.differences.iter().map(|found| {

@@ -2,7 +2,7 @@
 //! libera; cada máquina aplica a liberação uma vez.
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
-use hangar_main_machine::{Conflict, Difference, Entry, Pair, Release, ReleaseAction, Role, Side, load_state, update_state};
+use hangar_main_machine::{Conflict, Difference, Entry, Pair, Reason, Release, ReleaseAction, Role, Side, load_state, update_state};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -28,6 +28,8 @@ use crate::{
 /// A entrada mudou depois que a pessoa a viu, ou depois de liberada.
 const CHANGED: &str = "config_sync_item_changed";
 const MISSING: &str = "config_sync_entry_missing";
+/// O hook ou o MCP usa um script que aqui é outro.
+const SCRIPT: &str = "config_sync_script_differs";
 const UNSUPPORTED: &str = "config_sync_entry_unsupported";
 const NO_DIFFERENCE: &str = "main_machine_no_difference";
 pub(super) const JOB_UNKNOWN: &str = "main_machine_job_unknown";
@@ -165,6 +167,26 @@ pub(super) fn readable(entry: &str) -> Option<&str> {
     }
 }
 
+/// A entrada usa scripts que são de outras: vai depois delas, ou seria recusada por um que ainda está a caminho.
+fn leans(entry: &str) -> bool {
+    matches!(entry.split_once('/'), Some(("claude_hooks" | "claude_mcp", key)) if !key.starts_with("ref:") && !key.starts_with("hooks/"))
+}
+
+/// Espera a rodada daqui aplicar o que a principal já liberou deste lote: o hook leva junto o script como está aqui.
+async fn arrived(st: &Arc<AppState>, id: &str) {
+    let mut changes = st.main_machine.changes();
+    st.main_machine.wake();
+    let coming = || lock(&st.main_machine.taps).values().any(|tap| tap.id == id && matches!(tap.phase, Phase::Released(_)));
+    let applied = async {
+        while coming() {
+            if changes.changed().await.is_err() {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(PATIENCE, applied).await;
+}
+
 /// Começa os toques e devolve o id deles na hora; o andamento sai no estado.
 pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Entry, Keep>) -> String {
     let id = hangar_core::ids::random_hex(8);
@@ -174,7 +196,12 @@ pub(super) fn start(st: &Arc<AppState>, standing: Standing, wanted: BTreeMap<Ent
     let (st, answer) = (st.clone(), id.clone());
     tokio::spawn(async move {
         // Em ordem de nome: a chave de API chega antes do serviço que aponta para ela.
+        let mut wanted: Vec<(Entry, Keep)> = wanted.into_iter().collect();
+        wanted.sort_by_key(|(entry, _)| leans(entry));
         for (entry, keep) in wanted {
+            if keep == Keep::Here && leans(&entry) {
+                arrived(&st, &id).await;
+            }
             let taken = if standing.role == Role::Main {
                 own(&st, &entry, keep).await.map(Phase::Done)
             } else {
@@ -464,12 +491,17 @@ pub(super) async fn apply_released(
     if let Err(error) = close_waiting(st, releases, &remote.released).await {
         unavailable(&error);
     }
-    for (entry, action, number) in releases {
+    let mut ordered: Vec<_> = releases.iter().collect();
+    ordered.sort_by_key(|(entry, ..)| leans(entry));
+    // Um script desta rodada ficou para a próxima.
+    let mut coming = false;
+    for (entry, action, number) in ordered {
         if !cycle::still(st, standing).await {
             return Ok(true);
         }
         let id = tapped(st, entry, *action, *number);
         let expected = cycle::hash_of(&compared.here, entry);
+        let before = expected.clone();
         let taken = match action {
             ReleaseAction::Delete => put(st, entry, erasing(entry), expected).await,
             ReleaseAction::Take => match cycle::bundle_of(st, &standing.choice.main, std::slice::from_ref(entry), true).await {
@@ -482,6 +514,7 @@ pub(super) async fn apply_released(
         // Algo mudou no meio: a próxima comparação decide de novo, e a liberação continua valendo.
         let code = taken.as_ref().err().map_or("", |failure| failure.code.as_str());
         if code == BUSY {
+            coming |= !leans(entry);
             continue;
         }
         if [CHANGED, MISSING].contains(&code) {
@@ -492,13 +525,21 @@ pub(super) async fn apply_released(
             }
             *count += 1;
             if *count < TRIES {
+                coming |= !leans(entry);
                 continue;
             }
+        }
+        let blocked = code == SCRIPT;
+        if blocked && coming {
+            continue;
         }
         tried.remove(entry);
         let (name, number, written) = (entry.clone(), *number, taken.as_ref().ok().cloned());
         // Quem tocou aqui viu o que ia trocar; o toque em outra máquina pode levar uma versão que ninguém viu.
         let unseen = id.starts_with(ELSEWHERE);
+        let reason = if *action == ReleaseAction::Take { Reason::Release } else { Reason::Delete };
+        // Chegou algo que pode ser o script que faltava a um hook de outra rodada.
+        let sides = (!leans(entry) && written.is_some()).then(|| compared.here.clone());
         let recorded = blocking(st, move |st| {
             update_state(&st.accounts.env.home, |state| {
                 if let Some(Written { hashes, backup }) = written {
@@ -507,14 +548,32 @@ pub(super) async fn apply_released(
                         _ => state.forget(&name),
                     }
                     if let Some(backup) = backup.filter(|_| unseen) {
-                        state.conflicts.insert(name.clone(), Conflict { at: now_ms(), backup });
+                        state.conflicts.insert(name.clone(), Conflict { at: now_ms(), backup, reason });
                     }
+                }
+                if blocked {
+                    state.blocked.insert(name.clone(), before);
+                } else {
+                    state.blocked.remove(&name);
                 }
                 // Também a que falhou: só outro toque tenta de novo.
                 state.applied.insert(name, number);
+                let Some(sides) = sides else { return Vec::new() };
+                let mut waiting = std::mem::take(&mut state.blocked);
+                // A que mudou aqui depois da recusa não é trocada por uma ordem de antes.
+                waiting.retain(|entry, before| cycle::hash_of(&sides, entry) == *before);
+                for entry in waiting.keys() {
+                    state.applied.remove(entry);
+                }
+                waiting.into_keys().collect::<Vec<Entry>>()
             })
         });
-        recorded.await.map_err(cycle::local)?;
+        let again = recorded.await.map_err(cycle::local)?;
+        for hook in &again {
+            if let Some(tap) = lock(&st.main_machine.taps).get_mut(hook).filter(|tap| matches!(tap.phase, Phase::Failed(_))) {
+                tap.phase = Phase::Released(0);
+            }
+        }
         turn(st, entry, &id, taken.map_or_else(Phase::Failed, |_| Phase::Done(Receipt::default())));
     }
     Ok(!releases.is_empty())
@@ -554,5 +613,17 @@ pub(super) fn describe(row: &mut Map<String, Value>, found: &Difference, plain: 
     row.insert("version".into(), json!(version));
     if let Some(name) = readable(&found.entry) {
         row.entry("name").or_insert_with(|| json!(name));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_uses_a_script_goes_after_what_can_bring_it() {
+        let mut all = ["claude_hooks/hooks:Stop", "claude_hooks/hooks/a.sh", "claude_hooks/ref:x", "claude_mcp/m", "claude_mcp/ref:y", "claude_skills/skills/x"];
+        all.sort_by_key(|entry| leans(entry));
+        assert_eq!(all[4..], ["claude_hooks/hooks:Stop", "claude_mcp/m"]);
     }
 }

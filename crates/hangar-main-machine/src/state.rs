@@ -30,6 +30,23 @@ pub struct Release {
 pub struct Conflict {
     pub at: i64,
     pub backup: String,
+    #[serde(default)]
+    pub reason: Reason,
+}
+
+/// Por que o valor daqui deu lugar a outro.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Mudou dos dois lados.
+    #[default]
+    Both,
+    /// Já era diferente quando esta máquina passou a seguir a principal.
+    First,
+    /// A pessoa mandou de outra máquina.
+    Release,
+    /// A pessoa mandou apagar em todas.
+    Delete,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,8 +63,12 @@ pub struct State {
     pub base: BTreeMap<Entry, Agreed>,
     /// Só existiam aqui na primeira vez: esperam o toque.
     pub held: BTreeSet<Entry>,
+    /// Diferiam na primeira vez e ainda não se acertaram: a troca pode ficar para outra rodada.
+    pub first: BTreeSet<Entry>,
     pub ignored: BTreeMap<Entry, Pair>,
     pub applied: BTreeMap<Entry, u64>,
+    /// Liberações recusadas por um script diferente, com o hash que a entrada tinha aqui: voltam a valer quando um script chega.
+    pub blocked: BTreeMap<Entry, Option<String>>,
     pub conflicts: BTreeMap<Entry, Conflict>,
     /// A última vez, em milissegundos, em que tudo daqui estava acertado com a principal.
     pub synced_at: i64,
@@ -68,6 +89,7 @@ impl State {
         self.held.remove(entry);
         self.ignored.remove(entry);
         self.rewound.remove(entry);
+        self.first.remove(entry);
         self.base.insert(entry.to_owned(), Agreed { here, main });
     }
 
@@ -76,6 +98,7 @@ impl State {
         self.held.remove(entry);
         self.ignored.remove(entry);
         self.rewound.remove(entry);
+        self.first.remove(entry);
     }
 
     /// Esquece o acerto com a principal: se um dia voltar a segui-la, é uma primeira vez.
@@ -88,6 +111,8 @@ impl State {
         self.held.clear();
         self.rewound.clear();
         self.applied.clear();
+        self.first.clear();
+        self.blocked.clear();
         self.synced_at = 0;
     }
 
