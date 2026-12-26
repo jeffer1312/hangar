@@ -59,6 +59,12 @@ describe('readIncomingShare', () => {
     expect(await readIncomingShare()).toMatchObject({ text: '', files: [{ name: 'vendas.csv', kind: 'file' }] });
   });
 
+  it('texto que fala de um arquivo continua texto', async () => {
+    const value = 'file:///var/log/app.log deu permission denied';
+    system.raw = [{ value, shareType: 'text', mimeType: 'text/plain' }];
+    expect(await readIncomingShare()).toEqual({ files: [], text: value, link: false });
+  });
+
   it('no iOS, arquivo com link junto não abre o link', async () => {
     system.raw = [
       { value: 'file:///grupo/Relat%C3%B3rio.pdf', shareType: 'file', mimeType: 'application/pdf' },

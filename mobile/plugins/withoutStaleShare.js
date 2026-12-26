@@ -2,10 +2,10 @@ const { withMainActivity } = require('expo/config-plugins');
 
 const ANCHOR = '    super.onCreate(null)\n';
 // O Android recria a tela com o pedido que a abriu: sem isto, reabrir pelos Recentes traria de volta um
-// compartilhamento já entregue. Antes do super, que é onde o expo-sharing lê o pedido.
+// compartilhamento já entregue. Antes do super, onde o expo-sharing lê o pedido e o troca por hangar://expo-sharing.
 const DROP = `    // hangar: withoutStaleShare
     val reopened = savedInstanceState != null || intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
-    if (reopened && intent.action?.startsWith(android.content.Intent.ACTION_SEND) == true) {
+    if (reopened && (intent.action?.startsWith(android.content.Intent.ACTION_SEND) == true || intent.data?.host == "expo-sharing")) {
       intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
     }
 `;

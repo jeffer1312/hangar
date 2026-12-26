@@ -2964,7 +2964,8 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   do SideStore sai sem assinatura: o Hangar apareceria na folha e não receberia nada.
 - **O campo recolhe, a tela não escreve no rascunho.** A conversa pode já estar montada por baixo, com o rascunho em memória: gravar por
   fora seria desfeito na primeira tecla. Na conversa aberta, a entrada só sai da espera depois de gravada no rascunho; na conversa nova ela
-  fica em memória, como o resto daquele campo, e espera acabar um envio em andamento, que limparia o campo.
+  passa para o campo, que só vive em memória, e antes espera acabar um envio em andamento, que o limparia. A espera fica gravada no
+  aparelho: o destino pode não estar aberto.
 - **Link não é resolvido.** O `getResolvedSharedPayloadsAsync` abre a página de cada link, sem prazo próprio. No iOS o valor cru já é o
   arquivo, então ele só é chamado no Android, onde o arquivo ainda precisa ser copiado.
 - **O Android mente em três pontos.** Arquivo `text/*` (csv, md) vem marcado como texto; a cópia que falhou vem com endereço de arquivo que não

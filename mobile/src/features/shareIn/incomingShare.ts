@@ -14,7 +14,7 @@ export type IncomingShare = {
 const fileUri = (uri: string) => uri.replace(/^file:\/(?!\/)/, 'file:///');
 
 // O Android chama de texto todo arquivo `text/*` (csv, md), com o endereço dele no valor.
-const isFile = ({ shareType, value }: SharePayload) => (shareType !== 'text' && shareType !== 'url') || /^(content|file):\//.test(value);
+const isFile = ({ shareType, value }: SharePayload) => (shareType !== 'text' && shareType !== 'url') || /^content:\/\/\S+$/.test(value);
 
 function lastSegment(uri: string): string {
   const name = uri.split('/').pop() ?? '';

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { joinDrafts } from './drafts';
+import { prefs } from './prefs';
 import type { PickedAttachment } from '../ui/attachmentPicker';
 
 /** O que veio do Compartilhar do sistema, com os arquivos já copiados para a pasta do app. */
@@ -9,8 +10,21 @@ export type SharedContent = { files: PickedAttachment[]; text: string };
 export const NEW_CONVERSATION = 'new';
 export const sharedKey = (serverId: string, name: string) => `${serverId}::${name}`;
 
-// Só em memória: quem está no campo de destino recolhe na hora e grava no rascunho.
-export const useSharedIntake = create<{ waiting: Record<string, SharedContent> }>(() => ({ waiting: {} }));
+type Waiting = Record<string, SharedContent>;
+const KEY = 'sharedIntake.v1';
+
+function readWaiting(): Waiting {
+  try { return JSON.parse(prefs.getString(KEY) ?? '{}') as Waiting; } catch (e) {
+    console.warn('shared_intake_unreadable', e);
+    return {};
+  }
+}
+
+// No aparelho: o destino pode não estar aberto, e o app pode fechar antes de a pessoa chegar nele.
+export const useSharedIntake = create<{ waiting: Waiting }>(() => ({ waiting: readWaiting() }));
+useSharedIntake.subscribe(({ waiting }) => {
+  try { prefs.set(KEY, JSON.stringify(waiting)); } catch (e) { console.warn('shared_intake_not_saved', e); }
+});
 
 export function deliverShared(key: string, content: SharedContent): void {
   useSharedIntake.setState(({ waiting }) => {
