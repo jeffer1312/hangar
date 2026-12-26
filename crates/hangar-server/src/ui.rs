@@ -100,28 +100,24 @@ pub fn matches(_method: &Method, path: &str) -> bool {
         .any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
 }
 
-pub async fn fallback(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut req: Request) -> Response {
+pub async fn fallback(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     if matches(req.method(), req.uri().path()) {
-        req.headers_mut().remove("x-hangar-static-origin");
         // Arquivo estático não exige dono: só o esquema importa, sem consultar o contador.
         let (_, https) = st.cfg.trusted.resolve(peer.ip(), req.headers());
         let scheme = if https { "https" } else { "http" };
-        if let Some(origin) = req.headers().get(header::HOST).and_then(|v|v.to_str().ok())
-            .and_then(|host|format!("{scheme}://{host}").parse::<HeaderValue>().ok()) {
-            req.headers_mut().insert("x-hangar-static-origin",origin);
-        }
-        return serve_request(&st, req).await;
+        let origin = req.headers().get(header::HOST).and_then(|v|v.to_str().ok())
+            .map(|host|format!("{scheme}://{host}")).unwrap_or_default();
+        return serve_request(&st, req, origin).await;
     }
     crate::routes::pass_any(State(st), ConnectInfo(peer), req).await
 }
 
-/// O repasse privado chega aqui diretamente; nenhuma falha devolve o pedido ao Python.
-pub(crate) async fn serve_request(st: &AppState, req: Request) -> Response {
+async fn serve_request(st: &AppState, req: Request, origin: String) -> Response {
     if let Some(response) = crate::share::gate::preflight(&req) { return response; }
     let (home, method, uri, headers) = (st.accounts.env.home.clone(), req.method().clone(), req.uri().clone(), req.headers().clone());
     let cors_headers = headers.clone();
     let head = method == Method::HEAD;
-    let mut response = match tokio::task::spawn_blocking(move || serve(&home, &method, &uri, &headers)).await {
+    let mut response = match tokio::task::spawn_blocking(move || serve(&home, &method, &uri, &headers, &origin)).await {
         Ok(response) => response,
         Err(error) => {
             tracing::warn!(code="web_ui_read_failed", "leitura da tela web falhou: {error}");
@@ -177,7 +173,7 @@ fn contained(root: &Path, file: &Path) -> io::Result<PathBuf> {
     if real.starts_with(root) { Ok(real) } else { Err(io::ErrorKind::NotFound.into()) }
 }
 
-fn serve(home: &Path, method: &Method, uri: &axum::http::Uri, headers: &HeaderMap) -> Response {
+fn serve(home: &Path, method: &Method, uri: &axum::http::Uri, headers: &HeaderMap, origin: &str) -> Response {
     if !matches!(*method, Method::GET | Method::HEAD) { return static_error(StatusCode::METHOD_NOT_ALLOWED,"Method Not Allowed"); }
     let Some(parts) = relative(uri.path()) else { return static_error(StatusCode::NOT_FOUND,"Not Found"); };
     if !enabled_for_request(home).unwrap_or_else(|error| { tracing::warn!("web-ui.json ilegível: {error}"); false }) {
@@ -206,8 +202,6 @@ fn serve(home: &Path, method: &Method, uri: &axum::http::Uri, headers: &HeaderMa
         Err(error) => return filesystem_error(error),
     };
     if directory && !uri.path().ends_with('/') {
-        let origin = headers.get("x-hangar-static-origin").and_then(|v|v.to_str().ok()).map(str::to_owned)
-            .or_else(|| headers.get(header::HOST).and_then(|v|v.to_str().ok()).map(|host|format!("http://{host}"))).unwrap_or_default();
         let query = uri.query().map(|q|format!("?{q}")).unwrap_or_default();
         let location = format!("{origin}{}/{query}",uri.path());
         return (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION,location)]).into_response();

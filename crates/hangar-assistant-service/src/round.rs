@@ -90,7 +90,7 @@ enum Outcome {
     Stopped,
 }
 
-/// Fecha o MCP da rodada em qualquer saída de `run_round`, até por pânico: o token não sobrevive à rodada.
+/// Fecha o MCP da rodada em qualquer saída de `run_round_from`, até por pânico: o token não sobrevive à rodada.
 struct EndRound<'a> {
     assistant: &'a super::Assistant,
     round_id: &'a str,
@@ -103,26 +103,12 @@ impl Drop for EndRound<'_> {
 }
 
 /// Abre, roda e fecha a rodada no store. `Err` só quando nem a abertura ou o fim dela se gravam; o
-/// resto (falha, limite) volta `Ok` com esse estado e uma mensagem à vista no Assistente.
+/// resto (falha, limite) volta `Ok` com esse estado e uma mensagem à vista no Assistente. O lote de `origin` vai
+/// gravado na rodada e entra no pedido.
 ///
 /// # Errors
 ///
 /// O erro do store ao abrir ou fechar a rodada.
-pub async fn run_round(
-    st: &SharedHost,
-    executor: &dyn Executor,
-    trigger: RoundTrigger,
-    since: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> Result<Round, Error> {
-    run_round_from(st, executor, trigger, since, None, now).await
-}
-
-/// `run_round` atendendo também o lote de `origin`, que vai gravado na rodada e entra no pedido.
-///
-/// # Errors
-///
-/// Os mesmos de `run_round`.
 pub async fn run_round_from(
     st: &SharedHost,
     executor: &dyn Executor,

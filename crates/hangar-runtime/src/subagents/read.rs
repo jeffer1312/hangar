@@ -18,9 +18,8 @@ pub const DETAIL_TAIL: usize = 40;
 
 // ── leitura ───────────────────────────────────────────────────────────────────
 
-/// Todos os subagentes da conversa, do mais recém-escrito pro mais antigo.
+/// Todos os subagentes da conversa, do mais recém-escrito pro mais antigo. Os do Codex saem de `codex::list_checked`.
 pub fn list_subagents(provider: &str, jsonl: &Path) -> Vec<Map<String, Value>> {
-    if provider == "codex" { return super::codex::list(jsonl); }
     let mut out = Vec::new();
     if let Some((brain, conversation)) = agy_place(provider, jsonl) {
         let ids = hangar_antigravity::paths::subagent_ids(&brain, &conversation).unwrap_or_else(|error| {
@@ -70,9 +69,9 @@ pub fn list_subagents(provider: &str, jsonl: &Path) -> Vec<Map<String, Value>> {
 pub fn claude_agent_file(jsonl: &Path, id: &str) -> PathBuf { jsonl.with_extension("").join("subagents").join(format!("agent-{id}.jsonl")) }
 
 /// Um subagente com a cauda maior e, com `events != 0`, o transcript dele nos `ChatEvent` do chat.
+/// Os do Codex saem de `codex::get_checked`.
 /// None = não existe (404); arquivo existente e ilegível volta marcado `ilegivel`.
 pub fn get_subagent(provider: &str, jsonl: &Path, agent_id: &str, events: i64) -> Option<Map<String, Value>> {
-    if provider == "codex" { return super::codex::get(jsonl, agent_id, events); }
     let limit = usize::try_from(events.max(0)).unwrap_or(0);
     let (mut a, file, kind) = if let Some((brain, conversation)) = agy_place(provider, jsonl) {
         // A lista mostra o subagente mesmo com o descritor ilegível: o detalhe abre o mesmo.

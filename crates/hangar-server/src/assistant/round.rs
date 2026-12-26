@@ -29,26 +29,11 @@ const DEFAULT_CLAUDE_MODEL: &str = "sonnet";
 const IMAGES_MAX: usize = 5;
 const FOLDERS_IN_PROMPT: usize = 20;
 
-/// [`service::round::run_round`] neste servidor.
-///
-/// # Errors
-///
-/// O erro do store ao abrir ou fechar a rodada.
-pub async fn run_round(
-    st: &Arc<AppState>,
-    executor: &dyn Executor,
-    trigger: RoundTrigger,
-    since: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> Result<Round, Error> {
-    service::round::run_round(&shared(st), executor, trigger, since, now).await
-}
-
 /// [`service::round::run_round_from`] neste servidor.
 ///
 /// # Errors
 ///
-/// Os mesmos de `run_round`.
+/// O erro do store ao abrir ou fechar a rodada.
 pub async fn run_round_from(
     st: &Arc<AppState>,
     executor: &dyn Executor,

@@ -22,9 +22,7 @@ pub fn configure(state: &AppState, snapshot: &Value) {
     if let Some(providers) = snapshot.get("providers") {
         values.insert("transcription_providers".into(), providers.clone());
     }
-    for (source, target) in [("user_vocabulary", "ditado_vocabulario"), ("vocabulary", "ditado_vocabulario"), ("dictation_max_minutes", "dictation_max_minutes")] {
-        if let Some(value) = snapshot.get(source) { values.insert(target.into(), value.clone()); }
-    }
+    if let Some(value) = snapshot.get("dictation_max_minutes") { values.insert("dictation_max_minutes".into(), value.clone()); }
     let directory = &state.accounts.env.claude_base;
     std::fs::create_dir_all(directory).unwrap();
     std::fs::write(directory.join("runtime-config.json"), serde_json::to_vec(&values).unwrap()).unwrap();

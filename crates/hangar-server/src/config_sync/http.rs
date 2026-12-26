@@ -19,9 +19,6 @@ use std::{
 };
 
 pub fn context(st: &AppState) -> Context {
-    if let Some(ctx) = &st.config_sync_context {
-        return ctx.clone();
-    }
     let env = &st.accounts.env;
     let root =
         crate::install_root::root(&env.home).unwrap_or_else(|| env.home.join(".hangar/current"));

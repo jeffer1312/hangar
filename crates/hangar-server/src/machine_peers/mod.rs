@@ -24,30 +24,14 @@ use std::{
     sync::Arc,
 };
 
-/// Mesmo valor efetivo do servidor: ambiente vence o `.env` dos dados do usuário.
-pub fn config_value(
-    home: &Path,
-    backend: Option<&Path>,
-    key: &str,
-) -> Result<Option<String>, String> {
-    config_value_with_settings_environment(home,backend,key,&dotenv::SettingsEnvironment::capture())
-}
-
-/// Consulta usando a ordem original do ambiente congelado pelo serviço.
+/// Mesmo valor efetivo do servidor: ambiente vence o `.env` dos dados do usuário. Usa a ordem original do ambiente
+/// congelado pelo serviço.
 pub fn config_value_with_settings_environment(
     home:&Path,backend:Option<&Path>,key:&str,environment:&dotenv::SettingsEnvironment,
 )->Result<Option<String>,String>{
     if let Some(value)=environment.value("",key)? {return Ok(Some(value));}
     let Some(raw)=crate::user_data::read_env_raw(home,backend)? else{return Ok(None);};
     environment.value(&raw,key)
-}
-
-/// Consulta com o ambiente congelado do chamador, sem ler variáveis globais durante a resolução.
-pub fn config_value_with_environment(
-    home: &Path, backend: Option<&Path>, key: &str,
-    environment: &std::collections::BTreeMap<String, String>,
-) -> Result<Option<String>, String> {
-    config_value_with_settings_environment(home, backend, key, &dotenv::SettingsEnvironment::from_pairs(environment.clone()))
 }
 
 const ID_PUBLICATION: &str = "# hangar-server-id-publication=";
@@ -173,7 +157,7 @@ impl Service {
     }
     pub fn value(&self, key: &str) -> String {
         if let Some(settings)=&self.settings{return settings.value(key).ok().flatten().unwrap_or_default();}
-        config_value_with_environment(&self.home, self.backend.as_deref(), key, &self.environment).ok().flatten().unwrap_or_default()
+        config_value_with_settings_environment(&self.home, self.backend.as_deref(), key, &dotenv::SettingsEnvironment::from_pairs(self.environment.clone())).ok().flatten().unwrap_or_default()
     }
 
     pub fn identity(&self) -> String {

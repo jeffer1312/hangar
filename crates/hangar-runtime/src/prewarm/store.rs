@@ -35,8 +35,6 @@ pub struct Ticket { pub id: String, pub fingerprint: String, pub name: String }
 /// Uma reserva viva. A adoção usa a chave, o id da conversa, o nome (com o `NameClaim` dela) e o `cano`
 /// inteiro (pid, escuta, token, versão, `process_birth`, `config_marca`), que vai ao sidecar como está.
 pub struct Reserve {
-    /// O id da reserva é a chave da sessão.
-    pub id: String,
     pub client_id: String,
     pub key: String,
     pub session_id: String,
@@ -216,7 +214,7 @@ impl Store {
     }
 
     /// A chave é de uma reserva viva: o `claude -p` dela já roda, sem sessão até a adoção.
-    pub fn holds(&self, key: &str) -> bool { self.lock().reserves.values().any(|r| r.key == key) }
+    pub fn holds(&self, key: &str) -> bool { self.lock().reserves.contains_key(key) }
 
     /// O nome que a reserva `id` segura.
     #[cfg(any(test, feature = "test-support"))]
@@ -272,7 +270,7 @@ impl Store {
         let lock = self.client_lock(client_id);
         let _held = lock.lock().await;
         let existing = self.lock().reserves.values().find(|r| r.client_id == client_id)
-            .map(|r| (r.id.clone(), r.session_id.clone(), r.fingerprint.clone(), r.cano.clone(), r.name.clone(), r.asked == *request));
+            .map(|r| (r.key.clone(), r.session_id.clone(), r.fingerprint.clone(), r.cano.clone(), r.name.clone(), r.asked == *request));
         if let Some((id, sid, fingerprint, cano, name, same_body)) = existing {
             // O mesmo corpo só estende o prazo: resolver de novo a cada renovação custa caro, e a adoção compara o spec que a abertura resolve.
             if same_body && self.processes.alive(&cano, &id).await
@@ -351,7 +349,7 @@ impl Store {
         }
         let now = (self.clock)();
         let ticket = Ticket { id: spec.key.clone(), fingerprint: fingerprint.clone(), name: spec.name.clone() };
-        let reserve = Reserve { id: spec.key.clone(), client_id: client_id.to_owned(), key: spec.key, session_id, name: spec.name.clone(),
+        let reserve = Reserve { client_id: client_id.to_owned(), key: spec.key, session_id, name: spec.name.clone(),
             cwd: spec.cwd, fingerprint, spec: adoption, previous_non_plan, settings, config_dir, account, cano: spawned.cano, claim, asked: request.clone(), born: now, renewed: now };
         self.lock().reserves.insert(ticket.id.clone(), reserve);
         // Só agora: a exclusão da conta, que espera esta guarda, acha a reserva no `Store`.
@@ -363,7 +361,7 @@ impl Store {
     async fn enforce_limit(&self) {
         let oldest = {
             let inner = self.lock();
-            (inner.reserves.len() > SERVER_LIMIT).then(|| inner.reserves.values().min_by_key(|r| r.born).map(|r| r.id.clone())).flatten()
+            (inner.reserves.len() > SERVER_LIMIT).then(|| inner.reserves.values().min_by_key(|r| r.born).map(|r| r.key.clone())).flatten()
         };
         if let Some(id) = oldest { self.drop_reserve(&id, "descartada", "limite_servidor").await; }
     }
@@ -389,7 +387,7 @@ impl Store {
         let ids: Vec<String> = {
             let mut inner = self.lock();
             if let Some((_, generation)) = inner.inflight.get_mut(client) { *generation += 1; }
-            inner.reserves.values().filter(|r| r.client_id == client).map(|r| r.id.clone()).collect()
+            inner.reserves.values().filter(|r| r.client_id == client).map(|r| r.key.clone()).collect()
         };
         for id in ids { self.drop_reserve(&id, "descartada", motivo).await; }
     }
@@ -420,7 +418,7 @@ impl Store {
                 let inner = self.lock();
                 let in_flight = inner.inflight.contains_key(client_id);
                 let ready_id = (!in_flight).then(|| {
-                    inner.reserves.values().find(|r| r.client_id == client_id).map(|r| r.id.clone())
+                    inner.reserves.values().find(|r| r.client_id == client_id).map(|r| r.key.clone())
                 }).flatten();
                 (in_flight, ready_id)
             };
@@ -450,13 +448,13 @@ impl Store {
     pub async fn discard_name(&self, name: &str, motivo: &str) -> bool {
         let pending = self.lock().pending.get(name).cloned();
         if let Some(client) = pending { drop(self.client_lock(&client).lock().await); }
-        let id = self.lock().reserves.values().find(|r| r.name == name).map(|r| r.id.clone());
+        let id = self.lock().reserves.values().find(|r| r.name == name).map(|r| r.key.clone());
         match id { Some(id) => self.drop_reserve(&id, "descartada", motivo).await, None => false }
     }
 
     /// A conta saiu (exclusão ou logout): as reservas dela saem.
     pub async fn discard_account(&self, account: &AccountKey, motivo: &str) {
-        let ids: Vec<String> = self.lock().reserves.values().filter(|r| r.account == *account).map(|r| r.id.clone()).collect();
+        let ids: Vec<String> = self.lock().reserves.values().filter(|r| r.account == *account).map(|r| r.key.clone()).collect();
         for id in ids { self.drop_reserve(&id, "descartada", motivo).await; }
     }
 
@@ -470,7 +468,7 @@ impl Store {
     pub async fn sweep(&self) {
         let now = (self.clock)();
         let due: Vec<(String, &'static str)> = self.lock().reserves.values()
-            .filter_map(|r| expired(r, now).map(|motivo| (r.id.clone(), motivo))).collect();
+            .filter_map(|r| expired(r, now).map(|motivo| (r.key.clone(), motivo))).collect();
         for (id, motivo) in due { self.drop_reserve(&id, "expirada", motivo).await; }
     }
 

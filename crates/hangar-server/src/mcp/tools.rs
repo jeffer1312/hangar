@@ -4056,9 +4056,6 @@ pub(crate) async fn direct_child_events(st: &Arc<AppState>, alvo: &str, listed: 
     .await
 }
 
-fn unshared_failed(why: &str) -> String {
-    format!("{}: {why}; a sessão não lê o WhatsApp sem saber se é compartilhada", whatsapp::CHECK_FAILED)
-}
 /// O código na frente, quando a rota deu um: o agente decide por ele (`erro_contrato_mudou`, `mission_gate_pending`).
 pub(super) fn coded(status: u16, value: &Value) -> String {
     match value["detail"]["code"].as_str() {

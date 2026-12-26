@@ -3,7 +3,7 @@
 #![cfg(unix)]
 use crate::connect_peers::{holds_the_key, linked_as, sign};
 use crate::connect_port::{free_port, wait_up};
-use crate::fake::{Fake, OWNER, client, config, spawn_fake, spawn_state};
+use crate::fake::{OWNER, client, config, spawn_state};
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -124,7 +124,6 @@ struct Machine {
     linked: Linked,
     store: Arc<Store>,
     supervisor: Arc<Supervisor>,
-    _python: Arc<Fake>,
     dir: tempfile::TempDir,
 }
 
@@ -142,7 +141,6 @@ async fn machine(service: SocketAddr, link: bool) -> Machine {
     if link {
         state::write(&connect_dir, &linked).unwrap();
     }
-    let (python, _) = spawn_fake().await;
     let mut app = AppState::new(config("127.0.0.1"));
     let store = store_at(connect_dir.clone(), &linked);
     let supervisor = Arc::new(Supervisor::new(connect_dir, dir.path().join("logs"), store.clone(), 1));
@@ -152,7 +150,7 @@ async fn machine(service: SocketAddr, link: bool) -> Machine {
     app.connect = Some(connect);
     let main = spawn_state(app).await;
     wait_up(connect).await;
-    Machine { main, connect, linked, store, supervisor, _python: python, dir }
+    Machine { main, connect, linked, store, supervisor, dir }
 }
 
 /// Relógio dos aparelhos desta máquina e validade dos bilhetes.

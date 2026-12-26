@@ -18,7 +18,7 @@ use axum::routing::{any, get};
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use hangar_server::share::ShareState;
-use hangar_server::share::caller::{Caller, GuestGrant, guest_allowed, path_session};
+use hangar_server::share::caller::{Caller, GuestGrant, SessionPath, guest_allowed};
 use hangar_server::share::gate::{Gate, GuestConn, guard};
 use hangar_server::share::life::LifeProbe;
 use hangar_server::share::pairs::PairStore;
@@ -376,6 +376,11 @@ async fn pair_reads_only_what_is_listed() {
         ("/api/sessions/yy/shortcut-terminals", 403), ("/api/sessions/yy/transcript-image", 200)] {
         assert_eq!(status(&h, Method::GET, path, &p).await, want, "{path}");
     }
+}
+
+/// Sessão que a rota nomeia (o terminal `term-X/term` conta como X); `None` fora de sessão.
+fn path_session(path: &str) -> Option<String> {
+    SessionPath::parse(path).map(|p| p.session)
 }
 
 #[test]

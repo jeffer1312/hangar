@@ -38,8 +38,7 @@ impl crate::runtime::other_terminal::OtherPreviewSource for RuntimePreview {
                 entry.insert(reducer)
             }
         };
-        let generation = preview.generation();
-        Ok(preview.update(OtherPreviewInput { session: &target.name, generation, pane: context.frame,
+        Ok(preview.update(OtherPreviewInput { session: &target.name, pane: context.frame,
             files: context.files, marker: context.marker, state: Some(&context.state.state), now: context.now, committed }))
     }
 
@@ -53,8 +52,6 @@ impl crate::runtime::other_terminal::OtherPreviewSource for RuntimePreview {
 
 pub struct OtherPreviewInput<'a> {
     pub session: &'a str,
-    /// Capturada antes da E/S: reset invalida os quadros ainda em voo.
-    pub generation: u64,
     /// Kimi conserva as cores; None significa que não houve captura nesta rodada.
     pub pane: Option<&'a str>,
     pub files: &'a [HookFile],
@@ -68,7 +65,6 @@ pub struct OtherPreviewInput<'a> {
 /// Um redutor por vida da sessão; o hub é quem compartilha sua fonte e encerra o produtor.
 pub struct OtherPreview {
     provider: String,
-    generation: u64,
     accumulated: String,
     discarded_text: Option<String>,
     slot: Slot,
@@ -77,18 +73,8 @@ pub struct OtherPreview {
 impl OtherPreview {
     pub fn new(provider: &str) -> Option<Self> {
         matches!(provider, "pi" | "omp" | "kimi" | "antigravity").then(|| Self {
-            provider: provider.into(), generation: 0, accumulated: String::new(), discarded_text: None, slot: Slot::default(),
+            provider: provider.into(), accumulated: String::new(), discarded_text: None, slot: Slot::default(),
         })
-    }
-
-    pub fn generation(&self) -> u64 { self.generation }
-
-    pub fn reset(&mut self) -> u64 {
-        self.generation = self.generation.wrapping_add(1);
-        self.accumulated.clear();
-        self.slot = Slot::default();
-        self.discarded_text = None;
-        self.generation
     }
 
     fn discard_source(&mut self) {
@@ -99,13 +85,8 @@ impl OtherPreview {
         self.accumulated.clear();
     }
 
-    /// Emite somente mudança de texto/flags; uma captura antiga não altera o acumulado.
+    /// Emite somente mudança de texto/flags.
     pub fn update(&mut self, input: OtherPreviewInput<'_>) -> Option<PreviewEvent> {
-        if input.generation != self.generation {
-            tracing::debug!(session = input.session, captured = input.generation, generation = self.generation,
-                "prévia: quadro de outra geração descartado");
-            return None;
-        }
         if matches!(input.state, Some("idle" | "dead")) {
             self.discard_source();
             let committed = self.slot.offer_event(input.session, None, input.committed);
@@ -145,7 +126,7 @@ mod tests {
     use super::*;
 
     fn input(pane: &str) -> OtherPreviewInput<'_> {
-        OtherPreviewInput { session: "preview-test", generation: 0, pane: Some(pane), files: &[], marker: None,
+        OtherPreviewInput { session: "preview-test", pane: Some(pane), files: &[], marker: None,
             state: Some("working"), now: 1000., committed: None }
     }
 
@@ -256,17 +237,6 @@ mod tests {
         assert_eq!(preview.update(input(first)), None);
     }
 
-    fn other_preview_reset_discards_in_flight_old_frames() {
-        let mut preview = OtherPreview::new("kimi").unwrap();
-        assert_eq!(preview.update(input("● Texto de antes do clear, em voo.")).unwrap().text, "Texto de antes do clear, em voo.");
-        let old = preview.generation();
-        assert_ne!(preview.reset(), old);
-        assert_eq!(preview.update(input("● Texto de antes do clear, em voo.")), None);
-        let mut frame = input("● Texto novo, com identidade nova.");
-        frame.generation = preview.generation();
-        assert_eq!(preview.update(frame).unwrap().text, "Texto novo, com identidade nova.");
-    }
-
     fn other_preview_idle_and_commit_do_not_revive_the_same_source() {
         let mut preview = OtherPreview::new("pi").unwrap();
         let pane = "● O envio por e-mail falhou porque o servidor recusou a conexão hoje.";
@@ -301,7 +271,6 @@ mod tests {
         other_preview_sidecar_keeps_empty_absence_and_freshness_distinct();
         other_preview_kimi_stitches_and_restarts_with_honest_flags();
         other_preview_kimi_rejects_unrelated_continuation_and_preserves_missing_frames();
-        other_preview_reset_discards_in_flight_old_frames();
         other_preview_idle_and_commit_do_not_revive_the_same_source();
         other_preview_empty_sidecar_clears_kimi_accumulation();
     }
@@ -350,10 +319,6 @@ mod tests {
                 let mut stopped = input(SHORT);
                 stopped.state = Some(state);
                 assert_eq!(preview.update(stopped).unwrap().text, "");
-                let generation = preview.reset();
-                let mut reopened = input(SHORT);
-                reopened.generation = generation;
-                assert_eq!(preview.update(reopened).unwrap().text, "Assunto totalmente diferente agora.");
             }
         }
         // O arquivo vazio pode chegar antes do estado parado; ausência posterior não desfaz o descarte.
@@ -419,8 +384,6 @@ mod tests {
                 frame.files = &files;
                 frame.now = now;
                 let _ = preview.update(frame);
-                preview.reset();
-                proptest::prop_assert_eq!(preview.update(input(&pane)), None);
             }
         }
     }

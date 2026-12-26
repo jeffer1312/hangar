@@ -311,7 +311,7 @@ impl Service {
             } else {
                 (self.sync.handle(
                     method.as_str(), path, body, user.as_deref(),
-                    rate_now(), ip, self.entropy,
+                    self.entropy,
                 )?, None)
             };
             let mut set_cookie = None;

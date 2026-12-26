@@ -733,7 +733,7 @@ async fn guest_reaches_the_mods_the_rust_serves() {
     let mods = mods.unwrap();
     let pane = Arc::new(FakePane::new(&mods, "t", "tmux-01-tres-paineis-150"));
     let life = mods.new_life();
-    mods.attach_terminal("t", "proc-t", life, TerminalLink::new("t".into(), life, pane.clone(), mods.clone(), Limits::quick()));
+    mods.attach_terminal("t", "proc-t", life, TerminalLink::anchored("t".into(), life, pane.clone(), mods.clone(), Limits::quick(), Default::default()));
     mods.terminal_ui("t", view(&[("pm-mock-pm", "xx-00000", "pm-a", "xxxxx"), ("pm-mock-mr", "MR ●2", "mr-a", "xxxxx"),
         ("pm-mock-jenkins", "Jenkins", "jenkins-a", "xxxxx")]));
     pane.on_click((0, 104), vec![Show("tmux-02-apos-clicar-mr-150")]);
@@ -807,7 +807,7 @@ async fn owner_and_invite_guest_share_one_panel() {
     assert_eq!(close_of(owner).await, Some((1000, "outra conexao assumiu".to_string())));
     let (_owner, _) = tokio_tungstenite::connect_async(format!("ws://{}/api/sessions/t/term?token={OWNER}", srv.owner)).await.unwrap();
     assert_eq!(close_of(guest).await, Some((1000, "outra conexao assumiu".to_string())));
-    assert_eq!(srv.st.term.active(), vec!["t".to_string()]);
+    assert!(srv.st.term.is_active("t"));
 }
 
 /// O preflight é o do `CORSMiddleware` do Starlette com `*` em tudo e sem credenciais: sem ele o

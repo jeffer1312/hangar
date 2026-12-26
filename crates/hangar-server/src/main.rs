@@ -389,7 +389,6 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             }
         }
     };
-    #[allow(unused_mut)]
     let home = hangar_server::accounts::environment::AccountEnvironment::capture().home;
     let server_id = match hangar_server::machine_peers::startup_identity(&home, hangar_server::session_open::cli::backend_dir().as_deref()) {
         Ok(value) => value,
@@ -399,7 +398,6 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             std::process::exit(1);
         }
     };
-    #[allow(unused_mut)]
     let mut state = hangar_server::routes::AppState::with_server_id(cfg, server_id);
     #[cfg(windows)]
     if state.cfg.listen.ip() == std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED) {
@@ -498,7 +496,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             step_done(StartupStep::Harness);
         };
         let sessions_step = async {
-            hangar_server::startup::prepare_sessions_with(startup_environment, Some(&startup_prewarm)).await;
+            hangar_server::startup::prepare_sessions_with(startup_environment, &startup_prewarm).await;
             step_done(StartupStep::PrepareSessions);
         };
         tokio::join!(harness_step, sessions_step);

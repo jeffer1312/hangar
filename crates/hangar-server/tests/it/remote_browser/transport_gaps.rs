@@ -201,27 +201,24 @@ async fn cdp(stream: tokio::net::TcpStream, context: Context, mut closing: watch
                     let (mut outgoing, mut incoming) = socket.split();
                     let sending = outgoing.send(Message::Text(response.to_string().into()));
                     tokio::pin!(sending);
-                    let sent = tokio::select! {
+                    tokio::select! {
                         result = &mut sending => {
-                            if result.is_err() { false } else {
+                            if result.is_ok() {
                                 while let Some(Ok(message)) = incoming.next().await {
                                     if let Message::Close(frame) = message {
                                         context.seen.lock().unwrap().cdp_closes[peer] = close_value(frame.as_ref());
                                         break;
                                     }
                                 }
-                                true
                             }
                         }
                         message = incoming.next() => {
                             if let Some(Ok(Message::Close(frame))) = message {
                                 context.seen.lock().unwrap().cdp_closes[peer] = close_value(frame.as_ref());
                             }
-                            false
                         }
-                        _ = closing.changed() => false,
-                    };
-                    let _ = sent;
+                        _ = closing.changed() => {}
+                    }
                     context.seen.lock().unwrap().closed += 1;
                     context.changed.notify_waiters();
                     return;
