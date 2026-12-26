@@ -200,6 +200,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **As peças de Custos (pílulas, painel, trilho, cores das fatias) moram em `costs/ui.rs`.** `chart`, `card`, `stack_bar` e afins de
   `costs.rs` servem Estatísticas, Status, Worktrees e as miniaturas de novidade: mudar o visual deles muda essas telas.
   [Motivo](#peças-próprias-da-tela-de-custos-no-nativo-22122026).
+- **No Linux, as fontes do sistema são aquecidas em paralelo antes do `gpui_kit::application()`** (`font_warmup.rs`), com as
+  mesmas pastas, extensões e tabelas que o fontdb lê. Ao atualizar o `cosmic-text` ou o `fontdb`, confira se essa lista mudou.
+  [Medição](#fontes-do-sistema-aquecidas-antes-da-janela-no-linux-26122026).
 
 ### App Expo
 
@@ -349,6 +352,27 @@ O que os clientes ouvem em `/events`:
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
 
+## Fontes do sistema aquecidas antes da janela no Linux (26/12/2026)
+
+O GPUI chama `cosmic_text::FontSystem::new()` na thread principal, antes da janela. O fontdb 0.23 abre cada fonte por mmap,
+em série, e com o cache de disco frio a leitura antecipada do kernel traz cerca de 650 MB para usar poucos KB de cada arquivo.
+O `font_warmup.rs` lê antes, em 8 threads, só o cabeçalho e as tabelas `name`, `OS/2` e `post`.
+
+Medidor à parte com `cosmic-text` 0.19 e o próprio `font_warmup.rs`, sete rodadas alternadas, NVMe, 954 arquivos e 1.020 fontes.
+O tempo é o do aquecimento somado ao da carga. "Frio" tira do cache só os arquivos de fonte; pastas e XML do fontconfig ficam:
+
+| Cache de disco | Sem aquecer | Aquecendo |
+|---|---|---|
+| Frio | mediana 708 ms (701 a 729) | 71 ms (71 a 76) |
+| Quente | 8,7 ms (8,5 a 9,7) | 11,7 ms (11,0 a 12,9) |
+
+- **As fontes carregadas são as mesmas**, com o mesmo hash de famílias, índice, nome PostScript e peso.
+- **Pastas pela configuração do fontconfig**, como no fontdb (a feature `fontconfig` vem ligada pelo `cosmic-text`).
+- **Atalho de pasta não é seguido.** O fontdb segue; fonte que só existe atrás de um atalho carrega como antes, sem o ganho.
+- **O vendor não mudou.**
+- **No app inteiro o ganho é de 2,6x.** `app.pronto` em release, com os outros PRs da mesma série: 978 ms antes e 372 ms depois com
+  as fontes fora do cache (cinco rodadas alternadas); quente, 254 e 258 ms (nove).
+
 ## Conexão SSE do celular sem meio segundo de espera (26/12/2026)
 
 No diário de uso, 1.790 conexões SSE do iOS tinham mínimo de 508 ms e mediana de cerca de 535 ms, em toda rota; o desktop
@@ -385,7 +409,8 @@ Os eventos recebidos foram idênticos nos cenários de abrir, cair e servidor qu
 Jefferson decidiu usar só o app do computador e o do celular. A tela no navegador passou a vir desligada
 ([números de uso](instalacao.md#tela-web-desligada-por-padrão-25122026)) e saiu do repositório quando o app do Android foi
 aprovado na loja: as fontes em `frontend/`, a rota `/api/web-ui`, o download da tela, o interruptor nos dois apps e os
-testes dela. Quem a tinha ligado a perde ao atualizar; a página guardada no navegador pode abrir por um tempo.
+testes dela. Quem a tinha ligado a perde ao atualizar; a página guardada no navegador se apaga na próxima abertura
+([motivo](instalacao.md#porta-do-front-e-página-antiga-depois-da-retirada-da-tela-26122026)).
 
 O que fica, e por quê:
 

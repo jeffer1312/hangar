@@ -161,8 +161,8 @@ export function themedPageDocument(html: string, scheme: 'dark' | 'light', vars:
 }
 
 // Fonte da página: o servidor já tira o tema e a ponte. Erro HTTP sobe para a tela mostrar.
-export async function fetchPageSource(url: string, headers: Record<string, string>): Promise<string> {
-  const r = await fetch(url, { headers });
+export async function fetchPageSource(url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<string> {
+  const r = await fetch(url, { headers, signal });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.text();
 }

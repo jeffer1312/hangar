@@ -291,7 +291,7 @@ CLIPS = [
 
 DECEMBER = [  # (dia, ícone Lucide, pt, en), mais recente primeiro; o primeiro vira destaque
     (14, "apple", "Hangar para iPhone na App Store", "Hangar for iPhone on the App Store"),
-    (13, "brain", "Memória do projeto entre agentes (Beta)", "Project memory shared across agents (Beta)"),
+    (13, "brain", "Memória do projeto entre agentes", "Project memory shared across agents"),
     (13, "key-round", "Chaves de API num só lugar", "API keys in one place"),
     (12, "message-square-text", "Encontre suas mensagens na conversa", "Find your own messages in a conversation"),
     (11, "columns-2", "Comparação da página inteira, com o que mudou marcado", "Full-page comparison with the changes marked"),
