@@ -39,14 +39,20 @@ function keep(id: string, change: Partial<Run>): Run {
   return next;
 }
 
-/** As chamadas do turno atual ainda sem resultado, pelas linhas já montadas: ler os eventos custaria a conversa inteira a
- *  cada um que chega. A de antes da última mensagem é de um turno interrompido. */
-export function openComputerRuns(rows: readonly MessageRow[]): string[] {
-  const open: string[] = [];
+/** As chamadas do turno atual ainda sem resultado. As linhas dizem quais são, e só então os eventos são lidos, do fim até
+ *  elas: a mensagem que encerrou o turno pode estar oculta na conversa, e ler tudo a cada evento que chega pesaria. */
+export function openComputerRuns(rows: readonly MessageRow[], events: readonly ChatEvent[]): string[] {
+  const unanswered = new Set<string>();
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
     if (row.type === 'event' && reachedAgent(row.ev)) break;
-    if (row.type === 'computer' && row.ev.tool_use_id && !row.resultOf?.(row.ev)) open.push(row.ev.tool_use_id);
+    if (row.type === 'computer' && row.ev.tool_use_id && !row.resultOf?.(row.ev)) unanswered.add(row.ev.tool_use_id);
+  }
+  const open: string[] = [];
+  for (let i = events.length - 1; i >= 0 && unanswered.size > open.length; i--) {
+    const ev = events[i];
+    if (reachedAgent(ev)) break;
+    if (ev.kind === 'tool_use' && unanswered.has(ev.tool_use_id ?? '')) open.push(ev.tool_use_id!);
   }
   return open;
 }

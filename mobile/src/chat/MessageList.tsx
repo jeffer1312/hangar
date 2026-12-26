@@ -542,7 +542,7 @@ export function MessageList({
   const headless = stateEvent?.headless ?? directChat(session?.provider, session?.headless);
   // Sem estado lido ainda, a chamada sem resultado conta como rodando. O conjunto só troca quando uma delas começa ou acaba.
   const turnOpen = !stateEvent?.state || working || stateEvent.state === 'awaiting_input';
-  const computerIds = useMemo(() => (turnOpen ? openComputerRuns(projection.rows).join('\0') : ''), [turnOpen, projection]);
+  const computerIds = useMemo(() => (turnOpen ? openComputerRuns(projection.rows, events).join('\0') : ''), [turnOpen, projection, events]);
   const computerRuns = useMemo(() => new Set(computerIds ? computerIds.split('\0') : []), [computerIds]);
   const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, headless, fixes, computerRuns }), [letteredId, working, canQuote, problem, headless, fixes, computerRuns]);
   const ferramentaEv = useMemo<ChatEvent | null>(

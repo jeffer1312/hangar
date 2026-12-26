@@ -118,7 +118,7 @@ async fn tool_progress_reads_computer_use_steps_and_keeps_only_the_edge_phases()
 }
 
 #[tokio::test]
-async fn tool_progress_counts_a_refused_click_once_and_a_repeat_on_purpose_twice() {
+async fn tool_progress_counts_a_refused_action_once_and_a_decided_repeat_twice() {
     let scene = Scene::new().await;
     let click = "mouse 'Salvar' click (1,2)";
     let messages = ["conectando ao computador", click, "lendo a tela", click, "decidindo o próximo passo", click, "keys Tab", "lendo a tela", "keys Tab"];
@@ -126,7 +126,7 @@ async fn tool_progress_counts_a_refused_click_once_and_a_repeat_on_purpose_twice
     std::fs::write(scene.progress_file("toolu_retry"), text).unwrap();
     let (_, body) = scene.get("/api/sessions/s/tool-progress/toolu_retry").await;
     let times: Vec<i64> = body.as_array().unwrap().iter().filter(|s| s.get("action").is_some()).map(|s| s["t"].as_i64().unwrap()).collect();
-    assert_eq!(times, [1, 5, 6, 8]);
+    assert_eq!(times, [1, 5, 6]);
 }
 
 #[tokio::test]

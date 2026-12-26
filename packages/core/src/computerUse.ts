@@ -38,8 +38,10 @@ export function computerStopReason(result: string, isError: boolean): string | n
   if (text.startsWith('parou:')) return firstLine(text.slice('parou:'.length));
   const act = parseObject(text);
   if (typeof act?.['decisao'] !== 'string' || act['decisao'] === 'agiu') return null;
-  const reason = typeof act['motivo'] === 'string' ? firstLine(act['motivo']) : '';
-  return FULFILLED.some((done) => reason.startsWith(done)) ? null : reason;
+  const reason = typeof act['motivo'] === 'string' ? act['motivo'] : '';
+  // O erro ao fechar entra no fim do mesmo motivo e desfaz o sucesso.
+  const fulfilled = FULFILLED.some((done) => reason.startsWith(done)) && !reason.includes('; falha ao fechar sessão');
+  return fulfilled ? null : firstLine(reason);
 }
 
 function parseObject(text: string): Record<string, unknown> | null {

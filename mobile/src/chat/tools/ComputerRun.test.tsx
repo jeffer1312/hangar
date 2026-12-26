@@ -144,7 +144,9 @@ it('só as chamadas do turno atual ainda sem resultado contam como rodando', () 
   const [old, finished, running] = [call(), call(), call()];
   const events: ChatEvent[] = [old, { id: 'u', kind: 'user_msg', text: 'de novo' }, finished, answer(finished, 'ok'), running];
   const { rows } = projectConversation(null, { events, eventsRevision: 0, pref: 'tudo', merge: false, everyRun: true, tasksEnabled: false, pagesEnabled: true, running: new Set<string>() });
-  expect(openComputerRuns(rows)).toEqual([running.tool_use_id]);
+  expect(openComputerRuns(rows, events)).toEqual([running.tool_use_id]);
+  // O recado oculto na conversa também encerra o turno: as linhas não o têm, os eventos sim.
+  expect(openComputerRuns(rows, [...events, { id: 'h', kind: 'user_msg', text: 'recado oculto' }])).toEqual([]);
 });
 
 it('em toda pele a chamada fica fora da dobra, rodando ou não, e o resultado redesenha só a linha dela', () => {

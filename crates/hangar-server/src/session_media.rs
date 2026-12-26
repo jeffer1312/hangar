@@ -12,7 +12,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
 };
-use hangar_api::computer_use::{self, ComputerAction, ComputerPhase};
+use hangar_api::computer_use::{self, ComputerPhase};
 use serde_json::{Value, json};
 
 use crate::{
@@ -76,11 +76,11 @@ pub fn parse_steps(bytes: &[u8], now: f64) -> Vec<Value> {
             let Some((t, message)) = line.and_then(step_line) else { return Some(None) };
             let phase = computer_use::phase(&message);
             let action = computer_use::action(&message);
-            // Clique recusado volta igual depois de só reler a tela. Tecla e texto ficam: o roteiro gravado os repete de
-            // propósito desse mesmo jeito.
-            // ponytail: o MCP não marca a retentativa; quando marcar, a marca decide aqui.
-            if let Some((kind, _)) = &action {
-                if acting.as_ref() == Some(&message) && !matches!(kind, ComputerAction::Keys | ComputerAction::Type) { return None; }
+            // Ação recusada volta igual depois de só reler a tela, uma vez por segundo enquanto a pessoa usa o computador.
+            // ponytail: o MCP não marca a retentativa, então a repetida de propósito por um roteiro gravado também conta uma
+            // vez só; quando ele marcar, a marca decide aqui.
+            if action.is_some() {
+                if acting.as_ref() == Some(&message) { return None; }
                 acting = Some(message.clone());
             } else if phase != Some(ComputerPhase::Reading) {
                 acting = None;

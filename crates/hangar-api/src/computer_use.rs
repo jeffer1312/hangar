@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 const TARGET_CHARS: usize = 200;
 /// Motivos do `act` que responde "parou" só porque não havia o que fazer: a chamada cumpriu o pedido.
 const FULFILLED: [&str; 3] = ["decidido, sem agir", "objetivo confirmado", "leitura da tela, sem ações"];
+const CLOSE_FAILED: &str = "; falha ao fechar sessão";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -124,8 +125,10 @@ pub fn stop_reason(result: &str, is_error: bool) -> Option<String> {
     if let Some(reason) = text.strip_prefix("parou:") { return Some(first_line(reason)); }
     let act = serde_json::from_str::<serde_json::Value>(text).ok()?;
     if act.get("decisao")?.as_str()? == "agiu" { return None; }
-    let reason = act.get("motivo").and_then(|m| m.as_str()).map(first_line).unwrap_or_default();
-    (!FULFILLED.iter().any(|done| reason.starts_with(done))).then_some(reason)
+    let reason = act.get("motivo").and_then(|m| m.as_str()).unwrap_or_default();
+    // O erro ao fechar entra no fim do mesmo motivo e desfaz o sucesso.
+    let fulfilled = FULFILLED.iter().any(|done| reason.starts_with(done)) && !reason.contains(CLOSE_FAILED);
+    (!fulfilled).then(|| first_line(reason))
 }
 
 #[cfg(test)]
@@ -191,6 +194,8 @@ mod tests {
         assert_eq!(stop_reason(r#"{"decisao":"parou","motivo":"decidido, sem agir"}"#, false), None);
         assert_eq!(stop_reason(r#"{"decisao":"parou","motivo":"objetivo confirmado (97%) na janela 'X'"}"#, false), None);
         assert_eq!(stop_reason(r#"{"result":"{\"decisao\":\"parou\",\"motivo\":\"sem ação\"}"}"#, false).as_deref(), Some("sem ação"));
+        assert_eq!(stop_reason(r#"{"decisao":"parou","motivo":"objetivo confirmado (95%); falha ao fechar sessão: x"}"#, false).as_deref(),
+            Some("objetivo confirmado (95%); falha ao fechar sessão: x"));
         assert_eq!(stop_reason("cancelado\npelo usuário", true).as_deref(), Some("cancelado"));
     }
 
