@@ -6,7 +6,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { failureCode, recordTiming, stageClock } from './clientTiming';
 import { chatStore } from '../../stores/chat';
 import {
-  attachDictationPath, finishDictation, keepDictationAudio, readDictation, readDraft, setDictationInFlight, writeDictation,
+  attachDictationPath, finishDictation, keepDictationAudio, readDictation, readDraft, setDictationAudioSaving, setDictationInFlight,
+  writeDictation,
   type DictationDraft,
   type DraftAttachment,
 } from '../../stores/drafts';
@@ -16,7 +17,7 @@ import { dictationStyleStore } from './ditadoEstiloStore';
 import type { PiecesHandle } from './livePieces';
 
 // `file`: gravação nova, sobe antes de transcrever; com `pieces`, o texto vem dos pedaços transcritos
-// durante a fala e o arquivo sobe em paralelo. `arquivo`: nome solto na pasta da conversa, ou o
+// durante a fala e o arquivo sobe depois dele. `arquivo`: nome solto na pasta da conversa, ou o
 // `path` absoluto guardado (alcança o áudio de antes de um /clear; o convidado não pode usá-lo).
 export type DictationSource = { file: File; pieces?: PiecesHandle | null } | { arquivo: string };
 
@@ -142,17 +143,14 @@ export async function runDictation(server: Server, serverId: string, name: strin
     let uploaded = '';
     if ('file' in source) {
       // Sobe e guarda o caminho antes de transcrever: transcrição que cai não custa outra cópia.
-      // Com pedaços a subida corre ao lado e só entra na medida se o caminho de hoje voltar a esperar por ela.
-      if (!pieces) clock.enter('upload');
-      const upload = uploadFileForServer(server, name, source.file, { audioOnly: true }).then(({ path }) => {
+      const { file } = source;
+      const startUpload = () => uploadFileForServer(server, name, file, { audioOnly: true }).then(({ path }) => {
         const pending = readDictation(serverId, name);
         if (pending?.id === voice.id) writeDictation(serverId, name, { ...pending, serverPath: path });
         return path;
       });
       if (pieces) {
-        // A falha da subida é de quem a espera: o texto dos pedaços não espera por ela.
-        upload.catch(() => {});
-        // `transcribe`: a espera do último pedaço e a organização; a subida corre fora da medida.
+        // `transcribe`: a espera do último pedaço e a organização; a subida vem depois da medida.
         clock.enter('transcribe');
         const organized = await organizePieces(server, name, voice, pieces).catch((e: unknown) => {
           pieces.abort();
@@ -168,7 +166,9 @@ export async function runDictation(server: Server, serverId: string, name: strin
             recordTiming(server, { stoppedAt: opts.stoppedAt, fileAt: opts.fileAt }, clock, voice.motivo, undefined, !!aviso,
               `path=pieces pieces=${organized.count} last_piece_wait_ms=${organized.piecesAt - opts.stoppedAt} organize_ms=${organized.organizeMs}`);
           }
-          const saved = upload.then(
+          // Só agora: em rede fraca o arquivo inteiro tomava a banda do último pedaço e do pedido da organização.
+          setDictationAudioSaving(voice.id, true);
+          const saved = startUpload().finally(() => setDictationAudioSaving(voice.id, false)).then(
             (path) => {
               if (!attachDictationPath(serverId, name, voice.id, path)) {
                 registrarDiag({ evento: 'dictation.audio_unattached', nivel: 'aviso', codigo: 'dictation_already_left' });
@@ -202,9 +202,9 @@ export async function runDictation(server: Server, serverId: string, name: strin
           return { completed, text, raw, aviso, path: '', applied, saved };
         }
         fellBack = true;
-        clock.enter('upload');
       }
-      uploaded = await upload;
+      clock.enter('upload');
+      uploaded = await startUpload();
       clock.enter('save');
       arquivo = uploadName(uploaded);
     } else {

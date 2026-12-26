@@ -338,6 +338,16 @@ async fn uploaded_or_upload(pending: Option<tokio::sync::watch::Receiver<UploadR
     upload.await
 }
 
+type WholeUpload = std::pin::Pin<Box<dyn Future<Output = Result<String, Failure>> + Send>>;
+
+/// O áudio inteiro de uma gravação em pedaços. No disco desta máquina a gravação já começa; pela rede, só quando for
+/// esperada: em rede fraca ela tomava a banda do último pedaço e da organização.
+fn whole_upload(local: bool, upload: impl Future<Output = Result<String, Failure>> + Send + 'static) -> WholeUpload {
+    if !local { return Box::pin(upload); }
+    let job = super::dictation_pieces::Job::spawn(&tokio::runtime::Handle::current(), upload);
+    Box::pin(async move { job.join().await.unwrap_or_else(|| Err(Failure::local("invalid_response"))) })
+}
+
 /// O caminho do áudio nos anexos da sessão.
 async fn upload_dictation(api: Api, uploads: disk::Uploads, name: String, bytes: Vec<u8>) -> Result<String, Failure> {
     match uploads {
@@ -484,7 +494,7 @@ pub(super) struct Dictation {
     recorder: Option<Recorder>,
     /// Pedaços já mandados durante a gravação; fora do `request`, que só nasce ao parar.
     pieces: Option<super::dictation_pieces::Pieces>,
-    /// Subida em paralelo do arquivo inteiro da gravação em pedaços.
+    /// Subida do arquivo inteiro da gravação em pedaços.
     upload: Option<Upload>,
     request: Option<JoinHandle<()>>,
     started: Option<Instant>,
@@ -1173,10 +1183,10 @@ impl Hangar {
         let stop_to_file = stopped.elapsed();
         // Gravação cortada durante a fala: só falta o fim. `None` = nenhum corte, o caminho de sempre.
         let jobs = match (&audio, pieces) { (Ok(bytes), Some(pieces)) => pieces.finish(&bytes[44..], self.runtime.handle()), _ => None };
-        // Mesma condição do `whole_file`: com sessão, a subida em paralelo é desta gravação.
+        // Mesma condição do `whole_file`: com sessão, a subida à parte é desta gravação.
         let upload_slot = (jobs.is_some() && session.is_some() && uploads.is_some()).then(|| self.dictation.begin_upload());
         // Fora da tarefa: abortada antes da primeira volta, o relógio vai junto e grava o cancelamento. Com pedaços a
-        // subida corre ao lado do texto e não entra na medida.
+        // subida não segura o texto e não entra na medida.
         let mut timing = ClientTiming::new(stopped, stop_to_file, jobs.is_none() && session.is_some() && uploads.is_some(), crate::log_line);
         self.dictation.request = Some(self.runtime.spawn(async move {
             let reply = |payload| { let tx = tx.clone(); async move { let _ = tx.send(Envelope { connection, selection: None, payload }).await; } };
@@ -1185,11 +1195,11 @@ impl Hangar {
                     *audio_cache.lock().unwrap() = bytes.clone();
                     match (jobs, session, uploads) {
                         (Some(jobs), session, uploads) => {
-                            // O arquivo inteiro sobe junto com os pedaços: o texto não espera a subida, e o caminho chega depois.
+                            // O texto não espera a subida: pela rede ela começa depois dele, e o caminho chega por último.
                             let (upload, body) = whole_file(session.clone(), uploads, bytes);
                             let upload = upload.zip(upload_slot).map(|((name, uploads, bytes), (id, done))| {
                                 let api = api.clone();
-                                (id, super::dictation_pieces::Job::spawn(&tokio::runtime::Handle::current(), async move {
+                                (id, whole_upload(matches!(uploads, disk::Uploads::Local { .. }), async move {
                                     let saved = upload_dictation(api, uploads, name, bytes).await;
                                     // O "de novo" pedido antes do fim espera por aqui em vez de subir outra vez.
                                     done.send_replace(Some(saved.clone()));
@@ -1211,8 +1221,8 @@ impl Hangar {
                                     }
                                     timing.finish(None);
                                     reply(Payload::Dictation(seq, None, Ok(value))).await;
-                                    if let Some((id, job)) = upload {
-                                        let saved = job.join().await.unwrap_or_else(|| Err(Failure::local("invalid_response")));
+                                    if let Some((id, upload)) = upload {
+                                        let saved = upload.await;
                                         reply(Payload::DictationSaved(id, saved)).await;
                                     }
                                     return;
@@ -1222,8 +1232,8 @@ impl Hangar {
                                     crate::log_line(&format!("ditado: pedaços voltaram ao arquivo inteiro (status {:?}, código {:?}): {}", error.status, error.code, error.detail));
                                     timing.path = " path=pieces_fallback".into();
                                     match (session, upload, body) {
-                                        (Some(name), Some((_, job)), _) => {
-                                            let saved = job.join().await.unwrap_or_else(|| Err(Failure::local("invalid_response")));
+                                        (Some(name), Some((_, upload)), _) => {
+                                            let saved = upload.await;
                                             timing.uploaded();
                                             transcribe_uploaded(api, name, saved, style, options).await
                                         }
@@ -1788,6 +1798,23 @@ mod tests {
             biased;
             result = super::organize_pieces(&api, vec![Some(job)], None, None, &options, || {}) => assert_eq!(result.unwrap_err().detail, "style_unknown"),
             _ = std::future::ready(()) => panic!("esperou os pedaços"),
+        }
+    }
+
+    #[tokio::test]
+    async fn dictation_whole_upload_over_the_network_waits_for_the_text() {
+        let upload = |started: &std::sync::Arc<std::sync::atomic::AtomicBool>| {
+            let started = started.clone();
+            async move { started.store(true, std::sync::atomic::Ordering::Relaxed); Ok::<_, super::Failure>("/u/a.wav".to_owned()) }
+        };
+        for local in [false, true] {
+            let started = std::sync::Arc::default();
+            let pending = super::whole_upload(local, upload(&started));
+            // Vez das outras tarefas enquanto pedaços e organização correm.
+            for _ in 0..3 { tokio::task::yield_now().await; }
+            assert_eq!(started.load(std::sync::atomic::Ordering::Relaxed), local, "só o disco desta máquina começa antes do texto");
+            assert_eq!(pending.await.unwrap(), "/u/a.wav");
+            assert!(started.load(std::sync::atomic::Ordering::Relaxed));
         }
     }
 

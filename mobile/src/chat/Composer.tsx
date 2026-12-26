@@ -13,7 +13,7 @@ import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitt
 import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
-import { clearDraft, clearRecoverableDraft, draftOfAnotherSession, joinDrafts, keepRecoverable, mergeAttachments, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, pendingMediaUpload, reusableUploadPath, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
+import { clearDraft, clearRecoverableDraft, draftOfAnotherSession, joinDrafts, keepRecoverable, mergeAttachments, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, pendingMediaUpload, reusableUploadPath, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, dictationAudioSaving, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
 import { useServers } from '../stores/servers';
 import { useAgentModels } from '../stores/agentModels';
 import { useHandsFree } from '../stores/handsFree';
@@ -1346,7 +1346,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     setSelection({ start: result.draft.text.length, end: result.draft.text.length });
     offerUndo(before, voice.raw, voice.text, result.draft.revision);
     setBar(barFor(result.draft.text, voice.text, voice.raw, voice.applied ?? voice.estilo ?? 'cru', voice.serverPath ?? null));
-    if (!result.dictation && voice.audio) dropCopy(voice.audio.uri);
+    // Com a subida em curso, quem solta a cópia é ela (runDictation).
+    if (!result.dictation && voice.audio && !dictationAudioSaving(voice.id)) dropCopy(voice.audio.uri);
     setError((current) => voice.issue || (voiceSendRef.current?.cancelled ? current : ''));
   }, [offerUndo, setBar]);
 

@@ -21,7 +21,7 @@ vi.mock('../../stores/chat', () => ({ chatStore: () => ({ use: { setState: () =>
 // expo-file-system não carrega no node; a galeria só apaga a cópia local do ditado substituído.
 vi.mock('../../chat/draftAttachments', () => ({ removeDraftAttachment: vi.fn() }));
 
-import { applyReadyDictation, readDictation, readDraft, recoverDictation, setDictationInFlight, writeDictation, writeDraft } from '../../stores/drafts';
+import { applyReadyDictation, dictationAudioSaving, readDictation, readDraft, recoverDictation, setDictationInFlight, writeDictation, writeDraft } from '../../stores/drafts';
 import { dictateUpload, dictationAudio, runDictation } from './dictationRun';
 import { removeDraftAttachment } from '../../chat/draftAttachments';
 import { useDictationOrganizationStore } from './dictationOrganization';
@@ -110,6 +110,57 @@ describe('runDictation com pedaços', () => {
     expect(core.upload).toHaveBeenCalledExactlyOnceWith(server, 'sess', expect.any(File), { audioOnly: true });
     // O áudio está no servidor e na gravação do rascunho: a cópia local sobra.
     expect(removeDraftAttachment).toHaveBeenCalledExactlyOnceWith(localCopy);
+  });
+
+  it('a subida só começa com o texto pronto e segue marcada até terminar', async () => {
+    let uploadsBeforeText = -1;
+    let textAtUpload: string | undefined;
+    core.relimpar.mockImplementationOnce(async () => {
+      uploadsBeforeText = core.upload.mock.calls.length;
+      return { text: 'ok', aviso: null, estilo_aplicado: 'prosa' };
+    });
+    const upload = Promise.withResolvers<{ path: string }>();
+    core.upload.mockImplementationOnce(() => { textAtUpload = readDraft('s1', 'sess')?.text; return upload.promise; });
+    draft();
+    const v = voice({ estilo: 'prosa' });
+    writeDictation('s1', 'sess', v);
+    const out = await runDictation(server, 's1', 'sess', v, { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ok', aviso: '' })) },
+      { isActive: () => true });
+    expect(uploadsBeforeText).toBe(0);
+    expect(textAtUpload).toBe('ok');
+    expect(dictationAudioSaving('v1')).toBe(true);
+    expect(removeDraftAttachment).not.toHaveBeenCalled();
+    upload.resolve({ path: '/up/sess/ditado.wav' });
+    await out.saved;
+    expect(dictationAudioSaving('v1')).toBe(false);
+  });
+
+  it.each([
+    ['termina', () => Promise.resolve({ path: '/up/sess/a.wav' })],
+    ['falha', () => Promise.reject(new Error('413: grande demais'))],
+  ])('outro ditado entra antes de o áudio do primeiro subir, e a subida %s: a gravação do primeiro fica no rascunho', async (outcome, settle) => {
+    const first = Promise.withResolvers<{ path: string }>();
+    core.upload.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ path: '/up/sess/b.wav' });
+    core.relimpar.mockResolvedValueOnce({ text: 'um', aviso: null, estilo_aplicado: 'prosa' })
+      .mockResolvedValueOnce({ text: 'dois', aviso: null, estilo_aplicado: 'prosa' });
+    draft();
+    const dictate = async (id: string) => {
+      const v = voice({ id, estilo: 'prosa', draftRevision: readDraft('s1', 'sess')!.revision });
+      writeDictation('s1', 'sess', v);
+      return runDictation(server, 's1', 'sess', v, { file: wav(), pieces: pieces(Promise.resolve({ raw: 'ok', aviso: '' })) }, { isActive: () => true });
+    };
+    const a = await dictate('a');
+    const b = await dictate('b');
+    await b.saved;
+    expect(readDraft('s1', 'sess')).toMatchObject({ text: 'um dois', dictationId: 'b' });
+    settle().then(first.resolve, first.reject);
+    if (outcome === 'termina') {
+      await a.saved;
+      expect(readDraft('s1', 'sess')?.recordings?.map((r) => r.id).sort()).toEqual(['a', 'b']);
+    } else {
+      await expect(a.saved).rejects.toThrow('413: grande demais');
+      expect(readDictation('s1', 'sess')).toMatchObject({ id: 'a', status: 'applied', audio: { uri: localCopy } });
+    }
   });
 
   it('subida que termina depois de o envio sair: o áudio não entra no rascunho vazio, a cópia sai e fica registrado', async () => {

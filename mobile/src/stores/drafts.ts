@@ -200,6 +200,23 @@ export function setDictationInFlight(serverId: string, name: string, id: string,
   else inFlight.delete(key);
 }
 
+// Áudio inteiro do ditado em pedaços ainda subindo, já com o texto pronto: até o fim, a cópia local é a única.
+const audioSaving = new Set<string>();
+export function setDictationAudioSaving(id: string, on: boolean): void {
+  if (on) audioSaving.add(id);
+  else audioSaving.delete(id);
+}
+export const dictationAudioSaving = (id: string): boolean => audioSaving.has(id);
+
+// O rascunho só guarda o último ditado inserido: com outro por cima, o áudio do anterior ainda acha o caminho até ele.
+const followedBy = new Map<string, string>();
+function insertedIn(draft: ConversationDraft | null, id: string): boolean {
+  for (let current: string | undefined = id; current; current = followedBy.get(current)) {
+    if (draft?.dictationId === current) return true;
+  }
+  return false;
+}
+
 export function readDictation(serverId: string, name: string): DictationDraft | null {
   let raw: string | undefined;
   try { raw = prefs.getString(dictationKeyOf(serverId, name)); } catch { throw new Error(m.draft_read_error()); }
@@ -248,7 +265,7 @@ export function attachDictationPath(serverId: string, name: string, id: string, 
     return true;
   }
   const latest = readDraft(serverId, name);
-  if (!latest || latest.dictationId !== id || latest.submission) return false;
+  if (!latest || !insertedIn(latest, id) || latest.submission) return false;
   if (!latest.recordings?.some((r) => r.id === id)) {
     writeDraft(serverId, name, { ...latest, recordings: [...(latest.recordings ?? []), { id, serverPath }] });
   }
@@ -265,7 +282,7 @@ export function keepDictationAudio(serverId: string, name: string, voice: Dictat
     if (stored.status === 'ready') writeDictation(serverId, name, { ...stored, issue });
     return true;
   }
-  if (readDraft(serverId, name)?.dictationId !== voice.id) return false;
+  if (!insertedIn(readDraft(serverId, name), voice.id)) return false;
   writeDictation(serverId, name, { ...voice, status: 'applied', issue });
   return true;
 }
@@ -317,6 +334,7 @@ function insertDictation(serverId: string, name: string, latest: ConversationDra
       { id: voice.id, serverPath: voice.serverPath }] } : {}),
   };
   writeDraft(serverId, name, next);
+  if (latest.dictationId && latest.dictationId !== voice.id && latest.text.trim()) followedBy.set(latest.dictationId, voice.id);
   try { clearDictation(serverId, name); } catch {
     return { draft: next, dictation: { ...voice, status: 'applied', issue: m.draft_clear_error() } };
   }
