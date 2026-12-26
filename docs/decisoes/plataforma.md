@@ -961,8 +961,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   dele é cada máquina), puxado só com o ícone ativo: 10 s com o popover aberto, 25 s fechado (abaixo dos 30 s em que o produtor de lá para), 5 s na
   tela; o repasse espera até 25 s pelo primeiro retrato de lá e recusa o retrato que se diz desta máquina. O reinício recebe a intenção
   (`Restarter::restart(RestartIntent)`, `restart_service` do motor git), e quem de fato derruba o
-  servidor grava a marca antes (`update/stop_intent.rs`). Com o servidor parado, o nativo age pelo crate folha `hangar-local-server`, que guarda as
-  primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O ponto na linha
+  servidor grava a marca antes (`update/stop_intent.rs`). Com o servidor parado ou travado, o nativo age pelo crate folha `hangar-local-server`, que guarda as
+  primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O reinício dali chama o mesmo
+  executor (`hangar-server update --restart`), nunca o gerenciador direto, fora do macOS. O ponto na linha
   "Status" segue só o servidor. No Linux o disco da máquina vem do `statvfs` na casa e na pasta
   temporária, nunca da lista de montagens (mount FUSE parado trava a parada do servidor). [Decisão](#tela-de-status-17112026).
 - **Pasta `hangar-auth-*` só sai com o marcador `state.alive` velho e sem trava, ou, sem marcador,
@@ -9935,6 +9936,14 @@ curvas, linha do tempo, cartões de máquina, barra dividida, colunas por hora e
   fica abaixo do core, só com std, serde, chrono e sysinfo, e nunca depende do `hangar-core` nem do
   `hangar-server`. "Reinstalar o serviço" abre o assistente de instalação, porque o
   `install-package` recusa máquina já instalada.
+- **Servidor travado também não atende o "Reiniciar"** (26/12/2026). O botão "Reiniciar pelo app do computador"
+  aparece quando o reinício normal do servidor desta máquina falha sem ser recusa, e roda
+  `hangar-server update --restart` da versão em uso como processo do app. Chamar `systemctl` ou as tarefas do
+  Windows direto repetiria a trava da atualização, a marca de parada pedida, o `windows-tasks.ps1` da versão e a
+  prova do processo novo, que o executor já faz; o motivo da falha sai na saída dele, na linha
+  `##HANGAR-FALHA##`. Conexão em porta diferente da do serviço é túnel ou servidor de teste, e o pedido é recusado: o
+  reinício derrubaria o servidor errado. Sem `~/.hangar/current` também recusa, porque o motor git não usa a trava. No macOS não há pacote nem reinício no executor (topologia manual): é
+  `launchctl kickstart -k` e a espera por outro pid respondendo, sem marca de parada pedida.
 - **O ponto na linha "Status" segue só o servidor** (vermelho parado, âmbar subindo, nada de pé):
   disco quase cheio ou máquina com versão antiga não são ação que falhou, e ficam dentro da tela.
 - **No Linux o disco da máquina é perguntado só na casa e na pasta temporária** (02/12/2026). O

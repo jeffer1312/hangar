@@ -83,3 +83,27 @@ pub fn read(hangar: &Path) -> Versions {
         .or_else(|| installed.iter().find(|n| below(n) && usable(n)).cloned());
     Versions { current, previous, installed, dev_mode }
 }
+
+/// `CP_RUST_SERVER_BIN` explícito vence e, errado, não cai para outro; senão o `bin/` da versão;
+/// senão o mais novo entre o build do checkout e `~/.hangar/bin` (empate: o checkout).
+pub fn launch_binary(home: &Path, real: &Path, explicit: Option<&std::ffi::OsStr>, windows: bool) -> Result<PathBuf, (&'static str, PathBuf)> {
+    let exe = if windows { "hangar-server.exe" } else { "hangar-server" };
+    if let Some(explicit) = explicit.filter(|e| !e.is_empty()) {
+        let path = PathBuf::from(explicit);
+        return if executable(&path) { Ok(path) } else { Err(("launch_server_bin_invalid", path)) };
+    }
+    let packaged = real.join("bin").join(exe);
+    if executable(&packaged) { return Ok(packaged); }
+    let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    [real.join("crates").join("target").join("release").join(exe), home.join(".hangar").join("bin").join(exe)]
+        .into_iter().filter(|p| executable(p))
+        .reduce(|newest, other| if modified(&other) > modified(&newest) { other } else { newest })
+        .ok_or(("launch_no_server", packaged))
+}
+
+fn executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt; std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) }
+    #[cfg(not(unix))]
+    { path.is_file() }
+}

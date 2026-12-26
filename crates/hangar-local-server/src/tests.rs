@@ -30,6 +30,8 @@ struct Fake {
     ss_fails_after_signal: bool,
     /// Pids que saem com o pedido e logo nascem de novo noutro processo (o pid reusado).
     reborn: Vec<u32>,
+    /// Resposta do comando depois de um `launchctl kickstart -k` (o serviço reiniciou); vence `replies`.
+    after_kickstart: Vec<(&'static str, Output)>,
     now: u64,
     ran: RefCell<Vec<String>>,
     signals: RefCell<Vec<(u32, bool)>>,
@@ -65,7 +67,7 @@ impl Fake {
 }
 
 impl Host for Fake {
-    fn run(&self, program: &str, args: &[&str]) -> std::io::Result<Output> {
+    fn run_for(&self, program: &str, args: &[&str], _limit: Duration) -> std::io::Result<Output> {
         let line = std::iter::once(program).chain(args.iter().copied()).collect::<Vec<_>>().join(" ");
         self.ran.borrow_mut().push(line.clone());
         if program == "ss" {
@@ -77,7 +79,8 @@ impl Host for Fake {
                 .map(|(text, _)| text.trim_end()).collect::<Vec<_>>().join("\n");
             return Ok(Output { code: Some(0), stdout, ..Output::default() });
         }
-        Ok(self.replies.iter().find(|(prefix, _)| line.starts_with(prefix)).map(|(_, out)| out.clone())
+        let restarted = self.ran("launchctl kickstart -k");
+        Ok(self.after_kickstart.iter().filter(|_| restarted).chain(&self.replies).find(|(prefix, _)| line.starts_with(prefix)).map(|(_, out)| out.clone())
             .unwrap_or(Output { code: Some(0), ..Output::default() }))
     }
     fn get(&self, _port: u16, path: &str) -> Option<Reply> {
@@ -119,7 +122,9 @@ fn version(home: &Path, name: &str, binary: bool) -> PathBuf {
     if binary {
         let bin = versions::server_binary(&dir);
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        std::fs::write(bin, "").unwrap();
+        std::fs::write(&bin, "").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
     dir
 }
@@ -269,6 +274,65 @@ fn use_version_swaps_the_current_and_starts_the_service() {
     assert_eq!(actions, [("use_version", "erro"), ("use_version", "ok"), ("start", "ok")].map(|(a, n)| (a.to_owned(), n.to_owned())));
     let swap = &diary[1];
     assert_eq!((swap["evento"].as_str(), swap["de"].as_str(), swap["para"].as_str()), (Some("local_server.acao"), Some("0.1.0.2"), Some("0.1.0.1")));
+}
+
+/// O reinício do app é o executor da versão em uso, com a porta do serviço; o motivo da falha é o que ele disser.
+#[test]
+fn restart_runs_the_executor_of_the_current_version_and_reports_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let current = version(home, "0.1.0.2", true);
+    point_current(home, &current);
+    let binary = versions::server_binary(&link::real(&current).unwrap());
+    let ok = server(home, Fake::default().reply("systemctl --user show", 0, ACTIVE_UNIT));
+    ok.restart().unwrap();
+    let ran = ok.host.ran.borrow().iter().find(|line| line.starts_with(&*binary.to_string_lossy())).cloned().unwrap();
+    assert!(ran.contains(" update --restart --request-id local-") && ran.ends_with(" --listen 127.0.0.1:8765"), "{ran}");
+
+    let program: &'static str = Box::leak(binary.to_string_lossy().into_owned().into_boxed_str());
+    let failed = server(home, Fake::default().reply("systemctl --user show", 0, ACTIVE_UNIT)
+        .reply(program, 1, "outra linha\n##HANGAR-FALHA## o servidor não respondeu\n"));
+    assert!(matches!(failed.restart(), Err(ActionError::RestartFailed(why)) if why == "o servidor não respondeu"));
+    let last = local_diary(home).pop().unwrap();
+    assert_eq!((last["acao"].as_str(), last["codigo"].as_str()), (Some("restart"), Some("local_server_restart_failed")));
+}
+
+#[test]
+fn restart_refuses_during_an_update_and_without_a_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let current = version(home, "0.1.0.2", true);
+    point_current(home, &current);
+    let lock = UpdateLock::try_acquire(&hangar(home)).unwrap();
+    let updating = server(home, Fake::default().reply("systemctl --user show", 0, ACTIVE_UNIT));
+    assert!(matches!(updating.restart(), Err(ActionError::Locked)));
+    drop(lock);
+    link::remove_link(&link::current(&hangar(home))).unwrap();
+    let unmigrated = server(home, Fake::default().reply("systemctl --user show", 0, ACTIVE_UNIT));
+    assert!(matches!(unmigrated.restart(), Err(ActionError::RestartFailed(_))));
+    let missing = server(home, Fake::default().reply("systemctl --user show", 0, "LoadState=not-found\nActiveState=inactive\n"));
+    assert!(matches!(missing.restart(), Err(ActionError::NotInstalled)));
+    assert!([&updating, &unmigrated, &missing].iter().all(|s| s.host.ran.borrow().iter().all(|line| !line.contains("--restart"))));
+}
+
+/// O pedido aceito não prova a volta: só o processo novo respondendo.
+#[test]
+fn restart_on_macos_waits_for_another_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = |pid: u32| Output { code: Some(0), stdout: format!("\tstate = running\n\tpid = {pid}\n"), ..Output::default() };
+    let mac = |host: Fake| LocalServer { os: Os::Macos, ..server(dir.path(), host.reply("id -u", 0, "501\n").output("launchctl print", running(10))
+        .http("/__hangar_server/health", 200, r#"{"ok":true,"protocol":7}"#).http("/api/client-api", 401, "")) };
+    let back = mac(Fake { after_kickstart: vec![("launchctl print", running(11))], ..Fake::default() });
+    back.restart().unwrap();
+    assert!(back.host.ran("launchctl kickstart -k gui/501/br.dev.hangar.backend"));
+    assert!(matches!(mac(Fake::default()).restart(), Err(ActionError::RestartFailed(_))));
+
+    let state = dir.path().join(".claude").join(".hangar-update");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("estado.json"), r#"{"fase":"rodando","pid":77}"#).unwrap();
+    let updating = mac(Fake::default().process(77, "hangar-server", ME, 1));
+    assert!(matches!(updating.restart(), Err(ActionError::Locked)));
+    assert!(!updating.host.ran("launchctl kickstart"));
 }
 
 /// Apontar para a própria versão da troca sem prova apaga o registro: senão a próxima atualização

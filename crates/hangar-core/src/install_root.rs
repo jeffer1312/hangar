@@ -123,22 +123,7 @@ pub fn backend_noted(home: &Path, args: &[String], windows: bool, explicit: Opti
     Ok(Backend::Direct(command))
 }
 
-/// `CP_RUST_SERVER_BIN` explícito vence e, errado, não cai para outro; senão o `bin/` da versão;
-/// senão o mais novo entre o build do checkout e `~/.hangar/bin` (empate: o checkout).
-pub fn server_binary(home: &Path, real: &Path, explicit: Option<&std::ffi::OsStr>, windows: bool) -> Result<PathBuf, (&'static str, PathBuf)> {
-    let exe = if windows { "hangar-server.exe" } else { "hangar-server" };
-    if let Some(explicit) = explicit.filter(|e| !e.is_empty()) {
-        let path = PathBuf::from(explicit);
-        return if runnable(&path) { Ok(path) } else { Err(("launch_server_bin_invalid", path)) };
-    }
-    let packaged = real.join("bin").join(exe);
-    if runnable(&packaged) { return Ok(packaged); }
-    let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    [real.join("crates").join("target").join("release").join(exe), home.join(".hangar").join("bin").join(exe)]
-        .into_iter().filter(|p| runnable(p))
-        .reduce(|newest, other| if modified(&other) > modified(&newest) { other } else { newest })
-        .ok_or(("launch_no_server", packaged))
-}
+pub use hangar_local_server::versions::launch_binary as server_binary;
 
 /// Primeira espera antes de religar o servidor que caiu (decisão 38); dobra a cada queda seguida.
 pub const RELAUNCH_FIRST: std::time::Duration = std::time::Duration::from_secs(2);
@@ -171,13 +156,6 @@ impl Relaunch {
 /// no Windows, sinal no Unix); `0xFFFFFFFF` é o `Stop-Process -Force` (`TerminateProcess` com -1) do
 /// `Restart-HangarTask`, o reinício normal no Windows. `taskkill /F` encerra com 1: é queda.
 pub fn exit_is_requested_stop(code: Option<i32>) -> bool { matches!(code, Some(0 | -1)) }
-
-fn runnable(path: &Path) -> bool {
-    #[cfg(unix)]
-    { use std::os::unix::fs::PermissionsExt; std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) }
-    #[cfg(not(unix))]
-    { path.is_file() }
-}
 
 /// Este `hangar-server` por um caminho que sobrevive à troca de versão, para gravar em config de fora.
 pub fn persistent_server() -> Result<PathBuf, String> {

@@ -8,6 +8,7 @@
 //!   hangar-server update --restart --request-id <id> [--listen <ip:porta>]
 //!   hangar-server update --dev [--listen <ip:porta>]
 //!   hangar-server update --dev-mode-on <checkout> | --dev-mode-off [--listen <ip:porta>]
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -450,15 +451,19 @@ pub fn launch(home: &Path, claude_base: &Path, args: &Args, require_scope: bool)
     }
 }
 
-/// Reinicia sem atualizar: o mesmo estado e a mesma prova (o Rust de pé com outro pid).
-pub async fn restart_only<R: Restarter, H: HealthProbe>(parts: &Parts, request_id: &str, restarter: &R, health: &H, settings: &Settings) -> bool {
+// O app do computador encerra o executor no prazo dele: os daqui têm que caber dentro.
+const _: () = assert!(hangar_local_server::RESTART_LIMIT.as_secs() > super::steps::STEP_TIMEOUT.as_secs() + super::HEALTH_DEADLINE.as_secs());
+
+/// Reinicia sem atualizar: o mesmo estado e a mesma prova (o Rust de pé com outro pid). O erro é o motivo.
+pub async fn restart_only<R: Restarter, H: HealthProbe>(parts: &Parts, request_id: &str, restarter: &R, health: &H, settings: &Settings) -> Result<(), String> {
+    let unwritten = || "o estado da atualização não foi gravado".to_owned();
     let state = StateFile::new(&parts.state_dir);
-    let Some(_lock) = lock(parts, &state) else { return false };
+    let Some(_lock) = lock(parts, &state) else { return Err("a trava da atualização está ocupada ou não abriu".into()) };
     if !state.publish(round_start(TASK_RESTART, json!({"fase": "rodando", "ok": null, "erro": null, "voltou": null, "no_ar": null, "resgate": null,
         "pid": std::process::id(), "reinicio_erro": null, "avisos": [], "log": [], "commit_de": "",
         // Chamado direto pela CLI, sem o `start`: sem isto a subida contaria de novo a atualização de antes.
         "origem": null, "codigo": null, "duracoes": null, "canal": null,
-        "reiniciar_manual": false, "shell_mudou": false, "waiting_for_server_build": false, "request_id": request_id}))) { return false; }
+        "reiniciar_manual": false, "shell_mudou": false, "waiting_for_server_build": false, "request_id": request_id}))) { return Err(unwritten()); }
     for note in &parts.notes { state.warn(note); }
     state.step("reiniciar");
     let before = match health.read().await { Reading::Rust { pid, .. } => pid, _ => None };
@@ -471,7 +476,7 @@ pub async fn restart_only<R: Restarter, H: HealthProbe>(parts: &Parts, request_i
         Ok(()) => super::wait_new(&trail, before, settings).await,
     };
     match result {
-        Ok(()) => { if !state.publish(json!({"fase": "pronto", "ok": true, "texto": "Reiniciado"})) { return false; } true }
+        Ok(()) => { if !state.publish(json!({"fase": "pronto", "ok": true, "texto": "Reiniciado"})) { return Err(unwritten()); } Ok(()) }
         Err(erro) => {
             let mut lines = vec![format!("reinício avulso: {:.1} s até desistir; pid antes {}", restarting.elapsed().as_secs_f64(),
                 before.map_or("?".into(), |p| p.to_string()))];
@@ -480,8 +485,8 @@ pub async fn restart_only<R: Restarter, H: HealthProbe>(parts: &Parts, request_i
             tracing::warn!("update: reinício falhou: {erro}");
             // O relatório pendura as `update: saída` na `update: fim` seguinte: sem ela, iriam para outra rodada.
             tracing::info!("update: fim outcome=RestartFailed {{ erro: {erro:?} }}");
-            if !state.publish(json!({"fase": "pronto", "ok": false, "erro": erro, "reinicio_erro": erro, "voltou": false})) { return false; }
-            false
+            state.publish(json!({"fase": "pronto", "ok": false, "erro": erro, "reinicio_erro": erro, "voltou": false}));
+            Err(erro)
         }
     }
 }
@@ -671,7 +676,14 @@ async fn execute(env: &AccountEnvironment, args: &Args) -> bool {
     tracing::info!(task = ?args.task, topology = topology.name(), "update: executor de pé");
     let fetch_runner = Arc::new(super::ShellRunner { timeout: super::dev_mode::FETCH_TIMEOUT });
     match &args.task {
-        Task::Restart { request_id } => restart_only(&parts, request_id, &restarter, &health, &settings).await,
+        Task::Restart { request_id } => match restart_only(&parts, request_id, &restarter, &health, &settings).await {
+            Ok(()) => true,
+            Err(erro) => {
+                // O app do computador, que chama isto sem o servidor, lê o motivo daqui; fechado no meio, o cano não existe mais.
+                let _ = writeln!(std::io::stdout(), "{} {}", hangar_local_server::FAILURE_MARK, erro.lines().collect::<Vec<_>>().join(" | "));
+                false
+            }
+        },
         Task::Dev => match super::http::mode(&parts.home) {
             super::http::Mode::Developer(root) => dev_update(&parts, &root, &restarter, &health, &settings, fetch_runner).await,
             _ => { tracing::warn!("update: --dev sem modo desenvolvedor"); false }
@@ -891,7 +903,7 @@ mod tests {
         let parts = Parts::new(&env(dir.path(), None), &args, "x");
         let restart = Restart::default();
         StateFile::new(&parts.state_dir).write(json!({"fase": "pronto", "ok": true, "origem": "manual", "canal": "beta", "duracoes": {"baixar": 10}}));
-        assert!(restart_only(&parts, "r1", &restart, &Health(&restart.0, false), &fast()).await);
+        assert!(restart_only(&parts, "r1", &restart, &Health(&restart.0, false), &fast()).await.is_ok());
         let state = StateFile::new(&parts.state_dir).read();
         assert_eq!((state["origem"].clone(), state["canal"].clone(), state["duracoes"].clone()), (json!(null), json!(null), json!(null)),
             "o reinício pela CLI não é lido como a atualização de antes");
@@ -904,7 +916,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let parts = Parts::new(&env(dir.path(), None), &args, "x");
         let same = Restart::default();
-        assert!(!restart_only(&parts, "r2", &same, &Health(&same.0, true), &fast()).await);
+        assert!(restart_only(&parts, "r2", &same, &Health(&same.0, true), &fast()).await.unwrap_err().contains("mesmo de antes"));
         let state = StateFile::new(&parts.state_dir).read();
         assert_eq!(state["ok"], false);
         assert!(state["reinicio_erro"].as_str().unwrap().contains("mesmo de antes"));
@@ -1160,7 +1172,7 @@ mod review_tests {
         let dir = tempfile::tempdir().unwrap();
         let parts = parts(dir.path(), Some("o Job do servidor recusou a saída"));
         let restart = Ok1(AtomicUsize::new(0));
-        assert!(restart_only(&parts, "r", &restart, &NewPid(&restart.0), &fast()).await);
+        assert!(restart_only(&parts, "r", &restart, &NewPid(&restart.0), &fast()).await.is_ok());
         assert_eq!(StateFile::new(&parts.state_dir).read()["avisos"], json!(["o Job do servidor recusou a saída"]));
     }
 
@@ -1170,7 +1182,7 @@ mod review_tests {
         std::fs::write(dir.path().join(".hangar"), "não é pasta").unwrap();
         let parts = parts(dir.path(), None);
         let restart = Ok1(AtomicUsize::new(0));
-        assert!(!restart_only(&parts, "r", &restart, &NewPid(&restart.0), &fast()).await);
+        assert!(restart_only(&parts, "r", &restart, &NewPid(&restart.0), &fast()).await.is_err());
         let state = StateFile::new(&parts.state_dir).read();
         assert_eq!(state["ok"], false);
         assert!(state["erro"].as_str().unwrap().contains("trava"), "{state:?}");
