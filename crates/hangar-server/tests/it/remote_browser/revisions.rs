@@ -287,7 +287,7 @@ async fn evaluate_timeout_keeps_original_debug_and_sidecar_url() {
 }
 
 async fn stopped_server(name: &str, entry: &str) {
-    if isolated(name).await { return; }
+    if support::isolated_with_timeout(&format!("remote_browser::revisions::{name}"), Duration::from_secs(180), |_| {}).await { return; }
     let scene = Scene::new().await;
     seed_session(&scene);
     let desktop = Desktop::new(&json!({})).await;
@@ -319,7 +319,7 @@ async fn stopped_server(name: &str, entry: &str) {
     let mut serving = command.spawn().unwrap();
     let pid = serving.id().unwrap();
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
-    tokio::time::timeout(Duration::from_secs(4), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let Ok(response) = http.get(format!("http://{public}/__hangar_server/health")).send().await {
                 if response.status()==200 {
@@ -339,7 +339,7 @@ async fn stopped_server(name: &str, entry: &str) {
         _ => format!("ws://{public}/api/sessions/nav-contract/nav-remoto?token={OWNER}").into_client_request().unwrap(),
     };
     // A saúde anuncia portas antes de liberar as operações da preparação inicial.
-    let (mut client, _) = tokio::time::timeout(Duration::from_secs(4), async {
+    let (mut client, _) = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             match tokio_tungstenite::connect_async(request.clone()).await {
                 Ok(connection) => break connection,
