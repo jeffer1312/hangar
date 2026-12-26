@@ -5,10 +5,9 @@ use serde_json::{Value,json};
 #[tokio::test]
 async fn codex_service_plugin_selection_persists_through_the_real_writer() {
  use hangar_accounts_service::accounts::environment::AccountEnvironment;
- use std::os::unix::fs::PermissionsExt;
  let root=tempfile::tempdir().unwrap();let account=root.path().join("account");let bin=root.path().join("bin");
  std::fs::create_dir(&account).unwrap();std::fs::create_dir(&bin).unwrap();let script=bin.join("codex");
- std::fs::write(&script,r##"#!/bin/sh
+ hangar_core::terminal_process::write_test_executable(&script,r##"#!/bin/sh
 while IFS= read -r message; do
  id=$(printf '%s' "$message" | /usr/bin/sed -n 's/.*"id":\([0-9]*\).*/\1/p')
  case "$message" in
@@ -19,7 +18,7 @@ while IFS= read -r message; do
  *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id";;
  esac
 done
-"##).unwrap();std::fs::set_permissions(&script,std::fs::Permissions::from_mode(0o700)).unwrap();
+"##);
  let request=root.path().join("request.json");let env=AccountEnvironment::from_pairs([("HOME",root.path().to_string_lossy().into_owned()),("PATH",bin.to_string_lossy().into_owned()),("FIXTURE_REQUEST",request.to_string_lossy().into_owned())]);
  let original="model = \"personal\"\n[plugins.\"a@m\"]\nenabled = false\n";std::fs::write(account.join("config.toml"),original).unwrap();
  let (_cancel,signal)=tokio::sync::watch::channel(false);
