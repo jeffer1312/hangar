@@ -375,6 +375,10 @@ impl Store {
         })
     }
 
+    pub fn expire_notices(&self, now: DateTime<Utc>) -> Result<(), Error> {
+        self.transaction(|tx| deliveries::expire(tx, now.timestamp_millis()))
+    }
+
     pub fn note_dropped(&self, id: &str, totals: &Dropped, now: DateTime<Utc>) -> Result<bool, Error> {
         self.transaction(|tx| deliveries::note_dropped(tx, id, totals, now))
     }

@@ -43,7 +43,10 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
             Ok(("PATCH", format!("{ROOT}/{}/enabled", path_segment(id)), Some(Value::Object(body))))
         }),
         ["disable", id, revision] => revision_of(revision).map(|revision| {
-            ("PATCH", format!("{ROOT}/{}/enabled", path_segment(id)), Some(json!({"enabled": false, "revision": revision})))
+            let mut body = Map::from_iter([("enabled".to_owned(), json!(false)), ("revision".to_owned(), json!(revision))]);
+            let (me, attached) = identity::sender(cx, true, err);
+            sign(&mut body, &me, attached);
+            ("PATCH", format!("{ROOT}/{}/enabled", path_segment(id)), Some(Value::Object(body)))
         }),
         ["delete", id, revision] => revision_of(revision).map(|revision| ("DELETE", format!("{ROOT}/{}?revision={revision}", path_segment(id)), None)),
         ["run", id] => Ok(("POST", format!("{ROOT}/{}/run", path_segment(id)), None)),
@@ -58,18 +61,22 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
             return 2;
         }
     };
-    let body = body.map(|body| body.to_string());
     let mut local = cx.local();
-    // O servidor recusa os avisos e o cadastro à sessão que outra pessoa vê: ele precisa saber qual é.
+    let (listing, on_webhook) = (body.is_none() && method == "GET" && !path.contains("/webhook/"), path.contains("/webhook/"));
     let mut session = Vec::new();
-    if path.contains("/webhook/") {
+    if listing || on_webhook {
+        // O servidor recusa os avisos e o cadastro à sessão que outra pessoa vê: ele precisa saber qual é. A lista só
+        // precisa saber que quem lê é um agente, mesmo sem sessão certa.
         let me = identity::me(cx, true, err);
-        if me != "cli" {
+        if listing || me != "cli" {
             session.push(("x-hangar-session", me));
         }
-        // O cadastro fala com o Connect e com o GitHub antes de responder.
+    }
+    // Fala com o Connect, e o cadastro também com o GitHub, antes de responder.
+    if on_webhook || body.as_ref().is_some_and(|body| body["schedule"]["kind"] == "webhook") {
         local.total = local.total.max(150.0);
     }
+    let body = body.map(|body| body.to_string());
     let answer = crate::http::report(&local, cx.fetch_with(&local, method, &path, body.as_deref(), &session), err);
     match answer {
         Ok(raw) => {

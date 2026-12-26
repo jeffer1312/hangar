@@ -20,6 +20,13 @@ impl Schedule {
             _ => None,
         }
     }
+
+    /// `Trigger::hide_secrets`.
+    pub fn hide_secrets(&mut self) {
+        if let Self::Webhook(trigger) = self {
+            trigger.hide_secrets();
+        }
+    }
 }
 
 pub fn next_run<T: TimeZone>(

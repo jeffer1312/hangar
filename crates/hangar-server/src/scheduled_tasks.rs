@@ -1160,7 +1160,11 @@ fn error(error: Error) -> Response {
         json!({"detail":{"code":error.code,"msg":error.message}}),
     )
 }
-fn task_value(task: Task) -> Value {
+/// `agent`: quem lê é uma conversa, e o valor de condição sobre credencial ficaria nela.
+fn task_value(mut task: Task, agent: bool) -> Value {
+    if agent {
+        task.input.schedule.hide_secrets();
+    }
     let guest = task.guest.clone();
     let mut value = serde_json::to_value(task).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
@@ -1341,7 +1345,7 @@ async fn inner(
             .into_iter()
             .map(|task| {
                 let endpoint = endpoints.iter().find(|row| row.task_id == task.id).map(webhook::row_value);
-                let mut value = task_value(task);
+                let mut value = task_value(task, session.is_some());
                 if let Some(endpoint) = endpoint {
                     value["webhook"] = endpoint;
                 }
@@ -1445,6 +1449,7 @@ async fn inner(
             revision: u64,
         }
         let asked = asked_by(&mut body)?;
+        let agent = asked.is_some() || session.is_some();
         let patch: Enabled = serde_json::from_value(body)
             .map_err(|_| Error::invalid("Informe enabled e revision."))?;
         if patch.enabled && asked.is_some() {
@@ -1457,6 +1462,7 @@ async fn inner(
                 engine
                     .set_enabled(id.as_deref().unwrap_or_default(), patch.enabled, patch.revision)
                     .await?,
+                agent,
             ),
         ));
     }
@@ -1517,7 +1523,7 @@ async fn inner(
         let (state, engine, id) = (state.clone(), engine.clone(), id.unwrap_or_default());
         webhook::to_the_end(async move { webhook::update(&state, &engine, &id, patch, revision).await }).await?
     };
-    let mut value = task_value(task);
+    let mut value = task_value(task, asked.is_some() || session.is_some());
     // Pedido de agente não recebe o segredo: ele ficaria na conversa.
     if let Some(credentials) = credentials.filter(|_| asked.is_none()) {
         value["credentials"] = credentials;
@@ -1557,7 +1563,7 @@ mod tests {
     /// A tarefa antiga só com a opção exclusiva sai com o agente dito, e a sem nenhuma continua sem.
     #[test]
     fn an_old_task_leaves_with_the_agent_its_options_decide() {
-        let shown = |launch: Value| task_value(task("a", true, None, json!({"kind": "new", "launch": launch, "worktree": false})))["target"]["launch"]["provider"].clone();
+        let shown = |launch: Value| task_value(task("a", true, None, json!({"kind": "new", "launch": launch, "worktree": false})), false)["target"]["launch"]["provider"].clone();
         assert_eq!(shown(json!({"cwd": "/w", "codex_account": "trabalho"})), "codex");
         assert_eq!(shown(json!({"cwd": "/w"})), Value::Null);
     }

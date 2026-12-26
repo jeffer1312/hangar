@@ -6,7 +6,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use crate::webhook::{Fields, Filter, FilterValue, Kept, Notice, Op, render, secret_field};
+use crate::webhook::{Fields, Filter, FilterValue, HIDDEN, Kept, Notice, Op, render, secret_field};
 use crate::{Error, Status, Task};
 
 const KEPT_ROWS: i64 = 100;
@@ -213,7 +213,8 @@ fn insert(tx: &Transaction<'_>, task_id: &str, received_at: i64, entry: Entry<'_
     Ok(tx.last_insert_rowid())
 }
 
-/// Os pendentes, os que contam no teto por hora e o último aceito nunca saem: o que os filtros ignoram não o empurra.
+/// Os pendentes, os que contam no teto por hora, o último aceito e o do "Executar agora" nunca saem: o que os filtros
+/// ignoram não os empurra.
 pub(crate) fn prune(tx: &Transaction<'_>, task_id: &str, now: i64) -> Result<(), Error> {
     db(tx.execute(
         "DELETE FROM webhook_deliveries WHERE task_id=?1 AND reason='signature' AND seq NOT IN
@@ -223,12 +224,18 @@ pub(crate) fn prune(tx: &Transaction<'_>, task_id: &str, now: i64) -> Result<(),
     db(tx.execute(
         "DELETE FROM webhook_deliveries WHERE task_id=?1 AND outcome NOT IN ('waiting','dispatching') AND COALESCE(run_at, 0) < ?3
          AND seq NOT IN (SELECT seq FROM webhook_deliveries WHERE task_id=?1 ORDER BY seq DESC LIMIT ?2)
-         AND seq IS NOT (SELECT MAX(seq) FROM webhook_deliveries WHERE task_id=?1 AND outcome NOT IN ('ignored','lost'))",
+         AND seq IS NOT (SELECT MAX(seq) FROM webhook_deliveries WHERE task_id=?1 AND outcome NOT IN ('ignored','lost'))
+         AND seq IS NOT (SELECT MAX(seq) FROM webhook_deliveries WHERE task_id=?1 AND request IS NOT NULL)",
         params![task_id, KEPT_ROWS, now - 3_600_000],
     ))?;
+    expire(tx, now)
+}
+
+/// O conteúdo de aviso já tratado fica 7 dias, em qualquer tarefa.
+pub(crate) fn expire(tx: &Transaction<'_>, now: i64) -> Result<(), Error> {
     db(tx.execute(
-        "UPDATE webhook_deliveries SET request=NULL WHERE task_id=?1 AND outcome NOT IN ('waiting','dispatching') AND received_at < ?2",
-        params![task_id, now - REPLAY_MEMORY],
+        "UPDATE webhook_deliveries SET request=NULL WHERE request IS NOT NULL AND outcome NOT IN ('waiting','dispatching') AND received_at < ?1",
+        [now - REPLAY_MEMORY],
     ))?;
     Ok(())
 }
@@ -248,7 +255,7 @@ fn remember(tx: &Transaction<'_>, task_id: &str, key: &str, seq: Option<i64>, ex
 fn described(filter: &Filter) -> String {
     let value = match &filter.value {
         None => String::new(),
-        Some(_) if secret_field(&filter.path) => "•••".into(),
+        Some(_) if secret_field(&filter.path) => HIDDEN.into(),
         Some(FilterValue::One(value)) => value.clone(),
         Some(FilterValue::Many(values)) => values.join(", "),
     };

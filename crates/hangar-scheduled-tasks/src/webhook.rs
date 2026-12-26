@@ -16,6 +16,8 @@ const VALUE_LIMIT: usize = 32 * 1024;
 const PROMPT_LIMIT: usize = 96 * 1024;
 /// Quebra o que um agente ou o Hangar leria como comando, sem mudar o que a pessoa vê.
 const JOINER: char = '\u{2060}';
+/// No lugar do valor esperado de uma condição sobre credencial.
+pub(crate) const HIDDEN: &str = "•••";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,6 +103,17 @@ fn valid_path(path: &str) -> bool {
 }
 
 impl Trigger {
+    /// Para resposta a agente: o valor ficaria na conversa.
+    pub(crate) fn hide_secrets(&mut self) {
+        for filter in self.filters.iter_mut().filter(|filter| secret_field(&filter.path)) {
+            match &mut filter.value {
+                None => {}
+                Some(FilterValue::One(value)) => *value = HIDDEN.into(),
+                Some(FilterValue::Many(values)) => *values = vec![HIDDEN.into()],
+            }
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if let Some(signature) = &self.signature
             && (signature.header.is_empty()
@@ -125,6 +138,15 @@ impl Trigger {
             if !valid_path(&filter.path) || !valued {
                 return Err(Error::invalid("Cada condição precisa de um campo (body.x, headers.x ou query.x) e do valor esperado."));
             }
+        }
+        let hidden = |filter: &Filter| match &filter.value {
+            Some(FilterValue::One(value)) => value == HIDDEN,
+            Some(FilterValue::Many(values)) => values.iter().any(|value| value == HIDDEN),
+            None => false,
+        };
+        // O agente que devolve a lista que leu trocaria a credencial pela máscara.
+        if self.filters.iter().any(|filter| secret_field(&filter.path) && hidden(filter)) {
+            return Err(Error::invalid("O valor de uma condição sobre credencial veio escondido. Mande o valor de verdade ou não mande `schedule`."));
         }
         if let Some(coalesce) = &self.coalesce
             && (!valid_path(&coalesce.key) || !(1..=60).contains(&coalesce.minutes))
@@ -178,6 +200,8 @@ impl Notice {
 impl Kept {
     pub(crate) fn drop_secrets(&mut self) {
         self.headers.retain(|(name, _)| !secret_name(name));
+        let public = |pair: &&str| form(pair).next().is_none_or(|(name, _)| !secret_name(&name));
+        self.query = self.query.split('&').filter(public).collect::<Vec<_>>().join("&");
     }
 }
 
@@ -423,6 +447,30 @@ mod tests {
         for failing in [filter("body.run.branch", Op::Ne, one("main")), filter("body.run.none", Op::Exists, None), filter("body.run", Op::Ne, one("x"))] {
             assert_eq!(fields.unmatched(std::slice::from_ref(&failing)), Some(&failing));
         }
+    }
+
+    #[test]
+    fn a_credential_in_the_query_or_in_a_header_is_not_kept() {
+        let mut sent = notice(&[("x-gitlab-token", "abc"), ("x-event", "push")], "{}");
+        sent.query = "a=1&access%5Ftoken=abc&b=2".into();
+        let mut kept = sent.read();
+        assert_eq!(Fields::new(&kept).text("query.access_token").as_deref(), Some("abc"), "a condição ainda enxerga");
+        kept.drop_secrets();
+        assert_eq!((kept.query.as_str(), kept.headers.len()), ("a=1&b=2", 1));
+    }
+
+    #[test]
+    fn an_agent_neither_reads_nor_writes_back_a_credential_condition() {
+        let mut trigger: Trigger = serde_json::from_value(json!({"source": "other", "signature": null, "filters": [
+            {"path": "headers.X-Gitlab-Token", "op": "eq", "value": "abc"},
+            {"path": "query.token", "op": "in", "value": ["abc", "def"]},
+            {"path": "body.branch", "op": "eq", "value": "main"},
+        ]})).unwrap();
+        assert!(trigger.validate().is_ok());
+        trigger.hide_secrets();
+        let shown = serde_json::to_string(&trigger).unwrap();
+        assert!(!shown.contains("abc") && !shown.contains("def") && shown.contains("main"), "{shown}");
+        assert!(trigger.validate().is_err());
     }
 
     #[test]

@@ -237,6 +237,10 @@ impl Engine {
         }
         Ok(())
     }
+    pub async fn expire_notices(&self) -> Result<(), Error> {
+        let now = self.now();
+        self.blocking(move |store| store.expire_notices(now)).await
+    }
     pub async fn note_dropped(&self, dropped: Vec<(String, Dropped)>) -> Result<(), Error> {
         let now = self.now();
         self.blocking(move |store| dropped.iter().try_for_each(|(id, totals)| store.note_dropped(id, totals, now).map(drop))).await

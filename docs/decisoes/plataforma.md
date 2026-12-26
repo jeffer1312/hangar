@@ -11415,5 +11415,8 @@ o aviso com o PC desligado.
   decidindo o que o agente pode fazer.
 - **Agente cadastra sem ver o segredo.** `POST …/webhook/github` troca as credenciais e passa o segredo ao `gh` por stdin; a resposta traz só o
   repositório e o id. Antes de trocar, confere se a conta do `gh` administra o repositório. A segunda vez atualiza o mesmo webhook.
+- **Credencial não fica gravada nem vai para a conversa.** Condição pode comparar um cabeçalho ou campo de credencial, como o token do
+  GitLab, mas ele sai do aviso antes da gravação, também da query. Pedido de agente recebe `•••` no valor da condição, e o servidor
+  recusa gravar essa máscara. O conteúdo do último aviso aceito fica 7 dias.
 - **App antigo não quebra.** O do celular não abre a lista com um `kind` desconhecido: sem `?webhooks=1`, a tarefa sai em `unreadable`.
 - **Limite conhecido.** Com o serviço fora do ar, o remetente não entrega, e o GitHub não reenvia sozinho.

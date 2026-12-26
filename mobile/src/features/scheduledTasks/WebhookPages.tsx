@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, RefreshControl } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import { Stack, useNavigation } from 'expo-router';
+import { Stack, useIsFocused, useNavigation } from 'expo-router';
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { createSessionForServer, getTaskDeliveries, sendInputForServer, type ScheduledTask, type Server, type WebhookCredentials, type WebhookDelivery } from '@hangar/core';
 import { Pagina } from '../config/Pagina';
@@ -87,8 +87,8 @@ export function WebhookDeliveriesPage({ server, task, timezone, onClose, onSessi
     finally { if (turn.current === mine) setLoading(false); }
   }, [server, task.id]);
   useEffect(() => { void load(); return () => { turn.current++; }; }, [load]);
-  // Esta página é um estado da rota: o voltar do sistema leva à lista, não para fora dela.
-  usePreventRemove(true, onClose);
+  // Esta página é um estado da rota: o voltar do sistema leva à lista. Por baixo de uma conversa, não segura a saída dela.
+  usePreventRemove(useIsFocused(), onClose);
   return <Pagina refreshControl={<RefreshControl refreshing={loading && !!rows} onRefresh={() => void load()} />}>
     <Stack.Screen options={{ title: m.scheduled_webhook_deliveries(), headerLeft: () => <HeaderBack onPress={onClose} /> }} />
     <MachineHelp>{`${task.name} · ${m.scheduled_webhook_deliveries_hint()}`}</MachineHelp>

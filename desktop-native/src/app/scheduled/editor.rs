@@ -299,12 +299,12 @@ impl Editor {
                             reqwest::Method::PUT,
                             &["scheduled-tasks", &id],
                             Some(body),
-                            30,
+                            60,
                         )
                         .await
                     }
                     None => {
-                        api.server_send(reqwest::Method::POST, &["scheduled-tasks"], Some(body), 30)
+                        api.server_send(reqwest::Method::POST, &["scheduled-tasks"], Some(body), 60)
                             .await
                     }
                 }

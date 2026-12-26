@@ -22,6 +22,7 @@ use crate::routes::AppState;
 
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const MAX_WAIT: Duration = Duration::from_secs(60);
+const EXPIRE_EVERY: Duration = Duration::from_secs(3600);
 /// Desligar o Connect não espera por um serviço fora do ar.
 const LEAVE_WAIT: Duration = Duration::from_secs(5);
 
@@ -407,7 +408,15 @@ async fn round(state: &AppState, engine: &Engine, dispatch: &DispatchHandle, set
 pub(super) async fn run(state: Arc<AppState>, engine: Arc<Engine>, dispatch: DispatchHandle) {
     let intake = &state.scheduled_tasks.intake;
     let (mut settled, mut wait) = (None, FIRST_WAIT);
+    // A subida já limpou.
+    let mut expired_at = tokio::time::Instant::now();
     loop {
+        if expired_at.elapsed() >= EXPIRE_EVERY {
+            expired_at = tokio::time::Instant::now();
+            if let Err(error) = engine.expire_notices().await {
+                tracing::warn!(code = error.code, "o conteúdo vencido dos avisos de webhook ficou gravado; nova tentativa em uma hora");
+            }
+        }
         let pause = match round(&state, &engine, &dispatch, &mut settled).await {
             Ok(true) => {
                 wait = FIRST_WAIT;

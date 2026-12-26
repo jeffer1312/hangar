@@ -15,6 +15,7 @@ fn the_list_prints_the_route_answer() {
     let done = Home::new(server.port, "").run(&["--tasks"], &[], &plain_host());
     assert_eq!((done.code, done.stdout.as_str()), (0, "{\"tasks\": [], \"timezone\": \"UTC\"}\n"), "{}", done.stderr);
     assert_eq!(server.requests()[0].header("authorization"), Some("Bearer tok"));
+    assert_eq!(server.requests()[0].header("x-hangar-session"), Some("cli"), "é por ele que o servidor esconde credencial de agente");
 }
 
 #[test]
@@ -50,7 +51,7 @@ fn enable_delete_and_run_reach_their_routes() {
     let seen: Vec<(String, String)> = server.requests().into_iter().map(|r| (r.method, r.path)).collect();
     assert_eq!(seen, [("PATCH".into(), "/api/scheduled-tasks/t1/enabled".into()), ("DELETE".into(), "/api/scheduled-tasks/t1?revision=4".into()),
         ("POST".into(), "/api/scheduled-tasks/t1/run".into())]);
-    assert_eq!(serde_json::from_slice::<Value>(&server.requests()[0].body).unwrap(), json!({"enabled": false, "revision": 3}));
+    assert_eq!(serde_json::from_slice::<Value>(&server.requests()[0].body).unwrap(), json!({"enabled": false, "revision": 3, "creator": null}));
 }
 
 #[test]

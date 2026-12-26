@@ -306,6 +306,34 @@ fn filtered_notices_do_not_push_out_the_last_accepted_one() {
     assert!(f.store.endpoints().unwrap()[0].last_at.is_some());
 }
 
+/// Desligar a tarefa descarta o que esperava, mas ele ainda é o último aviso aceito para o "Executar agora".
+#[test]
+fn filtered_notices_do_not_push_out_the_one_discarded_by_turning_the_task_off() {
+    let f = Fixture::new(Trigger { coalesce: None, ..trigger() });
+    f.arrive("d1", "abc", "failure", start());
+    let attempt = f.reserve(start());
+    f.finish(&attempt, Status::Sent, start());
+    f.arrive("d2", "abc", "failure", minutes(1));
+    let revision = f.store.get("t1").unwrap().revision;
+    let off = f.store.set_enabled("t1", false, revision, minutes(2), &Utc).unwrap();
+    f.store.set_enabled("t1", true, off.revision, minutes(3), &Utc).unwrap();
+    for n in 0..150 {
+        f.arrive(&format!("x{n}"), "abc", "success", minutes(120));
+    }
+    assert!(f.store.reserve("t1", minutes(121), &Utc, true).unwrap().task.input.prompt.contains("https://ci/d2"));
+}
+
+#[test]
+fn the_content_of_a_finished_notice_expires_without_another_one_arriving() {
+    let f = Fixture::new(Trigger { coalesce: None, ..trigger() });
+    f.arrive("d1", "abc", "failure", start());
+    let attempt = f.reserve(start());
+    f.finish(&attempt, Status::Sent, start());
+    f.store.expire_notices(start() + Duration::days(8)).unwrap();
+    // No próprio dia, para provar que o conteúdo saiu, e não só que o prazo passou.
+    assert_eq!(f.store.reserve("t1", start(), &Utc, true).unwrap_err().code, "scheduled_webhook_no_delivery");
+}
+
 #[test]
 fn an_old_notice_is_not_run_by_hand() {
     let f = Fixture::new(Trigger { coalesce: None, ..trigger() });
