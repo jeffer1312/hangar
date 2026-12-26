@@ -651,7 +651,7 @@ run_dictation() {
     [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
     for pair in recording:dictation-limit last-minute:dictation-limit-more limit-menu:popup-menu audios:dictation-clips \
         remove:dictation-remove-ask undo:dictation-undo limit-stopped:dictation-continue; do
-        specs+=("${pair%%:*}|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-abas' HANGAR_DICTATION_DEMO=${pair%%:*}|1500|${pair#*:}")
+        specs+=("${pair%%:*}|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-ditado' HANGAR_DICTATION_DEMO=${pair%%:*}|1500|${pair#*:}")
     done
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
 }
