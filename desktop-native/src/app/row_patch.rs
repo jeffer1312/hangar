@@ -1,5 +1,5 @@
 use std::{collections::HashMap, ops::Range};
-use crate::{api::dto::ChatEvent, conversation::{Item, Tool}};
+use crate::{api::dto::ChatEvent, conversation::Item};
 
 /// Recebe somente o sufixo invalidado; os índices devolvidos pertencem à lista inteira.
 pub(super) struct RowPatch {
@@ -82,7 +82,7 @@ pub(super) struct RowAssets {
 }
 
 impl RowAssets {
-    pub fn of(item: &Item, events: &[ChatEvent], paired: &HashMap<usize, usize>) -> Self {
+    pub fn of(item: &Item, events: &[ChatEvent]) -> Self {
         let mut assets = Self::default();
         let mut tools = Vec::new();
         match item {
@@ -94,8 +94,6 @@ impl RowAssets {
                 assets.parts.extend(group.iter().map(|tool| events[tool.call].id.clone()));
                 tools.extend(group.iter().copied().filter(|tool| events[tool.call].kind != "thinking"));
             }
-            Item::Thinking { parts, .. } => tools.extend(parts.iter().filter(|&&i| events[i].kind != "thinking")
-                .map(|&call| Tool { call, result: paired.get(&call).copied() })),
             Item::Tasks { .. } => {}
         }
         for tool in tools {
@@ -148,23 +146,23 @@ mod tests {
 
     #[test]
     fn row_assets_track_late_results_and_group_parts_for_suffix_cleanup() {
-        use crate::{appearance::ThinkingTools, conversation::{View, incremental::Incremental}};
+        use crate::conversation::{View, incremental::Incremental};
         use serde_json::json;
         let mut events: Vec<crate::api::dto::ChatEvent> = [
             json!({"id":"message","kind":"assistant_msg","text":"Mensagem"}),
             json!({"id":"think","kind":"thinking","text":"Analisar"}),
             json!({"id":"call","kind":"tool_use","tool_use_id":"tool","tool_name":"Read"}),
         ].into_iter().map(|value| serde_json::from_value(value).unwrap()).collect();
-        let view = View { merge_thinking: true, thinking: ThinkingTools::All, ..View::default() };
+        let view = View { merge_thinking: true, ..View::default() };
         let mut state = Incremental::default();
         state.update(&events, 0, view);
-        let old = super::RowAssets::of(&state.items[1], &events, &state.paired);
+        let old = super::RowAssets::of(&state.items[1], &events);
         assert_eq!(old.parts, vec!["think", "call"]);
         assert_eq!(old.prepared, vec!["call:input", "call:result", "call:memory"]);
         events.push(serde_json::from_value(json!({"id":"out","kind":"tool_result","tool_use_id":"tool","result":"Saída"})).unwrap());
         let delta = state.update(&events, 3, view);
         assert_eq!(delta.from, 1);
-        let new = super::RowAssets::of(&state.items[1], &events, &state.paired);
+        let new = super::RowAssets::of(&state.items[1], &events);
         assert_eq!(new.prepared, vec!["call:input", "call:result", "call:memory", "out:lines", "out:saved"]);
     }
 

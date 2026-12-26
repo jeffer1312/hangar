@@ -11,25 +11,25 @@ function overwriteGetLocale(fn: () => 'en' | 'pt') {
 }
 import { configureApi } from './apiEnv';
 // `getHistoryDesde` veio da main junto com o histórico condicional (304 + ETag).
-import { getConfig, getConfigForServer, patchConfig, patchConfigForServer, createSession, getHistory, getHistoryDesde, getHistoryPage, getWorkDetail, isAbortError, transcribeFileForServer, transcribeUploaded, transcribeUploadedForServer, uploadFile, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
+import { getConfig, getConfigForServer, patchConfigForServer, getHistory, getHistoryDesde, getHistoryPage, getWorkDetail, isAbortError, transcribeUploadedForServer, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
 import { createLoopForServer, createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
 import { mensagemDeErro, formataErro } from './errosApi';
-import { passarBastao, getSyncSetupForServer, setupSyncForServer, disableSyncForServer, getNewChatCommandsForServer } from './api';
+import { getSyncSetupForServer, setupSyncForServer, disableSyncForServer, getNewChatCommandsForServer } from './api';
 import { fetchSessionsForServer, getSessions, openSessionsStream, probeServerResponse } from './api';
-import { scanDir, scanDirForServer, listClaudeConfigs, listClaudeConfigsForServer } from './api';
-import { answerQuestions, closePluginPane, inputPluginField, interrupt, isInputRefusal, openEventStreamForServer, pressPluginButton, selectOption, selectOptionForServer, sendInputForServer, showPluginPane, skipQuestion, submitSelected, submitSelectedForServer } from './api';
+import { scanDirForServer, listClaudeConfigsForServer } from './api';
+import { answerQuestions, closePluginPane, inputPluginField, interrupt, isInputRefusal, openEventStreamForServer, pressPluginButton, selectOptionForServer, sendInputForServer, showPluginPane, skipQuestion, submitSelected, submitSelectedForServer } from './api';
 import type { AskQuestionPayload, StateEvent } from './types';
-import { discardFile, fileAuthHeader, fileUrlNative, getPairContract, getPlans, listFiles, pathDiff, readFile, searchFiles, setPlanPin, unpairSession, writeFile } from './api';
+import { discardFile, fileAuthHeader, fileUrlNative, getPairContract, listFiles, pathDiff, readFile, searchFiles, unpairSession, writeFile } from './api';
 import type { Server } from './servers';
 import { createShare, exportShortcuts, sendSubagentMessage } from './api';
 import { deleteSession, deleteSessionForServer } from './api';
 import { cancelQueuedMessage, editQueuedMessage, reorderQueuedMessage, steerQueuedMessage, terminateCodexCommand } from './api';
-import { broadcast, sendInput, steerSession } from './api';
+import { broadcast, steerSession } from './api';
 import { getOpenCodeModels, setOpenCodeModel } from './api';
-import { fileUrl, uploadUrl, uploadUrlNative } from './api';
+import { uploadUrlNative } from './api';
 import { relimparDitado, transcribePiece } from './api';
-import { editTranscriptionProviderKey, editTranscriptionProviderTarget, moveTranscriptionProvider, parseTranscriptionProviders, transcriptionProviderKeepsKey, transcriptionProviderLabel, transcriptionProvidersMissingKey, testTranscriptionProvider } from './api';
+import { editTranscriptionProviderKey, editTranscriptionProviderTarget, moveTranscriptionProvider, parseTranscriptionProviders, transcriptionProviderKeepsKey, transcriptionProvidersMissingKey, testTranscriptionProvider } from './api';
 const server = { id: 'a', label: 'Servidor A', baseUrl: 'https://a.test', token: 'token-a' };
 /** O campo `V18-campo` da vitrine, como o `inputControl` o tira da árvore. */
 const CAMPO = { plugin: 'vitrine', key: 'V18-campo' };
@@ -37,7 +37,6 @@ const CAMPO = { plugin: 'vitrine', key: 'V18-campo' };
 describe('message_source', () => {
   const text = '[de: outra] oi';
   it.each([
-    { path: 'sessions/a/input', body: { text }, run: () => sendInput('a', text) },
     { path: 'sessions/a/input', body: { text, delivery: 'conversation' }, run: () => sendInputForServer(server, 'a', text, 'conversation') },
     { path: 'sessions/a/steer', body: { text }, run: () => steerSession('a', text, server) },
     { path: 'sessions/a/loop', body: { goal: text }, run: () => createLoopForServer(server, 'a', { goal: text }) },
@@ -57,7 +56,7 @@ describe('message_source', () => {
   it.each([
     { action: 'promover fila', run: () => steerSession('a', undefined, server) },
     { action: 'promover item', run: () => steerQueuedMessage('a', 'e', server) },
-    { action: 'responder como convidado', run: () => sendInput('a', text, { ...server, invite: true }) },
+    { action: 'responder como convidado', run: () => sendInputForServer({ ...server, invite: true }, 'a', text) },
     { action: 'abrir sem mensagem', run: () => createSessionForServer(server, { name: 'a' }) },
   ])('omite o cabeçalho ao $action', async ({ run }) => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"ok":true}'));
@@ -125,30 +124,6 @@ it('exportação leva IDs selecionados ao servidor escolhido e distingue seleç�
   expect(empty.searchParams.get('include_scripts')).toBe('false');
 });
 
-it.each(['https://hangar.example', 'https://desktop.example.ts.net', 'http://192.168.1.25:8765'])(
-  'download de documento usa a conexão selecionada (%s), não a origem do PWA', (baseUrl) => {
-  configureApi({ getBaseUrl: () => baseUrl, getToken: () => 'token-a', onUnauthorized: () => {},
-    origin: 'https://pwa.example', createEventSource: () => stubEventSource() });
-  const normal = new URL(fileUrl('session name', '/tmp/Relatório final.docx'));
-  const download = new URL(fileUrl('session name', '/tmp/Relatório final.docx', true));
-  expect(download.origin).toBe(baseUrl);
-  expect(download.pathname).toBe('/api/sessions/session%20name/file');
-  expect(download.searchParams.get('path')).toBe('/tmp/Relatório final.docx');
-  expect(download.searchParams.get('token')).toBe('token-a');
-  expect(download.searchParams.get('download')).toBe('1');
-  expect(normal.searchParams.has('download')).toBe(false);
-  expect(new URL(uploadUrl('s', 'Relatório.pdf', true)).searchParams.get('download')).toBe('1');
-});
-
-it('largura pede miniatura com w=; sem largura a URL fica igual', () => {
-  configureApi({ getBaseUrl: () => 'https://hangar.example', getToken: () => 'token-a', onUnauthorized: () => {},
-    origin: 'https://pwa.example', createEventSource: () => stubEventSource() });
-  expect(new URL(fileUrl('s', '/tmp/a.png', false, null, 192)).searchParams.get('w')).toBe('192');
-  expect(new URL(uploadUrl('s', 'a.png', false, null, 192)).searchParams.get('w')).toBe('192');
-  expect(fileUrl('s', '/tmp/a.png', false, null, undefined)).toBe(fileUrl('s', '/tmp/a.png'));
-  expect(uploadUrl('s', 'a.png')).toBe('https://hangar.example/api/sessions/s/uploads/a.png?token=token-a');
-});
-
 it('antes do prazo só a verificação explícita consulta o offline; resposta retira a marca', async () => {
   registrarFalha(server.id);
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
@@ -210,20 +185,9 @@ it('lista do `/` da conversa por nascer vai à máquina escolhida, só com as es
   ]);
   expect(fetchMock.mock.calls[0][1]?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer token-b' }));
 });
-it('bastão captura servidor B e preserva a chamada antiga em A', async () => {
-  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
-  const b = { id: 'b', label: 'B', baseUrl: 'https://b.test', token: 'token-b' };
-  const body = { name: 'next', provider: 'codex' as const, codex_account: 'work' };
-  await passarBastao('origin', body, b);
-  await passarBastao('origin', { name: 'legacy' });
-  expect(fetchMock.mock.calls[0][0]).toBe('https://b.test/api/sessions/origin/bastao');
-  expect(fetchMock.mock.calls[0][1]?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer token-b' }));
-  expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual(body);
-  expect(fetchMock.mock.calls[1][0]).toBe('https://a.test/api/sessions/origin/bastao');
-});
 let onUnauthorizedSpy: ReturnType<typeof vi.fn<() => void>>;
 function stubEventSource() {
-  return { addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 } as unknown as import('./apiEnv').EventSourceLike;
+  return { addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 } as unknown as import('./apiEnv').EventSourceLike;
 }
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -400,16 +364,12 @@ describe('chamada a outro servidor tem prazo', () => {
 // atrás de VPN não recusa conexão e o socket pendurava a folha de Configurações pra sempre.
 describe('config global tem prazo (round 4)', () => {
 
-  it('getConfig e patchConfig globais mandam signal por padrão', async () => {
-    // Response nova por chamada: reusar o MESMO objeto faria o 2º res.json() estourar
-    // ("Body has already been read").
+  it('getConfig global manda signal por padrão', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({ campos: {}, somente_leitura: {} }), { status: 200 }),
     );
     await getConfig();
     expect(fetchMock.mock.calls[0][1]).toHaveProperty('signal');
-    await patchConfig({ automations: false });
-    expect(fetchMock.mock.calls[1][1]).toHaveProperty('signal');
   });
 });
 
@@ -521,10 +481,7 @@ describe('contratos de conversa com servidor explícito', () => {
     { path: '/plugin/close', body: { site: 'pm-mock-mr' }, run: (s?: Server) => closePluginPane('mesma/sessão', 'pm-mock-mr', s) },
     { path: '/plugin/show', body: { site: 'pm-mock-mr' }, run: (s?: Server) => showPluginPane('mesma/sessão', 'pm-mock-mr', s) },
     { path: '/plugin/input', body: { site: 'vitrine-campos', plugin: 'vitrine', key: 'V18-campo', kind: 'change', value: 'oi' }, run: (s?: Server) => inputPluginField('mesma/sessão', 'vitrine-campos', CAMPO, 'change', 'oi', s) },
-    // `/select` sai pelo `sessionFetch`: o erro tem a forma do apiFetch (mensagem limpa e `code`), que o cartão lê.
-    { path: '/select', body: { option: 1, interaction_id: 'interaction-a' }, run: (s?: Server) => selectOption('mesma/sessão', 1, 'interaction-a', s), refused: 'recusado' },
-    { path: '/select', body: { option: 2 }, run: (s?: Server) => selectOption('mesma/sessão', 2, undefined, s), refused: 'recusado' },
-    { path: '/select', body: { option: 3, interaction_id: 'plan-a', text: 'troque o passo 2' }, run: (s?: Server) => selectOption('mesma/sessão', 3, 'plan-a', s, 'troque o passo 2'), refused: 'recusado' },
+    // `/select/submit` sai pelo `sessionFetch`: o erro tem a forma do apiFetch (mensagem limpa e `code`), que o cartão lê.
     { path: '/select/submit', body: { interaction_id: 'interaction-a' }, run: (s?: Server) => submitSelected('mesma/sessão', 'interaction-a', s), refused: 'recusado' },
     { path: '/select/submit', body: {}, run: (s?: Server) => submitSelected('mesma/sessão', null, s), refused: 'recusado' },
     { path: '/answer', body: { answers: [], request_id: 0, interaction_id: 'form-a' }, run: (s?: Server) => answerQuestions('mesma/sessão', [], 0, 'form-a', s) },
@@ -598,14 +555,12 @@ describe('contratos de conversa com servidor explícito', () => {
     expect(fetchMock.mock.calls.every(([url]) => String(url).startsWith('https://b.test/'))).toBe(true);
   });
 
-  it('feedback do plano mantém o ID e envia uma linha mesmo ao colar etapas no celular ou na Web', async () => {
+  it('feedback do plano mantém o ID e envia uma linha mesmo ao colar etapas', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"ok":true}'));
     const draft = 'Conferir a fila.\r\n\tManter o rascunho.';
     await selectOptionForServer(target, 'sessao', 3, 'plan-a', draft);
-    await selectOption('sessao', 3, 'plan-b', target, draft);
     expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init?.body as string))).toEqual([
       { option: 3, interaction_id: 'plan-a', text: 'Conferir a fila. Manter o rascunho.' },
-      { option: 3, interaction_id: 'plan-b', text: 'Conferir a fila. Manter o rascunho.' },
     ]);
   });
 
@@ -930,65 +885,6 @@ describe('sendSubagentMessage', () => {
   });
 });
 
-describe('createSession', () => {
-  it.each([undefined, false, true])('preserva o modo explícito ou omitido: %s', async (mode) => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"name":"x"}'));
-    await createSession('x', '/tmp', null, 'claude', null, null, null, null, null, null, mode);
-    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
-    if (mode === undefined) expect(body).not.toHaveProperty('headless');
-    else expect(body.headless).toBe(mode);
-  });
-
-  // O backend so aceita provider em ("claude", "codex", "pi", "kimi") e devolve 400 se vier `engine`
-  // com provider != claude. O sheet manda engine/config_dir nulos fora do Claude — aqui garantimos que
-  // o provider viaja LITERAL (a versao anterior tipava 'claude' | 'codex' e uma sessao Pi nem compilava).
-  it('manda o provider escolhido no corpo, sem motor', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ name: 'x', state: 'idle' }), { status: 200 }),
-    );
-
-    await createSession('x', '/home/eu/proj', null, 'pi', null);
-
-    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
-    expect(fetchMock.mock.calls[0][0]).toBe('https://a.test/api/sessions');
-    expect(body).toMatchObject({ name: 'x', cwd: '/home/eu/proj', provider: 'pi', config_dir: null, engine: null });
-  });
-
-  it('manda provider kimi literal no corpo (quarto provider)', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ name: 'x', state: 'idle' }), { status: 200 }),
-    );
-
-    await createSession('x', '/home/eu/proj', null, 'kimi', null);
-
-    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
-    expect(body).toMatchObject({ name: 'x', cwd: '/home/eu/proj', provider: 'kimi', config_dir: null, engine: null });
-  });
-
-  it('manda headless ao criar uma sessão Codex sem terminal', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ name: 'x', state: 'idle' }), { status: 200 }),
-    );
-
-    await createSession('x', '/home/eu/proj', null, 'codex', null, null, null, null, null, null, true);
-
-    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
-    expect(body).toMatchObject({ provider: 'codex', headless: true });
-  });
-
-  it('manda headless e o modelo com provedor ao criar uma sessão OpenCode com terminal', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ name: 'x', state: 'idle' }), { status: 200 }),
-    );
-
-    await createSession('x', '/home/eu/proj', null, 'opencode', null, 'openai/gpt-x', 'high', 'plan', null, null, false);
-
-    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
-    expect(body).toMatchObject({ provider: 'opencode', model: 'openai/gpt-x', effort: 'high', permission_mode: 'plan', headless: false,
-      config_dir: null, engine: null });
-  });
-});
-
 describe('modelo de uma sessão OpenCode', () => {
   it('relê a lista a cada pedido e troca só o que veio', async () => {
     const catalog = { models: [{ id: 'openai/gpt-x', name: 'GPT X', efforts: ['low', 'high'] }], current: 'openai/gpt-x', effort: null };
@@ -1092,13 +988,13 @@ describe('transcribeUploaded', () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({ path: '/u/gravação 1.webm', text: 't', provider: 'ElevenLabs' }), { status: 200 }),
     );
-    const r = await transcribeUploaded('sessao', 'gravação 1.webm', { limpar: true });
+    const r = await transcribeUploadedForServer(server, 'sessao', 'gravação 1.webm', { limpar: true });
     expect(fetchMock.mock.calls[0][0])
       .toBe('https://a.test/api/sessions/sessao/transcribe?limpar=1&arquivo=grava%C3%A7%C3%A3o%201.webm');
     expect(fetchMock.mock.calls[0][1]?.body).toBeUndefined();
     expect(r.provider).toBe('ElevenLabs');
 
-    await transcribeUploaded('sessao', '/home/u/.hangar/uploads/p/velho/a.webm');
+    await transcribeUploadedForServer(server, 'sessao', '/home/u/.hangar/uploads/p/velho/a.webm');
     expect(fetchMock.mock.calls[1][0])
       .toBe('https://a.test/api/sessions/sessao/transcribe?arquivo=%2Fhome%2Fu%2F.hangar%2Fuploads%2Fp%2Fvelho%2Fa.webm');
 
@@ -1110,22 +1006,6 @@ describe('transcribeUploaded', () => {
   });
 
   it('upload do ditado pede só áudio; os outros uploads não mudam', async () => {
-    const abertos: string[] = [];
-    vi.stubGlobal('XMLHttpRequest', class {
-      status = 200; responseText = '{"path":"/up/g.webm"}'; upload = {}; timeout = 0;
-      onload?: () => void;
-      open(_m: string, url: string) { abertos.push(url); }
-      setRequestHeader() {}
-      send() { queueMicrotask(() => this.onload?.()); }
-    });
-    await uploadFile('sessao', new File(['a'], 'g.webm'), undefined, null, { audioOnly: true });
-    await uploadFile('sessao', new File(['a'], 'f.png'));
-    expect(abertos).toEqual([
-      'https://a.test/api/sessions/sessao/upload?audio_only=1',
-      'https://a.test/api/sessions/sessao/upload',
-    ]);
-    vi.unstubAllGlobals();
-
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response('{"path":"/up/g.webm"}', { status: 200 }));
     await uploadFileForServer(server, 'sessao', new File(['a'], 'g.webm'), { audioOnly: true });
@@ -1231,8 +1111,7 @@ describe('transcribeUploaded', () => {
   it('falha de ?arquivo= leva o status', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({ detail: 'provedor fora' }), { status: 502 }));
-    await expect(transcribeUploaded('sessao', 'a.webm')).rejects.toMatchObject({ status: 502, message: 'provedor fora' });
-    await expect(transcribeUploadedForServer(server, 'sessao', 'a.webm')).rejects.toMatchObject({ status: 502 });
+    await expect(transcribeUploadedForServer(server, 'sessao', 'a.webm')).rejects.toMatchObject({ status: 502, message: '502: provedor fora' });
   });
 });
 
@@ -1367,37 +1246,6 @@ describe('relimparDitado', () => {
   });
 });
 
-// O mic do card (board/canvas) usa a versao por-servidor e ficou de fora do `limpar` por dois
-// meses: o MESMO botao devolvia texto limpo no chat e cru no card. Este teste existe pra prender
-// as duas na mesma regra — a versao por-servidor tem que aceitar e montar a query igualzinho.
-describe('transcribeFileForServer', () => {
-  it('monta ?limpar=1 igual a versao do servidor ativo', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-      new Response(JSON.stringify({ path: 'p', text: 't' }), { status: 200 }),
-    );
-    const file = new File(['x'], 'audio.webm');
-
-    await transcribeFileForServer(server, 'sessao', file, { limpar: true });
-    expect(fetchMock.mock.calls[0][0]).toBe('https://a.test/api/sessions/sessao/transcribe?limpar=1');
-
-    await transcribeFileForServer(server, 'sessao', file);
-    expect(fetchMock.mock.calls[1][0]).toBe('https://a.test/api/sessions/sessao/transcribe');
-  });
-
-  it('repassa o aviso de que a limpeza desistiu', async () => {
-    // Sem isto o card mostraria o texto CRU como se fosse o limpo — a falha calada que a regra do
-    // projeto proibe. O texto entra do mesmo jeito; o que nao pode e o motivo sumir.
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-      new Response(
-        JSON.stringify({ path: 'p', text: 'cru', raw: 'cru', aviso: 'provedor 502' }),
-        { status: 200 },
-      ),
-    );
-    const r = await transcribeFileForServer(server, 'sessao', new File(['x'], 'a.webm'), { limpar: true });
-    expect(r.aviso).toBe('provedor 502');
-  });
-});
-
 // O popover de modelo abria em "Carregando…" a cada toque: toda abertura era um GET novo.
 // O cache curto (60s) + dedupe de em-voo + prefetch do Composer resolvem; estes três cobrem o
 // contrato do _catalogo. Nomes de sessão únicos por teste: o cache é module-level e sobrevive
@@ -1483,22 +1331,19 @@ describe('fechar sessão com servidor explícito', () => {
 describe('catálogos da criação com servidor explícito', () => {
   const target = { id: 'b', label: 'Servidor B', baseUrl: 'https://b.test', token: 'token-b' };
 
-  it('scanDirForServer consulta B e a chamada antiga continua no ativo', async () => {
+  it('scanDirForServer consulta B', async () => {
     const body = { entries: [{ name: 'app', path: 'C:\\proj\\app', is_git: true, has_claude_md: false }] };
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(body)));
     await expect(scanDirForServer(target, 'C:\\proj', 'C:\\proj\\app')).resolves.toEqual(body);
-    await scanDir('/home');
     expect(fetchMock.mock.calls[0][0]).toBe(`https://b.test/api/fs/scan?${new URLSearchParams({ root: 'C:\\proj', path: 'C:\\proj\\app' })}`);
     expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ Authorization: 'Bearer token-b' });
     expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
-    expect(fetchMock.mock.calls[1][0]).toBe('https://a.test/api/fs/scan?root=%2Fhome');
-    expect(fetchMock.mock.calls[1][1]?.headers).toMatchObject({ Authorization: 'Bearer token-a' });
   });
 
-  it.each([400, 403, 404, 500])('recusa %i em B vira o mesmo error do scanDir global', async (status) => {
+  it.each([400, 403, 404, 500])('recusa %i em B vira error, sem entradas', async (status) => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"detail":"x"}', { status }));
     const explicit = await scanDirForServer(target, '/r');
-    expect(explicit).toEqual(await scanDir('/r'));
+    expect(explicit.error).toBeTruthy();
     expect(explicit.entries).toEqual([]);
   });
 
@@ -1528,11 +1373,7 @@ describe('catálogos da criação com servidor explícito', () => {
     const configs = [{ label: 'padrao', path: '/home/b/.claude', active: true }];
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(configs)));
     await expect(listClaudeConfigsForServer(target)).resolves.toEqual(configs);
-    await listClaudeConfigs();
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      'https://b.test/api/claude-configs',
-      'https://a.test/api/claude-configs',
-    ]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['https://b.test/api/claude-configs']);
     expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ Authorization: 'Bearer token-b' });
     fetchMock.mockImplementation(async () => new Response('{}', { status: 401 }));
     await expect(listClaudeConfigsForServer(target)).rejects.toMatchObject({ status: 401 });
@@ -1552,8 +1393,6 @@ describe('arquivos, planos e contrato do par com servidor explícito', () => {
     { rota: '/git/path-diff', body: { path: 'a.md', escopo: 'branch' }, run: (x?: Server) => pathDiff(s, 'a.md', 'branch', x) },
     { rota: '/files/write', body: { path: 'a.md', text: 't', digest: 'd1' }, run: (x?: Server) => writeFile(s, 'a.md', 't', 'd1', x) },
     { rota: '/git/discard', body: { path: 'a.md' }, run: (x?: Server) => discardFile(s, 'a.md', x) },
-    { rota: '/plans', run: (x?: Server) => getPlans(s, x) },
-    { rota: '/plan-pin', body: { stem: null }, run: (x?: Server) => setPlanPin(s, null, x) },
     { rota: '/pair/contract', run: (x?: Server) => getPairContract(s, x) },
     { rota: '/pair', body: { peers: ['outra'], task: 't', replace_task: true }, run: (x?: Server) => pairSession(s, ['outra'], 't', true, x) },
     { rota: '/pair', method: 'DELETE', run: (x?: Server) => unpairSession(s, x) },
@@ -1864,16 +1703,6 @@ describe('lista de serviços de transcrição', () => {
       .toEqual([ELEVEN]);
   });
 
-  it('rótulo: nome dado, ElevenLabs, ou host · modelo', () => {
-    expect(transcriptionProviderLabel({ kind: 'openai', name: ' Meu ', base_url: '', model: '' })).toBe('Meu');
-    expect(transcriptionProviderLabel({ kind: 'elevenlabs', name: '', base_url: 'https://x', model: '' })).toBe('ElevenLabs');
-    expect(transcriptionProviderLabel({ kind: 'openai', name: '', base_url: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo' }))
-      .toBe('api.groq.com · whisper-large-v3-turbo');
-    expect(transcriptionProviderLabel({ kind: 'openai', name: '', base_url: 'htt', model: '' })).toBe('htt · whisper-large-v3');
-    expect(transcriptionProviderLabel({ kind: 'openai', name: '', base_url: ' ', model: '' })).toBe('api.groq.com · whisper-large-v3');
-    expect(transcriptionProviderLabel({ kind: 'openai', name: '', base_url: 'http://LocalHost:8000/v1', model: 'm' })).toBe('localhost · m');
-  });
-
   it('mover troca com o vizinho e não sai da lista na ponta', () => {
     expect(moveTranscriptionProvider(['a', 'b', 'c'], 0, 1)).toEqual(['b', 'a', 'c']);
     expect(moveTranscriptionProvider(['a', 'b', 'c'], 2, -1)).toEqual(['a', 'c', 'b']);
@@ -1923,7 +1752,6 @@ it('criação de convite que o iOS matou em segundo plano não esfria o servidor
   fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ id: 'i', link: 'https://x.ts.net:8443/convite/c', expires_at: 1 })));
   await expect(createShare('s', false, other)).resolves.toMatchObject({ id: 'i' });
 });
-
 
 describe('pedido de atualização e reinício', () => {
   const requests = [reiniciarServidor, iniciarAtualizacao, () => reiniciarServidorEm(server), () => iniciarAtualizacaoEm(server)];

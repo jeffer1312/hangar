@@ -30,11 +30,10 @@ struct Scene {
 }
 impl Drop for Scene {
     fn drop(&mut self) {
-        reap_fake(&self.home.join("editor-pid"), false);
-        reap_fake(&self.home.join("terminal-pid"), true);
+        reap_fake(&self.home.join("editor-pid"));
     }
 }
-fn reap_fake(path: &Path, group: bool) {
+fn reap_fake(path: &Path) {
     let Some(pid) = std::fs::read_to_string(path)
         .ok()
         .and_then(|value| value.parse::<i32>().ok())
@@ -49,7 +48,7 @@ fn reap_fake(path: &Path, group: bool) {
     }
     if observed == 0 {
         unsafe {
-            let killed = libc::kill(if group { -pid } else { pid }, libc::SIGKILL);
+            let killed = libc::kill(pid, libc::SIGKILL);
             let signal_error = std::io::Error::last_os_error().raw_os_error();
             let mut waited = libc::waitpid(pid, &mut status, 0);
             while waited < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
@@ -114,7 +113,6 @@ esac
                     "RESULT".into(),
                     home.join("result").to_string_lossy().into_owned(),
                 ),
-                ("CP_TERMINAL".into(), "kitty".into()),
                 ("HANGAR_INTERNAL_SECRET".into(), "must-not-leak".into()),
                 ("CP_AUTH_TOKEN".into(), "must-not-leak".into()),
                 ("HANGAR_RUNTIME_INSTANCE".into(), "must-not-leak".into()),
@@ -193,7 +191,7 @@ async fn session_tools_auth_and_missing_targets_never_reach_python() {
         return;
     }
     let scene = Scene::new().await;
-    for operation in ["shell", "open-editor", "open-terminal"] {
+    for operation in ["shell", "open-editor"] {
         assert_eq!(
             scene.request("fixture", operation, false, None).await.0,
             StatusCode::UNAUTHORIZED
@@ -209,15 +207,13 @@ async fn session_tools_auth_and_missing_targets_never_reach_python() {
             StatusCode::FORBIDDEN
         );
     }
-    for operation in ["open-editor", "open-terminal"] {
-        assert_eq!(
-            scene
-                .request("fixture", operation, false, Some(Kind::Share))
-                .await
-                .0,
-            StatusCode::FORBIDDEN
-        );
-    }
+    assert_eq!(
+        scene
+            .request("fixture", "open-editor", false, Some(Kind::Share))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
     scene.finish().await;
 }
 
@@ -270,7 +266,7 @@ async fn session_tools_ingress_hold_blocks_all_effects() {
         .hold("fixture", Duration::from_secs(10))
         .await
         .unwrap();
-    for operation in ["shell", "open-editor", "open-terminal"] {
+    for operation in ["shell", "open-editor"] {
         let (status, body) = scene.request("fixture", operation, true, None).await;
         assert_eq!(status, StatusCode::CONFLICT, "{operation}: {body}");
         assert_eq!(body["detail"]["code"], "session_transfer_busy");
@@ -278,32 +274,6 @@ async fn session_tools_ingress_hold_blocks_all_effects() {
     runtime.ingress().release("fixture");
     assert!(!scene.home.join("create-args").exists());
     assert!(!scene.home.join("result").exists());
-    scene.finish().await;
-}
-
-#[tokio::test]
-async fn session_tools_terminal_accepts_the_hidden_shell_without_a_list_row() {
-    if isolated("session_tools::session_tools_terminal_accepts_the_hidden_shell_without_a_list_row")
-    {
-        return;
-    }
-    let scene = Scene::new().await;
-    let signal = Signal::new(&scene.home.join("terminal-done"));
-    crate::write_executable(
-        &scene.home.join("bin/kitty"),
-        "#!/bin/sh\nprintf '%s' \"$$\" > \"$HOME/terminal-pid\"\nprintf '%s\\n' \"$@\" > \"$RESULT\"\nprintf 'secret=%s\\ntoken=%s\\ninstance=%s\\n' \"${HANGAR_INTERNAL_SECRET+x}\" \"${CP_AUTH_TOKEN+x}\" \"${HANGAR_RUNTIME_INSTANCE+x}\" >> \"$RESULT\"\nprintf done > \"$HOME/terminal-done\"\n",
-    );
-    std::fs::write(scene.home.join("shell-alive"), "").unwrap();
-    let (status, body) = scene
-        .request("term-fixture", "open-terminal", true, None)
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({"ok":true}));
-    signal.wait().await;
-    assert_eq!(
-        std::fs::read_to_string(scene.home.join("result")).unwrap(),
-        "tmux\nattach\n-t\n=term-fixture:\nsecret=\ntoken=\ninstance=\n"
-    );
     scene.finish().await;
 }
 
@@ -392,7 +362,7 @@ async fn session_tools_trailing_slash_redirects_preserve_the_query() {
         return;
     }
     let scene = Scene::new().await;
-    for operation in ["shell", "open-editor", "open-terminal"] {
+    for operation in ["shell", "open-editor"] {
         let mut request = Request::builder()
             .method("POST")
             .uri(format!("/api/sessions/fixture/{operation}/?keep=1"))
@@ -424,7 +394,7 @@ async fn session_tools_preflight_allows_browser_posts_without_authentication() {
         return;
     }
     let scene = Scene::new().await;
-    for operation in ["shell", "open-editor", "open-terminal"] {
+    for operation in ["shell", "open-editor"] {
         for suffix in ["", "/"] {
             let mut request = Request::builder()
                 .method("OPTIONS")

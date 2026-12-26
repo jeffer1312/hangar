@@ -94,7 +94,7 @@ interface Opts {
   onFim: (file: File, motivo: MotivoFim, uri: string, stop: RecordingStop, pieces: PiecesHandle | null) => void;
   onErroParada?: (e: Error) => void;
   /** Máquina da conversa: o teto da gravação é o configurado nela. */
-  server?: Server | null;
+  server: Server | null;
   /** Transcreve em pedaços enquanto a pessoa fala; quem liga organiza o texto no fim (`runDictation`). */
   pieces?: boolean;
   /** Mãos-livres: o silêncio depois da fala encerra a gravação. Desligado, só o botão ou o teto encerram. */

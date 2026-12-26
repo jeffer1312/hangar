@@ -5282,14 +5282,13 @@ impl Hangar {
         cx.notify();
     }
 
-    /// A linha da conversa que mostra a chave: a dela, a do grupo de ferramentas ou do pensamento que a contém, ou a linha
+    /// A linha da conversa que mostra a chave: a dela, a do grupo que a contém, ou a linha
     /// de que ela é uma parte.
     fn row_of(&self, key: &str) -> Option<usize> {
         self.row_ids.iter().position(|id| id == key).or_else(|| {
             let events = &self.chat.events;
             self.conversation.items.iter().position(|item| match item {
                 Item::Group { tools, .. } | Item::Agents { tools, .. } => tools.iter().any(|t| events[t.call].id == key),
-                Item::Thinking { parts, .. } => parts.iter().any(|&i| events[i].id == key),
                 _ => false,
             })
         // Chave de uma parte da linha ("<linha>#…"): passo da lista de tarefas, tabela da resposta.
@@ -6611,7 +6610,7 @@ impl Hangar {
         let delta = self.conversation.update(
             &self.chat.events,
             stable,
-            conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, a.task_list, true)
+            conversation::View::for_look(a.tool_look, a.task_list)
                 .with_child_filter(self.should_filter_child_chatter())
                 .with_internal_replies(self.shows_internal_replies()),
         );
@@ -6770,7 +6769,6 @@ impl Hangar {
         // dentro de um grupo.
         let thought = self.row_ids[patch.remove.clone()].iter().any(|id| id == LIVE_THINKING).then(|| {
             patch.insert.clone().find(|&i| match self.conversation.items.get(from + i) {
-                Some(Item::Thinking { .. }) => true,
                 Some(Item::Group { tools, .. }) => tools.iter().any(|t| self.chat.events[t.call].kind == "thinking"),
                 _ => false,
             }).map(|i| ids[i].clone())
@@ -6785,7 +6783,7 @@ impl Hangar {
                 if let Item::Event(i) = item {
                     self.prepared.insert(events[*i].id.clone(), prepare_message(&events[*i], &self.cites.dead));
                 }
-                self.row_assets.push(row_patch::RowAssets::of(item, events, &self.conversation.paired));
+                self.row_assets.push(row_patch::RowAssets::of(item, events));
             }
             if rebuilt.is_some_and(|delta| delta.full) { self.last_message = None; }
             if let Some(i) = (stable..events.len()).rfind(|&i| !self.conversation.is_hidden(i)
@@ -7205,7 +7203,6 @@ impl Hangar {
             (_, Some(Item::Orphan(result))) => self.render_orphan(result, &id, cx),
             (_, Some(Item::Group { tools, .. })) => self.render_group(&id, &tools, cx),
             (_, Some(Item::Agents { tools, .. })) => self.render_linked_group(&id, &tools, cx).unwrap_or_else(|| self.render_agent_group(&id, &tools, window, cx)),
-            (_, Some(Item::Thinking { parts, .. })) => self.render_thinking(&id, &parts, cx),
             (_, Some(Item::Tasks { tasks, .. })) => self.render_tasks(&id, &tasks, window, cx),
             (_, None) => div().into_any_element(),
         };
@@ -7249,8 +7246,8 @@ impl Hangar {
     }
 
     /// Se a linha `index` entra no trilho da conversa nova e onde fica o centro do ponto dela, medido do topo da linha:
-    /// `Some(None)` é trilho contínuo (raciocínio), `None` fica fora (bolha, cartão, aviso).
-    fn rail_dot(&self, index: usize) -> Option<Option<f32>> {
+    /// `None` fica fora (bolha, cartão, aviso, grupo com raciocínio).
+    fn rail_dot(&self, index: usize) -> Option<f32> {
         if !appearance::conversation_beta() || appearance::get().tool_look != appearance::ToolLook::Terminal { return None; }
         let id = self.row_ids.get(index)?;
         if id.starts_with("queued-")
@@ -7260,16 +7257,15 @@ impl Hangar {
         // Medido dentro da coluna, sem o respiro da linha: o meio da linha de 19 px do cabeçalho.
         const TOOL_DOT: f32 = 19. / 2.;
         match self.conversation.items.get(index)? {
-            Item::Tool(tool) => (!conversation::opens_card(&self.chat.events, *tool)).then_some(Some(TOOL_DOT)),
+            Item::Tool(tool) => (!conversation::opens_card(&self.chat.events, *tool)).then_some(TOOL_DOT),
             Item::Group { tools, .. } => {
                 if conversation::has_visible_thinking(&self.chat.events, tools) {
                     None
-                } else { Some(Some(TOOL_DOT)) }
+                } else { Some(TOOL_DOT) }
             }
-            Item::Thinking { .. } => Some(None),
             Item::Event(i) => {
                 let event = self.chat.events.get(*i)?;
-                (event.is_agent_speech() && !notice_line::is_notice_line(event)).then(|| Some(conversation_line(false) / 2.))
+                (event.is_agent_speech() && !notice_line::is_notice_line(event)).then(|| conversation_line(false) / 2.)
             }
             _ => None,
         }
@@ -7607,8 +7603,6 @@ impl Hangar {
                 Item::Agents { tools: batch, .. } => tools.extend(batch),
                 // O raciocínio que a Árvore põe no grupo não tem entrada nem resultado a preparar.
                 Item::Group { tools: group, .. } => tools.extend(group.iter().copied().filter(|t| events[t.call].kind != "thinking")),
-                Item::Thinking { parts, .. } => tools.extend(parts.iter().filter(|&&i| events[i].kind != "thinking")
-                    .map(|&i| Tool { call: i, result: self.conversation.paired.get(&i).copied() })),
                 Item::Orphan(i) => orphans.push(*i),
                 Item::Event(_) | Item::Tasks { .. } => {}
             }
@@ -7712,57 +7706,6 @@ impl Hangar {
         let children: Vec<AnyElement> = if open { tools.iter().map(|&tool| self.render_tool(tool, row, cx)).collect() } else { Vec::new() };
         div().flex().flex_col().child(header)
             .when(open, |el| el.child(div().flex().flex_col().pl_5().children(children)))
-            .into_any_element()
-    }
-
-    fn render_thinking(&mut self, row: &str, parts: &[usize], cx: &mut Context<Self>) -> AnyElement {
-        if appearance::get().tool_look == appearance::ToolLook::Terminal {
-            return self.render_terminal_thinking(row, parts, cx);
-        }
-        let events = &self.chat.events;
-        let thoughts: Vec<&ChatEvent> = parts.iter().map(|&i| &events[i]).filter(|e| e.kind == "thinking").collect();
-        let summary = conversation::thought_summary(thoughts.first().and_then(|e| e.text.as_deref()).unwrap_or(""));
-        let full = thoughts.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n\n");
-        // O carregador de ferramentas entra no bloco mas não conta nem aparece, como no web.
-        let calls: Vec<&ChatEvent> = parts.iter().map(|&i| &events[i]).filter(|e| e.kind != "thinking" && e.tool_name.as_deref() != Some("ToolSearch")).collect();
-        let searches_only = calls.iter().all(|e| conversation::is_search(e.tool_name.as_deref()));
-        let count = match (calls.len(), searches_only) {
-            (0, _) => None,
-            (1, true) => Some(tr("thinking_search")),
-            (n, true) => Some(tr("thinking_searches").replace("{n}", &n.to_string())),
-            (1, false) => Some(tr("thinking_call")),
-            (n, false) => Some(tr("thinking_calls").replace("{n}", &n.to_string())),
-        };
-        let has_calls = parts.len() > thoughts.len();
-        let open = self.expanded.contains(row);
-        let toggle_key = row.to_owned();
-        let header = self.disclosure(row, open)
-            .accessibility_label(format!("{}: {summary}", tr("thinking")))
-            .child(chrome::small_icon(IconName::Brain, 14., theme::muted()))
-            .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(tr("thinking")))
-            .child(div().flex_1().min_w_0().truncate().italic().text_color(theme::muted()).child(summary))
-            .when_some(count, |el, count| el.child(div().flex_shrink_0().text_color(theme::muted()).child(count)))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)));
-        let mut body: Vec<AnyElement> = Vec::new();
-        if open {
-            // Só os pares das chamadas deste bloco, tirados do mapa refeito no `sync_rows`.
-            let paired: HashMap<usize, usize> = if has_calls { parts.iter().filter_map(|&i| self.conversation.paired.get(&i).map(|&r| (i, r))).collect() } else { HashMap::new() };
-            for &i in parts {
-                let event = &self.chat.events[i];
-                if event.tool_name.as_deref() == Some("ToolSearch") { continue; }
-                if event.kind == "thinking" {
-                    let key = format!("{}:thought", event.id);
-                    let view = self.text_view(&key, row, safe_markdown(event.text.as_deref().unwrap_or("")), cx);
-                    body.push(chat_text(&view, cx).text_color(theme::muted()).into_any_element());
-                } else {
-                    body.push(self.render_tool(Tool { call: i, result: paired.get(&i).copied() }, row, cx));
-                }
-            }
-            body.push(div().flex().child(Button::new(SharedString::from(format!("copy-{row}"))).ghost().xsmall().icon(IconName::Copy).label(tr("copy"))
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone())))).into_any_element());
-        }
-        div().flex().flex_col().child(header)
-            .when(open, |el| el.child(div().flex().flex_col().gap_2().pl_6().pt_1().pb_2().children(body)))
             .into_any_element()
     }
 
@@ -9294,10 +9237,10 @@ fn after_card(items: &[Item], events: &[ChatEvent], index: usize) -> bool {
 }
 
 /// O trilho da linha na conversa nova: `top` liga à linha de cima e `bottom` à de baixo (ou à linha do turno); `dot` é a altura do centro do ponto dentro da coluna
-/// (sem o respiro da linha), em volta do qual o traço se interrompe; sem ponto, o traço é contínuo. `above` é o respiro
+/// (sem o respiro da linha), em volta do qual o traço se interrompe. `above` é o respiro
 /// extra em cima da linha depois de um cartão.
 #[derive(Clone, Copy)]
-struct Rail { top: bool, bottom: bool, dot: Option<f32>, above: f32 }
+struct Rail { top: bool, bottom: bool, dot: f32, above: f32 }
 
 /// Vão do traço em volta do ponto, de cada lado do centro.
 const RAIL_GAP: f32 = 7.;
@@ -9309,15 +9252,10 @@ fn row_frame(inner: AnyElement, message: bool, rail: Option<Rail>) -> Div {
     let line = || div().absolute().left(px(column_padding() + 3.)).w(px(1.)).bg(theme::text().alpha(0.10));
     let rail = rail.map(|rail| {
         let top = if rail.top { -(pad + rail.above) } else { 0. };
-        match rail.dot {
-            Some(center) => vec![
-                rail.top.then(|| line().top(px(top)).h(px((center - RAIL_GAP - top).max(0.)))),
-                rail.bottom.then(|| line().top(px(center + RAIL_GAP)).bottom(px(-pad))),
-            ].into_iter().flatten().collect::<Vec<_>>(),
-            // Sem ponto, o traço só existe ligando a linha a uma vizinha do trilho.
-            None if rail.top || rail.bottom => vec![line().top(px(top)).bottom(px(if rail.bottom { -pad } else { 0. }))],
-            None => Vec::new(),
-        }
+        [
+            rail.top.then(|| line().top(px(top)).h(px((rail.dot - RAIL_GAP - top).max(0.)))),
+            rail.bottom.then(|| line().top(px(rail.dot + RAIL_GAP)).bottom(px(-pad))),
+        ].into_iter().flatten().collect::<Vec<_>>()
     }).unwrap_or_default();
     div().w_full().px(px(16.)).py(px(pad))
         .flex().justify_center()
@@ -11384,7 +11322,6 @@ fn signature(item: &Item, events: &[ChatEvent]) -> String {
         Item::Orphan(i) => events[*i].result.as_deref().map(str::len).unwrap_or(0).to_string(),
         Item::Tool(t) => tool(t),
         Item::Group { tools, .. } | Item::Agents { tools, .. } => tools.iter().map(tool).collect::<Vec<_>>().join(","),
-        Item::Thinking { parts, .. } => parts.iter().map(|&i| format!("{}:{}", events[i].id, events[i].text.as_deref().map(str::len).unwrap_or(0))).collect::<Vec<_>>().join(","),
         Item::Tasks { tasks, .. } => format!("{tasks:?}"),
     }
 }
@@ -13964,7 +13901,7 @@ mod tests {
         let events = vec![call("Agent"), call("Agent"), ChatEvent { kind: "thinking".into(), ..Default::default() }, call("Bash")];
         use crate::conversation::{Item, Tool};
         let tool = |call| Item::Tool(Tool { call, result: None });
-        let items = vec![tool(0), tool(1), Item::Thinking { id: "p".into(), parts: vec![2] }, tool(3)];
+        let items = vec![tool(0), tool(1), Item::Group { id: "g".into(), tools: vec![Tool { call: 2, result: None }] }, tool(3)];
         let room = |items: &[Item]| (0..5).map(|i| super::after_card(items, &events, i)).collect::<Vec<bool>>();
         assert_eq!(room(&items), [false, false, true, false, false]);
         let batch = vec![Item::Agents { id: "a".into(), tools: vec![Tool { call: 0, result: None }, Tool { call: 1, result: None }] }, tool(3)];

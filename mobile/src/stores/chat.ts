@@ -860,7 +860,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         if (es === source && alive) listener(event);
       }),
       close: () => opened.close(),
-      removeEventListener: (type, listener) => opened.removeEventListener(type, listener),
       get readyState() { return opened.readyState; },
       set onerror(listener: EventSourceLike['onerror']) { opened.onerror = listener ? event => { if (es === source && alive) listener(event); } : null; },
       set onopen(listener: EventSourceLike['onopen']) { opened.onopen = listener ? event => { if (es === source && alive) listener(event); } : null; },

@@ -212,7 +212,6 @@ R7_READ = {"port": 8765, "lan_bind_ip": "127.0.0.1", "server_id": "fixture", "pu
            "terminal_panel": True, "traducao_pensamento": False, "versao": "2026.09.24-sintetico"}
 R7_ENV = [
     {"nome": "CP_AUTH_TOKEN", "valor": None, "definida": True, "segredo": True, "descricao": "auth_token", "alerta": None},
-    {"nome": "CP_VAPID_PRIVATE", "valor": None, "definida": False, "segredo": True, "descricao": "vapid_private", "alerta": None},
     {"nome": "CP_PORT", "valor": 8765, "definida": True, "segredo": False, "descricao": "port", "alerta": None},
     {"nome": "CP_RELOAD", "valor": False, "definida": True, "segredo": False, "descricao": "reload", "alerta": None},
     {"nome": "CP_PUBLIC_URL", "valor": "", "definida": False, "segredo": False, "descricao": "public_url", "alerta": None},

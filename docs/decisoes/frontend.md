@@ -399,9 +399,47 @@ O que fica, e por quê:
 - **A porta do front (`CP_FRONT_PORT`).** O serviço antigo `hangar-frontend` também repassava a `/api`, e há celular
   pareado por ele. O `hangar-server` atende a porta, só com a API, e aposenta o serviço 10 min depois de pronto: antes disso,
   uma volta de versão deixaria a porta sem ninguém.
-- **Web push, as chaves dele e o que só a web usava em `packages/core` e `messages/`** saem num trabalho próprio.
+- **`GET /api/push/vapid`, que responde `{"key":""}`.** O resto do web push saiu em
+  [O que só a web usava saiu](#o-que-só-a-web-usava-saiu-do-servidor-e-do-core-26122026).
 
 Nenhuma atualização real foi feita com esta versão até o registro desta entrada.
+
+## O que só a web usava saiu do servidor e do core (26/12/2026)
+
+**Web push.** Saíram o envio (`push/webpush.rs`), as inscrições, as chaves VAPID, o `vapid-setup` dos instaladores e a
+nota de atualização dele. O aviso do iPhone e do Android nunca passou por ali: o app pede o token do Expo e o entrega em
+`POST /api/push/expo/subscribe` (`mobile/src/features/push/expoPush.ts`), e nenhum commit de `mobile/` ou de
+`desktop-native/` citou `/api/push/vapid` ou `/api/push/subscribe`. O silêncio por sessão e o horário de silêncio valiam
+para os dois canais e ficaram.
+
+**Página antiga ainda aberta no navegador.** Ela lê a chave antes de oferecer o aviso: vazia, trata o push como desligado
+(`GET /api/push/vapid` responde `{"key":""}` só por isso). A inscrição devolve 404, que ela pula. As chaves que já estão no
+`.env` ficam lá, sem uso.
+
+**Rotas que nenhum app chamava.** Narração guiada (`/api/tts/narrar`), terminal nativo (`open-terminal` e `CP_TERMINAL`),
+imagem de conversa do Arquivo, feed do condutor (`/api/orq/{id}/conductor`) e, no git da sessão, arquivos, diff, branches e
+comparação por commit, revert, cherry-pick, reset e tag. Abortar um cherry-pick ou revert em conflito continua.
+
+**Armadilha:** o desktop monta caminho por pedaços (`&["credenciais", "kimi", nome]`), e a busca pela rota inteira diz que
+ninguém a chama. Antes de apagar uma rota, procure também os pedaços dela em `desktop-native/src`.
+
+**O que ficou, por dúvida:** as rotas de plano (`plans`, `plan-pin`, `plan-step`, `plan-archive`), que uma versão antiga do
+app do celular chama; `/api/pensamento/pt`, que tem opção nas configurações; e `tool-progress`, em que o Computer Use grava.
+
+## Código sem uso nos dois apps (26/12/2026)
+
+**Saiu.** No nativo, o [bloco de pensamento separado](superado.md#bloco-de-pensamento-separado-na-conversa-do-nativo-26122026)
+e a posição de aba empilhada nas contas de rolagem: todo grupo tem aba da mãe. No Expo, o `removeEventListener` da conexão ao
+vivo (quem encerra chama `close()`), o estilo de ditado sem servidor (com o `patchConfig` do core, que só ele chamava) e o
+`expo-status-bar`. Ele tem código nativo só no Android, que só age com a opção do plugin dele, nunca usada aqui: por isso o
+`native-N` não subiu, e o pacote some do binário no próximo build que houver. No `shell/`, a receita de empacotar com o
+`electron-builder`, que o dono mandou tirar; a janela Electron e o que o `hangar-preview` usa continuam.
+
+**O que ficou, por dúvida:**
+
+- **O desenho de abas empilhadas em `render_tab_groups`.** Ele ainda aparece por um instante ao trocar de servidor, quando a aba
+  da mãe não tem foco registrado.
+- **A proteção de `PortTunnelView` nulo.** No `npm run web` do Expo, `requireNativeView` lança erro já no import da tela.
 
 ## Bolinha da linha "trabalhando" (22/12/2026)
 

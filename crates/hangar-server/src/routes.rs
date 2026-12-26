@@ -919,8 +919,6 @@ where H: axum::handler::Handler<T, Arc<AppState>>, T: 'static {
         .route("/api/sessions/{name}/shell/", axum::routing::any(crate::session_tools::public))
         .route("/api/sessions/{name}/open-editor", axum::routing::any(crate::session_tools::public))
         .route("/api/sessions/{name}/open-editor/", axum::routing::any(crate::session_tools::public))
-        .route("/api/sessions/{name}/open-terminal", axum::routing::any(crate::session_tools::public))
-        .route("/api/sessions/{name}/open-terminal/", axum::routing::any(crate::session_tools::public))
         .route("/api/sessions/{name}/workflows", axum::routing::any(workflows))
         .route("/api/sessions/{name}/workflows/", axum::routing::any(workflows))
         .route("/api/sessions/{name}/workflows/{*rest}", axum::routing::any(workflows))
@@ -979,7 +977,6 @@ where H: axum::handler::Handler<T, Arc<AppState>>, T: 'static {
         .route("/api/sessions/{name}/codex/terminate", axum::routing::post(crate::session_write::codex::terminate).fallback(fallback.clone()))
         // Também na 8766: o Python não tem mais a rota, e o convidado completo inicia o plano por aqui.
         .route("/api/sessions/{name}/codex/plan/implement", axum::routing::post(crate::session_write::codex::plan_implement).fallback(fallback.clone()))
-        .route("/api/orq/{exec_id}/conductor", get(crate::orq_conductor::public).fallback(fallback.clone()))
         .route("/api/sessions/{name}/navegador", get(crate::remote_browser::url::route).head(pass_any).fallback(pass_any))
         .route("/api/sessions/{name}/commands", get(crate::commands::route).fallback(fallback.clone()))
         .route("/api/sessions/{name}/codex-permissions", get(crate::session_write::codex::permissions).fallback(fallback.clone()))
@@ -1225,14 +1222,13 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/sessions/{name}/bastao/dossie", axum::routing::any(crate::session_open::baton::serve))
         // Retomar do Arquivo e o `/resume` ao vivo: a abertura e a reabertura do Rust, com a conversa que já existe.
         .route("/api/archive/{project}/{session_id}/resume", axum::routing::post(crate::session_open::server::archive_resume).fallback(pass_registered))
-        // Ler a conversa do Arquivo e a imagem dela: só o dono; os demais levam a recusa.
+        // Ler a conversa do Arquivo: só o dono; os demais levam a recusa.
         // O Arquivo (pastas, recentes, uma pasta, um cwd): só o dono; `recent` antes da pasta.
         .route("/api/archive", get(crate::archive_list::folders).with_state(search.clone()).fallback(pass_registered))
         .route("/api/archive/recent", get(crate::archive_list::recent).with_state(search.clone()).fallback(pass_registered))
         .route("/api/archive/{project}", get(crate::archive_list::folder).with_state(search.clone()).fallback(pass_registered))
         .route("/api/archive-por-cwd", get(crate::archive_list::by_cwd).with_state(search.clone()).fallback(pass_registered))
         .route("/api/archive/{project}/{session_id}/history", get(crate::archive_history::history).with_state(search.clone()).fallback(pass_registered))
-        .route("/api/archive/{project}/{session_id}/transcript-image/{uuid}/{idx}", get(crate::archive_history::image).with_state(search.clone()).fallback(pass_registered))
         // Broadcast do dono para as sessões escolhidas.
         .route("/api/broadcast", axum::routing::post(crate::session_write::input::broadcast).fallback(pass_registered))
         .route("/api/sessions/{name}/engine/model", axum::routing::post(crate::session_write::engine::model).fallback(pass_registered))
@@ -1344,7 +1340,6 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/push/{*path}", axum::routing::any(crate::push::http::route))
         .route("/api/push/vapid", axum::routing::any(crate::push::http::route))
         .route("/api/push/settings", axum::routing::any(crate::push::http::route))
-        .route("/api/push/subscribe", axum::routing::any(crate::push::http::route))
         .route("/api/push/mute", axum::routing::any(crate::push::http::route))
         .route("/api/push/quiet-hours", axum::routing::any(crate::push::http::route))
         .route("/api/presence", get(crate::presence::route).fallback(pass_registered))

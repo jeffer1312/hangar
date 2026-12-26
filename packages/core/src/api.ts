@@ -6,17 +6,17 @@ import type { AccountOrderProvider, AntigravityAccounts, CodexAccount, CodexInte
 import * as m from './paraglide/messages';
 import { localeAtual } from './i18n';
 import { basename } from './format';
-import { mensagemDeErro, formataErro, type EnvelopeErro } from './errosApi';
+import { formataErro, type EnvelopeErro } from './errosApi';
 // diag NÃO importa api (ele usa `fetch` direto) — é o que mantém esta dependência de mão única.
 import { registrar as registrarDiag, novoReq, recordFailure, recentFailures, type RecentFailure } from './diag';
 import { dispensaPrazo, isServerParked, retryAfterMs, registrarFalha, registrarSucesso } from './esfriamento';
 import {
-  inviteAllows, parsePairLink, SharePrerequisiteError, ShareReachError, tailscaleEnableUrl, type ShareCreated, type ShareInfo, type SharePrereqs,
+  inviteAllows, parsePairLink, SharePrerequisiteError, ShareReachError, tailscaleEnableUrl, type ShareCreated, type ShareInfo,
 } from './share';
 import type { ExternalPair } from './externalPairs';
 import type { TagsChange, TagsDoc } from './tags';
 import type { GroupTag, PairLevel, SessionHandoff } from './types';
-import type { Shortcut, ProjectShortcut, ProjectShortcuts } from './shortcuts';
+import type { Shortcut, ProjectShortcuts } from './shortcuts';
 import type { UsoFiltros, UsoReport } from './uso';
 import type { ModelOffer } from './openCodeOffers';
 import { isMissingRoute, type PluginControl } from './pluginUi';
@@ -46,20 +46,14 @@ import type {
   CostReport,
   CostsWeek,
   Renovacao,
-  OrqConductor,
   OrqPanel,
-  OrqExecucao,
   OrqLista,
   ResumeResult,
-  RunnersResponse,
-  RunInfo,
-  Runner,
   SessionLimits,
   CodexModelsResponse,
   PiModelsResponse,
   LoopState,
   UploadFile,
-  PlanDetail,
   TreeListing,
   FileContent,
   SearchResult,
@@ -105,38 +99,15 @@ export function comTeto(signal: AbortSignal | undefined, ms: number): AbortSigna
   return juncao.signal;
 }
 
-// URL da idx-ésima imagem (colada no terminal) de uma msg do transcript. `?token` porque a tag img
-// não manda header Authorization e cross-origin (multi-PC) não leva cookie — o backend aceita ?token.
-export function transcriptImageUrl(name: string, id: string, idx: number, server?: Server | null): string {
-  const t = (server ? server.token : apiEnv().getToken()) ?? '';
-  return `${server ? baseOf(server) : apiEnv().getBaseUrl()}/api/sessions/${encodeURIComponent(name)}/transcript-image/${encodeURIComponent(id)}/${idx}?token=${encodeURIComponent(t)}`;
-}
-
-// URL pra servir um arquivo CITADO na conversa (video/html/pdf/img por caminho). `?token` p/ <img>/
-// <video>/<iframe> (sem header). O backend so serve se o path estiver no transcript da sessao.
-// `width`: miniatura reduzida no servidor (o original continua sendo o padrao).
-export function fileUrl(name: string, path: string, download = false, server?: Server | null, width?: number): string {
-  const t = (server ? server.token : apiEnv().getToken()) ?? '';
-  return `${server ? baseOf(server) : apiEnv().getBaseUrl()}/api/sessions/${encodeURIComponent(name)}/file?path=${encodeURIComponent(path)}&token=${encodeURIComponent(t)}${download ? '&download=1' : ''}${width ? `&w=${width}` : ''}`;
-}
-
-// URL nativa (sem token na query) — para WebView/Image nativo que manda Authorization header.
-// PWA/browser continua no fileUrl com ?token porque <img> não manda header.
+// Sem token na query: WebView e Image nativos mandam o header Authorization (fileAuthHeader).
+// `width`: miniatura reduzida no servidor (o original continua sendo o padrão).
 export function fileUrlNative(name: string, path: string, server?: Server, width?: number): string {
   const base = server ? baseOf(server) : apiEnv().getBaseUrl();
   return `${base}/api/sessions/${encodeURIComponent(name)}/file?path=${encodeURIComponent(path)}${width ? `&w=${width}` : ''}`;
 }
 
-// Header Authorization para caminho nativo (mesmo token do fileUrl, mas só no header).
 export function fileAuthHeader(server?: Server): Record<string, string> {
   return server ? { Authorization: `Bearer ${server.token}` } : authHeaders();
-}
-
-// URL de uma imagem ENVIADA do phone (upload), servida do cofre (~/.hangar/uploads/<projeto>/<sessão>/).
-// `?token` igual as de cima: <img> nao manda header Authorization e cross-origin nao leva cookie.
-export function uploadUrl(name: string, filename: string, download = false, server?: Server | null, width?: number): string {
-  const t = (server ? server.token : apiEnv().getToken()) ?? '';
-  return `${server ? baseOf(server) : apiEnv().getBaseUrl()}/api/sessions/${encodeURIComponent(name)}/uploads/${encodeURIComponent(filename)}?token=${encodeURIComponent(t)}${download ? '&download=1' : ''}${width ? `&w=${width}` : ''}`;
 }
 
 export function uploadUrlNative(name: string, filename: string, server?: Server, width?: number): string {
@@ -149,7 +120,7 @@ export function uploadUrlNativeAt(owner: string, filename: string, server?: Serv
   return `${base}${owner}/uploads/${encodeURIComponent(filename)}${width ? `?w=${width}` : ''}`;
 }
 
-// Par nativo do transcriptImageUrl: o token vai no header (fileAuthHeader), nunca na URL.
+// O token vai no header (fileAuthHeader), nunca na URL.
 export function transcriptImageUrlNative(name: string, id: string, idx: number, server?: Server): string {
   const base = server ? baseOf(server) : apiEnv().getBaseUrl();
   return `${base}/api/sessions/${encodeURIComponent(name)}/transcript-image/${encodeURIComponent(id)}/${idx}`;
@@ -214,7 +185,7 @@ export async function failureWithCode(res: Response): Promise<Error & { status: 
 // backend só estava lento (máquina saturada), e afogaram o resto do dia.
 const _semRede = new Set<string>();
 
-// Trata a resposta compartilhada por apiFetch e uploadFile. Self-heal de token invalido/rotacionado:
+// Trata a resposta de apiFetch e dos uploads. Self-heal de token invalido/rotacionado:
 // isAuthenticated() so checa se EXISTE token, nao se vale. Num 401 COM token salvo, limpamos a
 // credencial e recarregamos -> cai no Login pra re-parear (QR). O guard apiEnv().getToken() evita loop quando
 // ja estamos deslogados (Login nao chama a API). Qualquer outro !ok vira erro com o corpo.
@@ -655,16 +626,6 @@ export async function fetchSessionsForServer(s: Server, init?: RequestInit): Pro
   return res.json() as Promise<SessionInfo[]>;
 }
 
-// O shell criou o view do navegador embutido da sessão: o marcador 'nav' daquele servidor sai, e
-// nenhuma outra conexão (celular, outra janela) o recebe de novo.
-export async function confirmarNavForServer(s: Server, name: string): Promise<void> {
-  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/nav`, {
-    method: 'DELETE',
-    signal: AbortSignal.timeout(4000),
-  }, s);
-  if (!res.ok) throw new Error(`${res.status}`);
-}
-
 // Cancela a troca de agente que espera o turno acabar; 409 quando ela já começou ou não existe mais.
 export async function cancelHandoffForServer(s: Server, name: string): Promise<void> {
   const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/conta`, {
@@ -708,33 +669,6 @@ export async function fetchCostsWeekForServer(s: Server): Promise<CostsWeek> {
   if (res.status === 202) throw await Aquecendo.de(res);
   if (!res.ok) throw await falhaDeCustos(res);
   return res.json() as Promise<CostsWeek>;
-}
-
-export interface SessionCostEstimate {
-  cost_usd: number | null;
-  missing_models: string[];
-  has_usage: boolean;
-}
-
-export function getSessionCostForServer(s: Server, name: string, signal: AbortSignal): Promise<SessionCostEstimate> {
-  return apiFetchForServer(s, `/api/sessions/${encodeURIComponent(name)}/cost`, { signal }, 25_000);
-}
-
-// Só a cotação USD/BRL do servidor ativo (cache de 1h no backend). Existe à parte do /api/costs
-// porque quem mostra o custo de UMA sessão — painel, card do quadro, folha de uso — não pode
-// esperar a varredura de transcript do relatório só pra saber a taxa. null = sem cotação; quem
-// formata cai pro dólar em vez de converter por um número que não tem.
-export async function fetchCotacao(): Promise<number | null> {
-  try {
-    const r = await apiFetch<{ usd_brl: number | null }>('/api/cotacao');
-    return typeof r.usd_brl === 'number' ? r.usd_brl : null;
-  } catch (e) {
-    // Cair pro dólar é o comportamento certo, mas sem rastro nenhum não dá pra responder
-    // "por que o real nunca fica disponível aqui". O backend loga a falha dele; este é o lado
-    // do cliente.
-    registrarDiag({ evento: 'cotacao.falhou', nivel: 'erro', detalhe: String(e) });
-    return null;
-  }
 }
 
 // Uso de skills/tools/hooks de UMA máquina: mesmo cache e mesmo 202 "aquecendo" do /api/costs.
@@ -789,14 +723,6 @@ export function getOrqForServer(s: Server): Promise<OrqLista> {
   return apiFetchForServer<OrqLista>(s, '/api/orq');
 }
 
-export function getOrqDetalheForServer(s: Server, id: string): Promise<OrqExecucao> {
-  return apiFetchForServer<OrqExecucao>(s, `/api/orq/${encodeURIComponent(id)}`);
-}
-
-export function getOrqConductorForServer(s: Server, id: string): Promise<OrqConductor> {
-  return apiFetchForServer<OrqConductor>(s, `/api/orq/${encodeURIComponent(id)}/conductor`);
-}
-
 export function getOrqPanelForServer(s: Server, name: string): Promise<OrqPanel> {
   return apiFetchForServer<OrqPanel>(s, `/api/sessions/${encodeURIComponent(name)}/orq/panel`);
 }
@@ -805,54 +731,14 @@ export function getOrqHistoryPanelForServer(s: Server, runId: string): Promise<O
   return apiFetchForServer<OrqPanel>(s, `/api/orq/${encodeURIComponent(runId)}/panel`);
 }
 
-// Cauda do histórico de UMA sessão de um servidor específico — cards do quadro kanban.
-// limit dispara o tail-read no backend (parseia só o fim do jsonl). Timeout de 8s mantido: disco
-// frio + arquivo grande ainda pode passar dos 4s dos fan-outs acima.
-export async function getHistoryTailForServer(s: Server, name: string, limit: number): Promise<ChatEvent[]> {
-  const res = await apiFetchRes(
-    `/api/sessions/${encodeURIComponent(name)}/history?limit=${limit}`,
-    { signal: AbortSignal.timeout(8000) }, s,
-  );
-  if (!res.ok) throw new Error(`${res.status}`);
-  return res.json() as Promise<ChatEvent[]>;
-}
-
-// Cache de cauda pros cards do board/canvas. Vive no MÓDULO de propósito: trocar de view no
-// DesktopShell desmonta board/canvas inteiros, então um cache em componente morreria junto — e é
-// exatamente a troca de view que dispara a tempestade de 50 GET /history. A chave inclui STATE e
-// LAST_ACTIVITY: só state deixava buraco — ciclo idle→working→idle completo dentro do TTL voltava
-// pra MESMA chave e servia a cauda pré-troca como atual; last_activity (re-emitido pelo stream de
-// lista a cada mudança real) muda junto com conteúdo novo e fura o cache na volta.
-// `at` volta pro chamador: o retire de eco pendente do BoardCard só pode aposentar echos
-// confirmados ANTES da cauda ser buscada (não do hit) — senão msg entregue some da UI até o
-// próximo fetch real. `evs` sai como CÓPIA rasa: o chamador joga o array num $state (proxy sobre a
-// própria referência) — devolver o array do cache criaria aliasing e uma mutação futura no
-// componente corromperia a entrada pros demais consumidores da chave.
-const _tailCache = new Map<string, { at: number; evs: ChatEvent[] }>();
-const _TAIL_TTL = 30_000;
-
-export async function getHistoryTailCached(
-  s: Server, name: string, limit: number, state: string, lastActivity: number | null | undefined,
-): Promise<{ evs: ChatEvent[]; at: number }> {
-  const key = `${s.id}::${name}::${state}::${lastActivity ?? 0}::${limit}`;
-  const hit = _tailCache.get(key);
-  if (hit && Date.now() - hit.at < _TAIL_TTL) return { at: hit.at, evs: [...hit.evs] };
-  const entry = { at: Date.now(), evs: await getHistoryTailForServer(s, name, limit) };
-  _tailCache.set(key, entry);
-  if (_tailCache.size > 300) {
-    for (const [k, v] of _tailCache) if (Date.now() - v.at >= _TAIL_TTL) _tailCache.delete(k);
-  }
-  return { at: entry.at, evs: [...entry.evs] };
-}
 
 // Upload/transcrição pra sessão de um servidor específico — o composer COMPLETO do card do
-// board/canvas (mesmos endpoints/headers dos uploadFile/transcribeUploaded do servidor ativo; aqui
-// baseUrl+token vêm do Server dono do card, que pode não ser o ativo).
+// board/canvas (baseUrl+token vêm do Server dono do card, que pode não ser o ativo).
 export async function uploadFileForServer(
   s: Server,
   name: string,
   file: File,
-  // Ditado: mesmo motivo do `audioOnly` do `uploadFile`.
+  // Ditado: sem isto o servidor trataria um `.webm` só de áudio como vídeo (quadros e uma transcrição a mais).
   opts?: { audioOnly?: boolean },
 ): Promise<{ path: string }> {
   return postUpload<DiskUpload>(s, `/api/sessions/${encodeURIComponent(name)}/upload${opts?.audioOnly ? '?audio_only=1' : ''}`, file, file);
@@ -968,7 +854,7 @@ function queryArquivo(opts: OpcoesTranscribe | undefined, arquivo: string): stri
 
 // Transcreve um áudio que JÁ está no servidor, sem receber nem gravar outra cópia. `arquivo` é o
 // nome solto na pasta da sessão, ou o caminho absoluto devolvido antes (depois de `/clear` o áudio
-// fica na pasta do transcript anterior). O ditado sobe o áudio antes por `uploadFile*`: o caminho
+// fica na pasta do transcript anterior). O ditado sobe o áudio antes por `uploadFileForServer`: o caminho
 // fica guardado mesmo que a transcrição nunca volte.
 /** Rede contra pendurar, acima do prazo do servidor para o maior teto de gravação (30 min de áudio
  *  mais a organização); quem estoura ainda tem o áudio guardado para tentar de novo. */
@@ -987,31 +873,6 @@ export async function transcribeUploadedForServer(
     signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
   }, s);
   if (!res.ok) throw Object.assign(new Error(`${res.status}: ${await errorDetail(res)}`), { status: res.status });
-  return res.json() as Promise<TranscribeResult>;
-}
-
-// `limpar` monta a MESMA query do transcribeUploaded (?limpar=1), de propósito: é o mesmo botão de
-// microfone, e ditar num card não pode devolver texto pior que ditar no chat. Só o mic manda o
-// flag — áudio anexado (arquivo de até 10min) não paga a limpeza, mesma regra do backend.
-// O `aviso` vem junto porque a limpeza pode desistir e devolver o cru (LLM fora do ar, resposta
-// rejeitada pelas travas): quem chama tem que poder dizer isso, e não fingir que limpou.
-export async function transcribeFileForServer(
-  s: Server,
-  name: string,
-  file: File,
-  opts?: OpcoesTranscribe,
-): Promise<TranscribeResult> {
-  const qs = queryTranscribe(opts);
-  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/transcribe${qs}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': file.type || 'application/octet-stream',
-      'X-Filename': encodeURIComponent(file.name || 'audio.webm'),
-    },
-    body: file,
-    signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
-  }, s);
-  if (!res.ok) throw new Error(`${res.status}: ${await errorDetail(res)}`);
   return res.json() as Promise<TranscribeResult>;
 }
 
@@ -1060,7 +921,7 @@ export async function transcribePiece(
 
 // Envia prompt pra sessão de um servidor específico (input do card do quadro). 404 = sessão morta:
 // o chamador REMOVE o eco pendente e sinaliza — mensagem nunca "some" calada (mesmo contrato do
-// feedback de entrega do Chat). SEM timeout de propósito (igual ao sendInput por-servidor-ativo):
+// feedback de entrega do Chat). SEM timeout de propósito:
 // abortar um POST já em voo não desfaz o envio, e reportaria "não entregue" pra recado entregue.
 /** A recusa de campo desconhecido do `/input` antigo: `extra_forbidden` em `body.delivery`. */
 export async function rejectsDeliveryField(res: Response): Promise<boolean> {
@@ -1108,9 +969,8 @@ async function readInputReceipt(response: Response) {
   return await response.json().catch(() => null) as { conversation?: unknown; consumed?: unknown } | null;
 }
 
-// Responde uma opção do picker (awaiting_input) direto do card. Mesma convenção de índice do
-// selectOption por-servidor-ativo (api.ts): option é 1-BASED (1 = primeira opção) — o backend
-// valida ge=1 e traduz pra (option-1)×Down + Enter no tmux.
+// Responde uma opção do picker (awaiting_input) direto do card. option é 1-BASED (1 = primeira opção):
+// o servidor valida ge=1 e traduz pra (option-1)×Down + Enter no tmux.
 export async function selectOptionForServer(s: Server, name: string, option: number, interactionId: string | null | undefined, text?: string): Promise<void> {
   const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/select`, {
     method: 'POST',
@@ -1129,15 +989,8 @@ export async function submitSelectedForServer(s: Server, name: string, interacti
   if (!res.ok) throw new Error(`${res.status}: ${await errorDetail(res)}`);
 }
 
-export function listClaudeConfigs(): Promise<ConfigDirInfo[]> {
-  return apiFetch<ConfigDirInfo[]>('/api/claude-configs');
-}
 export function listClaudeConfigsForServer(server: Server): Promise<ConfigDirInfo[]> {
   return apiFetchForServer<ConfigDirInfo[]>(server, '/api/claude-configs');
-}
-
-export function getClaudeAccountSuggestion(): Promise<{ path: string }> {
-  return apiFetch<{ path: string }>('/api/cotas/sugestao');
 }
 
 export interface CreateSessionBody {
@@ -1178,8 +1031,6 @@ export interface CreateSessionBody {
   // `auto` ou o id da máquina onde abrir (`placementElsewhereBody`); omitido, abre no servidor do pedido.
   machine?: string | null;
 }
-
-export type SessionOpeningExtras = Pick<CreateSessionBody, 'engine_account' | 'service_tier' | 'claude_customizations' | 'initial_prompt'>;
 
 export function buildCreateSessionBody(body: CreateSessionBody): CreateSessionBody {
   const { codex_account, branch, new_branch, base, ...rest } = body;
@@ -1407,15 +1258,7 @@ function withSessionWarnings<T extends object>(result: T): T {
   return result;
 }
 
-// GET /api/claude/customizations: plugins e skills da conta naquela pasta (dto.rs do nativo).
-export interface ClaudeSkill { name: string; description?: string; enabled: boolean; blocked?: boolean }
-export interface ClaudePlugin { id: string; name: string; description?: string; enabled: boolean; skills: ClaudeSkill[] }
-export interface ClaudeCustomizations { plugins: ClaudePlugin[]; skills: ClaudeSkill[]; warnings?: string[] }
 export interface ClaudeCustomizationDelta { plugins: Record<string, boolean>; skills: Record<string, boolean>; blocked_skills: string[] }
-export function getClaudeCustomizationsForServer(s: Server, cwd: string, configDir?: string | null): Promise<ClaudeCustomizations> {
-  const q = new URLSearchParams({ cwd, ...(configDir ? { config_dir: configDir } : {}) });
-  return apiFetchForServer(s, `/api/claude/customizations?${q}`, undefined, 20_000);
-}
 
 // GET /api/claude/commands (Rust, commands/service.rs): a lista do `/` da conversa que ainda vai
 // nascer, no formato de getCommands. Sem pasta nem conta, a lista da conta padrão.
@@ -1546,52 +1389,8 @@ export async function releasePrewarmForServer(server: Server, id: string | null,
   if (!res.ok) throw Object.assign(new Error(`${res.status}`), { status: res.status });
 }
 
-export function createSession(
-  name: string,
-  cwd?: string,
-  configDir?: string | null,
-  provider?: Provider,
-  engine?: string | null,
-  model?: string | null,
-  effort?: string | null,
-  permissionMode?: string | null,
-  ompProfile?: string | null,
-  codexAccount?: string | null,
-  headless?: boolean,
-  subagentModel?: string | null,
-  jev?: boolean,
-  worktree?: WorktreeChoice,
-  opening?: SessionOpeningExtras,
-): Promise<SessionInfo> {
-  // `model`/`effort`/`permissionMode`/`ompProfile` no FIM de propósito: chamador antigo com 5 argumentos continua válido e abre
-  // no padrão, byte por byte (o backend valida None = comportamento de hoje).
-  const body: CreateSessionBody = { name, cwd, config_dir: configDir ?? null, provider, engine: engine ?? null,
-                           model: model ?? null, effort: effort ?? null, codex_account: codexAccount, remember_provider: true };
-  if (permissionMode) body.permission_mode = permissionMode;
-  if (ompProfile) body.omp_profile = ompProfile;
-  if (headless !== undefined && (provider === 'claude' || provider === 'codex' || provider === 'antigravity' || provider === 'opencode')) body.headless = headless;
-  if (subagentModel && provider === 'claude') body.subagent_model = subagentModel;
-  if (jev) body.jev = true;
-  if (worktree?.branch) Object.assign(body, worktree);
-  if (opening) Object.assign(body, opening);
-  return apiFetch<SessionInfo>('/api/sessions', createSessionRequest(body)).then(withSessionWarnings);
-}
-
-// ── Passagem de bastão ──────────────────────────────────────────────────────
-// O dossiê de continuidade que o backend monta lendo o transcript/git/plano da sessão. Volta como
-// `text/markdown` cru, e não JSON — por isso NÃO passa pelo apiFetch, que sempre faz `res.json()`.
-// Só leitura: o GET não cria nem grava nada, então serve de AMOSTRA (a origem segue trabalhando).
-export async function getBastao(name: string): Promise<string> {
-  const res = await fetch(`${apiEnv().getBaseUrl()}/api/sessions/${encodeURIComponent(name)}/bastao`, {
-    headers: authHeaders(),
-  });
-  await ensureOk(res);
-  return res.text();
-}
-
-// O dossiê que ESTA sessão recebeu, lido do disco — não um novo montado agora (é o que separa esta
-// rota do `getBastao` acima). Mesma resposta em markdown cru, mesmo motivo pra não passar pelo
-// apiFetch.
+// O dossiê que ESTA sessão recebeu, lido do disco — não um novo montado agora. A resposta é
+// markdown cru, por isso não passa pelo apiFetch.
 export async function getBastaoDossie(name: string, server?: Server | null): Promise<string> {
   const res = await fetch(`${server ? baseOf(server) : apiEnv().getBaseUrl()}/api/sessions/${encodeURIComponent(name)}/bastao/dossie`, {
     headers: server ? { Authorization: `Bearer ${server.token}` } : authHeaders(),
@@ -1600,60 +1399,12 @@ export async function getBastaoDossie(name: string, server?: Server | null): Pro
   return res.text();
 }
 
-// Resposta INTEIRA da rota, não só o que a tela lê hoje (`name`, pra navegar). Declarar meia
-// resposta é o convite pro próximo `as any` quando alguém precisar do `dossie` — e os quatro
-// campos são o contrato do endpoint, não campos inventados por precaução.
-export interface BastaoResult {
-  name: string;      // nome da sessão criada (já sanitizado pelo backend)
-  dossie: string;    // caminho do .md gravado no disco DAQUELA máquina
-  texto: string;     // o dossiê que foi realmente gravado (o da prévia era outro, mais velho)
-  kickoff: string;   // as linhas que entraram na fila durável da sessão nova
-  // Só quando a reescrita pelo modelo foi pedida e não deu (cota, tempo, CLI ausente): a sessão
-  // nasceu com o resumo montado por código, e quem pediu tem de saber que recebeu o outro.
-  aviso?: string | null;
-  avisos?: string[];
-}
-
 // Passo em curso da criação de `name` (sessão nova ou sucessora do bastão); `step` null = nada em curso.
 export interface CreationProgress { step: string | null; params: Record<string, string> }
 
 export function getCreationProgress(name: string, server?: Server | null): Promise<CreationProgress> {
   const path = `/api/sessions/creation-progress?name=${encodeURIComponent(name)}`;
   return server ? apiFetchForServer(server, path) : apiFetch<CreationProgress>(path);
-}
-
-// Cria a sessão sucessora COM o dossiê: o backend monta → grava → cria → enfileira o kick-off.
-// Não é o POST /api/sessions normal; mandar aquele deixaria a sessão nova sem dossiê nenhum.
-export function passarBastao(
-  name: string,
-  body: {
-    name: string;
-    cwd?: string | null;
-    config_dir?: string | null;
-    provider?: Provider;
-    remember_provider?: boolean;
-    engine?: string | null;
-    model?: string | null;
-    effort?: string | null;
-    permission_mode?: string | null;
-    omp_profile?: string | null;
-    codex_account?: string | null;
-    engine_account?: string;
-    // Modo de execução da sessão que recebe o trabalho: ela é nova e nasce onde a pessoa
-    // escolher, sem herdar o modo da origem.
-    headless?: boolean | null;
-    // Pedir ao modelo que reescreva o resumo antes de gravar. Gasta cota da origem.
-    resumo_por_modelo?: boolean;
-  },
-  server?: Server | null,
-): Promise<BastaoResult> {
-  if (server) return apiFetchForServer<BastaoResult>(server, `/api/sessions/${encodeURIComponent(name)}/bastao`, {
-    method: 'POST', body: JSON.stringify(body),
-  }).then(withSessionWarnings);
-  return apiFetch<BastaoResult>(`/api/sessions/${encodeURIComponent(name)}/bastao`, {
-    method: 'POST',
-    body: JSON.stringify(body),
-  }).then(withSessionWarnings);
 }
 
 // Modelo oferecido na tela de ABERTURA (GET /api/model-options). O backend devolve QUATRO formatos
@@ -1686,17 +1437,6 @@ export interface ModelOption {
 
 export type ServiceTier = 'default' | 'priority' | 'ultrafast';
 
-// Orquestração: política de contas da máquina e papéis do grupo (tipos em ./orquestracao.ts).
-export async function getOrqPolitica(server?: Server | null): Promise<import('./orquestracao').OrqPolitica> {
-  return sessionFetch(server, '/api/orquestracao/politica');
-}
-export async function putOrqConta(
-  conta: string,
-  body: { provider: string; apelido?: string; modelos?: string[]; trocar?: boolean; ligada?: boolean; mtime: number },
-  server?: Server | null,
-): Promise<{ ok: boolean; mtime: number }> {
-  return sessionFetch(server, `/api/orquestracao/politica/${encodeURIComponent(conta)}`, { method: 'PUT', body: JSON.stringify(body) });
-}
 export async function getOrqGrupo(name: string, server?: Server | null): Promise<import('./orquestracao').OrqGrupo> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/orq`);
 }
@@ -1857,14 +1597,6 @@ export function consumeCodexRateLimitResetForServer(
     method: 'POST',
     body: JSON.stringify({ credit_id: creditId, idempotency_key: idempotencyKey }),
   }, 90_000);
-}
-export function consumeCodexRateLimitReset(
-  id: string, creditId: string | null, idempotencyKey: string,
-): Promise<{ outcome: CodexResetOutcome }> {
-  return apiFetch(codexAccountPath(id, 'rate-limit-reset'), {
-    method: 'POST',
-    body: JSON.stringify({ credit_id: creditId, idempotency_key: idempotencyKey }),
-  });
 }
 // Contas Google do Antigravity. A lista roda o `agy models` de cada conta no servidor (até 20 s cada, em paralelo).
 const ANTIGRAVITY_LIST_MS = 30_000;
@@ -2201,17 +1933,6 @@ export async function criarConta(alvo: Server | null, nome: string): Promise<Con
     : apiFetch<ConfigDirInfo>('/api/claude-configs', init);
 }
 
-/** Bloco que o app gravou no config do Kimi e que ficou órfão — o provedor nativo dele dá 404. */
-export async function apagarProvedorKimi(alvo: Server | null, nome: string): Promise<void> {
-  const rota = `/api/credenciais/kimi/${encodeURIComponent(nome)}`;
-  const init = { method: 'DELETE' };
-  if (alvo) {
-    await apiFetchForServer<void>(alvo, rota, init);
-    return;
-  }
-  await apiFetch(rota, init);
-}
-
 /** O que prende a conta na recusa 409 da exclusão (`erro_sessao_usa_conta`/`erro_processos_usam_conta`). */
 export interface AccountHolders {
   sessoes: string[];
@@ -2245,33 +1966,6 @@ export async function sairConta(alvo: Server | null, nome: string): Promise<void
   else await apiFetch(caminho, init);
 }
 
-// Web Push: chave VAPID publica deste servidor (applicationServerKey). Vazia = push desligado la.
-export async function getVapidKey(s: Server): Promise<string> {
-  const res = await fetch(`${baseOf(s)}/api/push/vapid`, {
-    headers: { Authorization: `Bearer ${s.token}` },
-  });
-  if (!res.ok) throw new Error(`vapid ${res.status}`);
-  return ((await res.json() as { key?: string }).key ?? '') as string;
-}
-
-// Shape do PushSubscription.toJSON() do navegador — local pra nao puxar a lib DOM inteira no core.
-export interface PushSubscriptionJSON {
-  endpoint?: string;
-  expirationTime?: number | null;
-  keys?: Record<string, string>;
-}
-
-// Registra a inscrição push do celular neste servidor, com nome, id e idioma escolhidos.
-// O backend Rust monta a notificação no idioma da inscrição; registro antigo sem idioma usa pt.
-export async function subscribePush(s: Server, subscription: PushSubscriptionJSON): Promise<void> {
-  const res = await fetch(`${baseOf(s)}/api/push/subscribe`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.token}` },
-    body: JSON.stringify({ subscription, label: s.label, serverId: s.id, locale: localeAtual() }),
-  });
-  if (!res.ok) throw new Error(`subscribe ${res.status}`);
-}
-
 // App nativo (Android): o aparelho tem um token Expo só, repetido em cada servidor com o id que o
 // app usa para ele — o toque na notificação volta com esse id para abrir a conversa certa.
 export async function subscribeExpoPushForServer(s: Server, token: string, locale: string): Promise<void> {
@@ -2279,40 +1973,10 @@ export async function subscribeExpoPushForServer(s: Server, token: string, local
   await apiFetchForServer(s, '/api/push/expo/subscribe', { method: 'POST', body: JSON.stringify(body) });
 }
 
-// Preferencias de push (feature #5): sessoes silenciadas + janela de quiet hours global — do servidor
-// ATIVO (mesma convencao das ops por-sessao, que sempre miram o server selecionado no momento).
-export function getPushSettings(): Promise<{ muted: string[]; quiet_hours: { start: string; end: string } | null }> {
-  return apiFetch('/api/push/settings');
-}
-
 export function getPushSettingsForServer(s: Server): Promise<{ muted: string[]; quiet_hours: { start: string; end: string } | null }> {
   return apiFetchForServer(s, '/api/push/settings');
 }
 
-// Presença "No PC / Fora": com o dono no PC (modo pc + app do computador vivo), o servidor segura o
-// push do celular. Servidor antigo responde 404/405.
-export type PresenceMode = 'pc' | 'away';
-export interface Presence {
-  mode: PresenceMode;
-  desktop_alive: boolean;
-  present: boolean;
-}
-
-export function getPresenceForServer(s: Server): Promise<Presence> {
-  return apiFetchForServer(s, '/api/presence');
-}
-
-export function setPresenceForServer(s: Server, mode: PresenceMode): Promise<Presence> {
-  return apiFetchForServer(s, '/api/presence', { method: 'POST', body: JSON.stringify({ mode }) });
-}
-
-export function setSessionMute(session: string, muted: boolean): Promise<{ ok: boolean }> {
-  return apiFetch('/api/push/mute', { method: 'POST', body: JSON.stringify({ session, muted }) });
-}
-
-export function setQuietHours(start: string | null, end: string | null): Promise<{ ok: boolean }> {
-  return apiFetch('/api/push/quiet-hours', { method: 'POST', body: JSON.stringify({ start, end }) });
-}
 
 export function setQuietHoursForServer(s: Server, start: string | null, end: string | null): Promise<{ ok: boolean }> {
   return apiFetchForServer(s, '/api/push/quiet-hours', { method: 'POST', body: JSON.stringify({ start, end }) });
@@ -2396,28 +2060,6 @@ export function resumeSession(name: string, sessionId?: string): Promise<ResumeR
   });
 }
 
-// Encadeamento de sessao (feature #12): arma o vinculo 'then' — quando `name` terminar o turno,
-// `text` e enviado pra `target` (mesmo backend/servidor; ver app.chain no backend). Um hop so.
-export function setThenLink(name: string, target: string, text: string): Promise<{ ok: boolean }> {
-  return apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(name)}/then`, {
-    method: 'PUT',
-    body: JSON.stringify({ target, text }),
-  });
-}
-
-export function clearThenLink(name: string): Promise<{ ok: boolean }> {
-  return apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(name)}/then`, {
-    method: 'DELETE',
-  });
-}
-
-// Abre o cwd da sessao no editor da MAQUINA do backend (so-desktop). Binario fixo (CP_EDITOR).
-export function openEditor(name: string): Promise<{ ok: boolean }> {
-  return apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(name)}/open-editor`, {
-    method: 'POST',
-  });
-}
-
 // Cancelamento NÃO é falha. O Chat aborta o /history em voo quando a carga perde a validade (troca
 // de sessão, /clear, volta do background, unmount) — o rejeito que vem daí não pode virar pílula de
 // erro na tela. `TimeoutError` (o teto de 45s abaixo) fica de FORA de propósito: aquilo é falha de
@@ -2456,8 +2098,7 @@ export function isTimeoutError(e: unknown): boolean {
   return e instanceof Error && e.name === 'TimeoutError';
 }
 
-// Histórico da sessão ATIVA. Com `limit` é a MESMA rota do tail dos cards do board
-// (getHistoryTailForServer): o backend faz tail-read, parseando só o fim do jsonl em vez do
+// Histórico da sessão ATIVA. Com `limit` o backend faz tail-read, parseando só o fim do jsonl em vez do
 // arquivo inteiro. O Chat abre com a cauda e busca o resto (sem limit) em segundo plano.
 // `signal` cancela de verdade: sem ele o fetch do histórico COMPLETO (medido: 1596 eventos num
 // jsonl de 136MB) seguia baixando depois de já ter sido descartado — banda e parse à toa no
@@ -2568,42 +2209,13 @@ export async function sendSubagentMessage(name: string, agentId: string, text: s
   });
 }
 
-// Raízes liberadas do scanner (chips no topo do FolderScanner).
-export function getRoots(): Promise<FsRoot[]> {
-  return apiFetch<FsRoot[]>('/api/fs/roots');
-}
-
-/**
- * Lista os subdiretórios imediatos de `path` (default = `root`) dentro da raiz.
- * Rejeições de fronteira do backend (403 raiz não liberada, 400 caminho inválido,
- * 404 ausente) viram um FsScanResult com `error` tipado: a UI tem UM caminho de
- * renderização (lê `result.error`), em vez de misturar throws com campos. Apenas 401
- * borbulha (problema de auth, não de varredura).
- */
-export async function scanDir(root: string, path?: string, server?: Server): Promise<FsScanResult> {
-  const qs = new URLSearchParams({ root });
-  if (path) qs.set('path', path);
-  const url = `/api/fs/scan?${qs.toString()}`;
-  try {
-    return await (server ? apiFetchForServer<FsScanResult>(server, url) : apiFetch<FsScanResult>(url));
-  } catch (e) {
-    if (!(e instanceof Error)) throw e;
-    // `.status`, nao parseInt(e.message): ensureOk (api.ts) parava de embutir o status no TEXTO
-    // da mensagem, entao ler o numero de la quebraria toda vez que o detail do backend comecasse
-    // com digito (ex: "404 arquivos encontrados"). O status ja vem anotado no proprio erro.
-    const status = (e as Error & { status?: number }).status ?? NaN;
-    if (status === 401) throw e;
-    return { entries: [], error: SCAN_ERRORS[status] ?? 'unknown' };
-  }
-}
-
 const SCAN_ERRORS: Record<number, FsScanError> = {
   400: 'invalid_path',
   403: 'root_not_allowed',
   404: 'not_found',
 };
 
-// Mesma tradução de recusa do scanDir, mas sem status HTTP (rede, prazo, cancelamento) o erro
+// Traduz a recusa da pasta; sem status HTTP (rede, prazo, cancelamento) o erro
 // borbulha: a criação precisa distinguir "pasta recusada" de "máquina não respondeu".
 export async function scanDirForServer(server: Server, root: string, path?: string,
   signal?: AbortSignal): Promise<FsScanResult> {
@@ -2632,15 +2244,6 @@ export function addRootForServer(server: Server, path: string): Promise<FsRoot> 
   return apiFetchForServer<FsRoot>(server, '/api/fs/roots', { method: 'POST', body: JSON.stringify({ path }) }, 20_000);
 }
 
-// ── Arquivo: conversas mortas (transcripts sem sessão tmux viva) ──────────────
-// Navegação pasta-primeiro: nível 1 = pastas (agregado barato), nível 2 = conversas da pasta.
-export interface ArchiveFolder {
-  project: string;
-  cwd: string | null;
-  count: number;
-  mtime: number;
-}
-
 export interface ArchiveEntry {
   codex_account?: string | null;
   codex_home?: string | null;
@@ -2655,10 +2258,6 @@ export interface ArchiveEntry {
   conta: string;               // rotulo dela, pra mostrar na lista
   provider: Provider;          // cada agente guarda transcript num lugar proprio
   name?: string | null;        // nome que a sessão tinha no Hangar ao ser fechada
-}
-
-export function getArchive(): Promise<ArchiveFolder[]> {
-  return apiFetch<ArchiveFolder[]>('/api/archive');
 }
 
 export function getArchiveRecentForServer(server: Server, cap = 40, signal?: AbortSignal): Promise<ArchiveEntry[]> {
@@ -2725,12 +2324,6 @@ export function getArchiveHistory(project: string, sid: string, tail?: number,
   const path = `/api/archive/${encodeURIComponent(project)}/${encodeURIComponent(sid)}/history${q.size ? `?${q}` : ''}`;
   const init = { signal: comTeto(signal, 8000) };
   return server ? apiFetchForServer(server, path, init) : apiFetch(path, init);
-}
-
-// URL de imagem colada no terminal, versão arquivo (mesmo ?token das outras URLs de <img>).
-export function archiveImageUrl(project: string, sid: string, id: string, idx: number): string {
-  const t = apiEnv().getToken() ?? '';
-  return `${apiEnv().getBaseUrl()}/api/archive/${encodeURIComponent(project)}/${encodeURIComponent(sid)}/transcript-image/${encodeURIComponent(id)}/${idx}?token=${encodeURIComponent(t)}`;
 }
 
 // ── Busca de conteudo cross-session (feature #10): grep (rg) em todos os transcripts do servidor ──
@@ -2829,13 +2422,6 @@ export async function reorderQueuedMessage(name: string, entryId: string, before
     { method: 'POST', body: JSON.stringify({ id: entryId, before_id: beforeId }) });
 }
 
-export function sendInput(name: string, text: string, server?: Server | null): Promise<{ ok: boolean; consumed?: boolean }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/input`, {
-    method: 'POST', headers: personMessageHeaders(server),
-    body: JSON.stringify({ text }),
-  });
-}
-
 // Kimi promove a fila por ctrl-s; Codex aceita texto imediato ou promove a fila por turn/steer.
 // promoted=true: o backend já baixou a fila durável — o front tira as bolhas "queued-" na hora,
 // porque o user_msg real só é gravado no wire no FIM do turno (medido: ~34s depois do ctrl-s).
@@ -2865,13 +2451,6 @@ export async function pairSession(
   const init = { method: 'POST', body: JSON.stringify({ peers, task, replace_task: replaceTask }) };
   // A rota espera o backend do par remoto e a entrega do aviso a cada membro: 8s dava falso "fora do ar".
   return server ? apiFetchForServer<PairResult>(server, rota, init, 30_000) : apiFetch<PairResult>(rota, init);
-}
-
-export function suggestGroupTask(sessions: string[]): Promise<{ task: string }> {
-  return apiFetch<{ task: string }>('/api/pair/task-suggestion', {
-    method: 'POST',
-    body: JSON.stringify({ sessions }),
-  });
 }
 
 export async function unpairSession(name: string, server?: Server): Promise<PairResult> {
@@ -2948,21 +2527,6 @@ export function parseTranscriptionProviders(v: unknown): TranscriptionProviderCo
         language: String(p.language || 'pt'), converter_path: String(p.converter_path ?? ''),
       } : {}),
     }));
-}
-
-// Mesmo nome que o backend deriva quando o item não tem nome: o item recém-adicionado ainda não
-// passou pelo servidor e precisa de rótulo.
-export function transcriptionProviderLabel(
-  p: Pick<TranscriptionProviderConfig, 'kind' | 'name' | 'base_url' | 'model'>,
-): string {
-  if (p.name.trim()) return p.name.trim();
-  if (p.kind === 'elevenlabs') return 'ElevenLabs';
-  if (p.kind === 'whisper_cpp') return 'whisper.cpp';
-  // Como o `urlparse(...).hostname or base` do backend: sem porta, e o texto cru se não for URL.
-  const base = p.base_url.trim() || 'https://api.groq.com/openai/v1';
-  let host = base;
-  try { host = new URL(base).hostname || base; } catch { /* endpoint sendo digitado */ }
-  return `${host} · ${p.model.trim() || 'whisper-large-v3'}`;
 }
 
 // Ordem da lista = ordem de tentativa. Troca com o vizinho; na ponta, a lista volta igual.
@@ -3273,19 +2837,6 @@ export function iniciarAtualizacaoEm(s: Server | null, fetcher?: typeof fetch): 
   return s ? apiFetchForServer(s, '/api/atualizacao/iniciar', { method: 'POST' }, 8000, true, fetcher).then(confirmUpdateStarted) : iniciarAtualizacao(fetcher);
 }
 
-/**
- * Resumo do pensamento em português, curto. Chamado quando a pessoa ABRE o bloco — nunca no
- * carregamento da conversa, porque a maioria dos pensamentos ninguém abre.
- *
- * O backend NUNCA falha aqui: sem provedor ou com o provedor fora do ar ele devolve o texto
- * original. Quem chama trata rejeição de rede só voltando ao que já estava na tela.
- */
-export function pensamentoEmPt(textos: string[]): Promise<{ textos: string[] }> {
-  return apiFetch('/api/pensamento/pt', {
-    method: 'POST', body: JSON.stringify({ textos }), signal: AbortSignal.timeout(30000),
-  });
-}
-
 export function getConfigForServer(s: Server, prazoMs = 8000): Promise<ConfigServidor> {
   return apiFetchForServer(s, '/api/config', undefined, prazoMs);
 }
@@ -3293,13 +2844,8 @@ export function getConfigForServer(s: Server, prazoMs = 8000): Promise<ConfigSer
 // `somente_leitura` é opcional: backend mais antigo responde só com `campos`.
 export type RespostaPatchConfig = Pick<ConfigServidor, 'campos'> & Partial<Pick<ConfigServidor, 'somente_leitura'>>;
 
-export function patchConfig(mudancas: Record<string, unknown>): Promise<RespostaPatchConfig> {
-  // POST, nao PATCH: o proxy na frente do backend barra PATCH (era o unico do app).
-  // Mesmo teto do GET: servidor vivo demora demais pra rejeitar; sem isso o Salvar travava.
-  return apiFetch('/api/config', { method: 'POST', body: JSON.stringify(mudancas), signal: AbortSignal.timeout(8000) });
-}
-
 export function patchConfigForServer(s: Server, mudancas: Record<string, unknown>): Promise<RespostaPatchConfig> {
+  // POST, não PATCH: o proxy na frente do backend barra PATCH.
   return apiFetchForServer(s, '/api/config', { method: 'POST', body: JSON.stringify(mudancas) });
 }
 
@@ -3330,69 +2876,6 @@ export function listJevAuxModels(s: Server | null, request: JevAuxModelsRequest)
   const path = '/api/jev/aux/models';
   const init = { method: 'POST', body: JSON.stringify(request) };
   return s ? apiFetchForServer(s, path, init, 30000) : apiFetch(path, { ...init, signal: AbortSignal.timeout(30000) });
-}
-
-// Detalhe do plano em execução (Task/Step, markdown cru). 404 = sem plano ativo, NÃO é erro — o
-// chamador (PlanPanel) trata null como "nada pra mostrar", não como falha. Por isso um fetch cru
-// em vez de apiFetch/apiFetchForServer: as duas lançam pra qualquer !ok, inclusive 404.
-export async function getPlan(name: string, server?: Server | null): Promise<PlanDetail | null> {
-  const res = await fetch(`${server ? baseOf(server) : apiEnv().getBaseUrl()}/api/sessions/${encodeURIComponent(name)}/plan`, {
-    headers: { 'Content-Type': 'application/json', ...(server ? { Authorization: `Bearer ${server.token}` } : authHeaders()) },
-  });
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`${res.status}: ${await errorDetail(res)}`);
-  return res.json() as Promise<PlanDetail>;
-}
-
-// Mesmo /plan, mas de UM servidor explícito — a tela Orq mostra a execução de qualquer máquina da
-// malha, e a sessão executora dela pode não estar no servidor ativo. `fetch` cru pelo mesmo motivo
-// do getPlan acima: 404 aqui é "sem plano ativo", não falha.
-export async function getPlanForServer(s: Server, name: string): Promise<PlanDetail | null> {
-  const res = await fetch(`${baseOf(s)}/api/sessions/${encodeURIComponent(name)}/plan`, {
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.token}` },
-    signal: AbortSignal.timeout(8000),
-  });
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`${res.status}: ${await errorDetail(res)}`);
-  return res.json() as Promise<PlanDetail>;
-}
-
-// Um plano do repo, pro seletor. Inclui os NÃO começados (0/N) e os completos, que a eleição
-// automática descarta — são justamente os que o usuário precisa poder escolher na mão.
-export interface PlanListItem {
-  stem: string;      // nome do arquivo sem .md — é o que o pin grava
-  name: string;      // rótulo já sem o prefixo de data
-  done: number;
-  total: number;
-  complete: boolean;
-}
-
-export function getPlans(name: string, server?: Server): Promise<{ plans: PlanListItem[]; pinned: string | null }> {
-  const path = `/api/sessions/${encodeURIComponent(name)}/plans`;
-  return server ? apiFetchForServer(server, path, undefined, SESSION_FILE_TIMEOUT_MS) : apiFetch(path);
-}
-
-// stem = null solta o pin e devolve o painel pra eleição automática.
-export function setPlanPin(name: string, stem: string | null, server?: Server): Promise<{ pinned: string | null }> {
-  const path = `/api/sessions/${encodeURIComponent(name)}/plan-pin`;
-  const init = { method: 'POST', body: JSON.stringify({ stem }) };
-  return server ? apiFetchForServer(server, path, init, SESSION_FILE_TIMEOUT_MS) : apiFetch(path, init);
-}
-
-// Marca/desmarca um step no .md do plano. Quem marca no fluxo normal é o agente — isto é pro caso
-// dele esquecer, que é justamente o que deixa o plano preso em 14/16 pra sempre.
-export function setPlanStep(name: string, stem: string, idx: number, done: boolean, server?: Server | null):
-    Promise<{ done: number | null; total: number | null; complete: boolean }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/plan-step`, {
-    method: 'POST', body: JSON.stringify({ stem, idx, done }),
-  });
-}
-
-// Encerra o plano: move o .md (e o .html irmão) pra feitos/ da pasta de planos.
-export function archivePlan(name: string, stem: string, server?: Server | null): Promise<{ moved: string[] }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/plan-archive`, {
-    method: 'POST', body: JSON.stringify({ stem }),
-  });
 }
 
 // ── Motores de modelo ───────────────────────────────────────────────────────
@@ -3445,14 +2928,6 @@ export interface EnginesResponse {
   arquivo_caminho: string;
 }
 
-export function getEngines(): Promise<EnginesResponse> {
-  return apiFetch('/api/engines');
-}
-
-export function getProviders(): Promise<Record<string, { disponivel: boolean; motivo: string | null; default?: boolean }>> {
-  return apiFetch('/api/providers', { signal: AbortSignal.timeout(30_000) });
-}
-
 /** `task_default`: o agente da tarefa agendada sem escolha, que não segue o último usado; servidor antigo não manda. */
 export function getProvidersForServer(s: Server, signal?: AbortSignal): Promise<Record<string, { disponivel: boolean; motivo: string | null; default?: boolean; task_default?: boolean }>> {
   // A sonda inclui leitura de login, que pode iniciar o CLI.
@@ -3463,13 +2938,6 @@ export function getEnginesForServer(s: Server): Promise<EnginesResponse> {
   return apiFetchForServer(s, '/api/engines');
 }
 
-export function putEngine(nome: string, dados: Record<string, unknown>): Promise<{ motores: Record<string, Motor> }> {
-  return apiFetch(`/api/engines/${encodeURIComponent(nome)}`, {
-    method: 'PUT',
-    body: JSON.stringify(dados),
-  });
-}
-
 export function putEngineForServer(s: Server, nome: string, dados: Record<string, unknown>): Promise<{ motores: Record<string, Motor> }> {
   return apiFetchForServer(s, `/api/engines/${encodeURIComponent(nome)}`, {
     method: 'PUT',
@@ -3477,29 +2945,10 @@ export function putEngineForServer(s: Server, nome: string, dados: Record<string
   });
 }
 
-export function deleteEngine(nome: string): Promise<{ ok: boolean }> {
-  return apiFetch(`/api/engines/${encodeURIComponent(nome)}`, { method: 'DELETE' });
-}
-
 export function deleteEngineForServer(s: Server, nome: string): Promise<{ ok: boolean }> {
   return apiFetchForServer(s, `/api/engines/${encodeURIComponent(nome)}`, { method: 'DELETE' });
 }
 
-// Modelos que a key pode usar, direto do provedor. Também é o "Testar": erro aqui traz a mensagem
-// do provedor (401, host errado), em vez de deixar o usuário sem pista.
-// `nome` OU `base_url`+`api_key` — nunca os dois (o servidor rejeita com 400, pra key salva nunca
-// viajar pra um endereço que o cliente digitou).
-type EngineModelosBody = { nome: string } | { base_url: string; api_key: string };
-// `gateway`: proxy conhecido que atende no endereço (hoje só "cliproxyapi"); null quando não sabe.
-export type EngineModelosResposta = { modelos: ModeloProvedor[]; gateway?: string | null };
-
-export function engineModelos(corpo: EngineModelosBody): Promise<EngineModelosResposta> {
-  return apiFetch('/api/engines/modelos', { method: 'POST', body: JSON.stringify(corpo) });
-}
-
-export function engineModelosForServer(s: Server, corpo: EngineModelosBody): Promise<EngineModelosResposta> {
-  return apiFetchForServer(s, '/api/engines/modelos', { method: 'POST', body: JSON.stringify(corpo) });
-}
 
 // CLIProxyAPI local da máquina do servidor. A chave não vem: quem grava manda
 // `use_cliproxy_key: true` no PUT e o servidor a lê do config dele.
@@ -3590,10 +3039,6 @@ export function sendCliproxyLoginCallbackForServer(s: Server, state: string, red
 
 export type CliproxyNomeacao = Required<Pick<CliproxyDeteccao, 'unnamed_accounts' | 'management_key_set' | 'naming_error'>>;
 
-export function putCliproxyManagementKey(management_key: string): Promise<CliproxyNomeacao> {
-  return apiFetch('/api/engines/cliproxy/management-key', { method: 'PUT', body: JSON.stringify({ management_key }) });
-}
-
 export function putCliproxyManagementKeyForServer(s: Server, management_key: string): Promise<CliproxyNomeacao> {
   return apiFetchForServer(s, '/api/engines/cliproxy/management-key', { method: 'PUT', body: JSON.stringify({ management_key }) });
 }
@@ -3603,113 +3048,8 @@ export function resetCliproxyManagementKeyForServer(s: Server): Promise<{ status
   return apiFetchForServer(s, '/api/engines/cliproxy/management-key/reset', { method: 'POST' });
 }
 
-export function engineCliproxy(): Promise<CliproxyDeteccao> {
-  return apiFetch('/api/engines/cliproxy');
-}
-
 export function engineCliproxyForServer(s: Server): Promise<CliproxyDeteccao> {
   return apiFetchForServer(s, '/api/engines/cliproxy');
-}
-
-/**
- * Sobe um anexo da sessão. `onProgresso` recebe 0..100 conforme os bytes saem.
- *
- * XMLHttpRequest, e não `fetch`: só ele reporta progresso de UPLOAD (`fetch` só entrega o corpo da
- * resposta, o que já chegou). Sem isso, o anel em volta do tile teria que ser inventado — animação
- * que não mede nada é pior que nenhuma, porque some da tela junto com um arquivo que ainda está
- * subindo. Cabeçalhos, teto e tratamento de erro são os mesmos do resto do arquivo.
- */
-export function uploadFile(
-  name: string,
-  file: File,
-  onProgresso?: (pct: number) => void,
-  server?: Server | null,
-  // Ditado: o `.webm` do Chrome é só áudio, e sem isto o servidor o trataria como vídeo (quadros
-  // e uma transcrição a mais).
-  opts?: { audioOnly?: boolean },
-): Promise<{ path: string; frames?: string[]; transcript?: string }> {
-  const base = server ? baseOf(server) : apiEnv().getBaseUrl();
-  // Diário à mão: sair do `apiFetchRes` significa sair do registro, e o comentário dele avisa
-  // exatamente isso. Upload é AÇÃO, então entra dando certo ou não — o mesmo id de pedido dos dois
-  // lados, que é o que deixa seguir a cadeia depois.
-  const req = novoReq();
-  const rota = 'POST /api/sessions/:name/upload';
-  const t0 = Date.now();
-  const anotar = (nivel: 'ok' | 'aviso' | 'erro', codigo: string, motivo = '') =>
-    registrarDiag({ evento: 'acao', nivel, codigo, ms: Date.now() - t0, req,
-                    detalhe: [rota, motivo].filter(Boolean).join(' — ') }, server?.baseUrl ?? base);
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${base}/api/sessions/${encodeURIComponent(name)}/upload${opts?.audioOnly ? '?audio_only=1' : ''}`);
-    for (const [k, v] of Object.entries(fileAuthHeader(server ?? undefined))) xhr.setRequestHeader(k, String(v));
-    xhr.setRequestHeader('X-Hangar-Req', req);
-    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
-    xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name || 'arquivo'));
-    xhr.timeout = uploadTimeoutMs(file.size);
-    xhr.upload.onprogress = (e) => {
-      // `lengthComputable` é falso em algumas pontes (proxy que recodifica): aí não há fração pra
-      // mostrar, e quem chama decide o que fazer com a ausência.
-      if (e.lengthComputable && e.total > 0) onProgresso?.(Math.round((e.loaded / e.total) * 100));
-    };
-    xhr.onload = () => {
-      if (xhr.status === 401 && ehCredencialAtiva(server)) {
-        anotar('erro', '401');
-        // No core quem sabe derrubar o servidor ativo e recarregar é o ambiente injetado.
-        apiEnv().onUnauthorized();
-        reject(Object.assign(new Error(m.sessao_expirada()), { status: 401 }));
-        return;
-      }
-      if (xhr.status < 200 || xhr.status >= 300) {
-        // Mesma leitura de detalhe do `lerErro`, sobre o texto cru que o XHR entrega.
-        let msg = xhr.responseText || xhr.statusText || `falha ${xhr.status} sem detalhe do servidor`;
-        try {
-          const j = JSON.parse(xhr.responseText);
-          if (typeof j?.detail === 'string') msg = j.detail;
-          else if (typeof j?.detail?.code === 'string') {
-            msg = mensagemDeErro(j.detail.code, j.detail.params ?? {}) ?? j.detail.msg ?? j.detail.code;
-          }
-        } catch { /* corpo não-JSON: fica o texto cru */ }
-        anotar(xhr.status >= 500 ? 'erro' : 'aviso', String(xhr.status));
-        reject(Object.assign(new Error(msg), { status: xhr.status }));
-        return;
-      }
-      try {
-        const corpo = JSON.parse(xhr.responseText);
-        anotar('ok', String(xhr.status));
-        resolve(corpo);
-      } catch (e) {
-        anotar('erro', String(xhr.status), 'resposta ilegivel');
-        reject(e instanceof Error ? e : new Error(String(e)));
-      }
-    };
-    xhr.onerror = () => {
-      // Sem status: nunca houve resposta. É o mesmo caso do `api.sem_rede` do apiFetchRes.
-      registrarDiag({ evento: 'api.sem_rede', nivel: 'erro', ms: Date.now() - t0, req, detalhe: rota }, server?.baseUrl ?? base);
-      reject(new Error(m.composer_falha_envio()));
-    };
-    xhr.ontimeout = () => {
-      anotar('erro', 'timeout');
-      reject(new Error(m.composer_falha_envio()));
-    };
-    xhr.send(file);
-  });
-}
-
-/** `transcribeUploadedForServer` pelo servidor da sessão aberta no chat (ou o ativo). */
-export async function transcribeUploaded(
-  name: string,
-  arquivo: string,
-  opts?: OpcoesTranscribe,
-  server?: Server | null,
-): Promise<TranscribeResult> {
-  const base = server ? baseOf(server) : apiEnv().getBaseUrl();
-  const res = await fetch(`${base}/api/sessions/${encodeURIComponent(name)}/transcribe${queryArquivo(opts, arquivo)}`, {
-    method: 'POST',
-    headers: fileAuthHeader(server ?? undefined),
-    signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
-  });
-  await ensureOk(res, server);
-  return res.json() as Promise<TranscribeResult>;
 }
 
 /**
@@ -3717,7 +3057,7 @@ export async function transcribeUploaded(
  * rodou e devolveu o cru em `raw`, então trocar de estilo custa só a limpeza (~1-16s conforme o
  * provedor, contra isso MAIS a transcrição inteira). `session` diz a conversa de destino: no modo
  * `harness` é dela a conta que organiza, e sem ela o servidor volta o cru com aviso.
- * `aviso` não-nulo = a limpeza desistiu e voltou o cru, mesmo contrato do transcribeUploaded.
+ * `aviso` não-nulo = a limpeza desistiu e voltou o cru, mesmo contrato da transcrição.
  */
 /** Escolhas de organização que o `/transcribe` recebe na query; o relimpar as aceita no corpo. */
 export type DictationTarget = {
@@ -3752,15 +3092,7 @@ function selectBody(option: number, interactionId: string | null | undefined, te
   });
 }
 
-export async function selectOption(name: string, option: number, interactionId: string | null | undefined, server?: Server | null, text?: string): Promise<void> {
-  await sessionFetch<{ ok: boolean }>(server, `/api/sessions/${encodeURIComponent(name)}/select`, {
-    method: 'POST',
-    body: selectBody(option, interactionId, text),
-  });
-}
-
-/** Múltipla escolha: envia o que já está marcado. Marcar (selectOption) e enviar são ações
- *  diferentes ali — ver terminal_input.submeter_multipla. */
+/** Múltipla escolha: envia o que já está marcado. Marcar e enviar são ações diferentes ali. */
 export async function submitSelected(name: string, interactionId: string | null | undefined, server?: Server | null): Promise<void> {
   await sessionFetch<{ ok: boolean }>(server, `/api/sessions/${encodeURIComponent(name)}/select/submit`, {
     method: 'POST',
@@ -3873,15 +3205,6 @@ export function pathDiff(name: string, path: string, escopo: 'branch' | 'nao_com
   return server ? apiFetchForServer(server, rota, init, SESSION_FILE_TIMEOUT_MS) : apiFetch(rota, init);
 }
 
-export function getCommitFiles(name: string, sha: string, server?: Server | null): Promise<{ files: ChangedFile[] }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/git/commit/${encodeURIComponent(sha)}/files`);
-}
-
-export function getCommitFileDiff(name: string, sha: string, path: string, server?: Server | null): Promise<{ path: string; diff: string }> {
-  const q = new URLSearchParams({ path });
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/git/commit/${encodeURIComponent(sha)}/diff?${q}`);
-}
-
 // Diff unificado do commit INTEIRO (todos os arquivos) — a "Show changes as unified diff" do Tortoise.
 // `truncated`: o backend capa em 200KB (_DIFF_MAX em git_ops.py) — precisa chegar na UI, senao um
 // diff cortado parece completo e uma decisao (ex. reset --hard) seria tomada em cima de metade dele.
@@ -3889,47 +3212,10 @@ export function getCommitDiff(name: string, sha: string, server?: Server | null)
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/git/commit/${encodeURIComponent(sha)}/diff-full`);
 }
 
-export function gitRevert(name: string, sha: string, server?: Server | null): Promise<{ ok: boolean; output: string }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/git/revert`, {
-    method: 'POST', body: JSON.stringify({ sha }),
-  });
-}
-
-export function gitCherryPick(name: string, sha: string, server?: Server | null): Promise<{ ok: boolean; output: string }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/git/cherry-pick`, {
-    method: 'POST', body: JSON.stringify({ sha }),
-  });
-}
-
-export type GitResetMode = 'soft' | 'mixed' | 'hard';
-
-export function gitReset(name: string, sha: string, mode: GitResetMode, server?: Server | null): Promise<{ ok: boolean; output: string }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/git/reset`, {
-    method: 'POST', body: JSON.stringify({ sha, mode }),
-  });
-}
-
 export function gitCreateBranch(name: string, opts: { name: string; sha?: string; switch_after?: boolean }, server?: Server | null): Promise<{ ok: boolean; output: string }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/git/branch`, {
     method: 'POST', body: JSON.stringify(opts),
   });
-}
-
-export function gitCreateTag(name: string, opts: { name: string; sha?: string; message?: string }, server?: Server | null): Promise<{ ok: boolean; output: string }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/git/tag`, {
-    method: 'POST', body: JSON.stringify(opts),
-  });
-}
-
-// Commit vs o DISCO agora — o "Compare with working tree" do Tortoise. Mesmo teto/`truncated` do
-// getCommitDiff (git_ops.py:_cap aplica aos dois).
-export function getCommitDiffVsWorktree(name: string, sha: string, server?: Server | null): Promise<{ sha: string; diff: string; truncated: boolean }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/git/commit/${encodeURIComponent(sha)}/diff-worktree`);
-}
-
-// Branches (locais e remotas) que contêm o commit.
-export function getCommitBranches(name: string, sha: string, server?: Server | null): Promise<{ local: string[]; remote: string[] }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/git/commit/${encodeURIComponent(sha)}/branches`);
 }
 
 // Um commit da view de log. Campos superset (parents/refs) pro detalhe-de-commit e o grafo (fase 2).
@@ -3977,24 +3263,8 @@ export function commitFiles(name: string, message: string, paths: string[],
   });
 }
 
-// Mensagem completa do HEAD (pra pré-preencher o amend). 409 se o repo não tem commit.
-export function getLastCommitMessage(name: string, server?: Server | null): Promise<{ message: string }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/git/last-message`);
-}
-
 export function gitPush(name: string, server?: Server | null): Promise<{ ok: boolean; output: string }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/git/push`, { method: 'POST' });
-}
-
-// Envia respostas do stepper AskUserQuestion para o backend.
-// `fallback` = o backend não conseguiu dirigir o seletor da TUI, mandou Escape e entregou a
-// resposta como TEXTO. É sucesso (a resposta chegou), mas o Escape aparece no transcript como
-// "user declined"/"Request interrupted" — em vermelho. Sem propagar este campo, quem respondeu vê
-// só o vermelho e conclui que perdeu a resposta; era o que acontecia até 27/08/2026.
-export interface SessionPlanPreview { name: string; path: string; markdown?: string }
-
-export function getSessionPlanPreview(name: string, content = true, server?: Server | null): Promise<SessionPlanPreview | null> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/plan-preview?content=${content}`);
 }
 
 export async function answerQuestions(name: string, answers: AnswerItem[], requestId: string | number | undefined, interactionId: string | null | undefined, server?: Server): Promise<{ ok: boolean; fallback?: boolean }> {
@@ -4118,8 +3388,6 @@ export async function historicoLateral(name: string, server?: Server | null): Pr
   return sessionFetch<PerguntaLateral[]>(server, `/api/sessions/${encodeURIComponent(name)}/btw`);
 }
 
-export interface EtapaFerramenta { t: number | null; message: string }
-
 /** Saída parcial de um Bash ainda rodando; `null` quando o comando não está (mais) em execução. */
 export async function getBashOutput(name: string, command: string, server?: Server | null): Promise<string | null> {
   const r = await sessionFetch<{ text: string | null }>(server, `/api/sessions/${encodeURIComponent(name)}/bash-output`, {
@@ -4127,11 +3395,6 @@ export async function getBashOutput(name: string, command: string, server?: Serv
     body: JSON.stringify({ command }),
   });
   return r.text;
-}
-
-export async function getToolProgress(name: string, toolUseId: string, server?: Server | null): Promise<EtapaFerramenta[]> {
-  return sessionFetch<EtapaFerramenta[]>(server,
-    `/api/sessions/${encodeURIComponent(name)}/tool-progress/${encodeURIComponent(toolUseId)}`);
 }
 
 // Espelho do pane (overlays so-TUI): le o pane cru e manda teclas de navegacao (allowlist no backend).
@@ -4163,25 +3426,6 @@ export async function sendTermInput(name: string, payload: { text?: string; key?
     method: 'POST',
     body: JSON.stringify(payload),
   });
-}
-
-// Cria (ou reata) a sessao de shell escondida do app, no cwd da sessao do agente, no servidor `srv`
-// (o DONO da sessao — nunca o ativo: a sessao vive numa maquina, e o POST tem que chegar nela).
-// Devolve o nome tmux real ("term-<nome>") — e ele, nao `name`, que a aba do shell usa pra conectar.
-// 409 = ja existe uma sessao com esse nome que nao e o nosso shell; a mensagem do backend explica o
-// motivo, e quem chama deve mostra-la (nao engolir). Mesmo molde do apiFetchForServer: sem self-heal
-// de 401 (a credencial ativa e de OUTRA maquina — nao se limpa o ativo por erro de um remoto).
-export function openShell(srv: Server, name: string): Promise<{ ok: true; shell: string }> {
-  return apiFetchForServer<{ ok: true; shell: string }>(
-    srv, `/api/sessions/${encodeURIComponent(name)}/shell`, { method: 'POST' });
-}
-
-// Abre um emulador de terminal NATIVO (janela do SO) anexado a sessao `name` no servidor `srv` (o
-// dono — mesma regra do openShell). 503 = sem emulador no PATH, ou o emulador morreu logo apos
-// abrir — o `detail` do erro e texto pra humano, mostrar direto.
-export function openNativeTerminal(srv: Server, name: string): Promise<{ ok: true }> {
-  return apiFetchForServer<{ ok: true }>(
-    srv, `/api/sessions/${encodeURIComponent(name)}/open-terminal`, { method: 'POST' });
 }
 
 export interface ModelEffortBody {
@@ -4343,11 +3587,8 @@ export async function setModelEffort(
 export interface TtsResposta { url: string; chars: number; cached: boolean; provider: string }
 
 // `confirm: true` repete o pedido depois que o usuario aceitou o aviso de custo (409 do backend).
-// `instruction`: fase 2 (narracao guiada) — a instrucao que ja tratou este `text` via /api/tts/narrar
-// (ou "" quando foi lido como esta). So entra na chave do cache do backend, nunca dispara a Groq
-// aqui: quando isto chega, o texto ja esta pronto pra virar audio.
 export async function sintetizarTts(
-  body: { text: string; voice?: string; provider?: string; confirm?: boolean; instruction?: string },
+  body: { text: string; voice?: string; provider?: string; confirm?: boolean },
   server?: Server | null,
 ): Promise<TtsResposta> {
   return sessionFetch<TtsResposta>(server, '/api/tts', { method: 'POST', body: JSON.stringify(body) });
@@ -4362,49 +3603,6 @@ export async function listarVozesTts(): Promise<TtsVoz[]> {
 
 export async function saldoTts(): Promise<{ usados: number | null; limite: number | null }> {
   return apiFetch('/api/tts/saldo');
-}
-
-// Fase 2 (narracao guiada): pede pra Groq tratar o texto falavel ANTES de virar audio. `used_groq`
-// diz se a chamada de fato saiu (false quando a instrucao e "ler como esta" — o backend nao gasta
-// token nesse caminho, e devolve o texto de volta como veio).
-export interface NarrarResposta { text: string; chars_sent: number; used_groq: boolean }
-
-export async function narrarSelecao(
-  body: { text: string; code_blocks: string[]; instruction: string },
-): Promise<NarrarResposta> {
-  return apiFetch<NarrarResposta>('/api/tts/narrar', { method: 'POST', body: JSON.stringify(body) });
-}
-
-/**
- * Opens an SSE stream for the given session.
- * In production (same-origin), the auth cookie is sent automatically.
- * In dev, appends ?token= as fallback.
- */
-// `lastEventId`: posição de retomada do transcript ("<stem-do-jsonl>:<offset>"), enviada como QUERY
-// PARAM: objeto EventSource novo nasce sem memória de id, e sem ela toda queda custaria o backfill cego.
-// O MESMO objeto que se reconecta sozinho (o `react-native-sse` faz isso quando a resposta termina
-// limpa) repete esta URL antiga e manda o id novo no `Last-Event-ID`; por isso o servidor dá preferência
-// ao cabeçalho.
-export function openEventStream(name: string, lastEventId?: string | null, req = novoReq(), server?: Server | null): EventSourceLike {
-  if (server) return openEventStreamForServer(server, name, req, lastEventId);
-  const base = apiEnv().getBaseUrl();
-  ensureConfirmedRoute(base);
-  const token = apiEnv().getToken();
-  const path = `/api/sessions/${encodeURIComponent(name)}/events`;
-
-  // Use ?token param only in dev (different origin) or when no cookie is set
-  const o = apiEnv().origin;
-  const isSameOrigin = !!o && (!base || base === o);
-  const params = new URLSearchParams();
-  if (!isSameOrigin) params.set('token', token ?? '');
-  if (lastEventId) params.set('last_event_id', lastEventId);
-  if (req) params.set('diag_req', req);
-  // O app junta a diferença da vista dos mods (`plugin_ui_delta`, `applyPluginUiDelta`).
-  params.set('ui_delta', '1');
-  const qs = params.toString();
-  const url = `${base}${path}${qs ? `?${qs}` : ''}`;
-
-  return apiEnv().createEventSource(url, { withCredentials: isSameOrigin });
 }
 
 export interface SyncSetup {
@@ -4473,10 +3671,11 @@ export function openSessionsStream(s: Server, req = novoReq()): EventSourceLike 
   return apiEnv().createEventSource(url, { withCredentials: isSameOrigin });
 }
 
-// EventSource de UMA sessão de um servidor ESPECÍFICO (baseUrl/token explícitos, sem tocar no
-// ativo) — usado pela grade de comparação (feature #11), que pode misturar sessões de servidores
-// diferentes no mesmo relance. Mesma convenção de openSessionsStream (?token cross-origin,
-// withCredentials same-origin).
+// `lastEventId`: posição de retomada do transcript ("<stem-do-jsonl>:<offset>"), enviada como QUERY
+// PARAM: objeto EventSource novo nasce sem memória de id, e sem ela toda queda custaria o backfill cego.
+// O MESMO objeto que se reconecta sozinho (o `react-native-sse` faz isso quando a resposta termina
+// limpa) repete esta URL antiga e manda o id novo no `Last-Event-ID`; por isso o servidor dá preferência
+// ao cabeçalho.
 export function openEventStreamForServer(s: Server, name: string, req = novoReq(), lastEventId?: string | null): EventSourceLike {
   const path = `/api/sessions/${encodeURIComponent(name)}/events`;
   const o = apiEnv().origin;
@@ -4492,14 +3691,6 @@ export function openEventStreamForServer(s: Server, name: string, req = novoReq(
   const qs = params.toString();
   const url = `${base}${path}${qs ? `?${qs}` : ''}`;
   return apiEnv().createEventSource(url, { withCredentials: isSameOrigin });
-}
-
-// ── Preview: expõe um projeto local (porta) via `tailscale serve` da máquina do backend, pra ver
-// num iframe. Global por máquina (slot único), não por sessão.
-export interface PreviewState {
-  active: boolean;
-  port: number | null;
-  url: string | null;
 }
 
 // ── Diário de uso (lib/diag.ts + backend/app/diag.py) ────────────────────────────────────────
@@ -4531,140 +3722,13 @@ export interface ResumoDiag {
   ultimas: LinhaDiag[];
 }
 
-/** Baixa o diário como arquivo. Sai da máquina só aqui, e por ação de quem usa. */
-/** Sem prazo fixo: o diário inteiro pode ter vários MB e vir devagar pela VPN. `server`: o do seletor; sem ele, o ativo. */
-export async function baixarDiag(server?: Server): Promise<Blob> {
-  if (server) {
-    const res = await apiFetchRes('/api/diag/arquivo', {}, server);
-    if (!res.ok) throw Object.assign(new Error(await errorDetail(res)), { status: res.status });
-    return res.blob();
-  }
-  const res = await fetch(`${apiEnv().getBaseUrl()}/api/diag/arquivo`, { headers: authHeaders() });
-  if (!res.ok) throw Object.assign(new Error(await errorDetail(res)), { status: res.status });
-  return res.blob();
-}
-
-export function getPreview(server?: Server | null): Promise<PreviewState> {
-  return sessionFetch<PreviewState>(server, '/api/preview');
-}
-
 export function startPreview(port: number, server?: Server | null): Promise<{ url: string; port: number }> {
   return sessionFetch(server, '/api/preview', { method: 'POST', body: JSON.stringify({ port }) });
-}
-
-export function stopPreview(server?: Server | null): Promise<PreviewState> {
-  return sessionFetch(server, '/api/preview', { method: 'DELETE' });
-}
-
-/** URL aberta no navegador embutido da sessão (app desktop). `null` = a sessão não tem navegador. */
-export function getNavegadorDaSessao(name: string, server?: Server | null): Promise<{ url: string | null }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/navegador`);
-}
-
-export function getRunners(name: string, server?: Server | null): Promise<RunnersResponse> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/runners`);
-}
-
-export function startRun(name: string, command: string, server?: Server | null): Promise<RunInfo> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/run`, {
-    method: 'POST',
-    body: JSON.stringify({ command }),
-  });
-}
-
-export function stopRun(name: string, server?: Server | null): Promise<{ ok: boolean }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/run/stop`, { method: 'POST' });
-}
-
-/** Grava a lista INTEIRA de comandos personalizados do projeto (add/editar/remover são a mesma
- * operação). Devolve a lista como o servidor a leu. */
-export function setCustomRunners(
-  name: string, commands: { label: string; command: string }[], server?: Server | null,
-): Promise<Runner[]> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/runners/custom`, {
-    method: 'POST',
-    body: JSON.stringify({ commands }),
-  });
-}
-
-export function getRunPane(name: string, server?: Server | null): Promise<{ pane: string }> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/run/pane`);
-}
-
-/** Pergunta que o programa do terminal está fazendo (`screen` = fim da tela, pra dar contexto). */
-export interface ShortcutQuestion { text: string; default: string; screen: string[] }
-
-/** Terminal escondido de um atalho "shell": uma aba no painel de terminal da sessão. O pane fica
- * depois que o comando sai (`alive: false`), com a saída e o código na tela até alguém fechar. */
-export interface ShortcutTerminal {
-  id: string;
-  label: string;
-  alive: boolean;
-  exit_code: number | null;
-  created?: number;
-  ask?: boolean;
-  key?: string;
-  question?: ShortcutQuestion | null;
-}
-
-/** Linha do evento `shortcut_terminals`: dono vazio + `key` = No Hangar; `origin` = quem abriu. */
-export interface LiveShortcutTerminal extends ShortcutTerminal {
-  owner: string;
-  key: string;
-  origin: string;
-}
-
-export interface ShortcutShellResult {
-  ok: boolean;
-  terminal?: ShortcutTerminal;
-  reused?: boolean;
-  focused?: boolean;
-}
-
-/** Servidor com versão anterior aos atalhos No Hangar: ignoraria `runs_in` e abriria uma cópia da sessão. */
-export class OutdatedServerError extends Error {}
-
-/** Atalho "shell" da fileira, no cwd da sessão. No servidor POSIX cada execução ganha um
- * terminal próprio (`terminal` na resposta). Se o comando sai com erro nos primeiros 2 s, volta
- * 422 com o código e o fim da saída — o terminal continua listado pra ver a saída inteira. */
-export async function runShortcutShell(name: string, command: string, label?: string, pasta?: string,
-                                       opts: { key?: string; hangar?: boolean; home?: boolean; ask?: boolean } = {}, server?: Server | null): Promise<ShortcutShellResult> {
-  const r = await sessionFetch<ShortcutShellResult>(server, `/api/sessions/${encodeURIComponent(name)}/shortcut-shell`, {
-    method: 'POST',
-    body: JSON.stringify({ command, ...(label ? { label } : {}), ...(pasta ? { pasta } : {}),
-      ...(opts.key ? { key: opts.key } : {}),
-      ...(opts.hangar ? { runs_in: 'hangar', home: opts.home !== false } : {}),
-      ask: opts.ask !== false }),
-  });
-  if (opts.hangar && r.reused === undefined) throw new OutdatedServerError('outdated');
-  return r;
-}
-
-/** Executa o código mostrado na conversa no servidor da sessão, em terminal próprio. */
-export function runCodeCommand(srv: Server, name: string, command: string, language: string | undefined, key: string): Promise<ShortcutShellResult> {
-  return apiFetchForServer<ShortcutShellResult>(srv, `/api/sessions/${encodeURIComponent(name)}/run-code`, {
-    method: 'POST', body: JSON.stringify({ command, key, ...(language ? { language } : {}) }),
-  });
 }
 
 /** Atalhos do projeto da sessão (guardados na máquina do servidor, por repositório). */
 export function getProjectShortcuts(name: string, server?: Server | null): Promise<ProjectShortcuts> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/project-shortcuts`);
-}
-
-/** Grava a lista INTEIRA do projeto; lista vazia apaga. Devolve como o servidor gravou. */
-export function putProjectShortcuts(name: string, items: ProjectShortcut[], server?: Server | null): Promise<ProjectShortcuts> {
-  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/project-shortcuts`, {
-    method: 'PUT',
-    body: JSON.stringify({ items }),
-  });
-}
-
-/** Terminais de atalho da sessão no servidor dono dela (`srv`), do mais antigo pro mais novo. */
-export async function listShortcutTerminals(srv: Server, name: string): Promise<ShortcutTerminal[]> {
-  const r = await apiFetchForServer<{ terminals: ShortcutTerminal[] }>(
-    srv, `/api/sessions/${encodeURIComponent(name)}/shortcut-terminals`);
-  return r.terminals ?? [];
 }
 
 /** Arquivo de exportação dos atalhos: a lista gravada, com cada credencial trocada por
@@ -4709,33 +3773,6 @@ export function importShortcuts(
   return srv ? apiFetchForServer<ShortcutImportResult>(srv, path, init) : apiFetch<ShortcutImportResult>(path, init);
 }
 
-/** Fecha o terminal de atalho: o backend derruba o processo e a sessão tmux escondida. */
-export function closeShortcutTerminal(srv: Server, name: string, id: string): Promise<{ ok: true }> {
-  return apiFetchForServer<{ ok: true }>(
-    srv, `/api/sessions/${encodeURIComponent(name)}/shortcut-terminals/${encodeURIComponent(id)}/close`,
-    { method: 'POST' });
-}
-
-const hangarPath = (id: string, action: string) => `/api/hangar-terminals/${encodeURIComponent(id)}/${action}`;
-
-export function closeHangarTerminal(srv: Server, id: string): Promise<{ ok: true }> {
-  return apiFetchForServer(srv, hangarPath(id, 'close'), { method: 'POST' });
-}
-export function restartHangarTerminal(srv: Server, id: string): Promise<ShortcutShellResult> {
-  return apiFetchForServer(srv, hangarPath(id, 'restart'), { method: 'POST' });
-}
-/** Digita a resposta e Enter. Vazio = só Enter (aceita o padrão). */
-export function answerHangarTerminal(srv: Server, id: string, text: string): Promise<{ ok: true }> {
-  return apiFetchForServer(srv, hangarPath(id, 'answer'), { method: 'POST', body: JSON.stringify({ text }) });
-}
-export function answerShortcutTerminal(srv: Server, name: string, id: string, text: string): Promise<{ ok: true }> {
-  return apiFetchForServer(srv,
-    `/api/sessions/${encodeURIComponent(name)}/shortcut-terminals/${encodeURIComponent(id)}/answer`,
-    { method: 'POST', body: JSON.stringify({ text }) });
-}
-export function focusHangarTerminal(srv: Server, id: string): Promise<{ focused: boolean }> {
-  return apiFetchForServer(srv, hangarPath(id, 'focus'), { method: 'POST' });
-}
 
 // Limites de uso da conta Codex (Task B) — so sessoes Codex; o back devolve 400 pra Claude.
 export function getLimits(name: string, server?: Server | null): Promise<SessionLimits> {
@@ -5213,12 +4250,6 @@ async function postFunnel<T>(path: string, body: unknown, server: Server | null 
   return res.json() as Promise<T>;
 }
 
-// Só consulta: não liga o Funnel. Sem tailscale responde 409, e quem confere segue esperando.
-export async function sharePrereqs(server?: Server | null): Promise<SharePrereqs> {
-  const r = await sessionFetch<SharePrereqs>(server, '/api/share/prereqs');
-  return { ...r, enable_url: tailscaleEnableUrl(r.enable_url) };
-}
-
 export function listShares(name: string, server?: Server | null): Promise<{ shares: ShareInfo[] }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/share`);
 }
@@ -5243,14 +4274,6 @@ export async function openConnectPreview(server: Server, port: number): Promise<
     await new Promise((resolve) => setTimeout(resolve, 10_000));
     return open();
   }
-}
-
-// Stream da lista de um convite caiu: 410 aqui é o dono ter encerrado, e o gancho do `apiFetchRes`
-// já avisou (401 vale o mesmo que 410). 503 devolve false (indisponível por instantes, não encerrado). `probe`: a queda acabou
-// de esfriar o servidor, e esta pergunta não pode esperar o prazo.
-export async function checkInviteForServer(s: Server): Promise<boolean> {
-  const res = await apiFetchRes('/api/sessions', { signal: AbortSignal.timeout(4000) }, s, true);
-  return res.status === 410 || res.status === 401;
 }
 
 // ── Páginas de servidor do app (Configurações): variantes com o servidor explícito ────────────

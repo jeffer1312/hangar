@@ -171,17 +171,6 @@ export interface ConfigSyncMachineStep {
   failed?: number;
 }
 
-export function configSyncStepFrom(prev: ConfigSyncMachineStep, p: ConfigSyncProgress): ConfigSyncMachineStep {
-  const itemLevel = p.entry === null && p.total !== undefined;
-  // Os passos finais não são itens: contador e barra do último item ficariam parados.
-  const counted = p.phase !== 'after';
-  return {
-    stage: p.phase, item: p.item ?? prev.item, entry: p.entry, detailed: true,
-    index: !counted ? undefined : itemLevel ? p.index : prev.index,
-    total: !counted ? undefined : itemLevel ? p.total : prev.total,
-  };
-}
-
 /** Etapa final de um destino pelo relatório: `done` com item falho não é "aplicado". */
 export function configSyncReportStep(r: ConfigSyncReport): ConfigSyncMachineStep {
   const failed = Object.values(r.items).filter((i) => i?.status === 'failed').length;

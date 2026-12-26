@@ -888,15 +888,6 @@ case "$RUST_RC" in
      fi
      mark_item rust pendente "servidor rápido" ;;
 esac
-# Sem o par VAPID o push para o celular sai calado e o celular nem se inscreve. Depois dos
-# binários: no checkout novo o hangar-server só existe a partir daqui.
-if [ "$PACOTE" = 1 ]; then
-  "$SRV" vapid-setup \
-    || anota_problema "chaves do push para o celular não geradas — rode: ~/.hangar/current/bin/hangar-server vapid-setup" push
-else
-  server_or_warn "chaves do push" vapid-setup --root "$REPO" \
-    || anota_problema "chaves do push para o celular não geradas — rode: ./scripts/hangar-server-command vapid-setup --root \"$REPO\"" push
-fi
 
 for a in $AGENTES_NOVOS; do
   mark_item "$a" fazendo "$(nome_agente "$a")"

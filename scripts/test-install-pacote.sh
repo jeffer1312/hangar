@@ -48,7 +48,6 @@ expect_no "novo: nenhum uv" "$S/out" 'uv: (command )?not found|uv sync'
 expect_no "novo: nenhum npm" "$S/log/calls" '^npm '
 expect_no "novo: nenhum git" "$S/log/calls" '^git '
 expect_no "novo: nenhum Python" "$S/log/calls" '^(python3|uv) '
-expect_line "novo: push pelo hangar-server do pacote" "$S/log/server" '^vapid-setup$'
 expect_line "novo: fumaça pelo hangar-server do pacote" "$S/log/server" '^install-token$'
 expect_line "novo: frase da fumaça" "$S/out" 'o hangar-server executa nesta máquina'
 expect_line "novo: binários do pacote" "$S/out" 'hangar-server e hangar-cano: vieram no pacote'
@@ -170,12 +169,6 @@ expect_line "fumaça-falha: diz que o hangar-server não executa" "$S/out" '^##H
 expect_no "fumaça-falha: nada marcado" "$S/log/server" '^install-package'
 [ -e "$S/home/.hangar/fresh-package" ] && pass "fumaça-falha: marcador fica" || flunk "fumaça-falha: marcador fica" "$S/out"
 
-# --- Caso: as chaves do push não saíram: pendência com o comando do pacote ---
-pacote_sandbox vapid-falha
-: > "$S/server-fails-vapid-setup"
-run_install "$S/out" --app --tailscale=nao --sem-nativo; rc=$?
-expect_line "vapid-falha: pendência push" "$S/out" '^##HANGAR-PENDENCIA## push .*current/bin/hangar-server vapid-setup$'
-
 # --- Caso: passo da atualização, com o `current` ainda na versão anterior sem os subcomandos novos ---
 pacote_sandbox atualiza
 OLD="$ROOT/atualiza/versao-anterior"
@@ -184,10 +177,9 @@ printf '#!/bin/sh\necho "$*" >> "%s/log/old-server"\necho "hangar-server: subcom
 chmod +x "$OLD/bin/hangar-server"
 rm "$S/home/.hangar/current" && ln -s "$OLD" "$S/home/.hangar/current"
 run_install "$S/out" --update --tailscale=nao --sem-nativo; rc=$?
-expect_line "atualiza: push pelo binário da versão nova" "$S/log/server" '^vapid-setup$'
+expect_line "atualiza: fumaça pelo binário da versão nova" "$S/log/server" '^install-token$'
 [ -e "$S/log/old-server" ] && flunk "atualiza: o binário da versão anterior não é chamado" "$S/log/old-server" \
   || pass "atualiza: o binário da versão anterior não é chamado"
-expect_no "atualiza: sem pendência do push" "$S/out" 'PENDENCIA## push'
 
 # --- install-native.sh: a primeira conexão do app leva a senha de ~/.hangar/config/.env ---
 # native_box <nome>: N (cópia do Hangar com o install-native.sh de verdade), H (HOME) e NREL (a release falsa).

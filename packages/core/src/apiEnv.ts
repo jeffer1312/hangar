@@ -1,6 +1,5 @@
 export interface EventSourceLike {
   addEventListener(type: string, fn: (ev: { data: string; lastEventId?: string }) => void): void;
-  removeEventListener(type: string, fn: (ev: { data: string; lastEventId?: string }) => void): void;
   close(): void;
   onerror: ((ev: unknown) => void) | null;
   onopen: ((ev: unknown) => void) | null;

@@ -440,8 +440,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
 - **Instaladores sem Python nem `uv`.** `install.sh` e `install.ps1` não instalam nem exigem
   Python, `uv` ou `uv sync`, e não criam atalho de Python (`hangar-python`, `python3`,
   `hangar-python.cmd`); os antigos ficam (a versão anterior, na volta, usa), e o pacote não leva
-  mais a `python/`. Chaves do
-  push (`vapid-setup`, depois dos binários Rust), token sem `openssl` (`install-token`, senão o
+  mais a `python/`. Token sem `openssl` (`install-token`, senão o
   `/dev/urandom`; nenhum gerador = a instalação para), nome do Tailscale (`tailscale-dns-name`) e a
   fumaça 7/7 (o `hangar-server` executa) são do `hangar-server`, achado por
   `scripts/hangar-server-command`. Instalação do zero pelo checkout marca os passos com

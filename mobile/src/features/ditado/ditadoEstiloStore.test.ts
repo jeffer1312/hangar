@@ -5,15 +5,13 @@ vi.mock('@hangar/core', async () => {
   const actual = await vi.importActual<typeof import('@hangar/core')>('@hangar/core');
   return {
     ...actual,
-    getConfig: vi.fn(),
     getConfigForServer: vi.fn(),
-    patchConfig: vi.fn(),
     patchConfigForServer: vi.fn(),
     fetchDictationOrganization: vi.fn(),
   };
 });
 
-import { dictationStyleStore, useDitadoEstiloStore } from './ditadoEstiloStore';
+import { dictationStyleStore } from './ditadoEstiloStore';
 import * as core from '@hangar/core';
 import { useDictationOrganizationStore } from './dictationOrganization';
 
@@ -31,7 +29,6 @@ function campos(valor: string, maxMinutes = 5) {
 }
 
 beforeEach(() => {
-  useDitadoEstiloStore.getState()._zerarParaTeste();
   dictationStyleStore(a).getState()._zerarParaTeste();
   dictationStyleStore(b).getState()._zerarParaTeste();
   dictationStyleStore(null).getState()._zerarParaTeste();
@@ -70,7 +67,6 @@ describe('ditadoEstiloStore', () => {
     await store.getState().carregar();
     await store.getState().refreshCeiling();
     expect(core.getConfigForServer).toHaveBeenLastCalledWith(a);
-    expect(core.getConfig).not.toHaveBeenCalled();
     expect(store.getState()).toMatchObject({ valor: 'limpar', pronto: true, falhou: false, ceilingMs: 540_000 });
   });
 
@@ -104,8 +100,6 @@ describe('ditadoEstiloStore', () => {
     expect(storeA.getState().valor).toBe('prosa');
     expect(core.patchConfigForServer).toHaveBeenNthCalledWith(1, a, { ditado_estilo: 'prosa' });
     expect(core.patchConfigForServer).toHaveBeenNthCalledWith(2, b, { ditado_estilo: 'limpar' });
-    expect(core.getConfig).not.toHaveBeenCalled();
-    expect(core.patchConfig).not.toHaveBeenCalled();
   });
 
   it('cargas simultâneas deduplicam só o próprio servidor', async () => {
@@ -247,19 +241,6 @@ describe('ditadoEstiloStore', () => {
     expect(store.getState().valor).toBe('briefing');
   });
 
-  it('sem argumento preserva o store e as APIs legadas', async () => {
-    vi.mocked(core.getConfig).mockResolvedValue(campos('limpar') as never);
-    vi.mocked(core.patchConfig).mockResolvedValue({ campos: {} } as never);
-    expect(dictationStyleStore()).toBe(useDitadoEstiloStore);
-    await dictationStyleStore().getState().carregar();
-    expect(useDitadoEstiloStore.getState()).toMatchObject({ pronto: true, valor: 'limpar' });
-    await dictationStyleStore().getState().trocar('briefing');
-    expect(core.getConfig).toHaveBeenCalledExactlyOnceWith();
-    expect(core.patchConfig).toHaveBeenCalledExactlyOnceWith({ ditado_estilo: 'briefing' });
-    expect(core.getConfigForServer).not.toHaveBeenCalled();
-    expect(core.patchConfigForServer).not.toHaveBeenCalled();
-  });
-
   it('null ou servidor removido não leem nem escrevem no ativo', async () => {
     await dictationStyleStore(null).getState().carregar();
     await dictationStyleStore(null).getState().revalidar();
@@ -267,14 +248,11 @@ describe('ditadoEstiloStore', () => {
     const removed = { ...a, removed: true };
     await dictationStyleStore(removed).getState().carregar();
     await expect(dictationStyleStore(removed).getState().trocar('briefing')).rejects.toThrow();
-    expect(dictationStyleStore(null)).not.toBe(useDitadoEstiloStore);
     expect(dictationStyleStore(null).getState()).toMatchObject({ pronto: false, valor: 'prosa' });
     await useDictationOrganizationStore.getState().load(null);
     await useDictationOrganizationStore.getState().load(removed);
     expect(core.fetchDictationOrganization).not.toHaveBeenCalled();
-    expect(core.getConfig).not.toHaveBeenCalled();
     expect(core.getConfigForServer).not.toHaveBeenCalled();
-    expect(core.patchConfig).not.toHaveBeenCalled();
     expect(core.patchConfigForServer).not.toHaveBeenCalled();
   });
 

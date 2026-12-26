@@ -18,7 +18,6 @@ enum Route {
     List,
     Detail(String),
     HistoryPanel(String),
-    Conductor(String),
     Policy,
     Active,
     PolicyAccount(String),
@@ -58,7 +57,6 @@ fn route(method: &Method, path: &str) -> Option<Route> {
         return match fields.as_slice() {
             [id] => decode(id).map(Route::Detail),
             [id, "panel"] => decode(id).map(Route::HistoryPanel),
-            [id, "conductor"] => decode(id).map(Route::Conductor),
             _ => None,
         };
     }
@@ -365,9 +363,6 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
     let Some(route) = route(req.method(), req.uri().path()) else {
         return missing();
     };
-    if let Route::Conductor(_) = route {
-        return crate::orq_conductor::serve(st, req).await;
-    }
     let kickoff = crate::session_write::message_source::MessageContext::request(st, &req, matches!(route, Route::Start(_)))
         .with_source(hangar_telemetry::events::MessageSource::Hangar);
     let bulk_roles = matches!(&route, Route::Roles(_));

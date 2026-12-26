@@ -12,7 +12,7 @@ também passaram novamente.
 
 ## Uso real
 
-Fixture `desktop-native/tools/workspace_fixture.py`, repositório e remoto bare descartáveis,
+Fixture `desktop-native/tools/workspace_fixture.py` (apagada em 26/12/2026), repositório e remoto bare descartáveis,
 com o servidor Rust compilado para Windows. O Python da fixture **recusa** qualquer operação
 de arquivos/Git: somente metadados e as outras rotas são atendidos por ele.
 

@@ -150,7 +150,6 @@ def main() -> None:
     subprocess.run(["magick", "-size", "1024x1024", "xc:#141617",
                     str(AQUI / "_mobile-icon.png"), "-composite", "-alpha", "off", "-depth", "8",
                     str(mobile / "icon.png")], check=True)
-    shutil.copyfile(AQUI / "_mobile-icon.png", mobile / "splash-icon.png")
     png("icon-small.svg", "_mobile-favicon.png", 48)
     shutil.copyfile(AQUI / "_mobile-favicon.png", mobile / "favicon.png")
     subprocess.run(["magick", str(AQUI / "icon-512.png"), "-resize", "368x368",

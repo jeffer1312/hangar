@@ -166,7 +166,7 @@ pub enum Reading { Auto, None, Text, Sheet }
 #[serde(rename_all = "snake_case")]
 pub enum ToolLook { Classic, Chips, Tree, Terminal, ClaudeDesktop }
 
-/// Que chamadas feitas no meio do raciocínio ficam dentro do bloco do pensamento.
+/// Preferência gravada que não muda mais nada: as chamadas entram sempre no grupo do pensamento.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThinkingTools { None, Search, All }
@@ -365,6 +365,7 @@ pub struct Appearance {
     /// arquivo de versão anterior: a leitura liga a opção e marca; desligar depois disso fica gravado.
     #[serde(default)]
     pub task_list_default_on: bool,
+    /// Sem efeito e sem tela; fica pelos arquivos já gravados e pela telemetria.
     pub thinking_tools: ThinkingTools,
     /// O bloco de pensamento do turno nasce recolhido numa linha e abre no clique.
     pub thinking_collapsed: bool,

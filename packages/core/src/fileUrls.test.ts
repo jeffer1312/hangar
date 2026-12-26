@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { configureApi } from './apiEnv';
-import { fileUrl, fileUrlNative, fileAuthHeader, uploadUrl, uploadUrlNative, transcriptImageUrlNative, sintetizarTts, ttsAudioUrl } from './api';
+import { fileUrlNative, fileAuthHeader, uploadUrlNative, transcriptImageUrlNative, sintetizarTts, ttsAudioUrl } from './api';
 import type { Server } from './servers';
 
 function stubEventSource() {
-  return { addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 } as unknown as import('./apiEnv').EventSourceLike;
+  return { addEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 } as unknown as import('./apiEnv').EventSourceLike;
 }
 
 describe('fileUrls token handling', () => {
@@ -19,11 +19,6 @@ describe('fileUrls token handling', () => {
     });
   });
 
-  it('fileUrl (browser) contém token na query', () => {
-    const url = fileUrl('fixture-t12', 'relatorio.html');
-    expect(url).toContain('token=CP-token-real-do-usuario');
-  });
-
   it('fileUrlNative não contém token e header tem Bearer', () => {
     const url = fileUrlNative('fixture-t12', 'relatorio.html');
     expect(url).not.toContain('token=');
@@ -32,8 +27,7 @@ describe('fileUrls token handling', () => {
     expect(h).toEqual({ Authorization: 'Bearer CP-token-real-do-usuario' });
   });
 
-  it('uploadUrl vs uploadUrlNative seguem mesmo contrato', () => {
-    expect(uploadUrl('s', 'a.png')).toContain('token=');
+  it('uploadUrlNative também não leva token na URL', () => {
     expect(uploadUrlNative('s', 'a.png')).not.toContain('token=');
   });
 

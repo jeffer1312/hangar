@@ -561,10 +561,6 @@ impl RenderOnce for Shimmer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label(self.key, self.text, self.style, window, cx) }
 }
 
-/// Medidas do cérebro que abre o raciocínio na pele Terminal: o ícone e o vão até o texto.
-pub const THINKING_ICON: f32 = 14.;
-pub const THINKING_GAP: f32 = 8.;
-
 /// Período da animação "Pulso + Halo" do cérebro na cápsula ao vivo.
 const BRAIN_PULSE_PERIOD: f32 = 1.85;
 
