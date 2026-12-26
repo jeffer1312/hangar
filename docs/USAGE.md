@@ -632,9 +632,9 @@ processador acima de 80% sai da escolha, e vai a que tem menos sessões trabalha
 Manda UMA sessão para outra pessoa que também usa o Hangar. Ela vê a sessão na lista dela, dentro de
 um servidor "Convite · <você>", e pode tudo ali: conversar, trocar modelo e permissão, terminal.
 
-- **Memória privada.** Se a conversa já recebeu notas do projeto, o Hangar bloqueia o
-  compartilhamento, mesmo depois de desligar a memória. Para convidar alguém, use uma conversa
-  que não tenha recebido conteúdo da [memória do projeto](#memória-do-hangar).
+- **Memória privada.** A conversa compartilhada continua com a [memória do Hangar](#memória-do-hangar):
+  quem entra vê as notas que ela recebeu e pode pedir ao agente que leia ou grave outras. Convide só
+  quem pode alcançar a sua memória.
 - **Quem entra pode tudo nesta máquina, como você.** A sessão roda comandos sem pedir permissão e o
   terminal alcança suas outras sessões. Compartilhe só com quem você confia.
 - **Pré-requisitos, uma vez só:** `sudo tailscale set --operator=$USER` (só no Linux; o `install.sh`
@@ -899,8 +899,8 @@ Guarde uma decisão em uma sessão e consulte a justificativa em outra, mesmo ao
 agente ou de conta. A memória começa desligada, e a chave vale para **todas as suas máquinas**.
 
 - **No desktop**, abra **Configurações → Memória** e ligue a chave no topo da página.
-- **No app do celular**, abra **Configurações → Memória → Ajustes** e ligue **Memória ligada em
-  todas as máquinas**.
+- **No app do celular**, abra **Configurações → Memória → Ajustes** e ligue **Memória
+  ligada**.
 - Se o servidor for antigo, atualize-o e use **Tentar novamente**. A tela espera a confirmação
   do servidor antes de mostrar a memória como ligada.
 
@@ -997,7 +997,8 @@ escolhida para escrever resumos continua independente.
    busca local. Abrir a sessão ou listar as notas não consome créditos de consulta.
    Em um aplicativo antigo, as pesquisas do dono continuam locais até atualizar o aplicativo.
 5. **Pausar captura** também suspende os envios de busca nesse projeto. **Desativar** revoga a
-   autorização. Desligar a memória revoga as autorizações de todos os projetos do servidor.
+   autorização. Desligar a memória para os envios, mas a escolha pode voltar quando você religar: para
+   não enviar mais, escolha **Pelas palavras** em **Ajustes** antes de desligar.
    Um pedido já iniciado pode terminar o envio e gerar cobrança depois da desativação. Se a indexação ficar sem confirmação
    de um lote, o servidor suspende novas tentativas para evitar repetir a cobrança. Depois
    de verificar a conta, desative e autorize novamente para retomar.
@@ -1011,28 +1012,34 @@ sozinhas para as outras máquinas cadastradas em **Servidores**, sem cartão nem
 troca usa o chaveiro do Linux ou do Windows. No macOS, a memória fica só na própria máquina.
 
 1. Cadastre as duas máquinas uma na outra, em **Configurações → Servidores**, com identificadores
-   distintos. As pastas e as contas de agente podem ser diferentes: o projeto é reconhecido pelo
-   remoto do Git.
+   distintos. As pastas podem ser diferentes: o projeto é reconhecido pelo `origin` do Git. Sem ele,
+   vale o caminho da pasta.
 2. Em **Configurações → Memória → Ajustes**, veja em **Máquinas** se cada uma está **em dia** ou
-   quantas notas esperam ela voltar.
+   quantas alterações esperam ela voltar. O estado mostrado é o de um projeto, não o do acervo inteiro.
 
-Vão junto os resumos, as edições, as exclusões e as escolhas da memória. A pasta dos arquivos e
-o índice de busca são de cada máquina. As conversas originais, os anexos e as tarefas não
+Vão junto os resumos, as edições, as exclusões e as escolhas da memória que a outra máquina consegue
+aplicar (a conta escolhida para anotar não vai). A pasta dos arquivos,
+o índice de busca e os hábitos são de cada máquina. As conversas originais, os anexos e as tarefas não
 acompanham as notas, e um projeto com a captura pausada fica de fora.
 
 **Se a mesma nota mudar nas duas máquinas**, vale a versão mais recente, e a outra continua no
-**Histórico** da nota.
+histórico da nota. Se uma das duas esqueceu a nota, a exclusão vence, mesmo sobre uma edição posterior.
 
 **Se as máquinas não ficam ligadas ao mesmo tempo**, ligue **Guardar para quem está desligada** em
-uma terceira máquina sua e, nas duas, troque **Entregar direto** por **Entregar por** essa máquina. Ela guarda
+uma terceira máquina, cadastrada em **Servidores** das outras duas. Nas duas, troque **Entregar
+direto** por **Entregar por** essa máquina (no celular, toque na máquina e use **Depósito opcional**).
+Cada projeto novo ainda precisa que as duas fiquem ligadas juntas uma vez. A terceira guarda
 lotes cifrados por até sete dias, até 64 MiB no total. Se faltar espaço ou um lote vencer, a máquina
 de origem reenvia. Parar de guardar apaga os lotes de todos os projetos.
 
-**Depois de restaurar um backup antigo**, use **Sincronizar** na máquina com as notas atuais. Ela
-confere o acervo desde o início.
+**Depois de restaurar um backup antigo**, abra o projeto em **Notas** na máquina com as notas atuais e
+use **Sincronizar**. Ela confere esse projeto desde o início.
 
-**Para uma máquina parar de receber**, tire-a de **Servidores**. As notas que ela já recebeu continuam
-lá. Desligar a memória também interrompe a troca e apaga os lotes guardados, mas preserva as notas.
+**Para uma máquina parar de receber**, tire-a de **Servidores** em todas as suas outras máquinas: a
+que ainda a tiver na lista continua repassando as notas. O que ela já recebeu continua lá. Desligar a
+memória também interrompe a troca e preserva as notas, mas apaga os lotes guardados. Ao religar, as
+máquinas se ligam sozinhas, e **Guardar para quem está desligada** e **Entregar por** precisam ser
+escolhidos de novo.
 
 #### Revisar com o Sonho
 
@@ -1085,10 +1092,9 @@ cartão antigo e entram com o novo. Guarde o rascunho antes de desvincular, pois
 
 O projeto acompanha as worktrees e os clones com origem Git equivalente no mesmo servidor.
 Forks e pastas de mesmo nome ficam separados. Sem Git ou com origem ambígua, vale o caminho
-local. Sessões de convidados e conversas compartilhadas ficam fora da memória. Uma conversa
-que já recebeu conteúdo privado não pode ser compartilhada nem movida para outra máquina
-enquanto a proteção ainda não acompanha a transferência. Confira as fontes antes de
-agir sobre uma nota histórica.
+local. A sessão que um convidado cria ou assume para ele fica fora da sua memória. A conversa que
+você compartilha continua com ela, e o convidado vê as notas que ela recebeu. Confira as fontes
+antes de agir sobre uma nota histórica.
 
 A sincronização privada é para máquinas do mesmo dono.
 O registro da equipe compartilha apenas decisões publicadas de forma explícita.

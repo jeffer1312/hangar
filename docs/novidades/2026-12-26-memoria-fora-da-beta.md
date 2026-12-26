@@ -1,7 +1,7 @@
 ---
-titulo: A memória do Hangar saiu da Beta
-tipo: melhoria
-onde: todos
+titulo: A dica da memória aponta para o lugar certo
+tipo: correcao
+onde: celular
 ---
 
-O guia e as dicas do app não chamam mais a memória de Beta. Ela continua desligada até você ligar em Configurações, Memória.
+A dica ainda mandava ligar a memória na tela Beta, de onde ela já saiu. Agora ela diz para ligar ali mesmo, na página Memória.
