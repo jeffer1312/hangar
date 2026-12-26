@@ -547,7 +547,7 @@ export default function Aparencia() {
         </SettingsRow>
         <IgnoredNotices />
       </SectionCard>
-      {/* Todas nascem desligadas; valem na lista, na barra do tablet e no seletor de sessões. */}
+      {/* Só o destaque de quem espera nasce ligado; valem na lista, na barra do tablet e no seletor de sessões. */}
       <SectionCard
         icon="ListChecks"
         title={m.row_options_title()}

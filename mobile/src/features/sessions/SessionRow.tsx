@@ -142,7 +142,14 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const cwd = cwdParts(s.cwd);
   const loop = loopBadge(s.loop_status, s.loop_iter, s.loop_max);
   const pendingQuestions = s.pending_questions ?? 0;
-  const kept = fallen ? null : readSessionSummary(s, options);
+  // A de fora que só se vê espera a dona dela.
+  const asking = !fallen && waitsForUser(s) && (!fora || s.guest_kind === 'share');
+  // Já escrito no fim da linha, não se repete; no limite ou trabalhando, o fim diz outra coisa.
+  const saidAtEnd = view.state === 'text' && !s.limited && shownState(s) === 'awaiting_input';
+  const waitLabel = asking && !saidAtEnd ? m.home_sessions_awaiting() : null;
+  const summary = fallen ? null : readSessionSummary(s, options);
+  // A atividade do turno, junto do estado de espera, pareceria o pedido.
+  const kept = asking && summary?.kind === 'working' ? null : summary;
   // A pergunta aberta espera resposta; o aviso que só a lista traz não a cobre. A guardada pode já ter sido respondida.
   const openQuestion = Boolean(s.question?.trim());
   const problemSub = openQuestion && !fallen ? null : problemLabel(fallen ? s.problema : listOnlyProblem(s.problema));
@@ -193,7 +200,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     },
   };
   if (s.headless === true) parts.no_terminal = { node: <HeadlessSignal />, join: 'gap' };
-  if (pendingQuestions > 0) parts.questions = { node: <Chip tone="warning">{`? ${pendingQuestions}`}</Chip>, join: 'gap', chip: true };
+  if (pendingQuestions > 0) parts.questions = { node: <Chip tone="waiting">{`? ${pendingQuestions}`}</Chip>, join: 'gap', chip: true };
   const badgeChips = [
     orq ? <Chip key="orq">{m.orq_row_badge()}</Chip> : null,
     hiddenBadge && isHiddenRow(s) ? <Chip key="hidden" icon="EyeOff">{m.session_hidden_badge()}</Chip> : null,
@@ -220,16 +227,18 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       join: 'gap',
     };
   }
-  if (sub) {
+  if (waitLabel || sub) {
     parts.summary = {
       node: <Text
         style={[styles.sub, styles.subShrink, subKind === 'problem' ? { color: theme.tokens.pill.dead.fg }
-          : subKind === 'question' && openQuestion ? { color: theme.tokens.pill.input.fg }
+          : subKind === 'question' && openQuestion ? { color: waitLabel ? theme.tokens.text.primary : theme.tokens.status.waiting }
           : subKind === 'working' && s.state === 'working' ? { color: theme.tokens.text.secondary, fontStyle: 'italic' }
           : { color: muted }]}
         numberOfLines={lookOf(view, 'summary') === 'two_lines' ? 2 : 1}
       >
-        {subKind === 'reply' ? '◆ ' : ''}
+        {waitLabel ? <Text style={[styles.waitLabel, { color: theme.tokens.status.waiting }]}>{waitLabel}</Text> : null}
+        {waitLabel && sub ? ' · ' : ''}
+        {!waitLabel && subKind === 'reply' ? '◆ ' : ''}
         {sub}
       </Text>,
       join: 'gap',
@@ -336,7 +345,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   // Estado fora da marca: no fim da linha do nome, como ponto ou como texto.
   const stateEnd = view.state === 'end' ? <StateDot state={shownState(s)} size={8} />
     : view.state === 'text' ? <Text style={[styles.metaTxt, {
-      color: s.limited || waitsForUser(s) ? theme.tokens.status.warning : s.state === 'working' ? theme.tokens.accent.base : muted,
+      color: s.limited ? theme.tokens.status.warning : asking ? theme.tokens.status.waiting : s.state === 'working' ? theme.tokens.accent.base : muted,
     }]} numberOfLines={1}>{s.limited ? m.sessao_limite() : rotuloEstado(shownState(s))}</Text>
       : null;
   // Lista compacta: só a primeira faixa com conteúdo; a selecionada mostra o resto.
@@ -349,6 +358,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     onMenu(s);
   } : undefined;
+  const askFill = options.row_ask_fill && asking && !selected;
+  // A faixa do grupo, no mesmo lugar, segue contínua.
+  const groupStripe = inGroup && options.group_colors && view.groupLines === 'strip';
   const press = usePressScale(0.97, 180, 180);
   // kimi e antigravity sem id é estado NORMAL pré-1º prompt, e codex sem thread ainda está no startup:
   // a tela da conversa espera o vínculo sem herdar transcript de outra sessão
@@ -379,8 +391,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         acao(nativeEvent.actionName);
       }}
     >
-      <AskFill on={options.row_ask_fill && shownState(s) === 'awaiting_input' && !selected} />
-      {fora ? <View style={[styles.faixa, { backgroundColor: theme.tokens.accent.base }]} /> : null}
+      <AskFill on={askFill} />
+      {fora ? <View style={[styles.faixa, { backgroundColor: theme.tokens.accent.base }]} />
+        : askFill && !groupStripe ? <View testID="ask-strip" style={[styles.faixa, styles.faixaAsk, { backgroundColor: theme.tokens.status.waiting }]} /> : null}
       {view.mark === 'none' ? null : <View style={[styles.lead, view.mark === 'small' && styles.leadSmall]}>
         <SessionAvatar session={stateApart ? quiet : avatarSession} size={view.mark === 'small' ? 24 : 36} ctxPct={view.ring ? ctxPct : null} />
       </View>}
@@ -439,6 +452,7 @@ const styles = StyleSheet.create((theme) => ({
   sub: { fontSize: theme.base.text.sm, lineHeight: 20 },
   // Na coluna ele já cabe; posto numa linha com outras peças, é o resumo que encolhe.
   subShrink: { flexShrink: 1 },
+  waitLabel: { fontWeight: theme.base.weight.semibold },
   engine: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minWidth: 0, flexShrink: 0 },
   engineText: { fontWeight: theme.base.weight.semibold, flexShrink: 0 },
   metaRest: { flexShrink: 1 },
@@ -457,6 +471,7 @@ const styles = StyleSheet.create((theme) => ({
   // Recuada e com a faixa do grupo, como a linha de fora no app de PC.
   fora: { marginLeft: theme.base.space[2] },
   faixa: { position: 'absolute', left: 0, top: 6, bottom: 6, width: 2, borderRadius: 1 },
+  faixaAsk: { width: 3 },
   release: { minHeight: 24, justifyContent: 'center' },
   resume: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], marginTop: theme.base.space[1], minHeight: 32, alignSelf: 'flex-start' },
   fallenActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.base.space[4] },

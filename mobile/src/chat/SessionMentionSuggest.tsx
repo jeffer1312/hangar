@@ -234,7 +234,7 @@ export function SessionMentionSuggest({
         {sessions.length ? sessions.map((c) => {
           const badgeText = c.machineLabel;
           const stLabel = stateLabel(c.state);
-          const stColor = c.state === 'awaiting_input' ? theme.tokens.status.warning
+          const stColor = c.state === 'awaiting_input' ? theme.tokens.status.waiting
             : c.state === 'working' ? theme.tokens.status.success
             : theme.tokens.text.muted;
           const dotCol = machineDotColor(c.machine, c.machineLabel, theme.tokens.accent.base);
@@ -434,7 +434,7 @@ export function SessionMentionPeekCard({
   const stateColor = live?.state === 'working'
     ? theme.tokens.status.success
     : live?.state === 'awaiting_input'
-      ? theme.tokens.status.warning
+      ? theme.tokens.status.waiting
       : theme.tokens.text.muted;
   const meta = place ? `${place} · ${stateText}` : stateText;
   const dotCol = machineDotColor(mention.machine, place, theme.tokens.accent.base);

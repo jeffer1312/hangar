@@ -1,8 +1,9 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { rotuloEstado, shownState, type State } from '@hangar/core';
+import { rotuloEstado, shownState } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
+import { stateColor } from '../../ui/StateDot';
 import { superficie } from '../../theme/superficie';
 import type { MachineCandidates } from './groupPairs';
 
@@ -18,12 +19,6 @@ interface Props {
 /** Candidatas de todas as máquinas, separadas por máquina quando há mais de uma. */
 export function PairCandidates({ machines, picked, disabled, emptyText, ariaLabel, onToggle }: Props) {
   const { theme } = useUnistyles();
-  const stateDot = (state: State) => {
-    if (state === 'working') return theme.tokens.accent.base;
-    if (state === 'awaiting_input') return theme.tokens.status.warning;
-    if (state === 'dead') return theme.tokens.status.error;
-    return theme.tokens.status.success;
-  };
   if (!machines.length) return !emptyText ? null : <Text style={[styles.empty, { color: theme.tokens.text.muted }]}>{emptyText}</Text>;
   const titled = machines.length > 1 || machines[0].status !== 'ready';
 
@@ -50,7 +45,7 @@ export function PairCandidates({ machines, picked, disabled, emptyText, ariaLabe
                 accessibilityLabel={ariaLabel(row.name, rotuloEstado(shownState(row)))}
                 accessibilityHint={refusal ? m.grupo_recusa_outra_dona() : undefined}
               >
-                <View style={[styles.dot, { backgroundColor: stateDot(shownState(row)) }]} />
+                <View style={[styles.dot, { backgroundColor: stateColor(shownState(row), theme.tokens) }]} />
                 <View style={styles.main}>
                   <Text style={[styles.name, { color: theme.tokens.text.primary }]} numberOfLines={1}>{row.name}</Text>
                   {refusal ? <Text style={[styles.cwd, { color: theme.tokens.status.warning }]}>{m.grupo_recusa_outra_dona()}</Text>

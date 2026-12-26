@@ -367,7 +367,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   escolha a cor, ou deixe **Automática**. A etiqueta fica guardada no grupo, pela máquina dona, e aparece
   em todas as máquinas e nos dois apps; **Remover etiqueta** apaga. Máquina dona numa versão antiga
   recusa com o aviso para atualizá-la.
-- **Melhorias da lista:** todas nascem desligadas. No app nativo, em **Configurações → Aparência →
+- **Melhorias da lista:** nascem desligadas, menos **Destacar quem aguarda resposta** no celular. No app nativo, em **Configurações → Aparência →
   Linhas das sessões** (ou no ícone de ajustes ao lado de "Todas as sessões"), separadas para a barra
   lateral e para as abas; no celular, em **Configurações → Aparência → Melhorias da lista**. **Ligar
   tudo** liga todas. São elas: cor por grupo, máquina só quando é de fora, enxugar linhas do grupo,
