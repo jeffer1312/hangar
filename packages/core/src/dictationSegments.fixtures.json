@@ -1,0 +1,475 @@
+{
+  "about": "Casos da regra dos trechos do ditado no campo. Lidos pelo core (dictationSegments.test.ts) e pelo desktop nativo, que reimplementa a regra. O campo começa em `start` sem nenhum trecho e cada passo age sobre o resultado do anterior: `append` [id, texto] põe um ditado no fim; `edit` é o campo inteiro depois de a pessoa mexer (teclado, colar, menção, comando); `remove` id tira o que veio da fala; `replace` [id, texto] troca a versão. `field` é o campo no fim. `parts` tem uma entrada por trecho que ainda se localiza (id ausente = só dá para tirar o áudio), com o campo inteiro partido em plain (fora do trecho), spoken (veio da fala) e typed (digitado dentro dele). Não há posição nos casos porque o JS conta UTF-16 e o Rust conta bytes.",
+  "cases": [
+    {
+      "name": "dois ditados seguidos são trechos separados",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "append": ["2", "Depois fecha."] }
+      ],
+      "field": "Olha a lista. Depois fecha.",
+      "parts": {
+        "1": [
+          ["spoken", "Olha a lista."],
+          ["plain", " Depois fecha."]
+        ],
+        "2": [
+          ["plain", "Olha a lista. "],
+          ["spoken", "Depois fecha."]
+        ]
+      }
+    },
+    {
+      "name": "ditado depois de texto digitado: o digitado fica fora",
+      "start": "Oi, ",
+      "steps": [
+        { "append": ["1", "olha a lista."] }
+      ],
+      "field": "Oi, olha a lista.",
+      "parts": {
+        "1": [
+          ["plain", "Oi, "],
+          ["spoken", "olha a lista."]
+        ]
+      }
+    },
+    {
+      "name": "espaço nas pontas do campo sai ao ditar e desloca o trecho anterior",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Um."] },
+        { "edit": "  Um." },
+        { "edit": "  Um.  " },
+        { "append": ["2", "Dois."] }
+      ],
+      "field": "Um. Dois.",
+      "parts": {
+        "1": [
+          ["spoken", "Um."],
+          ["plain", " Dois."]
+        ],
+        "2": [
+          ["plain", "Um. "],
+          ["spoken", "Dois."]
+        ]
+      }
+    },
+    {
+      "name": "digitar antes desloca os trechos",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "edit": "Oi! Olha a lista." }
+      ],
+      "field": "Oi! Olha a lista.",
+      "parts": {
+        "1": [
+          ["plain", "Oi! "],
+          ["spoken", "Olha a lista."]
+        ]
+      }
+    },
+    {
+      "name": "digitar no fim fica fora do trecho",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "edit": "Olha a lista. Hoje." }
+      ],
+      "field": "Olha a lista. Hoje.",
+      "parts": {
+        "1": [
+          ["spoken", "Olha a lista."],
+          ["plain", " Hoje."]
+        ]
+      }
+    },
+    {
+      "name": "digitar entre dois ditados fica fora dos dois",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Um."] },
+        { "append": ["2", "Dois."] },
+        { "edit": "Um. Hoje. Dois." }
+      ],
+      "field": "Um. Hoje. Dois.",
+      "parts": {
+        "1": [
+          ["spoken", "Um."],
+          ["plain", " Hoje. Dois."]
+        ],
+        "2": [
+          ["plain", "Um. Hoje. "],
+          ["spoken", "Dois."]
+        ]
+      }
+    },
+    {
+      "name": "digitar no meio marca como digitado, letra a letra",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "edit": "Olha xa lista." },
+        { "edit": "Olha xya lista." },
+        { "edit": "Olha xy a lista." }
+      ],
+      "field": "Olha xy a lista.",
+      "parts": {
+        "1": [
+          ["spoken", "Olha "],
+          ["typed", "xy "],
+          ["spoken", "a lista."]
+        ]
+      }
+    },
+    {
+      "name": "digitar antes de palavra que começa igual não parte nenhuma das duas",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "edit": "Olha a linda lista." }
+      ],
+      "field": "Olha a linda lista.",
+      "parts": {
+        "1": [
+          ["spoken", "Olha a "],
+          ["typed", "linda "],
+          ["spoken", "lista."]
+        ]
+      }
+    },
+    {
+      "name": "tirar a fala deixa inteira a palavra digitada antes de outra que começa igual",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "edit": "Olha a linda lista." },
+        { "remove": "1" }
+      ],
+      "field": "linda ",
+      "parts": {}
+    },
+    {
+      "name": "apagar a palavra digitada antes de outra que começa igual devolve o trecho à fala",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "edit": "Olha a linda lista." },
+        { "edit": "Olha a lista." }
+      ],
+      "field": "Olha a lista.",
+      "parts": {
+        "1": [
+          ["spoken", "Olha a lista."]
+        ]
+      }
+    },
+    {
+      "name": "apagar o que digitou devolve o trecho inteiro à fala",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "edit": "Olha bem a lista." },
+        { "edit": "Olha a lista." }
+      ],
+      "field": "Olha a lista.",
+      "parts": {
+        "1": [
+          ["spoken", "Olha a lista."]
+        ]
+      }
+    },
+    {
+      "name": "trocar uma palavra marca a palavra inteira, não só as letras diferentes",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Abre a tela nova."] },
+        { "edit": "Abre a tala nova." }
+      ],
+      "field": "Abre a tala nova.",
+      "parts": {
+        "1": [
+          ["spoken", "Abre a "],
+          ["typed", "tala"],
+          ["spoken", " nova."]
+        ]
+      }
+    },
+    {
+      "name": "trocar a primeira palavra do trecho conta como digitado nele",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Um."] },
+        { "append": ["2", "Depois separa tudo."] },
+        { "edit": "Um. Agora separa tudo." }
+      ],
+      "field": "Um. Agora separa tudo.",
+      "parts": {
+        "1": [
+          ["spoken", "Um."],
+          ["plain", " Agora separa tudo."]
+        ],
+        "2": [
+          ["plain", "Um. "],
+          ["typed", "Agora"],
+          ["spoken", " separa tudo."]
+        ]
+      }
+    },
+    {
+      "name": "apagar só o fim da fala encolhe o trecho",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista agora."] },
+        { "edit": "Olha a lista" }
+      ],
+      "field": "Olha a lista",
+      "parts": {
+        "1": [
+          ["spoken", "Olha a lista"]
+        ]
+      }
+    },
+    {
+      "name": "apagar de um trecho ao outro encolhe os dois",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "append": ["2", "Depois fecha."] },
+        { "edit": "Olha fecha." }
+      ],
+      "field": "Olha fecha.",
+      "parts": {
+        "1": [
+          ["spoken", "Olha "],
+          ["plain", "fecha."]
+        ],
+        "2": [
+          ["plain", "Olha "],
+          ["spoken", "fecha."]
+        ]
+      }
+    },
+    {
+      "name": "apagar o trecho todo: não há mais o que localizar",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Um."] },
+        { "append": ["2", "Dois."] },
+        { "edit": "Dois." }
+      ],
+      "field": "Dois.",
+      "parts": {
+        "2": [
+          ["spoken", "Dois."]
+        ]
+      }
+    },
+    {
+      "name": "apagar o primeiro de dois que começam igual não parte o segundo",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Um."] },
+        { "append": ["2", "Uma."] },
+        { "edit": "Uma." }
+      ],
+      "field": "Uma.",
+      "parts": {
+        "2": [
+          ["spoken", "Uma."]
+        ]
+      }
+    },
+    {
+      "name": "trocar o campo inteiro por outro texto não deixa letra solta contando como fala",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Confere a lista."] },
+        { "edit": "Cancela tudo." }
+      ],
+      "field": "Cancela tudo.",
+      "parts": {}
+    },
+    {
+      "name": "emoji e acento não são cortados ao meio",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha 😀 não."] },
+        { "edit": "Olha 😁 não." }
+      ],
+      "field": "Olha 😁 não.",
+      "parts": {
+        "1": [
+          ["spoken", "Olha "],
+          ["typed", "😁"],
+          ["spoken", " não."]
+        ]
+      }
+    },
+    {
+      "name": "tirar o do meio não deixa espaço dobrado",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Um."] },
+        { "append": ["2", "Dois."] },
+        { "append": ["3", "Três."] },
+        { "remove": "2" }
+      ],
+      "field": "Um. Três.",
+      "parts": {
+        "1": [
+          ["spoken", "Um."],
+          ["plain", " Três."]
+        ],
+        "3": [
+          ["plain", "Um. "],
+          ["spoken", "Três."]
+        ]
+      }
+    },
+    {
+      "name": "tirar o primeiro leva o espaço que o separava do seguinte",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Um."] },
+        { "append": ["2", "Dois."] },
+        { "remove": "1" }
+      ],
+      "field": "Dois.",
+      "parts": {
+        "2": [
+          ["spoken", "Dois."]
+        ]
+      }
+    },
+    {
+      "name": "tirar o último não deixa espaço no fim",
+      "start": "Oi",
+      "steps": [
+        { "append": ["1", "olha a lista."] },
+        { "remove": "1" }
+      ],
+      "field": "Oi",
+      "parts": {}
+    },
+    {
+      "name": "tirar o único ditado esvazia o campo",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Olha a lista."] },
+        { "remove": "1" }
+      ],
+      "field": "",
+      "parts": {}
+    },
+    {
+      "name": "o digitado no meio fica (espaço digitado depois dele)",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Um."] },
+        { "append": ["2", "Separa as do servidor e as da tela."] },
+        { "append": ["3", "No fim, avisa."] },
+        { "edit": "Um. Separa as do servidor (menos a do login) e as da tela. No fim, avisa." },
+        { "remove": "2" }
+      ],
+      "field": "Um. (menos a do login) No fim, avisa.",
+      "parts": {
+        "1": [
+          ["spoken", "Um."],
+          ["plain", " (menos a do login) No fim, avisa."]
+        ],
+        "3": [
+          ["plain", "Um. (menos a do login) "],
+          ["spoken", "No fim, avisa."]
+        ]
+      }
+    },
+    {
+      "name": "o digitado no meio fica (espaço digitado antes dele)",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Um."] },
+        { "append": ["2", "Separa tudo, agora."] },
+        { "append": ["3", "Fim."] },
+        { "edit": "Um. Separa tudo (menos login), agora. Fim." },
+        { "remove": "2" }
+      ],
+      "field": "Um. (menos login) Fim.",
+      "parts": {
+        "1": [
+          ["spoken", "Um."],
+          ["plain", " (menos login) Fim."]
+        ],
+        "3": [
+          ["plain", "Um. (menos login) "],
+          ["spoken", "Fim."]
+        ]
+      }
+    },
+    {
+      "name": "duas palavras trocadas não grudam ao tirar a fala",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Abre a tela do painel hoje."] },
+        { "edit": "Abre a caixa do painel hoje." },
+        { "edit": "Abre a caixa do quadro hoje." },
+        { "remove": "1" }
+      ],
+      "field": "caixa quadro",
+      "parts": {}
+    },
+    {
+      "name": "o que foi digitado depois do trecho fica ao tirar a fala",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Um."] },
+        { "append": ["2", "Dois."] },
+        { "edit": "Um. Dois. Hoje." },
+        { "remove": "2" }
+      ],
+      "field": "Um. Hoje.",
+      "parts": {
+        "1": [
+          ["spoken", "Um."],
+          ["plain", " Hoje."]
+        ]
+      }
+    },
+    {
+      "name": "tirar um trecho que não existe não muda nada",
+      "start": "Oi",
+      "steps": [
+        { "remove": "9" }
+      ],
+      "field": "Oi",
+      "parts": {}
+    },
+    {
+      "name": "trocar a versão atualiza só aquele trecho e desloca os outros",
+      "start": "",
+      "steps": [
+        { "append": ["1", "Um."] },
+        { "append": ["2", "é dois né"] },
+        { "append": ["3", "Três."] },
+        { "replace": ["2", "São dois itens."] }
+      ],
+      "field": "Um. São dois itens. Três.",
+      "parts": {
+        "1": [
+          ["spoken", "Um."],
+          ["plain", " São dois itens. Três."]
+        ],
+        "2": [
+          ["plain", "Um. "],
+          ["spoken", "São dois itens."],
+          ["plain", " Três."]
+        ],
+        "3": [
+          ["plain", "Um. São dois itens. "],
+          ["spoken", "Três."]
+        ]
+      }
+    }
+  ]
+}

@@ -766,6 +766,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   reorganização, catálogo e status/teste de provedores são atendidos só pelo Rust: as portas do
   Python não os repassam e não há motor STT de reserva. Contrato e evidência em
   [plataforma.md](#transcrição-no-rust-e-envio-encerra-o-ditado).
+- **O limite da gravação muda durante a fala e nunca joga áudio fora.** A escolha (5, 10, 15, 20 ou 30 min, só o que
+  ainda não passou) vale na hora e é salva em `dictation_max_minutes`; recusada pelo servidor, volta ao valor de antes com
+  aviso, salvo se a gravação já o passou. No celular o gravador nativo leva sempre 30 min, porque o sistema suspende os
+  timers do JS, e o limite escolhido é conferido no JS, também ao voltar para a frente. Bater no limite para, transcreve
+  tudo e, na conversa, oferece Continuar. Conversa nova, Assistente e pedido da Bancada param no limite e transcrevem sem esse
+  aviso. Conta como limite o tempo do gravador, que para junto com o microfone, nunca o relógio.
+  [Motivo](#limite-e-áudios-do-ditado-26122026).
+- **Cada ditado guarda o seu trecho do campo, e só sai do texto o que veio da fala.** O que entra por teclado, colar,
+  menção ou comando dentro do trecho é da pessoa e fica. A conta dos trechos mora em `packages/core/src/dictationSegments.ts`
+  e se repete no desktop, presas pelos casos de `dictationSegments.fixtures.json`: mudou uma, mude a outra e os casos.
+  Trecho que não se localiza com certeza (rascunho antigo, texto trocado por fora) só deixa tirar o áudio. Trocar a versão
+  mexe só no trecho daquele ditado e recusa quando ele foi editado.
+  [Motivo](#limite-e-áudios-do-ditado-26122026).
 - **Ditado em pedaços: o áudio inteiro só sobe pela rede depois do texto.** A subida começa quando pedaços e
   organização terminam, ou na hora em que os pedaços falham e o arquivo inteiro assume. A cópia do celular fica
   até a subida acabar. O Enviar não espera a subida: a mensagem não leva a gravação. No desktop, sessão desta
@@ -1778,6 +1791,33 @@ Uma conversa do OpenCode, renomeada pela sugestão de nome 8 s depois de aberta,
 `session_transfer_source_changed`. O `move_spec` achava a chave pela fotografia do restore, que é periódica e ainda não tinha a sessão,
 e o registro ficou com o nome antigo. A troca comparava os dois nomes e recusava. Seis das 25 sessões vivas da máquina
 estavam assim. A renomeação passou a usar a chave da própria sessão, e a troca de agente e a mudança de máquina deixaram de comparar o nome.
+
+## Limite e áudios do ditado (26/12/2026)
+
+Quem falava mais que o limite só descobria no corte, e tirar um áudio deixava no campo o texto que veio dele. O dono aprovou
+o mock das duas telas.
+
+- **Gravador do celular em 30 min.** O `expo-audio` 57.0.4 recebe a duração no `record({ forDuration })` e não a troca com a
+  gravação aberta. Com o limite escolhido ali, aumentar durante a fala não teria efeito. Com 30 min no nativo e o limite no JS, o app
+  suspenso para ao voltar para a frente ou, no pior caso, nos 30 min, e o que foi gravado além do limite é transcrito.
+- **Interrupção não é limite.** Uma ligação pausa o gravador e o relógio de parede segue; pelo relógio, 2 min de fala viravam "Parou
+  nos 10:00". O `durationMillis` do `getStatus()` guarda o tempo gravado enquanto há gravação, e zera no fim. No WAV do iPhone, o
+  tamanho do arquivo corrige a gravação que acabou com o app suspenso.
+- **Limite aceito: o prazo do servidor segue o limite salvo, não a duração do áudio.** O `dictation_limits` dá a cada serviço um
+  terço de `dictation_max_minutes` (100 s com 5 min). Uma gravação que passou dele com o app suspenso, até os 30 min, pode estourar
+  o prazo num serviço lento, e repetir falha igual enquanto o limite salvo for esse. O áudio fica guardado, e aumentar o limite
+  aumenta o prazo.
+- **Posições junto do texto a que se referem.** O rascunho guarda `spans` com o texto do campo. Quem grava só o texto (versão
+  anterior do app, outra tela) não os atualiza, e com o texto diferente o app deixa de localizar os trechos em vez de tirar
+  o pedaço errado.
+- **Edição vista como uma mudança só.** O campo entrega o texto novo, não a tecla. A diferença entre os dois textos vira uma
+  troca única: palavra trocada conta inteira como digitada, e inserção ou remoção que caberia em mais de um lugar vai para a
+  borda do ditado ou, sem borda, para o começo de palavra mais perto dela, sem partir a fala nem a palavra seguinte.
+- **Marca no próprio campo do celular.** O `TextInput` e o `PasteInput` aceitam o texto como filhos no lugar do `value`,
+  então o trecho é realçado sem trocar o componente. No Android os dois juntos são erro.
+
+Conferido lendo o código das bibliotecas e seguindo os casos à mão. Sem medição em aparelho: a vibração do último minuto no
+iPhone (o iOS pode calar a vibração enquanto o microfone grava), a parada com o Android suspenso e o realce durante a digitação.
 
 ## Arquivo sem espera por índice ausente no Windows (25/12/2026)
 

@@ -2461,6 +2461,8 @@ impl Hangar {
         if !self.active_invite() {
             #[cfg(debug_assertions)]
             self.open_settings_from_env(cx);
+            #[cfg(debug_assertions)]
+            self.dictation_from_env(window, cx);
             self.refresh_default_account(cx);
             self.schedule_account_refresh(cx);
             // O rascunho é deste servidor: na troca ele morre, no "Reconectar" ao mesmo ele fica.
@@ -4250,6 +4252,7 @@ impl Hangar {
             }
             Payload::DictationSaved(id, saved) => {
                 self.dictation.saved(id, saved);
+                self.release_audio();
                 self.notify_areas(panes::AreaSet::BOTTOM, cx);
                 return;
             }
@@ -4367,6 +4370,7 @@ impl Hangar {
         if result.is_ok() || confirmed {
             // Entregue: as letras deste texto não voltam mais; as de outro, ainda esperando a vez, ficam.
             if self.sent_picks.get(&key).is_some_and(|(field, _)| *field == draft) { self.sent_picks.remove(&key); }
+            self.dictation.settle_clips(&key, &draft);
             // O que saiu do campo no Enter já não está nele: o que estiver lá agora é texto novo, mesmo que igual.
             self.clear_sent(&key, history, typed.is_none().then_some(&draft), &text, window, cx);
             // Quem esperava este envio sai agora, na ordem em que foi mandado.
@@ -4424,8 +4428,10 @@ impl Hangar {
     /// religada) fica como está, e o de antes não se perde.
     pub(super) fn move_field_state(&mut self, from: &SessionKey, to: &SessionKey) {
         let mut moved_uploads = false;
+        self.dictation.move_sent(from, to);
         if !self.drafts.contains_key(to) {
             if let Some(draft) = self.drafts.remove(from) { self.drafts.insert(to.clone(), draft); }
+            self.dictation.move_clips(from, to);
             self.rekey_context_refs(from, to);
         }
         if !self.attachments.contains_key(to) {
@@ -4515,6 +4521,8 @@ impl Hangar {
         if let Some((on, _)) = self.sidebar.grouping.send_to_group.as_mut().filter(|(on, _)| *on == from) { *on = to.clone(); }
         if let Some(drawer) = self.footer_drawer.remove(&from) { self.footer_drawer.insert(to.clone(), drawer); }
         self.drafts.remove(&from);
+        self.dictation.move_clips(&from, &to);
+        self.dictation.move_sent(&from, &to);
         let draft = self.composer_draft(cx);
         self.drafts.insert(to, draft);
         Some(from)
@@ -5478,6 +5486,7 @@ impl Hangar {
             if self.drafts.get(key).is_some_and(|saved| saved == draft) { self.drafts.remove(key); }
             let current = self.selected_key().as_ref() == Some(key);
             if current && !draft.is_empty() && self.composer.read(cx).value().as_ref() == draft {
+                self.dictation.drop_clips(key);
                 self.composer.update(cx, |input, cx| input.set_value("", window, cx));
             }
         }
@@ -5710,6 +5719,8 @@ impl Hangar {
     fn clear_sent_field(&mut self, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_input_history_nav(&key.server, &key.name);
         self.drafts.remove(key);
+        self.stop_audio("dictation");
+        self.dictation.send_clips(key);
         // A resposta das letras saiu com o texto: o destaque some e o que for digitado depois não é tomado por ela.
         if let Some(picks) = self.lettered_picks.remove(key) {
             let field = self.composer.read(cx).value().to_string();
@@ -5725,6 +5736,7 @@ impl Hangar {
         let rest = if current { self.composer.read(cx).value().to_string() } else { self.drafts.get(key).cloned().unwrap_or_default() };
         if !rest.trim().is_empty() { texts.push(rest); }
         let merged = texts.join("\n");
+        self.dictation.return_clips(key, key, &merged);
         if current { self.composer.update(cx, |input, cx| input.set_value(merged, window, cx)); }
         else { self.drafts.insert(key.clone(), merged); }
         // Sem as letras de volta, o próximo toque poria a resposta de novo na frente da que voltou.
@@ -8583,6 +8595,7 @@ impl Hangar {
             self.composer_placeholder = placeholder.clone();
             self.composer.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
         }
+        self.mark_dictation(cx);
         let editing = readable && self.queue_edit_active();
         let steer_text = readable && has_input && !editing && (provider == "codex" || provider == "antigravity" || headless) && self.chat.state.state == "working"
             && self.selected_key().is_none_or(|key| self.group_targets(&key, "").is_none());
@@ -8612,6 +8625,7 @@ impl Hangar {
                 .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
                     if !preview { return this.escape(window, cx); }
                     this.enter_tab_preview_event(window, cx);
+                    if this.close_clip_ask(cx) { cx.stop_propagation(); return; }
                     // Na prévia o Esc fecha o que é do campo dela (confirmação, menção, sugestões, edição da fila) e, sem
                     // nada disso, a própria prévia: nunca interrompe sessão nem fecha painel da principal.
                     if this.confirm.is_some() || this.mention_is_open(cx) || !this.visible_suggestions(cx).is_empty() || this.queue_edit_active() {
@@ -8928,6 +8942,7 @@ impl Hangar {
         else if self.queue_edit_active() { self.finish_queue_edit(window, cx); }
         else if self.close_popups() {}
         else if self.side_menu_escape(cx) {}
+        else if self.close_clip_ask(cx) {}
         else if self.escape_dictation() {}
         else if self.owner_ask_armed_reply(cx).is_some() { self.owner_ask_armed = None; }
         else if self.can_interrupt() {

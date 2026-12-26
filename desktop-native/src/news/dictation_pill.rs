@@ -81,8 +81,10 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let bars = voice_bars(t);
     // Em 160 px a tecla e a pílula não cabem lado a lado: a tecla acende e dá a vez a ela.
     let (pill_width, pill_height, pill_bars) = if compact { COMPACT_PILL } else { (dictation::PILL_WIDTH, dictation::PILL_HEIGHT, dictation::PILL_BARS) };
+    let clock = (!compact).then(|| dictation::PillClock { elapsed: (t - START).max(0.) as u64, max: 5 * 60 });
+    let limit = clock.map(|clock| dictation::limit_button(clock, cx).tab_stop(false).into_any_element());
     let pill = (phase == Phase::Recording && !(compact && lit)).then(|| div().w(px(pill_width)).h(px(pill_height))
-        .child(dictation::recording_pill(bars.back().copied().unwrap_or(0.), &bars, pill_bars)));
+        .child(dictation::recording_pill(bars.back().copied().unwrap_or(0.), &bars, pill_bars, clock, limit.into_iter().collect())));
     let pill = pill.map(|pill| div().absolute().top(px(if compact { 2. } else { 11. })).left_0().right_0().flex().justify_center().child(pill));
     let key = div().absolute().font_family(theme::MONO).py(px(1.)).border_1().child(tr("dictation_shortcut"))
         .map(|el| if lit { el.border_color(theme::accent()).bg(theme::accent()).text_color(theme::on_accent()) }

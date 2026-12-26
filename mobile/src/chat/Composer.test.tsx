@@ -14,10 +14,11 @@ const h = vi.hoisted(() => ({
   listeners: [] as ((state: string) => void)[],
   server: { id: 'srv', label: 'server', baseUrl: 'https://example.test', token: 'token' } as Server,
   start: vi.fn(),
-  onFinish: null as null | ((file: File, reason: MotivoFim, uri: string, stop?: { stoppedAt: number; fileAt: number },
+  onFinish: null as null | ((file: File, reason: MotivoFim, uri: string, stop?: { stoppedAt: number; fileAt: number; durationMs?: number },
     pieces?: { result: Promise<unknown>; abort: () => void } | null) => Promise<void>),
   transcribe: vi.fn(),
   diskUpload: vi.fn(),
+  marks: null as null | { text: string; style?: { textDecorationLine?: string } }[],
   fieldHandlers: null as null | { onChangeText: (text: string) => void; onFocus: () => void; onBlur: () => void },
   navigation: { addListener: () => () => {}, isFocused: () => true },
 }));
@@ -64,10 +65,11 @@ vi.mock('./draftAttachments', () => ({ retainDraftAttachment: async (attachment:
 vi.mock('./ComposerField', () => ({
   ComposerBox: ({ children, field, below, footer }: { children: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode }) =>
     createElement('div', null, children, field, below, footer),
-  ComposerInput: ({ value, onChangeText, onFocus, onBlur, onCancelRecording }: {
-    value: string; onChangeText: (text: string) => void; onFocus: () => void; onBlur: () => void; onCancelRecording?: () => void;
+  ComposerInput: ({ value, marks, onChangeText, onFocus, onBlur, onCancelRecording }: {
+    value: string; marks?: typeof h.marks; onChangeText: (text: string) => void; onFocus: () => void; onBlur: () => void; onCancelRecording?: () => void;
   }) => {
     h.fieldHandlers = { onChangeText, onFocus, onBlur };
+    h.marks = marks ?? null;
     return createElement('div', null,
       createElement('textarea', { value, readOnly: true }),
       onCancelRecording ? createElement('button', { 'aria-label': 'cancel-recording', onClick: onCancelRecording }) : null);
@@ -78,7 +80,9 @@ vi.mock('./ComposerField', () => ({
       afterSettings,
       createElement('button', { 'aria-label': 'send-fixture', disabled: send.disabled, onClick: send.onPress })),
 }));
-vi.mock('./AudioChip', () => ({ AudioChip: ({ name, onRemove }: { name: string; onRemove?: () => void }) =>
+vi.mock('expo-audio', async () => (await import('../tests/nativeFakes')).audioModule);
+vi.mock('@react-native-menu/menu', async () => (await import('../tests/nativeFakes')).menuModule);
+vi.mock('./AudioChip', async (original) => ({ ...await original<typeof import('./AudioChip')>(), AudioChip: ({ name, onRemove }: { name: string; onRemove?: () => void }) =>
   createElement('div', { 'data-audio': name }, name, onRemove ? createElement('button', { 'aria-label': `remove-${name}`, onClick: onRemove }) : null) }));
 vi.mock('./CommandSheet', () => ({ CommandSheet: () => null, useSessionCommands: () => ({ commands: [], error: '', retry: vi.fn() }) }));
 vi.mock('./SessionSettings', () => ({ SessionSettingsButton: () => null }));
@@ -94,7 +98,8 @@ vi.mock('./CiteReplyModal', () => ({ CiteReplyModal: () => null }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 
 import { AppState, Keyboard } from 'react-native';
-import { finishDictation, readDictation, readDraft, writeDictation, writeDraft } from '../stores/drafts';
+import { finishDictation, readDictation, readDraft, segmentsOf, writeDictation, writeDraft } from '../stores/drafts';
+import { submitConversationDraft } from '../stores/chat';
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Composer } from './Composer';
@@ -119,6 +124,12 @@ const record = async (container: HTMLElement, name = 'voice.m4a') => {
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="record"]')!.click());
   await act(async () => h.onFinish!(new File(['audio'], name, { type: 'audio/m4a' }), 'botao', `file:///${name}`));
 };
+
+const button = (container: HTMLElement, label: string) => [...container.querySelectorAll('button')]
+  .find((node) => node.getAttribute('aria-label') === label);
+const click = (container: HTMLElement, label: string) => act(async () => button(container, label)!.click());
+// Os números dos ditados que estão na linha de áudios.
+const audiosIn = (container: HTMLElement) => [1, 2, 3].filter((n) => button(container, m.dictation_remove_audio_n({ n })));
 
 beforeEach(() => {
   overwriteGetLocale(() => 'pt');
@@ -363,7 +374,7 @@ describe('Composer — ditado', () => {
     act(() => { changeState('background'); changeState('active'); });
     await act(async () => h.onFinish!(new File(['audio'], 'voice.m4a', { type: 'audio/m4a' }), 'silencio', 'file:///voice.m4a'));
     expect(readDraft('srv', 'sess')?.text).toBe('Texto ditado');
-    expect(container.querySelectorAll('[data-audio]')).toHaveLength(1);
+    expect(audiosIn(container)).toEqual([1]);
     expect(container.textContent).not.toContain('interrompida');
     expect(container.textContent).not.toContain('Enviando em');
   });
@@ -437,18 +448,99 @@ describe('Composer — ditado', () => {
     expect(toast.erro).toHaveBeenCalledWith('413: grande demais');
   });
 
-  it('mantém vários chips ao gravar novamente e remover preserva o texto, inclusive após remontar', async () => {
+  it('mantém os áudios ao gravar novamente, e tirar só o áudio preserva o texto, inclusive após remontar', async () => {
     const { container, root } = await mount();
     await record(container, 'first.m4a');
     await record(container, 'second.m4a');
-    expect(container.querySelectorAll('[data-audio]')).toHaveLength(2);
+    expect(audiosIn(container)).toEqual([1, 2]);
+    expect(container.textContent).not.toContain('first.m4a');
     const text = readDraft('srv', 'sess')?.text;
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="remove-first.m4a"]')!.click());
+    await click(container, m.dictation_remove_audio_n({ n: 1 }));
+    await click(container, m.dictation_remove_audio_only());
     expect(readDraft('srv', 'sess')?.text).toBe(text);
+    expect(readDraft('srv', 'sess')?.recordings).toEqual([expect.objectContaining({ serverPath: '/uploads/second.m4a' })]);
     await act(async () => root.render(null));
     await act(async () => root.render(createElement(Composer, props)));
-    expect(container.querySelectorAll('[data-audio]')).toHaveLength(1);
-    expect(container.textContent).toContain('second.m4a');
+    expect(audiosIn(container)).toEqual([2]);
+  });
+
+  it('tirar mostra riscado o que sai e o digitado que fica; Desfazer vale até o texto mudar', async () => {
+    const { container } = await mount();
+    const field = container.querySelector('textarea')!;
+    await record(container);
+    await act(async () => h.fieldHandlers!.onChangeText('Texto bem ditado'));
+    await click(container, m.dictation_remove_audio_n({ n: 1 }));
+    expect(container.textContent).toContain(m.dictation_remove_typed());
+    expect(h.marks!.map((mark) => [mark.text, mark.style?.textDecorationLine])).toEqual([
+      ['Texto ', 'line-through'], ['bem ', undefined], ['ditado', 'line-through'],
+    ]);
+    await click(container, m.comum_cancelar());
+    expect(h.marks).toBeNull();
+    expect(field.value).toBe('Texto bem ditado');
+
+    await click(container, m.dictation_remove_audio_n({ n: 1 }));
+    await click(container, m.dictation_remove_both());
+    expect(field.value.trim()).toBe('bem');
+    expect(audiosIn(container)).toEqual([]);
+    await click(container, m.comum_desfazer());
+    expect(field.value).toBe('Texto bem ditado');
+    expect(audiosIn(container)).toEqual([1]);
+
+    await click(container, m.dictation_remove_audio_n({ n: 1 }));
+    await click(container, m.dictation_remove_both());
+    await act(async () => h.fieldHandlers!.onChangeText('outra coisa'));
+    expect(button(container, m.comum_desfazer())).toBeUndefined();
+  });
+
+  it('Desfazer sai quando o texto muda por outro caminho, para não apagar o que entrou', async () => {
+    const { container } = await mount();
+    await record(container);
+    await click(container, m.dictation_remove_audio_n({ n: 1 }));
+    await click(container, m.dictation_remove_audio_only());
+    expect(button(container, m.comum_desfazer())).toBeDefined();
+    const kept = readDraft('srv', 'sess')!;
+    writeDraft('srv', 'sess', { ...kept, text: '1A Texto ditado', revision: kept.revision + 1 });
+    await act(async () => h.chat.use.setState((s: { draftUpdate: number }) => ({ draftUpdate: s.draftUpdate + 1 })));
+    expect(container.querySelector('textarea')!.value).toBe('1A Texto ditado');
+    expect(button(container, m.comum_desfazer())).toBeUndefined();
+  });
+
+  it('tocando, o trecho do áudio fica marcado no campo', async () => {
+    const { container } = await mount();
+    await record(container);
+    await record(container);
+    const second = m.native_media_section_audio({ n: 2 });
+    await click(container, m.anexos_tocar({ nome: second }));
+    expect(h.marks!.filter((mark) => mark.style).map((mark) => mark.text)).toEqual(['Texto ditado']);
+    expect(h.marks!.map((mark) => mark.text).join('')).toBe('Texto ditado Texto ditado');
+    await click(container, m.anexos_pausar({ nome: second }));
+    expect(h.marks).toBeNull();
+  });
+
+  it('parou no limite: avisa que está tudo ali, e Continuar grava de novo no mesmo campo', async () => {
+    const { container } = await mount();
+    const finish = (reason: MotivoFim) => act(async () => h.onFinish!(new File(['audio'], 'voice.m4a', { type: 'audio/m4a' }), reason,
+      'file:///voice.m4a', { stoppedAt: 0, fileAt: 0, durationMs: 600_000 }));
+    await click(container, 'record');
+    await finish('teto');
+    expect(container.textContent).toContain(m.dictation_limit_stopped({ time: '10:00' }));
+    await click(container, m.dictation_continue());
+    expect(h.start).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain(m.dictation_limit_stopped({ time: '10:00' }));
+    await finish('botao');
+    expect(container.querySelector('textarea')!.value).toBe('Texto ditado Texto ditado');
+    expect(audiosIn(container)).toEqual([1, 2]);
+    expect(button(container, m.dictation_continue())).toBeUndefined();
+  });
+
+  it('rascunho de antes dos trechos só oferece tirar o áudio', async () => {
+    writeDraft('srv', 'sess', { version: 1, text: 'fala antiga', revision: 2, transcript: '/sessions/current',
+      recordings: [{ id: 'old', serverPath: '/uploads/old.m4a' }], attachments: [], submission: null });
+    const { container } = await mount();
+    await click(container, m.dictation_remove_audio_n({ n: 1 }));
+    expect(button(container, m.dictation_remove_both())).toBeUndefined();
+    await click(container, m.dictation_remove_audio_only());
+    expect(readDraft('srv', 'sess')).toMatchObject({ text: 'fala antiga', recordings: [] });
   });
 
   it('exibe a interrupção uma vez, acima da linha de áudio e ações', async () => {
@@ -471,6 +563,25 @@ describe('Composer — ditado', () => {
     expect(card.children[1].textContent).toContain('Transcrever de novo');
   });
 
+  it('recuperar um envio que falhou com o campo já mexido devolve também o trecho do ditado', async () => {
+    writeDraft('srv', 'sess', { version: 1, text: 'Texto ditado ', revision: 2, transcript: '/sessions/current',
+      spans: { text: 'Texto ditado ', list: [{ id: 'd1', start: 0, end: 12, typed: [], joined: false }] },
+      dictations: [{ id: 'd1', number: 1, raw: 'cru', applied: 'cru', versions: { cru: 'Texto ditado' } }],
+      recordings: [{ id: 'd1', serverPath: '/uploads/d1.m4a' }], attachments: [], submission: null });
+    await expect(submitConversationDraft('srv', 'sess', 'Texto ditado', async () => {
+      const typing = readDraft('srv', 'sess')!;
+      writeDraft('srv', 'sess', { ...typing, text: 'outro', revision: typing.revision + 1 });
+      throw new Error('caiu');
+    })).rejects.toThrow('caiu');
+    const { container } = await mount();
+    await act(async () => [...container.querySelectorAll('button')].find((node) => node.textContent === 'Recuperar')!.click());
+    const recovered = readDraft('srv', 'sess')!;
+    expect(recovered.text).toBe('outro\nTexto ditado ');
+    expect(segmentsOf(recovered).map((s) => [s.id, recovered.text.slice(s.start, s.end)])).toEqual([['d1', 'Texto ditado']]);
+    await click(container, m.dictation_remove_audio_n({ n: 1 }));
+    expect(button(container, m.dictation_remove_both())).toBeDefined();
+  });
+
   it('recuperar o rascunho de outra conversa conserva também seus chips', async () => {
     writeDraft('srv', 'sess', { version: 1, text: 'Texto anterior', revision: 2, transcript: '/sessions/old',
       recordings: [{ id: 'old', serverPath: '/uploads/old.m4a' }], attachments: [], submission: null });
@@ -479,7 +590,7 @@ describe('Composer — ditado', () => {
     await act(async () => recover.click());
     expect(readDraft('srv', 'sess')).toMatchObject({ text: 'Texto anterior',
       recordings: [{ id: 'old', serverPath: '/uploads/old.m4a' }] });
-    expect(container.querySelectorAll('[data-audio]')).toHaveLength(1);
+    expect(audiosIn(container)).toEqual([1]);
   });
 
   it('sessão de outro agente com o mesmo nome e sem transcript não traz o rascunho do Claude anterior', async () => {
@@ -509,6 +620,7 @@ describe('Composer — ditado', () => {
     await act(async () => root.render(null));
     await act(async () => root.render(createElement(Composer, props)));
     expect(container.querySelectorAll('[data-audio]')).toHaveLength(0);
+    expect(audiosIn(container)).toEqual([]);
     expect(container.querySelector('textarea')?.value).toBe('Texto já transcrito');
   });
 });
