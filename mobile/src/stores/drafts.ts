@@ -523,7 +523,7 @@ export function finishDictation(serverId: string, name: string, id: string,
   const voice = readDictation(serverId, name);
   if (!voice || voice.id !== id) return { draft: null, dictation: voice };
   if (voice.status === 'applied') return { draft: null, dictation: voice };
-  const completed: DictationDraft = { ...voice, ...result, status: 'ready' };
+  const completed: DictationDraft = { ...voice, ...result, status: 'ready', silent: undefined };
   writeDictation(serverId, name, completed);
   const latest = readDraft(serverId, name);
   if (!active || !latest || latest.revision !== voice.draftRevision

@@ -707,11 +707,22 @@ describe('Composer — ditado', () => {
 
     it('áudio à espera de outra sessão que teve este nome fica no rascunho anterior; o desta entra na mensagem', async () => {
       const waiting = (id: string, transcript: string) => ({ id, screen: chatScreen('srv', 'sess'), serverId: 'srv', uri: `file:///${id}.wav`, name: 'v.wav', mime: 'audio/wav', transcript });
-      savePending([waiting('1-a', '/sessions/old'), waiting('2-b', '/sessions/current')]);
+      savePending([waiting('1-a', '/sessions/old'), waiting('2-b', '/sessions/current'), { ...waiting('3-c', '/sessions/old'), silent: true }]);
       await mount();
       expect(readDraft('srv', 'sess')?.attachments).toMatchObject([{ voiceId: '2-b' }]);
+      expect(readRecoverableDraft('srv', 'sess')?.attachments).toMatchObject([{ voiceId: '1-a' }, { voiceId: '3-c' }]);
+      expect(usePendingDictations.getState().items).toEqual([]);
+    });
+
+    it('falhando a limpeza no meio do descarte, o áudio continua no rascunho anterior', async () => {
+      store([spoken('file:///old.m4a')], { transcript: '/sessions/old' });
+      const { container } = await mount();
+      const remove = vi.spyOn(prefs, 'remove').mockImplementationOnce(() => { throw new Error('disco cheio'); });
+      await click(container, m.composer_draft_discard());
+      remove.mockRestore();
       expect(readRecoverableDraft('srv', 'sess')?.attachments).toMatchObject([{ voiceId: '1-a' }]);
       expect(usePendingDictations.getState().items).toEqual([]);
+      expect(removeDraftAttachment).not.toHaveBeenCalled();
     });
 
     it('o áudio à parte não dobra o texto do rascunho anterior ao reabrir a conversa', async () => {

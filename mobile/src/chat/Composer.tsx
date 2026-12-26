@@ -637,9 +637,10 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       return;
     }
     try {
-      clearRecoverableDraft(origin.serverId, origin.name);
-      // Nada gravado desde a recriação: a chave principal ainda é o antigo e o reofereceria.
+      // Nada gravado desde a recriação: a chave principal ainda é o antigo e o reofereceria. Sai primeiro: falhando qualquer uma, o
+      // recuperável continua com o áudio.
       if (!draftRef.current) clearDraft(origin.serverId, origin.name);
+      clearRecoverableDraft(origin.serverId, origin.name);
     } catch (e) {
       forgetDictations(ids);
       setDraftIssue(e instanceof Error ? e.message : m.draft_clear_error());
@@ -1196,14 +1197,17 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     }
   }, [origin, attachVoice, voiceOwner]);
   useEffect(() => {
-    if (dictation?.status === 'failed' && !transcribing) attachFailedDictation();
-  }, [dictation, transcribing, transcript, attachFailedDictation]);
+    if (dictation?.status !== 'failed' || transcribing) return;
+    // Sem saber ainda quem é esta conversa, a fala identificada espera: ela pode ser de outra sessão.
+    if ((dictation.transcript || dictation.life) && transcript === null && life === null) return;
+    attachFailedDictation();
+  }, [dictation, transcribing, transcript, life, attachFailedDictation]);
   // O que voltou pelo Desfazer, ou que a gravação interrompida deixou, entra na mensagem.
   useEffect(() => {
     if (readBlocked) return;
     for (const item of waiting) {
       // Outra tela desta conversa pode tê-lo levado neste mesmo aviso.
-      if (item.silent || !usePendingDictations.getState().items.includes(item)) continue;
+      if (!usePendingDictations.getState().items.includes(item)) continue;
       const owner = { transcript: item.transcript ?? null, life: item.life };
       // Sem saber ainda quem é esta conversa, o áudio identificado espera na linha.
       if ((owner.transcript || owner.life) && transcript === null && life === null) continue;
@@ -1215,7 +1219,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         } catch (e) { setDraftIssue(e instanceof Error ? e.message : m.draft_write_error()); }
         continue;
       }
-      if (attachVoice(dictationAttachment(item))) forgetDictations([item.id]);
+      if (!item.silent && attachVoice(dictationAttachment(item))) forgetDictations([item.id]);
     }
   }, [waiting, readBlocked, attachVoice, transcript, life, origin]);
 
@@ -1566,7 +1570,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         const style = dictationStyleStore(server).getState();
         const voice: DictationDraft = { version: 1, id: newDictationId(id), audio: withoutUpload(item),
           ...('arquivo' in source ? { serverPath: item.uploadedPath } : {}), ...(parkedItem?.silent ? { silent: true } : {}),
-          ...voiceOwner(), draftRevision: draftRef.current?.revision ?? 0, before: textRef.current.trim(), motivo: 'botao',
+          ...(parkedItem && !transcriptRef.current && !lifeRef.current ? { transcript: parkedItem.transcript ?? null, life: parkedItem.life } : voiceOwner()), draftRevision: draftRef.current?.revision ?? 0, before: textRef.current.trim(), motivo: 'botao',
           estilo: style.pronto ? style.valor : undefined, durationMs: item.durationMs, status: 'pending', text: '', raw: '', issue: '' };
         // O ditado é gravado antes de o áudio sair de onde estava: fechado no meio, o app volta com ele.
         writeDictation(origin.serverId, origin.name, voice);

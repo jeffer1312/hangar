@@ -416,7 +416,7 @@ import { chatStore, _resetChatsForTests } from '../stores/chat';
 import { useServers } from '../stores/servers';
 import { useMods } from '../stores/mods';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
-import { readDictation, readDraft, setDictationInFlight, writeDictation, writeDraft } from '../stores/drafts';
+import { readDictation, readDraft, readRecoverableDraft, setDictationInFlight, writeDictation, writeDraft } from '../stores/drafts';
 import { setFieldValue } from '../tests/dom';
 import { menuIn } from '../tests/nativeFakes';
 
@@ -2945,6 +2945,19 @@ describe('ditado entregue à conversa de origem', () => {
     expect(container.querySelector('textarea')!.value).toBe('antes');
     expect(readDraft('s1', 'sess')?.text).toBe('antes');
     expect(storage.memory.has('draft.v1:s1::antiga')).toBe(false);
+    act(() => root.unmount());
+  });
+
+  it('ditado interrompido espera a lista dizer de quem é a conversa: o de outra sessão vai ao rascunho anterior', async () => {
+    sessionsState.rows = [];
+    storage.memory.set('draft.v1.dictation:s1::sess', JSON.stringify(voiceRecord({ status: 'failed', text: '', raw: '', transcript: '/t/old.jsonl', life: 'k:velha' })));
+    const { container, root } = await render(createElement(Composer, props));
+    expect(readDraft('s1', 'sess')).toBeNull();
+    sessionsState.rows = [{ serverId: 's1', name: 'sess', jsonl: '/t/new.jsonl', lifecycle_id: 'k:nova' }];
+    await act(async () => root.render(createElement(Composer, props)));
+    expect(readDraft('s1', 'sess')?.attachments ?? []).toEqual([]);
+    expect(readRecoverableDraft('s1', 'sess')?.attachments).toMatchObject([{ uri: audio.uri, voiceId: 'v1' }]);
+    expect(container.textContent).not.toContain(m.dictation_goes_as_audio());
     act(() => root.unmount());
   });
 
