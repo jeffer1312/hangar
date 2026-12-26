@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) const OPENAI_BASE: &str = "https://api.groq.com/openai/v1";
 pub(crate) const OPENAI_MODEL: &str = "whisper-large-v3";
+const ELEVENLABS_MODEL: &str = "scribe_v2";
 const ELEVENLABS_URL: &str = "https://api.elevenlabs.io/v1/speech-to-text";
 const RESPONSE_LIMIT: usize = 1024 * 1024;
 
@@ -31,6 +32,19 @@ pub(crate) fn filename(name: Option<&str>) -> String {
     format!("audio.{extension}")
 }
 
+pub(super) fn is_openrouter(url: &str) -> bool {
+    reqwest::Url::parse(url.trim()).ok().is_some_and(|u| u.host_str() == Some("openrouter.ai"))
+}
+
+/// O modelo que vai no pedido, inclusive o padrão de cada serviço quando o campo está vazio.
+pub(super) fn effective_model(provider: &ProviderConfig) -> &str {
+    let model = provider.model.trim();
+    if !model.is_empty() { model }
+    else if provider.kind == "elevenlabs" { ELEVENLABS_MODEL }
+    else if is_openrouter(&provider.base_url) { crate::api_keys::OPENROUTER_STT_MODEL }
+    else { OPENAI_MODEL }
+}
+
 pub(crate) fn display_name(provider: &ProviderConfig) -> String {
     if !provider.name.trim().is_empty() { return provider.name.trim().into(); }
     if provider.kind == "elevenlabs" { return "ElevenLabs".into(); }
@@ -38,8 +52,7 @@ pub(crate) fn display_name(provider: &ProviderConfig) -> String {
     let base = if provider.base_url.trim().is_empty() { OPENAI_BASE } else { provider.base_url.trim() };
     let host = reqwest::Url::parse(base).ok().and_then(|u| u.host_str().map(str::to_owned))
         .unwrap_or_else(|| base.into());
-    let model = if provider.model.trim().is_empty() { OPENAI_MODEL } else { provider.model.trim() };
-    format!("{host} · {model}")
+    format!("{host} · {}", effective_model(provider))
 }
 
 fn keyterms(vocabulary: &str) -> Vec<String> {
@@ -82,13 +95,14 @@ fn retry_after(value: Option<&str>) -> Option<f64> {
     chrono::DateTime::parse_from_rfc2822(value).ok().map(|d| d.timestamp() as f64)
 }
 
-async fn response_bytes(response: reqwest::Response) -> Result<Vec<u8>, ()> {
-    if response.content_length().is_some_and(|n| n > RESPONSE_LIMIT as u64) { return Err(()); }
+/// O erro sem causa é a resposta grande demais.
+pub(super) async fn response_bytes(response: reqwest::Response) -> Result<Vec<u8>, Option<reqwest::Error>> {
+    if response.content_length().is_some_and(|n| n > RESPONSE_LIMIT as u64) { return Err(None); }
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| ())?;
-        if bytes.len().saturating_add(chunk.len()) > RESPONSE_LIMIT { return Err(()); }
+        let chunk = chunk.map_err(Some)?;
+        if bytes.len().saturating_add(chunk.len()) > RESPONSE_LIMIT { return Err(None); }
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
@@ -105,17 +119,16 @@ pub(crate) async fn transcribe_to(
 ) -> Result<String, AttemptFailure> {
     let mut form = Form::new();
     let language = if provider.language.trim().is_empty() { "pt" } else { provider.language.trim() };
-    let model = provider.model.trim();
+    let model = effective_model(provider).to_owned();
     if provider.kind == "elevenlabs" {
-        form = form.text("model_id", if model.is_empty() { "scribe_v2" } else { model }.to_owned())
+        form = form.text("model_id", model)
             .text("language_code", language.to_owned()).text("tag_audio_events", "false");
         for term in keyterms(vocabulary) { form = form.text("keyterms", term); }
     } else {
-        form = form.text("model", if model.is_empty() { OPENAI_MODEL } else { model }.to_owned())
+        form = form.text("model", model)
             .text("response_format", "json").text("language", language.to_owned());
         // O endpoint roteado ignora esse campo; não fingir suporte ao vocabulário.
-        let openrouter = reqwest::Url::parse(url).ok().is_some_and(|u| u.host_str() == Some("openrouter.ai"));
-        if !vocabulary.is_empty() && !openrouter { form = form.text("prompt", vocabulary.to_owned()); }
+        if !vocabulary.is_empty() && !is_openrouter(url) { form = form.text("prompt", vocabulary.to_owned()); }
     }
     let length = content.len() as u64;
     form = form.part("file", Part::stream_with_length(reqwest::Body::from(content), length).file_name(filename(name)));

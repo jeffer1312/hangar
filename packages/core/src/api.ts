@@ -189,7 +189,8 @@ async function lerErro(res: Response): Promise<{ msg: string; code?: string; env
   const text = await res.text().catch(() => '');
   try {
     const j = JSON.parse(text);
-    if (j && typeof j.detail === 'string') return { msg: j.detail, detail: j.detail };
+    // As rotas de chaves de API mandam o código ao lado do `detail` em texto.
+    if (j && typeof j.detail === 'string') return { msg: j.detail, detail: j.detail, ...(typeof j.code === 'string' ? { code: j.code } : {}) };
     const envelope = j?.detail ?? j;
     if (envelope && typeof envelope.code === 'string') {
       return { msg: formataErro(envelope)!, code: envelope.code, envelope };

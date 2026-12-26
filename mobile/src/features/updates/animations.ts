@@ -102,6 +102,7 @@ import { BenchDuelAnimation } from './BenchDuelAnimation';
 import { BenchRequestAnimation } from './BenchRequestAnimation';
 import { ModelMentionAnimation } from './ModelMentionAnimation';
 import { ActivityScreenAnimation } from './ActivityScreenAnimation';
+import { TranscriptionModelsAnimation } from './TranscriptionModelsAnimation';
 import { ShareIntoAnimation } from './ShareIntoAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
@@ -216,6 +217,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'modo-noite': NightModeAnimation,
   'modelo-com-arroba': ModelMentionAnimation,
   'atividade-do-celular': ActivityScreenAnimation,
+  'modelos-transcricao': TranscriptionModelsAnimation,
   'compartilhar-para-o-hangar': ShareIntoAnimation,
 };
 

@@ -17,15 +17,18 @@ const AUDIO_LIMIT: usize = 100 * 1024 * 1024;
 // Um caminho só para a escolha da rota e para o nome dela no `dictation.timing`.
 const TRANSCRIBE: &str = "/api/dictation/transcribe";
 const REORGANIZE: &str = "/api/ditado/relimpar";
+const MODELS: &str = "/api/transcription/models";
+const SELECT_MODEL: &str = "/api/transcription/models/select";
+const MEASURE_MODEL: &str = "/api/transcription/models/measure";
 
 pub fn matches(method: &Method, path: &str) -> bool {
     match method.as_str() {
         "GET" => matches!(
             path,
-            "/api/dictation/models" | "/api/transcription/providers/status"
+            "/api/dictation/models" | "/api/transcription/providers/status" | MODELS
         ),
         "POST" => {
-            matches!(path, TRANSCRIBE | REORGANIZE)
+            matches!(path, TRANSCRIBE | REORGANIZE | SELECT_MODEL | MEASURE_MODEL)
                 || provider_id(path).is_some()
         }
         _ => false,
@@ -182,6 +185,12 @@ async fn answer(
             Err(e) => failure(e),
         };
     }
+    if matches!(path.as_str(), MODELS | SELECT_MODEL | MEASURE_MODEL) {
+        if guest {
+            return forbidden("A configuração de transcrição é exclusiva do dono.");
+        }
+        return transcription_models(st, &path, &query, req).await;
+    }
     if let Some(provider) = provider_id(&path) {
         if guest {
             return forbidden("O teste de transcrição é exclusivo do dono.");
@@ -266,6 +275,49 @@ async fn answer(
         ),
     )
 }
+async fn transcription_models(
+    st: &AppState,
+    path: &str,
+    query: &HashMap<String, String>,
+    req: Request,
+) -> Response {
+    use crate::transcription::models;
+    let result = if path == MODELS {
+        let mut errors = Vec::new();
+        let refresh = boolean(query, "refresh", false, &mut errors);
+        if !errors.is_empty() {
+            return reply(422, json!({"detail":errors}));
+        }
+        within_public_deadline(15, models::list(st, refresh)).await
+    } else {
+        #[derive(serde::Deserialize)]
+        struct Choice {
+            model: String,
+            provider: Option<String>,
+        }
+        let choice = axum::body::to_bytes(req.into_body(), 16 * 1024)
+            .await
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Choice>(&raw).ok())
+            .map(|choice| (choice.model.trim().to_owned(), choice.provider))
+            .filter(|(model, _)| {
+                (1..=200).contains(&model.chars().count()) && !model.chars().any(char::is_control)
+            });
+        let Some((model, provider)) = choice else {
+            return reply(400, detail_body("erro_corpo_invalido", "informe o modelo", json!({})));
+        };
+        if path == SELECT_MODEL {
+            within_public_deadline(15, models::select(st, provider, model)).await
+        } else {
+            within_public_deadline(30, models::measure(st, model)).await
+        }
+    };
+    match result {
+        Ok(body) => reply(200, body),
+        Err(error) => failure(error),
+    }
+}
+
 fn busy() -> Response {
     failure(TranscriptionError {
         status: 503,

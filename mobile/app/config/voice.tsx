@@ -9,6 +9,7 @@ import { Pill } from '../../src/features/config/PageHeader';
 import { Segmented } from '../../src/features/config/Segmented';
 import { Slider } from '../../src/features/config/Slider';
 import { PROVIDERS, textOf, useServerConfig, type ServerConfig } from '../../src/features/config/serverConfig';
+import { TranscriptionModels, type ModelsAnswer } from '../../src/features/config/TranscriptionModels';
 import { TranscriptionProviders } from '../../src/features/config/TranscriptionProviders';
 import { useSettingsColors } from '../../src/features/config/colors';
 import { Icon } from '../../src/ui/Icon';
@@ -53,6 +54,8 @@ export default function Voice() {
   const cfg = useServerConfig();
   const [open, setOpen] = useState({ transcription: false, briefing: false, eleven: false, tune: false, local: false });
   const [bound, setBound] = useState({ transcription: false, org: false, briefing: false, tts: false });
+  // O campo de texto do modelo só aparece quando a lista não serve: servidor antigo, nenhum serviço ou lista que não carregou.
+  const [{ hasRoute, legacyModel }, setModels] = useState<ModelsAnswer>({ hasRoute: false, legacyModel: false });
   const setBoundTranscription = useCallback((v: boolean) => setBound((cur) => (cur.transcription === v ? cur : { ...cur, transcription: v })), []);
   const setBoundOrg = useCallback((v: boolean) => setBound((cur) => (cur.org === v ? cur : { ...cur, org: v })), []);
   const setBoundBriefing = useCallback((v: boolean) => setBound((cur) => (cur.briefing === v ? cur : { ...cur, briefing: v })), []);
@@ -68,8 +71,10 @@ export default function Voice() {
   useEffect(() => {
     if (!ready || openedByRead.current) return;
     openedByRead.current = true;
-    setOpen((o) => ({ ...o, transcription: o.transcription || SECTIONS[0].some(cfg.filled), briefing: o.briefing || SECTIONS[2].some(cfg.filled) }));
+    setOpen((o) => ({ ...o, transcription: o.transcription || cfg.filled('transcription_base_url'), briefing: o.briefing || SECTIONS[2].some(cfg.filled) }));
   }, [ready]);
+
+  useEffect(() => { if (legacyModel && cfg.filled('transcription_model')) toggle('transcription')(true); }, [legacyModel]);
 
   // Seção da ElevenLabs abre quando passa a haver chave; a do leitor, quando o comando passa a ter valor.
   const elevenKey = cfg.keySet('elevenlabs_api_key');
@@ -99,6 +104,8 @@ export default function Voice() {
         <ApiKeyPickerRow
           server={cfg.server}
           feature="voice_transcription"
+          title={hasRoute ? m.transcription_models_service() : undefined}
+          description={hasRoute ? '' : undefined}
           disabled={cfg.saving}
           onBoundChange={setBoundTranscription}
           onBusyChange={cfg.setExternalBusy}
@@ -110,11 +117,12 @@ export default function Voice() {
         />
       </Box>
       {!bound.transcription ? rows(['groq_api_key']) : null}
+      <TranscriptionModels cfg={cfg} onAnswer={(answer) => setModels((cur) => ({ ...cur, ...answer }))} />
       <View style={styles.links}>
         <Pill icon="ExternalLink" label={m.native_voice_create_key()} onPress={() => { void Linking.openURL('https://console.groq.com/keys'); }} />
         <Disclosure open={open.transcription} label={m.native_voice_transcribe_other()} onChange={toggle('transcription')} />
       </View>
-      {open.transcription ? rows(SECTIONS[0]) : null}
+      {open.transcription ? rows(legacyModel ? SECTIONS[0] : ['transcription_base_url']) : null}
       <TranscriptionProviders cfg={cfg} />
 
       <BlockHead title={m.native_voice_after()} />

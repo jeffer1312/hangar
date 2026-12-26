@@ -35,6 +35,6 @@ describe('compatibleApiKeys', () => {
     expect(compatibleApiKeys(SNAPSHOT, 'jev_main').map((k) => k.id)).toEqual(['k1', 'k2']);
     expect(compatibleApiKeys(SNAPSHOT, 'jev_aux').map((k) => k.id)).toEqual(['k1', 'k3', 'k6']);
     expect(compatibleApiKeys(SNAPSHOT, 'voice_tts').map((k) => k.id)).toEqual(['k4']);
-    expect(compatibleApiKeys(SNAPSHOT, 'voice_transcription').map((k) => k.id)).toEqual(['k3', 'k4', 'k6']);
+    expect(compatibleApiKeys(SNAPSHOT, 'voice_transcription').map((k) => k.id)).toEqual(['k1', 'k3', 'k4', 'k6']);
   });
 });
