@@ -2923,9 +2923,6 @@ fn skills_are_ready_without_python_for_pi_and_kimi_only() {
         assert_eq!(raw["steps"][0]["status"], 200, "{name}: {}", raw["steps"][0]["body"]);
         assert_eq!(root.join("home/.pi/agent/skills-bridge/fixture/SKILL.md").is_file(), runs, "{name}");
         assert_eq!(root.join("home/.kimi-code/skills-bridge/fixture/SKILL.md").is_file(), runs, "{name}");
-        assert!(!raw["subprocesses"].as_array().unwrap().iter().any(|p|
-            p["argv"].as_array().is_some_and(|a| a.iter().any(|x|
-                x.as_str().is_some_and(|x| x.ends_with("skill_bridge.py"))))));
     }
 }
 

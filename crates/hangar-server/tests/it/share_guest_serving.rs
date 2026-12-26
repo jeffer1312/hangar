@@ -627,8 +627,6 @@ async fn r4_19_share_guest_changes_mode_and_model_through_the_owner_route() {
         assert_eq!((status, refused["detail"]["code"].clone()), (403, json!("erro_fora_do_convite")), "{route}");
     }
     assert_eq!(get_json(url("s/pair/contract"), &t).await.0, 403);
-    for route in ["permission-modes", "permission-mode", "model-effort", "pair", "group-message", "pair/contract"] {
-    }
 }
 
 /// R4-11 (`_invalidate_lists` depois da troca): a linha da lista do Rust não leva o modo de permissão; quem o
@@ -713,8 +711,6 @@ async fn guest_mod_on_a_session_outside_the_rust_gets_the_fixed_answer() {
     assert_eq!(post_json(url("close"), &t, json!({"site": "x"})).await.1["detail"]["code"], "mods_need_rust_server");
     assert_eq!(post_json(url("show"), &t, json!({"site": "x"})).await.0, 404);
     assert_eq!(post_json(url("input"), &t, json!({"site": "x", "plugin": "p", "key": "k", "kind": "change", "value": "o"})).await.0, 409);
-    for op in ["press", "close", "show", "input"] {
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -957,8 +953,6 @@ async fn guest_port_refuses_unserved_methods_and_owner_only_relaunches_in_rust()
     for (method, route, body) in [(reqwest::Method::POST, "modo-execucao", json!({"terminal": true})), (reqwest::Method::POST, "resume", json!({})),
         (reqwest::Method::GET, "conta", json!({})), (reqwest::Method::POST, "conta", json!({"config_dir": "/x"}))] {
         assert_eq!(send(method, route, body).await, (403, refused.clone()), "{route}");
-    }
-    for route in ["permission-mode", "model-effort", "pane", "modo-execucao", "resume", "conta"] {
     }
 }
 

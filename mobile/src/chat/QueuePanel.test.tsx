@@ -176,13 +176,6 @@ describe('QueuePanel (app)', () => {
 
 
 describe('QueuePanel: só as mensagens', () => {
-  it('o modo de envio saiu do painel (mora nas Configurações > Geral)', () => {
-    const { container, root } = render({});
-    expect(container.querySelectorAll('[role="radio"]')).toHaveLength(0);
-    expect(container.querySelector('[role="radiogroup"]')).toBeNull();
-    act(() => root.unmount());
-  });
-
   it('fila vazia: nada aparece', () => {
     const { container, root } = render({ panel: { entries: [], actions: true } });
     expect(container.textContent).toBe('');

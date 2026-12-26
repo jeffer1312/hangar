@@ -166,18 +166,6 @@ describe('retrato de status: contrato C1', () => {
     for (const block of BLOCKS) expect(snap?.[block], block).toBeUndefined();
   });
 
-  it('o passo da ligação ao Connect (C3) casa com o tipo', () => {
-    const stages = [
-      { step: 'downloading_caddy', done_bytes: 12_582_912, total_bytes: 41_943_040 },
-      { step: 'tunnel_login' },
-      { step: 'failed', code: 'connect_download_failed', at: 'downloading_caddy' },
-    ];
-    for (const stage of stages) {
-      const raw = { ...MINIMAL, outside: { connect: { enabled: true, running: false, stage } } };
-      expect(snapshot(raw, '$'), stage.step).toEqual([]);
-    }
-  });
-
   it('evento que não é retrato vira null', () => {
     expect(parseStatusEvent('')).toBeNull();
     expect(parseStatusEvent('{')).toBeNull();

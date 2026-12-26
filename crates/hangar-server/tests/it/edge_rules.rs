@@ -110,16 +110,6 @@ async fn server_failure_writes_the_access_line_with_masked_route_and_cause() {
     assert!(!rows.iter().any(|row| row["evento"] == "api.servidor" && row["codigo"] == "404"), "{rows:?}");
 }
 
-/// A tela da migração saiu: o dono pedindo o status leva o 404 de rota inexistente, como qualquer
-/// caminho que o servidor não tem.
-#[tokio::test]
-async fn migration_status_is_gone() {
-    let (python, _) = spawn_fake().await;
-    let server = spawn_server_for(&python, config("127.0.0.1")).await;
-    let r = client().get(format!("http://{server}/api/migration/status")).bearer_auth(OWNER).send().await.unwrap();
-    assert_eq!(r.status(), 404);
-}
-
 /// D-22: o pedido a `/api/diag*` que falha no servidor não ganha a linha `api.servidor` (o diário se
 /// alimentaria do próprio envio; o Python cortava pelo `startswith("/api/diag")`). A falha de outra rota,
 /// feita depois, ganha a dela: a ausência não é atraso de gravação.

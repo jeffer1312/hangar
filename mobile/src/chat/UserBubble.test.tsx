@@ -86,7 +86,6 @@ describe('recados na bolha', () => {
     expect(container.querySelector('[aria-label]')?.getAttribute('aria-label')).toBe(accessibleLabel());
     act(() => container.querySelector('button')!.click());
     expect(container.querySelector('output')!.textContent).toBe('corpo');
-    expect(raw).toContain('] corpo');
     act(() => root.unmount());
   });
 

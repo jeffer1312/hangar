@@ -937,7 +937,6 @@ else printf '%s' "$3" > '{}'; printf 'ok\n'; fi
     let hold = execution.scene.home.join("hold");
     fifo(&hold);
     let command = "/bin/cat \"$HOME/hold\"".to_owned();
-    assert!(command.len() < 80);
 
     let first = value(execution.run("main", "shortcut-shell",
         json!({"command":command,"label":"Primeiro","key":"owned:proof","ask":true})).await, 202).await;
@@ -1032,8 +1031,6 @@ else printf '%s' "$3" > '{}'; printf 'ok\n'; fi
         .bearer_auth(OWNER).send().await.unwrap(), 404).await;
 
     fifo(&home.join("question-hold"));
-    let prompt = "Destino SSH da VM (usuario@host ou alias do ~/.ssh/config) [Administrator@delphi-02]: ";
-    assert!(prompt.len() > 80);
     let ask_script = r#"printf 'preparando\n'
 read -r -p 'Pasta do PSS na VM [C:\PSS]: ' answer
 printf '%s' "$answer" > "$HOME/answer-default.txt"
