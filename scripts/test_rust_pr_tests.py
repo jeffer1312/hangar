@@ -1,4 +1,4 @@
-"""Exercita a divisão dos testes de integração do Portão pelo comando que o workflow chama."""
+"""Exercita a divisão dos testes Rust do Portão pelo comando que o workflow chama."""
 
 import os
 import shutil
@@ -10,8 +10,9 @@ from pathlib import Path
 
 
 @unittest.skipUnless(os.name == "posix", "os testes do servidor no Portão executam no Linux")
-class IntegrationParts(unittest.TestCase):
-    def run_parts(self, names: list[str], total: int, cargo_exit: int = 0) -> list[subprocess.CompletedProcess]:
+class RustParts(unittest.TestCase):
+    def run_parts(self, names: list[str], total: int, cargo_exit: int = 0, mode: str = "integration",
+                  packages: tuple[str, ...] = ()) -> list[subprocess.CompletedProcess]:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             runner = root / "scripts" / "rust-pr-tests.py"
@@ -28,7 +29,7 @@ class IntegrationParts(unittest.TestCase):
                              encoding="utf-8")
             cargo.chmod(0o700)
             return [
-                subprocess.run([sys.executable, "-I", runner, "integration", str(part), str(total)],
+                subprocess.run([sys.executable, "-I", runner, mode, str(part), str(total), *packages],
                                cwd=root, env={"PATH": str(cargo.parent)}, capture_output=True, text=True)
                 for part in range(total)
             ]
@@ -44,6 +45,16 @@ class IntegrationParts(unittest.TestCase):
             targets = [value for flag, value in zip(executed[0], executed[0][1:]) if flag == "--test"]
             ran += targets
         self.assertEqual(sorted(ran), sorted(names))
+
+    def test_every_other_crate_runs_in_exactly_one_part(self):
+        packages = ("hangar-core", "hangar-orq", "hangar-server", "hangar-voice")
+        ran = []
+        for result in self.run_parts([], 2, mode="rest", packages=packages):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            call = next(line.split() for line in result.stdout.splitlines() if line.startswith("cargo:"))
+            ran += [value for flag, value in zip(call, call[1:]) if flag == "-p"]
+        self.assertEqual(sorted(ran), ["hangar-core", "hangar-orq", "hangar-voice"])
+        self.assertTrue(all(r.returncode for r in self.run_parts([], 2, cargo_exit=101, mode="rest", packages=packages)))
 
     def test_a_failed_cargo_or_an_empty_part_fails_the_job(self):
         self.assertTrue(all(result.returncode for result in self.run_parts(["it"], 1, cargo_exit=101)))

@@ -201,9 +201,15 @@ jobs:
         run: cargo test --locked -p hangar-server --lib --no-fail-fast
 
   # Os demais crates do workspace rodam em paralelo com o hangar-server, com mold e sem doctests vazios.
+  # Duas partes só quando o PR recompila a base dos crates: num PR pequeno a segunda só ocuparia a fila.
   server-crates:
     needs: areas
     if: needs.areas.outputs.server == 'true' && needs.areas.outputs.pr_checks == 'true'
+    name: server-crates (${{ matrix.part }}/${{ strategy.job-total }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(contains(format(' {0} ', needs.areas.outputs.rust_packages), ' hangar-session-base ') && '[0, 1]' || '[0]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -247,16 +253,17 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
         run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" --read-only
-      - run: python3 -I scripts/rule-tests.py server-crates
+      - if: strategy.job-total == 1 || matrix.part == 1
+        run: python3 -I scripts/rule-tests.py server-crates
       - name: Testes dos crates mudados e dos que dependem deles
         if: ${{ !cancelled() }}
         env:
           PACOTES: ${{ needs.areas.outputs.rust_packages }}
-        run: python3 -I scripts/rust-pr-tests.py rest $PACOTES
+        run: python3 -I scripts/rust-pr-tests.py rest ${{ matrix.part }} ${{ strategy.job-total }} $PACOTES
       # O túnel do Connect contra o frps de verdade: o pacote oficial do frps da versão de
       # `tunnel::control::FRP_VERSION` para linux/amd64, conferido pelo SHA-256 abaixo; muda junto com ela.
       - name: Túnel do Connect contra o frps de verdade
-        if: ${{ !cancelled() && contains(format(' {0} ', needs.areas.outputs.rust_packages), ' hangar-connect ') }}
+        if: ${{ !cancelled() && (strategy.job-total == 1 || matrix.part == 1) && contains(format(' {0} ', needs.areas.outputs.rust_packages), ' hangar-connect ') }}
         working-directory: crates
         run: |
           frps_dir="$RUNNER_TEMP/frps-0.71.0"
