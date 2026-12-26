@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { ActivityIndicator, Pressable, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
+import { KeyboardController } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import { arrivedCount } from './arrivals';
 import { Icon } from '../ui/Icon';
@@ -708,6 +709,8 @@ export function MessageList({
     scrollWatch.onScroll();
   }, [onScroll, armCoastingStall, scrollWatch.onScroll]);
   const onScrollBeginDrag = useCallback(() => {
+    // O campo de uma página HTML da conversa fica fora do React Native, e o `keyboardDismissMode` não o solta.
+    void KeyboardController.dismiss();
     clearTimeout(releaseTimer.current);
     coasting.current = false;
     dragging.current = true;

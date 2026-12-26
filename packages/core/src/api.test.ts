@@ -11,7 +11,7 @@ function overwriteGetLocale(fn: () => 'en' | 'pt') {
 }
 import { configureApi } from './apiEnv';
 // `getHistoryDesde` veio da main junto com o histórico condicional (304 + ETag).
-import { getConfig, getConfigForServer, patchConfig, patchConfigForServer, getHistory, getHistoryDesde, getHistoryPage, getWorkDetail, isAbortError, transcribeUploadedForServer, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
+import { getConfig, getConfigForServer, patchConfig, patchConfigForServer, getHistory, getHistoryDesde, getHistoryPage, getWorkDetail, isAbortError, transcribeDictationForServer, transcribeUploadedForServer, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
 import { createLoopForServer, createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
 import { createApiKey } from './apiKeys';
@@ -1135,6 +1135,15 @@ describe('transcribeUploaded', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('gravação sem fala chega com o código do servidor nas duas rotas, para não ser repetida', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ detail: { code: 'transcription_empty', message: 'sem fala' } }), { status: 502 }));
+    const empty = { status: 502, code: 'transcription_empty' };
+    const file = new File(['x'], 'a.wav');
+    await expect(transcribeUploadedForServer(server, 'sessao', 'a.wav')).rejects.toMatchObject(empty);
+    await expect(transcribeDictationForServer(server, file)).rejects.toMatchObject(empty);
   });
 
   it('falha de ?arquivo= leva o status', async () => {
