@@ -1002,6 +1002,16 @@ describe('melhorias opcionais da linha', () => {
     } finally { act(() => root.unmount()); }
   });
 
+  it('sessão de fora que só se vê espera a dona dela, não você', async () => {
+    only('row_ask_fill');
+    const outside = { alias: 'casa', owner: 'Ana', localServerId: 's1', localSession: 'api' };
+    const { container, root } = await render({ ...base, name: 'web', state: 'awaiting_input', question: 'Confirmar?', guest_kind: 'pair', outside });
+    try {
+      expect(container.textContent).not.toContain(msg.home_sessions_awaiting());
+      expect(container.querySelector('[data-testid="ask-fill"]')).toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
   it('pergunta já respondida não volta como o pedido de agora', async () => {
     const asked: AggSession = { ...base, name: 'api', state: 'awaiting_input', question: 'Confirmar?', jsonl: '/a.jsonl' };
     trackSessionSummaries([asked], new Set([asked.serverId]), new Set([asked.serverId]));

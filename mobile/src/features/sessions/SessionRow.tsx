@@ -142,7 +142,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const cwd = cwdParts(s.cwd);
   const loop = loopBadge(s.loop_status, s.loop_iter, s.loop_max);
   const pendingQuestions = s.pending_questions ?? 0;
-  const asking = !fallen && waitsForUser(s);
+  // A de fora que só se vê espera a dona dela.
+  const asking = !fallen && waitsForUser(s) && (!fora || s.guest_kind === 'share');
   // Já escrito no fim da linha, não se repete; no limite ou trabalhando, o fim diz outra coisa.
   const saidAtEnd = view.state === 'text' && !s.limited && shownState(s) === 'awaiting_input';
   const waitLabel = asking && !saidAtEnd ? m.home_sessions_awaiting() : null;
@@ -156,7 +157,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const subKind = problemSub ? 'problem' : kept?.kind ?? null;
   const shownName = trim ? trimGroupPrefix(s.name, groupCode) : s.name;
   // O nome forte é o da sessão aberta e o de quem espera você; o da parada recua para um tom mais baixo.
-  const strongName = selected || asking;
+  const strongName = selected || waitsForUser(s);
   const engineLabel = !orq && s.provider === 'claude' ? s.engine : null;
   const providerLabel = orq ? null : [providerName(s.provider), engineLabel].filter(Boolean).join(', ');
   const accountGuess = accountChip(s.conta);
