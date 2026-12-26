@@ -370,32 +370,48 @@ async fn reorganize(api: &Api, raw: &str, style: &str, session: Option<&str>, op
         })
 }
 
+/// O 503 daqui é da organização: o `dictation_failure` mandaria configurar a transcrição, que funcionou.
+fn organization_failure(error: &Failure) -> String {
+    if error.status == Some(503) { error.detail.clone() } else { Hangar::dictation_failure(error) }
+}
+
 /// O cru dos pedaços organizado uma vez, como o `/transcribe` faria com o arquivo inteiro: sem organização (`none`), o
 /// resultado é o próprio cru, no formato que o servidor devolve.
-/// `timing` ganha a marca do caminho: quantos pedaços, a espera do último desde a parada e a organização.
+/// Organização que falha entrega o cru com a causa: voltar ao arquivo inteiro repetiria a transcrição na mesma rede.
+/// Devolve também a falha dela, para o log; `transcribed_all` marca o fim da transcrição, para a medida da organização.
 async fn organize_pieces(api: &Api, jobs: Vec<Option<super::dictation_pieces::PieceJob>>, session: Option<&str>, style: Option<&'static str>,
-    options: &api::DictationOptions, timing: &mut ClientTiming) -> Result<Value, Failure> {
-    let count = jobs.iter().flatten().count();
+    options: &api::DictationOptions, transcribed_all: impl FnOnce()) -> Result<(Value, Option<Failure>), Failure> {
+    // O relimpar exige estilo; antes de ler o salvo, o arquivo inteiro deixa o servidor usar o dele. Conferido antes dos
+    // pedaços: esperá-los só para voltar ao arquivo inteiro atrasa o texto.
+    let style = if options.mode == "none" { None } else { Some(style.ok_or_else(|| Failure::local("style_unknown"))?) };
     let transcribed = super::dictation_pieces::transcribed(jobs).await?;
     // Pedaços sem texto: o arquivo inteiro ainda pode ter, como no celular.
     if transcribed.raw.trim().is_empty() { return Err(Failure::local("pieces_empty")); }
-    let (waited, organizing) = (timing.stopped.elapsed(), Instant::now());
-    let value = if options.mode == "none" {
-        json!({"text": transcribed.raw, "raw": transcribed.raw, "organization_mode": "none", "estilo_aplicado": "cru", "aviso": null, "organization_code": null})
-    } else {
-        // O relimpar exige estilo; antes de ler o salvo, o arquivo inteiro deixa o servidor usar o dele.
-        let style = style.ok_or_else(|| Failure::local("style_unknown"))?;
-        reorganize(api, &transcribed.raw, style, session, options, None).await?
-    };
-    timing.path = format!(" path=pieces pieces={count} last_piece_wait_ms={} organize_ms={}", waited.as_millis(), organizing.elapsed().as_millis());
-    Ok(super::dictation_pieces::with_transcription(value, &transcribed))
+    transcribed_all();
+    let mut failed = None;
+    let mut value = json!({"text": transcribed.raw, "raw": transcribed.raw, "organization_mode": options.mode, "estilo_aplicado": "cru",
+        "aviso": null, "organization_code": null});
+    if let Some(style) = style {
+        let organized = reorganize(api, &transcribed.raw, style, session, options, None).await.and_then(|value| {
+            if value["text"].as_str().is_none_or(|text| text.trim().is_empty()) { Err(Failure::local("invalid_response")) } else { Ok(value) }
+        });
+        match organized {
+            Ok(organized) => value = organized,
+            Err(error) => {
+                value["aviso"] = json!(format!("{} · {}", tr("dictation_organization_failed"), organization_failure(&error)));
+                failed = Some(error);
+            }
+        }
+    }
+    Ok((super::dictation_pieces::with_transcription(value, &transcribed), failed))
 }
 
 /// `dictation.client_timing` do nativo, no mesmo formato do `detalhe` do app: o nativo não tem diário próprio, a
 /// linha vai ao `native.log`. Sem texto nem caminho.
-fn timing_line(stop_to_file: Duration, upload: Duration, transcribe: Duration, total: Duration, failure: Option<&Failure>) -> String {
+fn timing_line(stop_to_file: Duration, upload: Duration, transcribe: Duration, total: Duration, failure: Option<&Failure>,
+    warning: Option<&str>) -> String {
     let status = match failure {
-        None => "nivel=ok".to_owned(),
+        None => warning.map_or_else(|| "nivel=ok".to_owned(), |code| format!("nivel=aviso codigo={code}")),
         Some(f) => format!("nivel=erro codigo={}", f.code.clone().or_else(|| f.status.map(|s| s.to_string())).unwrap_or_else(|| "failed".into())),
     };
     steps_line(&status, stop_to_file, upload, transcribe, total)
@@ -410,12 +426,14 @@ fn steps_line(status: &str, stop_to_file: Duration, upload: Duration, transcribe
 /// com a etapa em curso: quem cancela costuma cancelar justo a etapa lenta. `path`: marca do ditado em pedaços no fim
 /// da linha (` path=pieces …`, ` path=pieces_fallback`), para comparar com o arquivo inteiro.
 struct ClientTiming { stopped: Instant, stop_to_file: Duration, sent: Instant, upload: Option<Duration>, stage: Option<&'static str>, log: fn(&str),
-    path: String }
+    path: String,
+    /// Código do que falhou sem impedir o texto: a linha sai `nivel=aviso`.
+    warning: Option<&'static str> }
 
 impl ClientTiming {
     fn new(stopped: Instant, stop_to_file: Duration, uploads: bool, log: fn(&str)) -> Self {
         Self { stopped, stop_to_file, sent: Instant::now(), upload: None, stage: Some(if uploads { "upload" } else { "transcribe" }), log,
-            path: String::new() }
+            path: String::new(), warning: None }
     }
 
     fn uploaded(&mut self) {
@@ -432,7 +450,7 @@ impl ClientTiming {
     fn finish(mut self, failure: Option<&Failure>) {
         self.stage = None;
         let (upload, transcribe) = self.steps();
-        (self.log)(&(timing_line(self.stop_to_file, upload, transcribe, self.stopped.elapsed(), failure) + &self.path));
+        (self.log)(&(timing_line(self.stop_to_file, upload, transcribe, self.stopped.elapsed(), failure, self.warning) + &self.path));
     }
 }
 
@@ -1178,8 +1196,19 @@ impl Hangar {
                                     saved
                                 }))
                             });
-                            match organize_pieces(&api, jobs, session.as_deref(), style, &options, &mut timing).await {
-                                Ok(value) => {
+                            let count = jobs.iter().flatten().count();
+                            let mut waited = Duration::ZERO;
+                            let organized = organize_pieces(&api, jobs, session.as_deref(), style, &options, || waited = timing.stopped.elapsed()).await;
+                            match organized {
+                                Ok((value, failed)) => {
+                                    timing.path = format!(" path=pieces pieces={count} last_piece_wait_ms={} organize_ms={}",
+                                        waited.as_millis(), timing.stopped.elapsed().saturating_sub(waited).as_millis());
+                                    if let Some(error) = failed {
+                                        // A resposta HTTP pode citar o texto enviado: dela só o status e o código vão ao log.
+                                        crate::log_line(&format!("ditado: a organização falhou e ficou o cru (status {:?}, código {:?}){}", error.status, error.code,
+                                            if error.status.is_none() { format!(": {}", error.detail) } else { String::new() }));
+                                        timing.warning = Some("organization_failed");
+                                    }
                                     timing.finish(None);
                                     reply(Payload::Dictation(seq, None, Ok(value))).await;
                                     if let Some((id, job)) = upload {
@@ -1188,7 +1217,7 @@ impl Hangar {
                                     }
                                     return;
                                 }
-                                // Pedaço ou organização que falhou: o caminho de sempre, com o arquivo inteiro.
+                                // Pedaço que falhou ou estilo desconhecido: o caminho de sempre, com o arquivo inteiro.
                                 Err(error) => {
                                     crate::log_line(&format!("ditado: pedaços voltaram ao arquivo inteiro (status {:?}, código {:?}): {}", error.status, error.code, error.detail));
                                     timing.path = " path=pieces_fallback".into();
@@ -1705,6 +1734,62 @@ mod tests {
         assert_eq!(state.server_path, None, "a subida de uma gravação cancelada não vale para a seguinte");
     }
 
+    /// Servidor falso do `relimpar`: lê o pedido e responde `response` (vazio = conexão cortada sem resposta).
+    async fn organizer(response: &'static str) -> crate::api::Api {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = crate::api::Api::new(&format!("http://{}", listener.local_addr().unwrap()), "test").unwrap();
+        tokio::spawn(async move {
+            loop {
+                let mut stream = BufReader::new(listener.accept().await.unwrap().0);
+                let (mut head, mut line) = (String::new(), String::new());
+                while stream.read_line(&mut line).await.unwrap() > 2 { head.push_str(&line.to_lowercase()); line.clear(); }
+                assert!(head.starts_with("post /api/ditado/relimpar "), "{head}");
+                let length: usize = head.lines().find_map(|line| line.strip_prefix("content-length:")).unwrap().trim().parse().unwrap();
+                stream.read_exact(&mut vec![0; length]).await.unwrap();
+                stream.get_mut().write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        api
+    }
+
+    /// Rede, HTTP e resposta sem texto: o cru já transcrito vai para o campo com a causa, e o estilo pedido fica para
+    /// tentar de novo.
+    #[tokio::test]
+    async fn dictation_failed_organization_delivers_the_raw_text_with_the_cause() {
+        let options = crate::api::DictationOptions { mode: "external_api".into(), ..Default::default() };
+        let failed = super::tr("dictation_organization_failed");
+        for (response, status, cause) in [
+            ("", None, super::tr("connection_failed")),
+            ("HTTP/1.1 503 X\r\nContent-Type: application/json\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"detail\":\"ocupado\"}", Some(503), "ocupado".into()),
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"text\":\" \"}", None, super::tr("invalid_response")),
+        ] {
+            let api = organizer(response).await;
+            let job = super::super::dictation_pieces::Job::spawn(&tokio::runtime::Handle::current(),
+                async { Ok(serde_json::json!({"text": "ela trava", "aviso": "reserva usada"})) });
+            let (value, failure) = super::organize_pieces(&api, vec![Some(job)], Some("s"), Some("prosa"), &options, || {}).await.unwrap();
+            assert_eq!(failure.expect("a falha vai ao log").status, status);
+            assert_eq!((value["text"].as_str(), value["raw"].as_str(), value["estilo_aplicado"].as_str()), (Some("ela trava"), Some("ela trava"), Some("cru")));
+            assert_eq!(super::organization_warning(&value), Some(format!("reserva usada · {failed} · {cause}")));
+            let mut state = Dictation::default();
+            state.remember_versions(&value);
+            assert_eq!(state.versions["cru"]["text"], "ela trava");
+            assert!(!state.versions.contains_key("prosa"), "o estilo pedido volta ao relimpar quando a pessoa tocar nele");
+        }
+    }
+
+    #[tokio::test]
+    async fn dictation_unknown_style_goes_to_the_whole_file_without_waiting_for_the_pieces() {
+        let api = crate::api::Api::new("http://127.0.0.1:1", "test").unwrap();
+        let options = crate::api::DictationOptions { mode: "external_api".into(), ..Default::default() };
+        let job = super::super::dictation_pieces::Job::spawn(&tokio::runtime::Handle::current(), std::future::pending());
+        tokio::select! {
+            biased;
+            result = super::organize_pieces(&api, vec![Some(job)], None, None, &options, || {}) => assert_eq!(result.unwrap_err().detail, "style_unknown"),
+            _ = std::future::ready(()) => panic!("esperou os pedaços"),
+        }
+    }
+
     #[tokio::test]
     async fn dictation_retry_waits_for_the_upload_in_flight_instead_of_uploading_again() {
         let sent = std::sync::atomic::AtomicBool::new(false);
@@ -1824,13 +1909,15 @@ mod tests {
     #[test]
     fn dictation_timing_line_has_each_step_and_the_failure_code() {
         let ms = Duration::from_millis;
-        assert_eq!(super::timing_line(ms(12), ms(300), ms(2000), ms(2312), None),
+        assert_eq!(super::timing_line(ms(12), ms(300), ms(2000), ms(2312), None, None),
             "dictation.client_timing nivel=ok stop_to_file_ms=12 upload_ms=300 transcribe_ms=2000 total_ms=2312");
+        assert_eq!(super::timing_line(ms(12), ms(0), ms(2000), ms(2012), None, Some("organization_failed")),
+            "dictation.client_timing nivel=aviso codigo=organization_failed stop_to_file_ms=12 upload_ms=0 transcribe_ms=2000 total_ms=2012");
         let failure = crate::api::Failure { status: Some(503), detail: "texto que não entra".into(), retry_after: None, uncertain: false, code: None };
-        assert_eq!(super::timing_line(ms(5), ms(0), ms(40), ms(45), Some(&failure)),
+        assert_eq!(super::timing_line(ms(5), ms(0), ms(40), ms(45), Some(&failure), None),
             "dictation.client_timing nivel=erro codigo=503 stop_to_file_ms=5 upload_ms=0 transcribe_ms=40 total_ms=45");
         let coded = crate::api::Failure { code: Some("transcription_busy".into()), ..failure };
-        assert!(super::timing_line(ms(5), ms(0), ms(40), ms(45), Some(&coded)).contains(" codigo=transcription_busy "));
+        assert!(super::timing_line(ms(5), ms(0), ms(40), ms(45), Some(&coded), None).contains(" codigo=transcription_busy "));
     }
     static CANCEL_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     /// Cancelar aborta a tarefa: o relógio descartado grava a linha com a etapa em curso; o que terminou não grava duas.
