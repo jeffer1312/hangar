@@ -1,7 +1,7 @@
 // Tudo o que as seções desenham, calculado uma vez a partir de /panel/data.
 import { AGENT_ORDER, agentKey, type AgentKey } from "./agents";
 import { BAD, BUCKET_LABEL, BUCKETS, EFFORTS, EVENTS, FIELD_LABEL, FLAGS, KEYS, SETTING_GROUPS, SETTINGS, SETTING_VALUES, AGENTS, TOOLS, VALUES } from "./labels";
-import { fmt, quantity } from "./format";
+import { quantity } from "./format";
 import { afterText, happened, has, stateRows, stepText } from "./failure";
 import { SPEED_EVENTS } from "./speed";
 import { messageSources } from "./messageSources";
@@ -199,7 +199,7 @@ export function derive(data: Summary) {
     features: [...features].sort((x, y) => y[1] - x[1]),
     tools: [...tools].sort((x, y) => y[1].value - x[1].value),
     models, minutes, surfaces, speed, usage, health,
-    settingGroups: [...settingGroups].filter(([, cards]) => cards.length), settingCount: bySetting.size,
+    settingGroups: [...settingGroups].filter(([, cards]) => cards.length),
     droppedRecords: droppedOf("records"), droppedSteps: droppedOf("trail"),
     hasErrors: failTotal > 0 || data.records.some(r => r.level === "error"),
     // A mesma conta no cartão da Visão geral, no título de Problemas e na aba: as falhas com detalhe; receptor antigo fica com os contadores.
@@ -272,5 +272,3 @@ export function sparkSlots(daily: { day: string; count: number }[], days: number
   }
   return slots;
 }
-
-export const machinesLabel = (n: number) => fmt.format(n) + " " + (n === 1 ? "máquina" : "máquinas");
