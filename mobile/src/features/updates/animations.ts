@@ -40,6 +40,7 @@ import { ConnectDevicesAnimation } from './ConnectDevicesAnimation';
 import { ConversationGalleryAnimation } from './ConversationGalleryAnimation';
 import { DreamAnimation } from './DreamAnimation';
 import { FolderBranchAnimation } from './FolderBranchAnimation';
+import { GitPanelAnimation } from './GitPanelAnimation';
 import { HideFromListAnimation } from './HideFromListAnimation';
 import { ImageRevealAnimation } from './ImageRevealAnimation';
 import { LoginPasswordAnimation } from './LoginPasswordAnimation';
@@ -129,6 +130,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'settings-groups': SettingsGroupsAnimation,
   'atualizacoes-e-manual': UpdatesManualAnimation,
   'branch-no-celular': FolderBranchAnimation,
+  'painel-git-do-celular': GitPanelAnimation,
   'cliproxy-assistente': CliproxyWizardAnimation,
   'velocidade-ultra-fast': SpeedChoiceAnimation,
   'atualizar-cliproxy': ProxyUpdateAnimation,
