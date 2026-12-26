@@ -220,7 +220,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **A libmpv do player de vídeo do nativo é extra: nunca para instalação nem atualização.**
   `scripts/install-libmpv.sh` (Linux pelo pacote da distro, só `libmpv.so.2`; macOS pelo Homebrew) e
   `scripts/install-libmpv.ps1` (Windows: build fixo do shinchiro, sha256 do pacote e da dll, `libmpv-2.dll`
-  ao lado do `Hangar.exe`) saem sempre 0 e gravam `~/.hangar/native/libmpv-ok`. Sem terminal, o Linux só
+  ao lado do `Hangar.exe`) saem sempre 0 e gravam `~/.hangar/native/libmpv-ok`. No Mac Intel o script só confere:
+  o Homebrew não tem mais pacote pronto e compilaria o mpv inteiro
+  ([medição](#node-no-mac-sem-homebrew-26122026)). Sem terminal, o Linux só
   tenta `sudo -n`; o `install.sh` pede a senha pelo `app_sudo`, e o `--update` não instala. A troca do app
   só renomeia o exe, então a dll fica; trocar o build é trocar URL, os dois sha256 e o
   `resources/THIRD_PARTY_NOTICES.md` juntos.
@@ -2283,3 +2285,7 @@ subiu (runs 52014223368 e 52018639506). O Apple Silicon não foi medido: o runne
   shell: cada terminal novo mudaria o plist e reiniciaria o servidor.
 - **A persistência de sessões não roda no Mac.** O salvamento dela é um timer do systemd e o gancho usa `setsid`; ela
   falhava no fim e toda instalação no Mac terminava "com pendências".
+- **O mpv não é instalado no Mac Intel.** No runner com Homebrew, `brew install mpv` listou 57 fórmulas a compilar, do
+  `openssl` ao `llvm`, e foi cortado aos 15 min do prazo. Depois disso o servidor ainda respondia 503 passados os 120 s que o
+  instalador espera, porque o passo de atualização da subida chama o mesmo script. Sem a compilação, a
+  instalação inteira levou 61 s com o Homebrew presente (run 52021795034).
