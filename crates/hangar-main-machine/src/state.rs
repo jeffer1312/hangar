@@ -35,8 +35,8 @@ pub struct State {
     pub main: String,
     pub main_store: String,
     pub main_counter: u64,
-    /// A principal voltou no tempo (backup antigo): até a pessoa escolher, nada vem dela sozinho.
-    pub rewound: bool,
+    /// A principal voltou no tempo (backup antigo) e estas ficaram diferentes: só mudam com a escolha da pessoa.
+    pub rewound: BTreeSet<Entry>,
     /// Itens cuja primeira comparação com esta principal já terminou.
     pub first_done: BTreeSet<String>,
     pub base: BTreeMap<Entry, Agreed>,
@@ -57,6 +57,7 @@ impl State {
     pub fn agree(&mut self, entry: &str, here: String, main: String) {
         self.held.remove(entry);
         self.ignored.remove(entry);
+        self.rewound.remove(entry);
         self.base.insert(entry.to_owned(), Agreed { here, main });
     }
 
@@ -64,6 +65,7 @@ impl State {
         self.base.remove(entry);
         self.held.remove(entry);
         self.ignored.remove(entry);
+        self.rewound.remove(entry);
     }
 
     /// Esta máquina virou a principal. `fresh_id` só entra se ela nunca foi.
@@ -119,7 +121,7 @@ mod tests {
         update_state(home.path(), |state| state.agree("engines/x", "a".into(), "a".into())).unwrap();
         assert!(load_state(home.path()).unwrap().base.contains_key("engines/x"));
         std::fs::write(state_path(home.path()), b"{").unwrap();
-        assert!(update_state(home.path(), |state| state.rewound = true).is_err());
+        assert!(update_state(home.path(), |state| state.counter = 1).is_err());
         assert_eq!(std::fs::read(state_path(home.path())).unwrap(), b"{");
     }
 }

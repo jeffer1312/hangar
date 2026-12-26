@@ -60,7 +60,7 @@ pub struct Plan {
     held: Vec<Entry>,
     seen: Vec<(Entry, u64)>,
     first_done: BTreeSet<String>,
-    still_rewound: bool,
+    trusted: Vec<Entry>,
 }
 
 const AUTOMATIC: [&str; 5] = ["hangar_prefs", "engines", "api_keys", "hangar_settings", "claude_instructions"];
@@ -95,19 +95,36 @@ pub fn follow(state: &mut State, main: &str, store: &str, counter: u64, view: &M
     if state.main != main || state.main_store != store {
         // Onde a nova principal já tem o valor acertado, a base fica: sem ela, uma edição ainda não enviada perderia.
         state.base.retain(|entry, agreed| {
-            let Ok(Some(hash)) = known(side(view.sides, entry)) else { return false };
+            let hash = match known(side(view.sides, entry)) {
+                Ok(Some(hash)) => hash,
+                Ok(None) => return false,
+                // Ainda não dá para comparar: decide quando a leitura voltar.
+                Err(()) => return true,
+            };
             let same = hash == agreed.main || hash == agreed.here;
             agreed.main = hash.to_owned();
             same
         });
         state.held.clear();
         state.first_done.clear();
-        state.rewound = false;
+        state.rewound.clear();
         state.applied = existing();
         state.main = main.to_owned();
         state.main_store = store.to_owned();
     } else if counter < state.main_counter {
-        state.rewound = true;
+        let differs = |entry: &&Entry| {
+            let agreed = state.base.get(*entry).map(|agreed| agreed.main.as_str());
+            known(side(view.sides, entry)).map_or(true, |hash| hash != agreed)
+        };
+        let suspects: Vec<Entry> = state
+            .base
+            .keys()
+            .chain(view.sides.keys())
+            .filter(|entry| entry.contains('/') && is_automatic(entry))
+            .filter(differs)
+            .cloned()
+            .collect();
+        state.rewound.extend(suspects);
         state.applied = existing();
     }
     state.main_counter = counter;
@@ -176,21 +193,22 @@ impl Plan {
             self.differ(entry, kind, here, there);
             return;
         }
+        let rewound = state.rewound.contains(entry);
         match (base, here, there) {
             (Some(_), None, _) => self.differ(entry, Kind::GoneHere, here, there),
             (Some(_), _, None) => self.differ(entry, Kind::GoneMain, here, there),
             (Some(Agreed { here: old_here, main: old_main }), Some(hash), Some(main_hash)) => {
                 match (hash != old_here, main_hash != old_main) {
-                    (false, false) => {}
+                    (false, false) => self.trusted.push(entry.to_owned()),
                     (true, false) => self.send.push(entry.to_owned()),
-                    (_, true) if state.rewound => self.rewound(entry, Kind::Changed, here, there),
+                    (_, true) if rewound => self.differ(entry, Kind::Changed, here, there),
                     (false, true) => self.take.push(entry.to_owned()),
                     (true, true) => self.conflicts.push(entry.to_owned()),
                 }
             }
-            (None, None, _) if state.rewound => self.rewound(entry, Kind::OnlyMain, here, there),
+            (None, None, _) if rewound => self.differ(entry, Kind::OnlyMain, here, there),
             (None, None, _) => self.take.push(entry.to_owned()),
-            (None, Some(_), Some(_)) if state.rewound => self.rewound(entry, Kind::Changed, here, there),
+            (None, Some(_), Some(_)) if rewound => self.differ(entry, Kind::Changed, here, there),
             (None, Some(_), Some(_)) => self.conflicts.push(entry.to_owned()),
             (None, Some(_), None) => {
                 if state.first_done.contains(item(entry)) && !state.held.contains(entry) {
@@ -212,11 +230,6 @@ impl Plan {
         });
     }
 
-    fn rewound(&mut self, entry: &str, kind: Kind, here: Option<&str>, main: Option<&str>) {
-        self.still_rewound = true;
-        self.differ(entry, kind, here, main);
-    }
-
     /// Grava o que a comparação já resolveu sem transporte. O que foi trazido ou mandado entra na base por
     /// `State::agree`, com o hash relido dos dois lados.
     pub fn record(&self, state: &mut State) {
@@ -229,7 +242,9 @@ impl Plan {
         state.held.extend(self.held.iter().cloned());
         state.applied.extend(self.seen.iter().cloned());
         state.first_done.extend(self.first_done.iter().cloned());
-        state.rewound &= self.still_rewound;
+        for entry in &self.trusted {
+            state.rewound.remove(entry);
+        }
     }
 }
 
@@ -436,6 +451,34 @@ mod tests {
         b.round(&mut main);
         main.set(RULE, "3");
         assert_eq!(b.round(&mut main).take, [RULE], "resolvida a diferença, volta a andar sozinho");
+    }
+
+    #[test]
+    fn an_unread_round_keeps_the_guard_against_an_old_backup() {
+        let mut main = Machine::main("a", &[("hangar_prefs/llm", "1")]);
+        let (sides, state) = (main.sides.clone(), main.state.clone());
+        let mut b = Machine::default();
+        main.set("hangar_prefs/llm", "2");
+        b.round(&mut main);
+        (main.sides, main.state) = (sides.clone(), state);
+        main.sides.insert("hangar_prefs".into(), Side::Unread);
+        b.round(&mut main);
+        main.sides = sides;
+        assert_eq!(kinds(&b.round(&mut main)), [("hangar_prefs/llm", Kind::Changed)]);
+        assert_eq!(b.get("hangar_prefs/llm"), Some("2"));
+    }
+
+    #[test]
+    fn a_new_main_machine_still_unread_does_not_cost_an_edit_to_send() {
+        let mut a = Machine::main("a", &[(RULE, "1")]);
+        let mut c = Machine::default();
+        c.round(&mut a);
+        let mut b = Machine::main("b", &[(RULE, "1")]);
+        c.set(RULE, "editada");
+        b.sides.insert("claude_instructions".into(), Side::Unread);
+        c.round(&mut b);
+        b.sides.remove("claude_instructions");
+        assert_eq!(c.round(&mut b).send, [RULE]);
     }
 
     #[test]
