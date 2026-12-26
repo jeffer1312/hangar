@@ -9102,7 +9102,7 @@
   "cota_janela_7d": "this week",
   "cota_janela_5h": "in the last 5 hours",
   "cota_janela_outra": "in the {janela} window",
-  "attachment_upload_connection_lost": "the connection dropped during the upload",
+  "attachment_upload_interrupted": "the upload was interrupted",
   "nova_conversa_anexo_falhou": "The conversation was created, but the attachment didn't upload ({erro}). It's still saved: resend here or open the conversation and send it from there.",
   "nova_conversa_so_terminal": "{provider} only opens in the terminal",
   "mobile_machines_add": "Add machine",

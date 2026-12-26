@@ -37,7 +37,7 @@ const EDITS = [
                     elapsed:(NSTimeInterval)elapsed
 {
   static const NSTimeInterval interval = 0.1;
-  const NSTimeInterval limit = MIN(MAX(transition.transitionDuration + 1.5, 2.0), 10.0);
+  static const NSTimeInterval limit = 2.0;
   __weak RNSScreenStackView *weakSelf = self;
   __weak id<UIViewControllerTransitionCoordinator> weakTransition = transition;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(interval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -47,10 +47,10 @@ const EDITS = [
     }
     id<UIViewControllerTransitionCoordinator> current = strongSelf->_controller.transitionCoordinator;
     if (current != nil && current == weakTransition) {
-      // Time only counts while the transition could be moving: app in front and no finger on the screen.
-      const BOOL paused = UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
-          [strongSelf isUserDraggingBack];
-      const NSTimeInterval next = paused ? 0 : elapsed + interval;
+      // Time only counts while the transition should be moving by itself. A touch holds the clock instead of
+      // resetting it: the iOS 26 recognizer follows any touch, and taps on a stuck screen would postpone the fix.
+      const BOOL isActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+      const NSTimeInterval next = !isActive ? 0 : [strongSelf isUserDraggingBack] ? elapsed : elapsed + interval;
       if (next < limit) {
         [strongSelf watchDeferredUpdate:generation forTransition:current elapsed:next];
         return;
@@ -83,6 +83,12 @@ const EDITS = [
 ];
 
 function patchScreens(mobileDir) {
+  const plugins = require(path.join(mobileDir, 'app.json')).expo.plugins;
+  const props = plugins.find((p) => Array.isArray(p) && p[0] === 'expo-build-properties');
+  // Sem compilar do código-fonte, o Expo usa a biblioteca pronta e o binário sai sem a correção.
+  if (props?.[1]?.ios?.buildReactNativeFromSource !== true) {
+    throw new Error('patch-react-native-screens: o app.json perdeu ios.buildReactNativeFromSource; sem ele o ajuste não chega ao binário.');
+  }
   let pkg;
   try { pkg = require.resolve('react-native-screens/package.json', { paths: [mobileDir] }); } catch { return 'absent'; }
   const file = path.join(path.dirname(pkg), FILE);

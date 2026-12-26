@@ -1214,6 +1214,22 @@ describe('transcribeUploaded', () => {
     }
   });
 
+  it('espera da mídia pergunta uma última vez quando o app volta com o prazo vencido', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let calls = 0;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        calls += 1;
+        if (calls > 1) return new Response(JSON.stringify({ status: 'done', frames: ['/up/q1.jpg'], transcript: 'ola' }), { status: 200 });
+        vi.setSystemTime(Date.now() + 10 * 60_000);
+        throw new TypeError('Network request failed');
+      });
+      expect(await waitUploadMediaForServer(server, 'sessao', 'm1')).toEqual({ frames: ['/up/q1.jpg'], transcript: 'ola' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('espera da mídia não desiste enquanto o servidor responde que ainda processa (fila de vídeos)', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {

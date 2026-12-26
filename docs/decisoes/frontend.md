@@ -2929,7 +2929,10 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   chat; na tela inicial o arrasto e o botão continuam. Arrasto torto que a lista entende como rolagem segue a regra do iOS.
 - **O anexo caía ao sair do app.** O envio usava a sessão de rede de primeiro plano, que o iOS corta: o app saiu da frente às
   14:06:54 e o envio falhou às 14:06:57. Agora é `sessionType: 'background'`, padrão do `expo-file-system`. A mensagem só parte
-  quando o app volta, porque quem a envia é o JS. No Android a opção não muda nada.
+  quando o app volta, porque quem a envia é o JS. No Android a opção não muda nada. Três consequências, tratadas no mesmo PR: arquivo
+  que não existe fecha o app nessa sessão (conferido antes); sem rede ela espera em vez de falhar, e o prazo corrido venceria na volta
+  ao app, então quem desiste são 30 s sem progresso com o app na frente; e a espera dos quadros do vídeo faz um último pedido quando
+  volta com o prazo vencido. Fica de fora: se o iOS encerrar o app no meio, o arquivo sobe de novo ao reabrir a conversa.
 - **As conversas abriam escondidas.** O diário registrou `chat.opened` a cada toque, com a lista parada na tela: o JS navegava e a
   pilha nativa não. O `react-native-screens` adia a troca enquanto o UIKit diz que há transição e só tenta de novo quando ela
   avisa que acabou ([#4503](https://github.com/software-mansion/react-native-screens/issues/4503), aberta; o trecho é igual na

@@ -300,7 +300,6 @@ export default function Layout() {
           <Stack.Screen name="config" options={{ headerShown: false }} />
           <Stack.Screen name="costs" options={{ presentation: 'card', headerShown: false }} />
           <Stack.Screen name="stats" options={{ presentation: 'card', headerShown: false }} />
-          {/* No chat do iOS o arrasto é só o voltar do sistema; a gaveta não abre por ele (SessionsDrawer `locked`). */}
           <Stack.Screen name="s/[server]/[name]/index" options={tablet ? { animation: 'none' } : {}} />
           {/* Página inteira, como a do T3: voltar pelo cabeçalho e pelo gesto. */}
           <Stack.Screen name="s/[server]/[name]/page" options={{ headerShown: false }} />
