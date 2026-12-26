@@ -208,11 +208,12 @@ fn by_provider(agent: &str, models: &[Value]) -> Vec<AgentAccount> {
         });
         out[at].1.models.push(model_row(agent, model));
     }
-    // Dois provedores com o mesmo nome: o id diz qual é qual.
-    let names: Vec<String> = out.iter().map(|(_, row)| row.label.clone()).collect();
-    out.into_iter().map(|(id, mut row)| {
-        if names.iter().filter(|name| **name == row.label).count() > 1 { row.label = format!("{} · {id}", row.label); }
-        row
+    // Nome repetido, ou igual ao de outro já com o id: o id diz qual é qual.
+    let with_id = |(id, row): &(&str, AgentAccount)| format!("{} · {id}", row.label);
+    let taken: Vec<String> = out.iter().map(|(_, row)| row.label.clone()).chain(out.iter().map(with_id)).collect();
+    out.into_iter().map(|mut entry| {
+        if taken.iter().filter(|name| **name == entry.1.label).count() > 1 { entry.1.label = with_id(&entry); }
+        entry.1
     }).collect()
 }
 
@@ -335,9 +336,9 @@ mod tests {
     #[test]
     fn opencode_rows_show_the_provider_name_and_the_id_only_when_it_repeats() {
         let model = |id: &str, name: &str| json!({"id": id, "offer": {"provider": id.split('/').next(), "provider_name": name, "same": "m"}});
-        let rows = rows(&account("opencode"), &[model("venice/m", "Venice AI"), model("a/m", "Igual"), model("b/m", "Igual")]);
+        let rows = rows(&account("opencode"), &[model("venice/m", "Venice AI"), model("a/m", "Igual"), model("b/m", "Igual"), model("c/m", "Igual · a")]);
         assert_eq!(rows.iter().map(|row| (row.label.as_str(), row.models[0].id.as_str())).collect::<Vec<_>>(),
-            [("Venice AI", "venice/m"), ("Igual · a", "a/m"), ("Igual · b", "b/m")]);
+            [("Venice AI", "venice/m"), ("Igual · a", "a/m"), ("Igual · b", "b/m"), ("Igual · a · c", "c/m")]);
     }
 
     #[test]
